@@ -26,14 +26,12 @@ import {
 } from "./listing";
 import {
   pluginExceptions,
-  pluginsAcrossHosts,
-  pluginsOnOtherHosts,
   type HostCopy,
   type PluginAcrossHosts,
   type PluginHost,
 } from "./plugin-hosts";
 import { PluginRow, type PluginRowNote } from "./plugin-row";
-import type { ListingLinks } from "./queries";
+import type { MergedPluginDirectory } from "./queries";
 import { buildPluginPageRoute } from "./routes";
 import type { PluginGallery } from "./use-plugin-gallery";
 
@@ -72,18 +70,33 @@ interface EntryRowProps {
   gallery: PluginGallery;
   entry: PluginAcrossHosts;
   listing?: PluginListing;
-  links: ListingLinks;
+  directory: MergedPluginDirectory;
+}
+
+/**
+ * How the registry of the first host a plugin is on lists it, so the row shows what the page it
+ * opens does. Another host's directory answers when that one does not list it.
+ */
+function listingOf(entry: PluginAcrossHosts, directory: MergedPluginDirectory) {
+  const { listingId, copies } = entry;
+  const reader = listingId && directory.readerOf(listingId, copies[0]!.host.serverId);
+  if (!reader) return { serverId: undefined, listing: undefined };
+  const listing = reader.index?.plugins.find((item) => item.id === listingId);
+  return { serverId: reader.serverId, listing };
 }
 
 /** What every row for an installed plugin shows and opens: its page on the first host it is on. */
-function useEntryRow({ entry, listing, links }: EntryRowProps) {
+function useEntryRow({ entry, listing, directory }: EntryRowProps) {
   const name = pluginDisplayName(entry.plugin);
   const { serverId } = entry.copies[0]!.host;
   const open = useCallback(
     () => router.push(buildPluginPageRoute(serverId, entry.id)),
     [entry.id, serverId],
   );
-  const prepare = useCallback(() => links.prepare(entry.listingId), [entry.listingId, links]);
+  const { listingId } = entry;
+  const prepare = useCallback(() => {
+    if (listingId) directory.prefetch(listingId, serverId);
+  }, [directory, listingId, serverId]);
   return {
     name,
     icon: listing?.icon,
@@ -113,7 +126,7 @@ function useUpdateMeta(gallery: PluginGallery, copies: readonly HostCopy[]) {
   const from = shared(copies, ({ update }) => shortRevision(update?.current?.currentRevision));
   const to = shared(copies, ({ update }) => updateVersion(update));
   const parts = [from && to ? `${from} → ${to}` : to];
-  if (gallery.scope.kind === "all")
+  if (gallery.hosts.length > 1)
     parts.push(
       copies.length === 1
         ? copies[0]!.host.label
@@ -168,7 +181,7 @@ function PluginBadges({ copy, required }: { copy?: HostCopy; required: boolean }
   );
 }
 
-/** A plugin on the one host shown: its switch, and any trouble as a badge and the error. */
+/** A plugin on the only host: its switch, and any trouble as a badge and the error. */
 function InstalledRow({ copy, ...props }: EntryRowProps & { copy: HostCopy }) {
   const { t, i18n } = useTranslation();
   const { gallery, entry, listing } = props;
@@ -268,67 +281,10 @@ function InstalledEverywhereRow({
   );
 }
 
-/** A plugin the shown host lacks. It opens the listing. */
-function OtherHostRow({
-  onInstall,
-  ...props
-}: EntryRowProps & {
-  onInstall(entry: PluginAcrossHosts): void;
-}) {
-  const { t, i18n } = useTranslation();
-  const { gallery, entry, listing, links } = props;
-  const row = useEntryRow(props);
-  const subjects = { listingId: entry.listingId, pluginId: entry.id };
-  const { progress, installError } = usePluginActivity(gallery, subjects, undefined);
-  const { listingId } = entry;
-  const openListing = useCallback(() => {
-    if (listingId) links.open(listingId);
-  }, [links, listingId]);
-  const install = useCallback(() => onInstall(entry), [entry, onInstall]);
-  const hostLabels = entry.copies.map((copy) => copy.host.label).join(", ");
-  const label = installError
-    ? t("settings.plugins.gallery.actions.retry")
-    : t("settings.plugins.gallery.actions.install");
-  return (
-    <PluginRow
-      {...row}
-      onPress={listingId ? openListing : row.onPress}
-      description={installedPluginDescription(entry.plugin, listing, i18n.language)}
-      meta={listing ? `${listingAuthor(listing)} · ${hostLabels}` : hostLabels}
-      authorAvatar={listing && listingAuthorAvatar(listing)}
-      error={progress ? undefined : installError}
-      testID={`plugin-other-host-${entry.id}`}
-    >
-      <Button
-        variant="outline"
-        onPress={install}
-        loading={progress !== undefined}
-        accessibilityLabel={`${progress ?? label} ${row.name}`}
-      >
-        {progress ?? label}
-      </Button>
-    </PluginRow>
-  );
-}
-
 /** What a section can do to all its rows. Its label ends on the card's edge, like the offline note. */
-function SectionAction({
-  label,
-  onPress,
-  testID,
-}: {
-  label: string;
-  onPress(): void;
-  testID?: string;
-}) {
+function SectionAction({ label, onPress }: { label: string; onPress(): void }) {
   return (
-    <Button
-      variant="ghost"
-      size="sm"
-      onPress={onPress}
-      style={styles.sectionAction}
-      testID={testID}
-    >
+    <Button variant="ghost" size="sm" onPress={onPress} style={styles.sectionAction}>
       {label}
     </Button>
   );
@@ -340,72 +296,37 @@ export function InstalledTab({
   query,
   onBrowse,
   onInstall,
-  links,
 }: {
   gallery: PluginGallery;
-  /** One host's directory by listing ID, for icons and authors. Empty until it loads. */
-  directory: { serverId: string; listings: ReadonlyMap<string, PluginListing> };
+  /** For icons and authors, which show once it loads. */
+  directory: MergedPluginDirectory;
   query: string;
-  /** Absent when no shown host can install from the directory. */
+  /** Absent when no host can install from the directory. */
   onBrowse?(): void;
   /** Asks before installing. */
   onInstall(target: InstallTarget): void;
-  links: ListingLinks;
 }) {
   const { t, i18n } = useTranslation();
-  const { commands, hosts, plugins, scope } = gallery;
-  const host = scope.kind === "host" ? scope.host : null;
+  const { commands, hosts, plugins } = gallery;
+  const single = hosts.length === 1;
   const normalizedQuery = query.trim().toLowerCase();
-  const listingOf = useCallback(
-    (entry: PluginAcrossHosts) =>
-      entry.listingId ? directory.listings.get(entry.listingId) : undefined,
-    [directory],
-  );
-  const matching = useCallback(
-    (entries: readonly PluginAcrossHosts[]) =>
-      entries.filter((entry) =>
-        matchesInstalledQuery(entry.plugin, listingOf(entry), i18n.language, normalizedQuery),
-      ),
-    [i18n.language, listingOf, normalizedQuery],
-  );
-  const installed = host ? pluginsAcrossHosts([host]) : plugins;
-  const updates = installed.filter((entry) => entry.outdated.length > 0);
-  const shown = matching(installed);
-  const missing = useMemo(
-    () => (host ? matching(pluginsOnOtherHosts(plugins, host)) : []),
-    [host, matching, plugins],
+  const rows = plugins.map((entry) => ({ entry, ...listingOf(entry, directory) }));
+  const updates = rows.filter(({ entry }) => entry.outdated.length > 0);
+  const shown = rows.filter(({ entry, listing }) =>
+    matchesInstalledQuery(entry.plugin, listing, i18n.language, normalizedQuery),
   );
 
   const updateAll = useCallback(
-    () => commands.update(updates.flatMap((entry) => entry.outdated)),
-    [commands, updates],
+    () => commands.update(plugins.flatMap((entry) => entry.outdated)),
+    [commands, plugins],
   );
   const install = useCallback(
-    (entries: readonly PluginAcrossHosts[], targets: readonly PluginHost[]) => {
-      const choices = entries.flatMap(
-        (entry) =>
-          installedPluginChoice(
-            entry,
-            { serverId: directory.serverId, listing: listingOf(entry) },
-            i18n.language,
-          ) ?? [],
-      );
+    (entry: PluginAcrossHosts, targets: readonly PluginHost[]) => {
+      const plugin = installedPluginChoice(entry, listingOf(entry, directory), i18n.language);
       const serverIds = targets.map((target) => target.serverId);
-      onInstall({ kind: "plugins", plugins: choices, serverIds });
+      if (plugin) onInstall({ kind: "plugin", plugin, serverIds });
     },
-    [directory.serverId, i18n.language, listingOf, onInstall],
-  );
-  const installOn = useCallback(
-    (entry: PluginAcrossHosts, targets: readonly PluginHost[]) => install([entry], targets),
-    [install],
-  );
-  const installHere = useCallback(
-    (entry: PluginAcrossHosts) => install([entry], host ? [host] : []),
-    [host, install],
-  );
-  const installAll = useCallback(
-    () => install(missing, host ? [host] : []),
-    [host, install, missing],
+    [directory, i18n.language, onInstall],
   );
   const updatesTrailing = useMemo(
     () =>
@@ -417,28 +338,9 @@ export function InstalledTab({
       ) : undefined,
     [t, updateAll, updates.length],
   );
-  const missingTrailing = useMemo(
-    () =>
-      missing.length > 1 ? (
-        <SectionAction
-          label={t("settings.plugins.gallery.hosts.installAll")}
-          onPress={installAll}
-          testID="plugin-install-all"
-        />
-      ) : undefined,
-    [installAll, missing.length, t],
-  );
-  const offline = useMemo(() => (host ? undefined : <OfflineHosts hosts={hosts} />), [host, hosts]);
-
-  function rowProps(entry: PluginAcrossHosts) {
-    return { gallery, entry, listing: listingOf(entry), links };
-  }
-  const rows = shown.map((entry) =>
-    host ? (
-      <InstalledRow key={entry.id} {...rowProps(entry)} copy={entry.copies[0]!} />
-    ) : (
-      <InstalledEverywhereRow key={entry.id} {...rowProps(entry)} onInstall={installOn} />
-    ),
+  const offline = useMemo(
+    () => (single ? undefined : <OfflineHosts hosts={hosts} />),
+    [hosts, single],
   );
   return (
     <>
@@ -449,16 +351,29 @@ export function InstalledTab({
           testID="plugin-updates"
         >
           <SettingsCard>
-            {updates.map((entry) => (
-              <UpdateRow key={entry.id} {...rowProps(entry)} />
+            {updates.map(({ entry, listing }) => (
+              <UpdateRow
+                key={entry.id}
+                gallery={gallery}
+                entry={entry}
+                listing={listing}
+                directory={directory}
+              />
             ))}
           </SettingsCard>
         </SettingsSection>
       ) : null}
       <SettingsSection title={t("settings.plugins.gallery.sections.installed")} trailing={offline}>
         <SettingsCard testID="plugin-installed-list">
-          {rows.length > 0 ? (
-            rows
+          {shown.length > 0 ? (
+            shown.map(({ entry, listing }) => {
+              const row = { gallery, entry, listing, directory };
+              return single ? (
+                <InstalledRow key={entry.id} {...row} copy={entry.copies[0]!} />
+              ) : (
+                <InstalledEverywhereRow key={entry.id} {...row} onInstall={install} />
+              );
+            })
           ) : (
             <View style={styles.empty}>
               <Text style={styles.emptyText}>
@@ -475,19 +390,6 @@ export function InstalledTab({
           )}
         </SettingsCard>
       </SettingsSection>
-      {missing.length > 0 ? (
-        <SettingsSection
-          title={t("settings.plugins.gallery.hosts.other")}
-          trailing={missingTrailing}
-          testID="plugin-other-hosts"
-        >
-          <SettingsCard>
-            {missing.map((entry) => (
-              <OtherHostRow key={entry.id} {...rowProps(entry)} onInstall={installHere} />
-            ))}
-          </SettingsCard>
-        </SettingsSection>
-      ) : null}
     </>
   );
 }

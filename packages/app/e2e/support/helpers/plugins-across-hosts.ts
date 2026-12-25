@@ -1,5 +1,4 @@
 import { expect, type Page } from "@playwright/test";
-import { ALL_HOSTS_OPTION_ID } from "@/components/hosts/host-picker-constants";
 import { gotoAppShell } from "./app";
 import { keepStorageOnNextLoad, replaceHostsAndReload } from "./hosts";
 import { LISTING } from "./plugin-directory";
@@ -24,14 +23,6 @@ export async function openPluginsWithHosts(
 export async function openPluginLink(page: Page, serverId: string): Promise<void> {
   await keepStorageOnNextLoad(page);
   await page.goto(pluginPageRoute(PLUGIN_ID, serverId));
-}
-
-export async function selectPluginsHost(page: Page, serverId: string | null): Promise<void> {
-  await page.getByTestId("plugin-host-filter").click();
-  await page
-    .getByTestId(`plugin-host-filter-${serverId ?? ALL_HOSTS_OPTION_ID}`)
-    .filter({ visible: true })
-    .click();
 }
 
 export function installSheet(page: Page) {

@@ -48,14 +48,17 @@ export function knownIndexes(directories: readonly HostDirectory[]): PluginListi
 }
 
 /**
- * The directory to read a listing from: the one whose copy the merged directory shows. Undefined while
- * an earlier host may still turn out to list it, so the answer never changes.
+ * The directory to read a listing from: the one whose copy the merged directory shows. An installed
+ * plugin prefers the host it is on, whose registry its page reads too. Undefined while an earlier
+ * host may still turn out to list it, so the answer never changes.
  */
 export function directoryReader(
   directories: readonly HostDirectory[],
   listingId: string,
+  preferredHost?: string,
 ): HostDirectory | undefined {
-  const reader = directories.find(
+  const preferred = directories.filter(({ serverId }) => serverId === preferredHost);
+  const reader = [...preferred, ...directories].find(
     ({ pending, index }) => pending || index?.plugins.some((listing) => listing.id === listingId),
   );
   if (reader?.pending) return undefined;

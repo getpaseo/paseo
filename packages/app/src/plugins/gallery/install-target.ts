@@ -20,13 +20,13 @@ export interface InstallChoice extends PluginInstall, InstallablePlugin {
   reviewNotes: number;
 }
 
-/** What the sheet installs: known plugins, or a source the user types. */
+/** What the sheet installs: a known plugin, or a source the user types. */
 export type InstallTarget =
   | { kind: "source" }
   | {
-      kind: "plugins";
-      plugins: readonly InstallChoice[];
-      /** The hosts already picked. Without them, the shown hosts that lack the plugin. */
+      kind: "plugin";
+      plugin: InstallChoice;
+      /** The hosts already picked. Without them, every host that lacks the plugin. */
       serverIds?: readonly string[];
     };
 

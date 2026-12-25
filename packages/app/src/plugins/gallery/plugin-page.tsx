@@ -893,7 +893,7 @@ function usePluginPageInstall({ entry, listing, detail, reader }: ResolvedPlugin
         ? listingInstallChoice({ serverId: reader, listing, detail }, i18n.language)
         : entry && installedPluginChoice(entry, { serverId: reader, listing }, i18n.language);
       const serverIds = hosts?.map((host) => host.serverId);
-      if (plugin) setInstallTarget({ kind: "plugins", plugins: [plugin], serverIds });
+      if (plugin) setInstallTarget({ kind: "plugin", plugin, serverIds });
     },
     [detail, entry, i18n.language, listing, reader],
   );

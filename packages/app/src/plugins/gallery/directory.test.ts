@@ -106,6 +106,16 @@ describe("directoryReader", () => {
     ]);
   });
 
+  it("reads an installed plugin's listing from its own host, when that host lists it", () => {
+    const directories = [answered("laptop", main), answered("desk", team)];
+    expect(directoryReader(directories, "acme/timer", "desk")).toMatchObject({
+      serverId: "desk",
+      index: { registry: { name: "team" } },
+    });
+    expect(directoryReader(directories, "acme/notes", "desk")?.serverId).toBe("laptop");
+    expect(directoryReader(directories, "acme/timer", "offline")?.serverId).toBe("laptop");
+  });
+
   it("asks the first host about a listing no directory has", () => {
     const directories = [answered("laptop", main), answered("desk")];
     expect(directoryReader(directories, "acme/unknown")?.serverId).toBe("laptop");

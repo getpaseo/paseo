@@ -1,5 +1,5 @@
 import { expect } from "../support/fixtures";
-import { openListingPage, test } from "../support/helpers/plugin-directory";
+import { openForkedListing, test } from "../support/helpers/plugin-directory";
 import {
   confirmInstall,
   expectPluginHosts,
@@ -13,14 +13,15 @@ import {
   openPluginLink,
   openPluginsWithHosts,
   selectHostAction,
-  selectPluginsHost,
   toggleInstallHost,
 } from "../support/helpers/plugins-across-hosts";
 import {
   backToPlugins,
-  expectToast,
+  expectPluginsOff,
+  expectPluginsOn,
   openPluginPage,
   pluginPageHost,
+  selectHostPluginsAction,
   selectInstalledTab,
   selectPluginPageHostAction,
 } from "../support/helpers/plugin-gallery";
@@ -40,7 +41,6 @@ test("installs, disables, and uninstalls a plugin on each host from its row", as
   await openPluginsWithHosts(page, [laptop, workstation, OFFLINE_HOST]);
 
   await test.step("the sheet starts on every connected host and offers no offline one", async () => {
-    await expect(page.getByTestId("plugin-host-filter")).toHaveText("All hosts");
     await openListingInstall(page);
     await expect(installSheet(page)).toContainText("Runs with your access on 2 hosts");
     await expect(
@@ -61,6 +61,14 @@ test("installs, disables, and uninstalls a plugin on each host from its row", as
     await hostMenuRow(page, workstation.serverId).click();
     await confirmInstall(page, "on workstation");
     await expectPluginHosts(page, "2 hosts");
+  });
+
+  await test.step("the page menu disables and enables all plugins on one host", async () => {
+    await selectHostPluginsAction(page, "workstation", "Disable");
+    await expectPluginsOff(page, "workstation");
+    await expectPluginsOn(page, "laptop");
+    await selectHostPluginsAction(page, "workstation", "Enable");
+    await expectPluginsOn(page, "workstation");
   });
 
   await test.step("disabling it on one host leaves the other host running", async () => {
@@ -116,38 +124,7 @@ test("installs, disables, and uninstalls a plugin on each host from its row", as
   });
 });
 
-test("one host's plugins offer what the other hosts have, and an offline host leads back", async ({
-  page,
-  directoryHost,
-  otherDirectoryHost,
-}) => {
-  const laptop = { ...directoryHost, label: "laptop" };
-  const workstation = { ...otherDirectoryHost, label: "workstation" };
-  await openPluginsWithHosts(page, [laptop, workstation, OFFLINE_HOST]);
-
-  await selectPluginsHost(page, laptop.serverId);
-  await openListingInstall(page);
-  await confirmInstall(page, "on laptop");
-  await expect(
-    page.getByTestId("plugin-uninstall-acme/directory-example").filter({ visible: true }),
-  ).toBeVisible({ timeout: 60_000 });
-
-  await selectPluginsHost(page, workstation.serverId);
-  await selectInstalledTab(page);
-  const otherHosts = page.getByTestId("plugin-other-hosts");
-  await expect(otherHosts).toContainText("Acme · laptop");
-  await otherHosts.getByRole("button", { name: "Install Directory example" }).click();
-  await confirmInstall(page, "on workstation");
-  await expectToast(page, "Directory example installed on workstation");
-  await expect(otherHosts).toHaveCount(0);
-
-  await selectPluginsHost(page, OFFLINE_HOST.serverId);
-  await expect(page.getByTestId("plugin-host-offline")).toContainText("build-box is offline");
-  await page.getByTestId("plugin-show-all-hosts").click();
-  await expectPluginHosts(page, "2 hosts");
-});
-
-test("an install only reaches the hosts whose directory lists the plugin shown", async ({
+test("Browse merges the hosts' directories and installs only where a listing matches", async ({
   page,
   directoryHost,
   forkedDirectoryHost,
@@ -163,13 +140,16 @@ test("an install only reaches the hosts whose directory lists the plugin shown",
   await confirmInstall(page, "on laptop");
   await expectPluginHosts(page, "1 of 2 hosts");
 
-  await test.step("opened from the other host's directory, it installs there as listed", async () => {
-    await selectPluginsHost(page, workstation.serverId);
-    await openListingPage(page);
+  await test.step("a plugin only one host lists opens from, and installs on, that host", async () => {
+    await openForkedListing(page);
+    await expect(page).toHaveURL(new RegExp(`serverId=${workstation.serverId}`));
     await openPageInstall(page, workstation);
     await expect(installSheet(page).getByTestId("plugin-install-confirm")).toHaveText(
       "Install on workstation",
     );
+    await expect(
+      installSheet(page).getByTestId(`plugin-install-host-${laptop.serverId}`),
+    ).toContainText("Not available");
   });
 });
 
