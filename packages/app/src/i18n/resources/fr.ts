@@ -4182,7 +4182,6 @@ export const fr: TranslationResources = {
         defaultValue: "Par défaut",
         environment: "Variables d'environnement",
         none: "Aucune",
-        secretRequiredTitle: "{{field}} requis",
         needsField: "Il manque : {{field}}",
         removeMessageWithoutFolder:
           "Cette action supprime le fournisseur et ses clés enregistrées. Elle est irréversible.",

@@ -4200,7 +4200,6 @@ export const en = {
         defaultValue: "Default",
         environment: "Environment variables",
         none: "None",
-        secretRequiredTitle: "{{field}} required",
         needsField: "Needs {{field}}",
         removeMessageWithoutFolder:
           "This deletes the provider and its saved keys. It cannot be undone.",

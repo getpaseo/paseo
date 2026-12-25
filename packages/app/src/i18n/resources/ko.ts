@@ -4111,7 +4111,6 @@ export const ko: TranslationResources = {
         defaultValue: "기본값",
         environment: "환경 변수",
         none: "없음",
-        secretRequiredTitle: "{{field}} 필요",
         needsField: "{{field}} 입력 필요",
         removeMessageWithoutFolder: "제공자와 저장된 키를 삭제합니다. 되돌릴 수 없습니다.",
       },

@@ -4033,7 +4033,6 @@ export const zhCN: TranslationResources = {
         defaultValue: "默认",
         environment: "环境变量",
         none: "无",
-        secretRequiredTitle: "需要{{field}}",
         needsField: "需要填写 {{field}}",
         removeMessageWithoutFolder: "这将删除该提供方及其已保存的密钥。此操作无法撤销。",
       },

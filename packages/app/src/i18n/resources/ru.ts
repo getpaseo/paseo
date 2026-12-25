@@ -4158,7 +4158,6 @@ export const ru: TranslationResources = {
         defaultValue: "По умолчанию",
         environment: "Переменные окружения",
         none: "Нет",
-        secretRequiredTitle: "Требуется: {{field}}",
         needsField: "Нужно указать: {{field}}",
         removeMessageWithoutFolder:
           "Провайдер и сохранённые ключи будут удалены. Это нельзя отменить.",

@@ -4105,7 +4105,6 @@ export const es: TranslationResources = {
         defaultValue: "Predeterminado",
         environment: "Variables de entorno",
         none: "Ninguna",
-        secretRequiredTitle: "Falta {{field}}",
         needsField: "Falta {{field}}",
         removeMessageWithoutFolder:
           "Se eliminarán el proveedor y sus claves guardadas. No se puede deshacer.",
