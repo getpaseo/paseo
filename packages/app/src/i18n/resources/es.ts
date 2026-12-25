@@ -2307,10 +2307,6 @@ export const es: TranslationResources = {
       inviteeUnnamed: "Cuenta invitada",
       loading: "Cargando acceso...",
       loadError: "No se pudo cargar el acceso",
-      disableTitle: "¿Desactivar el control de acceso?",
-      disableMessage: "Cualquiera en tu red podrá conectarse sin invitación.",
-      disableRelayNote: "Las conexiones por relay seguirán necesitando una invitación.",
-      disableConfirm: "Desactivar",
       otherConnectionsTitle: "Otras conexiones",
       revokeDeviceTitle: "¿Revocar {{name}}?",
       revokeDeviceMessage: "Este dispositivo se desconecta y pierde su acceso.",
@@ -2322,19 +2318,32 @@ export const es: TranslationResources = {
       changeError: "No se pudo cambiar el control de acceso",
       revokeError: "No se pudo revocar",
     },
-    accessImpact: {
-      enableTitle: "Activar el control de acceso",
-      enableIntro:
-        "Solo las cuentas invitadas pueden conectarse. Las demás pueden volver a conectarse con una invitación.",
-      enableConfirm: "Activar el control de acceso",
-      enabling: "Activando...",
+    accessControl: {
+      turnOnTitle: "Activar el control de acceso",
+      turnOn: "Activar",
+      turningOn: "Activando...",
+      turnOffTitle: "Desactivar el control de acceso",
+      turnOff: "Desactivar",
+      turningOff: "Desactivando...",
       relayTitle: "Exigir invitaciones por relay",
-      relayIntro:
-        "Las conexiones por relay necesitarán una invitación. Las conexiones por LAN y Tailscale siguen abiertas. Esto no se puede deshacer.",
       relayConfirm: "Exigir invitaciones",
       relayConfirming: "Actualizando...",
-      staysConnected: "Siguen conectados",
-      disconnects: "Se desconectan",
+      intro: {
+        turnOnSignsIn: "Este dispositivo inicia sesión como {{name}}.",
+        turnOnSignsInAndClosesRelay:
+          "Este dispositivo inicia sesión como {{name}}. Si desactivas el control de acceso más adelante, las conexiones por relay seguirán necesitando una invitación.",
+        turnOnStaysSignedIn: "Tu sesión sigue iniciada.",
+        turnOnStaysSignedInAndClosesRelay:
+          "Tu sesión sigue iniciada. Si desactivas el control de acceso más adelante, las conexiones por relay seguirán necesitando una invitación.",
+        turnOff: "Todos mantienen la sesión iniciada.",
+        relaySignsIn: "Esto no se puede deshacer. Este dispositivo inicia sesión como {{name}}.",
+        relayStaysSignedIn: "Esto no se puede deshacer. Tu sesión sigue iniciada.",
+      },
+      staysSignedIn: "Mantienen la sesión iniciada",
+      signedInAs: "Sesión iniciada como {{name}}",
+      usesHostPassword: "Usa la contraseña del host",
+      inviteVersion:
+        "Los dispositivos necesitan Paseo {{version}} o posterior para usar una invitación.",
       clientsLoading: "Comprobando quién está conectado...",
       clientsUnavailable:
         "No se pudo comprobar quién está conectado. Algunas conexiones podrían desconectarse.",
@@ -4105,7 +4114,6 @@ export const es: TranslationResources = {
         defaultValue: "Predeterminado",
         environment: "Variables de entorno",
         none: "Ninguna",
-        secretRequiredTitle: "Falta {{field}}",
         needsField: "Falta {{field}}",
         removeMessageWithoutFolder:
           "Se eliminarán el proveedor y sus claves guardadas. No se puede deshacer.",

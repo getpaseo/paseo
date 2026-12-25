@@ -10,6 +10,7 @@ import type { View } from "react-native";
 import { withUnistyles } from "react-native-unistyles";
 import { MenuRoot } from "@/components/ui/menu";
 import { PluginCodeBlockSurface } from "../code-block-renderers";
+import { usePluginHostNavigation } from "../host-navigation";
 import { pluginThemeMapping, renderNothing, usePluginItemHost } from "../item-host";
 import { openPluginScreen } from "../navigation";
 import {
@@ -175,6 +176,7 @@ function ComposerPillItemContent({
   );
 
   const close = useCallback(() => showPopover(null), [showPopover]);
+  const navigation = usePluginHostNavigation(plugin.serverId, { onNavigate: close });
   const isAnchoredTo = useCallback(
     (node: View | null) => triggerRef.current === node,
     [triggerRef],
@@ -194,8 +196,8 @@ function ComposerPillItemContent({
   );
 
   const itemProps = useMemo<PluginComposerPillItemProps>(
-    () => ({ ...hostProps, workspaceId, agentId, openScreen, openPopover }),
-    [agentId, hostProps, openPopover, openScreen, workspaceId],
+    () => ({ ...hostProps, navigation, workspaceId, agentId, openScreen, openPopover }),
+    [agentId, hostProps, navigation, openPopover, openScreen, workspaceId],
   );
 
   const Item = item.Component;
@@ -222,6 +224,7 @@ function ComposerPillItemContent({
                 <PluginPopoverContent>
                   <Popover
                     {...hostProps}
+                    navigation={navigation}
                     workspaceId={workspaceId}
                     agentId={agentId}
                     close={close}

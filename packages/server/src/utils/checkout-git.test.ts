@@ -3416,8 +3416,9 @@ const x = 1;
     createBranch(repoDir, "feature/beta");
     createBranch(repoDir, "chore/docs");
 
+    // Not a prefix of any branch: prefix matches sort first and would hide a missing filter.
     const branches = await listBranchSuggestions(repoDir, {
-      query: "FEATURE/",
+      query: "EATURE/",
       limit: 1,
     });
     expect(branches).toHaveLength(1);

@@ -2324,10 +2324,6 @@ export const fr: TranslationResources = {
       inviteeUnnamed: "Compte invité",
       loading: "Chargement de l'accès...",
       loadError: "Impossible de charger l'accès",
-      disableTitle: "Désactiver le contrôle d'accès ?",
-      disableMessage: "Toute personne sur votre réseau pourra se connecter sans invitation.",
-      disableRelayNote: "Les connexions via le relais exigent toujours une invitation.",
-      disableConfirm: "Désactiver",
       otherConnectionsTitle: "Autres connexions",
       revokeDeviceTitle: "Révoquer {{name}} ?",
       revokeDeviceMessage: "Cet appareil est déconnecté et perd son accès.",
@@ -2340,19 +2336,33 @@ export const fr: TranslationResources = {
       changeError: "Impossible de modifier le contrôle d'accès",
       revokeError: "Impossible de révoquer",
     },
-    accessImpact: {
-      enableTitle: "Activer le contrôle d'accès",
-      enableIntro:
-        "Seuls les comptes invités peuvent se connecter. Les autres peuvent se reconnecter avec une invitation.",
-      enableConfirm: "Activer le contrôle d'accès",
-      enabling: "Activation...",
+    accessControl: {
+      turnOnTitle: "Activer le contrôle d'accès",
+      turnOn: "Activer",
+      turningOn: "Activation...",
+      turnOffTitle: "Désactiver le contrôle d'accès",
+      turnOff: "Désactiver",
+      turningOff: "Désactivation...",
       relayTitle: "Exiger une invitation via le relais",
-      relayIntro:
-        "Les connexions via le relais exigeront une invitation. Les connexions LAN et Tailscale restent ouvertes. Cette action est irréversible.",
       relayConfirm: "Exiger les invitations",
       relayConfirming: "Mise à jour...",
-      staysConnected: "Restent connectés",
-      disconnects: "Sont déconnectés",
+      intro: {
+        turnOnSignsIn: "Cet appareil se connecte en tant que {{name}}.",
+        turnOnSignsInAndClosesRelay:
+          "Cet appareil se connecte en tant que {{name}}. Si vous désactivez le contrôle d'accès plus tard, les connexions via le relais exigeront toujours une invitation.",
+        turnOnStaysSignedIn: "Vous restez connecté.",
+        turnOnStaysSignedInAndClosesRelay:
+          "Vous restez connecté. Si vous désactivez le contrôle d'accès plus tard, les connexions via le relais exigeront toujours une invitation.",
+        turnOff: "Tout le monde reste connecté.",
+        relaySignsIn:
+          "Cette action est irréversible. Cet appareil se connecte en tant que {{name}}.",
+        relayStaysSignedIn: "Cette action est irréversible. Vous restez connecté.",
+      },
+      staysSignedIn: "Restent connectés",
+      signedInAs: "Connecté en tant que {{name}}",
+      usesHostPassword: "Utilise le mot de passe de l'hôte",
+      inviteVersion:
+        "Les appareils ont besoin de Paseo {{version}} ou d'une version ultérieure pour utiliser une invitation.",
       clientsLoading: "Vérification des connexions en cours...",
       clientsUnavailable:
         "Impossible de vérifier qui est connecté. Certaines connexions pourraient être coupées.",
@@ -4182,7 +4192,6 @@ export const fr: TranslationResources = {
         defaultValue: "Par défaut",
         environment: "Variables d'environnement",
         none: "Aucune",
-        secretRequiredTitle: "{{field}} requis",
         needsField: "Il manque : {{field}}",
         removeMessageWithoutFolder:
           "Cette action supprime le fournisseur et ses clés enregistrées. Elle est irréversible.",

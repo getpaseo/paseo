@@ -597,6 +597,24 @@ describe("web Markdown code fence renderers", () => {
     ]);
   });
 
+  it("keeps every code block in order when a long streamed reply completes", () => {
+    const lastLines = Array.from({ length: 15 }, (_, index) => `const last${index} = ${index};`);
+    const reply = lastLines
+      .map((line) => `\`\`\`ts\n${"const filler = 0;\n".repeat(11)}${line}\n\`\`\``)
+      .join("\n\n");
+
+    for (let end = 500; end < reply.length; end += 500) {
+      renderMarkdownWithProviders(reply.slice(0, end), { streaming: true });
+    }
+    expect(container.querySelectorAll(".enrm-text").length).toBeGreaterThan(1);
+    renderMarkdownWithProviders(reply);
+
+    const blocks = container.querySelectorAll('pre, [data-paseo-markdown-tag="pre"]');
+    expect(
+      Array.from(blocks, (block) => block.textContent?.match(/const last\d+ = \d+;/)?.[0]),
+    ).toEqual(lastLines);
+  });
+
   it("keeps Mermaid on a surface that adds its own renderers", () => {
     const fences = renderedFences(`${CLOSED}\n\n\`\`\`mermaid\ngraph TD\nA-->B\n\`\`\``);
 

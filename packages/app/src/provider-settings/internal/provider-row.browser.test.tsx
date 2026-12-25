@@ -140,6 +140,13 @@ describe("provider row", () => {
     expect(row.toggle()).not.toBeNull();
   });
 
+  it("asks for an unset required key without the error tone", () => {
+    const row = mount({ kind: "secretRequired", field: "API key" });
+    expect(row.view.getByText("Needs API key")).toBeTruthy();
+    expect(row.view.queryByTestId("settings-row-error-dot")).toBeNull();
+    expect(row.toggle()).not.toBeNull();
+  });
+
   it("offers no switch on a provider that is not installed", () => {
     const row = mount({ kind: "notInstalled" });
     expect(row.view.getByText("Not installed")).toBeTruthy();

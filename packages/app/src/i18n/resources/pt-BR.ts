@@ -2290,10 +2290,6 @@ export const ptBR: TranslationResources = {
       inviteeUnnamed: "Conta convidada",
       loading: "Carregando acesso...",
       loadError: "Não foi possível carregar o acesso",
-      disableTitle: "Desativar o controle de acesso?",
-      disableMessage: "Qualquer pessoa na sua rede poderá se conectar sem convite.",
-      disableRelayNote: "Conexões pelo relay continuam exigindo convite.",
-      disableConfirm: "Desativar",
       otherConnectionsTitle: "Outras conexões",
       revokeDeviceTitle: "Revogar {{name}}?",
       revokeDeviceMessage: "Este dispositivo é desconectado e perde o acesso.",
@@ -2306,19 +2302,32 @@ export const ptBR: TranslationResources = {
       changeError: "Não foi possível alterar o controle de acesso",
       revokeError: "Não foi possível revogar",
     },
-    accessImpact: {
-      enableTitle: "Ativar o controle de acesso",
-      enableIntro:
-        "Somente contas convidadas podem se conectar. As demais podem se reconectar com um convite.",
-      enableConfirm: "Ativar o controle de acesso",
-      enabling: "Ativando...",
+    accessControl: {
+      turnOnTitle: "Ativar o controle de acesso",
+      turnOn: "Ativar",
+      turningOn: "Ativando...",
+      turnOffTitle: "Desativar o controle de acesso",
+      turnOff: "Desativar",
+      turningOff: "Desativando...",
       relayTitle: "Exigir convites pelo relay",
-      relayIntro:
-        "Conexões pelo relay vão precisar de um convite. Conexões por LAN e Tailscale continuam abertas. Isso não pode ser desfeito.",
       relayConfirm: "Exigir convites",
       relayConfirming: "Atualizando...",
-      staysConnected: "Continuam conectados",
-      disconnects: "São desconectados",
+      intro: {
+        turnOnSignsIn: "Este dispositivo entra como {{name}}.",
+        turnOnSignsInAndClosesRelay:
+          "Este dispositivo entra como {{name}}. Se você desativar o controle de acesso depois, as conexões pelo relay continuarão exigindo convite.",
+        turnOnStaysSignedIn: "Você continua conectado.",
+        turnOnStaysSignedInAndClosesRelay:
+          "Você continua conectado. Se você desativar o controle de acesso depois, as conexões pelo relay continuarão exigindo convite.",
+        turnOff: "Todos continuam conectados.",
+        relaySignsIn: "Isso não pode ser desfeito. Este dispositivo entra como {{name}}.",
+        relayStaysSignedIn: "Isso não pode ser desfeito. Você continua conectado.",
+      },
+      staysSignedIn: "Continuam conectados",
+      signedInAs: "Conectado como {{name}}",
+      usesHostPassword: "Usa a senha do host",
+      inviteVersion:
+        "Os dispositivos precisam do Paseo {{version}} ou posterior para usar um convite.",
       clientsLoading: "Verificando quem está conectado...",
       clientsUnavailable:
         "Não foi possível verificar quem está conectado. Algumas conexões podem ser desconectadas.",
@@ -4086,7 +4095,6 @@ export const ptBR: TranslationResources = {
         defaultValue: "Padrão",
         environment: "Variáveis de ambiente",
         none: "Nenhuma",
-        secretRequiredTitle: "{{field}} obrigatório",
         needsField: "Falta {{field}}",
         removeMessageWithoutFolder:
           "Isso exclui o provedor e suas chaves salvas. Não pode ser desfeito.",

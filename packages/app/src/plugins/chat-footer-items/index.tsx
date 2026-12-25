@@ -6,6 +6,7 @@ import type {
 import { createContext, useContext, useMemo } from "react";
 import { View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
+import { usePluginHostNavigation } from "../host-navigation";
 import { pluginThemeMapping, usePluginItemHost } from "../item-host";
 import { usePluginOpenScreen } from "../navigation";
 import { PluginEnvironmentProvider } from "../popover";
@@ -75,9 +76,10 @@ function ChatFooterItemHost({
 }) {
   const { environment, props: hostProps } = usePluginItemHost(plugin, theme);
   const openScreen = usePluginOpenScreen(plugin);
+  const navigation = usePluginHostNavigation(plugin.serverId);
   const props = useMemo<PluginChatFooterItemProps>(
-    () => ({ ...hostProps, agentId, openScreen }),
-    [agentId, hostProps, openScreen],
+    () => ({ ...hostProps, agentId, openScreen, navigation }),
+    [agentId, hostProps, navigation, openScreen],
   );
   const Item = item.Component;
   return (

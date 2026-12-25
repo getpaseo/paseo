@@ -383,11 +383,11 @@ export interface EnrichedMarkdownTextProps extends Omit<ViewProps, 'style'> {
     contextMenuItems?: ContextMenuItem[];
     /**
      * Items of the native menu shown when a link is long-pressed, keyed by a URL
-     * regex pattern like `markdownStyle.linkVariants`: the longest pattern that
-     * matches the link supplies its menu. A link with a menu shows it instead of
-     * the link preview and `onLinkLongPress`; other links keep their long-press
-     * behavior. Items with `visible: false` are left out, and a pattern with no
-     * visible items has no menu.
+     * regex pattern: the longest pattern that matches the link supplies its menu
+     * (unlike `markdownStyle.linkVariants`, which goes by declared order). A link
+     * with a menu shows it instead of the link preview and `onLinkLongPress`;
+     * other links keep their long-press behavior. Items with `visible: false` are
+     * left out, and a pattern with no visible items has no menu.
      *
      * @example
      * linkContextMenuItems={{

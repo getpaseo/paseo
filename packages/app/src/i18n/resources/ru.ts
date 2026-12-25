@@ -2305,10 +2305,6 @@ export const ru: TranslationResources = {
       inviteeUnnamed: "Приглашённый аккаунт",
       loading: "Загрузка доступа...",
       loadError: "Не удалось загрузить доступ",
-      disableTitle: "Отключить управление доступом?",
-      disableMessage: "Любой в вашей сети сможет подключиться без приглашения.",
-      disableRelayNote: "Для подключения через relay приглашение по-прежнему нужно.",
-      disableConfirm: "Отключить",
       otherConnectionsTitle: "Другие подключения",
       revokeDeviceTitle: "Отозвать {{name}}?",
       revokeDeviceMessage: "Это устройство будет отключено и потеряет доступ.",
@@ -2320,19 +2316,32 @@ export const ru: TranslationResources = {
       changeError: "Не удалось изменить управление доступом",
       revokeError: "Не удалось отозвать",
     },
-    accessImpact: {
-      enableTitle: "Включить управление доступом",
-      enableIntro:
-        "Подключаться могут только приглашённые аккаунты. Остальные смогут переподключиться по приглашению.",
-      enableConfirm: "Включить управление доступом",
-      enabling: "Включение...",
+    accessControl: {
+      turnOnTitle: "Включить управление доступом",
+      turnOn: "Включить",
+      turningOn: "Включение...",
+      turnOffTitle: "Отключить управление доступом",
+      turnOff: "Отключить",
+      turningOff: "Отключение...",
       relayTitle: "Требовать приглашение через relay",
-      relayIntro:
-        "Для подключения через relay понадобится приглашение. Подключения по LAN и Tailscale остаются открытыми. Это действие нельзя отменить.",
       relayConfirm: "Требовать приглашения",
       relayConfirming: "Обновление...",
-      staysConnected: "Останутся подключены",
-      disconnects: "Будут отключены",
+      intro: {
+        turnOnSignsIn: "Это устройство войдёт как {{name}}.",
+        turnOnSignsInAndClosesRelay:
+          "Это устройство войдёт как {{name}}. Даже если позже отключить управление доступом, для подключения через relay всё равно потребуется приглашение.",
+        turnOnStaysSignedIn: "Вы останетесь в системе.",
+        turnOnStaysSignedInAndClosesRelay:
+          "Вы останетесь в системе. Даже если позже отключить управление доступом, для подключения через relay всё равно потребуется приглашение.",
+        turnOff: "Все останутся в системе.",
+        relaySignsIn: "Это действие нельзя отменить. Это устройство войдёт как {{name}}.",
+        relayStaysSignedIn: "Это действие нельзя отменить. Вы останетесь в системе.",
+      },
+      staysSignedIn: "Останутся в системе",
+      signedInAs: "Вход выполнен как {{name}}",
+      usesHostPassword: "Использует пароль хоста",
+      inviteVersion:
+        "Чтобы использовать приглашение, устройствам нужен Paseo {{version}} или новее.",
       clientsLoading: "Проверяем, кто подключён...",
       clientsUnavailable:
         "Не удалось проверить, кто подключён. Некоторые подключения могут отключиться.",
@@ -4158,7 +4167,6 @@ export const ru: TranslationResources = {
         defaultValue: "По умолчанию",
         environment: "Переменные окружения",
         none: "Нет",
-        secretRequiredTitle: "Требуется: {{field}}",
         needsField: "Нужно указать: {{field}}",
         removeMessageWithoutFolder:
           "Провайдер и сохранённые ключи будут удалены. Это нельзя отменить.",

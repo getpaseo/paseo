@@ -18,6 +18,7 @@ import { CoreRegistriesProvider } from "@/core-actions/testing";
 import { createPaneFocusContextValue, PaneFocusProvider } from "@/panels/pane-context";
 import { useSessionStore } from "@/stores/session-store";
 import { seedSessionWorkspaces } from "@/test/seed-session";
+import { buildHostAgentDetailRoute } from "@/utils/host-routes";
 import { connectedPluginHosts } from "../client-state/connected-hosts";
 import { agent as agentFixture, workspace as workspaceFixture } from "../client-state/fixtures";
 import { pluginRegistry } from "../registry";
@@ -216,6 +217,37 @@ describe("PluginChatFooterItems", () => {
     expect(pushSpy).toHaveBeenCalledWith(
       "/h/host-a/plugin/plugin-one/surface/details?param.agentId=agent-1",
     );
+  });
+
+  it("passes navigation to footer items", () => {
+    const navigateSpy = vi.spyOn(router, "navigate").mockImplementation(() => undefined);
+    setInstalledPlugins([
+      makePlugin("navigating", "host-a", [
+        {
+          id: "open",
+          Component: function OpenFooter({ navigation }: PluginChatFooterItemProps) {
+            const handlePress = useCallback(
+              () => navigation?.openAgent({ agentId: "agent-2" }),
+              [navigation],
+            );
+            return (
+              <Pressable accessibilityRole="button" onPress={handlePress}>
+                <Text>Open agent</Text>
+              </Pressable>
+            );
+          },
+        },
+      ]),
+    ]);
+
+    const container = mount(
+      <PluginChatFooterItems serverId="host-a" agentId="agent-1" />,
+      makeToast(),
+    );
+    const button = container.querySelector('[role="button"]') as HTMLElement;
+    act(() => button.click());
+
+    expect(navigateSpy).toHaveBeenCalledWith(buildHostAgentDetailRoute("host-a", "agent-2"));
   });
 
   it("isolates a throwing footer item in its own error boundary and resets on agent change", () => {
