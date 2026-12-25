@@ -102,10 +102,12 @@ const styles = StyleSheet.create((theme) => {
     },
     text: {
       color: theme.colors.foregroundMuted,
+      fontFamily: theme.fontFamily.ui,
       fontSize: theme.fontSize.sm,
     },
     textLit: {
       color: theme.colors.foreground,
+      fontFamily: theme.fontFamily.ui,
       fontSize: theme.fontSize.sm,
     },
   };

@@ -38,7 +38,7 @@ import { useMobilePanelGestureRefs } from "@/mobile-panels/provider";
 import { useLeadingRegionLayout } from "@/shell-layout/provider";
 import { useViewportSnapshot } from "@/shell-layout/viewport-context";
 import { builtinSidebarNavIcon } from "@/sidebar-nav";
-import type { Theme } from "@/styles/theme";
+import { uiMediumFontFamily, type Theme } from "@/styles/theme";
 import { inlineUnistylesStyle } from "@/styles/unistyles-inline-style";
 import { buildNewWorkspaceRoute } from "@/utils/host-routes";
 import { hitTestFloatingPill } from "./floating-pill-geometry";
@@ -559,6 +559,7 @@ const styles = StyleSheet.create((theme) => ({
   },
   pillProjectName: {
     color: theme.colors.foreground,
+    fontFamily: uiMediumFontFamily(theme.fontFamily.ui),
     fontSize: theme.fontSize.base,
     lineHeight: 20,
     fontWeight: theme.fontWeight.medium,
