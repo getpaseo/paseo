@@ -4116,8 +4116,13 @@ export const ru: TranslationResources = {
     providers: {
       title: "Провайдеры",
       addProvider: "Добавить провайдера",
+      addKind: {
+        registry: "Из реестра",
+        duplicate: "Дублировать один из ваших провайдеров",
+        duplicateHint:
+          "Тот же CLI с собственным именем и настройками, например для второго аккаунта.",
+      },
       list: {
-        add: "Провайдер",
         updatingTo: "Обновление до {{version}}...",
       },
       detail: {

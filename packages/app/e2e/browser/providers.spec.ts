@@ -70,7 +70,7 @@ import {
   chooseProviderToCopy,
   copySignInCommand,
   createDuplicate,
-  openDuplicateSheet,
+  openDuplicateProvider,
   readConfiguredProvider,
   readHomeFile,
   saveProviderText,
@@ -98,7 +98,11 @@ import {
   findAcpCatalogProvider,
   installAcpCatalogProvider,
   leaveProviderDetail,
+  backToProviderKinds,
+  chooseProviderKind,
+  closeAddProvider,
   openAddProvider,
+  openProviderRegistry,
   openProviderDetail,
   openSettingsHost,
   openSettingsHostSection,
@@ -347,7 +351,7 @@ test.describe("Provider settings, catalog, and removal", () => {
     await openSettings(page);
     await openSettingsHost(page, getServerId());
     await openSettingsHostSection(page, getServerId(), "providers");
-    await openAddProvider(page);
+    await openProviderRegistry(page, "header");
 
     const icons = [
       await expectCatalogArtwork(page, "devin", "Devin CLI"),
@@ -422,7 +426,7 @@ test.describe("Provider settings, catalog, and removal", () => {
       });
 
       await test.step("installs custom provider, checks install guide, and removes in-flight cleanly", async () => {
-        await openAddProvider(page);
+        await openProviderRegistry(page, "header");
         await installAcpCatalogProvider(page, CUSTOM_PROVIDER.name);
         await expectProviderInstalledInSettings(page, CUSTOM_PROVIDER.name);
         await expectProviderSource(client, "custom");
@@ -456,7 +460,7 @@ test.describe("Provider settings, catalog, and removal", () => {
       });
 
       await test.step("says a provider removed elsewhere while its page is open isn't on this host", async () => {
-        await openAddProvider(page);
+        await openProviderRegistry(page, "list");
         await installAcpCatalogProvider(page, CUSTOM_PROVIDER.name);
         await expectProviderInstalledInSettings(page, CUSTOM_PROVIDER.name);
         await openProviderDetail(page, CUSTOM_PROVIDER.name);
@@ -541,7 +545,7 @@ test("duplicates a provider, configures it, renames it and deletes it", async ({
     });
 
     await test.step("duplicates Claude with default settings and lands on it", async () => {
-      await openDuplicateSheet(page);
+      await openDuplicateProvider(page, "header");
       await chooseProviderToCopy(page, "Codex");
       await chooseProviderToCopy(page, "Claude");
       await createDuplicate(page, { name: "Work" });
@@ -687,6 +691,101 @@ test("duplicates a provider, configures it, renames it and deletes it", async ({
   }
 });
 
+test("Add provider asks what to add, from the page header and from under the list", async ({
+  page,
+}) => {
+  const gate = await installDaemonWebSocketGate(page);
+  const client = await connectDaemonClient<ProviderRemovalDaemonClient>({
+    clientIdPrefix: "provider-kinds-e2e",
+  });
+  const registrySearch = page.getByRole("textbox", { name: "Search providers" });
+  const duplicateForm = page.getByTestId("duplicate-provider-form");
+  const duplicateKind = page.getByRole("button", {
+    name: "Duplicate one of your providers",
+    exact: true,
+  });
+  try {
+    await gotoAppShell(page);
+    await openSettings(page);
+    await openSettingsHost(page, getServerId());
+    await openSettingsHostSection(page, getServerId(), "providers");
+
+    await test.step("the page offers one way to add, under one heading", async () => {
+      await expect(page.getByTestId("provider-row-claude")).toBeVisible();
+      await expect(page.getByRole("button", { name: "Duplicate a provider" })).toHaveCount(0);
+      const detail = page.getByTestId("settings-detail-pane");
+      await expect(detail.getByText("Providers", { exact: true })).toHaveCount(1);
+    });
+
+    await test.step("the header button asks for the kind before anything else", async () => {
+      await openAddProvider(page, "header");
+      await expect(duplicateKind).toBeVisible();
+      await expect(
+        page.getByText(
+          "The same CLI with its own name and settings, for example a second account.",
+        ),
+      ).toBeVisible();
+      await expect(registrySearch).toHaveCount(0);
+      await expect(duplicateForm).toHaveCount(0);
+    });
+
+    await test.step("each kind opens its own step, which leads back", async () => {
+      await chooseProviderKind(page, "From the registry");
+      await expect(registrySearch).toBeVisible();
+      await backToProviderKinds(page);
+      await expect(registrySearch).toHaveCount(0);
+      await chooseProviderKind(page, "Duplicate one of your providers");
+      await expect(duplicateForm).toBeVisible();
+      await backToProviderKinds(page);
+      await expect(duplicateForm).toHaveCount(0);
+      await closeAddProvider(page);
+    });
+
+    await test.step("the row under the list asks the same, from the start each time", async () => {
+      await openAddProvider(page, "list");
+      await chooseProviderKind(page, "From the registry");
+      await closeAddProvider(page);
+      await openAddProvider(page, "list");
+      await expect(registrySearch).toHaveCount(0);
+      await closeAddProvider(page);
+    });
+
+    await test.step("an add still running is still running from the other button", async () => {
+      const write = gate.routeClientRequests(
+        (request) => (request.type === "set_daemon_config_request" ? "hold" : null),
+        "Provider not added",
+      );
+      const add = page.getByRole("button", { name: "Add Junie", exact: true });
+      await openProviderRegistry(page, "header");
+      await findAcpCatalogProvider(page, "Junie");
+      await add.click();
+      await write.waitForHeldRequest();
+      await closeAddProvider(page);
+      await openProviderRegistry(page, "list");
+      await findAcpCatalogProvider(page, "Junie");
+      await expect(add).toBeDisabled();
+      await closeAddProvider(page);
+      write.remove();
+      write.release();
+      await expect(page.getByTestId("provider-row-junie")).toBeVisible({ timeout: 60_000 });
+    });
+
+    await test.step("duplicates a provider from the row under the list", async () => {
+      await openDuplicateProvider(page, "list");
+      await createDuplicate(page, { name: "Second" });
+      expect(await readConfiguredProvider("claude-second")).toEqual({
+        extends: "claude",
+        label: "Second",
+      });
+    });
+  } finally {
+    await client
+      .patchDaemonConfig({ removeProviders: ["claude-second", "junie"] })
+      .catch(() => undefined);
+    await client.close().catch(() => undefined);
+  }
+});
+
 test("offers no provider instances on a host without the feature", async ({ page }) => {
   await stripServerFeature(page, { port: getE2EDaemonPort(), feature: "providerInstances" });
   await gotoAppShell(page);
@@ -695,7 +794,11 @@ test("offers no provider instances on a host without the feature", async ({ page
   await openSettingsHostSection(page, getServerId(), "providers");
 
   await expect(page.getByTestId("provider-row-claude")).toBeVisible();
-  await expect(page.getByRole("button", { name: "Duplicate a provider" })).toHaveCount(0);
+  await openAddProvider(page, "header");
+  await expect(
+    page.getByRole("button", { name: "Duplicate one of your providers", exact: true }),
+  ).toHaveCount(0);
+  await closeAddProvider(page);
 
   await openProviderDetail(page, "Claude");
   await expectProviderActions(page, { offers: ["Docs"], withholds: ["Duplicate"] });

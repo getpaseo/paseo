@@ -4063,8 +4063,13 @@ export const es: TranslationResources = {
     providers: {
       title: "Proveedores",
       addProvider: "Agregar proveedor",
+      addKind: {
+        registry: "Desde el registro",
+        duplicate: "Duplicar uno de tus proveedores",
+        duplicateHint:
+          "La misma CLI con su propio nombre y ajustes, por ejemplo para una segunda cuenta.",
+      },
       list: {
-        add: "Proveedor",
         updatingTo: "Actualizando a {{version}}...",
       },
       detail: {

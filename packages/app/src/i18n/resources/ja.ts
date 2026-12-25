@@ -4027,8 +4027,12 @@ export const ja: TranslationResources = {
     providers: {
       title: "プロバイダー",
       addProvider: "プロバイダーを追加",
+      addKind: {
+        registry: "レジストリから",
+        duplicate: "自分のプロバイダーを複製",
+        duplicateHint: "同じ CLI に別の名前と設定を付けます。たとえば 2 つ目のアカウント用です。",
+      },
       list: {
-        add: "プロバイダー",
         updatingTo: "{{version}} に更新中...",
       },
       detail: {

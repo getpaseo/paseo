@@ -4044,8 +4044,13 @@ export const ptBR: TranslationResources = {
     providers: {
       title: "Provedores",
       addProvider: "Adicionar provedor",
+      addKind: {
+        registry: "Do registro",
+        duplicate: "Duplicar um dos seus provedores",
+        duplicateHint:
+          "A mesma CLI com nome e configurações próprios, por exemplo para uma segunda conta.",
+      },
       list: {
-        add: "Provedor",
         updatingTo: "Atualizando para {{version}}...",
       },
       detail: {

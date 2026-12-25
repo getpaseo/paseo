@@ -3992,8 +3992,12 @@ export const zhCN: TranslationResources = {
     providers: {
       title: "提供商",
       addProvider: "添加提供商",
+      addKind: {
+        registry: "从注册表添加",
+        duplicate: "复制你的一个提供商",
+        duplicateHint: "同一个 CLI，使用自己的名称和设置，例如第二个账号。",
+      },
       list: {
-        add: "提供商",
         updatingTo: "正在更新到 {{version}}...",
       },
       detail: {

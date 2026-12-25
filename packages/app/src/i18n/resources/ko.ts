@@ -4068,8 +4068,12 @@ export const ko: TranslationResources = {
     providers: {
       title: "프로바이더",
       addProvider: "프로바이더 추가",
+      addKind: {
+        registry: "레지스트리에서",
+        duplicate: "내 프로바이더 복제",
+        duplicateHint: "같은 CLI에 별도의 이름과 설정을 지정합니다. 예: 두 번째 계정.",
+      },
       list: {
-        add: "프로바이더",
         updatingTo: "{{version}}(으)로 업데이트 중...",
       },
       detail: {

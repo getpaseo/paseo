@@ -5,8 +5,9 @@ import { chooseProviderAction } from "../support/helpers/provider-header";
 import {
   gotoProviderPage,
   leaveProviderDetail,
-  openAddProvider,
+  closeAddProvider,
   openProviderDetail,
+  openProviderRegistry,
 } from "../support/helpers/settings";
 import {
   PAGES_WINDOW,
@@ -106,13 +107,19 @@ test.describe("a provider opened from the Providers list", () => {
     });
 
     await test.step("a sheet the list opened keeps its input too", async () => {
-      await openAddProvider(page);
+      await openProviderRegistry(page, "header");
       const search = page.getByRole("textbox", { name: "Search providers" });
       await search.fill("gro");
       await page.setViewportSize(PAGES_WINDOW);
       await expect(search).toHaveValue("gro");
       await page.setViewportSize(SPLIT_WINDOW);
       await expect(search).toHaveValue("gro");
+      await closeAddProvider(page);
+    });
+
+    await test.step("the row under the list opens it beside an open provider", async () => {
+      await openProviderRegistry(page, "list");
+      await closeAddProvider(page);
     });
   });
 

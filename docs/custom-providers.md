@@ -322,7 +322,7 @@ Each entry that extends a provider is a **provider instance**, with its own row,
 
 ### In Settings
 
-Open a host's **Providers** page and choose **Duplicate a provider**, or **Duplicate** on a provider's page. Pick the provider and name it. The host has to support provider instances; on an older one these controls are hidden.
+Open a host's **Providers** page, choose **Add provider**, then **Duplicate one of your providers**, or choose **Duplicate** on a provider's page. Pick the provider and name it. The host has to support provider instances; on an older one you cannot duplicate.
 
 The instance's page has:
 
