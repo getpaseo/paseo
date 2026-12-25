@@ -473,6 +473,25 @@ describe("removing the password", () => {
     });
   });
 
+  test("keeps a password change from tying the Owner connection to the key's other account", async () => {
+    const host = await hosts.start("everywhere", "config.json");
+    const key = createDeviceKey();
+    const sessions = {
+      owner: await host.connect("direct", passwordAlone(key)),
+      invitee: await host.connect("direct", { key, invite: host.seed.invitations.direct }),
+    };
+    await setPassword(sessions.owner, { password: NEW_PASSWORD, currentPassword: PASSWORD });
+    const operator = await host.operator();
+
+    for (const id of await savedSignInsOf(operator, key)) {
+      await operator.revokeAccessCredential(id);
+    }
+
+    await expect
+      .poll(() => statuses(sessions), { timeout: 10_000 })
+      .toEqual({ owner: OPEN, invitee: "closed 4401 Credential revoked" });
+  });
+
   test.each([
     {
       change: "turning access control on",
@@ -583,17 +602,56 @@ describe("removing the password", () => {
       }
     }
 
-    return { caller, removeSavedSignIn };
+    return { host, operator, key, caller, removeSavedSignIn };
   }
+
+  const REVOKED = "closed 4401 Credential revoked";
 
   test("disconnects the device whose new sign-in is removed while the removal is being saved", async () => {
     let whileSaving = async () => {};
-    const { caller, removeSavedSignIn } = await hostSavingPasswordWith(() => whileSaving());
+    const { host, key, caller, removeSavedSignIn } = await hostSavingPasswordWith(() =>
+      whileSaving(),
+    );
+    const sessions = {
+      caller,
+      "same device, relay": await host.connect("relay", {
+        password: PASSWORD,
+        key,
+        keepsHostPassword: true,
+      }),
+    };
+    expect(await statuses(sessions)).toEqual({ caller: OPEN, "same device, relay": OPEN });
     whileSaving = removeSavedSignIn;
 
     await Promise.allSettled([remove(caller)]);
 
-    expect(await caller.status()).toBe("closed 4401 Credential revoked");
+    await expect
+      .poll(() => statuses(sessions), { timeout: 10_000 })
+      .toEqual({ caller: REVOKED, "same device, relay": REVOKED });
+  });
+
+  test("disconnects a device whose earlier sign-in is removed while a password change is being saved", async () => {
+    let whileSaving = async () => {};
+    const { host, operator, key, caller, removeSavedSignIn } = await hostSavingPasswordWith(() =>
+      whileSaving(),
+    );
+    const { token } = await operator.createAccessInvitation({
+      targetKind: "existing_account",
+      targetAccountId: "owner",
+    });
+    const sessions = {
+      caller,
+      "same device, relay": await host.connect("relay", { key, invite: token }),
+    };
+    whileSaving = removeSavedSignIn;
+
+    await Promise.allSettled([
+      setPassword(caller, { password: NEW_PASSWORD, currentPassword: PASSWORD }),
+    ]);
+
+    await expect
+      .poll(() => statuses(sessions), { timeout: 10_000 })
+      .toEqual({ caller: REVOKED, "same device, relay": REVOKED });
   });
 
   test("disconnects the device whose sign-in is removed after a removal that failed to save", async () => {

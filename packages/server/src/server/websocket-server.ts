@@ -3993,6 +3993,8 @@ export class VoiceAssistantWebSocketServer {
       { kind: "password", action: input.password ? "set" : "clear" },
       connection,
     );
+    // Bound before anything is written, so removing the sign-in meanwhile ends every connection.
+    this.extendSignInAcrossDevice(connection);
     let enrolledCredentialId: string | null = null;
     const result = await this.passwordStore.setPassword({
       password: input.password,
@@ -4010,9 +4012,10 @@ export class VoiceAssistantWebSocketServer {
         if (!removal || removal.kind === "locked_out") return false;
         if (removal.kind === "signed_in") {
           // Bound before the write is awaited, so removing the sign-in meanwhile, or after a
-          // failed write, still ends this session.
+          // failed write, still ends the device's sessions.
           const credential = { id: removal.credentialId };
           this.adoptEnrolledCredential(connection, credential);
+          this.extendSignInAcrossDevice(connection);
           if (removal.stored) enrolledCredentialId = credential.id;
         }
         return true;
@@ -4025,7 +4028,6 @@ export class VoiceAssistantWebSocketServer {
         enrolledCredentialId: null,
       };
     }
-    this.extendSignInAcrossDevice(connection);
     const eviction = this.evictSessionsAfterPasswordChange({
       actor: this.accessCallerOf(connection),
       closeReason: CLOSE_REASON_AFTER_PASSWORD_CHANGE[result.action],
@@ -4053,12 +4055,14 @@ export class VoiceAssistantWebSocketServer {
     this.rekeyReconnectableSession(connection);
   }
 
-  // A device keeps every connection through a change it makes. Where any of them stands on a saved
-  // sign-in they all do, so removing that sign-in ends them all.
+  // A device keeps every connection through a change it makes. Where one of them stands on a saved
+  // sign-in, the others for that account do too, so removing the sign-in ends them all.
   private extendSignInAcrossDevice(connection: SessionConnection): void {
     const deviceSessionIds = this.sessionIdsOfDevice(this.accessCallerOf(connection));
-    const connections = this.snapshotSessionConnections().filter((candidate) =>
-      deviceSessionIds.has(candidate.session.getSessionId()),
+    const connections = this.snapshotSessionConnections().filter(
+      (candidate) =>
+        candidate.accountId === connection.accountId &&
+        deviceSessionIds.has(candidate.session.getSessionId()),
     );
     const credentialId = connections.find((candidate) => candidate.credentialId)?.credentialId;
     if (!credentialId) {
