@@ -175,6 +175,31 @@ async function startCountingDaemon(
   return { daemon, counted, url: `ws://127.0.0.1:${daemon.port}/ws` };
 }
 
+/** Ends every session that is not on the local socket, as another Owner can. */
+async function endRemoteSessions(daemon: TestPaseoDaemon): Promise<void> {
+  const owner = new DaemonClient({
+    url: `ws://127.0.0.1:${daemon.port}/ws`,
+    socketPath: daemon.ownerEndpoint,
+    clientId: "owner-on-the-host",
+  });
+  await owner.connect();
+  const { sessions } = await owner.listConnectedClients({ includeInternal: true });
+  for (const session of sessions) {
+    if (session.transport !== "local_ipc") {
+      await owner.evictAccessSessions({ sessionId: session.sessionId });
+    }
+  }
+  await owner.close();
+}
+
+/** Password changes take turns, so this one settles once the host is done with any before it. */
+async function passwordChangesSettled(passwordStore: DaemonPasswordStore): Promise<void> {
+  // A remote caller without the current password changes nothing.
+  await Promise.allSettled([
+    passwordStore.setPassword({ password: null, isLocalCredential: false }),
+  ]);
+}
+
 /** Upgrades with `password`, sends `frames` at once, and reports how the daemon answered. */
 async function upgradeWith(url: string, password: string, frames: Record<string, unknown>[]) {
   const ws = new WebSocket(url, { headers: { Authorization: `Bearer ${password}` } });
@@ -678,6 +703,42 @@ describe("live daemon password management and session eviction", () => {
     },
     20_000,
   );
+
+  test("a device whose session is ended while its password is being set can connect again", async () => {
+    let whileHashing = async () => {};
+    const passwordStore = new DaemonPasswordStore({
+      hashPassword: async (password) => {
+        await whileHashing();
+        return hashDaemonPassword(password);
+      },
+    });
+    const daemon = await createTestPaseoDaemon({
+      relayEnabled: false,
+      lazyTerminalWorker: true,
+      auth: {
+        passwordStore,
+        getPasswordHash: () => passwordStore.getPasswordHash(),
+        verifyPassword: (candidate) => passwordStore.verify(candidate),
+      },
+    });
+    daemons.push(daemon);
+    const url = `ws://127.0.0.1:${daemon.port}/ws`;
+    const deviceKeyStore = createMemoryDeviceKeyStore();
+    const device = new DaemonClient({
+      url,
+      clientId: "phone",
+      deviceKeyStore,
+      reconnect: { enabled: false },
+    });
+    await device.connect();
+    whileHashing = () => endRemoteSessions(daemon);
+
+    await Promise.allSettled([device.setDaemonPassword({ password: "shared-password" })]);
+    await passwordChangesSettled(passwordStore);
+    await device.close();
+
+    expect(await connectWithKeyAlone(url, deviceKeyStore)).toBe("connected");
+  });
 
   test("closes a throttled WebSocket hello with 1013 instead of Incorrect password", async () => {
     let releaseFirst!: () => void;
