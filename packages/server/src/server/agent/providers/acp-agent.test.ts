@@ -1573,6 +1573,17 @@ describe("ACPAgentSession Zed parity", () => {
     ]);
   });
 
+  test("rejects a switch when the provider keeps the previous model", async () => {
+    const session = createSession();
+    const { internals } = prepareConfiguredOverrideSession(session, {
+      currentModel: "sonnet",
+      configOptions: [selectConfigOption("model", ["sonnet", "opus"], "sonnet")],
+    });
+
+    await expect(session.setModel("opus")).rejects.toThrow(/opus.*sonnet/);
+    expect(internals.currentModel).toBe("sonnet");
+  });
+
   test("uses canonical model returned by setSessionConfigOption response", async () => {
     const session = createSession();
     const internals = asInternals<ACPModelSelectionInternals>(session);
