@@ -4068,6 +4068,18 @@ export const es: TranslationResources = {
         duplicate: "Duplicar uno de tus proveedores",
         duplicateHint:
           "La misma CLI con su propio nombre y ajustes, por ejemplo para una segunda cuenta.",
+        customCommand: "Comando personalizado",
+        customCommandHint: "Cualquier agente que hable ACP",
+      },
+      customCommand: {
+        namePlaceholder: "Mi agente",
+        commandHint: "Inicia un agente que habla ACP",
+        problems: {
+          unclosedQuote: "Cierra la comilla",
+          emptyArgument: "Quita las comillas vacías",
+          homePath: "Usa la ruta completa. ~ no se expande",
+          assignment: "Empieza por el programa, no por NOMBRE=valor",
+        },
       },
       list: {
         updatingTo: "Actualizando a {{version}}...",

@@ -4054,6 +4054,18 @@ export const ar: TranslationResources = {
         registry: "من السجل",
         duplicate: "تكرار أحد مزوّديك",
         duplicateHint: "واجهة سطر الأوامر نفسها باسم وإعدادات خاصة بها، مثلًا لحساب ثانٍ.",
+        customCommand: "أمر مخصص",
+        customCommandHint: "أي وكيل يدعم ACP",
+      },
+      customCommand: {
+        namePlaceholder: "وكيلي",
+        commandHint: "يشغّل وكيلاً يدعم ACP",
+        problems: {
+          unclosedQuote: "أغلق علامة الاقتباس",
+          emptyArgument: "أزل علامتي الاقتباس الفارغتين",
+          homePath: "استخدم المسار الكامل. لا يتم توسيع ~",
+          assignment: "ابدأ بالبرنامج، وليس NAME=value",
+        },
       },
       list: {
         updatingTo: "جارٍ التحديث إلى {{version}}...",

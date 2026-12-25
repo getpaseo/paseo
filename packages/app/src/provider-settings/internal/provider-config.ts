@@ -22,6 +22,8 @@ import { selectHostFeature, useHostFeature } from "@/runtime/host-features";
 import { useHostRuntimeClient } from "@/runtime/host-runtime";
 import { useSessionStore } from "@/stores/session-store";
 import { confirmDialog } from "@/utils/confirm-dialog";
+import { createCustomCommandId, newCustomCommandConfig } from "./custom-command";
+import type { AddCustomCommand } from "./custom-command-form-model";
 import type { AddInstance } from "./instance-form-model";
 import { createInstanceId, newInstanceConfig, readRemovalMessage } from "./instance";
 import { createProviderSettingsWriter, type ProviderSettingsWriter } from "./instance-settings";
@@ -53,6 +55,8 @@ export interface ProviderConfigActions {
   addFromCatalog: (entry: AcpProviderCatalogItem) => Promise<string | null>;
   /** Adds another instance of a registered provider under an ID no provider holds. */
   addInstance: AddInstance;
+  /** Adds a provider that launches a typed command, under an ID no provider holds. */
+  addCustomCommand: AddCustomCommand;
 }
 
 /**
@@ -212,6 +216,16 @@ export function useProviderConfigActions(serverId: string): ProviderConfigAction
     [add, patchConfig, readHeld],
   );
 
+  const addCustomCommand = useCallback<AddCustomCommand>(
+    (provider) =>
+      add(null, async () => {
+        const providerId = createCustomCommandId(provider.name, await readHeld());
+        await patchConfig({ providers: { [providerId]: newCustomCommandConfig(provider) } });
+        return providerId;
+      }),
+    [add, patchConfig, readHeld],
+  );
+
   return {
     isToggling,
     setEnabled,
@@ -221,6 +235,7 @@ export function useProviderConfigActions(serverId: string): ProviderConfigAction
     addingProviderId: adding?.catalogId ?? null,
     addFromCatalog,
     addInstance,
+    addCustomCommand,
   };
 }
 

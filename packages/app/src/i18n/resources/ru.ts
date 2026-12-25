@@ -4121,6 +4121,18 @@ export const ru: TranslationResources = {
         duplicate: "Дублировать один из ваших провайдеров",
         duplicateHint:
           "Тот же CLI с собственным именем и настройками, например для второго аккаунта.",
+        customCommand: "Своя команда",
+        customCommandHint: "Любой агент с поддержкой ACP",
+      },
+      customCommand: {
+        namePlaceholder: "Мой агент",
+        commandHint: "Запускает агента с поддержкой ACP",
+        problems: {
+          unclosedQuote: "Закройте кавычку",
+          emptyArgument: "Уберите пустые кавычки",
+          homePath: "Укажите полный путь. ~ не раскрывается",
+          assignment: "Начните с программы, а не с ИМЯ=значение",
+        },
       },
       list: {
         updatingTo: "Обновление до {{version}}...",

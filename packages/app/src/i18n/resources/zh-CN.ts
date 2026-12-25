@@ -3996,6 +3996,18 @@ export const zhCN: TranslationResources = {
         registry: "从注册表添加",
         duplicate: "复制你的一个提供商",
         duplicateHint: "同一个 CLI，使用自己的名称和设置，例如第二个账号。",
+        customCommand: "自定义命令",
+        customCommandHint: "任何支持 ACP 的智能体",
+      },
+      customCommand: {
+        namePlaceholder: "我的智能体",
+        commandHint: "启动一个支持 ACP 的智能体",
+        problems: {
+          unclosedQuote: "请补全引号",
+          emptyArgument: "请删除空引号",
+          homePath: "请使用完整路径，~ 不会展开",
+          assignment: "请以程序开头，而不是 NAME=value",
+        },
       },
       list: {
         updatingTo: "正在更新到 {{version}}...",

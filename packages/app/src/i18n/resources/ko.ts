@@ -4072,6 +4072,18 @@ export const ko: TranslationResources = {
         registry: "레지스트리에서",
         duplicate: "내 프로바이더 복제",
         duplicateHint: "같은 CLI에 별도의 이름과 설정을 지정합니다. 예: 두 번째 계정.",
+        customCommand: "사용자 지정 명령",
+        customCommandHint: "ACP를 지원하는 모든 에이전트",
+      },
+      customCommand: {
+        namePlaceholder: "내 에이전트",
+        commandHint: "ACP를 지원하는 에이전트를 시작합니다",
+        problems: {
+          unclosedQuote: "따옴표를 닫으세요",
+          emptyArgument: "빈 따옴표를 삭제하세요",
+          homePath: "전체 경로를 사용하세요. ~는 확장되지 않습니다",
+          assignment: "NAME=value가 아닌 프로그램으로 시작하세요",
+        },
       },
       list: {
         updatingTo: "{{version}}(으)로 업데이트 중...",

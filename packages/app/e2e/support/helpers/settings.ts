@@ -648,7 +648,10 @@ export async function expectHostProvidersCard(page: Page, serverId: string): Pro
 /** Where Add provider is pressed: the page's header, or the row under the list. Setup has only the row. */
 export type AddProviderEntry = "header" | "list";
 
-export type ProviderKind = "From the registry" | "Duplicate one of your providers";
+export type ProviderKind =
+  | "From the registry"
+  | "Duplicate one of your providers"
+  | "Custom command";
 
 const ADD_PROVIDER_ENTRY_TEST_ID: Record<AddProviderEntry, string> = {
   header: "provider-list-add",
