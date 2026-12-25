@@ -9,7 +9,7 @@ import {
 } from "react";
 import { activateKeepAwakeAsync, deactivateKeepAwake } from "expo-keep-awake";
 import { useSessionStore } from "@/stores/session-store";
-import { createAudioEngine } from "@/audio";
+import { createAudioEngine, setSharedPlaybackEngine } from "@/audio";
 import type { AudioEngine } from "@/audio";
 import { pluginAudioOutput } from "@/plugins/audio-output";
 import {
@@ -155,6 +155,7 @@ export function VoiceProvider({ children }: VoiceProviderProps) {
   const runtime = runtimeRef.current!;
 
   useEffect(() => pluginAudioOutput.attach(engine), [engine]);
+  useEffect(() => setSharedPlaybackEngine(engine), [engine]);
 
   useEffect(() => {
     return () => {

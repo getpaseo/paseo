@@ -770,6 +770,9 @@ export function createVoiceRuntime(deps: VoiceRuntimeDeps): VoiceRuntime {
         await deps.engine.initialize();
         await session.adapter.setVoiceMode(true, agentId);
         enabledCurrentVoiceMode = true;
+        // Capture records what the device plays, so stop playback that started before voice mode.
+        deps.engine.stop();
+        deps.engine.clearQueue();
         await deps.engine.startCapture();
         if (state.generation !== generation) {
           return;
