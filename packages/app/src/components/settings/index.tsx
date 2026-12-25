@@ -426,6 +426,8 @@ const styles = StyleSheet.create((theme) => ({
   pairedSelectAlone: { flexGrow: 1 },
   errorBelow: {
     flexBasis: "100%",
+    // Without it the line is as wide as the longest word, and a URL or token leaves the card.
+    minWidth: 0,
     color: theme.colors.statusDanger,
     fontSize: theme.fontSize.sm,
     // Pulls the sentence back up toward the control the row's wrap gap pushed it from.

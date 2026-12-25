@@ -166,11 +166,15 @@ function SelectSetting({
 }) {
   const { t } = useTranslation();
   const { error, write } = useValueWrite(field.key, writer);
-  const [besideError, setBesideError] = useState<{ key: string; message: string } | null>(null);
-  const reportBeside = useCallback((key: string, message: string | null) => {
-    setBesideError(message === null ? null : { key, message });
-  }, []);
   const attached = beside?.field;
+  // One stay of a field on this line. A field that leaves and comes back starts a new one, so an
+  // error reported during an earlier stay is not shown again.
+  const stay = useMemo(() => ({ key: attached?.key }), [attached?.key]);
+  const [besideError, setBesideError] = useState<{ stay: object; message: string } | null>(null);
+  const reportBeside = useCallback(
+    (message: string | null) => setBesideError(message === null ? null : { stay, message }),
+    [stay],
+  );
   const attachedValue = beside?.value;
   const attachedStored = beside?.secretStored === true;
   const input = useMemo(
@@ -189,7 +193,7 @@ function SelectSetting({
   );
   const selected = typeof value === "string" ? value : undefined;
   const hint = field.options.find((option) => option.value === selected)?.description;
-  const fieldError = besideError?.key === attached?.key ? besideError?.message : null;
+  const fieldError = besideError?.stay === stay ? besideError.message : null;
   return (
     <SettingsSelect
       label={field.label}
@@ -234,11 +238,9 @@ function TextSetting(state: TextSettingState) {
 function TextBeside({
   onError,
   ...state
-}: TextSettingState & { onError: (key: string, message: string | null) => void }) {
+}: TextSettingState & { onError: (message: string | null) => void }) {
   const text = useTextSetting(state);
-  const { key } = state.field;
-  const report = useCallback((message: string | null) => onError(key, message), [key, onError]);
-  return <DraftTextControls {...text} onError={report} />;
+  return <DraftTextControls {...text} onError={onError} />;
 }
 
 /** How one text or secret field is read and saved, wherever it is drawn. */
