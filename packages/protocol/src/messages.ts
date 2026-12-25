@@ -9749,6 +9749,7 @@ export const WSHelloMessageSchema = z.object({
       [CLIENT_CAPS.helloRejection]: z.boolean().optional(),
       [CLIENT_CAPS.evolvableHelloRejection]: z.boolean().optional(),
       [CLIENT_CAPS.deviceAuth]: z.boolean().optional(),
+      [CLIENT_CAPS.keepsHostPassword]: z.boolean().optional(),
       pushNotifications: z.boolean().optional(),
       [CLIENT_CAPS.explicitEventSubscriptions]: z.boolean().optional(),
       [CLIENT_CAPS.allProviders]: z.boolean().optional(),

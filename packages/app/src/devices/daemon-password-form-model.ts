@@ -1,6 +1,5 @@
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { isLoopbackEndpoint } from "@/hosts/connection-display";
-import { keepsSavedPassword } from "@/hosts/saved-password";
 import type { HostConnection } from "@/types/host-connection";
 
 export const DAEMON_PASSWORD_MIN_CHARS = 8;
@@ -102,11 +101,6 @@ export async function changeDaemonPassword(input: {
 
   // Saving reconnects the host and retires `client`, so it comes last.
   const serverInfo = client.getLastServerInfoMessage();
-  if (!keepsSavedPassword(serverInfo)) {
-    // A copy saved by an earlier build is stale now, and another connection would still send it.
-    await saveHostPassword("");
-    return result;
-  }
   const sync = shouldSyncHostProfilePassword({
     localCredentialAuth: serverInfo?.localCredentialAuth === true,
     connections,

@@ -181,7 +181,7 @@ describe("daemon password form model", () => {
   });
 
   /** What the sheet's submit saves on this device, over a relay connection. */
-  async function savedByChange(input: { daemonAccounts: boolean; password: string | null }) {
+  async function savedByChange(input: { password: string | null }) {
     const saved: string[] = [];
     await changeDaemonPassword({
       client: {
@@ -195,7 +195,7 @@ describe("daemon password form model", () => {
           serverId: "srv_password",
           hostname: "test",
           version: "0.9.0",
-          features: input.daemonAccounts ? { daemonAccounts: true } : {},
+          features: { daemonAccounts: true },
         }),
       },
       payload: { password: input.password },
@@ -214,19 +214,11 @@ describe("daemon password form model", () => {
     return saved;
   }
 
-  test.each([
-    ["changing", "new-password"],
-    ["removing", null],
-  ])(
-    "%s the password of a host with accounts drops any copy saved on this device",
-    async (_name, password) => {
-      expect(await savedByChange({ daemonAccounts: true, password })).toEqual([""]);
-    },
-  );
+  test("changing the password saves the new one on this device", async () => {
+    expect(await savedByChange({ password: "new-password" })).toEqual(["new-password"]);
+  });
 
-  test("changing the password of a host from before accounts saves the new one", async () => {
-    expect(await savedByChange({ daemonAccounts: false, password: "new-password" })).toEqual([
-      "new-password",
-    ]);
+  test("removing the password clears the copy saved on this device", async () => {
+    expect(await savedByChange({ password: null })).toEqual([""]);
   });
 });
