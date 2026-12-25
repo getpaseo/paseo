@@ -904,7 +904,8 @@ function MenuSheetCanvasBody({
             <MenuSheetHeader title={headerTitle} onBack={onHeaderBack} trailing={headerTrailing} />
           </View>
         ) : null}
-        {/* Clips or not depending on what the plugin mounts inside it, so it stays a native view. */}
+        {/* The style changes when a plugin mounts a scroller. Unless the native view stays, that moves
+        a focused field to another parent, and the field loses its focus. */}
         <View
           ref={bodyRef}
           collapsable={false}

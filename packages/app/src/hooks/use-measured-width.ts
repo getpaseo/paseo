@@ -63,8 +63,8 @@ function createMeasuredWidth(initialWidth: number | null) {
 /**
  * Measures the view in `ref`. What a reader renders is right for the width on the first frame: each
  * commit is measured before it is painted, and a changed selection renders again within that same
- * frame. So draw the unmeasured state as if it fitted, and do not hide it; a view that hides itself
- * until it is measured is one Android has to create and take away again (docs/android.md).
+ * frame. So draw the unmeasured state as if it fitted, and do not hide it: the wrong frame is never
+ * painted.
  *
  * The measured width must not depend on what the readers render, or measuring never settles.
  *

@@ -638,10 +638,6 @@ it("keeps its top below the status bar when it portals out of a wide layout surf
   );
 });
 
-/**
- * React keeps one view for the row while a search goes from loading to its outcome. On Android a
- * testID that comes and goes on it creates and deletes the native view behind it, which can crash.
- */
 it("names the status row in every status", async () => {
   const statuses: AutocompleteStatus[] = [
     { kind: "loading", message: "Searching" },

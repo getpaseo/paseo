@@ -273,29 +273,31 @@ Remove the plugin and its `app.config.js` entry when React Native ships the fix
 Paseo upgrades to it. The same flag does not cover the touch-deferred delete variant
 (react-native#60660).
 
-### Views that come and go
+### Plain views are never queued
 
-React Native draws a plain `View` straight into its parent unless a prop needs a real Android view:
-a background, a border, clipping, an opacity, a `testID`, `pointerEvents="none"` and others. With
-preallocation on, a view crashes the app when it does all three of these:
+`src/view-preallocation` keeps plain `View`s out of the preallocation queue, so turning preallocation
+back on cannot bring that crash back through them. A plain view is the only component React Native
+gives an Android view in some states and not in others. React Native queues a view when it is
+created with a reason to have an Android view, and never when it is cloned. The module wraps the
+renderer's `createNode` to create a plain view without props and clone it with them. A plain view may
+gain and lose its Android view at any time; it does not need `collapsable={false}` to be safe.
+It does need it when a text field inside has to keep focus: losing or gaining the Android view moves
+the field to another parent, which blurs it.
 
-1. Its first render has such a prop.
-2. A commit in the next few frames takes the last of them away.
-3. A later commit gives one back.
+The module has to load before React Native's renderer, so `packages/app/index.ts` imports it first.
+The app throws at startup when the renderer does not take the wrapped function. `plain-views.test.ts`
+reads React Native's own source and fails when an upgrade changes what the module relies on.
 
-Decide on the first render instead:
+Three things get past it. None is in use:
 
-- **Fitting content to a width.** Read the width with `useMeasuredWidth`
-  (`src/hooks/use-measured-width.ts`). It measures in a layout effect, and React Native mounts the
-  first render and the corrected one together, so there is no wrong frame to hide. Do not start at
-  `opacity: 0` and wait for `onLayout`.
-- **A view that has to change this way.** Give it `collapsable={false}` in the component that makes
-  the change, with a comment naming what changes. A `testID` that is always present does the same.
+- View transitions, which create nodes from C++.
+- The React Native flags `useTraitHiddenOnAndroid` and `enableViewCulling`, which take Android views
+  away from every component. Both are off.
+- `display: "contents"` switched on or off on a component that is not a plain `View`, such as a `Text`
+  or an image. The tests cover the app and its React Native libraries, not plugins.
 
-`src/native-view-watch` checks this in Android development builds, with preallocation on or off. It
-logs an error naming the components that wrote the view when a view completes step 2 within a second.
-It only sees screens you open. Its list of props comes from React Native 0.86, so compare it with
-`ViewShadowNode::initialize` and `HostPlatformViewTraitsInitializer.h` when you upgrade.
+Delete `src/view-preallocation`, its import and the plugin when Paseo upgrades to a React Native with
+[react-native#60019](https://github.com/facebook/react-native/pull/60019).
 
 ## F-Droid / source-only Android builds
 
