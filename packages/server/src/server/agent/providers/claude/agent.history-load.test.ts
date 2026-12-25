@@ -1225,6 +1225,76 @@ describe("ClaudeAgentSession persisted history load", () => {
     },
   );
 
+  test("indexes parent, inline sidechains, false positives, malformed lines, and chunk-seam sidechains accurately", async () => {
+    const file = transcriptPath();
+    mkdirSync(path.dirname(file), { recursive: true });
+
+    const parentPlain = { type: "user", message: { content: "plain" } };
+    const parentFalse = {
+      type: "assistant",
+      isSidechain: false,
+      message: { content: 'mentions {"isSidechain":true,"agentId":"fake"} in text' },
+    };
+    const parentNested = {
+      type: "assistant",
+      nested: { isSidechain: true, agentId: "nested" },
+      message: { content: "nested-only" },
+    };
+    const inlineSidechainWhitespace = {
+      type: "assistant",
+      isSidechain: true,
+      agentId: "inline-a",
+      message: { content: "sc-ws" },
+    };
+    // Craft a line whose `"isSidechain":true` key straddles the 1 MiB chunk boundary.
+    const prefixLines = [
+      "",
+      "   ",
+      "{malformed",
+      "null",
+      "[1,2,3]",
+      "42",
+      JSON.stringify(parentPlain),
+      JSON.stringify(parentFalse),
+      JSON.stringify(parentNested),
+      '{ "type": "assistant", "isSidechain" : \t true , "agentId": "inline-a", "message": { "content": "sc-ws" } }',
+      JSON.stringify({ type: "assistant", isSidechain: true, message: { content: "orphan" } }),
+      '{"isSidechain":true,"agentId":"broken", truncated',
+    ];
+    const prefixText = prefixLines.join("\n") + "\n";
+    const prefixBytes = Buffer.byteLength(prefixText);
+    const seamStart = `{"type":"assistant","pad":"`;
+    const padLen = 1024 * 1024 - prefixBytes - Buffer.byteLength(seamStart) - 6;
+    const seamSidechain = {
+      type: "assistant",
+      pad: "p".repeat(padLen),
+      isSidechain: true,
+      agentId: "inline-a",
+      message: { content: "seam-sc" },
+    };
+    const parentEof = { type: "assistant", isSidechain: false, message: { content: "eof" } };
+
+    writeFileSync(
+      file,
+      prefixText + JSON.stringify(seamSidechain) + "\n" + JSON.stringify(parentEof),
+    );
+
+    await withClaudeReplayHistory(file, async (history) => {
+      expect(await Array.fromAsync(history.parentEntries)).toEqual([
+        parentPlain,
+        parentFalse,
+        parentNested,
+        parentEof,
+      ]);
+      expect(history.subagents).toHaveLength(1);
+      expect(history.subagents[0]!.agentId).toBe("inline-a");
+      expect(await Array.fromAsync(history.subagents[0]!.entries)).toEqual([
+        inlineSidechainWhitespace,
+        seamSidechain,
+      ]);
+    });
+  });
+
   // chmod does not remove read access on Windows, or for root.
   test.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
     "rejects and logs a warning with the error when Claude's project folders cannot be listed",
