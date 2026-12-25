@@ -13,6 +13,7 @@ import { getHostRuntimeStore } from "@/runtime/host-runtime";
 import { useSessionStore } from "@/stores/session-store";
 import { AppearanceProvider, useContributedThemes } from "./provider";
 import { useThemeOptions } from "./theme-options";
+import { catalogFixture } from "@/plugins/catalog-fixture";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -62,12 +63,11 @@ function installThemePlugin(serverId: string, contribution: PluginThemeContribut
   pluginRegistry.installCatalog(
     serverId,
     [
-      {
-        clientBundleHash: "fixture-hash",
+      catalogFixture({
         id: "catppuccin",
         requirements: { paseo: `>=${appPackage.version}` },
         clientBundle: themeBundle(contribution),
-      },
+      }),
     ],
     { client, audio: { play: async () => 0 } },
   );

@@ -44,6 +44,7 @@ import { useSidebarViewStore } from "@/stores/sidebar-view-store";
 import { seedSessionWorkspaces } from "@/test/seed-session";
 import { useUsageSummaryLines } from "@/usage/summary-lines";
 import { WindowChromeProvider } from "@/utils/desktop-window";
+import { catalogFixture } from "@/plugins/catalog-fixture";
 
 class FakeMediaQueryList {
   private readonly listeners = new Set<() => void>();
@@ -233,8 +234,7 @@ async function installUsageHost(options: {
     pluginRegistry.installCatalog(
       USAGE_HOST_ID,
       [
-        {
-          clientBundleHash: "fixture-hash",
+        catalogFixture({
           id: "usage-test-plugin",
           requirements: { paseo: ">=0.8.0" },
           clientBundle: `(function(require) {
@@ -251,7 +251,7 @@ async function installUsageHost(options: {
               return function() {};
             }};
           })`,
-        },
+        }),
       ],
       { client, audio: { play: async () => 0 } },
     );
@@ -385,8 +385,7 @@ async function installPluginSidebarView() {
   pluginRegistry.installCatalog(
     PLUGIN_HOST_ID,
     [
-      {
-        clientBundleHash: "fixture-hash",
+      catalogFixture({
         id: PLUGIN_ID,
         requirements: { paseo: ">=0.8.0" },
         clientBundle: `(function(require) {
@@ -470,7 +469,7 @@ async function installPluginSidebarView() {
             return function() {};
           }};
         })`,
-      },
+      }),
     ],
     { client, audio: { play: async () => 0 } },
   );

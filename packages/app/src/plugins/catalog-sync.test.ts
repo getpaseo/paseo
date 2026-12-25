@@ -10,6 +10,7 @@ import { getPluginClientApi } from "./client-state/api";
 import { PluginExecutionApprovals } from "./execution-approval/store";
 import { createPluginHosts } from "./hosts";
 import { PluginRegistry } from "./registry";
+import { catalogFixture } from "./catalog-fixture";
 
 type Catalog = Awaited<ReturnType<DaemonClient["getPluginCatalog"]>>;
 type Observation = ReturnType<DaemonClient["observeEvents"]>;
@@ -216,9 +217,8 @@ function serverInfo(serverId: string, plugins = true): DaemonServerInfo {
 
 function probeCatalog(id: string): Catalog {
   return [
-    {
+    catalogFixture({
       id,
-      clientBundleHash: id,
       requirements: { paseo: `>=${appPackage.version}` },
       clientBundle: `(function() { return { default: function(plugin) {
         plugin.addTimelineTransformer({
@@ -228,7 +228,7 @@ function probeCatalog(id: string): Catalog {
         });
         return function() {};
       } }; })`,
-    },
+    }),
   ];
 }
 

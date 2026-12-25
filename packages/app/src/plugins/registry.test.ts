@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { pluginExecutionApprovals } from "./execution-approval";
 import { pluginRegistry as registry } from "./registry";
+import { catalogFixture } from "./catalog-fixture";
 
 const audio = { play: async () => 0 };
 
@@ -35,11 +36,9 @@ const pluginRegistry = {
     }
     return registry.installCatalog(
       serverId,
-      catalog.map((entry) => ({
-        ...entry,
-        clientBundleHash: entry.clientBundle,
-        requirements: { paseo: `>=${appPackage.version}` },
-      })),
+      catalog.map((entry) =>
+        catalogFixture({ ...entry, requirements: { paseo: `>=${appPackage.version}` } }),
+      ),
       { client: daemonClient, ...options, audio },
     );
   },

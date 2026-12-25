@@ -4,6 +4,7 @@ import { pluginExecutionApprovals } from "@/plugins/execution-approval";
 import { pluginRegistry } from "@/plugins/registry";
 import type { NewTabSelection } from "@/workspace-tabs/new-tab";
 import { buildPluginWorkspaceTabLaunchItems } from "./index";
+import { catalogFixture } from "@/plugins/catalog-fixture";
 
 const SERVER_ID = "server-launcher";
 const fakeDaemon = {
@@ -20,8 +21,7 @@ describe("buildPluginWorkspaceTabLaunchItems", () => {
     pluginRegistry.installCatalog(
       SERVER_ID,
       [
-        {
-          clientBundleHash: "fixture-hash",
+        catalogFixture({
           id: "launcher-plugin",
           requirements: { paseo: ">=0.8.0" },
           clientBundle: `(function(require) {
@@ -62,7 +62,7 @@ describe("buildPluginWorkspaceTabLaunchItems", () => {
               return function() {};
             }};
           })`,
-        },
+        }),
       ],
       { client: fakeDaemon, audio: { play: async () => 0 } },
     );

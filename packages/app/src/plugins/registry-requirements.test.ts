@@ -3,6 +3,7 @@ import { createPluginHosts } from "./hosts";
 import { afterEach, expect, it } from "vitest";
 import { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { PluginRegistry } from "./registry";
+import { catalogFixture } from "@/plugins/catalog-fixture";
 
 const audio = { play: async () => 0 };
 
@@ -65,12 +66,11 @@ it("checks the app version before creating a runtime or evaluating plugin code",
   result.installCatalog(
     "host",
     [
-      {
-        clientBundleHash: "fixture-hash",
+      catalogFixture({
         id: "example",
         requirements: { paseo: ">=0.9.0" },
         clientBundle: "throw new Error('executed')",
-      },
+      }),
     ],
     { client, audio },
   );
@@ -83,11 +83,10 @@ it("checks the app version before creating a runtime or evaluating plugin code",
 
 it("rejects catalogs without requirements from pre-0.8 daemons", () => {
   const { result, starts } = registry("0.8.0");
-  result.installCatalog(
-    "host",
-    [{ clientBundleHash: "fixture-hash", id: "example", clientBundle }],
-    { client, audio },
-  );
+  result.installCatalog("host", [catalogFixture({ id: "example", clientBundle })], {
+    client,
+    audio,
+  });
   expect(starts()).toBe(0);
   expect(result.getEvaluationError("host", "example")).toContain(
     "https://paseo.sh/docs/plugins/migration",
@@ -99,7 +98,7 @@ it("unloads on a requirement-only edit and recovers after correction", () => {
   const install = (paseo: string) =>
     result.installCatalog(
       "host",
-      [{ clientBundleHash: "fixture-hash", id: "example", clientBundle, requirements: { paseo } }],
+      [catalogFixture({ id: "example", clientBundle, requirements: { paseo } })],
       {
         client,
         audio,
@@ -126,12 +125,11 @@ it("unloads on a requirements.app-only edit", () => {
     result.installCatalog(
       "host",
       [
-        {
-          clientBundleHash: "fixture-hash",
+        catalogFixture({
           id: "example",
           clientBundle,
           requirements: { paseo: ">=0.8.0", app },
-        },
+        }),
       ],
       { client, audio },
     );
@@ -153,12 +151,11 @@ it("rejects the unreleased translation API on 0.12.0 before evaluating its impor
   result.installCatalog(
     "host",
     [
-      {
-        clientBundleHash: "fixture-hash",
+      catalogFixture({
         id: "translated",
         requirements: { paseo: ">=0.12.1" },
         clientBundle: `(function(require) { require("@getpaseo/plugin/client").defineTranslations({ resources: { en: { title: "Notes" } } }); throw new Error("unsupported API evaluated"); })`,
-      },
+      }),
     ],
     { client, audio },
   );
@@ -170,16 +167,15 @@ it("rejects the unreleased translation API on 0.12.0 before evaluating its impor
 });
 
 it("skips file-panel bundles on older apps and installs them on the required app", () => {
-  const entry = {
+  const entry = catalogFixture({
     id: "files",
-    clientBundleHash: "fixture-hash",
     requirements: { paseo: ">=0.13.0" },
     clientBundle: `(function() { return { default(client) {
       client.addFilePanel({ id: "pdf", title: "PDF", icon: "FileText",
         files: { extensions: ["pdf"] }, document: "bytes", Component() { return null; } });
       return () => {};
     } }; })`,
-  };
+  });
   const old = registry("0.12.0");
   old.result.installCatalog("host", [entry], { client, audio });
   expect(old.starts()).toBe(0);

@@ -19,6 +19,7 @@ import { pluginExecutionApprovals } from "../execution-approval";
 import { pluginRegistry } from "../registry";
 import { SidebarViewSlot } from "./index";
 import { defaultSidebarViewSelectionStore } from "./selection";
+import { catalogFixture } from "@/plugins/catalog-fixture";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 beforeEach(() => vi.stubGlobal("React", React));
@@ -149,8 +150,7 @@ describe("SidebarViewSlot cold-start skeleton", () => {
       pluginRegistry.installCatalog(
         HOST_ID,
         [
-          {
-            clientBundleHash: "fixture-hash",
+          catalogFixture({
             id: PLUGIN_ID,
             requirements: { paseo: ">=0.8.0" },
             clientBundle: `(function(require) {
@@ -167,7 +167,7 @@ describe("SidebarViewSlot cold-start skeleton", () => {
                 return function() {};
               }};
             })`,
-          },
+          }),
         ],
         { client, audio: { play: async () => 0 } },
       );
@@ -302,8 +302,7 @@ describe("SidebarViewSlot bottom inset", () => {
     pluginRegistry.installCatalog(
       HOST_ID,
       [
-        {
-          clientBundleHash: "fixture-hash",
+        catalogFixture({
           id: PLUGIN_ID,
           requirements: { paseo: ">=0.8.0" },
           clientBundle: `(function(require) {
@@ -331,7 +330,7 @@ describe("SidebarViewSlot bottom inset", () => {
               return function() {};
             }};
           })`,
-        },
+        }),
       ],
       { client, audio: { play: async () => 0 } },
     );

@@ -4,6 +4,7 @@ import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { pluginExecutionApprovals } from "../execution-approval";
 import { pluginRegistry } from "../registry";
 import { panelTargetSupportsHost, resolvePluginPanelOpenLocation } from "./locations";
+import { catalogFixture } from "@/plugins/catalog-fixture";
 
 const audio = { play: async () => 0 };
 
@@ -39,12 +40,11 @@ function install(locations: readonly ("workspace" | "explorer")[]) {
   pluginRegistry.installCatalog(
     "host-1",
     [
-      {
-        clientBundleHash: "fixture-hash",
+      catalogFixture({
         id: "review",
         requirements: { paseo: `>=${appPackage.version}` },
         clientBundle: bundle,
-      },
+      }),
     ],
     {
       client: {} as DaemonClient,
