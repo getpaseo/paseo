@@ -2002,14 +2002,14 @@ function parseProviderModel(selection: string): { provider: string; model: strin
   };
 }
 
-function listProviderUsage(
+async function listProviderUsage(
   daemonClient: DaemonClient,
   options?: PaseoProviderUsageOptions,
 ): Promise<PaseoProviderUsageResult> {
   daemonClient.ensureConnected();
   // COMPAT(providerUsageList): added in v0.1.98, remove after 2027-02-28 once daemon floor >= v0.1.98.
-  if (daemonClient.getLastServerInfoMessage()?.features?.providerUsageList !== true) {
-    return Promise.reject(new Error("Update the host to list provider usage."));
+  if (daemonClient.hostFeatures()?.providerUsageList !== true) {
+    throw new Error("Update the host to list provider usage.");
   }
   return daemonClient.listProviderUsage(options);
 }
@@ -2127,7 +2127,7 @@ async function assignWorkspaceLabel(
 ): Promise<{ labels: string[] }> {
   input.client.ensureConnected();
   // COMPAT(workspaceLabels): added in v0.5.0, remove gate after 2027-08-14.
-  if (input.client.getLastServerInfoMessage()?.features?.workspaceLabels !== true)
+  if (input.client.hostFeatures()?.workspaceLabels !== true)
     throw new Error("Update the host to assign workspace labels.");
   const catalog = await input.client.listWorkspaceLabels();
   const key = workspaceLabelKey(input.name);

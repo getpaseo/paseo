@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { afterEach, expect, test, vi } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import {
   AgentProviderSwitchError,
   createPaseoApi,
@@ -3122,4 +3122,67 @@ test("agent timeline listPrompts returns the prompt index without the wire envel
 
   await expect(listed).resolves.toStrictEqual({ epoch: "epoch-1", prompts: [prompt] });
   await client.close();
+});
+
+const gatedSdkCalls: Record<string, (client: PaseoClient) => unknown> = {
+  "agent.setMetadata": (c) => c.agents.ref("a").setMetadata({}),
+  "agent.send queued": (c) => c.agents.ref("a").send("hi", { activeTurnBehavior: "queue" }),
+  "agent.run queued": (c) => c.agents.ref("a").run("hi", { activeTurnBehavior: "queue" }),
+  "agent.respondToPermission and wait": (c) =>
+    c.agents
+      .ref("a")
+      .respondToPermission({ requestId: "r", response: { behavior: "allow" }, wait: true }),
+  "agent.unarchive": (c) => c.agents.ref("a").unarchive(),
+  "agent.applyConfig": (c) => c.agents.ref("a").applyConfig({ modeId: "plan" }),
+  "agent.rewind": (c) => c.agents.ref("a").rewind({ messageId: "m", mode: "files" }),
+  "agent.buildForkContext": (c) => c.agents.ref("a").buildForkContext(),
+  "agent.switchProvider": (c) =>
+    c.agents.ref("a").switchProvider({ provider: "claude", text: "go" }),
+  "agent.timeline.listPrompts": (c) => c.agents.ref("a").timeline.listPrompts(),
+  "agent.backgroundWork.list": (c) => c.agents.ref("a").backgroundWork.list(),
+  "agent.backgroundWork.stop": (c) =>
+    c.agents.ref("a").backgroundWork.stop({ ...SHELL_ITEM, canStop: true, stopToken: "t" }),
+  "agent.backgroundWork.subscribe": (c) => c.agents.ref("a").backgroundWork.subscribe(() => {}),
+  "agent.queue.list": (c) => c.agents.ref("a").queue.list(),
+  "agent.queue.withdraw": (c) => c.agents.ref("a").queue.withdraw("m"),
+  "agent.queue.promote": (c) => c.agents.ref("a").queue.promote("m", "steer"),
+  "agent.queue.subscribe": (c) => c.agents.ref("a").queue.subscribe(() => {}),
+  "workspace.setMetadata": (c) => c.workspaces.ref("w").setMetadata({}),
+  "workspace.setLabel": (c) => c.workspaces.ref("w").setLabel("x", { assigned: true }),
+  "workspace.terminals.create": (c) => c.workspaces.ref("w").terminals.create(),
+  "workspace.terminals.list": (c) => c.workspaces.ref("w").terminals.list(),
+  "terminals.list": (c) => c.terminals.list(),
+  "terminal.write": (c) => c.terminals.ref("t").write("text"),
+  "terminal.capture": (c) => c.terminals.ref("t").capture(),
+  "terminal.kill": (c) => c.terminals.ref("t").kill(),
+  "providers.listUsage": (c) => c.providers.listUsage(),
+};
+
+const lostClients: Record<string, () => Promise<PaseoClient>> = {
+  "before connecting": async () =>
+    createPaseoClient({
+      url: "ws://daemon.test",
+      webSocketFactory: (url) => new FakeWebSocket(url),
+      reconnect: { enabled: false },
+    }),
+  "after losing the connection": async () => {
+    const { client, ws } = await connectClient({});
+    ws.onclose?.({ code: 1006, reason: "network lost" });
+    return client;
+  },
+};
+
+describe.each(Object.entries(lostClients))("SDK feature gates %s", (_state, createClient) => {
+  test.each(Object.entries(gatedSdkCalls))(
+    "%s reports the transport, not the host",
+    async (_name, call) => {
+      const client = await createClient();
+
+      await expect(async () => call(client)).rejects.toMatchObject({
+        message: "Transport not connected",
+        code: "DAEMON_CONNECTION_LOST",
+      });
+      await client.close();
+    },
+  );
 });

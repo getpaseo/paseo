@@ -1921,12 +1921,12 @@ export class TerminalKeepUnsupportedError extends Error {
  */
 // COMPAT(terminalsSurviveRestart): added in v0.12.0, remove gate after 2027-04-21.
 export function requireTerminalKeepCapability(
-  client: Pick<DaemonClientCore, "getLastServerInfoMessage">,
+  client: Pick<DaemonClientCore, "hostFeatures" | "getLastServerInfoMessage">,
   target: string,
 ): void {
-  const serverInfo = client.getLastServerInfoMessage();
-  if (serverInfo?.features?.terminalsSurviveRestart !== true) {
-    throw new TerminalKeepUnsupportedError(target, serverInfo?.version ?? null);
+  if (client.hostFeatures()?.terminalsSurviveRestart !== true) {
+    const version = client.getLastServerInfoMessage()?.version ?? null;
+    throw new TerminalKeepUnsupportedError(target, version);
   }
 }
 
@@ -4065,9 +4065,6 @@ export class DaemonClientCore {
   }
 
   private requireWorkspaceScriptTunnels(): void {
-    if (!this.isConnected) {
-      throw this.unavailableError();
-    }
     // COMPAT(workspaceScriptTunnels): added in v0.19.0, remove gate after 2027-06-01.
     if (this.hostFeatures()?.workspaceScriptTunnels !== true) {
       throw Object.assign(new Error("Update the daemon to open tunnels for workspace services"), {
@@ -4234,9 +4231,12 @@ export class DaemonClientCore {
   // ============================================================================
 
   private readonly creations = new CreationClient({
+    // Picks a creation path, which is not a rejection: without a host the legacy path queues.
     supports: (feature) => {
-      return this.hostFeatures()?.[feature] === true;
+      this.assertOpen();
+      return this.lastServerInfoMessage?.features?.[feature] === true;
     },
+    requireHost: () => void this.hostFeatures(),
     requestId: () => this.createRequestId(),
     request: (kind, input) =>
       kind === "workspace"
@@ -7248,9 +7248,6 @@ export class DaemonClientCore {
    * Gated on `server_info.features.networkTunnel`.
    */
   async createNetworkTunnelTicket(requestId?: string): Promise<NetworkTunnelCreateTicketPayload> {
-    if (!this.isConnected) {
-      throw this.unavailableError();
-    }
     // COMPAT(networkTunnel): added in v0.17.6, remove gate after 2027-05-26.
     if (this.hostFeatures()?.networkTunnel !== true) {
       throw Object.assign(new Error("Update the daemon to use the network tunnel"), {
@@ -7264,9 +7261,6 @@ export class DaemonClientCore {
   }
 
   private requireTunnelProviders(): void {
-    if (!this.isConnected) {
-      throw this.unavailableError();
-    }
     // COMPAT(tunnelProviders): added in v0.18.0, remove gate after 2027-06-01.
     if (this.hostFeatures()?.tunnelProviders !== true) {
       throw Object.assign(new Error("Update the daemon to use tunnel providers"), {
@@ -7292,9 +7286,6 @@ export class DaemonClientCore {
   // ============================================================================
 
   private requireMcpServer(): void {
-    if (!this.isConnected) {
-      throw this.unavailableError();
-    }
     // COMPAT(mcpServer): added in v0.21.4, remove gate after 2027-06-14.
     if (this.hostFeatures()?.mcpServer !== true) {
       throw Object.assign(new Error("Update the daemon to connect outside apps over MCP"), {
@@ -7601,8 +7592,6 @@ export class DaemonClientCore {
 
   /** The Tailscale disconnect flag describes the connection used for this request. */
   async getDaemonStatus(options?: DaemonStatusOptions): Promise<DaemonStatusPayload> {
-    this.assertOpen();
-    if (!this.lastServerInfoMessage) throw new DaemonConnectionError("Transport not connected");
     if (this.hostFeatures()?.daemonStatusRpc !== true) {
       throw new Error("Update the host to read daemon status.");
     }
@@ -7646,9 +7635,6 @@ export class DaemonClientCore {
   // ============================================================================
 
   private requireDaemonAccounts(): void {
-    if (!this.isConnected) {
-      throw this.unavailableError();
-    }
     // COMPAT(daemonAccounts): added in v0.24.0, remove after 2027-06-18.
     if (this.hostFeatures()?.daemonAccounts !== true) {
       throw Object.assign(new Error("Update the host to use daemon accounts and access control."), {
@@ -9274,10 +9260,13 @@ export class DaemonClientCore {
     );
   }
 
-  /** Feature flags to reject a call on. A closed client has none, so it must not blame the host. */
-  private hostFeatures(): ServerInfoStatusPayload["features"] {
-    this.assertOpen();
-    return this.lastServerInfoMessage?.features;
+  /**
+   * Feature flags to reject a call on. Only a connected host has them: without one the call fails
+   * as a transport error, never as a host that needs updating.
+   */
+  hostFeatures(): ServerInfoStatusPayload["features"] {
+    if (!this.isConnected || !this.lastServerInfoMessage) throw this.unavailableError();
+    return this.lastServerInfoMessage.features;
   }
 
   private readonly legacyOptions = new LegacyProviderOptions();
