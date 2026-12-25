@@ -1,4 +1,5 @@
-import { useMemo, type ReactElement } from "react";
+import { useMemo } from "react";
+import type { RenderQualifier } from "@/components/row-qualifier";
 import { useCreatedAgentModel } from "@/tool-calls/created-agent-model";
 import {
   buildToolCallPresentation,
@@ -10,7 +11,7 @@ import { resolveToolCallIcon } from "@/utils/tool-call-icon";
 
 export interface ToolCallRowPresentation extends ToolCallPresentation {
   /** Sits between the name and the summary, and stays visible while the summary truncates. */
-  qualifier: ReactElement | undefined;
+  renderQualifier: RenderQualifier | undefined;
 }
 
 /** What a tool call's row shows, including the names resolved from the app's stores. */
@@ -21,7 +22,7 @@ export function useToolCallPresentation(
 ): ToolCallRowPresentation {
   const { serverId, toolName, mcp, status, error, detail, cwd, metadata } = input;
   const targetAgentTitle = useTargetAgentTitle({ serverId, toolName, mcp, detail });
-  const qualifier = useCreatedAgentModel({ serverId, cwd, toolName, mcp, detail });
+  const renderQualifier = useCreatedAgentModel({ serverId, cwd, toolName, mcp, detail });
   return useMemo(
     () => ({
       ...buildToolCallPresentation({
@@ -35,8 +36,8 @@ export function useToolCallPresentation(
         targetAgentTitle,
         resolveIcon: resolveToolCallIcon,
       }),
-      qualifier,
+      renderQualifier,
     }),
-    [toolName, mcp, status, error, detail, cwd, metadata, targetAgentTitle, qualifier],
+    [toolName, mcp, status, error, detail, cwd, metadata, targetAgentTitle, renderQualifier],
   );
 }

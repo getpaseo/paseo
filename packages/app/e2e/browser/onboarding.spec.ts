@@ -148,6 +148,34 @@ test("a new user is walked through setup once", async ({ page }, testInfo) => {
   }
 });
 
+test("a new user follows the OS between Light and pure black", async ({ page }, testInfo) => {
+  const host = await startSetupHost("system-theme");
+
+  try {
+    await page.emulateMedia({ colorScheme: "dark" });
+    await openAppAsNewUser(page, host);
+    await expectSetupStep(page, "Welcome to Paseo");
+    const shell = page.getByTestId("wide-shell");
+    const systemTile = setupModal(page).getByRole("radio", { name: "System", exact: true });
+
+    await expect(systemTile).toBeChecked();
+    await expect(shell).toHaveCSS("background-color", "rgb(0, 0, 0)");
+    await page.screenshot({ path: testInfo.outputPath("new-user-dark-os.png") });
+
+    await page.emulateMedia({ colorScheme: "light" });
+    await expect(shell).toHaveCSS("background-color", "rgb(255, 255, 255)");
+    await page.screenshot({ path: testInfo.outputPath("new-user-light-os.png") });
+
+    await page.emulateMedia({ colorScheme: "dark" });
+    await page.reload();
+    await expectSetupStep(page, "Welcome to Paseo");
+    await expect(systemTile).toBeChecked();
+    await expect(shell).toHaveCSS("background-color", "rgb(0, 0, 0)");
+  } finally {
+    await host.close();
+  }
+});
+
 test("a new user goes from the loading screen straight into setup", async ({ page }) => {
   const host = await startSetupHost("first-launch");
 

@@ -15,24 +15,15 @@ import { InstallPluginSheet } from "./install-sheet";
 import { listingInstallChoice, type InstallTarget } from "./install-target";
 import { InstalledTab } from "./installed-tab";
 import { PluginGalleryMenu } from "./menus";
-import {
-  directoryHost,
-  hostsHaveSettled,
-  manageableHosts,
-  pluginsAcrossHosts,
-  readyHosts,
-  type PluginHost,
-} from "./plugin-hosts";
-import { PluginHostFilter } from "./plugin-host-filter";
+import { hostsHaveSettled, manageableHosts, readyHosts, type PluginHost } from "./plugin-hosts";
 import { PluginsOffAlert } from "./plugins-off-alert";
-import { usePluginDirectory, usePrefetchPluginListing } from "./queries";
-import { choosePluginHost } from "./scope-store";
+import { useMergedPluginDirectory } from "./queries";
 import { usePluginGallery, type PluginGallery } from "./use-plugin-gallery";
 
 type GalleryTab = "installed" | "browse";
 
 /**
- * Plugins: what is installed on the shown hosts and the directory to add more, behind one switch.
+ * Plugins: what is installed on every host and the directory to add more, behind one switch.
  * Opens on Installed when something is installed, otherwise on Browse.
  */
 export function PluginsScreen() {
@@ -41,11 +32,11 @@ export function PluginsScreen() {
   useEffect(() => {
     preloadMarkdownParser();
   }, []);
-  const menu = useMemo(() => gallery && <PluginGalleryMenu gallery={gallery} />, [gallery]);
+  const menu = useMemo(() => <PluginGalleryMenu gallery={gallery} />, [gallery]);
   return (
     <View style={styles.container}>
       <MenuHeader title={t("sidebar.plugins.title")} rightContent={menu} />
-      {gallery ? <PluginsScreenBody gallery={gallery} /> : null}
+      <PluginsScreenBody gallery={gallery} />
     </View>
   );
 }
@@ -72,26 +63,27 @@ function useGalleryTabs(installedCount: number | null) {
   );
 }
 
-/** Which tab shows. The directory is for installing, so it needs a shown host to install on. */
-function useGalleryTab(shown: readonly PluginHost[], installedCount: number) {
+/** Which tab shows. The directory is for installing, so it needs a host to install on. */
+function useGalleryTab(hosts: readonly PluginHost[], installedCount: number) {
   const [chosenTab, setChosenTab] = useState<GalleryTab | null>(null);
-  const ready = readyHosts(shown).length > 0;
-  const canBrowse = manageableHosts(shown).length > 0;
+  const ready = readyHosts(hosts).length > 0;
+  const canBrowse = manageableHosts(hosts).length > 0;
   // The opening tab is chosen once, so installing the first plugin does not move the user off Browse.
-  if (chosenTab === null && ready && hostsHaveSettled(shown))
+  if (chosenTab === null && ready && hostsHaveSettled(hosts))
     setChosenTab(installedCount === 0 && canBrowse ? "browse" : "installed");
   const tab: GalleryTab = (canBrowse ? chosenTab : null) ?? "installed";
   return { tab, setTab: setChosenTab, canBrowse, opened: ready && chosenTab !== null };
 }
 
-/** What the shown hosts need from the user, above the tab. */
+/** What the hosts need from the user, above the tab. */
 function HostAlerts({ gallery, installedTab }: { gallery: PluginGallery; installedTab: boolean }) {
-  const { scope, shown } = gallery;
-  const failed = scope.kind === "all" ? shown.filter((host) => host.state === "failed") : [];
+  const { hosts } = gallery;
+  // With one host, its failure stands in for the whole tab.
+  const failed = hosts.length > 1 ? hosts.filter((host) => host.state === "failed") : [];
   return (
     <>
       {installedTab
-        ? shown.map((host) => <PluginsOffAlert key={host.serverId} host={host} />)
+        ? hosts.map((host) => <PluginsOffAlert key={host.serverId} host={host} />)
         : null}
       {failed.map((host) => (
         <View key={host.serverId} style={styles.alert}>
@@ -106,48 +98,39 @@ function PluginsScreenBody({ gallery }: { gallery: PluginGallery }) {
   const { t, i18n } = useTranslation();
   const compact = useIsCompactFormFactor();
   const insets = useSafeAreaInsets();
-  const { hosts, scope, shown } = gallery;
-  const readerId = directoryHost(hosts, scope)?.serverId ?? "";
-  const directory = usePluginDirectory(readerId);
-  const prepareOpen = usePrefetchPluginListing(readerId);
+  const { hosts, plugins } = gallery;
+  const directory = useMergedPluginDirectory(hosts);
   const [query, setQuery] = useState("");
   const [installTarget, setInstallTarget] = useState<InstallTarget | null>(null);
 
-  const installed = useMemo(() => pluginsAcrossHosts(shown), [shown]);
-  const { tab, setTab, canBrowse, opened } = useGalleryTab(shown, installed.length);
-  const tabs = useGalleryTabs(opened ? installed.length : null);
+  const { tab, setTab, canBrowse, opened } = useGalleryTab(hosts, plugins.length);
+  const tabs = useGalleryTabs(opened ? plugins.length : null);
 
-  const listings = useMemo(
-    () => new Map((directory.query.data?.plugins ?? []).map((listing) => [listing.id, listing])),
-    [directory.query.data],
-  );
-  const installedDirectory = useMemo(
-    () => ({ serverId: readerId, listings }),
-    [listings, readerId],
-  );
   const browse = useCallback(() => setTab("browse"), [setTab]);
   const installListing = useCallback(
     (listing: PluginListing, targets?: readonly PluginHost[]) =>
       setInstallTarget({
-        kind: "plugins",
-        plugins: [listingInstallChoice({ serverId: readerId, listing }, i18n.language)],
+        kind: "plugin",
+        plugin: listingInstallChoice(
+          { serverId: directory.readerOf(listing.id)?.serverId, listing },
+          i18n.language,
+        ),
         serverIds: targets?.map((host) => host.serverId),
       }),
-    [i18n.language, readerId],
+    [directory, i18n.language],
   );
   const closeInstall = useCallback(() => setInstallTarget(null), []);
 
-  let content = <HostsUnavailable gallery={gallery} />;
+  let content = <HostsUnavailable hosts={hosts} />;
   if (opened) {
     content =
       tab === "installed" ? (
         <InstalledTab
           gallery={gallery}
-          directory={installedDirectory}
+          directory={directory}
           query={query}
           onBrowse={canBrowse ? browse : undefined}
           onInstall={setInstallTarget}
-          onPrepareOpen={prepareOpen}
         />
       ) : (
         <BrowseTab
@@ -155,7 +138,6 @@ function PluginsScreenBody({ gallery }: { gallery: PluginGallery }) {
           directory={directory}
           query={query}
           onInstall={installListing}
-          onPrepareOpen={prepareOpen}
         />
       );
   }
@@ -168,23 +150,14 @@ function PluginsScreenBody({ gallery }: { gallery: PluginGallery }) {
   return (
     <View style={styles.body}>
       <View style={[styles.toolbar, gutter]}>
-        <View style={styles.toolbarControls}>
-          {hosts.length > 1 ? (
-            <PluginHostFilter
-              hosts={hosts}
-              selected={scope.kind === "host" ? scope.host.serverId : null}
-              onSelect={choosePluginHost}
-            />
-          ) : null}
-          {canBrowse ? (
-            <SegmentedControl
-              options={tabs}
-              value={tab}
-              onValueChange={setTab}
-              testID="plugin-tabs"
-            />
-          ) : null}
-        </View>
+        {canBrowse ? (
+          <SegmentedControl
+            options={tabs}
+            value={tab}
+            onValueChange={setTab}
+            testID="plugin-tabs"
+          />
+        ) : null}
         <View style={compact ? styles.searchCompact : styles.search}>
           <SearchField
             fullWidth
@@ -235,13 +208,7 @@ const styles = StyleSheet.create((theme) => ({
     // Rows scroll out of sight before they reach the controls.
     paddingBottom: theme.spacing[3],
   },
-  toolbarControls: {
-    flexShrink: 1,
-    flexDirection: "row",
-    alignItems: "center",
-    gap: theme.spacing[3],
-  },
-  // Ends the row, and takes a row of its own when the filters leave it too little room.
+  // Ends the row, and takes a row of its own when the tabs leave it too little room.
   // The field grows along its parent, so its parent is a row. In a column it grows taller.
   search: {
     flexDirection: "row",

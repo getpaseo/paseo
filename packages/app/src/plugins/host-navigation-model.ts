@@ -11,6 +11,11 @@ interface HostNavigationOwner {
   resolveWorkspace(input: { serverId: string; workspaceId: string }): string | null;
   createBrowser(input: { initialUrl: string }): { browserId: string };
   focusHost(serverId: string): void;
+  /**
+   * Runs after each navigation that succeeds, so the caller can dismiss what covers the
+   * destination. A rejected target throws first, and the plugin can show the error where it is.
+   */
+  onNavigate?(): void;
 }
 
 export function createPluginHostNavigation(
@@ -29,10 +34,12 @@ export function createPluginHostNavigation(
     openAgent: ({ agentId, serverId: targetServerId, focusHost }) => {
       const route = owner.openAgent({ serverId: targetServerId ?? serverId, agentId });
       if (focusHost) focusRouteHost(route);
+      owner.onNavigate?.();
     },
     openWorkspace: ({ workspaceId, serverId: targetServerId, focusHost }) => {
       const route = owner.openWorkspace({ serverId: targetServerId ?? serverId, workspaceId });
       if (focusHost) focusRouteHost(route);
+      owner.onNavigate?.();
     },
     openBrowser: owner.browserAvailable
       ? ({ url, workspaceId, serverId: targetServerId }) => {
@@ -51,6 +58,7 @@ export function createPluginHostNavigation(
             workspaceId: destinationWorkspaceId,
             target: { kind: "browser", browserId },
           });
+          owner.onNavigate?.();
         }
       : undefined,
   };

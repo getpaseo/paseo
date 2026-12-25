@@ -5,17 +5,14 @@ import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { spawnTsx, killProcessTree } from "./spawn-node";
 import { expect, type Page } from "../fixtures";
 import { connectDaemonClient } from "./daemon-client-loader";
-import { addConnectedHostAndReload } from "./hosts";
-import { gotoAppShell, openSettings } from "./app";
-import { selectSettingsHost } from "./settings";
 import { approveClientPluginsInUi } from "./plugin-execution-approval";
 import { pluginRequirements } from "./plugin-fixture";
 import {
   backToPlugins,
   expectPluginFailed,
   expectPluginHealthy,
-  openHostPlugins,
   openPluginPage,
+  openPluginsWithHosts,
   selectPluginPageAction,
 } from "./plugin-gallery";
 
@@ -100,11 +97,7 @@ async function writeRequirements(directory: string, paseo: string) {
 }
 
 export async function openRequirementHost(page: Page, host: { serverId: string; port: number }) {
-  await gotoAppShell(page);
-  await addConnectedHostAndReload(page, { ...host, label: "Plugin requirements" });
-  await openSettings(page);
-  await selectSettingsHost(page, host.serverId);
-  await openHostPlugins(page);
+  await openPluginsWithHosts(page, [{ ...host, label: "Plugin requirements" }]);
 }
 
 export async function expectAppMismatch(page: Page) {
@@ -116,7 +109,7 @@ export async function expectAppMismatch(page: Page) {
 
 export async function correctRequirementAndReload(
   page: Page,
-  directory: string,
+  { directory }: RequirementHost,
   options?: { approvePrompt?: boolean },
 ) {
   await writeRequirements(directory, pluginRequirements.paseo);
@@ -129,7 +122,7 @@ export async function correctRequirementAndReload(
   await expect(page.getByText(/Your app is/)).toHaveCount(0);
 }
 
-export async function rejectDaemonMismatch(page: Page, directory: string) {
+export async function rejectDaemonMismatch(page: Page, { directory }: RequirementHost) {
   await writeRequirements(directory, ">=100.0.0");
   await reloadRequirementsPlugin(page);
   await backToPlugins(page, PLUGIN_ID);
@@ -137,7 +130,6 @@ export async function rejectDaemonMismatch(page: Page, directory: string) {
   await expect(page.getByText(/Your daemon is 99.0.0/).first()).toBeVisible();
 }
 
-/** Reload lives on the plugin's page. */
 async function reloadRequirementsPlugin(page: Page) {
   await openPluginPage(page, PLUGIN_ID);
   await selectPluginPageAction(page, PLUGIN_ID, "Reload");

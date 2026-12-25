@@ -2,6 +2,8 @@
  * @vitest-environment jsdom
  */
 import appPackage from "../../../package.json";
+import { router } from "expo-router";
+import { buildHostAgentDetailRoute } from "@/utils/host-routes";
 import { DaemonClient, type DaemonTransport } from "@getpaseo/client/internal/daemon-client";
 import React, { act, StrictMode } from "react";
 import { createRoot } from "react-dom/client";
@@ -41,6 +43,7 @@ vi.mock("../icons", () => ({
 import { pluginExecutionApprovals } from "../execution-approval";
 import { pluginRegistry } from "../registry";
 import { PluginTimelineItemView } from "./view";
+import { catalogFixture } from "@/plugins/catalog-fixture";
 
 const audio = { play: async () => 0 };
 
@@ -90,6 +93,23 @@ const recoveringBundle = `(function(require) {
   } };
 })`;
 
+const navigatingBundle = `(function(require) {
+  const React = require("react");
+  return { default: function(plugin) {
+    function Card(props) {
+      const open = () => props.navigation.openAgent({ agentId: "agent-2" });
+      return React.createElement("button", { onClick: open }, "Open agent");
+    }
+    plugin.addTimelineRenderer({
+      kind: "test-report",
+      version: 1,
+      schema: { safeParse(value) { return { success: true, data: value }; } },
+      Component: Card,
+    });
+    return function() {};
+  } };
+})`;
+
 const timelineItem = {
   kind: "plugin" as const,
   id: "item-1",
@@ -126,7 +146,13 @@ describe("PluginTimelineItemView", () => {
   it("validates and renders the matching plugin component", async () => {
     pluginRegistry.installCatalog(
       "host-1",
-      [{ id: "reports", requirements: { paseo: `>=${appPackage.version}` }, clientBundle: bundle }],
+      [
+        catalogFixture({
+          id: "reports",
+          requirements: { paseo: `>=${appPackage.version}` },
+          clientBundle: bundle,
+        }),
+      ],
       {
         client: daemonClient,
         audio,
@@ -145,17 +171,46 @@ describe("PluginTimelineItemView", () => {
     expect(container.textContent).toContain("Four tests passed");
   });
 
+  it("passes navigation to the renderer", async () => {
+    const navigate = vi.spyOn(router, "navigate").mockImplementation(() => undefined);
+    pluginRegistry.installCatalog(
+      "host-1",
+      [
+        catalogFixture({
+          id: "reports",
+          requirements: { paseo: `>=${appPackage.version}` },
+          clientBundle: navigatingBundle,
+        }),
+      ],
+      { client: daemonClient, audio },
+    );
+    const container = document.createElement("div");
+    containers.push(container);
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    roots.push(root);
+    await act(async () =>
+      root.render(
+        <PluginTimelineItemView serverId="host-1" agentId="agent-1" item={timelineItem} />,
+      ),
+    );
+
+    act(() => container.querySelector("button")!.click());
+
+    expect(navigate).toHaveBeenCalledWith(buildHostAgentDetailRoute("host-1", "agent-2"));
+  });
+
   it("contains renderer crashes to one timeline item", async () => {
     vi.spyOn(console, "warn").mockImplementation(() => undefined);
     vi.spyOn(console, "error").mockImplementation(() => undefined);
     pluginRegistry.installCatalog(
       "host-1",
       [
-        {
+        catalogFixture({
           id: "reports",
           requirements: { paseo: `>=${appPackage.version}` },
           clientBundle: failingBundle,
-        },
+        }),
       ],
       {
         client: daemonClient,
@@ -189,11 +244,11 @@ describe("PluginTimelineItemView", () => {
     pluginRegistry.installCatalog(
       "host-1",
       [
-        {
+        catalogFixture({
           id: "reports",
           requirements: { paseo: `>=${appPackage.version}` },
           clientBundle: recoveringBundle,
-        },
+        }),
       ],
       {
         client: daemonClient,
@@ -314,11 +369,11 @@ it("a renderer releases its observation on the plugin's client when it crashes, 
   pluginRegistry.installCatalog(
     "host-1",
     [
-      {
+      catalogFixture({
         id: "reports",
         requirements: { paseo: `>=${appPackage.version}` },
         clientBundle: liveBundle,
-      },
+      }),
     ],
     { client, audio },
   );

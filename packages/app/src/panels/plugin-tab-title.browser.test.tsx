@@ -31,6 +31,7 @@ import { useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
 import { seedSessionHosts, seedSessionWorkspaces } from "@/test/seed-session";
 import { workspaceRef } from "@/workspace/ref";
 import { testPane, type TestPaneInput } from "@/test/pane";
+import { catalogFixture } from "@/plugins/catalog-fixture";
 
 void i18n;
 registerPanel(pluginPanelRegistration);
@@ -347,11 +348,11 @@ function installTestPlugin(client: DaemonClient, versionLabel = "v1") {
   pluginRegistry.installCatalog(
     SERVER_ID,
     [
-      {
+      catalogFixture({
         id: PLUGIN_ID,
         requirements: { paseo: ">=0.8.0" },
         clientBundle: buildBundle(versionLabel),
-      },
+      }),
     ],
     { client, audio: { play: async () => 0 } },
   );

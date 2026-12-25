@@ -92,6 +92,7 @@ import {
   type ProviderSwitchTimelineItem,
   RewindAppliedError,
   RewindNotAppliedError,
+  checkClientAvailability,
 } from "./agent-sdk-types.js";
 import { buildArchivedAgentRecord, type ArchivedStoredAgentRecord } from "./agent-archive.js";
 import type {
@@ -2508,11 +2509,11 @@ export class AgentManager {
       let result: ProviderAvailability;
       let ttlMs = PROVIDER_AVAILABILITY_TTL_MS;
       try {
-        const available = await client.isAvailable();
+        const checked = await checkClientAvailability(client);
         result = {
           provider,
-          available,
-          error: null,
+          available: checked.status === "available",
+          error: checked.status === "error" ? checked.message : null,
         };
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
@@ -2552,7 +2553,8 @@ export class AgentManager {
     }
     if (!availability.available) {
       throw new Error(
-        `Provider '${provider}' is not available. Please ensure the CLI is installed.`,
+        availability.error ??
+          `Provider '${provider}' is not available. Please ensure the CLI is installed.`,
       );
     }
   }
@@ -10615,15 +10617,17 @@ export class AgentManager {
     if (availability.available) {
       return client;
     }
-    const unavailableReason = availability.error;
+    // A provider's own reason says what to fix, so nothing is added around it.
+    if (availability.error) {
+      throw new Error(availability.error);
+    }
 
     const availableProviders = (await this.listProviderAvailability())
       .filter((entry) => entry.available)
       .map((entry) => entry.provider);
     const providerList = formatProviderList(availableProviders);
-    const reason = unavailableReason ? ` Reason: ${unavailableReason}.` : "";
     throw new Error(
-      `Provider '${options.provider}' is not available.${reason} Available providers: ${providerList}. Use one of those providers, or install/configure '${options.provider}'.`,
+      `Provider '${options.provider}' is not available. Available providers: ${providerList}. Use one of those providers, or install/configure '${options.provider}'.`,
     );
   }
 

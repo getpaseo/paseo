@@ -11,7 +11,7 @@ import { useWhere } from "./host-copy";
 import {
   changePlugin,
   dismissFailedOperation,
-  installPlugins,
+  installPlugin,
   installSource,
   removePlugin,
   updatePlugins,
@@ -29,8 +29,8 @@ const CHANGE_FEEDBACK: Partial<Record<PluginChange, "reload" | "required" | "unr
 };
 
 export interface PluginCommands {
-  /** Installs plugins that have a row, which shows how it goes on the shown hosts. */
-  install(plugins: readonly PluginInstall[], targets: readonly InstallHost[]): Promise<void>;
+  /** Installs a plugin that has a row, which shows how it goes. */
+  install(plugin: PluginInstall, targets: readonly InstallHost[]): Promise<void>;
   /** Installs a typed source, which has no row. Resolves with how it ended on each host. */
   installSource(source: string, targets: readonly InstallHost[]): Promise<HostOutcome[]>;
   /** Says which hosts failed and why, for a failure that shows nowhere else. */
@@ -57,12 +57,9 @@ function pluginsOf(outcomes: readonly HostOutcome[]): PluginListItem[] {
 /**
  * What the user can do to plugins, and what the app says afterwards. Installs and updates report a
  * failure on the plugin's row; the other changes have no place of their own, so theirs is a toast.
- * Turning a plugin on or off says nothing when it works: the switch already shows it.
+ * Enabling or disabling a plugin says nothing when it works: its switch or its row shows it.
  */
-export function usePluginCommands(
-  hosts: readonly PluginHost[],
-  shown: readonly PluginHost[],
-): PluginCommands {
+export function usePluginCommands(hosts: readonly PluginHost[]): PluginCommands {
   const { t } = useTranslation();
   const toast = useToast();
   const queryClient = useQueryClient();
@@ -81,20 +78,13 @@ export function usePluginCommands(
     }
 
     function reportInstalled(outcomes: readonly HostOutcome[]) {
-      const plugins = pluginsOf(outcomes);
-      if (plugins.length === 0) return;
+      const [plugin] = pluginsOf(outcomes);
+      if (!plugin) return;
       const reached = hosts.filter((host) =>
         outcomes.some((outcome) => outcome.status === "done" && outcome.serverId === host.serverId),
       );
-      const name = pluginDisplayName(plugins[0]!);
-      if (plugins.length > 1)
-        done(
-          t("settings.plugins.gallery.hosts.installedMany", {
-            count: plugins.length,
-            where: where(reached),
-          }),
-        );
-      else if (hosts.length > 1)
+      const name = pluginDisplayName(plugin);
+      if (hosts.length > 1)
         done(t("settings.plugins.gallery.hosts.installed", { name, where: where(reached) }));
       else done(t("settings.plugins.feedback.installed", { name }));
     }
@@ -127,12 +117,8 @@ export function usePluginCommands(
     }
 
     return {
-      async install(plugins, targets) {
-        const outcomes = await installPlugins(access, { plugins, hosts: targets });
-        reportInstalled(outcomes);
-        reportFailures(
-          outcomes.filter(({ serverId }) => !shown.some((host) => host.serverId === serverId)),
-        );
+      async install(plugin, targets) {
+        reportInstalled(await installPlugin(access, { plugin, hosts: targets }));
       },
       async installSource(source, targets) {
         const outcomes = await installSource(access, { source, hosts: targets });
@@ -188,5 +174,5 @@ export function usePluginCommands(
         return removed.length === copies.length;
       },
     };
-  }, [hosts, queryClient, shown, t, toast, where]);
+  }, [hosts, queryClient, t, toast, where]);
 }

@@ -1,6 +1,7 @@
 import { StyleSheet } from "react-native-unistyles";
 import { toCssColor } from "@/test/highlight-dom";
 import { within } from "@testing-library/dom";
+import { page, userEvent } from "vitest/browser";
 import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -395,10 +396,11 @@ describe("Create agent rows", () => {
     const row = renderRow(
       createAgentCall({ title: "Reviewer", provider: "claude/claude-opus-5-6" }, status),
     );
-    const shown = row
+    // The running highlight draws a second copy, hidden from assistive technology.
+    const announced = row
       .getAllByLabelText("Claude · Opus 5.6")
-      .filter((model) => getComputedStyle(model).visibility === "visible");
-    expect(shown.map((model) => model.textContent)).toEqual(["Opus 5.6"]);
+      .filter((model) => !model.closest("[aria-hidden]"));
+    expect(announced.map((model) => model.textContent)).toEqual(["Opus 5.6"]);
   });
 
   it("falls back to the short model ID the catalog does not list", () => {
@@ -488,6 +490,64 @@ describe("Create agent rows", () => {
     const title = row.getAllByText(TITLE).find((element) => element !== highlight)!;
     expect(highlight.offsetLeft).toBe(title.offsetLeft);
     expect(highlight.offsetWidth).toBe(title.offsetWidth);
+  });
+
+  describe("provider mark and model paint", () => {
+    // A provider without a brand mark draws the fallback glyph, whose color the test can read.
+    const call = { title: TITLE, provider: "acme/rocket-1" };
+    const theme = StyleSheet.create((t) => ({
+      muted: { color: t.colors.foregroundMuted },
+      active: { color: t.colors.foreground },
+    }));
+
+    function headerButton() {
+      return page.elementLocator(container.querySelector<HTMLElement>('[role="button"]')!);
+    }
+
+    function readPaint() {
+      const header = within(container.querySelector<HTMLElement>('[role="button"]')!);
+      const mark = header.getByTestId("created-agent-model").querySelector('[data-icon="Bot"]')!;
+      return {
+        mark: toCssColor(container, mark.getAttribute("color")!),
+        model: getComputedStyle(header.getByText("rocket-1")).color,
+        title: getComputedStyle(header.getByText(TITLE)).color,
+      };
+    }
+
+    function paintedAs(style: { color?: unknown }) {
+      const color = toCssColor(container, style.color as string);
+      return { mark: color, model: color, title: color };
+    }
+
+    it("follows the title as the pointer enters and leaves the row", async () => {
+      renderRow(createAgentCall(call));
+      expect(readPaint()).toEqual(paintedAs(theme.muted));
+      await headerButton().hover();
+      expect(readPaint()).toEqual(paintedAs(theme.active));
+      await userEvent.unhover(headerButton());
+      expect(readPaint()).toEqual(paintedAs(theme.muted));
+    });
+
+    it("follows the title while the row is expanded", async () => {
+      renderRow(createAgentCall(call));
+      await headerButton().click();
+      await userEvent.unhover(headerButton());
+      expect(readPaint()).toEqual(paintedAs(theme.active));
+    });
+
+    it("is lit by the running highlight along with the title", () => {
+      const row = renderRow(createAgentCall(call, "running"));
+      const highlight = within(row.getByTestId("label-shimmer"));
+      const title = getComputedStyle(highlight.getByText(TITLE));
+      const model = getComputedStyle(highlight.getByText("rocket-1"));
+      expect(model.visibility).toBe("visible");
+      expect(model.backgroundColor).toBe(title.backgroundColor);
+      expect(model.webkitTextFillColor).toBe(title.webkitTextFillColor);
+      const mark = row.getByTestId("label-shimmer").querySelector('[data-icon="Bot"]')!;
+      expect(mark.getAttribute("color")).toBe("#ffffff");
+      // The highlight's copy is decoration, so the model is still announced once.
+      expect(highlight.getByText("rocket-1").closest("[aria-hidden]")).not.toBeNull();
+    });
   });
 
   it("adds nothing to other calls", () => {

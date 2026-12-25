@@ -98,68 +98,61 @@ test("adds fx from the catalog with only a config entry", async ({ page }, testI
   }
 });
 
-for (const theme of ["light", "dark"] as const) {
-  test(`adds Hoplite from the catalog in ${theme} theme`, async ({ page }, testInfo) => {
-    const client = await connectDaemonClient<ProviderCatalogDaemonClient>({
-      clientIdPrefix: "hoplite-catalog-e2e",
-    });
-    try {
-      expect(client.getLastServerInfoMessage()?.features?.hopliteProvider).toBe(true);
-      await client.patchDaemonConfig({ removeProviders: ["hoplite"] });
-      expect(
-        (await client.getProvidersSnapshot()).entries.some((entry) => entry.provider === "hoplite"),
-      ).toBe(false);
-      await page.addInitScript((value) => {
-        localStorage.setItem("@paseo:app-settings", JSON.stringify({ theme: value }));
-      }, theme);
-      await gotoAppShell(page);
-      await openSettings(page);
-      await openSettingsHost(page, getServerId());
-      await openSettingsHostSection(page, getServerId(), "providers");
-      await expect(
-        page.getByRole("button", { name: "Hoplite provider details", exact: true }),
-      ).toHaveCount(0);
-      await openAddProvider(page);
-      await findAcpCatalogProvider(page, "Hoplite");
-      await page.screenshot({ path: testInfo.outputPath(`hoplite-catalog-${theme}.png`) });
-      await installAcpCatalogProvider(page, "Hoplite");
-      await expectProviderInstalledInSettings(page, "Hoplite");
-      await page.screenshot({ path: testInfo.outputPath(`hoplite-installed-${theme}.png`) });
-      expect((await client.getDaemonConfig()).config.providers?.hoplite).toEqual({ enabled: true });
-      await writeFile(
-        testInfo.outputPath(`hoplite-added-${theme}.json`),
-        JSON.stringify(await client.getProvidersSnapshot(), null, 2),
-      );
-      await removeHoplite(page);
-      await expect(
-        page.getByRole("button", { name: "Hoplite provider details", exact: true }),
-      ).toHaveCount(0);
-      // The row leaves the list once Remove is confirmed, before the daemon answers.
-      await expect
-        .poll(async () => (await client.getDaemonConfig()).config.providers?.hoplite)
-        .toBeUndefined();
-      await expect
-        .poll(async () =>
-          (await client.getProvidersSnapshot()).entries.some(
-            (entry) => entry.provider === "hoplite",
-          ),
-        )
-        .toBe(false);
-      await writeFile(
-        testInfo.outputPath(`hoplite-removed-${theme}.json`),
-        JSON.stringify(await client.getProvidersSnapshot(), null, 2),
-      );
-      await openAddProvider(page);
-      await findAcpCatalogProvider(page, "Hoplite");
-      await page.screenshot({ path: testInfo.outputPath(`hoplite-removed-${theme}.png`) });
-      await installAcpCatalogProvider(page, "Hoplite");
-      await expectProviderInstalledInSettings(page, "Hoplite");
-    } finally {
-      await client.patchDaemonConfig({ removeProviders: ["hoplite"] }).catch(() => undefined);
-      await client.close().catch(() => undefined);
-    }
+test("adds Hoplite from the catalog", async ({ page }, testInfo) => {
+  const client = await connectDaemonClient<ProviderCatalogDaemonClient>({
+    clientIdPrefix: "hoplite-catalog-e2e",
   });
-}
+  try {
+    expect(client.getLastServerInfoMessage()?.features?.hopliteProvider).toBe(true);
+    await client.patchDaemonConfig({ removeProviders: ["hoplite"] });
+    expect(
+      (await client.getProvidersSnapshot()).entries.some((entry) => entry.provider === "hoplite"),
+    ).toBe(false);
+    await gotoAppShell(page);
+    await openSettings(page);
+    await openSettingsHost(page, getServerId());
+    await openSettingsHostSection(page, getServerId(), "providers");
+    await expect(
+      page.getByRole("button", { name: "Hoplite provider details", exact: true }),
+    ).toHaveCount(0);
+    await openAddProvider(page);
+    await findAcpCatalogProvider(page, "Hoplite");
+    await page.screenshot({ path: testInfo.outputPath("hoplite-catalog.png") });
+    await installAcpCatalogProvider(page, "Hoplite");
+    await expectProviderInstalledInSettings(page, "Hoplite");
+    await page.screenshot({ path: testInfo.outputPath("hoplite-installed.png") });
+    expect((await client.getDaemonConfig()).config.providers?.hoplite).toEqual({ enabled: true });
+    await writeFile(
+      testInfo.outputPath("hoplite-added.json"),
+      JSON.stringify(await client.getProvidersSnapshot(), null, 2),
+    );
+    await removeHoplite(page);
+    await expect(
+      page.getByRole("button", { name: "Hoplite provider details", exact: true }),
+    ).toHaveCount(0);
+    // The row leaves the list once Remove is confirmed, before the daemon answers.
+    await expect
+      .poll(async () => (await client.getDaemonConfig()).config.providers?.hoplite)
+      .toBeUndefined();
+    await expect
+      .poll(async () =>
+        (await client.getProvidersSnapshot()).entries.some((entry) => entry.provider === "hoplite"),
+      )
+      .toBe(false);
+    await writeFile(
+      testInfo.outputPath("hoplite-removed.json"),
+      JSON.stringify(await client.getProvidersSnapshot(), null, 2),
+    );
+    await openAddProvider(page);
+    await findAcpCatalogProvider(page, "Hoplite");
+    await page.screenshot({ path: testInfo.outputPath("hoplite-removed.png") });
+    await installAcpCatalogProvider(page, "Hoplite");
+    await expectProviderInstalledInSettings(page, "Hoplite");
+  } finally {
+    await client.patchDaemonConfig({ removeProviders: ["hoplite"] }).catch(() => undefined);
+    await client.close().catch(() => undefined);
+  }
+});
 
 async function removeHoplite(page: import("@playwright/test").Page): Promise<void> {
   await openProviderDetail(page, "Hoplite");

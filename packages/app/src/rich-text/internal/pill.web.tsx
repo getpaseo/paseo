@@ -33,8 +33,11 @@ type PillViewProps = { pill: Pill; appearance: PillAppearance } & (
 export function pillAppearance(theme: Theme): { appearance: PillAppearance } {
   return {
     appearance: {
-      fills: { surface2: theme.colors.surface2 },
-      inks: { foreground: theme.colors.foreground, accentBright: theme.colors.accentBright },
+      fills: {
+        interactionHighlight: theme.colors.interactionHighlight,
+        promptAccentFill: theme.colors.promptAccentFill,
+      },
+      inks: { foreground: theme.colors.foreground, promptAccent: theme.colors.promptAccent },
       selectedOutline: theme.colors.borderFocus,
       paddingX: theme.spacing[1],
       iconGap: theme.spacing[1],

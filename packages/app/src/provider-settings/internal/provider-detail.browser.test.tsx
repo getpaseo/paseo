@@ -9,7 +9,8 @@ import { daemonConfigQueryKey } from "@/data/daemon-config";
 import { useSessionStore } from "@/stores/session-store";
 import type { ProviderEntry } from "./provider-config";
 import { ProviderDetail, type ProviderDetailState } from "./provider-detail";
-import { ProviderHeaderStatus } from "./provider-header";
+import { ProviderHeaderRename, ProviderHeaderStatus } from "./provider-header";
+import { ProviderRenameSheet } from "./provider-rename-sheet";
 import { ProviderStatusLine } from "./provider-status-line";
 import { renderInHost } from "./render-in-host";
 
@@ -54,6 +55,9 @@ function found(entry: ProviderEntry): ProviderDetailState {
     installation: installedState,
     checking: false,
     checkAgain: stay,
+    renameSheet: { visible: false, opening: 0 },
+    startRenaming: stay,
+    stopRenaming: stay,
   };
 }
 
@@ -75,7 +79,6 @@ function account(
 
 /** The page's sections, top to bottom, by test ID. */
 const SECTIONS = [
-  "provider-instance-identity",
   "provider-settings-form",
   "provider-sign-in-command",
   "provider-installation",
@@ -105,7 +108,7 @@ it.each([
       signInCommand,
     },
     configured: { enabled: true },
-    sections: SECTIONS.slice(1),
+    sections: SECTIONS,
   },
   {
     kind: "a duplicate",
@@ -265,4 +268,80 @@ it("follows accepted config for the selected account without a catalog refresh",
     providers: { work: { instanceSettings: { url: "https://work.example" } } },
   });
   await expect.element(input).toHaveValue("https://work.example");
+});
+
+const work: ProviderEntry = {
+  provider: "claude-work",
+  extends: "claude",
+  label: "Claude Work",
+  status: "ready",
+  enabled: true,
+};
+const workDetail: ProviderDetailState = { ...found(work), label: "Claude Work" };
+const workConfig = {
+  ...config,
+  providers: {
+    "claude-work": { extends: "claude", label: "Claude Work", description: "Client work" },
+  },
+};
+
+/** The rename sheet, open, on a host that cannot be reached to write. */
+function renderRenameSheet() {
+  const queryClient = new QueryClient();
+  connectHost(queryClient, "host");
+  queryClient.setQueryData(daemonConfigQueryKey("host"), workConfig);
+  renderInHost(
+    <QueryClientProvider client={queryClient}>
+      <ProviderRenameSheet serverId="host" entry={work} visible opening={1} onClose={stay} />
+    </QueryClientProvider>,
+  );
+}
+
+const nameField = () => page.getByRole("textbox", { name: "Name", exact: true });
+const descriptionField = () =>
+  page.getByRole("textbox", { name: "Description for agents", exact: true });
+const save = () => page.getByTestId("provider-rename-save");
+
+it("opens the rename sheet on what the host holds, and saves only a named change", async () => {
+  renderRenameSheet();
+
+  await expect.element(nameField()).toHaveValue("Claude Work");
+  await expect.element(descriptionField()).toHaveValue("Client work");
+  await expect.element(descriptionField()).toHaveAttribute("placeholder", "Optional");
+  await expect.element(save()).toBeDisabled();
+  await descriptionField().fill("");
+  await expect.element(save()).toBeEnabled();
+  await nameField().fill("   ");
+  await expect.element(save()).toBeDisabled();
+});
+
+it("keeps the rename sheet and what was typed when the host cannot be reached", async () => {
+  renderRenameSheet();
+  await nameField().fill("Client account");
+
+  await save().click();
+
+  await expect.element(page.getByText("Host is not connected")).toBeVisible();
+  await expect.element(nameField()).toHaveValue("Client account");
+});
+
+it("offers the pencil once the host's config says what a rename would replace", async () => {
+  const queryClient = new QueryClient();
+  connectHost(queryClient, "host");
+  queryClient.removeQueries({ queryKey: daemonConfigQueryKey("host") });
+  renderInHost(
+    <QueryClientProvider client={queryClient}>
+      <ToastApiProvider api={toast}>
+        <ProviderHeaderRename serverId="host" detail={workDetail} entry={work} />
+        <ProviderHeaderStatus serverId="host" detail={workDetail} entry={work} />
+      </ToastApiProvider>
+    </QueryClientProvider>,
+  );
+  const pencil = page.getByRole("button", { name: "Rename Claude Work" });
+  await expect.element(page.getByTestId("provider-status")).toBeVisible();
+  expect(pencil.elements()).toHaveLength(0);
+
+  queryClient.setQueryData(daemonConfigQueryKey("host"), workConfig);
+
+  await expect.element(pencil).toBeVisible();
 });

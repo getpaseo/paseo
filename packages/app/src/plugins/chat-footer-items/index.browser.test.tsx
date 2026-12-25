@@ -18,11 +18,13 @@ import { CoreRegistriesProvider } from "@/core-actions/testing";
 import { createPaneFocusContextValue, PaneFocusProvider } from "@/panels/pane-context";
 import { useSessionStore } from "@/stores/session-store";
 import { seedSessionWorkspaces } from "@/test/seed-session";
+import { buildHostAgentDetailRoute } from "@/utils/host-routes";
 import { connectedPluginHosts } from "../client-state/connected-hosts";
 import { agent as agentFixture, workspace as workspaceFixture } from "../client-state/fixtures";
 import { pluginRegistry } from "../registry";
 import type { InstalledPlugin } from "../types";
 import { PluginChatFooterItems, useInsidePluginChatFooter } from "./index";
+import { emptyPluginContributions } from "../empty-contributions";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -65,6 +67,7 @@ function makePlugin(
   overrides: Partial<InstalledPlugin> = {},
 ): InstalledPlugin {
   return {
+    ...emptyPluginContributions(),
     lifetime: new AbortController(),
     locale: "en",
     i18n: new PluginTranslationRuntime({ getLocale: () => "en", subscribe: () => () => {} }),
@@ -84,27 +87,8 @@ function makePlugin(
       throw new Error("Subscriptions are not used here");
     },
     cleanup: () => undefined,
-    settingsScreens: [],
     surfaces: [{ id: "details", title: "Details", Component: () => null }],
-    sidebarViews: [],
-    sidebarItems: { header: [], footer: [] },
-    legacySidebarItems: [],
-    workspaceRowBadgeItems: [],
-    filePanels: [],
-    composerItems: [],
-    composerPillItems: [],
-    newWorkspaceItems: [],
-    workspacePanels: [],
-    actions: [],
-    keybindings: [],
-    commandCenterItems: [],
-    clientSlashCommands: [],
-    attachmentSources: [],
-    themes: [],
     chatFooterItems,
-    timelineTransformers: [],
-    timelineRenderers: [],
-    notificationOpenHandlers: [],
     ...overrides,
   };
 }
@@ -233,6 +217,37 @@ describe("PluginChatFooterItems", () => {
     expect(pushSpy).toHaveBeenCalledWith(
       "/h/host-a/plugin/plugin-one/surface/details?param.agentId=agent-1",
     );
+  });
+
+  it("passes navigation to footer items", () => {
+    const navigateSpy = vi.spyOn(router, "navigate").mockImplementation(() => undefined);
+    setInstalledPlugins([
+      makePlugin("navigating", "host-a", [
+        {
+          id: "open",
+          Component: function OpenFooter({ navigation }: PluginChatFooterItemProps) {
+            const handlePress = useCallback(
+              () => navigation?.openAgent({ agentId: "agent-2" }),
+              [navigation],
+            );
+            return (
+              <Pressable accessibilityRole="button" onPress={handlePress}>
+                <Text>Open agent</Text>
+              </Pressable>
+            );
+          },
+        },
+      ]),
+    ]);
+
+    const container = mount(
+      <PluginChatFooterItems serverId="host-a" agentId="agent-1" />,
+      makeToast(),
+    );
+    const button = container.querySelector('[role="button"]') as HTMLElement;
+    act(() => button.click());
+
+    expect(navigateSpy).toHaveBeenCalledWith(buildHostAgentDetailRoute("host-a", "agent-2"));
   });
 
   it("isolates a throwing footer item in its own error boundary and resets on agent change", () => {

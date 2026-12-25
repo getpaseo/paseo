@@ -99,6 +99,7 @@ export function SettingsRowHeader({
   // A hint can be a sentence, so a hinted row gives the room to the label column and caps the
   // summary. A label alone keeps its one-line width and the summary truncates in what is left.
   const hinted = Boolean(hint || hintStatus);
+  const showsChevron = !external && !disabled;
   const contentStyle = hinted ? styles.contentRow : styles.labelContent;
   const controlSlot = useMemo(
     () =>
@@ -138,15 +139,16 @@ export function SettingsRowHeader({
             summary={summary}
             summaryLeading={summaryLeading}
             titleStyle={layout.title}
+            beforeChevron={showsChevron}
           />
-          {external || disabled ? null : (
+          {showsChevron ? (
             <View style={chevronStyle} {...HIDDEN_FROM_ASSISTIVE_TECH}>
               <ThemedChevron
                 size={ICON_SIZE.sm}
                 uniProps={hovered ? hoveredIconColorMapping : mutedIconColorMapping}
               />
             </View>
-          )}
+          ) : null}
         </>
       }
       trailingStyle={hinted ? styles.hintedTrailingRow : styles.trailingRow}
@@ -182,14 +184,20 @@ function RowTrailing({
   summary,
   summaryLeading,
   titleStyle,
+  beforeChevron,
 }: {
   external: boolean;
   hovered: boolean;
   summary: string | undefined;
   summaryLeading: ReactNode;
   titleStyle: SettingsRowLayout["title"];
+  /** A summary with nothing after it ends on the card's trailing rail. */
+  beforeChevron: boolean;
 }) {
-  const summaryStyle = useMemo(() => [titleStyle, styles.summary], [titleStyle]);
+  const summaryStyle = useMemo(
+    () => [titleStyle, styles.summary, beforeChevron && styles.summaryBeforeChevron],
+    [beforeChevron, titleStyle],
+  );
   return (
     <View style={styles.summaryLine} {...HIDDEN_FROM_ASSISTIVE_TECH}>
       {/* Drawn the same as a section header's docs link, so the two read as one thing. */}
@@ -370,6 +378,8 @@ const styles = StyleSheet.create((theme) => ({
     flexShrink: 1,
     minWidth: 0,
     color: theme.colors.foregroundMuted,
+  },
+  summaryBeforeChevron: {
     marginRight: theme.spacing[2],
   },
   hovered: {

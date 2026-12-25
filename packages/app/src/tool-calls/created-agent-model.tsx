@@ -1,17 +1,18 @@
-import { useMemo, type ReactElement } from "react";
+import { useMemo } from "react";
 import { Text, View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import type { McpToolIdentity, ToolCallDetail } from "@getpaseo/protocol/agent-types";
 import { getPaseoToolCreatedAgentModel } from "@getpaseo/protocol/paseo-tool-presentation/index";
 import type { ProviderModelReference } from "@getpaseo/protocol/provider-model";
 import { useProviderIcon } from "@/components/provider-icons";
+import type { QualifierPaint, RenderQualifier } from "@/components/row-qualifier";
 import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
 import {
   findModelByReference,
   formatShortModelLabel,
   resolveProviderSnapshotEntry,
 } from "@/provider-selection/model-catalog";
-import { ICON_SIZE, type Theme } from "@/styles/theme";
+import { ICON_SIZE } from "@/styles/theme";
 
 /**
  * The provider mark and model of the agent a tool call creates, for its row to show before the
@@ -25,7 +26,7 @@ export function useCreatedAgentModel(input: {
   toolName: string;
   mcp?: McpToolIdentity;
   detail: ToolCallDetail | undefined;
-}): ReactElement | undefined {
+}): RenderQualifier | undefined {
   const agentModel = getPaseoToolCreatedAgentModel(input.toolName, input.detail, input.mcp);
   const provider = agentModel?.provider;
   const model = agentModel?.model ?? null;
@@ -34,9 +35,17 @@ export function useCreatedAgentModel(input: {
   const cwd = serverId === input.serverId ? input.cwd : undefined;
   return useMemo(
     () =>
-      provider ? (
-        <CreatedAgentModel serverId={serverId} cwd={cwd} provider={provider} model={model} />
-      ) : undefined,
+      provider
+        ? (paint: QualifierPaint) => (
+            <CreatedAgentModel
+              serverId={serverId}
+              cwd={cwd}
+              provider={provider}
+              model={model}
+              paint={paint}
+            />
+          )
+        : undefined,
     [serverId, cwd, provider, model],
   );
 }
@@ -46,7 +55,12 @@ function CreatedAgentModel({
   cwd,
   provider,
   model,
-}: ProviderModelReference & { serverId?: string | null; cwd: string | undefined }) {
+  paint,
+}: ProviderModelReference & {
+  serverId?: string | null;
+  cwd: string | undefined;
+  paint: QualifierPaint;
+}) {
   const { entries } = useProvidersSnapshot(serverId, { cwd });
   const entry = resolveProviderSnapshotEntry(entries, provider);
   const providerLabel = entry?.label ?? provider;
@@ -64,10 +78,10 @@ function CreatedAgentModel({
           provider={provider}
           serverId={serverId}
           size={ICON_SIZE.xs}
-          uniProps={mutedColorMapping}
+          uniProps={paint.iconColorMapping}
         />
       </View>
-      <Text style={styles.label} numberOfLines={1}>
+      <Text style={paint.textStyle} numberOfLines={1}>
         {modelLabel ?? providerLabel}
       </Text>
     </View>
@@ -90,8 +104,6 @@ function ProviderIcon({
 }
 
 const ThemedProviderIcon = withUnistyles(ProviderIcon);
-const mutedColorMapping = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
-
 const styles = StyleSheet.create((theme) => ({
   container: {
     flexDirection: "row",
@@ -101,12 +113,5 @@ const styles = StyleSheet.create((theme) => ({
   // On web an SVG laid out directly in the row shrinks beside a capped label.
   icon: {
     flexShrink: 0,
-  },
-  label: {
-    flexShrink: 1,
-    minWidth: 0,
-    color: theme.colors.foregroundMuted,
-    fontSize: theme.fontSize.base,
-    fontWeight: theme.fontWeight.normal,
   },
 }));

@@ -6,10 +6,13 @@ import { SheetHeaderMenuButton } from "@/components/adaptive-modal-sheet";
 import { SettingsRowMenu } from "@/components/settings";
 import { DropdownMenu, DropdownMenuContent } from "@/components/ui/dropdown-menu";
 import { Switch } from "@/components/ui/switch";
+import { TitleEditButton } from "@/components/ui/title-edit-button";
+import { useDaemonConfig } from "@/hooks/use-daemon-config";
 import { useHostFeature } from "@/runtime/host-features";
 import type { ProviderEntry } from "./provider-config";
 import { readProviderView, type ProviderDetailState } from "./provider-detail";
 import { useProviderMenu } from "./provider-menu";
+import { ProviderRenameSheet } from "./provider-rename-sheet";
 import { readProviderStatus } from "./provider-status";
 import { ProviderStatusLine } from "./provider-status-line";
 
@@ -41,6 +44,35 @@ export function ProviderHeaderStatus({
   );
 }
 
+/** A duplicate's name and description are the user's, once the host's config says what they are. */
+function useRenamable(serverId: string, entry: ProviderEntry): boolean {
+  const instances = useHostFeature(serverId, "providerInstances");
+  const { config } = useDaemonConfig(serverId);
+  return instances && Boolean(entry.extends) && config !== null;
+}
+
+/** The pencil after the name of a provider the user can rename. */
+export function ProviderHeaderRename({
+  serverId,
+  detail,
+  entry,
+}: {
+  serverId: string;
+  detail: ProviderDetailState;
+  entry: ProviderEntry;
+}) {
+  const { t } = useTranslation();
+  if (!useRenamable(serverId, entry)) return null;
+  return (
+    <TitleEditButton
+      label={t("settings.providers.actions.renameNamed", { name: detail.label })}
+      disabled={detail.removing}
+      onPress={detail.startRenaming}
+      testID="provider-rename"
+    />
+  );
+}
+
 /** A provider's menu and Enabled switch, at the trailing edge of its header. */
 export function ProviderHeaderActions({
   serverId,
@@ -58,11 +90,13 @@ export function ProviderHeaderActions({
 }) {
   const { t } = useTranslation();
   const instances = useHostFeature(serverId, "providerInstances");
+  const renamable = useRenamable(serverId, entry);
   const menu = useProviderMenu({
     serverId,
     entry,
     removable: detail.canRemove(entry),
     refresh: readProviderView({ detail, entry, instances }).refresh,
+    onRename: renamable ? detail.startRenaming : null,
     onRemove: detail.remove,
     onDuplicated: onOpenProvider,
   });
@@ -93,6 +127,14 @@ export function ProviderHeaderActions({
         accessibilityLabel={t("settings.providers.enableProvider", { name: detail.label })}
       />
       {menu.overlays}
+      {renamable ? (
+        <ProviderRenameSheet
+          serverId={serverId}
+          entry={entry}
+          {...detail.renameSheet}
+          onClose={detail.stopRenaming}
+        />
+      ) : null}
     </View>
   );
 }

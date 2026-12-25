@@ -382,7 +382,8 @@ describe("folded model control labels", () => {
     expect(
       resolveModelTriggerLabels({
         hasThinking: true,
-        measurements: { availableWidth: 191, fullWidth: 190 },
+        availableWidth: 191,
+        fullWidth: 190,
       }),
     ).toBe("modelAndThinking");
   });
@@ -392,7 +393,8 @@ describe("folded model control labels", () => {
     expect(
       resolveModelTriggerLabels({
         hasThinking: true,
-        measurements: { availableWidth: 203, fullWidth: 203 },
+        availableWidth: 203,
+        fullWidth: 203,
       }),
     ).toBe("model");
   });
@@ -401,28 +403,31 @@ describe("folded model control labels", () => {
     expect(
       resolveModelTriggerLabels({
         hasThinking: true,
-        measurements: { availableWidth: 189.5, fullWidth: 190 },
+        availableWidth: 189.5,
+        fullWidth: 190,
       }),
     ).toBe("model");
     expect(
       resolveModelTriggerLabels({
         hasThinking: true,
-        measurements: { availableWidth: 90, fullWidth: 190 },
+        availableWidth: 90,
+        fullWidth: 190,
       }),
     ).toBe("model");
   });
 
-  it("decides nothing until both widths are measured", () => {
-    expect(resolveModelTriggerLabels({ hasThinking: true, measurements: {} })).toBe("measuring");
+  it("shows both labels while a hidden control has no widths", () => {
     expect(
-      resolveModelTriggerLabels({ hasThinking: true, measurements: { availableWidth: 300 } }),
-    ).toBe("measuring");
-    expect(resolveModelTriggerLabels({ hasThinking: true, measurements: { fullWidth: 120 } })).toBe(
-      "measuring",
-    );
+      resolveModelTriggerLabels({ hasThinking: true, availableWidth: null, fullWidth: 120 }),
+    ).toBe("modelAndThinking");
+    expect(
+      resolveModelTriggerLabels({ hasThinking: true, availableWidth: 300, fullWidth: null }),
+    ).toBe("modelAndThinking");
   });
 
   it("needs no measurement without a thinking label", () => {
-    expect(resolveModelTriggerLabels({ hasThinking: false, measurements: {} })).toBe("model");
+    expect(
+      resolveModelTriggerLabels({ hasThinking: false, availableWidth: null, fullWidth: null }),
+    ).toBe("model");
   });
 });

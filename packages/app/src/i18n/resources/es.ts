@@ -2263,19 +2263,30 @@ export const es: TranslationResources = {
       createFailed: "No se pudo crear la invitación",
       noLink: "La dirección del host cambió mientras se creaba la invitación. Inténtalo de nuevo.",
     },
+    signIn: {
+      notRequired: "No hace falta iniciar sesión",
+      notRequiredHint: "Cualquiera que pueda acceder a este host puede conectarse",
+      notRequiredOnDirect: "No hace falta iniciar sesión en conexiones directas",
+      notRequiredOnDirectHint: "Se requiere invitación por relay",
+      inviteRequired: "Se requiere invitación",
+      inviteRequiredHint: "Solo pueden conectarse las personas que invites",
+      passwordOrInviteRequired: "Se requiere la contraseña del host o una invitación",
+      passwordOrInviteRequiredHint: "Cualquiera que tenga una de las dos puede conectarse",
+      afterChange: "Después de este cambio",
+    },
     access: {
-      title: "Control de acceso",
-      passwordLabel: "Contraseña",
-      passwordNotSetSummary: "Sin configurar",
+      title: "Acceso",
+      passwordLabel: "Contraseña del host",
+      passwordOff: "Desactivada",
       passwordNotSetHint: "Cualquiera con un enlace de emparejamiento puede conectarse",
-      passwordSetSummary: "Configurada",
+      passwordOn: "Activada",
       passwordSetHint: "Obligatoria para conexiones remotas",
-      passwordEnvSummary: "Definida por el entorno",
-      passwordEnvHint: "Controlada por PASEO_PASSWORD en este host",
+      passwordEnvHint: "Definida por PASEO_PASSWORD",
       yourAccountTitle: "Tu cuenta",
       sharedTitle: "Acceso compartido",
-      enableLabel: "Activar el control de acceso",
-      enableHint: "Solo las cuentas invitadas pueden conectarse",
+      enableLabel: "Control de acceso",
+      enableHint: "Los dispositivos deben iniciar sesión para conectarse",
+      enableWithPasswordHint: "Invita a otras personas a este host",
       enableLockedHint: "Siempre activado mientras este host tenga una contraseña",
       relayUpgradeLabel: "Los enlaces de relay antiguos aún se conectan sin invitación.",
       relayUpgradeAction: "Exigir invitaciones por relay",
@@ -2296,10 +2307,6 @@ export const es: TranslationResources = {
       inviteeUnnamed: "Cuenta invitada",
       loading: "Cargando acceso...",
       loadError: "No se pudo cargar el acceso",
-      disableTitle: "¿Desactivar el control de acceso?",
-      disableMessage: "Cualquiera en tu red podrá conectarse sin invitación.",
-      disableRelayNote: "Las conexiones por relay seguirán necesitando una invitación.",
-      disableConfirm: "Desactivar",
       otherConnectionsTitle: "Otras conexiones",
       revokeDeviceTitle: "¿Revocar {{name}}?",
       revokeDeviceMessage: "Este dispositivo se desconecta y pierde su acceso.",
@@ -2311,47 +2318,69 @@ export const es: TranslationResources = {
       changeError: "No se pudo cambiar el control de acceso",
       revokeError: "No se pudo revocar",
     },
-    accessImpact: {
-      enableTitle: "Activar el control de acceso",
-      enableIntro:
-        "Solo las cuentas invitadas pueden conectarse. Las demás pueden volver a conectarse con una invitación.",
-      enableConfirm: "Activar el control de acceso",
-      enabling: "Activando...",
+    accessControl: {
+      turnOnTitle: "Activar el control de acceso",
+      turnOn: "Activar",
+      turningOn: "Activando...",
+      turnOffTitle: "Desactivar el control de acceso",
+      turnOff: "Desactivar",
+      turningOff: "Desactivando...",
       relayTitle: "Exigir invitaciones por relay",
-      relayIntro:
-        "Las conexiones por relay necesitarán una invitación. Las conexiones por LAN y Tailscale siguen abiertas. Esto no se puede deshacer.",
       relayConfirm: "Exigir invitaciones",
       relayConfirming: "Actualizando...",
-      staysConnected: "Siguen conectados",
-      disconnects: "Se desconectan",
+      intro: {
+        turnOnSignsIn: "Este dispositivo inicia sesión como {{name}}.",
+        turnOnSignsInAndClosesRelay:
+          "Este dispositivo inicia sesión como {{name}}. Si desactivas el control de acceso más adelante, las conexiones por relay seguirán necesitando una invitación.",
+        turnOnStaysSignedIn: "Tu sesión sigue iniciada.",
+        turnOnStaysSignedInAndClosesRelay:
+          "Tu sesión sigue iniciada. Si desactivas el control de acceso más adelante, las conexiones por relay seguirán necesitando una invitación.",
+        turnOff: "Todos mantienen la sesión iniciada.",
+        relaySignsIn: "Esto no se puede deshacer. Este dispositivo inicia sesión como {{name}}.",
+        relayStaysSignedIn: "Esto no se puede deshacer. Tu sesión sigue iniciada.",
+      },
+      staysSignedIn: "Mantienen la sesión iniciada",
+      signedInAs: "Sesión iniciada como {{name}}",
+      usesHostPassword: "Usa la contraseña del host",
+      inviteVersion:
+        "Los dispositivos necesitan Paseo {{version}} o posterior para usar una invitación.",
       clientsLoading: "Comprobando quién está conectado...",
       clientsUnavailable:
         "No se pudo comprobar quién está conectado. Algunas conexiones podrían desconectarse.",
     },
     password: {
-      setTitle: "Establecer contraseña",
-      changeTitle: "Cambiar contraseña",
-      removeTitle: "Eliminar contraseña",
+      setTitle: "Establecer contraseña del host",
+      changeTitle: "Cambiar contraseña del host",
+      removeTitle: "Eliminar contraseña del host",
       setAction: "Establecer contraseña",
       setting: "Estableciendo...",
-      saveAction: "Guardar contraseña",
-      saving: "Guardando...",
+      changeAction: "Cambiar contraseña",
+      changing: "Cambiando...",
       removeAction: "Eliminar contraseña",
       removing: "Eliminando...",
       show: "Mostrar contraseña",
       hide: "Ocultar contraseña",
-      setInfo:
-        "Los demás dispositivos remotos se desconectarán de inmediato y necesitarán esta contraseña. Este dispositivo seguirá conectado.",
-      setInfoAccessControl:
-        "Una contraseña mantiene activado el control de acceso. Los dispositivos con acceso propio siguen conectados. Las demás conexiones remotas se desconectan de inmediato y necesitan la contraseña o una invitación. Este dispositivo seguirá conectado.",
-      changeInfo:
-        "Los demás dispositivos remotos se desconectarán de inmediato y necesitarán la nueva contraseña. Este dispositivo seguirá conectado.",
-      changeInfoAccessControl:
-        "Los dispositivos con acceso propio siguen conectados. Las demás conexiones remotas se desconectan de inmediato y necesitan la nueva contraseña o una invitación. Este dispositivo seguirá conectado.",
+      intro: {
+        set: "Cualquiera con esta contraseña tiene control total. Tu sesión sigue iniciada.",
+        setHoldsAccessControl:
+          "Cualquiera con esta contraseña tiene control total. Una contraseña mantiene activado el control de acceso. Tu sesión sigue iniciada.",
+        change:
+          "Se cierra la sesión de todos los que usan la contraseña actual. Tu sesión sigue iniciada.",
+        changeKeepsSignedInDevices:
+          "Los dispositivos con acceso propio siguen conectados. Las demás conexiones remotas se desconectan de inmediato y necesitan la nueva contraseña o una invitación. Este dispositivo seguirá conectado.",
+        removeSignsIn: "Este dispositivo inicia sesión como {{name}}.",
+        removeSignsOut:
+          "Se cierra la sesión de todos los que usan la contraseña. Tu sesión sigue iniciada.",
+        removeSignsOutAndIn:
+          "Se cierra la sesión de todos los que usan la contraseña. Este dispositivo inicia sesión como {{name}}.",
+        removeKeepsAccessControl:
+          "El control de acceso sigue activado. Los dispositivos nuevos necesitarán una invitación.",
+        removeKeepsAccessControlAndSignsIn:
+          "El control de acceso sigue activado. Los dispositivos nuevos necesitarán una invitación. Este dispositivo inicia sesión como {{name}}.",
+      },
       removeWarning:
         "Cualquiera con un enlace de emparejamiento o acceso a la red podrá conectarse sin contraseña.",
-      removeWarningKeepsAccessControl:
-        "El control de acceso sigue activado. Los dispositivos nuevos necesitarán una invitación.",
+      disconnected: "Desconectados hasta iniciar sesión",
       fields: {
         current: "Contraseña actual",
         new: "Nueva contraseña",
@@ -2360,7 +2389,7 @@ export const es: TranslationResources = {
       },
       errors: {
         currentRequired: "Introduce la contraseña actual.",
-        currentIncorrect: "La contraseña actual es incorrecta.",
+        currentIncorrect: "La contraseña del host es incorrecta.",
         tooShort: "Usa al menos 8 caracteres.",
         tooLong: "La contraseña debe tener 72 bytes o menos.",
         mismatch: "Las contraseñas no coinciden.",
@@ -2370,11 +2399,10 @@ export const es: TranslationResources = {
         setDisconnectedOne: "Contraseña establecida. Se desconectó otro dispositivo.",
         setDisconnectedOther:
           "Contraseña establecida. Se desconectaron otros {{count}} dispositivos.",
-        updated: "Contraseña actualizada.",
-        updatedDisconnectedOne: "Contraseña actualizada. Se desconectó otro dispositivo.",
-        updatedDisconnectedOther:
-          "Contraseña actualizada. Se desconectaron otros {{count}} dispositivos.",
-        removed: "Contraseña eliminada.",
+        changed: "Contraseña cambiada.",
+        changedSignedOutOne: "Contraseña cambiada. Se cerró 1 sesión más.",
+        changedSignedOutOther: "Contraseña cambiada. Se cerraron {{count}} sesiones más.",
+        removed: "Contraseña del host eliminada",
       },
     },
     connected: {
@@ -3485,7 +3513,7 @@ export const es: TranslationResources = {
           ghostty: "fantasmal",
           nikus: "Nikus",
           pureBlack: "Negro puro",
-          auto: "Sistema",
+          system: "Sistema",
         },
       },
       detailLevel: {
@@ -4058,11 +4086,11 @@ export const es: TranslationResources = {
         saveField: "Guardar {{label}}",
         clear: "Borrar",
         clearField: "Borrar {{label}}",
-        secretSaved: "Guardado",
         notSet: "Sin definir",
         settings: "Ajustes",
         name: "Nombre",
-        description: "Descripción",
+        description: "Descripción para agentes",
+        renameProvider: "Cambiar nombre del proveedor",
         optional: "Opcional",
         namePlaceholder: "p. ej. {{baseLabel}} (Trabajo)",
         defaultMode: "Predeterminada",
@@ -4087,7 +4115,6 @@ export const es: TranslationResources = {
         defaultValue: "Predeterminado",
         environment: "Variables de entorno",
         none: "Ninguna",
-        secretRequiredTitle: "Falta {{field}}",
         needsField: "Falta {{field}}",
         removeMessageWithoutFolder:
           "Se eliminarán el proveedor y sus claves guardadas. No se puede deshacer.",
@@ -4096,6 +4123,8 @@ export const es: TranslationResources = {
         menu: "{{name}} actions",
         checkAgain: "Comprobar de nuevo",
         removing: "Removing...",
+        rename: "Renombrar",
+        renameNamed: "Renombrar {{name}}",
       },
       remove: {
         confirmTitle: "Remove {{name}}?",

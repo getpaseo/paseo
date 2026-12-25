@@ -1906,6 +1906,62 @@ describe("plugin chat footer item SDK boundary", () => {
   });
 });
 
+describe("plugin host navigation SDK boundary", () => {
+  it("gives every host-scoped surface the same optional navigation", () => {
+    expect(
+      typeErrors(`
+      import type {
+        PluginAgentPanelProps,
+        PluginButtonContentProps,
+        PluginChatFooterItemProps,
+        PluginComposerPillItemProps,
+        PluginComposerPillPopoverProps,
+        PluginFilePanelProps,
+        PluginPopoverProps,
+        PluginScreenProps,
+        PluginSettingsScreenContribution,
+        PluginSidebarItemProps,
+        PluginSurfaceProps,
+        PluginTimelineItemProps,
+        PluginWorkspacePanelProps,
+      } from "@getpaseo/plugin/client";
+      // @ts-expect-error PluginSurfaceProps is the one public name for the shared shape
+      import type { PluginNavigableHostProps } from "@getpaseo/plugin/client";
+      import type { ComponentProps } from "react";
+
+      type Navigation = PluginSurfaceProps["navigation"];
+      type Equal<A, B> =
+        (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2 ? true : false;
+      type Expect<T extends true> = T;
+      type SettingsProps = ComponentProps<PluginSettingsScreenContribution["Component"]>;
+
+      export type SameNavigation = [
+        Expect<Equal<PluginScreenProps["navigation"], Navigation>>,
+        Expect<Equal<SettingsProps["navigation"], Navigation>>,
+        Expect<Equal<PluginWorkspacePanelProps["navigation"], Navigation>>,
+        Expect<Equal<PluginAgentPanelProps["navigation"], Navigation>>,
+        Expect<Equal<PluginFilePanelProps["navigation"], Navigation>>,
+        Expect<Equal<PluginPopoverProps["navigation"], Navigation>>,
+        Expect<Equal<PluginComposerPillPopoverProps["navigation"], Navigation>>,
+        Expect<Equal<PluginComposerPillItemProps["navigation"], Navigation>>,
+        Expect<Equal<PluginSidebarItemProps["navigation"], Navigation>>,
+        Expect<Equal<PluginChatFooterItemProps["navigation"], Navigation>>,
+        Expect<Equal<PluginTimelineItemProps["navigation"], Navigation>>,
+        Expect<Equal<PluginButtonContentProps["navigation"], Navigation>>,
+      ];
+
+      export function open({ navigation }: PluginSurfaceProps) {
+        navigation?.openAgent({ agentId: "agent" });
+        navigation?.openWorkspace({ workspaceId: "workspace", focusHost: true });
+        navigation?.openBrowser?.({ url: "https://paseo.sh", workspaceId: "workspace" });
+        // @ts-expect-error older apps pass no navigation
+        navigation.openAgent({ agentId: "agent" });
+      }
+    `),
+    ).toEqual([]);
+  });
+});
+
 describe("sidebarView controller SDK boundary", () => {
   it("types scoped client.sidebarView controller methods and cleanup", () => {
     expect(
