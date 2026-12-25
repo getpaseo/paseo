@@ -143,7 +143,7 @@ function offsetToShow(list: ScrollView | null, row: View | null): number | null 
 
 /**
  * Keeps one scrolling part of Settings where the user left it. `openItem` names the item whose page
- * is open beside it: a list first shown that way scrolls to the row handed to `markRow`.
+ * is open beside it: a list first shown that way scrolls to the row handed to `revealRow`.
  */
 export function useSettingsScrollPosition(
   key: string,
@@ -153,14 +153,14 @@ export function useSettingsScrollPosition(
   const focused = useIsFocused();
   const ref = useRef<ScrollView>(null);
   const owner = useRef<ReturnType<typeof selection.attachScroll> | null>(null);
-  const markedRow = useRef<View | null>(null);
+  const selectedRow = useRef<View | null>(null);
   const restore = useCallback(() => {
     const position = owner.current;
     if (!position) return;
     if (!position.isPlaced) {
-      const offset = offsetToShow(ref.current, markedRow.current);
+      const offset = offsetToShow(ref.current, selectedRow.current);
       if (offset === null) return;
-      position.remember(offset);
+      position.reveal(offset);
     }
     ref.current?.scrollTo({ y: position.offset, animated: false });
   }, []);
@@ -175,19 +175,16 @@ export function useSettingsScrollPosition(
     };
   }, [enabled, focused, key, openItem, restore]);
   const onScroll = useCallback((event: NativeSyntheticEvent<NativeScrollEvent>) => {
-    const position = owner.current;
-    const offset = event.nativeEvent.contentOffset.y;
-    // A scroll view can report its resting top while it lays out, which places nothing.
-    if (position && (position.isPlaced || offset > 0)) position.remember(offset);
+    owner.current?.scrolled(event.nativeEvent.contentOffset.y);
   }, []);
   // A row that arrives after the list is shown is revealed before it paints.
-  const markRow = useCallback(
+  const revealRow = useCallback(
     (row: View | null) => {
-      markedRow.current = row;
+      selectedRow.current = row;
       if (row && owner.current?.isPlaced === false) restore();
     },
     [restore],
   );
   const scroll = { ref, onScroll, onContentSizeChange: restore, scrollEventThrottle: 16 };
-  return { scroll, markRow };
+  return { scroll, revealRow };
 }

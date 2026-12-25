@@ -170,6 +170,7 @@ import {
   openProjectSettings,
   openProviderSettings,
   returnFromSettings,
+  type SettingsItemOptions,
   type SettingsView,
 } from "@/navigation/settings-navigation";
 import { isNative, isWeb } from "@/constants/platform";
@@ -1612,22 +1613,28 @@ function SettingsScreenContent({ view, onContentLayout }: SettingsScreenProps) {
   }, [isCompactLayout]);
 
   const addProvider = useAddProvider();
-  const handleOpenProvider = useCallback(
-    (providerId: string) => {
-      if (view.kind !== "provider" && view.kind !== "host") return;
-      const replacesOpenProvider = view.kind === "provider" && isSplit;
-      confirmLeave(() => openProviderSettings(view.serverId, providerId, { replacesOpenProvider }));
+  /** Opens an item from a list or its page. Beside the list, it takes the open item's place. */
+  const openListItem = useCallback(
+    (open: (serverId: string, options: SettingsItemOptions) => void) => {
+      if (view.kind !== "host" && view.kind !== "provider" && view.kind !== "project") return;
+      const replacesOpenItem = view.kind !== "host" && isSplit;
+      confirmLeave(() => open(view.serverId, { replacesOpenItem }));
     },
     [confirmLeave, isSplit, view],
   );
 
+  const handleOpenProvider = useCallback(
+    (providerId: string) => {
+      openListItem((serverId, options) => openProviderSettings(serverId, providerId, options));
+    },
+    [openListItem],
+  );
+
   const handleOpenProject = useCallback(
     (projectId: string) => {
-      if (view.kind !== "project" && view.kind !== "host") return;
-      const replacesOpenProject = view.kind === "project" && isSplit;
-      confirmLeave(() => openProjectSettings(view.serverId, projectId, { replacesOpenProject }));
+      openListItem((serverId, options) => openProjectSettings(serverId, projectId, options));
     },
-    [confirmLeave, isSplit, view],
+    [openListItem],
   );
 
   const handleBackToWorkspace = useCallback(() => {

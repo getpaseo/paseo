@@ -106,16 +106,16 @@ describe("Settings sidebar presentation", () => {
     const settings = createSettingsPresentation();
     settings.enterRoute({ key: "app", pathname: "/settings/general" }, "host");
     const oldSidebar = settings.attachScroll("sidebar");
-    oldSidebar.remember(246);
+    oldSidebar.scrolled(246);
     settings.enterRoute({ key: "host", pathname: "/settings/hosts/host/providers" }, "host");
     const currentSidebar = settings.attachScroll("sidebar");
     expect(currentSidebar.offset).toBe(246);
-    oldSidebar.remember(0);
+    oldSidebar.scrolled(0);
     oldSidebar.detach();
     expect(currentSidebar.offset).toBe(246);
-    currentSidebar.remember(190);
+    currentSidebar.scrolled(190);
     currentSidebar.detach();
-    currentSidebar.remember(0);
+    currentSidebar.scrolled(0);
     expect(settings.attachScroll("sidebar").offset).toBe(190);
   });
 
@@ -124,8 +124,8 @@ describe("Settings sidebar presentation", () => {
     settings.enterRoute({ key: "app", pathname: "/settings/general" }, "host");
     const sidebar = settings.attachScroll("sidebar");
     const list = settings.attachScroll("providers:host");
-    sidebar.remember(246);
-    list.remember(90);
+    sidebar.scrolled(246);
+    list.scrolled(90);
     expect(settings.attachScroll("sidebar").offset).toBe(246);
     expect(settings.attachScroll("providers:host").offset).toBe(90);
   });
@@ -134,10 +134,10 @@ describe("Settings sidebar presentation", () => {
     const settings = createSettingsPresentation();
     settings.enterRoute({ key: "app", pathname: "/settings/general" }, "host");
     const previousVisit = settings.attachScroll("sidebar");
-    previousVisit.remember(246);
+    previousVisit.scrolled(246);
     settings.enterRoute({ key: "workspace", pathname: "/h/host/workspace/workspace" }, "host");
     settings.enterRoute({ key: "app", pathname: "/settings/general" }, "host");
-    previousVisit.remember(246);
+    previousVisit.scrolled(246);
     expect(settings.attachScroll("sidebar").offset).toBe(0);
   });
 
@@ -149,8 +149,24 @@ describe("Settings sidebar presentation", () => {
     // The list is attached again before its rows arrive.
     expect(settings.attachScroll("projects:host", "far").isPlaced).toBe(false);
     const shown = settings.attachScroll("projects:host", "far");
-    shown.remember(320);
+    shown.reveal(320);
     expect(settings.attachScroll("projects:host", "far").offset).toBe(320);
+  });
+
+  it("waits for the marked row through the resting top a list reports while it lays out", () => {
+    const settings = createSettingsPresentation();
+    settings.enterRoute({ key: "app", pathname: "/settings/hosts/host/projects/far" }, "host");
+    const list = settings.attachScroll("projects:host", "far");
+    list.scrolled(0);
+    expect(list.isPlaced).toBe(false);
+  });
+
+  it("places a list whose marked row already shows at its top", () => {
+    const settings = createSettingsPresentation();
+    settings.enterRoute({ key: "app", pathname: "/settings/hosts/host/projects/near" }, "host");
+    const list = settings.attachScroll("projects:host", "near");
+    list.reveal(0);
+    expect(list.isPlaced).toBe(true);
   });
 
   it("keeps a list the user has seen where it is", () => {

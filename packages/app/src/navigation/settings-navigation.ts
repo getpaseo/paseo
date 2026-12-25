@@ -78,36 +78,41 @@ export function openClientHostSettings(serverId: string): void {
   router.push(buildClientHostSettingsRoute(serverId));
 }
 
-/**
- * `replacesOpenProject` is for switching projects while the list is beside the page, as for
- * providers below.
- */
+export interface SettingsItemOptions {
+  /**
+   * For switching items while the list is beside the page: the switch takes the current history
+   * step, so Back still returns to where the user was before the first one.
+   */
+  replacesOpenItem?: boolean;
+}
+
+/** `params` are the route's own, for changing the item without adding a history step. */
+function openSettingsItem(
+  route: Href,
+  params: Record<string, string>,
+  { replacesOpenItem = false }: SettingsItemOptions,
+): void {
+  if (replacesOpenItem) {
+    router.setParams(params);
+    return;
+  }
+  router.push(route);
+}
+
 export function openProjectSettings(
   serverId: string,
   projectId: string,
-  { replacesOpenProject = false }: { replacesOpenProject?: boolean } = {},
+  options: SettingsItemOptions = {},
 ): void {
-  if (replacesOpenProject) {
-    router.setParams({ projectId });
-    return;
-  }
-  router.push(buildProjectSettingsRoute(serverId, projectId));
+  openSettingsItem(buildProjectSettingsRoute(serverId, projectId), { projectId }, options);
 }
 
-/**
- * `replacesOpenProvider` is for switching providers while the list is beside the page: the switch
- * takes the current history step, so Back still returns to where the user was before the first one.
- */
 export function openProviderSettings(
   serverId: string,
   providerId: string,
-  { replacesOpenProvider = false }: { replacesOpenProvider?: boolean } = {},
+  options: SettingsItemOptions = {},
 ): void {
-  if (replacesOpenProvider) {
-    router.setParams({ providerId });
-    return;
-  }
-  router.push(buildProviderSettingsRoute(serverId, providerId));
+  openSettingsItem(buildProviderSettingsRoute(serverId, providerId), { providerId }, options);
 }
 
 /** Leaves a settings page about a removed host for the list of hosts. */

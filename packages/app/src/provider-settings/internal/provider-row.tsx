@@ -2,7 +2,7 @@ import type { TFunction } from "i18next";
 import { useCallback, useMemo, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import {
-  SettingsDetailRow,
+  SettingsItemRow,
   type SettingsRowHeaderMenu,
   type SettingsRowHintStatus,
 } from "@/components/settings";
@@ -41,7 +41,7 @@ export function ProviderRow({
   busy,
   checking,
   menu,
-  selected,
+  selected = false,
   onOpen,
   onToggle,
 }: ProviderRowProps) {
@@ -64,7 +64,7 @@ export function ProviderRow({
     [busy, enabled, hasSwitch, label, onToggle, t],
   );
   return (
-    <SettingsDetailRow
+    <SettingsItemRow
       leading={icon}
       label={label}
       hint={hint.text}

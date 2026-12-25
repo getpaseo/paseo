@@ -7,6 +7,7 @@ import {
 } from "@/utils/host-routes";
 import { expect } from "../fixtures";
 import { gotoAppShell, openSettings } from "./app";
+import { projectEquivalenceViewKey } from "./project-view-key";
 import { expectAppRoute } from "./route-assertions";
 import { getServerId } from "./server-id";
 import { openSettingsHostSection } from "./settings";
@@ -39,9 +40,25 @@ export function providerRowLines(page: Page): Locator {
   return onScreen(page, "provider-list").locator('[data-testid^="provider-row-"]');
 }
 
+/** One project's row, by the key the list identifies it with. */
+export function projectRow(page: Page, projectKey: string): Locator {
+  return onScreen(page, "projects-list").getByTestId(
+    `project-row-${projectEquivalenceViewKey(projectKey)}`,
+  );
+}
+
 /** The whole line of each project row. */
 export function projectRowLines(page: Page): Locator {
   return onScreen(page, "projects-list").locator('[data-testid^="project-row-"]');
+}
+
+/** Each row's height, in list order, to compare a list against itself in another layout. */
+export async function rowHeights(rows: Locator): Promise<number[]> {
+  return rows.evaluateAll((lines) => lines.map((line) => line.getBoundingClientRect().height));
+}
+
+export async function expectRowHeights(rows: Locator, heights: number[]): Promise<void> {
+  await expect.poll(() => rowHeights(rows)).toEqual(heights);
 }
 
 /** Every row of a list is as tall as `reference`, so none has taken a second line. */
@@ -152,16 +169,10 @@ export async function leaveSettings(page: Page): Promise<void> {
 
 export async function openProjectSettingsFromSidebar(
   page: Page,
-  projectName: string,
+  projectKey: string,
 ): Promise<void> {
-  const row = page
-    .locator('[data-testid^="sidebar-project-row-"]')
-    .filter({ hasText: projectName });
-  const projectViewKey = (await row.getAttribute("data-testid"))!.replace(
-    "sidebar-project-row-",
-    "",
-  );
-  await row.scrollIntoViewIfNeeded();
+  const projectViewKey = projectEquivalenceViewKey(projectKey);
+  await page.getByTestId(`sidebar-project-row-${projectViewKey}`).scrollIntoViewIfNeeded();
   await openProjectContextMenu(page, projectViewKey);
   await page.getByRole("menuitem", { name: "Open project settings" }).click();
 }

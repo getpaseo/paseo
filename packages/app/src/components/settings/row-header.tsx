@@ -1,5 +1,5 @@
 import ChevronRight from "lucide-react-native/icons/chevron-right";
-import { useCallback, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useMemo, useState, type ReactNode, type Ref } from "react";
 import { View, type AccessibilityState, type ViewProps } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { AppearanceText as Text } from "@/appearance/text";
@@ -43,11 +43,12 @@ export interface SettingsRowHeaderProps {
   trailing?: ReactNode;
   onPress: () => void;
   disabled?: boolean;
-  /**
-   * Given, the row is in a list whose items open beside it, and says whether this one's is open.
-   * Such a row keeps each text line to one, so it is as tall in the narrow column as alone.
-   */
+  /** What the row leads to is open beside the list the row is in. */
   selected?: boolean;
+  /** Cuts the label and hint to a line each instead of wrapping them. */
+  oneLine?: boolean;
+  /** The row's container. */
+  ref?: Ref<View>;
   /** Turns the chevron down, for a row whose children are revealed in place. */
   expanded?: boolean;
   /** The row leaves the app, such as to a docs page: the summary and an outward arrow are drawn as an external link in place of the chevron. */
@@ -88,7 +89,9 @@ export function SettingsRowHeader({
   trailing,
   onPress,
   disabled,
-  selected,
+  selected = false,
+  oneLine = false,
+  ref,
   expanded = false,
   external = false,
   control,
@@ -109,7 +112,6 @@ export function SettingsRowHeader({
   );
   const hovered = pointerOver && !disabled;
   const rowMenu = useRowHeaderMenu(menu, pointerOver);
-  const listsItems = selected !== undefined;
   const rowStyle = useMemo(
     () => [layout.row, hovered && styles.hovered, selected && styles.selected],
     [hovered, layout, selected],
@@ -122,8 +124,7 @@ export function SettingsRowHeader({
   // A hint can be a sentence, and a one-line label has to be cut somewhere, so those rows give the
   // room to the label column and cap the summary. A label alone otherwise keeps its one-line width
   // and the summary truncates in what is left.
-  const labelTakesRoom = Boolean(hint || hintStatus) || listsItems;
-  const textLines = listsItems ? 1 : undefined;
+  const labelTakesRoom = Boolean(hint || hintStatus) || oneLine;
   const showsChevron = !external && !disabled;
   const contentStyle = labelTakesRoom ? styles.contentRow : styles.labelContent;
   const controlSlot = useMemo(
@@ -137,6 +138,7 @@ export function SettingsRowHeader({
   );
   return (
     <PressRow
+      ref={ref}
       {...webAccessibilityProps}
       {...selection.webProps}
       decoration={selection.mark}
@@ -195,16 +197,13 @@ export function SettingsRowHeader({
       ) : null}
       <View style={styles.labelColumn}>
         <View {...HIDDEN_FROM_ASSISTIVE_TECH}>
-          <SettingsRowTitle label={label} accessory={labelAccessory} numberOfLines={textLines} />
+          <SettingsRowTitle
+            label={label}
+            accessory={labelAccessory}
+            numberOfLines={oneLine ? 1 : undefined}
+          />
         </View>
-        {hintStatus ? (
-          <RowHintLine hint={hint} status={hintStatus} hintStyle={layout.hint} />
-        ) : null}
-        {hint && !hintStatus ? (
-          <Text style={layout.hint} numberOfLines={textLines}>
-            {hint}
-          </Text>
-        ) : null}
+        <RowHint hint={hint} status={hintStatus} style={layout.hint} oneLine={oneLine} />
       </View>
     </PressRow>
   );
@@ -214,10 +213,7 @@ export function SettingsRowHeader({
 const CURRENT_ROW = { "aria-current": "true" } as const;
 
 /** How a row says it is the selected one, to the eye and to assistive tech. */
-function useRowSelection(
-  selected: boolean | undefined,
-  accessibilityState: AccessibilityState | undefined,
-) {
+function useRowSelection(selected: boolean, accessibilityState: AccessibilityState | undefined) {
   return useMemo(
     () =>
       selected
@@ -271,6 +267,27 @@ function RowTrailing({
         </Text>
       ) : null}
     </View>
+  );
+}
+
+/** The line under the label. A hint with a status is always one line. */
+function RowHint({
+  hint,
+  status,
+  style,
+  oneLine,
+}: {
+  hint: string | undefined;
+  status: SettingsRowHintStatus | undefined;
+  style: SettingsRowLayout["hint"];
+  oneLine: boolean;
+}) {
+  if (status) return <RowHintLine hint={hint} status={status} hintStyle={style} />;
+  if (!hint) return null;
+  return (
+    <Text style={style} numberOfLines={oneLine ? 1 : undefined}>
+      {hint}
+    </Text>
   );
 }
 

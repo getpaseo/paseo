@@ -81,7 +81,13 @@ export function createSettingsPresentation() {
       get offset() {
         return scrollOffsets.get(key) ?? 0;
       },
-      remember(offset: number) {
+      /** The scroll view says where it is. Its resting top, while it lays out, places nothing. */
+      scrolled(offset: number) {
+        if (scrollOwners.get(key) !== owner) return;
+        if (scrollOffsets.has(key) || offset > 0) scrollOffsets.set(key, offset);
+      },
+      /** The marked row is brought on screen, which may leave the list at its top. */
+      reveal(offset: number) {
         if (scrollOwners.get(key) === owner) scrollOffsets.set(key, offset);
       },
       detach() {

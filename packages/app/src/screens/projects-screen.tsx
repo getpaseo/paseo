@@ -3,7 +3,7 @@ import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { useTranslation } from "react-i18next";
 import { ProjectIconView } from "@/components/project-icon-view";
-import { SettingsCard, SettingsDetailRow } from "@/components/settings";
+import { SettingsCard, SettingsItemRow } from "@/components/settings";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { useProjects, type ProjectHostError } from "@/hooks/use-projects";
 import { useProjectIcons } from "@/projects/icons";
@@ -135,7 +135,7 @@ function ProjectRow({ project, host, iconDataUri, selected, onOpenProject }: Pro
   );
 
   return (
-    <SettingsDetailRow
+    <SettingsItemRow
       leading={leading}
       label={projectName}
       onPress={handleNavigate}
