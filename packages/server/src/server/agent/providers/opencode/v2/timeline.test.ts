@@ -104,9 +104,7 @@ test("a tool's image output is shown as an image, not as base64 in the tool outp
   expect(await collectTimelineSnapshot(timeline, [screenshot])).toEqual([]);
 });
 
-test("a completed websearch lists its hits as web results", async () => {
-  // OpenCode 2.x websearch (packages/core/src/tool/plugin/websearch.ts) sends clients only the
-  // formatted text; its structured hits never reach the session message.
+test("a completed websearch is a web search with its results", async () => {
   const text =
     "## [Effect](https://effect.website)\nPublished: 2026-07-25T00:00:00.000Z\n\nparallel results\n\n## [Effect Docs](https://effect.website/docs/introduction)";
   const search = assistant([
@@ -136,10 +134,6 @@ test("a completed websearch lists its hits as web results", async () => {
           query: "effect layers",
           toolName: "web_search",
           content: text,
-          webResults: [
-            { title: "Effect", url: "https://effect.website" },
-            { title: "Effect Docs", url: "https://effect.website/docs/introduction" },
-          ],
         },
       },
     },
