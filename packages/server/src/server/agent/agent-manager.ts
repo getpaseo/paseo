@@ -1682,6 +1682,11 @@ export class AgentManager {
       authorsByMessageId: ReadonlyMap<string, UserMessageAuthor> | undefined;
     }
   >();
+  /** Timeline metadata of steers the provider records itself, held until the message lands. */
+  private readonly deferredSteers = new Map<
+    string,
+    { author?: UserMessageAuthor; images: readonly UploadedImage[] }
+  >();
   private readonly agentStreamCoalescer: AgentStreamCoalescer;
   private mcpBaseUrl: string | null;
   private readonly mcpTokenRegistry: AgentMcpTokenRegistry;
@@ -6060,6 +6065,17 @@ export class AgentManager {
     );
   }
 
+  /** What a steer the provider reports itself carries, taken once its message is recorded. */
+  private takeDeferredSteer(
+    agentId: string,
+    clientMessageId: string,
+  ): { author?: UserMessageAuthor; images: readonly UploadedImage[] } | undefined {
+    const key = this.pendingSubmittedPromptKey(agentId, clientMessageId);
+    const deferred = this.deferredSteers.get(key);
+    if (deferred) this.deferredSteers.delete(key);
+    return deferred;
+  }
+
   /** The author the daemon stamped on a prompt that is still being submitted, row by row. */
   private findPendingAuthor(
     agentId: string,
@@ -6924,6 +6940,21 @@ export class AgentManager {
     authorsByMessageId?: ReadonlyMap<string, UserMessageAuthor>,
   ): Promise<void> {
     if (!clientMessageId) {
+      return;
+    }
+    if (agent.session.reportsSteerDelivery) {
+      // The provider announces when Claude Code hands the message to the model. Recording it here
+      // would show it at the send, above the work the model did without it.
+      const images = uploadedImagesByMessageId
+        ? [...(uploadedImagesByMessageId.get(clientMessageId) ?? [])]
+        : [...(uploadedImages ?? [])];
+      const author = authorsByMessageId?.get(clientMessageId);
+      if (author || images.length > 0) {
+        this.deferredSteers.set(this.pendingSubmittedPromptKey(agent.id, clientMessageId), {
+          ...(author ? { author } : {}),
+          images,
+        });
+      }
       return;
     }
     await this.recordSubmittedPrompt(agent, prompt, clientMessageId, "accepted", {
@@ -9897,7 +9928,8 @@ export class AgentManager {
       const pending = this.pendingSubmittedPrompts.get(
         this.pendingSubmittedPromptKey(agent.id, clientMessageId),
       );
-      const author = this.findPendingAuthor(agent.id, clientMessageId);
+      const deferred = this.takeDeferredSteer(agent.id, clientMessageId);
+      const author = deferred?.author ?? this.findPendingAuthor(agent.id, clientMessageId);
       await this.recordSubmittedPromptItem(
         agent,
         {
@@ -9905,6 +9937,7 @@ export class AgentManager {
           text: pending ? pending.displayText : item.text,
           messageId: clientMessageId,
           ...(author ? { author } : {}),
+          ...(deferred && deferred.images.length > 0 ? { images: [...deferred.images] } : {}),
         },
         {
           ...(providerMessageId ? { providerMessageId } : {}),

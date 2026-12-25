@@ -2816,6 +2816,13 @@ class ClaudeContextUsageState {
 class ClaudeAgentSession implements AgentSession {
   readonly provider = "claude" as const;
   readonly capabilities = CLAUDE_CAPABILITIES;
+  /**
+   * Claude Code announces which message it starts, so a steered message is recorded when it
+   * reaches the model. A Claude Code that sends no lifecycle frame keeps the send-time row.
+   */
+  get reportsSteerDelivery(): boolean {
+    return this.runs.announcesMessages;
+  }
 
   private readonly config: ClaudeAgentConfig;
   private readonly launchEnv?: Record<string, string>;
@@ -2855,6 +2862,8 @@ class ClaudeAgentSession implements AgentSession {
   private activeForegroundTurnId: string | null = null;
   /** The prompt the foreground turn answers. Null for a turn that never reaches Claude (/rewind). */
   private foregroundPrompt: ForegroundPrompt | null = null;
+  /** Steers Claude Code queued under our uuid and has not read yet. */
+  private readonly pendingSteers = new Map<string, { text: string; clientMessageId?: string }>();
   private autonomousTurn: AutonomousTurnState | null = null;
   /**
    * The turn the last background task notification started. A notification that arrives while no
@@ -3203,6 +3212,15 @@ class ClaudeAgentSession implements AgentSession {
     }
     const message = this.toSdkUserMessage(prompt);
     message.priority = "next";
+    // Claude Code takes the steer now and reads it with the next tool result. The live timeline
+    // shows the message at the read, which is where a transcript replay puts its attachment.
+    const steerText = extractUserMessageText(message.message.content);
+    if (steerText && this.runs.announcesMessages) {
+      this.pendingSteers.set(message.uuid, {
+        text: steerText,
+        ...(options.clientMessageId ? { clientMessageId: options.clientMessageId } : {}),
+      });
+    }
     this.enqueueSteer(this.input, message, options.clearPendingPermissions === true);
     return { status: "accepted", providerMessageId: message.uuid };
   }
@@ -4281,6 +4299,7 @@ class ClaudeAgentSession implements AgentSession {
       });
     }
     this.runs.reset();
+    this.pendingSteers.clear();
   }
 
   private emitSkippedExternalMcpWarning(serverNames: readonly string[], version?: string): void {
@@ -5568,6 +5587,10 @@ class ClaudeAgentSession implements AgentSession {
     );
 
     const events = await this.buildPumpedMessageEvents(message, identifiers.messageId, owner);
+    const deliveredSteer = this.takeDeliveredSteer(message);
+    if (deliveredSteer) {
+      events.push({ type: "timeline", item: deliveredSteer, provider: "claude" });
+    }
 
     if (events.length === 0) {
       return;
@@ -5578,6 +5601,30 @@ class ClaudeAgentSession implements AgentSession {
       this.activeTurnHasAssistantText = true;
     }
     this.dispatchEvents(events);
+  }
+
+  /**
+   * Claude Code takes a steered message when we send it and hands it to the model later, with the
+   * next tool result. It announces the read with a command_lifecycle frame under the uuid the
+   * message was queued with, so the message joins the timeline there and not at the send.
+   */
+  private takeDeliveredSteer(message: SDKMessage): AgentTimelineItem | null {
+    const frame = message as { type?: unknown; command_uuid?: unknown; state?: unknown };
+    if (frame.type !== "command_lifecycle" || typeof frame.command_uuid !== "string") return null;
+    const pending = this.pendingSteers.get(frame.command_uuid);
+    if (!pending) return null;
+    if (frame.state !== "started") {
+      // A steer Claude Code dropped never reached the model, so the conversation never had it.
+      if (frame.state === "cancelled") this.pendingSteers.delete(frame.command_uuid);
+      return null;
+    }
+    this.pendingSteers.delete(frame.command_uuid);
+    return {
+      type: "user_message",
+      text: pending.text,
+      messageId: frame.command_uuid,
+      ...(pending.clientMessageId ? { clientMessageId: pending.clientMessageId } : {}),
+    };
   }
 
   private cancelDroppedPrompt(promptId: string): void {

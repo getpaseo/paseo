@@ -53,7 +53,7 @@ import type {
   ChangeRequestSnapshot,
   ChangeRequestSource,
 } from "../../services/change-request-source.js";
-import type { ProviderOptions } from "@getpaseo/protocol/agent-types";
+import type { ProviderOptions, UploadedImage } from "@getpaseo/protocol/agent-types";
 import { projectTimelineRows } from "./timeline-projection.js";
 import { getOpenAgentTabLabel, PARENT_AGENT_ID_LABEL } from "@getpaseo/protocol/agent-labels";
 import {
@@ -1437,6 +1437,230 @@ test("notification batches share the run they start or join", async () => {
     ]);
   } finally {
     await manager.closeAgent(agent.id);
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
+test("records the steered message at the send when the provider reports no delivery", async () => {
+  class SilentSteerSession extends SteeringTestSession {
+    override readonly reportsSteerDelivery = false;
+  }
+  const session = new SilentSteerSession({ provider: "codex", cwd: process.cwd() });
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-steer-silent-"));
+  const manager = new AgentManager({
+    clients: {
+      codex: new (class extends TestAgentClient {
+        override async createSession(): Promise<AgentSession> {
+          return session;
+        }
+      })(),
+    },
+    logger,
+  });
+  let agentId: string | null = null;
+  try {
+    const agent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+      workspaceId: undefined,
+    });
+    agentId = agent.id;
+    const steerOptions = (clientMessageId: string) => ({
+      replaceRunning: true,
+      activeTurnBehavior: "steer" as const,
+      runOptions: { clientMessageId },
+    });
+    await startAgentRun(manager, agent.id, "FIRST", logger, steerOptions("first-client"));
+    await startAgentRun(manager, agent.id, "SECOND", logger, steerOptions("second-client"));
+    // Nothing else comes from the provider: the message Claude Code took is already on the row.
+    expect(
+      (await manager.fetchTimeline(agent.id, { limit: 0 })).rows.flatMap((row) =>
+        row.item.type === "user_message" ? [`${row.item.type}:${row.item.text}`] : [],
+      ),
+    ).toEqual(["user_message:FIRST", "user_message:SECOND"]);
+  } finally {
+    if (agentId) await manager.closeAgent(agentId).catch(() => undefined);
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
+test("a steered message the provider delivers keeps the uploaded images it was sent with", async () => {
+  class ImageSteerSession extends SteeringTestSession {
+    readonly reportsSteerDelivery = true;
+    private accepted: { text: string; clientMessageId?: string } | null = null;
+
+    override async steerActiveTurn(
+      prompt: AgentPromptInput,
+      options: import("./agent-sdk-types.js").SteerActiveTurnOptions,
+    ): Promise<import("./agent-sdk-types.js").SteerResult> {
+      if (options.expectedTurnId !== `active-turn-${this.startCount}`) {
+        return { status: "unavailable" };
+      }
+      this.accepted = {
+        text: typeof prompt === "string" ? prompt : "structured",
+        ...(options.clientMessageId ? { clientMessageId: options.clientMessageId } : {}),
+      };
+      return { status: "accepted", providerMessageId: "provider-image-steer" };
+    }
+
+    deliverSteer(): void {
+      if (!this.accepted) throw new Error("No steered message was accepted");
+      this.pushEvent({
+        type: "timeline",
+        provider: this.provider,
+        item: { type: "user_message", ...this.accepted, messageId: "provider-image-steer" },
+      });
+    }
+  }
+  const session = new ImageSteerSession({ provider: "codex", cwd: process.cwd() });
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-steer-images-"));
+  const manager = new AgentManager({
+    clients: {
+      codex: new (class extends TestAgentClient {
+        override async createSession(): Promise<AgentSession> {
+          return session;
+        }
+      })(),
+    },
+    logger,
+  });
+  const screenshot: UploadedImage = {
+    id: "image-1",
+    fileName: "shot.png",
+    mimeType: "image/png",
+    size: 2048,
+    path: "/tmp/shot.png",
+  };
+  let agentId: string | null = null;
+  try {
+    const agent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+      workspaceId: undefined,
+    });
+    agentId = agent.id;
+    await startAgentRun(manager, agent.id, "FIRST", logger, {
+      replaceRunning: true,
+      activeTurnBehavior: "steer",
+      runOptions: { clientMessageId: "first-client" },
+    });
+    await startAgentRun(manager, agent.id, "SECOND with a screenshot", logger, {
+      replaceRunning: true,
+      activeTurnBehavior: "steer",
+      runOptions: {
+        clientMessageId: "second-client",
+        uploadedImages: [{ ...screenshot, id: "wrong-row", fileName: "other.png" }],
+        uploadedImagesByMessageId: new Map([["second-client", [screenshot]]]),
+      },
+    });
+    session.deliverSteer();
+    await vi.waitFor(async () =>
+      expect(
+        (await manager.fetchTimeline(agent.id, { limit: 0 })).rows.flatMap((row) =>
+          row.item.type === "user_message" ? [row.item] : [],
+        ),
+      ).toContainEqual(
+        expect.objectContaining({
+          text: "SECOND with a screenshot",
+          clientMessageId: "second-client",
+          images: [screenshot],
+        }),
+      ),
+    );
+  } finally {
+    if (agentId) await manager.closeAgent(agentId).catch(() => undefined);
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
+test("a provider that reports steer delivery shows the steered message where it landed", async () => {
+  class DeliveryReportingSteerSession extends SteeringTestSession {
+    readonly reportsSteerDelivery = true;
+    private accepted: { text: string; clientMessageId?: string } | null = null;
+
+    override async steerActiveTurn(
+      prompt: AgentPromptInput,
+      options: import("./agent-sdk-types.js").SteerActiveTurnOptions,
+    ): Promise<import("./agent-sdk-types.js").SteerResult> {
+      if (options.expectedTurnId !== `active-turn-${this.startCount}`) {
+        return { status: "unavailable" };
+      }
+      this.accepted = {
+        text: typeof prompt === "string" ? prompt : "structured",
+        ...(options.clientMessageId ? { clientMessageId: options.clientMessageId } : {}),
+      };
+      return { status: "accepted", providerMessageId: "provider-steer-1" };
+    }
+
+    deliverSteer(): void {
+      if (!this.accepted) throw new Error("No steered message was accepted");
+      this.pushEvent({
+        type: "timeline",
+        provider: this.provider,
+        item: { type: "user_message", ...this.accepted, messageId: "provider-steer-1" },
+      });
+    }
+  }
+  const session = new DeliveryReportingSteerSession({ provider: "codex", cwd: process.cwd() });
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-steer-delivery-"));
+  const manager = new AgentManager({
+    clients: {
+      codex: new (class extends TestAgentClient {
+        override async createSession(): Promise<AgentSession> {
+          return session;
+        }
+      })(),
+    },
+    logger,
+  });
+  let agentId: string | null = null;
+  try {
+    const agent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+      workspaceId: undefined,
+    });
+    agentId = agent.id;
+    const steerOptions = (clientMessageId: string) => ({
+      replaceRunning: true,
+      activeTurnBehavior: "steer" as const,
+      runOptions: { clientMessageId },
+    });
+    const toolCall = (callId: string, command: string) => ({
+      type: "timeline" as const,
+      provider: "codex" as const,
+      item: {
+        type: "tool_call" as const,
+        callId,
+        name: "shell",
+        status: "running" as const,
+        error: null,
+        detail: { type: "shell" as const, command, output: "" },
+      },
+    });
+    await startAgentRun(manager, agent.id, "FIRST", logger, steerOptions("first-client"));
+    session.pushEvent(toolCall("call-1", "npm run build"));
+    await startAgentRun(manager, agent.id, "SECOND", logger, steerOptions("second-client"));
+    session.pushEvent(toolCall("call-2", "npm run lint"));
+    session.deliverSteer();
+    session.pushEvent({
+      type: "timeline",
+      provider: "codex",
+      item: { type: "assistant_message", text: "Answering the steer" },
+    });
+    const rowText = (item: AgentTimelineItem): string => {
+      if (item.type === "user_message") return `user_message:${item.text}`;
+      if (item.type === "assistant_message") return `assistant_message:${item.text}`;
+      if (item.type === "tool_call") return `tool_call:${item.callId}`;
+      return item.type;
+    };
+    await vi.waitFor(async () =>
+      expect(
+        (await manager.fetchTimeline(agent.id, { limit: 0 })).rows.map((row) => rowText(row.item)),
+      ).toEqual([
+        "user_message:FIRST",
+        "tool_call:call-1",
+        "tool_call:call-2",
+        "user_message:SECOND",
+        "assistant_message:Answering the steer",
+      ]),
+    );
+  } finally {
+    if (agentId) await manager.closeAgent(agentId).catch(() => undefined);
     rmSync(workdir, { recursive: true, force: true });
   }
 });
