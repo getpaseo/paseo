@@ -76,6 +76,17 @@ import {
   saveProviderText,
 } from "../support/helpers/provider-instances";
 import {
+  chooseRowAction,
+  expectRowMenuHidden,
+  expectRowMenuShown,
+  openRowMenu,
+  providerListRow,
+  providerRowText,
+  readHeaderMenuItems,
+  readRowMenuItems,
+  rowMenuButton,
+} from "../support/helpers/provider-row-menu";
+import {
   backToProviderList,
   expectNoUpdateFailure,
   expectRowReadsVersionAndModels,
@@ -87,8 +98,15 @@ import {
   updateFailureTest,
 } from "../support/helpers/provider-update-failure";
 import { stripServerFeature } from "../support/helpers/server-features";
+import { expectNoSheetOpen, tapSheetBackdrop } from "../support/helpers/sheet";
 import { getServerId } from "../support/helpers/server-id";
-import { PAGES_WINDOW } from "../support/helpers/settings-list-and-item";
+import {
+  PAGES_WINDOW,
+  SPLIT_WINDOW,
+  expectProviderBesideList,
+  expectProvidersListAlone,
+  openProviders,
+} from "../support/helpers/settings-list-and-item";
 import { expectPencilTouchTarget, pressTextBelowPencil } from "../support/helpers/title-pencil";
 import {
   expectProviderPageLoaded,
@@ -109,6 +127,7 @@ import {
   gotoProviderPage,
 } from "../support/helpers/settings";
 import { testWithProvider } from "../support/helpers/temporary-provider";
+import { buildSettingsHostSectionRoute } from "@/utils/host-routes";
 
 const CUSTOM_PROVIDER = {
   id: "junie",
@@ -116,6 +135,11 @@ const CUSTOM_PROVIDER = {
   // The Add provider catalog's guide. The CLI is not installed where these tests run.
   installGuide: "https://junie.jetbrains.com/docs/junie-cli-acp.html",
 } as const;
+
+// A custom command that is not installed: its row has no Enabled switch.
+const ROW_CUSTOM = { id: "row-custom", name: "Row custom", command: "row-custom-missing" } as const;
+const ROW_COPY = { id: "codex-row-copy", name: "Row copy" } as const;
+const ROW_RENAMED = { id: ROW_COPY.id, name: "Row renamed" } as const;
 
 const PLUGIN_PROVIDER = {
   id: "direct-example",
@@ -129,6 +153,7 @@ const IN_FLIGHT_MODEL_ID = "in-flight-model";
 const MOBILE_VIEWPORT = { width: 390, height: 844 };
 const MISSING_NOTICE = '[data-testid="provider-detail-missing"]';
 const CONFIG_RESPONSE = "set_daemon_config_response";
+const REFRESH_RESPONSE = "refresh_providers_snapshot_response";
 
 interface ProviderRemovalDaemonClient {
   connect(): Promise<void>;
@@ -221,7 +246,16 @@ async function expectProviderSource(
 
 async function clickRemoveProviderAndAcceptWarning(
   page: Page,
-  { name, consequence }: { name: string; consequence: string },
+  {
+    name,
+    consequence,
+    choose = () => chooseProviderAction(page, "Remove"),
+  }: {
+    name: string;
+    consequence: string;
+    /** Picks Remove; the page header's menu by default. */
+    choose?: () => Promise<void>;
+  },
 ): Promise<Dialog> {
   let warning: Dialog | undefined;
   page.once("dialog", (dialog) => {
@@ -230,7 +264,7 @@ async function clickRemoveProviderAndAcceptWarning(
     expect(dialog.message()).toContain(consequence);
     void dialog.accept();
   });
-  await chooseProviderAction(page, "Remove");
+  await choose();
   if (!warning) {
     throw new Error("Expected a provider removal confirmation dialog, but none was shown.");
   }
@@ -696,6 +730,167 @@ test("duplicates a provider, configures it, renames it and deletes it", async ({
   }
 });
 
+test("acts on a provider from the menu on its row in the list", async ({ page }) => {
+  test.setTimeout(120_000);
+  const client = await connectDaemonClient<ProviderRemovalDaemonClient>({
+    clientIdPrefix: "provider-row-menu-e2e",
+  });
+  try {
+    await client.patchDaemonConfig({
+      providers: {
+        [ROW_CUSTOM.id]: {
+          extends: "acp",
+          label: ROW_CUSTOM.name,
+          command: [ROW_CUSTOM.command],
+        },
+      },
+    });
+    const gate = await installDaemonWebSocketGate(page);
+    await page.setViewportSize(SPLIT_WINDOW);
+    await openProviders(page);
+
+    await test.step("shows the button on the row pointed at", async () => {
+      await expectRowMenuHidden(page, "Claude");
+      await providerListRow(page, "Claude").hover();
+      await expectRowMenuShown(page, "Claude");
+      await expectRowMenuHidden(page, "Codex");
+      await page.mouse.move(0, 0);
+      await expectRowMenuHidden(page, "Claude");
+    });
+
+    await test.step("keeps it while its menu is open", async () => {
+      await openRowMenu(page, "Claude");
+      await page.getByRole("menuitem", { name: "Check again", exact: true }).hover();
+      await expectRowMenuShown(page, "Claude");
+      await page.keyboard.press("Escape");
+      await expect(page.getByRole("menuitem")).toHaveCount(0);
+      await expectProvidersListAlone(page);
+    });
+
+    await test.step("shows it to the keyboard, and not to a row left by the mouse", async () => {
+      await providerListRow(page, "Claude").click();
+      await expectProviderBesideList(page, { id: "claude", name: "Claude" });
+      await page.mouse.move(0, 0);
+      await expectRowMenuHidden(page, "Claude");
+
+      await providerListRow(page, "Codex").focus();
+      await page.keyboard.press("Tab");
+      await expect(rowMenuButton(page, "Codex")).toBeFocused();
+      await expectRowMenuShown(page, "Codex");
+      await page.keyboard.press("Shift+Tab");
+      await expect(providerListRow(page, "Codex")).toBeFocused();
+      await expectRowMenuShown(page, "Codex");
+      await providerListRow(page, "Codex").blur();
+      await expectRowMenuHidden(page, "Codex");
+    });
+
+    await test.step("lists what the page's header lists, for a built-in provider", async () => {
+      const items = await readRowMenuItems(page, "Claude");
+      expect(items).toEqual(await readHeaderMenuItems(page));
+      expect(items).toContain("Duplicate");
+      expect(items).not.toContain("Remove");
+    });
+
+    await test.step("lists what the page's header lists, for a custom command", async () => {
+      await providerListRow(page, ROW_CUSTOM.name).click();
+      await expectProviderBesideList(page, ROW_CUSTOM);
+      const items = await readRowMenuItems(page, ROW_CUSTOM.name);
+      expect(items).toEqual(await readHeaderMenuItems(page));
+      expect(items).toContain("Remove");
+    });
+
+    await test.step("opens one provider's diagnostic over another's page", async () => {
+      await providerListRow(page, "Claude").click();
+      await chooseRowAction(page, ROW_CUSTOM.name, "Diagnostic report");
+      const sheet = page.getByTestId("provider-diagnostic-sheet");
+      await expect(sheet).toContainText(ROW_CUSTOM.command);
+      await closeSheetByHeaderButton(page, "provider-diagnostic-sheet");
+      await expectProviderBesideList(page, { id: "claude", name: "Claude" });
+    });
+
+    await test.step("says on the row that Check again is running", async () => {
+      gate.holdNextServerMessage(REFRESH_RESPONSE);
+      await chooseRowAction(page, "Codex", "Check again");
+      await gate.waitForHeldServerMessage(REFRESH_RESPONSE);
+      await expect(providerRowText(page, "codex")).toContainText("Checking...");
+      await expect(providerRowText(page, "claude")).not.toContainText("Checking...");
+      gate.releaseHeldServerMessage(REFRESH_RESPONSE);
+      await expect(providerRowText(page, "codex")).not.toContainText("Checking...");
+    });
+
+    await test.step("duplicates from a row and opens the copy beside the list", async () => {
+      await chooseRowAction(page, "Codex", "Duplicate");
+      await createDuplicate(page, { name: ROW_COPY.name });
+      await expectProviderBesideList(page, ROW_COPY);
+      expect(await readConfiguredProvider(ROW_COPY.id)).toEqual({
+        extends: "codex",
+        label: ROW_COPY.name,
+      });
+      const items = await readRowMenuItems(page, ROW_COPY.name);
+      expect(items).toEqual(await readHeaderMenuItems(page));
+      expect(items).toEqual(expect.arrayContaining(["Rename", "Remove"]));
+    });
+
+    await test.step("renames from the row, on the row and the page", async () => {
+      await chooseRowAction(page, ROW_COPY.name, "Rename");
+      await fillRenameFields(page, { name: ROW_RENAMED.name, description: "" });
+      await saveRename(page);
+      await expectProviderBesideList(page, ROW_RENAMED);
+    });
+
+    await test.step("removes another provider and leaves the open page", async () => {
+      await clickRemoveProviderAndAcceptWarning(page, {
+        name: ROW_CUSTOM.name,
+        consequence: "This deletes the provider entry from config.json.",
+        choose: () => chooseRowAction(page, ROW_CUSTOM.name, "Remove"),
+      });
+      await expect(providerListRow(page, ROW_CUSTOM.name)).toHaveCount(0);
+      await expectProviderBesideList(page, ROW_RENAMED);
+    });
+
+    await test.step("removes the open provider and closes its page", async () => {
+      await watchForMissingNotice(page);
+      gate.holdNextServerMessage(CONFIG_RESPONSE);
+      await clickRemoveProviderAndAcceptWarning(page, {
+        name: ROW_RENAMED.name,
+        consequence: "any folder Paseo manages",
+        choose: () => chooseRowAction(page, ROW_RENAMED.name, "Remove"),
+      });
+      await gate.waitForHeldServerMessage(CONFIG_RESPONSE);
+      await expect.poll(() => readConfiguredProvider(ROW_COPY.id)).toBeUndefined();
+      // The page holds the provider until the host answers, as for a Remove of its own.
+      await expectProviderStatus(page, "Removing...");
+      await expect(page.getByTestId("provider-menu")).toBeDisabled();
+      gate.releaseHeldServerMessage(CONFIG_RESPONSE);
+      await expectProvidersListAlone(page);
+      await expect(providerListRow(page, ROW_RENAMED.name)).toHaveCount(0);
+      await expectMissingNoticeNeverShown(page);
+    });
+  } finally {
+    await client
+      .patchDaemonConfig({ removeProviders: [ROW_CUSTOM.id, ROW_COPY.id] })
+      .catch(() => undefined);
+    await client.close().catch(() => undefined);
+  }
+});
+
+test.describe("the menu on a provider's row, by touch at 390", () => {
+  test.use({ viewport: MOBILE_VIEWPORT, hasTouch: true, isMobile: true });
+
+  test("is always shown and opens without opening the provider", async ({ page }) => {
+    await gotoAppShell(page);
+    await page.goto(buildSettingsHostSectionRoute(getServerId(), "providers"));
+    await expectRowMenuShown(page, "Claude");
+    await expectRowMenuShown(page, "Codex");
+
+    await rowMenuButton(page, "Claude").tap();
+    await expect(page.getByRole("menuitem", { name: "Duplicate", exact: true })).toBeVisible();
+    await tapSheetBackdrop(page);
+    await expectNoSheetOpen(page);
+    await expectProvidersListAlone(page);
+  });
+});
+
 test("Add provider asks what to add, from the page header and from under the list", async ({
   page,
 }) => {
@@ -866,8 +1061,6 @@ for (const input of [
 
 // An ACP provider that runs until a test tells its command to fail, with two custom models.
 const CHECKED_PROVIDER = { id: "checked-acp", name: "Checked ACP" } as const;
-const REFRESH_RESPONSE = "refresh_providers_snapshot_response";
-
 test.describe("a provider's model sections", () => {
   let client: ProviderRemovalDaemonClient;
   let failFlag: string;

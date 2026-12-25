@@ -151,6 +151,7 @@ import {
 import { resolveLayoutValue } from "@/components/ui/control-sizing";
 import { density, densityIconSize } from "@/styles/density";
 import { useLocalDaemonServerId } from "@/hooks/use-is-local-daemon";
+import { useStableEvent } from "@/hooks/use-stable-event";
 import {
   type EnableBuiltInDaemonOption,
   useEnableBuiltInDaemonOption,
@@ -1640,6 +1641,13 @@ export default function SettingsScreen({ view, onContentLayout }: SettingsScreen
     });
   }, [guardNavigation, isCompactLayout, router, view]);
 
+  // A provider removed from its row may be the one whose page is open beside the list. Stable,
+  // and read when the removal is answered: the user may have opened another page by then.
+  const handleProviderRemoved = useStableEvent((serverId: string, providerId: string) => {
+    if (view.kind !== "provider") return;
+    if (view.serverId === serverId && view.providerId === providerId) handleBackFromDetail();
+  });
+
   const handleSelectHostSection = useCallback(
     (section: HostSectionSlug) => {
       if (!activeHostServerId) {
@@ -1829,6 +1837,7 @@ export default function SettingsScreen({ view, onContentLayout }: SettingsScreen
           addProvider={addProvider}
           selectedProviderId={openProviderId}
           onOpenProvider={handleOpenProvider}
+          onProviderRemoved={handleProviderRemoved}
         />
       ),
       item:

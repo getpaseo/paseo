@@ -23,6 +23,9 @@ export interface PressRowProps extends PressTargetProps {
   /** On the row, so hover holds while the pointer is over an action. */
   onPointerEnter?: ViewProps["onPointerEnter"];
   onPointerLeave?: ViewProps["onPointerLeave"];
+  /** On the row: focus entering or leaving the press target or an action. */
+  onFocusWithin?: ViewProps["onFocus"];
+  onBlurWithin?: ViewProps["onBlur"];
   /** Drawn over the pressed fill, such as a selection mark. Positioned against the row. */
   decoration?: ReactNode;
   /** The row's content, at its start. A press anywhere on it presses the row. */
@@ -59,6 +62,8 @@ export function PressRow({
   testID,
   onPointerEnter,
   onPointerLeave,
+  onFocusWithin,
+  onBlurWithin,
   decoration,
   children,
   contentStyle,
@@ -72,6 +77,8 @@ export function PressRow({
       style={[styles.row, style]}
       onPointerEnter={onPointerEnter}
       onPointerLeave={onPointerLeave}
+      onFocus={onFocusWithin}
+      onBlur={onBlurWithin}
       testID={testID}
     >
       <PressHighlight

@@ -22,6 +22,7 @@ import {
   type NewInstance,
 } from "./instance";
 import { createProviderSettingsWriter, type ProviderSettingsWriter } from "./instance-settings";
+import { forgetRemoval, recordRemoval } from "./provider-removal";
 
 export type ProviderEntry = NonNullable<ReturnType<typeof useProvidersSnapshot>["entries"]>[number];
 
@@ -31,12 +32,6 @@ export interface ProviderConfigActions {
   setEnabled: (providerId: string, enabled: boolean) => void;
   /** Config owns the provider, so Remove can delete it. */
   canRemove: (entry: ProviderEntry) => boolean;
-  /**
-   * The provider being removed, as it was when the user confirmed. It stays set once the removal
-   * succeeds, because whatever shows the provider closes next and keeps showing it until then, and
-   * ends when the host lists the provider again, as when the user adds it back.
-   */
-  removing: ProviderEntry | null;
   /** Asks first; resolves true once the provider is gone from config. */
   remove: (entry: ProviderEntry, providerLabel: string) => Promise<boolean>;
   /** The catalog provider being written to config. */
@@ -55,7 +50,6 @@ export function useProviderConfigActions(serverId: string): ProviderConfigAction
   const { entries, refresh } = useProvidersSnapshot(serverId);
   const supportsProviderRemoval = useHostFeature(serverId, "providerRemoval");
   const [togglingProviderId, setTogglingProviderId] = useState<string | null>(null);
-  const [removal, setRemoval] = useState<{ entry: ProviderEntry; done: boolean } | null>(null);
   const removingRef = useRef<string | null>(null);
   const [addingProviderId, setAddingProviderId] = useState<string | null>(null);
   const addingRef = useRef<string | null>(null);
@@ -104,12 +98,12 @@ export function useProviderConfigActions(serverId: string): ProviderConfigAction
           destructive: true,
         });
         if (!confirmed) return false;
-        setRemoval({ entry, done: false });
+        recordRemoval(serverId, { entry, done: false });
         await patchConfig({ removeProviders: [entry.provider] });
-        setRemoval({ entry, done: true });
+        recordRemoval(serverId, { entry, done: true });
         return true;
       } catch (error) {
-        setRemoval(null);
+        forgetRemoval(serverId, entry.provider);
         Alert.alert(
           t("settings.providers.remove.errorTitle"),
           error instanceof Error ? error.message : String(error),
@@ -119,13 +113,8 @@ export function useProviderConfigActions(serverId: string): ProviderConfigAction
         removingRef.current = null;
       }
     },
-    [patchConfig, t],
+    [patchConfig, serverId, t],
   );
-
-  // A sheet outlives each opening, so a finished removal ends here rather than with the sheet.
-  if (removal?.done && entries?.some((entry) => entry.provider === removal.entry.provider)) {
-    setRemoval(null);
-  }
 
   const add = useCallback(
     async (providerId: string, buildPatch: () => MutableDaemonConfigPatch) => {
@@ -176,7 +165,6 @@ export function useProviderConfigActions(serverId: string): ProviderConfigAction
     togglingProviderId,
     setEnabled,
     canRemove,
-    removing: removal?.entry ?? null,
     remove,
     addingProviderId,
     addFromCatalog,

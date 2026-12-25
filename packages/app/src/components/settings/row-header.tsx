@@ -11,6 +11,7 @@ import { PressRow } from "@/components/ui/press-row";
 import { SkeletonPulse, useSkeletonPulse } from "@/components/ui/skeleton";
 import { ICON_SIZE, type Theme } from "@/styles/theme";
 import { useSettingsRowLayout, type SettingsRowLayout } from "./row-density";
+import { useRowHeaderMenu, type SettingsRowHeaderMenu } from "./row-header-menu";
 import { SettingsRowTitle } from "./row-label";
 
 const ThemedChevron = withUnistyles(ChevronRight);
@@ -48,6 +49,8 @@ export interface SettingsRowHeaderProps {
   external?: boolean;
   /** A control acting on the row's subject in place, such as a switch, before the chevron. */
   control?: ReactNode;
+  /** Further actions on the row's subject, before the control; see `useRowHeaderMenu`. */
+  menu?: SettingsRowHeaderMenu;
   /** Names the row for assistive tech when the label alone does not say where it leads. */
   accessibilityLabel?: string;
   accessibilityState?: AccessibilityState;
@@ -84,6 +87,7 @@ export function SettingsRowHeader({
   expanded = false,
   external = false,
   control,
+  menu,
   accessibilityLabel,
   accessibilityState,
   webAccessibilityProps,
@@ -94,6 +98,7 @@ export function SettingsRowHeader({
   const handlePointerEnter = useCallback(() => setPointerOver(true), []);
   const handlePointerLeave = useCallback(() => setPointerOver(false), []);
   const hovered = pointerOver && !disabled;
+  const rowMenu = useRowHeaderMenu(menu, pointerOver);
   const rowStyle = useMemo(
     () => [layout.row, hovered && styles.hovered, selected && styles.selected],
     [hovered, layout, selected],
@@ -125,6 +130,8 @@ export function SettingsRowHeader({
       style={rowStyle}
       onPointerEnter={handlePointerEnter}
       onPointerLeave={handlePointerLeave}
+      onFocusWithin={rowMenu.onFocus}
+      onBlurWithin={rowMenu.onBlur}
       testID={testID}
       accessibilityRole={external ? "link" : "button"}
       accessibilityLabel={accessibilityLabel ?? (summary ? `${label}, ${summary}` : label)}
@@ -134,7 +141,12 @@ export function SettingsRowHeader({
       pressTargetStyle={styles.pressTarget}
       highlightStyle={styles.pressed}
       contentStyle={contentStyle}
-      actions={controlSlot}
+      actions={
+        <>
+          {rowMenu.button}
+          {controlSlot}
+        </>
+      }
       trailing={
         <>
           {trailing ? (

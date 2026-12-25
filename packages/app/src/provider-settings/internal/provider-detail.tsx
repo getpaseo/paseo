@@ -25,6 +25,7 @@ import {
 import { ProviderModels } from "./provider-models";
 import { ProviderNotice } from "./provider-notice";
 import type { ProviderRefresh } from "./provider-refresh";
+import { useProviderRemoval } from "./provider-removal";
 import { ProviderSettingsForm } from "./provider-settings-form";
 import { SignInCommand } from "./sign-in-command";
 import {
@@ -39,14 +40,14 @@ export interface ProviderDetailState {
   presence: DetailPresence;
   /** Config owns the provider, so Remove can delete it. */
   canRemove: (entry: ProviderEntry) => boolean;
-  /** This page's Remove is running, or has succeeded and the page is closing. */
+  /** A Remove is running, or has succeeded and whatever shows the provider is closing. */
   removing: boolean;
   remove: () => void;
   /** The Enabled switch is being saved. */
   toggling: boolean;
   setEnabled: (enabled: boolean) => void;
   installation: ProviderInstallationRead;
-  /** This page's Check again is running. */
+  /** A Check again asked for here is running. */
   checking: boolean;
   /** Asks for the provider's status, version and models again. */
   checkAgain: () => void;
@@ -57,9 +58,10 @@ export interface ProviderDetailState {
 }
 
 /**
- * What a provider's detail shows and does, shared by the frame's header and the body. A provider
- * this page removes leaves the host's list before the removal answers; both keep showing it until
- * the frame closes. A frame is keyed by host and provider, so nothing read for one carries over.
+ * What one provider shows and does, for its list row and for its detail's header and body. A
+ * provider being removed leaves the host's list before the removal answers; its detail keeps
+ * showing it until the frame closes. A caller is keyed by host and provider, so nothing read for
+ * one carries over.
  */
 export function useProviderDetail({
   serverId,
@@ -73,8 +75,9 @@ export function useProviderDetail({
 }): ProviderDetailState {
   const { entries, error, refresh, isRefreshing } = useProvidersSnapshot(serverId);
   const connected = useHostRuntimeIsConnected(serverId);
-  const { canRemove, remove, removing, setEnabled, togglingProviderId } =
-    useProviderConfigActions(serverId);
+  const { canRemove, remove, setEnabled, togglingProviderId } = useProviderConfigActions(serverId);
+  const listed = Boolean(entries?.some((entry) => entry.provider === provider));
+  const removing = useProviderRemoval({ serverId, providerId: provider, listed });
   const [renameSheet, setRenameSheet] = useState({ visible: false, opening: 0 });
   const startRenaming = useCallback(
     () => setRenameSheet(({ opening }) => ({ visible: true, opening: opening + 1 })),
@@ -109,7 +112,7 @@ export function useProviderDetail({
     label,
     presence,
     canRemove,
-    removing: removing?.provider === provider,
+    removing: removing !== null,
     remove: handleRemove,
     toggling: togglingProviderId === provider,
     setEnabled: handleSetEnabled,
@@ -120,6 +123,13 @@ export function useProviderDetail({
     startRenaming,
     stopRenaming,
   };
+}
+
+/** A duplicate's name and description are the user's, once the host's config says what they are. */
+export function useRenamable(serverId: string, entry: ProviderEntry): boolean {
+  const instances = useHostFeature(serverId, "providerInstances");
+  const { config } = useDaemonConfig(serverId);
+  return instances && Boolean(entry.extends) && config !== null;
 }
 
 /** The parts of a provider's detail that follow from its state. */

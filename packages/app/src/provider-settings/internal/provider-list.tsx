@@ -10,8 +10,10 @@ import { settingsStyles } from "@/styles/settings";
 import { buildProviderDefinitions } from "@/utils/provider-definitions";
 import { useCanAddProvider, type AddProvider } from "./add-provider-action";
 import { AddProviderSheet } from "./add-provider-sheet";
-import { useProviderConfigActions, type ProviderEntry } from "./provider-config";
+import type { ProviderEntry } from "./provider-config";
+import { useProviderDetail } from "./provider-detail";
 import { ProviderGlyph } from "./provider-glyph";
+import { useProviderMenu } from "./provider-menu";
 import { ProviderNotice } from "./provider-notice";
 import { ProviderRow } from "./provider-row";
 import { readRowSummary } from "./row-summary";
@@ -24,6 +26,8 @@ export interface ProviderListProps {
   addProvider: AddProvider;
   /** Opens a provider's detail wherever the host shows it: a Settings page or a sheet. */
   onOpenProvider: (providerId: string) => void;
+  /** A provider was removed from its row; close whatever still shows it. */
+  onRemoved?: (serverId: string, providerId: string) => void;
   /** The provider whose page is open beside the list. */
   selectedProviderId?: string | null;
   /** Where the sheets the list opens sit. Defaults to a sheet over the current screen. */
@@ -35,6 +39,7 @@ export function ProviderList({
   serverId,
   addProvider,
   onOpenProvider,
+  onRemoved,
   selectedProviderId,
   sheetFrame,
 }: ProviderListProps) {
@@ -49,7 +54,6 @@ export function ProviderList({
     [closeAddProvider, onOpenProvider],
   );
   const { entries, isLoading } = useProvidersSnapshot(serverId);
-  const { setEnabled, togglingProviderId } = useProviderConfigActions(serverId);
   const definitions = useMemo(() => buildProviderDefinitions(entries), [entries]);
 
   let body: React.ReactNode;
@@ -70,10 +74,9 @@ export function ProviderList({
               serverId={serverId}
               entry={entry}
               label={definition.label}
-              toggling={togglingProviderId === definition.id}
               selected={selectedProviderId === definition.id}
               onOpen={onOpenProvider}
-              onToggle={setEnabled}
+              onRemoved={onRemoved}
             />
           );
         })}
@@ -104,41 +107,63 @@ export function ProviderList({
   );
 }
 
-/** A row reads its provider's installation itself; the detail shares the same requests. */
+/** A row reads its provider itself, as its page does; both share the same requests. */
 function ListedProvider({
   serverId,
   entry,
   label,
-  toggling,
   selected,
   onOpen,
-  onToggle,
+  onRemoved,
 }: {
   serverId: string;
   entry: ProviderEntry;
   label: string;
-  toggling: boolean;
   selected: boolean;
   onOpen: (provider: string) => void;
-  onToggle: (provider: string, enabled: boolean) => void;
+  onRemoved: ProviderListProps["onRemoved"];
 }) {
-  const installation = useProviderInstallation({ serverId, provider: entry.provider, entry });
+  const handleRemoved = useCallback(
+    () => onRemoved?.(serverId, entry.provider),
+    [entry.provider, onRemoved, serverId],
+  );
+  const detail = useProviderDetail({
+    serverId,
+    provider: entry.provider,
+    onRemoved: handleRemoved,
+  });
+  const { menu, overlays } = useProviderMenu({
+    serverId,
+    detail,
+    entry,
+    onOpenProvider: onOpen,
+  });
   const icon = useMemo(
     () => <ProviderGlyph serverId={serverId} provider={entry.provider} />,
     [entry.provider, serverId],
   );
+  const rowMenu = useMemo(
+    () => ({ ...menu, testID: `provider-row-menu-${entry.provider}` }),
+    [entry.provider, menu],
+  );
   return (
-    <ProviderRow
-      provider={entry.provider}
-      label={label}
-      icon={icon}
-      summary={readRowSummary(entry, installation)}
-      enabled={entry.enabled}
-      toggling={toggling}
-      selected={selected}
-      onOpen={onOpen}
-      onToggle={onToggle}
-    />
+    <>
+      <ProviderRow
+        provider={entry.provider}
+        label={label}
+        icon={icon}
+        summary={readRowSummary(entry, detail.installation)}
+        checking={detail.checking}
+        menu={rowMenu}
+        enabled={entry.enabled}
+        busy={detail.toggling || detail.removing}
+        selected={selected}
+        onOpen={onOpen}
+        onToggle={detail.setEnabled}
+      />
+      {/* Outside the row: a press or the pointer in a sheet is not one on the row. */}
+      {overlays}
+    </>
   );
 }
 
