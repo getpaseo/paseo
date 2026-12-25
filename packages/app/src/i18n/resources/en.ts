@@ -4149,7 +4149,6 @@ export const en = {
         saveField: "Save {{label}}",
         clear: "Clear",
         clearField: "Clear {{label}}",
-        secretSaved: "Saved",
         notSet: "Not set",
         settings: "Settings",
         name: "Name",

@@ -4064,7 +4064,6 @@ export const ko: TranslationResources = {
         saveField: "{{label}} 저장",
         clear: "지우기",
         clearField: "{{label}} 지우기",
-        secretSaved: "저장됨",
         notSet: "설정 안 됨",
         settings: "설정",
         name: "이름",

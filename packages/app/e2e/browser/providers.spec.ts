@@ -1071,6 +1071,35 @@ test.describe("renaming a duplicate from the model picker", () => {
     await client.close().catch(() => undefined);
   });
 
+  test("opens a provider sheet whose header stays put while the host's config arrives", async ({
+    page,
+    withWorkspace,
+  }) => {
+    // Tall enough that the sheet without its settings is shorter than the card's height cap.
+    await page.setViewportSize({ width: 1280, height: 1600 });
+    const gate = await installDaemonWebSocketGate(page);
+    gate.holdNextClientRequest("get_daemon_config_request");
+    const workspace = await withWorkspace({ prefix: "provider-sheet-header-" });
+    await gotoWorkspace(page, workspace.workspaceId);
+    await clickNewChat(page);
+    await expectComposerVisible(page);
+    await openModelPicker(page);
+    const selector = page.getByTestId("combobox-desktop-container");
+    await selector.getByTestId("model-provider-claude").click();
+    await selector.getByTestId("selector-header-settings-claude").click();
+    const sheet = page.getByTestId("provider-settings-sheet");
+    const title = sheet.getByText("Claude", { exact: true }).first();
+    const settings = sheet.getByTestId("provider-settings-form");
+    await expect(sheet.getByTestId("provider-detail")).toBeVisible();
+    await expect(settings).toHaveCount(0);
+    const opened = await title.boundingBox();
+
+    gate.releaseHeldClientRequest();
+    await expect(settings).toBeVisible();
+
+    expect(await title.boundingBox()).toEqual(opened);
+  });
+
   test("renames it over the desktop picker and leaves the picker open", async ({
     page,
     withWorkspace,

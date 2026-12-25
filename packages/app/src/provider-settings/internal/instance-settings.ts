@@ -5,6 +5,7 @@ import {
   missingRequiredSecretFields,
   publicProviderSettings,
   type DirectoryFieldValue,
+  type ProviderConfigField,
   type ProviderInstanceSettingsSnapshot,
 } from "@getpaseo/protocol/provider-config";
 import { MutationObserver, type QueryClient } from "@tanstack/react-query";
@@ -19,6 +20,43 @@ export function readSettingValues(
   provider: string,
 ) {
   return publicProviderSettings(fields, config.providers?.[provider]?.instanceSettings ?? {});
+}
+
+/** A value on its way to the host. */
+export interface SettingWrite {
+  key: string;
+  value: SettingValue | undefined;
+}
+
+/** Names the writes to one provider's declared settings that are under way. */
+export function settingWritesKey(serverId: string, providerId: string) {
+  return ["provider-settings", serverId, providerId] as const;
+}
+
+/**
+ * The values with every pick still under way applied, oldest first, so a control shows a pick before
+ * the host answers and goes back if the host refuses. Typed values are left out: their input already
+ * shows them, and keeps them when the write fails.
+ */
+export function applyPendingPicks(
+  fields: ProviderInstanceSettingsSnapshot["fields"],
+  values: Record<string, unknown>,
+  writes: readonly SettingWrite[],
+): Record<string, unknown> {
+  const shown = { ...values };
+  for (const { key, value } of writes) {
+    const field = fields.find((candidate) => candidate.key === key);
+    if (!field || !isPick(field, value)) continue;
+    if (value === undefined) delete shown[key];
+    else shown[key] = value;
+  }
+  return shown;
+}
+
+function isPick(field: ProviderConfigField, value: SettingValue | undefined): boolean {
+  if (field.type === "select" || field.type === "toggle") return true;
+  if (field.type !== "directory") return false;
+  return typeof value !== "object" || value.mode !== "custom";
 }
 
 /** The label of a required secret the instance still needs, or null. */
@@ -65,11 +103,12 @@ export function createProviderSettingsWriter({
   const scope = { id: `provider-settings:${serverId}:${providerId}` };
   return {
     saveValue(key, value) {
-      const write = new MutationObserver(queryClient, {
+      const write = new MutationObserver<void, Error, SettingWrite>(queryClient, {
+        mutationKey: settingWritesKey(serverId, providerId),
         scope,
         // The host may be on this machine or the local network while the browser reports offline.
         networkMode: "always",
-        mutationFn: async () => {
+        mutationFn: async (next) => {
           const config = queryClient.getQueryData<MutableDaemonConfig>(
             daemonConfigQueryKey(serverId),
           );
@@ -77,7 +116,8 @@ export function createProviderSettingsWriter({
           if (!client || !config) throw new Error(unavailableMessage);
           const { [key]: _previous, ...others } =
             config.providers?.[providerId]?.instanceSettings ?? {};
-          const instanceSettings = value === undefined ? others : { ...others, [key]: value };
+          const instanceSettings =
+            next.value === undefined ? others : { ...others, [key]: next.value };
           await patchDaemonConfig({
             client,
             queryClient,
@@ -86,7 +126,7 @@ export function createProviderSettingsWriter({
           });
         },
       });
-      return write.mutate();
+      return write.mutate({ key, value });
     },
     async saveSecret(key, value) {
       if (!client) throw new Error(unavailableMessage);

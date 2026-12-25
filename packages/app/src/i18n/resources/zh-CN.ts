@@ -3985,7 +3985,6 @@ export const zhCN: TranslationResources = {
         saveField: "保存{{label}}",
         clear: "清除",
         clearField: "清除{{label}}",
-        secretSaved: "已保存",
         notSet: "未设置",
         settings: "设置",
         name: "名称",
