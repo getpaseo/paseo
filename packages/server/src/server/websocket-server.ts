@@ -3638,6 +3638,8 @@ export class VoiceAssistantWebSocketServer {
         pluginAuthentication: true,
         // COMPAT(providerInstances): added in v0.23.0, remove gate after 2027-06-22.
         providerInstances: true,
+        // COMPAT(providerOrder): added in v0.23.0, remove gate after 2027-06-25.
+        providerOrder: true,
         ownedSubscriptions: true,
         providerOptionControls: true,
         entityMetadata: true,
