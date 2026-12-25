@@ -255,6 +255,8 @@ describe("host settings section slugs", () => {
     expect(normalizeHostSectionSlug("tools")).toBe("tools");
     expect(normalizeHostSectionSlug("projects")).toBe("projects");
     expect(normalizeHostSectionSlug("workspaces")).toBe("workspaces");
+    expect(normalizeHostSectionSlug("storage")).toBe("storage");
+    expect(normalizeHostSectionSlug("mcp-server")).toBe("mcp-server");
     expect(normalizeHostSectionSlug("voice")).toBe("voice");
     expect(normalizeHostSectionSlug("usage")).toBe("usage");
     expect(normalizeHostSectionSlug("terminals")).toBe("terminals");
