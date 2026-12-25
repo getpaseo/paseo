@@ -1,6 +1,10 @@
 import type { Logger } from "pino";
 
-import { checkProviderLaunchAvailable, resolveProviderLaunch } from "../provider-launch-config.js";
+import {
+  checkProviderLaunchAvailable,
+  createProviderEnv,
+  resolveProviderLaunch,
+} from "../provider-launch-config.js";
 import {
   ACPAgentClient,
   type ACPCatalogModelResolver,
@@ -8,6 +12,7 @@ import {
   type ACPConfigFeatureOption,
   DEFAULT_ACP_CAPABILITIES,
   type ACPExtensionCommandsParser,
+  type ACPProcessSpawner,
 } from "./acp-agent.js";
 import {
   buildBinaryDiagnosticRows,
@@ -30,6 +35,7 @@ interface GenericACPAgentClientOptions {
   configFeatureOptions?: ACPConfigFeatureOption[];
   extensionCommandsParser?: ACPExtensionCommandsParser;
   catalogModelResolver?: ACPCatalogModelResolver;
+  spawnProcess?: ACPProcessSpawner;
   now?: () => number;
 }
 
@@ -57,6 +63,7 @@ export class GenericACPAgentClient extends ACPAgentClient {
       configFeatureOptions: options.configFeatureOptions,
       extensionCommandsParser: options.extensionCommandsParser,
       catalogModelResolver: options.catalogModelResolver,
+      spawnProcess: options.spawnProcess,
       now: options.now,
     });
 
@@ -67,10 +74,12 @@ export class GenericACPAgentClient extends ACPAgentClient {
   }
 
   protected override async resolveLaunchCommand(): Promise<{ command: string; args: string[] }> {
-    return {
-      command: this.command[0],
-      args: this.command.slice(1),
-    };
+    const launch = await this.resolveConfiguredLaunch();
+    const availability = await checkProviderLaunchAvailable(launch);
+    if (!availability.available) {
+      throw new Error(`${this.providerId ?? this.provider} command '${launch.command}' not found`);
+    }
+    return { command: availability.resolvedPath ?? launch.command, args: launch.args };
   }
 
   override async isAvailable(): Promise<boolean> {
@@ -121,10 +130,11 @@ export class GenericACPAgentClient extends ACPAgentClient {
   }
 
   private async resolveConfiguredLaunch() {
-    return resolveProviderLaunch({
+    const launch = await resolveProviderLaunch({
       commandConfig: { mode: "replace", argv: this.command },
       defaultBinary: this.command[0],
     });
+    return { ...launch, env: createProviderEnv({ runtimeSettings: this.runtimeSettings }) };
   }
 
   private async getACPProbeRowsForDiagnostic() {
