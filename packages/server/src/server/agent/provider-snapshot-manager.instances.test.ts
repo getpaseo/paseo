@@ -103,7 +103,7 @@ describe("provider snapshot manager instances", () => {
 
     expect(entry).toMatchObject({
       status: "error",
-      error: expect.stringContaining("apiKey"),
+      error: "Work is missing its API key. Add it in the provider's settings.",
       instanceSettings: { secretStatus: { apiKey: false } },
     });
     expect(entry?.instanceSettings?.fields.map((field) => field.key)).toEqual(["config", "apiKey"]);
@@ -365,7 +365,7 @@ describe("provider snapshot manager instances", () => {
       .clients.work.checkAvailability?.();
     expect(availability).toMatchObject({
       status: "error",
-      message: expect.stringContaining("apiKey"),
+      message: "Work is missing its API key. Add it in the provider's settings.",
     });
   });
 
@@ -380,7 +380,23 @@ describe("provider snapshot manager instances", () => {
     await manager.setInstanceSecrets("work", { apiKey: null });
 
     expect(manager.getAgentManagerProviderState().clients.work).toBe(client);
-    await expect(client.fetchCatalog({ scope: "global" })).rejects.toThrow(/apiKey/);
+    await expect(client.fetchCatalog({ scope: "global" })).rejects.toThrow(
+      "Renamed is missing its API key.",
+    );
+  });
+
+  test("renaming a provider in error renames it in the error too", async () => {
+    const refusal = "Claude Work is missing its API key. Add it in the provider's settings.";
+    manager.replacePluginProviders([plugin("inst", hooks())]);
+    useInstance("inst", "Claude 2");
+    await workEntry();
+
+    useInstance("inst", "Claude Work");
+
+    expect(await workEntry()).toMatchObject({ label: "Claude Work", error: refusal });
+    await expect(manager.resolveCreateConfig({ provider: "work", cwd: home })).rejects.toThrow(
+      refusal,
+    );
   });
 
   test("a plugin that goes away does not clean up the instances derived from it", async () => {
