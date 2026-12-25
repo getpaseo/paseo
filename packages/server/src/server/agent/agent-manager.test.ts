@@ -1880,6 +1880,92 @@ test("a delivered steer shows the text its sender submitted, not the attachment"
   }
 });
 
+test("settles a steered message the provider never delivers when the turn ends", async () => {
+  class DroppedSteerSession extends SteeringTestSession {
+    readonly reportsSteerDelivery = true;
+
+    override async steerActiveTurn(
+      _prompt: AgentPromptInput,
+      options: import("./agent-sdk-types.js").SteerActiveTurnOptions,
+    ): Promise<import("./agent-sdk-types.js").SteerResult> {
+      if (options.expectedTurnId !== `active-turn-${this.startCount}`) {
+        return { status: "unavailable" };
+      }
+      return { status: "accepted", providerMessageId: "provider-dropped-steer" };
+    }
+  }
+  const session = new DroppedSteerSession({ provider: "codex", cwd: process.cwd() });
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-steer-dropped-"));
+  const manager = new AgentManager({
+    clients: {
+      codex: new (class extends TestAgentClient {
+        override async createSession(): Promise<AgentSession> {
+          return session;
+        }
+      })(),
+    },
+    logger,
+  });
+  const screenshot: UploadedImage = {
+    id: "image-dropped",
+    fileName: "dropped.png",
+    mimeType: "image/png",
+    size: 2048,
+    path: "/tmp/dropped.png",
+  };
+  let agentId: string | null = null;
+  try {
+    const agent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+      workspaceId: undefined,
+    });
+    agentId = agent.id;
+    await startAgentRun(manager, agent.id, "FIRST", logger, {
+      replaceRunning: true,
+      activeTurnBehavior: "steer",
+      runOptions: { clientMessageId: "first-client" },
+    });
+    await startAgentRun(manager, agent.id, "SECOND never read", logger, {
+      replaceRunning: true,
+      activeTurnBehavior: "steer",
+      runOptions: {
+        clientMessageId: "second-client",
+        uploadedImagesByMessageId: new Map([["second-client", [screenshot]]]),
+      },
+    });
+    // Claude Code drops the queued steer and the interrupted turn ends without reading it.
+    session.pushEvent({
+      type: "turn_canceled",
+      provider: "codex",
+      turnId: "active-turn-1",
+      reason: "Interrupted",
+    });
+    await vi.waitFor(async () =>
+      expect(
+        (await manager.fetchTimeline(agent.id, { limit: 0 })).rows.flatMap((row) =>
+          row.item.type === "user_message"
+            ? [
+                {
+                  text: row.item.text,
+                  clientMessageId: row.item.clientMessageId,
+                  images: row.item.images,
+                  rejected: row.rejected,
+                },
+              ]
+            : [],
+        ),
+      ).toContainEqual({
+        text: "SECOND never read",
+        clientMessageId: "second-client",
+        images: [screenshot],
+        rejected: true,
+      }),
+    );
+  } finally {
+    if (agentId) await manager.closeAgent(agentId).catch(() => undefined);
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
 test("unavailable steer interrupts once and starts one replacement turn", async () => {
   const session = new SteeringTestSession({ provider: "codex", cwd: process.cwd() });
   session.steerResult = "unavailable";

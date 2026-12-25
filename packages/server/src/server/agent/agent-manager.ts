@@ -6117,6 +6117,38 @@ export class AgentManager {
     }
   }
 
+  /**
+   * A steer the provider said it would announce, but never did: Claude Code cancelled it or the
+   * turn was interrupted before it was read. Its sender is still waiting for that message, so
+   * the daemon records what was submitted as a rejected prompt and the client stops waiting on
+   * a delivery that will not come.
+   */
+  private async settleUndeliveredSteers(agent: ActiveManagedAgent): Promise<void> {
+    for (const [clientMessageId, deferred] of this.takeDeferredSteers(agent.id)) {
+      await this.recordSubmittedPrompt(agent, deferred.displayText, clientMessageId, "rejected", {
+        messageId: clientMessageId,
+        ...(deferred.images.length > 0 ? { uploadedImages: deferred.images } : {}),
+        ...(deferred.author
+          ? { authorsByMessageId: new Map([[clientMessageId, deferred.author]]) }
+          : {}),
+      });
+    }
+  }
+
+  /** Forgets the deferred steers one agent holds, whether they were recorded or not. */
+  private takeDeferredSteers(agentId: string): Array<[string, DeferredSteer]> {
+    const taken: Array<[string, DeferredSteer]> = [];
+    for (const key of Array.from(this.deferredSteers.keys())) {
+      const deferred = this.deferredSteers.get(key);
+      if (!deferred) continue;
+      const [owner, clientMessageId] = JSON.parse(key) as [string, string];
+      if (owner !== agentId) continue;
+      this.deferredSteers.delete(key);
+      taken.push([clientMessageId, deferred]);
+    }
+    return taken;
+  }
+
   /** The author the daemon stamped on a prompt that is still being submitted, row by row. */
   private findPendingAuthor(
     agentId: string,
@@ -7749,6 +7781,7 @@ export class AgentManager {
     },
   ): Promise<void> {
     this.runs.discardAgentHistory(agent.id);
+    this.takeDeferredSteers(agent.id);
     this.dispatch({
       type: "agent_removed",
       agentId: agent.id,
@@ -8976,6 +9009,10 @@ export class AgentManager {
       this.agentStreamCoalescer.flushFor(agent.id);
       // A flushed chunk is committed and published before this event, e.g. a terminal status.
       await this.timeline.settled({ agentId: agent.id });
+    }
+    if (!options?.fromHistory && isTurnTerminalEvent(event)) {
+      // A steer the provider never delivered is settled before the turn's end.
+      await this.settleUndeliveredSteers(agent);
     }
 
     const streamCaller = this.captureStreamEventCaller(
