@@ -70,6 +70,7 @@ import { isNative as platformIsNative } from "@/constants/platform";
 import { usePointerCapabilities } from "@/hooks/pointer-capabilities";
 import { useOpenAddProject } from "@/hooks/use-open-add-project";
 import { useImportSession } from "@/hooks/use-import-session";
+import { useStableEvent } from "@/hooks/use-stable-event";
 import { useShortcutKeys } from "@/keyboard";
 import { density } from "@/styles/density";
 import { SPACING, type Theme } from "@/styles/theme";
@@ -112,6 +113,7 @@ import {
 } from "@/navigation/route-location";
 import { getSettingsSidebarWorkspace } from "@/navigation/settings-presentation";
 import { openSettingsFromSidebar } from "@/navigation/settings-navigation";
+import { getFocusedWorkspaceSelection } from "@/navigation/workspace-route-navigation";
 import { UsageSidebarItem, UsageSidebarRoot, useOpenSidebarUsage } from "@/usage";
 import { SidebarAgentListSkeleton } from "./sidebar-agent-list-skeleton";
 import { SidebarCalloutSlot } from "./sidebar-callout-slot";
@@ -168,6 +170,16 @@ export function useCompactSidebarBackHandler(input: {
   const isCompactSidebarOpen = usePanelStore(
     (state) => enabled && selectPresentedMobilePanel(state) === "agent-list",
   );
+  const openOverChat = useStableEvent(() => {
+    const { mobilePanel, showMobileAgentList } = usePanelStore.getState();
+    if (!enabled || mobilePanel.target !== "agent" || !getFocusedWorkspaceSelection()) return false;
+    showMobileAgentList();
+    return true;
+  });
+  // Android offers Back to the newest listener first. Held for the sidebar's whole life, this one
+  // stays older than any sheet or fullscreen composer, so those close first. Subscribing again when
+  // `enabled` changes would put it ahead of a composer that stays fullscreen through a fold.
+  useEffect(() => backPressSource.subscribe(openOverChat), [backPressSource, openOverChat]);
   useEffect(() => {
     if (!isCompactSidebarOpen) {
       return;
@@ -178,6 +190,9 @@ export function useCompactSidebarBackHandler(input: {
         // neither strips the switch cover off already-navigated destination UI nor pops the stack.
         return true;
       }
+      // Back from a chat opens this list, so from here it leaves the app. Over any other screen,
+      // such as Settings, it closes the list.
+      if (getFocusedWorkspaceSelection()) return false;
       closeSidebar();
       return true;
     });
