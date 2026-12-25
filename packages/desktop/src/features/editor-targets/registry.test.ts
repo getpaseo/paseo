@@ -95,7 +95,7 @@ class FakeEditorTargets implements EditorTargetRuntime {
     return targetPath.startsWith("/") || /^[A-Z]:\//u.test(targetPath);
   }
 
-  resolveCommand(commands: readonly string[]): string | null {
+  async resolveCommand(commands: readonly string[]): Promise<string | null> {
     for (const command of commands) {
       const executable = this.commands.get(command);
       if (executable) return executable;
