@@ -48,16 +48,6 @@ export async function expectSignedInByPassword(page: Page): Promise<void> {
   await expect(card.getByText("This device", { exact: true })).toHaveCount(0);
 }
 
-/**
- * A browser that paired from a password sign-in. The connection it paired from has nothing to
- * revoke, so it stays listed until the host stops waiting for it to return.
- */
-export async function expectPairedFromPassword(page: Page, account: string): Promise<void> {
-  await expectAccountCardFor(page, account);
-  const card = page.getByTestId("devices-your-account-card");
-  await expect(card.getByText("This device", { exact: true })).toHaveCount(1);
-}
-
 /** The host page names who this browser is signed in as, followed by that account's role. */
 export async function expectHostPageAccount(
   page: Page,

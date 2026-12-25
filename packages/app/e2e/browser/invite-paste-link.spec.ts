@@ -24,7 +24,6 @@ import {
   expectInviteNoLongerActive,
   expectInviteRefused,
   expectPastedLinkAccepted,
-  expectPairedFromPassword,
   expectSignedInAs,
   expectSignedInByPassword,
   joinFromAnotherBrowser,
@@ -129,7 +128,7 @@ test("an opened invite link asks before it replaces a saved login", async ({ pag
       await confirmNewRouteToHost(page);
       await expectPastedLinkAccepted(page);
       await openHostDevices(page, daemon);
-      await expectPairedFromPassword(page, "Owner");
+      await expectSignedInAs(page, "Owner");
       demoLink = onAppUnderTest(await createInviteLinkFor(page, "demo"));
       await openClientHostSettings(page, daemon.serverId);
       await renameHostFromSettings(page, SAVED_LABEL);
@@ -142,7 +141,7 @@ test("an opened invite link asks before it replaces a saved login", async ({ pag
       await expectPairingSheetClosed(page);
       await expectAppRoute(page, PAIRING_LANDING_ROUTE);
       await openHostDevices(page, daemon);
-      await expectPairedFromPassword(page, "Owner");
+      await expectSignedInAs(page, "Owner");
       await expectPendingInviteFor(page, "demo", "Collaborator");
       expect(await listPendingInvitees(daemon)).toEqual(["demo"]);
     });
