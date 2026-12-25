@@ -6,6 +6,7 @@ const withAndroidDisableViewPreallocation = require("./plugins/with-android-disa
 const withAndroidIgnoreBoldText = require("./plugins/with-android-ignore-bold-text");
 const withAndroidOptionalCamera = require("./plugins/with-android-optional-camera");
 const withAndroidProfileable = require("./plugins/with-android-profileable");
+const withAndroidShortNativeBuildPath = require("./plugins/with-android-short-native-build-path");
 const withAndroidSplashWindowBackground = require("./plugins/with-android-splash-window-background");
 const withAndroidTransparentNavigationBar = require("./plugins/with-android-transparent-navigation-bar");
 const withFdroidAutolinking = require("./plugins/with-fdroid-autolinking");
@@ -207,6 +208,7 @@ module.exports = ({ config } = {}) => {
       [withAndroidAsyncStorageSize, 64],
       ...buildProfile.cameraPlugins,
       withAndroidOptionalCamera,
+      withAndroidShortNativeBuildPath,
       [
         "expo-splash-screen",
         {

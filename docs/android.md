@@ -34,7 +34,7 @@ Nightly mobile builds (`X.Y.Z-nightly.YYYYMMDD.N`, with `1 <= N <= 99`) use `get
 
 ## Prerequisites (local dev)
 
-Local Android builds run on macOS (or Linux) and need the Android toolchain, pinned in `.tool-versions` (`java 21`, `android-sdk 21.0`) and wired up by `.mise.toml` (which derives `ANDROID_HOME` and the command-line tool paths from the `android-sdk` entry). With [mise](https://mise.jdx.dev):
+Local Android builds run on macOS, Linux, and Windows and need the Android toolchain, pinned in `.tool-versions` (`java 21`, `android-sdk 21.0`) and wired up by `.mise.toml` (which derives `ANDROID_HOME` and the command-line tool paths from the `android-sdk` entry). With [mise](https://mise.jdx.dev) activated in your shell:
 
 ```bash
 mise install        # java 21 + android-sdk 21.0 command-line tools
@@ -46,23 +46,25 @@ mise install        # java 21 + android-sdk 21.0 command-line tools
 
 ```bash
 sdkmanager --licenses
-sdkmanager "platform-tools" "emulator" "platforms;android-35" "build-tools;35.0.0" \
-           "system-images;android-35;google_apis;arm64-v8a"
+sdkmanager "platform-tools" "emulator" "platforms;android-35" "build-tools;35.0.0" "system-images;android-35;google_apis;arm64-v8a"
 avdmanager create avd -n paseo -k "system-images;android-35;google_apis;arm64-v8a" -d pixel_7
-emulator @paseo     # start it; leave running
+emulator -avd paseo # start it; leave running
 ```
 
-On an Intel Mac, use the `x86_64` system image:
+On an Intel Mac, Windows, or x64 Linux, use the `x86_64` system image:
 
 ```bash
 sdkmanager --licenses
-sdkmanager "platform-tools" "emulator" "platforms;android-35" "build-tools;35.0.0" \
-           "system-images;android-35;google_apis;x86_64"
+sdkmanager "platform-tools" "emulator" "platforms;android-35" "build-tools;35.0.0" "system-images;android-35;google_apis;x86_64"
 avdmanager create avd -n paseo -k "system-images;android-35;google_apis;x86_64" -d pixel_7
-emulator @paseo     # start it; leave running
+emulator -avd paseo # start it; leave running
 ```
 
+The commands in this doc are written for bash. In PowerShell, `./gradlew` starts `gradlew.bat` as written; write `NAME=value command` as `$env:NAME = "value"` followed by `command`, read `$NAME` as `$env:NAME`, and join lines that end in `\`. Keep the quotes around `-D` and `-P` properties that contain a dot: PowerShell otherwise splits them there.
+
 Gradle auto-fetches the platform/build-tools it needs once licenses are accepted, so adjust `android-35` only if it asks for a different level.
+
+On Windows, prebuild moves each module's CMake output into `cxx/` under the Gradle user home (`%USERPROFILE%\.gradle`): inside `node_modules` the paths pass the 260 character limit and the build fails with `ninja: error: manifest 'build.ninja' still dirty`. Removing a checkout leaves its folders there; delete `cxx/` to reclaim the space.
 
 ## Local build + install
 
@@ -74,8 +76,8 @@ group. From `packages/app/android`, run it on your selected emulator:
 
 ```bash
 ANDROID_SERIAL=emulator-5562 ./gradlew :react-native-svg:connectedDebugAndroidTest \
-  -Pandroid.testInstrumentationRunnerArguments.class=com.horcrux.svg.SvgResizeTest \
-  --no-daemon --max-workers=2 -Dorg.gradle.parallel=false
+  "-Pandroid.testInstrumentationRunnerArguments.class=com.horcrux.svg.SvgResizeTest" \
+  --no-daemon --max-workers=2 "-Dorg.gradle.parallel=false"
 ```
 
 The same patch makes `SVGLength` read a length that is not a number, such as the `-inf` Inkscape writes
@@ -107,7 +109,7 @@ Run its native regression tests from `packages/app/android` after prebuild:
 ```bash
 ./gradlew :expo-modules-core:testDebugUnitTest \
   --tests expo.modules.kotlin.activityresult.AppContextActivityResultRegistryRecreationTest \
-  --no-daemon --max-workers=1 -Dorg.gradle.parallel=false
+  --no-daemon --max-workers=1 "-Dorg.gradle.parallel=false"
 ```
 
 From repo root:
@@ -144,7 +146,7 @@ With an emulator or device connected, run the hardware keyboard's window-dispatc
 from `packages/app/android`:
 
 ```bash
-./gradlew :paseo-hardware-keyboard:connectedDebugAndroidTest --no-daemon --max-workers=2 -Dorg.gradle.parallel=false
+./gradlew :paseo-hardware-keyboard:connectedDebugAndroidTest --no-daemon --max-workers=2 "-Dorg.gradle.parallel=false"
 ```
 
 These check terminal arrow ownership, held-key repeats and modifiers, and ordinary text-field editing.
@@ -158,7 +160,7 @@ suggestions in other apps. React Native's TextInput has no prop for that flag, a
 Run the display density regression tests the same way:
 
 ```bash
-./gradlew :paseo-display-metrics:connectedDebugAndroidTest --no-daemon --max-workers=2 -Dorg.gradle.parallel=false
+./gradlew :paseo-display-metrics:connectedDebugAndroidTest --no-daemon --max-workers=2 "-Dorg.gradle.parallel=false"
 ```
 
 These check that React Native sizes text at the window's density when the window is on another display, such as Samsung DeX.
@@ -170,7 +172,7 @@ Its test mounts a view tree that parcels to over 500 KB and checks that the over
 near-empty bundle:
 
 ```bash
-./gradlew :paseo-saved-state:connectedDebugAndroidTest --no-daemon --max-workers=2 -Dorg.gradle.parallel=false
+./gradlew :paseo-saved-state:connectedDebugAndroidTest --no-daemon --max-workers=2 "-Dorg.gradle.parallel=false"
 ```
 
 ### Diagnostic logs without ADB
@@ -245,7 +247,7 @@ view in a real window, mounting through React Native's own mounting manager and 
 
 ```bash
 cd packages/app/android
-./gradlew :paseo-scroll:connectedDebugAndroidTest --no-daemon --max-workers=2 -Dorg.gradle.parallel=false
+./gradlew :paseo-scroll:connectedDebugAndroidTest --no-daemon --max-workers=2 "-Dorg.gradle.parallel=false"
 ```
 
 Register this package before React Native's core package through its Expo config plugin. Normal
@@ -314,7 +316,7 @@ npm run build:app-deps
 cd packages/app
 PASEO_FDROID_BUILD=1 APP_VARIANT=production npx expo prebuild --platform android --clean --non-interactive
 cd android
-PASEO_FDROID_BUILD=1 ./gradlew assembleRelease --no-daemon --max-workers=1 -Dorg.gradle.parallel=false
+PASEO_FDROID_BUILD=1 ./gradlew assembleRelease --no-daemon --max-workers=1 "-Dorg.gradle.parallel=false"
 ```
 
 Setting `PASEO_FDROID_BUILD=1` during install makes `packages/react-native-enriched-markdown/postinstall.mjs` skip downloading the prebuilt iOS RaTeX XCFramework into the source tree. The flag must also be present for both prebuild and Gradle because Gradle starts Metro for the release bundle. Keep the source build serial and daemon-free as shown above: compiling every Expo module can exhaust memory when Gradle workers run in parallel. The profile enables source-built Expo modules, excludes the proprietary camera, Firebase notification, and Expo development-client native modules, disables Gradle dependency metadata, and substitutes JavaScript stubs for camera and notifications. The resulting app supports direct and pasted-link pairing but not QR scanning or push notifications. Setting `PASEO_FDROID_BUILD=1` also disables native RaTeX math in `react-native-enriched-markdown` and falls back to raw LaTeX text without requiring a Rust toolchain.
@@ -324,7 +326,7 @@ For a single-ABI APK, pass React Native's architecture property to Gradle:
 ```bash
 PASEO_FDROID_BUILD=1 ./gradlew assembleRelease \
   -PreactNativeArchitectures=arm64-v8a \
-  --no-daemon --max-workers=1 -Dorg.gradle.parallel=false
+  --no-daemon --max-workers=1 "-Dorg.gradle.parallel=false"
 ```
 
 Supported values are `armeabi-v7a`, `arm64-v8a`, `x86`, and `x86_64`. The F-Droid profile filters native libraries to that ABI and changes the APK version code to `baseVersionCode * 10 + abiSuffix`, where the suffixes are ordered `1` through `4` in that same sequence. F-Droid metadata should use four build blocks with `VercodeOperation` entries `10 * %c + 1` through `10 * %c + 4` and pass the matching `reactNativeArchitectures` value in each build command. Builds without a single architecture keep the base version code.
