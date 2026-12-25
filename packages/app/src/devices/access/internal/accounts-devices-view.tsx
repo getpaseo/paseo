@@ -11,7 +11,6 @@ import {
   type DevicesData,
 } from "@/devices/connected-devices-view";
 import { canManageDaemon } from "@/devices/can-manage-access";
-import { RelayLatchWarning } from "@/devices/access/relay-latch-warning";
 import { SignInStatusAlert } from "@/devices/access/sign-in-status-alert";
 import { TailscaleSection } from "@/devices/ways-to-connect";
 import { useHostName } from "@/devices/use-host-name";
@@ -25,7 +24,9 @@ import type { InviteTargetAccount } from "./invite-form-model";
 import { buildDevicesScreenModel, type DevicesScreenModel } from "./model";
 import { PairOrInviteModal } from "./pair-or-invite-modal";
 import { AccessControlSwitchRow, RelayInvitesCallout } from "./access-control-rows";
-import { AccessImpactSheet } from "./access-impact-sheet";
+import type { AccessControlChange, AccessControlEffects } from "./access-control-effects";
+import { AccessControlSheet } from "./access-control-sheet";
+import type { SheetOutcome } from "./change-lock";
 import { useAccessActions, type AccessActions } from "./use-access-actions";
 import { useDaemonAccess, type DaemonAccess } from "./use-daemon-access";
 
@@ -44,8 +45,10 @@ function buildModel(data: DevicesData, access: DaemonAccess, nowMs: number) {
           }
         : null,
     clients: data.clients,
+    connections: data.connections,
     deviceKey,
     currentCredentialId: data.serverInfo?.currentCredentialId,
+    isLocalCredential: data.serverInfo?.localCredentialAuth === true,
     passwordConfigured: data.serverInfo?.passwordConfigured === true,
     // COMPAT(independentHostPassword): added in v0.23.0, remove gate after 2027-06-25.
     independentHostPassword: data.serverInfo?.features?.independentHostPassword === true,
@@ -86,12 +89,22 @@ function useEditProfile(serverId: string, model: DevicesScreenModel | null) {
 
 type OwnerModel = Extract<DevicesScreenModel, { mode: "owner_open" | "owner_protected" }>;
 
-const RELAY_LATCH_WARNING = <RelayLatchWarning />;
+/** What a change does on this host, or null while the host does not offer it. */
+function effectsOf(
+  change: AccessControlChange,
+  model: DevicesScreenModel | null,
+): AccessControlEffects | null {
+  switch (change) {
+    case "turn_on":
+      return model?.mode === "owner_open" ? model.turnOn : null;
+    case "turn_off":
+      return model?.mode === "owner_protected" ? model.turnOff : null;
+    case "require_relay_invites":
+      return model?.mode === "owner_open" ? model.requireRelayInvites : null;
+  }
+}
 
-/** The surface that confirms the change the owner asked for. */
-type Confirming = "enable" | "relayInvites";
-
-/** The controls that change who may connect, and what confirms each change. */
+/** The controls that change who may connect, and the sheet that confirms each change. */
 function useAccessControl(input: {
   serverId: string;
   model: DevicesScreenModel | null;
@@ -99,63 +112,47 @@ function useAccessControl(input: {
 }) {
   const { serverId, model, actions } = input;
   const hostName = useHostName(serverId);
-  const [confirming, setConfirming] = useState<Confirming | null>(null);
+  const [confirming, setConfirming] = useState<AccessControlChange | null>(null);
   const close = useCallback(() => setConfirming(null), []);
-  const requestEnable = useCallback(() => setConfirming("enable"), []);
-  const requestRelayInvites = useCallback(() => setConfirming("relayInvites"), []);
-  const relayRequiresAuth = model?.mode === "owner_protected" && model.relayRequiresAuth;
-  const { disableAccessControl } = actions;
-  const requestDisable = useCallback(() => {
-    void disableAccessControl({ relayRequiresAuth });
-  }, [disableAccessControl, relayRequiresAuth]);
+  const requestTurnOn = useCallback(() => setConfirming("turn_on"), []);
+  const requestTurnOff = useCallback(() => setConfirming("turn_off"), []);
+  const requestRelayInvites = useCallback(() => setConfirming("require_relay_invites"), []);
 
   const switchRow = (owner: OwnerModel) => (
     <AccessControlSwitchRow
       setting={owner.hostAccess.accessControl}
-      onRequestEnable={requestEnable}
-      onRequestDisable={requestDisable}
+      onRequestEnable={requestTurnOn}
+      onRequestDisable={requestTurnOff}
     />
   );
   const relayCallout = (owner: OwnerModel) =>
-    owner.mode === "owner_open" && owner.relayUpgradeImpact ? (
+    effectsOf("require_relay_invites", owner) ? (
       <RelayInvitesCallout onRequest={requestRelayInvites} />
     ) : null;
 
-  const openModel = model?.mode === "owner_open" ? model : null;
+  const effects = confirming && effectsOf(confirming, model);
   // A change made elsewhere can withdraw what a confirmation offers. That closes it for good, so
   // it does not reopen by itself when the host offers the same change again.
-  const withdrawn =
-    (confirming === "enable" && !openModel) ||
-    (confirming === "relayInvites" && !openModel?.relayUpgradeImpact);
-  if (withdrawn) {
+  if (confirming && !effects) {
     setConfirming(null);
   }
-  const sheets = (
-    <>
-      {openModel ? (
-        <AccessImpactSheet
-          change="enable"
-          visible={confirming === "enable"}
-          hostName={hostName}
-          impact={openModel.enableImpact}
-          warning={openModel.enableClosesRelay ? RELAY_LATCH_WARNING : undefined}
-          onConfirm={actions.enableAccessControl}
-          onClose={close}
-        />
-      ) : null}
-      {openModel?.relayUpgradeImpact ? (
-        <AccessImpactSheet
-          change="relayInvites"
-          visible={confirming === "relayInvites"}
-          hostName={hostName}
-          impact={openModel.relayUpgradeImpact}
-          onConfirm={actions.requireRelayInvites}
-          onClose={close}
-        />
-      ) : null}
-    </>
-  );
-  return { switchRow, relayCallout, sheets };
+  const confirm: Record<AccessControlChange, () => Promise<SheetOutcome>> = {
+    turn_on: actions.enableAccessControl,
+    turn_off: actions.disableAccessControl,
+    require_relay_invites: actions.requireRelayInvites,
+  };
+  const sheet =
+    confirming && effects ? (
+      <AccessControlSheet
+        key={confirming}
+        change={confirming}
+        hostName={hostName}
+        effects={effects}
+        onConfirm={confirm[confirming]}
+        onClose={close}
+      />
+    ) : null;
+  return { switchRow, relayCallout, sheet };
 }
 
 /**
@@ -217,7 +214,7 @@ export function AccountsDevicesView({ data }: { data: DevicesData }) {
         serverId={serverId}
         isOnline
         serverInfo={serverInfo}
-        clients={data.clients}
+        connections={data.connections}
         accessControl={accessControl.switchRow(model)}
         callout={accessControl.relayCallout(model)}
       />
@@ -251,7 +248,7 @@ export function AccountsDevicesView({ data }: { data: DevicesData }) {
         targetAccount={inviteFor}
         onClose={handleCloseInvite}
       />
-      {accessControl.sheets}
+      {accessControl.sheet}
     </View>
   );
 }

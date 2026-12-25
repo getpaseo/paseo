@@ -1542,6 +1542,42 @@ test("inline-thinking example renders a streamed thought through host UI", async
   await viewInlineThinkingExample(page, info);
 });
 
+test("code block renderers example draws csv in the chat and sorts it", async ({ page }) => {
+  test.setTimeout(120_000);
+  const example = await copyPluginExample("code-block-renderers");
+  const agent = await seedMockAgentWorkspace({
+    repoPrefix: "plugin-code-block-",
+    title: "Plugin code block",
+    initialPrompt: "List the builds",
+    featureValues: {
+      mockAssistantResponse:
+        "The builds:\n\n```csv\nplatform,minutes,build\niOS,18,2\nAndroid,9,10\nweb,4,1a\n```\n\nDone.",
+    },
+  });
+  try {
+    await withInstalledPreparedPlugins(
+      [{ id: "code-block-renderers", directory: example.directory }],
+      async () => {
+        await agent.client.waitForFinish(agent.agentId, 30_000);
+        await openAgentRoute(page, agent);
+        await approveClientPluginsInUi(page, ["code-block-renderers"]);
+        const message = page.getByTestId("assistant-message");
+        const firstCell = message.getByText(/^(iOS|Android|web)$/).first();
+
+        await expect(firstCell).toHaveText("iOS");
+        await message.getByRole("button", { name: "Sort by minutes" }).click();
+        await expect(firstCell).toHaveText("web");
+        // A column that is not all numbers sorts as text: 10, 1a, 2.
+        await message.getByRole("button", { name: "Sort by build" }).click();
+        await expect(firstCell).toHaveText("Android");
+      },
+    );
+  } finally {
+    await agent.cleanup();
+    await example.cleanup();
+  }
+});
+
 test("keeps older plugin replacements readable when source messages reuse local output IDs", async ({
   page,
 }, info) => {

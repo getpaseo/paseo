@@ -43,7 +43,7 @@ import type {
 import type { LiveClients } from "./live-clients";
 import { SessionCard, SessionsPending } from "./session-card";
 import { useHostName } from "./use-host-name";
-import { useLiveClients } from "./use-live-clients";
+import { useEveryConnection } from "./use-live-clients";
 import { usePasswordHost } from "./use-password-host";
 
 const SNAP_POINTS: string[] = ["72%", "92%"];
@@ -267,7 +267,7 @@ const subscribeToNothing = () => () => {};
 export function useSetPasswordStep(serverId: string, sheetVisible: boolean): SetPasswordStep {
   const { t } = useTranslation();
   // Read from the moment the sheet opens, so the step has it all on its first frame.
-  const host = usePasswordHost(serverId, useLiveClients(serverId, sheetVisible), sheetVisible);
+  const host = usePasswordHost(serverId, useEveryConnection(serverId, sheetVisible), sheetVisible);
   const [model, setModel] = useState<DaemonPasswordFormModel | null>(null);
   const isSubmitting = () => model?.getState().submitting === true;
   const submitting = useSyncExternalStore(

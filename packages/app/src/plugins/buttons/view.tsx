@@ -55,6 +55,7 @@ import { toPluginTheme } from "../theme";
 import { buttonMatches, type RegisteredPluginButton } from "./model";
 import { pluginButtonStore } from "./store";
 import { PluginMarkdownSurface } from "../markdown-surface";
+import { usePluginHostNavigation } from "../host-navigation";
 import { resolvePluginPlatform } from "../platform";
 
 interface ButtonView {
@@ -190,6 +191,25 @@ function ButtonMenuItem({
   );
 }
 
+function ButtonPopoverBody({
+  view,
+  Content,
+}: {
+  view: ButtonView;
+  Content: Extract<PluginButtonBehavior, { kind: "popover" }>["Content"];
+}) {
+  const menu = useMenuContext("PluginButton");
+  const close = useCallback(() => menu.setOpen(false), [menu]);
+  const navigation = usePluginHostNavigation(view.entry.installation.serverId, {
+    onNavigate: close,
+  });
+  return (
+    <PluginPopoverContent>
+      <Content {...view.props} navigation={navigation} close={close} />
+    </PluginPopoverContent>
+  );
+}
+
 function ButtonBody({
   view,
   behavior,
@@ -199,15 +219,8 @@ function ButtonBody({
   behavior: PluginButtonBehavior;
   path: readonly string[];
 }) {
-  const menu = useMenuContext("PluginButton");
-  const close = useCallback(() => menu.setOpen(false), [menu]);
   if (behavior.kind === "popover") {
-    const Content = behavior.Content;
-    return (
-      <PluginPopoverContent>
-        <Content {...view.props} close={close} />
-      </PluginPopoverContent>
-    );
+    return <ButtonPopoverBody view={view} Content={behavior.Content} />;
   }
   if (behavior.kind !== "menu") return null;
   return visibleMenuItems(behavior.items).map((item) => {

@@ -1,37 +1,62 @@
-import type { AccessPolicy } from "@getpaseo/protocol/access";
 import type { DaemonSessionSummary } from "@getpaseo/protocol/daemon-clients";
 import type { LiveClients } from "@/devices/live-clients";
 
-/** Who keeps their connection and who is cut off when the host starts asking for a sign-in. */
+/** The changes that make a host ask for a sign-in it did not ask for before. */
+export type SignInRequirement = "access_control" | "relay_invites" | "host_password";
+
+/** Who a change cuts off. */
 export interface AccessImpact {
-  /** Until `ready`, nobody is promised to stay connected. */
+  /** Nobody is named until `ready`. */
   clientsStatus: "loading" | "ready" | "error";
-  staysConnected: DaemonSessionSummary[];
   disconnects: DaemonSessionSummary[];
 }
 
 /**
- * Mirrors what the host does when access control turns on or a password is set: it closes every
- * session admitted without credentials, except the one that asked. Sessions admitted by a password,
- * a device key, a local credential or the hub keep their connection. Every live session counts,
- * host links included.
+ * The connections the host closes when it makes this change, by the host's own rule: those that
+ * brought nothing the host accepts from now on, except the one that asked. Expects every connection,
+ * command line and MCP included, because the host closes those too.
  */
-export function buildAccessImpact(clients: LiveClients): AccessImpact {
-  const impact: AccessImpact = {
-    clientsStatus:
-      clients.status === "ready" || clients.status === "loading" ? clients.status : "error",
-    staysConnected: [],
-    disconnects: [],
-  };
-  if (clients.status !== "ready") return impact;
-  for (const session of clients.sessions) {
-    const cutOff = session.authMethod === "unprotected" && !session.isCurrentSession;
-    (cutOff ? impact.disconnects : impact.staysConnected).push(session);
+export function buildAccessImpact(
+  connections: LiveClients,
+  requirement: SignInRequirement,
+): AccessImpact {
+  if (connections.status !== "ready") {
+    return {
+      clientsStatus: connections.status === "loading" ? "loading" : "error",
+      disconnects: [],
+    };
   }
-  return impact;
+  return {
+    clientsStatus: "ready",
+    disconnects: connections.sessions.filter(
+      (session) => !session.isCurrentSession && isCutOffBy(requirement, session),
+    ),
+  };
 }
 
-/** Turning access control on closes a relay that still lets anyone in, and it stays closed. */
-export function enablingClosesRelay(policy: Pick<AccessPolicy, "relayRequiresAuth">): boolean {
-  return !policy.relayRequiresAuth;
+function isCutOffBy(requirement: SignInRequirement, session: DaemonSessionSummary): boolean {
+  if (!restsOnPasswordOrNothing(session)) return false;
+  switch (requirement) {
+    case "host_password":
+      return true;
+    case "access_control":
+      return !usesHostPassword(session);
+    case "relay_invites":
+      return session.transport === "relay" && !usesHostPassword(session);
+  }
+}
+
+/**
+ * True for a session with no sign-in of its own. One admitted in a way this app does not know is
+ * not claimed to be one.
+ */
+export function restsOnPasswordOrNothing(session: DaemonSessionSummary): boolean {
+  return (
+    session.credentialId == null &&
+    (session.authMethod === "unprotected" || usesHostPassword(session))
+  );
+}
+
+export function usesHostPassword({ authMethod }: DaemonSessionSummary): boolean {
+  return authMethod === "password" || authMethod === "header_bearer";
 }

@@ -26,6 +26,7 @@ import type {
   PluginScreenContribution as SDKPluginScreenContribution,
   PluginSettingsScreenContribution as SDKPluginSettingsScreenContribution,
   PluginChatFooterItemContribution,
+  PluginCodeBlockRendererContribution,
   PluginTimelineRendererContribution,
   PluginTimelineTransformerContribution,
   PluginNotificationOpenHandler,
@@ -35,10 +36,8 @@ import type {
   PluginPanelParamsSchema,
   PluginPanelTargetParams,
   PluginWorkspacePanelProps,
-  PluginHostProps,
 } from "@getpaseo/plugin/client";
-import type { ComponentType, ReactElement } from "react";
-import type { CodeFence } from "@/components/markdown/fence";
+import type { ComponentType } from "react";
 
 type PluginFilePanelContribution = SDKPluginFilePanelContribution<PluginText>;
 type PluginAttachmentSourceContribution = SDKPluginAttachmentSourceContribution<PluginText>;
@@ -86,25 +85,6 @@ export type PluginSidebarSection = "header" | "footer";
 export type EvaluatedPluginWorkspacePanelContribution = PluginWorkspacePanelContribution & {
   locations: readonly PluginPanelLocation[];
 };
-
-/** Where the Markdown holding a code block is shown. */
-export type PluginCodeBlockContext =
-  | { context: "global" }
-  | { context: "workspace"; workspaceId: string }
-  | { context: "agent"; workspaceId: string; agentId: string };
-
-export type PluginCodeBlockRenderInput = PluginHostProps & PluginCodeBlockContext & CodeFence;
-
-export interface PluginCodeBlockRendererContribution {
-  id: string;
-  /** Fence languages, lowercase. */
-  languages: readonly string[];
-  /**
-   * Returns the element that replaces the code block, or nothing to leave the fence to the next
-   * renderer. A plain function, not a component: it must not call hooks.
-   */
-  render(input: PluginCodeBlockRenderInput): ReactElement | null | undefined;
-}
 
 /** An `addAction` registration, with a bare id and a validated icon. */
 export type PluginActionEntry = PluginActionContribution<PluginText>;
