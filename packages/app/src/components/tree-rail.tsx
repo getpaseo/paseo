@@ -1,13 +1,10 @@
 import type { ReactNode } from "react";
-import { Children, useCallback } from "react";
-import { View, useWindowDimensions, type LayoutChangeEvent } from "react-native";
+import { Children, useCallback, useRef } from "react";
+import { View, useWindowDimensions } from "react-native";
 import { useSharedValue } from "react-native-reanimated";
 import { StyleSheet } from "react-native-unistyles";
 import { useEdgeResize } from "@/components/resize-handle";
-import {
-  acceptTreeRailContainerMeasurement,
-  resolveVisibleTreeRailWidth,
-} from "@/components/tree-rail-layout";
+import { resolveVisibleTreeRailWidth } from "@/components/tree-rail-layout";
 import { useMeasuredWidth } from "@/hooks/use-measured-width";
 import { ResizableDockFrame } from "@/shell-layout/resizable-dock-frame";
 import { usePanelStore } from "@/stores/panel-store";
@@ -37,8 +34,18 @@ export function TreeRail({ children, testID, width, onWidthChange, minimumWidth 
   const { width: viewportWidth } = useWindowDimensions();
   // The container resizes on every step of a sidebar drag. The rail re-renders only when that
   // changes the width it shows.
-  const measuredContainer = useMeasuredWidth(viewportWidth);
+  const containerRef = useRef<View>(null);
   const containerWidth = useSharedValue(viewportWidth);
+  const shareContainerWidth = useCallback(
+    (measured: number) => {
+      containerWidth.value = measured;
+    },
+    [containerWidth],
+  );
+  const measuredContainer = useMeasuredWidth(containerRef, {
+    initialWidth: viewportWidth,
+    onWidthChange: shareContainerWidth,
+  });
   const visibleWidth = measuredContainer.useSelection((measured) =>
     resolveVisibleTreeRailWidth(requestedWidth, measured ?? viewportWidth, minimumWidth),
   );
@@ -56,20 +63,14 @@ export function TreeRail({ children, testID, width, onWidthChange, minimumWidth 
     clampWidth: clampRailWidth,
     onResize: onWidthChange ?? setSharedWidth,
   });
-  const handleLayout = useCallback(
-    (event: LayoutChangeEvent) => {
-      const next = acceptTreeRailContainerMeasurement(
-        containerWidth.value,
-        event.nativeEvent.layout.width,
-      );
-      containerWidth.value = next;
-      measuredContainer.set(next);
-    },
-    [containerWidth, measuredContainer],
-  );
 
   return (
-    <View style={styles.container} testID={testID} onLayout={handleLayout}>
+    <View
+      ref={containerRef}
+      style={styles.container}
+      testID={testID}
+      onLayout={measuredContainer.onLayout}
+    >
       <View style={styles.content} testID={testID ? `${testID}-content` : undefined}>
         {content}
       </View>

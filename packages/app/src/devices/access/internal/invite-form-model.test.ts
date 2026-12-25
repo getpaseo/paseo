@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { ACCESS_PERMISSION_PRESETS, type AccessInvitationRequest } from "@getpaseo/protocol/access";
+import {
+  ACCESS_PERMISSION_PRESETS,
+  type AccessAccountEntry,
+  type AccessInvitationRequest,
+  type AccessInvitationSummary,
+} from "@getpaseo/protocol/access";
 import { composeInviteLinks } from "@getpaseo/protocol/invite-links";
 import {
   INVITE_EXPIRES_IN_MS,
@@ -8,6 +13,7 @@ import {
   type InviteFormModel,
   type InviteFormSeed,
 } from "./invite-form-model";
+import { account, credential } from "./test-fixtures";
 
 const OFFER_URL =
   "https://app.paseo.sh/#offer=eyJ2IjoyLCJzZXJ2ZXJJZCI6InNydl90ZXN0IiwiZGFlbW9uUHVibGljS2V5QjY0IjoiYWFhYSIsInJlbGF5Ijp7ImVuZHBvaW50IjoicmVsYXkucGFzZW8uc2g6NDQzIn19";
@@ -17,7 +23,7 @@ const LAN = { hostPort: "192.168.1.20:6767", useTls: false };
 const TAILNET = { hostPort: "100.101.102.103:6767", useTls: false };
 
 const RELAY_ONLY: InviteEndpoints = {
-  admission: null,
+  signInRules: null,
   relayPairingUrl: OFFER_URL,
   canEnableRelay: false,
   directEndpoints: [],
@@ -41,8 +47,18 @@ function linkOver(endpoints: { relay?: true; direct?: typeof LAN }): string | un
 }
 
 /** The invitation as the daemon stamps it, on the daemon's clock. */
-function invitationLasting(daemonNowMs: number, lifetimeMs: number) {
+function invitationFor(
+  request: AccessInvitationRequest,
+  daemonNowMs: number,
+  lifetimeMs: number,
+): AccessInvitationSummary {
   return {
+    id: "inv_1",
+    targetKind: request.targetKind,
+    targetAccountId: request.targetAccountId ?? null,
+    targetLabel: request.targetLabel ?? null,
+    targetPermissions: request.targetPermissions ?? null,
+    createdByAccountId: "acct_me",
     createdAt: new Date(daemonNowMs).toISOString(),
     expiresAt: new Date(daemonNowMs + lifetimeMs).toISOString(),
   };
@@ -54,6 +70,8 @@ interface Harness {
   requests: AccessInvitationRequest[];
   /** Settles the invite the form is waiting for. */
   settle(result: { lifetimeMs: number } | { error: Error }): void;
+  /** The invitation the host answered with. */
+  issued(): AccessInvitationSummary;
 }
 
 /** A form whose host answers only when the test says so. */
@@ -61,6 +79,7 @@ function openForm(seed: Partial<InviteFormSeed> = {}): Harness {
   const clock = { now: START_MS, daemonOffsetMs: 0 };
   const requests: AccessInvitationRequest[] = [];
   let pending: { resolve(lifetimeMs: number): void; reject(error: Error): void } | null = null;
+  let issued: AccessInvitationSummary | null = null;
   const model = openInviteForm(
     { currentAccountId: "acct_me", targetAccount: null, endpoints: EVERYTHING, ...seed },
     {
@@ -70,11 +89,10 @@ function openForm(seed: Partial<InviteFormSeed> = {}): Harness {
         return new Promise((resolve, reject) => {
           pending = {
             reject,
-            resolve: (lifetimeMs) =>
-              resolve({
-                token: TOKEN,
-                invitation: invitationLasting(clock.now + clock.daemonOffsetMs, lifetimeMs),
-              }),
+            resolve: (lifetimeMs) => {
+              issued = invitationFor(request, clock.now + clock.daemonOffsetMs, lifetimeMs);
+              resolve({ token: TOKEN, invitation: issued });
+            },
           };
         });
       },
@@ -87,6 +105,10 @@ function openForm(seed: Partial<InviteFormSeed> = {}): Harness {
     settle(result) {
       if ("error" in result) pending?.reject(result.error);
       else pending?.resolve(result.lifetimeMs);
+    },
+    issued() {
+      if (!issued) throw new Error("The host has not answered with an invite");
+      return issued;
     },
   };
 }
@@ -223,14 +245,14 @@ describe("what the creating and share steps describe", () => {
 });
 
 describe("a collaborator link over a route that is open", () => {
-  const OPEN = { protectionOff: true, relayRequiresAuth: false, passwordConfigured: false };
+  const OPEN = { hostPassword: false, accessControl: false, relayInviteOnly: false };
 
   function warned(
-    admission: InviteEndpoints["admission"],
+    signInRules: InviteEndpoints["signInRules"],
     connection: "relay" | "direct" | "tailscale",
     role: "collaborator" | "owner" = "collaborator",
   ): boolean {
-    const { model } = openForm({ endpoints: { ...EVERYTHING, admission } });
+    const { model } = openForm({ endpoints: { ...EVERYTHING, signInRules } });
     model.setAudience("other");
     model.setRole(role);
     model.setConnection(connection);
@@ -245,23 +267,23 @@ describe("a collaborator link over a route that is open", () => {
   );
 
   it.each([
-    ["access control is on", { ...OPEN, protectionOff: false }, "direct"],
-    ["a password is set", { ...OPEN, passwordConfigured: true }, "direct"],
-    ["the relay asks for an invite, over relay", { ...OPEN, relayRequiresAuth: true }, "relay"],
+    ["access control is on", { ...OPEN, accessControl: true, relayInviteOnly: true }, "direct"],
+    ["a password is set", { ...OPEN, hostPassword: true }, "direct"],
+    ["the relay asks for an invite, over relay", { ...OPEN, relayInviteOnly: true }, "relay"],
     ["the host did not say", null, "direct"],
-  ] as const)("does not warn when %s", (_case, admission, connection) => {
-    expect(warned(admission, connection)).toBe(false);
+  ] as const)("does not warn when %s", (_case, signInRules, connection) => {
+    expect(warned(signInRules, connection)).toBe(false);
   });
 
   it("still warns over Direct when only the relay asks for an invite", () => {
-    expect(warned({ ...OPEN, relayRequiresAuth: true }, "direct")).toBe(true);
+    expect(warned({ ...OPEN, relayInviteOnly: true }, "direct")).toBe(true);
   });
 
   it("warns when a device is added to an existing Collaborator account, not an Owner one", () => {
     const addDeviceTo = (role: "collaborator" | "owner") => {
       const { model } = openForm({
         targetAccount: { id: "acct_alex", label: "Alex", role },
-        endpoints: { ...EVERYTHING, admission: OPEN },
+        endpoints: { ...EVERYTHING, signInRules: OPEN },
       });
       return model.getState().openRouteWarning;
     };
@@ -271,7 +293,7 @@ describe("a collaborator link over a route that is open", () => {
 
   it("does not warn for an owner, or for My device", () => {
     expect(warned(OPEN, "direct", "owner")).toBe(false);
-    const { model } = openForm({ endpoints: { ...EVERYTHING, admission: OPEN } });
+    const { model } = openForm({ endpoints: { ...EVERYTHING, signInRules: OPEN } });
     expect(model.getState().openRouteWarning).toBe(false);
   });
 });
@@ -490,7 +512,7 @@ describe("how long the invite lasts", () => {
     const harness = openForm();
     await submitAndShare(harness, 10 * 60_000);
     expect(harness.model.getState()).toMatchObject({
-      expired: false,
+      status: "live",
       expiry: { unit: "minutes", count: 10 },
     });
 
@@ -500,7 +522,7 @@ describe("how long the invite lasts", () => {
 
     harness.clock.now += 6 * 60_000;
     harness.model.refresh();
-    expect(harness.model.getState()).toMatchObject({ expired: true, step: "share" });
+    expect(harness.model.getState()).toMatchObject({ status: "expired", step: "share" });
   });
 
   it.each([15 * 60_000, -15 * 60_000])(
@@ -510,7 +532,7 @@ describe("how long the invite lasts", () => {
       harness.clock.daemonOffsetMs = daemonOffsetMs;
       await submitAndShare(harness);
       expect(harness.model.getState()).toMatchObject({
-        expired: false,
+        status: "live",
         expiry: { unit: "minutes", count: 10 },
       });
     },
@@ -541,5 +563,250 @@ describe("how long the invite lasts", () => {
       step: "form",
       canSubmit: true,
     });
+  });
+});
+
+function accountWithDevices(id: string, label: string, ...devices: string[]): AccessAccountEntry {
+  return account(
+    id,
+    devices.map((deviceId) => credential(deviceId, id)),
+    { label },
+  );
+}
+
+const ME = accountWithDevices("acct_me", "Me", "cred_laptop");
+const ALEX = accountWithDevices("acct_alex", "Alex", "cred_alex");
+
+describe("what became of a shared invite", () => {
+  /** An invite on show, after the directory that lists it has arrived. */
+  async function shareListed(
+    seed: Partial<InviteFormSeed> = {},
+    invitee?: string,
+  ): Promise<Harness> {
+    const harness = openForm(seed);
+    if (invitee) {
+      harness.model.setAudience("other");
+      harness.model.setName(invitee);
+    }
+    await submitAndShare(harness);
+    harness.model.applyDirectory({ accounts: [ME, ALEX], invitations: [harness.issued()] });
+    return harness;
+  }
+
+  function status(harness: Harness): string | null {
+    const state = harness.model.getState();
+    return state.step === "share" ? state.status : null;
+  }
+
+  it("is joined once the invite is gone and the target account has a new device", async () => {
+    const harness = await shareListed();
+    expect(status(harness)).toBe("live");
+
+    harness.model.applyDirectory({
+      accounts: [accountWithDevices("acct_me", "Me", "cred_laptop", "cred_phone"), ALEX],
+      invitations: [],
+    });
+
+    expect(status(harness)).toBe("joined");
+  });
+
+  it("is joined once someone else's account appears under the name they were invited by", async () => {
+    const harness = await shareListed({}, "Sam");
+
+    harness.model.applyDirectory({
+      accounts: [ME, ALEX, accountWithDevices("acct_sam", "Sam", "cred_sam")],
+      invitations: [],
+    });
+
+    expect(harness.model.getState()).toMatchObject({ status: "joined", recipient: "Sam" });
+  });
+
+  it("is no longer active when the invite is gone and no device came with it", async () => {
+    const own = await shareListed();
+    own.model.applyDirectory({ accounts: [ME, ALEX], invitations: [] });
+    expect(status(own)).toBe("inactive");
+
+    const other = await shareListed({}, "Sam");
+    other.model.applyDirectory({ accounts: [ME, ALEX], invitations: [] });
+    expect(status(other)).toBe("inactive");
+  });
+
+  it("is no longer active when the account it was for is deleted", async () => {
+    const harness = await shareListed({
+      targetAccount: { id: "acct_alex", label: "Alex", role: "collaborator" },
+    });
+
+    harness.model.applyDirectory({ accounts: [ME], invitations: [] });
+
+    expect(status(harness)).toBe("inactive");
+  });
+
+  it("stays live while other accounts and other invites change", async () => {
+    const harness = await shareListed();
+    const theirs = { ...harness.issued(), id: "inv_2", targetAccountId: "acct_alex" };
+
+    harness.model.applyDirectory({
+      accounts: [ME, accountWithDevices("acct_alex", "Alex", "cred_alex", "cred_tablet")],
+      invitations: [theirs, harness.issued()],
+    });
+    harness.model.applyDirectory({ accounts: [ME], invitations: [harness.issued()] });
+
+    expect(status(harness)).toBe("live");
+  });
+
+  it("does not take a device that arrived while it was still pending for its own", async () => {
+    const harness = await shareListed();
+    const withPhone = accountWithDevices("acct_me", "Me", "cred_laptop", "cred_phone");
+    harness.model.applyDirectory({ accounts: [withPhone], invitations: [harness.issued()] });
+
+    harness.model.applyDirectory({ accounts: [withPhone], invitations: [] });
+
+    expect(status(harness)).toBe("inactive");
+  });
+
+  it("does not take a device on another account for the invitee", async () => {
+    const harness = await shareListed();
+    const namesake = await shareListed({}, "Sam");
+    const gained = [
+      ME,
+      accountWithDevices("acct_alex", "Alex", "cred_alex", "cred_tablet"),
+      accountWithDevices("acct_robin", "Robin", "cred_robin"),
+    ];
+
+    harness.model.applyDirectory({ accounts: gained, invitations: [] });
+    namesake.model.applyDirectory({ accounts: gained, invitations: [] });
+
+    expect(status(harness)).toBe("inactive");
+    expect(status(namesake)).toBe("inactive");
+  });
+
+  it("is settled by what a reconnect brings, however much was missed", async () => {
+    const harness = await shareListed({}, "Sam");
+
+    harness.model.applyDirectory({
+      accounts: [
+        accountWithDevices("acct_me", "Me", "cred_laptop", "cred_phone"),
+        accountWithDevices("acct_sam", "Sam", "cred_sam"),
+      ],
+      invitations: [],
+    });
+
+    expect(status(harness)).toBe("joined");
+  });
+
+  it("is not judged by a directory read before the invite was made", async () => {
+    const harness = openForm();
+    harness.model.applyDirectory({ accounts: [ME], invitations: [] });
+    await submitAndShare(harness);
+    expect(status(harness)).toBe("live");
+
+    harness.model.applyDirectory({ accounts: [ME, ALEX], invitations: [] });
+
+    expect(status(harness)).toBe("live");
+  });
+
+  it("counts the directory that listed it before the host's answer reached the form", async () => {
+    const harness = openForm();
+    const submitting = harness.model.submit();
+    harness.settle({ lifetimeMs: INVITE_EXPIRES_IN_MS });
+    harness.model.applyDirectory({ accounts: [ME], invitations: [harness.issued()] });
+    await submitting;
+
+    harness.model.applyDirectory({ accounts: [ME], invitations: [] });
+
+    expect(status(harness)).toBe("inactive");
+  });
+
+  it("learns nothing from a directory that withholds invitations", async () => {
+    const harness = await shareListed();
+
+    harness.model.applyDirectory({ accounts: [ME] });
+
+    expect(status(harness)).toBe("live");
+  });
+
+  it("keeps its ending when later directories and the clock move on", async () => {
+    const harness = await shareListed();
+    harness.model.applyDirectory({ accounts: [ME], invitations: [] });
+
+    harness.model.applyDirectory({
+      accounts: [accountWithDevices("acct_me", "Me", "cred_laptop", "cred_phone")],
+      invitations: [],
+    });
+    harness.clock.now += INVITE_EXPIRES_IN_MS;
+    harness.model.refresh();
+
+    expect(status(harness)).toBe("inactive");
+  });
+
+  it("stays expired when the host drops the invite afterwards", async () => {
+    const harness = await shareListed();
+    harness.clock.now += INVITE_EXPIRES_IN_MS;
+    harness.model.refresh();
+
+    harness.model.applyDirectory({ accounts: [ME], invitations: [] });
+
+    expect(status(harness)).toBe("expired");
+  });
+
+  it("stays expired when the account gains a device after the host dropped the invite", async () => {
+    const harness = await shareListed();
+    harness.clock.now += INVITE_EXPIRES_IN_MS;
+    harness.model.refresh();
+    harness.model.applyDirectory({ accounts: [ME], invitations: [] });
+
+    harness.model.applyDirectory({
+      accounts: [accountWithDevices("acct_me", "Me", "cred_laptop", "cred_phone")],
+      invitations: [],
+    });
+
+    expect(status(harness)).toBe("expired");
+  });
+
+  it("is joined when the redemption is heard after this device's countdown ran out", async () => {
+    const harness = await shareListed();
+    harness.clock.now += INVITE_EXPIRES_IN_MS;
+    harness.model.refresh();
+
+    harness.model.applyDirectory({
+      accounts: [accountWithDevices("acct_me", "Me", "cred_laptop", "cred_phone")],
+      invitations: [],
+    });
+
+    expect(status(harness)).toBe("joined");
+  });
+
+  it("tells listeners only when the status changes", async () => {
+    const harness = await shareListed();
+    let calls = 0;
+    harness.model.subscribe(() => {
+      calls += 1;
+    });
+
+    harness.model.applyDirectory({ accounts: [ME], invitations: [harness.issued()] });
+    expect(calls).toBe(0);
+    harness.model.applyDirectory({ accounts: [ME], invitations: [] });
+    expect(calls).toBe(1);
+  });
+
+  it("starts the next invite without the name of someone who already joined", async () => {
+    const harness = await shareListed({}, "Sam");
+    harness.model.applyDirectory({
+      accounts: [ME, accountWithDevices("acct_sam", "Sam", "cred_sam")],
+      invitations: [],
+    });
+
+    harness.model.startOver();
+
+    expect(harness.model.getState()).toMatchObject({ step: "form", audience: "other", name: "" });
+  });
+
+  it("starts over for the same person when the invite ended unused", async () => {
+    const harness = await shareListed({}, "Sam");
+    harness.model.applyDirectory({ accounts: [ME], invitations: [] });
+
+    harness.model.startOver();
+
+    expect(harness.model.getState()).toMatchObject({ step: "form", name: "Sam", canSubmit: true });
   });
 });

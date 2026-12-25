@@ -12,7 +12,7 @@ nav: 访问与权限
 
 ## daemon 密码 {#daemon-password}
 
-共享密码是以 owner 身份登录的一种方式。应用只发送一次密码来为设备签发自己的密钥，并且不保存密码。即使密码未变，撤销该设备也会让它退出登录。如果主机版本不支持访问控制，应用会保存密码。设置密码会开启访问控制，网络连接需要通过身份验证，包括 localhost TCP、浏览器会话、显式传入 `--host` 的 CLI 连接、反向代理和中继客户端：
+共享密码是以 owner 身份登录的一种方式。应用会保存密码，并在每次连接时发送，同时设备也会获得自己的密钥。持有当前密码的设备在被撤销后仍可再次登录；若要将它拒之门外，请同时更换密码。设置密码会开启访问控制，网络连接需要通过身份验证，包括 localhost TCP、浏览器会话、显式传入 `--host` 的 CLI 连接、反向代理和中继客户端：
 
 ```bash
 paseo daemon set-password
@@ -26,12 +26,16 @@ paseo daemon set-password
 paseo daemon set-password --remove
 ```
 
+移除密码会断开所有仅凭密码登录的客户端，例如未更新的旧版应用。访问控制保持开启，因此在重新设置密码之前，这些客户端无法再次登录。若要让手机或另一台电脑保持连接，请先更新其上的应用并重新连接，再移除密码。这样该设备会获得自己的密钥。
+
+仅凭密码登录且没有设备密钥的客户端无法移除密码：daemon 会拒绝该请求。有设备密钥的客户端在移除密码的同时会保存自己的登录，并保持连接。如果该密钥已登录到另一个账号，daemon 同样会拒绝。
+
 在前台部署（`paseo daemon run` 或 Docker）中，也可以通过环境变量 `PASEO_PASSWORD` 设置密码。当密码由 `PASEO_PASSWORD` 控制时，`paseo daemon set-password` 会拒绝修改，直到你更新或取消该环境变量并重启。
 
 ### 密码行为与限制 {#password-behavior-and-limits}
 
 - **存储方式**：以 bcrypt 哈希（cost 12）保存在 `$PASEO_HOME/config.json` 的 `daemon.auth.password` 中。最大长度为 72 UTF-8 字节。
-- **在线生效**：通过 `paseo daemon set-password` 设置或更换密码，或通过 `paseo daemon reload` 重载 `config.json` 后，新密码立即生效并断开其他活动的远程会话，持有自己设备密钥的设备除外。移除密码会立即生效，且不会断开已有的远程会话。
+- **在线生效**：通过 `paseo daemon set-password` 设置、更换或移除密码，或通过 `paseo daemon reload` 重载 `config.json` 后，更改立即生效并断开其他活动的远程会话，持有自己设备密钥的设备除外。
 - **速率限制**：daemon 允许前 3 次验证失败无延迟，随后按 500 ms 至 5 秒指数退避，同时最多允许 2 个并发验证和 16 个排队请求。
 - **本地 owner IPC 免密**：本地 CLI 命令和 Paseo 桌面端通过 daemon 的用户私有 IPC 套接字（`ownerEndpoint`，Unix 下权限为 `0600`，Windows 下为随机命名的当前用户管道）连接，以 owner 身份认证，无需输入 daemon 密码。
 - **保持访问控制开启**：设置了密码时无法关闭访问控制。移除密码后访问控制保持开启，新连接需要已配对设备或邀请。
@@ -54,7 +58,7 @@ paseo access status
 
 `enable` 同时会要求中继连接提供邀请，因此之后执行 `disable` 只会开放直接连接。
 
-设置了 daemon 密码时，`disable` 会失败。请先运行 `paseo daemon set-password --remove` 移除密码。在应用中关闭访问控制时，应用会提示同时移除密码。设置了 `PASEO_PASSWORD` 时，访问控制保持开启。
+设置了 daemon 密码时，`disable` 会失败。请先了解[移除密码](#daemon-password)会断开哪些客户端，再运行 `paseo daemon set-password --remove` 移除密码。在应用中，移除密码之前，访问控制开关会一直锁定。设置了 `PASEO_PASSWORD` 时，访问控制保持开启。
 
 开启任一要求都会断开不满足该要求的现有会话。如果 daemon 已停止，`paseo access` 会直接读写 `paseo.db`，更改在下次启动时生效。
 
@@ -93,8 +97,8 @@ daemon 使用显式的语义化权限（而不是协议名称）为每个账号�
 
 | 权限                | 授权范围                                             |
 | ------------------- | ---------------------------------------------------- |
-| `daemon.read`       | daemon 状态、诊断信息、配置读取和 Provider 元数据    |
-| `daemon.manage`     | 重启、更新、配置修改、Provider、技能和插件           |
+| `daemon.read`       | daemon 状态、诊断信息、配置读取、Provider 和插件信息 |
+| `daemon.manage`     | 重启、更新、配置修改、Provider、技能和插件变更       |
 | `tunnel.manage`     | 中继、Hub、互联主机、服务隧道和公开端点              |
 | `access.manage`     | 配对邀请、账号、设备凭据、权限授予和撤销             |
 | `workspace.read`    | 项目、工作区、Agent、时间线、文件、diff 和终端输出   |

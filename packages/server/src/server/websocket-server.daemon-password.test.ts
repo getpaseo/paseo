@@ -8,6 +8,7 @@ import {
 import { CLIENT_CAPS } from "@getpaseo/protocol/client-capabilities";
 import { createTestPaseoDaemon, DaemonClient, type TestPaseoDaemon } from "./test-utils/index.js";
 import { gate } from "./test-utils/gate.js";
+import { createCountingPassword } from "./test-utils/admission-host.js";
 import { hashDaemonPassword } from "./auth.js";
 import { DaemonPasswordStore } from "./auth/daemon-password-store.js";
 import { PasswordAttemptLimiter } from "./auth/password-attempt-limiter.js";
@@ -73,13 +74,16 @@ function clientHoldingProof(input: {
   url: string;
   clientId: string;
   deviceKeyStore: DeviceKeyStore;
+  password?: string;
+  invite?: string;
 }) {
   const proof = gate();
   const client = new SocketDaemonClient({
     ...input,
     reconnect: { enabled: false },
-    webSocketFactory: (url) => {
-      const ws = new WebSocket(url);
+    webSocketFactory: (url, options) => {
+      // The SDK also sends the password as the socket opens.
+      const ws = new WebSocket(url, options?.protocols, { headers: options?.headers });
       const forward: WebSocketLike["send"] = ws.send.bind(ws);
       const holdProof: WebSocketLike["send"] = (data) => {
         if (typeof data !== "string" || JSON.parse(data).type !== "hello.proof") {
@@ -95,6 +99,135 @@ function clientHoldingProof(input: {
     },
   });
   return { client, proof };
+}
+
+/** Runs `whileHeld` with every client stopped at its proof, and reports how each sign-in ends. */
+async function signInWithProofHeld(
+  devices: ReturnType<typeof clientHoldingProof>[],
+  whileHeld: () => Promise<unknown>,
+): Promise<unknown[]> {
+  const signIns = devices.map(async ({ client, proof }) => {
+    const ended = client.connect().then(
+      () => "connected",
+      (error: unknown) => error,
+    );
+    await proof.enteredDuring(ended);
+    return { ended };
+  });
+  try {
+    const held = await Promise.all(signIns);
+    await whileHeld();
+    for (const { proof } of devices) {
+      proof.release();
+    }
+    return await Promise.all(held.map(({ ended }) => ended));
+  } finally {
+    for (const { proof } of devices) {
+      proof.release();
+    }
+    await Promise.all(devices.map(({ client }) => client.close()));
+  }
+}
+
+/** Signs a device in once with `password`, which stores a sign-in for its key, and disconnects. */
+async function storeSignIn(url: string, password: string) {
+  const deviceKeyStore = createMemoryDeviceKeyStore();
+  const client = new DaemonClient({
+    url,
+    clientId: "phone",
+    password,
+    deviceKeyStore,
+    reconnect: { enabled: false },
+  });
+  await client.connect();
+  const credentialId = client.getLastServerInfoMessage()!.currentCredentialId!;
+  await client.close();
+  return { deviceKeyStore, credentialId };
+}
+
+/** How the daemon answers a device that has `deviceKeyStore` and sends no password. */
+async function connectWithKeyAlone(url: string, deviceKeyStore: DeviceKeyStore) {
+  const client = new DaemonClient({
+    url,
+    clientId: "phone",
+    deviceKeyStore,
+    reconnect: { enabled: false },
+  });
+  const outcome = await client.connect().then(
+    () => "connected",
+    (error: { reason?: string }) => error.reason,
+  );
+  await client.close();
+  return outcome;
+}
+
+/** A daemon whose password comparisons and attempt-limit delays are counted instead of slept. */
+async function startCountingDaemon(
+  password: string,
+  beforeCompare?: (candidate: string) => Promise<void>,
+) {
+  const { auth, counted } = createCountingPassword(password, { beforeCompare });
+  const daemon = await createTestPaseoDaemon({
+    relayEnabled: false,
+    lazyTerminalWorker: true,
+    auth,
+  });
+  const url = `ws://127.0.0.1:${daemon.port}/ws`;
+  return { daemon, counted, url, passwordStore: auth.passwordStore! };
+}
+
+/** Password changes take turns, so this one settles once the host is done with any before it. */
+async function passwordChangesSettled(passwordStore: DaemonPasswordStore): Promise<void> {
+  // A remote caller without the current password changes nothing.
+  await Promise.allSettled([
+    passwordStore.setPassword({ password: null, isLocalCredential: false }),
+  ]);
+}
+
+/** A client on the host's local socket, which makes it an Owner. */
+async function connectHostOwner(daemon: TestPaseoDaemon): Promise<DaemonClient> {
+  const owner = new DaemonClient({
+    url: `ws://127.0.0.1:${daemon.port}/ws`,
+    socketPath: daemon.ownerEndpoint,
+    clientId: "owner-on-the-host",
+  });
+  await owner.connect();
+  return owner;
+}
+
+/** Ends every session that is not on the local socket, and reports how many the host ended. */
+async function endRemoteSessions(daemon: TestPaseoDaemon): Promise<number> {
+  const owner = await connectHostOwner(daemon);
+  const { sessions } = await owner.listConnectedClients({ includeInternal: true });
+  let ended = 0;
+  for (const session of sessions) {
+    if (session.transport !== "local_ipc") {
+      ended += (await owner.evictAccessSessions({ sessionId: session.sessionId })).evicted;
+    }
+  }
+  await owner.close();
+  return ended;
+}
+
+/** The sign-ins the host has saved for devices. */
+async function savedSignIns(daemon: TestPaseoDaemon) {
+  const owner = await connectHostOwner(daemon);
+  const { accounts } = await owner.listAccessAccounts();
+  await owner.close();
+  return accounts.flatMap((account) => account.credentials ?? []);
+}
+
+/** Upgrades with `password`, sends `frames` at once, and reports how the daemon answered. */
+async function upgradeWith(url: string, password: string, frames: Record<string, unknown>[]) {
+  const ws = new WebSocket(url, { headers: { Authorization: `Bearer ${password}` } });
+  const received: string[] = [];
+  ws.on("message", (data) => received.push(JSON.parse(data.toString()).type));
+  // Longer than the daemon's hello timeout, which is what closes a silent socket.
+  const closed = waitForClose(ws, 25_000);
+  ws.once("open", () => {
+    for (const frame of frames) ws.send(JSON.stringify(frame));
+  });
+  return { ...(await closed), received };
 }
 
 describe("live daemon password management and session eviction", () => {
@@ -516,59 +649,145 @@ describe("live daemon password management and session eviction", () => {
     await remoteClient.close();
   }, 20_000);
 
-  test("rejects an in-flight header-auth socket when the password rotates during verification", async () => {
-    let releaseCompare!: () => void;
-    let compareStarted!: () => void;
-    const compareStartedPromise = new Promise<void>((resolve) => {
-      compareStarted = resolve;
-    });
-    const compareGate = new Promise<void>((resolve) => {
-      releaseCompare = resolve;
-    });
+  test.each([
+    { change: "rotates", nextPassword: "new-pass-456" },
+    { change: "is removed", nextPassword: null },
+  ])(
+    "rejects an in-flight header-auth socket when the password $change during verification",
+    async ({ nextPassword }) => {
+      let releaseCompare!: () => void;
+      let compareStarted!: () => void;
+      const compareStartedPromise = new Promise<void>((resolve) => {
+        compareStarted = resolve;
+      });
+      const compareGate = new Promise<void>((resolve) => {
+        releaseCompare = resolve;
+      });
 
-    const initialHash = hashDaemonPassword("old-pass-123");
+      const initialHash = hashDaemonPassword("old-pass-123");
+      const passwordStore = new DaemonPasswordStore({
+        initialHash,
+        comparePassword: async (candidate, hash) => {
+          if (candidate === "old-pass-123" && hash === initialHash) {
+            compareStarted();
+            await compareGate;
+            return true;
+          }
+          return false;
+        },
+      });
+
+      const testDaemon = await createTestPaseoDaemon({
+        relayEnabled: false,
+        lazyTerminalWorker: true,
+        auth: {
+          password: initialHash,
+          passwordStore,
+          getPasswordHash: () => passwordStore.getPasswordHash(),
+          verifyPassword: (candidate) => passwordStore.verify(candidate),
+        },
+      });
+      daemons.push(testDaemon);
+      const wsUrl = `ws://127.0.0.1:${testDaemon.port}/ws`;
+
+      // Start header-auth WebSocket using old password; pauses inside async compare.
+      const headerWs = new WebSocket(wsUrl, {
+        headers: { Authorization: "Bearer old-pass-123" },
+      });
+      const headerClose = waitForClose(headerWs);
+      headerWs.once("open", () =>
+        headerWs.send(
+          JSON.stringify({
+            type: "hello",
+            clientId: "cid_header_during_change",
+            clientType: "cli",
+            protocolVersion: 1,
+          }),
+        ),
+      );
+      await compareStartedPromise;
+
+      // Change the password while header-auth compare is still awaiting.
+      await passwordStore.setPassword({
+        password: nextPassword,
+        isLocalCredential: true,
+        ensureSignInWithoutPassword: () => true,
+      });
+
+      // Release the old comparison returning ok=true; socket MUST still be rejected with 4401.
+      releaseCompare();
+      expect(await headerClose).toEqual({ code: 4401, reason: "Incorrect password" });
+    },
+    20_000,
+  );
+
+  test("a device whose session is ended while its password is checked does not remove the password", async () => {
+    let whileChecking = async () => {};
+    const { daemon, url, passwordStore } = await startCountingDaemon("shared-password", () =>
+      whileChecking(),
+    );
+    daemons.push(daemon);
+    const deviceKeyStore = createMemoryDeviceKeyStore();
+    const device = new DaemonClient({
+      url,
+      clientId: "phone",
+      authHeader: "Bearer shared-password",
+      deviceKeyStore,
+      reconnect: { enabled: false },
+    });
+    await device.connect();
+    let endedSessions = 0;
+    whileChecking = async () => {
+      endedSessions = await endRemoteSessions(daemon);
+    };
+
+    await Promise.allSettled([
+      device.setDaemonPassword({ password: null, currentPassword: "shared-password" }),
+    ]);
+    await passwordChangesSettled(passwordStore);
+    await device.close();
+
+    expect(endedSessions).toBe(1);
+    expect(passwordStore.getStatus().configured).toBe(true);
+    expect(await connectWithKeyAlone(url, deviceKeyStore)).toBe("password_required");
+  });
+
+  test("a device whose session is ended while its password is being set can connect again", async () => {
+    let whileHashing = async () => {};
     const passwordStore = new DaemonPasswordStore({
-      initialHash,
-      comparePassword: async (candidate, hash) => {
-        if (candidate === "old-pass-123" && hash === initialHash) {
-          compareStarted();
-          await compareGate;
-          return true;
-        }
-        return false;
+      hashPassword: async (password) => {
+        await whileHashing();
+        return hashDaemonPassword(password);
       },
     });
-
-    const testDaemon = await createTestPaseoDaemon({
+    const daemon = await createTestPaseoDaemon({
       relayEnabled: false,
       lazyTerminalWorker: true,
-      auth: {
-        password: initialHash,
-        passwordStore,
-        getPasswordHash: () => passwordStore.getPasswordHash(),
-        verifyPassword: (candidate) => passwordStore.verify(candidate),
-      },
+      auth: { passwordStore },
     });
-    daemons.push(testDaemon);
-    const wsUrl = `ws://127.0.0.1:${testDaemon.port}/ws`;
-
-    // Start header-auth WebSocket using old password; pauses inside async compare.
-    const headerWs = new WebSocket(wsUrl, {
-      headers: { Authorization: "Bearer old-pass-123" },
+    daemons.push(daemon);
+    const url = `ws://127.0.0.1:${daemon.port}/ws`;
+    const deviceKeyStore = createMemoryDeviceKeyStore();
+    const device = new DaemonClient({
+      url,
+      clientId: "phone",
+      deviceKeyStore,
+      reconnect: { enabled: false },
     });
-    const headerClose = waitForClose(headerWs);
-    await compareStartedPromise;
+    await device.connect();
+    let endedSessions = 0;
+    whileHashing = async () => {
+      endedSessions = await endRemoteSessions(daemon);
+    };
 
-    // Rotate the password while header-auth compare is still awaiting.
-    await passwordStore.setPassword({
-      password: "new-pass-456",
-      isLocalCredential: true,
-    });
+    await Promise.allSettled([device.setDaemonPassword({ password: "shared-password" })]);
+    // The ended device hears nothing back. Saving its sign-in is the host's last step.
+    await expect.poll(() => savedSignIns(daemon), { timeout: 10_000 }).toHaveLength(1);
+    await device.close();
 
-    // Release the old comparison returning ok=true; socket MUST still be rejected with 4401.
-    releaseCompare();
-    expect(await headerClose).toEqual({ code: 4401, reason: "Incorrect password" });
-  }, 20_000);
+    expect(endedSessions).toBe(1);
+    expect(await connectWithKeyAlone(url, deviceKeyStore)).toBe("connected");
+  });
 
   test("closes a throttled WebSocket hello with 1013 instead of Incorrect password", async () => {
     let releaseFirst!: () => void;
@@ -668,25 +887,250 @@ describe("live daemon password management and session eviction", () => {
       clientId: "stranger",
       deviceKeyStore: createMemoryDeviceKeyStore(),
     });
-    const phoneSignIn = phone.client.connect().then(
-      () => "connected",
-      (error: unknown) => error,
+    const [phoneSignIn, strangerSignIn] = await signInWithProofHeld([phone, stranger], () =>
+      admin.setDaemonPassword({ password: "owner-password" }),
     );
-    const strangerSignIn = stranger.client.connect().then(
-      () => "connected",
-      (error: unknown) => error,
+
+    expect(phoneSignIn).toBe("connected");
+    expect(strangerSignIn).toMatchObject({ reason: "password_required" });
+    await admin.close();
+  }, 20_000);
+
+  test("lets a saved sign-in finish when the password it sent changes during the handshake", async () => {
+    const testDaemon = await createTestPaseoDaemon({
+      relayEnabled: false,
+      lazyTerminalWorker: true,
+      auth: { password: hashDaemonPassword("old-password") },
+    });
+    daemons.push(testDaemon);
+    const url = `ws://127.0.0.1:${testDaemon.port}/ws`;
+    const admin = new DaemonClient({
+      url,
+      clientId: "admin",
+      socketPath: testDaemon.ownerEndpoint,
+      reconnect: { enabled: false },
+    });
+    await admin.connect();
+    const { deviceKeyStore } = await storeSignIn(url, "old-password");
+
+    const phone = clientHoldingProof({
+      url,
+      clientId: "phone",
+      deviceKeyStore,
+      password: "old-password",
+    });
+    const newDevice = createMemoryDeviceKeyStore();
+    const stranger = clientHoldingProof({
+      url,
+      clientId: "stranger",
+      deviceKeyStore: newDevice,
+      password: "old-password",
+    });
+    const [phoneSignIn, strangerSignIn] = await signInWithProofHeld([phone, stranger], () =>
+      admin.setDaemonPassword({ password: "next-password" }),
     );
-    await Promise.all([phone.proof.entered, stranger.proof.entered]);
 
-    await admin.setDaemonPassword({ password: "owner-password" });
-    phone.proof.release();
-    stranger.proof.release();
+    expect(phoneSignIn).toBe("connected");
+    expect(strangerSignIn).toMatchObject({ reason: "incorrect_password" });
+    expect(await connectWithKeyAlone(url, newDevice)).toBe("password_required");
+    await admin.close();
+  }, 20_000);
 
-    expect(await phoneSignIn).toBe("connected");
-    expect(await strangerSignIn).toMatchObject({ reason: "password_required" });
+  test.each([
+    { password: "correct-secret", signIn: "connected", later: "connected" },
+    { password: "stale-secret", signIn: "incorrect_password", later: "credential_revoked" },
+  ])(
+    "answers $signIn to a sign-in removed mid-handshake that sends $password",
+    async ({ password, signIn, later }) => {
+      const testDaemon = await createTestPaseoDaemon({
+        relayEnabled: false,
+        lazyTerminalWorker: true,
+        auth: { password: hashDaemonPassword("correct-secret") },
+      });
+      daemons.push(testDaemon);
+      const url = `ws://127.0.0.1:${testDaemon.port}/ws`;
+      const admin = new DaemonClient({
+        url,
+        clientId: "admin",
+        socketPath: testDaemon.ownerEndpoint,
+        reconnect: { enabled: false },
+      });
+      await admin.connect();
+      const { deviceKeyStore, credentialId } = await storeSignIn(url, "correct-secret");
 
-    await phone.client.close();
-    await stranger.client.close();
+      const phone = clientHoldingProof({ url, clientId: "phone", deviceKeyStore, password });
+      const [outcome] = await signInWithProofHeld([phone], () =>
+        admin.revokeAccessCredential(credentialId),
+      );
+
+      expect(outcome === "connected" ? outcome : (outcome as { reason: string }).reason).toBe(
+        signIn,
+      );
+      // A refusal stores nothing for the key.
+      expect(await connectWithKeyAlone(url, deviceKeyStore)).toBe(later);
+      await admin.close();
+    },
+    20_000,
+  );
+
+  test("does not check or count the old password of devices that have a saved sign-in", async () => {
+    const { daemon, counted, url } = await startCountingDaemon("old-password");
+    daemons.push(daemon);
+    const admin = new DaemonClient({
+      url,
+      clientId: "admin",
+      socketPath: daemon.ownerEndpoint,
+      reconnect: { enabled: false },
+    });
+    await admin.connect();
+    const { deviceKeyStore } = await storeSignIn(url, "old-password");
+    await admin.setDaemonPassword({ password: "next-password" });
+    counted.comparisons = 0;
+
+    const connect = async (password: string, keys?: DeviceKeyStore) => {
+      const client = new DaemonClient({
+        url,
+        clientId: `cid_${password}`,
+        password,
+        ...(keys ? { deviceKeyStore: keys } : {}),
+        reconnect: { enabled: false },
+      });
+      await client.connect();
+      await client.close();
+    };
+    for (let attempt = 0; attempt < 10; attempt += 1) {
+      await connect("old-password", deviceKeyStore);
+    }
+    expect(counted).toEqual({ comparisons: 0, delays: [] });
+
+    await connect("next-password");
+    expect(counted).toEqual({ comparisons: 1, delays: [] });
+    await admin.close();
+  }, 30_000);
+
+  test("checks a wrong password once when it is sent on the upgrade and in hello", async () => {
+    const { daemon, counted, url } = await startCountingDaemon("correct-secret");
+    daemons.push(daemon);
+    const deviceKeys = createMemoryDeviceKeyStore();
+
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      const client = new DaemonClient({
+        url,
+        clientId: `cid_guess_${attempt}`,
+        password: "wrong-secret",
+        deviceKeyStore: deviceKeys,
+        reconnect: { enabled: false },
+      });
+      await expect(client.connect()).rejects.toMatchObject({ reason: "incorrect_password" });
+      await client.close();
+    }
+
+    // The limit starts delaying after the fourth failure, so five guesses counted once wait once.
+    expect(counted.comparisons).toBe(5);
+    expect(counted.delays).toHaveLength(1);
+  }, 30_000);
+
+  test("closes a silent socket with the hello timeout, whatever password opened it", async () => {
+    const { daemon, counted, url } = await startCountingDaemon("correct-secret");
+    daemons.push(daemon);
+
+    expect(await upgradeWith(url, "wrong-secret", [])).toEqual({
+      code: 4001,
+      reason: "Hello timeout",
+      received: [],
+    });
+    expect(counted.comparisons).toBe(0);
+  }, 30_000);
+
+  test("does not take a request sent right behind a hello that relies on the upgrade password", async () => {
+    // Held, so the request arrives while the password is still being checked.
+    const comparison = gate();
+    const { daemon, url } = await startCountingDaemon("correct-secret", () => comparison.pass());
+    daemons.push(daemon);
+
+    try {
+      // Published clients wait for the reply to their hello before they send anything else.
+      const answer = await upgradeWith(url, "correct-secret", [
+        { type: "hello", clientId: "cid_eager", clientType: "cli", protocolVersion: 1 },
+        { type: "session", message: { type: "ping", requestId: "eager" } },
+      ]);
+
+      expect(answer).toEqual({ code: 4002, reason: "Session message before hello", received: [] });
+    } finally {
+      comparison.release();
+    }
+  }, 30_000);
+
+  test("a device signed in as it removes the password reconnects with the key it already sent", async () => {
+    const testDaemon = await createTestPaseoDaemon({
+      relayEnabled: false,
+      lazyTerminalWorker: true,
+      auth: { password: hashDaemonPassword("old-password") },
+    });
+    daemons.push(testDaemon);
+    const url = `ws://127.0.0.1:${testDaemon.port}/ws`;
+    const deviceKeyStore = createMemoryDeviceKeyStore();
+    // `authHeader` sends the password only as the socket opens, which stores no saved sign-in.
+    const device = new DaemonClient({
+      url,
+      clientId: "phone",
+      authHeader: "Bearer old-password",
+      deviceKeyStore,
+      reconnect: { enabled: false },
+    });
+    await device.connect();
+    expect(device.getLastServerInfoMessage()?.currentCredentialId).toBeNull();
+
+    const { enrolledCredentialId } = await device.setDaemonPassword({
+      password: null,
+      currentPassword: "old-password",
+    });
+    await device.close();
+
+    const again = new DaemonClient({
+      url,
+      clientId: "phone",
+      deviceKeyStore,
+      reconnect: { enabled: false },
+    });
+    await again.connect();
+    expect(enrolledCredentialId).toEqual(expect.any(String));
+    expect(again.getLastServerInfoMessage()?.currentCredentialId).toBe(enrolledCredentialId);
+    await again.close();
+  });
+
+  test("redeems an invitation whose sender's password changed during the handshake", async () => {
+    const testDaemon = await createTestPaseoDaemon({
+      relayEnabled: false,
+      lazyTerminalWorker: true,
+      auth: { password: hashDaemonPassword("old-password") },
+    });
+    daemons.push(testDaemon);
+    const url = `ws://127.0.0.1:${testDaemon.port}/ws`;
+    const admin = new DaemonClient({
+      url,
+      clientId: "admin",
+      socketPath: testDaemon.ownerEndpoint,
+      reconnect: { enabled: false },
+    });
+    await admin.connect();
+    const invitation = await admin.createAccessInvitation({
+      targetKind: "existing_account",
+      targetAccountId: "owner",
+    });
+
+    const invited = clientHoldingProof({
+      url,
+      clientId: "invited",
+      deviceKeyStore: createMemoryDeviceKeyStore(),
+      password: "old-password",
+      invite: invitation.token,
+    });
+    const [outcome] = await signInWithProofHeld([invited], () =>
+      admin.setDaemonPassword({ password: "next-password" }),
+    );
+
+    expect(outcome).toBe("connected");
     await admin.close();
   }, 20_000);
 });

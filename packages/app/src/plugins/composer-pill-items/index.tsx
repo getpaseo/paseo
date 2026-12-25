@@ -17,6 +17,7 @@ import type { View } from "react-native";
 import { withUnistyles } from "react-native-unistyles";
 import { MenuRoot } from "@/components/ui/menu";
 import { useAppSettings } from "@/hooks/use-settings";
+import { PluginCodeBlockSurface } from "../code-block-renderers";
 import { pluginThemeMapping, renderNothing, usePluginItemHost } from "../item-host";
 import { openPluginScreen } from "../navigation";
 import {
@@ -266,17 +267,23 @@ function ComposerPillItemContent({
           testID={`${testID}-popover`}
         >
           <SurfaceErrorBoundary installation={plugin} Surface={Popover}>
-            <PluginEnvironmentProvider environment={environment}>
-              <PluginPopoverContent>
-                <Popover
-                  {...hostProps}
-                  workspaceId={workspaceId}
-                  agentId={agentId}
-                  close={close}
-                  openScreen={openScreen}
-                />
-              </PluginPopoverContent>
-            </PluginEnvironmentProvider>
+            <PluginCodeBlockSurface
+              serverId={plugin.serverId}
+              workspaceId={workspaceId}
+              agentId={agentId}
+            >
+              <PluginEnvironmentProvider environment={environment}>
+                <PluginPopoverContent>
+                  <Popover
+                    {...hostProps}
+                    workspaceId={workspaceId}
+                    agentId={agentId}
+                    close={close}
+                    openScreen={openScreen}
+                  />
+                </PluginPopoverContent>
+              </PluginEnvironmentProvider>
+            </PluginCodeBlockSurface>
           </SurfaceErrorBoundary>
         </PluginPopoverSurface>
       ) : null}

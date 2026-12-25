@@ -381,6 +381,7 @@ describe("translation resources", () => {
         "providerCatalog.types.acp",
         "providerUsage.timing.resetsAtWeekday",
         "settings.about.releaseChannel.nightly",
+        "settings.appearance.subagentsPill.paseo",
         "settings.appearance.theme.options.claude",
         "settings.appearance.theme.options.ghostty",
         "settings.appearance.theme.options.midnight",

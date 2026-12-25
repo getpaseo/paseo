@@ -183,6 +183,7 @@ describe("NativeStreamViewport", () => {
     rows: StreamItem[];
     onInitialHistoryVisibilityChange?: (visible: boolean) => void;
     onNearBottomChange?: (nearBottom: boolean) => void;
+    onRenderRow?: (item: StreamItem) => void;
   }) {
     const viewportRef = createRef<StreamViewportHandle | null>();
     return act(async () => {
@@ -195,9 +196,10 @@ describe("NativeStreamViewport", () => {
                 ...mountedHistory(options.rows),
                 renderers: {
                   renderHistoryVirtualizedRow: () => null,
-                  renderHistoryMountedRow: (item) => (
-                    <View testID={`native-row-${item.id}`} style={ROW_STYLE} />
-                  ),
+                  renderHistoryMountedRow: (item) => {
+                    options.onRenderRow?.(item);
+                    return <View testID={`native-row-${item.id}`} style={ROW_STYLE} />;
+                  },
                   renderLiveHeadRow: (item) => (
                     <View testID={`native-row-${item.id}`} style={ROW_STYLE} />
                   ),
@@ -260,6 +262,26 @@ describe("NativeStreamViewport", () => {
     await expect.poll(countRenderedRows).toBeGreaterThan((rowsAtFirstVisibility ?? 0) + 4);
     // Check the full event sequence after expansion finishes so late duplicates fail.
     expect(visibilityEvents).toEqual([false, true]);
+  });
+
+  it("renders fewer distinct rows on a revisit and mounts the last row by placement", async () => {
+    async function visit(agentId: string) {
+      const afterPaint = createManualAfterPaintScheduler();
+      const renderedRowIds = new Set<string>();
+      await renderMountedHistory({
+        strategy: createNativeStreamStrategy({ afterPaint }),
+        agentId,
+        rows: makeRows(ROW_COUNT),
+        onRenderRow: (item) => renderedRowIds.add(item.id),
+      });
+      await expect.poll(() => afterPaint.scheduledCount()).toBe(1);
+      expect(host.querySelector(`[data-testid="native-row-msg-${ROW_COUNT - 1}"]`)).not.toBeNull();
+      act(() => root.render(null));
+      return renderedRowIds.size;
+    }
+    await visit("warm-shell");
+    const first = await visit("revisited");
+    expect(await visit("revisited")).toBeLessThan(first);
   });
 
   async function placeListWithHeldFrame() {

@@ -3,6 +3,7 @@ import { useMemo, type ReactNode } from "react";
 import { View, type StyleProp, type ViewStyle } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { ExternalLink, type ExternalLinkProps } from "@/components/ui/external-link";
+import { useIsNestedCard } from "../nested-cards";
 import { HeadingTrailing } from "./heading-trailing";
 import { SettingsInfoTip } from "./settings-info-tip";
 import { settingsStyles } from "@/styles/settings";
@@ -49,13 +50,18 @@ export function SettingsSection({
   flush,
   children,
 }: SettingsSectionProps) {
+  const nested = useIsNestedCard();
   const sectionStyle = useMemo(
-    () => [settingsStyles.section, flush ? styles.flush : null, style],
-    [flush, style],
+    () => [
+      nested ? styles.nested : settingsStyles.section,
+      flush && !nested ? styles.flush : null,
+      style,
+    ],
+    [flush, nested, style],
   );
   return (
     <View style={sectionStyle} testID={testID}>
-      <View style={styles.header}>
+      <View style={[styles.header, nested && styles.nestedHeader]}>
         <View style={styles.titleRow}>
           {leading}
           <Text style={settingsStyles.sectionHeaderTitle}>{title}</Text>
@@ -103,4 +109,7 @@ const styles = StyleSheet.create((theme) => ({
   flush: {
     marginBottom: 0,
   },
+  // Inside a card the rows bring their own padding, and the title shares their rail.
+  nested: { marginTop: theme.spacing[2] },
+  nestedHeader: { marginLeft: 0, marginBottom: 0 },
 }));

@@ -3,6 +3,7 @@ import { createRequire } from "node:module";
 import path from "node:path";
 import ts from "typescript";
 import { afterEach, describe, expect, test } from "vitest";
+import { transformRelayCrypto } from "../bundler/transform-harness";
 
 const require = createRequire(import.meta.url);
 const GPUI_DIR = import.meta.dirname;
@@ -344,7 +345,7 @@ const CASES = [
     label: "terminal find shortcut",
     origin: path.join(APP_DIR, "src/terminal/find/index.tsx"),
     specifier: "./terminal-find-shortcut",
-    gpui: path.join(APP_DIR, "src/terminal/find/terminal-find-shortcut.ts"),
+    gpui: path.join(APP_DIR, "src/terminal/find/terminal-find-shortcut.gpui.ts"),
     native: path.join(APP_DIR, "src/terminal/find/terminal-find-shortcut.ts"),
     web: path.join(APP_DIR, "src/terminal/find/terminal-find-shortcut.web.ts"),
   },
@@ -617,4 +618,17 @@ describe("GPUI Metro platform rule", () => {
       ),
     ).toBe(path.join(GPUI_DIR, "adapters/paste-input.js"));
   });
+});
+
+describe("GPUI Metro inline requires", () => {
+  test("binds @noble imports once per module and still inlines requires elsewhere", async () => {
+    const crypto = await transformRelayCrypto({
+      configPath: path.join(GPUI_DIR, "desktop/metro.config.js"),
+      platform: "desktop",
+    });
+
+    expect(crypto.nobleModules).toContain("ciphers/chacha.js");
+    expect(crypto.noblePerCallRequires).toEqual({});
+    expect(crypto.controlPerCallRequires).not.toEqual([]);
+  }, 120_000);
 });

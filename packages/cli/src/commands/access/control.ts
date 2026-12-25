@@ -29,6 +29,11 @@ export interface AccessSnapshot {
 export interface AccessStatus {
   policy: AccessPolicy;
   account: Pick<AccessAccountSummary, "id" | "service" | "label">;
+  /**
+   * Set by a running daemon whose host password and access control do not change each other.
+   * Absent from a daemon that ties them together, and from a stopped one.
+   */
+  independentHostPassword?: { configured: boolean };
 }
 
 export interface AccessPolicyChange {
@@ -150,7 +155,15 @@ function createOnlineControl(
     getStatus: () =>
       translateErrors(async () => {
         const status = await client.getAccessStatus();
-        return { policy: status.policy, account: status.currentAccount };
+        const serverInfo = client.getLastServerInfoMessage();
+        return {
+          policy: status.policy,
+          account: status.currentAccount,
+          // COMPAT(independentHostPassword): added in v0.23.0, remove gate after 2027-06-25.
+          ...(serverInfo?.features?.independentHostPassword === true
+            ? { independentHostPassword: { configured: serverInfo.passwordConfigured === true } }
+            : {}),
+        };
       }),
     setPolicy: (input) =>
       translateErrors(async () => {

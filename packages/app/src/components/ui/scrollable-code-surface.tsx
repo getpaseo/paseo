@@ -88,7 +88,11 @@ export function ScrollableCodeSurface({
     () => [styles.content, contentContainerStyle],
     [contentContainerStyle],
   );
-  const codeTextStyle = useMemo(() => [styles.text, textStyle], [textStyle]);
+  // A surface that does not scroll sideways wraps, or its long lines are cut off.
+  const codeTextStyle = useMemo(
+    () => [styles.text, horizontal ? null : styles.wrapped, textStyle],
+    [horizontal, textStyle],
+  );
   const codeContent =
     typeof children === "string" ? (
       <PlainCodeText text={children} selectable={selectable} textStyle={codeTextStyle} />
@@ -199,5 +203,9 @@ const styles = StyleSheet.create((theme) => ({
           overflowWrap: "normal",
         }
       : null),
+  },
+  wrapped: {
+    minWidth: 0,
+    ...(isWeb ? { whiteSpace: "pre-wrap", overflowWrap: "anywhere" } : null),
   },
 }));

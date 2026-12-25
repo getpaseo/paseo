@@ -8,7 +8,12 @@ import type {
   ReplicaRowSize,
   ReplicaRowStore,
 } from "./row-store";
-import { REPLICA_ROW_STORE_SCHEMA_VERSION, REPLICA_SINGLETON_ROW_ID } from "./row-store-schema";
+import {
+  isDirectoryRow,
+  REPLICA_DIRECTORY_ROW_KINDS,
+  REPLICA_ROW_STORE_SCHEMA_VERSION,
+  REPLICA_SINGLETON_ROW_ID,
+} from "./row-store-schema";
 
 export type {
   ReplicaHostIndex,
@@ -27,7 +32,6 @@ const ROWS_STORE = "rows";
 const PAYLOAD_BYTES_INDEX = "payloadBytes";
 const META_STORE = "meta";
 const SCHEMA_VERSION_KEY = "schema_version";
-const DIRECTORY_KINDS = ["agent", "checkpoint", "project", "workspace"] as const;
 
 interface IndexedDbReplicaRow extends ReplicaRow {
   // Indexed, so the size index can be read with a key cursor that never loads payloads.
@@ -232,7 +236,7 @@ export function createIndexedDbReplicaRowStore(
         );
     const rows = (await Promise.all(requests)).flat();
     await completion;
-    if (!ids && DIRECTORY_KINDS.every((kind) => kinds.includes(kind))) {
+    if (!ids && REPLICA_DIRECTORY_ROW_KINDS.every((kind) => kinds.includes(kind))) {
       const checkpoint = rows.find(
         (row) => row.kind === "checkpoint" && row.id === REPLICA_SINGLETON_ROW_ID,
       );
@@ -286,11 +290,11 @@ export function createIndexedDbReplicaRowStore(
     const hosts = new Set(directoryBaselines);
     const checkpoints = new Map<string, ReplicaRow>();
     for (const row of changes.upserts) {
-      if (row.kind !== "timeline") hosts.add(row.serverId);
+      if (isDirectoryRow(row)) hosts.add(row.serverId);
       if (row.kind === "checkpoint") checkpoints.set(row.serverId, row);
     }
     for (const row of changes.deletes) {
-      if (row.kind !== "timeline") hosts.add(row.serverId);
+      if (isDirectoryRow(row)) hosts.add(row.serverId);
     }
 
     const staleHosts = new Set<string>();
@@ -304,7 +308,7 @@ export function createIndexedDbReplicaRowStore(
           );
       if (replacingBaseline) {
         // A different tab may have added directory rows since this tab indexed the cache.
-        for (const kind of DIRECTORY_KINDS) {
+        for (const kind of REPLICA_DIRECTORY_ROW_KINDS) {
           await requestResult(
             rows.delete(IDBKeyRange.bound([serverId, kind], [serverId, kind, []])),
           );
@@ -331,11 +335,11 @@ export function createIndexedDbReplicaRowStore(
     if (staleHosts.size === 0 && unbasedHosts.size === 0) return changes;
     return {
       deletes: changes.deletes.filter(
-        (row) => row.kind === "timeline" || !staleHosts.has(row.serverId),
+        (row) => !isDirectoryRow(row) || !staleHosts.has(row.serverId),
       ),
       upserts: changes.upserts.filter(
         (row) =>
-          row.kind === "timeline" ||
+          !isDirectoryRow(row) ||
           (!staleHosts.has(row.serverId) &&
             (row.kind !== "checkpoint" || !unbasedHosts.has(row.serverId))),
       ),

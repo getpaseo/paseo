@@ -65,7 +65,17 @@ On iOS and Android, native views render with RaTeX (`enableMath: true` in `packa
 
 While streaming, `streaming.ts` keeps open `$$`, `\[`, and `math` fences in the unsealed tail so equations never split across blocks. Incomplete inline and display math stays withheld or literal until its closing delimiter arrives.
 
-Mermaid fences use the existing isolated diagram runtime and fullscreen viewer. Web dispatches them through the library’s code-block override. Native has no block-renderer hook, so the renderer extracts only Mermaid fences and places the existing WebView host between library-rendered segments. This is the only block exception; see [native selection limitations](native-text-selection.md) for diagram grouping and leading inline images. Streaming keeps the last valid diagram visible while the next revision renders.
+### Code fence renderers
+
+A fence can be drawn as something other than code. `components/markdown/fence` keeps the renderers by fence language, and Mermaid is the built-in one. A renderer returns an element or declines, and a declined fence stays a normal code block.
+
+A surface adds renderers with `createSurfaceCodeFenceRegistry`, which keeps the built-in ones, and provides the result through `CodeFenceRegistryContext`. A registry never changes; provide a new one when the renderers change, so memoized segments are rebuilt.
+
+Web dispatches through the library’s code-block override. Native and GPUI have no block-renderer hook, so the renderer cuts the accepted fences out of the Markdown and places their elements between library-rendered segments. A declined fence is not cut, so text selection and quoting around it stay as they were. This is the only block exception; see [native selection limitations](native-text-selection.md) for grouping and leading inline images.
+
+A renderer is told whether its fence is still streaming. Only an unclosed fence at the end of a streaming reply is. On web the library's override receives `endsDocument` to tell that block apart, because the code alone cannot: two blocks can hold the same text.
+
+Mermaid fences use the isolated diagram runtime and fullscreen viewer. Streaming keeps the last valid diagram visible while the next revision renders.
 
 Code blocks and plain quotes have a copy control in their top trailing corner. Native code blocks use the library's compiled grammars. On native, the code block and quote container views share one control (`HeaderCopyButton` on Android, `ENRMHeaderCopyButton` on iOS). A quote reserves the code block's header band above its body, so the control never covers quote text at any font size. On web, code blocks use `HighlightedCodeBlock` through the library's `renderers.codeBlock` override, and quotes use `WebBlockquote` through `renderers.blockquote`. Both use `BlockCopyButton`. On compact layouts the control is always visible, so web code blocks and quotes reserve a band above their body, as native does. On wide layouts the control usually appears on hover or focus, so they keep a right gutter instead; a band there would leave an empty strip above every block.
 

@@ -5,7 +5,6 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import type { Locator } from "@playwright/test";
-import { buildNewWorkspaceRoute } from "@/utils/host-routes";
 import {
   npmPluginPackages,
   startNpmRegistry,
@@ -22,6 +21,7 @@ import {
   confirmPluginExecutionBypass,
   declinePluginExecution,
   expectExecutedPluginMarkers,
+  expectChangedPluginCodePrompt,
   expectExecutedPluginMarkersContain,
   expectPluginApprovalPrompt,
   expectPluginExecutionBypass,
@@ -35,6 +35,7 @@ import {
   withInstalledClientPlugins,
   type ClientProbePluginSpec,
 } from "../support/helpers/plugin-execution-approval";
+import { chooseFromPhoneMore } from "../support/helpers/phone-sidebar";
 import {
   copyPluginExample,
   pluginRequirements,
@@ -62,9 +63,11 @@ import {
   expectToast,
   expectUpdateAvailable,
   installFromSource,
+  openHostPlugins,
   openPluginLogs,
   openPluginPage,
   openPluginPageActions,
+  openPlugins,
   openSourceInstall,
   pluginRow,
   reloadPluginFromPage,
@@ -73,7 +76,7 @@ import {
   selectInstalledTab,
   selectPluginPageAction,
   submitSourceInstall,
-  togglePluginRequiredFromPage,
+  changePluginRequiredFromPage,
   turnOffPluginsFromMenu,
   turnOnPluginsFromAlert,
   turnOnPluginsFromMenu,
@@ -128,13 +131,7 @@ import {
   withSettingsPlugins,
 } from "../support/helpers/plugin-settings";
 import { verifyPluginTranslations } from "../support/helpers/plugin-translations";
-import { getServerId } from "../support/helpers/server-id";
-import {
-  expectSettingsHeader,
-  openCompactSettings,
-  openHostSection,
-  openSettingsHost,
-} from "../support/helpers/settings";
+import { openCompactSidebar } from "../support/helpers/usage-sidebar-item";
 import { createWsTextFrameDecoder, parseWsJsonFrame } from "../support/helpers/ws-frames";
 
 // ---------------------------------------------------------------------------
@@ -283,23 +280,14 @@ export default function contribute(plugin) {
 }`;
 }
 
-async function openPluginSettings(page: Page): Promise<void> {
-  const serverId = getServerId();
-  await openSettings(page);
-  await openSettingsHost(page, serverId);
-  await openHostSection(page, serverId, "plugins");
-  await expectSettingsHeader(page, "Plugins");
-}
-
-async function openCompactPluginSettings(page: Page): Promise<void> {
-  const serverId = getServerId();
-  await openCompactSettings(page, buildNewWorkspaceRoute({ serverId }));
-  await openHostSection(page, serverId, "plugins");
+async function openCompactPlugins(page: Page): Promise<void> {
+  await openCompactSidebar(page);
+  await chooseFromPhoneMore(page, "Plugins");
   await expect(page.getByRole("button", { name: /^Installed/ })).toBeVisible();
 }
 
-async function openPluginPageFromSettings(page: Page, name: string): Promise<void> {
-  await openPluginSettings(page);
+async function openPluginPageFromPlugins(page: Page, name: string): Promise<void> {
+  await openPlugins(page);
   await openPluginPage(page, name);
 }
 
@@ -314,26 +302,13 @@ async function openContribution(page: Page, title: string, expectedBody: string)
   await expectContributionBody(page, expectedBody);
 }
 
-async function leavePluginSettings(page: Page): Promise<void> {
-  await page.getByRole("button", { name: "Back", exact: true }).click();
-  await expect(page).not.toHaveURL(/\/settings\//);
-}
-
-async function openContributionFromSettings(
-  page: Page,
-  title: string,
-  expectedBody: string,
-): Promise<void> {
-  await leavePluginSettings(page);
-  await openContribution(page, title, expectedBody);
-}
-
 async function reloadActiveContribution(
   page: Page,
   client: Awaited<ReturnType<typeof connectNewWorkspaceDaemonClient>>,
   expectedBody: string,
 ): Promise<void> {
   await client.reloadPlugin("e2e-plugin");
+  await approveClientPluginsInUi(page, ["e2e-plugin"]);
   await expectContributionBody(page, expectedBody);
 }
 
@@ -477,8 +452,8 @@ async function installFailedPlugin(
 }
 
 async function openNpmPluginSettings(page: Page, width: number) {
-  if (width < 600) await openCompactPluginSettings(page);
-  else await openPluginSettings(page);
+  if (width < 600) await openCompactPlugins(page);
+  else await openPlugins(page);
 }
 
 /** The row's description and source both appear on the installed row. */
@@ -737,7 +712,7 @@ managementTest(
       const catalog = observePluginCatalog(page);
       await gotoAppShell(page);
       await approveClientPluginsInUi(page, ["failed-preview-plugin"]);
-      await openPluginSettings(page);
+      await openPlugins(page);
       await catalog.waitForInitialFetch();
       await expectPluginFailed(page, "failed-preview-plugin");
 
@@ -773,27 +748,29 @@ managementTest(
       await page.keyboard.press("Escape");
       await openPluginLogs(page, "e2e-plugin");
       await closePluginLogs(page);
-      await openContributionFromSettings(page, "Plugin v1", "Plugin v1 cleanup 0");
+      await openContribution(page, "Plugin v1", "Plugin v1 cleanup 0");
     });
 
     await test.step("reloads code updates, isolates render errors, and recovers from syntax errors", async () => {
-      await openPluginPageFromSettings(page, "e2e-plugin");
+      await openPluginPageFromPlugins(page, "e2e-plugin");
       await reloadPluginFromPage(page, "e2e-plugin");
-      await openContributionFromSettings(page, "Plugin v1", "Plugin v1 cleanup 1");
+      await openContribution(page, "Plugin v1", "Plugin v1 cleanup 1");
 
       await writeFile(path.join(directory, "index.client.tsx"), pluginSource("Plugin v2"));
-      await openPluginPageFromSettings(page, "e2e-plugin");
+      await openPluginPageFromPlugins(page, "e2e-plugin");
       await reloadPluginFromPage(page, "e2e-plugin");
-      await openContributionFromSettings(page, "Plugin v2", "Plugin v2 cleanup 2");
+      await approveClientPluginsInUi(page, ["e2e-plugin"]);
+      await openContribution(page, "Plugin v2", "Plugin v2 cleanup 2");
       await expect(page.getByRole("button", { name: "Plugin v1", exact: true })).not.toBeVisible();
 
       await writeFile(
         path.join(directory, "index.client.tsx"),
         pluginSource("Broken surface", "render exploded"),
       );
-      await openPluginPageFromSettings(page, "e2e-plugin");
+      await openPluginPageFromPlugins(page, "e2e-plugin");
       await reloadPluginFromPage(page, "e2e-plugin");
-      await openContributionFromSettings(page, "Broken surface", "Plugin failed: render exploded");
+      await approveClientPluginsInUi(page, ["e2e-plugin"]);
+      await openContribution(page, "Broken surface", "Plugin failed: render exploded");
       await openContribution(page, "Healthy surface", "Healthy contribution");
       await openContribution(page, "Broken surface", "Plugin failed: render exploded");
 
@@ -804,33 +781,32 @@ managementTest(
       ).not.toBeVisible();
 
       await writeFile(path.join(directory, "index.client.tsx"), "export default broken syntax !!!");
-      await openPluginPageFromSettings(page, "e2e-plugin");
+      await openPluginPageFromPlugins(page, "e2e-plugin");
       await selectPluginPageAction(page, "e2e-plugin", "Reload");
       await expectToast(page, "Request failed");
       await backToPlugins(page, "e2e-plugin");
       await expectPluginFailed(page, "e2e-plugin");
-      await leavePluginSettings(page);
       await expectContributionRemoved(page, "Recovered surface");
 
       await writeFile(path.join(directory, "index.client.tsx"), pluginSource("Plugin v3"));
-      await openPluginPageFromSettings(page, "e2e-plugin");
+      await openPluginPageFromPlugins(page, "e2e-plugin");
       await reloadPluginFromPage(page, "e2e-plugin");
+      await approveClientPluginsInUi(page, ["e2e-plugin"]);
       await backToPlugins(page, "e2e-plugin");
       await expectPluginHealthy(page, "e2e-plugin");
-      await openContributionFromSettings(page, "Plugin v3", "Plugin v3 cleanup 5");
+      await openContribution(page, "Plugin v3", "Plugin v3 cleanup 5");
     });
 
     await test.step("disables, re-enables, removes, and reinstalls the plugin", async () => {
-      await openPluginSettings(page);
+      await openPlugins(page);
       await turnPluginOff(page, "e2e-plugin");
-      await leavePluginSettings(page);
       await expectContributionRemoved(page, "Plugin v3");
 
-      await openPluginSettings(page);
+      await openPlugins(page);
       await turnPluginOn(page, "e2e-plugin");
-      await openContributionFromSettings(page, "Plugin v3", "Plugin v3 cleanup 6");
+      await openContribution(page, "Plugin v3", "Plugin v3 cleanup 6");
 
-      await openPluginPageFromSettings(page, "e2e-plugin");
+      await openPluginPageFromPlugins(page, "e2e-plugin");
       await removePluginFromPage(page, "e2e-plugin");
       await expectPluginsRoute(page);
       await expectPluginRemoved(page, "e2e-plugin");
@@ -870,7 +846,7 @@ managementTest(
     await client.installPluginSource({ source: disabledDirectory });
     await client.disablePlugin("compact-disabled-plugin");
     await gotoAppShell(page);
-    await openCompactPluginSettings(page);
+    await openCompactPlugins(page);
     await client.patchDaemonConfig({ pluginsEnabled: false });
     await expectPluginsOff(page);
 
@@ -905,6 +881,7 @@ managementTest(
       await page.reload();
       await expectUpdateAvailable(page, "git-e2e-plugin");
       await updatePlugin(page, "git-e2e-plugin");
+      await approveClientPluginsInUi(page, ["git-e2e-plugin"]);
       await expectPluginOn(page, "git-e2e-plugin");
 
       await openPluginPage(page, "git-e2e-plugin");
@@ -954,7 +931,7 @@ for (const sourceSupport of [undefined, false]) {
       });
       await gotoAppShell(page);
       await approveClientPluginsInUi(page, ["legacy-source-plugin"]);
-      await openPluginSettings(page);
+      await openPlugins(page);
 
       await expect(
         pluginRow(page, "legacy-source-plugin").getByText(directory, { exact: true }),
@@ -1015,7 +992,7 @@ managementTest(
     );
     await pluginEnvironment.client.installPluginSource({ source: directory });
     await gotoAppShell(page);
-    await openPluginSettings(page);
+    await openPlugins(page);
     const text = page.getByText(description, { exact: true });
     await expect(text).toBeVisible();
     // This field must remain a text node, with no Markdown links, images, or HTML children.
@@ -1044,7 +1021,7 @@ managementTest(
     await client.patchDaemonConfig({ pluginsEnabled: true });
     await client.installPluginSource({ source: pluginDirectory });
     await approveClientPluginsInUi(page, ["e2e-plugin"]);
-    await openPluginSettings(page);
+    await openPlugins(page);
     await expectPluginOn(page, "e2e-plugin");
     await openPluginPage(page, "e2e-plugin");
 
@@ -1084,12 +1061,12 @@ managementTest(
     await client.patchDaemonConfig({ pluginsEnabled: true });
     await client.installPluginSource({ source: pluginDirectory });
     await approveClientPluginsInUi(page, ["required-e2e"]);
-    await openPluginSettings(page);
+    await openPlugins(page);
     await expectPluginOn(page, "required-e2e");
     await expectNoPluginRequiredBadge(page, "required-e2e");
 
     await openPluginPage(page, "required-e2e");
-    await togglePluginRequiredFromPage(page, "required-e2e", false);
+    await changePluginRequiredFromPage(page, "required-e2e", "Mark required");
     await expectToast(page, "Marked required-e2e as required");
     await expect(
       page.getByText("required", { exact: true }).filter({ visible: true }),
@@ -1099,7 +1076,7 @@ managementTest(
     await expectPluginRequiredBadge(page, "required-e2e");
 
     await openPluginPage(page, "required-e2e");
-    await togglePluginRequiredFromPage(page, "required-e2e", true);
+    await changePluginRequiredFromPage(page, "required-e2e", "Unmark required");
     await expectToast(page, "required-e2e is no longer required");
     await backToPlugins(page, "required-e2e");
     await expectNoPluginRequiredBadge(page, "required-e2e");
@@ -1107,10 +1084,10 @@ managementTest(
     // Older daemon without pluginRequired hides the menu item cleanly.
     await advertisePluginCapabilities(page, { pluginRequired: false });
     await gotoAppShell(page);
-    await openPluginSettings(page);
+    await openPlugins(page);
     await openPluginPage(page, "required-e2e");
     await openPluginPageActions(page, "required-e2e");
-    await expect(page.getByRole("checkbox", { name: /Required/ })).toHaveCount(0);
+    await expect(page.getByRole("menuitem", { name: /required/ })).toHaveCount(0);
     await expect(page.getByRole("menuitem", { name: "Reload", exact: true })).toBeVisible();
   },
 );
@@ -1207,9 +1184,9 @@ test("shows which runtime is incompatible and recovers after the requirement is 
   await withRequirementHost(async (requirementHost) => {
     await openRequirementHost(page, requirementHost);
     await expectAppMismatch(page);
-    await correctRequirementAndReload(page, requirementHost.directory, { approvePrompt: true });
-    await rejectDaemonMismatch(page, requirementHost.directory);
-    await correctRequirementAndReload(page, requirementHost.directory);
+    await correctRequirementAndReload(page, requirementHost, { approvePrompt: true });
+    await rejectDaemonMismatch(page, requirementHost);
+    await correctRequirementAndReload(page, requirementHost);
   });
 });
 
@@ -1217,13 +1194,13 @@ test("shows which runtime is incompatible and recovers after the requirement is 
 // Plugin execution approval tests
 // ---------------------------------------------------------------------------
 
-test("prompts sequentially before evaluating stacked client plugins, persists decisions, and lets settings allow or block them", async ({
+test("prompts before running new or changed client plugin code, persists decisions, and lets settings allow or block it", async ({
   page,
 }) => {
   test.setTimeout(120_000);
   await page.setViewportSize({ width: 1440, height: 900 });
 
-  await withInstalledClientPlugins([ALPHA, BETA, GAMMA], async () => {
+  await withInstalledClientPlugins([ALPHA, BETA, GAMMA], async ({ changeCode }) => {
     await gotoAppShell(page);
 
     await test.step("no client plugin executes before user approval", async () => {
@@ -1266,9 +1243,31 @@ test("prompts sequentially before evaluating stacked client plugins, persists de
       await expect(page.getByText(BETA.sidebarTitle, { exact: true })).toHaveCount(0);
     });
 
+    await test.step("changed code stops the plugin and runs only once it is allowed", async () => {
+      await changeCode({ ...ALPHA, markerKey: "alpha-probe-v2" });
+      await expectChangedPluginCodePrompt(page, { pluginId: ALPHA.id });
+      await expect(page.getByText(ALPHA.sidebarTitle, { exact: true })).toHaveCount(0);
+      expect(await getExecutedPluginMarkers(page)).toEqual([ALPHA.markerKey, GAMMA.markerKey]);
+
+      await allowPluginExecution(page);
+      await expect(pluginApprovalSheet(page)).toHaveCount(0);
+      await expectExecutedPluginMarkers(page, [ALPHA.markerKey, GAMMA.markerKey, "alpha-probe-v2"]);
+      await expect(page.getByText(ALPHA.sidebarTitle, { exact: true })).toBeVisible();
+    });
+
+    await test.step("declining changed code blocks the plugin", async () => {
+      await changeCode({ ...GAMMA, markerKey: "gamma-probe-v2" });
+      await expectChangedPluginCodePrompt(page, { pluginId: GAMMA.id });
+
+      await declinePluginExecution(page);
+      await expect(pluginApprovalSheet(page)).toHaveCount(0);
+      await expect(page.getByText(GAMMA.sidebarTitle, { exact: true })).toHaveCount(0);
+      expect(await getExecutedPluginMarkers(page)).not.toContain("gamma-probe-v2");
+    });
+
     await test.step("settings surfaces the declined plugin and lets the user allow or block it", async () => {
       await openSettings(page);
-      await openHostSection(page, getServerId(), "plugins");
+      await openHostPlugins(page);
       await expect(page.getByTestId(`plugin-row-${BETA.id}`)).toContainText("blocked");
       await openPluginPage(page, BETA.name, BETA.id);
       await expect(page.getByTestId("plugin-client-blocked-alert")).toBeVisible();
@@ -1568,6 +1567,7 @@ test("retains plugin state offline and reconciles settings, changed code and rem
       await probe.changeCode();
       await expectRetainedDraft(page, "Offline draft", 2);
       await probe.reconnect();
+      await approveClientPluginsInUi(page, ["retained-plugin-e2e"]);
       await expectChangedPlugin(page);
       await editRetainedDraft(page, "New code draft", 0);
     });

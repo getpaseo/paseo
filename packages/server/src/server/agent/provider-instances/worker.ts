@@ -69,7 +69,12 @@ export const WorkerInstanceContextSchema = z
   .object({
     id: z.string().min(1),
     baseProvider: z.string().min(1),
-    instanceDir: z.string().min(1).optional(),
+    directories: z
+      .record(
+        z.string(),
+        z.object({ mode: z.enum(["managed", "custom"]), path: z.string().min(1) }).optional(),
+      )
+      .readonly(),
     settings: z.record(z.string(), JsonWireValueSchema),
     secrets: z.record(z.string(), z.string().optional()).readonly(),
     env: z.record(z.string(), z.string()).readonly(),
@@ -87,7 +92,12 @@ export const WorkerInstanceRequestSchema = z.discriminatedUnion("operation", [
     context: WorkerInstanceContextSchema,
   }),
   z.object({
-    operation: z.enum(["cleanup", "sign_in_command"]),
+    operation: z.literal("cleanup"),
+    context: WorkerInstanceContextSchema.extend({ managedDirPath: z.string().min(1).optional() }),
+    resolved: ResolvedInstanceSchema,
+  }),
+  z.object({
+    operation: z.literal("sign_in_command"),
     context: WorkerInstanceContextSchema,
     resolved: ResolvedInstanceSchema,
   }),

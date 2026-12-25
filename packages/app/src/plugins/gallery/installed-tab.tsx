@@ -1,31 +1,39 @@
-import { useQueryClient } from "@tanstack/react-query";
 import { router } from "expo-router";
 import { useCallback, useMemo, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
-import type { PluginListItem, PluginUpdatePreview } from "@getpaseo/protocol/messages";
+import type { PluginListItem } from "@getpaseo/protocol/messages";
 import { formatPluginInstallation } from "@getpaseo/protocol/plugin-source-reference";
 import type { PluginListing } from "@getpaseo/protocol/plugin-registry";
 import { SettingsCard, SettingsSection } from "@/components/settings";
 import { Button } from "@/components/ui/button";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { Switch } from "@/components/ui/switch";
-import { useToast } from "@/contexts/toast-api-context";
-import { useHostRuntimeClient } from "@/runtime/host-runtime";
-import { usePluginEvaluationError } from "@/plugins/registry";
-import { usePluginExecutionDecision } from "@/plugins/execution-approval";
+import { useIsCompactFormFactor } from "@/constants/layout";
 import { pluginDisplayName } from "@/plugins/plugin-list";
-import { usePluginActions } from "./actions";
-import { listingAuthor, listingAuthorAvatar, installedListingId, listingText } from "./listing";
-import { updatePlugins, usePluginOperation } from "./operations";
-import { PluginRow } from "./plugin-row";
-import { usePluginUpdates, usePrefetchPluginListing } from "./queries";
+import { usePluginActivity, useWhere } from "./host-copy";
+import { PluginHostMenu } from "./host-menu";
+import { OfflineHosts } from "./host-states";
+import { installedPluginChoice, type InstallTarget } from "./install-target";
+import {
+  installedVersion,
+  listingAuthor,
+  listingAuthorAvatar,
+  listingText,
+  shortRevision,
+  updateVersion,
+} from "./listing";
+import {
+  pluginExceptions,
+  type HostCopy,
+  type PluginAcrossHosts,
+  type PluginHost,
+} from "./plugin-hosts";
+import { PluginRow, type PluginRowNote } from "./plugin-row";
+import type { MergedPluginDirectory } from "./queries";
 import { buildPluginPageRoute } from "./routes";
-
-function shortRevision(revision: string | undefined): string | undefined {
-  return revision && /^[0-9a-f]{40,64}$/.test(revision) ? revision.slice(0, 7) : revision;
-}
+import type { PluginGallery } from "./use-plugin-gallery";
 
 export function installedPluginDescription(
   plugin: PluginListItem,
@@ -58,177 +66,150 @@ export function matchesInstalledQuery(
     .includes(normalized);
 }
 
+interface EntryRowProps {
+  gallery: PluginGallery;
+  entry: PluginAcrossHosts;
+  listing?: PluginListing;
+  directory: MergedPluginDirectory;
+}
+
+/**
+ * How the registry of the first host a plugin is on lists it, so the row shows what the page it
+ * opens does. Another host's directory answers when that one does not list it.
+ */
+function listingOf(entry: PluginAcrossHosts, directory: MergedPluginDirectory) {
+  const { listingId, copies } = entry;
+  const reader = listingId ? directory.readerOf(listingId, copies[0]!.host.serverId) : undefined;
+  return { serverId: reader?.serverId, listing: reader?.listing };
+}
+
+/** What every row for an installed plugin shows and opens: its page on the first host it is on. */
+function useEntryRow({ entry, listing, directory }: EntryRowProps) {
+  const name = pluginDisplayName(entry.plugin);
+  const { serverId } = entry.copies[0]!.host;
+  const open = useCallback(
+    () => router.push(buildPluginPageRoute(serverId, entry.id)),
+    [entry.id, serverId],
+  );
+  const { listingId } = entry;
+  const prepare = useCallback(() => {
+    if (listingId) directory.prefetch(listingId, serverId);
+  }, [directory, listingId, serverId]);
+  return {
+    name,
+    icon: listing?.icon,
+    accessibilityLabel: name,
+    onPress: open,
+    onPrepareOpen: prepare,
+  };
+}
+
+/** The one value the copies share, or undefined where the hosts differ. */
+function shared<Value>(copies: readonly HostCopy[], read: (copy: HostCopy) => Value) {
+  const values = new Set(copies.map(read));
+  return values.size === 1 ? [...values][0] : undefined;
+}
+
 /** "author · version" for a listed plugin; where it was installed from otherwise. */
-function installedMeta(plugin: PluginListItem, listing: PluginListing | undefined) {
+function installedMeta({ plugin, copies }: PluginAcrossHosts, listing: PluginListing | undefined) {
   if (!plugin.installation) return plugin.path;
   if (!listing) return formatPluginInstallation(plugin.installation);
-  const version = shortRevision(plugin.installation.currentRevision);
+  const version = shared(copies, (copy) => installedVersion(copy.plugin));
   return version ? `${listingAuthor(listing)} · ${version}` : listingAuthor(listing);
 }
 
-function useUpdate(serverId: string) {
+/** "1.1.0 → 1.2.0 · mac-mini": the versions where the hosts agree, and where the update goes. */
+function useUpdateMeta(gallery: PluginGallery, copies: readonly HostCopy[]) {
   const { t } = useTranslation();
-  const toast = useToast();
-  const queryClient = useQueryClient();
-  const client = useHostRuntimeClient(serverId);
-  return useCallback(
-    (previews: PluginUpdatePreview[]) => {
-      if (!client) return;
-      void updatePlugins({
-        client,
-        queryClient,
-        serverId,
-        proposals: previews.flatMap((preview) => preview.proposal ?? []),
-        onUpdated: (plugins) =>
-          toast.show(
-            plugins.length === 1
-              ? t("settings.plugins.gallery.update.updated", {
-                  name: pluginDisplayName(plugins[0]!),
-                })
-              : t("settings.plugins.gallery.update.updatedMany", { count: plugins.length }),
-            { variant: "success" },
-          ),
-      });
-    },
-    [client, queryClient, serverId, t, toast],
-  );
+  const from = shared(copies, ({ update }) => shortRevision(update?.current?.currentRevision));
+  const to = shared(copies, ({ update }) => updateVersion(update));
+  const parts = [from && to ? `${from} → ${to}` : to];
+  if (gallery.hosts.length > 1)
+    parts.push(
+      copies.length === 1
+        ? copies[0]!.host.label
+        : t("settings.plugins.gallery.hosts.count", { count: copies.length }),
+    );
+  return parts.filter(Boolean).join(" · ");
 }
 
-function UpdateRow({
-  serverId,
-  plugin,
-  preview,
-  listing,
-  onUpdate,
-  onPrepareOpen,
-}: {
-  serverId: string;
-  plugin: PluginListItem;
-  preview: PluginUpdatePreview;
-  listing?: PluginListing;
-  onUpdate(previews: PluginUpdatePreview[]): void;
-  onPrepareOpen(listingId: string | undefined): void;
-}) {
-  const { t, i18n } = useTranslation();
-  const operation = usePluginOperation(serverId, plugin.id);
-  const running = operation?.status === "running";
-  const name = pluginDisplayName(plugin);
-  const target =
-    preview.target?.kind === "npm" ? preview.target.version : preview.target?.commit.slice(0, 7);
-  const current = shortRevision(preview.current?.currentRevision);
-  const open = useCallback(
-    () => router.push(buildPluginPageRoute(serverId, plugin.id)),
-    [plugin.id, serverId],
-  );
-  const prepare = useCallback(
-    () => onPrepareOpen(installedListingId(plugin)),
-    [onPrepareOpen, plugin],
-  );
-  const update = useCallback(() => onUpdate([preview]), [onUpdate, preview]);
-  let label = t("settings.plugins.gallery.actions.update");
-  if (running) label = t("settings.plugins.gallery.actions.updating");
-  else if (operation?.status === "failed") label = t("settings.plugins.gallery.actions.retry");
+function UpdateRow(props: EntryRowProps) {
+  const { t } = useTranslation();
+  const { gallery, entry } = props;
+  const row = useEntryRow(props);
+  const { progress, updateError } = usePluginActivity(gallery, { pluginId: entry.id }, entry);
+  const meta = useUpdateMeta(gallery, entry.outdated);
+  const { commands } = gallery;
+  const update = useCallback(() => commands.update(entry.outdated), [commands, entry]);
+  const label = updateError
+    ? t("settings.plugins.gallery.actions.retry")
+    : t("settings.plugins.gallery.actions.update");
   return (
     <PluginRow
-      name={name}
-      icon={listing?.icon}
-      description={installedPluginDescription(plugin, listing, i18n.language)}
-      meta={current && target ? `${current} → ${target}` : target}
-      error={operation?.status === "failed" ? operation.error : undefined}
-      onPress={open}
-      onPrepareOpen={prepare}
-      accessibilityLabel={name}
-      testID={`plugin-update-${plugin.id}`}
+      {...row}
+      meta={meta}
+      error={progress ? undefined : updateError}
+      testID={`plugin-update-${entry.id}`}
     >
-      <Button variant="outline" onPress={update} loading={running}>
-        {label}
+      <Button variant="outline" onPress={update} loading={progress !== undefined}>
+        {progress ?? label}
       </Button>
     </PluginRow>
   );
 }
 
-function InstalledRow({
-  serverId,
-  plugin,
-  listing,
-  pending,
-  onToggle,
-  onPrepareOpen,
-}: {
-  serverId: string;
-  plugin: PluginListItem;
-  listing?: PluginListing;
-  pending: boolean;
-  onToggle(plugin: PluginListItem, enabled: boolean): void;
-  onPrepareOpen(listingId: string | undefined): void;
-}) {
-  const { t, i18n } = useTranslation();
-  const name = pluginDisplayName(plugin);
-  const error = usePluginEvaluationError(serverId, plugin.id) ?? plugin.error;
-  const failed = error !== undefined || plugin.status === "failed";
-  const clientDecision = usePluginExecutionDecision(serverId, plugin.id);
-  const clientBlocked = !failed && plugin.enabled && clientDecision === "declined";
-  const open = useCallback(
-    () => router.push(buildPluginPageRoute(serverId, plugin.id)),
-    [plugin.id, serverId],
-  );
-  const prepare = useCallback(
-    () => onPrepareOpen(installedListingId(plugin)),
-    [onPrepareOpen, plugin],
-  );
-  const toggle = useCallback((enabled: boolean) => onToggle(plugin, enabled), [onToggle, plugin]);
-  const badge = useMemo(() => {
-    const badges: ReactNode[] = [];
-    if (plugin.required) {
-      badges.push(
+function PluginBadges({ copy, required }: { copy?: HostCopy; required: boolean }): ReactNode {
+  const { t } = useTranslation();
+  return (
+    <>
+      {required ? (
+        <StatusBadge label={t("settings.plugins.status.required")} variant="muted" size="xs" />
+      ) : null}
+      {copy?.error !== undefined ? (
+        <StatusBadge label={t("settings.plugins.status.failed")} variant="error" size="xs" />
+      ) : null}
+      {copy?.blocked ? (
         <StatusBadge
-          key="required"
-          label={t("settings.plugins.status.required")}
-          variant="muted"
-          size="xs"
-        />,
-      );
-    }
-    if (failed) {
-      badges.push(
-        <StatusBadge
-          key="failed"
-          label={t("settings.plugins.status.failed")}
-          variant="error"
-          size="xs"
-        />,
-      );
-    } else if (clientBlocked) {
-      badges.push(
-        <StatusBadge
-          key="blocked"
           label={t("settings.plugins.clientExecution.blockedBadge")}
           variant="warning"
           size="xs"
-        />,
-      );
-    }
-    return badges.length > 0 ? badges : null;
-  }, [clientBlocked, failed, plugin.required, t]);
+        />
+      ) : null}
+    </>
+  );
+}
+
+/** A plugin on the only host: its switch, and any trouble as a badge and the error. */
+function InstalledRow({ copy, ...props }: EntryRowProps & { copy: HostCopy }) {
+  const { t, i18n } = useTranslation();
+  const { gallery, entry, listing } = props;
+  const { commands } = gallery;
+  const { plugin } = copy;
+  const row = useEntryRow(props);
+  const { run } = usePluginActivity(gallery, { pluginId: entry.id }, entry);
+  const toggle = useCallback(
+    (enabled: boolean) => commands.change(enabled ? "enable" : "disable", [copy]),
+    [commands, copy],
+  );
+  const badge = useMemo(
+    () => <PluginBadges copy={copy} required={plugin.required === true} />,
+    [copy, plugin.required],
+  );
   return (
     <PluginRow
-      name={name}
-      icon={listing?.icon}
+      {...row}
       badge={badge}
       description={installedPluginDescription(plugin, listing, i18n.language)}
-      meta={installedMeta(plugin, listing)}
+      meta={installedMeta(entry, listing)}
       authorAvatar={listing && listingAuthorAvatar(listing)}
-      error={error}
-      onPress={open}
-      onPrepareOpen={prepare}
-      accessibilityLabel={name}
-      testID={`plugin-row-${plugin.id}`}
+      error={copy.error}
+      testID={`plugin-row-${entry.id}`}
     >
       <Switch
         value={plugin.enabled}
         onValueChange={toggle}
-        disabled={pending}
-        accessibilityLabel={`${name}: ${t(
+        disabled={run.progress !== null || !copy.host.canManage}
+        accessibilityLabel={`${row.name}: ${t(
           plugin.enabled ? "settings.plugins.actions.disable" : "settings.plugins.actions.enable",
         )}`}
       />
@@ -236,91 +217,161 @@ function InstalledRow({
   );
 }
 
+function useExceptionNotes(entry: PluginAcrossHosts): PluginRowNote[] {
+  const { t } = useTranslation();
+  const where = useWhere();
+  const { failed, disabled, disabledEverywhere } = pluginExceptions(entry);
+  const notes: PluginRowNote[] = [];
+  if (disabledEverywhere)
+    notes.push({ text: t("settings.plugins.gallery.hosts.disabled"), tone: "muted" });
+  else if (disabled.length > 0)
+    notes.push({
+      text: t("settings.plugins.gallery.hosts.disabledOn", { where: where(disabled) }),
+      tone: "muted",
+    });
+  if (failed.length > 0)
+    notes.push({
+      text: t("settings.plugins.gallery.hosts.failedOn", { where: where(failed) }),
+      tone: "danger",
+    });
+  return notes;
+}
+
+/** A plugin across every host: the hosts it is on, and the ones where it is disabled or failed. */
+function InstalledEverywhereRow({
+  onInstall,
+  ...props
+}: EntryRowProps & {
+  onInstall(entry: PluginAcrossHosts, hosts: readonly PluginHost[]): void;
+}) {
+  const { i18n } = useTranslation();
+  const compact = useIsCompactFormFactor();
+  const { gallery, entry, listing } = props;
+  const row = useEntryRow(props);
+  const subjects = { listingId: entry.listingId, pluginId: entry.id };
+  const { progress, installError } = usePluginActivity(gallery, subjects, entry);
+  const notes = useExceptionNotes(entry);
+  const install = useCallback(
+    (hosts: readonly PluginHost[]) => onInstall(entry, hosts),
+    [entry, onInstall],
+  );
+  const required = entry.copies.every((copy) => copy.plugin.required === true);
+  const badge = useMemo(() => <PluginBadges required={required} />, [required]);
+  // A phone row has room for the author or what needs attention, not both.
+  const attention = compact && notes.length > 0;
+  let meta: string | undefined = installedMeta(entry, listing);
+  if (attention) meta = undefined;
+  else if (compact && listing) meta = listingAuthor(listing);
+  return (
+    <PluginRow
+      {...row}
+      badge={badge}
+      description={installedPluginDescription(entry.plugin, listing, i18n.language)}
+      meta={meta}
+      notes={notes}
+      authorAvatar={listing && !attention ? listingAuthorAvatar(listing) : undefined}
+      error={progress ? undefined : installError}
+      chevron={!compact}
+      testID={`plugin-row-${entry.id}`}
+    >
+      <PluginHostMenu gallery={gallery} entry={entry} name={row.name} onInstall={install} />
+    </PluginRow>
+  );
+}
+
+/** What a section can do to all its rows. Its label ends on the card's edge, like the offline note. */
+function SectionAction({ label, onPress }: { label: string; onPress(): void }) {
+  return (
+    <Button variant="ghost" size="sm" onPress={onPress} style={styles.sectionAction}>
+      {label}
+    </Button>
+  );
+}
+
 export function InstalledTab({
-  serverId,
-  plugins,
-  listings,
+  gallery,
+  directory,
   query,
   onBrowse,
+  onInstall,
 }: {
-  serverId: string;
-  plugins: readonly PluginListItem[];
-  /** Directory listings by ID, for icons and authors. Empty until the directory loads. */
-  listings: ReadonlyMap<string, PluginListing>;
+  gallery: PluginGallery;
+  /** For icons and authors, which show once it loads. */
+  directory: MergedPluginDirectory;
   query: string;
-  onBrowse(): void;
+  /** Absent when no host can install from the directory. */
+  onBrowse?(): void;
+  /** Asks before installing. */
+  onInstall(target: InstallTarget): void;
 }) {
   const { t, i18n } = useTranslation();
-  const actions = usePluginActions(serverId);
-  const updates = usePluginUpdates(serverId);
-  const update = useUpdate(serverId);
-  const prefetchListing = usePrefetchPluginListing(serverId);
+  const { commands, hosts, plugins } = gallery;
+  const single = hosts.length === 1;
   const normalizedQuery = query.trim().toLowerCase();
-  const listingOf = (plugin: PluginListItem) => {
-    const id = installedListingId(plugin);
-    return id ? listings.get(id) : undefined;
-  };
-  const shown = plugins.filter((plugin) =>
-    matchesInstalledQuery(plugin, listingOf(plugin), i18n.language, normalizedQuery),
-  );
-  const byId = new Map(plugins.map((plugin) => [plugin.id, plugin]));
-  const pendingUpdates = (updates.data ?? []).filter((preview) => byId.has(preview.id));
-  const toggle = useCallback(
-    (plugin: PluginListItem, enabled: boolean) =>
-      void actions.run(enabled ? "enable" : "disable", plugin),
-    [actions],
-  );
-  const updateAll = useCallback(() => update(pendingUpdates), [pendingUpdates, update]);
-  const updatesTrailing = useMemo(
-    () =>
-      pendingUpdates.length > 1 ? (
-        <Button variant="ghost" onPress={updateAll}>
-          {t("settings.plugins.gallery.actions.updateAll")}
-        </Button>
-      ) : undefined,
-    [pendingUpdates.length, t, updateAll],
+  const rows = plugins.map((entry) => ({ entry, ...listingOf(entry, directory) }));
+  const updates = rows.filter(({ entry }) => entry.outdated.length > 0);
+  const shown = rows.filter(({ entry, listing }) =>
+    matchesInstalledQuery(entry.plugin, listing, i18n.language, normalizedQuery),
   );
 
+  const updateAll = useCallback(
+    () => commands.update(plugins.flatMap((entry) => entry.outdated)),
+    [commands, plugins],
+  );
+  const install = useCallback(
+    (entry: PluginAcrossHosts, targets: readonly PluginHost[]) => {
+      const plugin = installedPluginChoice(entry, listingOf(entry, directory), i18n.language);
+      const serverIds = targets.map((target) => target.serverId);
+      if (plugin) onInstall({ kind: "plugin", plugin, serverIds });
+    },
+    [directory, i18n.language, onInstall],
+  );
+  const updatesTrailing = useMemo(
+    () =>
+      updates.length > 1 ? (
+        <SectionAction
+          label={t("settings.plugins.gallery.actions.updateAll")}
+          onPress={updateAll}
+        />
+      ) : undefined,
+    [t, updateAll, updates.length],
+  );
+  const offline = useMemo(
+    () => (single ? undefined : <OfflineHosts hosts={hosts} />),
+    [hosts, single],
+  );
   return (
     <>
-      {pendingUpdates.length > 0 && !normalizedQuery ? (
+      {updates.length > 0 && !normalizedQuery ? (
         <SettingsSection
           title={t("settings.plugins.gallery.sections.updates")}
           trailing={updatesTrailing}
           testID="plugin-updates"
         >
           <SettingsCard>
-            {pendingUpdates.map((preview) => {
-              const plugin = byId.get(preview.id)!;
-              return (
-                <UpdateRow
-                  key={preview.id}
-                  serverId={serverId}
-                  plugin={plugin}
-                  preview={preview}
-                  listing={listingOf(plugin)}
-                  onUpdate={update}
-                  onPrepareOpen={prefetchListing}
-                />
-              );
-            })}
+            {updates.map(({ entry, listing }) => (
+              <UpdateRow
+                key={entry.id}
+                gallery={gallery}
+                entry={entry}
+                listing={listing}
+                directory={directory}
+              />
+            ))}
           </SettingsCard>
         </SettingsSection>
       ) : null}
-      <SettingsSection title={t("settings.plugins.gallery.sections.installed")}>
+      <SettingsSection title={t("settings.plugins.gallery.sections.installed")} trailing={offline}>
         <SettingsCard testID="plugin-installed-list">
-          {shown.length ? (
-            shown.map((plugin) => (
-              <InstalledRow
-                key={plugin.id}
-                serverId={serverId}
-                plugin={plugin}
-                listing={listingOf(plugin)}
-                pending={actions.pending?.pluginId === plugin.id}
-                onToggle={toggle}
-                onPrepareOpen={prefetchListing}
-              />
-            ))
+          {shown.length > 0 ? (
+            shown.map(({ entry, listing }) => {
+              const row = { gallery, entry, listing, directory };
+              return single ? (
+                <InstalledRow key={entry.id} {...row} copy={entry.copies[0]!} />
+              ) : (
+                <InstalledEverywhereRow key={entry.id} {...row} onInstall={install} />
+              );
+            })
           ) : (
             <View style={styles.empty}>
               <Text style={styles.emptyText}>
@@ -328,7 +379,7 @@ export function InstalledTab({
                   ? t("settings.plugins.gallery.empty.noMatches")
                   : t("settings.plugins.states.empty")}
               </Text>
-              {normalizedQuery ? null : (
+              {normalizedQuery || !onBrowse ? null : (
                 <Button variant="outline" onPress={onBrowse}>
                   {t("settings.plugins.gallery.actions.browse")}
                 </Button>
@@ -344,4 +395,6 @@ export function InstalledTab({
 const styles = StyleSheet.create((theme) => ({
   empty: { padding: theme.spacing[6], alignItems: "center", gap: theme.spacing[3] },
   emptyText: { color: theme.colors.foregroundMuted, fontSize: theme.fontSize.sm },
+  // Only the label shows, so the padding and border around it hang past the card's edge.
+  sectionAction: { marginRight: -(theme.spacing[3] + 1) },
 }));

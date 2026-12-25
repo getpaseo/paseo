@@ -3,6 +3,7 @@ import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { ElementHandle, Locator, Page } from "@playwright/test";
 import { test, expect } from "../support/fixtures";
+import { scrollOwner } from "../support/helpers/scroll-owner";
 import { openChangesTreePanel } from "../support/helpers/workspace-tabs";
 
 const COMMIT_SUBJECT = "Show commit timestamps";
@@ -277,19 +278,6 @@ async function createLongHistory(repoPath: string) {
       stdio: "ignore",
     });
   }
-}
-
-/** Find the nearest scroll viewport, never a different scrolling ancestor. */
-async function scrollOwner(content: Locator): Promise<ElementHandle<HTMLElement>> {
-  return content.evaluateHandle((element) => {
-    let owner: HTMLElement | null =
-      element instanceof HTMLElement ? element : element.parentElement;
-    while (owner) {
-      if (/^(auto|scroll)$/.test(getComputedStyle(owner).overflowY)) return owner;
-      owner = owner.parentElement;
-    }
-    throw new Error("Content has no vertical scroll owner");
-  });
 }
 
 async function wheelDown(page: Page, owner: ElementHandle<HTMLElement>, delta: number) {

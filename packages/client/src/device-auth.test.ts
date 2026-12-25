@@ -549,6 +549,64 @@ describe("DaemonClient device authentication and access SDK", () => {
   });
 
   it.each([
+    ["issues a challenge", undefined],
+    ["issues no challenge", {}],
+  ])(
+    "signs nothing for a daemon acceptServerId turns down, when it %s",
+    async (_name, legacyDaemon) => {
+      vi.useFakeTimers();
+      const onInviteConsumed = vi.fn();
+      const asked: string[] = [];
+      const fake = createFakeDeviceAuthTransport({ serverId: "srv_saved", legacyDaemon });
+      const client = new DaemonClient({
+        url: "ws://127.0.0.1:6767/ws",
+        clientId: "cid_turned_down",
+        deviceKeyStore: createMemoryDeviceKeyStore(),
+        invite: "inv_one_time_secret",
+        onInviteConsumed,
+        acceptServerId: (serverId) => {
+          asked.push(serverId);
+          return false;
+        },
+        transportFactory: fake.factory,
+        reconnect: { enabled: true, baseDelayMs: RETRY_DELAY_MS, maxDelayMs: RETRY_DELAY_MS },
+      });
+      clients.push(client);
+
+      await expect(client.connect()).rejects.toBeInstanceOf(DaemonConnectionError);
+      await vi.advanceTimersByTimeAsync(RETRY_DELAY_MS * 10);
+
+      expect(asked).toEqual(["srv_saved"]);
+      expect(fake.sent.some((frame) => frame.type === "hello.proof")).toBe(false);
+      expect(onInviteConsumed).not.toHaveBeenCalled();
+      expect(client.getLastServerInfoMessage()).toBeNull();
+      expect(fake.getAttempts()).toBe(1);
+      expect(fake.allTransportsClosed()).toBe(true);
+    },
+  );
+
+  it("does not ask acceptServerId again about a daemon it has signed in to", async () => {
+    let answer = true;
+    const fake = createFakeDeviceAuthTransport({});
+    const client = new DaemonClient({
+      url: "ws://127.0.0.1:6767/ws",
+      clientId: "cid_accepted_once",
+      deviceKeyStore: createMemoryDeviceKeyStore(),
+      acceptServerId: () => answer,
+      transportFactory: fake.factory,
+      reconnect: { enabled: true, baseDelayMs: RETRY_DELAY_MS, maxDelayMs: RETRY_DELAY_MS },
+    });
+    clients.push(client);
+    await client.connect();
+
+    answer = false;
+    fake.dropConnection();
+
+    await expect.poll(() => fake.getAttempts()).toBe(2);
+    await expect.poll(() => client.isConnected).toBe(true);
+  });
+
+  it.each([
     "auth_required",
     "invalid_credential",
     "invalid_invite",
@@ -678,20 +736,20 @@ describe("DaemonClient device authentication and access SDK", () => {
     return signIn;
   }
 
-  it("signs in with the password once, then reconnects with the new key alone", async () => {
+  it("signs in with a new key once, then reconnects with that key and the password", async () => {
     const { previous, saved, hellos, dialed, client } = await signInWithPasswordThenReconnect({});
     const [signIn, reconnect] = hellos;
 
     expect(signIn.auth).toEqual({ kind: "password", password: "owner-password" });
     expect(signIn.device.publicKeyB64).not.toBe(previous);
-    expect(reconnect.auth).toBeUndefined();
+    expect(reconnect.auth).toEqual({ kind: "password", password: "owner-password" });
     expect(reconnect.device.publicKeyB64).toBe(signIn.device.publicKeyB64);
     expect(saved.get("srv_test_123")?.publicKeyB64).toBe(signIn.device.publicKeyB64);
-    expect(JSON.stringify(dialed[1])).not.toContain("owner-password");
+    expect(dialed[1]).toMatchObject({ headers: { Authorization: "Bearer owner-password" } });
     expect(client.signedInAnew).toBe(true);
   });
 
-  it("keeps the saved key when the host is open and takes no password", async () => {
+  it("goes back to the saved key, keeping the password, when the host stores nothing", async () => {
     const { previous, saved, hellos, client } = createPasswordSignIn(
       { openHost: true },
       { enabled: false },
@@ -701,7 +759,7 @@ describe("DaemonClient device authentication and access SDK", () => {
 
     expect(saved.get("srv_test_123")?.publicKeyB64).toBe(previous);
     expect(hellos).toHaveLength(2);
-    expect(hellos[1].auth).toBeUndefined();
+    expect(hellos[1].auth).toEqual({ kind: "password", password: "owner-password" });
     expect(hellos[1].device.publicKeyB64).toBe(previous);
     expect(client.signedInAnew).toBe(false);
   });

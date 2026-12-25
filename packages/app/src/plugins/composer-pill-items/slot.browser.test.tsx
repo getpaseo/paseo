@@ -16,6 +16,7 @@ import {
   DEFAULT_CLIENT_SETTINGS,
   type SubagentsPillChoice,
 } from "@/hooks/use-settings/storage";
+import { emptyPluginContributions } from "../empty-contributions";
 import { pluginRegistry } from "../registry";
 import type { InstalledPlugin, PluginComposerPillItemContribution } from "../types";
 import { ComposerPill, PluginComposerPillItems, PluginSubagentsPillSlot } from "./index";
@@ -56,6 +57,7 @@ function mount(node: ReactNode, subagentsPill: SubagentsPillChoice): HTMLDivElem
 
 function makePlugin(composerPillItems: PluginComposerPillItemContribution[]): InstalledPlugin {
   return {
+    ...emptyPluginContributions(),
     lifetime: new AbortController(),
     locale: "en",
     i18n: new PluginTranslationRuntime({ getLocale: () => "en", subscribe: () => () => {} }),
@@ -75,27 +77,7 @@ function makePlugin(composerPillItems: PluginComposerPillItemContribution[]): In
       throw new Error("Subscriptions are not used here");
     },
     cleanup: () => undefined,
-    settingsScreens: [],
-    surfaces: [],
-    sidebarViews: [],
-    sidebarItems: { header: [], footer: [] },
-    legacySidebarItems: [],
-    workspaceRowBadgeItems: [],
-    filePanels: [],
-    composerItems: [],
     composerPillItems,
-    newWorkspaceItems: [],
-    workspacePanels: [],
-    actions: [],
-    keybindings: [],
-    commandCenterItems: [],
-    clientSlashCommands: [],
-    attachmentSources: [],
-    themes: [],
-    chatFooterItems: [],
-    timelineTransformers: [],
-    timelineRenderers: [],
-    notificationOpenHandlers: [],
   };
 }
 
