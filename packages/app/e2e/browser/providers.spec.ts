@@ -1204,7 +1204,6 @@ test("Create never writes onto a provider that exists", async ({ page }) => {
       // The page shows theirs, though this app never heard the change.
       await expectProviderActions(page, { offers: ["Remove"], withholds: [] });
       const advanced = page.getByTestId("provider-advanced");
-      await advanced.getByRole("button", { name: /^Advanced/ }).click();
       await expect(advanced.getByText("their-junie", { exact: true })).toBeVisible();
     });
   } finally {
