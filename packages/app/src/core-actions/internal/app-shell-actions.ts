@@ -4,6 +4,10 @@ import { useActionHandler, useActionRegistry } from "@/actions";
 import { getDisplayPlatform, useKeybindings } from "@/keyboard";
 import { useOpenAddProject } from "@/hooks/use-open-add-project";
 import {
+  navigateAppVisitHistory,
+  observeAppVisitHistoryPathname,
+} from "@/navigation/app-visit-history-navigation";
+import {
   useGetCurrentRouteLocation,
   useSubscribeRouteLocation,
   type RouteLocation,
@@ -71,8 +75,9 @@ export function useAppShellActions({
   const openProjectPicker = useOpenAddProject();
   const pendingJumpRef = useRef<PendingWorkspaceJump | null>(null);
 
-  useSubscribeRouteLocation(() => {
+  useSubscribeRouteLocation(({ pathname }) => {
     pendingJumpRef.current = null;
+    observeAppVisitHistoryPathname(pathname);
   });
 
   const readSelectedWorkspace = () => {
@@ -114,6 +119,10 @@ export function useAppShellActions({
       navigateToWorkspace(target);
     },
     navigateToLastWorkspace,
+    navigateHistory: (direction) => {
+      const { pathname, activeWorkspace } = getRouteLocation();
+      navigateAppVisitHistory(direction, pathname, activeWorkspace);
+    },
     cycleWorkspaceSwitcher: (delta) => {
       const currentWorkspace = readSelectedWorkspace();
       const releaseModifier = getWorkspaceSwitcherReleaseModifier({
