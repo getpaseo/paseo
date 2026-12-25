@@ -142,7 +142,7 @@ import {
 import { HostVoicePage } from "@/screens/settings/voice/voice-page";
 import ProjectsScreen from "@/screens/projects-screen";
 import ProjectSettingsScreen from "@/screens/project-settings-screen";
-import { AddProviderHeaderAction, ProviderDetailPage, useAddProvider } from "@/provider-settings";
+import { ProviderDetailPage, useAddProvider, useAddProviderAction } from "@/provider-settings";
 import {
   SETTINGS_DESKTOP_DETAIL_MIN_WIDTH,
   SETTINGS_DESKTOP_SIDEBAR_WIDTH,
@@ -1361,7 +1361,7 @@ function SettingsDetailPane({
   onBack: () => void;
   content: React.ReactNode;
   /** A section with item pages lays itself out; `content` covers every other page. */
-  listAndItem: Pick<SettingsListAndItemProps, "listKey" | "list" | "listActions" | "item"> | null;
+  listAndItem: Pick<SettingsListAndItemProps, "listKey" | "list" | "action" | "item"> | null;
 }) {
   const isStandaloneAgentProfilesView = view.kind === "host" && view.section === "agent-profiles";
   const pageTitle =
@@ -1620,6 +1620,10 @@ function SettingsScreenContent({ view, onContentLayout }: SettingsScreenProps) {
   }, [isCompactLayout]);
 
   const addProvider = useAddProvider();
+  const isProvidersView =
+    view.kind === "provider" || (view.kind === "host" && view.section === "providers");
+  // Only Providers watches the host connection; no other section draws the button.
+  const addProviderAction = useAddProviderAction(isProvidersView ? view.serverId : "", addProvider);
   const handleOpenProvider = useCallback(
     (providerId: string) => {
       if (view.kind !== "provider" && view.kind !== "host") return;
@@ -1748,14 +1752,13 @@ function SettingsScreenContent({ view, onContentLayout }: SettingsScreenProps) {
 
   const listAndItem = ((): Pick<
     SettingsListAndItemProps,
-    "listKey" | "list" | "listActions" | "item"
+    "listKey" | "list" | "action" | "item"
   > | null => {
-    const isProviderList = view.kind === "host" && view.section === "providers";
-    if (!isProviderList && view.kind !== "provider") return null;
+    if (!isProvidersView) return null;
     const openProviderId = view.kind === "provider" ? view.providerId : null;
     return {
       listKey: `providers:${view.serverId}`,
-      listActions: <AddProviderHeaderAction serverId={view.serverId} addProvider={addProvider} />,
+      action: addProviderAction,
       list: (
         <HostProvidersPage
           serverId={view.serverId}

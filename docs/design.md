@@ -177,6 +177,8 @@ The branching is one `useIsCompactFormFactor()` check at the top of the screen c
 
 A Settings section made of a list and an item page uses `<SettingsListAndItem>` (`packages/app/src/components/settings/list-and-item.tsx`). The section opens with the list alone. From `SETTINGS_LIST_AND_ITEM_MIN_WIDTH` (settings sidebar 320, list 320, item 640) the open item sits beside the list and its header closes it with an X. Below that width the item page replaces the list and its breadcrumb goes back. The gate is window width, never platform or input. Opening, switching and closing have no transition. The list keeps its scroll position and unsaved input through all of it, including a resize. Switching items beside the list replaces the history step, so Back closes the item.
 
+Beside an item the list is a 320 column, and its title action shows as its icon with the label as its tooltip. Pass that action as `action` rather than building a button, so every section follows the same rule.
+
 An item page with a draft asks before the draft is lost, however it is left. The page calls `useSettingsUnsavedChanges` and keeps its draft in its own state; whatever leaves or replaces the page goes through `useSettingsLeave` (`packages/app/src/components/settings/unsaved-changes.tsx`). Don't add a second leave guard on a Settings screen.
 
 The workspace screen (`packages/app/src/screens/workspace/workspace-screen.tsx`) follows a different but parallel rule: tabs collapse on compact, panes split on desktop. The sidebar (`packages/app/src/components/left-sidebar.tsx`) is overlaid on compact and pinned on desktop.
