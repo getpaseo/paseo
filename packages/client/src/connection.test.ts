@@ -507,6 +507,73 @@ test("a timed-out subscription rejects and cannot replay on reconnect", async ()
   }
 });
 
+test("a subscription request that times out keeps a healthy connection", async () => {
+  const h = connection({ acknowledgeSubscriptions: false });
+  try {
+    const connecting = h.client.connect();
+    h.open();
+    await connecting;
+    const observation = h.client.observeAgents({ timeout: 20 });
+    await expect(observation.ready).rejects.toMatchObject({ code: "DAEMON_REQUEST_TIMEOUT" });
+    expect(h.client.getConnectionState().status).toBe("connected");
+    expect(h.client.isConnected).toBe(true);
+    expect(h.sent.filter((frame) => frame.type === "hello")).toHaveLength(1);
+    await observation.release();
+  } finally {
+    await h.client.close();
+  }
+});
+
+test("a timeline subscription answered after 30 seconds still attaches and receives updates", async () => {
+  vi.useFakeTimers();
+  try {
+    const h = connection({ acknowledgeSubscriptions: false });
+    try {
+      const connecting = h.client.connect();
+      h.open();
+      await connecting;
+      const observation = h.client.observeTimeline(["agent"]);
+      const received: string[] = [];
+      observation.subscribe({
+        snapshot: () => {},
+        update: (message) => received.push(message.type),
+      });
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(h.client.isConnected).toBe(true);
+      const request = h.sent.find(
+        (frame) => frame.message?.type === "agent.timeline.set_subscription.request",
+      );
+      expect(request?.message?.requestId).toEqual(expect.any(String));
+      h.receive({
+        type: "agent.timeline.set_subscription.response",
+        payload: {
+          requestId: request!.message!.requestId,
+          agentIds: ["agent"],
+          subscriptionId: "server-late",
+        },
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      const snapshot = await observation.ready;
+      expect(snapshot).toMatchObject({ subscriptionId: "server-late", agentIds: ["agent"] });
+      h.receive({
+        type: "agent_stream",
+        payload: {
+          subscriptionId: "server-late",
+          agentId: "agent",
+          event: { type: "turn_completed", provider: "codex" },
+          timestamp: new Date(0).toISOString(),
+        },
+      });
+      expect(received).toContain("agent_stream");
+      await observation.release();
+    } finally {
+      await h.client.close();
+    }
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 function timelinePage(requestId: string | undefined, epoch: string, seq: number) {
   return {
     type: "fetch_agent_timeline_response",

@@ -1811,6 +1811,13 @@ function describeRequestIdentity(value: unknown): Record<string, string> {
   return {};
 }
 
+// A subscription request that timed out while the socket is still open says nothing about the
+// connection: the daemon can be busy or slow, and a later request can still be answered. Only a
+// non-answer on a transport that is actually gone is evidence the source is dead.
+function isSubscriptionTimeout(error: unknown): boolean {
+  return error instanceof DaemonConnectionError && error.code === "DAEMON_REQUEST_TIMEOUT";
+}
+
 function hashForLog(value: string): string {
   let hash = 0;
   for (let index = 0; index < value.length; index += 1) {
@@ -3535,6 +3542,7 @@ export class DaemonClientCore {
           resetSource =
             !(error instanceof DaemonRpcError) &&
             !(error instanceof DiffSubscriptionError) &&
+            !isSubscriptionTimeout(error) &&
             this.isConnected;
           throw error;
         }
@@ -5090,6 +5098,7 @@ export class DaemonClientCore {
           resetSource =
             !(error instanceof DaemonRpcError) &&
             !(error instanceof SyncRpcError) &&
+            !isSubscriptionTimeout(error) &&
             this.isConnected;
           throw error;
         }
