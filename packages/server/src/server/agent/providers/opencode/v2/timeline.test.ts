@@ -384,10 +384,10 @@ test("repeated tool-part snapshot polls deduplicate unchanged parts and detect n
       makeToolSnapshot({
         status: "completed",
         progress: 99,
-        output: "done",
+        output: "running... 50%",
         command: "ls -la src",
         ran: 4,
       }),
     ]),
-  ).toHaveLength(1);
+  ).toMatchObject([{ item: { type: "tool_call", status: "completed" } }]);
 });

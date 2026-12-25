@@ -90,43 +90,12 @@ export class V2Timeline {
 
   flushStreams(publish: (event: AgentStreamEvent) => void): void {
     for (const [key, stream] of this.streams) {
-      const { assistantMessageID, type, ordinal } = stream.part;
+      const { assistantMessageID, type } = stream.part;
       if (this.settledAssistants.has(assistantMessageID)) continue;
       if (!this.snapshotAssistants.has(assistantMessageID)) continue;
       if (this.lastUserTurn?.structured && type === "text") continue;
-      let suffix: string;
-      let isFirst: boolean;
-      if (stream.synced) {
-        if (stream.pendingDelta.length === 0) continue;
-        isFirst = stream.text.length === stream.pendingDelta.length;
-        suffix = stream.pendingDelta;
-        stream.pendingDelta = "";
-        this.content.set(key, stream.text);
-      } else {
-        const emitted = this.content.get(key) ?? "";
-        if (stream.text.length <= emitted.length) continue;
-        if (!stream.text.startsWith(emitted)) {
-          throw new Error("OpenCode changed previously emitted message content");
-        }
-        this.content.set(key, stream.text);
-        stream.synced = true;
-        stream.pendingDelta = "";
-        isFirst = emitted.length === 0;
-        suffix = detachedSuffix(stream.text, emitted.length);
-      }
-      const item = this.textItemFromSuffix({
-        messageID: assistantMessageID,
-        type,
-        ordinal,
-        suffix,
-        isFirst,
-      });
-      publish({
-        type: "timeline",
-        provider: "opencode",
-        item,
-        timestamp: new Date().toISOString(),
-      });
+      const event = this.consumePending(key, stream);
+      if (event) publish(event);
     }
   }
 
@@ -136,44 +105,27 @@ export class V2Timeline {
   ) {}
 
   delta(event: TextPartDelta): AgentStreamEvent | null {
-    if (this.settledAssistants.has(event.assistantMessageID)) return null;
+    if (!event.delta || !this.bufferDelta(event)) return null;
     const key = textPartKey(event.assistantMessageID, event.type, event.ordinal);
-    const stream = this.streams.get(key);
-    // Deltas are ephemeral and have no offset. After reconnect, only stream
-    // parts whose start we observed; snapshots recover any interrupted part.
-    if (!stream || event.delta.length === 0) return null;
-    if (stream.synced) {
-      const isFirst = stream.text.length === stream.pendingDelta.length;
-      const suffix =
-        stream.pendingDelta.length === 0 ? event.delta : stream.pendingDelta + event.delta;
-      stream.text += event.delta;
-      stream.pendingDelta = "";
-      this.content.set(key, stream.text);
-      const item = this.textItemFromSuffix({
-        messageID: event.assistantMessageID,
-        type: event.type,
-        ordinal: event.ordinal,
-        suffix,
-        isFirst,
-      });
-      return { type: "timeline", provider: "opencode", item, timestamp: new Date().toISOString() };
-    }
-    const previousStreamLength = stream.text.length;
-    const text = stream.text + event.delta;
-    stream.text = text;
+    return this.consumePending(key, this.streams.get(key)!);
+  }
+
+  private consumePending(key: string, stream: TextStreamState): AgentStreamEvent | null {
     const emitted = this.content.get(key) ?? "";
-    if (text.length <= emitted.length) return null;
-    if (!text.startsWith(emitted))
+    if (stream.text.length <= emitted.length) return null;
+    if (!stream.synced && !stream.text.startsWith(emitted))
       throw new Error("OpenCode changed previously emitted message content");
-    this.content.set(key, text);
+    const suffix = stream.synced
+      ? stream.pendingDelta
+      : detachedSuffix(stream.text, emitted.length);
     stream.synced = true;
     stream.pendingDelta = "";
-    const suffix =
-      emitted.length === previousStreamLength ? event.delta : detachedSuffix(text, emitted.length);
+    this.content.set(key, stream.text);
+    const { assistantMessageID, type, ordinal } = stream.part;
     const item = this.textItemFromSuffix({
-      messageID: event.assistantMessageID,
-      type: event.type,
-      ordinal: event.ordinal,
+      messageID: assistantMessageID,
+      type,
+      ordinal,
       suffix,
       isFirst: emitted.length === 0,
     });
@@ -423,7 +375,7 @@ export class V2Timeline {
     const key = `${messageID}:${partIndex}`;
     const previous = this.toolParts.get(key);
     if (previous !== undefined && jsonValueEqual(previous, part)) return;
-    this.toolParts.set(key, cloneJsonValue(part));
+    this.toolParts.set(key, structuredClone(part));
     const { output, images } = splitToolContent(part.state);
     const item = toolFromV2(part, output, this.mcp?.identify(part.name));
     if (item) push(item);
@@ -492,22 +444,6 @@ function jsonValueEqual(a: unknown, b: unknown): boolean {
     return a instanceof Date && b instanceof Date && a.getTime() === b.getTime();
   }
   return jsonObjectEqual(a as Record<string, unknown>, b as Record<string, unknown>);
-}
-
-function cloneJsonValue<T>(value: T): T {
-  if (value === null || typeof value !== "object") return value;
-  if (Array.isArray(value)) {
-    return value.map((item) => cloneJsonValue(item)) as unknown as T;
-  }
-  if (value instanceof Date) return new Date(value.getTime()) as unknown as T;
-  const src = value as Record<string, unknown>;
-  const copy: Record<string, unknown> = Object.create(null);
-  for (const key in src) {
-    if (!Object.hasOwn(src, key)) continue;
-    const v = src[key];
-    if (v !== undefined) copy[key] = cloneJsonValue(v);
-  }
-  return copy as T;
 }
 
 interface TimelineState {
