@@ -4749,6 +4749,9 @@ export const ServerInfoStatusPayloadSchema = z
         pluginAuthentication: z.boolean().optional(),
         // COMPAT(providerInstances): added in v0.23.0, remove gate after 2027-06-22.
         providerInstances: z.boolean().optional(),
+        // COMPAT(providerOrder): added in v0.23.0, remove gate after 2027-06-25.
+        // The host lists providers by their `order`. Older hosts ignore it.
+        providerOrder: z.boolean().optional(),
         // COMPAT(providersSnapshotCwd): added in v0.3.2, remove gate after 2027-02-10.
         providersSnapshotCwd: z.boolean().optional(),
         // COMPAT(directorySync): added in v0.3.x, remove gate after 2027-02-12.
