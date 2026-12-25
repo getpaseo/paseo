@@ -129,8 +129,10 @@ ACP shims can own model discovery through `catalogModelResolver`; the shared cli
 process and refresh deadline. Keep vendor RPCs in the shim. Cursor uses
 `cursor/list_available_models` because switching models during discovery writes its saved CLI
 preferences and selection history. Cursor versions without that extension must be updated. Kimi
-still probes model selections in its own shim. The initial session supplies modes and the current
-model; it does not override the model list returned by a resolver.
+and TRAE CLI opt in to the shared per-model thinking probe (`probeModelThinking`), which switches
+through selectable models in the throwaway session and restores the opening model; generic
+`extends: "acp"` providers can opt in via `options.probeModelThinking`. The initial session
+supplies modes and the current model; it does not override the model list returned by a resolver.
 
 ### Direct
 

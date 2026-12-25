@@ -340,4 +340,81 @@ describe("wrapClientProvider", () => {
       },
     ]);
   });
+
+  test("forwards getCatalogCacheKey without adding providerOptions when unset and merges defaults when configured", async () => {
+    const seenOptions: Array<Record<string, unknown>> = [];
+    const createInner = (): AgentClient => ({
+      provider: "acp-custom",
+      capabilities: CAPABILITIES,
+      async isAvailable() {
+        return true;
+      },
+      async createSession() {
+        throw new Error("unexpected createSession fallback");
+      },
+      async resumeSession() {
+        throw new Error("not implemented");
+      },
+      async fetchCatalog() {
+        return { models: [], modes: [] };
+      },
+      async getCatalogCacheKey(options) {
+        seenOptions.push({ ...options });
+        return "cache-key";
+      },
+    });
+
+    const pluginProvider = {
+      id: "custom-acp",
+      label: "Custom ACP",
+      description: "Wrapped test client",
+      docsUrl: null,
+      requiresConfiguration: false,
+      supportsLaunchWrap: false,
+      modes: [],
+      capabilities: CAPABILITIES,
+      createClient: createInner,
+    } as never;
+
+    const plainRegistry = buildProviderRegistry(createTestLogger(), {
+      pluginProviders: { "custom-acp": pluginProvider },
+    });
+    const plainWrapped = plainRegistry["custom-acp"]!.createClient(createTestLogger());
+    await expect(plainWrapped.getCatalogCacheKey!({ scope: "global", force: false })).resolves.toBe(
+      "cache-key",
+    );
+    expect(seenOptions[0]).toEqual({ scope: "global", force: false });
+    expect("providerOptions" in seenOptions[0]!).toBe(false);
+
+    const configuredRegistry = buildProviderRegistry(createTestLogger(), {
+      pluginProviders: { "custom-acp": pluginProvider },
+      providerOverrides: {
+        "custom-acp": {
+          options: { probeModelThinking: true, supportsMcpServers: false },
+        } as never,
+      },
+    });
+    const configuredWrapped = configuredRegistry["custom-acp"]!.createClient(createTestLogger());
+    await expect(
+      configuredWrapped.getCatalogCacheKey!({ scope: "global", force: false }),
+    ).resolves.toBe("cache-key");
+    expect(seenOptions[1]).toEqual({
+      scope: "global",
+      force: false,
+      providerOptions: { probeModelThinking: true, supportsMcpServers: false },
+    });
+
+    await expect(
+      configuredWrapped.getCatalogCacheKey!({
+        scope: "global",
+        force: false,
+        providerOptions: { probeModelThinking: false },
+      }),
+    ).resolves.toBe("cache-key");
+    expect(seenOptions[2]).toEqual({
+      scope: "global",
+      force: false,
+      providerOptions: { probeModelThinking: false, supportsMcpServers: false },
+    });
+  });
 });

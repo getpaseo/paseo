@@ -100,12 +100,12 @@ describe("KimiACPAgentClient per-model thinking options", () => {
     expect(setSessionConfigOption).toHaveBeenNthCalledWith(1, {
       sessionId: "session-1",
       configId: "model",
-      value: "kimi-for-coding",
+      value: "kimi-k3",
     });
     expect(setSessionConfigOption).toHaveBeenNthCalledWith(2, {
       sessionId: "session-1",
       configId: "model",
-      value: "kimi-k3",
+      value: "kimi-for-coding",
     });
 
     const kimiForCoding = catalog.models.find((model) => model.id === "kimi-for-coding");
