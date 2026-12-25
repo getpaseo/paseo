@@ -1,5 +1,5 @@
 import { pluginOverviewUrl } from "@getpaseo/protocol/plugin-overview";
-import { classifyAssistantFileLink } from "@/assistant-file-links";
+import { classifyAssistantFileLink } from "@/assistant-file-links/parse";
 import { ASSISTANT_FILE_EXTENSIONS } from "@/assistant-file-links/extensions";
 import { LRUCache } from "@/utils/lru-cache";
 import {
@@ -11,10 +11,10 @@ import {
 import { adaptMarkdownMath, isOffsetInRanges } from "./math";
 import { gfmTable } from "micromark-extension-gfm-table";
 import { gfmTableFromMarkdown } from "mdast-util-gfm-table";
-import type { AssistantFileLinkSource } from "@/assistant-file-links";
+import type { AssistantFileLinkSource } from "@/assistant-file-links/resolver";
 import { decodeString } from "micromark-util-decode-string";
 import { fromMarkdown } from "mdast-util-from-markdown";
-import type { Link, Nodes, Paragraph, PhrasingContent, Root } from "mdast";
+import type { Link, LinkReference, Nodes, Paragraph, PhrasingContent, Root } from "mdast";
 
 // CJK, fullwidth and typographic punctuation (、。，：（）【】「」“”…) ends bare URLs and prose
 // paths; CJK letters do not.
@@ -329,7 +329,7 @@ function adaptMarkdownSource(
         collectInlineCodePaths(source, workspaceRoot, options.commandNames),
         options.forgeReferencePattern,
       );
-  const edits: SourceEdit[] = [];
+  const edits: MarkdownSourceEdit[] = [];
   if (
     !source.includes("![") &&
     !source.includes("||") &&
@@ -343,6 +343,27 @@ function adaptMarkdownSource(
     !(httpsOnly && /\]|&|<[a-z]+:/i.test(source))
   ) {
     return { images, ...metadata, render: () => source };
+  }
+
+  let mathCursor = 0;
+  function isInMath(offset: number): boolean {
+    if (mathRanges.length === 0) return false;
+    if (mathCursor < mathRanges.length) {
+      const range = mathRanges[mathCursor];
+      if (offset >= range.start) {
+        if (offset < range.end) return true;
+        while (mathCursor < mathRanges.length && offset >= mathRanges[mathCursor].end) {
+          mathCursor++;
+        }
+        return mathCursor < mathRanges.length && offset >= mathRanges[mathCursor].start;
+      }
+      if (mathCursor === 0 || offset >= mathRanges[mathCursor - 1].end) {
+        return false;
+      }
+    } else if (offset >= mathRanges[mathRanges.length - 1].end) {
+      return false;
+    }
+    return isOffsetInRanges(offset, mathRanges);
   }
 
   const definitions = new Map<string, { url: string; title?: string | null }>();
@@ -445,7 +466,7 @@ function adaptMarkdownSource(
     // delimiters. Spaces keep empty GFM cells empty without producing spoilers.
     const row = source.slice(start, end);
     for (const match of row.matchAll(/(?<!\\)\|(?=\|)/g)) {
-      if (isOffsetInRanges(start + match.index, mathRanges)) continue;
+      if (isInMath(start + match.index)) continue;
       edits.push({ start: start + match.index + 1, end: start + match.index + 1, text: " " });
     }
   }
@@ -454,7 +475,7 @@ function adaptMarkdownSource(
     const text = slice.replace(
       ENTITY_RUN_OR_SPOILER,
       (match, entities: string | undefined, offset: number) => {
-        if (isOffsetInRanges(start + offset, mathRanges)) return match;
+        if (isInMath(start + offset)) return match;
         if (entities) {
           const decoded = escapeMarkdownText(decodeString(entities));
           return inTableCell ? decoded.replace(/\r\n?|\n/g, CELL_LINE_BREAK) : decoded;
@@ -464,28 +485,38 @@ function adaptMarkdownSource(
     );
     if (text !== slice) edits.push({ start, end, text });
   }
+  function adaptLinkNode(node: Link | LinkReference, start: number, end: number) {
+    if (isInMath(start)) return;
+    if (httpsOnly) {
+      dropUnsafeDestination(node, start, end);
+      return;
+    }
+    if (node.type === "link") {
+      const title = workspaceHoverTitle(node, source.slice(start, end), workspaceRoot);
+      if (title !== null) {
+        edits.push({ start: end - 1, end: end - 1, text: ` ${JSON.stringify(title)}` });
+      }
+    }
+  }
   function visit(node: Nodes, previous?: Nodes, inTableCell = false) {
     const position = node.position;
     if (position?.start.offset !== undefined && position.end.offset !== undefined) {
       const start = position.start.offset;
       const end = position.end.offset;
-      if (node.type === "paragraph") splitStandaloneImages(node, start, end);
-      if (node.type === "table") adaptTableHeaderGap(start, previous, position.start.line);
-      if (!isOffsetInRanges(start, mathRanges)) {
-        if (httpsOnly) {
-          dropUnsafeDestination(node, start, end);
-        } else if (node.type === "link") {
-          const title = workspaceHoverTitle(node, source.slice(start, end), workspaceRoot);
-          if (title !== null)
-            edits.push({ start: end - 1, end: end - 1, text: ` ${JSON.stringify(title)}` });
-        }
-      }
-      if (node.type === "tableRow") adaptTableRow(start, end);
-      if (node.type === "image" || node.type === "imageReference") {
-        if (!isOffsetInRanges(start, mathRanges)) collectImage(node, start, end);
+      if (node.type === "paragraph") {
+        splitStandaloneImages(node, start, end);
+      } else if (node.type === "table") {
+        adaptTableHeaderGap(start, previous, position.start.line);
+      } else if (node.type === "tableRow") {
+        adaptTableRow(start, end);
+      } else if (node.type === "image" || node.type === "imageReference") {
+        if (!isInMath(start)) collectImage(node, start, end);
         return;
+      } else if (node.type === "text") {
+        adaptTextNode(start, end, inTableCell);
+      } else if (node.type === "link" || node.type === "linkReference") {
+        adaptLinkNode(node, start, end);
       }
-      if (node.type === "text") adaptTextNode(start, end, inTableCell);
     }
     if ("children" in node)
       node.children.forEach((child, index) =>
@@ -496,16 +527,10 @@ function adaptMarkdownSource(
   return { images, ...metadata, render: createRender(source, edits, images) };
 }
 
-interface SourceEdit {
-  start: number;
-  end: number;
-  text: string;
-}
-
 // Outside `adaptMarkdownSource` so a cached result does not keep the parsed tree alive.
 function createRender(
   source: string,
-  edits: readonly SourceEdit[],
+  edits: readonly MarkdownSourceEdit[],
   images: readonly MarkdownImage[],
 ) {
   return function render(
@@ -513,13 +538,14 @@ function createRender(
     unavailableImages: ReadonlySet<string> = new Set(),
     pendingImages: ReadonlySet<string> = new Set(),
   ) {
-    const replacements = [...edits];
+    let replacements: MarkdownSourceEdit[] | null = null;
     for (const image of images) {
       const unavailable = unavailableImages.has(image.source);
       const pending = pendingImages.has(image.source);
       if (!unavailable && !pending && /^(https?:|data:|blob:)/i.test(image.source)) continue;
       let url = unavailable ? undefined : urls.get(image.source);
       if (pending && !unavailable) url = PENDING_MARKDOWN_IMAGE;
+      replacements ??= edits.slice();
       replacements.push({
         start: image.start,
         end: image.end,
@@ -528,12 +554,79 @@ function createRender(
           : escapeMarkdownText(image.alt),
       });
     }
+    return applyMarkdownEdits(source, replacements ?? edits);
+  };
+}
+
+export interface MarkdownSourceEdit {
+  start: number;
+  end: number;
+  text: string;
+}
+
+/**
+ * Apply source edits in O(L + E) when already sorted or O(L + E log E) when unsorted,
+ * falling back to exact descending application only if edits overlap or share a start offset.
+ */
+export function applyMarkdownEdits(source: string, edits: readonly MarkdownSourceEdit[]): string {
+  const count = edits.length;
+  if (count === 0) return source;
+  if (count === 1) {
+    const edit = edits[0];
+    return source.slice(0, edit.start) + edit.text + source.slice(edit.end);
+  }
+
+  let ordered: readonly MarkdownSourceEdit[] = edits;
+  let sorted = true;
+  let hasOverlap = false;
+  for (let i = 1; i < count; i++) {
+    const prev = edits[i - 1];
+    const curr = edits[i];
+    if (curr.start < prev.start) {
+      sorted = false;
+      break;
+    }
+    if (curr.start < prev.end || curr.start === prev.start) {
+      hasOverlap = true;
+    }
+  }
+
+  if (!sorted) {
+    const copy = edits.slice();
+    copy.sort((a, b) => a.start - b.start);
+    ordered = copy;
+    hasOverlap = false;
+    for (let i = 1; i < count; i++) {
+      const prev = copy[i - 1];
+      const curr = copy[i];
+      if (curr.start < prev.end || curr.start === prev.start) {
+        hasOverlap = true;
+        break;
+      }
+    }
+  }
+
+  if (hasOverlap) {
+    const descending = ordered === edits ? edits.slice() : (ordered as MarkdownSourceEdit[]);
+    descending.sort((a, b) => b.start - a.start);
     let result = source;
-    for (const edit of replacements.sort((a, b) => b.start - a.start)) {
+    for (let i = 0; i < count; i++) {
+      const edit = descending[i];
       result = result.slice(0, edit.start) + edit.text + result.slice(edit.end);
     }
     return result;
-  };
+  }
+
+  const parts: string[] = [];
+  let cursor = 0;
+  for (let i = 0; i < count; i++) {
+    const edit = ordered[i];
+    if (edit.start > cursor) parts.push(source.slice(cursor, edit.start));
+    if (edit.text.length > 0) parts.push(edit.text);
+    cursor = edit.end;
+  }
+  if (cursor < source.length) parts.push(source.slice(cursor));
+  return parts.join("");
 }
 
 function escapeMarkdownText(text: string): string {
