@@ -1070,7 +1070,7 @@ async function smokeCliShim({ appPath, env }) {
   assertCleanDaemonStatusOutput(`${result.stdout}\n${result.stderr}`);
 }
 
-async function smokeColdCliDaemonStart({ appPath }) {
+async function smokeColdCliDaemonStart({ appPath, executablePath, launchArgs = [] }) {
   const home = createTempDir("paseo-smoke-cli-daemon-home-");
   const pidPath = path.join(home, "paseo.pid");
   const port = await reserveLocalTcpPort();
@@ -1079,17 +1079,33 @@ async function smokeColdCliDaemonStart({ appPath }) {
   configureIsolatedDaemonHome(home, listen);
 
   try {
-    console.log("Packaged desktop smoke: cold-starting daemon through bundled CLI shim");
-    await runCliShimCommand({
-      appPath,
-      env,
-      args: ["daemon", "start", "--home", home],
-      label: "Bundled CLI shim cold daemon start",
-    });
+    if (executablePath) {
+      const args = [...launchArgs, "daemon", "start"];
+      const launch = getLaunchCommand(executablePath, args);
+      console.log(
+        `Packaged desktop smoke: cold-starting daemon through ${executablePath} ${args.join(" ")}`,
+      );
+      await runShellCommand({
+        script: [launch.command, ...launch.args].map(shellQuote).join(" "),
+        env: { ...env, PASEO_HOME: home, PASEO_ELECTRON_USER_DATA_DIR: home },
+        label: "Desktop executable cold daemon start",
+      });
+    } else {
+      console.log("Packaged desktop smoke: cold-starting daemon through bundled CLI shim");
+      await runCliShimCommand({
+        appPath,
+        env,
+        args: ["daemon", "start", "--home", home],
+        label: "Bundled CLI shim cold daemon start",
+      });
+    }
 
     const pidInfo = JSON.parse(await waitForFile(pidPath, "cold CLI daemon pid file"));
     if (!pidInfo || typeof pidInfo.pid !== "number") {
       throw new Error(`Cold CLI daemon wrote invalid pid file: ${JSON.stringify(pidInfo)}`);
+    }
+    if (executablePath && !launchArgs.includes("--appimage-extract-and-run")) {
+      await smokeCliTerminal({ appPath, env: { ...env, PASEO_HOME: home, PASEO_LISTEN: listen } });
     }
 
     if (process.platform === "darwin") {
@@ -1179,7 +1195,7 @@ async function smokeCliTerminal({ appPath, env }) {
         label: "Bundled CLI shim terminal capture",
       });
       const lines = Array.isArray(capture?.lines) ? capture.lines : [];
-      if (lines.join("\n").includes(marker)) {
+      if (lines.some((line) => line.trim() === marker)) {
         console.log("Packaged desktop smoke: terminal hook command completed");
         return;
       }
@@ -1329,6 +1345,9 @@ async function smokePackagedDesktopApp({
   assertExecutable(executablePath, "Packaged app executable");
   assertLinuxDesktopIdentity(appPath);
   assertDarwinSigningAndLibraryValidation(appPath);
+  if (process.platform === "linux") {
+    await smokeColdCliDaemonStart({ appPath, executablePath, launchArgs });
+  }
   await smokeColdCliDaemonStart({ appPath });
 
   const userData = createTempDir("paseo-smoke-user-data-");
