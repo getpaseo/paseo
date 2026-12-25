@@ -116,6 +116,57 @@ test.each([
   60_000,
 );
 
+test("a heartbeat on an open subagent checks prompt admission again", async () => {
+  const cwd = await mkdtemp(path.join(tmpdir(), "paseo-heartbeat-admission-"));
+  onTestFinished(() => rm(cwd, { recursive: true, force: true }));
+  await writeFile(
+    path.join(cwd, "paseo-plugin.json"),
+    JSON.stringify({ id: "budget", requirements: { paseo: ">=0.8.0" } }),
+  );
+  await writeFile(
+    path.join(cwd, "index.server.ts"),
+    `export default function contribute(server) {
+  const seen = new Set();
+  return server.addHook("agent.prompt.before", async ({ request }) => {
+    if (seen.has(request.agentId)) throw new Error("Budget exhausted");
+    seen.add(request.agentId);
+  });
+}`,
+  );
+
+  const starts: AgentPromptInput[] = [];
+  const daemon = await createTestPaseoDaemon({
+    pluginsEnabled: true,
+    plugins: { budget: { source: "directory", path: cwd, enabled: true, required: true } },
+    agentClients: createTestAgentClients({ onStartTurn: (prompt) => starts.push(prompt) }),
+  });
+  const client = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws` });
+  try {
+    await client.connect();
+    const parent = await client.createAgent({ provider: "codex", cwd });
+    const child = await client.createAgent({ provider: "codex", cwd, callerAgentId: parent.id });
+    await client.sendMessage(child.id, "First prompt");
+    expect((await client.waitForFinish(child.id, 10_000)).status).toBe("idle");
+
+    const { schedule } = await client.scheduleCreate({
+      prompt: "Follow up",
+      target: { type: "agent", agentId: child.id },
+      cadence: { type: "every", everyMs: 1_800_000 },
+      runOnCreate: false,
+    });
+    if (!schedule) throw new Error("Expected a heartbeat");
+    const result = await client.scheduleRunOnce({ id: schedule.id });
+    expect(result.schedule?.runs[0]).toMatchObject({
+      status: "failed",
+      error: expect.stringContaining("Budget exhausted"),
+    });
+    expect(starts).toEqual(["First prompt"]);
+  } finally {
+    await client.close();
+    await daemon.close();
+  }
+}, 60_000);
+
 test("a plugin transforms workspace creation once across receipt replays and observes its committed lifecycle", async () => {
   const directory = await mkdtemp(path.join(tmpdir(), "paseo-lifecycle-"));
   const daemon = await createTestPaseoDaemon({ daemonVersion: "0.8.0" });
