@@ -1,3 +1,4 @@
+import { isRecord } from "./record.js";
 import type { AgentMetric } from "../../agent-sdk-types.js";
 import {
   type MeasuredStep,
@@ -9,10 +10,6 @@ import type { PiAgentMessage, PiSessionStats } from "./rpc-types.js";
 
 // Fields Pi records on a message that only metrics read. Each one falls back on its
 // own: a value of an unexpected shape should cost that metric, not the message.
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
 function nonnegativeCount(value: unknown): number | undefined {
   return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : undefined;
 }

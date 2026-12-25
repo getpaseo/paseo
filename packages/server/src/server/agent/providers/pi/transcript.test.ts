@@ -244,35 +244,35 @@ describe("readPiTranscript", () => {
       "record missing type",
       toJsonl([
         { type: "session", version: 3 },
-        { id: "u1", parentId: null },
+        { message: { role: "user", content: "valid" }, id: "u1", parentId: null },
       ]),
     ],
     [
       "record with non-string id",
       toJsonl([
         { type: "session", version: 3 },
-        { type: "message", id: 123, parentId: null },
+        { message: { role: "user", content: "valid" }, type: "message", id: 123, parentId: null },
       ]),
     ],
     [
       "record with non-string parentId",
       toJsonl([
         { type: "session", version: 3 },
-        { type: "message", id: "u1", parentId: 123 },
+        { message: { role: "user", content: "valid" }, type: "message", id: "u1", parentId: 123 },
       ]),
     ],
     [
       "tree entry missing id",
       toJsonl([
         { type: "session", version: 3 },
-        { type: "message", parentId: null },
+        { message: { role: "user", content: "valid" }, type: "message", parentId: null },
       ]),
     ],
     [
       "tree entry empty id",
       toJsonl([
         { type: "session", version: 3 },
-        { type: "message", id: "", parentId: null },
+        { message: { role: "user", content: "valid" }, type: "message", id: "", parentId: null },
       ]),
     ],
     [
@@ -287,7 +287,7 @@ describe("readPiTranscript", () => {
       "missing parentId on regular entry",
       toJsonl([
         { type: "session", version: 3 },
-        { type: "message", id: "u1" },
+        { message: { role: "user", content: "valid" }, type: "message", id: "u1" },
       ]),
     ],
     [
@@ -366,4 +366,17 @@ describe("readPiTranscript", () => {
     ]);
     expect(() => readPiTranscript(contents)).toThrow();
   });
+});
+
+test.each(["timestamp", "exitCode"])("rejects overflowing bash %s", (key) => {
+  const data = toJsonl([
+    { type: "session", version: 3 },
+    {
+      type: "message",
+      id: "m",
+      parentId: null,
+      message: { role: "bashExecution", command: "ls", timestamp: 1, [key]: "overflow" },
+    },
+  ]).replace('"overflow"', "1e400");
+  expect(() => readPiTranscript(data)).toThrow();
 });

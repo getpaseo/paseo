@@ -1,3 +1,4 @@
+import { isRecord } from "./record.js";
 import { getUserMessageText, type PiCapturedUserMessageEntry } from "./history-mapper.js";
 import type { PiAgentMessage } from "./rpc-types.js";
 
@@ -19,12 +20,8 @@ interface PiTreeRecord extends PiRecord {
   parentId: string | null;
 }
 
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
 function parseRecord(raw: unknown): PiRecord {
-  if (!isPlainObject(raw)) throw new Error("Invalid Pi transcript record");
+  if (!isRecord(raw)) throw new Error("Invalid Pi transcript record");
   if (typeof raw.type !== "string") throw new Error("Invalid Pi transcript record");
   if (raw.id !== undefined && typeof raw.id !== "string") {
     throw new Error("Invalid Pi transcript record");
@@ -36,7 +33,7 @@ function parseRecord(raw: unknown): PiRecord {
 }
 
 function isTextBlock(value: unknown): boolean {
-  return isPlainObject(value) && value.type === "text" && typeof value.text === "string";
+  return isRecord(value) && value.type === "text" && typeof value.text === "string";
 }
 
 function isUserContent(value: unknown): boolean {
@@ -44,7 +41,7 @@ function isUserContent(value: unknown): boolean {
   if (!Array.isArray(value)) return false;
   for (let i = 0; i < value.length; i++) {
     const block = value[i];
-    if (!isPlainObject(block)) return false;
+    if (!isRecord(block)) return false;
     const type = block.type;
     if (type === "text") {
       if (typeof block.text !== "string") return false;
@@ -61,7 +58,7 @@ function isAssistantContent(value: unknown): boolean {
   if (!Array.isArray(value)) return false;
   for (let i = 0; i < value.length; i++) {
     const block = value[i];
-    if (!isPlainObject(block)) return false;
+    if (!isRecord(block)) return false;
     const type = block.type;
     if (type === "text") {
       if (typeof block.text !== "string") return false;
@@ -103,9 +100,9 @@ function isBashExecutionMessage(raw: Record<string, unknown>): boolean {
   return (
     typeof raw.command === "string" &&
     (raw.output === undefined || typeof raw.output === "string") &&
-    (raw.exitCode === undefined || raw.exitCode === null || typeof raw.exitCode === "number") &&
+    (raw.exitCode === undefined || raw.exitCode === null || Number.isFinite(raw.exitCode)) &&
     (raw.cancelled === undefined || typeof raw.cancelled === "boolean") &&
-    typeof raw.timestamp === "number"
+    Number.isFinite(raw.timestamp)
   );
 }
 
@@ -119,7 +116,7 @@ function isSystemContent(content: unknown): boolean {
 }
 
 function parseMessage(raw: unknown): PiAgentMessage | null {
-  if (!isPlainObject(raw)) throw new Error("Invalid Pi transcript message");
+  if (!isRecord(raw)) throw new Error("Invalid Pi transcript message");
   switch (raw.role) {
     case "user":
       if (!isUserContent(raw.content)) throw new Error("Invalid Pi transcript user message");
@@ -175,19 +172,9 @@ function appendMessageEntry(entry: PiRecord, result: PiTranscript): void {
   }
 }
 
-function readLegacyTranscript(contents: string, startPos: number): PiTranscript {
+function readLegacyTranscript(records: Iterable<PiRecord>): PiTranscript {
   const result: PiTranscript = { messages: [], userEntries: [] };
-  const len = contents.length;
-  let pos = startPos;
-  while (pos < len) {
-    let nl = contents.indexOf("\n", pos);
-    if (nl === -1) nl = len;
-    const start = pos;
-    pos = nl + 1;
-    if (start === nl) continue;
-    const line = contents.slice(start, nl);
-    if (contents.charCodeAt(start) !== 123 && line.trim().length === 0) continue;
-    const row = parseRecord(JSON.parse(line));
+  for (const row of records) {
     if (row.type === "message" || row.type === "custom_message") {
       appendMessageEntry(row, result);
     }
@@ -215,22 +202,11 @@ function collectActiveBranch(
   return branch;
 }
 
-function readTreeTranscript(contents: string, startPos: number): PiTranscript {
+function readTreeTranscript(records: Iterable<PiRecord>): PiTranscript {
   const byId = new Map<string, PiTreeRecord | null>();
   let tip: PiTreeRecord | undefined;
   let prevWasIdlessTitle = false;
-  const len = contents.length;
-  let pos = startPos;
-
-  while (pos < len) {
-    let nl = contents.indexOf("\n", pos);
-    if (nl === -1) nl = len;
-    const start = pos;
-    pos = nl + 1;
-    if (start === nl) continue;
-    const line = contents.slice(start, nl);
-    if (contents.charCodeAt(start) !== 123 && line.trim().length === 0) continue;
-    const row = parseRecord(JSON.parse(line));
+  for (const row of records) {
     const id = row.id;
     // An automatic title without an ID has no position in the message tree.
     if (!id && row.type === "session_info") {
@@ -260,12 +236,10 @@ function readTreeTranscript(contents: string, startPos: number): PiTranscript {
   return result;
 }
 
-/** Select the persisted active ancestry, retaining structural links across compaction. */
-export function readPiTranscript(contents: string): PiTranscript {
+function* readRecords(contents: string): Generator<PiRecord, void> {
   const len = contents.length;
   let pos = 0;
 
-  let header: PiRecord | undefined;
   while (pos < len) {
     let nl = contents.indexOf("\n", pos);
     if (nl === -1) nl = len;
@@ -274,15 +248,15 @@ export function readPiTranscript(contents: string): PiTranscript {
     if (start === nl) continue;
     const line = contents.slice(start, nl);
     if (contents.charCodeAt(start) !== 123 && line.trim().length === 0) continue;
-    header = parseRecord(JSON.parse(line));
-    break;
+    yield parseRecord(JSON.parse(line));
   }
-
+}
+export function readPiTranscript(contents: string): PiTranscript {
+  const records = readRecords(contents);
+  const header = records.next().value;
   if (header?.type !== "session") {
     throw new Error("Pi transcript is missing its session header");
   }
 
-  return header.version === 1
-    ? readLegacyTranscript(contents, pos)
-    : readTreeTranscript(contents, pos);
+  return header.version === 1 ? readLegacyTranscript(records) : readTreeTranscript(records);
 }

@@ -1,3 +1,4 @@
+import { isRecord } from "./record.js";
 import { createReadStream, createWriteStream, type Dirent } from "node:fs";
 import { open, readdir, readFile, stat, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
@@ -256,7 +257,7 @@ async function readExplicitSessionName(filePath: string): Promise<string | null>
   let title: string | null = null;
   try {
     for await (const line of file.readLines()) {
-      if (!line.includes("session_info")) continue;
+      if (!line.includes("session_info") && !line.includes("\\u")) continue;
       const entry = parseJsonRecord(line);
       title = explicitSessionName(entry) ?? title;
     }
@@ -397,57 +398,72 @@ async function readPiSessionDescriptor({
   reader,
   matchesCwd,
 }: PiSessionDescriptorReadOptions): Promise<PiSessionDescriptor | null> {
-  if (reader) {
-    return readPiSessionDescriptorWithReader(filePath, reader, matchesCwd);
+  if (reader)
+    return scanSession(
+      {
+        readHead: async (size) => Buffer.from((await reader.readHead(filePath, size)) ?? ""),
+        readTail: async () => Buffer.from(await reader.readTail(filePath).catch(() => "")),
+        mtime: () => readFileMtime(filePath),
+      },
+      matchesCwd,
+    );
+  const handle = await open(filePath, "r").catch(() => null);
+  if (!handle) return null;
+  const head = acquireBuffer(headBufferPool, HEAD_BYTES);
+  let tail: Buffer | null = null;
+  try {
+    return await scanSession(
+      {
+        async readHead(size) {
+          const buffer = size === HEAD_BYTES ? head : Buffer.allocUnsafe(size);
+          const { bytesRead } = await handle.read(buffer, 0, size, 0);
+          return buffer.subarray(0, bytesRead);
+        },
+        async readTail() {
+          const stats = await handle.stat().catch(() => null);
+          if (!stats) return EMPTY_BUFFER;
+          tail = acquireBuffer(tailBufferPool, TAIL_BYTES);
+          return readTailSliceFromHandle(handle, stats.size, tail);
+        },
+        mtime: async () => (await handle.stat().catch(() => null))?.mtime ?? null,
+      },
+      matchesCwd,
+    );
+  } finally {
+    releaseBuffer(headBufferPool, head);
+    if (tail) releaseBuffer(tailBufferPool, tail);
+    await handle.close().catch(() => undefined);
   }
-  return readPiSessionDescriptorFromFile(filePath, matchesCwd);
 }
 
-async function readPiSessionDescriptorWithReader(
-  filePath: string,
-  reader: PiSessionFileReader,
-  matchesCwd?: ((cwd: string) => boolean) | null,
+async function scanSession(
+  reader: {
+    readHead(size: number): Promise<Buffer>;
+    readTail(): Promise<Buffer>;
+    mtime(): Promise<Date | null>;
+  },
+  matchesCwd: PiSessionDescriptorReadOptions["matchesCwd"],
 ): Promise<PiSessionDescriptor | null> {
-  const headChunk = await reader.readHead(filePath, HEAD_BYTES);
-  if (!headChunk) return null;
-  const headBuf = Buffer.from(headChunk, "utf8");
-  const header = parseSessionHeaderFromFirstLine(headBuf);
-  if (!header) return null;
-  // Workspace misses need only the header, even when the match is an older file.
-  if (matchesCwd && !matchesCwd(header.cwd)) return null;
-
-  const tail = await reader.readTail(filePath).catch(() => "");
-  const tailInfo = parseSessionTailFromBuffer(tail ? Buffer.from(tail, "utf8") : EMPTY_BUFFER);
-  const headInfo =
-    tailInfo.title && tailInfo.model && tailInfo.thinkingOptionId
-      ? {
-          title: null,
-          firstUserMessage: parseFirstUserMessageFromBuffer(headBuf),
-          model: null,
-          thinkingOptionId: null,
-        }
-      : parseSessionHeadFromBuffer(headBuf);
-  // Pi can store the entire system prompt before the first user message.
-  // Widen the preview only for matching sessions that filled the initial window.
+  const head = await reader.readHead(HEAD_BYTES);
+  const header = parseSessionHeaderFromFirstLine(head);
+  if (!header || (matchesCwd && !matchesCwd(header.cwd))) return null;
+  const complete = head.length < HEAD_BYTES;
+  const tailInfo = parseSessionTailFromBuffer(complete ? head : await reader.readTail());
+  const headInfo = parseSessionHeadFromBuffer(head);
   let preview = headInfo;
-  if (!headInfo.firstUserMessage && headBuf.length >= HEAD_BYTES) {
-    const extended = await reader.readHead(filePath, PREVIEW_SCAN_BYTES);
-    if (extended) preview = parseSessionHeadFromBuffer(Buffer.from(extended, "utf8"));
+  if (!headInfo.firstUserMessage && !complete) {
+    const extended = await reader.readHead(PREVIEW_SCAN_BYTES);
+    if (extended.length) preview = parseSessionHeadFromBuffer(extended);
   }
-  const title = tailInfo.title ?? preview.title ?? preview.firstUserMessage;
-  const model = tailInfo.model ?? headInfo.model;
-  const thinkingOptionId = tailInfo.thinkingOptionId ?? headInfo.thinkingOptionId;
-  const lastActivityAt =
-    tailInfo.lastActivityAt ?? (await readFileMtime(filePath)) ?? header.createdAt ?? new Date(0);
-
   return {
     cwd: header.cwd,
-    title,
+    title: tailInfo.title ?? preview.title ?? preview.firstUserMessage,
     firstUserMessage: preview.firstUserMessage,
     lastUserMessage: tailInfo.lastUserMessage,
-    lastActivityAt,
-    model,
-    thinkingOptionId,
+    lastActivityAt:
+      tailInfo.lastActivityAt ?? (await reader.mtime()) ?? header.createdAt ?? new Date(0),
+    model: tailInfo.model ?? headInfo.model,
+    thinkingOptionId: tailInfo.thinkingOptionId ?? headInfo.thinkingOptionId,
   };
 }
 
@@ -465,32 +481,6 @@ function extractJsonObjectLine(buf: Buffer, rawStart: number, rawEnd: number): B
   return buf.subarray(start, end);
 }
 
-function resolvePiHeadInfo(
-  headSlice: Buffer,
-  tailInfo: PiSessionTail,
-  wholeFileInHead: boolean,
-): PiSessionHead {
-  if (wholeFileInHead) {
-    return {
-      title: null,
-      firstUserMessage: tailInfo.lastUserMessage
-        ? parseFirstUserMessageFromBuffer(headSlice)
-        : null,
-      model: null,
-      thinkingOptionId: null,
-    };
-  }
-  if (tailInfo.title && tailInfo.model && tailInfo.thinkingOptionId) {
-    return {
-      title: null,
-      firstUserMessage: parseFirstUserMessageFromBuffer(headSlice),
-      model: null,
-      thinkingOptionId: null,
-    };
-  }
-  return parseSessionHeadFromBuffer(headSlice);
-}
-
 async function readTailSliceFromHandle(
   handle: Awaited<ReturnType<typeof open>>,
   fileSize: number,
@@ -504,125 +494,11 @@ async function readTailSliceFromHandle(
     : EMPTY_BUFFER;
 }
 
-async function resolveLastActivityAt(
-  tailLastActivityAt: Date | null,
-  fileStats: Awaited<ReturnType<Awaited<ReturnType<typeof open>>["stat"]>> | null,
-  handle: Awaited<ReturnType<typeof open>>,
-  createdAt: Date | null,
-): Promise<Date> {
-  if (tailLastActivityAt) return tailLastActivityAt;
-  const stats = fileStats ?? (await handle.stat().catch(() => null));
-  return stats?.mtime ?? createdAt ?? new Date(0);
-}
-
-async function readPiSessionDescriptorFromFile(
-  filePath: string,
-  matchesCwd?: ((cwd: string) => boolean) | null,
-): Promise<PiSessionDescriptor | null> {
-  const handle = await open(filePath, "r").catch(() => null);
-  if (!handle) return null;
-
-  const headBuf = acquireBuffer(headBufferPool, HEAD_BYTES);
-  let tailBuf: Buffer | null = null;
-  try {
-    const headRead = await handle.read(headBuf, 0, HEAD_BYTES, 0);
-    if (headRead.bytesRead <= 0) return null;
-    const headSlice = headBuf.subarray(0, headRead.bytesRead);
-
-    const header = parseSessionHeaderFromFirstLine(headSlice);
-    if (!header) return null;
-    // Workspace misses need only the header, even when the match is an older file.
-    if (matchesCwd && !matchesCwd(header.cwd)) return null;
-
-    let fileStats: Awaited<ReturnType<typeof handle.stat>> | null = null;
-    let wholeFileInHead = headRead.bytesRead < HEAD_BYTES;
-    let tailSlice = headSlice;
-
-    if (!wholeFileInHead) {
-      fileStats = await handle.stat().catch(() => null);
-      if (fileStats && fileStats.size <= HEAD_BYTES && headRead.bytesRead === fileStats.size) {
-        wholeFileInHead = true;
-      } else if (fileStats) {
-        tailBuf = acquireBuffer(tailBufferPool, TAIL_BYTES);
-        tailSlice = await readTailSliceFromHandle(handle, fileStats.size, tailBuf);
-      } else {
-        tailSlice = EMPTY_BUFFER;
-      }
-    }
-
-    const tailInfo = parseSessionTailFromBuffer(tailSlice);
-    const headInfo = resolvePiHeadInfo(headSlice, tailInfo, wholeFileInHead);
-    // Pi can store the entire system prompt before the first user message.
-    // Widen the preview only for matching sessions that filled the initial window.
-    let preview = headInfo;
-    if (!headInfo.firstUserMessage && headSlice.length >= HEAD_BYTES) {
-      const extendedBuf = Buffer.allocUnsafe(PREVIEW_SCAN_BYTES);
-      const extendedRead = await handle.read(extendedBuf, 0, PREVIEW_SCAN_BYTES, 0);
-      if (extendedRead.bytesRead > 0) {
-        preview = parseSessionHeadFromBuffer(extendedBuf.subarray(0, extendedRead.bytesRead));
-      }
-    }
-    const lastActivityAt = await resolveLastActivityAt(
-      tailInfo.lastActivityAt,
-      fileStats,
-      handle,
-      header.createdAt,
-    );
-
-    return {
-      cwd: header.cwd,
-      title: tailInfo.title ?? preview.title ?? preview.firstUserMessage,
-      firstUserMessage: preview.firstUserMessage,
-      lastUserMessage: tailInfo.lastUserMessage,
-      lastActivityAt,
-      model: tailInfo.model ?? headInfo.model,
-      thinkingOptionId: tailInfo.thinkingOptionId ?? headInfo.thinkingOptionId,
-    };
-  } finally {
-    releaseBuffer(headBufferPool, headBuf);
-    if (tailBuf) {
-      releaseBuffer(tailBufferPool, tailBuf);
-    }
-    await handle.close().catch(() => undefined);
-  }
-}
-
 function parseSessionHeaderFromFirstLine(head: Buffer): PiSessionHeader | null {
   const nl = head.indexOf(0x0a);
   const lineBuf = extractJsonObjectLine(head, 0, nl === -1 ? head.length : nl);
   if (!lineBuf) return null;
   return parseSessionHeader(lineBuf.toString("utf8").trim());
-}
-
-function parseFirstUserMessageFromBuffer(head: Buffer): string | null {
-  let lineStart = 0;
-  const len = head.length;
-  while (lineStart < len) {
-    const nl = head.indexOf(0x0a, lineStart);
-    const end = nl === -1 ? len : nl;
-    const lineBuf = extractJsonObjectLine(head, lineStart, end);
-    lineStart = nl === -1 ? len : nl + 1;
-    if (!lineBuf) continue;
-    if (
-      !lineBuf.includes(UNICODE_ESCAPE) &&
-      (!lineBuf.includes(NEEDLE_VAL_USER) ||
-        !hasJsonStringField(lineBuf, NEEDLE_KEY_ROLE, NEEDLE_VAL_USER))
-    ) {
-      continue;
-    }
-
-    const entry = parseJsonRecord(lineBuf.toString("utf8").trim());
-    if (
-      entry &&
-      entry.type === "message" &&
-      isRecord(entry.message) &&
-      entry.message.role === "user"
-    ) {
-      const text = extractMessageText(entry.message.content);
-      if (text) return text;
-    }
-  }
-  return null;
 }
 
 function mightMatchHeadLine(lineBuf: Buffer, needFirstUserMessage: boolean): boolean {
@@ -834,10 +710,6 @@ function parseJsonRecord(line: string): Record<string, unknown> | null {
   } catch {
     return null;
   }
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 function explicitSessionName(entry: Record<string, unknown> | null): string | null {

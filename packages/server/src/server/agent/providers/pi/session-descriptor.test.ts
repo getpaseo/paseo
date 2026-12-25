@@ -341,6 +341,7 @@ test("cwd filtering does not read unrelated session tails", async () => {
         file,
         [
           JSON.stringify({ type: "session", id: path.basename(file), cwd: sessionCwd }),
+          JSON.stringify({ type: "custom", data: "x".repeat(65536) }),
           JSON.stringify({
             type: "message",
             timestamp: "2026-06-09T00:00:01Z",
@@ -353,8 +354,8 @@ test("cwd filtering does not read unrelated session tails", async () => {
     await utimes(requested, new Date("2026-06-09"), new Date("2026-06-09"));
     const tailReads: string[] = [];
     const reader = {
-      readHead: async (file: string) =>
-        (await readFile(file)).subarray(0, 64 * 1024).toString("utf8"),
+      readHead: async (file: string, size: number) =>
+        (await readFile(file)).subarray(0, size).toString("utf8"),
       readTail: async (file: string) => {
         tailReads.push(file);
         return (await readFile(file)).subarray(-256 * 1024).toString("utf8");
@@ -677,8 +678,8 @@ test("Pi descriptor scanner handles small files, large files with giant toolResu
 
   // Compare default single-FD buffered path against custom-reader path
   const customReader = {
-    readHead: async (file: string) =>
-      (await readFile(file)).subarray(0, 64 * 1024).toString("utf8"),
+    readHead: async (file: string, size: number) =>
+      (await readFile(file)).subarray(0, size).toString("utf8"),
     readTail: async (file: string) => (await readFile(file)).subarray(-256 * 1024).toString("utf8"),
   };
 
@@ -786,4 +787,5 @@ test("Pi import decodes an escaped session_info type without a timestamp", async
 
   const [session] = await listPiImportableSessions({ sessionDir: path.join(root, "sessions") });
   expect(session?.title).toBe("Saved title");
+  expect(await readPiImportSessionConfig(file)).toEqual({ title: "Saved title" });
 });

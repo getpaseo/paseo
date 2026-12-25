@@ -1,3 +1,4 @@
+import { isRecord } from "./record.js";
 import type { McpToolIdentity, ToolCallDetail } from "../../agent-sdk-types.js";
 import type { ProviderImageOutput } from "../provider-image-output.js";
 
@@ -137,10 +138,6 @@ interface ToolCallOutputSummary {
   exitCode?: number | null;
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
 function isFiniteNumber(value: unknown): value is number {
   return typeof value === "number" && Number.isFinite(value);
 }
@@ -154,62 +151,39 @@ function hasExtraTextBlockKeys(block: Record<string, unknown>): boolean {
   return false;
 }
 
-function copyOptionalString<T extends object>(
+function copyOptional<T, K extends keyof T & string>(
   raw: Record<string, unknown>,
   out: T,
-  key: keyof T & string,
+  key: K,
+  valid: (value: unknown) => value is T[K],
 ): boolean {
   const value = raw[key];
-  if (value !== undefined && value !== null) {
-    if (typeof value !== "string") return false;
-    (out as Record<string, unknown>)[key] = value;
-  } else if (value === undefined && key in raw) {
-    (out as Record<string, unknown>)[key] = undefined;
-  }
+  if (value === null || !(key in raw)) return true;
+  if (!valid(value)) return false;
+  out[key] = value;
   return true;
 }
-
-function copyOptionalNumber<T extends object>(
-  raw: Record<string, unknown>,
-  out: T,
-  key: keyof T & string,
-): boolean {
-  const value = raw[key];
-  if (value !== undefined && value !== null) {
-    if (!isFiniteNumber(value)) return false;
-    (out as Record<string, unknown>)[key] = value;
-  } else if (value === undefined && key in raw) {
-    (out as Record<string, unknown>)[key] = undefined;
-  }
-  return true;
+function optionalNumber(value: unknown): value is number | undefined {
+  return value === undefined || isFiniteNumber(value);
 }
-
-function copyOptionalBoolean<T extends object>(
-  raw: Record<string, unknown>,
-  out: T,
-  key: keyof T & string,
-): boolean {
-  const value = raw[key];
-  if (value !== undefined && value !== null) {
-    if (typeof value !== "boolean") return false;
-    (out as Record<string, unknown>)[key] = value;
-  } else if (value === undefined && key in raw) {
-    (out as Record<string, unknown>)[key] = undefined;
-  }
-  return true;
+function optionalString(value: unknown): value is string | undefined {
+  return value === undefined || typeof value === "string";
+}
+function optionalBoolean(value: unknown): value is boolean | undefined {
+  return value === undefined || typeof value === "boolean";
 }
 
 function parseBashToolArgs(rawArgs: unknown): BashToolInput | null {
   if (!isRecord(rawArgs) || typeof rawArgs.command !== "string") return null;
   const out: BashToolInput = { command: rawArgs.command };
-  return copyOptionalNumber(rawArgs, out, "timeout") ? out : null;
+  return copyOptional(rawArgs, out, "timeout", optionalNumber) ? out : null;
 }
 
 function parseReadToolArgs(rawArgs: unknown): ReadToolInput | null {
   if (!isRecord(rawArgs) || typeof rawArgs.path !== "string") return null;
   const out: ReadToolInput = { path: rawArgs.path };
-  if (!copyOptionalNumber(rawArgs, out, "offset")) return null;
-  if (!copyOptionalNumber(rawArgs, out, "limit")) return null;
+  if (!copyOptional(rawArgs, out, "offset", optionalNumber)) return null;
+  if (!copyOptional(rawArgs, out, "limit", optionalNumber)) return null;
   return out;
 }
 
@@ -224,28 +198,28 @@ function parseWriteToolArgs(rawArgs: unknown): WriteToolInput | null {
 function parseFindToolArgs(rawArgs: unknown): FindToolInput | null {
   if (!isRecord(rawArgs) || typeof rawArgs.pattern !== "string") return null;
   const out: FindToolInput = { pattern: rawArgs.pattern };
-  if (!copyOptionalString(rawArgs, out, "path")) return null;
-  if (!copyOptionalNumber(rawArgs, out, "limit")) return null;
+  if (!copyOptional(rawArgs, out, "path", optionalString)) return null;
+  if (!copyOptional(rawArgs, out, "limit", optionalNumber)) return null;
   return out;
 }
 
 function parseGrepToolArgs(rawArgs: unknown): GrepToolInput | null {
   if (!isRecord(rawArgs) || typeof rawArgs.pattern !== "string") return null;
   const out: GrepToolInput = { pattern: rawArgs.pattern };
-  if (!copyOptionalString(rawArgs, out, "path")) return null;
-  if (!copyOptionalString(rawArgs, out, "glob")) return null;
-  if (!copyOptionalBoolean(rawArgs, out, "ignoreCase")) return null;
-  if (!copyOptionalBoolean(rawArgs, out, "literal")) return null;
-  if (!copyOptionalNumber(rawArgs, out, "context")) return null;
-  if (!copyOptionalNumber(rawArgs, out, "limit")) return null;
+  if (!copyOptional(rawArgs, out, "path", optionalString)) return null;
+  if (!copyOptional(rawArgs, out, "glob", optionalString)) return null;
+  if (!copyOptional(rawArgs, out, "ignoreCase", optionalBoolean)) return null;
+  if (!copyOptional(rawArgs, out, "literal", optionalBoolean)) return null;
+  if (!copyOptional(rawArgs, out, "context", optionalNumber)) return null;
+  if (!copyOptional(rawArgs, out, "limit", optionalNumber)) return null;
   return out;
 }
 
 function parseLsToolArgs(rawArgs: unknown): LsToolInput | null {
   if (!isRecord(rawArgs)) return null;
   const out: LsToolInput = {};
-  if (!copyOptionalString(rawArgs, out, "path")) return null;
-  if (!copyOptionalNumber(rawArgs, out, "limit")) return null;
+  if (!copyOptional(rawArgs, out, "path", optionalString)) return null;
+  if (!copyOptional(rawArgs, out, "limit", optionalNumber)) return null;
   return out;
 }
 
