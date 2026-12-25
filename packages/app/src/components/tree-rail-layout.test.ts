@@ -1,6 +1,6 @@
 import path from "path";
 import { runInNewContext } from "node:vm";
-import { transformFileSync } from "@babel/core";
+import { transformFileSync, type TransformCaller } from "@babel/core";
 import { describe, expect, it } from "vitest";
 import * as panelStore from "@/stores/panel-store";
 import {
@@ -16,13 +16,20 @@ function resolveVisibleTreeRailWidthOnUiThread(): typeof resolveVisibleTreeRailW
   const compiled = transformFileSync(path.resolve(__dirname, "tree-rail-layout.ts"), {
     babelrc: false,
     configFile: false,
-    presets: ["@babel/preset-typescript"],
-    plugins: ["react-native-worklets/plugin", "@babel/plugin-transform-modules-commonjs"],
+    presets: ["babel-preset-expo"],
+    caller: { name: "metro", platform: "android" } as TransformCaller,
   });
   const module = { exports: {} as { resolveVisibleTreeRailWidth: WorkletFunction } };
-  new Function("exports", "require", compiled?.code ?? "")(module.exports, () => panelStore);
+  new Function("exports", "require", compiled?.code ?? "")(module.exports, requireDependency);
   const worklet = module.exports.resolveVisibleTreeRailWidth;
   return runInNewContext(`(${worklet.__initData.code})`).bind({ __closure: worklet.__closure });
+}
+
+function requireDependency(specifier: string): typeof panelStore {
+  if (specifier !== "@/stores/panel-store") {
+    throw new Error(`Unexpected import in tree-rail-layout.ts: ${specifier}`);
+  }
+  return panelStore;
 }
 
 interface WorkletFunction {
