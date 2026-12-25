@@ -679,6 +679,18 @@ describe("ClaudeAgentClient binary resolution", () => {
   });
 });
 
+function steeredUserMessageEvent(
+  events: readonly AgentStreamEvent[],
+  clientMessageId: string,
+): AgentStreamEvent | undefined {
+  return events.find(
+    (event) =>
+      event.type === "timeline" &&
+      event.item.type === "user_message" &&
+      event.item.clientMessageId === clientMessageId,
+  );
+}
+
 describe("ClaudeAgentSession features", () => {
   const logger = createTestLogger();
 
@@ -2277,6 +2289,39 @@ describe("ClaudeAgentSession features", () => {
       ).toMatchObject({
         item: { messageId: steerMessageId, clientMessageId: "steer-client-id" },
       });
+    } finally {
+      unsubscribe();
+      await session.close();
+    }
+  });
+
+  test("shows an image-only steer where Claude reads it", async () => {
+    const claude = new FakeClaude();
+    const session = await new ClaudeAgentClient({
+      logger,
+      queryFactory: claude.queryFactory,
+      resolveBinary: async () => "/test/claude/bin",
+    }).createSession({ provider: "claude", cwd: process.cwd() });
+    const events: AgentStreamEvent[] = [];
+    const unsubscribe = session.subscribe((event) => events.push(event));
+    try {
+      const { turnId } = await session.startTurn("first turn");
+      await claude.received("first turn");
+      claude.emit(claude.lifecycle("first turn", "started"));
+      await vi.waitFor(() => expect(session.reportsSteerDelivery).toBe(true));
+      const admission = await session.steerActiveTurn?.(
+        [{ type: "image", data: "aGVsbG8=", mimeType: "image/png" }],
+        { expectedTurnId: turnId, clientMessageId: "steer-image-only" },
+      );
+      expect(admission).toMatchObject({ status: "accepted" });
+      const steerMessageId = admission?.status === "accepted" ? admission.providerMessageId : "";
+      expect(steerMessageId).toBeTruthy();
+      claude.emit({ type: "command_lifecycle", command_uuid: steerMessageId, state: "started" });
+      await vi.waitFor(() =>
+        expect(steeredUserMessageEvent(events, "steer-image-only")).toMatchObject({
+          item: { text: "", messageId: steerMessageId },
+        }),
+      );
     } finally {
       unsubscribe();
       await session.close();

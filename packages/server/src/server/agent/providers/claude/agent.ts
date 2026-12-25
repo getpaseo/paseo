@@ -3215,9 +3215,11 @@ class ClaudeAgentSession implements AgentSession {
     // Claude Code takes the steer now and reads it with the next tool result. The live timeline
     // shows the message at the read, which is where a transcript replay puts its attachment.
     const steerText = extractUserMessageText(message.message.content);
-    if (steerText && this.runs.announcesMessages) {
+    if (this.runs.announcesMessages) {
       this.pendingSteers.set(message.uuid, {
-        text: steerText,
+        // A steer carrying only images extracts no text. It still reaches the model, so it is
+        // tracked with empty text and its images ride along from the daemon's deferred metadata.
+        text: steerText ?? "",
         ...(options.clientMessageId ? { clientMessageId: options.clientMessageId } : {}),
       });
     }
