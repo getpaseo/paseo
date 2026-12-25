@@ -44,6 +44,11 @@ export class OwnedSubscriptions {
 
   constructor(private readonly host: OwnedSubscriptionsHost) {}
 
+  /** Releases a host subscription whose acknowledgement arrived after its local request failed. */
+  releaseLate(subscriptionId: string): void {
+    void this.host.release(subscriptionId).catch(this.host.failed);
+  }
+
   observe<T>(
     request: (accept: (snapshot: T) => void) => Promise<T>,
     signal?: AbortSignal,

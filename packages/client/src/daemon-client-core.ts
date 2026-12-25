@@ -2029,6 +2029,8 @@ export class DaemonClientCore {
   > = new Map();
   private eventListeners: Set<DaemonEventHandler> = new Set();
   private waiters: Set<Waiter<unknown>> = new Set();
+  /** Requests that timed out while connected; a late subscription acknowledgement still needs release. */
+  private readonly timedOutRequests = new Set<string>();
   private checkoutStatusInFlight: Map<string, Promise<CheckoutStatusPayload>> = new Map();
   private connectionListeners: Set<(status: ConnectionState) => void> = new Set();
   private reconnectTimeout: ReturnType<typeof setTimeout> | null = null;
@@ -3074,6 +3076,8 @@ export class DaemonClientCore {
     } catch (error) {
       const err = error instanceof Error ? error : new Error(String(error));
       cancel(err);
+      if (isSubscriptionTimeout(err) && this.isConnected)
+        this.timedOutRequests.add(params.requestId);
       throw err;
     } finally {
       params.signal?.removeEventListener("abort", onAbort);
@@ -10433,6 +10437,7 @@ export class DaemonClientCore {
     ) {
       if (!consumerMessage.payload.subscriptionId) this.creations.receive(consumerMessage.payload);
     }
+    this.releaseLateSubscriptionAcknowledgement(consumerMessage);
     this.resolveWaiters(consumerMessage);
     this.owned.receive(consumerMessage);
 
@@ -10473,6 +10478,20 @@ export class DaemonClientCore {
     }
   }
 
+  /** A subscription acknowledged after its request timed out would otherwise keep its host producers alive. */
+  private releaseLateSubscriptionAcknowledgement(message: SessionOutboundMessage): void {
+    if (this.timedOutRequests.size === 0) return;
+    const payload = "payload" in message ? message.payload : undefined;
+    if (!payload || typeof payload !== "object") return;
+    const subscriptionId =
+      "subscriptionId" in payload && typeof payload.subscriptionId === "string"
+        ? payload.subscriptionId
+        : null;
+    const requestId = "requestId" in payload ? payload.requestId : undefined;
+    if (typeof requestId !== "string" || !this.timedOutRequests.delete(requestId)) return;
+    if (subscriptionId) this.owned.releaseLate(subscriptionId);
+  }
+
   private rejectWaitersForRequestId(requestId: string, error: Error): void {
     for (const waiter of Array.from(this.waiters)) {
       if (waiter.requestId !== requestId) {
@@ -10502,6 +10521,7 @@ export class DaemonClientCore {
       );
     }
     this.waiters.clear();
+    this.timedOutRequests.clear();
   }
 
   private toEvent(msg: SessionOutboundMessage): DaemonEvent | null {

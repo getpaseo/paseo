@@ -524,6 +524,38 @@ test("a subscription request that times out keeps a healthy connection", async (
   }
 });
 
+test("a subscription acknowledged after its request timed out is released", async () => {
+  const h = connection({ acknowledgeSubscriptions: false });
+  try {
+    const connecting = h.client.connect();
+    h.open();
+    await connecting;
+    const observation = h.client.observeAgents({ timeout: 20 });
+    await expect(observation.ready).rejects.toMatchObject({ code: "DAEMON_REQUEST_TIMEOUT" });
+    const request = h.sent.find((frame) => frame.message?.type === "fetch_agents_request");
+    expect(request?.message?.requestId).toEqual(expect.any(String));
+    h.receive({
+      type: "fetch_agents_response",
+      payload: {
+        requestId: request!.message!.requestId,
+        subscriptionId: "server-late",
+        entries: [],
+        pageInfo: { hasMore: false, nextCursor: null, prevCursor: null },
+      },
+    });
+    await expect
+      .poll(() =>
+        h.sent
+          .filter((frame) => frame.message?.type === "subscription.release.request")
+          .map((frame) => frame.message?.subscriptionId),
+      )
+      .toEqual(["server-late"]);
+    await observation.release();
+  } finally {
+    await h.client.close();
+  }
+});
+
 test("a timeline subscription answered after 30 seconds still attaches and receives updates", async () => {
   vi.useFakeTimers();
   try {
