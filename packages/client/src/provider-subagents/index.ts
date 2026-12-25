@@ -6,7 +6,8 @@ import {
   type FetchAgentTimelineDirection,
   type ProviderSubagentTimelinePayload,
 } from "../daemon-client.js";
-import type { PaseoRequestOptions } from "../index.js";
+import { followSubscription, type FollowedSubscription } from "../followed-subscription/index.js";
+import { toRequestOptions, type PaseoRequestOptions } from "../request-options/index.js";
 
 type ProviderSubagentUpdate = Extract<
   SessionOutboundMessage,
@@ -64,11 +65,7 @@ export type PaseoProviderSubagentEvent =
   | { readonly type: "subscription_restored" }
   | { readonly type: "error"; readonly error: string };
 
-/** Call it to stop. `ready` resolves once events are being delivered. */
-export type PaseoProviderSubagentsSubscription = (() => void) & {
-  readonly ready: Promise<void>;
-  release(): Promise<void>;
-};
+export type PaseoProviderSubagentsSubscription = FollowedSubscription;
 
 export interface PaseoAgentProviderSubagentsHandle {
   list(options?: PaseoProviderSubagentListOptions): Promise<PaseoProviderSubagentListResult>;
@@ -99,8 +96,7 @@ export function createProviderSubagentsHandle(input: {
     list: async (options) => {
       const { subagents } = await client.listProviderSubagents(parentAgentId, {
         includeArchived: options?.includeArchived,
-        requestId: options?.requestId,
-        timeout: options?.timeoutMs,
+        ...toRequestOptions(options),
       });
       return { subagents };
     },
@@ -108,20 +104,20 @@ export function createProviderSubagentsHandle(input: {
       const { archived, skippedIds } = await client.archiveProviderSubagents(parentAgentId, {
         subagentIds: options?.subagentIds,
         parentSubagentId: options?.parentSubagentId,
-        requestId: options?.requestId,
-        timeout: options?.timeoutMs,
+        ...toRequestOptions(options),
       });
       return { archived, skippedIds };
     },
-    timeline: async (subagentId, options = {}) => {
-      const { timeoutMs, ...query } = options;
+    timeline: async (subagentId, options) => {
       const {
         requestId: _requestId,
         error: _error,
         ...page
       } = await client.fetchProviderSubagentTimeline(parentAgentId, subagentId, {
-        ...query,
-        timeout: timeoutMs,
+        direction: options?.direction,
+        cursor: options?.cursor,
+        limit: options?.limit,
+        ...toRequestOptions(options),
       });
       return page;
     },
@@ -145,49 +141,19 @@ function subscribe(
   parentAgentId: string,
   handler: (event: PaseoProviderSubagentEvent) => void,
 ): PaseoProviderSubagentsSubscription {
-  const observation = client.observeEvents(["agent.provider_subagents.update"]);
-  let established = false;
-  let released = false;
-  const notify = (event: PaseoProviderSubagentEvent) => {
-    if (released) return;
-    try {
-      handler(event);
-    } catch (error) {
-      console.error("Provider subagent handler failed", error);
-    }
-  };
-  const release = () => {
-    released = true;
-    return observation.release();
-  };
-  const stop = () => {
-    // Use the public release entry point so the owning API also forgets this handle.
-    void subscription
-      .release()
-      .catch((error) => console.error("Provider subagent subscription cleanup failed", error));
-  };
-  const fail = (error: unknown) => {
-    notify({ type: "error", error: error instanceof Error ? error.message : String(error) });
-    stop();
-  };
-  const subscription: PaseoProviderSubagentsSubscription = Object.assign(stop, {
-    ready: observation.ready.then(() => undefined),
-    release,
-  });
-  observation.subscribe({
-    snapshot: () => {
-      if (established) notify({ type: "subscription_restored" });
-      established = true;
+  return followSubscription<unknown, PaseoProviderSubagentEvent>({
+    observation: client.observeEvents(["agent.provider_subagents.update"]),
+    events: {
+      restored: () => ({ type: "subscription_restored" }),
+      update: (message) =>
+        message.type === "agent.provider_subagents.update"
+          ? toEvent(message.payload, parentAgentId)
+          : null,
+      failed: (error) => ({ type: "error", error }),
     },
-    update: (message) => {
-      if (message.type !== "agent.provider_subagents.update") return;
-      const event = toEvent(message.payload, parentAgentId);
-      if (event) notify(event);
-    },
-    error: fail,
+    handler,
+    reportError: (error) => console.error("Provider subagent subscription failed", error),
   });
-  void subscription.ready.catch(fail);
-  return subscription;
 }
 
 function toEvent(

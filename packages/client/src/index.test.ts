@@ -169,6 +169,38 @@ function acknowledgeObservation(ws: FakeWebSocket, subscriptionId: string): void
   );
 }
 
+/** Drops the connection and returns the next socket once the client asks for its events again. */
+async function reconnect(
+  client: PaseoClient,
+  ws: FakeWebSocket,
+  features: Record<string, boolean>,
+): Promise<FakeWebSocket> {
+  ws.readyState = 3;
+  ws.onclose?.({ code: 1006, reason: "Connection lost" });
+  const reconnecting = client.connect();
+  const next = FakeWebSocket.instances.at(-1)!;
+  next.open();
+  next.message(
+    sessionMessage({
+      type: "status",
+      payload: {
+        status: "server_info",
+        serverId: "srv_sdk_test",
+        hostname: null,
+        version: null,
+        features,
+      },
+    }),
+  );
+  await reconnecting;
+  await vi.waitFor(() =>
+    expect(parseSentSessionMessage(next.sent.at(-1))).toMatchObject({
+      type: "session.events.set_subscription.request",
+    }),
+  );
+  return next;
+}
+
 async function observeAgents(client: PaseoClient, ws: FakeWebSocket): Promise<string> {
   const ready = client.agents.list({ subscribe: {} });
   acknowledgeObservation(ws, "agents-sdk");
@@ -2166,29 +2198,7 @@ test("background work subscriptions list the current work again after a reconnec
   answerBackgroundWorkList(ws, [SHELL_ITEM]);
   await vi.waitFor(() => expect(received).toEqual([[SHELL_ITEM]]));
 
-  ws.readyState = 3;
-  ws.onclose?.({ code: 1006, reason: "Connection lost" });
-  const reconnecting = client.connect();
-  const next = FakeWebSocket.instances[1];
-  next.open();
-  next.message(
-    sessionMessage({
-      type: "status",
-      payload: {
-        status: "server_info",
-        serverId: "srv_sdk_test",
-        hostname: null,
-        version: null,
-        features: BACKGROUND_WORK_FEATURES,
-      },
-    }),
-  );
-  await reconnecting;
-  await vi.waitFor(() =>
-    expect(parseSentSessionMessage(next.sent.at(-1))).toMatchObject({
-      type: "session.events.set_subscription.request",
-    }),
-  );
+  const next = await reconnect(client, ws, BACKGROUND_WORK_FEATURES);
   acknowledgeObservation(next, "background-work-second");
   answerBackgroundWorkList(next, []);
 
@@ -3379,27 +3389,7 @@ test("provider subagent subscriptions report when live delivery is restored", as
   client.agents.ref("agent_sdk").providerSubagents.subscribe((event) => events.push(event));
   acknowledgeObservation(ws, "subagents-first");
 
-  ws.readyState = 3;
-  ws.onclose?.({ code: 1006, reason: "Connection lost" });
-  const reconnecting = client.connect();
-  const next = FakeWebSocket.instances[1];
-  next.open();
-  next.message(
-    sessionMessage({
-      type: "status",
-      payload: {
-        status: "server_info",
-        serverId: "srv_sdk_test",
-        hostname: null,
-        version: null,
-        features: PROVIDER_SUBAGENT_FEATURES,
-      },
-    }),
-  );
-  await reconnecting;
-  await vi.waitFor(() =>
-    expect(lastSent(next).type).toBe("session.events.set_subscription.request"),
-  );
+  const next = await reconnect(client, ws, PROVIDER_SUBAGENT_FEATURES);
   expect(events).toEqual([]);
   acknowledgeObservation(next, "subagents-second");
 
@@ -3433,26 +3423,27 @@ test("disposing the API releases provider subagent subscriptions silently", asyn
   const established = providerSubagents.subscribe((event) => events.push(event));
   acknowledgeObservation(ws, "subagents-1");
   await established.ready;
-  const pending = providerSubagents.subscribe((event) => events.push(event));
-  acknowledgeObservation(ws, "subagents-2");
-
+  providerSubagents.subscribe((event) => events.push(event));
   const framesBefore = ws.sent.length;
-  await client.dispose();
-  ws.message(
-    sessionMessage({
-      type: "agent.provider_subagents.update",
-      payload: { subscriptionId: "subagents-1", kind: "upsert", subagent: SUBAGENT },
-    }),
-  );
+
+  // The host accepts the second subscription only after disposal has started.
+  const disposed = client.dispose();
+  acknowledgeObservation(ws, "subagents-2");
+  await disposed;
+  for (const subscriptionId of ["subagents-1", "subagents-2"]) {
+    ws.message(
+      sessionMessage({
+        type: "agent.provider_subagents.update",
+        payload: { subscriptionId, kind: "upsert", subagent: SUBAGENT },
+      }),
+    );
+  }
 
   expect(events).toEqual([]);
-  expect(
-    ws.sent
-      .slice(framesBefore)
-      .map((frame) => parseSentSessionMessage(frame))
-      .map((message) => message.subscriptionId),
-  ).toEqual(["subagents-1", "subagents-2"]);
-  await pending.ready.catch(() => undefined);
+  expect(ws.sent.slice(framesBefore).map((frame) => parseSentSessionMessage(frame))).toMatchObject([
+    { type: "subscription.release.request", subscriptionId: "subagents-1" },
+    { type: "subscription.release.request", subscriptionId: "subagents-2" },
+  ]);
   await client.close();
 });
 

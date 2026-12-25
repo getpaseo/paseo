@@ -97,8 +97,9 @@ import {
   type AccessAccountsSnapshot,
   type AccessSessionEvictTarget,
   type CreateAgentRequestOptions,
-  type DaemonRequestOptions,
 } from "./daemon-client.js";
+import { toRequestOptions, type PaseoRequestOptions } from "./request-options/index.js";
+export type { PaseoRequestOptions };
 export {
   AgentProviderSwitchError,
   DaemonRpcError,
@@ -467,13 +468,6 @@ export type PaseoWorkspaceAgentCreateOptions = Omit<PaseoAgentCreateOptions, "cw
 export interface PaseoAgentRefetchResult {
   agent: PaseoAgent;
   project: ProjectPlacementPayload | null;
-}
-
-/** Request controls for one call to the host. */
-export interface PaseoRequestOptions {
-  requestId?: string;
-  /** How long to wait for the host to answer. */
-  timeoutMs?: number;
 }
 
 export interface PaseoAgentTimelineRefetchOptions {
@@ -1948,10 +1942,6 @@ function createAgentHandleFactory(
 
     return handle;
   };
-}
-
-function toRequestOptions(options: PaseoRequestOptions | undefined): DaemonRequestOptions {
-  return { requestId: options?.requestId, timeout: options?.timeoutMs };
 }
 
 async function openWorkspace(

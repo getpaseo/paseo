@@ -792,18 +792,10 @@ export default function contribute(server: PluginServerContext) {
   );
 
   // The fake provider never spawns subagents, so the test reports one through its session.
-  const sessionListeners = new Set<(event: AgentStreamEvent) => void>();
-  const provider = createTestAgentClient("claude");
-  const createSession = provider.createSession.bind(provider);
-  provider.createSession = async (...args) => {
-    const session = await createSession(...args);
-    const subscribe = session.subscribe.bind(session);
-    session.subscribe = (listener) => {
-      sessionListeners.add(listener);
-      return subscribe(listener);
-    };
-    return session;
-  };
+  const sessions: Array<{ emit: (event: AgentStreamEvent) => void }> = [];
+  const provider = createTestAgentClient("claude", {
+    onSession: (session) => sessions.push(session),
+  });
   const daemon = await createTestPaseoDaemon({ agentClients: { claude: provider } });
   const url = `ws://127.0.0.1:${daemon.port}/ws`;
   const client = new DaemonClient({ url });
@@ -819,8 +811,8 @@ export default function contribute(server: PluginServerContext) {
     });
     await client.sendMessage(agent.id, "spawn a subagent");
     await client.waitForFinish(agent.id);
-    for (const listener of sessionListeners) {
-      listener({
+    for (const session of sessions) {
+      session.emit({
         type: "provider_subagent",
         provider: "claude",
         event: {
