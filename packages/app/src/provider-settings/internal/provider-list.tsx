@@ -18,7 +18,6 @@ import { ProviderNotice } from "./provider-notice";
 import { ProviderRow } from "./provider-row";
 import { readRowSummary } from "./row-summary";
 import type { ProviderSheetFrame } from "./sheet-frame";
-import { useProviderInstallation } from "./use-provider-installation";
 
 export interface ProviderListProps {
   serverId: string;
