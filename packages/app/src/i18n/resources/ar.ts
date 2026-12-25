@@ -151,6 +151,22 @@ export const ar: TranslationResources = {
       idle: "عاطل",
     },
   },
+  time: {
+    prose: {
+      justNow: "الآن",
+      minutesAgo: "منذ {{value}} دقيقة",
+      hoursAgo: "منذ {{value}} ساعة",
+      daysAgo: "منذ {{value}} يومًا",
+      monthsAgo: "منذ {{value}} شهر",
+      yearsAgo: "منذ {{value}} سنة",
+    },
+    compact: {
+      now: "الآن",
+      minutes: "{{value}} د",
+      hours: "{{value}} س",
+      days: "{{value}} ي",
+    },
+  },
   shell: {
     menu: {
       toggleSidebar: "تبديل الشريط الجانبي",

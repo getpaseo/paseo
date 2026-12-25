@@ -149,6 +149,22 @@ export const en = {
       idle: "Idle",
     },
   },
+  time: {
+    prose: {
+      justNow: "just now",
+      minutesAgo: "{{value}}m ago",
+      hoursAgo: "{{value}}h ago",
+      daysAgo: "{{value}}d ago",
+      monthsAgo: "{{value}}mo ago",
+      yearsAgo: "{{value}}y ago",
+    },
+    compact: {
+      now: "now",
+      minutes: "{{value}}m",
+      hours: "{{value}}h",
+      days: "{{value}}d",
+    },
+  },
   shell: {
     menu: {
       toggleSidebar: "Toggle sidebar",

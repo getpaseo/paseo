@@ -151,6 +151,22 @@ export const zhCN: TranslationResources = {
       idle: "空闲",
     },
   },
+  time: {
+    prose: {
+      justNow: "刚刚",
+      minutesAgo: "{{value}}分钟前",
+      hoursAgo: "{{value}}小时前",
+      daysAgo: "{{value}}天前",
+      monthsAgo: "{{value}}个月前",
+      yearsAgo: "{{value}}年前",
+    },
+    compact: {
+      now: "刚刚",
+      minutes: "{{value}}分钟",
+      hours: "{{value}}小时",
+      days: "{{value}}天",
+    },
+  },
   shell: {
     menu: {
       toggleSidebar: "切换侧边栏",

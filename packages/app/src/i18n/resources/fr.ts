@@ -152,6 +152,22 @@ export const fr: TranslationResources = {
       idle: "Inactif",
     },
   },
+  time: {
+    prose: {
+      justNow: "à l’instant",
+      minutesAgo: "il y a {{value}} min",
+      hoursAgo: "il y a {{value}} h",
+      daysAgo: "il y a {{value}} j",
+      monthsAgo: "il y a {{value}} mois",
+      yearsAgo: "il y a {{value}} an(s)",
+    },
+    compact: {
+      now: "maintenant",
+      minutes: "{{value}} min",
+      hours: "{{value}} h",
+      days: "{{value}} j",
+    },
+  },
   shell: {
     menu: {
       toggleSidebar: "Afficher/masquer la barre latérale",

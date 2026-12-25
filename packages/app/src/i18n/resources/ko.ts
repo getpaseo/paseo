@@ -151,6 +151,22 @@ export const ko: TranslationResources = {
       idle: "대기 중",
     },
   },
+  time: {
+    prose: {
+      justNow: "방금 전",
+      minutesAgo: "{{value}}분 전",
+      hoursAgo: "{{value}}시간 전",
+      daysAgo: "{{value}}일 전",
+      monthsAgo: "{{value}}개월 전",
+      yearsAgo: "{{value}}년 전",
+    },
+    compact: {
+      now: "방금",
+      minutes: "{{value}}분",
+      hours: "{{value}}시간",
+      days: "{{value}}일",
+    },
+  },
   shell: {
     menu: {
       toggleSidebar: "사이드바 토글",
