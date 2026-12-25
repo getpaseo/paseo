@@ -25,7 +25,7 @@ function edit(file, pairs) {
   writeFileSync(file, text);
 }
 
-edit(path.join(client, "daemon-client.ts"), [
+edit(path.join(client, "daemon-client-core.ts"), [
   [
     `import { CreationClient } from "./creation/index.js";\n`,
     `import { CreationClient } from "./creation/index.js";\nimport { getReconnectDelayMs } from "./connection/reconnect-delay.js";\n`,

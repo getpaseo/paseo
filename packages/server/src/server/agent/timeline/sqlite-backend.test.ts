@@ -4,12 +4,16 @@ import type { AgentTimelineFetchOptions } from "../agent-timeline-store-types.js
 import type { ProviderSubagentDescriptor } from "../provider-subagents/store.js";
 import type { DaemonDatabase, ReadSql, WriteSql } from "../../database/index.js";
 import { MemoryTimelineBackend } from "./internal/memory-backend.js";
-import { SqliteTimelineBackend } from "./internal/sqlite-backend.js";
+import {
+  FIND_SUBMITTED_PROMPT_RECORD_SQL,
+  SqliteTimelineBackend,
+} from "./internal/sqlite-backend.js";
 import { nextTestDatabasePath } from "../../test-utils/test-database-path.js";
 import { DeferredTimelineBackend, openTestTimelineDatabase } from "./testing.js";
 import {
   AgentTimeline,
   TimelineClosedError,
+  createStoredAgentTimeline,
   type TimelineEntry,
   type TimelineScope,
 } from "./index.js";
@@ -119,7 +123,9 @@ describe("SQLite timeline backend against the memory backend", () => {
   it("stores the same history and serves the same pages on seeded randomized timelines", () => {
     const random = seededRandom(0x5eed_0001);
     const memory = new MemoryTimelineBackend();
-    const sqlite = new SqliteTimelineBackend(openTestTimelineDatabase());
+    // Use an in-memory SQLite DB so 4,800 differential transactions do not contend on NTFS fsync;
+    // file durability is covered separately in "SQLite timeline durability" below.
+    const sqlite = new SqliteTimelineBackend(openTestTimelineDatabase(":memory:"));
     const backends = [memory, sqlite] as const;
     for (let scenario = 0; scenario < 40; scenario++) {
       const scenarioScope: TimelineScope = { agentId: `agent-${scenario}` };
@@ -305,6 +311,41 @@ describe("SQLite timeline durability", () => {
     });
     const tail = await timeline.fetch(scope, { direction: "tail" });
     expect(tail.retirements).toEqual([{ seq: 7, retireFromSeq: 1 }]);
+    await timeline.close();
+    database.close();
+  });
+
+  it("opens with no child running, since the runtimes that ran them ended with the last daemon", async () => {
+    const file = nextTestDatabasePath();
+    let database = openTestTimelineDatabase(file);
+    let timeline = createStoredAgentTimeline(database);
+    const children = [
+      { agentId: "agent", subagentId: "cut-off", status: "running" },
+      { agentId: "agent", subagentId: "finished", status: "completed" },
+      { agentId: "other", subagentId: "cut-off", status: "running" },
+    ] as const;
+    const [cutOff, finished, otherCutOff] = children;
+    const stored = ({ agentId, subagentId, status }: (typeof children)[number]) => ({
+      ...descriptor(subagentId, null),
+      parentAgentId: agentId,
+      status,
+    });
+    for (const child of children) await timeline.recordChild(child, () => stored(child));
+    // The daemon crashes here: nothing ends the children before the database is opened again.
+    await timeline.close();
+    database.close();
+
+    database = openTestTimelineDatabase(file);
+    timeline = createStoredAgentTimeline(database);
+    const read = async ({ agentId, subagentId }: TimelineScope & { subagentId: string }) =>
+      (await timeline.listChildren(agentId, new Set([subagentId])))[0]?.descriptor;
+    expect(await read(cutOff)).toEqual({ ...stored(cutOff), status: "canceled" });
+    expect(await read(finished)).toEqual(stored(finished));
+    expect(await read(otherCutOff)).toEqual({ ...stored(otherCutOff), status: "canceled" });
+
+    // A child its provider reports again is running again.
+    await timeline.recordChild(cutOff, (previous) => ({ ...previous!, status: "running" }));
+    expect((await read(cutOff))?.status).toBe("running");
     await timeline.close();
     database.close();
   });
@@ -499,6 +540,65 @@ describe("SQLite timeline reads", () => {
     expect(outline.rows.map((row) => row.item)).toEqual([entries[0]!.item]);
     expect(database.rowsRead).toBeLessThan(5);
     await timeline.close();
+    database.close();
+  });
+
+  it("uses timeline_rows_client_message in EXPLAIN QUERY PLAN for FIND_SUBMITTED_PROMPT_RECORD_SQL", () => {
+    const database = openTestTimelineDatabase();
+    void new SqliteTimelineBackend(database);
+    const plan = database.read((sql) =>
+      sql.all<{ detail: string }>(
+        `EXPLAIN QUERY PLAN ${FIND_SUBMITTED_PROMPT_RECORD_SQL}`,
+        1,
+        "m1",
+      ),
+    );
+    const details = plan.map((row) => row.detail).join("\n");
+    expect(details).toContain("timeline_rows_client_message");
+    expect(details).not.toContain("timeline_rows_active");
+    database.close();
+  });
+
+  it("finds active submitted prompt records by client_message_id, ignores retired rows, and isolates scopes", () => {
+    const database = openTestTimelineDatabase();
+    const backend = new SqliteTimelineBackend(database);
+    const otherScope: TimelineScope = { agentId: "other-agent" };
+    backend.create(scope, { epoch: "e" });
+    backend.create(otherScope, { epoch: "e" });
+
+    // No match yet.
+    expect(backend.findSubmittedPrompt(scope, "c1")).toBeNull();
+
+    backend.append(scope, [
+      entry({ type: "user_message", text: "first", messageId: "m1", clientMessageId: "c1" }),
+      entry({ type: "user_message", text: "second", messageId: "m2", clientMessageId: "c1" }),
+    ]);
+    backend.append(otherScope, [
+      entry({ type: "user_message", text: "other", messageId: "m-other", clientMessageId: "c1" }),
+    ]);
+
+    // Earliest active row in scope is matched.
+    const matched = backend.findSubmittedPrompt(scope, "c1");
+    expect(matched?.item).toEqual({
+      type: "user_message",
+      text: "first",
+      messageId: "m1",
+      clientMessageId: "c1",
+    });
+
+    // Other scope is unaffected.
+    const otherMatched = backend.findSubmittedPrompt(otherScope, "c1");
+    expect(otherMatched?.item).toEqual({
+      type: "user_message",
+      text: "other",
+      messageId: "m-other",
+      clientMessageId: "c1",
+    });
+
+    // Retire all rows in scope, then verify no active match exists.
+    database.write((sql) => sql.run("UPDATE timeline_rows SET retired_by = 1"));
+    expect(backend.findSubmittedPrompt(scope, "c1")).toBeNull();
+
     database.close();
   });
 });

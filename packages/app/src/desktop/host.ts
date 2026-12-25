@@ -98,6 +98,8 @@ export interface DesktopWebUtilsBridge {
 export interface DesktopMenuBridge {
   showContextMenu?: (input?: { kind?: "terminal"; hasSelection?: boolean }) => Promise<void>;
   setCapturingShortcut?: (capturing: boolean) => Promise<void>;
+  /** Answers an Edit menu command: whether an editor in the page took it. */
+  reportEditCommand?: (requestId: string, handled: boolean) => Promise<void>;
 }
 
 export interface DesktopWindowChromeUpdate {

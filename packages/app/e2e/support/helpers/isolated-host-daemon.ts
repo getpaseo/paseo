@@ -8,15 +8,30 @@ import {
   type SpawnOptions,
 } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import {
+  ownerRequest,
+  readOwnerEndpointFromHome,
+} from "../../../../server/src/server/test-utils/owner-request";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import net from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { test } from "@playwright/test";
 import { WebSocket } from "ws";
 import { withDisabledE2ESpeechEnv } from "./speech-env";
 import { killProcessTree, spawnTsx } from "./spawn-node";
 
 const execFileAsync = promisify(execFile);
+
+/** Runs the built CLI. Its ESM graph stays out of Playwright's transforming loader. */
+export async function runBuiltCli(args: string[]): Promise<string> {
+  const { stdout } = await execFileAsync(
+    process.execPath,
+    [path.resolve(__dirname, "../../../../cli/dist/index.js"), ...args],
+    { timeout: 30_000 },
+  );
+  return stdout;
+}
 
 export interface IsolatedHostDaemon {
   serverId: string;
@@ -25,6 +40,14 @@ export interface IsolatedHostDaemon {
   getPid(): number | undefined;
   restart(): Promise<void>;
   close(): Promise<void>;
+}
+
+/** Who can get into this host, as `paseo access ls` reports it. */
+export async function readAccessList(daemon: IsolatedHostDaemon): Promise<{
+  accounts: { label: string; devices: { id: string }[] }[];
+  invitations: { id: string; target: string }[];
+}> {
+  return JSON.parse(await runBuiltCli(["access", "ls", "--home", daemon.paseoHome, "--json"]));
 }
 
 export interface IsolatedHostDaemonOptions {
@@ -85,7 +108,16 @@ async function waitForServer(
       );
     }
     try {
-      const serverId = await readServerId(port, identity.paseoHome);
+      // Published fixtures predate owner IPC and expose passwordless TCP.
+      let request: RequestInit = {};
+      if (!published) {
+        const endpoint = readOwnerEndpointFromHome(identity.paseoHome);
+        if (!endpoint) {
+          throw new Error("Waiting for ownerEndpoint in paseo.pid");
+        }
+        request = ownerRequest(endpoint);
+      }
+      const serverId = await readServerId(port, request);
       if (serverId === identity.serverId) {
         if (published) await checkWebSocketUpgrade(port);
         return;
@@ -110,18 +142,9 @@ async function checkWebSocketUpgrade(port: number): Promise<void> {
   socket.close();
 }
 
-/**
- * Reads the server id from the daemon's status route. The route needs a bearer
- * on a password-protected daemon; the daemon accepts the local credential it
- * writes into its home before listening, as the CLI does for local status.
- */
-async function readServerId(port: number, paseoHome: string): Promise<string> {
-  const localCredential = await readFile(path.join(paseoHome, "local-credential"), "utf8").then(
-    (token) => token.trim(),
-    () => null,
-  );
+async function readServerId(port: number, request: RequestInit): Promise<string> {
   const response = await fetch(`http://127.0.0.1:${port}/api/status`, {
-    headers: localCredential ? { authorization: `Bearer ${localCredential}` } : {},
+    ...request,
     signal: AbortSignal.timeout(1_000),
   });
   if (!response.ok) throw new Error(`Status request to port ${port} returned ${response.status}`);
@@ -176,6 +199,7 @@ export async function startIsolatedHostDaemon(
           "Published-version E2E requires npm_execpath from npm. Start it through `npm run test:e2e`.",
         );
       }
+      const installStartedAt = Date.now();
       execFileSync(
         process.execPath,
         [
@@ -188,6 +212,10 @@ export async function startIsolatedHostDaemon(
         ],
         { cwd: publishedPackageRoot, stdio: "ignore" },
       );
+      // The registry download is setup, not behaviour under test: on a loaded runner it can take
+      // most of a 60 s test budget. Give the test back the time the install took.
+      const testInfo = test.info();
+      testInfo.setTimeout(testInfo.timeout + (Date.now() - installStartedAt));
     } catch (error) {
       if (!options.preserveHome) {
         await rm(paseoHome, { recursive: true, force: true });
@@ -210,36 +238,26 @@ export async function startIsolatedHostDaemon(
     : path.resolve(__dirname, "../../../../server");
   let child: ChildProcess | null = null;
   const stopDaemon = async (): Promise<void> => {
-    // The CLI owns graceful shutdown, forced cleanup and detached terminal
-    // reaping. Keep its ESM graph out of Playwright's transforming loader.
-    await execFileAsync(
-      process.execPath,
-      [
-        path.resolve(__dirname, "../../../../cli/dist/index.js"),
-        "daemon",
-        "stop",
-        "--home",
-        paseoHome,
-        "--force",
-      ],
-      { timeout: 30_000 },
-    );
+    // The CLI owns graceful shutdown, forced cleanup and detached terminal reaping.
+    await runBuiltCli(["daemon", "stop", "--home", paseoHome, "--force"]);
     await killProcessTree(child);
   };
   const spawnDaemon = async (): Promise<ChildProcess> => {
     const spawnOptions: SpawnOptions = {
       cwd: serverDir,
-      env: withDisabledE2ESpeechEnv({
-        ...process.env,
+      env: {
+        ...withDisabledE2ESpeechEnv(process.env),
         ...options.environment,
         PASEO_HOME: paseoHome,
         PASEO_SERVER_ID: serverId,
         PASEO_LISTEN: `127.0.0.1:${port}`,
-        PASEO_CORS_ORIGINS: `http://localhost:${metroPort}`,
+        PASEO_CORS_ORIGINS: options.environment?.PASEO_CORS_ORIGINS
+          ? `http://localhost:${metroPort},${options.environment.PASEO_CORS_ORIGINS}`
+          : `http://localhost:${metroPort}`,
         PASEO_RELAY_ENABLED: options.mutableRelay ? undefined : "0",
         PASEO_NODE_ENV: "development",
         NODE_ENV: "development",
-      }),
+      },
       stdio: ["ignore", "ignore", "pipe"],
       detached: false,
     };

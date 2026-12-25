@@ -11,7 +11,8 @@ const patchedPackages = [
   // Wait 1000 ms (react-navigation#13217) instead of 100 ms for browser popstate after
   // history.go(n), and track the target entry id + replacement path so a late popstate settles
   // in place instead of triggering the user-Back resetRoot listener (#9189, expo/expo#50374).
-  // Remove when the installed expo-router includes this fix.
+  // The navigation store also replays immediate writes at the next layout flush. Keep that
+  // hunk until useSyncState marks only batched writes as pending. Retire each fix independently.
   {
     nodeModulesPath: "node_modules/expo-router",
     patchPrefix: "expo-router+",
@@ -37,6 +38,17 @@ const patchedPackages = [
   // Web stylesheet: backport of https://github.com/jpudysz/react-native-unistyles/pull/1354
   // (3.8.0). Classes are added and removed as CSSOM rules, not by rewriting the style tag, which
   // made the browser restyle the whole document. Remove the web/css hunks at >= 3.8.0.
+  // Breakpoint value unions: distribute ParseNestedObject style-value extraction over unions so
+  // `number | Record<"xs" | "md", number>` (scalar on touch, breakpoint object on pointer)
+  // resolves cleanly to `number` inside StyleSheet.create.
+  // Family pinning: backport of https://github.com/jpudysz/react-native-unistyles/pull/1266 (3.4.0)
+  // with the 3.8/3.9 hardening. Registry entries and pending updates pin their ShadowNodeFamily,
+  // families no shadow tree owns are swept on link and on each dependency change, pins drop after
+  // the traffic lock is released, updates drain after each commit, and nativeProps_DEPRECATED is
+  // written under nativePropsMutex (React Native >= 0.86.1). A node removed under a suspended
+  // <Suspense> only gets suspend(), never unlink, and a theme change then wrote through its freed
+  // family (#12362). Remove the LinkedFamily, PinnedShadowLeafUpdate and mergeNativeProps hunks
+  // at >= 3.9.1.
   {
     nodeModulesPath: "node_modules/react-native-unistyles",
     patchPrefix: "react-native-unistyles+",
@@ -49,6 +61,12 @@ const patchedPackages = [
   {
     nodeModulesPath: "node_modules/@gorhom/portal",
     patchPrefix: "@gorhom+portal+",
+  },
+  // Pressable's nested hover listeners capture pointerenter.relatedTarget, which can
+  // retain an evicted workspace. Remove once useHover releases both listeners on leave.
+  {
+    nodeModulesPath: "node_modules/react-native-web",
+    patchPrefix: "react-native-web+",
   },
   // Backport of React 19.3.0 to the development builds: clear each render timing after reporting
   // it. The browser keeps every performance measure for the life of the page, so a development
@@ -78,6 +96,9 @@ const patchedPackages = [
   // NestableScrollContainer is a one-cell FlatList instead of a ScrollView, so nested lists render
   // only the rows near its viewport. As a ScrollView it made a closed sidebar render every project
   // on launch. No upstream fix.
+  // A nested list measures its position in that container again when a drag begins: content above
+  // it, such as the phone sidebar's nav rows, can change height without laying the list out, and
+  // autoscroll then worked from the old position. No upstream fix.
   {
     nodeModulesPath: "node_modules/react-native-draggable-flatlist",
     patchPrefix: "react-native-draggable-flatlist+",
@@ -89,6 +110,10 @@ const patchedPackages = [
   // https://github.com/software-mansion/react-native-gesture-handler/pull/4265 (2.33.0), so a
   // mouse click reaches Tap and LongPress. Remove the RNGestureHandlerRootView, Extensions and
   // LongPressGestureHandler hunks at >= 2.33.0.
+  // Android touch handoff: when the root starts intercepting, cancel the views that received the
+  // touch through Android's own dispatch, also when interception starts on UP or a system CANCEL,
+  // so text never long-presses behind an opened drawer. Covered by InterceptedTouchCancelTest.
+  // No upstream fix.
   {
     nodeModulesPath: "node_modules/react-native-gesture-handler",
     patchPrefix: "react-native-gesture-handler+",
@@ -98,6 +123,8 @@ const patchedPackages = [
   // keeps a dismissing modal's status through its final onChange(-1), so a modal with
   // enableDismissOnClose=false that unmounts while presented still leaves the portal, and removes
   // the portal of a modal that unmounts before its opening animation starts.
+  // Uses overflow: "clip" on web so browser/Playwright scrollIntoView cannot scroll the hosting
+  // container and shift a bottom sheet's drag handle up over its backdrop.
   // Dimensions subscription cleanup: https://github.com/gorhom/react-native-bottom-sheet/issues/2734
   // and https://github.com/gorhom/react-native-bottom-sheet/pull/2751. Remove the useAnimatedLayout
   // hunks once an installed release includes the cleanup; retain the other local hunks.
@@ -107,6 +134,8 @@ const patchedPackages = [
   },
   // Android resize: retain until upstream clears descendant geometry when the SVG canvas resizes.
   // The native pixel regression is included in the patch; preserve the separate transform hunks.
+  // Android lengths: retain until upstream ignores invalid lengths such as `-inf` instead of throwing.
+  // Android paths: retain until upstream stops at malformed path data instead of throwing.
   {
     nodeModulesPath: "packages/app/node_modules/react-native-svg",
     patchPrefix: "react-native-svg+",
@@ -135,11 +164,26 @@ const patchedPackages = [
     nodeModulesPath: "node_modules/@mattermost/react-native-paste-input",
     patchPrefix: "@mattermost+react-native-paste-input+",
   },
+  // GPUI's V8 has no streams, and the highlight engine extends TransformStream as soon as it is
+  // imported. Paseo pushes code into the tokenizer and never pipes through it. Remove when GPUI
+  // provides TransformStream or the engine no longer requires it at import.
+  {
+    nodeModulesPath: "node_modules/@pierre/highlights",
+    patchPrefix: "@pierre+highlights+",
+  },
   // Backport of https://github.com/mermaid-js/mermaid/pull/8459 (lexer half): a flowchart label
   // with an "@" parses. The patch header has the details. Remove when the app uses mermaid 12.
   {
     nodeModulesPath: "node_modules/mermaid",
     patchPrefix: "mermaid+",
+  },
+  // Windows installer: the NSIS check for a running app counted a single matching process as none
+  // in Windows PowerShell 5.1, so a silent update installed over the running app and failed
+  // (getpaseo/paseo#13138). Wraps the process query in @(...).
+  // Remove when the installed electron-builder includes electron-userland/electron-builder#10454.
+  {
+    nodeModulesPath: "node_modules/app-builder-lib",
+    patchPrefix: "app-builder-lib+",
   },
   {
     nodeModulesPath: "packages/server/node_modules/@opencode-ai/sdk",
@@ -149,6 +193,11 @@ const patchedPackages = [
   // Windows: wait 30 s instead of 5 s for the ConPTY output worker to report ready. A loaded
   // machine delays that message past 5 s, and the program then exits with code -1 before it
   // starts. Upstream keeps 5 s through 1.2.0-beta.18; keep while the server uses node-pty.
+  // Check both root-hoisted and server-nested installs so workspace hoisting does not skip it.
+  {
+    nodeModulesPath: "node_modules/node-pty",
+    patchPrefix: "node-pty+",
+  },
   {
     nodeModulesPath: "packages/server/node_modules/node-pty",
     patchPrefix: "node-pty+",

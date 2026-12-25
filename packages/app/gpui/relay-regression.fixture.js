@@ -30,7 +30,7 @@ async function pair(store, link) {
     if (pending) store.answerHostConfirmation(pending.id, true);
   });
   try {
-    return await store.importConnectionLink(link, "hostRoot");
+    return await store.beginLinkPairing().submitExternal(link);
   } finally {
     unsubscribe();
   }

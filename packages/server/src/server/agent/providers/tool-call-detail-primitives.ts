@@ -1084,3 +1084,7 @@ export function parseKnownToolDetail<Envelope extends ToolDetailEnvelope>(
   const awaiting = branches.safeParse({ ...envelope, input: null });
   return awaiting.success && awaiting.data ? awaiting.data : undefined;
 }
+
+export function isWebUrl(value: string): boolean {
+  return /^https?:\/\//i.test(value);
+}

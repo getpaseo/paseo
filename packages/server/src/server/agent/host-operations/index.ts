@@ -1,7 +1,12 @@
-import type { AgentStreamEvent } from "../agent-sdk-types.js";
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
 import { parentAddressLabels } from "@getpaseo/protocol/agent-labels";
-import type { AgentActiveTurnBehavior, AgentSnapshotPayload } from "@getpaseo/protocol/messages";
+import { CLIENT_CAPS } from "@getpaseo/protocol/client-capabilities";
+import type {
+  AgentActiveTurnBehavior,
+  AgentSnapshotPayload,
+  DaemonPermission,
+} from "@getpaseo/protocol/messages";
+import { resolveWorkspaceIsolation } from "@getpaseo/protocol/workspace-isolation";
 import { randomUUID } from "node:crypto";
 import { posix, win32 } from "node:path";
 import { z } from "zod";
@@ -10,13 +15,15 @@ import {
   DaemonConnectionError,
   type FetchAgentsEntry,
   type FetchWorkspacesEntry,
-  type WaitForFinishResult,
 } from "@getpaseo/client/internal/daemon-client";
 import type { DaemonTransportFactory } from "@getpaseo/client/internal/daemon-client-transport-types";
 import type { HostDirectory } from "@getpaseo/protocol/hosts";
-import { OWNER_PERMISSIONS } from "../../authorization/index.js";
 import type { ConnectedHosts } from "../../connected-hosts/index.js";
-import { resolveRequiredProviderModel } from "../mcp-shared.js";
+import {
+  CreateAgentSettingsInputSchema,
+  normalizeSystemPrompt,
+  resolveRequiredProviderModel,
+} from "../mcp-shared.js";
 import {
   selectCompatAgentMcpList,
   selectCompatWorkspaceMcpList,
@@ -37,6 +44,25 @@ import {
   type PaseoToolResult,
 } from "../tools/types.js";
 import type { AgentCallerPolicy } from "../agent-caller-policy.js";
+import {
+  describeSubscribedUpdates,
+  TOP_LEVEL_QUEUED_PROMPT_GUIDANCE,
+} from "../agent-messages/guidance.js";
+import type { AgentFrame, ObservedAgent } from "./internal/agent-frame.js";
+import { remoteObservation } from "./internal/remote-observation.js";
+
+export {
+  type AgentFrame,
+  type ObservedAgent,
+  observeAgent,
+  streamEventFrame,
+} from "./internal/agent-frame.js";
+export {
+  isLegacySettledToken,
+  remoteSettledToken,
+  type SettledAgent,
+} from "./internal/legacy-settlement.js";
+export { isRemoteSnapshotActive } from "./internal/remote-observation.js";
 
 export class HostOperationRejectedError extends Error {
   readonly code: unknown;
@@ -51,7 +77,11 @@ function isAmbiguousPromptFailure(error: unknown): boolean {
   return error instanceof Error && error.message.startsWith("Timeout waiting for message");
 }
 export interface HostOperationContext extends PaseoToolExecutionContext {
-  beforeRemotePromptSend?: (resolvedAgentId: string) => Promise<void>;
+  /** The calling agent as the remote host cannot see it; absent for callers with no agent. */
+  remoteCaller?: {
+    canSteer: boolean;
+    isSubscribed: (resolvedAgentId: string) => boolean;
+  };
 }
 export type HostOperation = (
   input: Record<string, unknown>,
@@ -78,18 +108,23 @@ export class HostObservationError extends Error {
     this.name = "HostObservationError";
   }
 }
+export interface AgentObservation {
+  /**
+   * The agent when the observation began, or null when it does not exist. Work that is queued but
+   * not started counts as running. Every frame given to the handler is newer.
+   */
+  current: ObservedAgent | null;
+  /** The agent's last message in that turn, or its latest message when no turn is given. */
+  readTurnReply(turnId?: string): Promise<string | null>;
+  release(): Promise<void>;
+}
 export interface HostObservation {
-  wait(agentId: string, signal: AbortSignal): Promise<WaitForFinishResult>;
   observe(
     agentId: string,
-    handler: (
-      snapshot: AgentSnapshotPayload | null,
-      event?: AgentStreamEvent,
-      lastMessage?: string | null,
-    ) => void,
+    handler: (frame: AgentFrame) => void,
     signal: AbortSignal,
     onError: (error: unknown) => void,
-  ): Promise<() => Promise<void>>;
+  ): Promise<AgentObservation>;
 }
 export interface ToolHosts {
   directory(): Promise<HostDirectory>;
@@ -100,8 +135,42 @@ export interface ToolHosts {
   ): Promise<T>;
 }
 
-/** Daemon MCP has the daemon's authority, bounded by the destination's admission of its link. */
-export function createToolHosts(hosts: ConnectedHosts): ToolHosts {
+// A creation normally survives a disconnect until the client reconnects.
+// MCP routes are single-use and replaying a creation could duplicate it.
+class RoutedToolClient extends DaemonClient {
+  private resolveLoss!: (error: DaemonConnectionError) => void;
+  private readonly loss = new Promise<DaemonConnectionError>((resolve) => {
+    this.resolveLoss = resolve;
+  });
+
+  disconnectRoute(message: string) {
+    this.resolveLoss(new DaemonConnectionError(message, "DAEMON_CONNECTION_LOST"));
+  }
+
+  private async untilDisconnected<T>(creation: Promise<T>): Promise<T> {
+    const result = await Promise.race([creation, this.loss]);
+    if (result instanceof DaemonConnectionError) throw result;
+    return result;
+  }
+
+  override createAgent(...args: Parameters<DaemonClient["createAgent"]>) {
+    return this.untilDisconnected(super.createAgent(...args));
+  }
+
+  override createWorkspace(...args: Parameters<DaemonClient["createWorkspace"]>) {
+    return this.untilDisconnected(super.createWorkspace(...args));
+  }
+}
+
+/**
+ * Routes MCP tool calls to connected hosts with the caller's authority. The destination then
+ * bounds it further by its admission of the link. Agent MCP holds every permission; MCP Server
+ * passes the permissions of the caller's credential (or default permissions when auth is off).
+ */
+export function createToolHosts(
+  hosts: Pick<ConnectedHosts, "list" | "openRoute">,
+  permissions: readonly DaemonPermission[],
+): ToolHosts {
   return {
     directory: () => hosts.list(),
     async use(serverId, action, signal) {
@@ -120,12 +189,13 @@ export function createToolHosts(hosts: ConnectedHosts): ToolHosts {
             scopeId: randomUUID(),
             sourceId: "mcp",
             originSessionId: "mcp",
-            permissions: OWNER_PERMISSIONS,
+            permissions,
             signal: signal ? AbortSignal.any([lifetime.signal, signal]) : lifetime.signal,
             frame: (data) => {
               for (const listener of messages) listener(data, typeof data !== "string");
             },
             ended: (code, message) => {
+              client.disconnectRoute(message);
               for (const listener of errors)
                 listener(Object.assign(new Error(message), { code, serverId }));
               for (const listener of closes) listener();
@@ -145,7 +215,18 @@ export function createToolHosts(hosts: ConnectedHosts): ToolHosts {
         return {
           send: (data) => {
             if (!route) throw new Error("Host route is not open");
-            route.send(data instanceof ArrayBuffer ? new Uint8Array(data) : data);
+            try {
+              route.send(data instanceof ArrayBuffer ? new Uint8Array(data) : data);
+            } catch (error) {
+              if (
+                error instanceof Error &&
+                "code" in error &&
+                (error.code === "DAEMON_CONNECTION_LOST" || error.code === "host_offline")
+              ) {
+                client.disconnectRoute(error.message);
+              }
+              throw error;
+            }
           },
           close: () => {
             closed = true;
@@ -169,9 +250,10 @@ export function createToolHosts(hosts: ConnectedHosts): ToolHosts {
           },
         };
       };
-      const client = new DaemonClient({
+      const client = new RoutedToolClient({
         url: "ws://host-route/ws",
         clientId: randomUUID(),
+        capabilities: { [CLIENT_CAPS.projectlessWorkspaces]: true },
         transportFactory,
         reconnect: { enabled: false },
       });
@@ -200,16 +282,11 @@ const remoteCreate = z
     initialPrompt: z.string().min(1),
     workspaceId: z.string().min(1),
     labels: z.record(z.string(), z.string()).optional(),
-    notifyOnFinish: z.boolean().optional(),
+    detached: z.boolean().optional(),
+    subscribe: z.boolean().optional(),
     background: z.boolean().optional(),
     idempotencyKey: z.string().optional(),
-    settings: z
-      .object({
-        modeId: z.string().optional(),
-        thinkingOptionId: z.string().optional(),
-        features: z.record(z.string(), z.unknown()).optional(),
-      })
-      .optional(),
+    settings: CreateAgentSettingsInputSchema.optional(),
   })
   .strict();
 const result = (structuredContent: unknown): PaseoToolResult => ({
@@ -402,9 +479,10 @@ export function createHostResolver(input: {
               (caller?.provider === provider ? (caller.currentModeId ?? undefined) : undefined);
             const workspace = await client.findWorkspace(parsed.workspaceId);
             if (!workspace) throw new Error(`Workspace ${parsed.workspaceId} not found`);
+            const detached = parsed.detached === true;
             const labels = {
               ...parsed.labels,
-              ...(input.callerAgentId
+              ...(input.callerAgentId && !detached
                 ? parentAddressLabels({ agentId: input.callerAgentId, serverId: input.serverId })
                 : {}),
             };
@@ -417,6 +495,7 @@ export function createHostResolver(input: {
                 modeId,
                 thinkingOptionId: parsed.settings?.thinkingOptionId,
                 featureValues: parsed.settings?.features,
+                systemPrompt: normalizeSystemPrompt(parsed.settings?.systemPrompt),
               },
               workspaceId: parsed.workspaceId,
               // Older hosts reject any background with a workspaceId, so a visible create omits it.
@@ -433,6 +512,7 @@ export function createHostResolver(input: {
               workspaceId: snapshot.workspaceId,
               currentModeId: snapshot.currentModeId,
               availableModes: snapshot.availableModes,
+              detached,
             });
           },
           async sendPrompt(args, context) {
@@ -451,9 +531,6 @@ export function createHostResolver(input: {
             if (!input.callerAgentId && args.sessionMode !== undefined) {
               await client.setAgentMode(agentId, args.sessionMode as string);
             }
-            await context.beforeRemotePromptSend?.(agentId).catch((error) => {
-              throw new HostOperationRejectedError(error);
-            });
             const receipt = await client
               .sendMessage(agentId, args.prompt as string, {
                 sessionMode: input.callerAgentId
@@ -467,18 +544,31 @@ export function createHostResolver(input: {
                 if (isAmbiguousPromptFailure(error)) throw error;
                 throw new HostOperationRejectedError(error);
               });
+            const remoteCaller = input.callerAgentId ? context.remoteCaller : undefined;
+            const subscribed = remoteCaller?.isSubscribed(agentId) ?? false;
+            const subscriptionGuidance =
+              remoteCaller && subscribed
+                ? `You are subscribed to this agent and will be notified when it settles, errors, needs input, or closes while active. ${describeSubscribedUpdates(remoteCaller.canSteer)}`
+                : "You are not subscribed to this agent and will not be notified automatically. Call subscribe_agent if you want lifecycle updates.";
+            // COMPAT(agentActiveTurnBehaviors): added in v0.17.2, remove after
+            // 2027-05-22 once connected-host floor >= v0.17.2. Older hosts return no guidance.
+            const queuedGuidance = input.callerAgentId
+              ? `${receipt.guidance ?? "Queued for delivery after the current turn ends."} ${subscriptionGuidance}`
+              : TOP_LEVEL_QUEUED_PROMPT_GUIDANCE;
+            const dispatchedGuidance = input.callerAgentId
+              ? `${receipt.guidance ?? "Dispatch acknowledged."} ${subscriptionGuidance}`
+              : (receipt.guidance ??
+                "Dispatch acknowledged. Observe completion using get_agent_status/get_agent_activity or SDK/RPC subscriptions and wait APIs.");
+            const status =
+              receipt.disposition === "turn_started" || receipt.disposition === "steered"
+                ? "running"
+                : agent.status;
             return result({
               success: true,
               ...receipt,
-              status: agent.status,
-              guidance:
-                receipt.deliveryStatus === "queued"
-                  ? `${
-                      // COMPAT(agentActiveTurnBehaviors): added in v0.17.2, remove after
-                      // 2027-05-22 once connected-host floor >= v0.17.2. Older hosts return no guidance.
-                      receipt.guidance ?? "Queued for delivery after the current turn ends."
-                    } You will get notified when the prompted agent finishes, errors, or needs permission unless notifyOnFinish is false.`
-                  : "Dispatch acknowledged. Observe completion using get_agent_status/get_agent_activity or SDK/RPC subscriptions and wait APIs.",
+              status,
+              subscribed,
+              guidance: receipt.deliveryStatus === "queued" ? queuedGuidance : dispatchedGuidance,
             });
           },
           async getStatus(args) {
@@ -542,32 +632,8 @@ export function createHostResolver(input: {
             return result(toWorkspaceMcpInspectPayload(workspace));
           },
           async createWorkspace(args) {
-            const isolation = z.enum(["local", "worktree"]).parse(args.isolation);
-            const path = z.string().min(1).parse(args.path);
-            if (args.mode === "branch-off" && args.prNumber !== undefined) {
-              // As on the local host: branching off a pull request is the app's, not this tool's.
-              throw new Error("branch, prNumber, and forge require a checkout mode");
-            }
             const response = await client.createWorkspace({
-              source:
-                isolation === "local"
-                  ? { kind: "directory", path, projectId: args.projectId as string | undefined }
-                  : {
-                      kind: "worktree",
-                      cwd: path,
-                      projectId: args.projectId as string | undefined,
-                      // A pull request with no mode is checked out, as it was before a pull request could be branched off.
-                      action:
-                        args.mode === "branch-off" ||
-                        (args.mode === undefined && args.prNumber === undefined)
-                          ? "branch-off"
-                          : "checkout",
-                      baseBranch: args.baseBranch as string | undefined,
-                      branchName: args.branchName as string | undefined,
-                      refName: args.branch as string | undefined,
-                      githubPrNumber: args.prNumber as number | undefined,
-                      worktreeSlug: args.worktreeSlug as string | undefined,
-                    },
+              source: buildRemoteWorkspaceSource(args),
               title: args.title as string | undefined,
               ...(args.metadata !== undefined
                 ? {
@@ -614,103 +680,67 @@ export function createHostResolver(input: {
     },
   };
 }
+function buildRemoteWorkspaceSource(args: Record<string, unknown>) {
+  const isolation = z.enum(["local", "worktree", "managed"]).parse(args.isolation);
+  if (isolation === "managed") {
+    if (args.path !== undefined) {
+      throw new PaseoToolInputError("path cannot be set when isolation is managed");
+    }
+    if (args.projectId !== undefined) {
+      throw new PaseoToolInputError("projectId cannot be set when isolation is managed");
+    }
+    if (
+      args.mode !== undefined ||
+      args.worktreeSlug !== undefined ||
+      args.branchName !== undefined ||
+      args.baseBranch !== undefined ||
+      args.branch !== undefined ||
+      args.prNumber !== undefined ||
+      args.forge !== undefined
+    ) {
+      throw new PaseoToolInputError("Worktree options require isolation worktree");
+    }
+    return { kind: "managed_directory" as const };
+  }
+  const path = z.string().min(1).parse(args.path);
+  if (isolation === "local") {
+    return {
+      kind: "directory" as const,
+      path,
+      projectId: args.projectId as string | undefined,
+    };
+  }
+  if (args.mode === "branch-off" && args.prNumber !== undefined) {
+    // As on the local host: branching off a pull request is the app's, not this tool's.
+    throw new Error("branch, prNumber, and forge require a checkout mode");
+  }
+  return {
+    kind: "worktree" as const,
+    cwd: path,
+    projectId: args.projectId as string | undefined,
+    // A pull request with no mode is checked out, as it was before a pull request could be branched off.
+    action:
+      args.mode === "branch-off" || (args.mode === undefined && args.prNumber === undefined)
+        ? ("branch-off" as const)
+        : ("checkout" as const),
+    baseBranch: args.baseBranch as string | undefined,
+    branchName: args.branchName as string | undefined,
+    refName: args.branch as string | undefined,
+    githubPrNumber: args.prNumber as number | undefined,
+    worktreeSlug: args.worktreeSlug as string | undefined,
+  };
+}
+
 function workspaceSummary(workspace: FetchWorkspacesEntry) {
   return {
     workspaceId: workspace.id,
     projectId: workspace.projectId,
     cwd: workspace.workspaceDirectory,
-    isolation: workspace.workspaceKind === "worktree" ? "worktree" : "local",
+    isolation: resolveWorkspaceIsolation(workspace),
     kind: workspace.workspaceKind === "checkout" ? "local_checkout" : workspace.workspaceKind,
     title: workspace.title,
     background: workspace.background,
     metadata: workspace.metadata ?? {},
-  };
-}
-
-function remoteObservation(client: DaemonClient): HostObservation {
-  return {
-    async observe(agentId, handler, signal, onError) {
-      const observation = client.observeTimeline([agentId], { signal });
-      const refresh = async (event?: AgentStreamEvent) => {
-        let snapshot = (await client.fetchAgent(agentId))?.agent ?? null;
-        let lastMessage: string | null = null;
-        if (
-          snapshot &&
-          (snapshot.status === "idle" ||
-            snapshot.status === "closed" ||
-            snapshot.status === "error" ||
-            snapshot.pendingPermissions.length > 0)
-        ) {
-          // A new turn may start between the snapshot and the current-response read.
-          // Bound that wait and refresh state instead of attributing the old event to it.
-          const current = await client.waitForFinish(agentId, 100);
-          if (current.status === "timeout") {
-            // Queued delivery can leave a closed/error snapshot visible before the new turn.
-            // A timed-out wait has not established an outcome for that queued work.
-            if (event?.type === "permission_resolved") handler(snapshot, event);
-            return;
-          }
-          if (!current.final && current.error && current.error !== `Agent not found: ${agentId}`)
-            throw new Error(current.error);
-          snapshot = current.final;
-          lastMessage = current.lastMessage;
-        }
-        handler(snapshot, event, lastMessage);
-      };
-      let updates = Promise.resolve();
-      const unsubscribe = observation.subscribe({
-        snapshot: () => {},
-        update: (message) => {
-          if (message.type !== "agent_stream" || message.payload.agentId !== agentId) return;
-          const event = message.payload.event;
-          if (
-            event.type === "timeline" &&
-            event.item.type === "tool_call" &&
-            !event.item.agentMessage
-          ) {
-            handler(null, event);
-            return;
-          }
-          if (event.type === "turn_started") {
-            updates = updates.then(() => handler(null, event)).catch(onError);
-            return;
-          }
-          if (
-            event.type === "permission_requested" ||
-            event.type === "permission_resolved" ||
-            event.type === "turn_completed" ||
-            event.type === "turn_canceled" ||
-            event.type === "turn_failed"
-          )
-            updates = updates.then(() => refresh(event)).catch(onError);
-        },
-        error: onError,
-      });
-      try {
-        await observation.ready;
-        await refresh();
-      } catch (error) {
-        unsubscribe();
-        await observation.release();
-        throw error;
-      }
-      return async () => {
-        unsubscribe();
-        await observation.release();
-      };
-    },
-    wait: (agentId, signal) => {
-      const close = () => void client.close();
-      signal.addEventListener("abort", close, { once: true });
-      return client
-        .waitForFinish(agentId, 0)
-        .then((outcome) => {
-          if (!outcome.final && outcome.error && outcome.error !== `Agent not found: ${agentId}`)
-            throw new Error(outcome.error);
-          return outcome;
-        })
-        .finally(() => signal.removeEventListener("abort", close));
-    },
   };
 }
 
@@ -744,7 +774,6 @@ export function createHostObservationResolver(input: {
           (client) => {
             const remote = remoteObservation(client);
             return action({
-              wait: (agentId, lifetime) => remote.wait(agentId, lifetime).catch(fail),
               observe(agentId, handler, lifetime, onError) {
                 async function report(error: unknown): Promise<void> {
                   try {

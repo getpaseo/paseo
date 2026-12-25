@@ -118,6 +118,8 @@ interface PageTitleProps {
   adornment?: ReactNode;
   /** Controls for the whole page, drawn at the trailing edge. */
   actions?: ReactNode;
+  /** A line under the title saying how the thing the page is about is doing. */
+  status?: ReactNode;
   testID?: string;
   titleTestID?: string;
   descriptionTestID?: string;
@@ -134,6 +136,7 @@ export function PageTitle({
   description,
   adornment,
   actions,
+  status,
   testID,
   titleTestID = "page-title",
   descriptionTestID,
@@ -169,6 +172,7 @@ export function PageTitle({
         </View>
         {actions}
       </View>
+      {status ? <View style={styles.status}>{status}</View> : null}
       {description ? (
         <Text style={styles.description} testID={descriptionTestID}>
           {description}
@@ -211,6 +215,10 @@ const styles = StyleSheet.create((theme) => ({
     alignItems: "center",
     justifyContent: "space-between",
     gap: theme.spacing[4],
+  },
+  status: {
+    marginLeft: theme.spacing[1],
+    marginTop: theme.spacing[1],
   },
   description: {
     marginLeft: theme.spacing[1],

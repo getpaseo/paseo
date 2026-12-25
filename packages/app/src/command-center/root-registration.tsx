@@ -1,7 +1,9 @@
+import { scheduleKeywords } from "./schedules";
 import { useMemo } from "react";
 import { router, type Href } from "expo-router";
 import { useTranslation } from "react-i18next";
 import ArrowLeftRight from "lucide-react-native/icons/arrow-left-right";
+import Blocks from "lucide-react-native/icons/blocks";
 import CalendarClock from "lucide-react-native/icons/calendar-clock";
 import CircleDashed from "lucide-react-native/icons/circle-dashed";
 import Copy from "lucide-react-native/icons/copy";
@@ -26,12 +28,13 @@ import { displayKeysFor, getDisplayPlatform, useKeybindings } from "@/keyboard";
 import { useKeyboardShortcutsStore } from "@/stores/keyboard-shortcuts-store";
 import { usePanelStore } from "@/stores/panel-store";
 import { useSidebarViewStore } from "@/stores/sidebar-view-store";
-import { useActiveWorkspaceSelection } from "@/stores/navigation-active-workspace-store";
+import { useGetCurrentRouteLocation } from "@/navigation/route-location";
 import { openWorkspaceSwitcherSticky } from "@/workspace-switcher";
 import { clearCommandCenterFocusRestoreElement } from "@/utils/command-center-focus-restore";
 import { copyToClipboard } from "@/utils/copy-to-clipboard";
 import {
-  buildOpenProjectRoute,
+  buildNewWorkspaceRoute,
+  buildPluginsRoute,
   buildSchedulesRoute,
   buildSettingsRoute,
 } from "@/utils/host-routes";
@@ -45,6 +48,7 @@ const ThemedPlus = withUnistyles(Plus, (theme) => ({ color: theme.colors.foregro
 const ThemedFolderPlus = withUnistyles(FolderPlus, (theme) => ({
   color: theme.colors.foregroundMuted,
 }));
+const ThemedBlocks = withUnistyles(Blocks, (theme) => ({ color: theme.colors.foregroundMuted }));
 const ThemedCalendarClock = withUnistyles(CalendarClock, (theme) => ({
   color: theme.colors.foregroundMuted,
 }));
@@ -85,6 +89,10 @@ function SchedulesIcon({ size }: CommandCenterIconProps) {
   return <ThemedCalendarClock size={size} strokeWidth={2.2} />;
 }
 
+function PluginsIcon({ size }: CommandCenterIconProps) {
+  return <ThemedBlocks size={size} strokeWidth={2.2} />;
+}
+
 function KeyboardIcon({ size }: CommandCenterIconProps) {
   return <ThemedKeyboard size={size} strokeWidth={2.2} />;
 }
@@ -116,14 +124,14 @@ function SwitchWorkspaceIcon({ size }: CommandCenterIconProps) {
 export function CommandCenterRootActions() {
   const actionRegistry = useCommandCenterActionRunner();
   const bindings = useKeybindings();
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const toast = useToast();
   const browserHostLabel = getDesktopHost()?.browserHostLabel;
   const shortcutsAvailable = useHardwareKeyboardPresent();
   const openAddProject = useOpenAddProject();
   const { open: openImportSession, sheet: importSessionSheet } = useImportSession();
   const settingsRoute = useMemo<Href>(() => buildSettingsRoute(), []);
-  const homeRoute = useMemo<Href>(() => buildOpenProjectRoute(), []);
+  const homeRoute = useMemo<Href>(() => buildNewWorkspaceRoute(), []);
   const schedulesRoute = useMemo<Href>(() => buildSchedulesRoute(), []);
   const setShortcutsDialogOpen = useKeyboardShortcutsStore((state) => state.setShortcutsDialogOpen);
   // Narrow selector on purpose: a whole-store subscription would re-register every root action
@@ -131,7 +139,7 @@ export function CommandCenterRootActions() {
   const groupMode = useSidebarViewStore((state) => state.groupMode);
   const setGroupMode = useSidebarViewStore((state) => state.setGroupMode);
   const isCompact = useIsCompactFormFactor();
-  const activeWorkspaceSelection = useActiveWorkspaceSelection();
+  const getRouteLocation = useGetCurrentRouteLocation();
   const toggleMobileAgentList = usePanelStore((state) => state.toggleMobileAgentList);
   const toggleDesktopAgentList = usePanelStore((state) => state.toggleDesktopAgentList);
   const toggleAgentList = isCompact ? toggleMobileAgentList : toggleDesktopAgentList;
@@ -188,7 +196,7 @@ export function CommandCenterRootActions() {
         visibility: "query",
         run: () => {
           clearCommandCenterFocusRestoreElement();
-          openWorkspaceSwitcherSticky(activeWorkspaceSelection);
+          openWorkspaceSwitcherSticky(getRouteLocation().activeWorkspace);
         },
         presentation: {
           kind: "action",
@@ -225,7 +233,7 @@ export function CommandCenterRootActions() {
         visibility: "query",
         run: () => {
           clearCommandCenterFocusRestoreElement();
-          router.push(homeRoute);
+          router.navigate(homeRoute);
         },
         presentation: {
           kind: "action",
@@ -239,7 +247,7 @@ export function CommandCenterRootActions() {
         group: "actions",
         groupRank: 0,
         rank: 5,
-        keywords: ["schedules", "scheduled", "automation", "recurring"],
+        keywords: scheduleKeywords(i18n.language),
         visibility: "always",
         run: () => {
           clearCommandCenterFocusRestoreElement();
@@ -250,6 +258,24 @@ export function CommandCenterRootActions() {
           title: t("sidebar.sections.schedules"),
           sectionTitle: t("shell.commandCenter.actions"),
           icon: SchedulesIcon,
+        },
+      },
+      {
+        id: "plugins",
+        group: "actions",
+        groupRank: 0,
+        rank: 5.5,
+        keywords: ["plugins", "extensions", "directory", "install"],
+        visibility: "always",
+        run: () => {
+          clearCommandCenterFocusRestoreElement();
+          router.push(buildPluginsRoute());
+        },
+        presentation: {
+          kind: "action",
+          title: t("sidebar.plugins.title"),
+          sectionTitle: t("shell.commandCenter.actions"),
+          icon: PluginsIcon,
         },
       },
       {
@@ -382,8 +408,8 @@ export function CommandCenterRootActions() {
 
     return availableActions;
   }, [
-    activeWorkspaceSelection,
     browserHostLabel,
+    getRouteLocation,
     groupMode,
     homeRoute,
     actionRegistry,
@@ -396,6 +422,7 @@ export function CommandCenterRootActions() {
     settingsRoute,
     shortcutsAvailable,
     t,
+    i18n.language,
     themeOptions,
     toast,
     toggleAgentList,
