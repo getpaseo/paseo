@@ -10,7 +10,7 @@ import {
   statSync,
 } from "node:fs";
 import { tmpdir, userInfo } from "node:os";
-import { basename, delimiter, dirname, join, resolve as resolvePath } from "node:path";
+import { basename, delimiter, dirname, join, resolve as resolvePath, win32 } from "node:path";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import {
@@ -26,8 +26,8 @@ import {
 } from "./paseo-cli-path.js";
 import { writePrivateFileAtomicSync } from "../server/private-files.js";
 import {
-  findExecutable,
   findExecutableWithoutProbing,
+  resolveWindowsExecutableForSpawn,
 } from "../executable-resolution/executable-resolution.js";
 import { signalProcessTree } from "../utils/tree-kill.js";
 import {
@@ -267,6 +267,7 @@ export interface ResolvedTerminalCommand {
 }
 
 export interface ResolveTerminalSpawnCommandOptions {
+  cwd?: string;
   platform?: NodeJS.Platform;
   env?: Record<string, string | undefined>;
   resolveExecutable?: (name: string) => Promise<string | null>;
@@ -303,13 +304,14 @@ export async function resolveTerminalSpawnCommand(
     return { command, args };
   }
 
-  const resolveExecutable = options.resolveExecutable ?? findExecutable;
-  const resolved = await resolveExecutable(command);
-  if (!resolved) {
-    // Leave the command as-is so the terminal itself surfaces the "not found"
-    // error to the user instead of silently doing nothing.
-    return { command, args };
-  }
+  // ConPTY resolves a bare name on the worker's Path before applying the
+  // terminal's environment. Pass it a path selected for this terminal.
+  const target =
+    options.cwd && /[\\/]/.test(command) ? win32.resolve(options.cwd, command) : command;
+  const resolved = options.resolveExecutable
+    ? await options.resolveExecutable(target)
+    : await resolveWindowsExecutableForSpawn(target, options.env);
+  if (!resolved) throw new TerminalCommandNotFoundError(command);
 
   // `.cmd`/`.bat` shims are batch scripts that conpty's CreateProcess cannot
   // launch directly; they must run through cmd.exe (node-pty has no `shell`
@@ -359,6 +361,18 @@ function prepareZshShellIntegrationRuntimeDir(sourceDir = resolveZshShellIntegra
   return runtimeDir;
 }
 
+// A copied Windows environment is a case-sensitive object. Normalize before
+// merging so a PATH override replaces an inherited Path, and vice versa.
+function normalizePathKeys(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  if (process.platform !== "win32") return env;
+  return Object.fromEntries(
+    Object.entries(env).map(([key, value]) => [
+      /^(path|pathext)$/i.test(key) ? key.toUpperCase() : key,
+      value,
+    ]),
+  );
+}
+
 export function buildTerminalEnvironment(
   input: BuildTerminalEnvironmentInput,
 ): Record<string, string> {
@@ -373,8 +387,8 @@ export function buildTerminalEnvironment(
       : { COLORFGBG: resolveTerminalPalette(input.defaultColors).colorFgBg }),
   };
   const baseEnv: Record<string, string> = createExternalProcessEnv(
-    input.baseEnv ?? process.env,
-    input.env,
+    normalizePathKeys(input.baseEnv ?? process.env),
+    normalizePathKeys(input.env),
     terminalOverrides,
   );
   const envWithAgentHooks = prependPaseoCliToPath(
@@ -625,8 +639,7 @@ export interface AssertTerminalCommandCanStartInput {
 // failed. Resolving it up front is the only signal that separates "cannot start"
 // from "ran and exited non-zero", and it lets the create report the failure
 // instead of handing back a terminal that dies immediately. Windows keeps
-// resolving inside resolveTerminalSpawnCommand, which has its own shim handling
-// and its own fallback for an unresolved command.
+// resolving inside resolveTerminalSpawnCommand, which also handles batch scripts.
 export async function assertTerminalCommandCanStart(
   input: AssertTerminalCommandCanStartInput,
 ): Promise<void> {
@@ -705,12 +718,8 @@ export async function createTerminal(
 
   ensureNodePtySpawnHelperExecutableForCurrentPlatform();
 
-  // Create PTY
-  const { command: spawnCommand, args: spawnArgs } = command
-    ? await resolveTerminalSpawnCommand(command, args)
-    : { command: resolvedShell, args: [] as string[] };
   const terminalEnv = buildTerminalEnvironment({
-    shell: spawnCommand,
+    shell: command ?? resolvedShell,
     env: {
       ...env,
       ...activityEnv,
@@ -721,6 +730,10 @@ export async function createTerminal(
   });
 
   await assertTerminalCommandCanStart({ command, cwd, env: terminalEnv });
+
+  const { command: spawnCommand, args: spawnArgs } = command
+    ? await resolveTerminalSpawnCommand(command, args, { cwd, env: terminalEnv })
+    : { command: resolvedShell, args: [] as string[] };
 
   const terminal = await createHeadlessTerminalEmulator({
     rows,

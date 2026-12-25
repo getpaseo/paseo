@@ -258,6 +258,32 @@ async function findExecutableUncached(
   return null;
 }
 
+// A user can install a tool or change PATH priority between two launches.
+// Do not reuse discovery results or run the command with --version.
+export async function resolveWindowsExecutableForSpawn(
+  name: string,
+  env: ProcessEnvRecord = process.env,
+): Promise<string | null> {
+  if (!name.trim()) return null;
+
+  // An explicit .exe is a filename, even when PATHEXT omits .EXE.
+  // Searching extensions here could select tool.exe.cmd instead.
+  if (!hasPathSeparator(name) && /\.exe$/i.test(name)) {
+    for (const dir of extractAbsolutePathDirs(env.PATH)) {
+      const candidate = join(dir, name);
+      if (await isLocalExecutable(candidate)) return candidate;
+    }
+    return null;
+  }
+
+  return findExecutableUncached(name, {
+    env: env.PATH === undefined ? { ...env, PATH: "" } : env,
+    probe: false,
+    probeTimeoutMs: PROBE_TIMEOUT_MS,
+    fallbackDirs: [],
+  });
+}
+
 export async function findExecutable(
   name: string,
   options: number | ExecutableResolutionOptions = PROBE_TIMEOUT_MS,
