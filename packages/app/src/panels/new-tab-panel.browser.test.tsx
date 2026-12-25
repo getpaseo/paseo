@@ -336,4 +336,27 @@ describe("NewTabPanel spacing and plugin panel grouping", () => {
       host.querySelector('[data-testid="workspace-new-tab-archived-many-0"]'),
     );
   });
+
+  it("rewrites archived agent timestamps when the app language changes", async () => {
+    await i18n.changeLanguage("en");
+    const fetchHistory = vi.fn().mockResolvedValue({
+      entries: [makeArchivedEntry("lang-1", 5)],
+      pageInfo: { hasMore: false, nextCursor: null },
+    });
+    await renderPanel(new QueryClient(), createFakeClient(fetchHistory));
+    const row = '[data-testid="workspace-new-tab-archived-lang-1"]';
+    await vi.waitFor(() => {
+      expect(host.querySelector(row)?.textContent).toContain("5m");
+    });
+
+    await act(async () => {
+      await i18n.changeLanguage("fr");
+    });
+    expect(host.querySelector(row)?.textContent).toContain("5 min");
+
+    await act(async () => {
+      await i18n.changeLanguage("en");
+    });
+    expect(host.querySelector(row)?.textContent).toContain("5m");
+  });
 });

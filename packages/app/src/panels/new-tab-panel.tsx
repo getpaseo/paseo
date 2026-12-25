@@ -37,7 +37,7 @@ import { useActionHandler, useActionScope } from "@/actions";
 import { usePaneContext, usePaneFocus } from "@/panels/pane-context";
 import { definePanel, type PanelIconProps } from "@/panels/panel-registry";
 import { ICON_SIZE, SPACING, type Theme } from "@/styles/theme";
-import { formatCompactTimeAgo } from "@/utils/time";
+import { describeCompactTimeAgo } from "@/utils/time";
 import {
   useWorkspaceTabLaunchCatalog,
   type WorkspaceTabLaunchItem,
@@ -226,7 +226,8 @@ function LauncherRow({ item }: { item: WorkspaceTabLaunchItem }) {
 }
 
 function ArchivedAgentRow({ agent, replaceTabId }: { agent: ArchivedAgent; replaceTabId: string }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const language = i18n.resolvedLanguage;
   const title = agent.title || t("agentList.fallbackTitle");
   const Icon = getCommandCenterIcon(useProviderIcon(agent.provider, agent.serverId));
   const handlePress = useCallback(() => {
@@ -241,10 +242,10 @@ function ArchivedAgentRow({ agent, replaceTabId }: { agent: ArchivedAgent; repla
   const trailing = useMemo(
     () => (
       <Text style={styles.archivedTime} numberOfLines={1}>
-        {formatCompactTimeAgo(agent.archivedAt)}
+        {describeCompactTimeAgo(agent.archivedAt, new Date(), t, language).label}
       </Text>
     ),
-    [agent.archivedAt],
+    [agent.archivedAt, language, t],
   );
 
   return (
