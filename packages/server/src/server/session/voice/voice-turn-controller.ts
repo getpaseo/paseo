@@ -88,6 +88,8 @@ interface FinalizingVoiceTurn {
   transcriptMetaBySegmentId: Map<string, TranscriptSegmentMeta>;
   timeout: ReturnType<typeof setTimeout>;
   fired: boolean;
+  // Earlier turns whose transcript was still pending when the user went on talking, in spoken order.
+  carried: FinalizingVoiceTurn[];
 }
 
 export function createVoiceTurnController(params: {
@@ -113,6 +115,7 @@ export function createVoiceTurnController(params: {
   let reconnectAttemptedForTurn = false;
   const sealedTranscriptSegmentIds = new Set<string>();
   let currentFinalizingTurn: FinalizingVoiceTurn | null = null;
+  let carriedTurns: FinalizingVoiceTurn[] = [];
 
   function fail(error: unknown): void {
     params.callbacks.onError(error instanceof Error ? error : new Error(String(error)));
@@ -135,7 +138,20 @@ export function createVoiceTurnController(params: {
     }
   }
 
+  function isTurnComplete(turn: FinalizingVoiceTurn): boolean {
+    return turn.committedSegmentIds.every((segmentId) =>
+      turn.finalTranscriptSegmentIds.has(segmentId),
+    );
+  }
+
   function getFinalizingTurnForSegment(segmentId: string): FinalizingVoiceTurn | null {
+    const carried = [...carriedTurns, ...(currentFinalizingTurn?.carried ?? [])].find((turn) =>
+      turn.committedSegmentIds.includes(segmentId),
+    );
+    if (carried) {
+      return carried;
+    }
+
     if (!currentFinalizingTurn) {
       return null;
     }
@@ -166,6 +182,20 @@ export function createVoiceTurnController(params: {
   }
 
   function assembleFinalTranscript(turn: FinalizingVoiceTurn): VoiceFinalTranscript {
+    const own = assembleOwnTranscript(turn);
+    const earlierText = turn.carried
+      .map((earlier) => assembleOwnTranscript(earlier))
+      .filter((part) => !part.isLowConfidence && part.transcript.length > 0)
+      .map((part) => part.transcript);
+    if (earlierText.length === 0) {
+      return own;
+    }
+
+    const { isLowConfidence: _ignored, ...rest } = own;
+    return { ...rest, transcript: [...earlierText, own.transcript].join(" ").trim() };
+  }
+
+  function assembleOwnTranscript(turn: FinalizingVoiceTurn): VoiceFinalTranscript {
     const orderedFinalSegmentIds = getOrderedFinalSegmentIds(turn);
     const transcript = orderedFinalSegmentIds
       .map((segmentId) => turn.transcriptsBySegmentId.get(segmentId)?.trim() ?? "")
@@ -226,10 +256,7 @@ export function createVoiceTurnController(params: {
       return;
     }
 
-    const allCommittedSegmentsFinal = turn.committedSegmentIds.every((segmentId) =>
-      turn.finalTranscriptSegmentIds.has(segmentId),
-    );
-    if (allCommittedSegmentsFinal) {
+    if (isTurnComplete(turn) && turn.carried.every(isTurnComplete)) {
       fireFinalTranscript(turn, "complete");
     }
   }
@@ -278,7 +305,9 @@ export function createVoiceTurnController(params: {
       ...(event.avgLogprob !== undefined ? { avgLogprob: event.avgLogprob } : {}),
       ...(event.isLowConfidence !== undefined ? { isLowConfidence: event.isLowConfidence } : {}),
     });
-    maybeFireFinalTranscript(turn);
+    if (currentFinalizingTurn) {
+      maybeFireFinalTranscript(currentFinalizingTurn);
+    }
   }
 
   function handlePartialSttTranscript(event: StreamingTranscriptionEvent): void {
@@ -410,6 +439,12 @@ export function createVoiceTurnController(params: {
     partialTranscriptFired = false;
     reconnectAttemptedForTurn = false;
     clearFinalizingTurnTimeout();
+    // The user went on talking before the last transcript was delivered: keep it for the next turn
+    // instead of dropping it, and send both together in spoken order.
+    if (currentFinalizingTurn && !currentFinalizingTurn.fired) {
+      carriedTurns = [...currentFinalizingTurn.carried, ...carriedTurns, currentFinalizingTurn];
+      currentFinalizingTurn.carried = [];
+    }
     currentFinalizingTurn = null;
     state = {
       status: "capturing",
@@ -446,7 +481,9 @@ export function createVoiceTurnController(params: {
         fireFinalTranscript(finalizingTurn, "timeout");
       }, VOICE_FINAL_TRANSCRIPT_TIMEOUT_MS),
       fired: false,
+      carried: carriedTurns,
     };
+    carriedTurns = [];
     currentFinalizingTurn = finalizingTurn;
 
     detector.reset();
@@ -493,6 +530,7 @@ export function createVoiceTurnController(params: {
         sttResampler = null;
         sttSession = null;
         currentFinalizingTurn = null;
+        carriedTurns = [];
         state = { status: "idle" };
       });
     },
