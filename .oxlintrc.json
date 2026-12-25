@@ -286,7 +286,6 @@
               "server/agent/mcp-server.test.ts": ["mkdtemp", "rm"],
               "server/agent/mcp-token-auth.e2e.test.ts": ["mkdtemp", "rm"],
               "server/agent/mutable-provider-config-owner.test.ts": ["mkdtempSync", "rmSync"],
-              "server/agent/opencode-reasoning.e2e.test.ts": ["mkdtemp", "rm"],
               "server/agent/plugin-provider.test.ts": ["mkdtemp", "rm"],
               "server/agent/projected-timeline-contract.test.ts": ["mkdtemp", "rm"],
               "server/agent/prompt-attachments.test.ts": ["mkdtemp", "rm"],
@@ -559,7 +558,6 @@
               "server/daemon-e2e/codex-steer-starting.real.e2e.test.ts": ["mkdtempSync", "rmSync"],
               "server/daemon-e2e/fork-background-work.e2e.test.ts": ["mkdtempSync", "rmSync"],
               "server/daemon-e2e/git-diff-bottleneck.local.e2e.test.ts": ["mkdtempSync", "rmSync"],
-              "server/daemon-e2e/images.e2e.test.ts": ["mkdtempSync", "rmSync"],
               "server/daemon-e2e/model-resolution-on-init.real.e2e.test.ts": [
                 "mkdtempSync",
                 "rmSync"
@@ -710,7 +708,6 @@
               "server/plugins/builtin/index.test.ts": ["mkdtemp", "rm"],
               "server/plugins/closed-provider-session.e2e.test.ts": ["mkdtemp", "rm"],
               "server/plugins/compiler.test.ts": ["mkdtemp", "rm"],
-              "server/plugins/connection-demand.e2e.test.ts": ["mkdtemp", "rm"],
               "server/plugins/index.test.ts": ["mkdtemp", "rm"],
               "server/plugins/internal-seam.e2e.test.ts": ["mkdtemp", "rm"],
               "server/plugins/lifecycle-archive-before.e2e.test.ts": ["mkdtempSync", "rmSync"],
@@ -949,7 +946,6 @@
               "server/owned-subscriptions-client.e2e.test.ts",
               "server/owned-subscriptions.e2e.test.ts",
               "server/plugins/agent-tools.e2e.test.ts",
-              "server/plugins/connection-demand.e2e.test.ts",
               "server/plugins/index.test.ts",
               "server/plugins/internal-seam.e2e.test.ts",
               "server/plugins/lifecycle-archive-before.e2e.test.ts",
