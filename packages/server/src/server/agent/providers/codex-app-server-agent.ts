@@ -131,6 +131,18 @@ import {
 import { codexAppServerStartup } from "./codex/app-server-startup.js";
 import { type CodexUserMessageTurnIndex, revertCodexConversation } from "./codex/rewind.js";
 import {
+  LUNA_RESERVE_CONTINUE_PROMPT,
+  LUNA_RESERVE_MODEL,
+  LUNA_RESERVE_RATE_LIMITS_PARAMS,
+  type CodexAccountRateLimits,
+  isCodexUsageLimitError,
+  isLunaReserveContinuation,
+  lunaReserveContinuationClientId,
+  lunaReserveCovers,
+  ordinaryUsageRecovered,
+  parseCodexAccountRateLimits,
+} from "./codex/luna-reserve.js";
+import {
   type CodexHistoryRow,
   type CodexHistoryStatus,
   CodexThreadHistoryTooLargeError,
@@ -2672,6 +2684,7 @@ const TurnCompletedNotificationSchema = z
         error: z
           .object({
             message: z.string().optional(),
+            codexErrorInfo: z.unknown().optional(),
           })
           .passthrough()
           .nullable()
@@ -4034,6 +4047,10 @@ export class CodexAppServerAgentSession implements AgentSession {
   private activeForegroundTurnId: string | null = null;
   /** Client-tagged prompts of the active turn, in submission order, waiting for their provider echo. */
   private pendingSubmissions: PendingSubmission[] = [];
+  private activeForegroundRunOptions: AgentRunOptions | undefined;
+  /** The model Luna Reserve stands in for, while the account's ordinary usage is used up. */
+  private lunaReserveFor: string | null = null;
+  private preparingReserveTurn = false;
   private cachedRuntimeInfo: AgentRuntimeInfo | null = null;
   /** The tier the options ask for; `serviceTier` is what the current model can honor. */
   private requestedServiceTier: string | null = null;
@@ -4449,6 +4466,7 @@ export class CodexAppServerAgentSession implements AgentSession {
       });
     }
     this.activeForegroundTurnId = null;
+    this.activeForegroundRunOptions = undefined;
     this.pendingSubmissions = [];
     this.acceptedTurnId = null;
     this.currentTurnId = null;
@@ -4766,7 +4784,14 @@ export class CodexAppServerAgentSession implements AgentSession {
       }
     }
     this.historyIndexed = true;
-    return { timeline, providerSubagentEvents };
+    return {
+      timeline: timeline.filter(
+        (entry) =>
+          entry.item.type !== "user_message" ||
+          !isLunaReserveContinuation(entry.item.clientMessageId),
+      ),
+      providerSubagentEvents,
+    };
   }
 
   // Turns and rewind route by the thread's earlier turns and sub-agents. A resumed
@@ -5071,6 +5096,18 @@ export class CodexAppServerAgentSession implements AgentSession {
       const model = settings.model ?? (await this.resolveModelAndThinking()).model;
       params.collaborationMode = { mode, settings: { ...settings, model } };
     }
+    if (this.onLunaReserve()) {
+      // Both model fields name the turn's model. A Fast tier chosen for the agent's own
+      // model does not carry over to the reserve.
+      params.model = LUNA_RESERVE_MODEL;
+      params.serviceTier = "default";
+      if (this.resolvedCollaborationMode) {
+        params.collaborationMode = {
+          mode: this.resolvedCollaborationMode.mode,
+          settings: { ...this.resolvedCollaborationMode.settings, model: LUNA_RESERVE_MODEL },
+        };
+      }
+    }
     if (this.config.cwd) {
       params.cwd = this.config.cwd;
     }
@@ -5236,26 +5273,17 @@ export class CodexAppServerAgentSession implements AgentSession {
         await this.ensureThread();
       }
 
+      await this.leaveLunaReserveIfUsageRecovered();
       const turnStart = await this.buildTurnStartParams(effectivePrompt, options);
       const turnId = this.createTurnId();
       const previousAutonomousTurnId =
         this.activeForegroundTurnId === null ? this.currentTurnId : null;
       this.activeForegroundTurnId = turnId;
+      this.activeForegroundRunOptions = options;
       this.pendingSubmissions = options?.clientMessageId
         ? [{ clientMessageId: options.clientMessageId, text: null }]
         : [];
-      this.acceptedTurnId = null;
-      this.currentTurnId = null;
-      this.pendingForegroundTurnIdentification?.resolve(null);
-      let resolveTurnIdentification!: (identifiedTurnId: string | null) => void;
-      const turnIdentification = new Promise<string | null>((resolvePromise) => {
-        resolveTurnIdentification = resolvePromise;
-      });
-      this.pendingForegroundTurnIdentification = {
-        foregroundTurnId: turnId,
-        promise: turnIdentification,
-        resolve: resolveTurnIdentification,
-      };
+      this.beginNativeTurn(turnId);
 
       this.logTurnStartSummary({
         turnId,
@@ -5283,6 +5311,7 @@ export class CodexAppServerAgentSession implements AgentSession {
       this.pendingForegroundTurnIdentification?.resolve(null);
       this.pendingForegroundTurnIdentification = null;
       this.activeForegroundTurnId = null;
+      this.activeForegroundRunOptions = undefined;
       this.pendingSubmissions = [];
       this.acceptedTurnId = null;
       if (pendingStart.cancelRequested && !(error instanceof AgentTurnStartCanceledError)) {
@@ -5295,6 +5324,21 @@ export class CodexAppServerAgentSession implements AgentSession {
       }
       pendingStart.resolve();
     }
+  }
+
+  private beginNativeTurn(foregroundTurnId: string): void {
+    this.acceptedTurnId = null;
+    this.currentTurnId = null;
+    this.pendingForegroundTurnIdentification?.resolve(null);
+    let resolveTurnIdentification!: (identifiedTurnId: string | null) => void;
+    const turnIdentification = new Promise<string | null>((resolvePromise) => {
+      resolveTurnIdentification = resolvePromise;
+    });
+    this.pendingForegroundTurnIdentification = {
+      foregroundTurnId,
+      promise: turnIdentification,
+      resolve: resolveTurnIdentification,
+    };
   }
 
   private recordAcceptedTurnResponse(
@@ -6055,6 +6099,12 @@ export class CodexAppServerAgentSession implements AgentSession {
   }
 
   private async interruptForegroundTurn(): Promise<void> {
+    // The failed native turn has ended. The pending continuation observes activeInterrupt
+    // and cancels before submitting, so there is no native turn to interrupt yet.
+    if (this.preparingReserveTurn) {
+      await this.pendingForegroundTurnIdentification?.promise;
+      return;
+    }
     const pendingStart = this.pendingForegroundStart;
     if (pendingStart) {
       pendingStart.cancelRequested = true;
@@ -6449,6 +6499,7 @@ export class CodexAppServerAgentSession implements AgentSession {
     this.subscribers.clear();
     this.startupEvents = null;
     this.activeForegroundTurnId = null;
+    this.activeForegroundRunOptions = undefined;
     this.pendingSubmissions = [];
     this.acceptedTurnId = null;
     this.pendingForegroundTurnIdentification?.resolve(null);
@@ -7022,7 +7073,7 @@ export class CodexAppServerAgentSession implements AgentSession {
         this.handleTurnStartedNotification(parsed);
         return;
       case "turn_completed":
-        this.handleTurnCompletedNotification(parsed);
+        await this.handleTurnCompletedNotification(parsed);
         return;
       case "turn_error":
         this.handleTurnErrorNotification(parsed);
@@ -7713,9 +7764,9 @@ export class CodexAppServerAgentSession implements AgentSession {
     });
   }
 
-  private handleTurnCompletedNotification(
+  private async handleTurnCompletedNotification(
     parsed: Extract<ParsedCodexNotification, { kind: "turn_completed" }>,
-  ): void {
+  ): Promise<void> {
     const subAgentCallId = this.getSubAgentCallIdForThread(parsed.threadId);
     if (subAgentCallId) {
       if (parsed.threadId) this.settleChildCompaction(parsed.threadId);
@@ -7733,6 +7784,14 @@ export class CodexAppServerAgentSession implements AgentSession {
     // interrupt may end it.
     if (parsed.status !== "interrupted" && this.currentTurnId) {
       this.terminalProcessIdsByTurnId.delete(this.currentTurnId);
+    }
+    if (parsed.status === "failed" && isCodexUsageLimitError(parsed.errorCode)) {
+      const reserve = await this.continueOnLunaReserve();
+      if (reserve === "handled") return;
+      if (reserve === "stopped") {
+        this.finishInterruptedTurn();
+        return;
+      }
     }
     if (parsed.status === "failed") {
       const error = parsed.errorMessage ?? "Codex turn failed";
@@ -7791,6 +7850,7 @@ export class CodexAppServerAgentSession implements AgentSession {
 
   private clearForegroundTurnFields(): void {
     this.activeForegroundTurnId = null;
+    this.activeForegroundRunOptions = undefined;
     this.pendingSubmissions = [];
     this.acceptedTurnId = null;
     this.currentTurnId = null;
@@ -7798,6 +7858,99 @@ export class CodexAppServerAgentSession implements AgentSession {
     this.pendingForegroundTurnIdentification = null;
     this.pendingSubAgentNotificationsByThreadId.clear();
     this.resetTurnTrackingState();
+  }
+
+  private onLunaReserve(): boolean {
+    return this.lunaReserveFor !== null && this.lunaReserveFor === this.config.model;
+  }
+
+  private async readAccountRateLimits(): Promise<CodexAccountRateLimits | null> {
+    if (!this.client) return null;
+    try {
+      return parseCodexAccountRateLimits(
+        await this.client.request("account/rateLimits/read", LUNA_RESERVE_RATE_LIMITS_PARAMS),
+      );
+    } catch (error) {
+      this.logger.warn({ err: error }, "Could not read the Codex account's rate limits");
+      return null;
+    }
+  }
+
+  private emitLunaReserveNotice(message: string): void {
+    this.emitEvent({
+      type: "timeline",
+      provider: CODEX_PROVIDER,
+      item: { type: "notification", level: "info", message },
+    });
+  }
+
+  /**
+   * When a turn on the reserve's own model fails because ordinary usage is used up, and the
+   * account offers Luna Reserve, run the rest of the same turn on the reserve. "reported"
+   * leaves the failure to the caller; "stopped" means the user stopped the turn meanwhile.
+   */
+  private async continueOnLunaReserve(): Promise<"handled" | "stopped" | "reported"> {
+    const model = this.config.model;
+    const foregroundTurnId = this.activeForegroundTurnId;
+    const client = this.client;
+    if (
+      this.activeInterrupt ||
+      this.activeForceInterrupt ||
+      !model ||
+      this.onLunaReserve() ||
+      !foregroundTurnId ||
+      !client
+    ) {
+      return "reported";
+    }
+    this.pendingSubmissions = [];
+    this.beginNativeTurn(foregroundTurnId);
+    this.preparingReserveTurn = true;
+    try {
+      const limits = await this.readAccountRateLimits();
+      if (this.closed || this.activeForegroundTurnId !== foregroundTurnId) return "handled";
+      if (this.activeInterrupt || this.activeForceInterrupt) return "stopped";
+      if (model !== this.config.model || !limits || !lunaReserveCovers({ model, limits })) {
+        return "reported";
+      }
+      this.lunaReserveFor = model;
+      const turnStart = await this.buildTurnStartParams(
+        LUNA_RESERVE_CONTINUE_PROMPT,
+        this.activeForegroundRunOptions,
+      );
+      if (this.closed || this.activeForegroundTurnId !== foregroundTurnId) return "handled";
+      if (this.activeInterrupt || this.activeForceInterrupt) return "stopped";
+      turnStart.params.clientUserMessageId = lunaReserveContinuationClientId();
+      this.emitLunaReserveNotice(
+        "Ordinary Codex usage is used up. Continuing on Luna Reserve until it is available again.",
+      );
+      this.resetTurnTrackingState();
+      this.preparingReserveTurn = false;
+      const response = await client.request("turn/start", turnStart.params, TURN_START_TIMEOUT_MS);
+      this.recordAcceptedTurnResponse(foregroundTurnId, response, null);
+      return "handled";
+    } catch (error) {
+      this.logger.warn({ err: error }, "Could not continue the Codex turn on Luna Reserve");
+      this.lunaReserveFor = null;
+      return "reported";
+    } finally {
+      this.preparingReserveTurn = false;
+    }
+  }
+
+  /** Before a new turn, go back to the agent's own model once the backend allows it again. */
+  private async leaveLunaReserveIfUsageRecovered(): Promise<void> {
+    if (this.lunaReserveFor === null) return;
+    const model = this.lunaReserveFor;
+    if (!this.onLunaReserve()) {
+      // The agent was moved to another model; the reserve no longer applies.
+      this.lunaReserveFor = null;
+      return;
+    }
+    const limits = await this.readAccountRateLimits();
+    if (!limits || !ordinaryUsageRecovered(limits)) return;
+    this.lunaReserveFor = null;
+    this.emitLunaReserveNotice(`Ordinary Codex usage is available again. Back on ${model}.`);
   }
 
   private handleTurnErrorNotification(
@@ -8547,6 +8700,10 @@ export class CodexAppServerAgentSession implements AgentSession {
       return;
     }
     if (!this.rememberCodexUserMessageTurn(timelineItem.messageId, parsed.turnId)) {
+      return;
+    }
+    // Still a turn of the thread, but Paseo's input rather than the user's.
+    if (isLunaReserveContinuation(timelineItem.clientMessageId)) {
       return;
     }
     const clientMessageId = this.consumePendingSubmission(timelineItem);
