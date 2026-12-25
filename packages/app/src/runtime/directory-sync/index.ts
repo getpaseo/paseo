@@ -44,6 +44,8 @@ const AGENT_SORT: NonNullable<FetchAgentsOptions["sort"]> = [
   { key: "updated_at", direction: "desc" },
 ];
 const WORKSPACE_DELTA_BATCH_FALLBACK_MS = 16;
+const FEED_RETRY_INITIAL_MS = 1_000;
+const FEED_RETRY_MAX_MS = 30_000;
 
 interface WorkspaceDeltaFlushHandle {
   cancel: () => void;
@@ -207,6 +209,10 @@ export class DirectorySync {
   private workspaceSubscription: OwnedSubscription<FetchWorkspacesPayload> | null = null;
   private eventSubscription: ReturnType<DaemonClient["observeEvents"]> | null = null;
   private scriptStatusSubscription: ReturnType<DaemonClient["observeEvents"]> | null = null;
+  private eventFeedRetryTimer: ReturnType<typeof setTimeout> | null = null;
+  private eventFeedBackoffMs = FEED_RETRY_INITIAL_MS;
+  private scriptStatusRetryTimer: ReturnType<typeof setTimeout> | null = null;
+  private scriptStatusBackoffMs = FEED_RETRY_INITIAL_MS;
   private readonly abortSessionWaits = new Set<() => void>();
   private cacheLoad: Promise<void> | null = null;
   private cacheAccepted = false;
@@ -333,6 +339,9 @@ export class DirectorySync {
 
   private releaseSubscriptions(): void {
     this.subscriptionGeneration += 1;
+    if (this.eventFeedRetryTimer) clearTimeout(this.eventFeedRetryTimer);
+    this.eventFeedRetryTimer = null;
+    this.eventFeedBackoffMs = FEED_RETRY_INITIAL_MS;
     for (const subscription of [
       this.agentSubscription,
       this.workspaceSubscription,
@@ -348,6 +357,9 @@ export class DirectorySync {
   }
 
   private releaseScriptStatusEvents(): void {
+    if (this.scriptStatusRetryTimer) clearTimeout(this.scriptStatusRetryTimer);
+    this.scriptStatusRetryTimer = null;
+    this.scriptStatusBackoffMs = FEED_RETRY_INITIAL_MS;
     void this.scriptStatusSubscription?.release().catch(() => undefined);
     this.scriptStatusSubscription = null;
   }
@@ -445,23 +457,47 @@ export class DirectorySync {
   private observeDirectoryEvents(): void {
     if (this.eventSubscription) return;
     const { client, source } = this.requireOnline();
-    this.eventSubscription = client.observeEvents(["project.update"]);
-    this.eventSubscription.subscribe({
-      snapshot: () => {},
+    const subscription = client.observeEvents(["project.update"]);
+    this.eventSubscription = subscription;
+    subscription.subscribe({
+      snapshot: () => {
+        this.eventFeedBackoffMs = FEED_RETRY_INITIAL_MS;
+      },
       update: (message) => {
         if (!this.isCurrent(client, source)) return;
         if (message.type === "project.update") this.receiveWorkspaceDelta(source, message.payload);
       },
     });
+    this.watchFeed(
+      subscription,
+      () => this.eventSubscription,
+      () => {
+        this.eventSubscription = null;
+      },
+      () => this.scheduleEventFeedRetry(client, source),
+    );
+  }
+
+  private scheduleEventFeedRetry(client: DaemonClient, source: DirectorySourceToken): void {
+    if (this.eventFeedRetryTimer || !this.hasDemand() || !this.isCurrent(client, source)) return;
+    const delay = this.eventFeedBackoffMs;
+    this.eventFeedBackoffMs = Math.min(this.eventFeedBackoffMs * 2, FEED_RETRY_MAX_MS);
+    this.eventFeedRetryTimer = setTimeout(() => {
+      this.eventFeedRetryTimer = null;
+      if (!this.hasDemand() || !this.isCurrent(client, source) || this.eventSubscription) return;
+      this.observeDirectoryEvents();
+    }, delay);
   }
 
   // Script status has its own subscription so a workspace screen can hold it without the directory.
   private observeScriptStatusEvents(): void {
     if (this.scriptStatusSubscription) return;
     const { client, source } = this.requireOnline();
-    this.scriptStatusSubscription = client.observeEvents(["script_status_update"]);
-    this.scriptStatusSubscription.subscribe({
+    const subscription = client.observeEvents(["script_status_update"]);
+    this.scriptStatusSubscription = subscription;
+    subscription.subscribe({
       snapshot: () => {
+        this.scriptStatusBackoffMs = FEED_RETRY_INITIAL_MS;
         for (const workspaceId of new Set(this.scriptStatusDemand.values()))
           void this.fetchScriptStatus(workspaceId).catch(() => undefined);
       },
@@ -469,6 +505,44 @@ export class DirectorySync {
         if (!this.isCurrent(client, source) || message.type !== "script_status_update") return;
         this.receiveWorkspaceDelta(source, { kind: "script_status", update: message.payload });
       },
+    });
+    this.watchFeed(
+      subscription,
+      () => this.scriptStatusSubscription,
+      () => {
+        this.scriptStatusSubscription = null;
+      },
+      () => this.scheduleScriptStatusRetry(client, source),
+    );
+  }
+
+  private scheduleScriptStatusRetry(client: DaemonClient, source: DirectorySourceToken): void {
+    if (this.scriptStatusRetryTimer || !this.wantsScriptStatus() || !this.isCurrent(client, source))
+      return;
+    const delay = this.scriptStatusBackoffMs;
+    this.scriptStatusBackoffMs = Math.min(this.scriptStatusBackoffMs * 2, FEED_RETRY_MAX_MS);
+    this.scriptStatusRetryTimer = setTimeout(() => {
+      this.scriptStatusRetryTimer = null;
+      if (
+        !this.wantsScriptStatus() ||
+        !this.isCurrent(client, source) ||
+        this.scriptStatusSubscription
+      )
+        return;
+      this.observeScriptStatusEvents();
+    }, delay);
+  }
+
+  private watchFeed<T>(
+    subscription: OwnedSubscription<T>,
+    current: () => OwnedSubscription<T> | null,
+    clear: () => void,
+    retry: () => void,
+  ): void {
+    void subscription.ready.catch(() => {
+      if (current() !== subscription) return;
+      clear();
+      retry();
     });
   }
 
