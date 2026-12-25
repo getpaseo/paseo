@@ -161,95 +161,391 @@ function parseStoredProviderSnapshot(key: string, value: string): StoredProvider
   return stored.compactSnapshot ? null : stored;
 }
 
+type AdmittedIndexEntry = ProviderSnapshotIndexEntry & { value?: string };
+
+function partitionStorageKeys(allKeys: readonly string[]): {
+  legacyKeys: string[];
+  keys: string[];
+  hasStoredIndex: boolean;
+} {
+  const cacheKeyPrefix = `${CACHE_KEY_PREFIX}:`;
+  // COMPAT(providerSnapshotCache): added in v0.7.2, remove legacy cleanup after 2027-03-06.
+  const legacyKeys: string[] = [];
+  const keys: string[] = [];
+  let hasStoredIndex = false;
+  for (let i = 0; i < allKeys.length; i++) {
+    const key = allKeys[i]!;
+    if (key.startsWith(cacheKeyPrefix)) {
+      keys.push(key);
+    } else if (key === CACHE_INDEX_KEY) {
+      hasStoredIndex = true;
+    } else if (
+      key.startsWith("@paseo/provider-snapshot/v1:") ||
+      key === "@paseo/provider-snapshot-index/v1" ||
+      key === "@paseo/provider-snapshot-index/v2"
+    ) {
+      legacyKeys.push(key);
+    }
+  }
+  return { legacyKeys, keys, hasStoredIndex };
+}
+
+function appendUnindexedEntries(
+  values: ReadonlyArray<readonly [string, string | null]>,
+  entries: ProviderSnapshotIndexEntry[],
+  entriesByKey: Map<string, ProviderSnapshotIndexEntry>,
+  markRemoved: (key: string) => void,
+): void {
+  for (const [key, value] of values) {
+    if (value === null) continue;
+    try {
+      const stored = parseStoredProviderSnapshot(key, value);
+      if (!stored) {
+        markRemoved(key);
+        continue;
+      }
+      const [serverId, kind] = decodeCacheKey(key);
+      const entry: ProviderSnapshotIndexEntry = {
+        key,
+        bytes: storedBytes(key, value),
+        writtenAt: stored.generatedAt,
+        ...(kind === "cwd" ? { body: bodyKey(serverId, stored.hash) } : {}),
+      };
+      entries.push(entry);
+      if (!entriesByKey.has(key)) entriesByKey.set(key, entry);
+    } catch (error) {
+      if (
+        !(error instanceof SyntaxError) &&
+        !(error instanceof RangeError) &&
+        !(error instanceof z.ZodError)
+      )
+        throw error;
+      markRemoved(key);
+    }
+  }
+}
+
+function evictSortedEntriesToBudget(
+  retainedEntries: ProviderSnapshotIndexEntry[],
+  maxBytes: number,
+  keysToRemove: string[],
+): ProviderSnapshotIndexEntry[] {
+  let totalBytes = 0;
+  for (let i = 0; i < retainedEntries.length; i++) {
+    totalBytes += retainedEntries[i]!.bytes;
+  }
+  let evictCount = 0;
+  while (totalBytes > maxBytes && evictCount < retainedEntries.length) {
+    const evicted = retainedEntries[evictCount]!;
+    evictCount += 1;
+    totalBytes -= evicted.bytes;
+    keysToRemove.push(evicted.key);
+  }
+  return evictCount > 0 ? retainedEntries.slice(evictCount) : retainedEntries;
+}
+
+function prepareSnapshotRecord(
+  recordKey: string,
+  record: StoredProviderSnapshot,
+): ProviderSnapshotIndexEntry & { value: string } {
+  const value = JSON.stringify(record);
+  return {
+    key: recordKey,
+    bytes: storedBytes(recordKey, value),
+    writtenAt: record.generatedAt,
+    value,
+  };
+}
+
+function selectAdmittedEntries(
+  incoming: AdmittedIndexEntry,
+  body: AdmittedIndexEntry | undefined,
+  maxBytes: number,
+  generatedAt: string,
+): { admitted: AdmittedIndexEntry[]; admittedBytes: number } {
+  if (!body) {
+    return incoming.bytes > maxBytes
+      ? { admitted: [], admittedBytes: 0 }
+      : { admitted: [incoming], admittedBytes: incoming.bytes };
+  }
+  const combinedBytes = body.bytes + incoming.bytes;
+  if (combinedBytes > maxBytes) {
+    return body.bytes <= maxBytes
+      ? { admitted: [body], admittedBytes: body.bytes }
+      : { admitted: [], admittedBytes: 0 };
+  }
+  return {
+    admitted: [
+      {
+        ...body,
+        writtenAt: body.writtenAt > generatedAt ? body.writtenAt : generatedAt,
+      },
+      incoming,
+    ],
+    admittedBytes: combinedBytes,
+  };
+}
+
+function collectReplacedRemovals(
+  key: string,
+  requiredBodyKey: string | undefined,
+  admitted: readonly AdmittedIndexEntry[],
+): string[] {
+  const admittedKey0 = admitted[0]?.key;
+  const admittedKey1 = admitted[1]?.key;
+  const keysToRemove: string[] = [];
+  if (key !== admittedKey0 && key !== admittedKey1) {
+    keysToRemove.push(key);
+  }
+  if (
+    requiredBodyKey !== undefined &&
+    requiredBodyKey !== key &&
+    requiredBodyKey !== admittedKey0 &&
+    requiredBodyKey !== admittedKey1
+  ) {
+    keysToRemove.push(requiredBodyKey);
+  }
+  return keysToRemove;
+}
+
+function collectBudgetEvictions(input: {
+  currentIndex: readonly ProviderSnapshotIndexEntry[];
+  indexSorted: readonly ProviderSnapshotIndexEntry[] | null;
+  indexHasDuplicateKeys: boolean;
+  key: string;
+  requiredBodyKey: string | undefined;
+  projectedBytes: number;
+  maxBytes: number;
+  keysToRemove: string[];
+}): { evictedKeys: Set<string> | null; evictStop: number; projectedBytes: number } {
+  let { projectedBytes } = input;
+  if (projectedBytes <= input.maxBytes) {
+    return { evictedKeys: null, evictStop: 0, projectedBytes };
+  }
+  const evictedKeys = new Set<string>();
+  let evictStop = 0;
+  const candidates =
+    input.indexSorted !== null && !input.indexHasDuplicateKeys
+      ? input.indexSorted
+      : input.currentIndex
+          .filter((entry) => entry.key !== input.key && entry.key !== input.requiredBodyKey)
+          .sort(oldestFirst);
+  const usingSortedView = input.indexSorted !== null && !input.indexHasDuplicateKeys;
+  for (let i = 0; i < candidates.length; i++) {
+    const candidate = candidates[i]!;
+    if (usingSortedView && (candidate.key === input.key || candidate.key === input.requiredBodyKey))
+      continue;
+    projectedBytes -= candidate.bytes;
+    input.keysToRemove.push(candidate.key);
+    evictedKeys.add(candidate.key);
+    if (usingSortedView) evictStop = i + 1;
+    if (projectedBytes <= input.maxBytes) break;
+  }
+  return { evictedKeys, evictStop, projectedBytes };
+}
+
+function buildNextIndexEntries(
+  currentIndex: readonly ProviderSnapshotIndexEntry[],
+  key: string,
+  requiredBodyKey: string | undefined,
+  evictedKeys: Set<string> | null,
+  admittedEntries: readonly ProviderSnapshotIndexEntry[],
+  skipFilter: boolean,
+): ProviderSnapshotIndexEntry[] {
+  const nextIndex: ProviderSnapshotIndexEntry[] = [];
+  if (skipFilter) {
+    for (let i = 0; i < currentIndex.length; i++) {
+      nextIndex.push(currentIndex[i]!);
+    }
+  } else {
+    for (let i = 0; i < currentIndex.length; i++) {
+      const entry = currentIndex[i]!;
+      if (
+        entry.key === key ||
+        entry.key === requiredBodyKey ||
+        (evictedKeys !== null && evictedKeys.has(entry.key))
+      ) {
+        continue;
+      }
+      nextIndex.push(entry);
+    }
+  }
+  for (let i = 0; i < admittedEntries.length; i++) {
+    nextIndex.push(admittedEntries[i]!);
+  }
+  return nextIndex;
+}
+
+function mergeSortedIndex(
+  sorted: readonly ProviderSnapshotIndexEntry[],
+  startIndex: number,
+  skipKey1: string,
+  skipKey2: string | undefined,
+  admitted: readonly ProviderSnapshotIndexEntry[],
+): ProviderSnapshotIndexEntry[] {
+  let insert0: ProviderSnapshotIndexEntry | undefined;
+  let insert1: ProviderSnapshotIndexEntry | undefined;
+  if (admitted.length === 1) {
+    insert0 = admitted[0];
+  } else if (admitted.length === 2) {
+    const first = admitted[0]!;
+    const second = admitted[1]!;
+    if (oldestFirst(first, second) <= 0) {
+      insert0 = first;
+      insert1 = second;
+    } else {
+      insert0 = second;
+      insert1 = first;
+    }
+  }
+
+  const nextSorted: ProviderSnapshotIndexEntry[] = [];
+  for (let i = startIndex; i < sorted.length; i++) {
+    const entry = sorted[i]!;
+    if (entry.key === skipKey1 || entry.key === skipKey2) continue;
+    if (insert0 !== undefined && oldestFirst(insert0, entry) <= 0) {
+      nextSorted.push(insert0);
+      insert0 = insert1;
+      insert1 = undefined;
+      if (insert0 !== undefined && oldestFirst(insert0, entry) <= 0) {
+        nextSorted.push(insert0);
+        insert0 = undefined;
+      }
+    }
+    nextSorted.push(entry);
+  }
+  if (insert0 !== undefined) nextSorted.push(insert0);
+  if (insert1 !== undefined) nextSorted.push(insert1);
+  return nextSorted;
+}
+
 export function createProviderSnapshotCache(
   storage: ProviderSnapshotStorage,
   options: ProviderSnapshotCacheOptions = {},
 ): ProviderSnapshotCache {
   const maxBytes = options.maxBytes ?? DEFAULT_MAX_CACHE_BYTES;
   let index: ProviderSnapshotIndexEntry[] | null = null;
+  const indexByKey = new Map<string, ProviderSnapshotIndexEntry>();
+  let indexSorted: ProviderSnapshotIndexEntry[] | null = null;
+  let indexTotalBytes = 0;
+  let indexHasDuplicateKeys = false;
   // The index value last read from or written to storage.
   let storedIndex: string | null = null;
   let operationQueue = Promise.resolve();
   const bodies = new Map<string, CachedProviderSnapshot>();
 
+  function resetIndexState(): void {
+    index = null;
+    indexByKey.clear();
+    indexSorted = null;
+    indexTotalBytes = 0;
+    indexHasDuplicateKeys = false;
+  }
+
+  function rebuildIndexMetadata(
+    entries: readonly ProviderSnapshotIndexEntry[],
+    alreadySorted: boolean,
+  ): void {
+    indexByKey.clear();
+    let totalBytes = 0;
+    let hasDuplicateKeys = false;
+    for (let i = 0; i < entries.length; i++) {
+      const entry = entries[i]!;
+      totalBytes += entry.bytes;
+      if (indexByKey.has(entry.key)) hasDuplicateKeys = true;
+      else indexByKey.set(entry.key, entry);
+    }
+    indexTotalBytes = totalBytes;
+    indexHasDuplicateKeys = hasDuplicateKeys;
+    indexSorted = alreadySorted && !hasDuplicateKeys ? entries.slice() : null;
+  }
+
   // The stored index spares a restart from reading every snapshot to learn its size and age.
   // Storage keys stay the authority on what exists: an indexed key that is gone is dropped, and
   // a stored key the index does not list is read and measured here.
-  async function commitIndex(entries: ProviderSnapshotIndexEntry[]): Promise<void> {
+  async function commitIndex(
+    entries: ProviderSnapshotIndexEntry[],
+    metadata?: {
+      alreadySorted?: boolean;
+      sorted?: ProviderSnapshotIndexEntry[] | null;
+      totalBytes?: number;
+      hasDuplicateKeys?: boolean;
+      removedKeys?: readonly string[];
+      addedEntries?: readonly ProviderSnapshotIndexEntry[];
+    },
+  ): Promise<void> {
     const serialized = JSON.stringify({ version: CACHE_INDEX_VERSION, entries });
     if (serialized !== storedIndex) {
       await storage.setItem(CACHE_INDEX_KEY, serialized);
       storedIndex = serialized;
     }
     index = entries;
+    if (metadata?.totalBytes !== undefined && metadata.hasDuplicateKeys === false) {
+      if (metadata.removedKeys) {
+        for (let i = 0; i < metadata.removedKeys.length; i++) {
+          indexByKey.delete(metadata.removedKeys[i]!);
+        }
+      }
+      if (metadata.addedEntries) {
+        for (let i = 0; i < metadata.addedEntries.length; i++) {
+          const entry = metadata.addedEntries[i]!;
+          indexByKey.set(entry.key, entry);
+        }
+      }
+      indexTotalBytes = metadata.totalBytes;
+      indexHasDuplicateKeys = false;
+      indexSorted = metadata.sorted ?? null;
+    } else {
+      rebuildIndexMetadata(entries, metadata?.alreadySorted ?? false);
+    }
   }
 
   async function reconcileCache(): Promise<void> {
-    const allKeys = await storage.getAllKeys();
-    // COMPAT(providerSnapshotCache): added in v0.7.2, remove legacy cleanup after 2027-03-06.
-    const legacyKeys = allKeys.filter(
-      (key) =>
-        key.startsWith("@paseo/provider-snapshot/v1:") ||
-        key === "@paseo/provider-snapshot-index/v1" ||
-        key === "@paseo/provider-snapshot-index/v2",
-    );
+    const { legacyKeys, keys, hasStoredIndex } = partitionStorageKeys(await storage.getAllKeys());
     if (legacyKeys.length) await storage.multiRemove(legacyKeys);
-    const keys = allKeys.filter((key) => key.startsWith(`${CACHE_KEY_PREFIX}:`));
-    storedIndex = allKeys.includes(CACHE_INDEX_KEY) ? await storage.getItem(CACHE_INDEX_KEY) : null;
+    storedIndex = hasStoredIndex ? await storage.getItem(CACHE_INDEX_KEY) : null;
     const storedKeys = new Set(keys);
-    const entries = parseStoredIndex(storedIndex).filter((entry) => storedKeys.has(entry.key));
-    const indexedKeys = new Set(entries.map((entry) => entry.key));
-    const unindexedKeys = keys.filter((key) => !indexedKeys.has(key));
+    const parsedEntries = parseStoredIndex(storedIndex);
+    const entries: ProviderSnapshotIndexEntry[] = [];
+    const entriesByKey = new Map<string, ProviderSnapshotIndexEntry>();
+    for (let i = 0; i < parsedEntries.length; i++) {
+      const entry = parsedEntries[i]!;
+      if (!storedKeys.has(entry.key)) continue;
+      entries.push(entry);
+      if (!entriesByKey.has(entry.key)) entriesByKey.set(entry.key, entry);
+    }
+    const unindexedKeys: string[] = [];
+    for (let i = 0; i < keys.length; i++) {
+      const key = keys[i]!;
+      if (!entriesByKey.has(key)) unindexedKeys.push(key);
+    }
     const values = unindexedKeys.length > 0 ? await storage.multiGet(unindexedKeys) : [];
     const keysToRemove: string[] = [];
-    for (const [key, value] of values) {
-      if (value === null) continue;
-      try {
-        const stored = parseStoredProviderSnapshot(key, value);
-        if (!stored) {
-          keysToRemove.push(key);
-          continue;
-        }
-        const [serverId, kind] = decodeCacheKey(key);
-        entries.push({
-          key,
-          bytes: storedBytes(key, value),
-          writtenAt: stored.generatedAt,
-          ...(kind === "cwd" ? { body: bodyKey(serverId, stored.hash) } : {}),
-        });
-      } catch (error) {
-        if (
-          !(error instanceof SyntaxError) &&
-          !(error instanceof RangeError) &&
-          !(error instanceof z.ZodError)
-        )
-          throw error;
-        keysToRemove.push(key);
-      }
-    }
+    const removedKeys = new Set<string>();
+    const markRemoved = (removedKey: string) => {
+      keysToRemove.push(removedKey);
+      removedKeys.add(removedKey);
+    };
+    appendUnindexedEntries(values, entries, entriesByKey, markRemoved);
 
     // Reconstruct the dependency ordering before applying a possibly smaller budget.
-    for (const reference of entries) {
+    for (let i = 0; i < entries.length; i++) {
+      const reference = entries[i]!;
       if (reference.body === undefined) continue;
-      const body = entries.find((entry) => entry.key === reference.body);
-      if (!body) keysToRemove.push(reference.key);
+      const body = entriesByKey.get(reference.body);
+      if (!body) markRemoved(reference.key);
       else if (body.writtenAt < reference.writtenAt) body.writtenAt = reference.writtenAt;
     }
-    const retainedEntries = entries
-      .filter((entry) => !keysToRemove.includes(entry.key))
-      .sort(oldestFirst);
-    let totalBytes = retainedEntries.reduce((total, entry) => total + entry.bytes, 0);
-    while (totalBytes > maxBytes) {
-      const evicted = retainedEntries.shift();
-      if (!evicted) break;
-      totalBytes -= evicted.bytes;
-      keysToRemove.push(evicted.key);
-    }
+    const retainedEntries =
+      removedKeys.size > 0
+        ? entries.filter((entry) => !removedKeys.has(entry.key)).sort(oldestFirst)
+        : entries.sort(oldestFirst);
+    const finalEntries = evictSortedEntriesToBudget(retainedEntries, maxBytes, keysToRemove);
     if (keysToRemove.length > 0) {
       for (const removedKey of keysToRemove) bodies.delete(removedKey);
       await storage.multiRemove(keysToRemove);
     }
-    await commitIndex(retainedEntries);
+    await commitIndex(finalEntries, { alreadySorted: true });
   }
 
   async function ensureCacheIndex(): Promise<ProviderSnapshotIndexEntry[]> {
@@ -263,10 +559,34 @@ export function createProviderSnapshotCache(
     operationQueue = result.then(
       () => undefined,
       () => {
-        index = null;
+        resetIndexState();
       },
     );
     return result;
+  }
+
+  function computeProjectedBytes(
+    currentIndex: readonly ProviderSnapshotIndexEntry[],
+    key: string,
+    requiredBodyKey: string | undefined,
+    existingKeyEntry: ProviderSnapshotIndexEntry | undefined,
+    existingBodyEntry: ProviderSnapshotIndexEntry | undefined,
+    admittedBytes: number,
+  ): number {
+    if (!indexHasDuplicateKeys) {
+      return (
+        indexTotalBytes -
+        (existingKeyEntry?.bytes ?? 0) -
+        (existingBodyEntry?.bytes ?? 0) +
+        admittedBytes
+      );
+    }
+    let retainedBytes = 0;
+    for (let i = 0; i < currentIndex.length; i++) {
+      const entry = currentIndex[i]!;
+      if (entry.key !== key && entry.key !== requiredBodyKey) retainedBytes += entry.bytes;
+    }
+    return retainedBytes + admittedBytes;
   }
 
   async function writeRecord(
@@ -275,53 +595,45 @@ export function createProviderSnapshotCache(
     requiredBody?: { key: string; input: StoredProviderSnapshot },
   ): Promise<void> {
     const currentIndex = await ensureCacheIndex();
-    function prepare(recordKey: string, record: StoredProviderSnapshot) {
-      const value = JSON.stringify(record);
-      return {
-        key: recordKey,
-        bytes: storedBytes(recordKey, value),
-        writtenAt: record.generatedAt,
-        value,
-      };
-    }
-    const incoming = { ...prepare(key, input), body: requiredBody?.key };
+    const requiredBodyKey = requiredBody?.key;
+    const incoming = { ...prepareSnapshotRecord(key, input), body: requiredBodyKey };
     // The index is committed last: membership proves a body was stored. Reusing it
     // needs only its byte count, not another parse, expansion, or storage write.
     const body = requiredBody
-      ? (currentIndex.find((entry) => entry.key === requiredBody.key) ??
-        prepare(requiredBody.key, requiredBody.input))
+      ? (indexByKey.get(requiredBody.key) ??
+        prepareSnapshotRecord(requiredBody.key, requiredBody.input))
       : undefined;
-    let admitted: Array<ProviderSnapshotIndexEntry & { value?: string }> = body
-      ? [body, incoming]
-      : [incoming];
-    if (admitted.reduce((bytes, entry) => bytes + entry.bytes, 0) > maxBytes) {
-      admitted = body && body.bytes <= maxBytes ? [body] : [];
-    } else if (body) {
-      admitted = [
-        {
-          ...body,
-          writtenAt: body.writtenAt > input.generatedAt ? body.writtenAt : input.generatedAt,
-        },
-        incoming,
-      ];
-    }
-    const replacedKeys = new Set([key, ...(requiredBody ? [requiredBody.key] : [])]);
-    const retainedEntries = currentIndex.filter((entry) => !replacedKeys.has(entry.key));
-    let projectedBytes = [...retainedEntries, ...admitted].reduce(
-      (total, entry) => total + entry.bytes,
-      0,
+    const { admitted, admittedBytes } = selectAdmittedEntries(
+      incoming,
+      body,
+      maxBytes,
+      input.generatedAt,
     );
-    const keysToRemove = [...replacedKeys].filter(
-      (replaced) => !admitted.some((entry) => entry.key === replaced),
+    const keysToRemove = collectReplacedRemovals(key, requiredBodyKey, admitted);
+    const existingKeyEntry = indexByKey.get(key);
+    const existingBodyEntry =
+      requiredBodyKey !== undefined && requiredBodyKey !== key
+        ? indexByKey.get(requiredBodyKey)
+        : undefined;
+    const initialProjectedBytes = computeProjectedBytes(
+      currentIndex,
+      key,
+      requiredBodyKey,
+      existingKeyEntry,
+      existingBodyEntry,
+      admittedBytes,
     );
-    if (projectedBytes > maxBytes) {
-      for (const candidate of [...retainedEntries].sort(oldestFirst)) {
-        if (projectedBytes <= maxBytes) break;
-        projectedBytes -= candidate.bytes;
-        keysToRemove.push(candidate.key);
-      }
-    }
-    const removedKeys = new Set(keysToRemove);
+    const { evictedKeys, evictStop, projectedBytes } = collectBudgetEvictions({
+      currentIndex,
+      indexSorted,
+      indexHasDuplicateKeys,
+      key,
+      requiredBodyKey,
+      projectedBytes: initialProjectedBytes,
+      maxBytes,
+      keysToRemove,
+    });
+
     if (keysToRemove.length > 0) {
       for (const removedKey of keysToRemove) bodies.delete(removedKey);
       await storage.multiRemove(keysToRemove);
@@ -331,10 +643,41 @@ export function createProviderSnapshotCache(
     for (const entry of admitted) {
       if (entry.value !== undefined) await storage.setItem(entry.key, entry.value);
     }
-    await commitIndex([
-      ...retainedEntries.filter((entry) => !removedKeys.has(entry.key)),
-      ...admitted.map(({ value: _value, ...entry }) => entry),
-    ]);
+
+    const admittedEntries: ProviderSnapshotIndexEntry[] = [];
+    for (let i = 0; i < admitted.length; i++) {
+      const { value: _value, ...entry } = admitted[i]!;
+      admittedEntries.push(entry);
+    }
+    const skipFilter =
+      existingKeyEntry === undefined &&
+      existingBodyEntry === undefined &&
+      evictedKeys === null &&
+      !indexHasDuplicateKeys;
+    const nextIndex = buildNextIndexEntries(
+      currentIndex,
+      key,
+      requiredBodyKey,
+      evictedKeys,
+      admittedEntries,
+      skipFilter,
+    );
+
+    if (!indexHasDuplicateKeys) {
+      const nextSorted =
+        indexSorted !== null
+          ? mergeSortedIndex(indexSorted, evictStop, key, requiredBodyKey, admittedEntries)
+          : null;
+      await commitIndex(nextIndex, {
+        sorted: nextSorted,
+        totalBytes: projectedBytes,
+        hasDuplicateKeys: false,
+        removedKeys: keysToRemove,
+        addedEntries: admittedEntries,
+      });
+    } else {
+      await commitIndex(nextIndex);
+    }
   }
 
   async function readRecord(key: string): Promise<StoredProviderSnapshot | null> {
@@ -375,7 +718,7 @@ export function createProviderSnapshotCache(
     } catch (error) {
       if (!(error instanceof RangeError)) throw error;
       await storage.removeItem(key);
-      index = null;
+      resetIndexState();
       return null;
     }
   }
