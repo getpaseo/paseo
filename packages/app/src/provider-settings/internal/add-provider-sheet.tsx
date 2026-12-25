@@ -5,10 +5,9 @@ import { SettingsCard, SettingsDetailRow } from "@/components/settings";
 import { useHostFeature } from "@/runtime/host-features";
 import type { AddProviderStep } from "./add-provider-step";
 import { useDuplicateStep } from "./duplicate-form";
-import { useProviderConfigActions, type ProviderConfigActions } from "./provider-config";
 import { useRegistryStep } from "./registry-step";
 import { OVERLAY_SHEET_FRAME, type ProviderSheetFrame } from "./sheet-frame";
-import { useCreationVisit } from "./use-creation-visit";
+import { useSheetCreation, type SheetCreation } from "./use-sheet-creation";
 
 export interface AddProviderSheetProps {
   serverId: string;
@@ -23,34 +22,26 @@ export interface AddProviderSheetProps {
 
 /** Asks what kind of provider to add, then runs that kind's step. */
 export function AddProviderSheet(props: AddProviderSheetProps) {
-  // Held outside the openings, so one creation runs at a time across steps and reopenings.
-  const actions = useProviderConfigActions(props.serverId);
+  const creation = useSheetCreation({
+    serverId: props.serverId,
+    onClose: props.onClose,
+    onCreated: props.onAdded,
+  });
   if (props.opening === 0) return null;
-  return <Opening key={props.opening} {...props} actions={actions} />;
+  return <Opening key={props.opening} {...props} creation={creation} />;
 }
 
 function Opening({
   serverId,
   visible,
-  onClose,
-  onAdded,
   frame = OVERLAY_SHEET_FRAME,
-  actions,
-}: AddProviderSheetProps & { actions: ProviderConfigActions }) {
+  creation,
+}: AddProviderSheetProps & { creation: SheetCreation }) {
   const { t } = useTranslation();
   const instances = useHostFeature(serverId, "providerInstances");
-  const { openWhenCreated, leave } = useCreationVisit(onAdded);
-  const handleClose = useCallback(() => {
-    leave();
-    onClose();
-  }, [leave, onClose]);
-  const registry = useRegistryStep({ serverId, actions, openWhenCreated });
-  const duplicate = useDuplicateStep({
-    serverId,
-    actions,
-    openWhenCreated,
-    onCancel: handleClose,
-  });
+  const { leave, close } = creation;
+  const registry = useRegistryStep({ serverId, creation });
+  const duplicate = useDuplicateStep({ serverId, creation });
   // The first step's rows, in order.
   const steps = instances ? [registry, duplicate] : [registry];
   const [chosen, setChosen] = useState<number | null>(null);
@@ -73,19 +64,19 @@ function Opening({
       title: t("settings.providers.addProvider"),
       back: frame.returns
         ? {
-            onPress: handleClose,
+            onPress: close,
             accessibilityLabel: t("settings.providers.detail.backToProviders"),
           }
         : undefined,
     };
-  }, [frame.returns, handleClose, leaveStep, stepSearch, stepTitle, t]);
+  }, [close, frame.returns, leaveStep, stepSearch, stepTitle, t]);
 
   return (
     <AdaptiveModalSheet
       header={header}
       footer={step?.footer}
       visible={visible}
-      onClose={handleClose}
+      onClose={close}
       showCloseButton={!frame.returns}
       desktopMaxWidth={frame.desktopMaxWidth}
       desktopHeight={frame.desktopHeight}

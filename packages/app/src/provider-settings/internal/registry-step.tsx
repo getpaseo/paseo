@@ -15,7 +15,7 @@ import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
 import { foregroundIconColorMapping } from "@/components/ui/icon-color";
 import { ICON_SIZE } from "@/styles/theme";
 import type { AddProviderStep } from "./add-provider-step";
-import type { ProviderConfigActions } from "./provider-config";
+import type { SheetCreation } from "./use-sheet-creation";
 
 const ThemedPackagePlus = withUnistyles(PackagePlus);
 const ThemedSvgXml = withUnistyles(SvgXml);
@@ -26,17 +26,15 @@ const registryIcon = (
 /** The registry's providers not added yet, searchable, each with Add. */
 export function useRegistryStep({
   serverId,
-  actions,
-  openWhenCreated,
+  creation,
 }: {
   serverId: string;
-  actions: ProviderConfigActions;
-  openWhenCreated: (creation: Promise<string | null>) => void;
+  creation: SheetCreation;
 }): AddProviderStep {
   const { t } = useTranslation();
   const { entries: catalog } = useAcpProviderCatalog();
   const { entries: providers } = useProvidersSnapshot(serverId);
-  const { addFromCatalog, addingProviderId, creating } = actions;
+  const { addFromCatalog, addingProviderId, creating } = creation;
   const [search, setSearch] = useState("");
   // Each visit starts from an empty search; the field clears when this changes.
   const [visit, setVisit] = useState(0);
@@ -52,11 +50,6 @@ export function useRegistryStep({
       search,
     );
   }, [catalog, providers, search]);
-
-  const handleAdd = useCallback(
-    (entry: AcpProviderCatalogItem) => openWhenCreated(addFromCatalog(entry)),
-    [addFromCatalog, openWhenCreated],
-  );
 
   const searchField = useMemo<SheetHeaderSearch>(
     () => ({
@@ -83,7 +76,7 @@ export function useRegistryStep({
               entry={entry}
               adding={addingProviderId === entry.id}
               disabled={creating}
-              onAdd={handleAdd}
+              onAdd={addFromCatalog}
             />
           ))
         )}

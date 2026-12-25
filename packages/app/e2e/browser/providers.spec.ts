@@ -1028,6 +1028,11 @@ test("Create never writes onto a provider that exists", async ({ page }) => {
         timeout: 30_000,
       });
       expect(await readConfiguredProvider("junie")).toEqual(theirs);
+      // The page shows theirs, though this app never heard the change.
+      await expectProviderActions(page, { offers: ["Remove"], withholds: [] });
+      const advanced = page.getByTestId("provider-advanced");
+      await advanced.getByRole("button", { name: /^Advanced/ }).click();
+      await expect(advanced.getByText("their-junie", { exact: true })).toBeVisible();
     });
   } finally {
     await otherDevice
@@ -1045,7 +1050,6 @@ test("Create knows the host's providers after the app moved to another connectio
   page,
 }) => {
   test.setTimeout(180_000);
-  const builtIn = await readConfiguredProvider("claude");
   await gotoAppShell(page);
   const host = await giveHostTwoConnections(page, {
     serverId: getServerId(),
@@ -1062,19 +1066,21 @@ test("Create knows the host's providers after the app moved to another connectio
     host.offerOtherConnection();
     await expect(page.getByTestId("provider-row-claude")).toBeVisible({ timeout: 90_000 });
 
+    // Only the host's list names `mock-slow`: it is neither built in nor in config, so an ID
+    // chosen without the list would be exactly that one.
     await openDuplicateProvider(page, "header");
-    await chooseProviderToCopy(page, "Claude");
-    await submitDuplicate(page, { name: "Claude" });
+    await chooseProviderToCopy(page, "Mock Load Test");
+    await submitDuplicate(page, { name: "Slow" });
     await expect
-      .poll(() => readConfiguredProvider("claude-2"))
-      .toMatchObject({ extends: "claude", label: "Claude" });
-    expect(await readConfiguredProvider("claude")).toEqual(builtIn);
+      .poll(() => readConfiguredProvider("mock-slow-2"))
+      .toMatchObject({ extends: "mock", label: "Slow" });
+    expect(await readConfiguredProvider("mock-slow")).toBeUndefined();
   } finally {
     host.close();
     const client = await connectDaemonClient<ProviderRemovalDaemonClient>({
       clientIdPrefix: "provider-collision-e2e",
     });
-    await client.patchDaemonConfig({ removeProviders: ["claude-2"] });
+    await client.patchDaemonConfig({ removeProviders: ["mock-slow", "mock-slow-2"] });
     await client.close();
   }
 });

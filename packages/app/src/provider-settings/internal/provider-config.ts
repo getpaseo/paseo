@@ -1,9 +1,15 @@
 import { useCallback, useMemo, useRef, useState } from "react";
-import { useMutation, useMutationState, useQueryClient } from "@tanstack/react-query";
+import {
+  useMutation,
+  useMutationState,
+  useQueryClient,
+  type QueryClient,
+} from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { Alert } from "react-native";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { useToast } from "@/contexts/toast-api-context";
+import { readDaemonConfig } from "@/data/daemon-config";
 import { fetchProvidersSnapshot } from "@/data/providers-snapshot";
 import { useDaemonConfig } from "@/hooks/use-daemon-config";
 import {
@@ -53,10 +59,18 @@ export interface ProviderConfigActions {
  * The IDs the host holds now. The host is asked at each creation: a list still loading, or read
  * before another device added a provider, would name a held ID as free, and a config patch merges
  * onto whatever holds it. Rejects when the host cannot say.
+ *
+ * The config it answers with replaces the cached one, so a provider found here shows as the host
+ * holds it even if the app missed the change that added it.
  */
-async function readHeldProviderIds(client: DaemonClient, serverId: string): Promise<Set<string>> {
-  const [{ config }, { entries }] = await Promise.all([
-    client.getDaemonConfig(),
+async function readHeldProviderIds(input: {
+  client: DaemonClient;
+  queryClient: QueryClient;
+  serverId: string;
+}): Promise<Set<string>> {
+  const { client, serverId } = input;
+  const [config, { entries }] = await Promise.all([
+    readDaemonConfig(input),
     // The app's client receives the list compacted; this is what expands it.
     fetchProvidersSnapshot({ client, serverId, cwd: null }),
   ]);
@@ -74,6 +88,7 @@ export function useProviderConfigActions(serverId: string): ProviderConfigAction
   const { entries, refresh } = useProvidersSnapshot(serverId);
   const removeFromHost = useRemoveFromHost(serverId);
   const client = useHostRuntimeClient(serverId);
+  const queryClient = useQueryClient();
   const supportsProviderRemoval = useHostFeature(serverId, "providerRemoval");
   const removingRef = useRef<string | null>(null);
   const [adding, setAdding] = useState<{ catalogId: string | null } | null>(null);
@@ -167,8 +182,8 @@ export function useProviderConfigActions(serverId: string): ProviderConfigAction
 
   const readHeld = useCallback(async () => {
     if (!client) throw new Error(t("workspace.terminal.hostDisconnected"));
-    return readHeldProviderIds(client, serverId);
-  }, [client, serverId, t]);
+    return readHeldProviderIds({ client, queryClient, serverId });
+  }, [client, queryClient, serverId, t]);
 
   const addFromCatalog = useCallback(
     (entry: AcpProviderCatalogItem) =>

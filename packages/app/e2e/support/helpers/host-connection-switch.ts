@@ -1,8 +1,7 @@
 import net from "node:net";
 import type { Page } from "@playwright/test";
-import { daemonWsRoutePattern } from "./daemon-port";
-import { buildDirectTcpConnection, buildSeededHost } from "./daemon-registry";
-import { keepStorageOnNextLoad } from "./hosts";
+import { installDaemonWebSocketGate } from "./daemon-websocket-gate";
+import { setHostConnectionsAndReload } from "./hosts";
 
 export interface SwitchableHost {
   /** The active connection drops. */
@@ -21,7 +20,7 @@ export async function giveHostTwoConnections(
   page: Page,
   input: { serverId: string; port: string },
 ): Promise<SwitchableHost> {
-  // The first connection is a proxy this can cut; the second is the daemon's own port.
+  // The first connection is a proxy this can cut; the second is the daemon's own port, gated shut.
   const sockets = new Set<net.Socket>();
   const proxy = net.createServer((client) => {
     const upstream = net.connect(Number(input.port), "127.0.0.1");
@@ -33,29 +32,12 @@ export async function giveHostTwoConnections(
   });
   await new Promise<void>((resolve) => proxy.listen(0, "127.0.0.1", resolve));
   const proxyPort = (proxy.address() as net.AddressInfo).port;
-  let daemonOffered = false;
-  await page.routeWebSocket(daemonWsRoutePattern(), async (socket) => {
-    if (!daemonOffered) {
-      await socket.close();
-      return;
-    }
-    const server = socket.connectToServer();
-    socket.onMessage((message) => server.send(message));
-    server.onMessage((message) => socket.send(message));
-  });
-
-  const host = buildSeededHost({
+  const otherConnection = await installDaemonWebSocketGate(page, { port: Number(input.port) });
+  await otherConnection.drop();
+  await setHostConnectionsAndReload(page, {
     serverId: input.serverId,
-    endpoint: `127.0.0.1:${proxyPort}`,
-    nowIso: new Date().toISOString(),
+    ports: [proxyPort, Number(input.port)],
   });
-  host.connections.push(buildDirectTcpConnection(`127.0.0.1:${input.port}`));
-  await page.evaluate(
-    (registry) => localStorage.setItem("@paseo:daemon-registry", registry),
-    JSON.stringify([host]),
-  );
-  await keepStorageOnNextLoad(page);
-  await page.reload();
 
   const cut = () => {
     proxy.close();
@@ -63,9 +45,7 @@ export async function giveHostTwoConnections(
   };
   return {
     loseConnection: cut,
-    offerOtherConnection: () => {
-      daemonOffered = true;
-    },
+    offerOtherConnection: () => otherConnection.restore(),
     close: cut,
   };
 }
