@@ -1,15 +1,13 @@
+import type { ServerInfoStatusPayload } from "@getpaseo/protocol/messages";
 import type { Page } from "@playwright/test";
 import { wsRoutePatternForPort } from "./daemon-port";
 
-interface ServerInfoPayload {
-  features?: Record<string, boolean>;
-  passwordConfigured?: boolean;
-}
+type ServerFeature = keyof NonNullable<ServerInfoStatusPayload["features"]>;
 
 /** Strips one `server_info.features` flag from a daemon's frames to simulate an older host. */
 export async function stripServerFeature(
   page: Page,
-  input: { port: string; feature: string },
+  input: { port: string; feature: ServerFeature },
 ): Promise<void> {
   await rewriteServerInfo(page, input.port, (serverInfo) => {
     delete serverInfo.features?.[input.feature];
@@ -30,7 +28,7 @@ export async function reportIndependentHostPassword(page: Page, port: number): P
 async function rewriteServerInfo(
   page: Page,
   port: string,
-  rewrite: (serverInfo: ServerInfoPayload) => void,
+  rewrite: (serverInfo: ServerInfoStatusPayload) => void,
 ): Promise<void> {
   await page.routeWebSocket(wsRoutePatternForPort(port), (browser) => {
     const server = browser.connectToServer();

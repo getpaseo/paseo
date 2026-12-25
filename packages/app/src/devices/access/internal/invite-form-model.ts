@@ -13,6 +13,7 @@ import {
   type InviteProgress,
 } from "./invite-progress";
 import { describeInviteExpiry, type InviteExpiry } from "./model";
+import { findOpenRoutes, type SignInRules } from "./sign-in-status";
 import { messageOf } from "@/utils/message-of";
 
 /**
@@ -33,18 +34,9 @@ export const INVITE_EXPIRES_IN_MS = 10 * 60_000;
 export const MAX_NAME_LENGTH = 128;
 const CONNECTION_ORDER: readonly InviteConnection[] = ["relay", "direct", "tailscale"];
 
-/** How the host admits a connection that has no invite. */
-export interface InviteAdmission {
-  /** Access control is off: an address alone lets a new device in. */
-  protectionOff: boolean;
-  /** Access control is off, but the relay still asks for an invite. */
-  relayRequiresAuth: boolean;
-  passwordConfigured: boolean;
-}
-
 export interface InviteEndpoints {
-  /** Null when the host would not say; no warning is shown then. */
-  admission: InviteAdmission | null;
+  /** What a device without an invite needs. Null when the host would not say; no warning is shown then. */
+  signInRules: SignInRules | null;
   /** The relay pairing URL, when relay is on. */
   relayPairingUrl: string | null;
   /** Relay is off and the caller may turn it on. */
@@ -238,13 +230,13 @@ function availableConnections(endpoints: InviteEndpoints | null): Connections {
  * as an owner, so its role limits nothing.
  */
 function letsUninvitedIn(
-  admission: InviteAdmission | null,
+  rules: SignInRules | null,
   connection: InviteConnection | null,
   isCollaboratorInvite: boolean,
 ): boolean {
-  if (!isCollaboratorInvite || connection === null || admission === null) return false;
-  if (!admission.protectionOff || admission.passwordConfigured) return false;
-  return !(connection === "relay" && admission.relayRequiresAuth);
+  if (!isCollaboratorInvite || connection === null || rules === null) return false;
+  const open = findOpenRoutes(rules);
+  return connection === "relay" ? open.relay : open.direct;
 }
 
 /** The role the link's holder ends up with: the account's own, or the one picked for a new one. */
@@ -349,7 +341,7 @@ export function openInviteForm(seed: InviteFormSeed, deps: InviteFormDeps): Invi
       nameError: current.nameError,
       submitError: current.submitError,
       openRouteWarning: letsUninvitedIn(
-        current.endpoints?.admission ?? null,
+        current.endpoints?.signInRules ?? null,
         connection,
         recipientRole(targetAccount, asksWho, role) === "collaborator",
       ),

@@ -8,7 +8,7 @@ import type { DaemonSessionSummary } from "@getpaseo/protocol/daemon-clients";
 import type { DaemonPermission } from "@getpaseo/protocol/daemon-permissions";
 import { canManageAccess } from "@/devices/can-manage-access";
 import { partitionSessions, type LiveClients } from "@/devices/live-clients";
-import { describeSignIn, type SignInStatus } from "./sign-in-status";
+import { describeSignIn, findOpenRoutes, signInRulesOf, type SignInStatus } from "./sign-in-status";
 
 /**
  * What the Devices screen shows for a host with accounts. Plain data in, plain data out: the host's
@@ -211,8 +211,9 @@ export function buildDevicesScreenModel(input: DevicesScreenInput): DevicesScree
       sharedAccounts,
       sharedInvitations: invitations.shared,
       enableImpact: impact,
-      relayUpgradeImpact:
-        policy.relayRequiresAuth || input.passwordConfigured ? null : overRelay(impact),
+      relayUpgradeImpact: findOpenRoutes(signInRulesOf(policy, input.passwordConfigured)).relay
+        ? overRelay(impact)
+        : null,
     };
   }
   return {
@@ -231,18 +232,13 @@ type Context = DevicesScreenInput & { access: AccessSnapshot };
 function buildHostAccess(context: Context): HostAccess {
   const { passwordConfigured, independentHostPassword } = context;
   const { policy } = context.access;
-  const accessControl = buildAccessControl({
-    isProtected: policy.mode === "protected",
-    passwordConfigured,
-    independentHostPassword,
-  });
   return {
-    signIn: describeSignIn({
-      hostPassword: passwordConfigured,
-      accessControl: accessControl.on,
-      relayInviteOnly: policy.relayRequiresAuth,
+    signIn: describeSignIn(signInRulesOf(policy, passwordConfigured)),
+    accessControl: buildAccessControl({
+      isProtected: policy.mode === "protected",
+      passwordConfigured,
+      independentHostPassword,
     }),
-    accessControl,
   };
 }
 

@@ -10,7 +10,7 @@ export async function expectAccessControl(page: Page, state: "on" | "off"): Prom
 
 /** The page opens by saying what a new device needs to connect. */
 export async function expectSignInStatus(page: Page, status: string): Promise<void> {
-  await expect(page.getByTestId("sign-in-status")).toContainText(status);
+  await expect(page.getByTestId("sign-in-status").getByText(status, { exact: true })).toBeVisible();
 }
 
 function relayInvitesButton(page: Page) {
