@@ -1,4 +1,4 @@
 import { createContext } from "react";
 
-/** Shared streaming state for Markdown sub-renderers (pending links, Mermaid diagrams). */
+/** Shared streaming state for the web link renderer (pending links). */
 export const MarkdownStreamingContext = createContext(false);
