@@ -5593,6 +5593,97 @@ test("keeps the global Paseo-tools gate outside provider policy and MCP injectio
   rmSync(workdir, { recursive: true, force: true });
 });
 
+test("does not inject the paseo MCP server when its catalog is empty, preserving user MCP servers", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-test-"));
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+
+  class McpClient extends TestAgentClient {
+    override readonly capabilities = {
+      ...TEST_CAPABILITIES,
+      supportsMcpServers: true,
+    };
+    lastConfig: AgentSessionConfig | null = null;
+
+    override async createSession(config: AgentSessionConfig): Promise<AgentSession> {
+      this.lastConfig = config;
+      return new McpCapableTestAgentSession(config);
+    }
+  }
+
+  const emptyCatalog: PaseoToolCatalog = {
+    tools: new Map(),
+    getTool: () => undefined,
+    executeTool: async () => {
+      throw new Error("No tools registered in test catalog");
+    },
+  };
+
+  const userMcpServers = {
+    custom: { type: "stdio", command: "custom-mcp" },
+  } as AgentSessionConfig["mcpServers"];
+
+  const emptyClient = new McpClient();
+  const emptyManager = new AgentManager({
+    clients: { codex: emptyClient },
+    registry: storage,
+    logger,
+    mcpBaseUrl: "http://127.0.0.1:6767/_internal/mcp/agents",
+    paseoToolCatalogFactory: () => emptyCatalog,
+  });
+  const emptyAgent = await emptyManager.createAgent(
+    { provider: "codex", cwd: workdir, mcpServers: userMcpServers },
+    "00000000-0000-4000-8000-000000000120",
+    { workspaceId: undefined },
+  );
+
+  // An empty paseo catalog (e.g. every daemon tool group turned off) must not
+  // inject a zero-tool paseo server; user-configured servers pass through.
+  expect(emptyClient.lastConfig?.mcpServers).toEqual({
+    custom: { type: "stdio", command: "custom-mcp" },
+  });
+  expect(emptyManager.getAgentMcpToken(emptyAgent.id)).toBeNull();
+
+  const fullCatalog: PaseoToolCatalog = {
+    tools: new Map([
+      [
+        "list_agents",
+        {
+          name: "list_agents",
+          description: "List agents",
+          handler: async () => ({ content: [], structuredContent: { ok: true } }),
+        },
+      ],
+    ]),
+    getTool: (name) => (name === "list_agents" ? fullCatalog.tools.get("list_agents") : undefined),
+    executeTool: async () => ({ content: [], structuredContent: { ok: true } }),
+  };
+
+  const fullClient = new McpClient();
+  const fullManager = new AgentManager({
+    clients: { codex: fullClient },
+    registry: storage,
+    logger,
+    mcpBaseUrl: "http://127.0.0.1:6767/_internal/mcp/agents",
+    paseoToolCatalogFactory: () => fullCatalog,
+  });
+  const fullAgent = await fullManager.createAgent(
+    { provider: "codex", cwd: workdir, mcpServers: userMcpServers },
+    "00000000-0000-4000-8000-000000000121",
+    { workspaceId: undefined },
+  );
+
+  expect(fullClient.lastConfig?.mcpServers).toEqual({
+    paseo: {
+      type: "http",
+      url: "http://127.0.0.1:6767/_internal/mcp/agents",
+      headers: { Authorization: `Bearer ${fullManager.getAgentMcpToken(fullAgent.id)}` },
+    },
+    custom: { type: "stdio", command: "custom-mcp" },
+  });
+
+  rmSync(workdir, { recursive: true, force: true });
+});
+
 test("voice-only delivery injects internal paseo MCP and native voiceOnly catalog even when Paseo tools are disabled", async () => {
   const workdir = mkdtempSync(join(tmpdir(), "agent-manager-test-"));
   const storage = new AgentStorage(join(workdir, "agents"), logger);

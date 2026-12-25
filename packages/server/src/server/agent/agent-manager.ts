@@ -10509,14 +10509,23 @@ export class AgentManager {
         ...agentIdentityEnv({ agentId, cwd, opening }),
       },
     };
-    await this.attachLaunchPaseoTools({
+    const paseoCatalogEmpty = await this.attachLaunchPaseoTools({
       context: launchContext,
       agentId,
       paseoToolPolicy,
       toolSupport,
     });
     await this.attachProjectResourceApproval(launchContext, cwd, opening);
-    return { launchContext, paseoToolsDelivery: toolSupport.delivery };
+    return {
+      launchContext,
+      // A paseo MCP server whose catalog is empty (e.g. every daemon tool
+      // group is turned off) must not be injected: providers such as
+      // Antigravity (ACP) drop call_mcp_tool for the whole session when an
+      // injected server contributes zero tools, which also hides the user's
+      // own MCP servers. Downgrading to "none" leaves every other MCP
+      // server in the launch config untouched.
+      paseoToolsDelivery: paseoCatalogEmpty ? "none" : toolSupport.delivery,
+    };
   }
 
   private async attachProjectResourceApproval(
@@ -10540,18 +10549,27 @@ export class AgentManager {
     }
   }
 
+  /**
+   * Builds the Paseo tool catalog for this launch when the delivery mode
+   * needs it. Returns true when the tools would be delivered over HTTP MCP
+   * but the catalog is empty, so the caller can skip injecting the paseo
+   * MCP server entirely instead of advertising a zero-tool server.
+   */
   private async attachLaunchPaseoTools(options: {
     context: AgentLaunchContext;
     agentId: string;
     paseoToolPolicy: ProviderPaseoToolsPolicy | undefined;
     toolSupport: ReturnType<AgentManager["resolveSessionToolSupport"]>;
-  }): Promise<void> {
+  }): Promise<boolean> {
     const { context, agentId, paseoToolPolicy, toolSupport } = options;
     const { voiceActive, generalEnabled, delivery } = toolSupport;
     const useNativeTools = delivery === "native";
+    // The emptiness check only applies to general HTTP delivery: voice-only
+    // HTTP delivery mounts `speak` on its own path and is not affected.
+    const useHttpTools = delivery === "http" && generalEnabled;
     if (
       this.paseoToolCatalogFactory &&
-      (useNativeTools || this.getPluginTools(agentId).length > 0)
+      (useNativeTools || useHttpTools || this.getPluginTools(agentId).length > 0)
     ) {
       // Building the catalog checks the plugin tools against Paseo's own names.
       const catalog = await this.paseoToolCatalogFactory({
@@ -10560,7 +10578,9 @@ export class AgentManager {
         ...(useNativeTools && voiceActive && !generalEnabled ? { voiceOnly: true } : {}),
       });
       if (useNativeTools) context.paseoTools = catalog;
+      return useHttpTools && catalog.tools.size === 0;
     }
+    return false;
   }
 
   private resolveProviderLaunchConfig(
