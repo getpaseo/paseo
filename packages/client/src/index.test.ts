@@ -9,7 +9,13 @@ import {
 } from "./index.js";
 import { CLIENT_CAPS } from "@getpaseo/protocol/client-capabilities";
 import { DaemonClient } from "./daemon-client.js";
-import type { PaseoAgent, PaseoAgentHandle, PaseoClient, PaseoWorkspace } from "./index.js";
+import type {
+  PaseoAgent,
+  PaseoAgentHandle,
+  PaseoClient,
+  PaseoClientConfig,
+  PaseoWorkspace,
+} from "./index.js";
 
 type FakeWebSocketHandler = (...args: unknown[]) => void;
 
@@ -107,15 +113,22 @@ async function connectClient(
     providersSnapshotCwd: true,
     ownedSubscriptions: true,
   },
+  config: Partial<PaseoClientConfig> = {},
 ): Promise<{ client: PaseoClient; ws: FakeWebSocket }> {
+  const sockets: FakeWebSocket[] = [];
   const client = createPaseoClient({
     url: "ws://daemon.test",
-    webSocketFactory: (url) => new FakeWebSocket(url),
+    webSocketFactory: (url) => {
+      const socket = new FakeWebSocket(url);
+      sockets.push(socket);
+      return socket;
+    },
     reconnect: { enabled: false },
+    ...config,
   });
 
   const connectPromise = client.connect();
-  const ws = FakeWebSocket.instances[0];
+  const ws = sockets[0];
   ws.open();
   const hello = parseSentFrame(ws.sent.at(-1));
   expect(hello).toMatchObject({
@@ -2568,6 +2581,16 @@ function lastSent(ws: FakeWebSocket): Record<string, unknown> {
   return parseSentSessionMessage(ws.sent.at(-1));
 }
 
+/** Answers the read a handle issues to adopt the result of its own change. */
+async function answerSnapshotRead(ws: FakeWebSocket, snapshot: Partial<PaseoAgent>): Promise<void> {
+  await expect.poll(() => lastSent(ws).type).toBe("fetch_agent_request");
+  answer(ws, "fetch_agent_response", {
+    agent: createAgent(snapshot),
+    project: null,
+    error: null,
+  });
+}
+
 async function connectAgent(
   snapshot: Partial<PaseoAgent> = {},
 ): Promise<{ client: PaseoClient; ws: FakeWebSocket; agent: PaseoAgentHandle }> {
@@ -2697,7 +2720,23 @@ test("agent handle clearAttention clears the cached attention state", async () =
   await client.close();
 });
 
-test("agent handle update renames and merges labels", async () => {
+test("agent handle clearAttention adopts the snapshot the host returns", async () => {
+  const { client, ws } = await connectClient(AGENT_CONTROL_FEATURES);
+  const agent = client.agents.ref("agent_sdk");
+  const updatedAt = "2026-05-16T02:00:00.000Z";
+
+  const cleared = agent.clearAttention();
+  answer(ws, "clear_agent_attention_response", {
+    agentId: "agent_sdk",
+    agents: [createAgent({ updatedAt })],
+  });
+  await cleared;
+
+  expect(agent.updatedAt).toBe(updatedAt);
+  await client.close();
+});
+
+test("agent handle update adopts the title and labels the host stored", async () => {
   const { client, ws, agent } = await connectAgent({ title: "Old", labels: { keep: "yes" } });
 
   const updated = agent.update({ title: "  New title ", labels: { team: "core" } });
@@ -2709,15 +2748,10 @@ test("agent handle update renames and merges labels", async () => {
   });
   expect(lastSent(ws)).not.toHaveProperty("title");
   answer(ws, "update_agent_response", { agentId: "agent_sdk", accepted: true, error: null });
+  await answerSnapshotRead(ws, { title: "New title", labels: { keep: "yes", team: "core" } });
   await updated;
   expect(agent.title).toBe("New title");
   expect(agent.labels).toEqual({ keep: "yes", team: "core" });
-
-  // The daemon ignores a blank title, so the cache must too.
-  const blank = agent.update({ title: "   ", labels: { pr: "1" } });
-  answer(ws, "update_agent_response", { agentId: "agent_sdk", accepted: true, error: null });
-  await blank;
-  expect(agent.title).toBe("New title");
 
   const rejected = agent.update({ title: "Rejected" });
   answer(ws, "update_agent_response", { agentId: "agent_sdk", accepted: false, error: "Nope" });
@@ -2726,8 +2760,34 @@ test("agent handle update renames and merges labels", async () => {
   await client.close();
 });
 
+test("agent handle without a snapshot does not read one after a change", async () => {
+  const { client, ws } = await connectClient(AGENT_CONTROL_FEATURES);
+  const agent = client.agents.ref("agent_sdk");
+
+  const updated = agent.update({ title: "New title" });
+  answer(ws, "update_agent_response", { agentId: "agent_sdk", accepted: true, error: null });
+  await updated;
+
+  expect(lastSent(ws).type).toBe("update_agent_request");
+  expect(agent.current()).toBeNull();
+  await client.close();
+});
+
+test("agent handle change resolves when the snapshot read afterwards fails", async () => {
+  const { client, ws, agent } = await connectAgent({ model: "model-a" });
+
+  const applied = agent.applyConfig({ model: "model-b" });
+  answer(ws, "agent.config.apply.response", { agentId: "agent_sdk", accepted: true, error: null });
+  await expect.poll(() => lastSent(ws).type).toBe("fetch_agent_request");
+  answer(ws, "rpc_error", { requestType: "fetch_agent_request", error: "Unavailable" });
+
+  await expect(applied).resolves.toEqual({ notice: null });
+  expect(agent.model).toBe("model-a");
+  await client.close();
+});
+
 test("agent handle applyConfig sends one atomic config request", async () => {
-  const { client, ws, agent } = await connectAgent();
+  const { client, ws, agent } = await connectAgent({ model: "model-a" });
 
   const applied = agent.applyConfig(
     {
@@ -2757,7 +2817,9 @@ test("agent handle applyConfig sends one atomic config request", async () => {
     error: null,
     notice,
   });
+  await answerSnapshotRead(ws, { model: "claude-sonnet" });
   await expect(applied).resolves.toEqual({ notice });
+  expect(agent.model).toBe("claude-sonnet");
 
   const reset = agent.applyConfig({ model: null });
   expect(lastSent(ws).config).toEqual({ modelId: null });
@@ -2766,7 +2828,9 @@ test("agent handle applyConfig sends one atomic config request", async () => {
     accepted: true,
     error: null,
   });
+  await answerSnapshotRead(ws, { model: "provider-default" });
   await expect(reset).resolves.toEqual({ notice: null });
+  expect(agent.model).toBe("provider-default");
   await client.close();
 });
 
@@ -2886,23 +2950,18 @@ test("agent handle switchProvider adopts the snapshot carried by a failed switch
 
 test("agent handle respondToPermission can wait for the daemon's confirmation", async () => {
   const { client, ws, agent } = await connectAgent();
-  let settled = false;
 
-  const responded = agent
-    .respondToPermission({ requestId: "perm-1", response: { behavior: "allow" }, wait: true })
-    .then((value) => {
-      settled = true;
-      return value;
-    });
+  const responded = agent.respondToPermission({
+    requestId: "perm-1",
+    response: { behavior: "allow" },
+    wait: true,
+  });
   expect(lastSent(ws)).toEqual({
     type: "agent_permission_response",
     agentId: "agent_sdk",
     requestId: "perm-1",
     response: { behavior: "allow" },
   });
-  await Promise.resolve();
-  expect(settled).toBe(false);
-
   answer(ws, "agent_permission_resolved", {
     agentId: "agent_sdk",
     subscriptionId: "sub-1",
@@ -2918,6 +2977,23 @@ test("agent handle respondToPermission can wait for the daemon's confirmation", 
       timeoutMs: 1,
     }),
   ).rejects.toThrow("after 1ms");
+  await client.close();
+});
+
+test("agent handle refuses to wait for confirmation when the client opted out of it", async () => {
+  const { client, ws } = await connectClient(AGENT_CONTROL_FEATURES, {
+    capabilities: { [CLIENT_CAPS.ownedSubscriptions]: false },
+  });
+  const framesBefore = ws.sent.length;
+
+  await expect(
+    client.agents.ref("agent_sdk").respondToPermission({
+      requestId: "perm",
+      response: { behavior: "allow" },
+      wait: true,
+    }),
+  ).rejects.toThrow("ownedSubscriptions capability");
+  expect(ws.sent).toHaveLength(framesBefore);
   await client.close();
 });
 
@@ -2975,7 +3051,6 @@ test("agent handle methods name the host feature an older daemon lacks", async (
   }
   expect(ws.sent).toHaveLength(framesBefore);
 
-  FakeWebSocket.instances.length = 0;
   const { client: partial } = await connectClient({
     providerSwitching: true,
     agentForkContext: true,

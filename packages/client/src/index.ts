@@ -78,10 +78,10 @@ import {
   AgentProviderSwitchError,
   attachAccessAccountsListener,
   DaemonClient,
-  HostFeatureUnsupportedError,
   type AccessAccountsSnapshot,
   type AccessSessionEvictTarget,
   type CreateAgentRequestOptions,
+  type DaemonRequestOptions,
 } from "./daemon-client.js";
 export {
   AgentProviderSwitchError,
@@ -1554,6 +1554,17 @@ function createAgentHandleFactory(
     const id = typeof agent === "string" ? agent : agent.id;
     let current = typeof agent === "string" ? null : agent;
 
+    // The host decides what an update or config change resolves to, so read it back.
+    const readBackSnapshot = async (options: PaseoRequestOptions | undefined) => {
+      if (!current) return;
+      try {
+        const result = await daemonClient.fetchAgent({ agentId: id, timeout: options?.timeoutMs });
+        current = result?.agent ?? null;
+      } catch {
+        // The change already happened; rejecting would report it as failed.
+      }
+    };
+
     let serverId = daemonClient.getLastServerInfoMessage()?.serverId;
     const handle: PaseoAgentHandle = {
       id,
@@ -1564,10 +1575,10 @@ function createAgentHandleFactory(
       },
       timeline: {
         append: (item) => daemonClient.appendAgentTimelineItem(id, item),
-        refetch: async ({ timeoutMs, ...options } = {}) => {
+        refetch: async ({ requestId, timeoutMs, ...options } = {}) => {
           const result = await daemonClient.fetchAgentTimeline(id, {
             ...options,
-            timeout: timeoutMs,
+            ...toRequestOptions({ requestId, timeoutMs }),
           });
           if (result.agent) {
             current = result.agent;
@@ -1793,7 +1804,7 @@ function createAgentHandleFactory(
           await daemonClient.respondToPermission(id, requestId, response);
           return;
         }
-        assertPermissionConfirmationSupported(daemonClient);
+        daemonClient.assertPermissionConfirmationSupported();
         await daemonClient.respondToPermissionAndWait(id, requestId, response, timeoutMs);
       },
       cancel: async (options) => {
@@ -1809,8 +1820,14 @@ function createAgentHandleFactory(
         if (current) current = { ...current, archivedAt: null };
       },
       clearAttention: async (options) => {
-        await daemonClient.clearAgentAttention(id, toRequestOptions(options));
-        if (current) {
+        const { agents } = await daemonClient.clearAgentAttentionWithSnapshots(
+          id,
+          toRequestOptions(options),
+        );
+        const cleared = agents.find((snapshot) => snapshot.id === id);
+        if (cleared) {
+          current = cleared;
+        } else if (current) {
           current = {
             ...current,
             requiresAttention: false,
@@ -1821,7 +1838,7 @@ function createAgentHandleFactory(
       },
       update: async ({ title, labels }, options) => {
         await daemonClient.updateAgent(id, { name: title, labels }, toRequestOptions(options));
-        if (current) current = withAgentUpdate(current, { title, labels });
+        await readBackSnapshot(options);
       },
       applyConfig: async ({ model, ...patch }, options) => {
         const notice = await daemonClient.applyAgentConfig(
@@ -1829,6 +1846,7 @@ function createAgentHandleFactory(
           { ...patch, ...(model !== undefined ? { modelId: model } : {}) },
           { ...toRequestOptions(options), expectedProvider: options?.expectedProvider },
         );
+        await readBackSnapshot(options);
         return { notice };
       },
       rewind: async ({ messageId, mode, ...options }) => {
@@ -1910,33 +1928,8 @@ function createAgentHandleFactory(
   };
 }
 
-function toRequestOptions(options: PaseoRequestOptions | undefined): {
-  requestId?: string;
-  timeout?: number;
-} {
+function toRequestOptions(options: PaseoRequestOptions | undefined): DaemonRequestOptions {
   return { requestId: options?.requestId, timeout: options?.timeoutMs };
-}
-
-function assertPermissionConfirmationSupported(daemonClient: DaemonClient): void {
-  daemonClient.ensureConnected();
-  // COMPAT(ownedSubscriptions): added in v0.8.0, remove gate after 2027-06-25. Older hosts only
-  // confirm to a connection that subscribes to agent events.
-  if (daemonClient.getLastServerInfoMessage()?.features?.ownedSubscriptions !== true) {
-    throw new HostFeatureUnsupportedError(
-      "ownedSubscriptions",
-      "Update the host to wait for permission confirmation.",
-    );
-  }
-}
-
-/** Mirrors how the host applies an update: it trims the title, ignores a blank one, merges labels. */
-function withAgentUpdate(agent: PaseoAgent, patch: PaseoAgentUpdatePatch): PaseoAgent {
-  const title = patch.title?.trim();
-  return {
-    ...agent,
-    ...(title ? { title } : {}),
-    labels: { ...agent.labels, ...patch.labels },
-  };
 }
 
 async function openWorkspace(

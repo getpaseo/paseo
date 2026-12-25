@@ -12,7 +12,7 @@ import { createTempDir } from "../../test-utils/temp-dir.js";
 import { resolveDaemonVersion } from "../daemon-version.js";
 import { createTestAgentClient, createTestAgentClients } from "../test-utils/fake-agent-client.js";
 import { createTestPaseoDaemon } from "../test-utils/paseo-daemon.js";
-import { writeTestPlugin } from "./test-fixtures/access-e2e-harness.js";
+import { makeTestDaemonClient, writeTestPlugin } from "./test-fixtures/access-e2e-harness.js";
 import { probeAgentControl } from "./test-fixtures/agent-control-probe.js";
 
 interface AuditRecord {
@@ -20,6 +20,24 @@ interface AuditRecord {
   event: Record<string, unknown>;
   account: { id: string; service: boolean; label: string; permissions: string[] };
   origin: { sessionId?: string; transport?: string };
+}
+
+/**
+ * A client with its own device key. It never reconnects, so a socket the daemon closes stays
+ * closed for the assertions that follow.
+ */
+function makeDeviceClient(input: {
+  url: string;
+  version: string;
+  invite?: string;
+  password?: string;
+}): DaemonClient {
+  const { url, version, ...credentials } = input;
+  return makeTestDaemonClient(url, version, "clid_access_e2e", {
+    ...credentials,
+    deviceKeyStore: createMemoryDeviceKeyStore(generateDeviceKeypair()),
+    capabilities: { [CLIENT_CAPS.deviceAuth]: true, [CLIENT_CAPS.evolvableHelloRejection]: true },
+  });
 }
 
 test("enforces caller-scoped ctx.paseo, per-RPC permissions, service server.paseo, and access.*.after audit hooks", async () => {
@@ -271,13 +289,8 @@ export default function contribute(server: PluginServerContext) {
   const daemon = await createTestPaseoDaemon({
     agentClients: { ...createTestAgentClients(), pi: createTestAgentClient("pi") },
   });
-  const owner = new DaemonClient({
-    url: `ws://127.0.0.1:${daemon.port}/ws`,
-    appVersion: version,
-    clientId: "clid_owner_access_e2e",
-    deviceKeyStore: createMemoryDeviceKeyStore(generateDeviceKeypair()),
-    capabilities: { [CLIENT_CAPS.deviceAuth]: true, [CLIENT_CAPS.evolvableHelloRejection]: true },
-  });
+  const url = `ws://127.0.0.1:${daemon.port}/ws`;
+  const owner = makeDeviceClient({ url, version });
   let collaborator: DaemonClient | null = null;
   let badInviteClient: DaemonClient | null = null;
   let badPasswordClient: DaemonClient | null = null;
@@ -295,36 +308,15 @@ export default function contribute(server: PluginServerContext) {
       targetPermissions: ["workspace.read", "workspace.write"],
     });
 
-    badInviteClient = new DaemonClient({
-      url: `ws://127.0.0.1:${daemon.port}/ws`,
-      appVersion: version,
-      clientId: "clid_bad_invite",
-      invite: "paseo_inv_invalid",
-      deviceKeyStore: createMemoryDeviceKeyStore(generateDeviceKeypair()),
-      capabilities: { [CLIENT_CAPS.deviceAuth]: true, [CLIENT_CAPS.evolvableHelloRejection]: true },
-    });
+    badInviteClient = makeDeviceClient({ url, version, invite: "paseo_inv_invalid" });
     await expect(badInviteClient.connect()).rejects.toThrow();
 
     await owner.setDaemonPassword({ password: "correct password" });
-    badPasswordClient = new DaemonClient({
-      url: `ws://127.0.0.1:${daemon.port}/ws`,
-      appVersion: version,
-      clientId: "clid_bad_password_device",
-      password: "wrong password",
-      deviceKeyStore: createMemoryDeviceKeyStore(generateDeviceKeypair()),
-      capabilities: { [CLIENT_CAPS.deviceAuth]: true, [CLIENT_CAPS.evolvableHelloRejection]: true },
-    });
+    badPasswordClient = makeDeviceClient({ url, version, password: "wrong password" });
     await expect(badPasswordClient.connect()).rejects.toThrow();
     await owner.setDaemonPassword({ password: null, currentPassword: "correct password" });
 
-    collaborator = new DaemonClient({
-      url: `ws://127.0.0.1:${daemon.port}/ws`,
-      appVersion: version,
-      clientId: "clid_alice_access_e2e",
-      invite: invite.token,
-      deviceKeyStore: createMemoryDeviceKeyStore(generateDeviceKeypair()),
-      capabilities: { [CLIENT_CAPS.deviceAuth]: true, [CLIENT_CAPS.evolvableHelloRejection]: true },
-    });
+    collaborator = makeDeviceClient({ url, version, invite: invite.token });
     await collaborator.connect();
 
     // Workspace + agent created by owner so Alice has a target agent to message.
@@ -644,17 +636,7 @@ export default function contribute(server: PluginServerContext) {
     agentClients: { ...createTestAgentClients(), pi: createTestAgentClient("pi") },
   });
   const url = `ws://127.0.0.1:${daemon.port}/ws`;
-  const capabilities = {
-    [CLIENT_CAPS.deviceAuth]: true,
-    [CLIENT_CAPS.evolvableHelloRejection]: true,
-  };
-  const owner = new DaemonClient({
-    url,
-    appVersion: version,
-    clientId: "clid_owner_control_e2e",
-    deviceKeyStore: createMemoryDeviceKeyStore(generateDeviceKeypair()),
-    capabilities,
-  });
+  const owner = makeDeviceClient({ url, version });
   let collaborator: DaemonClient | null = null;
 
   const allowed = {
@@ -697,6 +679,15 @@ export default function contribute(server: PluginServerContext) {
     await owner.waitForFinish(agentId);
     await owner.waitForFinish(disposableAgentId);
 
+    // The handle reports what the daemon stored, including its own title and model rules.
+    const handle = createPaseoApi(owner).agents.ref(agentId);
+    await handle.refresh();
+    await handle.update({ title: "  Renamed  ", labels: { team: "core" } });
+    expect(handle.title).toBe("Renamed");
+    expect(handle.labels).toMatchObject({ team: "core" });
+    await handle.applyConfig({ model: "other" });
+    expect(handle.model).toBe("other");
+
     // server.paseo starts as an unrestricted service account.
     await expect(
       owner.invokePluginRpc("control-guard", "probe-service", { agentId: disposableAgentId }),
@@ -707,14 +698,7 @@ export default function contribute(server: PluginServerContext) {
       targetLabel: "Reader",
       targetPermissions: ["workspace.read"],
     });
-    collaborator = new DaemonClient({
-      url,
-      appVersion: version,
-      clientId: "clid_reader_control_e2e",
-      invite: invite.token,
-      deviceKeyStore: createMemoryDeviceKeyStore(generateDeviceKeypair()),
-      capabilities,
-    });
+    collaborator = makeDeviceClient({ url, version, invite: invite.token });
     await collaborator.connect();
     const client = createPaseoApi(collaborator);
     const probeAsCaller = () =>

@@ -1206,12 +1206,10 @@ export interface FetchAgentTimelineOptions {
   timeout?: number;
 }
 
-export interface AgentTimelineSearchOptions {
+export interface AgentTimelineSearchOptions extends DaemonRequestOptions {
   agentId: string;
   query: string;
   cursor?: number;
-  requestId?: string;
-  timeout?: number;
 }
 
 export type AgentTimelineSearchPayload = Extract<
@@ -1271,11 +1269,9 @@ function normalizeListCommandsOptions(
   }
   return { agentId: input, ...legacyOptions };
 }
-export interface AgentForkContextOptions {
+export interface AgentForkContextOptions extends DaemonRequestOptions {
   boundaryCursor?: FetchAgentTimelineCursor;
   boundaryMessageId?: string;
-  requestId?: string;
-  timeout?: number;
 }
 
 type AgentRefreshedStatusPayload = z.infer<typeof AgentRefreshedStatusPayloadSchema>;
@@ -3195,13 +3191,21 @@ export class DaemonClientCore {
     agentId: string | string[],
     options: DaemonRequestOptions = {},
   ): Promise<void> {
+    await this.clearAgentAttentionWithSnapshots(agentId, options);
+  }
+
+  /** `clearAgentAttention`, plus the snapshots of the agents the host still has loaded. */
+  async clearAgentAttentionWithSnapshots(
+    agentId: string | string[],
+    options: DaemonRequestOptions = {},
+  ): Promise<{ agents: AgentSnapshotPayload[] }> {
     const requestId = this.createRequestId(options.requestId);
     const message = this.codec.parseInbound({
       type: "clear_agent_attention",
       agentId,
       requestId,
     });
-    await this.sendRequest({
+    return this.sendRequest({
       requestId,
       message,
       timeout: options.timeout,
@@ -8687,6 +8691,24 @@ export class DaemonClientCore {
   private requirePluginSubscriptions(): void {
     if (this.hostFeatures()?.pluginSubscriptions !== true)
       throw new Error("Update the host to use plugin subscriptions and binary plugin RPC");
+  }
+
+  /** The host confirms an answer on this connection only when both sides own subscriptions. */
+  assertPermissionConfirmationSupported(): void {
+    this.ensureConnected();
+    if (this.config.capabilities?.[CLIENT_CAPS.ownedSubscriptions] === false) {
+      throw new Error(
+        "Enable the ownedSubscriptions capability to wait for permission confirmation.",
+      );
+    }
+    // COMPAT(ownedSubscriptions): added in v0.8.0, remove gate after 2027-06-25. Older hosts only
+    // confirm to a connection that subscribes to agent events.
+    if (this.hostFeatures()?.ownedSubscriptions !== true) {
+      throw new HostFeatureUnsupportedError(
+        "ownedSubscriptions",
+        "Update the host to wait for permission confirmation.",
+      );
+    }
   }
 
   async respondToPermissionAndWait(
