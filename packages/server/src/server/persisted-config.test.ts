@@ -419,6 +419,29 @@ describe("provider overrides (new format)", () => {
     ]);
   });
 
+  test("configured models keep the aliases that match earlier IDs", () => {
+    const model = {
+      id: "gateway/zai-fast",
+      aliases: ["zai-fast"],
+      label: "ZAI Fast",
+    };
+    const parsed = PersistedConfigSchema.parse({
+      agents: {
+        providers: {
+          zai: {
+            extends: "claude",
+            label: "ZAI",
+            models: [model],
+            additionalModels: [model],
+          },
+        },
+      },
+    });
+
+    expect(parsed.agents?.providers?.zai?.models).toEqual([model]);
+    expect(parsed.agents?.providers?.zai?.additionalModels).toEqual([model]);
+  });
+
   test("order field accepted", () => {
     const parsed = PersistedConfigSchema.parse({
       agents: {

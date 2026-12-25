@@ -788,10 +788,17 @@ Each entry in the `models` array:
 | Field             | Type               | Required | Description                           |
 | ----------------- | ------------------ | -------- | ------------------------------------- |
 | `id`              | `string`           | Yes      | Model identifier sent to the provider |
+| `aliases`         | `string[]`         | No       | Earlier IDs of this model, see below  |
 | `label`           | `string`           | Yes      | Display name in the UI                |
 | `description`     | `string`           | No       | Short description                     |
 | `isDefault`       | `boolean`          | No       | Mark as the default model selection   |
 | `thinkingOptions` | `ThinkingOption[]` | No       | Available thinking/reasoning levels   |
+
+An agent stores the model ID it was started with. When you change a model's `id`, for example after moving it behind another gateway, list the old ID in `aliases`. Agents saved under the old ID then keep the model's label and thinking options in the app. Aliases do not rewrite requests: those agents still send the old ID, so the endpoint has to accept it.
+
+```json
+{ "id": "new-gateway/fast-model", "aliases": ["old-gateway/fast-model"], "label": "Fast" }
+```
 
 ### Thinking option
 

@@ -519,6 +519,13 @@
                       "type": "string",
                       "minLength": 1
                     },
+                    "aliases": {
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "minLength": 1
+                      }
+                    },
                     "label": {
                       "type": "string",
                       "minLength": 1
@@ -562,6 +569,13 @@
                     "id": {
                       "type": "string",
                       "minLength": 1
+                    },
+                    "aliases": {
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "minLength": 1
+                      }
                     },
                     "label": {
                       "type": "string",

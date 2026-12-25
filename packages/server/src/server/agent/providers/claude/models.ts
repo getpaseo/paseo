@@ -378,7 +378,7 @@ export function resolveClaudeModelCapabilities(
   configuredModels: readonly AgentModelDefinition[] = [],
 ): ClaudeModelCapabilities {
   const capabilities = resolveReportedClaudeModelCapabilities(modelId, activeCatalog);
-  const configured = configuredModels.find((model) => model.id === modelId?.trim());
+  const configured = findModelByIdOrAlias(modelId?.trim() ?? "", configuredModels);
   const declared = configured?.thinkingOptions?.map((option) => option.id) ?? [];
   if (declared.length === 0) {
     return capabilities;
@@ -766,6 +766,16 @@ function collectFirstPartyAliases(
   return aliases;
 }
 
+function findModelByIdOrAlias(
+  modelId: string,
+  models: readonly AgentModelDefinition[],
+): AgentModelDefinition | undefined {
+  return (
+    models.find((model) => model.id === modelId) ??
+    models.find((model) => model.aliases?.includes(modelId))
+  );
+}
+
 function findCatalogModel(
   trimmedModelId: string,
   catalogModels: readonly AgentModelDefinition[] | null | undefined,
@@ -773,13 +783,9 @@ function findCatalogModel(
   if (!catalogModels || catalogModels.length === 0) {
     return undefined;
   }
-  const exact = catalogModels.find((model) => model.id === trimmedModelId);
-  if (exact) {
-    return exact;
-  }
-  const byAlias = catalogModels.find((model) => model.aliases?.includes(trimmedModelId));
-  if (byAlias) {
-    return byAlias;
+  const listed = findModelByIdOrAlias(trimmedModelId, catalogModels);
+  if (listed) {
+    return listed;
   }
   const undated = stripDatedFirstPartySuffix(trimmedModelId);
   if (undated) {
