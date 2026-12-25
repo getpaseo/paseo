@@ -227,8 +227,9 @@ export type AccessChangeEvent =
       previousPolicy: AccessPolicy;
       policy: AccessPolicy;
       enrolledCredential: AccessCredentialSummary | null;
-      /** Who made the change. That device stays connected while the others are re-evaluated. */
-      actor: AccessCallerIdentity;
+      /** The session that made the change; it stays connected while others are re-evaluated. */
+      originSessionId?: string;
+      actor?: AccessCallerIdentity;
     }
   | {
       kind: "account_created";
@@ -916,6 +917,7 @@ export class AccessService {
     this.emit({
       kind: "policy_changed",
       ...change,
+      ...(caller.sessionId ? { originSessionId: caller.sessionId } : {}),
       actor: callerIdentityOf(caller),
     });
     return change;

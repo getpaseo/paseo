@@ -228,7 +228,7 @@ describe("password changes", () => {
     }).toEqual({ caller: OPEN, "its key alone": PASSWORD_REFUSED, "with the password": "owner" });
   });
 
-  test("the device that sets one is kept in on its other connections too", async () => {
+  test("the device that sets one keeps only the connection that asked", async () => {
     const host = await hosts.start("off", "none");
     const key = createDeviceKey();
     const sessions = await connectAll(host, {
@@ -241,7 +241,7 @@ describe("password changes", () => {
 
     expect(await statuses(sessions)).toEqual({
       caller: OPEN,
-      "same device, relay": OPEN,
+      "same device, relay": PASSWORD_NEEDED,
       "another device": PASSWORD_NEEDED,
     });
   });
@@ -509,7 +509,7 @@ describe("removing the password", () => {
       make: remove,
     },
   ] as const)(
-    "removing the sign-in $change gave a device ends all of its connections",
+    "removing the sign-in $change gave a device ends the connection that asked",
     async ({ mode, source, credentials, make }) => {
       const host = await hosts.start(mode, source);
       const key = createDeviceKey();
@@ -518,7 +518,10 @@ describe("removing the password", () => {
         "same device, relay": ["relay", credentials(key)],
       });
       await make(sessions.caller);
-      expect(await statuses(sessions)).toEqual({ caller: OPEN, "same device, relay": OPEN });
+      // A change answers before the sessions it ends are gone.
+      await expect
+        .poll(() => statuses(sessions), { timeout: 10_000 })
+        .toEqual({ caller: OPEN, "same device, relay": SIGN_IN_NEEDED });
       const operator = await host.operator();
 
       for (const id of await savedSignInsOf(operator, key)) {
@@ -529,35 +532,10 @@ describe("removing the password", () => {
         .poll(() => statuses(sessions), { timeout: 10_000 })
         .toEqual({
           caller: "closed 4401 Credential revoked",
-          "same device, relay": "closed 4401 Credential revoked",
+          "same device, relay": SIGN_IN_NEEDED,
         });
     },
   );
-
-  test("removing a sign-in the device got after connecting ends the connection that made a change too", async () => {
-    const host = await hosts.start("off", "none");
-    const operator = await host.operator();
-    const key = createDeviceKey();
-    const early = await host.connect("relay", { key });
-    const { token } = await operator.createAccessInvitation({
-      targetKind: "existing_account",
-      targetAccountId: "owner",
-    });
-    const sessions = { early, later: await host.connect("direct", { key, invite: token }) };
-    await setPassword(sessions.early, { password: PASSWORD });
-    expect(await statuses(sessions)).toEqual({ early: OPEN, later: OPEN });
-
-    for (const id of await savedSignInsOf(operator, key)) {
-      await operator.revokeAccessCredential(id);
-    }
-
-    await expect
-      .poll(() => statuses(sessions), { timeout: 10_000 })
-      .toEqual({
-        early: "closed 4401 Credential revoked",
-        later: "closed 4401 Credential revoked",
-      });
-  });
 
   test("never signs in the local route", async () => {
     const host = await hosts.start("everywhere", "config.json");
@@ -602,56 +580,17 @@ describe("removing the password", () => {
       }
     }
 
-    return { host, operator, key, caller, removeSavedSignIn };
+    return { caller, removeSavedSignIn };
   }
-
-  const REVOKED = "closed 4401 Credential revoked";
 
   test("disconnects the device whose new sign-in is removed while the removal is being saved", async () => {
     let whileSaving = async () => {};
-    const { host, key, caller, removeSavedSignIn } = await hostSavingPasswordWith(() =>
-      whileSaving(),
-    );
-    const sessions = {
-      caller,
-      "same device, relay": await host.connect("relay", {
-        password: PASSWORD,
-        key,
-        keepsHostPassword: true,
-      }),
-    };
-    expect(await statuses(sessions)).toEqual({ caller: OPEN, "same device, relay": OPEN });
+    const { caller, removeSavedSignIn } = await hostSavingPasswordWith(() => whileSaving());
     whileSaving = removeSavedSignIn;
 
     await Promise.allSettled([remove(caller)]);
 
-    await expect
-      .poll(() => statuses(sessions), { timeout: 10_000 })
-      .toEqual({ caller: REVOKED, "same device, relay": REVOKED });
-  });
-
-  test("disconnects a device whose earlier sign-in is removed while a password change is being saved", async () => {
-    let whileSaving = async () => {};
-    const { host, operator, key, caller, removeSavedSignIn } = await hostSavingPasswordWith(() =>
-      whileSaving(),
-    );
-    const { token } = await operator.createAccessInvitation({
-      targetKind: "existing_account",
-      targetAccountId: "owner",
-    });
-    const sessions = {
-      caller,
-      "same device, relay": await host.connect("relay", { key, invite: token }),
-    };
-    whileSaving = removeSavedSignIn;
-
-    await Promise.allSettled([
-      setPassword(caller, { password: NEW_PASSWORD, currentPassword: PASSWORD }),
-    ]);
-
-    await expect
-      .poll(() => statuses(sessions), { timeout: 10_000 })
-      .toEqual({ caller: REVOKED, "same device, relay": REVOKED });
+    expect(await caller.status()).toBe("closed 4401 Credential revoked");
   });
 
   test("disconnects the device whose sign-in is removed after a removal that failed to save", async () => {
@@ -783,7 +722,7 @@ describe("access control changes", () => {
     },
   );
 
-  test("turning it on signs in the device that asks and keeps its other connections", async () => {
+  test("turning it on signs in the device that asks and keeps only that connection", async () => {
     const host = await hosts.start("off", "none");
     const key = createDeviceKey();
     const sessions = await connectAll(host, {
@@ -803,7 +742,7 @@ describe("access control changes", () => {
       "its key afterwards": await host.admissionOutcome("relay", { key }),
     }).toEqual({
       caller: OPEN,
-      "same device, relay": OPEN,
+      "same device, relay": SIGN_IN_NEEDED,
       "another device": SIGN_IN_NEEDED,
       "its key afterwards": "owner + device credential",
     });

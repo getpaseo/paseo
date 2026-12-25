@@ -1730,7 +1730,7 @@ describe("AccessService", () => {
       { mode: "protected" },
     );
     expect(events.find((event) => event.kind === "policy_changed")).toMatchObject({
-      actor: { sessionId: "s-1" },
+      originSessionId: "s-1",
     });
   });
 
