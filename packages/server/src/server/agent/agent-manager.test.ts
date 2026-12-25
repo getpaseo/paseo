@@ -4047,6 +4047,88 @@ test.each(["hang", "reject"])(
   },
 );
 
+test("reload recovers on retry when the first close never settles but a fresh close returns", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-reload-close-never-settles-"));
+  const storagePath = join(workdir, "agents");
+  const storage = new AgentStorage(storagePath, logger);
+
+  // Mirrors PiRpcAgentSession.close(): the first call latches the session shut and
+  // starts closing the runtime, but the close itself never settles (the reported
+  // failure after the Pi process had already exited). A later close() call returns
+  // right away because the session is already latched closed.
+  class NeverSettlingFirstCloseSession extends TestAgentSession {
+    closeCalls = 0;
+
+    override async close(): Promise<void> {
+      this.closeCalls += 1;
+      if (this.closeCalls === 1) {
+        await new Promise(() => {});
+      }
+    }
+  }
+
+  class NeverSettlingFirstCloseClient extends TestAgentClient {
+    readonly firstSession = new NeverSettlingFirstCloseSession({
+      provider: "codex",
+      cwd: workdir,
+    });
+    resumeSessionCalls = 0;
+
+    override async createSession(): Promise<AgentSession> {
+      return this.firstSession;
+    }
+
+    override async resumeSession(
+      _handle: AgentPersistenceHandle,
+      config?: Partial<AgentSessionConfig>,
+    ): Promise<AgentSession> {
+      this.resumeSessionCalls += 1;
+      return new TestAgentSession({
+        provider: "codex",
+        cwd: config?.cwd ?? workdir,
+      });
+    }
+  }
+
+  const client = new NeverSettlingFirstCloseClient();
+  const manager = new AgentManager({
+    clients: {
+      codex: client,
+    },
+    registry: storage,
+    logger,
+    rescueTimeouts: { reloadSessionCloseMs: 10 },
+    idFactory: () => "00000000-0000-4000-8000-000000000307",
+  });
+
+  try {
+    const snapshot = await manager.createAgent(
+      {
+        provider: "codex",
+        cwd: workdir,
+      },
+      undefined,
+      { workspaceId: undefined },
+    );
+
+    await expect(manager.reloadAgentSession(snapshot.id)).rejects.toThrow(
+      "Timed out closing previous session",
+    );
+    expect(client.resumeSessionCalls).toBe(0);
+
+    const reloaded = await manager.reloadAgentSession(snapshot.id);
+    expect(reloaded.id).toBe(snapshot.id);
+    expect(client.firstSession.closeCalls).toBe(2);
+    expect(client.resumeSessionCalls).toBe(1);
+    expect(manager.getAgent(snapshot.id)?.session).not.toBe(client.firstSession);
+
+    await manager.closeAgent(snapshot.id);
+  } finally {
+    await storage.flush();
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
 test("cancelAgentRun preserves running state when the provider interrupt hangs", async () => {
   const fixture = await createControlledInterruptFixture({
     name: "interrupt-timeout",

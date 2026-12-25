@@ -4316,8 +4316,13 @@ export class AgentManager {
     if (!operation) {
       operation = session.close();
       this.reloadedSessionCloses.set(session, operation);
-      // Keep pending closes across request timeouts; a retry must await the same release.
-      void operation.catch(() => this.reloadedSessionCloses.delete(session));
+      // Keep a pending close across request timeouts while it can still settle;
+      // a retry awaits the same release instead of closing the session twice.
+      void operation.catch(() => {
+        if (this.reloadedSessionCloses.get(session) === operation) {
+          this.reloadedSessionCloses.delete(session);
+        }
+      });
     }
     const result = await this.waitWithTimeout({
       operation,
@@ -4330,6 +4335,16 @@ export class AgentManager {
       },
     });
     if (result === "timed_out") {
+      // A close that never settles must not wedge every later reload until the
+      // daemon restarts (#13849): drop the cached operation so the next reload
+      // asks the session to close again instead of awaiting the same promise.
+      // A session whose close latches on the first call (Pi returns at once on
+      // a second call) then recovers on the retry, while a close that hangs on
+      // every call keeps timing out, so a session that is genuinely still
+      // closing is not resumed underneath an in-flight close.
+      if (this.reloadedSessionCloses.get(session) === operation) {
+        this.reloadedSessionCloses.delete(session);
+      }
       throw new Error("Timed out closing previous session during refresh");
     }
   }
