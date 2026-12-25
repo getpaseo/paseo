@@ -55,6 +55,7 @@ import {
   defaultSidebarViewSelectionStore,
   type SidebarViewSelectionStore,
 } from "./sidebar-view/selection";
+import { emptyPluginContributions } from "./empty-contributions";
 
 const CONTRIBUTION_ID = /^[a-z][a-z0-9-]*$/;
 const PANEL_LOCATIONS = ["workspace", "explorer"] as const;
@@ -193,30 +194,7 @@ export function runPluginClientBundle(
   onChange: () => void = () => undefined,
 ): EvaluatedPlugin {
   const id = installation.pluginId;
-  const collector: Omit<EvaluatedPlugin, "id" | "cleanup"> = {
-    surfaces: [],
-    settingsScreens: [],
-    sidebarViews: [],
-    sidebarItems: { header: [], footer: [] },
-    legacySidebarItems: [],
-    workspaceRowBadgeItems: [],
-    filePanels: [],
-    composerItems: [],
-    composerPillItems: [],
-    newWorkspaceItems: [],
-    workspacePanels: [],
-    actions: [],
-    keybindings: [],
-    commandCenterItems: [],
-    clientSlashCommands: [],
-    attachmentSources: [],
-    themes: [],
-    chatFooterItems: [],
-    codeBlockRenderers: [],
-    timelineTransformers: [],
-    timelineRenderers: [],
-    notificationOpenHandlers: [],
-  };
+  const collector: Omit<EvaluatedPlugin, "id" | "cleanup"> = emptyPluginContributions();
   const surfaceIds = new Set<string>();
   const sidebarViewIds = new Set<string>();
   const settingsScreenIds = new Set<string>();

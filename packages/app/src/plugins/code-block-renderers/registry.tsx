@@ -1,23 +1,17 @@
 import { isValidElement, useCallback, useMemo, type ReactNode } from "react";
 import type { PluginHostProps } from "@getpaseo/plugin/client";
 import {
-  MARKDOWN_COPY_FENCE_SOURCE_ATTRIBUTE,
-  MARKDOWN_COPY_LANGUAGE_ATTRIBUTE,
-} from "@/assistant-selection-copy/markup";
-import {
   createSurfaceCodeFenceRegistry,
+  FenceDrawing,
+  FencedCodeBlock,
   type CodeFence,
   type CodeFenceRegistry,
   type CodeFenceRenderer,
 } from "@/components/markdown/fence";
-import { FencedCodeBlock } from "@/components/markdown/fence/code-block";
 import { RenderErrorBoundary } from "@/components/render-error-boundary";
-import { useIsCompactFormFactor } from "@/constants/layout";
-import { isWeb } from "@/constants/platform";
 import { useUnchangedValue } from "@/hooks/use-unchanged-value";
-import { useHosts } from "@/runtime/host-runtime";
 import { PluginInstallationProvider } from "../installation-provider";
-import { resolvePluginPlatform } from "../platform";
+import { usePluginHostProps } from "../item-host";
 import { useInstalledPlugins } from "../registry";
 import type {
   InstalledPlugin,
@@ -41,14 +35,13 @@ function isSameTargets(a: readonly Target[], b: readonly Target[]): boolean {
   );
 }
 
-/** A host's renderers in the order they are asked: by plugin ID, then by registration. */
+/** A host's renderers in the order they are asked: the plugins' published order, then registration. */
 function useTargets(serverId: string): readonly Target[] {
   const plugins = useInstalledPlugins();
   const targets = useMemo(
     () =>
       plugins
         .filter((plugin) => plugin.serverId === serverId)
-        .sort((a, b) => a.id.localeCompare(b.id))
         .flatMap((plugin) => plugin.codeBlockRenderers.map((renderer) => ({ plugin, renderer }))),
     [plugins, serverId],
   );
@@ -57,30 +50,6 @@ function useTargets(serverId: string): readonly Target[] {
 
 function warnRenderFailed(error: unknown, componentStack: string | null | undefined): void {
   console.warn("[Plugins] Code block render failed", error, componentStack);
-}
-
-const COPY_WRAPPER_STYLE = { display: "contents" } as const;
-
-/** A drawing stands in for its fence, so copying across it takes the source from here. */
-function CopiesAsFence({
-  code,
-  language,
-  children,
-}: {
-  code: string;
-  language: string;
-  children: ReactNode;
-}) {
-  if (!isWeb) return children;
-  const source = {
-    [MARKDOWN_COPY_FENCE_SOURCE_ATTRIBUTE]: code,
-    [MARKDOWN_COPY_LANGUAGE_ATTRIBUTE]: language,
-  };
-  return (
-    <div style={COPY_WRAPPER_STYLE} {...source}>
-      {children}
-    </div>
-  );
 }
 
 /** A plugin's element under its installation. If it throws, the fence is a code block again. */
@@ -103,9 +72,9 @@ function PluginCodeBlock({
       onError={warnRenderFailed}
       renderError={renderCodeBlock}
     >
-      <CopiesAsFence code={code} language={language}>
+      <FenceDrawing code={code} language={language}>
         <PluginInstallationProvider plugin={plugin}>{children}</PluginInstallationProvider>
-      </CopiesAsFence>
+      </FenceDrawing>
     </RenderErrorBoundary>
   );
 }
@@ -151,18 +120,11 @@ export function usePluginCodeBlockRegistry({
   const targets = useTargets(serverId);
   // The mapping that provides the theme rebuilds it on every render.
   const theme = useUnchangedValue(currentTheme);
-  const compact = useIsCompactFormFactor();
-  const hosts = useHosts();
-  const label = hosts.find((host) => host.serverId === serverId)?.label ?? serverId;
+  const hostProps = usePluginHostProps(serverId, theme);
   return useMemo(() => {
-    const surface = {
-      theme,
-      host: { id: serverId, label },
-      layout: { compact, platform: resolvePluginPlatform() },
-      ...codeBlockContext(workspaceId, agentId),
-    };
+    const surface = { ...hostProps, ...codeBlockContext(workspaceId, agentId) };
     return createSurfaceCodeFenceRegistry(
       targets.map((target) => toCodeFenceRenderer(target, surface)),
     );
-  }, [agentId, compact, label, serverId, targets, theme, workspaceId]);
+  }, [agentId, hostProps, targets, workspaceId]);
 }

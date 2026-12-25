@@ -18,6 +18,7 @@ import { createPluginSubscribe } from "./subscriptions";
 import { runPluginClientBundle } from "./evaluate";
 import { pluginExecutionApprovals } from "./execution-approval";
 import type { InstalledPlugin } from "./types";
+import { emptyPluginContributions } from "./empty-contributions";
 
 /** The parts of a catalog entry the registry reads. */
 type CatalogPlugin = Pick<
@@ -252,6 +253,7 @@ export class PluginRegistry {
       }
       const lifetime = new AbortController();
       installation = {
+        ...emptyPluginContributions(),
         lifetime,
         locale: this.dependencies.localeSource.getLocale(),
         i18n: new PluginTranslationRuntime(this.dependencies.localeSource),
@@ -273,28 +275,6 @@ export class PluginRegistry {
         requirements: entry.requirements,
         queryClient: new QueryClient(),
         cleanup: () => undefined,
-        surfaces: [],
-        settingsScreens: [],
-        sidebarViews: [],
-        sidebarItems: { header: [], footer: [] },
-        legacySidebarItems: [],
-        workspaceRowBadgeItems: [],
-        filePanels: [],
-        composerItems: [],
-        composerPillItems: [],
-        newWorkspaceItems: [],
-        workspacePanels: [],
-        actions: [],
-        keybindings: [],
-        commandCenterItems: [],
-        clientSlashCommands: [],
-        attachmentSources: [],
-        themes: [],
-        chatFooterItems: [],
-        codeBlockRenderers: [],
-        timelineTransformers: [],
-        timelineRenderers: [],
-        notificationOpenHandlers: [],
       };
       const unsubscribeTranslations = installation.i18n.subscribe(() => this.publish());
       installation.lifetime.signal.addEventListener("abort", unsubscribeTranslations, {

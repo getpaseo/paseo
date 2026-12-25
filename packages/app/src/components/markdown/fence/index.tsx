@@ -11,6 +11,8 @@ import {
 import { splitCodeFences, type CodeFenceSegment } from "./split";
 
 export type { CodeFence, CodeFencePhase, CodeFenceRegistry, CodeFenceRenderer } from "./registry";
+export { FencedCodeBlock } from "./code-block";
+export { FenceDrawing } from "./drawing";
 
 /** The built-in renderers plus a surface's own. */
 export function createSurfaceCodeFenceRegistry(

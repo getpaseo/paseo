@@ -10,7 +10,6 @@ import { usePaseo } from "@getpaseo/plugin/client";
 import { AgentStreamView } from "@/agent-stream/view";
 import { createElementClipboardContent } from "@/assistant-selection-copy/content.web";
 import { CodeFenceRegistryContext, type CodeFenceRegistry } from "@/components/markdown/fence";
-import { splitCodeFences } from "@/components/markdown/fence/split";
 import { MarkdownRenderer } from "@/components/markdown/renderer";
 import { FloatingPanelPortalHost } from "@/components/ui/floating-panel-portal";
 import { ToastApiProvider } from "@/contexts/toast-api-context";
@@ -21,7 +20,6 @@ import { definePanel, registerPanel } from "@/panels/panel-registry";
 import { WorkspacePaneContent } from "@/screens/workspace/workspace-pane-content";
 import type { WorkspaceTabDescriptor } from "@/screens/workspace/workspace-tabs-types";
 import { useSessionStore } from "@/stores/session-store";
-import { createInstalledPlugin, disposeInstalledPlugin } from "@/test/installed-plugin";
 import type { PendingPermission } from "@/types/shared";
 import type { StreamItem } from "@/types/stream";
 import { WorkspaceScreenModelProvider } from "@/workspace/context";
@@ -29,6 +27,8 @@ import { workspaceRef } from "@/workspace/ref";
 import { createTestWorkspaceScreenModel } from "@/workspace/screen-model/testing";
 import { PluginHeaderButtons } from "../buttons/view";
 import { pluginButtonStore } from "../buttons/store";
+import { catalogFixture } from "../catalog-fixture";
+import { pluginExecutionApprovals } from "../execution-approval";
 import { Markdown } from "../react-native/markdown";
 import { PluginInstallationProvider } from "../installation-provider";
 import { pluginRegistry } from "../registry";
@@ -41,22 +41,15 @@ import { PluginCodeBlockSurface, usePluginCodeBlockSurfaceBridge } from "./index
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
+const HOSTS = ["host-a", "host-b"];
 const NOOP_TOAST = { show: () => () => {}, copied: () => {}, error: () => {} };
 
 let root: Root;
 let container: HTMLDivElement;
-let snapshot: InstalledPlugin[] = [];
-const listeners = new Set<() => void>();
-const installed: InstalledPlugin[] = [];
 
 beforeEach(async () => {
   vi.stubGlobal("React", React);
   vi.spyOn(console, "warn").mockImplementation(() => undefined);
-  vi.spyOn(pluginRegistry, "getSnapshot").mockImplementation(() => snapshot);
-  vi.spyOn(pluginRegistry, "subscribe").mockImplementation((listener) => {
-    listeners.add(listener);
-    return () => listeners.delete(listener);
-  });
   await i18n.changeLanguage("en");
   await preloadMarkdownParser();
   container = document.createElement("div");
@@ -64,31 +57,71 @@ beforeEach(async () => {
   root = createRoot(container);
 });
 
-afterEach(async () => {
+afterEach(() => {
   act(() => root.unmount());
   container.remove();
-  snapshot = [];
-  listeners.clear();
-  await Promise.all(installed.splice(0).map(disposeInstalledPlugin));
+  act(() => {
+    for (const serverId of HOSTS) pluginRegistry.removeHost(serverId);
+  });
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
+
+interface PluginSpec {
+  id: string;
+  serverId: string;
+  renderers: PluginCodeBlockRendererContribution[];
+}
 
 function plugin(
   id: string,
   renderers: PluginCodeBlockRendererContribution[],
   serverId = "host-a",
-): InstalledPlugin {
-  const installation = { ...createInstalledPlugin(serverId), id, codeBlockRenderers: renderers };
-  installed.push(installation);
-  return installation;
+): PluginSpec {
+  return { id, serverId, renderers };
 }
 
-function install(...plugins: InstalledPlugin[]): void {
-  snapshot = plugins;
+/** Registers nothing, as code block renderers have no public registration yet. */
+const EMPTY_BUNDLE = `(function() {
+  return { default: function() { return function() {}; } };
+})`;
+
+/**
+ * Publishes each named host's catalog through the app's registry, and puts the renderers on its
+ * installations.
+ */
+function install(...specs: PluginSpec[]): void {
   act(() => {
-    for (const listener of listeners) listener();
+    for (const serverId of new Set(specs.map((spec) => spec.serverId))) {
+      const ofHost = specs.filter((spec) => spec.serverId === serverId);
+      for (const { id } of ofHost) {
+        pluginExecutionApprovals.setDecision(serverId, id, "approved");
+      }
+      pluginRegistry.installCatalog(
+        serverId,
+        ofHost.map(({ id }) =>
+          catalogFixture({
+            id,
+            requirements: { paseo: ">=0.8.0" },
+            clientBundle: EMPTY_BUNDLE,
+          }),
+        ),
+        { audio: { play: async () => 0 } },
+      );
+      for (const { id, renderers } of ofHost) {
+        const { codeBlockRenderers } = installation(id, serverId);
+        codeBlockRenderers.splice(0, codeBlockRenderers.length, ...renderers);
+      }
+    }
   });
+}
+
+function installation(id: string, serverId = "host-a"): InstalledPlugin {
+  const found = pluginRegistry
+    .getSnapshot()
+    .find((candidate) => candidate.serverId === serverId && candidate.id === id);
+  if (!found) throw new Error(`${serverId}/${id} is not installed`);
+  return found;
 }
 
 /** A renderer that draws `<output>` naming itself, unless the code tells it to decline or throw. */
@@ -201,7 +234,7 @@ describe("plugin code block renderers", () => {
     expect(container.textContent).toContain("a,b");
   });
 
-  it("leaves a declined fence uncut for engines that split Markdown", () => {
+  it("gives a declined fence no element, which leaves it uncut in split Markdown", () => {
     install(plugin("alpha", [renderer("alpha")]));
     let registry: CodeFenceRegistry | undefined;
     function Probe() {
@@ -213,16 +246,10 @@ describe("plugin code block renderers", () => {
         <Probe />
       </PluginCodeBlockSurface>,
     );
-    const declined = `Before\n\n${fence("decline:alpha")}\n\nAfter`;
+    const chart = { language: "chart", phase: "complete" } as const;
 
-    expect(splitCodeFences(declined, { registry: registry!, streaming: false })).toEqual([
-      { kind: "markdown", key: "markdown:start", source: declined },
-    ]);
-    expect(
-      splitCodeFences(`Before\n\n${fence("a,b")}`, { registry: registry!, streaming: false }).map(
-        (segment) => segment.kind,
-      ),
-    ).toEqual(["markdown", "fence"]);
+    expect(registry!.render({ ...chart, code: "decline:alpha" })).toBeNull();
+    expect(registry!.render({ ...chart, code: "a,b" })).not.toBeNull();
   });
 
   it("shows the normal code block when the rendered component throws, until the code changes", () => {
@@ -251,8 +278,7 @@ describe("plugin code block renderers", () => {
       seen.push(usePaseo());
       return <output data-renderer="hooks">ok</output>;
     }
-    const alpha = plugin("alpha", [{ id: "chart", languages: ["chart"], render: () => <Chart /> }]);
-    install(alpha);
+    install(plugin("alpha", [{ id: "chart", languages: ["chart"], render: () => <Chart /> }]));
 
     renderOnHost(fence("a,b"));
 
@@ -268,21 +294,18 @@ describe("plugin code block renderers", () => {
     expect(createElementClipboardContent(container)?.plainText).toContain("```chart\na,b\n```");
   });
 
-  it("draws a renderer registered after the Markdown mounted", () => {
-    const alpha = plugin("alpha", []);
-    install(alpha);
+  it("draws the renderer of a plugin installed after the Markdown mounted", () => {
+    install(plugin("alpha", []));
     renderOnHost(fence("a,b"));
     expect(drawnBy()).toEqual([]);
 
-    alpha.codeBlockRenderers.push(renderer("late"));
-    install({ ...alpha });
+    install(plugin("alpha", []), plugin("beta", [renderer("late")]));
 
     expect(drawnBy()).toEqual(["late"]);
   });
 
   it("keeps its registry while unrelated state changes", () => {
-    const alpha = plugin("alpha", [renderer("alpha")]);
-    install(alpha);
+    install(plugin("alpha", [renderer("alpha")]));
     const registries = new Set<CodeFenceRegistry>();
     let rerender: () => void = () => undefined;
     function Probe() {
@@ -298,7 +321,7 @@ describe("plugin code block renderers", () => {
     render(<Surface />);
 
     act(() => rerender());
-    install({ ...alpha }, plugin("other-host", [renderer("other")], "host-b"));
+    install(plugin("other", [renderer("other")], "host-b"));
 
     expect(registries.size).toBe(1);
   });
@@ -332,8 +355,8 @@ describe("plugin code block surface context", () => {
 
   it("gives plugin Markdown the surface around it, or the host when there is none", () => {
     const inputs: PluginCodeBlockRenderInput[] = [];
-    const alpha = plugin("alpha", [renderer("alpha", { inputs })]);
-    install(alpha);
+    install(plugin("alpha", [renderer("alpha", { inputs })]));
+    const alpha = installation("alpha");
 
     render(
       <>
@@ -371,6 +394,16 @@ describe("plugin code block surface context", () => {
 function WorkspaceMarkdownPanel() {
   return <MarkdownRenderer text={fence("panel")} />;
 }
+
+// The workspace screen registers the real panels; this stands in for the one the pane test opens.
+registerPanel(
+  definePanel("draft", {
+    component: WorkspaceMarkdownPanel,
+    useDescriptor: () => {
+      throw new Error("The test panel has no descriptor");
+    },
+  }),
+);
 
 const STREAM_FRAME_STYLE = { width: 600, height: 600 };
 const DRAFT_TAB: WorkspaceTabDescriptor = {
@@ -414,9 +447,8 @@ const IDLE_TURN = { isActive: false, isCancelling: false, startedAt: null, turnI
 
 describe("plugin code block surfaces", () => {
   function installRecorder(inputs: PluginCodeBlockRenderInput[]) {
-    const alpha = plugin("alpha", [renderer("alpha", { inputs })]);
-    install(alpha);
-    return alpha;
+    install(plugin("alpha", [renderer("alpha", { inputs })]));
+    return installation("alpha");
   }
 
   function distinctContexts(inputs: PluginCodeBlockRenderInput[]) {
@@ -434,14 +466,6 @@ describe("plugin code block surfaces", () => {
   it("puts a workspace pane's Markdown in that workspace", () => {
     const inputs: PluginCodeBlockRenderInput[] = [];
     installRecorder(inputs);
-    registerPanel(
-      definePanel("draft", {
-        component: WorkspaceMarkdownPanel,
-        useDescriptor: () => {
-          throw new Error("The test panel has no descriptor");
-        },
-      }),
-    );
 
     render(
       <WorkspaceScreenModelProvider

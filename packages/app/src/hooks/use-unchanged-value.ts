@@ -6,7 +6,7 @@ import equal from "fast-deep-equal";
  * different value replaces it, so it can key a memo.
  */
 export function useUnchangedValue<T>(next: T, isSame: (a: T, b: T) => boolean = equal): T {
-  const [held, setHeld] = useState(next);
+  const [held, setHeld] = useState(() => next);
   if (held !== next && !isSame(held, next)) {
     setHeld(() => next);
     return next;
