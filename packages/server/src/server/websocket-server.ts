@@ -3665,6 +3665,8 @@ export class VoiceAssistantWebSocketServer {
         providerInstances: true,
         // COMPAT(providerOrder): added in v0.23.0, remove gate after 2027-06-25.
         providerOrder: true,
+        // COMPAT(independentHostPassword): added in v0.23.0, remove gate after 2027-06-25.
+        independentHostPassword: true,
         ownedSubscriptions: true,
         providerOptionControls: true,
         entityMetadata: true,
@@ -3990,13 +3992,13 @@ export class VoiceAssistantWebSocketServer {
       { kind: "password", action: input.password ? "set" : "clear" },
       connection,
     );
-    let enrolledCredential: { id: string } | null = null;
+    let enrolledCredentialId: string | null = null;
     const result = await this.passwordStore.setPassword({
       password: input.password,
       currentPassword: input.currentPassword,
       isLocalCredential: connection.authMethod === "local_credential",
-      // Removing a password leaves access control on, so a caller the password alone admitted
-      // has to be signed in first.
+      // Where an invitation is mandatory, a caller the password alone admitted has to be signed
+      // in first.
       ensureSignInWithoutPassword: () => {
         if (restsOnMoreThanPassword(connection)) return true;
         // Ended while its current password was being checked: there is nobody left to sign in.
@@ -4010,7 +4012,7 @@ export class VoiceAssistantWebSocketServer {
           // failed write, still ends this session.
           const credential = { id: removal.credentialId };
           this.adoptEnrolledCredential(connection, credential);
-          if (removal.stored) enrolledCredential = credential;
+          if (removal.stored) enrolledCredentialId = credential.id;
         }
         return true;
       },
@@ -4023,18 +4025,13 @@ export class VoiceAssistantWebSocketServer {
       };
     }
     const eviction = this.evictSessionsAfterPasswordChange({
-      exceptSessionId: connection.session.getSessionId(),
+      actor: this.accessCallerOf(connection),
       closeReason: CLOSE_REASON_AFTER_PASSWORD_CHANGE[result.action],
     });
-    if (result.passwordConfigured) {
-      const change = this.accessService?.recordPasswordLogin(this.accessCallerOf(connection));
-      enrolledCredential = change?.enrolledCredential ?? null;
-      this.adoptEnrolledCredential(connection, enrolledCredential);
-    }
     return {
       passwordConfigured: result.passwordConfigured,
       disconnectedSessionCount: await eviction,
-      enrolledCredentialId: enrolledCredential?.id ?? null,
+      enrolledCredentialId,
     };
   }
 
@@ -4076,9 +4073,6 @@ export class VoiceAssistantWebSocketServer {
           closeReason: CLOSE_REASON_AFTER_PASSWORD_CHANGE[event.action],
         }),
       );
-      if (event.configured) {
-        this.accessService?.recordPasswordLogin();
-      }
     });
   }
 
@@ -4137,7 +4131,7 @@ export class VoiceAssistantWebSocketServer {
       }
       if (event.kind === "policy_changed") {
         this.latestPolicyEviction = this.evictInBackground(
-          this.evictSessionsForPolicy(event.policy, event.originSessionId),
+          this.evictSessionsForPolicy(event.policy, event.actor),
         );
       }
     });
@@ -4154,18 +4148,19 @@ export class VoiceAssistantWebSocketServer {
 
   private async evictSessionsForPolicy(
     policy: { mode: "open" | "protected"; relayRequiresAuth: boolean },
-    exceptSessionId?: string,
+    actor: AccessCallerIdentity,
   ): Promise<number> {
+    const keptSessionIds = this.sessionIdsOfDevice(actor);
     // Tunnels outlive the session that issued them, so they are revoked by how they were admitted.
     if (policy.mode === "protected") {
-      this.networkTunnel.revokeUnprotected({ relayOnly: false, exceptSessionId });
+      this.networkTunnel.revokeUnprotected({ relayOnly: false, exceptSessionIds: keptSessionIds });
     } else if (policy.relayRequiresAuth) {
-      this.networkTunnel.revokeUnprotected({ relayOnly: true, exceptSessionId });
+      this.networkTunnel.revokeUnprotected({ relayOnly: true, exceptSessionIds: keptSessionIds });
     }
     if (policy.mode === "protected") {
       return this.evictSessionsMatching({
         shouldEvict: (connection) =>
-          !this.shouldPreserveSessionOnPasswordChange(connection, exceptSessionId) &&
+          !this.shouldPreserveSessionOnPasswordChange(connection, keptSessionIds) &&
           connection.authMethod === "unprotected",
         shouldEvictPending: (ws, pending) =>
           !this.isProtectedPendingExempt(ws, pending) &&
@@ -4179,7 +4174,7 @@ export class VoiceAssistantWebSocketServer {
     if (policy.relayRequiresAuth) {
       return this.evictSessionsMatching({
         shouldEvict: (connection) =>
-          !this.shouldPreserveSessionOnPasswordChange(connection, exceptSessionId) &&
+          !this.shouldPreserveSessionOnPasswordChange(connection, keptSessionIds) &&
           connection.authMethod === "unprotected" &&
           this.connectionUsesRelayTransport(connection),
         shouldEvictPending: (ws, pending) =>
@@ -4334,17 +4329,19 @@ export class VoiceAssistantWebSocketServer {
   }
 
   public async evictSessionsAfterPasswordChange(options: {
-    exceptSessionId?: string;
+    /** Who made the change. Absent for a config reload. */
+    actor?: AccessCallerIdentity;
     closeReason: PasswordChangeCloseReason;
   }): Promise<number> {
-    // A password means access control, and tunnels outlive the session that issued them.
+    const keptSessionIds = this.sessionIdsOfDevice(options.actor);
+    // Tunnels outlive the session that issued them, so they are revoked by how they were admitted.
     this.networkTunnel.revokeUnprotected({
       relayOnly: false,
-      exceptSessionId: options.exceptSessionId,
+      exceptSessionIds: keptSessionIds,
     });
     return this.evictSessionsMatching({
       shouldEvict: (connection) =>
-        !this.shouldPreserveSessionOnPasswordChange(connection, options.exceptSessionId),
+        !this.shouldPreserveSessionOnPasswordChange(connection, keptSessionIds),
       shouldEvictPending: (ws, pending) => !this.isProtectedPendingExempt(ws, pending),
       closeReason: options.closeReason,
       logReason: "Session evicted after daemon password change",
@@ -4498,11 +4495,28 @@ export class VoiceAssistantWebSocketServer {
 
   private shouldPreserveSessionOnPasswordChange(
     connection: SessionConnection,
-    exceptSessionId: string | undefined,
+    keptSessionIds: ReadonlySet<string>,
   ): boolean {
     return (
-      connection.session.getSessionId() === exceptSessionId || restsOnMoreThanPassword(connection)
+      keptSessionIds.has(connection.session.getSessionId()) || restsOnMoreThanPassword(connection)
     );
+  }
+
+  /**
+   * The sessions of the device that made a change, which keeps all of them: the one that asked and
+   * any other under the same device key. A device without a key is only the one that asked.
+   */
+  private sessionIdsOfDevice(actor: AccessCallerIdentity | undefined): ReadonlySet<string> {
+    const sessionIds = new Set<string>();
+    if (actor?.sessionId) sessionIds.add(actor.sessionId);
+    const publicKeyB64 = actor?.provenDevice?.publicKeyB64;
+    if (publicKeyB64 === undefined) return sessionIds;
+    for (const connection of this.snapshotSessionConnections()) {
+      if (connection.provenDevice?.publicKeyB64 === publicKeyB64) {
+        sessionIds.add(connection.session.getSessionId());
+      }
+    }
+    return sessionIds;
   }
 
   private detachEvictedSessionConnection(connection: SessionConnection, closeReason: string): void {

@@ -575,7 +575,11 @@ export default function contribute(server: PluginServerContext) {
 const HOST_PASSWORD = "correct-password";
 const JUNK = "junk-password";
 
-type GatedHost = "password" | "access control on, no password" | "open";
+type GatedHost =
+  | "password"
+  | "password and access control on"
+  | "access control on, no password"
+  | "open";
 
 const gatedHosts = createAdmissionHosts();
 afterEach(() => gatedHosts.stopAll());
@@ -588,11 +592,11 @@ async function startGatedHost(
 ) {
   const pluginDir = await writePlugin("gate", SWITCHABLE_AUTHENTICATOR);
   const host = await gatedHosts.startEmpty({
-    auth: kind === "password" ? auth : undefined,
+    auth: kind.startsWith("password") ? auth : undefined,
     plugins: { daemonVersion: VERSION, directories: { gate: pluginDir } },
   });
   const owner = await host.operator();
-  if (kind === "access control on, no password") {
+  if (kind === "access control on, no password" || kind === "password and access control on") {
     await owner.setAccessPolicy({ mode: "protected" });
   }
 
@@ -815,7 +819,7 @@ test.each([
 ])(
   "asks the authenticator when the host password $change before the device has signed",
   async ({ nextPassword, checks }) => {
-    const host = await startGatedHost("password");
+    const host = await startGatedHost("password and access control on");
     const accountsBefore = await host.accountLabels();
     const results = [];
     // "another account" goes last: it is the one answer that stores an account.

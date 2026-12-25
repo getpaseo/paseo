@@ -227,9 +227,8 @@ export type AccessChangeEvent =
       previousPolicy: AccessPolicy;
       policy: AccessPolicy;
       enrolledCredential: AccessCredentialSummary | null;
-      /** The session that made the change; it stays connected while others are re-evaluated. */
-      originSessionId?: string;
-      actor?: AccessCallerIdentity;
+      /** Who made the change. That device stays connected while the others are re-evaluated. */
+      actor: AccessCallerIdentity;
     }
   | {
       kind: "account_created";
@@ -291,7 +290,7 @@ export class AccessService {
   private readonly logger: Logger | undefined;
   private readonly listeners = new Set<(event: AccessChangeEvent) => void>();
   // What the database holds. Read on every HTTP request, so it lives in memory; `applyPolicy` is
-  // the only writer. Callers want `getPolicy()`, which also accounts for a daemon password.
+  // the only writer.
   private policy: AccessPolicy;
 
   constructor(options: AccessServiceOptions) {
@@ -304,7 +303,6 @@ export class AccessService {
     this.passwordStore = options.passwordStore;
     this.logger = options.logger;
     this.policy = this.store.getPolicy();
-    this.recordPasswordLogin();
   }
 
   subscribe(listener: (event: AccessChangeEvent) => void): () => void {
@@ -326,11 +324,10 @@ export class AccessService {
     }
   }
 
-  /** A daemon password is an owner login under access control, so having one turns it on. */
+  /**
+   * Access control as stored. A host password is a separate way in, as Owner: it never changes this.
+   */
   getPolicy(): AccessPolicy {
-    if (this.passwordStore?.getPasswordHash()) {
-      return { ...this.policy, mode: "protected", relayRequiresAuth: true };
-    }
     return this.policy;
   }
 
@@ -919,26 +916,9 @@ export class AccessService {
     this.emit({
       kind: "policy_changed",
       ...change,
-      ...(caller.sessionId ? { originSessionId: caller.sessionId } : {}),
       actor: callerIdentityOf(caller),
     });
     return change;
-  }
-
-  /**
-   * Call after a daemon password is set. Writes down that access control is on, so removing the
-   * password later leaves it on, and enrolls the caller's device in the same write.
-   *
-   * A `PASEO_PASSWORD` is never written down: unsetting it brings back what was stored. Returns
-   * null when there was nothing to record. Announces no policy change: setting a password drops
-   * sessions itself, and that one pass covers what the change would.
-   */
-  recordPasswordLogin(caller?: AccessCallerIdentity): AccessPolicyChange | null {
-    const password = this.passwordStore?.getStatus();
-    if (!password?.configured || password.managedByEnv || this.policy.mode === "protected") {
-      return null;
-    }
-    return this.applyPolicy(caller, { mode: "protected" });
   }
 
   /**
@@ -947,7 +927,6 @@ export class AccessService {
    * stores one for the device key it proved. Without a proven key it is `locked_out`.
    */
   prepareForPasswordRemoval(caller: AccessCallerIdentity): AccessPasswordRemoval {
-    // The stored policy. `getPolicy` also counts the password that is going away.
     if (this.policy.mode !== "protected" && !this.policy.relayRequiresAuth) {
       return { kind: "no_sign_in_needed" };
     }
@@ -1416,17 +1395,8 @@ export class AccessService {
     }
   }
 
-  // Changes that would contradict a password, or undo the one-way relay latch.
-  private requireAllowedChange(input: { mode?: AccessMode; relayRequiresAuth?: boolean }): void {
-    const password = this.passwordStore?.getStatus();
-    if (input.mode === "open" && password?.configured) {
-      throw new AccessError(
-        "invalid_input",
-        password.managedByEnv
-          ? "Access control cannot be disabled while PASEO_PASSWORD is set"
-          : "Remove the daemon password before disabling access control",
-      );
-    }
+  // The relay latch is one-way.
+  private requireAllowedChange(input: { relayRequiresAuth?: boolean }): void {
     if (input.relayRequiresAuth === false && this.getPolicy().relayRequiresAuth) {
       throw new AccessError("invalid_input", "Invite-only relay cannot be turned off");
     }
@@ -1451,13 +1421,17 @@ export class AccessService {
   }
 
   // A remote caller that turns authentication on is evicted on its next reconnect unless the
-  // change enrolls its device key. Relay-only authentication evicts only relay callers. With a
-  // daemon password set, authentication is already on.
+  // change enrolls its device key. Relay-only authentication evicts only relay callers. A host
+  // password is a way back in for any caller.
   private requireWayBackIn(
     caller: AccessCallerContext,
     input: { mode?: AccessMode; relayRequiresAuth?: boolean },
   ): void {
-    if (this.getPolicy().mode === "protected" || caller.transport === "local_ipc") {
+    if (
+      this.getPolicy().mode === "protected" ||
+      caller.transport === "local_ipc" ||
+      this.hasHostPassword()
+    ) {
       return;
     }
     const turnsOnProtected = input.mode === "protected";

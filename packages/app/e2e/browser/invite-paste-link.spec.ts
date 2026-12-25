@@ -1,7 +1,7 @@
 import { expect } from "@playwright/test";
 import { buildNewWorkspaceRoute } from "@/utils/host-routes";
 import { test } from "../support/fixtures";
-import { expectAccessControlLockedByPassword } from "../support/helpers/access-control";
+import { expectAccessControl } from "../support/helpers/access-control";
 import { gotoAppShell, openSettings } from "../support/helpers/app";
 import {
   cancelHostConfirmation,
@@ -66,7 +66,7 @@ test("an already paired device switches accounts by pasting invite links", async
       await addDirectHostFromSettings(page, address);
       await openHostDevices(page, daemon);
       await expectSignedInByPassword(page);
-      await expectAccessControlLockedByPassword(page);
+      await expectAccessControl(page, "off");
       demoLink = await createInviteLinkFor(page, "demo");
       reviewerLink = await createInviteLinkFor(page, "reviewer");
       await expectHostPageAccount(page, daemon, { name: "Owner", role: "Owner" });
@@ -100,11 +100,8 @@ test("an already paired device switches accounts by pasting invite links", async
       await removeCurrentHostFromSettings(page);
       await addDirectHostFromSettings(page, address);
       await openHostDevices(page, daemon);
-      await expectSignedInByPassword(page);
       // Neither password sign-in saved this browser under the owner.
-      await expect(
-        page.getByTestId("devices-your-account-card").locator('[data-testid^="devices-device-"]'),
-      ).toHaveCount(0);
+      await expectSignedInByPassword(page);
     });
   } finally {
     await host.close();

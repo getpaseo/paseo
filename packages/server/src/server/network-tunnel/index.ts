@@ -126,12 +126,12 @@ export class NetworkTunnelService {
    * Revokes the tickets and tunnels admitted without a credential under an open policy, for a
    * policy that no longer admits them. `relayOnly` limits it to those that came through the relay.
    */
-  revokeUnprotected(options: { relayOnly: boolean; exceptSessionId?: string }): void {
+  revokeUnprotected(options: { relayOnly: boolean; exceptSessionIds: ReadonlySet<string> }): void {
     this.revokeWhere(
       (holder) =>
         holder.admission?.unprotected === true &&
         (!options.relayOnly || holder.admission.viaRelay) &&
-        (options.exceptSessionId === undefined || holder.sessionId !== options.exceptSessionId),
+        (!holder.sessionId || !options.exceptSessionIds.has(holder.sessionId)),
     );
   }
 

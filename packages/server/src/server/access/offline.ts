@@ -8,7 +8,6 @@ import type {
   AccessInvitationSummary,
   AccessPolicy,
 } from "@getpaseo/protocol/messages";
-import { DaemonPasswordStore } from "../auth/daemon-password-store.js";
 import { OWNER_PERMISSIONS } from "../authorization/index.js";
 import { openDaemonDatabase } from "../database/index.js";
 import { readPersistedConfig } from "../persisted-config.js";
@@ -27,7 +26,7 @@ export interface OfflineRevokeTarget {
  * recognise them with {@link isAccessError}.
  */
 export interface OfflineAccess {
-  getStatus(): { policy: AccessPolicy; account: AccessAccountSummary };
+  getStatus(): { policy: AccessPolicy; account: AccessAccountSummary; passwordConfigured: boolean };
   setPolicy(input: { mode?: AccessPolicy["mode"]; relayRequiresAuth?: boolean }): {
     policy: AccessPolicy;
   };
@@ -46,11 +45,11 @@ export function isAccessError(error: unknown): error is AccessError {
 }
 
 // A damaged config file must not block recovery; the daemon reports it on its next start.
-function readPasswordHash(paseoHome: string): string | undefined {
+function hasSavedPassword(paseoHome: string): boolean {
   try {
-    return readPersistedConfig(paseoHome).daemon?.auth?.password;
+    return Boolean(readPersistedConfig(paseoHome).daemon?.auth?.password);
   } catch {
-    return undefined;
+    return false;
   }
 }
 
@@ -61,7 +60,7 @@ function readPasswordHash(paseoHome: string): string | undefined {
  *
  * Needs only the database: the daemon's identity matters for challenging connecting clients,
  * which an offline home never does, so a damaged key or server id file cannot block recovery.
- * The password in config.json is read when it can be, so the same changes are refused as live.
+ * A password is reported from config.json alone: the stopped daemon's environment is not known.
  */
 export async function openOfflineAccess(input: { paseoHome: string }): Promise<OfflineAccess> {
   await mkdir(input.paseoHome, { recursive: true });
@@ -78,9 +77,6 @@ export async function openOfflineAccess(input: { paseoHome: string }): Promise<O
       paseoHome: input.paseoHome,
       serverId: "",
       daemonPublicKeyB64: "",
-      passwordStore: new DaemonPasswordStore({
-        initialHash: readPasswordHash(input.paseoHome),
-      }),
       logger,
     });
   } catch (error) {
@@ -95,7 +91,11 @@ export async function openOfflineAccess(input: { paseoHome: string }): Promise<O
   return {
     getStatus() {
       const status = service.getStatus("owner");
-      return { policy: status.policy, account: status.currentAccount };
+      return {
+        policy: status.policy,
+        account: status.currentAccount,
+        passwordConfigured: hasSavedPassword(input.paseoHome),
+      };
     },
     setPolicy: (change) => ({ policy: service.setPolicy(owner, change).policy }),
     createInvitation: (request) => service.createInvitation(owner, request),

@@ -21,7 +21,10 @@ import {
 export async function openHostDevices(page: Page, host: { serverId: string }): Promise<void> {
   await selectSettingsHost(page, host.serverId);
   await openSettingsHostSection(page, host.serverId, "devices");
-  await expect(page.getByTestId("devices-your-account-card")).toBeVisible();
+  // An owner's page opens on the sign-in status; a collaborator's on their account.
+  await expect(
+    page.getByTestId("sign-in-status").or(page.getByTestId("devices-your-account-card")).first(),
+  ).toBeVisible();
 }
 
 /**
@@ -41,11 +44,13 @@ export async function expectSignedInAs(page: Page, account: string): Promise<voi
   await expectThisDeviceListedOnce(page);
 }
 
-/** The browser got in with the host password, so no account lists it as a saved device. */
+/**
+ * The browser got in with the host password, so it is a connection and no account saved it as a
+ * device. With access control off, an account with no saved device has no card at all.
+ */
 export async function expectSignedInByPassword(page: Page): Promise<void> {
-  await expectAccountCardFor(page, "Owner");
-  const card = page.getByTestId("devices-your-account-card");
-  await expect(card.getByText("This device", { exact: true })).toHaveCount(0);
+  await expect(page.getByText(/^This device · /)).toBeVisible();
+  await expect(page.getByTestId("devices-your-account-card")).toHaveCount(0);
 }
 
 /** The host page names who this browser is signed in as, followed by that account's role. */

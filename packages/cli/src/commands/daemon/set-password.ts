@@ -1,7 +1,9 @@
+import { existsSync } from "node:fs";
 import path from "node:path";
 import type { Command } from "commander";
 import { isCancel, password as passwordPrompt } from "@clack/prompts";
 import { DaemonRpcError } from "@getpaseo/client/internal/daemon-client-core";
+import type { AccessPolicy } from "@getpaseo/protocol/access";
 import { DAEMON_PASSWORD_MAX_UTF8_BYTES, hashDaemonPassword } from "@getpaseo/server/auth";
 import {
   readPersistedConfig,
@@ -32,11 +34,15 @@ export interface SetPasswordResult {
 
 export type PromptPassword = (message: string) => Promise<string | symbol>;
 
+type SignInPolicy = Pick<AccessPolicy, "mode" | "relayRequiresAuth">;
+
 export interface LivePasswordClient {
   getLastServerInfoMessage(): {
     localCredentialAuth?: boolean;
-    features?: { daemonPasswordManagement?: boolean };
+    passwordConfigured?: boolean;
+    features?: { daemonPasswordManagement?: boolean; daemonAccounts?: boolean };
   } | null;
+  getAccessStatus(): Promise<{ policy: SignInPolicy }>;
   setDaemonPassword(input: {
     password: string | null;
     currentPassword?: string;
@@ -181,6 +187,46 @@ function formatLiveMessage(isRemove: boolean, disconnectedSessionCount: number):
   return `${headline}\nDisconnected ${disconnectedSessionCount} other remote ${sessions}.`;
 }
 
+/** Who needs an invite once the password is gone. Removing it leaves access control as it is. */
+function describeAccessAfterRemoval(policy: SignInPolicy): string | null {
+  const needsInvite = "Devices that relied on the password now need an invite to connect";
+  if (policy.mode === "protected") return `${needsInvite}.`;
+  return policy.relayRequiresAuth ? `${needsInvite} over the relay.` : null;
+}
+
+/** Read before the removal. Null when there is nothing to lose. */
+async function readRunningHostRemovalNote(client: LivePasswordClient): Promise<string | null> {
+  const serverInfo = client.getLastServerInfoMessage();
+  // A host without accounts has no invites.
+  if (serverInfo?.passwordConfigured !== true || serverInfo.features?.daemonAccounts !== true) {
+    return null;
+  }
+  return describeAccessAfterRemoval((await client.getAccessStatus()).policy);
+}
+
+async function readStoppedHostRemovalNote(paseoHome: string): Promise<string | null> {
+  if (!existsSync(path.join(paseoHome, "paseo.db"))) {
+    return null;
+  }
+  try {
+    const { openOfflineAccess } = await import("@getpaseo/server/access-offline");
+    const access = await openOfflineAccess({ paseoHome });
+    try {
+      const { policy, passwordConfigured } = access.getStatus();
+      return passwordConfigured ? describeAccessAfterRemoval(policy) : null;
+    } finally {
+      access.close();
+    }
+  } catch {
+    // Removing the password is a way back in; a damaged database must not block it.
+    return null;
+  }
+}
+
+function withNote(message: string, note: string | null): string {
+  return note === null ? message : `${message}\n${note}`;
+}
+
 interface LivePasswordConnection {
   client: LivePasswordClient;
   connectedPassword?: string;
@@ -259,6 +305,7 @@ export async function runSetPasswordCommand(
     try {
       const serverInfo = liveClient.getLastServerInfoMessage();
       if (serverInfo?.features?.daemonPasswordManagement === true) {
+        const removalNote = isRemove ? await readRunningHostRemovalNote(liveClient) : null;
         const res = await liveClient.setDaemonPassword({
           password: newPassword,
           ...(serverInfo.localCredentialAuth !== true && connectedPassword
@@ -273,7 +320,10 @@ export async function runSetPasswordCommand(
             passwordConfigured: res.passwordConfigured,
             disconnectedSessionCount: res.disconnectedSessionCount,
             configPath,
-            message: formatLiveMessage(isRemove, res.disconnectedSessionCount),
+            message: withNote(
+              formatLiveMessage(isRemove, res.disconnectedSessionCount),
+              removalNote,
+            ),
           },
           schema: setPasswordResultSchema,
         };
@@ -305,10 +355,11 @@ export async function runSetPasswordCommand(
     }
   }
 
+  const removalNote = isRemove ? await readStoppedHostRemovalNote(paseoHome) : null;
   const result = await setDaemonPasswordInConfig(newPassword, { home, daemonRunning: false });
   return {
     type: "single",
-    data: result,
+    data: { ...result, message: withNote(result.message, removalNote) },
     schema: setPasswordResultSchema,
   };
 }

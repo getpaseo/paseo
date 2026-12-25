@@ -8,6 +8,7 @@ import type { Command } from "commander";
 import { WebSocketServer } from "ws";
 import { readPersistedConfig } from "@getpaseo/server/configuration";
 import { readDaemonInstance } from "@getpaseo/server/daemon-control";
+import { openOfflineAccess } from "@getpaseo/server/access-offline";
 import { isBearerTokenValidAsync } from "@getpaseo/server/auth";
 import { connectToDaemon } from "../../utils/client.js";
 import {
@@ -316,6 +317,93 @@ describe("daemon set-password command", () => {
       expect(result.data.message).toBe(message);
     },
   );
+
+  const INVITE_NEEDED = "Devices that relied on the password now need an invite to connect.";
+  const RELAY_INVITE_NEEDED =
+    "Devices that relied on the password now need an invite to connect over the relay.";
+
+  /** [access control, invite-only relay, what a removal adds] */
+  const removals = [
+    { mode: "protected", relayRequiresAuth: true, note: INVITE_NEEDED },
+    { mode: "protected", relayRequiresAuth: false, note: INVITE_NEEDED },
+    { mode: "open", relayRequiresAuth: true, note: RELAY_INVITE_NEEDED },
+    { mode: "open", relayRequiresAuth: false, note: null },
+  ] as const;
+
+  const lines = (headline: string, note: string | null) =>
+    note === null ? headline : `${headline}\n${note}`;
+
+  test.each(removals)(
+    "says who needs an invite after a removal on a stopped host: $mode, relay invites $relayRequiresAuth",
+    async ({ mode, relayRequiresAuth, note }) => {
+      const home = await mkdtemp(path.join(tmpdir(), "paseo-cli-pw-stopped-"));
+      homes.push(home);
+      await setDaemonPasswordInConfig("shared-secret", { home });
+      const access = await openOfflineAccess({ paseoHome: home });
+      access.setPolicy({ mode, ...(relayRequiresAuth ? { relayRequiresAuth } : {}) });
+      access.close();
+
+      const remove = () =>
+        runSetPasswordCommand(
+          { home, remove: true, daemonTarget: { kind: "instance", home } },
+          {} as Command,
+        );
+
+      expect((await remove()).data.message).toBe(
+        lines(`Password removed from ${path.join(home, "config.json")}`, note),
+      );
+      // There is no password left, so a second removal takes nothing from anyone.
+      expect((await remove()).data.message).toBe(
+        `Password removed from ${path.join(home, "config.json")}`,
+      );
+    },
+  );
+
+  test.each(removals)(
+    "says who needs an invite after a removal on a running host: $mode, relay invites $relayRequiresAuth",
+    async ({ mode, relayRequiresAuth, note }) => {
+      const home = await mkdtemp(path.join(tmpdir(), "paseo-cli-pw-running-"));
+      homes.push(home);
+
+      const result = await runSetPasswordCommand(
+        {
+          home,
+          remove: true,
+          daemonTarget: { kind: "instance", home },
+          connectLiveClient: async () => ({
+            getLastServerInfoMessage: () => ({
+              passwordConfigured: true,
+              features: { daemonPasswordManagement: true, daemonAccounts: true },
+            }),
+            getAccessStatus: async () => ({ policy: { mode, relayRequiresAuth } }),
+            setDaemonPassword: async () => ({
+              passwordConfigured: false,
+              disconnectedSessionCount: 0,
+            }),
+            close: async () => {},
+          }),
+        },
+        {} as Command,
+      );
+
+      expect(result.data.message).toBe(lines("Daemon password removed.", note));
+    },
+  );
+
+  test("removes the password of a stopped host whose database cannot be read", async () => {
+    const home = await mkdtemp(path.join(tmpdir(), "paseo-cli-pw-damaged-"));
+    homes.push(home);
+    await setDaemonPasswordInConfig("shared-secret", { home });
+    await writeFile(path.join(home, "paseo.db"), "not a database");
+
+    const result = await runSetPasswordCommand(
+      { home, remove: true, daemonTarget: { kind: "instance", home } },
+      {} as Command,
+    );
+
+    expect(result.data.passwordConfigured).toBe(false);
+    expect(readPersistedConfig(home).daemon?.auth?.password).toBeUndefined();
+  });
 
   test("persistDaemonPasswordHash removes empty auth object cleanly", async () => {
     const home = await mkdtemp(path.join(tmpdir(), "paseo-cli-pw-persist-"));
