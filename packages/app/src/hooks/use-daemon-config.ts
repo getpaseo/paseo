@@ -28,16 +28,7 @@ export function useDaemonConfigData(
   serverId: string | null,
   enabled = true,
 ): MutableDaemonConfig | null {
-  const { t } = useTranslation();
-  const store = useHostRuntimeStore();
-  const client = useHostRuntimeClient(serverId ?? "");
-  const isConnected = useHostRuntimeIsConnected(serverId ?? "");
-  const configQuery = useReplicaQuery(
-    daemonConfigQueryInput(store, serverId, {
-      connected: Boolean(enabled && client && isConnected),
-      disconnectedMessage: t("workspace.terminal.hostDisconnected"),
-    }),
-  );
+  const configQuery = useHostQuery({ ...daemonConfigQueryInput(serverId), enabled });
   return configQuery.data ?? null;
 }
 
