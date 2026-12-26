@@ -931,7 +931,7 @@ function preserveReplacementHead(
 }
 
 /** Whether `committed` is the daemon's record of the switch `existing` shows optimistically. */
-function isMatchingPendingProviderSwitch(
+export function isMatchingPendingProviderSwitch(
   existing: StreamItem,
   committed: Pick<ProviderSwitchItem, "fromProvider" | "toProvider">,
 ): existing is ProviderSwitchItem {
@@ -1024,7 +1024,7 @@ export function replaceWithCanonicalStream(
       continue;
     }
 
-    nextTail.push(item);
+    if (item.text || item.images?.length) nextTail.push(item);
   }
 
   const retainedTailMessages: UserMessageItem[] = [];
@@ -1316,7 +1316,7 @@ function appendUserMessage(
   state: StreamItem[],
   text: string,
   timestamp: Date,
-  _source: StreamUpdateSource,
+  keepEmpty: boolean,
   messageId?: string,
   clientMessageId?: string,
   timelineCursor?: TimelinePosition,
@@ -1326,7 +1326,7 @@ function appendUserMessage(
 ): StreamItem[] {
   const { chunk, hasContent } = normalizeChunk(text);
   const hasImages = Boolean(images && images.length > 0);
-  if (!hasContent && !hasImages) {
+  if (!hasContent && !hasImages && !(keepEmpty && clientMessageId)) {
     return state;
   }
 
@@ -2146,7 +2146,8 @@ function reduceTimelineEvent(
         state,
         item.text,
         timestamp,
-        source,
+        // A page row without content still says that the host recorded the submission.
+        source === "canonical",
         item.messageId,
         item.clientMessageId,
         timelineCursor,
@@ -2313,17 +2314,18 @@ function applyTimelineTurnId(
  * Hydrate stream state from a batch of AgentManager stream events
  */
 export function hydrateStreamState(
-  events: Array<{
-    event: AgentStreamEventPayload;
-    timestamp: Date;
-    timelineCursor?: TimelinePosition;
-  }>,
-  options?: Pick<StreamUpdateOptions, "source" | "reservedItemIds">,
+  events: Array<StreamEventPosition & { event: AgentStreamEventPayload; timestamp: Date }>,
+  options: Pick<StreamUpdateOptions, "source" | "reservedItemIds"> & {
+    /** Rows already loaded right before the batch, which it may continue. */
+    preceding?: readonly StreamItem[];
+  } = {},
 ): StreamItem[] {
+  const { preceding = [], ...updateOptions } = options;
   const history = { index: null };
-  let hydrated: StreamItem[] = [];
-  for (const { event, timestamp, timelineCursor } of events) {
-    hydrated = reduceEvent(hydrated, event, timestamp, { ...options, timelineCursor }, history);
+  // The batch writes into its own array, never into the caller's rows.
+  let hydrated: StreamItem[] = [...preceding];
+  for (const { event, timestamp, ...position } of events) {
+    hydrated = reduceEvent(hydrated, event, timestamp, { ...updateOptions, ...position }, history);
   }
 
   return finalizeActiveThoughts(hydrated);

@@ -89,11 +89,11 @@ export function planTimelineOlderFetch(cursor: TimelineSyncCursor) {
   } as const;
 }
 
+// The window ends at the prompt, so it holds the prompt however long the turn after it runs.
 export function planTimelinePromptJump(target: TimelineSyncCursor) {
-  const newerRows = Math.floor(TIMELINE_FETCH_PAGE_SIZE / 2);
   return {
     direction: "before",
-    cursor: { epoch: target.epoch, seq: target.seq + newerRows + 1 },
+    cursor: { epoch: target.epoch, seq: target.seq + 1 },
     limit: TIMELINE_FETCH_PAGE_SIZE,
     projection: "projected",
     wholeTurns: true,
