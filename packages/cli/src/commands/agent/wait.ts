@@ -1,4 +1,5 @@
 import { Command } from "commander";
+import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { connectToDaemon } from "../../utils/client.js";
 import type {
   CommandOptions,
@@ -43,12 +44,13 @@ function appendRecentActivity(message: string, transcript: string | null): strin
   return `${message}\nLast ${WAIT_ACTIVITY_PREVIEW_COUNT} activity items:\n${transcript}`;
 }
 
-async function getRecentActivityTranscript(
-  client: Awaited<ReturnType<typeof connectToDaemon>>,
+export async function getRecentActivityTranscript(
+  client: Pick<DaemonClient, "fetchAgentTimeline">,
   agentId: string,
 ): Promise<string | null> {
   try {
     const timelineItems = await fetchAgentTimelineItems(client, agentId, {
+      limit: WAIT_ACTIVITY_PREVIEW_COUNT,
       timeoutMs: WAIT_ACTIVITY_PREVIEW_TIMEOUT_MS,
     });
     return curateAgentActivity(timelineItems, { maxItems: WAIT_ACTIVITY_PREVIEW_COUNT });

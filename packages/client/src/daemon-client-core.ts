@@ -39,6 +39,23 @@ import type {
 import type { DaemonClientsSnapshot, HelloClientInfo } from "@getpaseo/protocol/daemon-clients";
 import type { PluginListingDetail, PluginListingIndex } from "@getpaseo/protocol/plugin-registry";
 import { legacyUsageIcon } from "./legacy-usage-icons.js";
+import {
+  DEFAULT_TIMELINE_PAGE_LIMIT,
+  fetchAllAgentTimeline,
+  iterateAgentTimelinePages,
+  toRequestAbortError,
+  type PaseoAgentTimelineFetchAllOptions,
+  type PaseoAgentTimelineFetchAllResult,
+  type PaseoAgentTimelinePagesOptions,
+} from "./timeline-paging/index.js";
+export {
+  DEFAULT_TIMELINE_PAGE_LIMIT,
+  fetchAllAgentTimeline,
+  iterateAgentTimelinePages,
+  type PaseoAgentTimelineFetchAllOptions,
+  type PaseoAgentTimelineFetchAllResult,
+  type PaseoAgentTimelinePagesOptions,
+};
 import { subscribeTimeline, type TimelineMessage } from "./timeline-subscription/index.js";
 import { ProviderSnapshotUpdates } from "./provider-snapshots/index.js";
 import {
@@ -1206,6 +1223,7 @@ export interface FetchAgentTimelineOptions {
   mergeWindow?: boolean;
   requestId?: string;
   timeout?: number;
+  signal?: AbortSignal;
 }
 
 export interface AgentTimelineSearchOptions extends DaemonRequestOptions {
@@ -3122,17 +3140,6 @@ export class DaemonClientCore {
     }
   }
 
-  private toRequestAbortError(signal: AbortSignal): Error {
-    if (signal.reason instanceof Error && signal.reason.name === "AbortError") {
-      return signal.reason;
-    }
-    const message =
-      typeof signal.reason === "string" && signal.reason.length > 0
-        ? signal.reason
-        : "The operation was aborted";
-    return Object.assign(new Error(message), { name: "AbortError" });
-  }
-
   private async sendRequest<T>(params: {
     requestId: string;
     message: SessionInboundMessage;
@@ -3144,7 +3151,7 @@ export class DaemonClientCore {
     transmit?: () => Promise<void>;
   }): Promise<T> {
     if (params.signal?.aborted) {
-      throw this.toRequestAbortError(params.signal);
+      throw toRequestAbortError(params.signal);
     }
     const wire = this.owned.prepareRequest(params.message);
     const timeout = params.timeout ?? DEFAULT_SESSION_RPC_TIMEOUT_MS;
@@ -3173,7 +3180,7 @@ export class DaemonClientCore {
     );
 
     const onAbort = () => {
-      if (params.signal) cancel(this.toRequestAbortError(params.signal));
+      if (params.signal) cancel(toRequestAbortError(params.signal));
     };
     params.signal?.addEventListener("abort", onAbort, { once: true });
 
@@ -5051,6 +5058,7 @@ export class DaemonClientCore {
       requestId: resolvedRequestId,
       message,
       timeout: options.timeout,
+      signal: options.signal,
       options: { skipQueue: true },
       select: (msg) => {
         if (msg.type !== "fetch_agent_timeline_response") {
@@ -5068,6 +5076,35 @@ export class DaemonClientCore {
     }
 
     return payload;
+  }
+
+  /**
+   * Walks bounded timeline pages one RPC at a time (`tail` -> `before`, or `after` forward).
+   * Validates monotonic cursors, rejects mid-walk resets or epoch changes, honors `signal`,
+   * and never issues `limit: 0`.
+   */
+  fetchAgentTimelinePages(
+    agentId: string,
+    options?: PaseoAgentTimelinePagesOptions,
+  ): AsyncIterable<FetchAgentTimelinePayload> {
+    return iterateAgentTimelinePages(
+      (pageOptions) => this.fetchAgentTimeline(agentId, pageOptions),
+      options,
+    );
+  }
+
+  /**
+   * Collects timeline history chronologically by walking bounded `fetchAgentTimelinePages()` RPCs.
+   * Never issues `limit: 0`. Pass `maxEntries` and `signal` when bounding work.
+   */
+  fetchAllAgentTimeline(
+    agentId: string,
+    options?: PaseoAgentTimelineFetchAllOptions,
+  ): Promise<PaseoAgentTimelineFetchAllResult> {
+    return fetchAllAgentTimeline(
+      (pageOptions) => this.fetchAgentTimeline(agentId, pageOptions),
+      options,
+    );
   }
 
   async appendAgentTimelineItem(

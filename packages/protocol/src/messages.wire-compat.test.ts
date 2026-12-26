@@ -308,6 +308,54 @@ describe("wire schema compatibility", () => {
     );
   });
 
+  test("fetch_agent_timeline_response accepts optional totalCount, omits it for older hosts, and rejects invalid values", () => {
+    const base = {
+      requestId: "req-tc",
+      agentId: "ag-1",
+      agent: null,
+      direction: "tail" as const,
+      projection: "projected" as const,
+      epoch: "epoch-1",
+      reset: false,
+      staleCursor: false,
+      gap: false,
+      window: { minSeq: 1, maxSeq: 250, nextSeq: 251 },
+      startCursor: { epoch: "epoch-1", seq: 51 },
+      endCursor: { epoch: "epoch-1", seq: 250 },
+      hasOlder: true,
+      hasNewer: false,
+      entries: [],
+      error: null,
+    };
+
+    const withTotal = SessionOutboundMessageSchema.parse({
+      type: "fetch_agent_timeline_response",
+      payload: { ...base, totalCount: 250 },
+    });
+    expect(
+      withTotal.type === "fetch_agent_timeline_response" ? withTotal.payload.totalCount : undefined,
+    ).toBe(250);
+
+    const withoutTotal = SessionOutboundMessageSchema.parse({
+      type: "fetch_agent_timeline_response",
+      payload: base,
+    });
+    expect(
+      withoutTotal.type === "fetch_agent_timeline_response"
+        ? withoutTotal.payload.totalCount
+        : "unexpected",
+    ).toBeUndefined();
+
+    for (const invalid of [-1, 1.5, "250"]) {
+      expect(
+        SessionOutboundMessageSchema.safeParse({
+          type: "fetch_agent_timeline_response",
+          payload: { ...base, totalCount: invalid },
+        }).success,
+      ).toBe(false);
+    }
+  });
+
   test("server info strips unknown legacy features while accepting former turn identity", () => {
     const parsed = ServerInfoStatusPayloadSchema.parse({
       status: "server_info",

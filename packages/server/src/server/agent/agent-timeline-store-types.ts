@@ -74,4 +74,6 @@ export interface AgentTimelineFetchResult {
   retirementCount: number;
   /** Seq of the latest active provider_switch marker, or 0 if never switched. */
   activeSegmentStartSeq: number;
+  /** Total active projected entries in this history, read in O(1) from stored metadata. */
+  totalCount: number;
 }

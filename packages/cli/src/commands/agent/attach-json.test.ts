@@ -95,7 +95,7 @@ describe("attach JSON selectors", () => {
         async ({ client, agentId, attach }) => {
           const history = await client.fetchAgentTimeline(agentId, {
             direction: "tail",
-            limit: 0,
+            limit: 200,
             projection: "projected",
           });
           const expected = history.entries.map(historyItem);
