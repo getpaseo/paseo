@@ -19,7 +19,8 @@ const PCM_CHANNELS = 1;
 const PCM_BITS_PER_SAMPLE = 16;
 const DEFAULT_DICTATION_FINAL_TIMEOUT_MS = 10000;
 const DEFAULT_DICTATION_AUTO_COMMIT_SECONDS = 15;
-const DICTATION_FINAL_TIMEOUT_MAX_MS = 5 * 60 * 1000;
+const DEFAULT_DICTATION_FINAL_IDLE_TIMEOUT_MS = 90 * 1000;
+const DEFAULT_DICTATION_FINAL_HARD_CEILING_MS = 30 * 60 * 1000;
 const DICTATION_FINAL_TIMEOUT_PER_PENDING_SEGMENT_MS = 15 * 1000;
 const DICTATION_FINAL_TIMEOUT_PER_PENDING_AUDIO_SECOND_MS = 1500;
 const DICTATION_FINAL_TIMEOUT_PER_MISSING_SEQ_MS = 250;
@@ -114,6 +115,8 @@ interface DictationStreamState {
   finishSealed: boolean;
   finalSeq: number | null;
   finalTimeout: ReturnType<typeof setTimeout> | null;
+  finalHardCeilingTimeout: ReturnType<typeof setTimeout> | null;
+  finalWatchdogIdleMs: number | null;
 }
 
 export type DictationStreamOutboundMessage =
@@ -154,6 +157,8 @@ export class DictationStreamManager {
   private readonly resolveStt: () => SpeechToTextProvider | null;
   private readonly language: string | undefined;
   private readonly finalTimeoutMs: number;
+  private readonly finalIdleTimeoutMs: number;
+  private readonly finalHardCeilingMs: number;
   private readonly autoCommitSeconds: number;
   private readonly onIdle: (() => void) | undefined;
   private readonly streams = new Map<string, DictationStreamState>();
@@ -165,6 +170,8 @@ export class DictationStreamManager {
     stt: Resolvable<SpeechToTextProvider | null>;
     language?: string;
     finalTimeoutMs?: number;
+    finalIdleTimeoutMs?: number;
+    finalHardCeilingMs?: number;
     autoCommitSeconds?: number;
     onIdle?: () => void;
   }) {
@@ -175,6 +182,8 @@ export class DictationStreamManager {
     this.resolveStt = toResolver(params.stt);
     this.language = params.language;
     this.finalTimeoutMs = params.finalTimeoutMs ?? DEFAULT_DICTATION_FINAL_TIMEOUT_MS;
+    this.finalIdleTimeoutMs = params.finalIdleTimeoutMs ?? DEFAULT_DICTATION_FINAL_IDLE_TIMEOUT_MS;
+    this.finalHardCeilingMs = params.finalHardCeilingMs ?? DEFAULT_DICTATION_FINAL_HARD_CEILING_MS;
     this.autoCommitSeconds =
       params.autoCommitSeconds ??
       parseNonNegativeNumber(process.env.PASEO_DICTATION_AUTO_COMMIT_SECONDS) ??
@@ -273,6 +282,8 @@ export class DictationStreamManager {
       finishSealed: false,
       finalSeq: null,
       finalTimeout: null,
+      finalHardCeilingTimeout: null,
+      finalWatchdogIdleMs: null,
     };
     this.streams.set(dictationId, state);
 
@@ -280,6 +291,7 @@ export class DictationStreamManager {
       if (!this.isActiveStream(state)) {
         return;
       }
+      this.resetFinalizationInactivityWatchdog(state);
       if (state.inFlightCommitCount > 0) {
         state.inFlightCommitCount -= 1;
       }
@@ -296,6 +308,7 @@ export class DictationStreamManager {
       if (!this.isActiveStream(state)) {
         return;
       }
+      this.resetFinalizationInactivityWatchdog(state);
       state.transcriptsBySegmentId.set(segmentId, transcript);
       if (isFinal) {
         state.finalTranscriptSegmentIds.add(segmentId);
@@ -386,6 +399,7 @@ export class DictationStreamManager {
   }
 
   private flushBufferedChunks(state: DictationStreamState): boolean {
+    let forwardedCount = 0;
     while (state.receivedChunks.has(state.nextSeqToForward)) {
       const seq = state.nextSeqToForward;
       const pcm16 = state.receivedChunks.get(seq)!;
@@ -396,7 +410,9 @@ export class DictationStreamManager {
         resampled = state.resampler ? state.resampler.processChunk(pcm16) : pcm16;
         if (resampled.length > 0) {
           state.stt.appendPcm16(resampled);
-          state.debugAudioChunks.push(resampled);
+          if (isPaseoDictationDebugEnabled()) {
+            state.debugAudioChunks.push(resampled);
+          }
           state.bytesSinceCommit += resampled.length;
           state.peakSinceCommit = Math.max(state.peakSinceCommit, pcm16lePeakAbs(resampled));
           this.maybeAutoCommitDictationSegment(state);
@@ -418,6 +434,11 @@ export class DictationStreamManager {
 
       state.nextSeqToForward += 1;
       state.ackSeq = state.nextSeqToForward - 1;
+      forwardedCount += 1;
+    }
+
+    if (forwardedCount > 0) {
+      this.resetFinalizationInactivityWatchdog(state);
     }
 
     return true;
@@ -519,16 +540,7 @@ export class DictationStreamManager {
     }
 
     const timeoutEstimate = this.estimateFinalizationTimeout(updatedState);
-    if (updatedState.finalTimeout) {
-      clearTimeout(updatedState.finalTimeout);
-    }
-    updatedState.finalTimeout = setTimeout(() => {
-      void this.failAndCleanupDictationStream(
-        dictationId,
-        "Timed out waiting for final transcription",
-        true,
-      );
-    }, timeoutEstimate.timeoutMs);
+    this.armFinalizationWatchdog(updatedState);
 
     this.emit({
       type: "dictation_stream_finish_accepted",
@@ -547,8 +559,10 @@ export class DictationStreamManager {
         pendingAudioSeconds: timeoutEstimate.pendingAudioSeconds,
         missingSeqCount: timeoutEstimate.missingSeqCount,
         timeoutMs: timeoutEstimate.timeoutMs,
+        idleTimeoutMs: this.finalIdleTimeoutMs,
+        hardCeilingMs: this.finalHardCeilingMs,
       },
-      "Accepted dictation finish request with adaptive timeout budget",
+      "Accepted dictation finish request with progress-resetting watchdog",
     );
   }
 
@@ -652,6 +666,55 @@ export class DictationStreamManager {
     this.cleanupDictationStream(dictationId);
   }
 
+  private armFinalizationWatchdog(state: DictationStreamState): void {
+    state.finalWatchdogIdleMs = this.finalIdleTimeoutMs;
+    this.resetFinalizationInactivityWatchdog(state);
+
+    if (state.finalHardCeilingTimeout) {
+      clearTimeout(state.finalHardCeilingTimeout);
+    }
+    state.finalHardCeilingTimeout = setTimeout(() => {
+      this.logger.warn(
+        {
+          dictationId: state.dictationId,
+          hardCeilingMs: this.finalHardCeilingMs,
+          reason: "hard_ceiling",
+        },
+        "Dictation finalization hit hard ceiling timeout",
+      );
+      void this.failAndCleanupDictationStream(
+        state.dictationId,
+        "Timed out waiting for final transcription",
+        true,
+      );
+    }, this.finalHardCeilingMs);
+  }
+
+  private resetFinalizationInactivityWatchdog(state: DictationStreamState): void {
+    if (state.finalWatchdogIdleMs === null || !this.isActiveStream(state)) {
+      return;
+    }
+    if (state.finalTimeout) {
+      clearTimeout(state.finalTimeout);
+    }
+    const idleTimeoutMs = state.finalWatchdogIdleMs;
+    state.finalTimeout = setTimeout(() => {
+      this.logger.warn(
+        {
+          dictationId: state.dictationId,
+          idleTimeoutMs,
+          reason: "inactivity",
+        },
+        "Dictation finalization timed out waiting for progress",
+      );
+      void this.failAndCleanupDictationStream(
+        state.dictationId,
+        "Timed out waiting for final transcription",
+        true,
+      );
+    }, idleTimeoutMs);
+  }
+
   private cleanupDictationStream(dictationId: string): void {
     const state = this.streams.get(dictationId) ?? null;
     if (!state) {
@@ -660,7 +723,13 @@ export class DictationStreamManager {
     state.resolveConnectSettled();
     if (state.finalTimeout) {
       clearTimeout(state.finalTimeout);
+      state.finalTimeout = null;
     }
+    if (state.finalHardCeilingTimeout) {
+      clearTimeout(state.finalHardCeilingTimeout);
+      state.finalHardCeilingTimeout = null;
+    }
+    state.finalWatchdogIdleMs = null;
     this.streams.delete(dictationId);
     try {
       state.stt.close();
@@ -691,7 +760,7 @@ export class DictationStreamManager {
 
     const timeoutMs = Math.max(
       this.finalTimeoutMs,
-      Math.min(DICTATION_FINAL_TIMEOUT_MAX_MS, this.finalTimeoutMs + extraMs),
+      Math.min(this.finalHardCeilingMs, this.finalTimeoutMs + extraMs),
     );
 
     return {
