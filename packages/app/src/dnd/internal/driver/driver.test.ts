@@ -1,11 +1,15 @@
 import { describe, expect, it } from "vitest";
-import type { DragPayload } from "../../types";
+import type { DragAxis, DragPayload } from "../../types";
 import { createDragSession } from "../session";
 import {
-  createNativeDragController,
   createWebPointerController,
+  decideNativePanMove,
+  HORIZONTAL_CANCEL_SLOP_PX,
+  NATIVE_HOLD_SLOP_PX,
+  VERTICAL_SIMULTANEOUS_ACTIVATION_PX,
   type TimerHandle,
 } from "./controllers";
+import { createNativeDragController, createNativeDragGroupController } from "./native-drag-group";
 
 const ITEM_1: DragPayload = { kind: "sortable-item", groupId: "g", itemId: "r1", index: 0 };
 const ITEM_2: DragPayload = { kind: "sortable-item", groupId: "g", itemId: "r2", index: 1 };
@@ -201,5 +205,394 @@ describe("NativeDragController", () => {
     expect([session.isDraggingSource("r2"), scrollLocked]).toEqual([true, true]);
     ctrl2.end(1, true, 20, 60);
     expect([session.getStatus(), scrollLocked]).toEqual(["idle", false]);
+  });
+
+  it("ignores stale sid finalize/end/failPendingOnScroll during a new pending hold", () => {
+    const timers = fakeClockTimers();
+    const session = createDragSession();
+    const armed: number[] = [];
+    const ctrl = createNativeDragController(
+      session,
+      {
+        ...timers,
+        triggerHaptic: () => {},
+        setContentDragActive: () => {},
+        markArmedOnUI: (sid: number) => void armed.push(sid),
+        disarmOnUI: () => {},
+      },
+      { id: "r1", payload: ITEM_1, disabled: false, handleOnly: true, axis: "vertical" },
+    );
+
+    // Touch 1 begins then ends on handle before pan finalize(1) arrives on JS.
+    ctrl.beginPanTouch(1, 10, 10);
+    ctrl.onHandleTouch("start", 10, 10);
+    ctrl.onHandleTouch("end");
+
+    // Touch 2 starts on handle while finalize(1) is still in flight.
+    ctrl.onHandleTouch("start", 20, 40);
+    ctrl.finalize(1);
+    ctrl.beginPanTouch(2, 20, 40);
+    // Delayed stale callbacks for sid=1 must not cancel sid=2's pending hold.
+    ctrl.failPendingOnScroll(1);
+    ctrl.end(1, false, 10, 10);
+    ctrl.finalize(1);
+
+    timers.advance(180);
+    expect([session.isDraggingSource("r1"), armed]).toEqual([true, [2]]);
+  });
+});
+
+describe("decideNativePanMove", () => {
+  it("fails unarmed moves past hold slop and waits within slop", () => {
+    expect(
+      decideNativePanMove({
+        dx: NATIVE_HOLD_SLOP_PX,
+        dy: 0,
+        armed: false,
+        axis: "vertical",
+        hasSimultaneous: true,
+      }),
+    ).toBe("wait");
+    expect(
+      decideNativePanMove({
+        dx: NATIVE_HOLD_SLOP_PX + 0.1,
+        dy: 0,
+        armed: false,
+        axis: "vertical",
+        hasSimultaneous: true,
+      }),
+    ).toBe("fail");
+  });
+
+  it("fails horizontal close-swipes and activates vertical drags for armed simultaneous vertical pans", () => {
+    // 1-2px touch jitter after arming stays waiting instead of activating early.
+    expect(
+      decideNativePanMove({
+        dx: 1,
+        dy: 2,
+        armed: true,
+        axis: "vertical",
+        hasSimultaneous: true,
+      }),
+    ).toBe("wait");
+
+    // Exact horizontal cancel slop boundary still waits; exceeding it fails in either direction.
+    expect(
+      decideNativePanMove({
+        dx: HORIZONTAL_CANCEL_SLOP_PX,
+        dy: 2,
+        armed: true,
+        axis: "vertical",
+        hasSimultaneous: true,
+      }),
+    ).toBe("wait");
+    expect(
+      decideNativePanMove({
+        dx: HORIZONTAL_CANCEL_SLOP_PX + 1,
+        dy: 2,
+        armed: true,
+        axis: "vertical",
+        hasSimultaneous: true,
+      }),
+    ).toBe("fail");
+    expect(
+      decideNativePanMove({
+        dx: -(HORIZONTAL_CANCEL_SLOP_PX + 1),
+        dy: 4,
+        armed: true,
+        axis: "vertical",
+        hasSimultaneous: true,
+      }),
+    ).toBe("fail");
+
+    // Diagonal 45-degree move waits rather than prematurely activating or failing.
+    expect(
+      decideNativePanMove({
+        dx: HORIZONTAL_CANCEL_SLOP_PX + 2,
+        dy: HORIZONTAL_CANCEL_SLOP_PX + 2,
+        armed: true,
+        axis: "vertical",
+        hasSimultaneous: true,
+      }),
+    ).toBe("wait");
+
+    // Vertical movement reaching threshold activates in either direction.
+    expect(
+      decideNativePanMove({
+        dx: 2,
+        dy: VERTICAL_SIMULTANEOUS_ACTIVATION_PX - 1,
+        armed: true,
+        axis: "vertical",
+        hasSimultaneous: true,
+      }),
+    ).toBe("wait");
+    expect(
+      decideNativePanMove({
+        dx: 2,
+        dy: VERTICAL_SIMULTANEOUS_ACTIVATION_PX,
+        armed: true,
+        axis: "vertical",
+        hasSimultaneous: true,
+      }),
+    ).toBe("activate");
+    expect(
+      decideNativePanMove({
+        dx: 1,
+        dy: -VERTICAL_SIMULTANEOUS_ACTIVATION_PX,
+        armed: true,
+        axis: "vertical",
+        hasSimultaneous: true,
+      }),
+    ).toBe("activate");
+
+    // Without simultaneous external gesture or on non-vertical axes, armed move activates immediately.
+    expect(
+      decideNativePanMove({
+        dx: 1,
+        dy: 0,
+        armed: true,
+        axis: "vertical",
+        hasSimultaneous: false,
+      }),
+    ).toBe("activate");
+    expect(
+      decideNativePanMove({
+        dx: 1,
+        dy: 0,
+        armed: true,
+        axis: "horizontal",
+        hasSimultaneous: true,
+      }),
+    ).toBe("activate");
+  });
+});
+
+describe("NativeDragGroupController", () => {
+  function setupGroup(axis: DragAxis = "vertical") {
+    const timers = fakeClockTimers();
+    const overlayWrites: Array<[number, number]> = [];
+    const session = createDragSession({
+      onOverlayPointerMove: (x, y) => overlayWrites.push([x, y]),
+    });
+    const drops: Array<{ id: string; x: number; y: number }> = [];
+    session.registerTarget({
+      id: "list-zone",
+      disabled: false,
+      priority: 0,
+      depth: 0,
+      scrollContainerIds: [],
+      measure: (cb) => cb({ x: 0, y: 0, width: 400, height: 400 }),
+      match: (p) =>
+        p.kind === "sortable-item"
+          ? {
+              onDrop: ({ pointer }) =>
+                void drops.push({ id: p.itemId, x: pointer.x, y: pointer.y }),
+            }
+          : null,
+    });
+    let haptics = 0;
+    let disarms = 0;
+    let scrollLocked = false;
+    const locks: boolean[] = [];
+    const armed: Array<{ sid: number; x: number; y: number; axis: DragAxis }> = [];
+    const group = createNativeDragGroupController({
+      ...timers,
+      triggerHaptic: () => void (haptics += 1),
+      setContentDragActive: (active) => {
+        scrollLocked = active;
+        locks.push(active);
+      },
+      markArmedOnUI: (sid, x, y, armedAxis) => void armed.push({ sid, x, y, axis: armedAxis }),
+      disarmOnUI: () => void (disarms += 1),
+    });
+
+    const rowA = group.allocateRowToken();
+    const rowB = group.allocateRowToken();
+    const ends: Array<{ id: string; dropped: boolean }> = [];
+    group.upsertRow(rowA, {
+      session,
+      source: {
+        id: "r1",
+        payload: ITEM_1,
+        disabled: false,
+        handleOnly: false,
+        axis,
+        onDragEnd: ({ dropped }) => void ends.push({ id: "r1", dropped }),
+      },
+    });
+    group.upsertRow(rowB, {
+      session,
+      source: {
+        id: "r2",
+        payload: ITEM_2,
+        disabled: false,
+        handleOnly: true,
+        axis,
+        onDragEnd: ({ dropped }) => void ends.push({ id: "r2", dropped }),
+      },
+    });
+
+    return {
+      timers,
+      session,
+      group,
+      rowA,
+      rowB,
+      drops,
+      ends,
+      overlayWrites,
+      armed,
+      locks,
+      state: () => ({
+        haptics,
+        disarms,
+        scrollLocked,
+        idle: group.isIdle(),
+        status: session.getStatus(),
+      }),
+    };
+  }
+
+  it("ignores delayed stale sid finalize, end, and failPendingOnScroll from Row A during Row B pending hold", () => {
+    const env = setupGroup();
+
+    // Row A begins hold on sid=1, then finger lifts before pan finalize(1) reaches JS.
+    env.group.beginPanTouch(1, 10, 20);
+    env.group.onRowTouch(env.rowA, "start", false, 10, 20);
+    expect(env.group.isIdle()).toBe(false);
+    env.group.onRowTouch(env.rowA, "end", false);
+    expect(env.group.isIdle()).toBe(true);
+
+    // Row B touches its handle before finalize(1) arrives (waiting-pan), then sid=2 starts.
+    env.group.onRowTouch(env.rowB, "start", true, 30, 120);
+    env.group.finalize(1);
+    expect(env.group.isIdle()).toBe(false);
+
+    env.group.beginPanTouch(2, 30, 120);
+    // Stale callbacks for sid=1 arrive mid-hold for sid=2 and must be ignored.
+    env.group.failPendingOnScroll(1);
+    env.group.end(1, false, 10, 20);
+    env.group.finalize(1);
+
+    env.timers.advance(179);
+    expect(env.session.getStatus()).toBe("idle");
+    env.timers.advance(1);
+    expect(env.session.isDraggingSource("r2")).toBe(true);
+    expect(env.armed).toEqual([{ sid: 2, x: 30, y: 120, axis: "vertical" }]);
+
+    // Drop Row B cleanly.
+    env.group.move(2, 30, 200);
+    env.group.end(2, true, 30, 200);
+    env.group.finalize(2);
+    expect(env.drops).toEqual([{ id: "r2", x: 30, y: 200 }]);
+    expect(env.state()).toEqual({
+      haptics: 1,
+      disarms: 1,
+      scrollLocked: false,
+      idle: true,
+      status: "idle",
+    });
+  });
+
+  it("blocks multi-touch hijack when Finger 2 touches Row B during Row A pending hold or active drag", () => {
+    const env = setupGroup();
+
+    // Finger 1 starts pending hold on Row A at (15, 50).
+    env.group.onRowTouch(env.rowA, "start", false, 15, 50, 1, "f1");
+    env.group.beginPanTouch(1, 15, 50);
+
+    // Finger 2 touching, moving, or lifting on the SAME Row A must not cancel Finger 1's hold.
+    expect(env.group.onRowTouch(env.rowA, "start", false, 90, 50, 2, "f2")).toBe(false);
+    expect(env.group.onRowTouch(env.rowA, "move", false, 140, 50, 2, "f2")).toBe(false);
+    expect(env.group.onRowTouch(env.rowA, "end", false, 0, 0, 1, "f2")).toBe(false);
+
+    // Finger 2 touches Row B's handle, moves, and lifts while Finger 1 is still holding Row A.
+    env.group.onRowTouch(env.rowB, "start", true, 40, 240, 2, "f2");
+    env.group.onRowTouch(env.rowB, "move", true, 80, 300, 2, "f2");
+    env.group.onRowTouch(env.rowB, "end", true, 0, 0, 1, "f2");
+    // Even if touchCount were omitted, non-idle group still ignores Row B.
+    env.group.onRowTouch(env.rowB, "start", true, 40, 240, 1, "f3");
+
+    // Hold completes for Row A at Finger 1's coordinates — never hijacked by Row B.
+    env.timers.advance(180);
+    expect(env.session.isDraggingSource("r1")).toBe(true);
+    expect(env.armed).toEqual([{ sid: 1, x: 15, y: 50, axis: "vertical" }]);
+
+    // Second finger touching Row B during active drag is also ignored.
+    env.group.onRowTouch(env.rowB, "start", true, 40, 240, 2);
+    env.group.move(1, 15, 110);
+    env.group.end(1, true, 15, 110);
+    expect(env.drops).toEqual([{ id: "r1", x: 15, y: 110 }]);
+
+    // Unclaimed pan on empty space cannot be hijacked by a second finger touching Row B.
+    env.group.beginPanTouch(2, 5, 5);
+    env.group.onRowTouch(env.rowB, "start", true, 40, 240, 2);
+    env.timers.advance(180);
+    expect(env.session.getStatus()).toBe("idle");
+    env.group.finalize(2);
+    expect(env.group.isIdle()).toBe(true);
+  });
+
+  it("handles group lifecycle: handleOnly gating, cancel, row unmount, and group dispose", () => {
+    const env = setupGroup();
+
+    // Row B is handleOnly=true: body touch does not arm.
+    env.group.beginPanTouch(1, 20, 80);
+    env.group.onRowTouch(env.rowB, "start", false, 20, 80);
+    env.timers.advance(180);
+    expect(env.session.getStatus()).toBe("idle");
+    env.group.finalize(1);
+
+    // Arm Row A, then cancel via finalize (e.g. horizontal close-swipe failed pan).
+    env.group.beginPanTouch(2, 20, 80);
+    env.group.onRowTouch(env.rowA, "start", false, 20, 80);
+    env.timers.advance(180);
+    expect(env.session.isDraggingSource("r1")).toBe(true);
+    env.group.finalize(2);
+    expect(env.ends).toEqual([{ id: "r1", dropped: false }]);
+    expect(env.state().scrollLocked).toBe(false);
+    expect(env.group.isIdle()).toBe(true);
+
+    // Unmounting Row A while pending stops its hold cleanly.
+    env.group.beginPanTouch(3, 20, 80);
+    env.group.onRowTouch(env.rowA, "start", false, 20, 80);
+    env.group.unregisterRow(env.rowA);
+    env.timers.advance(180);
+    expect([env.session.getStatus(), env.group.isIdle()]).toEqual(["idle", true]);
+    env.group.finalize(3);
+
+    // Unmounting Row B while active cancels drag and unlocks scroll.
+    env.group.beginPanTouch(4, 20, 120);
+    env.group.onRowTouch(env.rowB, "start", true, 20, 120);
+    env.timers.advance(180);
+    expect(env.session.isDraggingSource("r2")).toBe(true);
+    env.group.unregisterRow(env.rowB);
+    expect([env.session.getStatus(), env.state().scrollLocked, env.group.isIdle()]).toEqual([
+      "idle",
+      false,
+      true,
+    ]);
+    expect(env.ends).toEqual([
+      { id: "r1", dropped: false },
+      { id: "r2", dropped: false },
+    ]);
+
+    // Re-register Row A, arm it, and dispose the group on unmount.
+    const rowA2 = env.group.allocateRowToken();
+    env.group.upsertRow(rowA2, {
+      session: env.session,
+      source: { id: "r1", payload: ITEM_1, disabled: false, handleOnly: false, axis: "vertical" },
+    });
+    env.group.beginPanTouch(5, 10, 10);
+    env.group.onRowTouch(rowA2, "start", false, 10, 10);
+    env.timers.advance(180);
+    expect(env.session.isDraggingSource("r1")).toBe(true);
+    env.group.dispose();
+    expect([env.session.getStatus(), env.state().scrollLocked, env.group.isIdle()]).toEqual([
+      "idle",
+      false,
+      true,
+    ]);
+    expect(env.overlayWrites).toEqual([]);
   });
 });

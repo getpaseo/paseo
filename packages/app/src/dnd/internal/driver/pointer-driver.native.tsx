@@ -1,32 +1,178 @@
 import {
+  Fragment,
   createContext,
+  isValidElement,
+  useCallback,
   useContext,
-  useEffect,
   useLayoutEffect,
   useMemo,
-  useRef,
   useState,
   type ReactElement,
+  type ReactNode,
 } from "react";
 import { View, type GestureResponderEvent } from "react-native";
-import * as Haptics from "expo-haptics";
-import { Gesture, GestureDetector, type GestureType } from "react-native-gesture-handler";
-import { useSharedValue } from "react-native-reanimated";
-import { scheduleOnRN } from "react-native-worklets";
-import { useContentDrag } from "@/components/ui/content-drag";
-import { supportsTouchHaptics } from "@/constants/touch-timing";
+import { GestureDetector } from "react-native-gesture-handler";
+import type { SharedValue } from "react-native-reanimated";
 import type { DragHandleProps } from "../../types";
-import { constrainDragPoint } from "../session";
+import type { PointerDragGroupProps, PointerDriverHostProps } from "./controllers";
 import {
   createNativeDragController,
-  NATIVE_HOLD_SLOP_PX,
-  type NativeDragController,
-  type PointerDriverHostProps,
-} from "./controllers";
+  createNativeDragGroupController,
+  NativeDragGroupContext,
+  type NativeDragGroupContextValue,
+} from "./native-drag-group";
+import { useNativePan } from "./use-native-pan";
 
-const NativeHandleContext = createContext<NativeDragController | null>(null);
+export type { PointerDragGroupProps } from "./controllers";
 
-export function PointerDriverHost({
+export const REQUIRES_TRANSFORM_HOST_EPOCH_RESET: boolean = true;
+
+type HandleTouchHandler = (
+  kind: "start" | "move" | "end",
+  x?: number,
+  y?: number,
+  touchCount?: number,
+  touchId?: string | number | null,
+) => boolean;
+
+function createTouchProps(handler: HandleTouchHandler) {
+  const onEnd = (e: GestureResponderEvent) => {
+    if (handler("end", 0, 0, 1, e.nativeEvent.identifier)) {
+      e.stopPropagation();
+    }
+  };
+  return {
+    onTouchStart: (e: GestureResponderEvent) => {
+      if (
+        handler(
+          "start",
+          e.nativeEvent.pageX,
+          e.nativeEvent.pageY,
+          e.nativeEvent.touches?.length ?? 1,
+          e.nativeEvent.identifier,
+        )
+      ) {
+        e.stopPropagation();
+      }
+    },
+    onTouchMove: (e: GestureResponderEvent) => {
+      if (
+        handler(
+          "move",
+          e.nativeEvent.pageX,
+          e.nativeEvent.pageY,
+          e.nativeEvent.touches?.length ?? 1,
+          e.nativeEvent.identifier,
+        )
+      ) {
+        e.stopPropagation();
+      }
+    },
+    onTouchEnd: onEnd,
+    onTouchCancel: onEnd,
+  };
+}
+
+const NativeHandleContext = createContext<HandleTouchHandler | null>(null);
+
+export function PointerDragGroup({
+  axis,
+  disabled = false,
+  simultaneousGestureRef,
+  children,
+}: PointerDragGroupProps): ReactNode {
+  const [overlay, setOverlay] = useState<{
+    x: SharedValue<number>;
+    y: SharedValue<number>;
+  } | null>(null);
+
+  const { panGesture, controller } = useNativePan({
+    axis,
+    disabled,
+    simultaneousGestureRef,
+    overlayX: overlay?.x ?? null,
+    overlayY: overlay?.y ?? null,
+    createController: (host) => createNativeDragGroupController(host, { disabled }),
+  });
+
+  useLayoutEffect(() => {
+    controller.setDisabled(disabled);
+  }, [controller, disabled]);
+
+  const registerOverlay = useCallback((x: SharedValue<number>, y: SharedValue<number>) => {
+    setOverlay((prev) => (prev?.x === x && prev?.y === y ? prev : { x, y }));
+  }, []);
+
+  const contextValue = useMemo<NativeDragGroupContextValue>(
+    () => ({ controller, registerOverlay }),
+    [controller, registerOverlay],
+  );
+
+  const detectorChild =
+    isValidElement(children) && children.type !== Fragment ? (
+      children
+    ) : (
+      <View collapsable={false}>{children}</View>
+    );
+
+  return (
+    <NativeDragGroupContext.Provider value={contextValue}>
+      <GestureDetector gesture={panGesture}>{detectorChild}</GestureDetector>
+    </NativeDragGroupContext.Provider>
+  );
+}
+
+function GroupedPointerDriverHost({
+  source,
+  style,
+  testID,
+  session,
+  overlayX,
+  overlayY,
+  children,
+  group,
+}: PointerDriverHostProps & { group: NativeDragGroupContextValue }): ReactElement {
+  const { controller, registerOverlay } = group;
+  const [rowToken] = useState(() => controller.allocateRowToken());
+
+  useLayoutEffect(() => {
+    registerOverlay(overlayX, overlayY);
+  }, [overlayX, overlayY, registerOverlay]);
+
+  useLayoutEffect(() => {
+    controller.upsertRow(rowToken, { source, session });
+  }, [controller, rowToken, session, source]);
+
+  useLayoutEffect(
+    () => () => {
+      controller.unregisterRow(rowToken);
+    },
+    [controller, rowToken],
+  );
+
+  const handleTouch = useCallback<HandleTouchHandler>(
+    (kind, x, y, touchCount, touchId) =>
+      controller.onRowTouch(rowToken, kind, true, x, y, touchCount, touchId),
+    [controller, rowToken],
+  );
+
+  const rowTouchProps = useMemo(() => {
+    if (source.handleOnly || source.disabled) return undefined;
+    return createTouchProps((kind, x, y, touchCount, touchId) =>
+      controller.onRowTouch(rowToken, kind, false, x, y, touchCount, touchId),
+    );
+  }, [controller, rowToken, source.disabled, source.handleOnly]);
+
+  return (
+    <NativeHandleContext.Provider value={handleTouch}>
+      <View collapsable={false} {...rowTouchProps} style={style} testID={testID}>
+        {children}
+      </View>
+    </NativeHandleContext.Provider>
+  );
+}
+
+function StandalonePointerDriverHost({
   source,
   simultaneousGestureRef,
   style,
@@ -36,148 +182,21 @@ export function PointerDriverHost({
   overlayY,
   children,
 }: PointerDriverHostProps): ReactElement {
-  const { attach, setActive } = useContentDrag();
-  const setActiveRef = useRef(setActive);
-  const panRef = useRef<GestureType | undefined>(undefined);
-  useLayoutEffect(() => void (setActiveRef.current = setActive), [setActive]);
-
-  const inGesture = useSharedValue(false);
-  const primaryTouchId = useSharedValue(-1);
-  const panSid = useSharedValue(0);
-  const armed = useSharedValue(false);
-  const armedSid = useSharedValue(0);
-  const activated = useSharedValue(false);
-  const startX = useSharedValue(0);
-  const startY = useSharedValue(0);
-
-  const [ctrl] = useState(() =>
-    createNativeDragController(
-      session,
-      {
-        triggerHaptic: () => {
-          if (supportsTouchHaptics) void Haptics.selectionAsync().catch(() => {});
-        },
-        setContentDragActive: (active) => setActiveRef.current(active),
-        markArmedOnUI: (sid, x, y) => {
-          armedSid.value = sid;
-          startX.value = x;
-          startY.value = y;
-          overlayX.value = x;
-          overlayY.value = y;
-          armed.value = true;
-        },
-        disarmOnUI: () => {
-          armed.value = false;
-          activated.value = false;
-        },
-      },
-      source,
-    ),
-  );
-  useLayoutEffect(() => ctrl.updateConfig(source), [ctrl, source]);
-  useEffect(() => {
-    const detach = attach?.(panRef);
-    return () => {
-      detach?.();
-      ctrl.dispose();
-    };
-  }, [attach, ctrl]);
-
-  const { axis, disabled } = source;
-  const panGesture = useMemo(() => {
-    const pan = Gesture.Pan()
-      .withRef(panRef)
-      .enabled(!disabled)
-      .manualActivation(true)
-      .onTouchesDown((e) => {
-        "worklet";
-        if (inGesture.value) return;
-        const t = e.changedTouches[0];
-        if (!t) return;
-        inGesture.value = true;
-        primaryTouchId.value = t.id;
-        const sid = panSid.value + 1;
-        panSid.value = sid;
-        armed.value = false;
-        activated.value = false;
-        startX.value = t.absoluteX;
-        startY.value = t.absoluteY;
-        scheduleOnRN(ctrl.beginPanTouch, sid, t.absoluteX, t.absoluteY);
-      })
-      .onTouchesMove((e, sm) => {
-        "worklet";
-        const t = e.changedTouches.find((touch) => touch.id === primaryTouchId.value);
-        if (!t) return;
-        const sid = panSid.value;
-        if (!armed.value || armedSid.value !== sid) {
-          if (
-            Math.hypot(t.absoluteX - startX.value, t.absoluteY - startY.value) > NATIVE_HOLD_SLOP_PX
-          ) {
-            scheduleOnRN(ctrl.failPendingOnScroll, sid);
-            sm.fail();
-          }
-          return;
-        }
-        if (!activated.value) {
-          activated.value = true;
-          sm.activate();
-        }
-      })
-      .onTouchesUp((e, sm) => {
-        "worklet";
-        const primaryLifted = e.changedTouches.some((touch) => touch.id === primaryTouchId.value);
-        if (!primaryLifted && e.numberOfTouches > 0) return;
-        if (!activated.value) sm.fail();
-        else if (e.numberOfTouches > 0) sm.end();
-      })
-      .onTouchesCancelled((_e, sm) => {
-        "worklet";
-        if (!armed.value) sm.fail();
-      })
-      .onUpdate((e) => {
-        "worklet";
-        const sid = panSid.value;
-        if (!armed.value || armedSid.value !== sid) return;
-        const pt = constrainDragPoint(axis, startX.value, startY.value, e.absoluteX, e.absoluteY);
-        overlayX.value = pt.x;
-        overlayY.value = pt.y;
-        scheduleOnRN(ctrl.move, sid, e.absoluteX, e.absoluteY);
-      })
-      .onEnd((e, ok) => {
-        "worklet";
-        armed.value = false;
-        activated.value = false;
-        scheduleOnRN(ctrl.end, panSid.value, ok, e.absoluteX, e.absoluteY);
-      })
-      .onFinalize(() => {
-        "worklet";
-        inGesture.value = false;
-        primaryTouchId.value = -1;
-        armed.value = false;
-        activated.value = false;
-        scheduleOnRN(ctrl.finalize, panSid.value);
-      });
-    if (simultaneousGestureRef) pan.simultaneousWithExternalGesture(simultaneousGestureRef);
-    return pan;
-  }, [
-    activated,
-    armed,
-    armedSid,
-    axis,
-    ctrl,
-    disabled,
-    inGesture,
+  const { panGesture, controller } = useNativePan({
+    axis: source.axis,
+    disabled: source.disabled,
+    simultaneousGestureRef,
     overlayX,
     overlayY,
-    panSid,
-    primaryTouchId,
-    simultaneousGestureRef,
-    startX,
-    startY,
-  ]);
+    createController: (host) => createNativeDragController(session, host, source),
+  });
+
+  useLayoutEffect(() => {
+    controller.updateConfig(source);
+  }, [controller, source]);
 
   return (
-    <NativeHandleContext.Provider value={ctrl}>
+    <NativeHandleContext.Provider value={controller.onHandleTouch}>
       <GestureDetector gesture={panGesture}>
         <View collapsable={false} style={style} testID={testID}>
           {children}
@@ -187,19 +206,19 @@ export function PointerDriverHost({
   );
 }
 
+export function PointerDriverHost(props: PointerDriverHostProps): ReactElement {
+  const group = useContext(NativeDragGroupContext);
+  if (group) return <GroupedPointerDriverHost {...props} group={group} />;
+  return <StandalonePointerDriverHost {...props} />;
+}
+
 export function PointerDragHandle(props: DragHandleProps): ReactElement {
-  const c = useContext(NativeHandleContext);
-  const touchProps = useMemo(() => {
-    const onEnd = () => c?.onHandleTouch("end");
-    return {
-      onTouchStart: (e: GestureResponderEvent) =>
-        c?.onHandleTouch("start", e.nativeEvent.pageX, e.nativeEvent.pageY),
-      onTouchMove: (e: GestureResponderEvent) =>
-        c?.onHandleTouch("move", e.nativeEvent.pageX, e.nativeEvent.pageY),
-      onTouchEnd: onEnd,
-      onTouchCancel: onEnd,
-    };
-  }, [c]);
+  const onHandleTouch = useContext(NativeHandleContext);
+  const touchProps = useMemo(
+    () => (onHandleTouch ? createTouchProps(onHandleTouch) : undefined),
+    [onHandleTouch],
+  );
+
   return (
     <View
       accessible

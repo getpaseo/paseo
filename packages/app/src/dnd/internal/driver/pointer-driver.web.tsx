@@ -6,16 +6,26 @@ import {
   useRef,
   useState,
   type ReactElement,
+  type ReactNode,
 } from "react";
 import { View } from "react-native";
 import { suspendBrowserSurfacePointerEvents } from "@/desktop/browser/resident-webviews";
 import type { DragHandleProps } from "../../types";
 import {
   createWebPointerController,
+  type PointerDragGroupProps,
   type PointerDriverHostProps,
   type WebPointerController,
   type WebPointerSample,
 } from "./controllers";
+
+export type { PointerDragGroupProps } from "./controllers";
+
+export const REQUIRES_TRANSFORM_HOST_EPOCH_RESET: boolean = false;
+
+export function PointerDragGroup({ children }: PointerDragGroupProps): ReactNode {
+  return children;
+}
 
 const WebHandleContext = createContext<WebPointerController | null>(null);
 let iframeLocks = 0;
