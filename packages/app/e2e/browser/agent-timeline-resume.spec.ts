@@ -194,7 +194,7 @@ test.describe("Agent timeline resume", () => {
       await openAgentChat(page, agent);
       await expectEmptyChatSynced(page, gate);
       await watchReplyStart(page, agent);
-      await reloadWithLiveRowsFirst(page, gate);
+      await reloadWithLiveRowsFirst(page, gate, agent);
       const reply = await stopStreamingReply(agent);
       await expectPromptAndWholeReply(page, agent, reply);
 

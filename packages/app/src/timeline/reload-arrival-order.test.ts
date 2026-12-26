@@ -212,9 +212,14 @@ class Device {
     this.owner.setConnected(true);
   }
 
+  /** Live events in the order they arrived, before the app's next scheduled update applies them. */
+  receive(...events: AgentStreamReducerEvent[]): void {
+    for (const event of events) this.owner.applyStreamEvent(AGENT_ID, event);
+  }
+
   live(...events: AgentStreamReducerEvent[]): void {
     for (const event of events) {
-      this.owner.applyStreamEvent(AGENT_ID, event);
+      this.receive(event);
       this.owner.flushStreamAgent(AGENT_ID);
     }
   }
@@ -347,6 +352,24 @@ describe("reload while a turn streams", () => {
     await reloadWithLiveRowsFirst(daemon, [5], { item: reply("end", "reply-1"), seq: 6 });
 
     expectChat(["prompt: ask", "thought: thinking", "reply(reply-1): beginning middle end"], 6);
+  });
+
+  it("keeps the whole reply when the page lands before the chunks that arrived with it are applied", async () => {
+    const daemon = new DaemonHistory();
+    daemon.record(prompt("ask"), reply("one ", "reply-1"));
+    await openCurrentChat(daemon);
+    device.reload();
+    const catchUp = await device.nextRead();
+    daemon.record(reply("two ", "reply-1"), reply("three ", "reply-1"));
+    const page = daemon.page(catchUp.request);
+    daemon.record(reply("four", "reply-1"));
+
+    device.receive(...daemon.live(3, 4, 5));
+    catchUp.deliver(page);
+    device.live(turnEnd());
+    await device.settle(daemon);
+
+    expectChat(["prompt: ask", "reply(reply-1): one two three four"], 5);
   });
 
   it("extends a cached partial reply once (#7089)", async () => {

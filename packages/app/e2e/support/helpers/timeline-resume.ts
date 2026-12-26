@@ -329,27 +329,6 @@ export async function watchReplyStart(page: Page, agent: StreamingReplyAgent): P
   await expect(assistantMessages(page)).toContainText("word10", { timeout: 30_000 });
 }
 
-/**
- * Reloads mid-reply with live chunks reaching the chat before the catch-up page that holds them.
- * Until that page arrives, the chat shows the reply as it was saved.
- */
-export async function reloadWithLiveRowsFirst(
-  page: Page,
-  gate: DaemonWebSocketGate,
-): Promise<void> {
-  gate.holdNextClientRequest(TIMELINE_REQUEST);
-  await page.reload();
-  await gate.waitForHeldClientRequest();
-  // The gate also counted the chunks of the page before the reload.
-  const chunksBeforeWait = gate.getAgentStreamItemCount("assistant_message");
-  const saved = await assistantMessages(page).allInnerTexts();
-  expect(saved).toEqual([expect.stringMatching(/^word0 word1 /)]);
-  await gate.waitForAgentStreamItem("assistant_message", chunksBeforeWait + 5);
-  await waitForSentRowsToShow(page);
-  expect(await assistantMessages(page).allInnerTexts()).toEqual(saved);
-  gate.releaseHeldClientRequest();
-}
-
 async function readSavedReply(page: Page, agentId: string): Promise<string | undefined> {
   const cache = await readReplicaCache(page);
   const timeline = cache?.hosts
@@ -359,6 +338,32 @@ async function readSavedReply(page: Page, agentId: string): Promise<string | und
     ?.map((item) => (item.kind === "assistant_message" ? String(item.text) : ""))
     .join("")
     .trim();
+}
+
+/**
+ * Reloads mid-reply with live chunks reaching the chat before the catch-up page that holds them.
+ * Until that page arrives, the chat shows the reply as it was saved.
+ */
+export async function reloadWithLiveRowsFirst(
+  page: Page,
+  gate: DaemonWebSocketGate,
+  agent: StreamingReplyAgent,
+): Promise<void> {
+  // Saves are batched, so the chunks on screen reach storage about a second later.
+  await expect
+    .poll(() => readSavedReply(page, agent.agentId), { timeout: 15_000 })
+    .toContain("word10");
+  gate.holdNextClientRequest(TIMELINE_REQUEST);
+  await page.reload();
+  await gate.waitForHeldClientRequest();
+  // The gate also counted the chunks of the page before the reload.
+  const chunksBeforeWait = gate.getAgentStreamItemCount("assistant_message");
+  await expect(assistantMessages(page)).toHaveText([/^word0 word1 .*word10/]);
+  const saved = await assistantMessages(page).allInnerTexts();
+  await gate.waitForAgentStreamItem("assistant_message", chunksBeforeWait + 5);
+  await waitForSentRowsToShow(page);
+  expect(await assistantMessages(page).allInnerTexts()).toEqual(saved);
+  gate.releaseHeldClientRequest();
 }
 
 /**
