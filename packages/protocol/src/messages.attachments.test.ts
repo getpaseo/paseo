@@ -561,4 +561,22 @@ describe("shared messages attachments", () => {
       text: "Plain text",
     });
   });
+
+  it("preserves safe workspace-file metadata on user_message timeline items", () => {
+    expect(
+      AgentTimelineItemPayloadSchema.parse({
+        type: "user_message",
+        text: "Review this",
+        workspaceFiles: [
+          { path: "src/app.ts", selection: { kind: "line_range", startLine: 12, endLine: 24 } },
+        ],
+      }),
+    ).toEqual({
+      type: "user_message",
+      text: "Review this",
+      workspaceFiles: [
+        { path: "src/app.ts", selection: { kind: "line_range", startLine: 12, endLine: 24 } },
+      ],
+    });
+  });
 });

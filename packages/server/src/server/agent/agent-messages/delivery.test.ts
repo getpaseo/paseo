@@ -19,6 +19,7 @@ import {
   waitForDispatchOrEnqueueFailure,
 } from "../../test-utils/agent-messages.js";
 import type { AgentPromptInput } from "../agent-sdk-types.js";
+import type { WorkspaceFileReference } from "@getpaseo/protocol/agent-types";
 
 function createClock() {
   let now = 0;
@@ -4247,6 +4248,7 @@ test("multi-message batches carry per-message uploadedImagesByMessageId without 
     messageIds: readonly string[];
     uploadedImages: readonly { id: string }[];
     uploadedImagesByMessageId?: ReadonlyMap<string, readonly { id: string }[]>;
+    workspaceFilesByMessageId?: ReadonlyMap<string, readonly WorkspaceFileReference[]>;
   }> = [];
   const delivery = createAgentMessageDelivery({
     store: createMemoryAgentMessageQueueStore(),
@@ -4275,7 +4277,15 @@ test("multi-message batches carry per-message uploadedImagesByMessageId without 
     recipientId: "parent",
     messageId: "with-image",
     text: "Look at this screenshot",
-    attachments: [uploaded],
+    attachments: [
+      uploaded,
+      {
+        type: "text",
+        mimeType: "text/plain",
+        title: "app.ts",
+        text: "Workspace file: src/app.ts\nLines: 12-24",
+      },
+    ],
     activeTurnBehavior: "queue",
   });
   const second = await delivery.enqueue({
@@ -4295,6 +4305,10 @@ test("multi-message batches carry per-message uploadedImagesByMessageId without 
     { id: uploaded.id },
   ]);
   expect(requests[0]?.uploadedImagesByMessageId?.get("text-only")).toEqual([]);
+  expect(requests[0]?.workspaceFilesByMessageId?.get("with-image")).toEqual([
+    { path: "src/app.ts", selection: { kind: "line_range", startLine: 12, endLine: 24 } },
+  ]);
+  expect(requests[0]?.workspaceFilesByMessageId?.get("text-only")).toEqual([]);
 
   await delivery.close();
 });

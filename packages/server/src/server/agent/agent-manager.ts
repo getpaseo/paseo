@@ -100,6 +100,7 @@ import type {
   ProviderOptions,
   UploadedImage,
   UserMessageAuthor,
+  WorkspaceFileReference,
 } from "@getpaseo/protocol/agent-types";
 import {
   dedupeSlashCommands,
@@ -865,6 +866,8 @@ export interface AgentPromptSubmissionOptions extends AgentRunOptions {
   uploadedImagesByMessageId?: ReadonlyMap<string, readonly UploadedImage[]>;
   /** The account behind each person's message, keyed by message id; recorded on its timeline row. */
   authorsByMessageId?: ReadonlyMap<string, UserMessageAuthor>;
+  /** Safe workspace-file display metadata, keyed by message id. */
+  workspaceFilesByMessageId?: ReadonlyMap<string, readonly WorkspaceFileReference[]>;
   /** Initiating caller context for turn/permission hooks; stripped before provider `run`. */
   caller?: DaemonCaller;
 }
@@ -876,6 +879,8 @@ export interface AgentPromptSteerOptions extends AgentSteerOptions {
   uploadedImagesByMessageId?: ReadonlyMap<string, readonly UploadedImage[]>;
   /** The account behind each person's message, keyed by message id; recorded on its timeline row. */
   authorsByMessageId?: ReadonlyMap<string, UserMessageAuthor>;
+  /** Safe workspace-file display metadata, keyed by message id. */
+  workspaceFilesByMessageId?: ReadonlyMap<string, readonly WorkspaceFileReference[]>;
   /** Whether unavailable/rejected mid-turn steering may cancel and replace the running turn. */
   allowReplace?: boolean;
   /** Initiating caller context for cross-account steer policy; stripped before provider `steer`. */
@@ -896,17 +901,27 @@ function formatSubmittedTimelineItem(input: {
   messageId: string | undefined;
   perMessageImages: ReadonlyMap<string, readonly UploadedImage[]> | undefined;
   authorsByMessageId: ReadonlyMap<string, UserMessageAuthor> | undefined;
+  workspaceFilesByMessageId: ReadonlyMap<string, readonly WorkspaceFileReference[]> | undefined;
 }): AgentTimelineItem {
-  const { item, clientMessageId, messageId, perMessageImages, authorsByMessageId } = input;
+  const {
+    item,
+    clientMessageId,
+    messageId,
+    perMessageImages,
+    authorsByMessageId,
+    workspaceFilesByMessageId,
+  } = input;
   if (item.type !== "user_message") return item;
   const rowClientMessageId = item.clientMessageId ?? messageId ?? clientMessageId;
   const rowImages = perMessageImages ? [...(perMessageImages.get(rowClientMessageId) ?? [])] : null;
   const author = authorsByMessageId?.get(rowClientMessageId);
+  const workspaceFiles = workspaceFilesByMessageId?.get(rowClientMessageId);
   return {
     ...item,
     ...(messageId ? { messageId: item.clientMessageId ?? messageId } : {}),
     ...(rowImages && rowImages.length > 0 ? { images: rowImages } : {}),
     ...(author ? { author } : {}),
+    ...(workspaceFiles && workspaceFiles.length > 0 ? { workspaceFiles: [...workspaceFiles] } : {}),
   };
 }
 
@@ -916,6 +931,7 @@ function toProviderRunOptions(options?: AgentPromptSubmissionOptions): AgentRunO
     uploadedImages: _,
     uploadedImagesByMessageId: _byMsg,
     authorsByMessageId: _authors,
+    workspaceFilesByMessageId: _workspaceFiles,
     caller: _caller,
     ...providerOptions
   } = options;
@@ -928,6 +944,7 @@ function toProviderSteerOptions(options?: AgentPromptSteerOptions): AgentSteerOp
     uploadedImages: _,
     uploadedImagesByMessageId: _byMsg,
     authorsByMessageId: _authors,
+    workspaceFilesByMessageId: _workspaceFiles,
     allowReplace: _allowReplace,
     caller: _caller,
     ...providerOptions
@@ -1684,6 +1701,7 @@ export class AgentManager {
       displayText: string;
       providerPromptText: string;
       authorsByMessageId: ReadonlyMap<string, UserMessageAuthor> | undefined;
+      workspaceFilesByMessageId: ReadonlyMap<string, readonly WorkspaceFileReference[]> | undefined;
     }
   >();
   private readonly agentStreamCoalescer: AgentStreamCoalescer;
@@ -5935,6 +5953,7 @@ export class AgentManager {
       await this.recordSubmittedPrompt(agent, prompt, options.clientMessageId, "accepted", {
         uploadedImages: options.uploadedImages,
         uploadedImagesByMessageId: options.uploadedImagesByMessageId,
+        workspaceFilesByMessageId: options.workspaceFilesByMessageId,
         authorsByMessageId: options.authorsByMessageId,
       });
       this.emitState(agent);
@@ -6095,6 +6114,7 @@ export class AgentManager {
         displayText: submittedPromptText(effectivePrompt),
         providerPromptText: renderProviderPromptText(effectivePrompt),
         authorsByMessageId: options.authorsByMessageId,
+        workspaceFilesByMessageId: options.workspaceFilesByMessageId,
       },
     );
   }
@@ -6108,6 +6128,18 @@ export class AgentManager {
       if (pending.agentId !== agentId) continue;
       const author = pending.authorsByMessageId?.get(clientMessageId);
       if (author) return author;
+    }
+    return undefined;
+  }
+
+  private findPendingWorkspaceFiles(
+    agentId: string,
+    clientMessageId: string,
+  ): readonly WorkspaceFileReference[] | undefined {
+    for (const pending of this.pendingSubmittedPrompts.values()) {
+      if (pending.agentId !== agentId) continue;
+      const files = pending.workspaceFilesByMessageId?.get(clientMessageId);
+      if (files && files.length > 0) return files;
     }
     return undefined;
   }
@@ -6162,6 +6194,7 @@ export class AgentManager {
                 messageId: options.clientMessageId,
                 uploadedImages: options.uploadedImages,
                 uploadedImagesByMessageId: options.uploadedImagesByMessageId,
+                workspaceFilesByMessageId: options.workspaceFilesByMessageId,
                 authorsByMessageId: options.authorsByMessageId,
               },
             );
@@ -6527,6 +6560,7 @@ export class AgentManager {
         turnId,
         uploadedImages: options.uploadedImages,
         uploadedImagesByMessageId: options.uploadedImagesByMessageId,
+        workspaceFilesByMessageId: options.workspaceFilesByMessageId,
         authorsByMessageId: options.authorsByMessageId,
         providerMessageId: echoItem?.messageId,
         providerPromptText: echoItem ? echoItem.text : renderProviderPromptText(effectivePrompt),
@@ -6720,6 +6754,7 @@ export class AgentManager {
           admission.providerMessageId,
           options?.uploadedImages,
           options?.uploadedImagesByMessageId,
+          options?.workspaceFilesByMessageId,
           options?.authorsByMessageId,
         );
       }
@@ -6769,6 +6804,7 @@ export class AgentManager {
               admission.providerMessageId,
               options?.uploadedImages,
               options?.uploadedImagesByMessageId,
+              options?.workspaceFilesByMessageId,
               options?.authorsByMessageId,
             );
           }
@@ -6960,6 +6996,7 @@ export class AgentManager {
     providerMessageId: string | undefined,
     uploadedImages?: readonly UploadedImage[],
     uploadedImagesByMessageId?: ReadonlyMap<string, readonly UploadedImage[]>,
+    workspaceFilesByMessageId?: ReadonlyMap<string, readonly WorkspaceFileReference[]>,
     authorsByMessageId?: ReadonlyMap<string, UserMessageAuthor>,
   ): Promise<void> {
     if (!clientMessageId) {
@@ -6970,6 +7007,7 @@ export class AgentManager {
       turnId: expectedTurnId,
       uploadedImages,
       uploadedImagesByMessageId,
+      workspaceFilesByMessageId,
       authorsByMessageId,
       ...(providerMessageId ? { providerMessageId } : {}),
     });
@@ -9871,10 +9909,12 @@ export class AgentManager {
       uploadedImages?: readonly UploadedImage[];
       uploadedImagesByMessageId?: ReadonlyMap<string, readonly UploadedImage[]>;
       authorsByMessageId?: ReadonlyMap<string, UserMessageAuthor>;
+      workspaceFilesByMessageId?: ReadonlyMap<string, readonly WorkspaceFileReference[]>;
     },
   ): Promise<void> {
     const images = options?.uploadedImages ? [...options.uploadedImages] : [];
     const perMessageImages = options?.uploadedImagesByMessageId;
+    const workspaceFilesByMessageId = options?.workspaceFilesByMessageId;
     const items = projectAgentMessages({
       type: "user_message",
       text: submittedPromptText(prompt),
@@ -9892,6 +9932,7 @@ export class AgentManager {
         messageId: options?.messageId,
         perMessageImages,
         authorsByMessageId: options?.authorsByMessageId,
+        workspaceFilesByMessageId,
       });
       writes.push(
         this.recordSubmittedPromptItem(agent, submittedItem, {
@@ -9950,6 +9991,9 @@ export class AgentManager {
           text: pending ? pending.displayText : item.text,
           messageId: clientMessageId,
           ...(author ? { author } : {}),
+          ...(this.findPendingWorkspaceFiles(agent.id, clientMessageId)?.length
+            ? { workspaceFiles: this.findPendingWorkspaceFiles(agent.id, clientMessageId) }
+            : {}),
         },
         {
           ...(providerMessageId ? { providerMessageId } : {}),

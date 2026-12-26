@@ -2785,6 +2785,38 @@ it("preserves daemon-uploaded images on canonical user_message events including 
   });
 });
 
+it("reconstructs a workspace-file attachment from canonical timeline metadata", () => {
+  const result = applyStreamEvent({
+    tail: [],
+    head: [],
+    event: {
+      type: "timeline",
+      provider: "claude",
+      item: {
+        type: "user_message",
+        text: "Review this",
+        messageId: "msg-file",
+        workspaceFiles: [
+          { path: "src/app.ts", selection: { kind: "line_range", startLine: 12, endLine: 24 } },
+        ],
+      },
+    },
+    timestamp: new Date("2026-11-28T00:00:00.000Z"),
+  });
+
+  expect(result.tail[0]).toMatchObject({
+    kind: "user_message",
+    text: "Review this",
+    attachments: [
+      {
+        type: "text",
+        title: "app.ts",
+        text: "Workspace file: src/app.ts\nLines: 12-24",
+      },
+    ],
+  });
+});
+
 it("keeps a tool call's MCP identity across its updates", () => {
   const mcp = { server: "test_mcp", tool: "echo_ping" };
   const call = { provider: "pi" as const, callId: "mcp-1", name: "test_mcp.echo_ping" };

@@ -1,4 +1,8 @@
-import type { UploadedImage, UserMessageAuthor } from "@getpaseo/protocol/agent-types";
+import type {
+  UploadedImage,
+  UserMessageAuthor,
+  WorkspaceFileReference,
+} from "@getpaseo/protocol/agent-types";
 import type { QueuedProviderSwitch } from "@getpaseo/protocol/messages";
 import type { Logger } from "pino";
 import type { DaemonCaller } from "../authorization/index.js";
@@ -27,6 +31,7 @@ export interface ProviderSwitchTurn {
   uploadedImages?: readonly UploadedImage[];
   /** The account behind the prompt, keyed by its message id. */
   authorsByMessageId?: ReadonlyMap<string, UserMessageAuthor>;
+  workspaceFilesByMessageId?: ReadonlyMap<string, readonly WorkspaceFileReference[]>;
   /** Initiating caller context for target open and turn-1 hooks. */
   caller?: DaemonCaller;
   messageId: string;
@@ -67,6 +72,9 @@ export async function startProviderSwitchTurn(
           admit: turn.admit,
           caller: turn.caller,
           ...(turn.authorsByMessageId?.size ? { authorsByMessageId: turn.authorsByMessageId } : {}),
+          ...(turn.workspaceFilesByMessageId?.size
+            ? { workspaceFilesByMessageId: turn.workspaceFilesByMessageId }
+            : {}),
           runOptions: {
             clientMessageId: messageId,
             ...(turn.uploadedImages?.length ? { uploadedImages: turn.uploadedImages } : {}),
@@ -92,6 +100,7 @@ type QueuedSwitchDispatch = Pick<
   | "prompt"
   | "uploadedImages"
   | "authorsByMessageId"
+  | "workspaceFilesByMessageId"
   | "caller"
   | "activeTurnBehavior"
   | "clearPendingPermissions"
@@ -123,6 +132,7 @@ export async function runQueuedProviderSwitch(
       prompt: queued.prompt,
       uploadedImages: queued.uploadedImages,
       authorsByMessageId: queued.authorsByMessageId,
+      workspaceFilesByMessageId: queued.workspaceFilesByMessageId,
       caller: queued.caller,
       messageId,
       interruptRunning: !queued.idleOnly,

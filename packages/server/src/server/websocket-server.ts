@@ -1257,6 +1257,9 @@ export class VoiceAssistantWebSocketServer {
             ...(request.authorsByMessageId.size > 0
               ? { authorsByMessageId: request.authorsByMessageId }
               : {}),
+            ...(request.workspaceFilesByMessageId.size > 0
+              ? { workspaceFilesByMessageId: request.workspaceFilesByMessageId }
+              : {}),
             caller: request.caller,
           },
           onAccepted,
@@ -1292,6 +1295,9 @@ export class VoiceAssistantWebSocketServer {
             : {}),
           ...(batch.authorsByMessageId.size > 0
             ? { authorsByMessageId: batch.authorsByMessageId }
+            : {}),
+          ...(batch.workspaceFilesByMessageId.size > 0
+            ? { workspaceFilesByMessageId: batch.workspaceFilesByMessageId }
             : {}),
           caller: batch.caller,
           activeTurnBehavior: batch.activeTurnBehavior,
