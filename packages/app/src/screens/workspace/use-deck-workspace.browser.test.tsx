@@ -28,7 +28,7 @@ import { CompactModelSheet } from "@/composer/agent-controls/model-sheet";
 import type { AgentSheetControls } from "@/composer/agent-controls/sheet-home";
 import { ToastApiProvider } from "@/contexts/toast-api-context";
 import { CoreRegistriesProvider } from "@/core-actions/testing";
-import { createCoreRegistries } from "@/core-actions/internal/provider";
+import { createCoreRegistries } from "@/core-actions";
 import { useAgentAttentionClear } from "@/hooks/use-agent-attention-clear";
 import { useContainerWidthBelow } from "@/hooks/use-container-width";
 import { useGlobalWorkspaceArchiveAction } from "@/hooks/use-global-workspace-archive-action";
