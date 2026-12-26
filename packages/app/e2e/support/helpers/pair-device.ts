@@ -553,9 +553,22 @@ export function observePairingOfferRequests(page: Page, daemon: OutdatedDaemon):
   return () => expect(sent()).toBe(0);
 }
 
-export async function openPairOrInviteSheet(page: Page): Promise<void> {
-  await page.getByRole("button", { name: "Pair or invite", exact: true }).click();
+export async function openConnectAnotherDevice(page: Page): Promise<void> {
+  await page.getByTestId("devices-connect-another-device").click();
+  await expect(page.getByRole("button", { name: "Done", exact: true })).toBeVisible();
+}
+
+export async function openInviteSomeone(page: Page): Promise<void> {
+  await page.getByTestId("devices-invite-someone").click();
   await expect(page.getByRole("button", { name: "Cancel", exact: true })).toBeVisible();
+}
+
+export async function expectInviteSomeoneHidden(page: Page): Promise<void> {
+  await expect(page.getByTestId("devices-invite-someone")).toHaveCount(0);
+}
+
+export async function expectInviteSomeoneVisible(page: Page): Promise<void> {
+  await expect(page.getByTestId("devices-invite-someone")).toBeVisible();
 }
 
 export async function selectDevicesHost(page: Page, serverId: string): Promise<void> {
@@ -569,14 +582,13 @@ export async function expectRelayOffInPairOrInvite(page: Page): Promise<void> {
     "Relay is off on this host",
   );
   await expect(page.getByRole("button", { name: "Enable relay", exact: true })).toBeVisible();
-  await expect(page.getByRole("button", { name: "Create invite", exact: true })).toBeDisabled();
   await expect(page.getByRole("img", { name: "Pairing QR code" })).toHaveCount(0);
 }
 
 export async function enableRelayInPairOrInvite(page: Page): Promise<void> {
   await page.getByRole("button", { name: "Enable relay", exact: true }).click();
   await expect(page.getByTestId("pair-or-invite-relay-off")).toHaveCount(0);
-  await expect(page.getByRole("button", { name: "Create invite", exact: true })).toBeEnabled();
+  await expect(page.getByRole("img", { name: "Pairing QR code" })).toBeVisible();
 }
 
 /** Counts the daemon-config writes the app sends to the host, so a retry is seen on the wire. */
@@ -627,25 +639,46 @@ export async function expectPairingOffer(page: Page, host: { serverId: string })
   await expect(page.getByRole("button", { name: "Copy", exact: true })).toBeVisible();
 }
 
-export async function chooseSomeoneElseAsCollaborator(page: Page, name: string): Promise<void> {
-  await page.getByRole("button", { name: "Someone else", exact: true }).click();
+export async function fillInviteSomeone(
+  page: Page,
+  name: string,
+  role: "collaborator" | "owner" = "collaborator",
+): Promise<void> {
   await page.getByRole("textbox", { name: "Name", exact: true }).fill(name);
-  await page.getByRole("button", { name: "Collaborator", exact: true }).click();
+  await page
+    .getByRole("radio", { name: role === "owner" ? "Owner" : "Collaborator", exact: true })
+    .click();
 }
 
-function openRouteWarning(page: Page) {
-  return page.getByTestId("pair-or-invite-open-route");
+export async function expectCollaboratorRoleDetails(page: Page): Promise<void> {
+  const roleCard = page.getByTestId("pair-or-invite-role");
+  const capabilities = page.getByTestId("pair-or-invite-role-capabilities");
+  await expect(
+    roleCard.getByText("Works in every project on this host", { exact: true }),
+  ).toBeVisible();
+  await expect(
+    capabilities.getByText("What the app lets a Collaborator do", { exact: true }),
+  ).toBeVisible();
+  await expect(
+    capabilities.getByText(
+      "Agents and terminals run as the host's own user, not as the Collaborator. They can use that user's files and commands, including ones that change host settings and who has access.",
+      { exact: true },
+    ),
+  ).toBeVisible();
 }
 
-/** Access control is off on the host, so the address being shared admits anyone as an owner. */
-export async function expectOpenRouteWarning(page: Page): Promise<void> {
-  await expect(openRouteWarning(page)).toContainText(
-    "Access control is off. Anyone with this address",
-  );
-}
-
-export async function expectNoOpenRouteWarning(page: Page): Promise<void> {
-  await expect(openRouteWarning(page)).toHaveCount(0);
+export async function expectOwnerRoleDetails(page: Page): Promise<void> {
+  const roleCard = page.getByTestId("pair-or-invite-role");
+  const capabilities = page.getByTestId("pair-or-invite-role-capabilities");
+  await expect(
+    roleCard.getByText("Works in every project and manages this host", { exact: true }),
+  ).toBeVisible();
+  await expect(
+    capabilities.getByText("What the app lets an Owner do", { exact: true }),
+  ).toBeVisible();
+  await expect(
+    capabilities.getByText("Remove this host's first Owner", { exact: true }),
+  ).toBeVisible();
 }
 
 /** The form is filled in and can be sent: nothing put it back into loading. */

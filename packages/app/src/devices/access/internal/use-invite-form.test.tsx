@@ -13,12 +13,16 @@ import { accessStatusQueryKey } from "@/data/access-status";
 import { queryClient } from "@/data/query-client";
 import { releasable } from "@/test/releasable";
 import { connectReconnectingHost } from "@/test/reconnecting-host";
+import type { InviteFlow } from "./invite-form-model";
 import { useInviteForm } from "./use-invite-form";
 
 type DaemonStatus = Awaited<ReturnType<DaemonClient["getDaemonStatus"]>>;
 type AccessStatus = Awaited<ReturnType<DaemonClient["getAccessStatus"]>>;
 type PairingOffer = Awaited<ReturnType<DaemonClient["getDaemonPairingOffer"]>>;
 type Invitation = Awaited<ReturnType<DaemonClient["createAccessInvitation"]>>;
+
+const CONNECT_SELF: InviteFlow = { kind: "connect_device", targetAccount: null };
+const INVITE_SOMEONE: InviteFlow = { kind: "invite_someone" };
 
 /** An account directory that never answers: these tests only need the form to follow one. */
 const silentDirectory: DaemonClient["observeAccessAccounts"] = () => ({
@@ -49,6 +53,7 @@ function pairingUrlOn(relayEndpoint: string): string {
 
 /** The invite form open on a host this test can take away and bring back. */
 async function openFormOnHost(input: {
+  flow?: InviteFlow;
   features?: ServerInfoStatusPayload["features"];
   answers: Partial<DaemonClient>;
 }) {
@@ -73,8 +78,13 @@ async function openFormOnHost(input: {
       ...input.answers,
     },
   });
-  const { result } = connection.render(() => useInviteForm("invite-form", null));
-  await waitFor(() => expect(result.current.state.canSubmit).toBe(true));
+  const flow = input.flow ?? INVITE_SOMEONE;
+  const { result } = connection.render(() => useInviteForm("invite-form", flow));
+  if (flow.kind === "invite_someone") {
+    await waitFor(() => expect(result.current.state.canSubmit).toBe(true));
+  } else {
+    await waitFor(() => expect(result.current.state.step).toBe("share"));
+  }
   return { connection, result, createAccessInvitation };
 }
 
@@ -89,6 +99,7 @@ describe("useInviteForm", () => {
         },
       },
     });
+    act(() => result.current.model.setName("Alex"));
 
     await connection.disconnect();
     expect(result.current.state.connections).toEqual(["direct"]);
@@ -111,9 +122,10 @@ describe("useInviteForm", () => {
     });
   });
 
-  it("invites the account signed in after a reconnect, not the earlier one", async () => {
+  it("invites the account signed in after a reconnect when creating a new Connect another device invite", async () => {
     const host = { accountId: "account-a", answering: Promise.resolve() };
     const { connection, result, createAccessInvitation } = await openFormOnHost({
+      flow: CONNECT_SELF,
       answers: {
         getDaemonStatus: async () =>
           ({ requestId: "status", listen: "192.168.1.4:6767" }) as DaemonStatus,
@@ -123,21 +135,23 @@ describe("useInviteForm", () => {
         },
       },
     });
+    expect(createAccessInvitation).toHaveBeenCalledTimes(1);
+    expect(createAccessInvitation).toHaveBeenLastCalledWith(
+      expect.objectContaining({ targetAccountId: "account-a" }),
+    );
 
     await connection.disconnect();
     host.accountId = "account-b";
     const access = heldReply();
     host.answering = access.answering;
     await connection.reconnect();
-    // Everything but the held access status has answered.
     await waitFor(() => expect(queryClient.isFetching()).toBe(1));
-    await act(() => result.current.model.submit());
-    expect(createAccessInvitation).not.toHaveBeenCalled();
+    act(() => result.current.model.startOver());
+    expect(createAccessInvitation).toHaveBeenCalledTimes(1);
 
     access.answer();
-    await waitFor(() => expect(result.current.state.canSubmit).toBe(true));
-    await act(() => result.current.model.submit());
-    expect(createAccessInvitation).toHaveBeenCalledWith(
+    await waitFor(() => expect(createAccessInvitation).toHaveBeenCalledTimes(2));
+    expect(createAccessInvitation).toHaveBeenLastCalledWith(
       expect.objectContaining({ targetAccountId: "account-b" }),
     );
   });
@@ -179,13 +193,13 @@ describe("useInviteForm", () => {
       },
     });
     expect(result.current.state.connection).toBe("relay");
+    act(() => result.current.model.setName("Alex"));
 
     await connection.disconnect();
     host.relayEndpoint = "new.relay.example:443";
     const offer = heldReply();
     host.answering = offer.answering;
     await connection.reconnect();
-    // Everything but the held offer has answered.
     await waitFor(() => expect(queryClient.isFetching()).toBe(1));
     await act(() => result.current.model.submit());
     expect(createAccessInvitation).not.toHaveBeenCalled();
@@ -195,7 +209,7 @@ describe("useInviteForm", () => {
     await act(() => result.current.model.submit());
     const share = result.current.state;
     expect(share.step).toBe("share");
-    const link = share.step === "share" ? share.link : "";
+    const link = share.step === "share" ? (share.link ?? "") : "";
     expect(parseConnectionOfferFromUrl(link)?.relay.endpoint).toBe("new.relay.example:443");
   });
 });

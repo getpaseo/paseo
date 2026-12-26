@@ -3,7 +3,7 @@ import { Text, View } from "react-native";
 import { useTranslation } from "react-i18next";
 import { StyleSheet } from "react-native-unistyles";
 import { EditAccountSheet } from "@/accounts";
-import { SettingsCard, SettingsRow, SettingsSection } from "@/components/settings";
+import { SettingsAddRow, SettingsCard, SettingsRow, SettingsSection } from "@/components/settings";
 import { Alert } from "@/components/ui/alert";
 import {
   ConnectedClientsSection,
@@ -25,7 +25,7 @@ import {
   YourAccountSection,
   type AccountsSectionActions,
 } from "./accounts-sections";
-import type { InviteTargetAccount } from "./invite-form-model";
+import type { InviteFlow, InviteTargetAccount } from "./invite-form-model";
 import { buildDevicesScreenModel, type DevicesScreenModel } from "./model";
 import { PairOrInviteModal } from "./pair-or-invite-modal";
 import { AccessControlSwitchRow, RelayInvitesCallout } from "./access-control-rows";
@@ -309,13 +309,27 @@ export function AccountsDevicesView({
   // time instead of a minute less.
   const nowMs = freshestNowMs(data.nowMs, access.state);
   // Never treat an offline host with no handshake as a legacy host: wait until `serverInfo` arrives.
-  const liveModel = isOnline && serverInfo !== null ? buildModel(data, access, nowMs) : null;
+  // Also wait for the first connected-clients read on accounts hosts so `Devices` above `Ways to
+  // connect` settles in one paint instead of shifting the rows below it.
+  const clientsSettled = !data.daemonAccounts || data.clients.status !== "loading";
+  const liveModel =
+    isOnline && serverInfo !== null && clientsSettled ? buildModel(data, access, nowMs) : null;
   // Keep the last settled screen while the host is away or re-reading after a reconnect so every
   // sheet on this page stays mounted in one structure.
   const model = useRetainedValue(liveModel, liveModel !== null);
 
-  const [inviteFor, setInviteFor] = useState<InviteTargetAccount | null>(null);
-  const handleCloseInvite = useCallback(() => setInviteFor(null), []);
+  const [inviteFlow, setInviteFlow] = useState<InviteFlow | null>(null);
+  const handleCloseInvite = useCallback(() => setInviteFlow(null), []);
+  const handleConnectAnotherDevice = useCallback(
+    () => setInviteFlow({ kind: "connect_device", targetAccount: null }),
+    [],
+  );
+  const handleConnectDeviceForAccount = useCallback(
+    (account: InviteTargetAccount) =>
+      setInviteFlow({ kind: "connect_device", targetAccount: account }),
+    [],
+  );
+  const handleInviteSomeone = useCallback(() => setInviteFlow({ kind: "invite_someone" }), []);
   const { editProfile, editProfileSheet } = useEditProfile({
     serverId,
     model,
@@ -396,6 +410,7 @@ export function AccountsDevicesView({
             actions={signOut.rowActions}
             disabled={controlsDisabled}
             onEditProfile={editProfile}
+            onConnectAnotherDevice={handleConnectAnotherDevice}
           />
         ) : null}
         <SharedAccessSection
@@ -405,13 +420,26 @@ export function AccountsDevicesView({
           nowMs={nowMs}
           actions={signOut.rowActions}
           disabled={controlsDisabled}
-          onAddDeviceForAccount={setInviteFor}
+          canInvitePeople={model.canInvitePeople}
+          onInviteSomeone={handleInviteSomeone}
+          onAddDeviceForAccount={handleConnectDeviceForAccount}
         />
         {model.otherConnections ? (
           <OtherConnectionsSection sessions={model.otherConnections} />
         ) : null}
+        {model.otherConnections ? null : (
+          <ConnectedClientsSection data={data}>
+            {model.yourAccount ? null : (
+              <SettingsAddRow
+                label={t("devices.access.connectAnotherDevice")}
+                onPress={handleConnectAnotherDevice}
+                disabled={controlsDisabled}
+                testID="devices-connect-another-device"
+              />
+            )}
+          </ConnectedClientsSection>
+        )}
         {connectivity}
-        {model.otherConnections ? null : <ConnectedClientsSection data={data} />}
         <HostsSectionIfAny data={data} />
       </>
     );
@@ -423,12 +451,7 @@ export function AccountsDevicesView({
       {accessErrorBanner}
       {body}
       {editProfileSheet}
-      <PairOrInviteModal
-        serverId={serverId}
-        visible={inviteFor !== null}
-        targetAccount={inviteFor}
-        onClose={handleCloseInvite}
-      />
+      <PairOrInviteModal serverId={serverId} flow={inviteFlow} onClose={handleCloseInvite} />
       {accessControl.sheet}
       {signOut.sheet}
     </View>

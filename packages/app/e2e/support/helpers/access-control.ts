@@ -420,6 +420,15 @@ export async function expectNoSharedAccess(page: Page): Promise<void> {
   await expect(sharedAccess(page)).toHaveCount(0);
 }
 
+/** With access control on, an empty Shared access card stays visible with only `Invite someone`. */
+export async function expectNoSharedAccessPeople(page: Page): Promise<void> {
+  const card = sharedAccess(page);
+  await expect(card).toBeVisible();
+  await expect(card.getByTestId(/^devices-account-/)).toHaveCount(0);
+  await expect(card.getByTestId(/^devices-invitation-/)).toHaveCount(0);
+  await expect(card.getByTestId("devices-invite-someone")).toBeVisible();
+}
+
 /** The page lists this person under Shared access. */
 export async function expectPersonListed(page: Page, name: string): Promise<void> {
   await expect(
@@ -545,9 +554,12 @@ export async function expectSheetLostConnection(
 }
 
 export async function openAddDeviceForPerson(page: Page, name: string): Promise<void> {
-  await sharedAccess(page).getByRole("button", { name: "Add device", exact: true }).click();
-  await expect(page.getByTestId("pair-or-invite-sheet")).toContainText(`Add device for ${name}`);
-  await expect(page.getByTestId("pair-or-invite-create")).toBeEnabled();
+  await sharedAccess(page)
+    .getByRole("button", { name: "Connect another device", exact: true })
+    .click();
+  await expect(page.getByTestId("pair-or-invite-sheet")).toContainText(
+    `Connect a device for ${name}`,
+  );
 }
 
 export async function openEditProfile(page: Page): Promise<void> {
@@ -567,7 +579,9 @@ export async function expectEditProfileClosed(page: Page): Promise<void> {
 export async function expectDevicesPageOnline(page: Page): Promise<void> {
   await expect(page.getByTestId("devices-offline-banner")).toHaveCount(0);
   await expect(page.getByTestId("host-connection-error")).toHaveCount(0);
-  await expect(page.getByTestId("devices-pair-button")).toBeEnabled();
+  await expect(
+    page.getByTestId("devices-connect-another-device").or(page.getByTestId("devices-pair-button")),
+  ).toBeEnabled();
   await expect(page.getByTestId("devices-password-row").getByRole("button")).toBeEnabled();
 }
 
@@ -577,7 +591,7 @@ export async function expectDevicesPageStayedMountedOffline(page: Page): Promise
   await expect(page.getByTestId("devices-offline-banner")).toHaveCount(0);
   await expect(page.getByTestId("devices-access-card")).toBeVisible();
   await expect(page.getByTestId("devices-password-row").getByRole("button")).toBeDisabled();
-  await expect(page.getByTestId("devices-pair-button")).toBeDisabled();
+  await expect(page.getByTestId("devices-connect-another-device")).toBeDisabled();
 }
 
 export async function expectDevicesNeverLoadedOffline(page: Page): Promise<void> {

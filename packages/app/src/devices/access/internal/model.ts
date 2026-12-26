@@ -154,6 +154,8 @@ export type DevicesScreenModel =
       sharedAccounts: AccountView[];
       /** Pending invites to anyone but you. */
       sharedInvitations: InvitationView[];
+      /** True only while access control is on. */
+      canInvitePeople: boolean;
       turnOn: AccessControlEffects;
       /** Set while the relay lets in a device that brings nothing. */
       requireRelayInvites: AccessControlEffects | null;
@@ -168,6 +170,8 @@ export type DevicesScreenModel =
       yourAccount: YourAccountView;
       sharedAccounts: AccountView[];
       sharedInvitations: InvitationView[];
+      /** True only while access control is on. */
+      canInvitePeople: boolean;
       /** Live sessions no account card stands for: local, hub, password, legacy and service. */
       otherConnections: DaemonSessionSummary[];
     };
@@ -219,21 +223,19 @@ export function buildDevicesScreenModel(input: DevicesScreenInput): DevicesScree
     accounts: cards,
     connections: input.connections,
   };
+  const hasAnySavedDevice = cards.some((card) => card.devices.length > 0);
   if (policy.mode === "open") {
     return {
       mode: "owner_open",
       hostAccess,
-      otherConnections: cards.some((card) => card.devices.length > 0)
-        ? buildOtherConnections(context, cards)
-        : null,
+      otherConnections: hasAnySavedDevice ? buildOtherConnections(context, cards) : null,
       yourAccount:
-        policy.relayRequiresAuth ||
-        yourAccount.devices.length > 0 ||
-        yourAccount.pendingInvitations.length > 0
+        policy.relayRequiresAuth || hasAnySavedDevice || yourAccount.pendingInvitations.length > 0
           ? yourAccount
           : null,
       sharedAccounts,
       sharedInvitations: invitations.shared,
+      canInvitePeople: hostAccess.accessControl.on,
       turnOn: describeAccessControlChange("turn_on", accessControlHost),
       requireRelayInvites: isRelayOpen(accessControlHost)
         ? describeAccessControlChange("require_relay_invites", accessControlHost)
@@ -250,6 +252,7 @@ export function buildDevicesScreenModel(input: DevicesScreenInput): DevicesScree
     yourAccount,
     sharedAccounts,
     sharedInvitations: invitations.shared,
+    canInvitePeople: hostAccess.accessControl.on,
     otherConnections: buildOtherConnections(context, cards),
   };
 }

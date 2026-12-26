@@ -124,3 +124,44 @@ test("removes a host that never connected and became unreachable during sign-in"
     await daemon.close();
   }
 });
+
+test("a removed person on a password host redeems a fresh invite right from the password prompt", async ({
+  page,
+}) => {
+  const password = "host-secret-password";
+  const daemon = await startIsolatedHostDaemon("refusal-password-paste-invite", {
+    environment: { PASEO_PASSWORD: password },
+  });
+  try {
+    const owner = await connectHostOwner(daemon);
+    try {
+      await gotoAppShell(page);
+      await openSettings(page);
+      await joinHostWithInviteLink(page, await owner.inviteMember("Teammate"));
+      await openHostDevices(page, daemon);
+      await expectSignedInAs(page, "Teammate");
+
+      await owner.revokeMember("Teammate");
+      await expectRefusedAs(page, "Password required");
+
+      const freshInvite = await owner.inviteMember("Returning teammate");
+      const pasteButton = page.getByTestId("host-refusal-sheet-secondary-pair_link");
+      await expect(pasteButton).toBeVisible();
+      await expect(pasteButton).toHaveText("Paste invite link");
+      await pasteButton.click();
+
+      await expect(page.getByTestId("pair-link-modal")).toBeVisible();
+      await page.getByTestId("pair-link-input").fill(freshInvite);
+      await page.getByTestId("pair-link-submit").click();
+      await expect(page.getByTestId("pair-link-modal")).toHaveCount(0, { timeout: 30_000 });
+
+      await openHostDevices(page, daemon);
+      await expectSignedInAs(page, "Returning teammate");
+      await expectNoHostRefusalSheet(page);
+    } finally {
+      await owner.close();
+    }
+  } finally {
+    await daemon.close();
+  }
+});
