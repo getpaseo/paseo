@@ -48,6 +48,7 @@ import type {
 import type { ComponentType } from "react";
 import { parsePluginIcon, parseSerializablePluginIcon } from "./icons";
 import { parsePluginThemeContribution } from "./themes/palette";
+import { parsePluginMarkdownMatcher } from "./markdown-matchers/contribution";
 import { evaluatePluginSource } from "./uncaught-errors";
 import { createPluginShortcutRuntime, requireBareId } from "./shortcuts";
 import { parseChordString } from "@/keyboard/shortcut-string";
@@ -129,6 +130,22 @@ function isComponentType(value: unknown): boolean {
     typeof value === "function" ||
     (typeof value === "object" && value !== null && "$$typeof" in value)
   );
+}
+
+function isFenceLanguageName(name: unknown): name is string {
+  return typeof name === "string" && name.trim() !== "";
+}
+
+/** A copy of a code block renderer's fence languages. The fence registry decides what they match. */
+function requireFenceLanguages(rendererId: string, languages: unknown): string[] {
+  // `Array.from` also visits the holes of a sparse array.
+  const names: unknown[] = Array.isArray(languages) ? Array.from(languages) : [];
+  if (names.length === 0 || !names.every(isFenceLanguageName)) {
+    throw new Error(
+      `Code block renderer ${rendererId} needs languages: a non-empty array of fence language names`,
+    );
+  }
+  return names;
 }
 
 function normalizePluginText(text: import("@getpaseo/plugin/client").PluginText) {
@@ -229,6 +246,7 @@ export function runPluginClientBundle(
   const chatFooterItemIds = new Set<string>();
   const timelineTransformerIds = new Set<string>();
   const timelineRendererIds = new Set<string>();
+  const markdownMatcherIds = new Set<string>();
   const removals = new Set<PluginCleanup>();
   let setupComplete = false;
   let stopped = false;
@@ -306,7 +324,7 @@ export function runPluginClientBundle(
   const notifyChange = () => {
     if (setupComplete) onChange();
   };
-  function register<T>(items: T[], item: T, release: () => void): PluginCleanup {
+  function register<T>(items: T[], item: T, release?: () => void): PluginCleanup {
     items.push(item);
     notifyChange();
     let active = true;
@@ -315,7 +333,7 @@ export function runPluginClientBundle(
       active = false;
       const index = items.indexOf(item);
       if (index !== -1) items.splice(index, 1);
-      release();
+      release?.();
       removals.delete(remove);
       notifyChange();
     };
@@ -883,6 +901,20 @@ export function runPluginClientBundle(
         () => attachmentSourceIds.delete(normalizedId),
       );
     },
+    addMarkdownMatcher(contribution) {
+      if (typeof contribution !== "object" || contribution === null) {
+        throw new Error("addMarkdownMatcher takes { id, pattern, onPress }");
+      }
+      const normalizedId = requireId(contribution.id, "Markdown matcher id");
+      if (markdownMatcherIds.has(normalizedId)) {
+        throw new Error(`Duplicate Markdown matcher: ${normalizedId}`);
+      }
+      const matcher = parsePluginMarkdownMatcher(normalizedId, contribution);
+      markdownMatcherIds.add(normalizedId);
+      return register(collector.markdownMatchers, matcher, () =>
+        markdownMatcherIds.delete(normalizedId),
+      );
+    },
     addTheme(contribution: PluginThemeContribution) {
       const normalizedId = requireId(contribution.id, "theme id");
       if (themeIds.has(normalizedId)) throw new Error(`Duplicate theme: ${normalizedId}`);
@@ -908,6 +940,19 @@ export function runPluginClientBundle(
         { id: normalizedId, Component: contribution.Component },
         () => chatFooterItemIds.delete(normalizedId),
       );
+    },
+    addCodeBlockRenderer(contribution) {
+      const normalizedId = requireId(contribution.id, "code block renderer id");
+      if (collector.codeBlockRenderers.some((renderer) => renderer.id === normalizedId))
+        throw new Error(`Duplicate code block renderer: ${normalizedId}`);
+      const languages = requireFenceLanguages(normalizedId, contribution.languages);
+      if (typeof contribution.render !== "function")
+        throw new Error(`Code block renderer ${normalizedId} has no render function`);
+      return register(collector.codeBlockRenderers, {
+        id: normalizedId,
+        languages,
+        render: contribution.render,
+      });
     },
     addTimelineTransformer(contribution: PluginTimelineTransformerContribution) {
       const normalizedId = requireId(contribution.id, "timeline transformer id");
@@ -1065,6 +1110,7 @@ export function runPluginClientBundle(
     themes: collector.themes,
     chatFooterItems: collector.chatFooterItems,
     codeBlockRenderers: collector.codeBlockRenderers,
+    markdownMatchers: collector.markdownMatchers,
     timelineTransformers: collector.timelineTransformers,
     timelineRenderers: collector.timelineRenderers,
     notificationOpenHandlers: collector.notificationOpenHandlers,

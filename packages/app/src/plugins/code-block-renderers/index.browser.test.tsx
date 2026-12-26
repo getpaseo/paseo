@@ -6,7 +6,13 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { I18nextProvider } from "react-i18next";
 import { preloadMarkdownParser } from "react-native-enriched-markdown";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { usePaseo } from "@getpaseo/plugin/client";
+import type { PluginCleanup } from "@getpaseo/plugin";
+import {
+  usePaseo,
+  type PluginClientContext,
+  type PluginCodeBlockRendererContribution,
+  type PluginCodeBlockRenderInput,
+} from "@getpaseo/plugin/client";
 import { AgentStreamView } from "@/agent-stream/view";
 import { createElementClipboardContent } from "@/assistant-selection-copy/content.web";
 import { CodeFenceRegistryContext, type CodeFenceRegistry } from "@/components/markdown/fence";
@@ -32,12 +38,8 @@ import { pluginExecutionApprovals } from "../execution-approval";
 import { Markdown } from "../react-native/markdown";
 import { PluginInstallationProvider } from "../installation-provider";
 import { pluginRegistry } from "../registry";
-import type {
-  InstalledPlugin,
-  PluginCodeBlockRendererContribution,
-  PluginCodeBlockRenderInput,
-} from "../types";
-import { PluginCodeBlockSurface, usePluginCodeBlockSurfaceBridge } from "./index";
+import type { InstalledPlugin } from "../types";
+import { PluginMarkdownSurface, usePluginMarkdownSurfaceBridge } from "../markdown-surface";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -49,6 +51,8 @@ let container: HTMLDivElement;
 
 beforeEach(async () => {
   vi.stubGlobal("React", React);
+  fixtures = {};
+  vi.stubGlobal("__codeBlockFixtures", fixtures);
   vi.spyOn(console, "warn").mockImplementation(() => undefined);
   await i18n.changeLanguage("en");
   await preloadMarkdownParser();
@@ -81,21 +85,39 @@ function plugin(
   return { id, serverId, renderers };
 }
 
-/** Registers nothing, as code block renderers have no public registration yet. */
-const EMPTY_BUNDLE = `(function() {
-  return { default: function() { return function() {}; } };
-})`;
+/** What a test hands its plugin's entry point, and what that entry point hands back. */
+interface Fixture {
+  renderers: PluginCodeBlockRendererContribution[];
+  client?: PluginClientContext;
+  removals?: PluginCleanup[];
+}
 
-/**
- * Publishes each named host's catalog through the app's registry, and puts the renderers on its
- * installations.
- */
+let fixtures: Record<string, Fixture>;
+let revision = 0;
+
+/** A client bundle that registers its fixture's renderers. A new revision makes it a reload. */
+function clientBundle(key: string): string {
+  return `(function() {
+  // revision ${++revision}
+  return { default: function(client) {
+    var fixture = globalThis.__codeBlockFixtures[${JSON.stringify(key)}];
+    fixture.client = client;
+    fixture.removals = fixture.renderers.map(function(entry) {
+      return client.addCodeBlockRenderer(entry);
+    });
+    return function() {};
+  } };
+})`;
+}
+
+/** Publishes each named host's catalog through the app's registry, which evaluates the bundles. */
 function install(...specs: PluginSpec[]): void {
   act(() => {
     for (const serverId of new Set(specs.map((spec) => spec.serverId))) {
       const ofHost = specs.filter((spec) => spec.serverId === serverId);
-      for (const { id } of ofHost) {
+      for (const { id, renderers } of ofHost) {
         pluginExecutionApprovals.setDecision(serverId, id, "approved");
+        fixtures[`${serverId}/${id}`] = { renderers };
       }
       pluginRegistry.installCatalog(
         serverId,
@@ -103,15 +125,11 @@ function install(...specs: PluginSpec[]): void {
           catalogFixture({
             id,
             requirements: { paseo: ">=0.8.0" },
-            clientBundle: EMPTY_BUNDLE,
+            clientBundle: clientBundle(`${serverId}/${id}`),
           }),
         ),
         { audio: { play: async () => 0 } },
       );
-      for (const { id, renderers } of ofHost) {
-        const { codeBlockRenderers } = installation(id, serverId);
-        codeBlockRenderers.splice(0, codeBlockRenderers.length, ...renderers);
-      }
     }
   });
 }
@@ -172,9 +190,9 @@ function contexts(inputs: PluginCodeBlockRenderInput[]) {
 
 function renderOnHost(text: string, options: { streaming?: boolean } = {}): void {
   render(
-    <PluginCodeBlockSurface serverId="host-a">
+    <PluginMarkdownSurface serverId="host-a">
       <MarkdownRenderer text={text} streaming={options.streaming} />
-    </PluginCodeBlockSurface>,
+    </PluginMarkdownSurface>,
   );
 }
 
@@ -242,9 +260,9 @@ describe("plugin code block renderers", () => {
       return null;
     }
     render(
-      <PluginCodeBlockSurface serverId="host-a">
+      <PluginMarkdownSurface serverId="host-a">
         <Probe />
-      </PluginCodeBlockSurface>,
+      </PluginMarkdownSurface>,
     );
     const chart = { language: "chart", phase: "complete" } as const;
 
@@ -304,6 +322,61 @@ describe("plugin code block renderers", () => {
     expect(drawnBy()).toEqual(["late"]);
   });
 
+  it("matches a renderer's languages without regard to case or surrounding spaces", () => {
+    install(plugin("alpha", [renderer("alpha", { languages: [" CHART "] })]));
+
+    renderOnHost(fence("a,b", "Chart"));
+
+    expect(drawnBy()).toEqual(["alpha"]);
+  });
+
+  it("keeps the code block while its fence streams and draws it once the fence closes", () => {
+    install(
+      plugin("alpha", [
+        {
+          id: "chart",
+          languages: ["chart"],
+          render: ({ code, phase }) =>
+            phase === "streaming" ? null : <output data-renderer="chart">{code}</output>,
+        },
+      ]),
+    );
+
+    renderOnHost("```chart\na,b", { streaming: true });
+    expect(drawnBy()).toEqual([]);
+    expect(container.textContent).toContain("a,b");
+
+    // Closed, though the reply is still being written.
+    renderOnHost(`${fence("a,b")}\n\nAnd`, { streaming: true });
+    expect(drawnBy()).toEqual(["chart"]);
+  });
+
+  it("takes a removed renderer off the Markdown on screen and draws one added later", () => {
+    install(plugin("alpha", [renderer("alpha")]));
+    renderOnHost(fence("a,b"));
+    const { client, removals } = fixtures["host-a/alpha"];
+
+    act(() => void removals![0]());
+    expect(drawnBy()).toEqual([]);
+    expect(container.textContent).toContain("a,b");
+
+    act(() => void client!.addCodeBlockRenderer(renderer("again")));
+    expect(drawnBy()).toEqual(["again"]);
+  });
+
+  it("draws with the new code of a reloaded plugin", () => {
+    install(plugin("alpha", [renderer("alpha")]));
+    renderOnHost(fence("a,b"));
+
+    install(
+      plugin("alpha", [
+        { id: "alpha", languages: ["chart"], render: () => <output data-renderer="reloaded" /> },
+      ]),
+    );
+
+    expect(drawnBy()).toEqual(["reloaded"]);
+  });
+
   it("keeps its registry while unrelated state changes", () => {
     install(plugin("alpha", [renderer("alpha")]));
     const registries = new Set<CodeFenceRegistry>();
@@ -316,7 +389,7 @@ describe("plugin code block renderers", () => {
     function Surface() {
       const [, setTick] = useState(0);
       rerender = () => setTick((tick) => tick + 1);
-      return <PluginCodeBlockSurface serverId="host-a">{probe}</PluginCodeBlockSurface>;
+      return <PluginMarkdownSurface serverId="host-a">{probe}</PluginMarkdownSurface>;
     }
     render(<Surface />);
 
@@ -334,15 +407,15 @@ describe("plugin code block surface context", () => {
 
     render(
       <>
-        <PluginCodeBlockSurface serverId="host-a" workspaceId="workspace-1" agentId="agent-1">
+        <PluginMarkdownSurface serverId="host-a" workspaceId="workspace-1" agentId="agent-1">
           <MarkdownRenderer text={fence("agent")} />
-        </PluginCodeBlockSurface>
-        <PluginCodeBlockSurface serverId="host-a" workspaceId="workspace-1">
+        </PluginMarkdownSurface>
+        <PluginMarkdownSurface serverId="host-a" workspaceId="workspace-1">
           <MarkdownRenderer text={fence("workspace")} />
-        </PluginCodeBlockSurface>
-        <PluginCodeBlockSurface serverId="host-a">
+        </PluginMarkdownSurface>
+        <PluginMarkdownSurface serverId="host-a">
           <MarkdownRenderer text={fence("global")} />
-        </PluginCodeBlockSurface>
+        </PluginMarkdownSurface>
       </>,
     );
 
@@ -363,11 +436,11 @@ describe("plugin code block surface context", () => {
         <PluginInstallationProvider plugin={alpha}>
           <Markdown>{fence("screen")}</Markdown>
         </PluginInstallationProvider>
-        <PluginCodeBlockSurface serverId="host-a" workspaceId="workspace-1">
+        <PluginMarkdownSurface serverId="host-a" workspaceId="workspace-1">
           <PluginInstallationProvider plugin={alpha}>
             <Markdown>{fence("panel")}</Markdown>
           </PluginInstallationProvider>
-        </PluginCodeBlockSurface>
+        </PluginMarkdownSurface>
       </>,
     );
 
@@ -576,13 +649,13 @@ describe("plugin code block surfaces", () => {
     installRecorder(inputs);
     let bridge: ((children: ReactNode) => ReactNode) | undefined;
     function Capture() {
-      bridge = usePluginCodeBlockSurfaceBridge();
+      bridge = usePluginMarkdownSurfaceBridge();
       return null;
     }
     render(
-      <PluginCodeBlockSurface serverId="host-a" workspaceId="workspace-1" agentId="agent-1">
+      <PluginMarkdownSurface serverId="host-a" workspaceId="workspace-1" agentId="agent-1">
         <Capture />
-      </PluginCodeBlockSurface>,
+      </PluginMarkdownSurface>,
     );
 
     // A native sheet mounts its content outside the tree that opened it.

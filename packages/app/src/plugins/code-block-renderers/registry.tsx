@@ -1,5 +1,9 @@
 import { isValidElement, useCallback, useMemo, type ReactNode } from "react";
-import type { PluginHostProps } from "@getpaseo/plugin/client";
+import type {
+  PluginCodeBlockContext,
+  PluginCodeBlockRendererContribution,
+  PluginHostProps,
+} from "@getpaseo/plugin/client";
 import {
   createSurfaceCodeFenceRegistry,
   FenceDrawing,
@@ -13,11 +17,7 @@ import { useUnchangedValue } from "@/hooks/use-unchanged-value";
 import { PluginInstallationProvider } from "../installation-provider";
 import { usePluginHostProps } from "../item-host";
 import { useInstalledPlugins } from "../registry";
-import type {
-  InstalledPlugin,
-  PluginCodeBlockContext,
-  PluginCodeBlockRendererContribution,
-} from "../types";
+import type { InstalledPlugin } from "../types";
 
 interface Target {
   plugin: InstalledPlugin;

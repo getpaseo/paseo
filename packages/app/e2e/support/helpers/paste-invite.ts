@@ -21,15 +21,36 @@ import {
 export async function openHostDevices(page: Page, host: { serverId: string }): Promise<void> {
   await selectSettingsHost(page, host.serverId);
   await openSettingsHostSection(page, host.serverId, "devices");
-  await expect(page.getByTestId("devices-your-account-card")).toBeVisible();
+  // An owner's page opens on the sign-in status; a collaborator's on their account.
+  await expect(
+    page.getByTestId("sign-in-status").or(page.getByTestId("devices-your-account-card")).first(),
+  ).toBeVisible();
+}
+
+/**
+ * The account card on Devices is for this account. Its row is a button named for the account and
+ * its summary; the role badge is not part of that name, which matters for the account named Owner.
+ */
+async function expectAccountCardFor(page: Page, account: string): Promise<void> {
+  const row = page
+    .getByTestId("devices-your-account-card")
+    .getByRole("button", { name: new RegExp(`^${account}(,|$)`) });
+  await expect(row).toBeVisible();
 }
 
 /** The account card on Devices names who this browser is signed in as. */
 export async function expectSignedInAs(page: Page, account: string): Promise<void> {
-  const card = page.getByTestId("devices-your-account-card");
-  // The name comes first in the row; the owner's role badge repeats the same word.
-  await expect(card.getByText(account, { exact: true }).first()).toBeVisible();
+  await expectAccountCardFor(page, account);
   await expectThisDeviceListedOnce(page);
+}
+
+/**
+ * The browser got in with the host password, so it is a connection and no account saved it as a
+ * device. With access control off, an account with no saved device has no card at all.
+ */
+export async function expectSignedInByPassword(page: Page): Promise<void> {
+  await expect(page.getByText(/^This device · /)).toBeVisible();
+  await expect(page.getByTestId("devices-your-account-card")).toHaveCount(0);
 }
 
 /** The host page names who this browser is signed in as, followed by that account's role. */

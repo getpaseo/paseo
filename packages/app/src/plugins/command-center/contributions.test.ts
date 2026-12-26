@@ -69,6 +69,9 @@ const agent: PluginAgentSnapshot = {
   parentAgentId: null,
   labels: {},
   metadata: {},
+  lastUsage: null,
+  sessionMetrics: [],
+  pendingPermissions: [],
 };
 
 const inspect = defineRpc({

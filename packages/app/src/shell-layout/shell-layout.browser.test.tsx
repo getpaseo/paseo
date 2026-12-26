@@ -1,6 +1,6 @@
 import { APP_SETTINGS_QUERY_KEY, DEFAULT_APP_SETTINGS } from "@/hooks/use-settings/storage";
 import { pluginScreensHostKey, rememberPluginContributionHost } from "@/plugins/contribution-host";
-import { PluginNavigateProvider } from "@/plugins/navigation";
+import { PluginNavigateProvider, type PluginNavigationRoute } from "@/plugins/navigation";
 import { installTestPlugins } from "@/plugins/testing";
 import { buildDeterministicWorkspaceTabId } from "@/workspace-tabs/identity";
 import { PortalProvider } from "@gorhom/portal";
@@ -59,8 +59,8 @@ vi.stubGlobal("React", React);
 vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
 
 const NOOP = () => {};
-const recordedPluginRoutes: string[] = [];
-const RECORD_PLUGIN_ROUTE = (route: string) => {
+const recordedPluginRoutes: PluginNavigationRoute[] = [];
+const RECORD_PLUGIN_ROUTE = (route: PluginNavigationRoute) => {
   recordedPluginRoutes.push(route);
 };
 const FLOATING_SAFE_AREA = { top: 44, right: 0, bottom: 34, left: 0 };
@@ -128,7 +128,7 @@ function SidebarFooterHarness({
 }: {
   queryClient: QueryClient;
   intent?: ShellIntent;
-  onNavigate?: (route: string) => void;
+  onNavigate?: (route: PluginNavigationRoute) => void;
 }) {
   const harnessStyle = useMemo(
     () => ({

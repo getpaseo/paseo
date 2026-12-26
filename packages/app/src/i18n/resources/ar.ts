@@ -2311,9 +2311,13 @@ export const ar: TranslationResources = {
         turnOnSignsIn: "سيسجّل هذا الجهاز الدخول باسم {{name}}.",
         turnOnSignsInAndClosesRelay:
           "سيسجّل هذا الجهاز الدخول باسم {{name}}. إذا أوقفت التحكم في الوصول لاحقًا، فستظل اتصالات الترحيل تتطلب دعوة.",
+        turnOnSignsInAndClosesRelayBehindPassword:
+          "سيسجّل هذا الجهاز الدخول باسم {{name}}. إذا أوقفت التحكم في الوصول وأزلت كلمة مرور المضيف لاحقًا، فستظل اتصالات الترحيل تتطلب دعوة.",
         turnOnStaysSignedIn: "ستبقى مسجّل الدخول.",
         turnOnStaysSignedInAndClosesRelay:
           "ستبقى مسجّل الدخول. إذا أوقفت التحكم في الوصول لاحقًا، فستظل اتصالات الترحيل تتطلب دعوة.",
+        turnOnStaysSignedInAndClosesRelayBehindPassword:
+          "ستبقى مسجّل الدخول. إذا أوقفت التحكم في الوصول وأزلت كلمة مرور المضيف لاحقًا، فستظل اتصالات الترحيل تتطلب دعوة.",
         turnOff: "يبقى الجميع مسجّلي الدخول.",
         relaySignsIn: "لا يمكن التراجع عن هذا. سيسجّل هذا الجهاز الدخول باسم {{name}}.",
         relayStaysSignedIn: "لا يمكن التراجع عن هذا. ستبقى مسجّل الدخول.",
@@ -2344,10 +2348,13 @@ export const ar: TranslationResources = {
         change: "سيتم تسجيل خروج كل من يستخدم كلمة المرور الحالية. ستبقى مسجّل الدخول.",
         changeKeepsSignedInDevices:
           "تظل الأجهزة التي لديها وصول خاص بها متصلة. سيتم قطع الاتصالات البعيدة الأخرى فورًا وستحتاج إلى كلمة المرور الجديدة أو دعوة. سيبقى هذا الجهاز متصلًا.",
-        removeSignsIn: "سيسجّل هذا الجهاز الدخول باسم {{name}}.",
         removeSignsOut: "سيتم تسجيل خروج كل من يستخدم كلمة المرور. ستبقى مسجّل الدخول.",
         removeSignsOutAndIn:
           "سيتم تسجيل خروج كل من يستخدم كلمة المرور. سيسجّل هذا الجهاز الدخول باسم {{name}}.",
+        removeSignsOutRelay:
+          "سيتم تسجيل خروج كل من يستخدم كلمة المرور عبر الترحيل. ستبقى مسجّل الدخول.",
+        removeSignsOutRelayAndIn:
+          "سيتم تسجيل خروج كل من يستخدم كلمة المرور عبر الترحيل. سيسجّل هذا الجهاز الدخول باسم {{name}}.",
         removeKeepsAccessControl: "يبقى التحكم في الوصول مفعّلًا. ستحتاج الأجهزة الجديدة إلى دعوة.",
         removeKeepsAccessControlAndSignsIn:
           "يبقى التحكم في الوصول مفعّلًا. ستحتاج الأجهزة الجديدة إلى دعوة. سيسجّل هذا الجهاز الدخول باسم {{name}}.",
@@ -4056,8 +4063,24 @@ export const ar: TranslationResources = {
     providers: {
       title: "مقدمي الخدمات",
       addProvider: "إضافة مزود",
+      addKind: {
+        registry: "من السجل",
+        duplicate: "تكرار أحد مزوّديك",
+        duplicateHint: "واجهة سطر الأوامر نفسها باسم وإعدادات خاصة بها، مثلًا لحساب ثانٍ.",
+        customCommand: "أمر مخصص",
+        customCommandHint: "أي وكيل يدعم ACP",
+      },
+      customCommand: {
+        namePlaceholder: "وكيلي",
+        commandHint: "يشغّل وكيلاً يدعم ACP",
+        problems: {
+          unclosedQuote: "أغلق علامة الاقتباس",
+          emptyArgument: "أزل علامتي الاقتباس الفارغتين",
+          homePath: "استخدم المسار الكامل. لا يتم توسيع ~",
+          assignment: "ابدأ بالبرنامج، وليس NAME=value",
+        },
+      },
       list: {
-        add: "مزود",
         updatingTo: "جارٍ التحديث إلى {{version}}...",
       },
       detail: {
@@ -4102,11 +4125,19 @@ export const ar: TranslationResources = {
         base: "المزوّد",
         create: "إنشاء",
         advanced: "خيارات متقدمة",
-        advancedHint: "تُقرأ من config.json",
         launchCommand: "أمر التشغيل",
         defaultValue: "افتراضي",
         environment: "متغيرات البيئة",
-        none: "لا شيء",
+        variables: {
+          add: "إضافة متغير",
+          edit: "تعديل المتغير",
+          value: "القيمة",
+          nameTaken: "يوجد متغير بهذا الاسم بالفعل",
+          nameHasEquals: "لا يمكن أن يحتوي الاسم على =",
+          empty: "فارغ",
+          editItem: "تعديل",
+          removeMessage: "لن تحصل الوكلاء الجدد على هذا المتغير",
+        },
         needsField: "يحتاج إلى {{field}}",
         removeMessageWithoutFolder:
           "سيؤدي هذا إلى حذف المزود ومفاتيحه المحفوظة. لا يمكن التراجع عن ذلك.",
@@ -4285,6 +4316,9 @@ export const ar: TranslationResources = {
       },
       dangerZone: "منطقة الخطر",
       removeHint: "يزيل هذا المشروع من Paseo دون حذف الملفات على القرص",
+      discardTitle: "تجاهل التغييرات؟",
+      discardMessage: "لديك تغييرات غير محفوظة في هذا المشروع.",
+      discardConfirm: "تجاهل",
     },
   },
   externalProtocolPrompt: {

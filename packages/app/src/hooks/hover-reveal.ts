@@ -17,3 +17,18 @@ export function resolveRevealsWithoutHover(
 export function useRevealsWithoutHover(): boolean {
   return resolveRevealsWithoutHover(usePointerCapabilities(), useIsCompactFormFactor());
 }
+
+/**
+ * Whether a list row's own controls stay drawn without a hover. A touch screen counts even with a
+ * mouse attached: a finger cannot point at the row first.
+ */
+export function resolveShowsRowControlsWithoutHover(
+  pointer: PointerCapabilities,
+  isCompact: boolean,
+): boolean {
+  return pointer.touchScreen || resolveRevealsWithoutHover(pointer, isCompact);
+}
+
+export function useShowsRowControlsWithoutHover(): boolean {
+  return resolveShowsRowControlsWithoutHover(usePointerCapabilities(), useIsCompactFormFactor());
+}

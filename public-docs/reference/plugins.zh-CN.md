@@ -19,6 +19,7 @@ nav: 插件 API
 - 工作区标题栏中的[按钮](#header-buttons)，以及新建工作区界面上的[字段](#new-workspace-items)；
 - [设置界面](#settings-screens)，以及 **设置 → 外观** 中的浅色和深色主题；
 - 经过转换的、以及由 daemon 推送的 Agent 时间线行，以及随对话滚动的[聊天底部栏项](#chat-footer-items)；
+- 用于 Markdown 围栏代码块的[代码块渲染器](#code-block-renderers)；
 - 面向活跃客户端或移动推送的[通知](#notifications)以及自定义点击处理函数；
 - 在 daemon 旁运行、经过 schema 校验的 RPC 处理函数和事件流；
 - 修改或观察工作区、worktree 和 Agent 操作的[钩子](#hooks)；
@@ -2375,9 +2376,34 @@ import { Markdown } from "@getpaseo/plugin/client/ui";
 <Markdown>{"## Review\n\nThe checks **passed**."}</Markdown>;
 ```
 
-`children` 是唯一的属性，必须为字符串。更新它会立即渲染新内容；空字符串不渲染任何内容。
+| 属性        | 类型                     | 含义                                                     |
+| ----------- | ------------------------ | -------------------------------------------------------- |
+| `children`  | `string`                 | Markdown 内容。更新它会渲染新内容；`""` 不渲染任何内容。 |
+| `workspace` | `WorkspaceRef \| string` | 可选。内容所属的工作区。                                 |
+
 宿主提供主题、文本选择、代码块、表格、图表和链接处理。
-当所在界面提供工作区上下文时，工作区文件链接和图片会使用该上下文。
+当所在界面提供工作区上下文时，工作区文件链接和图片会使用该上下文。主机的
+[Markdown 匹配器](#markdown-matchers)也作用于它。
+
+相对文件链接、相对图片以及 `#12` 这类代码托管引用需要依据某个工作区解析。在工作区内部（例如工作区面板中），
+`Markdown` 使用当前工作区。在插件屏幕、设置屏幕或侧边栏项目中，或者需要使用另一个工作区时，请传入
+`workspace`。字符串表示插件所在宿主上的工作区 ID；`WorkspaceRef` 可以指向另一个宿主。
+
+```tsx
+import { Markdown } from "@getpaseo/plugin/client/ui";
+
+export function Summary({ workspaceId }: { workspaceId: string }) {
+  return (
+    <Markdown workspace={workspaceId}>
+      {"Fixes #12 in [the parser](src/parser.ts:42).\n\n![Timings](docs/timings.png)"}
+    </Markdown>
+  );
+}
+```
+
+传入 `workspace` 后，点击文件链接会在该工作区中打开文件，并关闭 Markdown 所在的弹出框、弹窗或紧凑布局下的
+侧边栏。宿主上不存在的工作区不会解析任何内容。`workspace` 需要高于 0.22.4 的 Paseo 应用；旧版应用会忽略它，
+如果插件依赖这些链接，请设置 [`requirements.app`](#requirements)。
 
 组件不添加页面内边距或滚动容器。需要时请在外层使用布局或滚动视图。
 内容获取以及加载和错误状态由插件负责。
@@ -2670,6 +2696,7 @@ client.addWorkspacePanel({ id: "review", title: "Review", icon: { svg: reviewIco
 | ------------------------- | ----------------------------------------------------------------------- |
 | `theme`、`host`、`layout` | 同 `PluginScreenProps`。                                                |
 | `agentId`                 | 当前对话的 Agent ID。                                                   |
+| `workspaceId`             | 该 Agent 的工作区。此处没有工作区时以及旧版应用上为 `undefined`。       |
 | `navigation`              | 同 `PluginScreenProps`。旧版应用不传入。                                |
 | `openScreen(input)`       | 打开此插件的某个界面：`{ screenId, params? }`。未知界面 ID 会抛出错误。 |
 
@@ -2780,7 +2807,7 @@ export default function contribute(client: PluginClientContext) {
 
 `user_message` 条目在 `images` 中列出它的图片，不包含其他附件。在发送图片的客户端上，重新加载历史记录之前，图片的 `path` 为 `""`；未知的 `fileName` 或 `size` 为 `""` 或 `0`。没有图片的提示词不带 `images`，因此请用 `item.images?.length` 判断；打开图片之前先检查 `path`。
 
-渲染器接收 `agentId`、`item`、`timestamp`、`theme`、`host`、`layout` 和 `navigation`。旧版应用不会传入 `navigation`，缺少它时请隐藏依赖它的操作。Paseo 在渲染之前用注册的 schema 校验 `item.data`。请让转换器保持同步且确定。Paseo 按来源条目的引用缓存结果，并从来源行推导替换项的标识，因此对某个流式条目的更新不会重新挂载它的渲染器。要让纯文本像 Paseo 的助手行那样逐步显示，请渲染 `@getpaseo/plugin/client/ui` 中的 `<StreamedText text={item.data.text} phase={item.data.phase} />`。它接受 React Native `Text` 的属性（包括 `style`），默认使用助手消息的字体排版和前景色。完成后会立即显示全文；流式输出期间由宿主控制显示节奏。需要 Paseo 0.13 或更高版本。
+渲染器接收 `agentId`、`workspaceId`、`item`、`timestamp`、`theme`、`host`、`layout`、`navigation` 和 `openScreen`。`workspaceId` 是该 Agent 的工作区，此处没有工作区时为 `undefined`。`openScreen({ screenId, params? })` 打开此插件的某个界面；未知的界面 ID 会抛出错误。旧版应用不会传入 `workspaceId`、`navigation` 或 `openScreen`，缺少它们时请隐藏依赖它们的操作。Paseo 在渲染之前用注册的 schema 校验 `item.data`。请让转换器保持同步且确定。Paseo 按来源条目的引用缓存结果，并从来源行推导替换项的标识，因此对某个流式条目的更新不会重新挂载它的渲染器。要让纯文本像 Paseo 的助手行那样逐步显示，请渲染 `@getpaseo/plugin/client/ui` 中的 `<StreamedText text={item.data.text} phase={item.data.phase} />`。它接受 React Native `Text` 的属性（包括 `style`），默认使用助手消息的字体排版和前景色。完成后会立即显示全文；流式输出期间由宿主控制显示节奏。需要 Paseo 0.13 或更高版本。
 
 当查询同时匹配原始消息时，聊天查找（Ctrl 或 Cmd+F）会在替换行中查找并高亮文本。宿主会在原始提示词文本或去掉 Markdown 语法的助手回复中搜索，然后由应用在你的渲染器绘制的文本中统计匹配。只由你的渲染器添加的文本不会被单独索引。匹配不会跨越渲染出的块，查找会跳过按钮、图标以及任何带有 `aria-hidden="true"` 的内容。查找只在 Web 和桌面应用中可用。
 
@@ -2814,11 +2841,117 @@ daemon 会根据发起调用的插件会话写入 `pluginId`，并拒绝来自�
 
 `kind` 以小写字母开头，只包含小写字母、数字或连字符，与 `addTimelineRenderer` 使用的规则相同。daemon 会拒绝其他任何 `kind`。daemon 会拒绝超过限制的 `data`，而不是截断它。支持此操作的 daemon 会声明 `server_info.features.pluginTimelineItems`。
 
+## 代码块渲染器 {#code-block-renderers}
+
+`client.addCodeBlockRenderer({ id, languages, render })` 用你的元素替换普通代码块，绘制围栏代码块。适合画出来比纯文本更易读的内容，例如表格、图表或卡片。它返回一个清理函数。
+
+下面的插件把 `checklist` 代码块变成用户可以勾选的行：
+
+```tsx
+// index.client.tsx
+import type { PluginClientContext } from "@getpaseo/plugin/client";
+import { useState } from "react";
+import { Pressable, Text, View } from "react-native";
+
+function Checklist({ items, color }: { items: string[]; color: string }) {
+  const [done, setDone] = useState<ReadonlySet<number>>(new Set());
+  const toggle = (index: number) => {
+    const next = new Set(done);
+    if (!next.delete(index)) next.add(index);
+    setDone(next);
+  };
+  return (
+    <View style={{ gap: 8 }}>
+      {items.map((item, index) => (
+        <Pressable
+          key={index}
+          accessibilityRole="checkbox"
+          accessibilityState={{ checked: done.has(index) }}
+          onPress={() => toggle(index)}
+        >
+          <Text style={{ color }}>
+            {done.has(index) ? "☑" : "☐"} {item}
+          </Text>
+        </Pressable>
+      ))}
+    </View>
+  );
+}
+
+export default function contribute(client: PluginClientContext) {
+  if (!client.addCodeBlockRenderer) return () => {};
+  return client.addCodeBlockRenderer({
+    id: "checklist",
+    languages: ["checklist"],
+    render({ code, phase, theme }) {
+      if (phase === "streaming") return null;
+      const items = code.split("\n").filter((line) => line.trim() !== "");
+      if (items.length === 0) return null;
+      return <Checklist items={items} color={theme.colors.foreground} />;
+    },
+  });
+}
+```
+
+| 字段        | 含义                                                                                      |
+| ----------- | ----------------------------------------------------------------------------------------- |
+| `id`        | 在你插件的代码块渲染器中唯一。以小写字母开头，之后可用小写字母、数字和连字符。            |
+| `languages` | 要绘制的围栏语言，即开头反引号或波浪号后的第一个单词。不区分大小写。                      |
+| `render`    | 返回要显示的元素；返回 `null` 或 `undefined` 则不处理该代码块。同步执行，不能是 `async`。 |
+
+`render` 是普通函数，不是组件。不要在其中调用 hooks。返回一个组件（例如 `<Checklist />`），在组件里调用 hooks。Paseo 可能为同一个代码块多次调用 `render`，所以它应当快速且没有副作用。
+
+`render` 接收 `PluginCodeBlockRenderInput`：
+
+| 字段                      | 含义                                                      |
+| ------------------------- | --------------------------------------------------------- |
+| `code`                    | 两行围栏之间的文本。                                      |
+| `language`                | 代码块的语言（小写）。一个渲染器可以处理多种语言。        |
+| `phase`                   | 该代码块仍在写入时为 `"streaming"`，否则为 `"complete"`。 |
+| `context`                 | Markdown 显示在哪里。见下表。                             |
+| `theme`、`host`、`layout` | 与 `PluginScreenProps` 相同。                             |
+
+`phase` 只针对单个代码块。围栏一闭合，该块就变为 `"complete"`，即使 Agent 仍在写回复的其余部分。
+
+`context` 决定你能拿到哪些 ID：
+
+| `context`     | ID                       | 代码块所在位置                                                   |
+| ------------- | ------------------------ | ---------------------------------------------------------------- |
+| `"agent"`     | `workspaceId`、`agentId` | Agent 的对话（包括计划和提问）、Agent 面板以及输入框弹出层。     |
+| `"workspace"` | `workspaceId`            | 工作区内的其他内容，例如文件预览、PR 评论和只读的子 Agent 对话。 |
+| `"global"`    | 无                       | 工作区之外的 Markdown，例如你的某个页面。                        |
+
+读取 ID 之前先检查 `context`：
+
+```tsx
+render(input) {
+  if (input.context !== "agent") return null;
+  return <AgentCard agentId={input.agentId} source={input.code} />;
+}
+```
+
+渲染器作用于其插件所在主机的 Markdown：对话、计划卡片和提问卡片、文件预览、PR 评论，以及插件界面中的 [`<Markdown>`](#markdown)。它不作用于 Paseo 的更新日志，也不作用于插件库中的 README。
+
+当多个渲染器声明了同一种语言时，Paseo 按插件 ID、再按注册顺序依次询问，使用第一个返回的元素。`mermaid` 渲染器优先于 Paseo 自带的图表；返回 `null` 可保留图表。`math` 代码块始终绘制为公式，渲染器无法接管。
+
+出错时用户仍能看到代码：
+
+- 如果 `render` 返回 `null` 或 `undefined`，或抛出异常，Paseo 会询问下一个渲染器，最后显示普通代码块。
+- 如果你的组件在渲染时抛出异常，Paseo 显示普通代码块。当代码块内容变化或插件重新加载时，会再次尝试你的元素。
+
+你的元素占满 Markdown 列宽，外层没有内边距或卡片。在 Web 和桌面端跨越它复制选区时，复制的是原始代码块。在 iOS 和 Android 上，文本选区会在你的元素处中断。
+
+组件状态不会保存。回复仍在写入时以及回复结束时，Paseo 都可能重新挂载代码块，状态随之重置。
+
+早于此 API 的应用没有 `addCodeBlockRenderer`，请像示例那样先检查。[代码块渲染器示例](https://github.com/getpaseo/paseo/tree/main/plugin-examples/code-block-renderers)把 `csv` 和 `tsv` 代码块绘制为可排序的表格。
+
 ## 主题与布局 {#theme-and-layout}
 
 插件 UI 运行在桌面、浏览器、iOS 和 Android 上，适用于每一个 Paseo 主题。`theme` 是由当前宿主主题映射而来的带类型 `PluginTheme`。颜色和间距必须来自这些属性。写死的颜色和没有样式的 `Text` 会在宿主主题变化时出问题。
 
 当 `theme` 或 `layout.compact` 变化时，请重新创建样式。`theme.fontSize` 提供 `PluginFontSizes` 令牌（`sm`、`base`、`lg`、`xl`、`"2xl"`、`"3xl"`、`"4xl"`、`content` 与 `code`），会随 设置 > 外观 中的界面、内容与代码字号设置响应式缩放。由于在较旧的 Paseo 应用中 `theme.fontSize` 为可选字段，请提供数值回退（例如 `theme.fontSize?.base ?? 14`）。
+
+`theme.appearance` 表示当前主题是 `"light"` 还是 `"dark"`，[贡献的主题](#contribute-a-theme)同样适用。用它选择颜色令牌无法表达的内容，例如浅色或深色图片。旧版应用不会传入它。
 
 | 键                              | 必须用于           | 用于                            |
 | ------------------------------- | ------------------ | ------------------------------- |
@@ -3179,27 +3312,30 @@ const [state, setState] = useTabState(tab, schema, { view: "preview" });
 
 Agent 快照字段：
 
-| 字段                | 类型                                                           |
-| ------------------- | -------------------------------------------------------------- |
-| `id`                | `string`                                                       |
-| `workspaceId`       | `string`                                                       |
-| `provider`          | `string`                                                       |
-| `status`            | `"initializing" \| "idle" \| "running" \| "error" \| "closed"` |
-| `backgroundWork`    | `{ count: number }`                                            |
-| `background`        | `boolean`                                                      |
-| `createdAt`         | ISO 时间戳                                                     |
-| `updatedAt`         | ISO 时间戳                                                     |
-| `lastActivityAt`    | ISO 时间戳                                                     |
-| `title`             | `string \| null`                                               |
-| `cwd`               | `string`                                                       |
-| `model`             | `string \| null`                                               |
-| `currentModeId`     | `string \| null`                                               |
-| `thinkingOptionId`  | `string \| null`                                               |
-| `requiresAttention` | `boolean`                                                      |
-| `attentionReason`   | `"finished" \| "error" \| "permission" \| null`                |
-| `parentAgentId`     | `string \| null`                                               |
-| `labels`            | `Record<string, string>`                                       |
-| `metadata`          | `Readonly<Record<string, JsonValue>>`                          |
+| 字段                 | 类型                                                           |
+| -------------------- | -------------------------------------------------------------- |
+| `id`                 | `string`                                                       |
+| `workspaceId`        | `string`                                                       |
+| `provider`           | `string`                                                       |
+| `status`             | `"initializing" \| "idle" \| "running" \| "error" \| "closed"` |
+| `backgroundWork`     | `{ count: number }`                                            |
+| `background`         | `boolean`                                                      |
+| `createdAt`          | ISO 时间戳                                                     |
+| `updatedAt`          | ISO 时间戳                                                     |
+| `lastActivityAt`     | ISO 时间戳                                                     |
+| `title`              | `string \| null`                                               |
+| `cwd`                | `string`                                                       |
+| `model`              | `string \| null`                                               |
+| `currentModeId`      | `string \| null`                                               |
+| `thinkingOptionId`   | `string \| null`                                               |
+| `requiresAttention`  | `boolean`                                                      |
+| `attentionReason`    | `"finished" \| "error" \| "permission" \| null`                |
+| `parentAgentId`      | `string \| null`                                               |
+| `labels`             | `Record<string, string>`                                       |
+| `metadata`           | `Readonly<Record<string, JsonValue>>`                          |
+| `lastUsage`          | `Readonly<AgentUsage> \| null`                                 |
+| `sessionMetrics`     | `readonly Readonly<AgentMetric>[]`                             |
+| `pendingPermissions` | `readonly AgentPermissionRequest[]`，每一层都只读              |
 
 `backgroundWork.count` 是 Agent 在回合结束后仍在运行的 shell 和监视器数量，没有时为 `0`。Agent 可能处于 `idle` 且 `attentionReason: "finished"`，同时这些工作仍在运行，因此请按插件的需要组合这些字段：
 
@@ -3214,6 +3350,8 @@ if (busy === null) return null; // Agent 不可用。
 要列出或停止这些工作本身，使用 [`paseo.agents.ref(id).backgroundWork`](/docs/reference/sdk#agent-handle)。
 
 [后台 Agent](/docs/sdk/agents-and-workspaces#run-a-helper-as-a-background-agent) 的 `background` 为 `true`，它是不出现在标签页、列表和提醒中的辅助 Agent，在创建时确定。后台工作区中的 Agent 除非本身以后台 Agent 创建，否则 `background` 为 `false`；要判断工作区，读取工作区自己的 `background`。`backgroundWork` 和 `background` 需要 Paseo 0.16.0 或更高版本。
+
+`lastUsage` 是 Provider 最近一次报告的令牌、费用和上下文窗口数值。Provider 报告之前为 `null`，其中每个数值都是可选的。`sessionMetrics` 是 Provider 自己的 `{ label, value, tone? }` 行，已按显示格式处理好。`pendingPermissions` 是等待回应的请求，用 [`paseo.agents.ref(id).respondToPermission`](/docs/reference/sdk#agent-handle) 回应。没有内容时两个列表都为空。待处理的请求是冻结的，排序或回传其中的列表前请先复制，例如 `updatedPermissions: [...request.suggestions]`。接收单个请求的辅助函数可将参数类型写为 `PluginAgentSnapshot["pendingPermissions"][number]`，它同样接受 `AgentPermissionRequest`。这三个字段需要高于 0.22.4 的 Paseo 应用；旧版应用不会提供它们，请设置 [`requirements.app`](#requirements)，或用 `?.` 读取。`AgentUsage`、`AgentMetric`、`AgentMetricTone`、`AgentPermissionRequest` 和 `AgentPermissionResponse` 从 `@getpaseo/plugin` 导入。
 
 标签页的焦点、拆分、关闭、持久化、查询状态、API/RPC Provider 以及渲染错误边界都由 Paseo 负责。如果恢复的标签页所对应的插件、面板、上下文、工作区或 Agent 不可用，该标签页会保持打开并显示“不可用”消息，而不会让工作区崩溃。
 
@@ -3774,6 +3912,95 @@ Paseo 负责。它不会等待 `onSubmit`，也不会显示进行中的状态；
 
 优先级依次是内置客户端命令、插件命令、Provider 命令。优先级较低的冲突命令会被省略。内置别名也会占用
 它们的名称。插件之间发生冲突时，按稳定的目录顺序排在前面的插件胜出。Composer 中有附件时，命令不会运行。
+
+## Markdown 匹配器 {#markdown-matchers}
+
+注册一个匹配器，让 Markdown 中的文本可以点按，例如 Agent 回复里的 `INC-4821`。它作用于插件所在主机的
+Markdown：Agent 消息、计划和问题、Markdown 文件预览、拉取请求面板，以及你自己的
+[`<Markdown>`](#markdown)。参见 [Markdown 匹配器示例](https://github.com/getpaseo/paseo/tree/main/plugin-examples/markdown-matcher)。
+
+```ts
+client.addMarkdownMatcher({
+  id: "incident",
+  pattern: /\bINC-\d{3,8}\b/,
+  style: { color: "statusWarning", backgroundColor: "surface2" },
+  onPress({ match, context, openScreen }) {
+    openScreen({ screenId: "incident", params: { incident: match.text, from: context } });
+  },
+});
+```
+
+| 字段      | 是否必填 | 含义                                                      |
+| --------- | -------- | --------------------------------------------------------- |
+| `id`      | 是       | 在插件内唯一。小写字母、数字和 `-`，以字母开头。          |
+| `pattern` | 是       | 符合[下述限制](#matcher-patterns)的 `RegExp`。            |
+| `style`   | 否       | `color`、`backgroundColor` 和 `underline`。省略时像链接。 |
+| `onPress` | 是       | 接收点按上下文。可以返回 Promise。                        |
+
+`addMarkdownMatcher` 返回一个移除函数。
+
+### 匹配出现在哪里 {#where-matches-appear}
+
+- 匹配器只读正文。它跳过行内代码、代码块、链接、图片和数学公式，匹配也不能跨越格式标记，例如
+  `ENG-**12**`。
+- Paseo 自己的链接优先，例如 URL、文件路径和 `#123` 引用。
+- 两个匹配器命中同一段文本时，按插件 ID 排在前面的插件胜出，其次是先注册的匹配器。请先注册范围更窄的
+  模式。
+- 匹配归哪个匹配器只由匹配到的文本决定，因此环视无法区分两个匹配器。先注册 `(?<=@)INC-\d+`
+  再注册 `INC-\d+` 时，前者也会处理并设置纯文本 `INC-1` 的样式。
+- 回复仍在流式输出时，位于末尾的匹配在更多文本到达之前不响应点按。
+- 长按和右键点击匹配不会打开链接菜单。
+
+### 匹配样式 {#match-style}
+
+不设置 `style` 时，匹配看起来像链接。设置任何 `style` 都会去掉链接颜色和下划线：匹配沿用周围文字的颜色，
+再加上你设置的内容。
+
+`color` 和 `backgroundColor` 接受[主题颜色名称](#theme-and-layout)，例如 `accent` 或
+`statusWarning`，因此会跟随用户的主题。`underline` 是布尔值。
+
+### 点按上下文 {#press-context}
+
+`onPress` 接收 `match.text`，以及与 [Command Center 条目](#command-center-items)相同的上下文。上下文
+取决于文本显示的位置：
+
+| `context`     | 文本所在位置                     | 额外提供                                |
+| ------------- | -------------------------------- | --------------------------------------- |
+| `"agent"`     | Agent 的聊天                     | `workspace`、`agent`、`workspaceLayout` |
+| `"workspace"` | 工作区视图，例如文件预览         | `workspace`、`workspaceLayout`          |
+| `"global"`    | 工作区之外的插件屏幕或侧边栏视图 | 无                                      |
+
+[`<Markdown workspace>`](#markdown) 无论绘制在哪里，位置都取自它指定的工作区：上下文是该工作区的
+`"workspace"`；当周围的 Agent 属于该工作区时是 `"agent"`。指向另一个宿主的 `WorkspaceRef` 使用那个
+宿主的匹配器。
+
+`openScreen` 和 `openSettings` 会先关闭匹配所在的弹出框、弹窗、面板或紧凑布局下的侧边栏。
+
+读取 `workspace` 或 `agent` 之前先检查 `context`。要打开 URL，请在 `onPress` 中直接调用
+[`openExternalUrl`](#external-links-and-workspace-browsers)。如果 `onPress` 抛出异常或返回被拒绝的
+Promise，Paseo 会用 toast 显示错误消息。
+
+### 匹配器模式 {#matcher-patterns}
+
+同一个模式要在网页、桌面、iOS 和 Android 上运行，所以只能使用各平台理解一致且能快速匹配的写法。
+其他写法会在注册时抛出异常，错误消息会说明要改什么。
+
+|      | 支持                                                                                                | 不支持                                                      |
+| ---- | --------------------------------------------------------------------------------------------------- | ----------------------------------------------------------- |
+| 标志 | `i`（仅限 ASCII 字母）、`g`（忽略）                                                                 | `m`、`s`、`u`、`v`、`y`、`d`                                |
+| 字符 | 字面量、`\d`、`\w`、`[A-Z0-9_-]` 这样的字符类                                                       | `.`、`\s`、`\D`、`\W`、`\S`、`[^…]`、`\p{…}`                |
+| 边界 | `\b`、`\B`，以及针对单个字符或字符类的前瞻或后顾，例如 `(?<![\w-])`                                 | `^`、`$`、更长的环视                                        |
+| 重复 | 字符或字符类上的 `?`、`*`、`+` 和 `{n,m}`，次数最多 64。分组上的 `?`、`{n}` 和 `{n,m}`，次数最多 16 | 惰性重复、分组上的 `*`、`+` 或 `{n,}`、重复分组嵌套重复分组 |
+| 分组 | `(…)` 和 `(?:…)`，整个模式最多 32 个分支                                                            | 反向引用、空分支、可能匹配空文本的模式                      |
+
+为了让匹配保持快速：
+
+- 以 `\b`、后顾或固定字符开头：用 `\bENG-\d+`，不要用 `\d+-ENG`。
+- 不要让无上限的重复进入它同样能匹配的文本：`\b\w+\d+` 会被拒绝。
+- 开头是 `\b` 或 `\B` 时，下一项要么一定是单词字符，要么一定不是：用 `\b[A-Z]`，不要用 `\b[A-Z.]`。
+
+Markdown 匹配器推出之前的应用没有 `addMarkdownMatcher`。请把 [`requirements.app`](#requirements)
+设为包含它的版本，或在调用前检查 `client.addMarkdownMatcher`。
 
 ## 标题栏按钮 {#header-buttons}
 

@@ -2332,9 +2332,13 @@ export const es: TranslationResources = {
         turnOnSignsIn: "Este dispositivo inicia sesión como {{name}}.",
         turnOnSignsInAndClosesRelay:
           "Este dispositivo inicia sesión como {{name}}. Si desactivas el control de acceso más adelante, las conexiones por relay seguirán necesitando una invitación.",
+        turnOnSignsInAndClosesRelayBehindPassword:
+          "Este dispositivo inicia sesión como {{name}}. Si más adelante desactivas el control de acceso y eliminas la contraseña del host, las conexiones por relay seguirán necesitando una invitación.",
         turnOnStaysSignedIn: "Tu sesión sigue iniciada.",
         turnOnStaysSignedInAndClosesRelay:
           "Tu sesión sigue iniciada. Si desactivas el control de acceso más adelante, las conexiones por relay seguirán necesitando una invitación.",
+        turnOnStaysSignedInAndClosesRelayBehindPassword:
+          "Tu sesión sigue iniciada. Si más adelante desactivas el control de acceso y eliminas la contraseña del host, las conexiones por relay seguirán necesitando una invitación.",
         turnOff: "Todos mantienen la sesión iniciada.",
         relaySignsIn: "Esto no se puede deshacer. Este dispositivo inicia sesión como {{name}}.",
         relayStaysSignedIn: "Esto no se puede deshacer. Tu sesión sigue iniciada.",
@@ -2368,11 +2372,14 @@ export const es: TranslationResources = {
           "Se cierra la sesión de todos los que usan la contraseña actual. Tu sesión sigue iniciada.",
         changeKeepsSignedInDevices:
           "Los dispositivos con acceso propio siguen conectados. Las demás conexiones remotas se desconectan de inmediato y necesitan la nueva contraseña o una invitación. Este dispositivo seguirá conectado.",
-        removeSignsIn: "Este dispositivo inicia sesión como {{name}}.",
         removeSignsOut:
           "Se cierra la sesión de todos los que usan la contraseña. Tu sesión sigue iniciada.",
         removeSignsOutAndIn:
           "Se cierra la sesión de todos los que usan la contraseña. Este dispositivo inicia sesión como {{name}}.",
+        removeSignsOutRelay:
+          "Se cierra la sesión de todos los que usan la contraseña por relay. Tu sesión sigue iniciada.",
+        removeSignsOutRelayAndIn:
+          "Se cierra la sesión de todos los que usan la contraseña por relay. Este dispositivo inicia sesión como {{name}}.",
         removeKeepsAccessControl:
           "El control de acceso sigue activado. Los dispositivos nuevos necesitarán una invitación.",
         removeKeepsAccessControlAndSignsIn:
@@ -4070,8 +4077,25 @@ export const es: TranslationResources = {
     providers: {
       title: "Proveedores",
       addProvider: "Agregar proveedor",
+      addKind: {
+        registry: "Desde el registro",
+        duplicate: "Duplicar uno de tus proveedores",
+        duplicateHint:
+          "La misma CLI con su propio nombre y ajustes, por ejemplo para una segunda cuenta.",
+        customCommand: "Comando personalizado",
+        customCommandHint: "Cualquier agente que hable ACP",
+      },
+      customCommand: {
+        namePlaceholder: "Mi agente",
+        commandHint: "Inicia un agente que habla ACP",
+        problems: {
+          unclosedQuote: "Cierra la comilla",
+          emptyArgument: "Quita las comillas vacías",
+          homePath: "Usa la ruta completa. ~ no se expande",
+          assignment: "Empieza por el programa, no por NOMBRE=valor",
+        },
+      },
       list: {
-        add: "Proveedor",
         updatingTo: "Actualizando a {{version}}...",
       },
       detail: {
@@ -4116,11 +4140,19 @@ export const es: TranslationResources = {
         base: "Proveedor",
         create: "Crear",
         advanced: "Avanzado",
-        advancedHint: "Se lee de config.json",
         launchCommand: "Comando de inicio",
         defaultValue: "Predeterminado",
         environment: "Variables de entorno",
-        none: "Ninguna",
+        variables: {
+          add: "Añadir variable",
+          edit: "Editar variable",
+          value: "Valor",
+          nameTaken: "Ya existe una variable con este nombre",
+          nameHasEquals: "El nombre no puede contener =",
+          empty: "Vacío",
+          editItem: "Editar",
+          removeMessage: "Los agentes nuevos no recibirán esta variable",
+        },
         needsField: "Falta {{field}}",
         removeMessageWithoutFolder:
           "Se eliminarán el proveedor y sus claves guardadas. No se puede deshacer.",
@@ -4302,6 +4334,9 @@ export const es: TranslationResources = {
       },
       dangerZone: "Zona de peligro",
       removeHint: "Quita este proyecto de Paseo sin eliminar los archivos en el disco",
+      discardTitle: "¿Descartar cambios?",
+      discardMessage: "Tienes cambios sin guardar en este proyecto.",
+      discardConfirm: "Descartar",
     },
   },
   externalProtocolPrompt: {

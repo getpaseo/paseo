@@ -5,6 +5,7 @@ import { Pressable, Text, View } from "react-native";
 import { useFocusEffect } from "expo-router/react-navigation";
 import { StyleSheet } from "react-native-unistyles";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import equal from "fast-deep-equal";
 import MoreVertical from "lucide-react-native/icons/ellipsis-vertical";
 import Plus from "lucide-react-native/icons/plus";
 import { ProjectIconView } from "@/components/project-icon-view";
@@ -33,6 +34,7 @@ import { SettingsSection } from "@/components/settings/headings/settings-section
 import type { PageTitleParent } from "@/components/page-layout";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { SettingsCard, SettingsDetailHeader, SettingsRow } from "@/components/settings";
+import { useSettingsLeave, useSettingsUnsavedChanges } from "@/components/settings/unsaved-changes";
 import { settingsStyles } from "@/styles/settings";
 import { useProjects } from "@/hooks/use-projects";
 import type { ProjectEditFormSnapshot } from "@/projects/edit-form";
@@ -159,11 +161,17 @@ export default function ProjectSettingsScreen({
     [shownTarget],
   );
   const activeDisplayName = shownTarget?.selectedHost.projectName ?? "";
+  const { leaveWithoutAsking } = useSettingsLeave();
+  // There is nothing left to save the edits to.
+  const handleRemoved = useCallback(
+    () => leaveWithoutAsking(onBackToProjects),
+    [leaveWithoutAsking, onBackToProjects],
+  );
   const { isRemoving, removeProject } = useRemoveProject({
     displayName: activeDisplayName,
     hosts: activeHosts,
     targetKey,
-    onRemoved: onBackToProjects,
+    onRemoved: handleRemoved,
   });
   const handlePressRemove = useCallback(() => {
     const captured = liveTarget;
@@ -580,7 +588,15 @@ function ProjectConfigForm({
   const queryClient = useQueryClient();
   const toast = useToast();
 
-  const [draft, setDraft] = useState<ProjectConfigDraft>(() => configToDraft(baseConfig));
+  // Held, not rebuilt: `configToDraft` gives scripts new ids on every call.
+  const [loadedDraft] = useState<ProjectConfigDraft>(() => configToDraft(baseConfig));
+  const [draft, setDraft] = useState(loadedDraft);
+  useSettingsUnsavedChanges({
+    isDirty: !equal(draft, loadedDraft),
+    title: t("settings.project.discardTitle"),
+    message: t("settings.project.discardMessage"),
+    confirmLabel: t("settings.project.discardConfirm"),
+  });
   const [writeError, setWriteError] = useState<ProjectConfigRpcError | null>(null);
   const [editingScriptId, setEditingScriptId] = useState<string | null>(null);
 

@@ -2809,6 +2809,30 @@ export class VoiceAssistantWebSocketServer {
     return pluginRegistration ? undefined : this.externalSessionsByKey.get(sessionKey);
   }
 
+  /**
+   * A client can come back under another session key: after a typed password it reconnects with
+   * the key it saved. A disconnected session with only the password behind it ends then, instead of
+   * being listed, and counted by a password change, until its grace period runs out.
+   */
+  private endPasswordSessionsLeftBehind(
+    clientId: string,
+    resuming: ReconnectableSessionConnection | undefined,
+  ): void {
+    for (const connection of this.externalSessionsByKey.values()) {
+      const usedPassword =
+        connection.authMethod === "password" || connection.authMethod === "header_bearer";
+      if (
+        connection !== resuming &&
+        connection.clientId === clientId &&
+        connection.sockets.size === 0 &&
+        usedPassword &&
+        !connection.credentialId
+      ) {
+        void this.cleanupConnection(connection, "Client came back as another", "disconnect");
+      }
+    }
+  }
+
   private finalizeHello(params: {
     ws: WebSocketLike;
     message: WSHelloMessage;
@@ -2913,6 +2937,7 @@ export class VoiceAssistantWebSocketServer {
     pending.admission = finalAdmitted;
     this.clearPendingConnection(ws);
     const existing = this.findReconnectableSession(pluginRegistration, sessionKey);
+    this.endPasswordSessionsLeftBehind(clientId, existing);
     if (existing) {
       this.resumeSession({ ws, message, pending, existing });
       return;
@@ -3638,6 +3663,10 @@ export class VoiceAssistantWebSocketServer {
         pluginAuthentication: true,
         // COMPAT(providerInstances): added in v0.23.0, remove gate after 2027-06-22.
         providerInstances: true,
+        // COMPAT(providerOrder): added in v0.23.0, remove gate after 2027-06-25.
+        providerOrder: true,
+        // COMPAT(independentHostPassword): added in v0.23.0, remove gate after 2027-06-25.
+        independentHostPassword: true,
         ownedSubscriptions: true,
         providerOptionControls: true,
         entityMetadata: true,
@@ -3963,13 +3992,13 @@ export class VoiceAssistantWebSocketServer {
       { kind: "password", action: input.password ? "set" : "clear" },
       connection,
     );
-    let enrolledCredential: { id: string } | null = null;
+    let enrolledCredentialId: string | null = null;
     const result = await this.passwordStore.setPassword({
       password: input.password,
       currentPassword: input.currentPassword,
       isLocalCredential: connection.authMethod === "local_credential",
-      // Removing a password leaves access control on, so a caller the password alone admitted
-      // has to be signed in first.
+      // Where an invitation is mandatory, a caller the password alone admitted has to be signed
+      // in first.
       ensureSignInWithoutPassword: () => {
         if (restsOnMoreThanPassword(connection)) return true;
         // Ended while its current password was being checked: there is nobody left to sign in.
@@ -3983,7 +4012,7 @@ export class VoiceAssistantWebSocketServer {
           // failed write, still ends this session.
           const credential = { id: removal.credentialId };
           this.adoptEnrolledCredential(connection, credential);
-          if (removal.stored) enrolledCredential = credential;
+          if (removal.stored) enrolledCredentialId = credential.id;
         }
         return true;
       },
@@ -3999,15 +4028,10 @@ export class VoiceAssistantWebSocketServer {
       exceptSessionId: connection.session.getSessionId(),
       closeReason: CLOSE_REASON_AFTER_PASSWORD_CHANGE[result.action],
     });
-    if (result.passwordConfigured) {
-      const change = this.accessService?.recordPasswordLogin(this.accessCallerOf(connection));
-      enrolledCredential = change?.enrolledCredential ?? null;
-      this.adoptEnrolledCredential(connection, enrolledCredential);
-    }
     return {
       passwordConfigured: result.passwordConfigured,
       disconnectedSessionCount: await eviction,
-      enrolledCredentialId: enrolledCredential?.id ?? null,
+      enrolledCredentialId,
     };
   }
 
@@ -4049,9 +4073,6 @@ export class VoiceAssistantWebSocketServer {
           closeReason: CLOSE_REASON_AFTER_PASSWORD_CHANGE[event.action],
         }),
       );
-      if (event.configured) {
-        this.accessService?.recordPasswordLogin();
-      }
     });
   }
 
@@ -4310,7 +4331,7 @@ export class VoiceAssistantWebSocketServer {
     exceptSessionId?: string;
     closeReason: PasswordChangeCloseReason;
   }): Promise<number> {
-    // A password means access control, and tunnels outlive the session that issued them.
+    // Tunnels outlive the session that issued them, so they are revoked by how they were admitted.
     this.networkTunnel.revokeUnprotected({
       relayOnly: false,
       exceptSessionId: options.exceptSessionId,

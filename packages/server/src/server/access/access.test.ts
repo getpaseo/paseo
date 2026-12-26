@@ -812,7 +812,7 @@ describe("AccessService", () => {
     expect(reset.avatarRevision).toBeNull();
     expect(await listAvatarFiles(dir)).toEqual([]);
 
-    // Upload again, then revoke account removes avatar file and blocks auth
+    // Upload again, then revoke account removes avatar file and ends the device's sign-in
     await service.setAccountAvatar(aliceCaller, {
       source: { type: "upload", data: PNG_1X1.toString("base64") },
     });
@@ -836,7 +836,11 @@ describe("AccessService", () => {
         clientType: "browser",
       }),
     });
-    expect(afterRevoke).toMatchObject({ kind: "rejected", reason: "account_revoked" });
+    // The host asks nothing of a new device, so this one is let in as one.
+    expect(afterRevoke).toMatchObject({
+      kind: "admitted",
+      admission: { accountId: "owner", credentialId: null, authMethod: "unprotected" },
+    });
   });
   test("emits account_revoked as soon as the revocation commits, before avatar cleanup, and survives cleanup failure", async () => {
     const { dir, service } = await createHarness();
@@ -1241,30 +1245,18 @@ describe("AccessService", () => {
     ).toMatchObject(latched);
   });
 
-  test("a password set before the daemon started turns access control on and keeps it on", async () => {
-    const harness = await createHarness({ password: "secret-pass" });
+  test.each([
+    ["config.json", false],
+    ["PASEO_PASSWORD", true],
+  ])("a password from %s leaves access control as stored, on or off", async (_, fromEnv) => {
+    const harness = await createHarness({ password: "secret-pass", passwordFromEnv: fromEnv });
+    const off = { mode: "open", relayRequiresAuth: false };
 
-    expect(harness.service.getPolicy()).toMatchObject({
-      mode: "protected",
-      relayRequiresAuth: true,
-    });
-    expect(thrown(() => harness.service.setPolicy(LOCAL_OWNER, { mode: "open" }))).toMatchObject({
-      name: "AccessError",
-      code: "invalid_input",
-      message: "Remove the daemon password before disabling access control",
-    });
-
-    await harness.passwordStore.setPassword({
-      password: null,
-      isLocalCredential: true,
-      ensureSignInWithoutPassword: () => true,
-    });
-    expect(harness.service.getPolicy()).toMatchObject({
-      mode: "protected",
-      relayRequiresAuth: true,
-    });
+    expect(harness.service.getStatus("owner").policy).toMatchObject(off);
+    harness.service.setPolicy(LOCAL_OWNER, { mode: "protected" });
+    expect(harness.service.getPolicy()).toMatchObject({ mode: "protected" });
     harness.service.setPolicy(LOCAL_OWNER, { mode: "open" });
-    expect(harness.service.getPolicy().mode).toBe("open");
+    expect(harness.service.getPolicy()).toMatchObject({ mode: "open", relayRequiresAuth: true });
   });
 
   test.each([
@@ -1315,46 +1307,6 @@ describe("AccessService", () => {
     });
 
     expect(removal).toMatchObject({ kind: "signed_in", stored: true });
-  });
-
-  test("setting a password turns access control on and enrolls the caller's device", async () => {
-    const harness = await createHarness();
-    const device = {
-      alg: "ed25519" as const,
-      publicKeyB64: makeDeviceKeyPair().publicKeyB64,
-      label: "Phone",
-      clientType: "mobile",
-    };
-    await harness.passwordStore.setPassword({ password: "secret-pass", isLocalCredential: false });
-
-    const change = harness.service.recordPasswordLogin({
-      accountId: "owner",
-      provenDevice: device,
-      transport: "relay",
-    });
-
-    const credentialId = change?.enrolledCredential?.id;
-    expect(credentialId).toEqual(expect.any(String));
-    await harness.passwordStore.setPassword({
-      password: null,
-      isLocalCredential: true,
-      ensureSignInWithoutPassword: () => true,
-    });
-    const reconnect = await harness.service.resolveHello({
-      hello: {
-        type: "hello",
-        protocolVersion: 1,
-        clientId: "cid-phone",
-        clientType: "mobile",
-        capabilities: { device_auth: true },
-      },
-      transport: "relay",
-      proof: proofOf(device),
-    });
-    expect(reconnect).toMatchObject({
-      kind: "admitted",
-      admission: { authMethod: "device_key", credentialId },
-    });
   });
 
   test("a socket admitted on open is answered at once, whatever its hello brings", async () => {
@@ -1451,6 +1403,63 @@ describe("AccessService", () => {
   });
 
   test.each([
+    { host: "no sign-in required", sends: undefined },
+    { host: "an invite required", sends: undefined, invitesRequired: true },
+    { host: "a password and none sent", password: "host-pass", sends: undefined },
+    { host: "a password and a wrong one sent", password: "host-pass", sends: "wrong-pass" },
+    { host: "a password and the right one sent", password: "host-pass", sends: "host-pass" },
+  ])(
+    "on a host with $host, a removed saved sign-in is answered, and asks the plugins, as a new key does",
+    async ({ password, sends, invitesRequired }) => {
+      const { service } = await createHarness({ password });
+      if (invitesRequired) service.setPolicy(LOCAL_OWNER, { mode: "protected" });
+      const signedOut = await admitNewAccount(service, "Alice", [...OWNER_PERMISSIONS]);
+      service.revokeCredential(LOCAL_OWNER, signedOut.credentialId);
+      const removed = await admitNewAccount(service, "Bob", [...OWNER_PERMISSIONS]);
+      await service.revokeAccount(LOCAL_OWNER, removed.accountId);
+
+      const connect = async (device: ProvenDeviceIdentity) => {
+        const asked: unknown[] = [];
+        const answer = await service.resolveHello({
+          hello: {
+            type: "hello",
+            protocolVersion: 1,
+            clientId: "cid-browser",
+            clientType: "browser",
+            capabilities: { device_auth: true },
+            ...(sends ? { auth: { kind: "password", password: sends } } : {}),
+          },
+          proof: proofOf(device),
+          signInPlugins: {
+            areInstalled: async () => true,
+            authenticate: async (options) => {
+              asked.push(options);
+              return { kind: "abstain" };
+            },
+          },
+        });
+        const got =
+          answer.kind === "admitted"
+            ? {
+                accountId: answer.admission.accountId,
+                authMethod: answer.admission.authMethod,
+                savedSignIn: Boolean(answer.admission.credentialId),
+              }
+            : answer;
+        return { got, asked };
+      };
+
+      const newKey = await connect({
+        ...signedOut.provenDevice,
+        publicKeyB64: makeDeviceKeyPair().publicKeyB64,
+      });
+
+      expect(await connect(signedOut.provenDevice)).toEqual(newKey);
+      expect(await connect(removed.provenDevice)).toEqual(newKey);
+    },
+  );
+
+  test.each([
     {
       answers: "refuses",
       answer: { kind: "rejected" as const, reason: "sso_denied" },
@@ -1478,6 +1487,7 @@ describe("AccessService", () => {
         },
       });
       const { service } = await createHarness({ passwordStore });
+      service.setPolicy(LOCAL_OWNER, { mode: "protected" });
       let asked = 0;
       const evidence = {
         hello: {
@@ -1539,30 +1549,6 @@ describe("AccessService", () => {
     expect(await service.resolveHello({ hello, signInPlugins })).toMatchObject({
       kind: "admitted",
     });
-  });
-
-  test("PASEO_PASSWORD locks access control on without changing what is stored", async () => {
-    const harness = await createHarness({ password: "secret-pass", passwordFromEnv: true });
-
-    expect(harness.service.getStatus("owner").policy).toMatchObject({
-      mode: "protected",
-      relayRequiresAuth: true,
-    });
-    expect(harness.service.recordPasswordLogin(LOCAL_OWNER)).toBeNull();
-    expect(thrown(() => harness.service.setPolicy(LOCAL_OWNER, { mode: "open" }))).toMatchObject({
-      name: "AccessError",
-      code: "invalid_input",
-      message: "Access control cannot be disabled while PASEO_PASSWORD is set",
-    });
-
-    // The next start without the environment variable finds the database untouched.
-    const withoutEnv = new AccessService({
-      database: harness.database,
-      paseoHome: harness.dir,
-      serverId: harness.serverId,
-      daemonPublicKeyB64: harness.daemonPublicKeyB64,
-    });
-    expect(withoutEnv.getPolicy()).toMatchObject({ mode: "open", relayRequiresAuth: false });
   });
 
   test("an avatar download that overlaps an upload returns the image with its own revision", async () => {

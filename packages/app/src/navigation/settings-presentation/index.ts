@@ -2,9 +2,15 @@ import { useIsCompactFormFactor } from "@/constants/layout";
 import { useHosts } from "@/runtime/host-runtime";
 import { usePanelStore } from "@/stores/panel-store";
 import { useCallback, useEffect, useLayoutEffect, useRef } from "react";
-import { ScrollView, type NativeScrollEvent, type NativeSyntheticEvent } from "react-native";
+import {
+  ScrollView,
+  type NativeScrollEvent,
+  type NativeSyntheticEvent,
+  type View,
+} from "react-native";
 import { useIsFocused, useNavigation, type ParamListBase } from "expo-router/react-navigation";
 import type { NativeStackNavigationProp } from "expo-router/native-stack";
+import { getScrollOffsetToRevealItem } from "@/components/ui/scroll-reveal";
 import { isWeb } from "@/constants/platform";
 import { useRouteLocationSelector, type RouteLocation } from "@/navigation/route-location";
 import { useStore } from "zustand";
@@ -122,26 +128,63 @@ export function useSettingsContentPresented(isRoot = false) {
 
 export const selectSettingsHost = selection.selectHost;
 
-// Sibling routes remount the wide sidebar. Only the current mount owns its
-// offset: RN Web can deliver its final scroll callback after unmount.
-export function useSettingsSidebarScroll(enabled: boolean) {
+/** Where a list still at its top must scroll for `row` to show, or null until both are laid out. */
+function offsetToShow(list: ScrollView | null, row: View | null): number | null {
+  const viewport = list?.getNativeScrollRef()?.getBoundingClientRect();
+  const bounds = row?.getBoundingClientRect();
+  if (!viewport?.height || !bounds?.height) return null;
+  return getScrollOffsetToRevealItem({
+    currentOffset: 0,
+    viewportHeight: viewport.height,
+    itemTop: bounds.top - viewport.top,
+    itemHeight: bounds.height,
+  });
+}
+
+/**
+ * Keeps one scrolling part of Settings where the user left it. `openItem` names the item whose page
+ * is open beside it: a list first shown that way scrolls to the row handed to `revealRow`.
+ */
+export function useSettingsScrollPosition(
+  key: string,
+  enabled: boolean,
+  openItem: string | null = null,
+) {
+  const focused = useIsFocused();
   const ref = useRef<ScrollView>(null);
-  const owner = useRef<ReturnType<typeof selection.attachSidebar> | null>(null);
+  const owner = useRef<ReturnType<typeof selection.attachScroll> | null>(null);
+  const selectedRow = useRef<View | null>(null);
   const restore = useCallback(() => {
-    if (owner.current) ref.current?.scrollTo({ y: owner.current.offset, animated: false });
+    const position = owner.current;
+    if (!position) return;
+    if (!position.isPlaced) {
+      const offset = offsetToShow(ref.current, selectedRow.current);
+      if (offset === null) return;
+      position.reveal(offset);
+    }
+    ref.current?.scrollTo({ y: position.offset, animated: false });
   }, []);
   useLayoutEffect(() => {
-    if (!enabled) return;
-    const sidebar = selection.attachSidebar();
-    owner.current = sidebar;
+    if (!enabled || !focused) return;
+    const position = selection.attachScroll(key, openItem);
+    owner.current = position;
     restore();
     return () => {
-      sidebar.detach();
+      position.detach();
       owner.current = null;
     };
-  }, [enabled, restore]);
+  }, [enabled, focused, key, openItem, restore]);
   const onScroll = useCallback((event: NativeSyntheticEvent<NativeScrollEvent>) => {
-    owner.current?.remember(event.nativeEvent.contentOffset.y);
+    owner.current?.scrolled(event.nativeEvent.contentOffset.y);
   }, []);
-  return { ref, onScroll, onContentSizeChange: restore, scrollEventThrottle: 16 };
+  // A row that arrives after the list is shown is revealed before it paints.
+  const revealRow = useCallback(
+    (row: View | null) => {
+      selectedRow.current = row;
+      if (row && owner.current?.isPlaced === false) restore();
+    },
+    [restore],
+  );
+  const scroll = { ref, onScroll, onContentSizeChange: restore, scrollEventThrottle: 16 };
+  return { scroll, revealRow };
 }

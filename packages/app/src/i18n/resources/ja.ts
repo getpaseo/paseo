@@ -2299,9 +2299,13 @@ export const ja: TranslationResources = {
         turnOnSignsIn: "このデバイスは{{name}}としてサインインします。",
         turnOnSignsInAndClosesRelay:
           "このデバイスは{{name}}としてサインインします。後でアクセス制御をオフにしても、リレー経由の接続には引き続き招待が必要です。",
+        turnOnSignsInAndClosesRelayBehindPassword:
+          "このデバイスは{{name}}としてサインインします。後でアクセス制御をオフにしてホストのパスワードを削除しても、リレー経由の接続には引き続き招待が必要です。",
         turnOnStaysSignedIn: "あなたはサインインしたままです。",
         turnOnStaysSignedInAndClosesRelay:
           "あなたはサインインしたままです。後でアクセス制御をオフにしても、リレー経由の接続には引き続き招待が必要です。",
+        turnOnStaysSignedInAndClosesRelayBehindPassword:
+          "あなたはサインインしたままです。後でアクセス制御をオフにしてホストのパスワードを削除しても、リレー経由の接続には引き続き招待が必要です。",
         turnOff: "全員サインインしたままです。",
         relaySignsIn: "この操作は元に戻せません。このデバイスは{{name}}としてサインインします。",
         relayStaysSignedIn: "この操作は元に戻せません。あなたはサインインしたままです。",
@@ -2334,11 +2338,14 @@ export const ja: TranslationResources = {
           "現在のパスワードを使っている全員がサインアウトされます。あなたはサインインしたままです。",
         changeKeepsSignedInDevices:
           "独自のアクセス権を持つデバイスは接続を維持します。その他のリモート接続は即座に切断され、新しいパスワードか招待が必要になります。このデバイスは接続を維持します。",
-        removeSignsIn: "このデバイスは{{name}}としてサインインします。",
         removeSignsOut:
           "パスワードを使っている全員がサインアウトされます。あなたはサインインしたままです。",
         removeSignsOutAndIn:
           "パスワードを使っている全員がサインアウトされます。このデバイスは{{name}}としてサインインします。",
+        removeSignsOutRelay:
+          "リレー経由でパスワードを使っている全員がサインアウトされます。あなたはサインインしたままです。",
+        removeSignsOutRelayAndIn:
+          "リレー経由でパスワードを使っている全員がサインアウトされます。このデバイスは{{name}}としてサインインします。",
         removeKeepsAccessControl:
           "アクセス制御はオンのままです。新しいデバイスには招待が必要です。",
         removeKeepsAccessControlAndSignsIn:
@@ -4034,8 +4041,24 @@ export const ja: TranslationResources = {
     providers: {
       title: "プロバイダー",
       addProvider: "プロバイダーを追加",
+      addKind: {
+        registry: "レジストリから",
+        duplicate: "自分のプロバイダーを複製",
+        duplicateHint: "同じ CLI に別の名前と設定を付けます。たとえば 2 つ目のアカウント用です。",
+        customCommand: "カスタムコマンド",
+        customCommandHint: "ACP に対応するエージェント",
+      },
+      customCommand: {
+        namePlaceholder: "マイエージェント",
+        commandHint: "ACP に対応するエージェントを起動します",
+        problems: {
+          unclosedQuote: "引用符を閉じてください",
+          emptyArgument: "空の引用符を削除してください",
+          homePath: "フルパスを使ってください。~ は展開されません",
+          assignment: "NAME=value ではなくプログラムから始めてください",
+        },
+      },
       list: {
-        add: "プロバイダー",
         updatingTo: "{{version}} に更新中...",
       },
       detail: {
@@ -4080,11 +4103,19 @@ export const ja: TranslationResources = {
         base: "プロバイダー",
         create: "作成",
         advanced: "詳細設定",
-        advancedHint: "config.json の値",
         launchCommand: "起動コマンド",
         defaultValue: "デフォルト",
         environment: "環境変数",
-        none: "なし",
+        variables: {
+          add: "変数を追加",
+          edit: "変数を編集",
+          value: "値",
+          nameTaken: "同じ名前の変数がすでにあります",
+          nameHasEquals: "名前に = は使えません",
+          empty: "空",
+          editItem: "編集",
+          removeMessage: "新しいエージェントにはこの変数が渡されません",
+        },
         needsField: "{{field}} の入力が必要",
         removeMessageWithoutFolder: "プロバイダーと保存したキーを削除します。元に戻せません。",
       },
@@ -4263,6 +4294,9 @@ export const ja: TranslationResources = {
       },
       dangerZone: "危険な操作",
       removeHint: "ディスク上のファイルを削除せずに Paseo からこのプロジェクトを削除します",
+      discardTitle: "変更を破棄しますか？",
+      discardMessage: "このプロジェクトに未保存の変更があります。",
+      discardConfirm: "破棄",
     },
   },
   externalProtocolPrompt: {

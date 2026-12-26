@@ -1,176 +1,114 @@
-import PackagePlus from "lucide-react-native/icons/package-plus";
-import { useCallback, useMemo, useRef, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { SvgXml } from "react-native-svg";
-import { withUnistyles } from "react-native-unistyles";
 import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-modal-sheet";
-import { rankProviderCatalog } from "@/components/provider-catalog-search";
-import { SettingsCard, SettingsRow } from "@/components/settings";
-import { Button } from "@/components/ui/button";
-import {
-  useAcpProviderCatalog,
-  type AcpProviderCatalogItem,
-} from "@/hooks/use-acp-provider-catalog";
-import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
-import { ICON_SIZE, type Theme } from "@/styles/theme";
-import { useProviderConfigActions } from "./provider-config";
+import { SettingsCard, SettingsDetailRow } from "@/components/settings";
+import { useHostFeature } from "@/runtime/host-features";
+import type { AddProviderStep } from "./add-provider-step";
+import { useCustomCommandStep } from "./custom-command-form";
+import { useDuplicateStep } from "./duplicate-form";
+import { useRegistryStep } from "./registry-step";
 import { OVERLAY_SHEET_FRAME, type ProviderSheetFrame } from "./sheet-frame";
-
-const ThemedPackagePlus = withUnistyles(PackagePlus);
-const ThemedSvgXml = withUnistyles(SvgXml);
-const foregroundColorMapping = (theme: Theme) => ({ color: theme.colors.foreground });
+import { useSheetCreation, type SheetCreation } from "./use-sheet-creation";
 
 export interface AddProviderSheetProps {
   serverId: string;
   visible: boolean;
+  /** How many times the sheet has been opened. */
+  opening: number;
   onClose: () => void;
   /** The provider is in config and listed; open its detail. */
   onAdded: (providerId: string) => void;
   frame?: ProviderSheetFrame;
 }
 
-/** The catalog of providers not added yet, searchable, each with Add. */
-export function AddProviderSheet({
+/** Asks what kind of provider to add, then runs that kind's step. */
+export function AddProviderSheet(props: AddProviderSheetProps) {
+  const creation = useSheetCreation({
+    serverId: props.serverId,
+    onClose: props.onClose,
+    onCreated: props.onAdded,
+  });
+  if (props.opening === 0) return null;
+  return <Opening key={props.opening} {...props} creation={creation} />;
+}
+
+function Opening({
   serverId,
   visible,
-  onClose,
-  onAdded,
   frame = OVERLAY_SHEET_FRAME,
-}: AddProviderSheetProps) {
+  creation,
+}: AddProviderSheetProps & { creation: SheetCreation }) {
   const { t } = useTranslation();
-  const { entries: catalog } = useAcpProviderCatalog();
-  const { entries: providers } = useProvidersSnapshot(serverId);
-  const { addFromCatalog, addingProviderId } = useProviderConfigActions(serverId);
-  const [search, setSearch] = useState("");
-  // Each opening starts from an empty search; the field clears when this changes.
-  const [session, setSession] = useState(0);
-  // Read when an add finishes, to tell whether the sheet it started in is still open.
-  const sessionRef = useRef(0);
-  const endSession = useCallback(() => {
-    setSearch("");
-    sessionRef.current += 1;
-    setSession(sessionRef.current);
-  }, []);
-  const handleClose = useCallback(() => {
-    endSession();
-    onClose();
-  }, [endSession, onClose]);
+  const instances = useHostFeature(serverId, "providerInstances");
+  const { leave, close } = creation;
+  const registry = useRegistryStep({ serverId, creation });
+  const duplicate = useDuplicateStep({ serverId, creation });
+  const custom = useCustomCommandStep({ creation });
+  // The first step's rows, in order.
+  const steps = instances ? [registry, duplicate, custom] : [registry, custom];
+  const [chosen, setChosen] = useState<number | null>(null);
+  const step = chosen === null ? undefined : steps[chosen];
+  const restart = step?.restart;
 
-  const available = useMemo(() => {
-    const added = new Set(providers?.map((entry) => entry.provider) ?? []);
-    return rankProviderCatalog(
-      catalog.filter((entry) => !added.has(entry.id)),
-      search,
-    );
-  }, [catalog, providers, search]);
+  const leaveStep = useCallback(() => {
+    leave();
+    restart?.();
+    setChosen(null);
+  }, [leave, restart]);
 
-  const handleAdd = useCallback(
-    (entry: AcpProviderCatalogItem) => {
-      const startedIn = sessionRef.current;
-      void addFromCatalog(entry).then((added) => {
-        // Closed before the add finished: the provider is added, but the user has moved on.
-        if (!added || sessionRef.current !== startedIn) return added;
-        endSession();
-        onAdded(entry.id);
-        return added;
-      });
-    },
-    [addFromCatalog, endSession, onAdded],
-  );
-
-  const header = useMemo<SheetHeader>(
-    () => ({
+  const stepTitle = step?.label;
+  const stepSearch = step?.search;
+  const header = useMemo<SheetHeader>(() => {
+    if (stepTitle) {
+      return { title: stepTitle, back: { onPress: leaveStep }, search: stepSearch };
+    }
+    return {
       title: t("settings.providers.addProvider"),
       back: frame.returns
         ? {
-            onPress: handleClose,
+            onPress: close,
             accessibilityLabel: t("settings.providers.detail.backToProviders"),
           }
         : undefined,
-      search: {
-        onChange: setSearch,
-        placeholder: t("providerCatalog.search"),
-        resetKey: session,
-        testID: "provider-catalog-search",
-      },
-    }),
-    [frame.returns, handleClose, session, t],
-  );
+    };
+  }, [close, frame.returns, leaveStep, stepSearch, stepTitle, t]);
 
   return (
     <AdaptiveModalSheet
       header={header}
+      footer={step?.footer}
       visible={visible}
-      onClose={handleClose}
+      onClose={close}
       showCloseButton={!frame.returns}
       desktopMaxWidth={frame.desktopMaxWidth}
       desktopHeight={frame.desktopHeight}
       snapPoints={frame.snapPoints}
       testID="add-provider-sheet"
     >
-      <SettingsCard>
-        {available.length === 0 ? (
-          <SettingsRow hint={t("providerCatalog.noProviders")} />
-        ) : (
-          available.map((entry) => (
-            <CatalogRow
-              key={entry.id}
-              entry={entry}
-              adding={addingProviderId === entry.id}
-              disabled={addingProviderId !== null}
-              onAdd={handleAdd}
-            />
-          ))
-        )}
-      </SettingsCard>
+      {step ? (
+        step.body
+      ) : (
+        <SettingsCard testID="add-provider-kinds">
+          {steps.map((kind, index) => (
+            <KindRow key={kind.label} index={index} kind={kind} onChoose={setChosen} />
+          ))}
+        </SettingsCard>
+      )}
     </AdaptiveModalSheet>
   );
 }
 
-function CatalogRow({
-  entry,
-  adding,
-  disabled,
-  onAdd,
+function KindRow({
+  index,
+  kind,
+  onChoose,
 }: {
-  entry: AcpProviderCatalogItem;
-  adding: boolean;
-  disabled: boolean;
-  onAdd: (entry: AcpProviderCatalogItem) => void;
+  index: number;
+  kind: AddProviderStep;
+  onChoose: (index: number) => void;
 }) {
-  const { t } = useTranslation();
-  const handleAdd = useCallback(() => onAdd(entry), [entry, onAdd]);
-  const icon = useMemo(
-    () =>
-      entry.iconSvg ? (
-        <ThemedSvgXml
-          xml={entry.iconSvg}
-          width={ICON_SIZE.md}
-          height={ICON_SIZE.md}
-          uniProps={foregroundColorMapping}
-        />
-      ) : (
-        <ThemedPackagePlus size={ICON_SIZE.md} uniProps={foregroundColorMapping} />
-      ),
-    [entry.iconSvg],
-  );
+  const choose = useCallback(() => onChoose(index), [index, onChoose]);
   return (
-    <SettingsRow
-      leading={icon}
-      label={entry.title}
-      hint={entry.description}
-      testID={`provider-catalog-row-${entry.id}`}
-    >
-      <Button
-        variant="outline"
-        onPress={handleAdd}
-        loading={adding}
-        disabled={disabled}
-        accessibilityLabel={t("providerCatalog.actions.addProvider", { provider: entry.title })}
-        testID={`install-provider-${entry.id}`}
-      >
-        {adding ? t("providerCatalog.actions.adding") : t("providerCatalog.actions.add")}
-      </Button>
-    </SettingsRow>
+    <SettingsDetailRow label={kind.label} leading={kind.icon} hint={kind.hint} onPress={choose} />
   );
 }

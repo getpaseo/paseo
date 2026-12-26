@@ -693,25 +693,36 @@ describe("turning access control on", () => {
     });
   });
 
-  it("leaves the relay out where it already needs an invite or the password", () => {
-    const access = snapshot({ policy: RELAY_INVITE_ONLY, ...NOBODY });
-    expect(openModel({ ...NOT_SIGNED_IN, access }).turnOn).toMatchObject({
-      sentence: "turn_on_signs_in",
-      signInAfter: "invite_required",
-    });
-    expect(
-      openModel({
-        ...NOT_SIGNED_IN,
-        connections: ready(here("password")),
-        passwordConfigured: true,
-        independentHostPassword: true,
-      }).turnOn,
-    ).toMatchObject({
-      sentence: "turn_on_signs_in",
+  it("says the same on a host with a password, where that takes removing the password too", () => {
+    const passwordHost = {
+      ...NOT_SIGNED_IN,
+      passwordConfigured: true,
+      independentHostPassword: true,
+      connections: ready(here("password")),
+    };
+    expect(openModel(passwordHost).turnOn).toMatchObject({
+      sentence: "turn_on_signs_in_and_closes_relay_behind_password",
       accountName: "Mo",
       signInAfter: "password_or_invite_required",
     });
+    expect(openModel({ ...passwordHost, currentCredentialId: "laptop" }).turnOn).toMatchObject({
+      sentence: "turn_on_stays_signed_in_and_closes_relay_behind_password",
+      accountName: null,
+    });
   });
+
+  it.each([false, true])(
+    "leaves the relay out where it already needs an invite (host password: %s)",
+    (passwordConfigured) => {
+      const { turnOn } = openModel({
+        ...NOT_SIGNED_IN,
+        access: snapshot({ policy: RELAY_INVITE_ONLY, ...NOBODY }),
+        passwordConfigured,
+        independentHostPassword: true,
+      });
+      expect(turnOn).toMatchObject({ sentence: "turn_on_signs_in", accountName: "Mo" });
+    },
+  );
 
   it.each<[string, Partial<DevicesScreenInput>]>([
     ["is on the host machine", { isLocalCredential: true }],

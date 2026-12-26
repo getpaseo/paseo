@@ -83,6 +83,12 @@ export interface AccessAdmission {
   provenDevice?: ProvenDeviceIdentity;
 }
 
+/** An admission a saved sign-in gives: it always names the account and the sign-in. */
+interface SignInAdmission extends AccessAdmission {
+  accountId: string;
+  credentialId: string;
+}
+
 export type AccessHttpAdmissionResult =
   | { ok: true; accountId: "owner" }
   | { ok: false; status: 401 | 429; throttled: boolean };
@@ -291,7 +297,7 @@ export class AccessService {
   private readonly logger: Logger | undefined;
   private readonly listeners = new Set<(event: AccessChangeEvent) => void>();
   // What the database holds. Read on every HTTP request, so it lives in memory; `applyPolicy` is
-  // the only writer. Callers want `getPolicy()`, which also accounts for a daemon password.
+  // the only writer.
   private policy: AccessPolicy;
 
   constructor(options: AccessServiceOptions) {
@@ -304,7 +310,6 @@ export class AccessService {
     this.passwordStore = options.passwordStore;
     this.logger = options.logger;
     this.policy = this.store.getPolicy();
-    this.recordPasswordLogin();
   }
 
   subscribe(listener: (event: AccessChangeEvent) => void): () => void {
@@ -326,11 +331,10 @@ export class AccessService {
     }
   }
 
-  /** A daemon password is an owner login under access control, so having one turns it on. */
+  /**
+   * Access control as stored. A host password is a separate way in, as Owner: it never changes this.
+   */
   getPolicy(): AccessPolicy {
-    if (this.passwordStore?.getPasswordHash()) {
-      return { ...this.policy, mode: "protected", relayRequiresAuth: true };
-    }
     return this.policy;
   }
 
@@ -504,7 +508,7 @@ export class AccessService {
   private buildDeviceAdmission(
     signIn: Pick<ResolvedDeviceCredential, "account" | "credential">,
     provenDevice: ProvenDeviceIdentity,
-  ): AccessAdmission {
+  ): SignInAdmission {
     return {
       principalId: signIn.account.id,
       accountId: signIn.account.id,
@@ -613,14 +617,16 @@ export class AccessService {
     if (hello.invite !== undefined) return this.redeemInvite(evidence, hello.invite);
 
     const signIn = provenDevice ? this.findSignIn(provenDevice) : null;
-    if (signIn?.kind === "admitted") return signIn;
+    if (signIn) return { kind: "admitted", admission: signIn };
 
     if (this.hasHostPassword() && sentPassword) {
       const password = asked.password ?? (await this.judgeHostPassword(evidence));
       if (password.kind !== "correct") return refusePassword(password);
-      return this.admitWithPassword(password.sentIn, provenDevice);
+      return this.admitWithPassword(password.sentIn, {
+        keepsPassword: hello.capabilities?.[CLIENT_CAPS.keepsHostPassword] === true,
+        provenDevice,
+      });
     }
-    if (signIn) return signIn;
     if (this.hasHostPassword()) {
       return {
         kind: "rejected",
@@ -712,27 +718,9 @@ export class AccessService {
     return policy.mode === "protected" || (policy.relayRequiresAuth && transport === "relay");
   }
 
-  /** The sign-in stored for a device key, admitted or refused because it was removed. */
-  private findSignIn(provenDevice: ProvenDeviceIdentity): AccessHelloResolution | null {
+  private findSignIn(provenDevice: ProvenDeviceIdentity): SignInAdmission | null {
     const signIn = this.store.resolveCredentialByPublicKey(provenDevice.publicKeyB64);
-    if (!signIn) return null;
-    if (signIn.account.revokedAt !== null) {
-      return {
-        kind: "rejected",
-        reason: "account_revoked",
-        message: "Account has been revoked",
-        authMethod: "device_key",
-      };
-    }
-    if (signIn.credential.revokedAt !== null) {
-      return {
-        kind: "rejected",
-        reason: "credential_revoked",
-        message: "Device credential has been revoked",
-        authMethod: "device_key",
-      };
-    }
-    return { kind: "admitted", admission: this.buildDeviceAdmission(signIn, provenDevice) };
+    return signIn ? this.buildDeviceAdmission(signIn, provenDevice) : null;
   }
 
   private challengeDevice(
@@ -823,28 +811,30 @@ export class AccessService {
   }
 
   /**
-   * Signs in as the Owner, and enrolls the device if it proved a key and sent the password in its
-   * hello. A password sent only on open stores nothing, but keeps the proven key: the host can
-   * still sign that device in when a change asks for it.
+   * Signs in as the Owner. An app that keeps the password sends it again, so nothing is stored for
+   * it, and neither for a password sent only on open. Both keep the proven key: the host can still
+   * sign that device in when a change asks for it.
    */
   private admitWithPassword(
     sentIn: "hello" | "upgrade",
-    provenDevice?: ProvenDeviceIdentity,
+    device: { keepsPassword: boolean; provenDevice?: ProvenDeviceIdentity },
   ): AccessHelloResolution {
+    const { keepsPassword, provenDevice } = device;
     if (sentIn === "upgrade") {
       return {
         kind: "admitted",
         admission: this.buildOwnerAdmission({ authMethod: "header_bearer", provenDevice }),
       };
     }
-    if (!provenDevice) {
-      return { kind: "admitted", admission: this.buildOwnerAdmission({ authMethod: "password" }) };
-    }
+    // COMPAT(keepsHostPassword): added in v0.22.5, remove after 2027-06-25 once no supported app
+    // lacks the capability. Such an app has dropped the password, so a saved sign-in is its way back.
+    const savedSignIn =
+      provenDevice && !keepsPassword ? this.saveOwnerSignIn(provenDevice) : undefined;
     return {
       kind: "admitted",
       admission: this.buildOwnerAdmission({
         authMethod: "password",
-        credentialId: this.saveOwnerSignIn(provenDevice).id,
+        credentialId: savedSignIn?.id,
         provenDevice,
       }),
     };
@@ -921,28 +911,11 @@ export class AccessService {
   }
 
   /**
-   * Call after a daemon password is set. Writes down that access control is on, so removing the
-   * password later leaves it on, and enrolls the caller's device in the same write.
-   *
-   * A `PASEO_PASSWORD` is never written down: unsetting it brings back what was stored. Returns
-   * null when there was nothing to record. Announces no policy change: setting a password drops
-   * sessions itself, and that one pass covers what the change would.
-   */
-  recordPasswordLogin(caller?: AccessCallerIdentity): AccessPolicyChange | null {
-    const password = this.passwordStore?.getStatus();
-    if (!password?.configured || password.managedByEnv || this.policy.mode === "protected") {
-      return null;
-    }
-    return this.applyPolicy(caller, { mode: "protected" });
-  }
-
-  /**
    * Call before a daemon password is removed, for a caller the password alone let in. Where an
    * invitation is mandatory on any route, that caller needs a saved sign-in from then on: this
    * stores one for the device key it proved. Without a proven key it is `locked_out`.
    */
   prepareForPasswordRemoval(caller: AccessCallerIdentity): AccessPasswordRemoval {
-    // The stored policy. `getPolicy` also counts the password that is going away.
     if (this.policy.mode !== "protected" && !this.policy.relayRequiresAuth) {
       return { kind: "no_sign_in_needed" };
     }
@@ -951,10 +924,10 @@ export class AccessService {
       return { kind: "locked_out" };
     }
     const signIn = this.findSignIn(provenDevice);
-    if (signIn?.kind === "admitted" && signIn.admission.credentialId) {
+    if (signIn) {
       // A key that has since joined another account is not this caller's way back in.
-      if (signIn.admission.accountId !== caller.accountId) return { kind: "locked_out" };
-      return { kind: "signed_in", credentialId: signIn.admission.credentialId, stored: false };
+      if (signIn.accountId !== caller.accountId) return { kind: "locked_out" };
+      return { kind: "signed_in", credentialId: signIn.credentialId, stored: false };
     }
     return { kind: "signed_in", credentialId: this.saveOwnerSignIn(provenDevice).id, stored: true };
   }
@@ -1411,17 +1384,8 @@ export class AccessService {
     }
   }
 
-  // Changes that would contradict a password, or undo the one-way relay latch.
-  private requireAllowedChange(input: { mode?: AccessMode; relayRequiresAuth?: boolean }): void {
-    const password = this.passwordStore?.getStatus();
-    if (input.mode === "open" && password?.configured) {
-      throw new AccessError(
-        "invalid_input",
-        password.managedByEnv
-          ? "Access control cannot be disabled while PASEO_PASSWORD is set"
-          : "Remove the daemon password before disabling access control",
-      );
-    }
+  // The relay latch is one-way.
+  private requireAllowedChange(input: { relayRequiresAuth?: boolean }): void {
     if (input.relayRequiresAuth === false && this.getPolicy().relayRequiresAuth) {
       throw new AccessError("invalid_input", "Invite-only relay cannot be turned off");
     }
@@ -1446,13 +1410,17 @@ export class AccessService {
   }
 
   // A remote caller that turns authentication on is evicted on its next reconnect unless the
-  // change enrolls its device key. Relay-only authentication evicts only relay callers. With a
-  // daemon password set, authentication is already on.
+  // change enrolls its device key. Relay-only authentication evicts only relay callers. A host
+  // password is a way back in for any caller.
   private requireWayBackIn(
     caller: AccessCallerContext,
     input: { mode?: AccessMode; relayRequiresAuth?: boolean },
   ): void {
-    if (this.getPolicy().mode === "protected" || caller.transport === "local_ipc") {
+    if (
+      this.getPolicy().mode === "protected" ||
+      caller.transport === "local_ipc" ||
+      this.hasHostPassword()
+    ) {
       return;
     }
     const turnsOnProtected = input.mode === "protected";

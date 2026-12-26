@@ -21,6 +21,7 @@ Local plugins are directory sources installed into one Paseo daemon. A plugin ca
 - [buttons](#header-buttons) in the workspace header and [fields](#new-workspace-items) on the New workspace screen;
 - [settings screens](#settings-screens) and light and dark themes in Settings → Appearance;
 - transformed and daemon-pushed agent timeline rows, and [chat footer items](#chat-footer-items) at the bottom of scrolling chats;
+- [code block renderers](#code-block-renderers) for fenced blocks in Markdown;
 - [notifications](#notifications) delivered to desktop, web, and mobile clients with custom tap routing;
 - schema-validated RPC handlers and event streams running beside the daemon;
 - [hooks](#hooks) that change or observe workspace, worktree, and agent operations;
@@ -2876,10 +2877,35 @@ import { Markdown } from "@getpaseo/plugin/client/ui";
 <Markdown>{"## Review\n\nThe checks **passed**."}</Markdown>;
 ```
 
-`children` is the only prop and must be a string. Updating it renders the new content
-immediately; an empty string renders nothing. The host supplies theme, text selection,
-code blocks, tables, diagrams, and link handling. Workspace file links and images use
-workspace context when the containing surface supplies it.
+| Prop        | Type                     | Meaning                                                                  |
+| ----------- | ------------------------ | ------------------------------------------------------------------------ |
+| `children`  | `string`                 | The Markdown. Updating it renders the new content; `""` renders nothing. |
+| `workspace` | `WorkspaceRef \| string` | Optional. The workspace the content belongs to.                          |
+
+The host supplies theme, text selection, code blocks, tables, diagrams, and link handling. The host's
+[Markdown matchers](#markdown-matchers) apply to it.
+
+Relative file links and images, and forge references such as `#12`, resolve against a
+workspace. Inside one, such as in a workspace panel, `Markdown` uses it. Pass `workspace`
+on a screen, settings screen, or sidebar item, or to use a different workspace. A string is
+a workspace ID on your plugin's host. A `WorkspaceRef` can point to another host.
+
+```tsx
+import { Markdown } from "@getpaseo/plugin/client/ui";
+
+export function Summary({ workspaceId }: { workspaceId: string }) {
+  return (
+    <Markdown workspace={workspaceId}>
+      {"Fixes #12 in [the parser](src/parser.ts:42).\n\n![Timings](docs/timings.png)"}
+    </Markdown>
+  );
+}
+```
+
+With `workspace`, a file link opens the file in that workspace and closes the popover,
+modal, or compact sidebar that the Markdown is in. A workspace that the host does not have
+resolves nothing. `workspace` requires a Paseo app newer than 0.22.4. Older apps ignore it,
+so set [`requirements.app`](#requirements) if your plugin depends on those links.
 
 The component adds no page padding or scroll container. Use a surrounding layout or
 scroll view when needed. Fetching content and showing loading or error states belong
@@ -3222,6 +3248,7 @@ Unknown providers render Paseo's standard provider fallback.
 | ------------------------- | ------------------------------------------------------------------------------- |
 | `theme`, `host`, `layout` | As in `PluginScreenProps`.                                                      |
 | `agentId`                 | The conversation's agent ID.                                                    |
+| `workspaceId`             | The agent's workspace. Undefined when it has none here, and on older apps.      |
 | `navigation`              | As in `PluginScreenProps`. Older apps pass none.                                |
 | `openScreen(input)`       | Opens one of this plugin's screens: `{ screenId, params? }`. Unknown IDs throw. |
 
@@ -3358,8 +3385,11 @@ when OMP records no intent. OMP 19 and later do not record it for Paseo agents u
 OMP's `tools.intentTracing` setting or set `PI_INTENT_TRACING`. Paseo's built-in timeline does not
 display it.
 
-Renderers receive `agentId`, `item`, `timestamp`, `theme`, `host`, `layout`, and `navigation`. Older apps pass no `navigation`, so hide
-the actions that need it when it is absent. Paseo validates
+Renderers receive `agentId`, `workspaceId`, `item`, `timestamp`, `theme`, `host`, `layout`,
+`navigation`, and `openScreen`. `workspaceId` is the agent's workspace, and is undefined when the
+agent has none here. `openScreen({ screenId, params? })` opens one of this plugin's screens; unknown
+IDs throw. Older apps pass no `workspaceId`, `navigation`, or `openScreen`, so hide the actions that
+need them when they are absent. Paseo validates
 `item.data` with the registered schema before rendering. Keep transformers synchronous and
 deterministic. Paseo memoizes results by source-item reference and derives replacement identity from
 the source row, so updates to one streaming item do not remount its renderer. Render `<StreamedText text={item.data.text} phase={item.data.phase} />` from
@@ -3409,11 +3439,117 @@ rule `addTimelineRenderer` applies. Daemons reject any other `kind`. Daemons rej
 limit rather than truncating it. Daemons that support this operation advertise
 `server_info.features.pluginTimelineItems`.
 
+## Code block renderers {#code-block-renderers}
+
+`client.addCodeBlockRenderer({ id, languages, render })` draws a fenced code block with your element in place of the normal code block. Use it for content that reads better drawn than as text, such as a table, a chart or a card. It returns a cleanup function.
+
+This plugin turns a `checklist` code block into rows the user can tick:
+
+```tsx
+// index.client.tsx
+import type { PluginClientContext } from "@getpaseo/plugin/client";
+import { useState } from "react";
+import { Pressable, Text, View } from "react-native";
+
+function Checklist({ items, color }: { items: string[]; color: string }) {
+  const [done, setDone] = useState<ReadonlySet<number>>(new Set());
+  const toggle = (index: number) => {
+    const next = new Set(done);
+    if (!next.delete(index)) next.add(index);
+    setDone(next);
+  };
+  return (
+    <View style={{ gap: 8 }}>
+      {items.map((item, index) => (
+        <Pressable
+          key={index}
+          accessibilityRole="checkbox"
+          accessibilityState={{ checked: done.has(index) }}
+          onPress={() => toggle(index)}
+        >
+          <Text style={{ color }}>
+            {done.has(index) ? "☑" : "☐"} {item}
+          </Text>
+        </Pressable>
+      ))}
+    </View>
+  );
+}
+
+export default function contribute(client: PluginClientContext) {
+  if (!client.addCodeBlockRenderer) return () => {};
+  return client.addCodeBlockRenderer({
+    id: "checklist",
+    languages: ["checklist"],
+    render({ code, phase, theme }) {
+      if (phase === "streaming") return null;
+      const items = code.split("\n").filter((line) => line.trim() !== "");
+      if (items.length === 0) return null;
+      return <Checklist items={items} color={theme.colors.foreground} />;
+    },
+  });
+}
+```
+
+| Field       | Meaning                                                                                                             |
+| ----------- | ------------------------------------------------------------------------------------------------------------------- |
+| `id`        | Unique among your plugin's code block renderers. A lowercase letter, then letters, digits or hyphens.               |
+| `languages` | The fence languages to draw: the first word after the opening backticks or tildes. Case is ignored.                 |
+| `render`    | Returns the element to show, or `null` or `undefined` to leave the block alone. Runs synchronously, so not `async`. |
+
+`render` is a plain function, not a component. Do not call hooks in it. Return a component, such as `<Checklist />`, and call hooks there. Paseo can call `render` many times for one block, so keep it fast and free of side effects.
+
+`render` receives `PluginCodeBlockRenderInput`:
+
+| Field                     | Meaning                                                                        |
+| ------------------------- | ------------------------------------------------------------------------------ |
+| `code`                    | The text between the fence lines.                                              |
+| `language`                | The block's language in lowercase. One renderer can handle several.            |
+| `phase`                   | `"streaming"` while this block is still being written, otherwise `"complete"`. |
+| `context`                 | Where the Markdown is shown. See the next table.                               |
+| `theme`, `host`, `layout` | As in `PluginScreenProps`.                                                     |
+
+`phase` is about one block. A block becomes `"complete"` when its fence closes, even if the agent is still writing the rest of the reply.
+
+`context` decides which IDs you get:
+
+| `context`     | IDs                      | Where the block is                                                                                  |
+| ------------- | ------------------------ | --------------------------------------------------------------------------------------------------- |
+| `"agent"`     | `workspaceId`, `agentId` | An agent's chat, including plans and questions, and agent panels and composer popovers.             |
+| `"workspace"` | `workspaceId`            | Other workspace content, such as file previews, pull request comments and read-only subagent chats. |
+| `"global"`    | None                     | Markdown outside a workspace, such as in one of your screens.                                       |
+
+Check `context` before you read an ID:
+
+```tsx
+render(input) {
+  if (input.context !== "agent") return null;
+  return <AgentCard agentId={input.agentId} source={input.code} />;
+}
+```
+
+A renderer applies to the Markdown of its plugin's host: chat, plan and question cards, file previews, pull request comments and [`<Markdown>`](#markdown) in plugin UI. It does not apply to Paseo's changelog or the READMEs in the plugin gallery.
+
+When several renderers name a language, Paseo asks them in order of plugin ID and then registration, and uses the first element returned. A renderer for `mermaid` comes before Paseo's diagram; return `null` to keep the diagram. `math` blocks are always drawn as equations, so a renderer cannot claim them.
+
+Failures leave the user with the code:
+
+- If `render` returns `null` or `undefined`, or throws, Paseo asks the next renderer and then shows the normal code block.
+- If your component throws while rendering, Paseo shows the normal code block. It tries your element again when the block changes or the plugin reloads.
+
+Your element fills the Markdown column with no padding or card around it. Copying a selection across it on web and desktop copies the original code block. On iOS and Android, a text selection stops at your element.
+
+Component state is not saved. Paseo can remount a block while its reply is still being written and when the reply finishes, which resets the state.
+
+Apps older than this API have no `addCodeBlockRenderer`, so check for it as the example does. The [code block renderers example](https://github.com/getpaseo/paseo/tree/main/plugin-examples/code-block-renderers) draws `csv` and `tsv` blocks as sortable tables.
+
 ## Theme and layout
 
 Plugin UI runs on desktop, browser, iOS, and Android, across every Paseo theme. `theme` is a typed `PluginTheme` mapped from the active host theme. Color and spacing must come from those props. Hardcoded colors and unstyled `Text` break when the host theme changes.
 
 Recreate styles when `theme` or `layout.compact` changes. `theme.fontSize` exposes `PluginFontSizes` tokens (`sm`, `base`, `lg`, `xl`, `"2xl"`, `"3xl"`, `"4xl"`, `content`, and `code`) scaled by Settings > Appearance (Interface, Content, and Code size). Because `theme.fontSize` is optional on older Paseo apps, provide a numeric fallback such as `theme.fontSize?.base ?? 14`.
+
+`theme.appearance` is `"light"` or `"dark"` for the active theme, including [contributed themes](#contribute-a-theme). Use it to choose what color tokens can't express, such as a light or dark image. Older apps pass none.
 
 | Key                             | Required for               | Use it for                          |
 | ------------------------------- | -------------------------- | ----------------------------------- |
@@ -3809,27 +3945,30 @@ A workspace can belong to no project. Its `project` ref and `project*` fields ar
 
 Agent snapshot fields:
 
-| Field               | Type                                                           |
-| ------------------- | -------------------------------------------------------------- |
-| `id`                | `string`                                                       |
-| `workspaceId`       | `string`                                                       |
-| `provider`          | `string`                                                       |
-| `status`            | `"initializing" \| "idle" \| "running" \| "error" \| "closed"` |
-| `backgroundWork`    | `{ count: number }`                                            |
-| `background`        | `boolean`                                                      |
-| `createdAt`         | ISO timestamp                                                  |
-| `updatedAt`         | ISO timestamp                                                  |
-| `lastActivityAt`    | ISO timestamp                                                  |
-| `title`             | `string \| null`                                               |
-| `cwd`               | `string`                                                       |
-| `model`             | `string \| null`                                               |
-| `currentModeId`     | `string \| null`                                               |
-| `thinkingOptionId`  | `string \| null`                                               |
-| `requiresAttention` | `boolean`                                                      |
-| `attentionReason`   | `"finished" \| "error" \| "permission" \| null`                |
-| `parentAgentId`     | `string \| null`                                               |
-| `labels`            | `Record<string, string>`                                       |
-| `metadata`          | `Readonly<Record<string, JsonValue>>`                          |
+| Field                | Type                                                           |
+| -------------------- | -------------------------------------------------------------- |
+| `id`                 | `string`                                                       |
+| `workspaceId`        | `string`                                                       |
+| `provider`           | `string`                                                       |
+| `status`             | `"initializing" \| "idle" \| "running" \| "error" \| "closed"` |
+| `backgroundWork`     | `{ count: number }`                                            |
+| `background`         | `boolean`                                                      |
+| `createdAt`          | ISO timestamp                                                  |
+| `updatedAt`          | ISO timestamp                                                  |
+| `lastActivityAt`     | ISO timestamp                                                  |
+| `title`              | `string \| null`                                               |
+| `cwd`                | `string`                                                       |
+| `model`              | `string \| null`                                               |
+| `currentModeId`      | `string \| null`                                               |
+| `thinkingOptionId`   | `string \| null`                                               |
+| `requiresAttention`  | `boolean`                                                      |
+| `attentionReason`    | `"finished" \| "error" \| "permission" \| null`                |
+| `parentAgentId`      | `string \| null`                                               |
+| `labels`             | `Record<string, string>`                                       |
+| `metadata`           | `Readonly<Record<string, JsonValue>>`                          |
+| `lastUsage`          | `Readonly<AgentUsage> \| null`                                 |
+| `sessionMetrics`     | `readonly Readonly<AgentMetric>[]`                             |
+| `pendingPermissions` | `readonly AgentPermissionRequest[]`, readonly at every level   |
 
 `backgroundWork.count` is the number of shells and monitors the agent left running after its turn,
 and `0` when none are live. An agent can be `idle` with `attentionReason: "finished"` while that
@@ -3851,6 +3990,18 @@ a helper hidden from tabs, lists and attention. It is fixed when the agent is cr
 background workspace reads `false` unless it was created as a background agent; read the
 workspace's own `background` for that. `backgroundWork` and `background` require Paseo 0.16.0 or
 later.
+
+`lastUsage` holds the token, cost and context window figures the provider reported last. It is `null`
+until the provider reports any, and each figure inside it is optional. `sessionMetrics` holds the
+provider's own `{ label, value, tone? }` rows, already formatted for display. `pendingPermissions`
+holds the requests waiting for an answer; answer one with
+[`paseo.agents.ref(id).respondToPermission`](/docs/reference/sdk#agent-handle). Both lists are empty
+when there is nothing to show. A pending request is frozen, so copy a list before you sort it or
+send it back, as in `updatedPermissions: [...request.suggestions]`. Type a helper that takes one as
+`PluginAgentSnapshot["pendingPermissions"][number]`; it accepts an `AgentPermissionRequest` too. These three fields require a Paseo app newer than 0.22.4; older apps
+omit them, so set [`requirements.app`](#requirements) or read them with `?.`. Import `AgentUsage`,
+`AgentMetric`, `AgentMetricTone`, `AgentPermissionRequest` and `AgentPermissionResponse` from
+`@getpaseo/plugin`.
 
 Paseo owns tab focus, splitting, closing, persistence, query state, the API/RPC providers, and the render error boundary. A restored tab whose plugin, panel, context, workspace, or agent is unavailable stays open with an unavailable message instead of crashing the workspace.
 
@@ -4526,6 +4677,101 @@ does not wait for `onSubmit` or show a pending state; use a composer pill or pan
 Precedence is built-in client commands, plugin commands, then provider commands. A lower-precedence
 collision is omitted. Built-in aliases also reserve their names. The first plugin in stable catalog
 order wins a collision between plugins. Commands do not run while the composer has attachments.
+
+## Markdown matchers
+
+Register a matcher to make text in Markdown pressable, such as `INC-4821` in an agent's reply.
+It applies to the Markdown of the host the plugin is installed on: agent messages, plans and
+questions, Markdown file previews, the pull request panel, and your own
+[`<Markdown>`](#markdown). See the [Markdown matcher example](https://github.com/getpaseo/paseo/tree/main/plugin-examples/markdown-matcher).
+
+```ts
+client.addMarkdownMatcher({
+  id: "incident",
+  pattern: /\bINC-\d{3,8}\b/,
+  style: { color: "statusWarning", backgroundColor: "surface2" },
+  onPress({ match, context, openScreen }) {
+    openScreen({ screenId: "incident", params: { incident: match.text, from: context } });
+  },
+});
+```
+
+| Field     | Required | Meaning                                                                         |
+| --------- | -------- | ------------------------------------------------------------------------------- |
+| `id`      | Yes      | Unique within the plugin. Lowercase letters, digits, `-`; starts with a letter. |
+| `pattern` | Yes      | A `RegExp` within the [limits below](#matcher-patterns).                        |
+| `style`   | No       | `color`, `backgroundColor` and `underline`. Omit it to look like a link.        |
+| `onPress` | Yes      | Called with the press context. May return a promise.                            |
+
+`addMarkdownMatcher` returns a remover.
+
+### Where matches appear
+
+- A matcher reads prose only. It skips inline code, code blocks, links, images and math, and a
+  match cannot cross formatting such as `ENG-**12**`.
+- Paseo's own links win, such as URLs, file paths and `#123` references.
+- When two matchers match the same text, the plugin that sorts first by plugin ID wins, then the
+  matcher registered first. Register the narrower pattern first.
+- The matched text alone decides which matcher owns a match, so lookarounds do not tell two
+  matchers apart. With `(?<=@)INC-\d+` registered before `INC-\d+`, the first also handles and
+  styles a plain `INC-1`.
+- A match at the end of a reply that is still streaming ignores presses until more text arrives.
+- Long-press and right-click open no link menu on a match.
+
+### Match style
+
+Without `style`, a match looks like a link. Any `style` removes the link color and underline:
+the match takes the surrounding text color, plus only what you set.
+
+`color` and `backgroundColor` take [theme color names](#theme-and-layout), such as `accent` or
+`statusWarning`, so they follow the user's theme. `underline` is a boolean.
+
+### Press context
+
+`onPress` receives `match.text` and the same context as a
+[Command Center item](#command-center-items), chosen by where the text is shown:
+
+| `context`     | Where the text is                                   | Adds                                    |
+| ------------- | --------------------------------------------------- | --------------------------------------- |
+| `"agent"`     | An agent's chat                                     | `workspace`, `agent`, `workspaceLayout` |
+| `"workspace"` | A workspace view, such as a file preview            | `workspace`, `workspaceLayout`          |
+| `"global"`    | A plugin screen or sidebar view outside a workspace | Nothing                                 |
+
+[`<Markdown workspace>`](#markdown) takes its place from the workspace it names, wherever it is
+drawn: the context is `"workspace"` for that workspace, or `"agent"` when the surrounding agent
+belongs to it. A `WorkspaceRef` on another host uses that host's matchers.
+
+`openScreen` and `openSettings` first close the popover, modal, sheet or compact sidebar that the
+match is in.
+
+Check `context` before you read `workspace` or `agent`. To open a URL, call
+[`openExternalUrl`](#external-links-and-workspace-browsers) directly in `onPress`. If `onPress`
+throws or rejects, Paseo shows the error message in a toast.
+
+### Matcher patterns
+
+The same pattern runs on web, desktop, iOS and Android, so it can use only what they all read
+alike and can match quickly. Registration throws for anything else, and the message says what to
+change.
+
+|            | Supported                                                                                                              | Not supported                                                                |
+| ---------- | ---------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------- |
+| Flags      | `i` for ASCII letters, `g` (ignored)                                                                                   | `m`, `s`, `u`, `v`, `y`, `d`                                                 |
+| Characters | Literals, `\d`, `\w`, classes such as `[A-Z0-9_-]`                                                                     | `.`, `\s`, `\D`, `\W`, `\S`, `[^…]`, `\p{…}`                                 |
+| Boundaries | `\b`, `\B`, and a lookahead or lookbehind of one character or class, such as `(?<![\w-])`                              | `^`, `$`, longer lookarounds                                                 |
+| Repeats    | `?`, `*`, `+` and `{n,m}` on a character or class, counts up to 64. `?`, `{n}` and `{n,m}` on a group, counts up to 16 | Lazy repeats, `*`, `+` or `{n,}` on a group, a repeated group inside another |
+| Groups     | `(…)` and `(?:…)`, with up to 32 alternatives in the pattern                                                           | Backreferences, empty alternatives, a pattern that can match empty text      |
+
+To keep matching fast:
+
+- Start with `\b`, a lookbehind or a fixed character: `\bENG-\d+`, not `\d+-ENG`.
+- Do not let an unlimited repeat run into text it can also match: `\b\w+\d+` is rejected.
+- After a leading `\b` or `\B`, start with something that is always a word character or never
+  one: `\b[A-Z]`, not `\b[A-Z.]`.
+
+Apps released before Markdown matchers have no `addMarkdownMatcher`. Set
+[`requirements.app`](#requirements) to a release that has it, or check
+`client.addMarkdownMatcher` before you call it.
 
 ## Header buttons
 

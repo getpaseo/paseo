@@ -1,19 +1,45 @@
-import { writeFile } from "node:fs/promises";
+import { copyFile, mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { DaemonClient } from "@getpaseo/client/internal/daemon-client";
-import { createMemoryDeviceKeyStore, generateDeviceKeypair } from "@getpaseo/client";
+import {
+  createMemoryDeviceKeyStore,
+  createPaseoApi,
+  generateDeviceKeypair,
+} from "@getpaseo/client";
+import { DAEMON_PERMISSIONS } from "@getpaseo/protocol/daemon-permissions";
 import { CLIENT_CAPS } from "@getpaseo/protocol/client-capabilities";
 import { expect, test } from "vitest";
 import { createTempDir } from "../../test-utils/temp-dir.js";
 import { resolveDaemonVersion } from "../daemon-version.js";
 import { createTestAgentClient, createTestAgentClients } from "../test-utils/fake-agent-client.js";
 import { createTestPaseoDaemon } from "../test-utils/paseo-daemon.js";
+import { makeTestDaemonClient, writeTestPlugin } from "./test-fixtures/access-e2e-harness.js";
+import { probeAgentControl } from "./test-fixtures/agent-control-probe.js";
+import { probeScheduleAccess } from "./test-fixtures/schedule-access-probe.js";
 
 interface AuditRecord {
   hook: string;
   event: Record<string, unknown>;
   account: { id: string; service: boolean; label: string; permissions: string[] };
   origin: { sessionId?: string; transport?: string };
+}
+
+/**
+ * A client with its own device key. It never reconnects, so a socket the daemon closes stays
+ * closed for the assertions that follow.
+ */
+function makeDeviceClient(input: {
+  url: string;
+  version: string;
+  invite?: string;
+  password?: string;
+}): DaemonClient {
+  const { url, version, ...credentials } = input;
+  return makeTestDaemonClient(url, version, "clid_access_e2e", {
+    ...credentials,
+    deviceKeyStore: createMemoryDeviceKeyStore(generateDeviceKeypair()),
+    capabilities: { [CLIENT_CAPS.deviceAuth]: true, [CLIENT_CAPS.evolvableHelloRejection]: true },
+  });
 }
 
 test("enforces caller-scoped ctx.paseo, per-RPC permissions, service server.paseo, and access.*.after audit hooks", async () => {
@@ -265,13 +291,8 @@ export default function contribute(server: PluginServerContext) {
   const daemon = await createTestPaseoDaemon({
     agentClients: { ...createTestAgentClients(), pi: createTestAgentClient("pi") },
   });
-  const owner = new DaemonClient({
-    url: `ws://127.0.0.1:${daemon.port}/ws`,
-    appVersion: version,
-    clientId: "clid_owner_access_e2e",
-    deviceKeyStore: createMemoryDeviceKeyStore(generateDeviceKeypair()),
-    capabilities: { [CLIENT_CAPS.deviceAuth]: true, [CLIENT_CAPS.evolvableHelloRejection]: true },
-  });
+  const url = `ws://127.0.0.1:${daemon.port}/ws`;
+  const owner = makeDeviceClient({ url, version });
   let collaborator: DaemonClient | null = null;
   let badInviteClient: DaemonClient | null = null;
   let badPasswordClient: DaemonClient | null = null;
@@ -289,36 +310,15 @@ export default function contribute(server: PluginServerContext) {
       targetPermissions: ["workspace.read", "workspace.write"],
     });
 
-    badInviteClient = new DaemonClient({
-      url: `ws://127.0.0.1:${daemon.port}/ws`,
-      appVersion: version,
-      clientId: "clid_bad_invite",
-      invite: "paseo_inv_invalid",
-      deviceKeyStore: createMemoryDeviceKeyStore(generateDeviceKeypair()),
-      capabilities: { [CLIENT_CAPS.deviceAuth]: true, [CLIENT_CAPS.evolvableHelloRejection]: true },
-    });
+    badInviteClient = makeDeviceClient({ url, version, invite: "paseo_inv_invalid" });
     await expect(badInviteClient.connect()).rejects.toThrow();
 
     await owner.setDaemonPassword({ password: "correct password" });
-    badPasswordClient = new DaemonClient({
-      url: `ws://127.0.0.1:${daemon.port}/ws`,
-      appVersion: version,
-      clientId: "clid_bad_password_device",
-      password: "wrong password",
-      deviceKeyStore: createMemoryDeviceKeyStore(generateDeviceKeypair()),
-      capabilities: { [CLIENT_CAPS.deviceAuth]: true, [CLIENT_CAPS.evolvableHelloRejection]: true },
-    });
+    badPasswordClient = makeDeviceClient({ url, version, password: "wrong password" });
     await expect(badPasswordClient.connect()).rejects.toThrow();
     await owner.setDaemonPassword({ password: null, currentPassword: "correct password" });
 
-    collaborator = new DaemonClient({
-      url: `ws://127.0.0.1:${daemon.port}/ws`,
-      appVersion: version,
-      clientId: "clid_alice_access_e2e",
-      invite: invite.token,
-      deviceKeyStore: createMemoryDeviceKeyStore(generateDeviceKeypair()),
-      capabilities: { [CLIENT_CAPS.deviceAuth]: true, [CLIENT_CAPS.evolvableHelloRejection]: true },
-    });
+    collaborator = makeDeviceClient({ url, version, invite: invite.token });
     await collaborator.connect();
 
     // Workspace + agent created by owner so Alice has a target agent to message.
@@ -586,6 +586,307 @@ export default function contribute(server: PluginServerContext) {
   } finally {
     await badPasswordClient?.close().catch(() => undefined);
     await badInviteClient?.close().catch(() => undefined);
+    await collaborator?.close().catch(() => undefined);
+    await owner.close().catch(() => undefined);
+    await daemon.close();
+  }
+}, 90_000);
+
+test("agent handle control and timeline reads stay within the permissions and scope of every plugin context", async () => {
+  const workspaceDirectory = await createTempDir("paseo-control-workspace-");
+  const otherDirectory = await createTempDir("paseo-control-other-");
+  const version = resolveDaemonVersion(import.meta.url);
+  const pluginDirectory = await writeTestPlugin(
+    "control-guard",
+    version,
+    `import { defineRpc } from "@getpaseo/plugin";
+import type { PluginServerContext } from "@getpaseo/plugin/server";
+import { z } from "zod";
+import { probeAgentControl } from "./server/probe";
+
+const outcomes = z.record(z.string(), z.string());
+const probeCaller = defineRpc({
+  name: "probe-caller",
+  permissions: ["workspace.read"],
+  input: z.object({ agentId: z.string() }),
+  output: z.object({ sessionId: z.string(), outcomes }),
+});
+const probeService = defineRpc({
+  name: "probe-service",
+  permissions: ["daemon.manage"],
+  input: z.object({ agentId: z.string() }),
+  output: outcomes,
+});
+
+export default function contribute(server: PluginServerContext) {
+  server.handle(probeCaller, async ({ agentId }, ctx) => ({
+    sessionId: ctx.origin.sessionId ?? "",
+    outcomes: await probeAgentControl(ctx.paseo, agentId),
+  }));
+  server.handle(probeService, ({ agentId }) => probeAgentControl(server.paseo, agentId));
+  return () => undefined;
+}
+`,
+  );
+  await mkdir(path.join(pluginDirectory, "server"));
+  await copyFile(
+    new URL("./test-fixtures/agent-control-probe.ts", import.meta.url),
+    path.join(pluginDirectory, "server", "probe.ts"),
+  );
+
+  const daemon = await createTestPaseoDaemon({
+    agentClients: { ...createTestAgentClients(), pi: createTestAgentClient("pi") },
+  });
+  const url = `ws://127.0.0.1:${daemon.port}/ws`;
+  const owner = makeDeviceClient({ url, version });
+  let collaborator: DaemonClient | null = null;
+
+  const allowed = {
+    search: "ok",
+    listPrompts: "ok",
+    buildForkContext: "ok",
+    update: "ok",
+    applyConfig: "ok",
+    clearAttention: "ok",
+    listSubagents: "ok",
+    // Authorized calls get as far as looking the subagent up.
+    subagentTimeline: "Provider subagent not found",
+    archiveSubagents: "ok",
+    cancel: "ok",
+    delete: "ok",
+  };
+  const denied = expect.stringMatching(/not authorized|access_denied/i);
+  const readOnly = {
+    ...allowed,
+    update: denied,
+    applyConfig: denied,
+    clearAttention: denied,
+    archiveSubagents: denied,
+    cancel: denied,
+    delete: denied,
+  };
+  const outOfScope = expect.stringMatching(/outside session scope/i);
+  const unreachable = Object.fromEntries(Object.keys(allowed).map((name) => [name, outOfScope]));
+
+  try {
+    await owner.connect();
+    await owner.patchDaemonConfig({ pluginsEnabled: true });
+    await owner.installDirectoryPlugin(pluginDirectory);
+    const opened = await owner.openProject(workspaceDirectory);
+    if (!opened.workspace) throw new Error(opened.error ?? "Workspace did not open");
+    const workspaceId = opened.workspace.id;
+    const createAgent = () =>
+      owner.createAgent({
+        workspaceId,
+        config: { provider: "pi", model: "test", cwd: workspaceDirectory },
+        prompt: "Initial prompt",
+      });
+    const agentId = (await createAgent()).id;
+    const disposableAgentId = (await createAgent()).id;
+    await owner.waitForFinish(agentId);
+    await owner.waitForFinish(disposableAgentId);
+
+    // The handle reports what the daemon stored, including its own title and model rules.
+    const handle = createPaseoApi(owner).agents.ref(agentId);
+    await handle.refresh();
+    await handle.update({ title: "  Renamed  ", labels: { team: "core" } });
+    expect(handle.title).toBe("Renamed");
+    expect(handle.labels).toMatchObject({ team: "core" });
+    await handle.applyConfig({ model: "other" });
+    expect(handle.model).toBe("other");
+
+    // server.paseo starts as an unrestricted service account.
+    await expect(
+      owner.invokePluginRpc("control-guard", "probe-service", { agentId: disposableAgentId }),
+    ).resolves.toEqual(allowed);
+
+    const invite = await owner.createAccessInvitation({
+      targetKind: "new_account",
+      targetLabel: "Reader",
+      targetPermissions: ["workspace.read"],
+    });
+    collaborator = makeDeviceClient({ url, version, invite: invite.token });
+    await collaborator.connect();
+    const client = createPaseoApi(collaborator);
+    const probeAsCaller = () =>
+      collaborator!.invokePluginRpc("control-guard", "probe-caller", { agentId }) as Promise<{
+        sessionId: string;
+        outcomes: Record<string, string>;
+      }>;
+
+    // A read-only account, from the client SDK and from ctx.paseo.
+    await expect(probeAgentControl(client, agentId)).resolves.toEqual(readOnly);
+    const caller = await probeAsCaller();
+    expect(caller.outcomes).toEqual(readOnly);
+
+    // Write permission does not reach an agent outside the session's scope.
+    await owner.updateAccessAccount({
+      accountId: (await collaborator.getAccessStatus()).currentAccount.id,
+      permissions: ["workspace.read", "workspace.write"],
+    });
+    await owner.setAccessSessionScope(caller.sessionId, {
+      projectIds: [],
+      workspaceIds: [],
+      pathPrefixes: [otherDirectory],
+    });
+    await expect(probeAgentControl(client, agentId)).resolves.toEqual(unreachable);
+    expect((await probeAsCaller()).outcomes).toEqual(unreachable);
+
+    // A narrowed service account limits server.paseo too.
+    await owner.updateAccessAccount({
+      accountId: "plugin:control-guard",
+      permissions: ["workspace.read"],
+    });
+    await expect(
+      owner.invokePluginRpc("control-guard", "probe-service", { agentId }),
+    ).resolves.toEqual(readOnly);
+
+    const untouched = await owner.fetchAgent(agentId);
+    expect(untouched?.agent.labels).not.toHaveProperty("probed");
+  } finally {
+    await collaborator?.close().catch(() => undefined);
+    await owner.close().catch(() => undefined);
+    await daemon.close();
+  }
+}, 90_000);
+
+test("paseo.schedules needs automation.manage in every plugin context", async () => {
+  const workspaceDirectory = await createTempDir("paseo-schedules-workspace-");
+  const version = resolveDaemonVersion(import.meta.url);
+  const pluginDirectory = await writeTestPlugin(
+    "schedule-guard",
+    version,
+    `import { defineRpc } from "@getpaseo/plugin";
+import type { PluginServerContext } from "@getpaseo/plugin/server";
+import { z } from "zod";
+import { probeScheduleAccess } from "./server/probe";
+
+const input = z.object({ scheduleId: z.string(), agentId: z.string() });
+const outcomes = z.record(z.string(), z.string());
+const probeCaller = defineRpc({
+  name: "probe-caller",
+  permissions: ["workspace.read"],
+  input,
+  output: outcomes,
+});
+const probeService = defineRpc({
+  name: "probe-service",
+  permissions: ["daemon.manage"],
+  input,
+  output: outcomes,
+});
+
+export default function contribute(server: PluginServerContext) {
+  server.handle(probeCaller, (target, ctx) => probeScheduleAccess(ctx.paseo, target));
+  server.handle(probeService, (target) => probeScheduleAccess(server.paseo, target));
+  return () => undefined;
+}
+`,
+  );
+  await mkdir(path.join(pluginDirectory, "server"));
+  await copyFile(
+    new URL("./test-fixtures/schedule-access-probe.ts", import.meta.url),
+    path.join(pluginDirectory, "server", "probe.ts"),
+  );
+
+  const daemon = await createTestPaseoDaemon({
+    agentClients: { ...createTestAgentClients(), pi: createTestAgentClient("pi") },
+  });
+  const url = `ws://127.0.0.1:${daemon.port}/ws`;
+  const owner = makeDeviceClient({ url, version });
+  let collaborator: DaemonClient | null = null;
+
+  const allowed = {
+    list: "ok",
+    create: "ok",
+    inspect: "ok",
+    logs: "ok",
+    update: "ok",
+    pause: "ok",
+    resume: "ok",
+    runOnce: "ok",
+    delete: "ok",
+  };
+  const denied = Object.fromEntries(
+    Object.keys(allowed).map((name) => [
+      name,
+      expect.stringMatching(/not authorized|access_denied/i),
+    ]),
+  );
+
+  try {
+    await owner.connect();
+    await owner.patchDaemonConfig({ pluginsEnabled: true });
+    await owner.installDirectoryPlugin(pluginDirectory);
+    const opened = await owner.openProject(workspaceDirectory);
+    if (!opened.workspace) throw new Error(opened.error ?? "Workspace did not open");
+    const agentId = (
+      await owner.createAgent({
+        workspaceId: opened.workspace.id,
+        config: { provider: "pi", model: "test", cwd: workspaceDirectory },
+        prompt: "Initial prompt",
+      })
+    ).id;
+    await owner.waitForFinish(agentId);
+
+    // The daemon stores what the SDK's agent config shape describes.
+    const schedules = createPaseoApi(owner).schedules;
+    const kept = await schedules.create({
+      prompt: "Nightly triage",
+      name: "Triage",
+      cadence: { type: "cron", expression: "0 0 1 1 *", timezone: "Europe/Madrid" },
+      target: { type: "new-agent", config: { provider: "pi/test", cwd: workspaceDirectory } },
+    });
+    await schedules.update(kept.id, {
+      cadence: { type: "cron", expression: "0 1 1 1 *" },
+      newAgentConfig: { provider: "pi/other" },
+    });
+    await expect(schedules.inspect(kept.id)).resolves.toMatchObject({
+      cadence: { type: "cron", expression: "0 1 1 1 *", timezone: "Europe/Madrid" },
+      target: {
+        type: "new-agent",
+        config: { provider: "pi", model: "other", cwd: workspaceDirectory },
+      },
+    });
+    await expect(schedules.inspect("missing")).rejects.toThrow(/not found/i);
+    const target = { scheduleId: kept.id, agentId };
+
+    const invite = await owner.createAccessInvitation({
+      targetKind: "new_account",
+      targetLabel: "Automator",
+      targetPermissions: ["workspace.read"],
+    });
+    collaborator = makeDeviceClient({ url, version, invite: invite.token });
+    await collaborator.connect();
+    const accountId = (await collaborator.getAccessStatus()).currentAccount.id;
+    const client = createPaseoApi(collaborator);
+    const probeAsCaller = () =>
+      collaborator!.invokePluginRpc("schedule-guard", "probe-caller", target);
+    const probeAsService = () => owner.invokePluginRpc("schedule-guard", "probe-service", target);
+
+    // Without automation.manage, from the client SDK and from ctx.paseo.
+    await expect(probeScheduleAccess(client, target)).resolves.toEqual(denied);
+    await expect(probeAsCaller()).resolves.toEqual(denied);
+    await expect(schedules.inspect(kept.id)).resolves.toMatchObject({ name: "Triage" });
+
+    // Adding that one permission is enough.
+    await owner.updateAccessAccount({
+      accountId,
+      permissions: ["workspace.read", "automation.manage"],
+    });
+    await expect(probeScheduleAccess(client, target)).resolves.toEqual(allowed);
+    await expect(probeAsCaller()).resolves.toEqual(allowed);
+
+    // server.paseo starts as an unrestricted service account; removing that one permission
+    // from it is enough to refuse every call.
+    await expect(probeAsService()).resolves.toEqual(allowed);
+    await owner.updateAccessAccount({
+      accountId: "plugin:schedule-guard",
+      permissions: DAEMON_PERMISSIONS.filter((permission) => permission !== "automation.manage"),
+    });
+    await expect(probeAsService()).resolves.toEqual(denied);
+    await expect(schedules.list()).resolves.toEqual([expect.objectContaining({ id: kept.id })]);
+  } finally {
     await collaborator?.close().catch(() => undefined);
     await owner.close().catch(() => undefined);
     await daemon.close();

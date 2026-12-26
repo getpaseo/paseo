@@ -2306,9 +2306,13 @@ export const en = {
         turnOnSignsIn: "This device signs in as {{name}}.",
         turnOnSignsInAndClosesRelay:
           "This device signs in as {{name}}. If you turn access control off later, relay connections will still need an invite.",
+        turnOnSignsInAndClosesRelayBehindPassword:
+          "This device signs in as {{name}}. If you turn access control off and remove the host password later, relay connections will still need an invite.",
         turnOnStaysSignedIn: "You stay signed in.",
         turnOnStaysSignedInAndClosesRelay:
           "You stay signed in. If you turn access control off later, relay connections will still need an invite.",
+        turnOnStaysSignedInAndClosesRelayBehindPassword:
+          "You stay signed in. If you turn access control off and remove the host password later, relay connections will still need an invite.",
         turnOff: "Everyone stays signed in.",
         relaySignsIn: "This can't be undone. This device signs in as {{name}}.",
         relayStaysSignedIn: "This can't be undone. You stay signed in.",
@@ -2339,10 +2343,13 @@ export const en = {
         change: "Everyone using the current password is signed out. You stay signed in.",
         changeKeepsSignedInDevices:
           "Devices with their own access stay connected. Other remote connections disconnect immediately and need the new password or an invite. This device stays connected.",
-        removeSignsIn: "This device signs in as {{name}}.",
         removeSignsOut: "Everyone using the password is signed out. You stay signed in.",
         removeSignsOutAndIn:
           "Everyone using the password is signed out. This device signs in as {{name}}.",
+        removeSignsOutRelay:
+          "Everyone using the password over the relay is signed out. You stay signed in.",
+        removeSignsOutRelayAndIn:
+          "Everyone using the password over the relay is signed out. This device signs in as {{name}}.",
         removeKeepsAccessControl: "Access control stays on. New devices will need an invite.",
         removeKeepsAccessControlAndSignsIn:
           "Access control stays on. New devices will need an invite. This device signs in as {{name}}.",
@@ -4164,8 +4171,24 @@ export const en = {
     providers: {
       title: "Providers",
       addProvider: "Add provider",
+      addKind: {
+        registry: "From the registry",
+        duplicate: "Duplicate one of your providers",
+        duplicateHint: "The same CLI with its own name and settings, for example a second account.",
+        customCommand: "Custom command",
+        customCommandHint: "Any agent that speaks ACP",
+      },
+      customCommand: {
+        namePlaceholder: "My agent",
+        commandHint: "Starts an agent that speaks ACP",
+        problems: {
+          unclosedQuote: "Close the quote",
+          emptyArgument: "Remove the empty quotes",
+          homePath: "Use the full path. ~ is not expanded",
+          assignment: "Start with the program, not NAME=value",
+        },
+      },
       list: {
-        add: "Provider",
         updatingTo: "Updating to {{version}}...",
       },
       detail: {
@@ -4210,11 +4233,19 @@ export const en = {
         base: "Provider",
         create: "Create",
         advanced: "Advanced",
-        advancedHint: "Read from config.json",
         launchCommand: "Launch command",
         defaultValue: "Default",
         environment: "Environment variables",
-        none: "None",
+        variables: {
+          add: "Add variable",
+          edit: "Edit variable",
+          value: "Value",
+          nameTaken: "A variable with this name already exists",
+          nameHasEquals: "A name can't contain =",
+          empty: "Empty",
+          editItem: "Edit",
+          removeMessage: "New agents won't get this variable",
+        },
         needsField: "Needs {{field}}",
         removeMessageWithoutFolder:
           "This deletes the provider and its saved keys. It cannot be undone.",
@@ -4394,6 +4425,9 @@ export const en = {
       },
       dangerZone: "Danger zone",
       removeHint: "Removes this project from Paseo without deleting files on disk",
+      discardTitle: "Discard changes?",
+      discardMessage: "You have unsaved changes to this project.",
+      discardConfirm: "Discard",
     },
   },
   externalProtocolPrompt: {

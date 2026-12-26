@@ -18,11 +18,8 @@ import {
 /**
  * Who the daemon admits today, per host, client generation, and transport.
  *
- * These tables pin current behavior, including behavior the access-decouple tasks call wrong. A row
- * marked `T2` to `T5b` is one that task changes on purpose; change the expectation in that task's PR.
- *
- * `T5` makes the daemon ignore device keys while access control is off: the connection is then judged
- * as if it carried none.
+ * A device whose saved sign-in an Owner removed, by signing the device out or removing its account,
+ * brings nothing: its rows match the ones for a new key.
  */
 
 const OWNER = "owner";
@@ -32,10 +29,6 @@ const INVITEE_DEVICE = "Invitee collaborator + device credential";
 const PASSWORD_REQUIRED = "refused password_required [password], closed 4401 Password required";
 const AUTH_REQUIRED =
   "refused auth_required [device_auth, invite], closed 4401 Authentication required";
-const DEVICE_REVOKED =
-  "refused credential_revoked [device_auth, invite], closed 4401 Device access revoked";
-const DEVICE_REVOKED_ON_PASSWORD_HOST =
-  "refused credential_revoked [password, device_auth, invite], closed 4401 Device access revoked";
 const INCORRECT_PASSWORD = "refused incorrect_password [password], closed 4401 Incorrect password";
 
 type Client = (seed: SeededHome, route: Route) => Credentials;
@@ -59,15 +52,36 @@ const CLIENTS = {
   "Key only: Owner device": (seed) => ({ key: seed.devices.owner }),
   "Key only: Teammate device": (seed) => ({ key: seed.devices.teammate }),
   "Key only: unknown device": () => ({ key: createDeviceKey() }),
-  "Key only: revoked device": (seed, route) => ({ key: seed.devices.revoked[route] }),
+  "Key only: removed sign-in": (seed, route) => ({ key: seed.devices.revoked[route] }),
+  "Key only: removed account": (seed, route) => ({ key: seed.devices.revokedAccount[route] }),
   "Right password, Teammate key": (seed) => ({ password: PASSWORD, key: seed.devices.teammate }),
-  "Right password, revoked key": (seed, route) => ({
+  "Right password, removed sign-in": (seed, route) => ({
     password: PASSWORD,
     key: seed.devices.revokedForPasswordSignIn[route],
+  }),
+  // Apps and the SDK from #14807 on keep the password, and say so.
+  "Current: right password, new key": () => ({
+    password: PASSWORD,
+    key: createDeviceKey(),
+    keepsHostPassword: true,
+  }),
+  "Current: right password, Teammate key": (seed) => ({
+    password: PASSWORD,
+    key: seed.devices.teammate,
+    keepsHostPassword: true,
+  }),
+  "Current: right password, removed sign-in": (seed, route) => ({
+    password: PASSWORD,
+    key: seed.devices.revokedForKeptPassword[route],
+    keepsHostPassword: true,
   }),
   "Invitation: new device": (seed, route) => ({
     key: createDeviceKey(),
     invite: seed.invitations[route],
+  }),
+  "Invitation: removed sign-in": (seed, route) => ({
+    key: seed.devices.revokedForInvitation[route],
+    invite: seed.invitationsForRemovedSignIn[route],
   }),
   "Invitation beside a wrong password": (seed, route) => ({
     password: "wrong-password",
@@ -78,7 +92,7 @@ const CLIENTS = {
     password: "wrong-password",
     key: seed.devices.teammate,
   }),
-  "Wrong password, revoked key": (seed, route) => ({
+  "Wrong password, removed sign-in": (seed, route) => ({
     password: "wrong-password",
     key: seed.devices.revoked[route],
   }),
@@ -116,22 +130,23 @@ const PASSWORD_HOST: Profile = {
   "Nightly first sign-in: right password, new key": OWNER_DEVICE,
   "Nightly before #14501: saved password, its key": OWNER_DEVICE,
   "Nightly before #14501: stale password, its key": OWNER_DEVICE,
-  // T5: with stored access off (after T2), this key is ignored and the password is asked for.
   "Key only: Owner device": OWNER_DEVICE,
-  // T5: same.
   "Key only: Teammate device": TEAMMATE_DEVICE,
   "Key only: unknown device": PASSWORD_REQUIRED,
-  // T5: with stored access off (after T2), the key is ignored, so this asks for the password.
-  "Key only: revoked device": DEVICE_REVOKED_ON_PASSWORD_HOST,
-  // T5: with stored access off (after T2), the key is ignored and the password alone makes an Owner.
+  "Key only: removed sign-in": PASSWORD_REQUIRED,
+  "Key only: removed account": PASSWORD_REQUIRED,
   "Right password, Teammate key": TEAMMATE_DEVICE,
-  // T3: the password restores a revoked Teammate device, as the Owner.
-  "Right password, revoked key": OWNER_DEVICE,
-  // T5: with stored access off (after T2), an invitation is no longer redeemed.
+  // The device was a Teammate's: nothing of that account comes back.
+  "Right password, removed sign-in": OWNER_DEVICE,
+  // It sends the password again next time, so nothing is stored for it.
+  "Current: right password, new key": OWNER,
+  "Current: right password, Teammate key": TEAMMATE_DEVICE,
+  "Current: right password, removed sign-in": OWNER,
   "Invitation: new device": INVITEE_DEVICE,
+  "Invitation: removed sign-in": INVITEE_DEVICE,
   "Invitation beside a wrong password": INVITEE_DEVICE,
   "Wrong password, Teammate key": TEAMMATE_DEVICE,
-  "Wrong password, revoked key": INCORRECT_PASSWORD,
+  "Wrong password, removed sign-in": INCORRECT_PASSWORD,
   // A password sent only as the socket opens never enrols a key.
   "Right password on the upgrade only, no key": [OWNER, PASSWORD_REQUIRED],
   "Right password on the upgrade only, new key": [OWNER, PASSWORD_REQUIRED],
@@ -147,23 +162,23 @@ const OPEN_HOST: Profile = {
   // No credential: a Nightly since #14501 reads this as an open host and reconnects without the
   // password, which is the "unknown device" row.
   "Nightly first sign-in: right password, new key": OWNER,
-  // T5: the host is open with access off, so every key below is ignored and connects as the Owner.
   "Nightly before #14501: saved password, its key": OWNER_DEVICE,
   "Nightly before #14501: stale password, its key": OWNER_DEVICE,
   "Key only: Owner device": OWNER_DEVICE,
   "Key only: Teammate device": TEAMMATE_DEVICE,
   "Key only: unknown device": OWNER,
-  // T5: a revoked key is ignored too, instead of refused.
-  "Key only: revoked device": DEVICE_REVOKED,
-  // T5: the Teammate key is ignored.
+  "Key only: removed sign-in": OWNER,
+  "Key only: removed account": OWNER,
   "Right password, Teammate key": TEAMMATE_DEVICE,
-  // T5: ignored, not refused.
-  "Right password, revoked key": DEVICE_REVOKED,
-  // T5: an invitation is no longer redeemed with access off.
+  "Right password, removed sign-in": OWNER,
+  "Current: right password, new key": OWNER,
+  "Current: right password, Teammate key": TEAMMATE_DEVICE,
+  "Current: right password, removed sign-in": OWNER,
   "Invitation: new device": INVITEE_DEVICE,
+  "Invitation: removed sign-in": INVITEE_DEVICE,
   "Invitation beside a wrong password": INVITEE_DEVICE,
   "Wrong password, Teammate key": TEAMMATE_DEVICE,
-  "Wrong password, revoked key": DEVICE_REVOKED,
+  "Wrong password, removed sign-in": OWNER,
   "Right password on the upgrade only, no key": OWNER,
   "Right password on the upgrade only, new key": OWNER,
   "Right password on the upgrade only, Teammate key": TEAMMATE_DEVICE,
@@ -181,13 +196,18 @@ const RELAY_ONLY_HOST: Profile = {
   "Key only: Owner device": OWNER_DEVICE,
   "Key only: Teammate device": TEAMMATE_DEVICE,
   "Key only: unknown device": [OWNER, AUTH_REQUIRED],
-  "Key only: revoked device": DEVICE_REVOKED,
+  "Key only: removed sign-in": [OWNER, AUTH_REQUIRED],
+  "Key only: removed account": [OWNER, AUTH_REQUIRED],
   "Right password, Teammate key": TEAMMATE_DEVICE,
-  "Right password, revoked key": DEVICE_REVOKED,
+  "Right password, removed sign-in": [OWNER, AUTH_REQUIRED],
+  "Current: right password, new key": [OWNER, AUTH_REQUIRED],
+  "Current: right password, Teammate key": TEAMMATE_DEVICE,
+  "Current: right password, removed sign-in": [OWNER, AUTH_REQUIRED],
   "Invitation: new device": INVITEE_DEVICE,
+  "Invitation: removed sign-in": INVITEE_DEVICE,
   "Invitation beside a wrong password": INVITEE_DEVICE,
   "Wrong password, Teammate key": TEAMMATE_DEVICE,
-  "Wrong password, revoked key": DEVICE_REVOKED,
+  "Wrong password, removed sign-in": [OWNER, AUTH_REQUIRED],
   "Right password on the upgrade only, no key": [OWNER, AUTH_REQUIRED],
   "Right password on the upgrade only, new key": [OWNER, AUTH_REQUIRED],
   "Right password on the upgrade only, Teammate key": TEAMMATE_DEVICE,
@@ -206,13 +226,18 @@ const PROTECTED_HOST: Profile = {
   "Key only: Owner device": OWNER_DEVICE,
   "Key only: Teammate device": TEAMMATE_DEVICE,
   "Key only: unknown device": AUTH_REQUIRED,
-  "Key only: revoked device": DEVICE_REVOKED,
+  "Key only: removed sign-in": AUTH_REQUIRED,
+  "Key only: removed account": AUTH_REQUIRED,
   "Right password, Teammate key": TEAMMATE_DEVICE,
-  "Right password, revoked key": DEVICE_REVOKED,
+  "Right password, removed sign-in": AUTH_REQUIRED,
+  "Current: right password, new key": AUTH_REQUIRED,
+  "Current: right password, Teammate key": TEAMMATE_DEVICE,
+  "Current: right password, removed sign-in": AUTH_REQUIRED,
   "Invitation: new device": INVITEE_DEVICE,
+  "Invitation: removed sign-in": INVITEE_DEVICE,
   "Invitation beside a wrong password": INVITEE_DEVICE,
   "Wrong password, Teammate key": TEAMMATE_DEVICE,
-  "Wrong password, revoked key": DEVICE_REVOKED,
+  "Wrong password, removed sign-in": AUTH_REQUIRED,
   "Right password on the upgrade only, no key": AUTH_REQUIRED,
   "Right password on the upgrade only, new key": AUTH_REQUIRED,
   "Right password on the upgrade only, Teammate key": TEAMMATE_DEVICE,

@@ -263,6 +263,34 @@ describe("an unavailable ownership lookup", () => {
   });
 });
 
+describe("usage reports for one agent", () => {
+  const root = path.resolve("/srv/usage");
+  const agents = new Map([
+    ["agent-inside", { cwd: path.join(root, "allowed") }],
+    ["agent-outside", { cwd: path.join(root, "other") }],
+  ]);
+
+  test.each([
+    { target: "an agent in scope", agentId: "agent-inside", allowed: true },
+    { target: "an agent out of scope", agentId: "agent-outside", allowed: false },
+    { target: "an unknown agent", agentId: "agent-missing", allowed: false },
+    { target: "no agent", agentId: undefined, allowed: true },
+  ])("a scoped session asking about $target: allowed $allowed", async ({ agentId, allowed }) => {
+    const resolver = makeTestResolver(
+      new SessionAuthorization(["daemon.read"], { pathPrefixes: [path.join(root, "allowed")] }),
+      { getAgent: async (id) => agents.get(id) },
+    );
+    await resolver.refresh();
+
+    const result = await checkInboundScope(
+      { type: "usage.list_reports.request", requestId: "usage", agentId },
+      resolver,
+    );
+
+    expect(result.allowed).toBe(allowed);
+  });
+});
+
 describe("ownership of a directory saved twice", () => {
   const cwd = path.resolve("/srv/twice");
   const createdAt = "2026-03-01T00:00:00.000Z";
