@@ -4179,6 +4179,7 @@ export const fr: TranslationResources = {
       },
       providerDetails: "Détails du fournisseur {{name}}",
       enableProvider: "Activer {{name}}",
+      reorderProvider: "Réorganiser {{name}}",
       unavailable: "Connectez-vous à cet hôte pour voir les fournisseurs",
       loading: "Chargement…",
       addErrorTitle: "Impossible d’ajouter le fournisseur",

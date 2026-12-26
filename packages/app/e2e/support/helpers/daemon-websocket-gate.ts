@@ -17,6 +17,7 @@ export interface ClientRequest {
   type?: unknown;
   requestId?: unknown;
   query?: unknown;
+  config?: unknown;
   workspaceId?: unknown;
   workspaceIds?: unknown;
   filter?: { archivedOnly?: unknown };

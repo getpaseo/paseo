@@ -4105,6 +4105,7 @@ export const ko: TranslationResources = {
       },
       providerDetails: "{{name}} 프로바이더 세부 정보",
       enableProvider: "{{name}} 활성화",
+      reorderProvider: "{{name}} 순서 변경",
       unavailable: "프로바이더를 보려면 이 호스트에 연결하세요",
       loading: "불러오는 중...",
       addErrorTitle: "프로바이더를 추가할 수 없습니다",

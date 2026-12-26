@@ -4028,6 +4028,7 @@ export const zhCN: TranslationResources = {
       },
       providerDetails: "{{name}} 提供商详情",
       enableProvider: "启用 {{name}}",
+      reorderProvider: "调整 {{name}} 顺序",
       unavailable: "连接到这个主机以查看提供商",
       loading: "正在加载...",
       addErrorTitle: "无法添加提供商",

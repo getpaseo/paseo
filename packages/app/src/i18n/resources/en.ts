@@ -4195,6 +4195,7 @@ export const en = {
       },
       providerDetails: "{{name}} provider details",
       enableProvider: "Enable {{name}}",
+      reorderProvider: "Reorder {{name}}",
       unavailable: "Connect to this host to see providers",
       loading: "Loading...",
       addErrorTitle: "Unable to add provider",

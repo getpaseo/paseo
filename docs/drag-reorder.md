@@ -1,6 +1,6 @@
 # Drag to reorder
 
-A list the user can reorder renders through `DraggableList` from `@/components/draggable-list`. Each row puts a `DraggableListHandle` where its grip is drawn. The Usage cards (`packages/app/src/usage/list.tsx`, `packages/app/src/usage/card.tsx`) and the agent profile roster (`packages/app/src/agent-profiles/settings/`) are the reference.
+A list the user can reorder renders through `DraggableList` from `@/components/draggable-list`. Each row puts a `DraggableListHandle` where its grip is drawn. The Usage cards (`packages/app/src/usage/list.tsx`, `packages/app/src/usage/card.tsx`), the Providers list (`packages/app/src/provider-settings/internal/provider-list.tsx`) and the agent profile roster (`packages/app/src/agent-profiles/settings/`) are the reference.
 
 | Platform | How a drag starts                                                                                                                                |
 | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -22,7 +22,9 @@ Inside a sheet, the `ScrollView` also registers the drag gesture with the sheet,
 
 ## Where the grip goes
 
-The grip hangs in the row's leading padding, absolutely positioned over the full row height. The row's content keeps the same left rail as rows that cannot be reordered, and the grip does not take a column. On a pointer device the grip shows on hover, focus, or while dragging. On touch and compact layouts it always shows, because there is no hover.
+The grip hangs in the row's leading padding, absolutely positioned over the full row height. The row's content keeps the same left rail as rows that cannot be reordered, and the grip does not take a column. On a pointer device the grip shows on hover, focus, or while dragging. On touch and compact layouts it always shows, because there is no hover. A settings list row does all of this when you pass it `handle`.
+
+On web the row being dragged is drawn at 102%. If the list sits in a container that clips, such as a settings card whose rows fill it, set `scaleActiveRow={false}`.
 
 ## Test with a page that scrolls
 

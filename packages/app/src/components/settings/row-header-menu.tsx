@@ -29,6 +29,8 @@ export function useRowHeaderMenu(
   pointerOver: boolean,
 ): {
   button: ReactNode;
+  /** The row's controls are showing. */
+  shown: boolean;
   onFocus: NonNullable<ViewProps["onFocus"]>;
   onBlur: NonNullable<ViewProps["onBlur"]>;
 } {
@@ -57,7 +59,7 @@ export function useRowHeaderMenu(
       </View>
     </View>
   ) : null;
-  return { button, onFocus, onBlur };
+  return { button, shown, onFocus, onBlur };
 }
 
 const styles = StyleSheet.create((theme) => ({
