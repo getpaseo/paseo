@@ -24,7 +24,12 @@ export const SpeechSttSettingsSchema = z.union([
 export const SpeechTtsSettingsSchema = z.union([
   z.object({ provider: z.literal("local"), ...ModelFields, ...LocalTtsFields }).passthrough(),
   z
-    .object({ provider: z.literal("openai"), ...OpenAiReadFields, voice: z.string().optional() })
+    .object({
+      provider: z.literal("openai"),
+      ...OpenAiReadFields,
+      voice: z.string().optional(),
+      hasCustomBaseUrl: z.boolean().optional(),
+    })
     .passthrough(),
   z.object({ provider: z.string(), ...ModelFields }).passthrough(),
 ]);

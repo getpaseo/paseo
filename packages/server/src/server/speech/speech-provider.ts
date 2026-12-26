@@ -70,5 +70,6 @@ export interface SpeechStreamResult {
 }
 
 export interface TextToSpeechProvider {
+  readonly id: "openai" | "local" | (string & {});
   synthesizeSpeech(text: string): Promise<SpeechStreamResult>;
 }

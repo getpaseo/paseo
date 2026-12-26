@@ -3244,6 +3244,7 @@ export const es: TranslationResources = {
       providers: {
         local: "Local",
         openai: "OpenAI",
+        openaiCompatible: "Compatible con OpenAI",
       },
       voice: "Voz",
       save: "Guardar",
@@ -3274,11 +3275,23 @@ export const es: TranslationResources = {
       openai: {
         apiKey: "Clave de API",
         apiKeyHint: "Se guarda en el host y no se vuelve a mostrar.",
+        apiKeyOptionalHint: "Opcional. Se guarda en el host y no se vuelve a mostrar.",
         keyPlaceholder: "sk-...",
+        optionalKeyPlaceholder: "Opcional",
         savedKeyPlaceholder: "Guardada",
         missingKey: "Falta la clave de API",
         baseUrl: "URL base",
         baseUrlHint: "Para servidores compatibles con OpenAI. Déjala vacía para usar OpenAI.",
+        ttsBaseUrlHint: "URL de tu servidor de texto a voz compatible con OpenAI.",
+        ttsBaseUrlRequiredHint: "Obligatoria",
+        ttsBaseUrlRequiredError: "Introduce una URL de servidor compatible con OpenAI.",
+        ttsBaseUrlDiscontinuedError:
+          "El endpoint alojado de texto a voz de OpenAI fue descontinuado. Introduce otra URL de servidor.",
+        ttsBaseUrlInvalidError: "Introduce una URL de servidor HTTP o HTTPS válida.",
+        ttsDiscontinued:
+          "OpenAI descontinuó el servicio de texto a voz el 6 de enero de 2027. Cambia a Local o introduce una URL de servidor compatible con OpenAI.",
+        ttsDiscontinuedShort: "Descontinuado el 6 ene 2027",
+        ttsServerUrlRequiredSummary: "URL del servidor obligatoria",
       },
       models: {
         loading: "Cargando modelos...",

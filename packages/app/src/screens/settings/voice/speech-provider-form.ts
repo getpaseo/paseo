@@ -1,15 +1,19 @@
+import { classifyOpenAiBaseUrl } from "@getpaseo/protocol/speech/openai-endpoint";
 import type { SpeechSettingsPatch } from "@getpaseo/protocol/speech/rpc-schemas";
 import {
   SPEECH_SITE_KIND,
   buildSpeechSitePatch,
+  hasCustomTtsBaseUrl,
   resolveOpenAiModel,
   resolveOpenAiVoice,
   speechSiteFieldPath,
+  validateOpenAiTtsBaseUrl,
   type SpeechModelKind,
   type SpeechProvider,
   type SpeechSite,
   type SpeechSiteId,
   type SpeechSitePatch,
+  type TtsBaseUrlError,
 } from "./voice-settings";
 
 // The provider sheet's form: one speech site, its provider and that provider's fields.
@@ -52,6 +56,9 @@ export interface SpeechProviderFormState {
   language: string;
   voice: string;
   fields: Record<SpeechProviderField, SpeechProviderFieldSource>;
+  isDiscontinuedTts: boolean;
+  baseUrlError: TtsBaseUrlError | null;
+  showBaseUrlError: boolean;
   saving: boolean;
   canSave: boolean;
 }
@@ -106,6 +113,12 @@ export function openSpeechProviderForm(
   };
   const listeners = new Set<() => void>();
   let closed = false;
+  let baseUrlTouched = false;
+  const savedExplicitOfficialTts =
+    kind === "tts" &&
+    site.provider === "openai" &&
+    Boolean(site.baseUrl?.trim()) &&
+    classifyOpenAiBaseUrl(site.baseUrl) === "official_openai";
 
   let state: SpeechProviderFormState = derive({
     kind,
@@ -117,15 +130,43 @@ export function openSpeechProviderForm(
     ...initialOpenAi,
     language: initialLanguage,
     fields: savedFields,
+    isDiscontinuedTts: false,
+    baseUrlError: null,
+    showBaseUrlError: false,
     saving: false,
     canSave: false,
   });
 
   function derive(next: SpeechProviderFormState): SpeechProviderFormState {
+    const fields = next.provider === site.provider ? savedFields : switchedFields;
+    const isOpenAiTts = kind === "tts" && next.provider === "openai";
+    const activeEnvOverrides = next.provider === site.provider ? envOverrides : {};
+    const savedHasCustomBaseUrl =
+      next.provider === site.provider && site.provider === "openai"
+        ? site.hasCustomBaseUrl
+        : undefined;
+    const hasCustomEnvBaseUrl = Boolean(fields.baseUrl.envVar) && (savedHasCustomBaseUrl ?? true);
+    const baseUrlError = isOpenAiTts
+      ? validateOpenAiTtsBaseUrl(next.baseUrl, hasCustomEnvBaseUrl)
+      : null;
+    const isDiscontinuedTts =
+      isOpenAiTts &&
+      site.provider === "openai" &&
+      !hasCustomTtsBaseUrl(
+        { baseUrl: next.baseUrl, hasCustomBaseUrl: hasCustomEnvBaseUrl },
+        activeEnvOverrides,
+        siteId,
+      );
+    const showBaseUrlError =
+      baseUrlError !== null &&
+      (baseUrlTouched || (savedExplicitOfficialTts && baseUrlError === "discontinued"));
     return {
       ...next,
-      fields: next.provider === site.provider ? savedFields : switchedFields,
-      canSave: !next.saving && isChanged(next),
+      fields,
+      isDiscontinuedTts,
+      baseUrlError,
+      showBaseUrlError,
+      canSave: !next.saving && isChanged(next) && baseUrlError === null,
     };
   }
 
@@ -202,7 +243,10 @@ export function openSpeechProviderForm(
       if (!state.fields.model.readOnly) edit({ localModel });
     },
     setApiKey: (apiKey) => edit({ apiKey }),
-    setBaseUrl: (baseUrl) => edit({ baseUrl }),
+    setBaseUrl: (baseUrl) => {
+      baseUrlTouched = true;
+      edit({ baseUrl });
+    },
     setOpenAiModel: (openAiModel) => edit({ openAiModel }),
     setLanguage: (language) => edit({ language }),
     setVoice: (voice) => edit({ voice }),

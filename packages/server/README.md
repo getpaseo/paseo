@@ -73,7 +73,8 @@ See [IMPLEMENTATION_PLAN.md](./IMPLEMENTATION_PLAN.md) for complete details.
 ## Environment Variables
 
 ```bash
-OPENAI_API_KEY=your-openai-key-here      # GPT-4 and TTS
+OPENAI_API_KEY=your-openai-key-here      # STT (hosted OpenAI TTS is discontinued)
+OPENAI_TTS_BASE_URL=                     # Required for OpenAI-compatible TTS servers
 DEEPGRAM_API_KEY=your-deepgram-key-here  # Streaming STT
 STT_MODEL=gpt-transcribe   # Optional: official OpenAI default; custom base URLs default to whisper-1
 STT_CONFIDENCE_THRESHOLD=-3.0  # Optional: reject low-confidence clips
@@ -93,7 +94,7 @@ PASEO_HOME=~/.paseo-blue PASEO_LISTEN=127.0.0.1:7777 npm run dev
 - **Server**: Express, TypeScript, ws (WebSocket)
 - **Client**: React 18, Vite, TypeScript
 - **Terminal**: tmux (via child_process)
-- **AI**: OpenAI (LLM + TTS), Deepgram (STT)
+- **AI**: OpenAI (`gpt-transcribe` STT), OpenAI-compatible TTS (hosted `api.openai.com` TTS is discontinued)
 
 ## Testing
 

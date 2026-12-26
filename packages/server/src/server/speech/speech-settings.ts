@@ -1,3 +1,4 @@
+import { classifyOpenAiBaseUrl } from "@getpaseo/protocol/speech/openai-endpoint";
 import type { SpeechSettings, SpeechSettingsPatch } from "@getpaseo/protocol/speech/rpc-schemas";
 
 import {
@@ -74,6 +75,7 @@ export function readSpeechSettings(persisted: PersistedConfig, env: NodeJS.Proce
           : ["PASEO_VOICE_LANGUAGE", "PASEO_DICTATION_LANGUAGE"];
       recordOverride(`${path}.language`, languageVars);
     }
+    let hasCustomBaseUrl: boolean | undefined;
     if (provider === "openai") {
       const endpoint = resolveOpenAiEndpoint(
         kind,
@@ -91,7 +93,10 @@ export function readSpeechSettings(persisted: PersistedConfig, env: NodeJS.Proce
       }
       if (kind === "stt") {
         recordOverride(`${path}.confidenceThreshold`, ["STT_CONFIDENCE_THRESHOLD"]);
-      } else recordOverride(`${path}.voice`, ["TTS_VOICE"]);
+      } else {
+        hasCustomBaseUrl = classifyOpenAiBaseUrl(endpoint.baseUrl) === "custom_compatible";
+        recordOverride(`${path}.voice`, ["TTS_VOICE"]);
+      }
     } else if (kind === "tts") {
       recordOverride(`${path}.speakerId`, ["PASEO_VOICE_LOCAL_TTS_SPEAKER_ID"]);
       recordOverride(`${path}.speed`, ["PASEO_VOICE_LOCAL_TTS_SPEED"]);
@@ -102,6 +107,7 @@ export function readSpeechSettings(persisted: PersistedConfig, env: NodeJS.Proce
       ...(provider === "openai"
         ? { hasApiKey: typeof apiKey === "string" && apiKey.trim().length > 0 }
         : {}),
+      ...(hasCustomBaseUrl !== undefined ? { hasCustomBaseUrl } : {}),
     };
   }
 
