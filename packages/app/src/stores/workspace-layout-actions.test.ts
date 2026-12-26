@@ -1,5 +1,9 @@
 import { expect, it } from "vitest";
-import { restoreWorkspaceLayout, type SplitNode } from "./workspace-layout-actions";
+import {
+  normalizeLayout,
+  restoreWorkspaceLayout,
+  type SplitNode,
+} from "./workspace-layout-actions";
 
 function pane(id: string, hidden = false): SplitNode {
   return { kind: "pane", pane: { id, hidden, tabIds: [], focusedTabId: null } };
@@ -30,6 +34,9 @@ it("repairs saved split ratios that underflow to zero during restore", () => {
       sizes: [Number.MIN_VALUE, 2],
     },
   };
+  expect(normalizeLayout({ root, focusedPaneId: "left" }).root).toMatchObject({
+    group: { sizes: [0.5, 0.5] },
+  });
   expect(restoreWorkspaceLayout({ root, focusedPaneId: "left" }, null).root).toMatchObject({
     group: { sizes: [0.5, 0.5] },
   });

@@ -442,7 +442,9 @@ function normalizeSizes(input: NormalizeSizesInput): number[] {
   if (total <= 0) {
     return Array.from({ length: input.count }, () => 1 / input.count);
   }
-  return sanitized.map((value) => value / total);
+  const sizes = sanitized.map((value) => value / total);
+  // Division can underflow. Give zero ratios the same weight as invalid saved sizes.
+  return sizes.includes(0) ? normalizeSizes({ sizes, count: input.count }) : sizes;
 }
 
 export function clampNormalizedSizes(sizes: number[]): number[] {
@@ -1402,8 +1404,6 @@ function restoreEmptyPanesInNode(
   const children = node.group.children.map((child) =>
     restoreEmptyPanesInNode(child, explorerSidebarPaneId),
   );
-  // Preserve the repair for extreme saved ratios that underflowed during normalization.
-  if (node.group.sizes.includes(0)) return createGroupNode({ ...node.group, children });
   return children.every((child, index) => child === node.group.children[index])
     ? node
     : { ...node, group: { ...node.group, children } };
