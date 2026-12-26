@@ -6223,15 +6223,57 @@ class ClaudeAgentSession implements AgentSession {
     }
   }
 
+  private appendUncheckedAutoModeWarnings(
+    message: Extract<SDKResultMessage, { subtype: "success" }>,
+    events: AgentStreamEvent[],
+  ): boolean {
+    if (
+      message.api_error_status != null ||
+      this.pendingErrorCode !== undefined ||
+      this.withheldErrorReply.length > 0 ||
+      !message.permission_denials?.some((denial) => denial.auto_mode_unchecked)
+    ) {
+      return false;
+    }
+
+    // The CLI includes errors on this success variant, even though the SDK type omits them.
+    const errors = "errors" in message ? message.errors : undefined;
+    if (errors === undefined) return true;
+    if (
+      !Array.isArray(errors) ||
+      !errors.every(
+        (error): error is string =>
+          typeof error === "string" &&
+          /^Auto mode could not check some actions Claude tried, so they did not run: .+ \[auto_mode_unchecked\]$/.test(
+            error,
+          ),
+      )
+    ) {
+      return false;
+    }
+    for (const warning of errors) {
+      events.push({
+        type: "timeline",
+        provider: "claude",
+        item: { type: "notification", level: "warning", message: warning },
+      });
+    }
+    return true;
+  }
+
   private appendTurnOutcomeEvents(
     message: Extract<SDKMessage, { type: "result" }>,
     turnMetrics: AgentMetric[],
     events: AgentStreamEvent[],
   ): void {
     const usage = this.convertUsage(message);
-    // Claude Code reports a turn that stopped on an API error (a usage limit, an overloaded or
-    // rejected request) as `success` with `is_error`, carrying the error text in `result`.
-    if (message.subtype === "success" && message.is_error) {
+    // A success result can carry is_error for either an API failure or an unchecked tool denial.
+    // Only the latter carries ordinary assistant text in result.
+    if (
+      message.subtype === "success" &&
+      message.is_error &&
+      !this.appendUncheckedAutoModeWarnings(message, events)
+    ) {
       const withheld = this.withheldErrorReply;
       this.withheldErrorReply = [];
       const resultText = typeof message.result === "string" ? message.result.trim() : "";
