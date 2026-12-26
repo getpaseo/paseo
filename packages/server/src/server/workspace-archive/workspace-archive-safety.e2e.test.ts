@@ -231,6 +231,7 @@ test.each([
   "checked out",
   "tagged",
   "tagged, without a reflog",
+  "tagged only, without a reflog",
   "left behind",
   "deinitialized",
   "removed",
@@ -253,12 +254,12 @@ test.each([
       }
       const commit = run(lib, "rev-parse", scenario === "stashed" ? "refs/stash" : "HEAD");
       if (scenario.startsWith("tagged")) run(lib, "tag", "local-tag");
-      if (scenario === "tagged, without a reflog") {
-        run(lib, "reflog", "expire", "--expire=now", "--all");
-      }
-      if (scenario === "left behind") {
+      if (scenario === "left behind" || scenario === "tagged only, without a reflog") {
         run(worktreePath, "checkout", "--detach", "HEAD~1");
         run(worktreePath, "submodule", "update");
+      }
+      if (scenario.endsWith("without a reflog")) {
+        run(lib, "reflog", "expire", "--expire=now", "--all");
       }
       if (scenario === "deinitialized") run(worktreePath, "submodule", "deinit", "lib");
       if (scenario === "removed") {

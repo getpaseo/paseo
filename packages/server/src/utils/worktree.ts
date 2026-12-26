@@ -1871,10 +1871,22 @@ async function countUnpushedCommits(gitDir: string): Promise<number> {
     git(["rev-list", "--ignore-missing", "--stdin", "--not", "--remotes"], {
       input: lines(madeHere),
     }),
-    // Without a complete reflog, this finds the commits that a branch or the checkout still has.
-    git(["rev-list", "--ignore-missing", "--stdin", ...head, "--branches", "--not", "--remotes"], {
-      input: lines(fetched, "^"),
-    }),
+    // Without a complete reflog, this finds the commits that a branch, a tag or the checkout still has.
+    git(
+      [
+        "rev-list",
+        "--ignore-missing",
+        "--stdin",
+        ...head,
+        "--branches",
+        "--tags",
+        "--not",
+        "--remotes",
+      ],
+      {
+        input: lines(fetched, "^"),
+      },
+    ),
   ]);
   return new Set([...unpushed.filter((commit) => madeHere.has(commit)), ...reachable]).size;
 }
