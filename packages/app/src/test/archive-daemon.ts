@@ -43,7 +43,11 @@ type Kind = "user" | "background";
 export interface ArchiveDaemon {
   /** Archives `count` new workspaces, oldest first: `workspace-001` is the oldest. */
   archived(count: number, kind?: Kind): Promise<void>;
-  archive(name: string, options?: { background?: boolean; agents?: string[] }): Promise<void>;
+  /** `id` names the workspace's ID, for a test that must not share it with another. */
+  archive(
+    name: string,
+    options?: { id?: string; background?: boolean; agents?: string[] },
+  ): Promise<void>;
   /** Archives the workspaces in the same second. The host orders them by ID, in this order. */
   archivedTogether(workspaces: readonly { name: string; background?: boolean }[]): Promise<void>;
   /** Restores the workspace and the agents its archive took down. */
@@ -287,11 +291,11 @@ export function startArchiveDaemon(
 
   async function archive(
     name: string,
-    archiveOptions: { background?: boolean; agents?: string[] } = {},
+    archiveOptions: { id?: string; background?: boolean; agents?: string[] } = {},
     archivedAt = now(),
   ): Promise<void> {
     const workspace: Workspace = {
-      id: `ws-${++nextId}`,
+      id: archiveOptions.id ?? `ws-${++nextId}`,
       name,
       background: archiveOptions.background ?? false,
       archivedAt,

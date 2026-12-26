@@ -7658,6 +7658,30 @@ describe("non-agent activeTurnBehavior queue in Session", () => {
 });
 
 describe("agent.queue RPCs and live updates in Session", () => {
+  /** A real message queue and the backend that syncs it, for tests that subscribe to a queue. */
+  function createQueueService() {
+    const receiptDir = mkdtempSync(join(tmpdir(), "paseo-queue-sync-"));
+    const agentMessages = createAgentMessageDelivery({
+      store: createMemoryAgentMessageQueueStore(),
+      paseoHome: receiptDir,
+      isRunning: () => true,
+      dispatch: async () => "turn_started",
+      onError: (error) => {
+        throw error;
+      },
+    });
+    const agentQueue = createAgentQueueBackend({ agentMessages });
+    return {
+      agentMessages,
+      agentQueue,
+      async close() {
+        agentQueue.close();
+        await agentMessages.close();
+        rmSync(receiptDir, { recursive: true, force: true });
+      },
+    };
+  }
+
   test("lists queued items with mapped senders and attachments, and rejects unknown or archived agents", async () => {
     const receiptDir = mkdtempSync(join(tmpdir(), "paseo-queue-list-"));
     const listeners = new Set<(id: string) => void>();
@@ -8073,17 +8097,7 @@ describe("agent.queue RPCs and live updates in Session", () => {
   });
 
   test("ends a sync subscription as forbidden when the session loses the permission to read it", async () => {
-    const receiptDir = mkdtempSync(join(tmpdir(), "paseo-queue-revoke-"));
-    const agentMessages = createAgentMessageDelivery({
-      store: createMemoryAgentMessageQueueStore(),
-      paseoHome: receiptDir,
-      isRunning: () => true,
-      dispatch: async () => "turn_started",
-      onError: (error) => {
-        throw error;
-      },
-    });
-    const agentQueue = createAgentQueueBackend({ agentMessages });
+    const { agentMessages, agentQueue, close } = createQueueService();
     const messages: SessionOutboundMessage[] = [];
     const source = {};
     const session = createSessionForTest({
@@ -8127,27 +8141,16 @@ describe("agent.queue RPCs and live updates in Session", () => {
         text: "Later",
         activeTurnBehavior: "queue",
       });
-      await new Promise<void>((resolve) => setImmediate(resolve));
+      await agentQueue.flush({ agentId: "agent-1" });
       expect(messages.some((m) => m.type === "agent.queue.update")).toBe(false);
     } finally {
       await session.cleanup();
-      agentQueue.close();
-      await agentMessages.close();
-      rmSync(receiptDir, { recursive: true, force: true });
+      await close();
     }
   });
 
   test("pushes agent.queue.update only to owned subscribers, never for internal agents, and catches reconnects up with changes", async () => {
-    const receiptDir = mkdtempSync(join(tmpdir(), "paseo-queue-push-"));
-    const agentMessages = createAgentMessageDelivery({
-      store: createMemoryAgentMessageQueueStore(),
-      paseoHome: receiptDir,
-      isRunning: () => true,
-      dispatch: async () => "turn_started",
-      onError: (error) => {
-        throw error;
-      },
-    });
+    const { agentMessages, agentQueue, close } = createQueueService();
     const agentManager = {
       getAgent: (id: string) =>
         id === "internal-1" ? ({ id: "internal-1", internal: true } as never) : undefined,
@@ -8158,7 +8161,6 @@ describe("agent.queue RPCs and live updates in Session", () => {
           ? createStoredAgentRecord({ id: "internal-1", cwd: "/tmp/repo", internal: true })
           : createStoredAgentRecord({ id: "agent-1", cwd: "/tmp/repo" }),
     };
-    const agentQueue = createAgentQueueBackend({ agentMessages });
 
     const legacyMessages: SessionOutboundMessage[] = [];
     const legacyTargeted: Array<{ source: object; message: SessionOutboundMessage }> = [];
@@ -8333,9 +8335,7 @@ describe("agent.queue RPCs and live updates in Session", () => {
     } finally {
       await legacySession.cleanup();
       await subscribedSession.cleanup();
-      agentQueue.close();
-      await agentMessages.close();
-      rmSync(receiptDir, { recursive: true, force: true });
+      await close();
     }
   });
 });

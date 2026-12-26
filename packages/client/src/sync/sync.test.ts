@@ -10,7 +10,7 @@ import {
 } from "@getpaseo/protocol/sync/descriptor";
 import type { SessionOutboundMessage } from "@getpaseo/protocol/messages";
 import { AgentQueueCollection } from "@getpaseo/protocol/sync/resources";
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 // The daemon side of these proofs is the server's own sync code; the client never ships it.
 import type { PersistedQueuedMessage } from "../../../server/src/server/agent/agent-messages/store.js";
 import { createAgentQueueBackend } from "../../../server/src/server/session/agent-queue-source.js";
@@ -53,12 +53,30 @@ import {
 } from "./index.js";
 import { MAX_PENDING_BYTES, MAX_PENDING_FRAMES } from "./registry.js";
 
+type AgentQueueState = NonNullable<
+  ReturnType<ReturnType<DaemonClientCore["agentQueue"]>["getSnapshot"]>["data"]
+>;
+
 const cleanups: Array<() => void | Promise<void>> = [];
 afterEach(async () => {
   for (const cleanup of cleanups.splice(0).toReversed()) await cleanup();
 });
 
 const silent: Logger = { debug: () => {}, info: () => {}, warn: () => {}, error: () => {} };
+
+/**
+ * Runs `act`, then everything due in the next minute, on a clock the test controls: a retry or a
+ * message that was going to happen has happened when this resolves.
+ */
+async function playOutAMinute(act: () => unknown): Promise<void> {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    await act();
+    await vi.advanceTimersByTimeAsync(60_000);
+  } finally {
+    vi.useRealTimers();
+  }
+}
 
 function startHost<TSession>(
   routes: SyncTestRoute<TSession>[],
@@ -282,30 +300,49 @@ describe("agent queue", () => {
       });
 
       refused = true;
-      await host.connections[0]!.drop();
+      await playOutAMinute(() => host.connections[0]!.drop());
 
-      await expect.poll(() => queue.snapshot().status).toBe("error");
+      expect(queue.snapshot().status).toBe("error");
       expect(queue.snapshot().data).toBeNull();
       expect(storage.rows.size).toBe(0);
-      await new Promise((resolve) => setTimeout(resolve, 60));
       expect(host.received("agent.queue.sync.request")).toHaveLength(2);
     },
   );
+
+  test("a one-off read drops the saved queue on a refusal, and keeps it on any other failure", async () => {
+    const readFailures: Error[] = [];
+    let refused = false;
+    const { storage, client, queue } = await openQueue({
+      readFailures,
+      authorize: () => {
+        if (refused) throw new SyncRefusedError("forbidden", "Not allowed");
+      },
+    });
+    queue.unsubscribe();
+
+    readFailures.push(new Error("SQLITE_BUSY: database is locked"));
+    await expect(client.listAgentQueue("agent-1")).rejects.toThrow("SQLITE_BUSY");
+    expect(storage.rows.size).toBe(1);
+
+    refused = true;
+    await expect(client.listAgentQueue("agent-1")).rejects.toThrow("Not allowed");
+    expect(storage.rows.size).toBe(0);
+  });
 
   test("drops its items when the session loses the permission to watch them", async () => {
     let allowed = true;
     const { source, host, storage, queue } = await openQueue({ allow: () => allowed });
 
     allowed = false;
-    await currentConnection(host).revalidate();
+    await playOutAMinute(() => currentConnection(host).revalidate());
 
-    await expect.poll(() => queue.snapshot().status).toBe("error");
+    expect(queue.snapshot().status).toBe("error");
     expect(queue.snapshot().data).toBeNull();
     expect(storage.rows.size).toBe(0);
     const sent = currentConnection(host).sent.length;
-    source.enqueue("m2", "second");
-    await new Promise((resolve) => setTimeout(resolve, 60));
+    await playOutAMinute(() => source.enqueue("m2", "second"));
     expect(currentConnection(host).sent).toHaveLength(sent);
+    expect(host.received("agent.queue.sync.request")).toHaveLength(1);
   });
 
   test("treats a request the daemon does not permit as a refusal", async () => {
@@ -322,12 +359,14 @@ describe("agent queue", () => {
       },
     }));
 
-    const queue = watch(returning.agentQueue("agent-1"));
+    let queue!: ReturnType<typeof watch<AgentQueueState>>;
+    await playOutAMinute(() => {
+      queue = watch(returning.agentQueue("agent-1"));
+    });
 
-    await expect.poll(() => queue.snapshot().status).toBe("error");
+    expect(queue.snapshot().status).toBe("error");
     expect(queue.snapshot().data).toBeNull();
     expect(storage.rows.size).toBe(0);
-    await new Promise((resolve) => setTimeout(resolve, 60));
     expect(host.received("agent.queue.sync.request")).toHaveLength(2);
   });
 
@@ -371,12 +410,11 @@ describe("agent queue", () => {
     });
 
     readFailures.push(new Error("Unknown agent 'agent-1'"));
-    await host.connections[0]!.drop();
+    await playOutAMinute(() => host.connections[0]!.drop());
 
-    await expect.poll(() => queue.snapshot().status).toBe("error");
+    expect(queue.snapshot().status).toBe("error");
     expect(queue.snapshot().data).toBeNull();
     expect(storage.rows.size).toBe(0);
-    await new Promise((resolve) => setTimeout(resolve, 60));
     expect(host.received("agent.queue.sync.request")).toHaveLength(2);
   });
 

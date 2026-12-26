@@ -9,7 +9,11 @@ import type {
   SyncUpdatePayload,
 } from "@getpaseo/protocol/sync/descriptor";
 import type { SessionOutboundMessage } from "@getpaseo/protocol/messages";
-import type { OwnedSubscription, SessionDelivery } from "../session/owned-subscriptions/index.js";
+import type {
+  OwnedSubscription,
+  RevocationNotice,
+  SessionDelivery,
+} from "../session/owned-subscriptions/index.js";
 
 /** `authorize` throws this to refuse a partition. A client retries any other failure. */
 export class SyncRefusedError extends Error {
@@ -113,7 +117,7 @@ export async function handleSyncRequest<TArgs, TSnapshot, TDelta, TLive, TPage>(
             subscriptionId,
             error: "Session is no longer authorized for this subscription",
             errorCode: "forbidden",
-          }),
+          }) as RevocationNotice,
       },
     );
     const relay = createLiveRelay(owner, resource.updateType, options.projectLive);

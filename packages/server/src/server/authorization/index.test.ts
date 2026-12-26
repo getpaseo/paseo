@@ -68,6 +68,18 @@ describe("SessionAuthorization", () => {
     expect(manage.allowsOutbound(outboundMessage("authentication.attempt.update"))).toBe(true);
   });
 
+  test("only a sync refusal that carries no state passes without the resource's permission", () => {
+    const authorization = new SessionAuthorization(["daemon.read"]);
+    const refusal = { requestId: "r1", error: "Not allowed", errorCode: "forbidden" };
+    const response = (payload: object) =>
+      ({ type: "agent.queue.sync.response", payload }) as SessionOutboundMessage;
+
+    expect(authorization.allowsOutbound(response(refusal))).toBe(true);
+    for (const state of [{ snapshot: {} }, { delta: {} }, { sync: {} }]) {
+      expect(authorization.allowsOutbound(response({ ...refusal, ...state }))).toBe(false);
+    }
+  });
+
   test("semantic permissions authorize operations instead of RPC namespaces", () => {
     const authorization = new SessionAuthorization(["hub.execute"]);
 

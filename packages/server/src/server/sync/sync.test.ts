@@ -461,8 +461,11 @@ describe("handleSyncRequest", () => {
     counter.release();
 
     await expect(pending).resolves.toMatchObject({ errorCode: "forbidden" });
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    expect(wire.messages.filter((m) => m.type === "test.counter.sync.response")).toHaveLength(1);
+    const connection = host.connections[0]!;
+    await connection.handled();
+    expect(
+      connection.sent.filter((m) => String(m.type) === "test.counter.sync.response"),
+    ).toHaveLength(1);
   });
 
   test("holds live frames during the read and relays only those after the response", async () => {

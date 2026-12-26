@@ -17,11 +17,16 @@ interface DeliveryOwner {
   active: boolean;
   allow?: () => boolean;
 }
+/** How a host may close a subscription it no longer allows. */
+export type RevocationNotice = Extract<
+  SessionOutboundMessage,
+  { type: "plugin.rpc.closed" | `${string}.sync.response` }
+>;
 /** Live authorization of one subscription. */
 export interface SubscriptionAccess {
   allow?: () => boolean;
   /** Told to the client when `releaseDisallowed` ends the subscription. */
-  revoked?: (subscriptionId: string) => SessionOutboundMessage;
+  revoked?: (subscriptionId: string) => RevocationNotice;
 }
 interface RequestOwner extends DeliveryOwner {
   scope: object;

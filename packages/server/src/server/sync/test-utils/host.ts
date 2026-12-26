@@ -68,6 +68,8 @@ export interface SyncTestConnection {
   readonly sent: SessionOutboundMessage[];
   /** Rewrites the next outbound message `matches` accepts. Returning `null` drops it. */
   rewriteNext(matches: (message: SessionOutboundMessage) => boolean, rewrite: Rewrite): void;
+  /** Resolves once every request received has been handled, so `sent` holds its answers. */
+  handled(): Promise<void>;
   /** The session's permissions changed: ends the subscriptions it may no longer keep. */
   revalidate(): Promise<void>;
   /** The network drops: the session ends and the client sees the socket close. */
@@ -98,6 +100,7 @@ export function createSyncTestHost<TSession = undefined>(options: {
       close: new Set<(event?: unknown) => void>(),
     };
     const socket = {};
+    const handling: Promise<unknown>[] = [];
     const rewrites: Array<{
       matches: (message: SessionOutboundMessage) => boolean;
       rewrite: Rewrite;
@@ -148,8 +151,10 @@ export function createSyncTestHost<TSession = undefined>(options: {
       }
       const route = routes.get(message.type);
       if (!route) return;
-      void delivery.request(socket, message, () =>
-        route.handle({ request: message, session, delivery, socket, respond: deliver }),
+      handling.push(
+        delivery.request(socket, message, () =>
+          route.handle({ request: message, session, delivery, socket, respond: deliver }),
+        ),
       );
     };
 
@@ -200,6 +205,9 @@ export function createSyncTestHost<TSession = undefined>(options: {
       sent: [] as SessionOutboundMessage[],
       rewriteNext(matches: (message: SessionOutboundMessage) => boolean, rewrite: Rewrite) {
         rewrites.push({ matches, rewrite });
+      },
+      handled: async () => {
+        await Promise.all(handling);
       },
       revalidate: () => delivery.releaseDisallowed(),
       drop: () => end(true),

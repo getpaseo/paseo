@@ -787,14 +787,28 @@ export class SyncedStoreRegistry {
     const saved = (await this.persistence.load(partition.key)) ?? null;
     let view: SyncView;
     try {
-      view = await this.readFrom(partition, saved, options);
+      view = await this.readDiscardingUnfoldable(partition, saved, options);
     } catch (error) {
-      if (!(error instanceof UnfoldableViewError)) throw error;
-      await this.persistence.delete(partition.key);
-      view = await this.readFrom(partition, null, options);
+      // As for a subscription: what the host refuses is not ours to show again.
+      if (this.host.isRefusal(error as Error)) await this.persistence.delete(partition.key);
+      throw error;
     }
     await this.persistence.save(partition.key, view);
     return view.state;
+  }
+
+  private async readDiscardingUnfoldable(
+    partition: Partition,
+    saved: SyncView | null,
+    options?: SyncRequestOptions,
+  ): Promise<SyncView> {
+    try {
+      return await this.readFrom(partition, saved, options);
+    } catch (error) {
+      if (!(error instanceof UnfoldableViewError)) throw error;
+      await this.persistence.delete(partition.key);
+      return this.readFrom(partition, null, options);
+    }
   }
 
   /** Requests until the host has nothing newer than `base`. */

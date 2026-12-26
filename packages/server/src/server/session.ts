@@ -77,7 +77,12 @@ import {
   toQueuedAgentMessagePayload,
   type AgentQueueBackend,
 } from "./session/agent-queue-source.js";
-import { handleSyncRequest, SyncRefusedError } from "./sync/index.js";
+import {
+  handleSyncRequest,
+  type HandleSyncRequestOptions,
+  SyncRefusedError,
+} from "./sync/index.js";
+import type { SyncRequest } from "@getpaseo/protocol/sync/descriptor";
 import { legacyWireEpoch, readLegacyWireCursor } from "./session/legacy-rewind-epoch/index.js";
 import { v4 as uuidv4 } from "uuid";
 import { lstat, mkdtemp, rename, rm, stat } from "node:fs/promises";
@@ -11329,24 +11334,45 @@ export class Session {
     });
   }
 
-  private handleAgentQueueSyncRequest(
-    msg: Extract<SessionInboundMessage, { type: "agent.queue.sync.request" }>,
-    source?: object,
+  /**
+   * Serves a synced resource to this session. A live subscription lasts while the session may
+   * send its request and, for a scoped session, while `inScope` holds.
+   */
+  private serveSync<TArgs, TSnapshot, TDelta, TLive, TPage>(
+    msg: SessionInboundMessage & SyncRequest<TArgs, TPage>,
+    source: object | undefined,
+    {
+      inScope,
+      ...options
+    }: Pick<
+      HandleSyncRequestOptions<TArgs, TSnapshot, TDelta, TLive, TPage>,
+      "resource" | "backend" | "authorize" | "projectResponse" | "projectLive"
+    > & { inScope?: (args: TArgs) => boolean },
   ): Promise<void> {
     return handleSyncRequest({
-      resource: AgentQueueCollection,
-      backend: this.agentQueue,
+      ...options,
       delivery: this.delivery,
       emitForSource: (message, target) => this.emitForSource(message, target),
       request: msg,
       sourceSocket: source,
+      allow: (args) =>
+        this.authorization.allowsInbound(msg) &&
+        (!inScope || !this.authorization.hasScope() || inScope(args)),
+    });
+  }
+
+  private handleAgentQueueSyncRequest(
+    msg: Extract<SessionInboundMessage, { type: "agent.queue.sync.request" }>,
+    source?: object,
+  ): Promise<void> {
+    return this.serveSync(msg, source, {
+      resource: AgentQueueCollection,
+      backend: this.agentQueue,
       authorize: async ({ agentId }) => {
         const target = await this.resolveVisibleAgent(agentId);
         if ("error" in target) throw new SyncRefusedError("not_found", target.error);
       },
-      allow: ({ agentId }) =>
-        this.authorization.allowsInbound(msg) &&
-        (!this.authorization.hasScope() || this.scopeResolver.allowsAgentIdSync(agentId)),
+      inScope: ({ agentId }) => this.scopeResolver.allowsAgentIdSync(agentId),
     });
   }
 
@@ -11374,18 +11400,13 @@ export class Session {
         (entry) => !this.authorization.hasScope() || this.scopeResolver.allowsWorkspaceId(entry.id),
       ),
     });
-    return handleSyncRequest({
+    return this.serveSync(msg, source, {
       resource: ArchivedWorkspaceHead,
       // A client that cannot show a projectless workspace reads a head that never holds one.
       backend: showsProjectless
         ? this.archiveHeads.workspaces
         : this.archiveHeads.workspacesWithProject,
-      delivery: this.delivery,
-      emitForSource: (message, target) => this.emitForSource(message, target),
-      request: msg,
-      sourceSocket: source,
       authorize: () => {},
-      allow: () => this.authorization.allowsInbound(msg),
       projectResponse: (result) => {
         if (!this.authorization.hasScope()) return result;
         if (result.mode === "snapshot") {
@@ -11418,21 +11439,15 @@ export class Session {
     msg: Extract<SessionInboundMessage, { type: "agent.archive.sync.request" }>,
     source?: object,
   ): Promise<void> {
-    return handleSyncRequest({
+    return this.serveSync(msg, source, {
       resource: ArchivedAgentHead,
       backend: this.archiveHeads.agents,
-      delivery: this.delivery,
-      emitForSource: (message, target) => this.emitForSource(message, target),
-      request: msg,
-      sourceSocket: source,
       authorize: async ({ workspaceId }) => {
         if (!(await this.workspaceRegistry.get(workspaceId))) {
           throw new SyncRefusedError("not_found", "Workspace not found");
         }
       },
-      allow: ({ workspaceId }) =>
-        this.authorization.allowsInbound(msg) &&
-        (!this.authorization.hasScope() || this.scopeResolver.allowsWorkspaceId(workspaceId)),
+      inScope: ({ workspaceId }) => this.scopeResolver.allowsWorkspaceId(workspaceId),
     });
   }
 
