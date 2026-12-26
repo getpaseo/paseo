@@ -213,7 +213,7 @@ test("warns on legacy OpenAI TTS, validates Base URL, keeps failed input, and sa
 });
 
 test("opens an unknown provider sheet and lets the user switch back to Local", async ({ page }) => {
-  const { savedPatches } = await routeUnknownDictationProvider(page, "acme-speech");
+  const { getSavedPatches } = await routeUnknownDictationProvider(page, "acme-speech");
   await openVoiceSettings(page);
   await expectSpeechSiteSummary(page, "Speech-to-text", "Update the app to configure acme-speech");
 
@@ -227,7 +227,7 @@ test("opens an unknown provider sheet and lets the user switch back to Local", a
   await expect(sheet.getByRole("button", { name: "Save", exact: true })).toBeEnabled();
   await saveSpeechSite(sheet);
   await expectSheetClosed(page);
-  expect(savedPatches).toEqual([{ features: { dictation: { stt: { provider: "local" } } } }]);
+  expect(getSavedPatches()).toEqual([{ features: { dictation: { stt: { provider: "local" } } } }]);
   await expect
     .poll(() => readPersistedSpeechSite("dictation.stt"))
     .toMatchObject({ provider: "local" });

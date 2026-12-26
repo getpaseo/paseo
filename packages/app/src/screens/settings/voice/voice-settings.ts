@@ -212,8 +212,8 @@ export function hasOpenAiHostChanged(
   if (initialTrimmed === nextTrimmed) {
     return false;
   }
-  if (initialHasHiddenCustomEnvBaseUrl) {
-    // The client never receives the env URL value, so any explicit override may target a new host.
+  if (initialHasHiddenCustomEnvBaseUrl || (initialTrimmed !== "" && nextTrimmed === "")) {
+    // Without the host's fallback env URL, removing an explicit URL may target another server.
     return true;
   }
   return hasOpenAiBaseUrlOriginChanged(initialTrimmed, nextTrimmed);

@@ -205,6 +205,21 @@ describe("speech provider form", () => {
       },
     });
 
+    // Clearing an explicit official URL may expose a hidden custom env URL on older daemons
+    const clearExplicitOfficial = open({
+      siteId: "voiceMode.stt",
+      site: { provider: "openai", hasApiKey: true, baseUrl: "https://api.openai.com/v1" },
+    });
+    clearExplicitOfficial.setBaseUrl("");
+    expect(clearExplicitOfficial.getState()).toMatchObject({
+      apiKeyClearedByHostChange: true,
+      willClearApiKey: true,
+      canSave: true,
+    });
+    expect(await savedPatch(clearExplicitOfficial)).toEqual({
+      voiceMode: { stt: { provider: "openai", baseUrl: null, apiKey: null } },
+    });
+
     // Changing port on the same hostname also clears the saved key
     const portChange = open({
       siteId: "voiceMode.stt",

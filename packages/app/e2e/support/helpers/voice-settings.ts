@@ -2,7 +2,7 @@ import { mkdir, readFile, rename, rmdir } from "node:fs/promises";
 import path from "node:path";
 import { expect, type Locator, type Page } from "@playwright/test";
 import { gotoAppShell, openSettings } from "./app";
-import { daemonWsRoutePattern } from "./daemon-port";
+import { getOrInstallDaemonWebSocketGate } from "./daemon-websocket-gate";
 import { connectNewWorkspaceDaemonClient } from "./new-workspace";
 import { getServerId } from "./server-id";
 import { expectSettingsHeader, openHostSection, openSettingsHost } from "./settings";
@@ -96,71 +96,43 @@ export async function routeUnknownDictationProvider(
   page: Page,
   providerId: string,
 ): Promise<{
-  savedPatches: Array<Record<string, unknown>>;
+  getSavedPatches: () => Array<Record<string, unknown>>;
 }> {
-  const savedPatches: Array<Record<string, unknown>> = [];
-  let injectUnknown = true;
-  await page.routeWebSocket(daemonWsRoutePattern(), (ws) => {
-    const server = ws.connectToServer();
-    ws.onMessage((raw) => {
-      if (typeof raw === "string") {
-        try {
-          const parsed = JSON.parse(raw) as {
-            type?: string;
-            message?: { type?: string; config?: Record<string, unknown> };
-          };
-          if (
-            parsed.type === "session" &&
-            parsed.message?.type === "set_daemon_config_request" &&
-            parsed.message.config
-          ) {
-            savedPatches.push(parsed.message.config);
-            injectUnknown = false;
-          }
-        } catch {
-          // Forward non-JSON frames unchanged.
-        }
+  const gate = await getOrInstallDaemonWebSocketGate(page);
+  gate.setServerMessageTransformer((message) => {
+    if (gate.getClientRequests("set_daemon_config_request").length > 0) {
+      return false;
+    }
+    if (
+      message.type !== "get_daemon_config_response" ||
+      !message.payload ||
+      typeof message.payload !== "object"
+    ) {
+      return false;
+    }
+    const config = (
+      message.payload as {
+        config?: {
+          features?: { dictation?: { stt?: Record<string, unknown> } };
+          envOverrides?: Record<string, string>;
+        };
       }
-      server.send(raw);
-    });
-    server.onMessage((raw) => {
-      if (injectUnknown && typeof raw === "string") {
-        try {
-          const parsed = JSON.parse(raw) as {
-            type?: string;
-            message?: {
-              type?: string;
-              payload?: {
-                config?: {
-                  features?: { dictation?: { stt?: Record<string, unknown> } };
-                  envOverrides?: Record<string, string>;
-                };
-              };
-            };
-          };
-          if (
-            parsed.type === "session" &&
-            parsed.message?.type === "get_daemon_config_response" &&
-            parsed.message.payload?.config
-          ) {
-            const config = parsed.message.payload.config;
-            if (config.features?.dictation) {
-              config.features.dictation.stt = { provider: providerId };
-            }
-            if (config.envOverrides) {
-              delete config.envOverrides["features.dictation.stt.provider"];
-            }
-            ws.send(JSON.stringify(parsed));
-            return;
-          }
-        } catch {
-          // Forward non-JSON frames unchanged.
-        }
-      }
-      ws.send(raw);
-    });
+    ).config;
+    if (!config?.features?.dictation) {
+      return false;
+    }
+    config.features.dictation.stt = { provider: providerId };
+    if (config.envOverrides) {
+      delete config.envOverrides["features.dictation.stt.provider"];
+    }
+    return true;
   });
-  return { savedPatches };
+  return {
+    getSavedPatches: () =>
+      gate
+        .getClientRequests("set_daemon_config_request")
+        .map((request) => request.config as Record<string, unknown>),
+  };
 }
 
 export async function saveSpeechSite(sheet: Locator): Promise<void> {

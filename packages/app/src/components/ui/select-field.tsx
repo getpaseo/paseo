@@ -45,7 +45,7 @@ export interface SelectFieldRenderOptionInput<TValue> {
   onPress: () => void;
 }
 
-type SelectFieldCustomValueProps =
+export type SelectCustomValueProps<TCallback> =
   | {
       allowCustomValue?: false;
       customValuePrefix?: never;
@@ -55,7 +55,7 @@ type SelectFieldCustomValueProps =
       /** Enables searchable combobox mode and forwards unlisted entries to `onCustomValue`. */
       allowCustomValue: true;
       customValuePrefix?: string;
-      onCustomValue: (value: string, display: SelectFieldDisplay) => void;
+      onCustomValue: TCallback;
     };
 
 export type SelectFieldProps<TValue> = {
@@ -84,7 +84,7 @@ export type SelectFieldProps<TValue> = {
   field?: boolean;
   testID?: string;
   triggerTestID?: string;
-} & SelectFieldCustomValueProps;
+} & SelectCustomValueProps<(value: string, display: SelectFieldDisplay) => void>;
 
 export interface SelectFieldTriggerProps {
   display?: SelectFieldDisplay | null;

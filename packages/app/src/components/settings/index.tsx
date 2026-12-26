@@ -26,6 +26,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem } from "@/component
 import { DropdownTrigger, DropdownTriggerView } from "@/components/ui/dropdown-trigger";
 import {
   SelectField,
+  type SelectCustomValueProps,
   type SelectFieldOption,
   type SelectFieldTriggerProps,
 } from "@/components/ui/select-field";
@@ -258,18 +259,6 @@ function SettingsOption<Value extends string>({
   );
 }
 
-type SettingsSelectCustomValueProps =
-  | {
-      allowCustomValue?: false;
-      customValuePrefix?: never;
-      onCustomValue?: never;
-    }
-  | {
-      allowCustomValue: true;
-      customValuePrefix?: string;
-      onCustomValue: (value: string) => void;
-    };
-
 export function SettingsSelect<Value extends string>({
   value,
   options,
@@ -297,7 +286,7 @@ export function SettingsSelect<Value extends string>({
      * `"paired"` layout, which keeps the line while there is nothing beside the select.
      */
     beside?: ReactNode;
-  } & SettingsSelectCustomValueProps) {
+  } & SelectCustomValueProps<(value: string) => void>) {
   const { t } = useTranslation();
   const selectedLabel =
     options.find((option) => option.value === value)?.label ?? value ?? placeholder ?? "";
@@ -331,9 +320,9 @@ export function SettingsSelect<Value extends string>({
     () => (value !== undefined || placeholder ? { label: selectedLabel } : null),
     [placeholder, selectedLabel, value],
   );
-  const comboboxModeProps = allowCustomValue
-    ? { allowCustomValue: true as const, customValuePrefix, onCustomValue }
-    : { allowCustomValue: false as const };
+  const customValueProps: SelectCustomValueProps<(value: string) => void> = allowCustomValue
+    ? { allowCustomValue: true, customValuePrefix, onCustomValue }
+    : { allowCustomValue: false };
   const control =
     searchable || allowCustomValue ? (
       <SelectField<Value>
@@ -352,7 +341,7 @@ export function SettingsSelect<Value extends string>({
         desktopMinWidth={220}
         triggerAccessibilityLabel={accessibilityLabel}
         renderTrigger={renderTrigger}
-        {...comboboxModeProps}
+        {...customValueProps}
       />
     ) : (
       <DropdownMenu>
