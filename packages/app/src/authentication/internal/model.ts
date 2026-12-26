@@ -2,12 +2,20 @@ import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type { AuthAttempt, AuthSource } from "@getpaseo/protocol/authentication";
 
 export interface AuthenticationPorts {
-  client: Pick<DaemonClient, "subscribeConnectionStatus"> & {
-    authentication: Pick<
-      DaemonClient["authentication"],
-      "observeSources" | "observeAttempt" | "start" | "input" | "cancel" | "disconnect" | "revoke"
-    >;
-  };
+  client:
+    | (Pick<DaemonClient, "subscribeConnectionStatus"> & {
+        authentication: Pick<
+          DaemonClient["authentication"],
+          | "observeSources"
+          | "observeAttempt"
+          | "start"
+          | "input"
+          | "cancel"
+          | "disconnect"
+          | "revoke"
+        >;
+      })
+    | null;
   attempts: {
     read(): Promise<{ id: string; submittedPrompt: string | null } | null>;
     reserveWrite(): (receipt: { id: string; submittedPrompt: string | null }) => Promise<void>;
@@ -107,8 +115,11 @@ export function openAuthentication(
   let closed = false;
   let generation = 0;
   let attemptRevision = 0;
+  let activeClient = ports.client;
   const listeners = new Set<() => void>();
   const cleanups: Array<() => void> = [];
+  let releaseSources = () => {};
+  let releaseConnection = () => {};
   let releaseAttempt = () => {};
   const publish = (patch: Partial<AuthenticationState>) => {
     if (closed) return;
@@ -137,10 +148,19 @@ export function openAuthentication(
   const observeAttempt = (id: string) => {
     releaseAttempt();
     const epoch = ++generation;
+    const client = activeClient;
+    if (!client) {
+      publish({
+        attemptId: id,
+        recovering: false,
+        submittedPrompt: state.attemptId === id ? state.submittedPrompt : null,
+      });
+      return;
+    }
     publish({
       attemptId: id,
-      attempt: null,
-      recovering: true,
+      attempt: state.attemptId === id ? state.attempt : null,
+      recovering: state.attemptId !== id || state.attempt === null,
       submittedPrompt: state.attemptId === id ? state.submittedPrompt : null,
     });
     const handleRecoveryFailure = () => {
@@ -150,9 +170,11 @@ export function openAuthentication(
         "Unable to recover this sign-in. The host may have restarted or its result expired. Check the account status before starting again.",
       );
     };
-    let observation: ReturnType<typeof ports.client.authentication.observeAttempt>;
+    let observation: ReturnType<
+      NonNullable<AuthenticationPorts["client"]>["authentication"]["observeAttempt"]
+    >;
     try {
-      observation = ports.client.authentication.observeAttempt(id);
+      observation = client.authentication.observeAttempt(id);
     } catch {
       // The host may have stopped offering authentication since this view opened.
       releaseAttempt = () => {};
@@ -198,40 +220,62 @@ export function openAuthentication(
   };
   const sourcesUnavailable = () =>
     notice("Unable to check the account. Reopen provider settings to retry.");
-  const observeSources = () => {
-    let sourceObservation: ReturnType<typeof ports.client.authentication.observeSources>;
+  const observeSources = (client: NonNullable<AuthenticationPorts["client"]>) => {
+    releaseSources();
+    const startRevision = sourceRevision;
+    let sourceObservation: ReturnType<
+      NonNullable<AuthenticationPorts["client"]>["authentication"]["observeSources"]
+    >;
     try {
-      sourceObservation = ports.client.authentication.observeSources();
+      sourceObservation = client.authentication.observeSources();
     } catch {
       // The host may have stopped offering authentication since this view opened.
+      releaseSources = () => {};
       sourcesUnavailable();
       return;
     }
-    cleanups.push(
-      sourceObservation.subscribe({
-        snapshot: ({ sources }) => applySources(sources),
-        update: (message) => {
-          if (message.type === "authentication.sources.update")
-            applySources(message.payload.sources);
-        },
-      }),
-    );
+    const unsubscribe = sourceObservation.subscribe({
+      snapshot: ({ sources }) => applySources(sources),
+      update: (message) => {
+        if (message.type === "authentication.sources.update") applySources(message.payload.sources);
+      },
+    });
+    releaseSources = () => {
+      unsubscribe();
+      void sourceObservation.release().catch(() => {});
+    };
     void sourceObservation.ready
       .then(({ sources }) => {
-        if (!sourceRevision) applySources(sources);
+        if (activeClient === client && sourceRevision === startRevision) applySources(sources);
         return undefined;
       })
       .catch(sourcesUnavailable);
-    cleanups.push(() => {
-      void sourceObservation.release().catch(() => {});
-    });
   };
-  observeSources();
-  cleanups.push(
-    ports.client.subscribeConnectionStatus(({ status }) =>
+  const attachClient = (nextClient: AuthenticationPorts["client"]) => {
+    if (closed || nextClient === activeClient) return;
+    releaseSources();
+    releaseSources = () => {};
+    releaseConnection();
+    releaseConnection = () => {};
+    releaseAttempt();
+    releaseAttempt = () => {};
+    activeClient = nextClient;
+    if (!nextClient) {
+      publish({ online: false, pending: null });
+      return;
+    }
+    observeSources(nextClient);
+    releaseConnection = nextClient.subscribeConnectionStatus(({ status }) =>
       publish({ online: status === "connected" }),
-    ),
-  );
+    );
+    if (state.attemptId) observeAttempt(state.attemptId);
+  };
+  if (activeClient) {
+    observeSources(activeClient);
+    releaseConnection = activeClient.subscribeConnectionStatus(({ status }) =>
+      publish({ online: status === "connected" }),
+    );
+  }
   void ports.attempts
     .read()
     .then((receipt) => {
@@ -287,6 +331,7 @@ export function openAuthentication(
     state.attempt?.state === "waiting" && state.attempt.prompt?.id === id;
   return {
     getState: () => state,
+    attachClient,
     subscribe(listener: () => void) {
       listeners.add(listener);
       return () => {
@@ -300,6 +345,7 @@ export function openAuthentication(
     async start() {
       if (
         closed ||
+        !activeClient ||
         !state.online ||
         !state.source ||
         isEnvOverrideStatus(state.source.status) ||
@@ -312,7 +358,7 @@ export function openAuthentication(
       const save = ports.attempts.reserveWrite();
       publish({ pending: PENDING.start, notice: null });
       try {
-        const { attempt } = await ports.client.authentication.start(sourceId, state.methodId);
+        const { attempt } = await activeClient.authentication.start(sourceId, state.methodId);
         if (closed) {
           // The request may complete after dismissal. Persist only its recovery identity.
           await save({ id: attempt.id, submittedPrompt: null });
@@ -359,7 +405,7 @@ export function openAuthentication(
           if (state.submittedPrompt === promptId) publish({ submittedPrompt: null });
           return;
         }
-        const result = await ports.client.authentication.input(attempt.id, promptId, value);
+        const result = await activeClient!.authentication.input(attempt.id, promptId, value);
         if (epoch === generation && revision === attemptRevision) applyAttempt(result.attempt);
       } catch {
         if (epoch === generation && state.attempt?.prompt?.id === promptId)
@@ -371,13 +417,13 @@ export function openAuthentication(
       }
     },
     async cancel() {
-      if (closed || !canCancelAttempt(state) || !state.attemptId) return;
+      if (closed || !activeClient || !canCancelAttempt(state) || !state.attemptId) return;
       const id = state.attemptId;
       const epoch = generation;
       const revision = attemptRevision;
       publish({ pending: PENDING.cancel, notice: null });
       try {
-        const result = await ports.client.authentication.cancel(id);
+        const result = await activeClient.authentication.cancel(id);
         if (epoch !== generation || closed) return;
         if (revision === attemptRevision) applyAttempt(result.attempt);
         const messages = {
@@ -406,7 +452,7 @@ export function openAuthentication(
         PENDING.disconnect,
         async () => {
           if (await ports.confirmMutation("disconnect"))
-            await ports.client.authentication.disconnect(sourceId);
+            await activeClient!.authentication.disconnect(sourceId);
           else throw new MutationDismissed();
         },
         "Disconnected. Running sessions can retain credentials already issued to them.",
@@ -418,7 +464,7 @@ export function openAuthentication(
         PENDING.revoke,
         async () => {
           if (await ports.confirmMutation("revoke"))
-            await ports.client.authentication.revoke(sourceId);
+            await activeClient!.authentication.revoke(sourceId);
           else throw new MutationDismissed();
         },
         "Revoked and disconnected",
@@ -445,6 +491,8 @@ export function openAuthentication(
     close() {
       closed = true;
       generation++;
+      releaseSources();
+      releaseConnection();
       releaseAttempt();
       for (const cleanup of cleanups) cleanup();
       listeners.clear();

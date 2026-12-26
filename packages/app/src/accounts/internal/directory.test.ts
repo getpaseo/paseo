@@ -117,7 +117,9 @@ describe("createAccountDirectories", () => {
 
     stopChat();
     expect(host.streams[0].released).toBe(true);
-    expect(directories.read(connection)).toBeNull();
+    expect(directories.read(connection)?.snapshot?.accounts.map((entry) => entry.label)).toEqual([
+      "Alexandra",
+    ]);
   });
 
   it("hands a follower every answer in turn, starting with the one already read", () => {
@@ -154,7 +156,7 @@ describe("createAccountDirectories", () => {
     expect(host.streams).toHaveLength(2);
   });
 
-  it("keeps each connection's directory apart", () => {
+  it("keeps the previous directory across reconnect epochs while refreshing on the new stream, and isolates other hosts", () => {
     const host = createFakeHost();
     const directories = createAccountDirectories();
     const { replica } = createHostAccounts("host");
@@ -162,18 +164,32 @@ describe("createAccountDirectories", () => {
     const reconnected = { ...first, epoch: 2 };
     const other = { ...first, serverId: "other" };
 
-    directories.subscribe(first, () => {});
-    directories.subscribe(reconnected, () => {});
-    directories.subscribe(other, () => {});
-    host.streams[1].send([account("b")]);
+    const stopFirst = directories.subscribe(first, () => {});
+    host.streams[0].send([account("a", "Alex")]);
+    expect(directories.read(first)?.snapshot?.accounts.map((entry) => entry.id)).toEqual(["a"]);
 
+    directories.subscribe(reconnected, () => {});
+    // New stream opens on reconnect, previous stream is released, cached snapshot stays visible.
+    expect(host.streams).toHaveLength(2);
+    expect(host.streams[0].released).toBe(true);
+    expect(directories.read(reconnected)?.snapshot?.accounts.map((entry) => entry.id)).toEqual([
+      "a",
+    ]);
+
+    directories.subscribe(other, () => {});
     expect(host.streams).toHaveLength(3);
-    expect(directories.read(first)).toBeNull();
-    expect(directories.read(reconnected)?.snapshot?.accounts).toHaveLength(1);
     expect(directories.read(other)).toBeNull();
+
+    host.streams[1].send([account("b", "Bea")]);
+    expect(directories.read(reconnected)?.snapshot?.accounts.map((entry) => entry.id)).toEqual([
+      "b",
+    ]);
+    expect(directories.read(reconnected)?.epoch).toBe(2);
+    expect(directories.read(other)).toBeNull();
+    stopFirst();
   });
 
-  it("keeps who is on the host across a reconnect, but not devices or accepted invites", () => {
+  it("keeps the previous snapshot visible across disconnect and resubscribe until the reconnect snapshot arrives", () => {
     const host = createFakeHost();
     const directories = createAccountDirectories();
     const { replica, names } = createHostAccounts("host");
@@ -203,15 +219,18 @@ describe("createAccountDirectories", () => {
     directories.follow(reconnected, (snapshot) => inviteFormSaw.push(idsOf(snapshot)));
 
     expect(names()).toEqual(["Mo", "Alex"]);
-    expect(directories.read(reconnected)).toBeNull();
-    expect(inviteFormSaw).toEqual([]);
+    expect(directories.read(reconnected)?.snapshot?.accounts.map((entry) => entry.id)).toEqual([
+      "owner",
+      "alex",
+    ]);
+    expect(inviteFormSaw).toEqual(["owner,alex"]);
 
     host.streams[1].send([account("owner", "Mo")]);
     expect(names()).toEqual(["Mo"]);
-    expect(inviteFormSaw).toEqual(["owner"]);
+    expect(inviteFormSaw).toEqual(["owner,alex", "owner"]);
   });
 
-  it("keeps who is on the host when the list cannot be read", () => {
+  it("keeps the cached snapshot and host accounts when a refresh fails", () => {
     const host = createFakeHost();
     const directories = createAccountDirectories();
     const { replica, names } = createHostAccounts("host");
@@ -221,7 +240,10 @@ describe("createAccountDirectories", () => {
 
     host.streams[0].fail(new Error("lost"));
 
-    expect(directories.read(connection)).toMatchObject({ snapshot: null, error: "lost" });
+    expect(directories.read(connection)).toMatchObject({
+      snapshot: { accounts: [account("owner", "Mo"), account("alex", "Alex")] },
+      error: "lost",
+    });
     expect(names()).toEqual(["Mo", "Alex"]);
   });
 });

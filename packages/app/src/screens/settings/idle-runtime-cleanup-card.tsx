@@ -40,13 +40,17 @@ export function IdleRuntimeCleanupRow({ serverId }: { serverId: string }) {
     [t],
   );
 
-  if (!isConnected || !isSupported || !config) return null;
+  if (!isSupported || !config) return null;
 
   return (
     <SettingsRow
       label={t("settings.host.agents.idleRuntimeCleanup.title")}
       labelAccessory={infoTip}
-      hint={t("settings.host.agents.idleRuntimeCleanup.hint")}
+      hint={
+        isConnected
+          ? t("settings.host.agents.idleRuntimeCleanup.hint")
+          : t("workspace.terminal.hostDisconnected")
+      }
       error={mutation.error?.message}
       errorTestID="host-page-idle-runtime-cleanup-error"
       testID="host-page-idle-runtime-cleanup-card"
@@ -54,7 +58,7 @@ export function IdleRuntimeCleanupRow({ serverId }: { serverId: string }) {
       <Switch
         value={config.idleRuntimeCleanup !== false}
         onValueChange={handleValueChange}
-        disabled={mutation.isPending}
+        disabled={!isConnected || mutation.isPending}
         accessibilityLabel={t("settings.host.agents.idleRuntimeCleanup.title")}
         testID="host-page-idle-runtime-cleanup-switch"
       />

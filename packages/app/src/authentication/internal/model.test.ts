@@ -4,7 +4,7 @@ import { openAuthentication, type AuthenticationPorts } from "./model";
 import { openRecoveryStore } from "./recovery";
 import { releasable } from "@/test/releasable";
 
-type Client = AuthenticationPorts["client"];
+type Client = NonNullable<AuthenticationPorts["client"]>;
 type AttemptObservation = ReturnType<Client["authentication"]["observeAttempt"]>;
 type SourceObservation = ReturnType<Client["authentication"]["observeSources"]>;
 function deferred<T>() {
@@ -666,4 +666,28 @@ test("a host that stops offering authentication shows a notice instead of throwi
   expect(returned.getState().recovering).toBe(false);
   expect(returned.getState().notice?.message).toContain("Unable to recover this sign-in");
   returned.close();
+});
+
+test("attachClient keeps loaded source and attempt across transient null client and client swap", async () => {
+  const first = harness();
+  const model = await started(first);
+  expect(model.getState().online).toBe(true);
+  expect(model.getState().source?.id).toBe("source");
+  expect(model.getState().attempt?.id).toBe("attempt");
+
+  // Transient disconnect: client drops to null.
+  model.attachClient(null);
+  expect(model.getState().online).toBe(false);
+  expect(model.getState().source?.id).toBe("source");
+  expect(model.getState().attempt?.id).toBe("attempt");
+
+  // New client attaches (clientGeneration swap): source/attempt stay visible and re-subscribe.
+  const second = harness();
+  model.attachClient(second.ports.client);
+  await flush();
+  expect(model.getState().online).toBe(true);
+  expect(model.getState().source?.id).toBe("source");
+  expect(model.getState().attempt?.id).toBe("attempt");
+  expect(second.observed).toEqual(["attempt"]);
+  model.close();
 });

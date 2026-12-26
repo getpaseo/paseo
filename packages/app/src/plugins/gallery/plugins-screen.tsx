@@ -11,12 +11,19 @@ import { SegmentedControl } from "@/components/ui/segmented-control";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import type { VerticalBarGroupSpec } from "@/window-layout";
 import { BrowseTab } from "./browse-tab";
-import { HostFailedAlert, HostsUnavailable } from "./host-states";
+import { HostFailedAlert, HostOfflineAlert, HostsUnavailable } from "./host-states";
 import { InstallPluginSheet } from "./install-sheet";
 import { listingInstallChoice, type InstallTarget } from "./install-target";
 import { InstalledTab } from "./installed-tab";
 import { PluginGalleryMenu } from "./menus";
-import { hostsHaveSettled, manageableHosts, readyHosts, type PluginHost } from "./plugin-hosts";
+import {
+  cachedPluginsAcrossHosts,
+  displayableHosts,
+  hostsHaveSettled,
+  manageableHosts,
+  readyHosts,
+  type PluginHost,
+} from "./plugin-hosts";
 import { PluginsOffAlert } from "./plugins-off-alert";
 import { useMergedPluginDirectory } from "./queries";
 import { usePluginGallery, type PluginGallery } from "./use-plugin-gallery";
@@ -82,22 +89,47 @@ function useGalleryTabs(installedCount: number | null) {
 /** Which tab shows. The directory is for installing, so it needs a host to install on. */
 function useGalleryTab(hosts: readonly PluginHost[], installedCount: number) {
   const [chosenTab, setChosenTab] = useState<GalleryTab | null>(null);
-  const ready = readyHosts(hosts).length > 0;
+  const displayable = displayableHosts(hosts).length > 0;
   const canBrowse = manageableHosts(hosts).length > 0;
   // The opening tab is chosen once, so installing the first plugin does not move the user off Browse.
-  if (chosenTab === null && ready && hostsHaveSettled(hosts))
+  if (chosenTab === null && displayable && hostsHaveSettled(hosts))
     setChosenTab(installedCount === 0 && canBrowse ? "browse" : "installed");
   const tab: GalleryTab = (canBrowse ? chosenTab : null) ?? "installed";
-  return { tab, setTab: setChosenTab, canBrowse, opened: ready && chosenTab !== null };
+  return { tab, setTab: setChosenTab, canBrowse, opened: displayable && chosenTab !== null };
 }
 
 /** What the hosts need from the user, above the tab. */
-function HostAlerts({ gallery, installedTab }: { gallery: PluginGallery; installedTab: boolean }) {
+function HostAlerts({
+  gallery,
+  installedTab,
+  showingCached,
+}: {
+  gallery: PluginGallery;
+  installedTab: boolean;
+  showingCached: boolean;
+}) {
   const { hosts } = gallery;
   // With one host, its failure stands in for the whole tab.
   const failed = hosts.length > 1 ? hosts.filter((host) => host.state === "failed") : [];
+  const onlyHost = hosts.length === 1 ? hosts[0] : null;
+  const singleOfflineCached = showingCached && onlyHost?.state === "offline";
+  const allOfflineCached =
+    showingCached &&
+    hosts.length > 1 &&
+    readyHosts(hosts).length === 0 &&
+    hosts.every((host) => host.state === "offline");
   return (
     <>
+      {singleOfflineCached && onlyHost ? (
+        <View style={styles.alert}>
+          <HostOfflineAlert host={onlyHost} />
+        </View>
+      ) : null}
+      {allOfflineCached ? (
+        <View style={styles.alert}>
+          <HostsUnavailable hosts={hosts} />
+        </View>
+      ) : null}
       {installedTab
         ? hosts.map((host) => <PluginsOffAlert key={host.serverId} host={host} />)
         : null}
@@ -114,13 +146,14 @@ function PluginsScreenBody({ gallery }: { gallery: PluginGallery }) {
   const { t, i18n } = useTranslation();
   const compact = useIsCompactFormFactor();
   const insets = useSafeAreaInsets();
-  const { hosts, plugins } = gallery;
+  const { hosts } = gallery;
+  const visiblePlugins = useMemo(() => cachedPluginsAcrossHosts(hosts), [hosts]);
   const directory = useMergedPluginDirectory(hosts);
   const [query, setQuery] = useState("");
   const [installTarget, setInstallTarget] = useState<InstallTarget | null>(null);
 
-  const { tab, setTab, canBrowse, opened } = useGalleryTab(hosts, plugins.length);
-  const tabs = useGalleryTabs(opened ? plugins.length : null);
+  const { tab, setTab, canBrowse, opened } = useGalleryTab(hosts, visiblePlugins.length);
+  const tabs = useGalleryTabs(opened ? visiblePlugins.length : null);
 
   const browse = useCallback(() => setTab("browse"), [setTab]);
   const installListing = useCallback(
@@ -143,6 +176,7 @@ function PluginsScreenBody({ gallery }: { gallery: PluginGallery }) {
       tab === "installed" ? (
         <InstalledTab
           gallery={gallery}
+          plugins={visiblePlugins}
           directory={directory}
           query={query}
           onBrowse={canBrowse ? browse : undefined}
@@ -197,7 +231,7 @@ function PluginsScreenBody({ gallery }: { gallery: PluginGallery }) {
         keyboardShouldPersistTaps="handled"
         testID="plugins-scroll"
       >
-        <HostAlerts gallery={gallery} installedTab={tab === "installed"} />
+        <HostAlerts gallery={gallery} installedTab={tab === "installed"} showingCached={opened} />
         {content}
       </ScrollView>
       {installTarget ? (

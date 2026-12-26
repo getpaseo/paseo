@@ -66,6 +66,7 @@ const ThemedCheck = withUnistyles(Check);
 export interface SpeechProviderSheetProps extends SpeechProviderFormSnapshot {
   title: string;
   localModels: LocalSpeechModels;
+  isOffline?: boolean;
   visible: boolean;
   onClose: () => void;
   onDismiss: () => void;
@@ -90,6 +91,7 @@ export function SpeechProviderSheet({
   site,
   envOverrides,
   localModels,
+  isOffline = false,
   visible,
   onClose,
   onDismiss,
@@ -126,7 +128,7 @@ export function SpeechProviderSheet({
           style={styles.footerButton}
           variant="default"
           onPress={submit}
-          disabled={!state.canSave}
+          disabled={isOffline || !state.canSave}
           loading={state.saving}
           testID="voice-provider-save"
         >
@@ -134,7 +136,7 @@ export function SpeechProviderSheet({
         </Button>
       </View>
     ),
-    [onClose, state.canSave, state.saving, submit, t],
+    [isOffline, onClose, state.canSave, state.saving, submit, t],
   );
 
   return (
@@ -146,10 +148,18 @@ export function SpeechProviderSheet({
       footer={footer}
       testID="voice-provider-sheet"
     >
+      {isOffline ? (
+        <Alert
+          size="sm"
+          variant="warning"
+          title={t("settings.voice.offline")}
+          testID="voice-provider-offline-alert"
+        />
+      ) : null}
       <SettingsCard>
-        <ProviderRow state={state} model={model} />
+        <ProviderRow state={state} model={model} isOffline={isOffline} />
       </SettingsCard>
-      <ProviderFields state={state} model={model} localModels={localModels} />
+      <ProviderFields state={state} model={model} localModels={localModels} isOffline={isOffline} />
     </AdaptiveModalSheet>
   );
 }
@@ -163,7 +173,8 @@ function ProviderFields({
   state,
   model,
   localModels,
-}: FormProps & { localModels: LocalSpeechModels }) {
+  isOffline,
+}: FormProps & { localModels: LocalSpeechModels; isOffline: boolean }) {
   const { t } = useTranslation();
   if (state.provider === "local") {
     return (
@@ -173,7 +184,12 @@ function ProviderFields({
             <LanguageField state={state} model={model} />
           </SettingsCard>
         ) : null}
-        <LocalModelList state={state} model={model} localModels={localModels} />
+        <LocalModelList
+          state={state}
+          model={model}
+          localModels={localModels}
+          isOffline={isOffline}
+        />
       </>
     );
   }
@@ -196,7 +212,7 @@ function setByHint(t: TFunction, source: SpeechProviderFieldSource): string | un
   return source.envVar ? t("settings.voice.setBy", { name: source.envVar }) : undefined;
 }
 
-function ProviderRow({ state, model }: FormProps) {
+function ProviderRow({ state, model, isOffline }: FormProps & { isOffline: boolean }) {
   const { t } = useTranslation();
   const source = state.fields.provider;
   const options = useMemo(
@@ -207,9 +223,9 @@ function ProviderRow({ state, model }: FormProps) {
           provider === "openai" && state.kind === "tts"
             ? t("settings.voice.providers.openaiCompatible")
             : t(`settings.voice.providers.${provider}`),
-        disabled: source.readOnly,
+        disabled: isOffline || source.readOnly,
       })),
-    [source.readOnly, state.kind, t],
+    [isOffline, source.readOnly, state.kind, t],
   );
   return (
     <SettingsRow label={t("settings.voice.provider")} hint={setByHint(t, source)}>
@@ -412,7 +428,8 @@ function LocalModelList({
   state,
   model,
   localModels,
-}: FormProps & { localModels: LocalSpeechModels }) {
+  isOffline,
+}: FormProps & { localModels: LocalSpeechModels; isOffline: boolean }) {
   const { t } = useTranslation();
   const { models, isLoading, error, refresh, download, remove } = localModels;
   const kindModels = useMemo(
@@ -429,7 +446,7 @@ function LocalModelList({
       return (
         <SettingsCard>
           <SettingsRow label={t("settings.voice.models.loadError")} hint={error.message}>
-            <Button variant="outline" onPress={refresh}>
+            <Button variant="outline" onPress={refresh} disabled={isOffline}>
               {t("settings.voice.retry")}
             </Button>
           </SettingsRow>
@@ -451,7 +468,8 @@ function LocalModelList({
           key={entry.id}
           model={entry}
           selected={entry.id === selectedId}
-          selectionLocked={source.readOnly}
+          selectionLocked={isOffline || source.readOnly}
+          isOffline={isOffline}
           hint={entry.id === selectedId ? setByHint(t, source) : undefined}
           onSelect={model.setLocalModel}
           onDownload={download}
@@ -477,6 +495,7 @@ function LocalModelRow({
   model,
   selected,
   selectionLocked,
+  isOffline,
   hint,
   onSelect,
   onDownload,
@@ -485,6 +504,7 @@ function LocalModelRow({
   model: LocalSpeechModel;
   selected: boolean;
   selectionLocked: boolean;
+  isOffline: boolean;
   /** Why the selection is fixed, shown on the selected row. */
   hint: string | undefined;
   onSelect: (modelId: string) => void;
@@ -590,6 +610,7 @@ function LocalModelRow({
         variant="ghost"
         leftIcon={Trash2}
         onPress={remove}
+        disabled={isOffline}
         accessibilityLabel={t("settings.voice.models.deleteAction", { label: model.label })}
         testID={`voice-model-delete-${model.id}`}
       >
@@ -602,6 +623,7 @@ function LocalModelRow({
         variant="outline"
         leftIcon={Download}
         onPress={download}
+        disabled={isOffline}
         accessibilityLabel={t("settings.voice.models.downloadAction", { label: model.label })}
         testID={`voice-model-download-${model.id}`}
       >

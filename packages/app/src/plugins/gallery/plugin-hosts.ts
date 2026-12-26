@@ -58,6 +58,8 @@ export interface PluginHost {
   serverId: string;
   label: string;
   state: PluginHostState;
+  /** True once this host's plugin list has been read at least once (even while offline). */
+  hasCachedPlugins?: boolean;
   /** Why the state is `failed`. */
   error?: string;
   /** The host's switch for all its plugins. Unknown until its settings are read. */
@@ -93,6 +95,16 @@ export function connectedHosts(hosts: readonly PluginHost[]): PluginHost[] {
 
 export function readyHosts(hosts: readonly PluginHost[]): PluginHost[] {
   return hosts.filter((host) => host.state === "ready");
+}
+
+/** Hosts whose plugins can be displayed: ready hosts, plus offline hosts with cached data. */
+export function displayableHosts(hosts: readonly PluginHost[]): PluginHost[] {
+  return hosts.filter(
+    (host) =>
+      host.state === "ready" ||
+      ((host.state === "offline" || host.state === "connecting") &&
+        (host.hasCachedPlugins === true || host.copies.length > 0)),
+  );
 }
 
 export function manageableHosts(hosts: readonly PluginHost[]): PluginHost[] {
@@ -155,8 +167,17 @@ function acrossHosts(copies: readonly HostCopy[]): PluginAcrossHosts {
 
 /** Every plugin on the ready hosts once, by name. */
 export function pluginsAcrossHosts(hosts: readonly PluginHost[]): PluginAcrossHosts[] {
+  return collectPluginsAcrossHosts(readyHosts(hosts));
+}
+
+/** Every plugin across ready hosts and offline hosts that still hold cached plugin data. */
+export function cachedPluginsAcrossHosts(hosts: readonly PluginHost[]): PluginAcrossHosts[] {
+  return collectPluginsAcrossHosts(displayableHosts(hosts));
+}
+
+function collectPluginsAcrossHosts(hosts: readonly PluginHost[]): PluginAcrossHosts[] {
   const copiesById = new Map<string, HostCopy[]>();
-  for (const host of readyHosts(hosts)) {
+  for (const host of hosts) {
     for (const copy of host.copies) {
       const copies = copiesById.get(copy.plugin.id) ?? [];
       copies.push({ ...copy, host });

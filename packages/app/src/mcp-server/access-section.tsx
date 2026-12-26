@@ -59,11 +59,13 @@ export function AccessSection({
   status,
   signInSupported,
   access,
+  disabled = false,
 }: {
   model: McpServerModel;
   status: McpServerStatus;
   signInSupported: boolean;
   access: McpServerAccessLoad;
+  disabled?: boolean;
 }) {
   const { t } = useTranslation();
   const [creating, setCreating] = useState<Grant | null>(null);
@@ -81,10 +83,19 @@ export function AccessSection({
           model={model}
           status={status}
           signInSupported={signInSupported}
+          disabled={disabled}
           onCreateCode={createCode}
         />
-        {isOpen(status) ? <UnauthenticatedAccess model={model} status={status} /> : null}
-        <AccessGrants model={model} status={status} access={access} onCreateToken={createToken} />
+        {isOpen(status) ? (
+          <UnauthenticatedAccess model={model} status={status} disabled={disabled} />
+        ) : null}
+        <AccessGrants
+          model={model}
+          status={status}
+          access={access}
+          disabled={disabled}
+          onCreateToken={createToken}
+        />
       </SettingsSection>
       <TokenSheet model={model} visible={creating === "token"} onClose={stopCreating} />
       <ApprovalCodeSheet model={model} visible={creating === "code"} onClose={stopCreating} />
@@ -124,11 +135,13 @@ function AuthCard({
   model,
   status,
   signInSupported,
+  disabled = false,
   onCreateCode,
 }: {
   model: McpServerModel;
   status: McpServerStatus;
   signInSupported: boolean;
+  disabled?: boolean;
   onCreateCode(): void;
 }) {
   const { t } = useTranslation();
@@ -166,28 +179,35 @@ function AuthCard({
     }),
     [onCreateCode, t],
   );
+  const busy = disabled || configureAuth.isPending;
+  const bearerDisabled = busy || bearerLocked;
+  const signInDisabled = busy || signInLocked;
+  const bearerHint = bearerLocked
+    ? t("mcpServer.auth.lastWayInHint")
+    : t("mcpServer.auth.bearerTokensHint");
+  const signInHint = signInLocked
+    ? t("mcpServer.auth.lastWayInHint")
+    : t("mcpServer.auth.oauthHint");
 
   return (
     <SettingsCard>
       <SettingsSwitch
         label={t("mcpServer.auth.bearerTokens")}
-        hint={
-          bearerLocked ? t("mcpServer.auth.lastWayInHint") : t("mcpServer.auth.bearerTokensHint")
-        }
+        hint={bearerHint}
         value={bearerEnabled}
-        onValueChange={configureAuth.isPending || bearerLocked ? undefined : setBearerTokens}
-        disabled={configureAuth.isPending || bearerLocked}
+        onValueChange={bearerDisabled ? undefined : setBearerTokens}
+        disabled={bearerDisabled}
         error={changedSignIn ? undefined : error}
         testID="mcp-server-auth-bearer"
       />
       {signInSupported ? (
         <SettingsSwitch
           label={t("mcpServer.auth.oauth")}
-          hint={signInLocked ? t("mcpServer.auth.lastWayInHint") : t("mcpServer.auth.oauthHint")}
+          hint={signInHint}
           value={signInEnabled}
-          onValueChange={configureAuth.isPending || signInLocked ? undefined : setSignIn}
-          disabled={configureAuth.isPending || signInLocked}
-          menu={status.auth.oauth === true ? oauthMenu : undefined}
+          onValueChange={signInDisabled ? undefined : setSignIn}
+          disabled={signInDisabled}
+          menu={!disabled && status.auth.oauth === true ? oauthMenu : undefined}
           error={changedSignIn ? error : undefined}
           testID="mcp-server-auth-sign-in"
         />
@@ -199,9 +219,11 @@ function AuthCard({
 function UnauthenticatedAccess({
   model,
   status,
+  disabled = false,
 }: {
   model: McpServerModel;
   status: McpServerStatus;
+  disabled?: boolean;
 }) {
   const { t } = useTranslation();
   return (
@@ -214,7 +236,7 @@ function UnauthenticatedAccess({
         testID="mcp-server-no-auth-warning"
       />
       <SettingsCard>
-        <DefaultAccessRow model={model} status={status} />
+        <DefaultAccessRow model={model} status={status} disabled={disabled} />
       </SettingsCard>
     </>
   );
@@ -224,11 +246,13 @@ function AccessGrants({
   model,
   status,
   access,
+  disabled = false,
   onCreateToken,
 }: {
   model: McpServerModel;
   status: McpServerStatus;
   access: McpServerLoad<McpServerAccess>;
+  disabled?: boolean;
   onCreateToken(): void;
 }) {
   const { t } = useTranslation();
@@ -257,13 +281,18 @@ function AccessGrants({
             label={t("mcpServer.access.createToken")}
             hint={t("mcpServer.access.createTokenHint")}
             actionLabel={t("mcpServer.token.create")}
+            disabled={disabled}
             onPress={onCreateToken}
             testID="mcp-server-create-token"
           />
         </SettingsCard>
       ) : null}
-      {approvals.length > 0 ? <ApprovalsCard model={model} approvals={approvals} /> : null}
-      {showCredentials ? <CredentialsCard model={model} credentials={credentials} /> : null}
+      {approvals.length > 0 ? (
+        <ApprovalsCard model={model} approvals={approvals} disabled={disabled} />
+      ) : null}
+      {showCredentials ? (
+        <CredentialsCard model={model} credentials={credentials} disabled={disabled} />
+      ) : null}
     </>
   );
 }
@@ -272,22 +301,32 @@ function AccessGrants({
 function ApprovalsCard({
   model,
   approvals,
+  disabled = false,
 }: {
   model: McpServerModel;
   approvals: readonly McpServerApproval[];
+  disabled?: boolean;
 }) {
   const { t } = useTranslation();
   return (
     <SettingsCard testID="mcp-server-approvals">
       <SettingsRow hint={t("mcpServer.access.waiting")} />
       {approvals.map((approval) => (
-        <ApprovalRow key={approval.id} model={model} approval={approval} />
+        <ApprovalRow key={approval.id} model={model} approval={approval} disabled={disabled} />
       ))}
     </SettingsCard>
   );
 }
 
-function ApprovalRow({ model, approval }: { model: McpServerModel; approval: McpServerApproval }) {
+function ApprovalRow({
+  model,
+  approval,
+  disabled = false,
+}: {
+  model: McpServerModel;
+  approval: McpServerApproval;
+  disabled?: boolean;
+}) {
   const { t } = useTranslation();
   const review = useCallback(() => model.reviewApproval(approval.id), [model, approval.id]);
   return (
@@ -298,6 +337,7 @@ function ApprovalRow({ model, approval }: { model: McpServerModel; approval: Mcp
         code: approval.verificationCode,
       })}
       actionLabel={t("mcpServer.access.review")}
+      disabled={disabled}
       onPress={review}
       testID={`mcp-server-approval-${approval.id}`}
     />
@@ -317,9 +357,11 @@ function AccessLoadingCard() {
 function CredentialsCard({
   model,
   credentials,
+  disabled = false,
 }: {
   model: McpServerModel;
   credentials: readonly McpServerCredential[];
+  disabled?: boolean;
 }) {
   const { t } = useTranslation();
   return (
@@ -328,14 +370,27 @@ function CredentialsCard({
         <SettingsRow hint={t("mcpServer.access.empty")} />
       ) : (
         credentials.map((credential) => (
-          <CredentialRow key={credential.id} model={model} credential={credential} />
+          <CredentialRow
+            key={credential.id}
+            model={model}
+            credential={credential}
+            disabled={disabled}
+          />
         ))
       )}
     </SettingsCard>
   );
 }
 
-function DefaultAccessRow({ model, status }: { model: McpServerModel; status: McpServerStatus }) {
+function DefaultAccessRow({
+  model,
+  status,
+  disabled = false,
+}: {
+  model: McpServerModel;
+  status: McpServerStatus;
+  disabled?: boolean;
+}) {
   const { t } = useTranslation();
   const selection = defaultAccessSelection(status.auth.defaultPermissions);
   const choose = useMutation({
@@ -367,7 +422,7 @@ function DefaultAccessRow({ model, status }: { model: McpServerModel; status: Mc
       value={activeValue}
       options={options}
       onValueChange={choose.mutate}
-      disabled={choose.isPending}
+      disabled={disabled || choose.isPending}
       error={
         choose.error
           ? t("mcpServer.server.saveFailed", { message: choose.error.message })
@@ -398,9 +453,11 @@ function describeCredential(credential: McpServerCredential, t: TFunction): stri
 function CredentialRow({
   model,
   credential,
+  disabled = false,
 }: {
   model: McpServerModel;
   credential: McpServerCredential;
+  disabled?: boolean;
 }) {
   const { t } = useTranslation();
   const revoke = useMutation({ mutationFn: () => model.revoke(credential.id) });
@@ -431,7 +488,7 @@ function CredentialRow({
         variant="outline"
         onPress={onRevoke}
         loading={revoke.isPending}
-        disabled={revoke.isPending}
+        disabled={disabled || revoke.isPending}
         accessibilityLabel={`${t("mcpServer.access.revoke")} ${credential.label}`}
         testID={`mcp-server-revoke-${credential.id}`}
       >

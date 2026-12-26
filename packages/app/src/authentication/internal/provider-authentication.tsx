@@ -16,7 +16,7 @@ import { SelectField } from "@/components/ui/select-field";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { SettingsSection } from "@/components/settings/headings/settings-section";
 import { useHostFeature } from "@/runtime/host-features";
-import { useHostRuntimeClient, useHostRuntimeSnapshot } from "@/runtime/host-runtime";
+import { useHostRuntimeClient } from "@/runtime/host-runtime";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { getOrCreateClientId } from "@/utils/client-id";
 import { confirmDialog } from "@/utils/confirm-dialog";
@@ -46,13 +46,21 @@ export function ProviderAuthentication({
 }) {
   const supported = useHostFeature(serverId, "pluginAuthentication");
   const client = useHostRuntimeClient(serverId);
-  const runtime = useHostRuntimeSnapshot(serverId);
   if (!entry.authentication) return null;
-  if (!client) return <Alert description="Host offline. Reconnect to manage this account." />;
-  if (!supported) return <Alert description="Update the host to manage this provider's account" />;
+  if (!supported) {
+    return (
+      <Alert
+        description={
+          client
+            ? "Update the host to manage this provider's account"
+            : "Host offline. Reconnect to manage this account."
+        }
+      />
+    );
+  }
   return (
     <Account
-      key={`${serverId}:${runtime?.clientGeneration}:${entry.authentication.sourceId}:${entry.authentication.credentialType ?? ""}`}
+      key={`${serverId}:${entry.authentication.sourceId}:${entry.authentication.credentialType ?? ""}`}
       client={client}
       serverId={serverId}
       entry={entry}
@@ -66,7 +74,7 @@ function Account({
   entry,
   link,
 }: {
-  client: DaemonClient;
+  client: DaemonClient | null;
   serverId: string;
   entry: ProviderSnapshotEntry;
   link: NonNullable<ProviderSnapshotEntry["authentication"]>;
@@ -77,7 +85,7 @@ function Account({
       (id) => `@paseo:authentication-attempt:${JSON.stringify([serverId, id, link.sourceId])}`,
     );
     const opened = openAuthentication(link.sourceId, link.credentialType, {
-      client,
+      client: null,
       attempts: openRecoveryStore(AsyncStorage, key),
       confirmMutation: (operation) =>
         confirmDialog({
@@ -94,13 +102,31 @@ function Account({
     });
     setModel(opened);
     return () => opened.close();
-  }, [client, serverId, link.sourceId, link.credentialType]);
-  return model ? (
-    <AccountView model={model} entry={entry} />
-  ) : (
-    <Text style={styles.muted}>Checking account...</Text>
-  );
+  }, [serverId, link.sourceId, link.credentialType]);
+  useEffect(() => {
+    model?.attachClient(client);
+  }, [client, model]);
+  if (!model) {
+    return client ? (
+      <Text style={styles.muted}>Checking account...</Text>
+    ) : (
+      <Alert description="Host offline. Reconnect to manage this account." />
+    );
+  }
+  return <AccountView model={model} entry={entry} />;
 }
+function accountViewFlags(state: AuthenticationState) {
+  const envOverride = isEnvOverrideStatus(state.source?.status);
+  const activeAttempt = isActiveAttempt(state.attempt);
+  return {
+    disabled: !state.online || !!state.pending || state.recovering,
+    showOfflinePlaceholder: !state.online && !state.sourcesLoaded && !state.attempt,
+    showNotice: Boolean(state.notice && !(envOverride && state.notice.kind !== "error")),
+    showAttempt: Boolean(state.attempt && (!envOverride || activeAttempt)),
+    showControls: !activeAttempt && Boolean(state.source),
+  };
+}
+
 function AccountView({
   model,
   entry,
@@ -111,14 +137,17 @@ function AccountView({
   const state = useSyncExternalStore(model.subscribe, model.getState);
   const compact = useIsCompactFormFactor();
   const size = compact ? "md" : "sm";
-  const disabled = !state.online || !!state.pending || state.recovering;
+  const { disabled, showOfflinePlaceholder, showNotice, showAttempt, showControls } =
+    accountViewFlags(state);
+  if (showOfflinePlaceholder) {
+    return <Alert description="Host offline. Reconnect to manage this account." />;
+  }
   return (
     <SettingsSection title={state.source?.label ?? "Provider account"}>
       <View style={styles.content}>
         <AccountStatus state={state} providerReady={entry.status === "ready"} />
-        {state.notice &&
-        !(isEnvOverrideStatus(state.source?.status) && state.notice.kind !== "error") ? (
-          <Alert variant={state.notice.kind} description={state.notice.message} />
+        {showNotice ? (
+          <Alert variant={state.notice!.kind} description={state.notice!.message} />
         ) : null}
         {state.pending ? (
           <Text style={styles.muted} accessibilityLiveRegion="polite">
@@ -126,20 +155,19 @@ function AccountView({
           </Text>
         ) : null}
         {state.recovering ? <Text style={styles.muted}>Restoring sign-in...</Text> : null}
-        {state.attempt &&
-        (!isEnvOverrideStatus(state.source?.status) || isActiveAttempt(state.attempt)) ? (
+        {showAttempt ? (
           <AttemptView
             model={model}
             state={state}
-            attempt={state.attempt}
+            attempt={state.attempt!}
             size={size}
             disabled={disabled}
           />
         ) : null}
-        {!isActiveAttempt(state.attempt) && state.source ? (
+        {showControls ? (
           <SourceControls
             model={model}
-            source={state.source}
+            source={state.source!}
             state={state}
             size={size}
             disabled={disabled}

@@ -77,19 +77,25 @@ export type McpServerLoad<T> =
 /** Access, which only a device that can manage access is allowed to read. */
 export type McpServerAccessLoad = McpServerLoad<McpServerAccess> | { kind: "forbidden" };
 
+/** Cached MCP Server state retained while a host reconnects. */
+export interface McpServerOnlineState {
+  /** Whether the host lets apps sign in. Hosts from before sign-in only take tokens. */
+  signIn: boolean;
+  status: McpServerLoad<McpServerStatus>;
+  /** Fails on its own when this device may not manage access; status still shows. */
+  access: McpServerAccessLoad;
+  /** The sign-in this device asks the owner about now, or null. */
+  prompt: McpServerApproval | null;
+}
+
 export type McpServerState =
-  | { host: "offline" }
-  | { host: "unsupported" }
   | {
-      host: "online";
-      /** Whether the host lets apps sign in. Hosts from before sign-in only take tokens. */
-      signIn: boolean;
-      status: McpServerLoad<McpServerStatus>;
-      /** Fails on its own when this device may not manage access; status still shows. */
-      access: McpServerAccessLoad;
-      /** The sign-in this device asks the owner about now, or null. */
-      prompt: McpServerApproval | null;
-    };
+      host: "offline";
+      /** Last known state from before disconnect, kept read-only while offline. */
+      last?: McpServerOnlineState;
+    }
+  | { host: "unsupported" }
+  | ({ host: "online" } & McpServerOnlineState);
 
 export class McpServerUnavailableError extends Error {
   constructor() {
@@ -205,6 +211,25 @@ export function createMcpServerModel(host: McpServerHost) {
     };
   };
 
+  const cachedSnapshot = (): McpServerOnlineState | undefined => {
+    let candidate: McpServerOnlineState | undefined;
+    if (state.host === "online") {
+      candidate = state;
+    } else if (state.host === "offline") {
+      candidate = state.last;
+    }
+    if (!candidate) return undefined;
+    if (candidate.status.kind === "ready" || candidate.access.kind === "ready") {
+      return {
+        signIn: candidate.signIn,
+        status: candidate.status,
+        access: candidate.access,
+        prompt: candidate.prompt,
+      };
+    }
+    return undefined;
+  };
+
   const sync = () => {
     const candidate = host.getClient();
     // The runtime keeps a client across reconnects but clears server info until the handshake.
@@ -213,8 +238,9 @@ export function createMcpServerModel(host: McpServerHost) {
     stopObserving?.();
     stopObserving = null;
     client = next;
+    const previous = cachedSnapshot();
     if (!next) {
-      publish(OFFLINE);
+      publish(previous ? { host: "offline", last: previous } : OFFLINE);
       return;
     }
     // COMPAT(mcpServer): added in v0.21.4, remove gate after 2027-06-14.
@@ -224,13 +250,19 @@ export function createMcpServerModel(host: McpServerHost) {
       return;
     }
     const mayRead = mayReadAccess(next);
+    const initialStatus: McpServerLoad<McpServerStatus> =
+      previous?.status.kind === "ready" ? previous.status : { kind: "loading" };
+    let initialAccess: McpServerAccessLoad = { kind: "forbidden" };
+    if (mayRead) {
+      initialAccess = previous?.access.kind === "ready" ? previous.access : { kind: "loading" };
+    }
     publish({
       host: "online",
       // COMPAT(mcpServerOAuth): added in v0.21.4, remove gate after 2027-06-14.
       signIn: features.mcpServerOAuth === true,
-      status: { kind: "loading" },
-      access: mayRead ? { kind: "loading" } : { kind: "forbidden" },
-      prompt: null,
+      status: initialStatus,
+      access: initialAccess,
+      prompt: mayRead ? promptFor(initialAccess) : null,
     });
     try {
       stopObserving = observe(next, mayRead);
@@ -238,7 +270,13 @@ export function createMcpServerModel(host: McpServerHost) {
       // The client refuses to observe when its connection dropped after the handshake. The host
       // runtime then reports the change, and the next sync starts over.
       const failed = { kind: "error" as const, message: errorMessage(error) };
-      update({ status: failed, access: failed });
+      update({
+        status: initialStatus.kind === "ready" ? initialStatus : failed,
+        access:
+          initialAccess.kind === "ready" || initialAccess.kind === "forbidden"
+            ? initialAccess
+            : failed,
+      });
     }
   };
 
@@ -253,7 +291,8 @@ export function createMcpServerModel(host: McpServerHost) {
     stopObserving?.();
     stopObserving = null;
     client = null;
-    state = OFFLINE;
+    const previous = cachedSnapshot();
+    state = previous ? { host: "offline", last: previous } : OFFLINE;
   };
 
   const requireClient = (): McpServerClient => {

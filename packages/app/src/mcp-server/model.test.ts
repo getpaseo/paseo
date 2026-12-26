@@ -287,4 +287,46 @@ describe("MCP Server model", () => {
     await expect(model.configure({ enabled: true })).rejects.toThrow("The host is not connected.");
     stop();
   });
+
+  it("keeps cached status and access across offline -> online reconnect without flashing loading", async () => {
+    const before = new FakeClient();
+    const host = fakeHost(before);
+    const model = createMcpServerModel(host);
+    const stop = model.subscribe(() => {});
+
+    const status = fakeStatus({ enabled: true });
+    const credential = fakeCredential();
+    before.status.snapshot({ status });
+    before.access.snapshot({ credentials: [credential], approvals: [] });
+
+    // Disconnect: lastServerInfoMessage becomes null (or client becomes null).
+    host.connect(null);
+    expect(model.getSnapshot()).toEqual({
+      host: "offline",
+      last: {
+        signIn: true,
+        status: { kind: "ready", value: status },
+        access: { kind: "ready", value: { credentials: [credential], approvals: [] } },
+        prompt: null,
+      },
+    });
+    await expect(model.configure({ enabled: false })).rejects.toThrow("The host is not connected.");
+
+    // Reconnect: stays ready with previous snapshot until the new subscription emits.
+    const after = new FakeClient();
+    host.connect(after);
+    expect(model.getSnapshot()).toMatchObject({
+      host: "online",
+      status: { kind: "ready", value: { enabled: true } },
+      access: { kind: "ready", value: { credentials: [credential], approvals: [] } },
+    });
+
+    const refreshed = fakeStatus({ enabled: false });
+    after.status.snapshot({ status: refreshed });
+    expect(model.getSnapshot()).toMatchObject({
+      host: "online",
+      status: { kind: "ready", value: { enabled: false } },
+    });
+    stop();
+  });
 });

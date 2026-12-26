@@ -144,4 +144,29 @@ describe("AgentToolsRow collapsible behavior", () => {
       "Update this host to configure individual tool groups",
     );
   });
+
+  it("stays visible with disabled switches and offline hint when disconnected", () => {
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+    act(() => {
+      root?.render(
+        <I18nextProvider i18n={i18n}>
+          <SettingsCard>
+            <AgentToolsRow
+              enabled
+              groups={DEFAULT_AGENT_TOOL_GROUPS}
+              supportsGroupControls
+              onEnabledChange={() => {}}
+              onGroupChange={() => {}}
+              disabled
+              hint="Host is not connected"
+            />
+          </SettingsCard>
+        </I18nextProvider>,
+      );
+    });
+    expect(byTestId("host-page-tools-master-switch")?.getAttribute("aria-disabled")).toBe("true");
+    expect(document.body.textContent).toContain("Host is not connected");
+  });
 });

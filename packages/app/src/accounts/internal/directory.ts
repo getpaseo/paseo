@@ -92,46 +92,72 @@ export interface AccountDirectories {
 
 interface Entry {
   directory: Directory | null;
+  activeEpoch: number;
+  activeSource: DirectorySource | null;
   listeners: Set<() => void>;
-  stop: () => void;
+  stop: (() => void) | null;
 }
-
-const keyOf = (key: DirectoryKey) => `${key.serverId}\0${key.epoch}`;
 
 export function createAccountDirectories(): AccountDirectories {
   const entries = new Map<string, Entry>();
 
-  const subscribe: AccountDirectories["subscribe"] = (connection, onChange) => {
+  const startStream = (entry: Entry, connection: DirectoryConnection) => {
     const { serverId, epoch, source, replica } = connection;
-    const id = keyOf(connection);
-    let entry = entries.get(id);
+    entry.stop?.();
+    entry.activeEpoch = epoch;
+    entry.activeSource = source;
+    entry.stop = watchDirectory(source, epoch, (next) => {
+      if (next.snapshot) {
+        entry.directory = next;
+        replica.replace(serverId, next.snapshot.accounts);
+      } else if (entry.directory?.snapshot) {
+        // Keep the last known snapshot when a refresh fails so the UI never flashes empty.
+        entry.directory = { ...entry.directory, error: next.error };
+      } else {
+        entry.directory = next;
+      }
+      for (const listener of entry.listeners) listener();
+    });
+  };
+
+  const subscribe: AccountDirectories["subscribe"] = (connection, onChange) => {
+    const { serverId, epoch, source } = connection;
+    let entry = entries.get(serverId);
     if (!entry) {
-      const created: Entry = { directory: null, listeners: new Set(), stop: () => {} };
-      entries.set(id, created);
-      created.stop = watchDirectory(source, epoch, (next) => {
-        created.directory = next;
-        // A failed list says nothing about who is on the host.
-        if (next.snapshot) replica.replace(serverId, next.snapshot.accounts);
-        for (const listener of created.listeners) listener();
-      });
-      entry = created;
+      entry = {
+        directory: null,
+        activeEpoch: epoch,
+        activeSource: null,
+        listeners: new Set(),
+        stop: null,
+      };
+      entries.set(serverId, entry);
     }
     const watcher = entry;
     watcher.listeners.add(onChange);
+    // Refresh whenever the connection changes, while keeping the previous directory in place.
+    if (!watcher.stop || watcher.activeEpoch !== epoch || watcher.activeSource !== source) {
+      startStream(watcher, connection);
+    }
     return () => {
       watcher.listeners.delete(onChange);
       if (watcher.listeners.size > 0) return;
-      watcher.stop();
-      entries.delete(id);
+      watcher.stop?.();
+      watcher.stop = null;
+      watcher.activeSource = null;
     };
   };
 
-  const read: AccountDirectories["read"] = (key) => entries.get(keyOf(key))?.directory ?? null;
+  const read: AccountDirectories["read"] = (key) => entries.get(key.serverId)?.directory ?? null;
 
   const follow: AccountDirectories["follow"] = (connection, listener) => {
+    let delivered: AccessAccountsSnapshot | null = null;
     const deliver = () => {
       const snapshot = read(connection)?.snapshot;
-      if (snapshot) listener(snapshot);
+      if (snapshot && snapshot !== delivered) {
+        delivered = snapshot;
+        listener(snapshot);
+      }
     };
     const stop = subscribe(connection, deliver);
     deliver();

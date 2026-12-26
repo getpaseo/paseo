@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
+  cachedPluginsAcrossHosts,
   defaultInstallHosts,
   describeHostFailures,
   directoryHosts,
+  displayableHosts,
   findPlugin,
   hostPlugins,
   hostsHaveSettled,
@@ -324,5 +326,29 @@ describe("a host whose plugins this account cannot change", () => {
   it("reads the directory through a host this account can manage, or through none", () => {
     expect(directoryHosts([theirs, mine])).toEqual([mine]);
     expect(directoryHosts([theirs])).toEqual([]);
+  });
+});
+
+describe("cached plugins while offline", () => {
+  it("keeps offline hosts with cached plugins and update badges visible without changing pluginsAcrossHosts", () => {
+    const cachedOffline = pluginHost(
+      "away-cached",
+      [copyOf(listedPlugin("acme/timer"), { update: updateFor("acme/timer") })],
+      { state: "offline", hasCachedPlugins: true },
+    );
+    const neverLoadedOffline = pluginHost("away-empty", [], {
+      state: "offline",
+      hasCachedPlugins: false,
+    });
+
+    expect(names(displayableHosts([laptop, cachedOffline, neverLoadedOffline]))).toEqual([
+      "laptop",
+      "away-cached",
+    ]);
+    expect(pluginsAcrossHosts([cachedOffline])).toEqual([]);
+    const cached = cachedPluginsAcrossHosts([cachedOffline]);
+    expect(cached.map((entry) => entry.id)).toEqual(["acme/timer"]);
+    expect(cached[0]?.outdated).toHaveLength(1);
+    expect(cached[0]?.outdated[0]?.host.state).toBe("offline");
   });
 });

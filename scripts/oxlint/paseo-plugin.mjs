@@ -1087,6 +1087,142 @@ export const NO_CONNECTION_IN_QUERY_KEY_MESSAGE =
   "back. Key the read by the host and what it reads, and read it with useHostQuery " +
   "(@/data/host-query), which asks only while the host is online.";
 
+export const NO_CONNECTION_GATED_RENDER_MESSAGE =
+  "Returning early on host connection status hides cached data during disconnects. Keep cached " +
+  "data visible, disable host actions offline, and show the hostDisconnected hint instead.";
+
+const RENDER_CONNECTION_IDENTIFIERS = new Set(["isConnected", "isOnline"]);
+const RENDER_CONNECTION_STATUS_IDENTIFIERS = new Set(["connectionStatus"]);
+const CONNECTION_STATUS_LITERALS = new Set([
+  "online",
+  "offline",
+  "connecting",
+  "error",
+  "disconnected",
+]);
+const DOM_CONNECTION_OBJECTS = new Set(["webview", "element", "node", "el", "ref"]);
+
+function isConnectionBooleanNode(node) {
+  const expr = unwrapExpression(node);
+  if (!expr) return false;
+  if (expr.type === "Identifier") {
+    return RENDER_CONNECTION_IDENTIFIERS.has(expr.name);
+  }
+  if (expr.type === "MemberExpression") {
+    const member = staticMemberName(expr);
+    if (!RENDER_CONNECTION_IDENTIFIERS.has(member)) return false;
+    const obj = unwrapExpression(expr.object);
+    if (obj?.type === "Identifier" && DOM_CONNECTION_OBJECTS.has(obj.name)) return false;
+    return true;
+  }
+  return false;
+}
+
+function isConnectionStatusNode(node) {
+  const expr = unwrapExpression(node);
+  if (!expr) return false;
+  if (expr.type === "Identifier") {
+    return RENDER_CONNECTION_STATUS_IDENTIFIERS.has(expr.name);
+  }
+  if (expr.type === "MemberExpression") {
+    return RENDER_CONNECTION_STATUS_IDENTIFIERS.has(staticMemberName(expr));
+  }
+  return false;
+}
+
+function isConnectionStatusLiteral(node) {
+  const expr = unwrapExpression(node);
+  return (
+    expr?.type === "Literal" &&
+    typeof expr.value === "string" &&
+    CONNECTION_STATUS_LITERALS.has(expr.value)
+  );
+}
+
+function isSolelyConnectionCondition(node) {
+  const expr = unwrapExpression(node);
+  if (!expr) return false;
+  if (expr.type === "UnaryExpression" && expr.operator === "!") {
+    return isConnectionBooleanNode(expr.argument);
+  }
+  if (expr.type === "LogicalExpression") {
+    return isSolelyConnectionCondition(expr.left) && isSolelyConnectionCondition(expr.right);
+  }
+  if (
+    expr.type === "BinaryExpression" &&
+    (expr.operator === "===" ||
+      expr.operator === "!==" ||
+      expr.operator === "==" ||
+      expr.operator === "!=")
+  ) {
+    return (
+      (isConnectionStatusNode(expr.left) && isConnectionStatusLiteral(expr.right)) ||
+      (isConnectionStatusLiteral(expr.left) && isConnectionStatusNode(expr.right))
+    );
+  }
+  return isConnectionBooleanNode(expr);
+}
+
+function isNullOrJsxReturn(statement) {
+  if (!statement) return false;
+  if (statement.type === "ReturnStatement") {
+    const arg = unwrapExpression(statement.argument);
+    if (!arg) return false;
+    return (
+      (arg.type === "Literal" && arg.value === null) ||
+      arg.type === "JSXElement" ||
+      arg.type === "JSXFragment"
+    );
+  }
+  if (statement.type === "BlockStatement" && statement.body.length > 0) {
+    return isNullOrJsxReturn(statement.body[statement.body.length - 1]);
+  }
+  return false;
+}
+
+function enclosingFunctionName(node, sourceCode) {
+  const ancestors = sourceCode.getAncestors(node);
+  for (let i = ancestors.length - 1; i >= 0; i -= 1) {
+    const ancestor = ancestors[i];
+    if (
+      ancestor.type === "FunctionDeclaration" ||
+      ancestor.type === "FunctionExpression" ||
+      ancestor.type === "ArrowFunctionExpression"
+    ) {
+      return functionName(ancestor);
+    }
+  }
+  return "";
+}
+
+function isComponentName(name) {
+  return name.length > 0 && name[0] >= "A" && name[0] <= "Z";
+}
+
+const noConnectionGatedRender = {
+  meta: { schema: FILE_ALLOWLIST_SCHEMA },
+  create(context) {
+    const importerAppPath = appSourcePath(context.filename);
+    const allowlist = createFileAllowlistTracker(
+      context,
+      "connection-gated render",
+      importerAppPath,
+    );
+    return {
+      "Program:exit"(node) {
+        allowlist.reportUnused(node);
+      },
+      IfStatement(node) {
+        if (!isNullOrJsxReturn(node.consequent)) return;
+        if (!isSolelyConnectionCondition(node.test)) return;
+        if (!isComponentName(enclosingFunctionName(node, context.sourceCode))) return;
+        if (allowlist.consume()) return;
+        context.report({ node, message: NO_CONNECTION_GATED_RENDER_MESSAGE });
+      },
+    };
+  },
+};
+
 function isPropertyName(node) {
   return (
     node.parent.type === "MemberExpression" &&
@@ -1470,6 +1606,7 @@ const noConnectionInQueryKey = {
 export default {
   meta: { name: "paseo" },
   rules: {
+    "no-connection-gated-render": noConnectionGatedRender,
     "no-connection-in-query-key": noConnectionInQueryKey,
     "no-raw-pid-liveness-assert": noRawPidLivenessAssert,
     "no-raw-pressable": noRawPressable,
