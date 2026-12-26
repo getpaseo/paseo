@@ -6,7 +6,6 @@ import {
 } from "@getpaseo/protocol/sync/resources";
 import { IDBKeyRange as FakeIDBKeyRange, indexedDB as fakeIndexedDb } from "fake-indexeddb";
 import { afterEach, describe, expect, it } from "vitest";
-import { createDeferred } from "@/test-utils/deferred";
 import {
   type CachedSyncEntry,
   createReplicaSyncPersistence,
@@ -19,8 +18,8 @@ import { REPLICA_ROW_STORE_SCHEMA_VERSION, type ReplicaRowStore } from "./row-st
 import { createSqliteReplicaRowStore } from "./row-store-sqlite";
 import {
   createNodeSqliteDriver,
+  createTransactionHoldDriver,
   createWalNodeSqliteDriver,
-  wrapSqliteDriver,
 } from "./row-store-sqlite.test-driver";
 import { createIndexedDbReplicaRowStore } from "./row-store.web";
 
@@ -330,21 +329,8 @@ describe("ReplicaCache sync persistence", () => {
   });
 
   it("keeps recency rank for a newer save when an older in-flight delete completes", async () => {
-    const entered = createDeferred();
-    const release = createDeferred();
-    let holdNextWrite = false;
-    const driver = wrapSqliteDriver(createNodeSqliteDriver(), (connection) => ({
-      ...connection,
-      async transaction(operation) {
-        if (holdNextWrite) {
-          holdNextWrite = false;
-          entered.resolve();
-          await release.promise;
-        }
-        return connection.transaction(operation);
-      },
-    }));
-    const store = createSqliteReplicaRowStore(driver, REPLICA_ROW_STORE_SCHEMA_VERSION);
+    const held = createTransactionHoldDriver(createNodeSqliteDriver());
+    const store = createSqliteReplicaRowStore(held.driver, REPLICA_ROW_STORE_SCHEMA_VERSION);
     const prodQueueSpec = SYNC_PERSIST_RESOURCES.get(AgentQueueCollection.prefix)!;
     const cache = createCache(store, {
       syncResources: new Map([[AgentQueueCollection.prefix, { ...prodQueueSpec, max: 2 }]]),
@@ -358,13 +344,13 @@ describe("ReplicaCache sync persistence", () => {
     await cache.flush();
 
     // Start an in-flight delete of keyA; while in flight, re-save keyA (newest!) and add keyC.
-    holdNextWrite = true;
+    const hold = held.holdNextTransaction();
     cache.deleteSyncRow("srv-1", keyA);
     const deleting = cache.flush();
-    await entered.promise;
+    await hold.entered;
     cache.commitSyncRow("srv-1", keyA, makeQueueEntry(["a2"]));
     cache.commitSyncRow("srv-1", keyC, makeQueueEntry(["c1"]));
-    release.resolve();
+    hold.release();
     await deleting;
     await cache.flush();
 
@@ -414,27 +400,10 @@ describe("ReplicaCache sync persistence", () => {
   });
 
   it("preserves exact write/delete call order per key, including while a write is in flight and across restarts", async () => {
-    const entered = createDeferred();
-    const release = createDeferred();
-    let holdNextWrite = false;
-    const driver = wrapSqliteDriver(createNodeSqliteDriver(), (connection) => ({
-      ...connection,
-      async transaction(operation) {
-        if (holdNextWrite) {
-          holdNextWrite = false;
-          entered.resolve();
-          await release.promise;
-        }
-        return connection.transaction(operation);
-      },
-    }));
-    const store = createSqliteReplicaRowStore(driver, REPLICA_ROW_STORE_SCHEMA_VERSION);
+    const held = createTransactionHoldDriver(createNodeSqliteDriver());
+    const store = createSqliteReplicaRowStore(held.driver, REPLICA_ROW_STORE_SCHEMA_VERSION);
     const cache = createCache(store);
-    const persistence = createReplicaSyncPersistence({
-      replicaCache: cache,
-      getServerId: () => "srv-1",
-      getAccountId: () => "acc_owner",
-    });
+    const persistence = adapterFor(cache);
 
     const key = queueKey("agent-order");
     const first = makeQueueEntry(["m1"]);
@@ -444,17 +413,17 @@ describe("ReplicaCache sync persistence", () => {
     await cache.flush();
     expect(await cache.readSyncRow("srv-1", key)).toBeNull();
 
-    holdNextWrite = true;
+    const hold = held.holdNextTransaction();
     persistence.save(key, { cursor: first.cursor, state: first.state, hasOlder: false });
     const flushing = cache.flush();
-    await entered.promise;
+    await hold.entered;
     persistence.delete(key);
-    release.resolve();
+    hold.release();
     await flushing;
     await cache.flush();
 
     expect(await cache.readSyncRow("srv-1", key)).toBeNull();
-    expect(await createCache(store).readSyncRow("srv-1", key)).toBeNull();
+    expect(await adapterFor(createCache(store)).load(key)).toBeNull();
   });
 
   it("reconcileSyncAccount wipes mismatched account rows on disk and pending while keeping matching ones", async () => {
