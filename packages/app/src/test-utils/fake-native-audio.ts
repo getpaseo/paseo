@@ -150,6 +150,12 @@ export function fakeAudioCapture({
   };
 }
 
+interface TwoWayAudioEvents {
+  onMicrophoneData: { data: Uint8Array };
+  onInputVolumeLevelData: { data: number };
+  onAudioInterruption: { data: string };
+}
+
 export interface FakeTwoWayAudioOptions {
   captureAvailable?: boolean;
   permissionRequestError?: Error;
@@ -174,35 +180,20 @@ export function fakeTwoWayAudio({
   const calls = { initialize: 0, tearDown: 0 };
   const startGate = createOperationGate("start");
   const stopGate = createOperationGate("stop");
-  const listeners = {
-    onMicrophoneData: new Set<Listener<{ data: Uint8Array }>>(),
-    onInputVolumeLevelData: new Set<Listener<{ data: number }>>(),
-    onAudioInterruption: new Set<Listener<{ data: string }>>(),
+  const listeners: { [K in keyof TwoWayAudioEvents]: Set<Listener<TwoWayAudioEvents[K]>> } = {
+    onMicrophoneData: new Set(),
+    onInputVolumeLevelData: new Set(),
+    onAudioInterruption: new Set(),
   };
 
-  function addExpoTwoWayAudioEventListener(
-    event: "onMicrophoneData",
-    listener: Listener<{ data: Uint8Array }>,
-  ): Subscription;
-  function addExpoTwoWayAudioEventListener(
-    event: "onInputVolumeLevelData",
-    listener: Listener<{ data: number }>,
-  ): Subscription;
-  function addExpoTwoWayAudioEventListener(
-    event: "onAudioInterruption",
-    listener: Listener<{ data: string }>,
-  ): Subscription;
-  function addExpoTwoWayAudioEventListener(event: string, listener: Listener<never>): Subscription {
-    switch (event) {
-      case "onMicrophoneData":
-        return subscribe(listeners.onMicrophoneData, listener as Listener<{ data: Uint8Array }>);
-      case "onInputVolumeLevelData":
-        return subscribe(listeners.onInputVolumeLevelData, listener as Listener<{ data: number }>);
-      case "onAudioInterruption":
-        return subscribe(listeners.onAudioInterruption, listener as Listener<{ data: string }>);
-      default:
-        throw new Error(`Unsupported two-way audio event: ${event}`);
+  function addExpoTwoWayAudioEventListener<K extends keyof TwoWayAudioEvents>(
+    event: K,
+    listener: Listener<TwoWayAudioEvents[K]>,
+  ): Subscription {
+    if (!Object.hasOwn(listeners, event)) {
+      throw new Error(`Unsupported two-way audio event: ${String(event)}`);
     }
+    return subscribe(listeners[event], listener);
   }
 
   function completeStart(): boolean {
