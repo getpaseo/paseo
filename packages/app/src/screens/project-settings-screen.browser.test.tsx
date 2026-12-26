@@ -760,7 +760,10 @@ describe("ProjectSettingsScreen remove project", () => {
           ok: false,
           requestId: "write-stale",
           repoRoot: REPO_ROOT,
-          error: { code: "stale_project_config", message: "Changed on disk" },
+          error: {
+            code: "stale_project_config",
+            currentRevision: { mtimeMs: 2, size: 99 },
+          },
         };
       }
       return {
