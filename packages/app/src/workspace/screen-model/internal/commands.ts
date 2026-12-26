@@ -153,14 +153,6 @@ export function createWorkspaceCommands(
     cancel: pendingCreations.cancel,
   };
 
-  function findTabTarget(tabId: string): WorkspaceTabTarget | null {
-    const layout = host.layout.getState().layoutByWorkspace[workspaceKey];
-    if (!layout) {
-      return null;
-    }
-    return collectAllTabs(layout.root).find((tab) => tab.tabId === tabId)?.target ?? null;
-  }
-
   const tabs: WorkspaceTabCommands = {
     open(target, options) {
       return host.layout.getState().openTab({
@@ -234,13 +226,7 @@ export function createWorkspaceCommands(
     },
     async close(tabId) {
       host.onUserAction();
-      const target = findTabTarget(tabId);
-      if (target?.kind === "terminal" && pendingTerminals.has(target.terminalId)) {
-        host.layout.getState().closeTab(workspaceKey, tabId);
-        pendingTerminals.cancel(target.terminalId);
-        return;
-      }
-      await host.tabs.closeTab(workspaceKey, tabId);
+      await host.tabs.closeTab(workspaceKey, tabId, { pendingTerminals });
     },
     async closeOthers(tabId, paneId) {
       const paneTabIds = resolvePaneTabIds(tabId, paneId);

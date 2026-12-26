@@ -93,6 +93,21 @@ async function typeLine(page: Page, line: string): Promise<void> {
   await page.keyboard.press("Enter");
 }
 
+async function dispatchTerminalPaste(page: Page, text: string): Promise<void> {
+  await terminalInput(page).focus();
+  await terminalInput(page).evaluate((textarea, value) => {
+    const transfer = new DataTransfer();
+    transfer.setData("text/plain", value);
+    textarea.dispatchEvent(
+      new ClipboardEvent("paste", {
+        clipboardData: transfer,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+  }, text);
+}
+
 function holdCreateTerminalRequests(gate: DaemonWebSocketGate) {
   return gate.routeClientRequests(
     (request) => (request.type === "create_terminal_request" ? "hold" : null),
@@ -113,24 +128,26 @@ test.describe("optimistic terminal opening", () => {
     await harness.cleanup();
   });
 
-  test("opens at 0 ms on fast and slowed hosts, queues early typing, and starts multiple terminals in a row", async ({
+  test("opens before create resolves, keeps the renderer mounted, queues early typing, blocks early paste, and starts multiple terminals", async ({
     page,
   }) => {
     await gotoWorkspace(page, harness.workspaceId);
 
-    await test.step("Opens a terminal immediately on a fast host without remounting", async () => {
+    await test.step("Opens a terminal on a fast host without remounting the renderer", async () => {
       const before = new Set(await getVisibleTerminalTabIds(page));
       await clickNewTerminal(page);
       const terminalId = await waitForNewTerminalTabId(page, before);
       expect(terminalId).toMatch(/^trm_[0-9a-f]{16}$/);
       await expect(terminalTab(page, terminalId)).toContainText("Terminal");
       await expect(visibleTerminal(page)).toHaveCount(1);
+      await rememberTerminalView(page);
       await waitForTerminalAttached(page);
+      await expectKeptTerminalView(page);
       await typeLine(page, "echo FAST_HOST_OK");
       await expectTerminalBufferLine(page, "FAST_HOST_OK");
     });
 
-    await test.step("Holds view mounted across a 1 s slowed create and flushes early typing in order", async () => {
+    await test.step("Holds the same renderer mounted while create is held, flushes early typing in order, and blocks early multiline paste", async () => {
       const createRoute = holdCreateTerminalRequests(gate);
       try {
         const before = new Set(await getVisibleTerminalTabIds(page));
@@ -146,18 +163,21 @@ test.describe("optimistic terminal opening", () => {
         ).toBeVisible();
         await createRoute.waitForHeldRequest();
 
-        // Remember the xterm instance while starting, then type while create is still held.
+        // Remember the xterm instance while starting, attempt a multiline paste (must be blocked),
+        // then type early commands while create is still held.
         await rememberTerminalView(page);
+        await dispatchTerminalPaste(page, "echo EARLY_PASTE_MUST_BLOCK\necho SECOND_PASTED_LINE\n");
         await typeLine(page, "echo EARLY_FIRST && echo EARLY_SECOND");
-        await page.waitForTimeout(1_000);
 
         createRoute.release();
         await waitForTerminalAttached(page);
 
-        // Same xterm instance stays mounted (zero remount) and queued keys execute in order.
+        // Same xterm instance stays mounted (zero remount), queued keys execute in order,
+        // and the startup multiline paste never executed.
         await expectKeptTerminalView(page);
         await expectTerminalBufferLine(page, "EARLY_FIRST");
         await expectTerminalBufferLine(page, "EARLY_SECOND");
+        expect(await getTerminalBufferText(page)).not.toContain("EARLY_PASTE_MUST_BLOCK");
       } finally {
         createRoute.remove();
       }

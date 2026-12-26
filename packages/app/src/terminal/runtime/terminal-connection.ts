@@ -11,7 +11,8 @@ export type TerminalConnection =
   | { status: "idle" | "attaching" | "live" | "reconnecting" | "gone" }
   | { status: "failed"; error: string };
 
-export type TerminalPendingPhase = "waiting" | "creating" | "failed";
+/** Phases of a pending creation that still mount the live terminal view. */
+export type TerminalPendingPhase = "waiting" | "creating";
 
 export type TerminalInputDisposition = "send" | "queue" | "drop";
 
@@ -22,37 +23,6 @@ export type TerminalConnectionEvent =
 
 export const INITIAL_TERMINAL_CONNECTION: TerminalConnection = { status: "idle" };
 export const MAX_PENDING_TERMINAL_INPUT_QUEUE = 512;
-
-export class TerminalInputQueue<T> {
-  private entries: T[] = [];
-
-  constructor(private readonly maxEntries = MAX_PENDING_TERMINAL_INPUT_QUEUE) {}
-
-  get size(): number {
-    return this.entries.length;
-  }
-
-  enqueue(entry: T): boolean {
-    if (this.entries.length >= this.maxEntries) {
-      return false;
-    }
-    this.entries.push(entry);
-    return true;
-  }
-
-  drain(): T[] {
-    if (this.entries.length === 0) {
-      return [];
-    }
-    const next = this.entries;
-    this.entries = [];
-    return next;
-  }
-
-  clear(): void {
-    this.entries = [];
-  }
-}
 
 export function updateTerminalConnection(
   current: TerminalConnection,
@@ -83,93 +53,162 @@ export interface TerminalConnectionView {
   isAttaching: boolean;
   /** True when the terminal accepts typing (`send` or `queue`). False when `drop`. */
   acceptsInput: boolean;
-  /**
-   * - `send`: stream is live; forward keystrokes immediately.
-   * - `queue`: terminal is starting or performing its initial attach online; queue up to 512 entries.
-   * - `drop`: host is disconnected/reconnecting, or terminal failed/gone; drop keystrokes.
-   */
+  /** `send` when live + client-ready; `queue` while starting/attaching online; `drop` otherwise. */
   inputMode: TerminalInputDisposition;
   error: string | null;
+}
+
+function view(
+  inputMode: TerminalInputDisposition,
+  options?: { isReconnecting?: boolean; isAttaching?: boolean; error?: string | null },
+): TerminalConnectionView {
+  return {
+    isReconnecting: options?.isReconnecting ?? false,
+    isAttaching: options?.isAttaching ?? false,
+    acceptsInput: inputMode !== "drop",
+    inputMode,
+    error: options?.error ?? null,
+  };
 }
 
 export function resolveTerminalConnectionView(input: {
   connection: TerminalConnection;
   isConnected: boolean;
   isConnectionRefused?: boolean;
+  hasClient?: boolean;
   pendingPhase?: TerminalPendingPhase | null;
 }): TerminalConnectionView {
-  const { connection, isConnected, isConnectionRefused = false, pendingPhase = null } = input;
-  if (pendingPhase === "failed") {
-    return {
-      isReconnecting: false,
-      isAttaching: false,
-      acceptsInput: false,
-      inputMode: "drop",
-      error: null,
-    };
-  }
+  const {
+    connection,
+    isConnected,
+    isConnectionRefused = false,
+    hasClient = true,
+    pendingPhase = null,
+  } = input;
   if (pendingPhase === "waiting" || pendingPhase === "creating") {
-    if (!isConnected) {
-      return {
-        isReconnecting: !isConnectionRefused,
-        isAttaching: false,
-        acceptsInput: false,
-        inputMode: "drop",
-        error: null,
-      };
-    }
-    return {
-      isReconnecting: false,
-      isAttaching: true,
-      acceptsInput: true,
-      inputMode: "queue",
-      error: null,
-    };
+    return isConnected
+      ? view("queue", { isAttaching: true })
+      : view("drop", { isReconnecting: !isConnectionRefused });
   }
   // The connection's own state follows a render behind the host's.
-  const isDisconnected = !isConnected || connection.status === "reconnecting";
-  const isReconnecting = isDisconnected && !isConnectionRefused;
-  if (isDisconnected) {
-    return {
-      isReconnecting,
-      isAttaching: false,
-      acceptsInput: false,
-      inputMode: "drop",
-      error: null,
-    };
+  if (!isConnected || connection.status === "reconnecting") {
+    return view("drop", { isReconnecting: !isConnectionRefused });
   }
-  if (connection.status === "gone") {
-    return {
-      isReconnecting: false,
-      isAttaching: false,
-      acceptsInput: false,
-      inputMode: "drop",
-      error: null,
-    };
-  }
-  if (connection.status === "failed") {
-    return {
-      isReconnecting: false,
-      isAttaching: false,
-      acceptsInput: false,
-      inputMode: "drop",
-      error: connection.error,
-    };
-  }
-  if (connection.status === "live") {
-    return {
-      isReconnecting: false,
-      isAttaching: false,
-      acceptsInput: true,
-      inputMode: "send",
-      error: null,
-    };
-  }
-  return {
-    isReconnecting: false,
-    isAttaching: connection.status === "attaching",
-    acceptsInput: true,
-    inputMode: "queue",
-    error: null,
+  if (connection.status === "gone") return view("drop");
+  if (connection.status === "failed") return view("drop", { error: connection.error });
+  if (connection.status === "live") return view(hasClient ? "send" : "queue");
+  return view("queue", { isAttaching: connection.status === "attaching" });
+}
+
+export interface TerminalConnectionHostSnapshot {
+  streamKey: string;
+  isConnected: boolean;
+  isConnectionRefused?: boolean;
+  hasClient?: boolean;
+  pendingPhase?: TerminalPendingPhase | null;
+}
+
+/** Owns connection transitions together with early-typing queueing, FIFO flushing, and disposal. */
+export class TerminalConnectionSession<T> {
+  private connection: TerminalConnection = INITIAL_TERMINAL_CONNECTION;
+  private host: Omit<TerminalConnectionHostSnapshot, "streamKey"> & { streamKey: string | null } = {
+    streamKey: null,
+    isConnected: false,
+    isConnectionRefused: false,
+    hasClient: false,
+    pendingPhase: null,
   };
+  private queue: T[] = [];
+  private readonly listeners = new Set<() => void>();
+  private readonly deliver: (entry: T) => void;
+  private readonly maxQueueEntries: number;
+
+  constructor(options: { deliver: (entry: T) => void; maxQueueEntries?: number }) {
+    this.deliver = options.deliver;
+    this.maxQueueEntries = options.maxQueueEntries ?? MAX_PENDING_TERMINAL_INPUT_QUEUE;
+  }
+
+  get queuedCount(): number {
+    return this.queue.length;
+  }
+
+  subscribe = (listener: () => void): (() => void) => {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  };
+
+  getConnection = (): TerminalConnection => this.connection;
+
+  getView(host?: Omit<TerminalConnectionHostSnapshot, "streamKey">): TerminalConnectionView {
+    return resolveTerminalConnectionView({
+      connection: this.connection,
+      isConnected: host?.isConnected ?? this.host.isConnected,
+      isConnectionRefused: host?.isConnectionRefused ?? this.host.isConnectionRefused,
+      hasClient: host?.hasClient ?? this.host.hasClient,
+      pendingPhase: host !== undefined ? (host.pendingPhase ?? null) : this.host.pendingPhase,
+    });
+  }
+
+  sync(next: TerminalConnectionHostSnapshot): void {
+    let changed = false;
+    if (this.host.streamKey !== null && this.host.streamKey !== next.streamKey) {
+      this.queue = [];
+      if (this.connection !== INITIAL_TERMINAL_CONNECTION) {
+        this.connection = INITIAL_TERMINAL_CONNECTION;
+        changed = true;
+      }
+    }
+    this.host = {
+      streamKey: next.streamKey,
+      isConnected: next.isConnected,
+      isConnectionRefused: next.isConnectionRefused ?? false,
+      hasClient: next.hasClient ?? true,
+      pendingPhase: next.pendingPhase ?? null,
+    };
+    this.reconcileQueue();
+    if (changed) this.notify();
+  }
+
+  dispatch(event: TerminalConnectionEvent): void {
+    const next = updateTerminalConnection(this.connection, event);
+    const changed = next !== this.connection;
+    this.connection = next;
+    this.reconcileQueue();
+    if (changed) this.notify();
+  }
+
+  submit(entry: T): "sent" | "queued" | "dropped" {
+    const { inputMode } = this.getView();
+    if (inputMode === "drop") return "dropped";
+    if (inputMode === "queue") {
+      if (this.queue.length >= this.maxQueueEntries) return "dropped";
+      this.queue.push(entry);
+      return "queued";
+    }
+    this.flush();
+    this.deliver(entry);
+    return "sent";
+  }
+
+  dispose(): void {
+    this.queue = [];
+    this.listeners.clear();
+  }
+
+  private reconcileQueue(): void {
+    const { inputMode } = this.getView();
+    if (inputMode === "drop") this.queue = [];
+    else if (inputMode === "send") this.flush();
+  }
+
+  private flush(): void {
+    if (this.queue.length === 0) return;
+    const entries = this.queue;
+    this.queue = [];
+    for (const entry of entries) this.deliver(entry);
+  }
+
+  private notify(): void {
+    for (const listener of this.listeners) listener();
+  }
 }

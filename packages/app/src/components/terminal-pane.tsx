@@ -6,7 +6,15 @@ import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { useRetainedPanelActive } from "@/components/retained-panel";
-import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import * as Clipboard from "expo-clipboard";
 import {
   Pressable,
@@ -83,13 +91,7 @@ import {
   terminalDefaultColorsFromTheme,
   terminalDefaultColorsKey,
 } from "@/utils/terminal-default-colors";
-import {
-  INITIAL_TERMINAL_CONNECTION,
-  MAX_PENDING_TERMINAL_INPUT_QUEUE,
-  resolveTerminalConnectionView,
-  TerminalInputQueue,
-  updateTerminalConnection,
-} from "@/terminal/runtime/terminal-connection";
+import { TerminalConnectionSession } from "@/terminal/runtime/terminal-connection";
 import type { PendingCreation } from "@/workspace/screen-model";
 import { TerminalStreamController } from "@/terminal/runtime/terminal-stream-controller";
 import { resolveTerminalRestoreOptions } from "@/terminal/runtime/terminal-restore-options";
@@ -349,99 +351,6 @@ function useTerminalHostFeatures(serverId: string) {
   };
 }
 
-function TerminalVirtualKeyboardBar({
-  rows,
-  modifiers,
-  acceptsInput,
-  showPasteAction,
-  hasClipboardContent,
-  iconColor,
-  isKeyboardToggleVisible,
-  isNativeWide,
-  onLayout,
-  onSendKey,
-  onToggleModifier,
-  onPaste,
-  onToggleKeyboard,
-}: {
-  rows: readonly (readonly TerminalVirtualKeyboardControl[])[];
-  modifiers: ModifierState;
-  acceptsInput: boolean;
-  showPasteAction: boolean;
-  hasClipboardContent: boolean;
-  iconColor: string;
-  isKeyboardToggleVisible: boolean;
-  isNativeWide: boolean;
-  onLayout: (event: LayoutChangeEvent) => void;
-  onSendKey: (key: string) => void;
-  onToggleModifier: (modifier: keyof ModifierState) => void;
-  onPaste: () => void;
-  onToggleKeyboard: () => void;
-}) {
-  const renderControl = (control: TerminalVirtualKeyboardControl) => {
-    const controlId = getTerminalVirtualKeyboardControlId(control);
-    switch (control.type) {
-      case "key":
-        return (
-          <VirtualKeyButton
-            key={controlId}
-            id={control.button.id}
-            label={control.button.label}
-            keyValue={control.button.key}
-            disabled={!acceptsInput}
-            onSend={onSendKey}
-          />
-        );
-      case "modifier":
-        return (
-          <ModifierButton
-            key={controlId}
-            modifier={control.modifier}
-            active={modifiers[control.modifier]}
-            disabled={!acceptsInput}
-            onToggle={onToggleModifier}
-          />
-        );
-      case "paste":
-        return showPasteAction ? (
-          <TerminalPasteAction
-            key={controlId}
-            disabled={!acceptsInput || !hasClipboardContent}
-            onPaste={onPaste}
-          />
-        ) : null;
-      case "keyboardToggle":
-        return (
-          <KeyboardToggleButton
-            key={controlId}
-            iconColor={iconColor}
-            isKeyboardVisible={isKeyboardToggleVisible}
-            onToggle={onToggleKeyboard}
-          />
-        );
-    }
-  };
-
-  return (
-    <View style={styles.keyboardContainer} testID="terminal-virtual-keyboard">
-      <View
-        style={styles.keyboardRows}
-        onLayout={onLayout}
-        testID={isNativeWide ? "terminal-virtual-keyboard-native-wide" : undefined}
-      >
-        {rows.map((row) => (
-          <View
-            key={row.map(getTerminalVirtualKeyboardControlId).join(":")}
-            style={styles.keyboardRow}
-          >
-            {row.map(renderControl)}
-          </View>
-        ))}
-      </View>
-    </View>
-  );
-}
-
 export function TerminalPane(props: TerminalPaneProps) {
   if (props.pendingCreation?.phase === "failed") {
     return (
@@ -539,12 +448,32 @@ function TerminalPaneLive({
   const measuredTerminalSizeRef = useRef<{ rows: number; cols: number } | null>(null);
   const lastSentTerminalSizeRef = useRef<{ rows: number; cols: number } | null>(null);
   const streamControllerRef = useRef<TerminalStreamController | null>(null);
-  const [pendingInputQueue] = useState(
-    () => new TerminalInputQueue<TerminalInputEntry>(MAX_PENDING_TERMINAL_INPUT_QUEUE),
+  const terminalIdRef = useRef<string>(terminalId);
+  const inputModeRef = useRef<TerminalInputModeState>(DEFAULT_TERMINAL_INPUT_MODE_STATE);
+  const dispatchInputNow = useStableEvent((entry: TerminalInputEntry) => {
+    if (!client) return;
+    const sendData = (data: string) =>
+      client.sendTerminalInput(terminalIdRef.current, { type: "input", data });
+    if (entry.type === "data") {
+      sendData(entry.data);
+      return;
+    }
+    dispatchTerminalKeyInput({
+      keyInput: entry.input,
+      inputMode: inputModeRef.current,
+      sendData,
+    });
+  });
+  const [connectionSession] = useState(
+    () =>
+      new TerminalConnectionSession<TerminalInputEntry>({
+        deliver: (entry) => dispatchInputNow(entry),
+      }),
   );
-  const [connection, updateConnection] = useReducer(
-    updateTerminalConnection,
-    INITIAL_TERMINAL_CONNECTION,
+  useSyncExternalStore(
+    connectionSession.subscribe,
+    connectionSession.getConnection,
+    connectionSession.getConnection,
   );
   const {
     isReconnecting,
@@ -552,12 +481,30 @@ function TerminalPaneLive({
     acceptsInput,
     inputMode,
     error: streamError,
-  } = resolveTerminalConnectionView({
-    connection,
+  } = connectionSession.getView({
+    isConnected,
+    isConnectionRefused,
+    hasClient: client !== null,
+    pendingPhase,
+  });
+  const canPaste = inputMode === "send";
+  useLayoutEffect(() => {
+    connectionSession.sync({
+      streamKey: terminalStreamKey,
+      isConnected,
+      isConnectionRefused,
+      hasClient: client !== null,
+      pendingPhase,
+    });
+  }, [
+    client,
+    connectionSession,
     isConnected,
     isConnectionRefused,
     pendingPhase,
-  });
+    terminalStreamKey,
+  ]);
+  useEffect(() => () => connectionSession.dispose(), [connectionSession]);
   const [rendererReadyStreamKey, setRendererReadyStreamKey] = useState<string | null>(null);
   const [modifiers, setModifiers] = useState<ModifierState>(EMPTY_MODIFIERS);
   const [hasSelection, setHasSelection] = useState(false);
@@ -607,10 +554,8 @@ function TerminalPaneLive({
     (result: TerminalFindResult) => findRef.current?.update(result),
     [],
   );
-  const terminalIdRef = useRef<string>(terminalId);
   const terminalPresentedRef = useRef(isTerminalPresented);
   terminalPresentedRef.current = isTerminalPresented;
-  const inputModeRef = useRef<TerminalInputModeState>(DEFAULT_TERMINAL_INPUT_MODE_STATE);
   const keyboardRefitTimeoutsRef = useRef<Array<ReturnType<typeof setTimeout>>>([]);
   const lastAutoFocusKeyRef = useRef<string | null>(null);
   const paneFocusResizeClaimRef = useRef(EMPTY_FOCUS_CLAIM_STATE);
@@ -899,12 +844,12 @@ function TerminalPaneLive({
     streamControllerRef.current = null;
 
     if (isPendingCreation) {
-      updateConnection({ type: "reset" });
+      connectionSession.dispatch({ type: "reset" });
       return;
     }
 
     if (!client || !isConnected) {
-      updateConnection({ type: "disconnected" });
+      connectionSession.dispatch({ type: "disconnected" });
       return;
     }
 
@@ -916,7 +861,7 @@ function TerminalPaneLive({
         terminalIdRef.current === id ? emulatorRef.current?.replay(replay) : undefined,
       onExit: handleStreamExit,
       getRestoreOptions: getStreamRestoreOptions,
-      onStatusChange: (stream) => updateConnection({ type: "stream", stream }),
+      onStatusChange: (stream) => connectionSession.dispatch({ type: "stream", stream }),
     });
 
     streamControllerRef.current = controller;
@@ -929,6 +874,7 @@ function TerminalPaneLive({
     };
   }, [
     client,
+    connectionSession,
     getPreferredStreamSize,
     getStreamRestoreOptions,
     handleStreamOutput,
@@ -958,52 +904,8 @@ function TerminalPaneLive({
     terminalStreamKey,
   ]);
 
-  useEffect(() => {
-    pendingInputQueue.clear();
-  }, [pendingInputQueue, terminalStreamKey]);
-
-  useEffect(() => {
-    if (inputMode === "drop") {
-      pendingInputQueue.clear();
-    }
-  }, [inputMode, pendingInputQueue]);
-
-  const dispatchInputNow = useStableEvent((entry: TerminalInputEntry) => {
-    if (!client) return;
-    const sendData = (data: string) =>
-      client.sendTerminalInput(terminalIdRef.current, { type: "input", data });
-    if (entry.type === "data") {
-      sendData(entry.data);
-      return;
-    }
-    dispatchTerminalKeyInput({
-      keyInput: entry.input,
-      inputMode: inputModeRef.current,
-      sendData,
-    });
-  });
-
-  const flushQueuedInput = useStableEvent(() => {
-    if (!client) return;
-    for (const entry of pendingInputQueue.drain()) {
-      dispatchInputNow(entry);
-    }
-  });
-
-  useEffect(() => {
-    if (inputMode === "send" && client) {
-      flushQueuedInput();
-    }
-  }, [client, flushQueuedInput, inputMode]);
-
   const sendInput = useStableEvent((entry: TerminalInputEntry) => {
-    if (inputMode === "drop") return;
-    if (inputMode === "queue" || !client) {
-      pendingInputQueue.enqueue(entry);
-      return;
-    }
-    flushQueuedInput();
-    dispatchInputNow(entry);
+    connectionSession.submit(entry);
   });
 
   const clearPendingModifiers = useCallback(() => {
@@ -1066,6 +968,9 @@ function TerminalPaneLive({
   );
 
   const pasteTerminalText = useStableEvent((text: string) => {
+    if (!canPaste) {
+      return;
+    }
     sendInput({
       type: "data",
       data: encodeTerminalPaste({
@@ -1076,14 +981,14 @@ function TerminalPaneLive({
   });
 
   const pasteFile = useStableEvent((read: TerminalFileReader) => {
-    if (!client || !acceptsInput) {
+    if (!client || !canPaste) {
       return;
     }
     const maxUploadBytes = getUploadMaxBytes(client);
     filePastes.add(read(maxUploadBytes), {
       maxUploadBytes,
       upload: async (upload) => {
-        if (!client || !acceptsInput) {
+        if (!client || !canPaste) {
           throw new Error(t("workspace.terminal.hostDisconnected"));
         }
         const response = await client.uploadFile(upload);
@@ -1101,7 +1006,7 @@ function TerminalPaneLive({
   });
 
   const handleDroppedFiles = useStableEvent((items: DroppedItem[]) => {
-    if (!acceptsInput) {
+    if (!canPaste) {
       return;
     }
     const bridge = getDesktopHost();
@@ -1196,7 +1101,7 @@ function TerminalPaneLive({
   }, [clearPendingModifiers]);
 
   const handleTerminalPaste = useCallback(() => {
-    if (!acceptsInput) {
+    if (!canPaste) {
       return;
     }
     requestTerminalReflow();
@@ -1208,7 +1113,7 @@ function TerminalPaneLive({
       .then((pastedText) => (pastedText ? null : readNativeClipboardImage()));
     handleFilePaste(image);
     void image.catch(() => null).then(() => refreshClipboardAvailability());
-  }, [acceptsInput, handleFilePaste, requestTerminalReflow, refreshClipboardAvailability]);
+  }, [canPaste, handleFilePaste, requestTerminalReflow, refreshClipboardAvailability]);
 
   const handleTerminalCopy = useCallback(() => {
     void emulatorRef.current
@@ -1345,6 +1250,50 @@ function TerminalPaneLive({
     [onOpenBrowserUrl, serverId],
   );
 
+  const renderVirtualKeyboardControl = (control: TerminalVirtualKeyboardControl) => {
+    const controlId = getTerminalVirtualKeyboardControlId(control);
+    switch (control.type) {
+      case "key":
+        return (
+          <VirtualKeyButton
+            key={controlId}
+            id={control.button.id}
+            label={control.button.label}
+            keyValue={control.button.key}
+            disabled={!acceptsInput}
+            onSend={sendVirtualKey}
+          />
+        );
+      case "modifier":
+        return (
+          <ModifierButton
+            key={controlId}
+            modifier={control.modifier}
+            active={modifiers[control.modifier]}
+            disabled={!acceptsInput}
+            onToggle={toggleModifier}
+          />
+        );
+      case "paste":
+        return showPasteAction ? (
+          <TerminalPasteAction
+            key={controlId}
+            disabled={!canPaste || !(hasClipboardText || hasClipboardImage)}
+            onPaste={handleTerminalPaste}
+          />
+        ) : null;
+      case "keyboardToggle":
+        return (
+          <KeyboardToggleButton
+            key={controlId}
+            iconColor={keyboardToggleIconColor}
+            isKeyboardVisible={isKeyboardToggleVisible}
+            onToggle={handleKeyboardToggle}
+          />
+        );
+    }
+  };
+
   return (
     <Animated.View style={containerStyle}>
       <FileDropZone style={styles.outputContainer}>
@@ -1355,6 +1304,7 @@ function TerminalPaneLive({
             streamKey={terminalStreamKey}
             supportsTerminalInputModeReplay={supportsTerminalInputModeReplay}
             characterWidths={characterWidths}
+            allowPaste={canPaste}
             testId="terminal-surface"
             terminalTheme={theme.colors.terminal}
             scrollbackLines={settings.terminalScrollbackLines}
@@ -1419,21 +1369,24 @@ function TerminalPaneLive({
       ) : null}
 
       {showVirtualKeyBar ? (
-        <TerminalVirtualKeyboardBar
-          rows={virtualKeyboardRows}
-          modifiers={modifiers}
-          acceptsInput={acceptsInput}
-          showPasteAction={showPasteAction}
-          hasClipboardContent={hasClipboardText || hasClipboardImage}
-          iconColor={keyboardToggleIconColor}
-          isKeyboardToggleVisible={isKeyboardToggleVisible}
-          isNativeWide={hasSoftwareKeyboard && !isMobile}
-          onLayout={handleKeyBarLayout}
-          onSendKey={sendVirtualKey}
-          onToggleModifier={toggleModifier}
-          onPaste={handleTerminalPaste}
-          onToggleKeyboard={handleKeyboardToggle}
-        />
+        <View style={styles.keyboardContainer} testID="terminal-virtual-keyboard">
+          <View
+            style={styles.keyboardRows}
+            onLayout={handleKeyBarLayout}
+            testID={
+              hasSoftwareKeyboard && !isMobile ? "terminal-virtual-keyboard-native-wide" : undefined
+            }
+          >
+            {virtualKeyboardRows.map((row) => (
+              <View
+                key={row.map(getTerminalVirtualKeyboardControlId).join(":")}
+                style={styles.keyboardRow}
+              >
+                {row.map(renderVirtualKeyboardControl)}
+              </View>
+            ))}
+          </View>
+        </View>
       ) : null}
     </Animated.View>
   );

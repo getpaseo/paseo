@@ -928,6 +928,38 @@ describe("incremental replay lifecycle", () => {
     expect(mounted.inputs).toEqual(["a", "f"]);
   });
 
+  it("suppresses DOM, shortcut, and imperative pastes while allowPaste is false, while keeping typed keys", async () => {
+    const mounted = createTerminalHost({
+      width: 720,
+      height: 360,
+      isMac: false,
+    });
+    mounted.clipboard.text = "echo from-clipboard\nrm -rf /tmp/nope\n";
+    await waitFor({ predicate: () => mounted.sizes.length > 0 });
+
+    mounted.runtime.setAllowPaste(false);
+    typeText(mounted, "a");
+    pasteText(mounted, "echo one\necho two\n");
+    mounted.runtime.paste("echo imperative\n");
+    const textarea = mounted.host.querySelector("textarea");
+    textarea?.dispatchEvent(
+      new KeyboardEvent("keydown", {
+        key: "v",
+        code: "KeyV",
+        ctrlKey: true,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+    typeText(mounted, "b");
+    await new Promise<void>((resolve) => setTimeout(resolve, 20));
+    expect(mounted.inputs).toEqual(["a", "b"]);
+
+    mounted.runtime.setAllowPaste(true);
+    pasteText(mounted, "echo live\n");
+    expect(mounted.inputs).toEqual(["a", "b", "echo live\r"]);
+  });
+
   it("measures emoji clusters with the daemon's grapheme widths and copies them intact", async () => {
     const mounted = createTerminalHost({ width: 720, height: 360 });
     const text = "A😀B❤️C👋🏽D👨‍👩‍👧E";

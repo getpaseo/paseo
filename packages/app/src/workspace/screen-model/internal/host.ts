@@ -49,7 +49,11 @@ export interface PendingTerminalCloseHandler {
 
 /** Tab and pane close/reopen capability supplied by the host environment. */
 export interface WorkspaceTabCloseHost {
-  closeTab(workspaceKey: string, tabId: string): Promise<boolean>;
+  closeTab(
+    workspaceKey: string,
+    tabId: string,
+    options?: { pendingTerminals?: PendingTerminalCloseHandler },
+  ): Promise<boolean>;
   closeTabs(
     workspaceKey: string,
     tabIds: readonly string[],

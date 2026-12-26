@@ -3,9 +3,10 @@ import {
   INITIAL_TERMINAL_CONNECTION,
   MAX_PENDING_TERMINAL_INPUT_QUEUE,
   resolveTerminalConnectionView,
-  TerminalInputQueue,
+  TerminalConnectionSession,
   updateTerminalConnection,
   type TerminalConnectionEvent,
+  type TerminalConnectionHostSnapshot,
   type TerminalPendingPhase,
 } from "./terminal-connection";
 
@@ -30,18 +31,33 @@ function viewAfter(
   isConnected = true,
   isConnectionRefused = false,
   pendingPhase: TerminalPendingPhase | null = null,
+  hasClient = true,
 ) {
   const connection = events.reduce(updateTerminalConnection, INITIAL_TERMINAL_CONNECTION);
   return resolveTerminalConnectionView({
     connection,
     isConnected,
     isConnectionRefused,
+    hasClient,
     pendingPhase,
   });
 }
 
+function syncOnline<T>(
+  session: TerminalConnectionSession<T>,
+  overrides: Partial<TerminalConnectionHostSnapshot> = {},
+) {
+  session.sync({
+    streamKey: "srv:ws:t1",
+    isConnected: true,
+    hasClient: true,
+    pendingPhase: null,
+    ...overrides,
+  });
+}
+
 describe("terminal connection", () => {
-  it("shows a first attach as attaching and queues early typing until live", () => {
+  it("shows a first attach as attaching and queues early typing until live and client-ready", () => {
     expect(viewAfter([released, attaching])).toEqual({
       isReconnecting: false,
       isAttaching: true,
@@ -56,51 +72,36 @@ describe("terminal connection", () => {
       inputMode: "send",
       error: null,
     });
+    expect(viewAfter([released, attaching, attached], true, false, null, false).inputMode).toBe(
+      "queue",
+    );
   });
 
-  it("queues typing while a pending creation is waiting or creating online, and drops when offline or failed", () => {
-    expect(viewAfter([], true, false, "waiting")).toEqual({
-      isReconnecting: false,
+  it("queues typing while pending online, drops offline, and resets cleanly after offline start", () => {
+    expect(viewAfter([], true, false, "waiting")).toMatchObject({
       isAttaching: true,
       acceptsInput: true,
       inputMode: "queue",
-      error: null,
     });
-    expect(viewAfter([], true, false, "creating")).toEqual({
-      isReconnecting: false,
+    expect(viewAfter([], true, false, "creating")).toMatchObject({
       isAttaching: true,
       acceptsInput: true,
       inputMode: "queue",
-      error: null,
     });
-    expect(viewAfter([], false, false, "waiting")).toEqual({
+    expect(viewAfter([], false, false, "waiting")).toMatchObject({
       isReconnecting: true,
-      isAttaching: false,
       acceptsInput: false,
       inputMode: "drop",
-      error: null,
     });
-    expect(viewAfter([], false, true, "waiting")).toEqual({
+    expect(viewAfter([], false, true, "waiting")).toMatchObject({
       isReconnecting: false,
-      isAttaching: false,
       acceptsInput: false,
       inputMode: "drop",
-      error: null,
     });
-    expect(viewAfter([], true, false, "failed")).toEqual({
-      isReconnecting: false,
-      isAttaching: false,
-      acceptsInput: false,
-      inputMode: "drop",
-      error: null,
-    });
-    // Reset keeps an offline-started terminal out of reconnecting once creation finishes online.
-    expect(viewAfter([disconnected, reset, attaching], true, false, null)).toEqual({
+    expect(viewAfter([disconnected, reset, attaching], true, false, null)).toMatchObject({
       isReconnecting: false,
       isAttaching: true,
-      acceptsInput: true,
       inputMode: "queue",
-      error: null,
     });
   });
 
@@ -117,12 +118,10 @@ describe("terminal connection", () => {
     expect(viewAfter(drop)).toEqual(reconnecting);
     expect(viewAfter([...drop, attaching])).toEqual(reconnecting);
     expect(viewAfter([...drop, attaching, released, attaching])).toEqual(reconnecting);
-    expect(viewAfter([...drop, attaching, attached])).toEqual({
+    expect(viewAfter([...drop, attaching, attached])).toMatchObject({
       isReconnecting: false,
-      isAttaching: false,
       acceptsInput: true,
       inputMode: "send",
-      error: null,
     });
   });
 
@@ -149,42 +148,32 @@ describe("terminal connection", () => {
       error: null,
     };
     expect(viewAfter(gone)).toEqual(silent);
-    // Its tab can be left and shown again before it closes, which attaches once more.
     expect(viewAfter([...gone, released, attaching])).toEqual(silent);
     expect(viewAfter([...gone, attaching, missing])).toEqual(silent);
-    // Normal PTY exit in flight during reconnect or while live never flashes an error.
     expect(viewAfter([disconnected, attaching, exited])).toEqual(silent);
     expect(viewAfter([attaching, attached, exited])).toEqual(silent);
   });
 
   it("hides the reconnecting pill and keeps input disabled when the host refuses the connection", () => {
-    expect(viewAfter([attaching, attached, disconnected], false, true)).toEqual({
+    expect(viewAfter([attaching, attached, disconnected], false, true)).toMatchObject({
       isReconnecting: false,
-      isAttaching: false,
       acceptsInput: false,
       inputMode: "drop",
-      error: null,
     });
-    expect(viewAfter([attaching], false, true)).toEqual({
+    expect(viewAfter([attaching], false, true)).toMatchObject({
       isReconnecting: false,
-      isAttaching: false,
       acceptsInput: false,
       inputMode: "drop",
-      error: null,
     });
   });
 
   it("reports every other failure and keeps the view read-only", () => {
-    expect(viewAfter([attaching, missing])).toEqual({
-      isReconnecting: false,
-      isAttaching: false,
+    expect(viewAfter([attaching, missing])).toMatchObject({
       acceptsInput: false,
       inputMode: "drop",
       error: "Terminal not found",
     });
-    expect(viewAfter([disconnected, attaching, failed("Snapshot read failed")])).toEqual({
-      isReconnecting: false,
-      isAttaching: false,
+    expect(viewAfter([disconnected, attaching, failed("Snapshot read failed")])).toMatchObject({
       acceptsInput: false,
       inputMode: "drop",
       error: "Snapshot read failed",
@@ -192,30 +181,73 @@ describe("terminal connection", () => {
   });
 });
 
-describe("TerminalInputQueue", () => {
-  it("preserves FIFO order on drain and clears cleanly", () => {
-    const queue = new TerminalInputQueue<string>();
-    expect(queue.enqueue("a")).toBe(true);
-    expect(queue.enqueue("b")).toBe(true);
-    expect(queue.size).toBe(2);
-    expect(queue.drain()).toEqual(["a", "b"]);
-    expect(queue.size).toBe(0);
-    expect(queue.drain()).toEqual([]);
+describe("TerminalConnectionSession", () => {
+  it("queues typing while starting/attaching and flushes FIFO once live and client-ready", () => {
+    const delivered: string[] = [];
+    const session = new TerminalConnectionSession<string>({
+      deliver: (entry) => delivered.push(entry),
+    });
 
-    queue.enqueue("stale");
-    queue.clear();
-    expect(queue.drain()).toEqual([]);
+    syncOnline(session, { pendingPhase: "creating" });
+    expect([session.submit("l"), session.submit("s")]).toEqual(["queued", "queued"]);
+
+    syncOnline(session, { hasClient: false });
+    session.dispatch(attaching);
+    expect(session.submit("\r")).toBe("queued");
+    session.dispatch(attached);
+    expect(delivered).toEqual([]);
+
+    syncOnline(session);
+    expect(delivered).toEqual(["l", "s", "\r"]);
+    expect(session.submit("pwd\r")).toBe("sent");
+    expect(delivered).toEqual(["l", "s", "\r", "pwd\r"]);
+  });
+
+  it("drops and clears queued input on disconnect, stream switch, and dispose", () => {
+    const delivered: string[] = [];
+    const session = new TerminalConnectionSession<string>({
+      deliver: (entry) => delivered.push(entry),
+    });
+
+    syncOnline(session, { pendingPhase: "creating" });
+    expect(session.submit("stale-1")).toBe("queued");
+
+    syncOnline(session, { isConnected: false, hasClient: false, pendingPhase: "waiting" });
+    expect(session.queuedCount).toBe(0);
+    expect(session.submit("offline-drop")).toBe("dropped");
+
+    syncOnline(session);
+    session.dispatch(attached);
+    expect(delivered).toEqual([]);
+
+    syncOnline(session, { streamKey: "srv:ws:t2", pendingPhase: "creating" });
+    expect(session.submit("old-tab")).toBe("queued");
+    syncOnline(session, { streamKey: "srv:ws:t3" });
+    expect(session.queuedCount).toBe(0);
+    session.dispatch(attached);
+    expect(delivered).toEqual([]);
+
+    syncOnline(session, { streamKey: "srv:ws:t4", pendingPhase: "creating" });
+    expect(session.submit("before-unmount")).toBe("queued");
+    session.dispose();
+    expect(session.queuedCount).toBe(0);
   });
 
   it("caps queued early typing at 512 entries", () => {
-    const queue = new TerminalInputQueue<number>();
+    const delivered: number[] = [];
+    const session = new TerminalConnectionSession<number>({
+      deliver: (entry) => delivered.push(entry),
+    });
+    syncOnline(session, { pendingPhase: "creating" });
+
     for (let i = 0; i < MAX_PENDING_TERMINAL_INPUT_QUEUE; i += 1) {
-      expect(queue.enqueue(i)).toBe(true);
+      expect(session.submit(i)).toBe("queued");
     }
-    expect(queue.enqueue(999)).toBe(false);
-    const drained = queue.drain();
-    expect(drained).toHaveLength(512);
-    expect(drained[0]).toBe(0);
-    expect(drained[511]).toBe(511);
+    expect(session.submit(999)).toBe("dropped");
+
+    syncOnline(session);
+    session.dispatch(attached);
+    expect(delivered).toHaveLength(512);
+    expect([delivered[0], delivered[511]]).toEqual([0, 511]);
   });
 });

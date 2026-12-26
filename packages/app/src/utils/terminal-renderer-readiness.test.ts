@@ -101,20 +101,6 @@ describe("terminal-renderer-readiness", () => {
     ).toBeNull();
   });
 
-  it("does not cover creation failures", () => {
-    expect(
-      shouldShowTerminalLoadingOverlay({
-        isWorkspaceFocused: true,
-        isReconnecting: false,
-        hasStreamError: false,
-        isAttaching: false,
-        isCreationFailed: true,
-        rendererReadyStreamKey: null,
-        terminalStreamKey: "scope:terminal-1",
-      }),
-    ).toBe(false);
-  });
-
   it("does not attach the stream while creation is still pending", () => {
     expect(
       resolveTerminalStreamTarget({

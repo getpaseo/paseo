@@ -33,7 +33,6 @@ export function shouldShowTerminalLoadingOverlay(input: {
   isReconnecting: boolean;
   hasStreamError: boolean;
   isAttaching: boolean;
-  isCreationFailed?: boolean;
   rendererReadyStreamKey: string | null;
   terminalStreamKey: string;
 }): boolean {
@@ -41,7 +40,6 @@ export function shouldShowTerminalLoadingOverlay(input: {
     input.isWorkspaceFocused &&
     !input.isReconnecting &&
     !input.hasStreamError &&
-    !input.isCreationFailed &&
     (input.isAttaching || input.rendererReadyStreamKey !== input.terminalStreamKey)
   );
 }

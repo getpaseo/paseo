@@ -1287,4 +1287,59 @@ describe("closed-tab recovery and archive undo toast", () => {
     ]);
     expect(mainTabIds()).toEqual([keepTab]);
   });
+
+  it("closes a single pending terminal tab immediately without confirmation and cancels it", async () => {
+    const { closeTab, daemon, dialog } = setup();
+    const keepTab = open({ kind: "file", path: "src/keep.ts" });
+    const pendingTab = open({ kind: "terminal", terminalId: "trm_pending12345678" });
+    const cancelled: string[] = [];
+
+    await expect(
+      closeTab(WORKSPACE_KEY, pendingTab, {
+        pendingTerminals: {
+          has: (id) => id === "trm_pending12345678",
+          cancel: (id) => cancelled.push(id),
+        },
+      }),
+    ).resolves.toBe(true);
+
+    expect(dialog.prompts).toEqual([]);
+    expect(cancelled).toEqual(["trm_pending12345678"]);
+    expect(daemon.requests).toEqual([]);
+    expect(mainTabIds()).toEqual([keepTab]);
+  });
+
+  it("kills a terminal in bulk close if it finishes starting before confirmation resolves", async () => {
+    const { closeTabs, daemon, dialog } = setup();
+    const keepTab = open({ kind: "file", path: "src/keep.ts" });
+    const startingTab = open({ kind: "terminal", terminalId: "trm_attachduring00" });
+    const pendingIds = new Set(["trm_attachduring00"]);
+    const cancelled: string[] = [];
+
+    let resolveConfirm!: (value: boolean) => void;
+    dialog.answer(
+      new Promise<boolean>((resolve) => {
+        resolveConfirm = resolve;
+      }),
+    );
+
+    const closing = closeTabs(WORKSPACE_KEY, [startingTab], "others", {
+      pendingTerminals: {
+        has: (id) => pendingIds.has(id),
+        cancel: (id) => cancelled.push(id),
+      },
+    });
+    expect(dialog.prompts).toHaveLength(1);
+
+    // Terminal finishes starting and becomes live before the user confirms.
+    pendingIds.delete("trm_attachduring00");
+    resolveConfirm(true);
+    await expect(closing).resolves.toBe(true);
+
+    expect(cancelled).toEqual([]);
+    expect(daemon.requests).toEqual([
+      ["closeItems", { agentIds: [], terminalIds: ["trm_attachduring00"] }],
+    ]);
+    expect(mainTabIds()).toEqual([keepTab]);
+  });
 });
