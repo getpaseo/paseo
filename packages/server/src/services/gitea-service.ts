@@ -1487,13 +1487,19 @@ export function createGiteaService(options: CreateGiteaServiceOptions = {}): For
     query?: string;
     limit?: number;
     page?: number;
+    repo?: string | null;
   }): Promise<GiteaPrListItem[]> {
+    const repoSlug =
+      input.repo !== undefined ? input.repo : await resolveCurrentRepoSlug(input.cwd);
     const args = ["pr", "list", "--fields", PR_LIST_FIELDS, "--state", input.state, "-o", "json"];
     if (typeof input.limit === "number") {
       args.push("--limit", String(input.limit));
     }
     if (typeof input.page === "number") {
       args.push("--page", String(input.page));
+    }
+    if (repoSlug) {
+      args.push("--repo", repoSlug);
     }
     const items = await runJsonArray(args, { cwd: input.cwd }, GiteaPrListItemSchema);
     const query = input.query?.trim().toLowerCase();
@@ -1507,10 +1513,16 @@ export function createGiteaService(options: CreateGiteaServiceOptions = {}): For
     cwd: string;
     query?: string;
     limit?: number;
+    repo?: string | null;
   }): Promise<IssueSummary[]> {
+    const repoSlug =
+      input.repo !== undefined ? input.repo : await resolveCurrentRepoSlug(input.cwd);
     const args = ["issue", "list", "--fields", ISSUE_LIST_FIELDS, "--state", "open", "-o", "json"];
     if (typeof input.limit === "number") {
       args.push("--limit", String(input.limit));
+    }
+    if (repoSlug) {
+      args.push("--repo", repoSlug);
     }
     const items = await runJsonArray(args, { cwd: input.cwd }, GiteaIssueListItemSchema);
     const query = input.query?.trim().toLowerCase();
@@ -1605,6 +1617,15 @@ export function createGiteaService(options: CreateGiteaServiceOptions = {}): For
     return identity ? { owner: identity.owner, name: identity.name } : null;
   }
 
+  async function resolveCurrentRepoSlug(cwd: string): Promise<string | null> {
+    const identity = await resolveCurrentRepoIdentity(cwd);
+    return identity ? `${identity.owner}/${identity.name}` : null;
+  }
+
+  function repoArgs(repoSlug?: string | null): string[] {
+    return repoSlug ? ["--repo", repoSlug] : [];
+  }
+
   function readRepository(cwd: string, repoPath: string) {
     return runJson(["api", repoPath], { cwd }, GiteaRepositoryApiSchema);
   }
@@ -1633,11 +1654,13 @@ export function createGiteaService(options: CreateGiteaServiceOptions = {}): For
     }
     const repoPath = repositoryApiPath(repoIdentity);
     const expectedHeadOwner = repoIdentity?.owner ?? null;
+    const repoSlug = repoIdentity ? `${repoIdentity.owner}/${repoIdentity.name}` : null;
     const openMatch = await findOpenPullRequestForHeadRef(
       input.headRef,
       expectedHeadOwner,
       repoPath,
       statusRead,
+      repoSlug,
     );
     if (openMatch) {
       return openMatch;
@@ -1702,6 +1725,7 @@ export function createGiteaService(options: CreateGiteaServiceOptions = {}): For
     expectedHeadOwner: string | null,
     repoPath: string,
     statusRead: TeaStatusReadOptions,
+    repoSlug?: string | null,
   ): Promise<GiteaPrListItem | null> {
     for (let page = 1; page <= CURRENT_PR_OPEN_LOOKUP_MAX_PAGES; page += 1) {
       const items = statusRead.statusHost
@@ -1720,6 +1744,7 @@ export function createGiteaService(options: CreateGiteaServiceOptions = {}): For
             state: "open",
             limit: CURRENT_PR_LOOKUP_PAGE_SIZE,
             page,
+            repo: repoSlug,
           });
       const match = items.find((item) => matchesCurrentHeadRef(item, headRef, expectedHeadOwner));
       if (match) {
@@ -1742,11 +1767,12 @@ export function createGiteaService(options: CreateGiteaServiceOptions = {}): For
       return status;
     }
     try {
+      const repoSlug = `${status.repoOwner}/${status.repoName}`;
       const sha =
         (statusRead.statusHost ? item.headSha : undefined) ??
         (
           await runJson(
-            ["pr", String(number), "-o", "json"],
+            ["pr", String(number), "-o", "json", ...repoArgs(repoSlug)],
             { cwd: statusRead.cwd, statusHost: statusRead.statusHost },
             GiteaPullRequestViewSchema,
           )
@@ -1939,8 +1965,9 @@ export function createGiteaService(options: CreateGiteaServiceOptions = {}): For
     if (!match || number === null) {
       throw new Error(`Gitea pull request for branch ${headRef} was not found`);
     }
+    const repoSlug = await resolveCurrentRepoSlug(cwd);
     const pr = await runJson(
-      ["pr", String(number), "-o", "json"],
+      ["pr", String(number), "-o", "json", ...repoArgs(repoSlug)],
       { cwd },
       GiteaPullRequestViewSchema,
     );
@@ -1965,8 +1992,9 @@ export function createGiteaService(options: CreateGiteaServiceOptions = {}): For
     if (cached && cached.expiresAt > nowMs) {
       return cached.sha;
     }
+    const repoSlug = await resolveCurrentRepoSlug(cwd);
     const pr = await runJson(
-      ["pr", String(number), "-o", "json"],
+      ["pr", String(number), "-o", "json", ...repoArgs(repoSlug)],
       { cwd },
       GiteaPullRequestViewSchema,
     );
@@ -2070,8 +2098,9 @@ export function createGiteaService(options: CreateGiteaServiceOptions = {}): For
       // Fetch the single PR by number (like gh `pr view <n>` / glab MR view) so
       // PRs outside the recent-list window are reachable; tea errors surface as
       // a not-found rather than silently missing.
+      const repoSlug = await resolveCurrentRepoSlug(input.cwd);
       const view = await runJson(
-        ["pr", String(input.number), "-o", "json"],
+        ["pr", String(input.number), "-o", "json", ...repoArgs(repoSlug)],
         { cwd: input.cwd },
         GiteaPullRequestViewSchema,
       );
@@ -2134,6 +2163,7 @@ export function createGiteaService(options: CreateGiteaServiceOptions = {}): For
     },
 
     async createPullRequest(input: CreatePullRequestOptions): Promise<PullRequestCreateResult> {
+      const repoSlug = await resolveCurrentRepoSlug(input.cwd);
       const args = [
         "pr",
         "create",
@@ -2145,6 +2175,7 @@ export function createGiteaService(options: CreateGiteaServiceOptions = {}): For
         input.head,
         "--base",
         input.base,
+        ...repoArgs(repoSlug),
       ];
       const stdout = await run(args, { cwd: input.cwd });
       const url = extractPullRequestUrl(stdout);
@@ -2170,7 +2201,15 @@ export function createGiteaService(options: CreateGiteaServiceOptions = {}): For
 
     async mergePullRequest(input: MergePullRequestOptions): Promise<PullRequestMergeResult> {
       assertGiteaDirectMergeReady(input);
-      const args = ["pr", "merge", String(input.prNumber), "--style", input.mergeMethod];
+      const repoSlug = await resolveCurrentRepoSlug(input.cwd);
+      const args = [
+        "pr",
+        "merge",
+        String(input.prNumber),
+        "--style",
+        input.mergeMethod,
+        ...repoArgs(repoSlug),
+      ];
       await run(args, { cwd: input.cwd });
       return { success: true };
     },
@@ -2183,9 +2222,13 @@ export function createGiteaService(options: CreateGiteaServiceOptions = {}): For
         repoOwner: input.repoOwner,
         repoName: input.repoName,
       };
+      const repoSlug =
+        input.repoOwner && input.repoName
+          ? `${input.repoOwner}/${input.repoName}`
+          : await resolveCurrentRepoSlug(input.cwd);
       try {
         const pr = await runJson(
-          ["pr", String(input.prNumber), "-o", "json"],
+          ["pr", String(input.prNumber), "-o", "json", ...repoArgs(repoSlug)],
           { cwd: input.cwd },
           GiteaPullRequestViewSchema,
         );
