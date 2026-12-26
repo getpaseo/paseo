@@ -26,6 +26,7 @@ import { isWeb } from "@/constants/platform";
 import { usePointerCapabilities } from "@/hooks/pointer-capabilities";
 import { computeHoverBridgeRect, type RectLike } from "@/hooks/hover-safe-zone-tracker";
 import { useHoverSafeZone } from "@/hooks/use-hover-safe-zone";
+import { focusCameFromKeyboard } from "./focus-origin";
 import {
   computePosition,
   measureElement,
@@ -241,9 +242,10 @@ function PointerHoverCard({
     if (!trigger) return;
     const focusEntered = (event: FocusEvent) => {
       const target = event.target as Element;
-      keyboardFocusedRef.current = target.matches(":focus-visible");
+      const fromKeyboard = focusCameFromKeyboard(target);
+      keyboardFocusedRef.current = fromKeyboard;
       if (trigger.contains(target)) {
-        openNow();
+        if (fromKeyboard) openNow();
       } else if ((contentRef.current as unknown as HTMLElement | null)?.contains(target)) {
         clearGraceTimer();
       }

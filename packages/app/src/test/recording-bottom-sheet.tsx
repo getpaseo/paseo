@@ -16,19 +16,26 @@ type SheetEvent = "present" | "dismiss";
 function createRecorder() {
   const listeners = new Set<() => void>();
   let portalNode: ReactNode = null;
+  let portalOwner: symbol | null = null;
   let mounts = 0;
   let unmounts = 0;
   const events: SheetEvent[] = [];
+  let callbackOwner: symbol | null = null;
   let latestOnChange: ((index: number) => void) | undefined;
   let latestOnDismiss: (() => void) | undefined;
 
-  function putPortal(next: ReactNode) {
+  function putPortal(next: ReactNode, owner: symbol | null = null) {
     portalNode = next;
+    portalOwner = next === null ? null : owner;
     for (const listener of listeners) listener();
   }
 
   return {
     putPortal,
+    clearPortal(owner: symbol) {
+      if (portalOwner !== owner) return;
+      putPortal(null);
+    },
     readPortal: () => portalNode,
     subscribePortal(listener: () => void) {
       listeners.add(listener);
@@ -37,16 +44,23 @@ function createRecorder() {
     recordMount() {
       mounts += 1;
     },
-    recordUnmount() {
+    recordUnmount(owner: symbol) {
       unmounts += 1;
+      if (callbackOwner === owner) {
+        callbackOwner = null;
+        latestOnChange = undefined;
+        latestOnDismiss = undefined;
+      }
     },
     recordEvent(type: SheetEvent) {
       events.push(type);
     },
     setCallbacks(
+      owner: symbol,
       onChange: ((index: number) => void) | undefined,
       onDismiss: (() => void) | undefined,
     ) {
+      callbackOwner = owner;
       latestOnChange = onChange;
       latestOnDismiss = onDismiss;
     },
@@ -56,18 +70,21 @@ function createRecorder() {
     },
     /** Gorhom reports the sheet finished dismissing. */
     emitDismiss() {
+      const onDismiss = latestOnDismiss;
       putPortal(null);
-      latestOnDismiss?.();
+      onDismiss?.();
     },
     get stats() {
       return { mounts, unmounts, events: [...events] };
     },
     reset() {
       portalNode = null;
+      portalOwner = null;
       listeners.clear();
       mounts = 0;
       unmounts = 0;
       events.length = 0;
+      callbackOwner = null;
       latestOnChange = undefined;
       latestOnDismiss = undefined;
     },
@@ -87,9 +104,16 @@ export function PortalProbe() {
 }
 
 function Portal({ children }: { children?: ReactNode }) {
+  const ownerRef = React.useRef<symbol | null>(null);
+  if (!ownerRef.current) ownerRef.current = Symbol("portal");
   React.useEffect(() => {
-    sheetRecorder.putPortal(children);
+    const owner = ownerRef.current!;
+    sheetRecorder.putPortal(children, owner);
   }, [children]);
+  React.useEffect(() => {
+    const owner = ownerRef.current!;
+    return () => sheetRecorder.clearPortal(owner);
+  }, []);
   return null;
 }
 
@@ -115,10 +139,13 @@ const BottomSheetModal = React.forwardRef(function BottomSheetModal(
   ref,
 ) {
   const [presented, setPresented] = useState(false);
-  sheetRecorder.setCallbacks(onChange, onDismiss);
+  const ownerRef = React.useRef<symbol | null>(null);
+  if (!ownerRef.current) ownerRef.current = Symbol("modal");
+  sheetRecorder.setCallbacks(ownerRef.current, onChange, onDismiss);
   React.useEffect(() => {
+    const owner = ownerRef.current!;
     sheetRecorder.recordMount();
-    return () => sheetRecorder.recordUnmount();
+    return () => sheetRecorder.recordUnmount(owner);
   }, []);
   useImperativeHandle(
     ref,
@@ -150,6 +177,14 @@ export const bottomSheetModule = {
   BottomSheetHandle: () => null,
   BottomSheetScrollView: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
   BottomSheetTextInput: () => null,
+  useBottomSheetGestureHandlers: () => ({
+    handlePanGestureHandler: {
+      handleOnStart: noop,
+      handleOnChange: noop,
+      handleOnEnd: noop,
+      handleOnFinalize: noop,
+    },
+  }),
   BottomSheetModal,
   useBottomSheetInternal: () => ({
     animatedDetentsState: shared({ detents: [0] }),

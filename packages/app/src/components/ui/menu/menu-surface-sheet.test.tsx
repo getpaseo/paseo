@@ -139,8 +139,10 @@ describe("MenuSurface sheet lazy mount lifecycle", () => {
     // Reopen then deactivate retained panel: closes and unmounts immediately.
     act(() => setOpen(true));
     expect(sheetRecorder.stats.mounts).toBe(3);
+    expect(container.querySelector("[data-portal-probe]")?.textContent).toContain("Item");
     act(() => setActive(false));
     expect(sheetRecorder.stats.unmounts).toBe(3);
+    expect(container.querySelector("[data-portal-probe]")?.textContent).toBe("");
   });
 
   it("skips mounting ContextMenuContent and disables contextmenu trigger on touch-only web when enabledOnMobile={false}", () => {

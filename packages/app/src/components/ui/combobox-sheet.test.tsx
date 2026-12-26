@@ -10,7 +10,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { i18n } from "@/i18n/i18next";
 import { CoreRegistriesProvider } from "@/core-actions/testing";
 import { RetainedPanelActivity } from "@/components/retained-panel";
-import { mountedComponentNames } from "@/test/mounted-components";
 import { PortalProbe, sheetRecorder } from "@/test/recording-bottom-sheet";
 
 vi.mock("@gorhom/portal", async () => (await import("@/test/recording-bottom-sheet")).portalModule);
@@ -37,9 +36,6 @@ const SAFE_AREA = {
 };
 const OPTIONS = [{ id: "main", label: "main branch" }];
 const NOOP = () => {};
-
-/** Everything a sheet puts in the tree, from the Combobox's sheet down to Gorhom's modal. */
-const SHEET_COMPONENTS = ["MobileComboboxSheet", "IsolatedBottomSheetModal", "BottomSheetModal"];
 
 describe("Combobox lazy sheet mounting", () => {
   let container: HTMLDivElement;
@@ -81,8 +77,8 @@ describe("Combobox lazy sheet mounting", () => {
     );
   }
 
-  function mountedSheetComponents(): string[] {
-    return mountedComponentNames(container).filter((name) => SHEET_COMPONENTS.includes(name));
+  function portalText(): string {
+    return container.querySelector("[data-portal-probe]")?.textContent ?? "";
   }
 
   beforeEach(() => {
@@ -105,7 +101,7 @@ describe("Combobox lazy sheet mounting", () => {
   it("keeps no sheet in the tree while it has never been opened", () => {
     act(() => root.render(<Harness />));
 
-    expect(mountedSheetComponents()).toEqual([]);
+    expect(portalText()).toBe("");
     expect(sheetRecorder.stats).toEqual({ mounts: 0, unmounts: 0, events: [] });
   });
 
@@ -114,7 +110,7 @@ describe("Combobox lazy sheet mounting", () => {
 
     act(() => setOpen(true));
     expect(sheetRecorder.stats).toEqual({ mounts: 1, unmounts: 0, events: ["present"] });
-    expect(container.textContent).toContain("main branch");
+    expect(portalText()).toContain("main branch");
     act(() => sheetRecorder.emitChange(0));
 
     // Closing keeps the sheet for its exit animation.
@@ -124,7 +120,6 @@ describe("Combobox lazy sheet mounting", () => {
       unmounts: 0,
       events: ["present", "dismiss"],
     });
-    expect(mountedSheetComponents().toSorted()).toEqual(SHEET_COMPONENTS.toSorted());
 
     act(() => sheetRecorder.emitDismiss());
     expect(sheetRecorder.stats).toEqual({
@@ -132,7 +127,7 @@ describe("Combobox lazy sheet mounting", () => {
       unmounts: 1,
       events: ["present", "dismiss"],
     });
-    expect(mountedSheetComponents()).toEqual([]);
+    expect(portalText()).toBe("");
 
     act(() => setOpen(true));
     expect(sheetRecorder.stats).toEqual({
@@ -140,35 +135,41 @@ describe("Combobox lazy sheet mounting", () => {
       unmounts: 1,
       events: ["present", "dismiss", "present"],
     });
-    expect(container.textContent).toContain("main branch");
+    expect(portalText()).toContain("main branch");
   });
 
   it("reports a swipe or backdrop dismissal and leaves the tree", () => {
     act(() => root.render(<Harness />));
     act(() => setOpen(true));
+    expect(portalText()).toContain("main branch");
     act(() => sheetRecorder.emitChange(0));
 
     act(() => sheetRecorder.emitDismiss());
 
     expect(onOpenChange).toHaveBeenCalledWith(false);
-    expect(mountedSheetComponents()).toEqual([]);
+    expect(sheetRecorder.stats).toEqual({ mounts: 1, unmounts: 1, events: ["present"] });
+    expect(portalText()).toBe("");
 
     act(() => setOpen(true));
     expect(sheetRecorder.stats.events).toEqual(["present", "present"]);
+    expect(portalText()).toContain("main branch");
   });
 
   it("drops the sheet when its panel leaves the screen and stays closed on return", () => {
     act(() => root.render(<Harness />));
     act(() => setOpen(true));
+    expect(portalText()).toContain("main branch");
     act(() => sheetRecorder.emitChange(0));
 
     act(() => setActive(false));
     expect(onOpenChange).toHaveBeenCalledWith(false);
-    expect(mountedSheetComponents()).toEqual([]);
+    expect(sheetRecorder.stats).toEqual({ mounts: 1, unmounts: 1, events: ["present"] });
+    expect(portalText()).toBe("");
 
     act(() => setActive(true));
-    expect(mountedSheetComponents()).toEqual([]);
     expect(sheetRecorder.stats.mounts).toBe(1);
+    expect(sheetRecorder.stats.unmounts).toBe(1);
+    expect(portalText()).toBe("");
   });
 
   it("keeps no popover or sheet in the tree while closed on a wide layout", () => {
@@ -176,7 +177,15 @@ describe("Combobox lazy sheet mounting", () => {
 
     act(() => root.render(<Harness />));
 
-    expect(mountedSheetComponents()).toEqual([]);
-    expect(mountedComponentNames(container)).not.toContain("DesktopComboboxBody");
+    expect(sheetRecorder.stats).toEqual({ mounts: 0, unmounts: 0, events: [] });
+    expect(document.querySelector('[data-testid="combobox-desktop-container"]')).toBeNull();
+
+    // Open proves the container probe fires on wide layout, then close removes it again.
+    act(() => setOpen(true));
+    expect(document.querySelector('[data-testid="combobox-desktop-container"]')).not.toBeNull();
+    expect(sheetRecorder.stats).toEqual({ mounts: 0, unmounts: 0, events: [] });
+
+    act(() => setOpen(false));
+    expect(document.querySelector('[data-testid="combobox-desktop-container"]')).toBeNull();
   });
 });

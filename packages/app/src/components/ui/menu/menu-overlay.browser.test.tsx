@@ -4,7 +4,28 @@ import { ScrollView, Text, View, type ViewStyle } from "react-native";
 import { CoreRegistriesProvider } from "@/core-actions/testing";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
-import { mountedComponentNames } from "@/test/mounted-components";
+
+const overlayProbe = vi.hoisted(() => ({ mounts: 0, unmounts: 0 }));
+
+vi.mock("./menu-overlay", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./menu-overlay")>();
+  const ReactModule = await import("react");
+  return {
+    ...actual,
+    MenuOverlay: function ProbedMenuOverlay(
+      props: React.ComponentProps<typeof actual.MenuOverlay>,
+    ) {
+      ReactModule.useEffect(() => {
+        overlayProbe.mounts += 1;
+        return () => {
+          overlayProbe.unmounts += 1;
+        };
+      }, []);
+      return ReactModule.createElement(actual.MenuOverlay, props);
+    },
+  };
+});
+
 import {
   MenuItem,
   MenuRoot,
@@ -14,6 +35,13 @@ import {
   type MenuPageDefinition,
   type Size,
 } from "./index";
+import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/components/ui/hover-card";
+import {
+  ContextMenu,
+  ContextMenuContent,
+  ContextMenuItem,
+  ContextMenuTrigger,
+} from "../context-menu";
 
 // App sources compile against the classic JSX runtime, which expects React on the global.
 beforeEach(() => vi.stubGlobal("React", React));
@@ -32,13 +60,12 @@ interface Mounted {
 
 const mounted: Mounted[] = [];
 
-function mount(node: ReactNode): HTMLDivElement {
+function mount(node: ReactNode): void {
   const container = document.createElement("div");
   document.body.appendChild(container);
   const root = createRoot(container);
   act(() => root.render(<CoreRegistriesProvider>{node}</CoreRegistriesProvider>));
   mounted.push({ root, container });
-  return container;
 }
 
 afterEach(() => {
@@ -557,12 +584,6 @@ describe("bounded non-scrollable menu surface (raw canvas)", () => {
   });
 });
 
-const POPOVER_COMPONENTS = ["MenuPopoverSurface", "MenuOverlay", "AnchoredSurface"];
-
-function mountedPopoverComponents(container: HTMLElement): string[] {
-  return mountedComponentNames(container).filter((name) => POPOVER_COMPONENTS.includes(name));
-}
-
 /** A menu whose "Rename" item swaps in a focused field, the way an inline rename does. */
 function RenamingMenu() {
   const [renaming, setRenaming] = useState(false);
@@ -585,23 +606,52 @@ function RenamingMenu() {
   );
 }
 
+const ROW_POSITION = { position: "absolute", top: 100, left: 40, width: 200, height: 32 } as const;
+
+/**
+ * Waits for the surface to leave its off-screen measuring position (-9999) and for the animation
+ * frame that `useFocusFirstMenuItemOnPlace` schedules after placement to run. Waiting on
+ * `activeElement` alone is not enough because the overlay's own focus trap focuses the first item
+ * before placement finishes, letting the later placement frame reset ArrowDown navigation.
+ */
+async function waitForMenuPlacedAndFocused(
+  panelTestID: string,
+  firstItemTestID: string,
+): Promise<void> {
+  await expect
+    .poll(
+      () =>
+        document.querySelector(`[data-testid="${panelTestID}"]`)?.getBoundingClientRect().left ??
+        -9999,
+    )
+    .toBeGreaterThanOrEqual(0);
+  await new Promise<void>((resolve) =>
+    requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+  );
+  await expect
+    .poll(() => document.activeElement?.getAttribute("data-testid"))
+    .toBe(firstItemTestID);
+}
+
 describe("closed menu popover", () => {
   beforeEach(async () => {
+    overlayProbe.mounts = 0;
+    overlayProbe.unmounts = 0;
     await page.viewport(1280, 900);
   });
 
   it("keeps no popover in the tree until it opens, and none after it closes", async () => {
-    const container = mount(<RenamingMenu />);
-    expect(mountedPopoverComponents(container)).toEqual([]);
+    mount(<RenamingMenu />);
+    expect(overlayProbe).toEqual({ mounts: 0, unmounts: 0 });
 
     for (let opening = 0; opening < 2; opening += 1) {
       act(() => element("pill").click());
       await expect.poll(() => document.querySelector('[data-testid="copy"]')).not.toBeNull();
-      expect(mountedPopoverComponents(container).toSorted()).toEqual(POPOVER_COMPONENTS.toSorted());
+      expect(overlayProbe).toEqual({ mounts: opening + 1, unmounts: opening });
 
       act(() => element("panel-backdrop").click());
       expect(document.querySelector('[data-testid="copy"]')).toBeNull();
-      expect(mountedPopoverComponents(container)).toEqual([]);
+      expect(overlayProbe).toEqual({ mounts: opening + 1, unmounts: opening + 1 });
     }
   });
 
@@ -611,9 +661,7 @@ describe("closed menu popover", () => {
 
     for (const close of ["{Escape}", "{Enter}"]) {
       await userEvent.keyboard("{Enter}");
-      // Placing the surface focuses the first item again, a frame later; let that land first.
-      await wait(FLYOUT_PLACED_MS);
-      expect(document.activeElement?.getAttribute("data-testid")).toBe("copy");
+      await waitForMenuPlacedAndFocused("panel", "copy");
       await userEvent.keyboard("{ArrowDown}");
       expect(document.activeElement?.getAttribute("data-testid")).toBe("rename");
       await userEvent.keyboard("{ArrowUp}");
@@ -629,14 +677,60 @@ describe("closed menu popover", () => {
     mount(<RenamingMenu />);
     element("pill").focus();
     await userEvent.keyboard("{Enter}");
-    await wait(FLYOUT_PLACED_MS);
+    await waitForMenuPlacedAndFocused("panel", "copy");
     await userEvent.keyboard("{ArrowDown}");
     expect(document.activeElement?.getAttribute("data-testid")).toBe("rename");
 
     await userEvent.keyboard("{Enter}");
 
     await expect.poll(() => document.activeElement?.getAttribute("data-testid")).toBe("name-field");
-    await wait(HOVER_OPEN_SETTLED_MS);
+    expect(document.querySelector('[data-testid="copy"]')).toBeNull();
+    // Unmount cleanup defers focus restoration to a microtask; flush it and confirm the field
+    // keeps focus.
+    await new Promise<void>((resolve) => queueMicrotask(resolve));
+    await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
     expect(document.activeElement).toBe(element("name-field"));
+  });
+
+  it("does not reopen a row hover card when closing its context menu from the backdrop", async () => {
+    function RowWithHoverAndMenu() {
+      const [open, setOpen] = useState(false);
+      return (
+        <View style={ROW_POSITION}>
+          <HoverCard disabled={open}>
+            <HoverCardTrigger>
+              <ContextMenu open={open} onOpenChange={setOpen}>
+                <ContextMenuTrigger
+                  testID="row"
+                  accessibilityRole="button"
+                  accessibilityLabel="Row"
+                >
+                  <Text>Row</Text>
+                </ContextMenuTrigger>
+                <ContextMenuContent testID="ctx">
+                  <ContextMenuItem testID="copy-path">Copy path</ContextMenuItem>
+                </ContextMenuContent>
+              </ContextMenu>
+            </HoverCardTrigger>
+            <HoverCardContent placement="right" testID="hover-card">
+              <Text>Details</Text>
+            </HoverCardContent>
+          </HoverCard>
+        </View>
+      );
+    }
+
+    mount(<RowWithHoverAndMenu />);
+    await page.getByTestId("row").hover();
+    await expect.poll(() => document.querySelector('[data-testid="hover-card"]')).not.toBeNull();
+
+    await page.getByTestId("row").click({ button: "right" });
+    await expect.poll(() => document.querySelector('[data-testid="ctx"]')).not.toBeNull();
+    await expect.poll(() => document.querySelector('[data-testid="hover-card"]')).toBeNull();
+
+    await page.getByTestId("ctx-backdrop").click();
+    await expect.poll(() => document.querySelector('[data-testid="ctx"]')).toBeNull();
+    await wait(250);
+    expect(document.querySelector('[data-testid="hover-card"]')).toBeNull();
   });
 });
