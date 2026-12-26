@@ -8,6 +8,13 @@ import {
   type ReactNode,
 } from "react";
 import { activateKeepAwakeAsync, deactivateKeepAwake } from "expo-keep-awake";
+import {
+  confirmVoiceCall,
+  onVoiceCallAction,
+  setVoiceCallMuted,
+  startVoiceCall,
+  stopVoiceCall,
+} from "@/voice/voice-call";
 import { useSessionStore } from "@/stores/session-store";
 import { createAudioEngine } from "@/audio";
 import type { AudioEngine } from "@/audio";
@@ -139,9 +146,11 @@ export function VoiceProvider({ children }: VoiceProviderProps) {
       getServerInfo: (serverId) =>
         useSessionStore.getState().getSession(serverId)?.serverInfo ?? null,
       activateKeepAwake: async (tag) => {
+        startVoiceCall();
         await activateKeepAwakeAsync(tag);
       },
       deactivateKeepAwake: async (tag) => {
+        stopVoiceCall();
         await deactivateKeepAwake(tag);
       },
       loadThinkingCue,
@@ -155,6 +164,29 @@ export function VoiceProvider({ children }: VoiceProviderProps) {
   const runtime = runtimeRef.current!;
 
   useEffect(() => pluginAudioOutput.attach(engine), [engine]);
+
+  useEffect(() => {
+    let wasVoiceMode = false;
+    const unsubscribeState = runtime.subscribe(() => {
+      const { isMuted, isVoiceMode } = runtime.getSnapshot();
+      if (isVoiceMode && !wasVoiceMode) confirmVoiceCall();
+      wasVoiceMode = isVoiceMode;
+      setVoiceCallMuted(isMuted);
+    });
+    const unsubscribeActions = onVoiceCallAction((action) => {
+      if (action === "toggleMute") {
+        runtime.toggleMute();
+        return;
+      }
+      void runtime.stopVoice().catch((error) => {
+        console.error("[VoiceProvider] Failed to hang up from the call controls", error);
+      });
+    });
+    return () => {
+      unsubscribeState();
+      unsubscribeActions();
+    };
+  }, [runtime]);
 
   useEffect(() => {
     return () => {

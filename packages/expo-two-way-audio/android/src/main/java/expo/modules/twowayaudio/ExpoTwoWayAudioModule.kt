@@ -2,6 +2,11 @@ package expo.modules.twowayaudio
 
 import AudioEngine
 import androidx.core.os.bundleOf
+import com.facebook.react.bridge.Arguments
+import com.facebook.react.bridge.ReactContext
+import com.facebook.react.bridge.UiThreadUtil
+import com.facebook.react.jstasks.HeadlessJsTaskConfig
+import com.facebook.react.jstasks.HeadlessJsTaskContext
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
 import expo.modules.kotlin.Promise
@@ -14,7 +19,31 @@ class ExpoTwoWayAudioModule : Module() {
         private const val ON_OUTPUT_VOLUME_LEVEL_EVENT = "onOutputVolumeLevelData"
         private const val ON_RECORDING_CHANGE_EVENT = "onRecordingChange"
         private const val ON_AUDIO_INTERRUPTION_EVENT = "onAudioInterruption"
+        private const val ON_VOICE_CALL_ACTION_EVENT = "onVoiceCallAction"
         var audioEngine: AudioEngine? = null
+    }
+
+    private var timerTaskId: Int? = null
+
+    // React Native stops JavaScript timers while the app is in the background unless a headless task runs. Without them
+    // a connection that drops with the screen off is not re-opened until the screen comes on again.
+    private fun keepTimersRunning(context: ReactContext?) {
+        if (context == null) return
+        UiThreadUtil.runOnUiThread {
+            if (timerTaskId == null) {
+                timerTaskId = HeadlessJsTaskContext.getInstance(context)
+                    .startTask(HeadlessJsTaskConfig("PaseoVoiceCall", Arguments.createMap(), 0, true))
+            }
+        }
+    }
+
+    private fun stopTimerTask(context: ReactContext?) {
+        if (context == null) return
+        UiThreadUtil.runOnUiThread {
+            val tasks = HeadlessJsTaskContext.getInstance(context)
+            timerTaskId?.let { if (tasks.isTaskRunning(it)) tasks.finishTask(it) }
+            timerTaskId = null
+        }
     }
 
     override fun definition() = ModuleDefinition {
@@ -32,6 +61,35 @@ class ExpoTwoWayAudioModule : Module() {
                 promise.resolve(false)
             }
         }
+
+         Function("startVoiceCall") {
+             VoiceCallService.onAction = { action ->
+                 val name = if (action == VoiceCallService.ACTION_HANG_UP) "hangUp" else "toggleMute"
+                 sendEvent(ON_VOICE_CALL_ACTION_EVENT, bundleOf("data" to name))
+             }
+             appContext.reactContext?.let {
+                 VoiceCallService.start(it)
+                 keepTimersRunning(it as? ReactContext)
+             }
+             null
+         }
+
+         Function("stopVoiceCall") {
+             appContext.reactContext?.let {
+                 stopTimerTask(it as? ReactContext)
+                 VoiceCallService.stop(it)
+             }
+             null
+         }
+
+         Function("confirmVoiceCall") {
+             appContext.reactContext?.let { VoiceCallService.confirm(it) }
+             null
+         }
+
+         Function("setVoiceCallMuted") { muted: Boolean ->
+             VoiceCallService.setMuted(muted)
+         }
 
          Function("releaseAudioSession") {
              audioEngine?.releaseAudioSession()
@@ -123,7 +181,8 @@ class ExpoTwoWayAudioModule : Module() {
             ON_INPUT_VOLUME_LEVEL_EVENT,
             ON_OUTPUT_VOLUME_LEVEL_EVENT,
             ON_RECORDING_CHANGE_EVENT,
-            ON_AUDIO_INTERRUPTION_EVENT
+            ON_AUDIO_INTERRUPTION_EVENT,
+            ON_VOICE_CALL_ACTION_EVENT
         )
     }
 
