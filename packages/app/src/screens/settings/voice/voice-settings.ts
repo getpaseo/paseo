@@ -1,3 +1,4 @@
+import { classifyOpenAiBaseUrl } from "@getpaseo/protocol/speech/openai-endpoint";
 import type {
   LocalSpeechModel,
   SpeechSettings,
@@ -34,6 +35,7 @@ export type SpeechSite =
       provider: "openai";
       hasApiKey: boolean;
       baseUrl?: string;
+      hasCustomBaseUrl?: boolean;
       model?: string;
       language?: string;
       voice?: string;
@@ -62,6 +64,8 @@ function toSpeechSite(settings: SpeechSiteSettings): SpeechSite {
       provider: "openai",
       hasApiKey: settings.hasApiKey === true,
       baseUrl: text(settings.baseUrl),
+      hasCustomBaseUrl:
+        typeof settings.hasCustomBaseUrl === "boolean" ? settings.hasCustomBaseUrl : undefined,
       model: text(settings.model),
       language: text(settings.language),
       voice: text(settings.voice),
@@ -155,22 +159,8 @@ export type SpeechSiteSummary =
 
 export type TtsBaseUrlError = "required" | "discontinued" | "invalid";
 
-export function classifyOpenAiBaseUrl(
-  url: string | undefined,
-): "official_openai" | "custom_compatible" {
-  const trimmed = url?.trim();
-  if (!trimmed) return "official_openai";
-  try {
-    return new URL(trimmed).hostname.toLowerCase() === "api.openai.com"
-      ? "official_openai"
-      : "custom_compatible";
-  } catch {
-    return "custom_compatible";
-  }
-}
-
 export function hasCustomTtsBaseUrl(
-  site: { baseUrl?: string },
+  site: { baseUrl?: string; hasCustomBaseUrl?: boolean },
   envOverrides: Record<string, string>,
   siteId: SpeechSiteId,
 ): boolean {
@@ -178,27 +168,26 @@ export function hasCustomTtsBaseUrl(
   if (siteBaseUrl) {
     return classifyOpenAiBaseUrl(siteBaseUrl) === "custom_compatible";
   }
+  if (site.hasCustomBaseUrl !== undefined) {
+    return site.hasCustomBaseUrl;
+  }
+  // COMPAT(has-custom-tts-base-url): added for daemons that do not report hasCustomBaseUrl yet.
   return Boolean(envOverrides[speechSiteFieldPath(siteId, "baseUrl")]);
 }
 
 export function validateOpenAiTtsBaseUrl(
   baseUrl: string,
-  hasEnvBaseUrl: boolean,
+  hasCustomEnvBaseUrl: boolean,
 ): TtsBaseUrlError | null {
   const trimmed = baseUrl.trim();
   if (!trimmed) {
-    return hasEnvBaseUrl ? null : "required";
+    return hasCustomEnvBaseUrl ? null : "required";
   }
-  let parsed: URL;
-  try {
-    parsed = new URL(trimmed);
-  } catch {
+  const kind = classifyOpenAiBaseUrl(trimmed);
+  if (kind === "invalid") {
     return "invalid";
   }
-  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
-    return "invalid";
-  }
-  if (parsed.hostname.toLowerCase() === "api.openai.com") {
+  if (kind === "official_openai") {
     return "discontinued";
   }
   return null;

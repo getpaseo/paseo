@@ -95,7 +95,13 @@ describe("voice settings", () => {
 
   it("flags legacy official OpenAI TTS as discontinued and accepts keyless custom or env base URLs", () => {
     const summarizeTts = (
-      site: { provider: "openai"; hasApiKey: boolean; baseUrl?: string; model?: string },
+      site: {
+        provider: "openai";
+        hasApiKey: boolean;
+        baseUrl?: string;
+        hasCustomBaseUrl?: boolean;
+        model?: string;
+      },
       envOverrides: Record<string, string> = {},
     ) =>
       summarizeSpeechSite({
@@ -124,11 +130,32 @@ describe("voice settings", () => {
       discontinuedTts: true,
     });
     expect(
+      summarizeTts({
+        provider: "openai",
+        hasApiKey: false,
+        baseUrl: "not-a-url",
+      }),
+    ).toEqual({
+      kind: "openai",
+      model: "tts-1",
+      missingKey: false,
+      discontinuedTts: true,
+    });
+    expect(
       summarizeTts(
-        { provider: "openai", hasApiKey: false },
-        {
-          "features.voiceMode.tts.baseUrl": "OPENAI_TTS_BASE_URL",
-        },
+        { provider: "openai", hasApiKey: false, hasCustomBaseUrl: false },
+        { "features.voiceMode.tts.baseUrl": "OPENAI_TTS_BASE_URL" },
+      ),
+    ).toEqual({
+      kind: "openai",
+      model: "tts-1",
+      missingKey: false,
+      discontinuedTts: true,
+    });
+    expect(
+      summarizeTts(
+        { provider: "openai", hasApiKey: false, hasCustomBaseUrl: true },
+        { "features.voiceMode.tts.baseUrl": "OPENAI_TTS_BASE_URL" },
       ),
     ).toEqual({
       kind: "openai",

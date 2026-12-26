@@ -1,8 +1,8 @@
+import { classifyOpenAiBaseUrl } from "@getpaseo/protocol/speech/openai-endpoint";
 import type { SpeechSettingsPatch } from "@getpaseo/protocol/speech/rpc-schemas";
 import {
   SPEECH_SITE_KIND,
   buildSpeechSitePatch,
-  classifyOpenAiBaseUrl,
   hasCustomTtsBaseUrl,
   resolveOpenAiModel,
   resolveOpenAiVoice,
@@ -141,13 +141,22 @@ export function openSpeechProviderForm(
     const fields = next.provider === site.provider ? savedFields : switchedFields;
     const isOpenAiTts = kind === "tts" && next.provider === "openai";
     const activeEnvOverrides = next.provider === site.provider ? envOverrides : {};
+    const savedHasCustomBaseUrl =
+      next.provider === site.provider && site.provider === "openai"
+        ? site.hasCustomBaseUrl
+        : undefined;
+    const hasCustomEnvBaseUrl = Boolean(fields.baseUrl.envVar) && (savedHasCustomBaseUrl ?? true);
     const baseUrlError = isOpenAiTts
-      ? validateOpenAiTtsBaseUrl(next.baseUrl, Boolean(fields.baseUrl.envVar))
+      ? validateOpenAiTtsBaseUrl(next.baseUrl, hasCustomEnvBaseUrl)
       : null;
     const isDiscontinuedTts =
       isOpenAiTts &&
       site.provider === "openai" &&
-      !hasCustomTtsBaseUrl({ baseUrl: next.baseUrl }, activeEnvOverrides, siteId);
+      !hasCustomTtsBaseUrl(
+        { baseUrl: next.baseUrl, hasCustomBaseUrl: hasCustomEnvBaseUrl },
+        activeEnvOverrides,
+        siteId,
+      );
     const showBaseUrlError =
       baseUrlError !== null &&
       (baseUrlTouched || (savedExplicitOfficialTts && baseUrlError === "discontinued"));

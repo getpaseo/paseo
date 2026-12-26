@@ -1,3 +1,4 @@
+import { classifyOpenAiBaseUrl as classifySharedOpenAiBaseUrl } from "@getpaseo/protocol/speech/openai-endpoint";
 import { OpenAI } from "openai";
 import { z } from "zod";
 
@@ -51,23 +52,11 @@ function firstEnvValue(
   return undefined;
 }
 
-function parseHostnameLowercase(url: string): string | undefined {
-  try {
-    return new URL(url).hostname.toLowerCase();
-  } catch {
-    return undefined;
-  }
-}
-
 export function classifyOpenAiBaseUrl(url: string | undefined): OpenAiEndpointKind {
-  const trimmed = firstNonEmptyString(url);
-  if (trimmed === undefined) {
-    return "official_openai";
-  }
-  if (parseHostnameLowercase(trimmed) === "api.openai.com") {
-    return "official_openai";
-  }
-  return "custom_compatible";
+  // Invalid URLs must stay isolated from host OpenAI credentials like custom endpoints.
+  return classifySharedOpenAiBaseUrl(url) === "official_openai"
+    ? "official_openai"
+    : "custom_compatible";
 }
 
 export function isGptTranscribeModel(model: string): boolean {
@@ -130,7 +119,7 @@ export function isOpenAiTtsEndpointUsable(
   if (!site) {
     return false;
   }
-  return resolveOpenAiClientTarget(site).endpointKind === "custom_compatible";
+  return classifySharedOpenAiBaseUrl(site.baseUrl) === "custom_compatible";
 }
 
 export function createOpenAiClient(target: OpenAiClientTarget): OpenAI {

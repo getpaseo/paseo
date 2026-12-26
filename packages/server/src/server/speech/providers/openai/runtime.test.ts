@@ -413,7 +413,7 @@ describe("OpenAI speech wire protocol and header isolation", () => {
         },
       },
     });
-    const { envOverrides } = readSpeechSettings(persisted, {
+    const { envOverrides, features } = readSpeechSettings(persisted, {
       OPENAI_STT_BASE_URL: "http://127.0.0.1:8000/v1",
       OPENAI_STT_API_KEY: "stt-key",
       OPENAI_TTS_API_KEY: "tts-key",
@@ -423,6 +423,37 @@ describe("OpenAI speech wire protocol and header isolation", () => {
     expect(envOverrides["features.dictation.stt.apiKey"]).toBe("OPENAI_STT_API_KEY");
     expect(envOverrides["features.voiceMode.stt.apiKey"]).toBe("OPENAI_STT_API_KEY");
     expect(envOverrides["features.voiceMode.tts.apiKey"]).toBe("OPENAI_TTS_API_KEY");
+    expect(features.voiceMode.tts).toMatchObject({ provider: "openai", hasCustomBaseUrl: false });
+  });
+
+  test("readSpeechSettings reports hasCustomBaseUrl from resolved env TTS URL without exposing it", () => {
+    const persisted = PersistedConfigSchema.parse({
+      features: {
+        voiceMode: {
+          tts: { provider: "openai" },
+        },
+      },
+    });
+
+    const officialEnv = readSpeechSettings(persisted, {
+      OPENAI_TTS_BASE_URL: "https://api.openai.com/v1",
+    });
+    expect(officialEnv.envOverrides["features.voiceMode.tts.baseUrl"]).toBe("OPENAI_TTS_BASE_URL");
+    expect(officialEnv.features.voiceMode.tts).toMatchObject({
+      provider: "openai",
+      hasCustomBaseUrl: false,
+    });
+    expect(officialEnv.features.voiceMode.tts).not.toHaveProperty("baseUrl");
+
+    const customEnv = readSpeechSettings(persisted, {
+      OPENAI_BASE_URL: "http://127.0.0.1:8880/v1",
+    });
+    expect(customEnv.envOverrides["features.voiceMode.tts.baseUrl"]).toBe("OPENAI_BASE_URL");
+    expect(customEnv.features.voiceMode.tts).toMatchObject({
+      provider: "openai",
+      hasCustomBaseUrl: true,
+    });
+    expect(customEnv.features.voiceMode.tts).not.toHaveProperty("baseUrl");
   });
 
   test("keyed custom baseUrl preserves gpt-4o-transcribe protocol and omits org/project headers", async () => {
