@@ -13,6 +13,7 @@ class ExpoTwoWayAudioModule : Module() {
         private const val ON_INPUT_VOLUME_LEVEL_EVENT = "onInputVolumeLevelData"
         private const val ON_OUTPUT_VOLUME_LEVEL_EVENT = "onOutputVolumeLevelData"
         private const val ON_RECORDING_CHANGE_EVENT = "onRecordingChange"
+        private const val ON_RECORDING_DRAIN_COMPLETE_EVENT = "onRecordingDrainComplete"
         private const val ON_AUDIO_INTERRUPTION_EVENT = "onAudioInterruption"
         var audioEngine: AudioEngine? = null
     }
@@ -54,6 +55,22 @@ class ExpoTwoWayAudioModule : Module() {
                  sendEvent(ON_RECORDING_CHANGE_EVENT, mapOf("data" to isRecording))
                  isRecording
              } ?: false
+         }
+
+         AsyncFunction("stopRecording") { requestId: Int, promise: Promise ->
+             val engine = audioEngine
+             if (engine == null) {
+                 promise.resolve(false)
+                 return@AsyncFunction
+             }
+             val startedDrain = engine.stopRecordingAsync {
+                 sendEvent(ON_RECORDING_CHANGE_EVENT, bundleOf("data" to false))
+                 sendEvent(ON_RECORDING_DRAIN_COMPLETE_EVENT, bundleOf("requestId" to requestId))
+                 promise.resolve(true)
+             }
+             if (!startedDrain) {
+                 promise.resolve(false)
+             }
          }
 
          Function("tearDown") {
@@ -123,6 +140,7 @@ class ExpoTwoWayAudioModule : Module() {
             ON_INPUT_VOLUME_LEVEL_EVENT,
             ON_OUTPUT_VOLUME_LEVEL_EVENT,
             ON_RECORDING_CHANGE_EVENT,
+            ON_RECORDING_DRAIN_COMPLETE_EVENT,
             ON_AUDIO_INTERRUPTION_EVENT
         )
     }

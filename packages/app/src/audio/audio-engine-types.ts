@@ -11,12 +11,17 @@ export interface AudioPlaybackSource {
   type: string;
 }
 
+export interface AudioCaptureStopOptions {
+  /** Drop any in-flight native capture frames instead of draining them before stop resolves. */
+  discard?: boolean;
+}
+
 export interface AudioEngine {
   initialize(): Promise<void>;
   destroy(): Promise<void>;
 
   startCapture(): Promise<void>;
-  stopCapture(): Promise<void>;
+  stopCapture(options?: AudioCaptureStopOptions): Promise<void>;
   toggleMute(): boolean;
   isMuted(): boolean;
 

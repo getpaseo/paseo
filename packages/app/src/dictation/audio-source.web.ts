@@ -3,7 +3,11 @@ import { resampleToPcm16 } from "@/audio/pcm";
 import { isElectronRuntime } from "@/desktop/host";
 import { AttemptCancelledError } from "@/utils/attempt-guard";
 import { parsePcm16Wav } from "@/utils/pcm16-wav";
-import { type CaptureAttempt, CaptureLifecycle } from "./audio-source-lifecycle";
+import {
+  type CaptureAttempt,
+  CaptureLifecycle,
+  type CaptureStopHandle,
+} from "./audio-source-lifecycle";
 import type {
   DictationAudioSourceConfig,
   DictationAudioSourceController,
@@ -32,6 +36,7 @@ interface ActiveWebCapture {
   detachEndedListeners: () => void;
   pending: Int16Array;
   recorder: RecorderSession | null;
+  drainStopHandle: CaptureStopHandle | null;
 }
 
 const int16ToUint8 = (pcm: Int16Array) =>
@@ -187,7 +192,14 @@ async function disposeCapture(
   },
 ): Promise<void> {
   capture.detachEndedListeners();
-  disconnectAudioNodes(capture.processor, capture.source, capture.gain);
+  if (drain) {
+    // Keep `processor.onaudioprocess` attached while disconnecting the microphone source,
+    // stopping tracks, and closing the AudioContext so already-queued ScriptProcessorNode
+    // callbacks drain cleanly before teardown.
+    if (capture.source) ignoreErrors(() => capture.source!.disconnect());
+  } else {
+    disconnectAudioNodes(capture.processor, capture.source, capture.gain);
+  }
   stopStreamTracks(capture.stream);
   if (capture.recorder) {
     const { recorder, stoppedPromise } = capture.recorder;
@@ -207,6 +219,9 @@ async function disposeCapture(
     }
   }
   await closeAudioContext(capture.context);
+  if (drain) {
+    disconnectAudioNodes(capture.processor, null, capture.gain);
+  }
 }
 
 export function createDictationAudioSource(
@@ -253,6 +268,9 @@ export function createDictationAudioSource(
 
     try {
       if (!snapshot) return;
+      if (!discard) {
+        snapshot.drainStopHandle = stopHandle;
+      }
       await disposeCapture(
         snapshot,
         discard
@@ -328,6 +346,7 @@ export function createDictationAudioSource(
         detachEndedListeners: () => {},
         pending: new Int16Array(0),
         recorder,
+        drainStopHandle: null,
       };
       activeCapture = session;
       lifecycle.commitStart(attempt);
@@ -351,14 +370,19 @@ export function createDictationAudioSource(
 
       const session = commitSession({ source, processor, gain }, null);
       processor.onaudioprocess = (event) => {
-        if (!lifecycle.isActive(attempt) || activeCapture !== session) return;
+        const isActiveSession = lifecycle.isActive(attempt) && activeCapture === session;
+        const isDrainingSession =
+          !isActiveSession && (session.drainStopHandle?.canDrain() ?? false);
+        if (!isActiveSession && !isDrainingSession) return;
         const input = event.inputBuffer.getChannelData(0);
-        let sumSquares = 0;
-        for (let i = 0; i < input.length; i += 1) sumSquares += input[i] * input[i];
-        lifecycle.reportVolume(
-          Math.min(1, Math.max(0, Math.sqrt(sumSquares / Math.max(1, input.length)) * 2)),
-          attempt,
-        );
+        if (isActiveSession) {
+          let sumSquares = 0;
+          for (let i = 0; i < input.length; i += 1) sumSquares += input[i] * input[i];
+          lifecycle.reportVolume(
+            Math.min(1, Math.max(0, Math.sqrt(sumSquares / Math.max(1, input.length)) * 2)),
+            attempt,
+          );
+        }
 
         session.pending = concatInt16(
           session.pending,
