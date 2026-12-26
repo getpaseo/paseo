@@ -807,9 +807,17 @@ describe("timeline write byte bounds", () => {
       ]);
       const rows = await timeline.readRows(scope);
       expect(rows).toHaveLength(1);
-      expect(Buffer.byteLength(JSON.stringify(rows[0]!.item), "utf8")).toBeLessThanOrEqual(
-        64 * 1024,
-      );
+      const item = rows[0]!.item;
+      expect(Buffer.byteLength(JSON.stringify(item), "utf8")).toBeLessThanOrEqual(64 * 1024);
+      expect(item.type).toBe("tool_call");
+      if (item.type === "tool_call") {
+        expect(
+          typeof item.metadata?.first === "string" && item.metadata.first.startsWith("a"),
+        ).toBe(true);
+        expect(
+          typeof item.metadata?.second === "string" && item.metadata.second.startsWith("b"),
+        ).toBe(true);
+      }
       await timeline.close();
     }
 
@@ -875,19 +883,40 @@ describe("timeline write byte bounds", () => {
 
   it("tracks streamed byte counts incrementally without re-summing timeline_text per chunk", async () => {
     const raw = openTestTimelineDatabase();
-    const database = new CountingDatabase(raw);
-    const sqlite = new SqliteTimelineBackend(database);
+    let sumQueries = 0;
+    const instrumented: DaemonDatabase = {
+      write: (fn) =>
+        raw.write((sql) =>
+          fn({
+            ...sql,
+            get: (query, ...params) => {
+              if (query.includes("SUM(octet_length(text_json)")) sumQueries += 1;
+              return sql.get(query, ...params);
+            },
+          }),
+        ),
+      read: (fn) => raw.read(fn),
+      close: () => raw.close(),
+    };
+    const sqlite = new SqliteTimelineBackend(instrumented);
     const timeline = new AgentTimeline(sqlite);
     await timeline.create(scope, { epoch: "e" });
-    database.rowsRead = 0;
 
     for (let i = 0; i < 1_000; i += 1) {
       await timeline.append(scope, [entry({ type: "assistant_message", text: "x".repeat(16) })]);
     }
-    // `append` only looks up the scope record and last source range / active text row per chunk;
-    // it never scans earlier `timeline_text` rows.
-    expect(database.rowsRead).toBeLessThan(5_000);
+    expect(sumQueries).toBe(0);
     await timeline.close();
+
+    // A reopened backend recovers the byte count once from SQLite and caches it thereafter.
+    const reopened = new AgentTimeline(new SqliteTimelineBackend(instrumented));
+    await reopened.append(scope, [entry({ type: "assistant_message", text: "y".repeat(16) })]);
+    expect(sumQueries).toBe(1);
+    for (let i = 0; i < 10; i += 1) {
+      await reopened.append(scope, [entry({ type: "assistant_message", text: "z".repeat(16) })]);
+    }
+    expect(sumQueries).toBe(1);
+    await reopened.close();
     raw.close();
   });
 

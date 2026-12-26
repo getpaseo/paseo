@@ -388,6 +388,37 @@ export function streamedTextContentBudget(
   return Math.max(0, ITEM_BUDGET - envelopeBytes);
 }
 
+export const STREAMED_TEXT_TRUNCATED = -1;
+
+/** Returns a streamed text item's text, or empty string for non-text items. */
+export function extractStreamedText(item: AgentTimelineItem): string {
+  return item.type === "assistant_message" || item.type === "reasoning" ? item.text : "";
+}
+
+/** Advances a streamed text row's retained byte state for one incoming chunk. */
+export function appendStreamedTextState(input: {
+  item: Extract<AgentTimelineItem, { type: "assistant_message" | "reasoning" }>;
+  chunk: string;
+  previousBytes: number;
+}): { text: string; marker: string; truncated: boolean; nextBytes: number } {
+  if (input.previousBytes === STREAMED_TEXT_TRUNCATED) {
+    return { text: "", marker: "", truncated: true, nextBytes: STREAMED_TEXT_TRUNCATED };
+  }
+  const result = sliceStreamedTextChunk({
+    chunk: input.chunk,
+    usedContentBytes: input.previousBytes,
+    budgetContentBytes: streamedTextContentBudget(input.item),
+  });
+  return {
+    text: result.text,
+    marker: result.marker,
+    truncated: result.truncated,
+    nextBytes: result.truncated
+      ? STREAMED_TEXT_TRUNCATED
+      : input.previousBytes + result.contentBytes,
+  };
+}
+
 /** Fits an incoming streamed text chunk into the remaining JSON byte budget of a projected
  * `assistant_message` or `reasoning` row. Reserves space for the truncation marker so an overflow
  * on any chunk always emits a visible marker without rewriting earlier chunks. */

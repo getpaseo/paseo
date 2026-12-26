@@ -14,10 +14,11 @@ import { timelineItemIdentity } from "@getpaseo/protocol/timeline-identity";
 
 import type { AgentTimelineRow } from "./agent-timeline-store-types.js";
 import {
+  STREAMED_TEXT_TRUNCATED,
+  appendStreamedTextState,
+  extractStreamedText,
   jsonStringContentBytes,
   limitAgentTimelineItemContent,
-  sliceStreamedTextChunk,
-  streamedTextContentBudget,
 } from "./agent-timeline-content.js";
 import { continuesAssistantMessage, lastAssistantMessageText } from "./assistant-message.js";
 
@@ -316,10 +317,6 @@ function assistantContinuationIndex(
   return coveredThrough + 1 === entry.seqStart ? index : null;
 }
 
-function textOfItem(item: AgentTimelineItem): string {
-  return item.type === "assistant_message" || item.type === "reasoning" ? item.text : "";
-}
-
 function isAssistantStreamInterruption(item: AgentTimelineItem): boolean {
   return item.type === "notification" || item.type === "plugin";
 }
@@ -458,10 +455,9 @@ export class TimelineProjection {
   private readonly retirements: TimelineRetirement[] = [];
   private readonly retiredIdentities = new Set<string>();
   private readonly retiredTurnIds = new Set<string>();
-  // Tracks retained JSON content bytes per chunk (matching SQLite) so streaming is O(1) per chunk
-  // and split surrogate pairs truncate identically on both backends.
+  // Tracks retained JSON content bytes per chunk (matching SQLite; STREAMED_TEXT_TRUNCATED when
+  // truncated) so streaming is O(1) per chunk and split surrogate pairs truncate identically.
   private readonly textContentBytes = new Map<number, number>();
-  private readonly truncatedTextSeqStarts = new Set<number>();
   private activeSegmentStartSeq = 0;
 
   constructor(rows: readonly AgentTimelineRow[] = []) {
@@ -507,7 +503,11 @@ export class TimelineProjection {
       return index;
     }
     if (fold.kind === "adjacent" && last) {
-      this.rows[this.rows.length - 1] = this.boundMergedText(last, fold.row, textOfItem(row.item));
+      this.rows[this.rows.length - 1] = this.boundMergedText(
+        last,
+        fold.row,
+        extractStreamedText(row.item),
+      );
       this.extendSpan(this.rows.length - 1);
       return this.rows.length - 1;
     }
@@ -524,7 +524,7 @@ export class TimelineProjection {
       this.rows[continued] = this.boundMergedText(
         previous,
         { ...mergedText, seq: mergedText.seqEnd },
-        textOfItem(entry.item),
+        extractStreamedText(entry.item),
       );
       this.extendSpan(continued);
       return continued;
@@ -548,17 +548,16 @@ export class TimelineProjection {
     if (entry.item.type !== "assistant_message" && entry.item.type !== "reasoning") {
       return entry;
     }
-    const result = sliceStreamedTextChunk({
+    const state = appendStreamedTextState({
+      item: entry.item,
       chunk: entry.item.text,
-      usedContentBytes: 0,
-      budgetContentBytes: streamedTextContentBudget(entry.item),
+      previousBytes: 0,
     });
-    this.textContentBytes.set(entry.seqStart, result.contentBytes);
-    if (!result.truncated) return entry;
-    this.truncatedTextSeqStarts.add(entry.seqStart);
+    this.textContentBytes.set(entry.seqStart, state.nextBytes);
+    if (!state.truncated) return entry;
     return {
       ...entry,
-      item: { ...entry.item, text: `${result.text}${result.marker}` },
+      item: { ...entry.item, text: `${state.text}${state.marker}` },
     };
   }
 
@@ -573,25 +572,22 @@ export class TimelineProjection {
     ) {
       return merged;
     }
-    if (this.truncatedTextSeqStarts.has(previous.seqStart)) {
-      return { ...merged, item: { ...previous.item } };
-    }
-    const usedContentBytes =
+    const previousBytes =
       this.textContentBytes.get(previous.seqStart) ?? jsonStringContentBytes(previous.item.text);
-    const result = sliceStreamedTextChunk({
+    const state = appendStreamedTextState({
+      item: merged.item,
       chunk: incomingText,
-      usedContentBytes,
-      budgetContentBytes: streamedTextContentBudget(merged.item),
+      previousBytes,
     });
-    this.textContentBytes.set(previous.seqStart, usedContentBytes + result.contentBytes);
-    if (result.truncated) {
-      this.truncatedTextSeqStarts.add(previous.seqStart);
+    this.textContentBytes.set(previous.seqStart, state.nextBytes);
+    if (previousBytes === STREAMED_TEXT_TRUNCATED) {
+      return { ...merged, item: { ...previous.item } };
     }
     return {
       ...merged,
       item: {
         ...merged.item,
-        text: `${previous.item.text}${result.text}${result.marker}`,
+        text: `${previous.item.text}${state.text}${state.marker}`,
       },
     };
   }
@@ -666,7 +662,6 @@ export class TimelineProjection {
     );
     for (const row of retired) {
       this.textContentBytes.delete(row.seqStart);
-      this.truncatedTextSeqStarts.delete(row.seqStart);
       if (row.item.type === "tool_call") {
         const identity = timelineItemIdentity(row.item);
         if (identity !== null) this.retiredIdentities.add(identity);

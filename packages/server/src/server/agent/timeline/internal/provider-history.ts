@@ -1,3 +1,7 @@
+import {
+  limitAgentTimelineItemContent,
+  limitAgentTimelineText,
+} from "../../agent-timeline-content.js";
 import type { ProjectedTimelineRow } from "../../timeline-projection.js";
 import type { TimelineEntry, TimelinePrompt } from "./backend.js";
 
@@ -29,9 +33,8 @@ interface ProviderPrompt extends Prompt {
 export function planProviderHistory(input: {
   rows: readonly ProjectedTimelineRow[];
   prompts: readonly TimelinePrompt[];
+  /** Original (unbounded) provider entries with `providerMessageId` resolved. */
   provider: readonly TimelineEntry[];
-  /** Provider prompt text bounded identically to `row.providerPromptText`, keyed by `provider` index. */
-  providerPromptTexts?: ReadonlyMap<number, string>;
   activeSegmentStartSeq?: number;
 }): ProviderHistoryPlan {
   const segmentStart = input.activeSegmentStartSeq ?? 0;
@@ -42,7 +45,7 @@ export function planProviderHistory(input: {
       ? input.prompts.filter((prompt) => prompt.seqStart > segmentStart)
       : input.prompts;
   const owned = ownedPrompts(segmentRows, segmentPrompts);
-  const provider = providerPrompts(input.provider, input.providerPromptTexts);
+  const provider = providerPrompts(input.provider);
   if ([...owned.prompts, ...provider].some((prompt) => prompt.id === undefined)) {
     return { kind: "diverged", reason: "A prompt has no provider id" };
   }
@@ -95,18 +98,19 @@ function ownedPrompts(
   return { prompts: acknowledged, trailingUndeliveredPrompt };
 }
 
-function providerPrompts(
-  entries: readonly TimelineEntry[],
-  providerPromptTexts?: ReadonlyMap<number, string>,
-): ProviderPrompt[] {
+function providerPrompts(entries: readonly TimelineEntry[]): ProviderPrompt[] {
   const prompts: ProviderPrompt[] = [];
   entries.forEach((entry, start) => {
     const { item } = entry;
     if (item.type !== "user_message") return;
+    // Derive both the item-bounded display text and standalone-bounded comparison text from the
+    // same entry so callers cannot pass misaligned arrays.
+    const boundedItem = limitAgentTimelineItemContent(item);
+    const boundedText = boundedItem.type === "user_message" ? boundedItem.text : item.text;
     const prompt: ProviderPrompt = {
       id: entry.providerMessageId ?? item.messageId,
-      text: item.text,
-      comparisonText: providerPromptTexts?.get(start) ?? item.text,
+      text: boundedText,
+      comparisonText: limitAgentTimelineText(entry.providerPromptText ?? item.text),
       start,
       clientMessageId: item.clientMessageId,
     };

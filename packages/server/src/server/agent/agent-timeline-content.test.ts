@@ -266,6 +266,7 @@ describe("agent timeline content", () => {
       throw new Error("shape");
     }
     expect(serializedBytes(hugeKeyItem)).toBeLessThanOrEqual(64 * 1024);
+    expect(hugeKeyItem.detail.output).toEqual({ ok: true });
     expect(AgentTimelineItemPayloadSchema.safeParse(hugeKeyItem).success).toBe(true);
 
     const denseMap: Record<string, string> = {};
