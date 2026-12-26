@@ -7,7 +7,7 @@ import {
   type SessionMessageInfo,
 } from "@opencode/client";
 
-import type { AgentStreamEvent } from "../../../agent-sdk-types.js";
+import type { AgentStreamEvent, HeldProviderSubagent } from "../../../agent-sdk-types.js";
 
 import type { ProviderSubagentInputEvent } from "../../../provider-subagents/store.js";
 
@@ -19,10 +19,17 @@ import type { V2Api } from "./api.js";
 
 const DEFAULT_DELTA_DEBOUNCE_MS = 50;
 const MAX_CHILD_TAIL_IDS = 32;
+// Messages per page when continuing a held child. A settled child usually overlaps on the first.
+const HELD_CHILD_PAGE_LIMIT = 4;
 
 interface ChildrenOptions {
   client(): V2Api;
   id: string;
+  /**
+   * Children whose history Paseo already holds. Each one's first sync continues from what Paseo
+   * recorded: Paseo appends what is emitted, so replaying a held child would duplicate it.
+   */
+  held?: readonly HeldProviderSubagent[];
   emit(event: AgentStreamEvent): void;
   reconcilePermissions(id: string): Promise<void>;
   hasPendingPermissions?: (id: string) => boolean;
@@ -121,6 +128,7 @@ function isDebouncedChildEvent(type: OpenCodeEvent["type"]): boolean {
 
 export class SessionChildren {
   private readonly children = new Map<string, Child>();
+  private readonly held: Map<string, HeldProviderSubagent>;
   private readonly pendingChildren = new Set<string>();
   private flushTimer: ReturnType<typeof setTimeout> | null = null;
   private flushDelay: number | null = null;
@@ -128,7 +136,9 @@ export class SessionChildren {
   private draining: Promise<void> | null = null;
   private activityEpoch = 0;
   private closed = false;
-  constructor(private readonly options: ChildrenOptions) {}
+  constructor(private readonly options: ChildrenOptions) {
+    this.held = new Map((options.held ?? []).map((child) => [child.id, child]));
+  }
   close() {
     this.closed = true;
     this.clearFlushTimer();
@@ -422,13 +432,37 @@ export class SessionChildren {
     }
     return child;
   }
+  /**
+   * On a held child's first sync, continues after the last message Paseo recorded: the sync reads
+   * back only to that message, and the cut keeps it and everything before it from being emitted.
+   * Returns true when the child was seeded this way.
+   */
+  private continueHeldChild(id: string, child: Child): boolean {
+    const held = this.held.get(id);
+    if (!held) return false;
+    this.held.delete(id);
+    if (child.lastUpdated !== null || child.tailIds.length > 0) return false;
+    child.tailIds = [held.lastMessageId];
+    child.lastSettledId = held.lastMessageId;
+    child.timelineCutId = held.lastMessageId;
+    return true;
+  }
   private async syncChildTimeline(
     child: Child,
     info: SessionInfo,
     status: ChildStatus,
     snapshotEpoch: number,
   ): Promise<void> {
-    const fetched = await syncTailMessagesByIds(this.options.client(), info.id, child.tailIds);
+    // Messages can carry whole images, so a held child reads its newest few at a time.
+    const options = this.continueHeldChild(info.id, child)
+      ? { limit: HELD_CHILD_PAGE_LIMIT }
+      : undefined;
+    const fetched = await syncTailMessagesByIds(
+      this.options.client(),
+      info.id,
+      child.tailIds,
+      options,
+    );
     if (this.closed || this.children.get(info.id) !== child) return;
 
     child.timeline ??= new V2Timeline();
