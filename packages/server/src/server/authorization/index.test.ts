@@ -150,6 +150,16 @@ describe("SessionAuthorization", () => {
     expect(authorization.allowsOutbound(outboundMessage("agent_update"))).toBe(false);
   });
 
+  test("import and resume replies reach a session that may write without reading the daemon", () => {
+    const resumed = {
+      type: "status",
+      payload: { status: "agent_resumed", requestId: "import" },
+    } as SessionOutboundMessage;
+
+    expect(new SessionAuthorization(["workspace.write"]).allowsOutbound(resumed)).toBe(true);
+    expect(new SessionAuthorization(["workspace.read"]).allowsOutbound(resumed)).toBe(false);
+  });
+
   test("correlated authorization errors can always be emitted", () => {
     const authorization = new SessionAuthorization([]);
 

@@ -4,6 +4,11 @@ import path from "node:path";
 import { WebSocket } from "ws";
 import { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { createTempDir } from "../../../test-utils/temp-dir.js";
+import type { AgentClient } from "../../agent/agent-sdk-types.js";
+import {
+  createTestAgentClient,
+  type TestAgentClientOptions,
+} from "../../test-utils/fake-agent-client.js";
 
 let nextClientSeq = 1;
 
@@ -61,4 +66,37 @@ export function makeOwnerIpcClient(
         createConnection: () => connect(ownerEndpoint),
       })) as unknown as ConstructorParameters<typeof DaemonClient>[0]["webSocketFactory"],
   });
+}
+
+/**
+ * A fake provider with native sessions to import: one listed per directory, with handle IDs
+ * `listed-0`, `listed-1` and so on. It imports whatever handle it is given.
+ */
+export function createImportableAgentClient(
+  provider: string,
+  directories: readonly string[],
+  options: TestAgentClientOptions = {},
+): AgentClient {
+  const client = createTestAgentClient(provider, {
+    ...options,
+    capabilities: { supportsSessionListing: true },
+  });
+  const importable: Pick<AgentClient, "listImportableSessions" | "importSession"> = {
+    listImportableSessions: async () =>
+      directories.map((cwd, index) => ({
+        providerHandleId: `listed-${index}`,
+        cwd,
+        title: null,
+        firstPromptPreview: `Session ${index}`,
+        lastPromptPreview: null,
+        lastActivityAt: new Date("2026-01-01T00:00:00.000Z"),
+      })),
+    importSession: async (input, context) => ({
+      session: await client.createSession(context.config),
+      config: context.storedConfig,
+      persistence: { provider, sessionId: input.providerHandleId },
+      timeline: [],
+    }),
+  };
+  return Object.assign(client, importable);
 }

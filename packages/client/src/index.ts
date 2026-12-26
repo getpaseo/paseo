@@ -49,6 +49,36 @@ export type {
   PaseoAgentAttentionSubscription,
 } from "./agent-attention/index.js";
 import { parseProviderModel } from "./provider-model/index.js";
+import {
+  importProviderSession,
+  listRecentProviderSessions,
+  type PaseoAgentImportOptions,
+  type PaseoRecentProviderSessionsOptions,
+  type PaseoRecentProviderSessionsResult,
+} from "./agent-import/index.js";
+export type {
+  PaseoAgentImportOptions,
+  PaseoRecentProviderSession,
+  PaseoRecentProviderSessionsOptions,
+  PaseoRecentProviderSessionsResult,
+} from "./agent-import/index.js";
+import { createProjectActions, type PaseoProjectActions } from "./projects/index.js";
+export type {
+  PaseoProject,
+  PaseoProjectActions,
+  PaseoProjectListOptions,
+  PaseoProjectListResult,
+  PaseoProjectRemoveResult,
+  PaseoProjectUpdate,
+  PaseoProjectUpdateHandler,
+  ProjectRemoveBlockedWorkspace,
+} from "./projects/index.js";
+import { createUsageActions, type PaseoUsageActions } from "./usage/index.js";
+export type {
+  PaseoUsageActions,
+  PaseoUsageListOptions,
+  PaseoUsageReportEntry,
+} from "./usage/index.js";
 import { createScheduleActions, type PaseoScheduleActions } from "./schedules/index.js";
 export type {
   PaseoSchedule,
@@ -125,15 +155,12 @@ import type {
   ProviderControlsListRequestMessage,
   ProviderControlsListResponseMessage,
   ListProviderModelsResponseMessage,
-  ProjectListRequestMessage,
-  ProjectListResponseMessage,
   ListProviderModesResponseMessage,
   MutableDaemonConfig,
   MutableDaemonConfigPatch,
   ProviderDiagnosticResponseMessage,
   ProviderUsageListResponseMessage,
   ProjectPlacementPayload,
-  WorkspaceProjectDescriptorPayload,
   RefreshProvidersSnapshotResponseMessage,
   SessionOutboundMessage,
   WorkspaceDescriptorPayload,
@@ -330,16 +357,6 @@ export interface PaseoClientConfig {
 export type PaseoWorkspace = WorkspaceDescriptorPayload;
 export type PaseoAgent = AgentSnapshotPayload;
 export type PaseoAgentListOptions = FetchAgentsOptions;
-export type PaseoProject = WorkspaceProjectDescriptorPayload;
-export type PaseoProjectListOptions = Omit<ProjectListRequestMessage, "type" | "requestId"> & {
-  requestId?: string;
-};
-export type PaseoProjectListResult = ProjectListResponseMessage["payload"];
-export type PaseoProjectUpdate = Extract<
-  SessionOutboundMessage,
-  { type: "project.update" }
->["payload"];
-export type PaseoProjectUpdateHandler = (update: PaseoProjectUpdate) => void;
 
 export interface PaseoAgentListResult {
   subscription?: OwnedSubscription<PaseoAgentListResult>;
@@ -453,11 +470,6 @@ export interface PaseoWorkspaceHandle {
    * the daemon should start streaming workspace directory updates.
    */
   subscribe(handler: (update: PaseoWorkspaceUpdate) => void): () => void;
-}
-
-export interface PaseoProjectActions {
-  list(options?: PaseoProjectListOptions): Promise<PaseoProjectListResult>;
-  subscribe(handler: PaseoProjectUpdateHandler): () => void;
 }
 
 export interface PaseoWorkspaceActions {
@@ -939,6 +951,12 @@ export interface PaseoAgentActions {
   list(options?: PaseoAgentListOptions): Promise<PaseoAgentListResult>;
   ref(agent: string | PaseoAgent): PaseoAgentHandle;
   create(options: PaseoAgentCreateOptions): Promise<PaseoAgentHandle>;
+  /** Provider sessions started outside Paseo that `import` can bring in. */
+  listRecentProviderSessions(
+    options?: PaseoRecentProviderSessionsOptions,
+  ): Promise<PaseoRecentProviderSessionsResult>;
+  /** Makes a Paseo agent from a provider session. Pass `providerId` and `providerHandleId`. */
+  import(options: PaseoAgentImportOptions): Promise<PaseoAgentHandle>;
   /**
    * Local event subscription over the low-level driver's agent_update stream.
    * The returned function only removes this SDK listener.
@@ -1031,6 +1049,7 @@ export interface PaseoProviderActions {
     provider: PaseoAgentProvider,
     options?: { requestId?: string },
   ): Promise<PaseoProviderDiagnosticResult>;
+  /** @deprecated Use `paseo.usage.list()`. */
   listUsage(options?: PaseoProviderUsageOptions): Promise<PaseoProviderUsageResult>;
   subscribe(handler: (update: PaseoProviderSnapshotUpdate) => void): () => void;
 }
@@ -1108,6 +1127,8 @@ export interface PaseoApi {
   readonly projects: PaseoProjectActions;
   readonly agents: PaseoAgentActions;
   readonly providers: PaseoProviderActions;
+  /** Quota and spend of the accounts the host knows. Needs the `daemon.read` permission. */
+  readonly usage: PaseoUsageActions;
   /** Prompts the host runs on a cron cadence. Needs the `automation.manage` permission. */
   readonly schedules: PaseoScheduleActions;
   readonly config: PaseoConfigActions;
@@ -1361,14 +1382,7 @@ export function createPaseoApi(
     }),
     observeEvents,
     terminals,
-    projects: {
-      list: (options) => daemonClient.listProjects(options),
-      subscribe: (handler) => {
-        return subscribeEvent("project.update", (message) => {
-          if (message.type === "project.update") handler(message.payload);
-        });
-      },
-    },
+    projects: createProjectActions({ client: daemonClient, subscribeEvent }),
     workspaces: {
       labels: createWorkspaceLabelActions({ client: daemonClient, own }),
       listArchived: (options) => listArchivedWorkspaces(daemonClient, options),
@@ -1407,6 +1421,9 @@ export function createPaseoApi(
       list: listAgents,
       ref: (agent) => createAgentHandle(agent),
       create: (options) => createAgent(options),
+      listRecentProviderSessions: (options) => listRecentProviderSessions(daemonClient, options),
+      import: async (options) =>
+        createAgentHandle(await importProviderSession(daemonClient, options)),
       subscribe: listenAgents,
       subscribeAttention: (listener) =>
         subscribeAgentAttention({ client: daemonClient, own, listener }),
@@ -1459,6 +1476,7 @@ export function createPaseoApi(
         });
       },
     },
+    usage: createUsageActions(daemonClient),
     schedules: createScheduleActions(daemonClient),
     config: {
       get: (requestId) => daemonClient.getDaemonConfig(requestId),

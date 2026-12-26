@@ -642,7 +642,9 @@ export function requiredPermissionForOutbound(
   // The legacy status envelope carries both agent RPC results and daemon configuration.
   if (
     message.type === "status" &&
-    (message.payload.status === "agent_created" || message.payload.status === "agent_create_failed")
+    (message.payload.status === "agent_created" ||
+      message.payload.status === "agent_resumed" ||
+      message.payload.status === "agent_create_failed")
   )
     return ["workspace.write", "hub.execute"];
   return OUTBOUND_PERMISSION[message.type];

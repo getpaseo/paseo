@@ -2927,3 +2927,98 @@ describe("plugin agent attention SDK boundary", () => {
     ).toEqual([]);
   }, 30_000);
 });
+
+describe("plugin projects, session import and usage SDK boundary", () => {
+  it("types project management, import and usage for client and server plugins without wire fields", () => {
+    expect(
+      typeErrors(`
+      import type {
+        PaseoAgentHandle,
+        PaseoAgentImportOptions,
+        PaseoApi,
+        PaseoProject,
+        PaseoProjectRemoveResult,
+        PaseoRecentProviderSession,
+        PaseoRecentProviderSessionsResult,
+        PaseoUsageListOptions,
+        PaseoUsageReportEntry,
+        ProjectRemoveBlockedWorkspace,
+      } from "@getpaseo/client";
+      import { usePaseo } from "@getpaseo/plugin/client";
+      import type { PluginHandlerContext, PluginServerContext } from "@getpaseo/plugin/server";
+
+      ${LEAKED_KEYS_HELPER}
+      type Envelope = "requestId" | "projectId" | "accepted" | "error";
+      const removeIsWireFree: [Leaked<PaseoProjectRemoveResult, Envelope>] extends [never]
+        ? true
+        : false = true;
+      const listingIsWireFree: [Leaked<PaseoRecentProviderSessionsResult, "requestId">] extends [never]
+        ? true
+        : false = true;
+      type LegacyImportField = "provider" | "sessionId" | "type" | "timeout";
+      const importIsModern: [Leaked<PaseoAgentImportOptions, LegacyImportField>] extends [never]
+        ? true
+        : false = true;
+      // @ts-expect-error control: only one variant has this key, and the check still sees it
+      const control: [Leaked<PaseoProjectRemoveResult, "blocked">] extends [never] ? true : false = true;
+
+      const session = { providerId: "codex", providerHandleId: "thread", cwd: "/repo" };
+
+      async function manage(paseo: PaseoApi) {
+        const project: PaseoProject = await paseo.projects.add("/repo", { timeoutMs: 1_000 });
+        const { customName }: { customName: string | null } = await paseo.projects.rename(
+          project.projectId,
+          null,
+        );
+        const result: PaseoProjectRemoveResult = await paseo.projects.remove(project.projectId, {
+          force: false,
+          requestId: "remove",
+        });
+        // @ts-expect-error only a blocked removal carries warnings
+        result.blocked;
+        if (result.status === "blocked") {
+          const blocked: ProjectRemoveBlockedWorkspace[] = result.blocked;
+          blocked.flatMap((entry) => entry.warnings.map((warning) => warning.message));
+        } else {
+          result.removedWorkspaceIds.join();
+        }
+
+        const listed = await paseo.agents.listRecentProviderSessions({
+          cwd: "/repo",
+          providers: ["codex"],
+          since: "2026-01-01T00:00:00.000Z",
+          limit: 10,
+          query: "build",
+        });
+        const entries: PaseoRecentProviderSession[] = listed.entries;
+        listed.providerErrors?.map((failure) => failure.message);
+        const imported: PaseoAgentHandle = await paseo.agents.import({ ...session, labels: {} });
+        await paseo.agents.import({ ...session, workspaceId: "wks" });
+        await paseo.agents.import({ ...session, newWorkspace: true });
+        // @ts-expect-error an import has one workspace target
+        await paseo.agents.import({ ...session, workspaceId: "wks", newWorkspace: true });
+        // @ts-expect-error the daemon needs the session's directory
+        await paseo.agents.import({ providerId: "codex", providerHandleId: "thread" });
+
+        const usage = await paseo.usage.list({
+          agentId: imported.id,
+          forceRefresh: true,
+          onReport: (report: PaseoUsageReportEntry) => report.sourceLabel,
+        });
+        const reports: PaseoUsageReportEntry[] = usage.reports;
+        await paseo.usage.list({ reportIds: ["codex"] });
+        await paseo.usage.list();
+        // @ts-expect-error a list is narrowed by an agent or by reports, not both
+        const both: PaseoUsageListOptions = { agentId: "agent", reportIds: ["codex"] };
+        // @ts-expect-error the request id stays inside the client
+        usage.requestId;
+        return [customName, entries, reports, both];
+      }
+
+      export function contribute(server: PluginServerContext, context: PluginHandlerContext) {
+        return [manage(server.paseo), manage(context.paseo), manage(usePaseo())];
+      }
+    `),
+    ).toEqual([]);
+  }, 30_000);
+});

@@ -7,9 +7,9 @@ import { expect, test } from "vitest";
 import { createTempDir } from "../../test-utils/temp-dir.js";
 import { hashDaemonPassword } from "../auth.js";
 import { resolveDaemonVersion } from "../daemon-version.js";
-import { createTestAgentClient } from "../test-utils/fake-agent-client.js";
 import { createTestPaseoDaemon } from "../test-utils/paseo-daemon.js";
 import {
+  createImportableAgentClient,
   makeOwnerIpcClient,
   makeTestDaemonClient,
   waitForCondition,
@@ -177,7 +177,7 @@ export default function contribute(server: PluginServerContext) {
     daemonVersion: VERSION,
     pluginsEnabled: true,
     auth: { password: hashDaemonPassword("owner-pw") },
-    agentClients: { claude: createTestAgentClient("claude") },
+    agentClients: { claude: createImportableAgentClient("claude", [dirA, dirB]) },
     plugins: {
       "scope-auth": { source: "directory", path: authDir, enabled: true },
       "z-scope-narrow": { source: "directory", path: narrowDir, enabled: true },
@@ -454,6 +454,42 @@ export default function contribute(server: PluginServerContext) {
     expect(await alice.invokePluginRpc("scope-auth", "list-via-ctx", {})).toMatchObject({
       scheduleIds: [ownerSchedA.schedule!.id],
     });
+    // SDK project writes, session import and usage obey the same scope.
+    const aliceImportSdk = createPaseoApi(alice);
+    const { agents, projects, usage } = aliceImportSdk;
+    await expectAccessDenied(projects.add(dirB), "projects.add dirB");
+    await expectAccessDenied(projects.rename(projectBId, "Hacked"), "projects.rename B");
+    await expectAccessDenied(projects.remove(projectBId), "projects.remove B");
+    // Only the fake provider: the others would read this machine's own session history.
+    const listedCwds = async (sdk: typeof aliceImportSdk) => {
+      const listed = await sdk.agents.listRecentProviderSessions({ providers: ["claude"] });
+      return listed.entries.map((entry) => entry.cwd).sort();
+    };
+    const ownerImportSdk = createPaseoApi(owner);
+    expect(await listedCwds(ownerImportSdk)).toEqual([dirA, dirB]);
+    expect(await listedCwds(aliceImportSdk)).toEqual([dirA]);
+    await expectAccessDenied(
+      agents.listRecentProviderSessions({ providers: ["claude"], cwd: dirB }),
+      "agents.listRecentProviderSessions dirB",
+    );
+    const sessionB = { providerId: "claude", providerHandleId: "listed-1", cwd: dirB };
+    await expectAccessDenied(
+      agents.import({ ...sessionB, workspaceId: wsB.workspace.id }),
+      "agents.import into workspace B",
+    );
+    await expectAccessDenied(
+      agents.import({ ...sessionB, newWorkspace: true }),
+      "agents.import dirB as a new workspace",
+    );
+    await expectAccessDenied(
+      agents.import({ ...sessionB, cwd: dirA, workspaceId: wsB.workspace.id }),
+      "agents.import dirA into workspace B",
+    );
+    await expectAccessDenied(usage.list({ agentId: agentB.id }), "usage.list agent B");
+    await expect(usage.list({ agentId: agentA.id })).resolves.toEqual({ reports: [] });
+    await expect(projects.rename(projectAId, null)).resolves.toEqual({ customName: null });
+    await Promise.all([aliceImportSdk.dispose(), ownerImportSdk.dispose()]);
+
     // Controlled HOME ensures omitted-cwd directory suggestions always find a known out-of-scope match.
     const prevHome = process.env.HOME;
     const controlledHome = path.join(root, "fake-home");

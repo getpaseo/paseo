@@ -17,6 +17,7 @@ import type {
   PaseoAgent,
   PaseoAgentAttentionEvent,
   PaseoAgentHandle,
+  PaseoAgentImportOptions,
   PaseoClient,
   PaseoClientConfig,
   PaseoTerminalStreamEvent,
@@ -347,6 +348,7 @@ test("createPaseoApi borrows daemon capabilities without exposing connection own
     "providers",
     "schedules",
     "terminals",
+    "usage",
     "workspaces",
   ]);
   expect("connect" in paseo).toBe(false);
@@ -3257,6 +3259,25 @@ const requestOptionCalls: Record<string, RequestCall> = {
   "schedules.resume": { call: (c, o) => c.schedules.resume("s", o) },
   "schedules.delete": { call: (c, o) => c.schedules.delete("s", o) },
   "schedules.runOnce": { call: (c, o) => c.schedules.runOnce("s", o) },
+  "projects.add": { feature: "projectAdd", call: (c, o) => c.projects.add("/repo", o) },
+  "projects.rename": { call: (c, o) => c.projects.rename("p", "Name", o) },
+  "projects.remove": { feature: "projectRemove", call: (c, o) => c.projects.remove("p", o) },
+  "agents.listRecentProviderSessions": {
+    call: (c, o) => c.agents.listRecentProviderSessions(o),
+  },
+  "agents.listRecentProviderSessions query": {
+    feature: "importSessionSearch",
+    call: (c, o) => c.agents.listRecentProviderSessions({ query: "fix", ...o }),
+  },
+  "agents.import": {
+    call: (c, o) =>
+      c.agents.import({ providerId: "codex", providerHandleId: "h", cwd: "/repo", ...o }),
+  },
+  "usage.list": { call: (c, o) => c.usage.list(o) },
+  "usage.list agentId": {
+    feature: "usageSources",
+    call: (c, o) => c.usage.list({ agentId: "a", ...o }),
+  },
 };
 
 const gatedSdkCalls: Record<string, GatedSdkCall> = {
@@ -3660,6 +3681,10 @@ const WORKSPACE_FEATURES = {
   workspaceArchiveList: true,
   archiveHeads: true,
   workspaceScriptManagement: true,
+  projectAdd: true,
+  projectRemove: true,
+  importSessionSearch: true,
+  usageSources: true,
 };
 
 const EMPTY_LABEL_SYNC = { mode: "snapshot", generation: "g", headSeq: 0, removals: [] };
@@ -4638,5 +4663,300 @@ test("schedules run once waits for the whole run unless timeoutMs is set", async
   } finally {
     vi.useRealTimers();
   }
+  await client.close();
+});
+
+const SDK_PROJECT = {
+  projectId: "project_sdk",
+  projectKey: "sdk",
+  projectDisplayName: "SDK",
+  projectRootPath: "/repo/sdk",
+  projectKind: "git" as const,
+};
+
+test("projects are added and renamed without the wire envelope", async () => {
+  const { client, ws } = await connectClient(WORKSPACE_FEATURES);
+
+  const added = client.projects.add("/repo/sdk", { requestId: "add-1" });
+  expect(lastSent(ws)).toEqual({
+    type: "project.add.request",
+    cwd: "/repo/sdk",
+    requestId: "add-1",
+  });
+  answer(ws, "project.add.response", { project: SDK_PROJECT, error: null });
+  await expect(added).resolves.toEqual(SDK_PROJECT);
+
+  const refused = client.projects.add("/missing");
+  answer(ws, "project.add.response", { project: null, error: "Directory not found: /missing" });
+  await expect(refused).rejects.toThrow("Directory not found: /missing");
+
+  const renamed = client.projects.rename("project_sdk", "Storefront", { requestId: "rename-1" });
+  expect(lastSent(ws)).toEqual({
+    type: "project.rename.request",
+    projectId: "project_sdk",
+    customName: "Storefront",
+    requestId: "rename-1",
+  });
+  answer(ws, "project.rename.response", {
+    projectId: "project_sdk",
+    accepted: true,
+    customName: "Storefront",
+    error: null,
+  });
+  await expect(renamed).resolves.toStrictEqual({ customName: "Storefront" });
+  await client.close();
+});
+
+function answerProjectRemove(ws: FakeWebSocket, payload: object): void {
+  answer(ws, "project.remove.response", {
+    projectId: "project_sdk",
+    removedWorkspaceIds: [],
+    error: null,
+    ...payload,
+  });
+}
+
+test("projects.remove reports the removed workspaces", async () => {
+  const { client, ws } = await connectClient(WORKSPACE_FEATURES);
+
+  const removed = client.projects.remove("project_sdk", { requestId: "remove-1" });
+  expect(lastSent(ws)).toEqual({
+    type: "project.remove.request",
+    projectId: "project_sdk",
+    requestId: "remove-1",
+  });
+  answerProjectRemove(ws, { accepted: true, removedWorkspaceIds: ["wks_1"] });
+  await expect(removed).resolves.toStrictEqual({
+    status: "removed",
+    removedWorkspaceIds: ["wks_1"],
+  });
+
+  void client.projects.remove("project_sdk", { force: true, requestId: "remove-2" });
+  expect(lastSent(ws)).toEqual({
+    type: "project.remove.request",
+    projectId: "project_sdk",
+    force: true,
+    requestId: "remove-2",
+  });
+  answerProjectRemove(ws, { accepted: true });
+  await client.close();
+});
+
+test("projects.remove returns the warnings that blocked it", async () => {
+  const { client, ws } = await connectClient(WORKSPACE_FEATURES);
+  const blocked = [{ workspaceId: "wks_1", warnings: [{ message: "Uncommitted changes" }] }];
+
+  const removed = client.projects.remove("project_sdk");
+  answerProjectRemove(ws, { accepted: false, error: "Uncommitted changes", blocked });
+  await expect(removed).resolves.toStrictEqual({ status: "blocked", blocked });
+
+  const failed = client.projects.remove("project_sdk");
+  answerProjectRemove(ws, { accepted: false, error: "The project was kept." });
+  await expect(failed).rejects.toThrow("The project was kept.");
+  await client.close();
+});
+
+const RECENT_SESSION = {
+  providerId: "codex",
+  providerLabel: "Codex",
+  providerHandleId: "thread-1",
+  cwd: "/repo/sdk",
+  title: "Fix the build",
+  firstPromptPreview: null,
+  lastPromptPreview: null,
+  lastActivityAt: "2026-05-16T00:00:00.000Z",
+};
+
+test("recent provider sessions are listed on a host without session search", async () => {
+  const { client, ws } = await connectClient({ ownedSubscriptions: true });
+
+  const listed = client.agents.listRecentProviderSessions({
+    cwd: "/repo/sdk",
+    providers: ["codex"],
+    since: "2026-05-01T00:00:00.000Z",
+    limit: 5,
+    query: "   ",
+    requestId: "sessions-1",
+  });
+  expect(lastSent(ws)).toMatchObject({
+    type: "fetch_recent_provider_sessions_request",
+    cwd: "/repo/sdk",
+    providers: ["codex"],
+    since: "2026-05-01T00:00:00.000Z",
+    limit: 5,
+    requestId: "sessions-1",
+  });
+  const answered = {
+    entries: [RECENT_SESSION],
+    filteredAlreadyImportedCount: 1,
+    providerErrors: [{ provider: "claude", message: "Not installed" }],
+  };
+  answer(ws, "fetch_recent_provider_sessions_response", answered);
+  await expect(listed).resolves.toEqual(answered);
+  await client.close();
+});
+
+function answerImport(ws: FakeWebSocket, payload: object): void {
+  const { requestId } = parseSentSessionMessage(ws.sent.at(-1));
+  ws.message(sessionMessage({ type: "status", payload: { requestId, ...payload } }));
+}
+
+test("agents.import returns a handle for the imported agent", async () => {
+  const { client, ws } = await connectClient();
+
+  const imported = client.agents.import({
+    providerId: "codex",
+    providerHandleId: "thread-1",
+    cwd: "/repo/sdk",
+    workspaceId: "wks_1",
+    labels: { source: "plugin" },
+    requestId: "import-1",
+  });
+  expect(lastSent(ws)).toEqual({
+    type: "import_agent_request",
+    providerId: "codex",
+    providerHandleId: "thread-1",
+    cwd: "/repo/sdk",
+    workspaceId: "wks_1",
+    labels: { source: "plugin" },
+    requestId: "import-1",
+  });
+  answerImport(ws, {
+    status: "agent_resumed",
+    agentId: "agent_sdk",
+    timelineSize: 2,
+    agent: createAgent(),
+  });
+
+  const handle = await imported;
+  expect(handle.id).toBe("agent_sdk");
+  expect(handle.cwd).toBe("/repo/sdk");
+  void handle.refresh("refresh-1");
+  expect(lastSent(ws)).toMatchObject({ type: "fetch_agent_request", agentId: "agent_sdk" });
+  await client.close();
+});
+
+test("agents.import asks for a new workspace and reports the host's refusal", async () => {
+  const { client, ws } = await connectClient();
+
+  const imported = client.agents.import({
+    providerId: "codex",
+    providerHandleId: "thread-1",
+    cwd: "/repo/sdk",
+    newWorkspace: true,
+  });
+  expect(lastSent(ws)).toMatchObject({ type: "import_agent_request", newWorkspace: true });
+  answerImport(ws, { status: "agent_create_failed", error: "Session not found" });
+
+  await expect(imported).rejects.toThrow("Session not found");
+  await client.close();
+});
+
+test("agents.import rejects two workspace targets before sending", async () => {
+  const { client, ws } = await connectClient();
+  const framesBefore = ws.sent.length;
+  // What a JavaScript caller can write; the types refuse it.
+  const conflicting = {
+    providerId: "codex",
+    providerHandleId: "thread-1",
+    cwd: "/repo/sdk",
+    workspaceId: "wks_1",
+    newWorkspace: true,
+  } as unknown as PaseoAgentImportOptions;
+
+  await expect(client.agents.import(conflicting)).rejects.toThrow(
+    "either workspaceId or a new workspace",
+  );
+  expect(ws.sent).toHaveLength(framesBefore);
+  await client.close();
+});
+
+const USAGE_REPORT = {
+  id: "codex:work",
+  account: { label: "Work" },
+  fetchedAt: "2026-05-16T00:00:00.000Z",
+  sourceId: "codex",
+  sourceLabel: "Codex",
+  report: { status: "not_fetched" as const },
+};
+
+test("usage.list delivers each report as the host sends it", async () => {
+  const { client, ws } = await connectClient(WORKSPACE_FEATURES);
+  const delivered: string[] = [];
+
+  const listed = client.usage.list({
+    reportIds: ["codex:work"],
+    forceRefresh: true,
+    onReport: (report) => delivered.push(report.id),
+    requestId: "usage-1",
+  });
+  expect(lastSent(ws)).toEqual({
+    type: "usage.list_reports.request",
+    reportIds: ["codex:work"],
+    forceRefresh: true,
+    requestId: "usage-1",
+  });
+  answer(ws, "usage.list_reports.update", { report: USAGE_REPORT });
+  expect(delivered).toEqual(["codex:work"]);
+  answer(ws, "usage.list_reports.response", { error: null });
+
+  await expect(listed).resolves.toStrictEqual({ reports: [USAGE_REPORT] });
+  await client.close();
+});
+
+test("usage.list reads an older host and still calls onReport", async () => {
+  const { client, ws } = await connectClient({ providerUsageList: true });
+  const delivered: string[] = [];
+
+  const listed = client.usage.list({ onReport: (report) => delivered.push(report.id) });
+  expect(lastSent(ws)).toMatchObject({ type: "provider.usage.list.request" });
+  answer(ws, "provider.usage.list.response", {
+    fetchedAt: "2026-05-16T00:00:00.000Z",
+    providers: ["claude", "codex"].map((providerId) => ({
+      providerId,
+      displayName: providerId,
+      status: "available",
+      planLabel: null,
+      windows: [],
+    })),
+  });
+
+  const { reports } = await listed;
+  expect(reports.map((report) => report.id)).toEqual(["claude", "codex"]);
+  expect(delivered).toEqual(["claude", "codex"]);
+  await client.close();
+});
+
+test("usage.list waits for an older host as long as timeoutMs", async () => {
+  const { client } = await connectClient({ providerUsageList: true });
+  vi.useFakeTimers();
+  try {
+    let failure: unknown;
+    void client.usage.list({ timeoutMs: 90_000 }).catch((error: unknown) => {
+      failure = error;
+    });
+
+    await vi.advanceTimersByTimeAsync(89_999);
+    expect(failure).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(failure).toMatchObject({ message: expect.stringContaining("90000ms") });
+  } finally {
+    vi.useRealTimers();
+  }
+  await client.close();
+});
+
+test.each([
+  ["an agent's usage on a host that only lists providers", { providerUsageList: true }, "a"],
+  ["usage on a host with neither usage RPC", {}, undefined],
+])("usage.list refuses %s", async (_name, features: Record<string, boolean>, agentId) => {
+  const { client, ws } = await connectClient(features);
+  const framesBefore = ws.sent.length;
+
+  await expect(client.usage.list({ agentId })).rejects.toMatchObject({
+    name: "HostFeatureUnsupportedError",
+    feature: "usageSources",
+  });
+  expect(ws.sent).toHaveLength(framesBefore);
   await client.close();
 });
