@@ -1,26 +1,27 @@
 import { router } from "expo-router";
 import { useMemo } from "react";
-import { useQueryClient, type QueryClient } from "@tanstack/react-query";
+import { skipToken, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { useShallow } from "zustand/shallow";
 import { preloadMarkdownParser } from "@/components/markdown/parser-ready";
 import type { PluginUpdatePreview } from "@getpaseo/protocol/messages";
-import type { PluginListingIndex } from "@getpaseo/protocol/plugin-registry";
+import type { PluginListingDetail, PluginListingIndex } from "@getpaseo/protocol/plugin-registry";
 import { pluginUpdatesQueryKey } from "@/plugins/plugin-list";
 import {
-  fetchQueryOptions,
-  useFetchQueries,
-  useFetchQuery,
-  type FetchQueriesInput,
-} from "@/data/query";
+  hostQueryOptions,
+  useHostQueries,
+  useHostQuery,
+  type HostQueryInput,
+} from "@/data/host-query";
+import type { FetchQueriesInput } from "@/data/query";
 import { useHostFeature } from "@/runtime/host-features";
 import {
   getHostRuntimeStore,
-  useHostRuntimeClient,
-  useHostRuntimeIsConnected,
+  useHostRuntimeStore,
+  type HostRuntimeStore,
 } from "@/runtime/host-runtime";
 import { directoryFailures, directoryReader, knownIndexes, mergeDirectories } from "./directory";
 import type { ListingAnswer } from "./install-target";
-import { directoryHosts, type PluginHost } from "./plugin-hosts";
+import { directoryHosts, readyHosts, type PluginHost } from "./plugin-hosts";
 import { buildPluginListingRoute } from "./routes";
 import { toErrorMessage } from "@/utils/error-messages";
 
@@ -28,87 +29,59 @@ import { toErrorMessage } from "@/utils/error-messages";
 // refetch on mount only once stale, so opening a plugin's page does not fetch them again.
 const DIRECTORY_STALE_MS = 10 * 60_000;
 
-function useHostReady(serverId: string) {
-  const client = useHostRuntimeClient(serverId);
-  const connected = useHostRuntimeIsConnected(serverId);
-  return { client, ready: Boolean(client && connected) };
-}
-
-function pluginDirectoryQueryInput({
-  client,
-  serverId,
-  enabled,
-}: {
-  client: ReturnType<typeof useHostRuntimeClient>;
-  serverId: string;
-  enabled: boolean;
-}): FetchQueriesInput<PluginListingIndex> {
+function pluginDirectoryQueryInput(serverId: string): HostQueryInput<PluginListingIndex> {
   return {
+    serverId,
     queryKey: ["plugin-directory", serverId],
-    queryFn: () => {
-      if (!client) throw new Error("Plugin host is offline");
-      return client.listPluginRegistry();
-    },
-    enabled,
+    read: (client) => client.listPluginRegistry(),
     dataShape: "value",
     staleTimeMs: DIRECTORY_STALE_MS,
     refetchOnMount: true,
   };
 }
 
-function pluginListingQueryInput({
-  client,
-  serverId,
-  listingId,
-  enabled,
-}: {
-  client: ReturnType<typeof useHostRuntimeClient>;
-  serverId: string;
-  listingId: string | undefined;
-  enabled: boolean;
-}) {
+function pluginListingQueryInput(serverId: string, listingId: string | undefined) {
   return {
-    queryKey: ["plugin-listing", serverId, listingId] as const,
-    queryFn: () => {
-      if (!client || !listingId) throw new Error("Plugin host is offline");
-      return client.getRegistryPlugin(listingId);
-    },
-    enabled,
-    dataShape: "value" as const,
+    serverId,
+    queryKey: ["plugin-listing", serverId, listingId],
+    read: listingId === undefined ? skipToken : (client) => client.getRegistryPlugin(listingId),
+    dataShape: "value",
     staleTimeMs: DIRECTORY_STALE_MS,
     refetchOnMount: true,
-  };
+  } satisfies HostQueryInput<PluginListingDetail>;
 }
 
 /** These hosts' directories as one. Where two list the same plugin, the first host's stands for it. */
 export function useMergedPluginDirectory(hosts: readonly PluginHost[]) {
   const queryClient = useQueryClient();
   const readers = directoryHosts(hosts);
-  const clientOf = (serverId: string) => getHostRuntimeStore().getClient(serverId);
-  const queries = useFetchQueries(
-    readers.map(({ serverId }) =>
-      pluginDirectoryQueryInput({ client: clientOf(serverId), serverId, enabled: true }),
-    ),
+  const runtime = useHostRuntimeStore();
+  const queries = useHostQueries(
+    readers.map(({ serverId }) => pluginDirectoryQueryInput(serverId)),
   );
-  const directories = readers.map(({ serverId }, position) => {
+  const directories = readers.flatMap(({ serverId, state }, position) => {
     const { data, error, isPending } = queries[position]!;
-    return {
-      serverId,
-      pending: isPending,
-      index: data,
-      error: error ? toErrorMessage(error) : undefined,
-    };
+    // A host that is away only has what was read from it before.
+    if (state !== "ready" && data === undefined) return [];
+    return [
+      {
+        serverId,
+        pending: isPending,
+        index: data,
+        error: error ? toErrorMessage(error) : undefined,
+      },
+    ];
   });
   const indexes = useShallow(knownIndexes)(directories);
   const index = useMemo(() => mergeDirectories(indexes), [indexes]);
   const readerOf = (listingId: string, preferredHost?: string) =>
     directoryReader(directories, listingId, preferredHost);
   return {
-    /** False when no connected host can read a directory. */
-    supported: readers.length > 0,
+    /** False when no connected host can read a directory and none was read earlier. */
+    supported: directories.length > 0,
     /** The plugins whose reader is known so far. */
     index,
-    pending: queries.some((query) => query.isPending),
+    pending: directories.some((directory) => directory.pending),
     failures: directoryFailures(directories),
     retry() {
       for (const query of queries) if (query.isError) void query.refetch();
@@ -124,8 +97,11 @@ export function useMergedPluginDirectory(hosts: readonly PluginHost[]) {
     },
     prefetch(listingId: string, preferredHost?: string) {
       const serverId = readerOf(listingId, preferredHost)?.serverId;
-      if (serverId)
-        prefetchListing(queryClient, { client: clientOf(serverId), serverId, listingId });
+      // A prefetch ignores `enabled`, so a host that is away must not be asked here.
+      const host = readyHosts(readers).find((ready) => ready.serverId === serverId);
+      if (host) {
+        prefetchListing(queryClient, runtime, pluginListingQueryInput(host.serverId, listingId));
+      }
     },
   };
 }
@@ -134,17 +110,9 @@ export type MergedPluginDirectory = ReturnType<typeof useMergedPluginDirectory>;
 
 /** One listing with its overview. */
 export function usePluginListing(serverId: string, listingId: string | undefined) {
-  const { client, ready } = useHostReady(serverId);
   // COMPAT(pluginRegistry): added in v0.16.0, remove gate after 2027-05-15.
   const supported = useHostFeature(serverId, "pluginRegistry");
-  return useFetchQuery(
-    pluginListingQueryInput({
-      client,
-      serverId,
-      listingId,
-      enabled: ready && supported && listingId !== undefined,
-    }),
-  );
+  return useHostQuery({ ...pluginListingQueryInput(serverId, listingId), enabled: supported });
 }
 
 /**
@@ -154,24 +122,22 @@ export function usePluginListing(serverId: string, listingId: string | undefined
 export function useFreshListings(
   lookups: readonly { serverId: string; listingId: string }[],
 ): ListingAnswer[] {
-  const queries = useFetchQueries(
+  const queries = useHostQueries(
     lookups.map(({ serverId, listingId }) => ({
-      ...pluginListingQueryInput({
-        client: getHostRuntimeStore().getClient(serverId),
-        serverId,
-        listingId,
-        enabled: true,
-      }),
+      ...pluginListingQueryInput(serverId, listingId),
       staleTimeMs: 0,
       retry: 1,
     })),
   );
   return lookups.map((lookup, index) => {
     const query = queries[index]!;
+    // A host that is away is not asked, so nothing is on its way from it.
+    const pending = !query.isFetchedAfterMount && query.isFetching;
+    const answered = pending || query.isFetchedAfterMount;
     return {
       ...lookup,
-      pending: !query.isFetchedAfterMount,
-      listing: query.isError ? undefined : query.data,
+      pending,
+      listing: answered && !query.isError ? query.data : undefined,
     };
   });
 }
@@ -179,12 +145,11 @@ export function useFreshListings(
 /** Prefetches a listing's overview and warms the Markdown parser before navigation commits. */
 function prefetchListing(
   queryClient: QueryClient,
-  listing: Omit<Parameters<typeof pluginListingQueryInput>[0], "enabled">,
+  runtime: HostRuntimeStore,
+  listing: HostQueryInput<PluginListingDetail>,
 ) {
   preloadMarkdownParser();
-  void queryClient.prefetchQuery(
-    fetchQueryOptions(pluginListingQueryInput({ ...listing, enabled: true })),
-  );
+  void queryClient.prefetchQuery(hostQueryOptions(listing, runtime));
 }
 
 /** One host's plugins checked for a newer reviewed version. */
