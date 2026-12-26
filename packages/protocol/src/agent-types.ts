@@ -661,6 +661,12 @@ export interface AgentSessionConfig {
   systemPrompt?: string;
   modeId?: string;
   model?: string;
+  /**
+   * Ordered same-provider substitutes for `model`, tried in order at creation
+   * when `model` is no longer offered by the provider. Creation-only: the
+   * daemon resolves and strips it before the agent config is persisted.
+   */
+  fallbackModels?: string[];
   thinkingOptionId?: string;
   /**
    * @deprecated COMPAT(featureValues): added in v0.15.0, remove after 2027-05-01.

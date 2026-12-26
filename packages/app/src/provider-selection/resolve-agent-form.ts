@@ -15,6 +15,7 @@ export interface FormInitialValues {
   provider?: AgentProvider;
   modeId?: string | null;
   model?: string | null;
+  fallbackModels?: string[] | null;
   thinkingOptionId?: string | null;
   systemPrompt?: string | null;
 }
@@ -23,6 +24,8 @@ export interface FormState {
   provider: AgentProvider | null;
   modeId: string;
   model: string;
+  /** Creation-only ordered substitutes for `model` on the same provider. */
+  fallbackModels: string[];
   thinkingOptionId: string;
   systemPrompt: string;
 }
@@ -31,6 +34,7 @@ export interface UserModifiedFields {
   provider: boolean;
   modeId: boolean;
   model: boolean;
+  fallbackModels: boolean;
   thinkingOptionId: boolean;
   systemPrompt: boolean;
 }
@@ -54,6 +58,7 @@ export const INITIAL_USER_MODIFIED: UserModifiedFields = {
   provider: false,
   modeId: false,
   model: false,
+  fallbackModels: false,
   thinkingOptionId: false,
   systemPrompt: false,
 };
@@ -104,6 +109,7 @@ export type AgentFormAction =
       type: "APPLY_PROFILE_FROM_USER";
       provider: AgentProvider;
       modelId: string;
+      fallbackModels: string[];
       modeId: string;
       thinkingOptionId: string;
       systemPrompt: string;
@@ -242,14 +248,34 @@ export function mergeSelectedComposerPreferences(args: {
   });
 }
 
+function sameStringList(left: readonly string[], right: readonly string[]): boolean {
+  return left.length === right.length && left.every((value, index) => value === right[index]);
+}
+
 export function hasFormStateChanged(prev: FormState, next: FormState): boolean {
   return (
     prev.provider !== next.provider ||
     prev.modeId !== next.modeId ||
     prev.model !== next.model ||
+    !sameStringList(prev.fallbackModels, next.fallbackModels) ||
     prev.thinkingOptionId !== next.thinkingOptionId ||
     prev.systemPrompt !== next.systemPrompt
   );
+}
+
+function normalizeFallbackModels(
+  candidates: readonly string[] | null | undefined,
+  primaryModelId: string,
+): string[] {
+  const fallbackModels: string[] = [];
+  for (const candidate of candidates ?? []) {
+    const modelId = candidate.trim();
+    if (!modelId || modelId === primaryModelId || fallbackModels.includes(modelId)) {
+      continue;
+    }
+    fallbackModels.push(modelId);
+  }
+  return fallbackModels;
 }
 
 export function buildProviderDefinitionMap(
@@ -438,6 +464,12 @@ export function resolveFormState(
     });
   }
 
+  // Fallbacks belong to the provider that named them: a provider switch drops
+  // them, and a user-modified chain survives resolution untouched.
+  result.fallbackModels = userModified.fallbackModels
+    ? result.fallbackModels
+    : normalizeFallbackModels(providerInitialValues?.fallbackModels, result.model);
+
   result.systemPrompt = userModified.systemPrompt
     ? result.systemPrompt
     : normalizeSelectedModelId(initialValues?.systemPrompt);
@@ -594,6 +626,7 @@ function applyProfile(state: AgentFormReducerState, action: ApplyProfileAction) 
       ...state.form,
       provider: action.provider,
       model: nextModelId,
+      fallbackModels: normalizeFallbackModels(action.fallbackModels, nextModelId),
       modeId: nextModeId,
       thinkingOptionId: nextThinkingOptionId,
       systemPrompt: action.systemPrompt,
@@ -602,6 +635,7 @@ function applyProfile(state: AgentFormReducerState, action: ApplyProfileAction) 
       ...state.userModified,
       provider: true,
       model: true,
+      fallbackModels: true,
       modeId: true,
       thinkingOptionId: true,
       systemPrompt: true,
@@ -615,6 +649,7 @@ function sameInitialValues(left: FormInitialValues = {}, right: FormInitialValue
     left.model === right.model &&
     left.modeId === right.modeId &&
     left.thinkingOptionId === right.thinkingOptionId &&
+    sameStringList(left.fallbackModels ?? [], right.fallbackModels ?? []) &&
     left.systemPrompt === right.systemPrompt
   );
 }
@@ -686,11 +721,22 @@ export function resolveAgentForm(
           ...state.form,
           provider: action.provider,
           model: nextModelId,
+          // Fallbacks name models of the provider that set them; a switch drops them.
+          fallbackModels:
+            state.form.provider === action.provider
+              ? normalizeFallbackModels(state.form.fallbackModels, nextModelId)
+              : [],
           modeId: nextModeId,
           thinkingOptionId: nextThinkingOptionId,
           systemPrompt: "",
         },
-        userModified: { ...state.userModified, provider: true, model: true, systemPrompt: true },
+        userModified: {
+          ...state.userModified,
+          provider: true,
+          model: true,
+          fallbackModels: true,
+          systemPrompt: true,
+        },
       };
     }
 
@@ -721,10 +767,16 @@ export function resolveAgentForm(
         form: {
           ...state.form,
           model: nextModelId,
+          fallbackModels: normalizeFallbackModels(state.form.fallbackModels, nextModelId),
           thinkingOptionId: nextThinkingOptionId,
           systemPrompt: "",
         },
-        userModified: { ...state.userModified, model: true, systemPrompt: true },
+        userModified: {
+          ...state.userModified,
+          model: true,
+          fallbackModels: true,
+          systemPrompt: true,
+        },
       };
     }
 
@@ -735,6 +787,7 @@ export function resolveAgentForm(
           ...state.form,
           provider: null,
           model: "",
+          fallbackModels: [],
           modeId: "",
           thinkingOptionId: "",
           systemPrompt: "",
@@ -743,6 +796,7 @@ export function resolveAgentForm(
           ...state.userModified,
           provider: true,
           model: true,
+          fallbackModels: true,
           modeId: true,
           thinkingOptionId: true,
           systemPrompt: true,

@@ -344,10 +344,18 @@ export function useAgentInputDraft(input: UseAgentInputDraftInput): AgentInputDr
         selection: providerSelection,
         cwd: workingDir,
         effectiveModelId,
+        fallbackModels: formState.selectedFallbackModels,
         effectiveThinkingOptionId,
         providerOptions: draftOptions,
       }),
-    [effectiveModelId, effectiveThinkingOptionId, draftOptions, providerSelection, workingDir],
+    [
+      effectiveModelId,
+      formState.selectedFallbackModels,
+      effectiveThinkingOptionId,
+      draftOptions,
+      providerSelection,
+      workingDir,
+    ],
   );
 
   const composerState = useMemo<DraftComposerState | null>(() => {

@@ -708,6 +708,10 @@ const AgentSessionConfigSchema = z.object({
   cwd: z.string(),
   modeId: z.string().optional(),
   model: z.string().optional(),
+  // COMPAT(agentProfileModelFallback): added in v0.23.0, remove gate after 2027-06-29.
+  // Creation-only: resolved against the provider catalog before the agent is
+  // created, then stripped so it never persists into the agent config.
+  fallbackModels: z.array(z.string()).optional(),
   thinkingOptionId: z.string().optional(),
   // COMPAT(featureValues): added in v0.15.0, remove after 2027-05-01. Folded into providerOptions.
   featureValues: z.record(z.string(), z.unknown()).optional(),
@@ -5040,6 +5044,9 @@ export const ServerInfoStatusPayloadSchema = z
         agentProfiles: z.boolean().optional(),
         // COMPAT(agentConfigApply): added in v0.3.2, remove gate after 2027-02-11.
         agentConfigApply: z.boolean().optional(),
+        // COMPAT(agentProfileModelFallback): added in v0.23.0, remove gate after 2027-06-29.
+        // Daemons without it ignore the creation config's fallback chain silently.
+        agentProfileModelFallback: z.boolean().optional(),
         // COMPAT(networkTunnel): added in v0.17.6, remove gate after 2027-05-26.
         networkTunnel: z.boolean().optional(),
         // COMPAT(routedNetworkTunnel): added in v0.18.3, remove gate after 2027-06-01.

@@ -410,7 +410,9 @@ defaults, so both mean none.
 `PersistedConfigSchema` parses strictly, so a daemon that predates a field drops it on write
 rather than storing something it cannot describe. That is why the client gates the agent profiles
 UI on `server_info.features.agentProfiles` instead of letting a save appear to succeed against an
-older daemon.
+older daemon. The profile's fallback-model chain (`fallbackModels`) follows the same rule: the
+editor only offers it when the daemon advertises `agentProfileModelFallback`, because an older
+daemon would drop the field on write and silently ignore it at creation.
 
 ### Agent provider Paseo tools
 

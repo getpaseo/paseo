@@ -823,3 +823,64 @@ describe("buildInstantAgentProfile", () => {
     });
   });
 });
+
+describe("fallback models in the profile form", () => {
+  function openClaudeEditWithFallbacks(): AgentProfileFormModel {
+    return openWithCatalog({
+      mode: "edit",
+      profile: {
+        id: "claude-work",
+        name: "Claude work",
+        provider: "claude",
+        model: "claude-opus-5",
+        fallbackModels: ["claude-haiku-4-5"],
+        options: {},
+      },
+    });
+  }
+
+  it("seeds the fallback chain and saves it back on the profile value", () => {
+    const model = openClaudeEditWithFallbacks();
+    const state = model.getState();
+
+    expect(state.fallbackModelIds).toEqual(["claude-haiku-4-5"]);
+    expect(state.disclosure.showFallbackModelsField).toBe(true);
+    expect(state.submitValue?.fallbackModels).toEqual(["claude-haiku-4-5"]);
+    expect(state.isDirty).toBe(false);
+  });
+
+  it("normalizes the chain through setFallbackModels and marks the form dirty", () => {
+    const model = openClaudeEditWithFallbacks();
+
+    model.setFallbackModels([" claude-haiku-4-5 ", "claude-haiku-4-5", "", "claude-opus-5"]);
+
+    const state = model.getState();
+    expect(state.fallbackModelIds).toEqual(["claude-haiku-4-5"]);
+    expect(state.submitValue?.fallbackModels).toEqual(["claude-haiku-4-5"]);
+  });
+
+  it("omits fallbackModels from the saved value when the chain is empty", () => {
+    const model = openClaudeEditWithFallbacks();
+
+    model.setFallbackModels([]);
+    model.setName("Claude work renamed");
+
+    const state = model.getState();
+    expect(state.fallbackModelIds).toEqual([]);
+    expect(state.submitValue).not.toHaveProperty("fallbackModels");
+    expect(state.isDirty).toBe(true);
+  });
+
+  it("clears the chain on provider change and drops the new primary on model change", () => {
+    const model = openClaudeEditWithFallbacks();
+
+    model.setModel("claude-haiku-4-5", { label: "Haiku 4.5" });
+    expect(model.getState().fallbackModelIds).toEqual([]);
+
+    model.setFallbackModels(["claude-opus-5"]);
+    expect(model.getState().fallbackModelIds).toEqual(["claude-opus-5"]);
+
+    model.setProvider("codex", { label: "Codex" });
+    expect(model.getState().fallbackModelIds).toEqual([]);
+  });
+});
