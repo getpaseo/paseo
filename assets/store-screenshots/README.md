@@ -32,7 +32,7 @@ Panel 3 shows a real plugin. `demo/preview-deploys/` is a trusted local plugin t
 - `raw/iphone/`: native 1320 × 2868 captures from an iPhone 16 Pro Max simulator. `files.png` and `plugin-sheet.png` are the sources for the Jump to file and Preview deploys callouts.
 - `raw/ipad/`: native 2064 × 2752 captures from an iPad Pro 13-inch (M4) simulator. `plugin-sheet.png` is the source for the Deploys popover callout.
 - `render.mjs`: the layout, copy and callout crops. Edit `SCENES`, `DEVICES` and `STORES` there.
-- `demo/`: the staged demo host the captures come from.
+- `demo/`: the staged demo host the captures come from. The [README screenshots](../readme-screenshots/README.md) reuse `scripted-agents.mts`.
 - `output/apple/`: 1320 × 2868 for the iPhone 6.9-inch slot.
 - `output/google/`: 1440 × 2560 (9:16) phone screenshots, reusing the iPhone captures.
 - `output/apple-ipad/`: 2064 × 2752 for the iPad 13-inch slot.
