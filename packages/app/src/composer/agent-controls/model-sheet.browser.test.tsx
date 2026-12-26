@@ -23,6 +23,8 @@ import { CommandCenterProvider, useCommandCenterContributions } from "@/command-
 import { ComposerKeyboardScopeProvider } from "@/composer/keyboard-scope";
 import { useSessionStore, type Agent } from "@/stores/session-store";
 import { providersSnapshotQueryKey } from "@/data/providers-snapshot";
+import { createTestIdleAgent } from "@/test/agent";
+import { createConnectedHostClient } from "@/test/connected-host";
 import { seedSessionHosts } from "@/test/seed-session";
 import { createSwitchDriver } from "@/test/workspace-switch";
 import { workspaceRef } from "@/workspace/ref";
@@ -568,55 +570,36 @@ describe("lazy AgentSettingsDrawer and compact AgentControls", () => {
     const driver = createSwitchDriver(workspace);
     const now = new Date("2026-12-01T12:00:00.000Z");
     const makeAgent = (id: string, model: string): Agent => ({
-      serverId,
-      id,
-      provider: "claude",
-      status: "idle",
-      turn: { phase: "idle", cancellationRequestId: null },
-      createdAt: now,
-      updatedAt: now,
-      lastUserMessageAt: now,
-      lastActivityAt: now,
-      capabilities: {
-        supportsStreaming: true,
-        supportsSessionPersistence: true,
-        supportsDynamicModes: true,
-        supportsMcpServers: false,
-        supportsReasoningStream: true,
-        supportsToolInvocations: true,
-      },
-      currentModeId: "default",
-      availableModes: [
-        { id: "default", label: "Default" },
-        { id: "plan", label: "Plan" },
-      ],
-      pendingPermissions: [],
-      persistence: null,
-      title: id,
-      cwd: "/repo",
-      workspaceId: workspace.workspaceId,
-      model,
-      thinkingOptionId: "high",
-      runtimeInfo: {
-        provider: "claude",
-        sessionId: `s-${id}`,
+      ...createTestIdleAgent({
+        serverId,
+        id,
+        workspaceId: workspace.workspaceId,
+        title: id,
+        cwd: "/repo",
         model,
-        modeId: "default",
-        thinkingOptionId: "high",
-      },
+        runtimeInfo: {
+          provider: "claude",
+          sessionId: `s-${id}`,
+          model,
+          modeId: "default",
+          thinkingOptionId: "high",
+        },
+      }),
+      availableModes: [
+        { id: "default", label: "Default", description: "" },
+        { id: "plan", label: "Plan", description: "" },
+      ],
+      thinkingOptionId: "high",
       options: {},
       controls: [{ type: "toggle", key: "fast_mode", label: "Fast", defaultValue: false }],
-      parentAgentId: null,
-      labels: {},
     });
 
     const setAgentModel = vi.fn().mockResolvedValue(undefined);
-    const client = {
-      isConnected: true,
-      setAgentModel,
-    } as unknown as NonNullable<
-      ReturnType<typeof useSessionStore.getState>["sessions"][string]["client"]
-    >;
+    const client = createConnectedHostClient({
+      serverId,
+      features: { providersSnapshot: true },
+      answers: { setAgentModel },
+    });
     const store = useSessionStore.getState();
     store.initializeSession(serverId, client);
     store.updateSessionServerInfo(serverId, {

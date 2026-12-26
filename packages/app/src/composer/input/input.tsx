@@ -953,31 +953,26 @@ function resolvePrimaryActionKind(input: {
   return input.offersVoiceMode ? "voiceMode" : "none";
 }
 
-function resolvePrimaryActionSlots(
+function resolvePrimaryActionSlotContent(
   kind: PrimaryActionKind,
   activeActionContent: React.ReactNode,
   voiceModeContent: React.ReactNode,
-): { activeActionContent: React.ReactNode; voiceModeContent: React.ReactNode } {
-  return {
-    activeActionContent: kind === "active" ? activeActionContent : null,
-    voiceModeContent: kind === "voiceMode" ? voiceModeContent : null,
-  };
+): React.ReactNode {
+  if (kind === "active") return activeActionContent;
+  if (kind === "voiceMode") return voiceModeContent;
+  return null;
 }
 
 const PrimaryAction = memo(function PrimaryAction({
-  kind,
-  activeActionContent,
-  voiceModeContent,
+  isSend,
+  slotContent,
   ...sendButtonProps
 }: {
-  kind: PrimaryActionKind;
-  activeActionContent: React.ReactNode;
-  voiceModeContent: React.ReactNode;
+  isSend: boolean;
+  slotContent: React.ReactNode;
 } & React.ComponentProps<typeof SendButtonTooltip>) {
-  if (kind === "active") return activeActionContent;
-  if (kind === "voiceMode") return voiceModeContent;
-  if (kind === "send") return <SendButtonTooltip {...sendButtonProps} />;
-  return null;
+  if (isSend) return <SendButtonTooltip {...sendButtonProps} />;
+  return slotContent;
 });
 interface ToggleRealtimeVoiceContext {
   voice:
@@ -2159,16 +2154,17 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       [isDictating, isRealtimeVoiceForCurrentAgent, voice?.isMuted, toolbarGlyph, discGlyphSize],
     );
 
-    const {
-      activeActionContent: shownActiveActionContent,
-      voiceModeContent: shownVoiceModeContent,
-    } = resolvePrimaryActionSlots(presentedActionKind, activeActionContent, voiceModeContent);
+    const isSendPrimaryAction = presentedActionKind === "send";
+    const primaryActionSlotContent = resolvePrimaryActionSlotContent(
+      presentedActionKind,
+      activeActionContent,
+      voiceModeContent,
+    );
     const sendButton = useMemo(
       () => (
         <PrimaryAction
-          kind={presentedActionKind}
-          activeActionContent={shownActiveActionContent}
-          voiceModeContent={shownVoiceModeContent}
+          isSend={isSendPrimaryAction}
+          slotContent={primaryActionSlotContent}
           shouldShow
           canPressLoadingButton={canPressLoadingButton}
           onSubmitLoadingPress={onSubmitLoadingPress}
@@ -2188,9 +2184,8 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
         />
       ),
       [
-        presentedActionKind,
-        shownActiveActionContent,
-        shownVoiceModeContent,
+        isSendPrimaryAction,
+        primaryActionSlotContent,
         canPressLoadingButton,
         onSubmitLoadingPress,
         handleDefaultSendAction,

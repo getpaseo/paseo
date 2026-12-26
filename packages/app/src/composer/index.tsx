@@ -652,7 +652,7 @@ interface ComposerAutocompleteHandle {
   onKeyPress: (event: ComposerKeyPressEvent) => boolean;
 }
 
-function ComposerAutocompleteBinding({
+function ComposerAutocompleteBindingInner({
   text,
   cursor,
   recall,
@@ -709,7 +709,22 @@ function ComposerAutocompleteBinding({
   );
 }
 
-function ComposerForgeBinding({
+function ComposerAutocompleteBinding({
+  targetKey,
+  needed,
+  ...rest
+}: React.ComponentProps<typeof ComposerAutocompleteBindingInner> & {
+  targetKey: string;
+  needed: boolean;
+}) {
+  return (
+    <AfterWorkspaceSwitch key={targetKey} needed={needed}>
+      <ComposerAutocompleteBindingInner {...rest} />
+    </AfterWorkspaceSwitch>
+  );
+}
+
+function ComposerForgeBindingInner({
   text,
   configuration,
   ref,
@@ -740,7 +755,22 @@ function ComposerForgeBinding({
   return null;
 }
 
-function ComposerGithubPickerHost({
+function ComposerForgeBinding({
+  targetKey,
+  needed,
+  ...rest
+}: React.ComponentProps<typeof ComposerForgeBindingInner> & {
+  targetKey: string;
+  needed: boolean;
+}) {
+  return (
+    <AfterWorkspaceSwitch key={targetKey} needed={needed}>
+      <ComposerForgeBindingInner {...rest} />
+    </AfterWorkspaceSwitch>
+  );
+}
+
+function ComposerGithubPickerHostInner({
   client,
   serverId,
   cwd,
@@ -814,106 +844,20 @@ function ComposerGithubPickerHost({
   );
 }
 
-function ComposerDeferredBindings({
+function ComposerGithubPickerHost({
   targetKey,
-  hasLiveDraftText,
-  isInputFocused,
-  isGithubPickerOpen,
+  open,
   hasGithubAttachment,
-  textSource,
-  forgeConfiguration,
-  forgeAutoAttachRef,
-  onResolvingChange,
-  cursor,
-  recall,
-  messageInputRef,
-  showAutocomplete,
-  autocompleteRef,
-  autocompleteConfiguration,
-  client,
-  serverId,
-  cwd,
-  isConnected,
-  supportsForgeSearch,
-  githubSearchQuery,
-  selectedAttachments,
-  attachButtonRef,
-  onGithubPickerOpenChange,
-  onGithubSearchQueryChange,
-  onToggleGithubItem,
-}: {
-  targetKey: string;
-  hasLiveDraftText: boolean;
-  isInputFocused: boolean;
-  isGithubPickerOpen: boolean;
-  hasGithubAttachment: boolean;
-  textSource: ComposerTextSource;
-  forgeConfiguration: Omit<Parameters<typeof useComposerForgeAutoAttach>[0], "text" | "remoteUrl">;
-  forgeAutoAttachRef: React.RefObject<ReturnType<typeof useComposerForgeAutoAttach> | null>;
-  onResolvingChange: (resolving: boolean) => void;
-  cursor: StoreApi<number>;
-  recall: ComposerRecall;
-  messageInputRef: React.RefObject<MessageInputRef | null>;
-  showAutocomplete: boolean;
-  autocompleteRef: React.RefObject<ComposerAutocompleteHandle | null>;
-  autocompleteConfiguration: Omit<
-    Parameters<typeof useAgentAutocomplete>[0],
-    "userInput" | "cursorIndex" | "onAutocompleteApplied"
-  >;
-  client: ReturnType<typeof useHostRuntimeClient>;
-  serverId: string;
-  cwd: string;
-  isConnected: boolean;
-  supportsForgeSearch: boolean;
-  githubSearchQuery: string;
-  selectedAttachments: ComposerAttachment[];
-  attachButtonRef: React.RefObject<View | null>;
-  onGithubPickerOpenChange: (open: boolean) => void;
-  onGithubSearchQueryChange: (query: string) => void;
-  onToggleGithubItem: (item: ForgeSearchItem) => void;
-}) {
+  ...rest
+}: React.ComponentProps<typeof ComposerGithubPickerHostInner> & { targetKey: string }) {
   return (
-    <>
-      <AfterWorkspaceSwitch key={`forge:${targetKey}`} needed={hasLiveDraftText}>
-        <ComposerForgeBinding
-          text={textSource}
-          configuration={forgeConfiguration}
-          ref={forgeAutoAttachRef}
-          onResolvingChange={onResolvingChange}
-        />
-      </AfterWorkspaceSwitch>
-      <AfterWorkspaceSwitch key={`autocomplete:${targetKey}`} needed={isInputFocused}>
-        <ComposerAutocompleteBinding
-          text={textSource}
-          cursor={cursor}
-          recall={recall}
-          inputRef={messageInputRef}
-          show={showAutocomplete}
-          ref={autocompleteRef}
-          configuration={autocompleteConfiguration}
-        />
-      </AfterWorkspaceSwitch>
-      <AfterWorkspaceSwitch
-        key={`github:${targetKey}`}
-        needed={isGithubPickerOpen || hasGithubAttachment}
-      >
-        <ComposerGithubPickerHost
-          client={client}
-          serverId={serverId}
-          cwd={cwd}
-          isConnected={isConnected}
-          supportsForgeSearch={supportsForgeSearch}
-          searchQuery={githubSearchQuery}
-          selectedAttachments={selectedAttachments}
-          hasGithubAttachment={hasGithubAttachment}
-          open={isGithubPickerOpen}
-          anchorRef={attachButtonRef}
-          onOpenChange={onGithubPickerOpenChange}
-          onSearchQueryChange={onGithubSearchQueryChange}
-          onToggleItem={onToggleGithubItem}
-        />
-      </AfterWorkspaceSwitch>
-    </>
+    <AfterWorkspaceSwitch key={targetKey} needed={open || hasGithubAttachment}>
+      <ComposerGithubPickerHostInner
+        open={open}
+        hasGithubAttachment={hasGithubAttachment}
+        {...rest}
+      />
+    </AfterWorkspaceSwitch>
   );
 }
 
@@ -2675,33 +2619,40 @@ function ComposerContentImpl({
               <AutocompleteAnchor style={messageInputContainerStyle}>
                 {/* MessageInput handles everything: text, dictation, attachments, all buttons */}
                 {messageInputNode}
-                <ComposerDeferredBindings
+                <ComposerForgeBinding
                   targetKey={targetKey}
-                  hasLiveDraftText={hasLiveDraftText}
-                  isInputFocused={isInputFocused}
-                  isGithubPickerOpen={isGithubPickerOpen}
-                  hasGithubAttachment={hasGithubAttachment}
-                  textSource={textSource}
-                  forgeConfiguration={forgeConfiguration}
-                  forgeAutoAttachRef={forgeAutoAttachRef}
+                  needed={hasLiveDraftText}
+                  text={textSource}
+                  configuration={forgeConfiguration}
+                  ref={forgeAutoAttachRef}
                   onResolvingChange={setIsForgeResolving}
+                />
+                <ComposerAutocompleteBinding
+                  targetKey={targetKey}
+                  needed={isInputFocused}
+                  text={textSource}
                   cursor={cursor}
                   recall={recall}
-                  messageInputRef={messageInputRef}
-                  showAutocomplete={mode.showAutocomplete && !isFullscreen && !isComposerLocked}
-                  autocompleteRef={autocompleteRef}
-                  autocompleteConfiguration={autocompleteConfiguration}
+                  inputRef={messageInputRef}
+                  show={mode.showAutocomplete && !isFullscreen && !isComposerLocked}
+                  ref={autocompleteRef}
+                  configuration={autocompleteConfiguration}
+                />
+                <ComposerGithubPickerHost
+                  targetKey={targetKey}
                   client={client}
                   serverId={serverId}
                   cwd={cwd}
                   isConnected={isConnected}
                   supportsForgeSearch={supportsForgeSearch}
-                  githubSearchQuery={githubSearchQuery}
+                  searchQuery={githubSearchQuery}
                   selectedAttachments={selectedAttachments}
-                  attachButtonRef={attachButtonRef}
-                  onGithubPickerOpenChange={handleGithubPickerOpenChange}
-                  onGithubSearchQueryChange={setGithubSearchQuery}
-                  onToggleGithubItem={handleToggleGithubItem}
+                  hasGithubAttachment={hasGithubAttachment}
+                  open={isGithubPickerOpen}
+                  anchorRef={attachButtonRef}
+                  onOpenChange={handleGithubPickerOpenChange}
+                  onSearchQueryChange={setGithubSearchQuery}
+                  onToggleItem={handleToggleGithubItem}
                 />
                 {pluginAttachments.picker}
               </AutocompleteAnchor>
