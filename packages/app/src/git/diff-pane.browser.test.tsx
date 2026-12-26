@@ -36,6 +36,7 @@ import {
   resetReviewDraftStore,
 } from "@/review";
 import { DragProvider, DropZone, type DropContext } from "@/dnd";
+import { dragElementTo, elementCenter } from "@/dnd/testing";
 import type { WorkspaceFileDragPayload } from "@/attachments/workspace-file-drag";
 import { useSessionStore } from "@/stores/session-store";
 import { testPane } from "@/test/pane";
@@ -698,30 +699,7 @@ describe("ChangesSurface worktree path translation", () => {
   }
 
   function dragRowToDropZone(row: Element, dropTarget: Element, pointerId: number): void {
-    const startRect = row.getBoundingClientRect();
-    const targetRect = dropTarget.getBoundingClientRect();
-    const startX = startRect.left + startRect.width / 2;
-    const startY = startRect.top + startRect.height / 2;
-    const endX = targetRect.left + targetRect.width / 2;
-    const endY = targetRect.top + targetRect.height / 2;
-    const dispatch = (target: EventTarget, type: string, clientX: number, clientY: number) =>
-      target.dispatchEvent(
-        new PointerEvent(type, {
-          bubbles: true,
-          cancelable: true,
-          pointerId,
-          pointerType: "mouse",
-          button: 0,
-          clientX,
-          clientY,
-        }),
-      );
-    act(() => {
-      dispatch(row, "pointerdown", startX, startY);
-      dispatch(window, "pointermove", startX + 12, startY);
-      dispatch(window, "pointermove", endX, endY);
-      dispatch(window, "pointerup", endX, endY);
-    });
+    dragElementTo(row, elementCenter(dropTarget), pointerId);
   }
 
   function createRecorderCallbacks() {

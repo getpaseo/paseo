@@ -232,8 +232,7 @@ function resolveWorkspaceFileDragInput(input: {
 }) {
   const { file, interactive, workspaceFileDragScope } = input;
   return {
-    enabled: interactive && workspaceFileDragScope !== undefined,
-    disabled: file.isDeleted,
+    disabled: !interactive || workspaceFileDragScope === undefined || file.isDeleted,
     serverId: workspaceFileDragScope?.serverId,
     workspaceId: workspaceFileDragScope?.workspaceId ?? null,
     path: workspaceFileDragScope?.resolvePath(file.path) ?? "",
@@ -302,7 +301,6 @@ export const FileHeader = memo(function FileHeader({
   const contentTestID = !canvasRendered && testID ? `${testID}-header-content` : undefined;
   const renderedContent = (
     <WorkspaceFileDraggable
-      enabled={dragInput.enabled}
       disabled={dragInput.disabled}
       serverId={dragInput.serverId}
       workspaceId={dragInput.workspaceId}

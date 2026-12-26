@@ -11,6 +11,13 @@ import {
   useDragScrollContainer,
   type DragPayload,
 } from "./index";
+import {
+  DRAG_ACTIVATION_STEP_PX,
+  dragElementTo,
+  elementCenter,
+  firePointer,
+  startPointerDrag,
+} from "./testing";
 
 vi.stubGlobal("React", React);
 vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
@@ -175,63 +182,32 @@ afterEach(() => {
       0;
 });
 
-const fire = (t: EventTarget, type: string, x: number, y: number, pointerId: number) =>
-  t.dispatchEvent(
-    new PointerEvent(type, {
-      bubbles: true,
-      cancelable: true,
-      pointerId,
-      pointerType: "mouse",
-      button: 0,
-      clientX: x,
-      clientY: y,
-    }),
-  );
 const byId = (id: string) => {
   const el = document.querySelector(`[data-testid="${id}"]`);
   if (!(el instanceof HTMLElement)) throw new Error(`Missing data-testid="${id}"`);
   return el;
 };
-const center = (el: Element) => {
-  const b = el.getBoundingClientRect();
-  return { x: b.left + b.width / 2, y: b.top + b.height / 2 };
-};
-const startDrag = (el: Element, id: number) => {
-  const p = center(el);
-  act(() => {
-    fire(el, "pointerdown", p.x, p.y, id);
-    fire(window, "pointermove", p.x + 10, p.y, id);
-  });
-  return p;
-};
-const dragTo = (el: Element, to: { x: number; y: number }, id: number) => {
-  startDrag(el, id);
-  act(() => {
-    fire(window, "pointermove", to.x, to.y, id);
-    fire(window, "pointerup", to.x, to.y, id);
-  });
-};
 
 describe("@/dnd browser components", () => {
   it("supports DragHandle, 0 preview/provider re-renders across 25 moves, stateful onMove without looping, Context depth, mid-drag mount, ScrollScope clip, and Escape", async () => {
     act(() => root.render(<Scene />));
-    dragTo(byId("body"), { x: 100, y: 40 }, 1);
+    dragElementTo(byId("body"), { x: 100, y: 40 }, 1);
     expect(previewRenders).toBe(0);
     const grip = byId("grip");
     expect([grip.getAttribute("role"), grip.getAttribute("aria-label")]).toEqual([
       "button",
       "Drag file",
     ]);
-    const gPt = startDrag(grip, 2);
-    const tPt = center(byId("drop"));
+    const gPt = startPointerDrag(grip, 2);
+    const tPt = elementCenter(byId("drop"));
     expect(document.querySelector('#overlay-root [data-testid="preview"]')).not.toBeNull();
     act(() => {
       for (let i = 1; i <= 25; i += 1) {
         const k = i / 25;
-        fire(
+        firePointer(
           window,
           "pointermove",
-          gPt.x + 10 + (tPt.x - gPt.x - 10) * k,
+          gPt.x + DRAG_ACTIVATION_STEP_PX + (tPt.x - gPt.x - DRAG_ACTIVATION_STEP_PX) * k,
           gPt.y + (tPt.y - gPt.y) * k,
           2,
         );
@@ -246,26 +222,26 @@ describe("@/dnd browser components", () => {
       1,
       1,
     ]);
-    act(() => fire(window, "pointerup", tPt.x, tPt.y, 2));
+    act(() => firePointer(window, "pointerup", tPt.x, tPt.y, 2));
 
     const tab = byId("tab");
-    dragTo(tab, center(byId("inner")), 3);
-    startDrag(tab, 4);
-    const splitPt = center(byId("split"));
+    dragElementTo(tab, elementCenter(byId("inner")), 3);
+    startPointerDrag(tab, 4);
+    const splitPt = elementCenter(byId("split"));
     act(() => {
-      fire(window, "pointermove", splitPt.x, splitPt.y, 4);
-      fire(window, "pointerup", splitPt.x, splitPt.y, 4);
+      firePointer(window, "pointermove", splitPt.x, splitPt.y, 4);
+      firePointer(window, "pointerup", splitPt.x, splitPt.y, 4);
     });
-    dragTo(tab, center(byId("off")), 5);
+    dragElementTo(tab, elementCenter(byId("off")), 5);
     expect(events).toEqual([`file:${FILE.path}`, "inner", "split"]);
 
-    startDrag(tab, 6);
+    startPointerDrag(tab, 6);
     expect(document.querySelector('[data-testid="split"]')).not.toBeNull();
     act(() => window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
     expect(document.querySelector('[data-testid="split"]')).toBeNull();
   });
 
-  it("suppresses the trailing synthetic click after an active drag without blocking normal clicks", () => {
+  it("suppresses the trailing synthetic click after drop or Escape cancel without blocking normal clicks", async () => {
     function PressableRowScene() {
       return (
         <PortalProvider shouldAddRootHost={false}>
@@ -294,27 +270,41 @@ describe("@/dnd browser components", () => {
 
     act(() => root.render(<PressableRowScene />));
     const dragEl = byId("row-drag");
-    const dropPt = center(byId("row-drop"));
+    const dropPt = elementCenter(byId("row-drop"));
 
     // Normal click (<6px move) fires onPress.
-    const startPt = center(dragEl);
+    const startPt = elementCenter(dragEl);
     act(() => {
-      fire(dragEl, "pointerdown", startPt.x, startPt.y, 10);
-      fire(window, "pointerup", startPt.x + 2, startPt.y, 10);
+      firePointer(dragEl, "pointerdown", startPt.x, startPt.y, 10);
+      firePointer(window, "pointerup", startPt.x + 2, startPt.y, 10);
       dragEl.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
     });
     expect(pressableRowPresses).toBe(1);
 
     // Active drag suppresses the trailing browser click synthesized after pointerup.
-    dragTo(dragEl, dropPt, 11);
+    dragElementTo(dragEl, dropPt, 11);
     act(() => {
       dragEl.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
     });
     expect(pressableRowDrops).toBe(1);
     expect(pressableRowPresses).toBe(1);
 
+    // Escape mid-drag keeps click suppression armed until pointerup even across later tasks.
+    startPointerDrag(dragEl, 12);
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    act(() => {
+      firePointer(window, "pointerup", startPt.x + 12, startPt.y, 12);
+      dragEl.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+    });
+    expect(pressableRowPresses).toBe(1);
+
     // Next real click still fires onPress.
     act(() => {
+      firePointer(dragEl, "pointerdown", startPt.x, startPt.y, 13);
+      firePointer(window, "pointerup", startPt.x, startPt.y, 13);
       dragEl.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
     });
     expect(pressableRowPresses).toBe(2);

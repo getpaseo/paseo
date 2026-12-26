@@ -20,25 +20,44 @@ import {
 const WebHandleContext = createContext<WebPointerController | null>(null);
 let iframeLocks = 0;
 let iframeStyle: HTMLStyleElement | null = null;
+let endingOnPointerUp = false;
 
-function suppressTrailingClick(): void {
+function suppressTrailingClick(awaitPointerUp: boolean): void {
   if (typeof window === "undefined") return;
   let active = true;
+  let timer: ReturnType<typeof setTimeout> | null = null;
   const cleanup = () => {
     if (!active) return;
     active = false;
     window.removeEventListener("click", onClick, true);
     window.removeEventListener("pointerdown", cleanup, true);
-    clearTimeout(timer);
+    window.removeEventListener("pointerup", onPointerUp, true);
+    if (timer !== null) {
+      clearTimeout(timer);
+      timer = null;
+    }
+  };
+  const scheduleCleanup = () => {
+    if (active && timer === null) {
+      timer = setTimeout(cleanup, 0);
+    }
   };
   const onClick = (event: MouseEvent) => {
     event.preventDefault();
     event.stopPropagation();
     cleanup();
   };
-  const timer = setTimeout(cleanup, 0);
+  const onPointerUp = () => {
+    window.removeEventListener("pointerup", onPointerUp, true);
+    scheduleCleanup();
+  };
   window.addEventListener("click", onClick, true);
   window.addEventListener("pointerdown", cleanup, true);
+  if (awaitPointerUp) {
+    window.addEventListener("pointerup", onPointerUp, true);
+  } else {
+    scheduleCleanup();
+  }
 }
 
 function suspendWebSurfaces(): () => void {
@@ -58,7 +77,7 @@ function suspendWebSurfaces(): () => void {
       iframeStyle?.remove();
       iframeStyle = null;
     }
-    suppressTrailingClick();
+    suppressTrailingClick(!endingOnPointerUp);
   };
 }
 
@@ -105,7 +124,19 @@ export function PointerDriverHost(props: PointerDriverHostProps): ReactElement {
               "pointermove",
               (e) => e instanceof PointerEvent && c.onPointerMove(toSample(e)),
             ],
-            [window, "pointerup", (e) => e instanceof PointerEvent && c.onPointerUp(toSample(e))],
+            [
+              window,
+              "pointerup",
+              (e) => {
+                if (!(e instanceof PointerEvent)) return;
+                endingOnPointerUp = true;
+                try {
+                  c.onPointerUp(toSample(e));
+                } finally {
+                  endingOnPointerUp = false;
+                }
+              },
+            ],
             [window, "pointercancel", onCancel],
             [
               window,

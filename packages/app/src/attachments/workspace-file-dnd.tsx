@@ -17,19 +17,14 @@ import { MaterialFileIcon } from "@/components/material-file-icon";
 import { WORKSPACE_TREE_ICON_SIZE } from "@/components/tree-primitives";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { Draggable, DropZone, type DragPayload, type DropContext } from "@/dnd";
+import { getFileNameFromPath } from "./utils";
 import type { WorkspaceFileComposerAttachment, WorkspaceFileSelection } from "./types";
 import { resolveWorkspaceFileDrop, type WorkspaceFileDragPayload } from "./workspace-file-drag";
 
 const WHOLE_FILE_SELECTION: WorkspaceFileSelection = { kind: "whole_file" };
 
-function fileBasename(filePath: string): string {
-  const trimmed = filePath.replace(/\/+$/, "");
-  const slashIndex = trimmed.lastIndexOf("/");
-  return slashIndex >= 0 ? trimmed.slice(slashIndex + 1) : trimmed;
-}
-
 function WorkspaceFileDragPreview({ payload }: { payload: WorkspaceFileDragPayload }) {
-  const fileName = fileBasename(payload.path);
+  const fileName = getFileNameFromPath(payload.path) ?? payload.path;
   return (
     <View testID="workspace-file-drag-preview" style={styles.previewChip}>
       <View style={styles.previewIcon}>
@@ -47,7 +42,6 @@ function renderWorkspaceFileDragPreview(payload: WorkspaceFileDragPayload): Reac
 }
 
 export interface WorkspaceFileDraggableProps {
-  enabled?: boolean;
   disabled?: boolean;
   serverId?: string;
   workspaceId: string | null | undefined;
@@ -64,7 +58,6 @@ export interface WorkspaceFileDraggableProps {
  * file identity is missing or dragging is disabled.
  */
 export function WorkspaceFileDraggable({
-  enabled = true,
   disabled = false,
   serverId,
   workspaceId,
@@ -79,7 +72,6 @@ export function WorkspaceFileDraggable({
   const normalizedPath = path.trim();
   const canDrag =
     !isCompact &&
-    enabled &&
     !disabled &&
     Boolean(serverId) &&
     Boolean(workspaceId) &&

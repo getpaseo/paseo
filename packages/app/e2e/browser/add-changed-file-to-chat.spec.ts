@@ -159,17 +159,30 @@ async function scrollExplorerUntilVisible(page: Page, fileName: string): Promise
   const box = await tree.boundingBox();
   if (!box) throw new Error("File explorer tree has no bounding box");
 
+  const readScrollState = () =>
+    tree.evaluate((el) => ({
+      scrollTop: el.scrollTop,
+      maxScrollTop: Math.max(0, el.scrollHeight - el.clientHeight),
+    }));
+
   await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
   for (let step = 0; step < 25; step += 1) {
     const entryBox = (await entry.count()) > 0 ? await entry.boundingBox() : null;
     if (entryBox && entryBox.y >= box.y && entryBox.y + entryBox.height <= box.y + box.height) {
       break;
     }
+    const before = await readScrollState();
     await page.mouse.wheel(0, 320);
-    await page.waitForTimeout(40);
+    if (before.scrollTop < before.maxScrollTop) {
+      await expect
+        .poll(async () => (await readScrollState()).scrollTop, { timeout: 2_000 })
+        .toBeGreaterThan(before.scrollTop);
+    } else {
+      break;
+    }
   }
   await entry.scrollIntoViewIfNeeded();
-  await expect.poll(() => tree.evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
+  await expect.poll(async () => (await readScrollState()).scrollTop).toBeGreaterThan(0);
   await expect(entry).toBeVisible({ timeout: 10_000 });
   return entry;
 }

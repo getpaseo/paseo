@@ -9,6 +9,7 @@ import { FileDropZone } from "@/components/file-drop/file-drop-zone";
 import type { DroppedItem } from "@/components/file-drop/types";
 import { useFileDrop } from "@/components/file-drop/use-file-drop";
 import { DragProvider } from "@/dnd";
+import { dragElementTo, elementCenter, firePointer, startPointerDrag } from "@/dnd/testing";
 import { i18n } from "@/i18n/i18next";
 import { ViewportProvider } from "@/shell-layout/viewport-provider";
 import type { WorkspaceFileComposerAttachment, WorkspaceFileSelection } from "./types";
@@ -71,31 +72,12 @@ afterEach(() => {
   host = null;
 });
 
-function firePointer(target: EventTarget, type: string, x: number, y: number, pointerId: number) {
-  target.dispatchEvent(
-    new PointerEvent(type, {
-      bubbles: true,
-      cancelable: true,
-      pointerId,
-      pointerType: "mouse",
-      button: 0,
-      clientX: x,
-      clientY: y,
-    }),
-  );
-}
-
 function byTestId(id: string): HTMLElement {
   const el = document.querySelector(`[data-testid="${id}"]`);
   if (!(el instanceof HTMLElement)) {
     throw new Error(`Missing element with data-testid="${id}"`);
   }
   return el;
-}
-
-function centerOf(el: Element): { x: number; y: number } {
-  const rect = el.getBoundingClientRect();
-  return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
 }
 
 function Providers({ children }: { children: ReactNode }) {
@@ -204,14 +186,10 @@ describe("WorkspaceFileDraggable and WorkspaceFileDropZone", () => {
 
     const source = byTestId("file-row-drag");
     const target = byTestId("chat-drop-zone");
-    const srcPt = centerOf(source);
-    const tgtPt = centerOf(target);
+    const tgtPt = elementCenter(target);
 
     // Start drag outside the target: preview appears, ready ring shows, OS backdrop stays hidden.
-    act(() => {
-      firePointer(source, "pointerdown", srcPt.x, srcPt.y, 1);
-      firePointer(window, "pointermove", srcPt.x + 12, srcPt.y, 1);
-    });
+    startPointerDrag(source, 1);
     expect(byTestId("workspace-file-drag-preview").textContent).toBe("index.ts");
     expect(
       document.querySelector('[data-testid="workspace-file-drop-backdrop-ready"]'),
@@ -277,14 +255,7 @@ describe("WorkspaceFileDraggable and WorkspaceFileDropZone", () => {
     });
 
     const source = byTestId("compact-source");
-    const srcPt = centerOf(source);
-    const tgtPt = centerOf(byTestId("compact-drop"));
-
-    act(() => {
-      firePointer(source, "pointerdown", srcPt.x, srcPt.y, 2);
-      firePointer(window, "pointermove", tgtPt.x, tgtPt.y, 2);
-      firePointer(window, "pointerup", tgtPt.x, tgtPt.y, 2);
-    });
+    dragElementTo(source, elementCenter(byTestId("compact-drop")), 2);
     expect(document.querySelector('[data-testid="workspace-file-drag-preview"]')).toBeNull();
     expect(workspaceDrops).toEqual([]);
 
@@ -302,11 +273,10 @@ describe("WorkspaceFileDraggable and WorkspaceFileDropZone", () => {
       root?.render(<GuardedHarness targetWorkspaceId="ws-other" sinkDisabled={false} />);
     });
     const source = byTestId("guarded-source");
-    const srcPt = centerOf(source);
-    const tgtPt = centerOf(byTestId("guarded-drop"));
+    const tgtPt = elementCenter(byTestId("guarded-drop"));
 
+    startPointerDrag(source, 3);
     act(() => {
-      firePointer(source, "pointerdown", srcPt.x, srcPt.y, 3);
       firePointer(window, "pointermove", tgtPt.x, tgtPt.y, 3);
     });
     expect(document.querySelector('[data-testid="workspace-file-drop-backdrop-ready"]')).toBeNull();
@@ -322,19 +292,15 @@ describe("WorkspaceFileDraggable and WorkspaceFileDropZone", () => {
     act(() => {
       root?.render(<GuardedHarness targetWorkspaceId="ws-source" sinkDisabled={true} />);
     });
-    act(() => {
-      firePointer(source, "pointerdown", srcPt.x, srcPt.y, 4);
-      firePointer(window, "pointermove", tgtPt.x, tgtPt.y, 4);
-      firePointer(window, "pointerup", tgtPt.x, tgtPt.y, 4);
-    });
+    dragElementTo(source, tgtPt, 4);
     expect(workspaceDrops).toEqual([]);
 
     // Matching enabled workspace cancelled with Escape: clears preview and does not drop.
     act(() => {
       root?.render(<GuardedHarness targetWorkspaceId="ws-source" sinkDisabled={false} />);
     });
+    startPointerDrag(source, 5);
     act(() => {
-      firePointer(source, "pointerdown", srcPt.x, srcPt.y, 5);
       firePointer(window, "pointermove", tgtPt.x, tgtPt.y, 5);
     });
     expect(byTestId("workspace-file-drag-preview").textContent).toBe("guarded.ts");
@@ -370,11 +336,20 @@ describe("WorkspaceFileDraggable and WorkspaceFileDropZone", () => {
 
     const composerBody = byTestId("composer-body");
 
-    // Legacy custom MIME drag without OS Files is ignored by FileDropZone.
+    // Complete legacy v1 workspace-file MIME drag without OS Files is rejected before drop.
     const legacyTransfer = new DataTransfer();
     legacyTransfer.setData(
       "application/x-paseo-workspace-file+json",
-      JSON.stringify({ version: 1, serverId: "srv-1", workspaceId: "ws-1" }),
+      JSON.stringify({
+        version: 1,
+        serverId: "srv-1",
+        workspaceId: "ws-1",
+        attachment: {
+          kind: "workspace_file",
+          path: "src/app.ts",
+          selection: { kind: "whole_file" },
+        },
+      }),
     );
     act(() => {
       composerBody.dispatchEvent(
@@ -385,10 +360,20 @@ describe("WorkspaceFileDraggable and WorkspaceFileDropZone", () => {
         }),
       );
       composerBody.dispatchEvent(
+        new DragEvent("dragover", {
+          bubbles: true,
+          cancelable: true,
+          dataTransfer: legacyTransfer,
+        }),
+      );
+    });
+    expect(legacyTransfer.dropEffect).toBe("none");
+    expect(Number.parseFloat(getComputedStyle(byTestId("file-drop-backdrop")).opacity)).toBe(0);
+    act(() => {
+      composerBody.dispatchEvent(
         new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer: legacyTransfer }),
       );
     });
-    expect(Number.parseFloat(getComputedStyle(byTestId("file-drop-backdrop")).opacity)).toBe(0);
     expect(workspaceDrops).toEqual([]);
     expect(osDrops).toEqual([]);
 

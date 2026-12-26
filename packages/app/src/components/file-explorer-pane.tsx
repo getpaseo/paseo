@@ -408,7 +408,7 @@ function TreeRowItem({
       >
         <TreeIndentGuides depth={depth} />
         <WorkspaceFileDraggable
-          enabled={!isDirectory}
+          disabled={isDirectory}
           serverId={serverId}
           workspaceId={workspaceId}
           path={entry.path}
