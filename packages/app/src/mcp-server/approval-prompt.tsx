@@ -128,6 +128,7 @@ function Detail({ label, value, testID }: { label: string; value: string; testID
 function HostApprovalPrompt({ serverId, hostLabel }: { serverId: string; hostLabel: string }) {
   const model = useMcpServerModel(serverId);
   const state = useMcpServer(model);
+  // oxlint-disable-next-line paseo/no-connection-gated-render -- Live sign-in approval prompts are intentionally hidden while offline.
   if (state.host !== "online" || !state.prompt) return null;
   // A new key per sign-in starts each prompt with the default access and no stale error.
   return (

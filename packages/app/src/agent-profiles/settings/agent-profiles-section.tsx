@@ -20,6 +20,7 @@ import { useIsCompactFormFactor } from "@/constants/layout";
 import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
 import { useSettingsSearch } from "@/navigation/settings-presentation";
 import { useHostRuntimeIsConnected, useHosts } from "@/runtime/host-runtime";
+import { HostOfflineConnectionBanner } from "@/screens/settings/host-page";
 import { settingsStyles } from "@/styles/settings";
 import { buildAgentProfileTags } from "../internal/profile-summary";
 import {
@@ -91,6 +92,7 @@ function RosterTableHeader(): ReactElement {
 function RosterCardContent({
   serverId,
   profilesLoaded,
+  isOffline,
   totalCount,
   filteredProfiles,
   selectedProfileId,
@@ -110,6 +112,7 @@ function RosterCardContent({
 }: {
   serverId: string;
   profilesLoaded: boolean;
+  isOffline: boolean;
   totalCount: number;
   filteredProfiles: AgentProfile[];
   selectedProfileId: string | null;
@@ -143,6 +146,7 @@ function RosterCardContent({
           <Button
             variant="secondary"
             leftIcon={Plus}
+            disabled={isOffline}
             onPress={onAddOpen}
             testID="agent-profiles-empty-add-button"
           >
@@ -177,6 +181,7 @@ function RosterCardContent({
               selected={selectedProfileId === profile.id}
               layout={rowLayout}
               reorderable={false}
+              disabled={isOffline}
               onEdit={onEditOpen}
               onDuplicate={onDuplicate}
               onRemove={onRemove}
@@ -199,6 +204,7 @@ function RosterCardContent({
       <View style={settingsStyles.rowBorder}>
         <SettingsAddRow
           label={t("settings.host.agentProfiles.newProfile")}
+          disabled={isOffline}
           onPress={onAddOpen}
           testID="agent-profiles-add-row"
         />
@@ -312,22 +318,26 @@ function useAgentProfileRosterActions({
 }
 
 function RosterBody({
-  isAvailable,
+  serverId,
   isConnected,
+  isSupported,
+  profilesLoaded,
   totalCount,
   searchQuery,
   onSearchChange,
   children,
 }: {
-  isAvailable: boolean;
+  serverId: string;
   isConnected: boolean;
+  isSupported: boolean;
+  profilesLoaded: boolean;
   totalCount: number;
   searchQuery: string;
   onSearchChange: (text: string) => void;
   children: ReactElement;
 }): ReactElement {
   const { t } = useTranslation();
-  if (!isAvailable) {
+  if ((!isConnected && !profilesLoaded) || (isConnected && !isSupported)) {
     return (
       <AgentProfilesNotice
         message={t(unavailableMessageKey(isConnected))}
@@ -337,6 +347,11 @@ function RosterBody({
   }
   return (
     <View style={styles.rosterContainer} testID="agent-profiles-section">
+      <HostOfflineConnectionBanner
+        serverId={serverId}
+        showFallback={!isConnected}
+        testID="agent-profiles-offline-banner"
+      />
       {totalCount > 0 ? (
         <View style={styles.toolbar}>
           <SearchField
@@ -359,8 +374,8 @@ function RosterBody({
 function AgentProfilesList({
   serverId,
   isHostFound,
-  isAvailable,
   isConnected,
+  isSupported,
   profiles,
   selectedProfileId,
   onOpenProfile,
@@ -368,8 +383,8 @@ function AgentProfilesList({
 }: {
   serverId: string;
   isHostFound: boolean;
-  isAvailable: boolean;
   isConnected: boolean;
+  isSupported: boolean;
   profiles: AgentProfile[] | null;
   selectedProfileId: string | null;
   onOpenProfile: (profileId: string | null) => void;
@@ -428,6 +443,7 @@ function AgentProfilesList({
     );
   }, [entries, formatFeatureCount, normalizedQuery, profiles, systemPromptLabel]);
 
+  const isOffline = !isConnected;
   const totalCount = profiles?.length ?? 0;
 
   const renderDraggableItem = useCallback(
@@ -441,7 +457,8 @@ function AgentProfilesList({
         selected={selectedProfileId === item.id}
         dragging={isActive}
         layout={rowLayout}
-        reorderable
+        reorderable={!isOffline}
+        disabled={isOffline}
         onEdit={onOpenProfile}
         onDuplicate={handleDuplicate}
         onRemove={handleRemove}
@@ -458,6 +475,7 @@ function AgentProfilesList({
       handleMoveToTop,
       handleMoveUp,
       handleRemove,
+      isOffline,
       onOpenProfile,
       rowLayout,
       selectedProfileId,
@@ -473,18 +491,23 @@ function AgentProfilesList({
     );
   }
 
+  const profilesLoaded = profiles !== null;
+
   return (
     <View onLayout={handlePaneLayout} testID="agent-profiles-page">
       <RosterBody
-        isAvailable={isAvailable}
+        serverId={serverId}
         isConnected={isConnected}
+        isSupported={isSupported}
+        profilesLoaded={profilesLoaded}
         totalCount={totalCount}
         searchQuery={searchQuery}
         onSearchChange={setSearchQuery}
       >
         <RosterCardContent
           serverId={serverId}
-          profilesLoaded={Boolean(profiles)}
+          profilesLoaded={profilesLoaded}
+          isOffline={isOffline}
           totalCount={totalCount}
           filteredProfiles={filteredProfiles}
           selectedProfileId={selectedProfileId}
@@ -530,29 +553,30 @@ export function AgentProfilesListAndItem({
   const isHostFound = useHosts().some((host) => host.serverId === serverId);
   const isConnected = useHostRuntimeIsConnected(serverId);
   const { profiles, isSupported } = useAgentProfiles(serverId);
-  const isAvailable = isHostFound && isConnected && isSupported;
+  const canShowRoster =
+    isHostFound && (!isConnected || isSupported) && (isConnected || profiles !== null);
   const handleAddProfile = useCallback(() => onOpenProfile(null), [onOpenProfile]);
   const label = t("settings.host.agentProfiles.newProfile");
   const action = useMemo(
     () =>
-      isAvailable
+      canShowRoster
         ? {
             label,
             icon: Plus,
             onPress: handleAddProfile,
-            disabled: !profiles,
+            disabled: !isConnected || !profiles,
             testID: "agent-profiles-add-button",
           }
         : undefined,
-    [handleAddProfile, isAvailable, label, profiles],
+    [canShowRoster, handleAddProfile, isConnected, label, profiles],
   );
   const list = useMemo(
     () => (
       <AgentProfilesList
         serverId={serverId}
         isHostFound={isHostFound}
-        isAvailable={isAvailable}
         isConnected={isConnected}
+        isSupported={isSupported}
         profiles={profiles}
         selectedProfileId={selectedProfileId}
         onOpenProfile={onOpenProfile}
@@ -560,9 +584,9 @@ export function AgentProfilesListAndItem({
       />
     ),
     [
-      isAvailable,
       isConnected,
       isHostFound,
+      isSupported,
       onOpenProfile,
       onProfileRemoved,
       profiles,
