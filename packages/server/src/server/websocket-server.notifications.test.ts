@@ -185,13 +185,14 @@ function createSessionWithActivity(
     focusedAgentId: string | null;
     lastActivityAt: Date;
     appVisible: boolean;
+    appFocused?: boolean;
     appVisibilityChangedAt?: Date;
   } | null,
   subscribed = true,
   supportsAgentWorkspace = true,
 ) {
   return {
-    getClientActivity: vi.fn(() => activity),
+    getClientActivity: vi.fn(() => activity && { appFocused: true, ...activity }),
     supports: () => false,
     supportsForSource: () => false,
     supportsAgentWorkspaceForSource: vi.fn(async () => supportsAgentWorkspace),
@@ -206,6 +207,7 @@ function connectClient(
     focusedAgentId: string | null;
     lastActivityAt: Date;
     appVisible: boolean;
+    appFocused?: boolean;
     appVisibilityChangedAt?: Date;
   } | null,
   options: { subscribed?: boolean; supportsAgentWorkspace?: boolean } = {},

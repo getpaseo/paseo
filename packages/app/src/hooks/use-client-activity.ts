@@ -4,6 +4,7 @@ import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { getIsElectron, isWeb, isNative } from "@/constants/platform";
 import { readDesktopSystemIdleTimeMs } from "@/desktop/electron/idle";
 import { invokeDesktopCommand } from "@/desktop/electron/invoke";
+import { getIsAppVisible, getIsWindowFocused } from "@/utils/app-visibility";
 import {
   type ClientActivityTracker,
   createClientActivityTracker,
@@ -11,6 +12,7 @@ import {
   HEARTBEAT_INTERVAL_MS,
 } from "./client-activity-tracker";
 import { subscribeNativeUserActivity } from "./native-user-activity";
+import { bindWebWindowActivity, createBrowserWindowPort } from "./web-window-activity";
 
 interface ClientActivityOptions {
   client: DaemonClient;
@@ -22,7 +24,7 @@ interface ClientActivityOptions {
 /**
  * Handles client activity reporting:
  * - Heartbeat sending every 15 seconds
- * - App visibility tracking
+ * - App visibility and window focus tracking
  * - Records lastActivityAt only on real user activity (not on heartbeat)
  */
 export function useClientActivity({
@@ -51,7 +53,8 @@ export function useClientActivity({
       deviceType: isWeb ? "web" : "mobile",
       initialFocusedAgentId: focusedAgentId,
       initialFocusedTerminalId: focusedTerminalId,
-      initialAppVisible: AppState.currentState === "active",
+      initialAppVisible: getIsAppVisible(),
+      initialAppFocused: getIsWindowFocused(),
       now: () => Date.now(),
       onAppResumed: (awayMs) => onAppResumedRef.current?.(awayMs),
     });
@@ -61,8 +64,8 @@ export function useClientActivity({
   // Track app visibility via AppState (native).
   useEffect(() => {
     const subscription = AppState.addEventListener("change", (nextState) => {
-      tracker.notifyAppVisibility(nextState === "active");
-      tracker.sendHeartbeat();
+      const { changed } = tracker.notifyAppVisibility(getIsAppVisible(nextState));
+      if (!changed) tracker.sendHeartbeat();
     });
     return () => subscription.remove();
   }, [tracker]);
@@ -76,39 +79,11 @@ export function useClientActivity({
     });
   }, [tracker]);
 
-  // Track user activity and visibility on web.
+  // Track user activity, visibility and window focus on web.
   useEffect(() => {
     if (isNative) return;
     if (typeof document === "undefined") return;
-
-    const handleUserActivity = () => {
-      tracker.recordUserActivity();
-      tracker.maybeSendImmediateHeartbeat();
-    };
-
-    const handleVisibilityChange = () => {
-      const visible = document.visibilityState === "visible";
-      const { changed } = tracker.notifyAppVisibility(visible);
-      if (changed && visible) {
-        tracker.maybeSendImmediateHeartbeat();
-      }
-    };
-
-    document.addEventListener("visibilitychange", handleVisibilityChange);
-    window.addEventListener("focus", handleUserActivity);
-    window.addEventListener("pointerdown", handleUserActivity, { passive: true });
-    window.addEventListener("keydown", handleUserActivity);
-    window.addEventListener("wheel", handleUserActivity, { passive: true });
-    window.addEventListener("touchstart", handleUserActivity, { passive: true });
-
-    return () => {
-      document.removeEventListener("visibilitychange", handleVisibilityChange);
-      window.removeEventListener("focus", handleUserActivity);
-      window.removeEventListener("pointerdown", handleUserActivity);
-      window.removeEventListener("keydown", handleUserActivity);
-      window.removeEventListener("wheel", handleUserActivity);
-      window.removeEventListener("touchstart", handleUserActivity);
-    };
+    return bindWebWindowActivity(tracker, createBrowserWindowPort());
   }, [tracker]);
 
   // Track OS-wide activity in Electron so backgrounded desktop windows still report presence.

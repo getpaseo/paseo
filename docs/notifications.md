@@ -25,6 +25,11 @@ so the daemon filters Expo pushes per token, while desktop and web clients filte
 in-app OS notifications locally before calling `sendOsNotification`. Notification
 generation and presence remain daemon concerns.
 
+Heartbeats report `appVisible` and `appFocused` separately because a browser or
+Electron document stays visible while another app has focus. The daemon suppresses
+a notification only when a present client is visible, focused, and showing the
+target. `appVisible` alone still clears attention on the selected terminal.
+
 `hidePreviews` is one of those preferences. When it is on, the daemon strips
 previews and paths from that token's push at `packages/server/src/server/push/`
 and keeps only the routing IDs above. Older daemons ignore it, so the app warns

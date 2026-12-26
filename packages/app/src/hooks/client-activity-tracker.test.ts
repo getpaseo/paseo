@@ -67,6 +67,7 @@ function buildTracker(
     initialFocusedAgentId: overrides.initialFocusedAgentId ?? "agent-1",
     initialFocusedTerminalId: overrides.initialFocusedTerminalId ?? null,
     initialAppVisible: overrides.initialAppVisible ?? true,
+    initialAppFocused: overrides.initialAppFocused ?? true,
     now: clock.now,
     onAppResumed: overrides.onAppResumed,
   });
@@ -219,6 +220,63 @@ describe("client activity tracker", () => {
       appVisibilityChangedAt: new Date(START_MS + 10_000).toISOString(),
       lastActivityAt: new Date(START_MS + 10_000).toISOString(),
     });
+  });
+
+  it("becoming hidden sends a heartbeat right away with appVisible false", () => {
+    const { tracker, client, clock } = buildTracker({ initialAppVisible: true });
+    tracker.recordUserActivity();
+    tracker.maybeSendImmediateHeartbeat();
+    client.reset();
+
+    clock.advance(1_000);
+    tracker.notifyAppVisibility(false);
+
+    expect(client.recordedHeartbeats).toHaveLength(1);
+    expect(client.latest()).toMatchObject({
+      focusedAgentId: "agent-1",
+      appVisible: false,
+      appVisibilityChangedAt: new Date(START_MS + 1_000).toISOString(),
+    });
+  });
+
+  it("becoming visible sends a heartbeat right away with appVisible true", () => {
+    const { tracker, client, clock } = buildTracker({ initialAppVisible: false });
+
+    clock.advance(1_000);
+    tracker.notifyAppVisibility(true);
+
+    expect(client.recordedHeartbeats).toHaveLength(1);
+    expect(client.latest()).toMatchObject({
+      focusedAgentId: "agent-1",
+      appVisible: true,
+      appVisibilityChangedAt: new Date(START_MS + 1_000).toISOString(),
+    });
+  });
+
+  it("losing focus sends a heartbeat right away and leaves visibility unchanged", () => {
+    let resumes = 0;
+    const { tracker, client, clock } = buildTracker({ onAppResumed: () => (resumes += 1) });
+    tracker.maybeSendImmediateHeartbeat();
+    client.reset();
+
+    clock.advance(1_000);
+    tracker.notifyAppFocus(false);
+
+    expect(client.recordedHeartbeats).toHaveLength(1);
+    expect(client.latest()).toMatchObject({
+      appVisible: true,
+      appFocused: false,
+      appVisibilityChangedAt: new Date(START_MS).toISOString(),
+      lastActivityAt: new Date(START_MS).toISOString(),
+    });
+
+    tracker.notifyAppFocus(true);
+
+    expect(client.latest()).toMatchObject({
+      appFocused: true,
+      lastActivityAt: new Date(START_MS + 1_000).toISOString(),
+    });
+    expect(resumes).toBe(0);
   });
 
   it("treats no-op visibility transitions as no change", () => {

@@ -954,6 +954,7 @@ interface ClientActivity {
   focusedTerminalId: string | null;
   lastActivityAt: Date;
   appVisible: boolean;
+  appFocused: boolean;
   appVisibilityChangedAt: Date;
 }
 
@@ -7142,6 +7143,7 @@ export class Session {
     focusedTerminalId?: string | null;
     lastActivityAt: string;
     appVisible: boolean;
+    appFocused?: boolean;
     appVisibilityChangedAt?: string;
   }): void {
     const focusedTerminalId = msg.focusedTerminalId?.trim() || null;
@@ -7157,6 +7159,8 @@ export class Session {
       focusedTerminalId,
       lastActivityAt: new Date(msg.lastActivityAt),
       appVisible: msg.appVisible,
+      // COMPAT(appFocusHeartbeat): added in v0.23.0, remove default after 2027-06-20.
+      appFocused: msg.appFocused ?? true,
       appVisibilityChangedAt,
     };
     if (
