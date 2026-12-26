@@ -27,7 +27,7 @@ import {
 import { createWorkspaceFileCommands, type WorkspaceFileCommands } from "./files-commands";
 import type { WorkspaceHostPort, WorkspaceLayoutStoreSnapshot, WorkspaceScreenLive } from "./host";
 import type { MainPaneHistory } from "./main-pane-history";
-import { createTerminalCreateQueue, type TerminalCreateQueue } from "./terminal-create-queue";
+import type { PendingCreations } from "./pending-creations";
 
 export type PaneDirection = "left" | "right" | "up" | "down";
 
@@ -93,9 +93,9 @@ export function createWorkspaceCommands(
   /** What the mounted screen last published, or null when none is bound. */
   live: () => WorkspaceScreenLive | null,
   mainPanes: Pick<MainPaneHistory, "lastPaneId">,
+  pendingCreations: PendingCreations,
 ): {
   commands: WorkspaceCommands;
-  terminals: TerminalCreateQueue;
   dispose: () => void;
 } {
   const workspaceKey = workspace.key;
@@ -321,14 +321,12 @@ export function createWorkspaceCommands(
     },
   };
 
-  const terminals = createTerminalCreateQueue(workspace, host, tabs);
-
   const context = {
     workspaceKey,
     serverId: workspace.serverId,
     host,
     commands: { tabs, panes },
-    terminals,
+    pendingCreations,
     live,
   };
 
@@ -336,7 +334,6 @@ export function createWorkspaceCommands(
     cancelScheduledFocusUnsuppress?.();
     cancelScheduledFocusUnsuppress = null;
     paneFocusSuppressed = false;
-    terminals.dispose();
   }
 
   return {
@@ -348,7 +345,6 @@ export function createWorkspaceCommands(
       explorer: createWorkspaceExplorerCommands(context),
       copy: createWorkspaceCopyCommands(context),
     },
-    terminals,
     dispose,
   };
 }

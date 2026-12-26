@@ -436,25 +436,6 @@ export async function expectCleanLoadingSurfaces(
   ).toBe(0);
 }
 
-/** Waits until the persisted replica cache drops coverage to a display-only snapshot. */
-export async function waitForDisplayOnlyTimelineCache(
-  page: Page,
-  agent: LongTimelineAgent,
-): Promise<void> {
-  await expect
-    .poll(
-      async () => {
-        const cache = await readReplicaCache(page);
-        const timeline = cache?.hosts
-          ?.flatMap((host) => host.timelines)
-          .find((entry) => entry.agentId === agent.agentId);
-        return timeline?.items ? { items: timeline.items.length, range: timeline.range } : null;
-      },
-      { timeout: 15_000 },
-    )
-    .toMatchObject({ range: null });
-}
-
 export async function expectPromptAndWholeReply(
   page: Page,
   agent: StreamingReplyAgent,

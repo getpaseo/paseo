@@ -65,7 +65,7 @@ export interface AgentProfileFormFieldsProps {
   model: AgentProfileFormModel;
   state: AgentProfileFormState;
   controlSize?: ControlSize;
-  /** Embeds the icon+color picker beside the Name input (used in sheets; drawer places it in its hero). */
+  /** Embeds the icon+color picker beside the Name input. The profile page places it in its header. */
   showInlineIcon?: boolean;
   /** Collapses Mode, Thinking, Notes, and Options behind a SettingsCollapsibleRow until expanded. */
   collapsibleDefaults?: boolean;
@@ -311,7 +311,7 @@ function AgentProfileAdvancedFields({
 }
 
 /**
- * Shared profile form body used by both the desktop inspector drawer and the modal sheet.
+ * Shared profile form body used by both the profile page and the model picker's sheet.
  *
  * Layout order keeps inputs above async provider options: Model first (using Paseo's
  * shared CombinedModelSelector), Name + icon second, Mode & Thinking, "When to use",
@@ -586,7 +586,7 @@ const styles = StyleSheet.create((theme) => ({
     textAlignVertical: "top",
   },
   submitError: {
-    color: theme.colors.palette.red[300],
+    color: theme.colors.statusDanger,
     fontSize: theme.fontSize.sm,
   },
 }));

@@ -6,6 +6,8 @@ import {
   buildViewportSnapshotFromWeb,
   COMPACT_VIEWPORT_MAX_WIDTH,
   isCompactViewportWidth,
+  isPhoneShell,
+  resolveContentArea,
   ZERO_SAFE_AREA_INSETS,
 } from "./viewport-model";
 import type { NativeWindowGeometryEvent } from "./types";
@@ -37,6 +39,40 @@ describe("isCompactViewportWidth", () => {
     expect(isCompactViewportWidth(599.9)).toBe(true);
     expect(isCompactViewportWidth(600)).toBe(false);
     expect(isCompactViewportWidth(1280)).toBe(false);
+  });
+});
+
+describe("resolveContentArea and isPhoneShell", () => {
+  it("subtracts horizontal safe areas, clamps negative widths to 0, and applies the 600pt threshold to usable width", () => {
+    // 600pt with zero side insets stays wide; subtracting side insets below 600pt enters phone shell.
+    expect(
+      resolveContentArea({ width: 600, safeArea: { top: 0, right: 0, bottom: 0, left: 0 } }),
+    ).toEqual({ x: 0, width: 600 });
+    expect(isPhoneShell({ width: 600, safeArea: { top: 0, right: 0, bottom: 0, left: 0 } })).toBe(
+      false,
+    );
+
+    expect(
+      resolveContentArea({ width: 683, safeArea: { top: 0, right: 0, bottom: 0, left: 84 } }),
+    ).toEqual({ x: 84, width: 599 });
+    expect(isPhoneShell({ width: 683, safeArea: { top: 0, right: 0, bottom: 0, left: 84 } })).toBe(
+      true,
+    );
+
+    expect(
+      resolveContentArea({ width: 684, safeArea: { top: 0, right: 0, bottom: 0, left: 84 } }),
+    ).toEqual({ x: 84, width: 600 });
+    expect(isPhoneShell({ width: 684, safeArea: { top: 0, right: 0, bottom: 0, left: 84 } })).toBe(
+      false,
+    );
+
+    // Clamps to zero when side insets exceed total width.
+    expect(
+      resolveContentArea({ width: 100, safeArea: { top: 0, right: 80, bottom: 0, left: 80 } }),
+    ).toEqual({ x: 80, width: 0 });
+    expect(isPhoneShell({ width: 100, safeArea: { top: 0, right: 80, bottom: 0, left: 80 } })).toBe(
+      true,
+    );
   });
 });
 

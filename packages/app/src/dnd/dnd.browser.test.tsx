@@ -1,0 +1,256 @@
+import React, { act, memo, useCallback, useRef, useState } from "react";
+import { createRoot } from "react-dom/client";
+import { ScrollView, StyleSheet as RNStyleSheet, Text, View } from "react-native";
+import { PortalHost, PortalProvider } from "@gorhom/portal";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  Draggable,
+  DragHandle,
+  DragProvider,
+  DropZone,
+  useDragScrollContainer,
+  type DragPayload,
+} from "./index";
+
+vi.stubGlobal("React", React);
+vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+
+const FILE: Extract<DragPayload, { kind: "workspace-file" }> = {
+  kind: "workspace-file",
+  serverId: "s1",
+  workspaceId: "w1",
+  path: "src/app.ts",
+  selection: { kind: "whole_file" },
+};
+const TAB = { kind: "workspace-tab", paneId: "p1", tabId: "t1" } as const;
+const ACCEPTS_FILE = ["workspace-file"] as const;
+const ACCEPTS_TAB = ["workspace-tab"] as const;
+const isTabPayload = (p: DragPayload): p is Extract<DragPayload, { kind: "workspace-tab" }> =>
+  p.kind === "workspace-tab";
+const events: string[] = [];
+let previewRenders = 0;
+let siblingRenders = 0;
+let hoverMoveCount = 0;
+
+const Preview = ({ path }: { path: string }) => (
+  (previewRenders += 1), (<Text testID="preview">{path}</Text>)
+);
+const Sibling = memo(() => ((siblingRenders += 1), (<View />)));
+const renderPreview = (p: typeof FILE) => <Preview path={p.path} />;
+const onFileDrop = (c: { payload: typeof FILE }) => void events.push(`file:${c.payload.path}`);
+const [onOuter, onInner, onSplit, onOff] = ["outer", "inner", "split", "off"].map(
+  (tag) => () => void events.push(tag),
+);
+
+const s = RNStyleSheet.create({
+  stage: { position: "relative", width: 600, height: 400 },
+  src: { position: "absolute", left: 20, top: 20, width: 100, height: 40 },
+  src2: { position: "absolute", left: 20, top: 80, width: 100, height: 40 },
+  handle: { width: 32, height: 32 },
+  target: { position: "absolute", left: 200, top: 20, width: 160, height: 120 },
+  inner: { position: "absolute", left: 20, top: 20, width: 80, height: 60 },
+  scroller: { position: "absolute", left: 200, top: 180, width: 160, height: 80 },
+  spacer: { height: 140 },
+  row: { width: 140, height: 40 },
+});
+
+function Scrolled() {
+  const scrollRef = useRef<ScrollView>(null);
+  const { scrollProps, ScrollScope } = useDragScrollContainer({ scrollRef, axis: "vertical" });
+  return (
+    <ScrollView ref={scrollRef} {...scrollProps} style={s.scroller}>
+      <ScrollScope>
+        <View style={s.spacer} />
+        <DropZone id="off" accepts={ACCEPTS_TAB} onDrop={onOff} style={s.row} testID="off">
+          <Text>Off</Text>
+        </DropZone>
+      </ScrollScope>
+    </ScrollView>
+  );
+}
+
+function StatefulTarget() {
+  const [pt, setPt] = useState<{ x: number; y: number; n: number } | null>(null);
+  const onMove = useCallback(
+    (c: { localPoint: { x: number; y: number } }) => {
+      hoverMoveCount += 1;
+      setPt({ x: Math.round(c.localPoint.x), y: Math.round(c.localPoint.y), n: (pt?.n ?? 0) + 1 });
+    },
+    [pt],
+  );
+  return (
+    <DropZone
+      id="outer"
+      accepts={ACCEPTS_FILE}
+      onMove={onMove}
+      onDrop={onFileDrop}
+      style={s.target}
+      testID="drop"
+    >
+      {({ isOver, canDrop }) => (
+        <View>
+          <Text testID="status">{`${canDrop}:${isOver}:${pt ? `${pt.x},${pt.y}` : "none"}`}</Text>
+          <DropZone id="outer-tab" accepts={ACCEPTS_TAB} onDrop={onOuter} style={s.inner}>
+            <DropZone
+              id="inner-tab"
+              accepts={isTabPayload}
+              onDrop={onInner}
+              style={s.inner}
+              testID="inner"
+            >
+              <Text>In</Text>
+            </DropZone>
+          </DropZone>
+        </View>
+      )}
+    </DropZone>
+  );
+}
+
+function Scene() {
+  const [draggingTab, setDraggingTab] = useState(false);
+  const onTabStart = useCallback(() => setDraggingTab(true), []);
+  const onTabEnd = useCallback(() => setDraggingTab(false), []);
+  return (
+    <PortalProvider shouldAddRootHost={false}>
+      <DragProvider>
+        <Sibling />
+        <View style={s.stage}>
+          <Draggable id="f" payload={FILE} handleOnly renderPreview={renderPreview} style={s.src}>
+            {({ isDragging }) => (
+              <View testID="body">
+                <DragHandle accessibilityLabel="Drag file" style={s.handle} testID="grip">
+                  <Text>{isDragging ? "dragging" : "idle"}</Text>
+                </DragHandle>
+              </View>
+            )}
+          </Draggable>
+          <Draggable
+            id="t"
+            payload={TAB}
+            onDragStart={onTabStart}
+            onDragEnd={onTabEnd}
+            style={s.src2}
+            testID="tab"
+          >
+            <Text>Tab</Text>
+          </Draggable>
+          <StatefulTarget />
+          {draggingTab && (
+            <DropZone
+              id="split"
+              accepts={ACCEPTS_TAB}
+              priority={5}
+              onDrop={onSplit}
+              style={s.inner}
+              testID="split"
+            >
+              <Text>Split</Text>
+            </DropZone>
+          )}
+          <Scrolled />
+        </View>
+        <PortalHost name="root" />
+      </DragProvider>
+    </PortalProvider>
+  );
+}
+
+const host = document.createElement("div");
+document.body.appendChild(host);
+const root = createRoot(host);
+afterEach(() => {
+  act(() => root.render(null));
+  events.length = previewRenders = siblingRenders = hoverMoveCount = 0;
+});
+
+const fire = (t: EventTarget, type: string, x: number, y: number, pointerId: number) =>
+  t.dispatchEvent(
+    new PointerEvent(type, {
+      bubbles: true,
+      cancelable: true,
+      pointerId,
+      pointerType: "mouse",
+      button: 0,
+      clientX: x,
+      clientY: y,
+    }),
+  );
+const byId = (id: string) => {
+  const el = document.querySelector(`[data-testid="${id}"]`);
+  if (!(el instanceof HTMLElement)) throw new Error(`Missing data-testid="${id}"`);
+  return el;
+};
+const center = (el: Element) => {
+  const b = el.getBoundingClientRect();
+  return { x: b.left + b.width / 2, y: b.top + b.height / 2 };
+};
+const startDrag = (el: Element, id: number) => {
+  const p = center(el);
+  act(() => {
+    fire(el, "pointerdown", p.x, p.y, id);
+    fire(window, "pointermove", p.x + 10, p.y, id);
+  });
+  return p;
+};
+const dragTo = (el: Element, to: { x: number; y: number }, id: number) => {
+  startDrag(el, id);
+  act(() => {
+    fire(window, "pointermove", to.x, to.y, id);
+    fire(window, "pointerup", to.x, to.y, id);
+  });
+};
+
+describe("@/dnd browser components", () => {
+  it("supports DragHandle, 0 preview/provider re-renders across 25 moves, stateful onMove without looping, Context depth, mid-drag mount, ScrollScope clip, and Escape", async () => {
+    act(() => root.render(<Scene />));
+    dragTo(byId("body"), { x: 100, y: 40 }, 1);
+    expect(previewRenders).toBe(0);
+    const grip = byId("grip");
+    expect([grip.getAttribute("role"), grip.getAttribute("aria-label")]).toEqual([
+      "button",
+      "Drag file",
+    ]);
+    const gPt = startDrag(grip, 2);
+    const tPt = center(byId("drop"));
+    expect(document.querySelector('#overlay-root [data-testid="preview"]')).not.toBeNull();
+    act(() => {
+      for (let i = 1; i <= 25; i += 1) {
+        const k = i / 25;
+        fire(
+          window,
+          "pointermove",
+          gPt.x + 10 + (tPt.x - gPt.x - 10) * k,
+          gPt.y + (tPt.y - gPt.y) * k,
+          2,
+        );
+      }
+    });
+    expect(byId("status").textContent).toBe("true:true:80,60");
+    expect(hoverMoveCount).toBeLessThanOrEqual(25);
+    const previewRect = () => byId("dnd-overlay-preview").getBoundingClientRect();
+    await expect.poll(() => Math.round(previewRect().left)).toBe(Math.round(tPt.x));
+    expect([Math.round(previewRect().top), previewRenders, siblingRenders]).toEqual([
+      Math.round(tPt.y),
+      1,
+      1,
+    ]);
+    act(() => fire(window, "pointerup", tPt.x, tPt.y, 2));
+
+    const tab = byId("tab");
+    dragTo(tab, center(byId("inner")), 3);
+    startDrag(tab, 4);
+    const splitPt = center(byId("split"));
+    act(() => {
+      fire(window, "pointermove", splitPt.x, splitPt.y, 4);
+      fire(window, "pointerup", splitPt.x, splitPt.y, 4);
+    });
+    dragTo(tab, center(byId("off")), 5);
+    expect(events).toEqual([`file:${FILE.path}`, "inner", "split"]);
+
+    startDrag(tab, 6);
+    expect(document.querySelector('[data-testid="split"]')).not.toBeNull();
+    act(() => window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
+    expect(document.querySelector('[data-testid="split"]')).toBeNull();
+  });
+});

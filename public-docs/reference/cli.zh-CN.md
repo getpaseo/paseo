@@ -450,7 +450,7 @@ paseo ~/dev/my-app
 | `paseo daemon reload`                   | 本地或 `--host`    | 校验并热加载运行时安全的 `config.json` 变更，不重启 daemon。报告 `appliedPaths`、`restartRequiredPaths` 与 `overrideControlledPaths`。                                                                                    |
 | `paseo daemon pair`                     | 本地或 `--host`    | 打印配对二维码、链接与中继连接 URI。中继关闭时返回 `RELAY_DISABLED`，除非传入 `--relay`。                                                                                                                                 |
 | `paseo daemon config <get\|set\|unset>` | 仅本地（`--home`） | 读写 `config.json` 并在 daemon 运行时自动重载：`get [path]`、`set <path> <value>`（`--string` 按字面字符串写入）、`unset <path>`。`get` 会脱敏敏感字段。                                                                  |
-| `paseo daemon set-password`             | 仅本地（`--home`） | 交互式设置或更改 daemon 密码；传入 `--remove` 移除密码。                                                                                                                                                                  |
+| `paseo daemon set-password`             | 仅本地（`--home`） | 交互式设置或更改 daemon 密码；传入 `--remove` 移除密码。访问控制保持原状。                                                                                                                                                |
 
 ```bash
 paseo daemon config set daemon.listen 127.0.0.1:6799 --home ~/paseo-test
@@ -495,7 +495,7 @@ paseo host rm hst_123
 | ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `paseo access status`                | 显示访问控制是否开启、中继是否要求邀请，以及你当前的账号身份。                                                                                                                              |
 | `paseo access enable`                | 要求已配对设备、邀请或 daemon 密码。同时要求中继连接提供邀请。                                                                                                                              |
-| `paseo access disable`               | 允许直接网络客户端无需配对即可连接。设置了 daemon 密码时会失败。                                                                                                                            |
+| `paseo access disable`               | 允许直接网络客户端无需配对即可连接。如果设置了 daemon 密码，仍需要密码。                                                                                                                    |
 | `paseo access require-relay-invites` | 要求中继连接提供邀请，直连保持开放。无法撤销。                                                                                                                                              |
 | `paseo access invite`                | 创建一次性邀请。`--account <name>` 邀请新成员；`--add-device <accountId>` 为已有账号添加设备；`--role <collaborator\|owner>`（默认 `collaborator`）；`--expires <duration>`（默认 `24h`）。 |
 | `paseo access ls`                    | 列出账号、已配对设备和待接受邀请。                                                                                                                                                          |

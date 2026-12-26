@@ -5,16 +5,23 @@ import { createRoot, type Root } from "react-dom/client";
 import { within } from "@testing-library/dom";
 import { EnrichedMarkdownText } from "react-native-enriched-markdown";
 import { I18nextProvider } from "react-i18next";
+import { View } from "react-native";
+import { userEvent } from "vitest/browser";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { AppearanceText } from "@/appearance/text";
 import { WEB_RENDERERS } from "@/components/markdown/renderers.web";
 import type { ToastApi } from "@/components/toast-host";
 import { ToastApiProvider } from "@/contexts/toast-api-context";
 import { i18n } from "@/i18n/i18next";
+import { createPromptLanguage, PromptText } from "@/rich-text";
+import { seedClipboard } from "./clipboard.browser-support";
 import {
   createAssistantSelectionClipboardContent,
   createElementClipboardContent,
 } from "./content.web";
 import { MARKDOWN_COPY_FENCE_SOURCE_ATTRIBUTE } from "./markup";
+import { createPromptSelectionText } from "./prompt-selection.web";
+import { AssistantSelectionCopySurface } from "./surface.web";
 
 const fixture = `
   <div data-testid="assistant-message">
@@ -1254,5 +1261,230 @@ describe("math selection copy", () => {
     expect(content?.html).toContain(
       '<a href="https://docs.example.com" title="Reference">docs</a>',
     );
+  });
+});
+
+describe("copying a transcript selection that holds prompt pills", () => {
+  const PROMPT = createPromptLanguage({ atStart: [], inline: [{ name: "review", kind: "skill" }] });
+  const FIRST = 'Read @"docs/release notes.md" then /review it';
+  const SECOND = '@"a.ts"@"b \\"quoted\\".ts"\nand the second line';
+  // No code block: Chrome adds a blank line for the empty Copy button of one, which is no text of
+  // the selection's.
+  const REPLY = [
+    "## Result",
+    "",
+    "A paragraph with **bold** and `code`,",
+    "wrapped onto a second line.",
+    "",
+    "- one",
+    "- two",
+    "",
+    "| Name | Note | Owner |",
+    "| --- | --- | --- |",
+    "| a |  | c |",
+    "|  | b |  |",
+    "",
+    "Done.",
+  ].join("\n");
+  const toast: ToastApi = { show: () => () => {}, copied: () => {}, error: () => {} };
+  const roots: Root[] = [];
+
+  afterEach(() => {
+    for (const root of roots.splice(0)) flushSync(() => root.unmount());
+  });
+
+  function mount(element: Parameters<Root["render"]>[0]): HTMLElement {
+    const host = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(host);
+    roots.push(root);
+    flushSync(() => root.render(element));
+    return host;
+  }
+
+  /**
+   * A transcript: two prompts and a reply inside the copy surface. With `pills: false` the prompts
+   * are written out as they are, which is what the browser copies of them on its own.
+   */
+  async function mountChat({ pills, reply }: { pills: boolean; reply?: string }) {
+    const prompt = (source: string) =>
+      h(
+        View,
+        { key: source },
+        pills
+          ? h(PromptText, { source, prompt: PROMPT, testID: "prompt" })
+          : h(AppearanceText, { selectable: true }, source),
+      );
+    // Between the prompts, what a transcript row holds that a copy passes over or breaks at.
+    const chrome = h(
+      View,
+      { key: "chrome" },
+      h(AppearanceText, { selectable: false }, "not selectable"),
+      h(View, { style: { display: "none" } }, h(AppearanceText, null, "not displayed")),
+      h("span", { style: { visibility: "hidden" } }, "not visible"),
+      h(AppearanceText, { selectable: true }, "10:42"),
+    );
+    const rows = [prompt(FIRST), chrome, prompt(SECOND)];
+    if (reply) {
+      rows.push(
+        h(
+          View,
+          { key: "reply", testID: "assistant-message" },
+          h(EnrichedMarkdownText, {
+            markdown: reply,
+            flavor: "github",
+            renderers: WEB_RENDERERS,
+          }),
+        ),
+      );
+    }
+    const host = mount(
+      h(
+        QueryClientProvider,
+        { client: new QueryClient() },
+        h(
+          I18nextProvider,
+          { i18n },
+          h(ToastApiProvider, {
+            api: toast,
+            children: h(AssistantSelectionCopySurface, { children: rows }),
+          }),
+        ),
+      ),
+    );
+    if (reply) await vi.waitFor(() => expect(host.textContent).toContain("Done."));
+    return host;
+  }
+
+  /**
+   * Copies the selection with the keyboard and pastes it into a plain text field.
+   */
+  async function copyAndPaste(): Promise<string> {
+    await seedClipboard("nothing copied");
+    await userEvent.copy();
+    const field = document.body.appendChild(document.createElement("textarea"));
+    await userEvent.click(field);
+    await userEvent.paste();
+    const pasted = field.value;
+    field.remove();
+    return pasted;
+  }
+
+  function selectFromTo(start: [Node, number], end: [Node, number]): Selection {
+    const selection = window.getSelection()!;
+    selection.setBaseAndExtent(...start, ...end);
+    return selection;
+  }
+
+  it("pastes the source a drag across the abbreviated pills stands for", async () => {
+    const chat = await mountChat({ pills: true });
+    const body = fixtureElement(chat, '[data-testid="prompt"]');
+    const { width, height } = body.getBoundingClientRect();
+    const left = { x: 1, y: height / 2 };
+    const right = { x: width - 1, y: height / 2 };
+
+    await userEvent.dragAndDrop(body, body, { sourcePosition: left, targetPosition: right });
+    expect(await copyAndPaste()).toBe(FIRST);
+
+    window.getSelection()!.removeAllRanges();
+    await userEvent.dragAndDrop(body, body, { sourcePosition: right, targetPosition: left });
+    expect(await copyAndPaste()).toBe(FIRST);
+  });
+
+  it.each([
+    { from: "a pill's icon", of: "icon", expected: '@"docs/release notes.md" then /review it' },
+    { from: "just past a pill", of: "pill", expected: " then /review it" },
+  ])("pastes a drag from $from to the end of the line", async ({ of, expected }) => {
+    const chat = await mountChat({ pills: true });
+    const body = fixtureElement(chat, '[data-testid="prompt"]');
+    const pill = fixtureElement(body, "[data-token-source]").getBoundingClientRect();
+    const box = body.getBoundingClientRect();
+    const y = box.height / 2;
+    const start = of === "icon" ? pill.left - box.left + 1 : pill.right - box.left + 1;
+
+    await userEvent.dragAndDrop(body, body, {
+      sourcePosition: { x: start, y },
+      targetPosition: { x: box.width - 1, y },
+    });
+
+    expect(await copyAndPaste()).toBe(expected);
+  });
+
+  it("leaves a pill out of a drag that stops at its left edge", async () => {
+    const chat = await mountChat({ pills: true });
+    const body = fixtureElement(chat, '[data-testid="prompt"]');
+    const pill = fixtureElement(body, "[data-token-source]").getBoundingClientRect();
+    const box = body.getBoundingClientRect();
+    const y = box.height / 2;
+
+    await userEvent.dragAndDrop(body, body, {
+      sourcePosition: { x: 1, y },
+      targetPosition: { x: pill.left - box.left, y },
+    });
+
+    expect(await copyAndPaste()).toBe("Read ");
+  });
+
+  it("pastes the whole source for a drag from the middle of one file name", async () => {
+    const chat = await mountChat({ pills: true });
+    const label = tokenText(chat, "release notes.md");
+    selectFromTo([label, 3], [label, 7]);
+
+    expect(await copyAndPaste()).toBe('@"docs/release notes.md"');
+  });
+
+  // Each selection runs from the start of the first prompt to the end of a text node, which pills
+  // cut shorter than the written-out prompt it belongs to.
+  it.each([
+    { name: "across two prompts", last: "\nand the second line", lastWritten: SECOND },
+    { name: "from a prompt into a reply", last: "Done.", lastWritten: "Done." },
+  ])(
+    "pastes a selection $name as the browser would with no pills",
+    async ({ last, lastWritten }) => {
+      const select = async (pills: boolean, firstRun: string, lastRun: string) => {
+        document.body.replaceChildren();
+        const chat = await mountChat({ pills, reply: REPLY });
+        const end = tokenText(chat, lastRun);
+        selectFromTo([tokenText(chat, firstRun), 0], [end, end.length]);
+        return copyAndPaste();
+      };
+
+      const native = await select(false, FIRST, lastWritten);
+      expect(native).toContain(FIRST);
+      expect(await select(true, "Read ", last)).toBe(native);
+    },
+  );
+
+  it("keeps the exact text around a pill, escapes and newlines included", async () => {
+    const source = '😀 open @"a\\"b\\\\c.md"\n\n  /review last';
+    const host = mount(h(PromptText, { source, prompt: PROMPT, testID: "prompt" }));
+    const label = tokenText(host, 'a"b\\c.md');
+
+    selectFromTo([tokenText(host, "😀 open "), 3], [tokenText(host, "\n\n  "), 3]);
+    expect(createPromptSelectionText(window.getSelection())).toBe('open @"a\\"b\\\\c.md"\n\n ');
+
+    selectFromTo([label, 2], [tokenText(host, " last"), 3]);
+    expect(createPromptSelectionText(window.getSelection())).toBe(
+      '@"a\\"b\\\\c.md"\n\n  /review la',
+    );
+  });
+
+  it("leaves a selection of the reply alone", async () => {
+    const chat = await mountChat({ pills: true, reply: REPLY });
+    const bold = tokenText(chat, "bold");
+    selectFromTo([tokenText(chat, "A paragraph with "), 0], [bold, bold.length]);
+
+    expect(await copyAndPaste()).toBe("A paragraph with **bold**");
+  });
+
+  it("leaves a prompt selection that only touches a pill to the browser", async () => {
+    const chat = await mountChat({ pills: true });
+    const lead = tokenText(chat, "Read ");
+    selectFromTo([lead, 0], [lead, 5]);
+    // The seeding copy stops before it bubbles, so this sees the copy under test.
+    let canceled: boolean | undefined;
+    window.addEventListener("copy", (event) => (canceled = event.defaultPrevented), { once: true });
+
+    expect(await copyAndPaste()).toBe("Read ");
+    expect(canceled).toBe(false);
   });
 });

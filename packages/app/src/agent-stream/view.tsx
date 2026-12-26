@@ -1,6 +1,7 @@
 import { ChatFind, ChatFindExpansion } from "@/agent-stream/chat-find";
 import { permissionRequestTitle } from "@/agent-stream/permission-title";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
+import { useRetainedValue } from "@/hooks/use-retained-value";
 import React, {
   forwardRef,
   memo,
@@ -129,6 +130,7 @@ import type { Theme } from "@/styles/theme";
 import { recordRenderProfileReasons } from "@/utils/render-profiler";
 import { useRetainedPanelActive } from "@/components/retained-panel";
 import { useStreamHistoryWindow } from "./use-stream-history-window";
+import { PluginMarkdownSurface } from "@/plugins/markdown-surface";
 import { PluginTimelineItemView, useInstalledTimelineTransform } from "@/plugins/timeline";
 import { PluginChatFooterItems, useInsidePluginChatFooter } from "@/plugins/chat-footer-items";
 import { useInstalledPlugins } from "@/plugins/registry";
@@ -304,13 +306,30 @@ const AGENT_CAPABILITY_FLAG_KEYS: (keyof AgentCapabilityFlags)[] = [
 
 const EMPTY_STREAM_HEAD: StreamItem[] = [];
 
-function useRetainedValue<T>(value: T, active: boolean): T {
-  const retainedRef = useRef(value);
-  if (active) {
-    retainedRef.current = value;
-  }
-  return active ? value : retainedRef.current;
+/** The workspace the stream is mounted in, else the one its agent record names. */
+function resolveStreamWorkspaceId({
+  context,
+  workspace,
+}: Pick<AgentStreamViewProps, "context" | "workspace">) {
+  return workspace?.workspaceId ?? context.workspaceId;
 }
+
+/**
+ * Where the stream's code blocks are. A read-only stream is a provider subagent's transcript,
+ * whose ID names no agent, so its blocks are only in the workspace.
+ */
+function codeBlockPlace({
+  agentId,
+  context,
+  workspace,
+  readOnly,
+}: Pick<AgentStreamViewProps, "agentId" | "context" | "workspace" | "readOnly">) {
+  return {
+    workspaceId: resolveStreamWorkspaceId({ context, workspace }),
+    agentId: readOnly ? undefined : agentId,
+  };
+}
+
 const EMPTY_PENDING_MESSAGE_SUBMISSIONS: readonly PendingMessageSubmission[] = [];
 
 function resolveBottomOverlayControlOffset(clearance: number | undefined): number {
@@ -502,6 +521,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
       (state) => state.sessions[resolvedServerId]?.agentTimelineHasNewer.get(agentId) === true,
     );
 
+    const workspaceId = resolveStreamWorkspaceId({ context, workspace });
     const workspaceRoot = context.cwd?.trim() || "";
     const agentHistoryPagination = useLoadOlderAgentHistory({
       serverId: resolvedServerId,
@@ -581,8 +601,8 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
       },
     );
 
-    // The in-flight turn forks with no boundary at all: `selectForkContextRows`
-    // projects the whole timeline when neither boundary field is given, so the
+    // The in-flight turn forks with no boundary at all: `buildAgentForkContextAttachment`
+    // walks back from the newest timeline row when neither boundary field is given, so the
     // fork carries everything up to now, including the response still streaming
     // in front of the user.
     const handleForkInFlightTurn: InFlightTurnForkHandler = useStableEvent(async (target) => {
@@ -844,36 +864,43 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
       ],
     );
 
+    const renderWithFileLinks = useCallback(
+      (children: ReactNode) => (
+        <AssistantFileLinkResolverProvider
+          client={client}
+          serverId={resolvedServerId}
+          workspace={workspace}
+          workspaceRoot={workspaceRoot}
+          onOpenWorkspaceFile={handleInlinePathPress}
+          toast={toast}
+        >
+          {children}
+        </AssistantFileLinkResolverProvider>
+      ),
+      [client, handleInlinePathPress, resolvedServerId, toast, workspace, workspaceRoot],
+    );
+
     const renderAssistantMessageItem = useCallback(
       (layoutItem: StreamLayoutItem, item: Extract<StreamItem, { kind: "assistant_message" }>) => {
-        return (
-          <AssistantFileLinkResolverProvider
-            client={client}
-            serverId={resolvedServerId}
-            workspace={workspace}
-            workspaceRoot={workspaceRoot}
-            onOpenWorkspaceFile={handleInlinePathPress}
-            toast={toast}
-          >
-            <ChatFindExpansion messageId={getStreamItemMessageId(item)}>
-              {(renderFullContent) => (
-                <AssistantMessage
-                  renderFullContent={renderFullContent}
-                  occurrenceKey={createAssistantImageOccurrenceKey({ agentId, itemId: item.id })}
-                  message={item.text}
-                  timestamp={item.timestamp.getTime()}
-                  workspaceRoot={workspaceRoot}
-                  serverId={resolvedServerId}
-                  client={client}
-                  spacing={layoutItem.assistantSpacing}
-                  phase={layoutItem.phase}
-                />
-              )}
-            </ChatFindExpansion>
-          </AssistantFileLinkResolverProvider>
+        return renderWithFileLinks(
+          <ChatFindExpansion messageId={getStreamItemMessageId(item)}>
+            {(renderFullContent) => (
+              <AssistantMessage
+                renderFullContent={renderFullContent}
+                occurrenceKey={createAssistantImageOccurrenceKey({ agentId, itemId: item.id })}
+                message={item.text}
+                timestamp={item.timestamp.getTime()}
+                workspaceRoot={workspaceRoot}
+                serverId={resolvedServerId}
+                client={client}
+                spacing={layoutItem.assistantSpacing}
+                phase={layoutItem.phase}
+              />
+            )}
+          </ChatFindExpansion>,
         );
       },
-      [agentId, client, handleInlinePathPress, resolvedServerId, toast, workspace, workspaceRoot],
+      [agentId, client, renderWithFileLinks, resolvedServerId, workspaceRoot],
     );
 
     const renderSingleToolCallItem = useCallback(
@@ -1061,8 +1088,13 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
             );
 
           case "plugin":
-            return (
-              <PluginTimelineItemView agentId={agentId} item={item} serverId={resolvedServerId} />
+            return renderWithFileLinks(
+              <PluginTimelineItemView
+                agentId={agentId}
+                workspaceId={workspaceId}
+                item={item}
+                serverId={resolvedServerId}
+              />,
             );
 
           default:
@@ -1074,8 +1106,10 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
         renderUserMessageItem,
         renderAssistantMessageItem,
         renderToolCallItem,
+        renderWithFileLinks,
         setTurnExpanded,
         resolvedServerId,
+        workspaceId,
       ],
     );
 
@@ -1222,9 +1256,13 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
     const pluginFooters = useMemo(
       () =>
         !readOnly && !insideChatFooter && hasChatFooterItems ? (
-          <PluginChatFooterItems agentId={agentId} serverId={resolvedServerId} />
+          <PluginChatFooterItems
+            agentId={agentId}
+            workspaceId={workspaceId}
+            serverId={resolvedServerId}
+          />
         ) : null,
-      [readOnly, insideChatFooter, hasChatFooterItems, agentId, resolvedServerId],
+      [readOnly, insideChatFooter, hasChatFooterItems, agentId, workspaceId, resolvedServerId],
     );
     const renderLiveAuxiliary = useCallback<StreamSegmentRenderers["renderLiveAuxiliary"]>(
       () =>
@@ -1288,73 +1326,78 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
       [effectiveStreamItems, effectiveStreamHead],
     );
     return (
-      <ChatFind
-        agentId={agentId}
+      <PluginMarkdownSurface
         serverId={resolvedServerId}
-        epoch={timelineEpoch}
-        rewindSeq={timelineRewindSeq}
-        items={findItems}
-        viewportRef={viewportRef}
-        revealLoadedMessage={revealLoadedMessage}
-        visibleMessageIds={mountedMessageIds}
+        {...codeBlockPlace({ agentId, context, workspace, readOnly })}
       >
-        <ToolCallSheetProvider>
-          <AssistantSelectionCopySurface style={stylesheet.container}>
-            <MessageOuterSpacingProvider disableOuterSpacing>
-              <ToolCallExpansionContext.Provider value={toolCallExpansion}>
-                <UserMessageExpansionContext.Provider value={userMessageExpansion}>
-                  {streamRenderStrategy.render({
-                    readingRowReplacements: presentation.readingRowReplacements,
-                    agentId,
-                    segments: renderModel.segments,
-                    historyRowRevision,
-                    liveHeadRowRevision: expandedToolCallGroups,
-                    boundary,
-                    renderers,
-                    listEmptyComponent,
-                    pluginFooters,
-                    viewportRef,
-                    routeBottomAnchorRequest,
-                    isAuthoritativeHistoryReady,
-                    isInitialHistoryLoading,
-                    revealInitialHistory,
-                    suppressInitialHide,
-                    onInitialHistoryVisibilityChange,
-                    onNearBottomChange: nearBottom.set,
-                    onReadingPositionChange: handleReadingPositionChange,
-                    onNearHistoryStart: loadOlder,
-                    isLoadingOlderHistory: isLoadingOlder,
-                    hasOlderHistory: hasOlder,
-                    olderHistoryProgressKey: progressKey,
-                    scrollEnabled: streamScrollEnabled,
-                    listStyle: stylesheet.list,
-                    baseListContentContainerStyle: isMobile
-                      ? stylesheet.listContentContainerCompact
-                      : stylesheet.listContentContainerWide,
-                    forwardListContentContainerStyle: stylesheet.forwardListContentContainer,
-                    contentMaxWidth,
-                    outlineInset,
-                    bottomOverlayInset,
-                  })}
-                </UserMessageExpansionContext.Provider>
-              </ToolCallExpansionContext.Provider>
-            </MessageOuterSpacingProvider>
-            {outlineInset > 0 && chatOutline.prompts.length >= 2 ? (
-              <ChatOutlineRail
-                prompts={chatOutline.prompts}
-                activePrompt={chatOutline.activePrompt}
-                onJumpToPrompt={chatOutline.jumpToPrompt}
+        <ChatFind
+          agentId={agentId}
+          serverId={resolvedServerId}
+          epoch={timelineEpoch}
+          rewindSeq={timelineRewindSeq}
+          items={findItems}
+          viewportRef={viewportRef}
+          revealLoadedMessage={revealLoadedMessage}
+          visibleMessageIds={mountedMessageIds}
+        >
+          <ToolCallSheetProvider>
+            <AssistantSelectionCopySurface style={stylesheet.container}>
+              <MessageOuterSpacingProvider disableOuterSpacing>
+                <ToolCallExpansionContext.Provider value={toolCallExpansion}>
+                  <UserMessageExpansionContext.Provider value={userMessageExpansion}>
+                    {streamRenderStrategy.render({
+                      readingRowReplacements: presentation.readingRowReplacements,
+                      agentId,
+                      segments: renderModel.segments,
+                      historyRowRevision,
+                      liveHeadRowRevision: expandedToolCallGroups,
+                      boundary,
+                      renderers,
+                      listEmptyComponent,
+                      pluginFooters,
+                      viewportRef,
+                      routeBottomAnchorRequest,
+                      isAuthoritativeHistoryReady,
+                      isInitialHistoryLoading,
+                      revealInitialHistory,
+                      suppressInitialHide,
+                      onInitialHistoryVisibilityChange,
+                      onNearBottomChange: nearBottom.set,
+                      onReadingPositionChange: handleReadingPositionChange,
+                      onNearHistoryStart: loadOlder,
+                      isLoadingOlderHistory: isLoadingOlder,
+                      hasOlderHistory: hasOlder,
+                      olderHistoryProgressKey: progressKey,
+                      scrollEnabled: streamScrollEnabled,
+                      listStyle: stylesheet.list,
+                      baseListContentContainerStyle: isMobile
+                        ? stylesheet.listContentContainerCompact
+                        : stylesheet.listContentContainerWide,
+                      forwardListContentContainerStyle: stylesheet.forwardListContentContainer,
+                      contentMaxWidth,
+                      outlineInset,
+                      bottomOverlayInset,
+                    })}
+                  </UserMessageExpansionContext.Provider>
+                </ToolCallExpansionContext.Provider>
+              </MessageOuterSpacingProvider>
+              {outlineInset > 0 && chatOutline.prompts.length >= 2 ? (
+                <ChatOutlineRail
+                  prompts={chatOutline.prompts}
+                  activePrompt={chatOutline.activePrompt}
+                  onJumpToPrompt={chatOutline.jumpToPrompt}
+                />
+              ) : null}
+              <ScrollToBottomButton
+                nearBottom={nearBottom}
+                isTimelineDetached={isTimelineDetached}
+                bottomOffset={scrollToBottomOffset}
+                onPress={scrollToBottom}
               />
-            ) : null}
-            <ScrollToBottomButton
-              nearBottom={nearBottom}
-              isTimelineDetached={isTimelineDetached}
-              bottomOffset={scrollToBottomOffset}
-              onPress={scrollToBottom}
-            />
-          </AssistantSelectionCopySurface>
-        </ToolCallSheetProvider>
-      </ChatFind>
+            </AssistantSelectionCopySurface>
+          </ToolCallSheetProvider>
+        </ChatFind>
+      </PluginMarkdownSurface>
     );
   },
 );

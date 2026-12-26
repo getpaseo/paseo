@@ -1,40 +1,29 @@
 import { describe, expect, test } from "vitest";
 import {
+  changeDaemonPassword,
   DAEMON_PASSWORD_MAX_BYTES,
   DAEMON_PASSWORD_MIN_CHARS,
-  daemonPasswordChange,
   openDaemonPasswordForm,
   shouldSyncHostProfilePassword,
 } from "./daemon-password-form-model";
+import type { PasswordHost } from "./host-password-effects";
+
+const REMOTE: PasswordHost = {
+  isLocalCredential: false,
+  clients: { status: "ready", sessions: [] },
+  accounts: null,
+};
+const ON_HOST_MACHINE: PasswordHost = { ...REMOTE, isLocalCredential: true };
 
 describe("daemon password form model", () => {
-  test("disabling access control removes the password and cannot become a password change", () => {
-    const form = openDaemonPasswordForm({
-      mode: "disableAccessControl",
-      isLocalCredential: false,
-    });
-
-    form.backToChangeStep();
-    expect(form.getState().step).toBe("disableAccessControl");
-
-    expect(form.beginSubmit()).toEqual({ valid: false });
-    expect(form.getState().fieldErrors.currentPassword).toBe("current_password_required");
-
-    form.setCurrentPassword("secret-pass");
-    expect(form.beginSubmit()).toEqual({
-      valid: true,
-      payload: { password: null, currentPassword: "secret-pass" },
-    });
-  });
-
   test("set mode validates min 8 chars, max 72 UTF-8 bytes, and confirmation match", () => {
     const form = openDaemonPasswordForm({
       mode: "set",
-      isLocalCredential: false,
+      host: REMOTE,
     });
     expect(form.getState()).toMatchObject({
       step: "set",
-      isLocalCredential: false,
+      needsCurrentPassword: false,
       submitting: false,
     });
 
@@ -68,8 +57,7 @@ describe("daemon password form model", () => {
       payload: { password: exact72 },
     });
     expect(form.getState().submitting).toBe(true);
-    form.finishSubmitSuccess();
-    expect(form.getState().submitting).toBe(false);
+    form.finishSubmitError({ message: "Network timeout" });
 
     // Exact 8 chars succeeds.
     const exact8 = "a".repeat(DAEMON_PASSWORD_MIN_CHARS);
@@ -84,7 +72,7 @@ describe("daemon password form model", () => {
   test("change mode requires current password on remote sessions and maps server incorrect_password to field error", () => {
     const form = openDaemonPasswordForm({
       mode: "change",
-      isLocalCredential: false,
+      host: REMOTE,
     });
 
     form.setNewPassword("new-secret-123");
@@ -117,7 +105,7 @@ describe("daemon password form model", () => {
   test("change mode omits currentPassword on local-credential sessions", () => {
     const form = openDaemonPasswordForm({
       mode: "change",
-      isLocalCredential: true,
+      host: ON_HOST_MACHINE,
     });
 
     form.setNewPassword("recovered-secret");
@@ -131,7 +119,7 @@ describe("daemon password form model", () => {
   test("remote remove step seeds currentPassword from change step and submits password=null", () => {
     const form = openDaemonPasswordForm({
       mode: "change",
-      isLocalCredential: false,
+      host: REMOTE,
     });
     form.setCurrentPassword("my-current-pw");
     form.enterRemoveStep();
@@ -151,6 +139,42 @@ describe("daemon password form model", () => {
 
     form.backToChangeStep();
     expect(form.getState().step).toBe("change");
+  });
+
+  test("says what the submitted change does until the host answers, whatever the host sends meanwhile", () => {
+    const relayOpen: PasswordHost = {
+      ...REMOTE,
+      accounts: {
+        independentHostPassword: false,
+        policy: { mode: "open", relayRequiresAuth: false },
+        accountLabel: "Mo",
+        currentCredentialId: null,
+      },
+    };
+    const relayClosed: PasswordHost = {
+      ...relayOpen,
+      accounts: {
+        independentHostPassword: false,
+        policy: { mode: "protected", relayRequiresAuth: true },
+        accountLabel: "Mo",
+        currentCredentialId: "cred",
+      },
+    };
+    const form = openDaemonPasswordForm({ mode: "set", host: REMOTE });
+    form.applyHost(relayOpen);
+    expect(form.getState().effects.warning).toBe("relay_stays_invite_only");
+
+    form.setNewPassword("new-secret-123");
+    form.setConfirmPassword("new-secret-123");
+    expect(form.beginSubmit().valid).toBe(true);
+    form.applyHost(relayClosed);
+    expect(form.getState()).toMatchObject({
+      submitting: true,
+      effects: { warning: "relay_stays_invite_only" },
+    });
+
+    form.finishSubmitError({ message: "Network timeout" });
+    expect(form.getState()).toMatchObject({ submitting: false, effects: { warning: null } });
   });
 
   test("shouldSyncHostProfilePassword skips persisting password on local-only profiles when using localCredentialAuth", () => {
@@ -199,10 +223,16 @@ describe("daemon password form model", () => {
     ).toBe(true);
   });
 
-  /** What the sheet's submit saves on this device, over a relay connection. */
-  async function savedByChange(input: { daemonAccounts: boolean; password: string | null }) {
+  /** What the sheet's submit saves on this device. */
+  async function savedByChange(input: {
+    password: string | null;
+    /** Over the relay, or as the desktop's own host: owner socket only. */
+    route?: "relay" | "ownerSocket";
+    savedPassword?: string;
+  }) {
+    const ownerSocket = input.route === "ownerSocket";
     const saved: string[] = [];
-    await daemonPasswordChange({
+    await changeDaemonPassword({
       client: {
         setDaemonPassword: async () => ({
           requestId: "req_password",
@@ -214,38 +244,45 @@ describe("daemon password form model", () => {
           serverId: "srv_password",
           hostname: "test",
           version: "0.9.0",
-          features: input.daemonAccounts ? { daemonAccounts: true } : {},
+          features: { daemonAccounts: true },
+          localCredentialAuth: ownerSocket,
         }),
       },
       payload: { password: input.password },
       connections: [
-        {
-          id: "relay:relay.paseo.sh:443",
-          type: "relay",
-          relayEndpoint: "relay.paseo.sh:443",
-          daemonPublicKeyB64: "pk",
-        },
+        ownerSocket
+          ? { id: "socket:/tmp/paseo.sock", type: "directSocket", path: "/tmp/paseo.sock" }
+          : {
+              id: "relay:relay.paseo.sh:443",
+              type: "relay",
+              relayEndpoint: "relay.paseo.sh:443",
+              daemonPublicKeyB64: "pk",
+            },
       ],
+      savedPassword: input.savedPassword,
       saveHostPassword: async (password) => {
         saved.push(password);
       },
-    }).apply();
+    });
     return saved;
   }
 
-  test.each([
-    ["changing", "new-password"],
-    ["removing", null],
-  ])(
-    "%s the password of a host with accounts drops any copy saved on this device",
-    async (_name, password) => {
-      expect(await savedByChange({ daemonAccounts: true, password })).toEqual([""]);
-    },
-  );
+  test("changing the password saves the new one on this device", async () => {
+    expect(await savedByChange({ password: "new-password" })).toEqual(["new-password"]);
+  });
 
-  test("changing the password of a host from before accounts saves the new one", async () => {
-    expect(await savedByChange({ daemonAccounts: false, password: "new-password" })).toEqual([
-      "new-password",
-    ]);
+  test("removing the password clears the copy saved on this device", async () => {
+    expect(await savedByChange({ password: null })).toEqual([""]);
+  });
+
+  test("a local-only profile updates the copy it kept from a route it no longer has", async () => {
+    const kept = { route: "ownerSocket", savedPassword: "old-password" } as const;
+
+    expect(await savedByChange({ ...kept, password: "new-password" })).toEqual(["new-password"]);
+    expect(await savedByChange({ ...kept, password: null })).toEqual([""]);
+  });
+
+  test("a local-only profile with no saved copy does not start one", async () => {
+    expect(await savedByChange({ route: "ownerSocket", password: "new-password" })).toEqual([]);
   });
 });

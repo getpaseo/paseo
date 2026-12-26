@@ -1,7 +1,8 @@
-import type { ProviderInstallationRead } from "@/components/provider-installation";
 import { filterSelectableModels } from "@/provider-selection/model-catalog";
+import { readBlocker, type Blocker } from "./blocker";
 import { readMissingSecret } from "./instance-settings";
 import type { ProviderEntry } from "./provider-config";
+import type { ProviderInstallationRead } from "./use-provider-installation";
 
 /** What a provider's list row says under its name. */
 export type RowSummary =
@@ -10,12 +11,8 @@ export type RowSummary =
   | { kind: "ready"; version: string | null; models: number }
   | { kind: "updateAvailable"; version: string | null }
   | { kind: "updating"; target: string | null }
-  /** The provider or its last update failed. A null message has no detail to show. */
-  | { kind: "failing"; message: string | null }
-  /** Cannot run until this required secret is set. */
-  | { kind: "secretRequired"; field: string }
-  | { kind: "notInstalled" }
-  | { kind: "disabled" };
+  /** What keeps the provider from running. A failed last update is 'failing' too. */
+  | Blocker;
 
 type InstallationFacts = Pick<ProviderInstallationRead, "state" | "updates" | "action">;
 
@@ -25,7 +22,12 @@ type InstallationFacts = Pick<ProviderInstallationRead, "state" | "updates" | "a
  * CLI is not a fault; then the version and update state once the host has answered.
  */
 export function readRowSummary(entry: ProviderEntry, facts: InstallationFacts): RowSummary {
-  return readRunningUpdate(facts) ?? readBlocker(entry, facts) ?? readSettled(entry, facts);
+  return (
+    readRunningUpdate(facts) ??
+    readBlocker(entry, facts.state, readMissingSecret(entry.instanceSettings)) ??
+    readFailedUpdate(facts) ??
+    readSettled(entry, facts)
+  );
 }
 
 function readRunningUpdate({ updates, action }: InstallationFacts): RowSummary | null {
@@ -35,21 +37,7 @@ function readRunningUpdate({ updates, action }: InstallationFacts): RowSummary |
   return { kind: "updating", target: versions?.length === 1 ? versions[0] : null };
 }
 
-function readBlocker(
-  entry: ProviderEntry,
-  { state, action }: InstallationFacts,
-): RowSummary | null {
-  // A missing CLI wins over Disabled, so the row offers no switch that turning on would take away.
-  // Without an inspection a disabled provider is only Disabled: the host never probes it.
-  const inspection = state.status === "ready" ? state.installation?.inspection : undefined;
-  if (inspection?.status === "not_installed") return { kind: "notInstalled" };
-  if (!entry.enabled) return { kind: "disabled" };
-  if (entry.status === "unavailable") return { kind: "notInstalled" };
-  if (entry.status === "error") {
-    const field = readMissingSecret(entry.instanceSettings);
-    if (field !== null) return { kind: "secretRequired", field };
-    return { kind: "failing", message: entry.error?.trim() || null };
-  }
+function readFailedUpdate({ action }: InstallationFacts): RowSummary | null {
   const operation = action?.current?.operation;
   if (operation?.status === "failed") {
     return { kind: "failing", message: operation.message.trim() || null };

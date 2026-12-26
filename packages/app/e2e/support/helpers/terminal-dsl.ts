@@ -176,6 +176,11 @@ export class TerminalE2EHarness {
     await this.client.killTerminal(terminalId).catch(() => {});
   }
 
+  /** Restarts the daemon in place, which keeps its terminals running. */
+  async restartDaemon(): Promise<void> {
+    await this.client.restartServer("Restart under an open terminal");
+  }
+
   async openTerminal(page: Page, input: { terminalId: string }): Promise<void> {
     await navigateToTerminal(page, {
       workspaceId: this.workspaceId,

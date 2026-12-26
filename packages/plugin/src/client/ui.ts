@@ -19,7 +19,7 @@ import type {
   TextProps,
 } from "react-native";
 import type { PluginIconProps } from "../icons.js";
-import type { ProjectRef } from "../refs.js";
+import type { ProjectRef, WorkspaceRef } from "../refs.js";
 import type { PluginIcon, PluginProviderIconProps } from "./contracts.js";
 
 export interface ModalProps {
@@ -344,6 +344,12 @@ export declare const HtmlFrame: ForwardRefExoticComponent<
 
 export interface MarkdownProps {
   children: string;
+  /**
+   * The workspace the Markdown belongs to: its ref, or its ID on this plugin's host. Relative file
+   * links, images and forge references such as `#12` resolve against it. Omit it to use the
+   * workspace around the component, if there is one.
+   */
+  workspace?: WorkspaceRef | string;
 }
 
 /** Renders Markdown using Paseo’s theme, selection, and link behavior. */

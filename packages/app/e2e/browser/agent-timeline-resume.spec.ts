@@ -31,12 +31,12 @@ import {
   seedStreamingReplyAgent,
   sendPromptWhileDisconnected,
   stopStreamingReply,
-  waitForDisplayOnlyTimelineCache,
   waitForResumeAnswer,
   reopenAppWatchingForUpdatingToast,
   watchColdAndReloadLoadingSurfaces,
   watchForUpdatingToast,
 } from "../support/helpers/timeline-resume";
+import { waitForDisplayOnlyTimelineCache } from "../support/helpers/replica-cache-storage";
 
 test.describe("Agent timeline resume", () => {
   test("a long disconnected run lands as one latest-tail update", async ({ page }) => {
@@ -198,12 +198,22 @@ test.describe("Agent timeline resume", () => {
       });
 
       await test.step("display-only cached reload shows Updating messages until the overdue tail arrives", async () => {
-        await scrollTimelineUntilOlderHistoryIsReachable(page, agent.firstOlderPagePrompt);
-        await waitForDisplayOnlyTimelineCache(page, agent);
+        // More rows than the cache stores for one chat, so it keeps a tail without coverage.
+        await agent.client.sendAgentMessage(
+          agent.agentId,
+          "Emit 205 assistant messages before synthetic user message.",
+        );
+        await agent.client.waitForFinish(agent.agentId, 15_000);
+        const newestReply = "Synthetic pre-echo message 205";
+        await expectTimelinePromptVisible(page, newestReply);
+        await waitForDisplayOnlyTimelineCache(page, {
+          agentId: agent.agentId,
+          newestText: newestReply,
+        });
 
         const requests = rememberTimelineRequestCounts(gate, agent.agentId);
         await reopenWithTimelineTailUnanswered({ page, gate, agentId: agent.agentId });
-        await expectTimelinePromptVisible(page, agent.newestPrompt);
+        await expectTimelinePromptVisible(page, newestReply);
         gate.releaseHeldTimelineResponses();
         await expectCleanLoadingSurfaces(page, gate, requests);
       });

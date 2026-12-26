@@ -301,7 +301,7 @@ describe("CommandCenterFullscreen inverted search", () => {
     });
   });
 
-  afterEach(() => {
+  afterEach(async () => {
     useKeyboardShortcutsStore.setState({
       commandCenterOpen: false,
       commandCenterTab: "all",
@@ -311,6 +311,9 @@ describe("CommandCenterFullscreen inverted search", () => {
     useSessionStore.getState().clearSession(SERVER_ID);
     cleanup();
     queryClient.clear();
+    if (window.innerWidth !== 1280 || window.innerHeight !== 800) {
+      await page.viewport(1280, 800);
+    }
   });
 
   it("shows archived matches from the head immediately, Searching archived while pending, no No matches, and appends deep matches when the host answers", async () => {
@@ -354,5 +357,116 @@ describe("CommandCenterFullscreen inverted search", () => {
       serverId: SERVER_ID,
       workspaceId: "warm-1",
     });
+  });
+
+  const DUO_COMMAND_CENTER_FRAMES = {
+    portrait: { position: "relative" as const, width: 466, height: 678 },
+    landscape: { position: "relative" as const, width: 678, height: 466 },
+  } as const;
+
+  function DuoFullscreenProviders({
+    insets,
+    children,
+  }: {
+    insets: { top: number; right: number; bottom: number; left: number };
+    children: React.ReactNode;
+  }) {
+    return (
+      <I18nextProvider i18n={i18n}>
+        <QueryClientProvider client={queryClient}>
+          <SafeAreaInsetsContext.Provider value={insets}>
+            <ViewportProvider>
+              <KeyboardProvider>{children}</KeyboardProvider>
+            </ViewportProvider>
+          </SafeAreaInsetsContext.Provider>
+        </QueryClientProvider>
+      </I18nextProvider>
+    );
+  }
+
+  function DuoFullscreenOverlayProviders({ children }: { children: React.ReactNode }) {
+    return (
+      <KeyboardShiftProvider>
+        <CoreRegistriesProvider>
+          <CommandCenterProvider>{children}</CommandCenterProvider>
+        </CoreRegistriesProvider>
+      </KeyboardShiftProvider>
+    );
+  }
+
+  function DuoFullscreenHarness({
+    insets,
+    frameStyle,
+  }: {
+    insets: { top: number; right: number; bottom: number; left: number };
+    frameStyle: (typeof DUO_COMMAND_CENTER_FRAMES)[keyof typeof DUO_COMMAND_CENTER_FRAMES];
+  }) {
+    return (
+      <TestNavigationRouter
+        initialPathname="/"
+        onCommitActiveWorkspace={recordCommittedWorkspaceSelection}
+      >
+        <DuoFullscreenProviders insets={insets}>
+          <DuoFullscreenOverlayProviders>
+            <View style={frameStyle}>
+              <CommandCenter compactBottomSheet />
+            </View>
+          </DuoFullscreenOverlayProviders>
+        </DuoFullscreenProviders>
+      </TestNavigationRouter>
+    );
+  }
+
+  const getWindowWidth = () => Dimensions.get("window").width;
+
+  describe("CommandCenterFullscreen content-area clamping on folded Duo", () => {
+    it.each([
+      {
+        name: "folded portrait (466x678, right inset 84)",
+        width: 466,
+        height: 678,
+        insets: { top: 26, right: 84, bottom: 26, left: 0 },
+        contentArea: { x: 0, width: 382 },
+        frameStyle: DUO_COMMAND_CENTER_FRAMES.portrait,
+      },
+      {
+        name: "folded landscape (678x466, left inset 84)",
+        width: 678,
+        height: 466,
+        insets: { top: 26, right: 0, bottom: 26, left: 84 },
+        contentArea: { x: 84, width: 594 },
+        frameStyle: DUO_COMMAND_CENTER_FRAMES.landscape,
+      },
+    ])(
+      "keeps scope bar, search bar, and close button inside contentArea on $name while backdrop spans full window",
+      async (pose) => {
+        await page.viewport(pose.width, pose.height);
+        await expect.poll(getWindowWidth).toBe(pose.width);
+
+        const view = render(
+          <DuoFullscreenHarness insets={pose.insets} frameStyle={pose.frameStyle} />,
+        );
+
+        const panel = await view.findByTestId("command-center-panel");
+        const scopeBar = await view.findByTestId("command-center-scope-bar");
+        const bar = await view.findByTestId("command-center-bar");
+        const closeButton = await view.findByTestId("command-center-close");
+
+        const panelRect = panel.getBoundingClientRect();
+        const scopeRect = scopeBar.getBoundingClientRect();
+        const barRect = bar.getBoundingClientRect();
+        const closeRect = closeButton.getBoundingClientRect();
+
+        expect(Math.round(panelRect.left)).toBe(0);
+        expect(Math.round(panelRect.width)).toBe(pose.width);
+
+        expect(scopeRect.left).toBeGreaterThanOrEqual(pose.contentArea.x);
+        expect(scopeRect.right).toBeLessThanOrEqual(pose.contentArea.x + pose.contentArea.width);
+        expect(barRect.left).toBeGreaterThanOrEqual(pose.contentArea.x);
+        expect(barRect.right).toBeLessThanOrEqual(pose.contentArea.x + pose.contentArea.width);
+        expect(closeRect.left).toBeGreaterThanOrEqual(pose.contentArea.x);
+        expect(closeRect.right).toBeLessThanOrEqual(pose.contentArea.x + pose.contentArea.width);
+      },
+    );
   });
 });

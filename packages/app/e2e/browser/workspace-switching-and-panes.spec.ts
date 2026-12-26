@@ -43,6 +43,7 @@ import {
 } from "../support/helpers/workspace-tabs";
 import {
   clickAgentNotification,
+  countWorkspaceHeaderMounts,
   expectSidebarWorkspaceSelected,
   expectWorkspaceDeckEntryCount,
   switchWorkspaceViaSidebar,
@@ -404,6 +405,33 @@ test.describe("Switching between workspaces", () => {
         await expect(hudRoot).toHaveCount(0);
         await expect(page).toHaveURL(new RegExp(`/workspace/${beta}$`));
       });
+    } finally {
+      await project.cleanup();
+    }
+  });
+
+  test("the first visit to a workspace mounts it once, with its chat open", async ({ page }) => {
+    const project = await seedWorkspace({ repoPrefix: "first-visit-", title: "Workspace 01" });
+    try {
+      const created = await project.client.createWorkspace({
+        source: { kind: "directory", path: project.repoPath },
+        title: "Workspace 02",
+      });
+      if (!created.workspace) throw new Error(created.error ?? "Failed to create the workspace");
+      const unvisited = { serverId: getServerId(), workspaceId: created.workspace.id };
+      const agent = await createMockIdleAgent(project.client, {
+        cwd: project.repoPath,
+        workspaceId: unvisited.workspaceId,
+        title: "Unvisited chat",
+      });
+      await gotoWorkspace(page, project.workspaceId);
+
+      const headerMounts = await countWorkspaceHeaderMounts(page, unvisited);
+      await selectWorkspace(page, unvisited.workspaceId);
+      await expectOnlyWorkspaceAgentTabsVisible(page, [agent.id]);
+      await expectComposerVisible(page);
+
+      expect(await headerMounts()).toBe(1);
     } finally {
       await project.cleanup();
     }

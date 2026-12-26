@@ -6,11 +6,16 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
 import { ScreenTitle } from "@/components/headers/screen-title";
 import { SidebarHeaderRow } from "@/components/sidebar/sidebar-header-row";
-import { HEADER_INNER_HEIGHT, HEADER_INNER_HEIGHT_MOBILE } from "@/constants/layout";
+import {
+  HEADER_INNER_HEIGHT,
+  HEADER_INNER_HEIGHT_MOBILE,
+  useIsCompactFormFactor,
+} from "@/constants/layout";
 import { AdaptiveWorkspaceChrome } from "@/screens/workspace/adaptive-workspace-chrome";
 import { WindowLayoutSurface } from "@/window-layout";
 import { NativeViewportProviderView, type GeometryProbeProps } from "./native-viewport-provider";
-import { ShellLayoutProvider } from "./provider";
+import { ShellLayoutProvider, useShellLayout } from "./provider";
+import { RegionSlot } from "./region-slot";
 import type { NativeWindowGeometryEvent, ShellIntent } from "./types";
 import { ViewportProvider } from "./viewport-provider";
 
@@ -21,6 +26,8 @@ const NOOP = () => {};
 const INITIAL_SAFE_AREA = { top: 20, right: 0, bottom: 10, left: 0 };
 const FALLBACK_SAFE_AREA = { top: 28, right: 0, bottom: 16, left: 0 };
 const SURFACE_STYLE = { flex: 1 } as const;
+const DUO_LANDSCAPE_ROOT_STYLE = { width: 678, height: 466, flexDirection: "row" } as const;
+const DUO_INNER_STYLE = { flex: 1 } as const;
 const COMPACT_HEADER = <Text testID="vp-header-compact">compact</Text>;
 const FULL_HEADER = <Text testID="vp-header-full">full</Text>;
 const DIVISION_INTENT: ShellIntent = {
@@ -255,5 +262,80 @@ describe("NativeViewportProviderView", () => {
 
     expect(headerRowHeight()).toBe(HEADER_INNER_HEIGHT_MOBILE);
     expect(surfacePadding()).toEqual({ top: "28px", right: "0px" });
+  });
+
+  it("aligns CompactViewportContext with ShellLayout.canDockSidebars and frames overlay RegionSlot inside contentArea on folded landscape Duo", async () => {
+    await page.viewport(678, 466);
+    await expect.poll(() => Dimensions.get("window").width).toBe(678);
+
+    function DuoLandscapeProbe() {
+      const isCompact = useIsCompactFormFactor();
+      const layout = useShellLayout();
+      return (
+        <View testID="duo-window-root" style={DUO_LANDSCAPE_ROOT_STYLE}>
+          <WindowLayoutSurface compact={isCompact} style={DUO_INNER_STYLE}>
+            <RegionSlot geometry={layout.leading} testID="duo-leading-slot">
+              <View testID="duo-leading-child" style={DUO_INNER_STYLE} />
+            </RegionSlot>
+            <View testID="duo-surface-inner" style={DUO_INNER_STYLE}>
+              <Text testID="duo-compact-flag">{String(isCompact)}</Text>
+              <Text testID="duo-can-dock">{String(layout.canDockSidebars)}</Text>
+              <Text testID="duo-content-area">{JSON.stringify(layout.contentArea)}</Text>
+              <Text testID="duo-safe-top">{String(layout.viewport.safeArea.top)}</Text>
+            </View>
+          </WindowLayoutSurface>
+        </View>
+      );
+    }
+
+    await act(async () => {
+      root.render(
+        <SafeAreaInsetsContext.Provider value={INITIAL_SAFE_AREA}>
+          <NativeViewportProviderView probeComponent={FakeGeometryProbe}>
+            <ShellLayoutProvider intent={DIVISION_INTENT} reconcileOverlayStore={false}>
+              <DuoLandscapeProbe />
+            </ShellLayoutProvider>
+          </NativeViewportProviderView>
+        </SafeAreaInsetsContext.Provider>,
+      );
+    });
+
+    await act(async () => {
+      activeGeometryEmitter!({
+        bounds: { x: 0, y: 0, width: 678, height: 466 },
+        safeAreaInsets: { top: 0, right: 0, bottom: 34, left: 84 },
+        verticalBarEdge: "leading",
+        verticalBar: { x: 26, y: 82, width: 44, height: 350 },
+        bottomClearance: 26,
+        topBar: { x: 84, y: 26, width: 576.67, height: 44 },
+        occlusions: [{ x: 0, y: 0, width: 84, height: 82 }],
+        divisions: [],
+        fontScale: 1,
+      });
+    });
+
+    expect(container.querySelector('[data-testid="duo-compact-flag"]')?.textContent).toBe("true");
+    expect(container.querySelector('[data-testid="duo-can-dock"]')?.textContent).toBe("false");
+    expect(container.querySelector('[data-testid="duo-content-area"]')?.textContent).toBe(
+      JSON.stringify({ x: 84, width: 594 }),
+    );
+    expect(container.querySelector('[data-testid="duo-safe-top"]')?.textContent).toBe("26");
+
+    const windowRect = container
+      .querySelector<HTMLElement>('[data-testid="duo-window-root"]')!
+      .getBoundingClientRect();
+    const leadingSlot = container.querySelector<HTMLElement>('[data-testid="duo-leading-slot"]')!;
+    const leadingSlotRect = leadingSlot.getBoundingClientRect();
+    const surfaceInnerRect = container
+      .querySelector<HTMLElement>('[data-testid="duo-surface-inner"]')!
+      .getBoundingClientRect();
+
+    // Verify rendered screen coordinates (relative to the 678pt window root) so any double-inset
+    // from an ancestor fails immediately.
+    expect(Math.round(leadingSlotRect.left - windowRect.left)).toBe(84);
+    expect(Math.round(leadingSlotRect.right - windowRect.left)).toBe(678);
+    expect(window.getComputedStyle(leadingSlot).overflow).toBe("hidden");
+    expect(Math.round(surfaceInnerRect.left - windowRect.left)).toBe(84);
+    expect(Math.round(surfaceInnerRect.right - windowRect.left)).toBe(678);
   });
 });

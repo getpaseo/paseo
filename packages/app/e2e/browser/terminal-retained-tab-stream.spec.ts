@@ -1,5 +1,5 @@
 import { buildHostAgentDetailRoute } from "@/utils/host-routes";
-import { createIdleAgent } from "../support/helpers/archive-tab";
+import { createMockIdleAgent } from "../support/helpers/archive-tab";
 import { expectComposerText } from "../support/helpers/composer";
 import { getServerId } from "../support/helpers/server-id";
 import type { Page } from "@playwright/test";
@@ -159,7 +159,7 @@ test.describe("retained terminal tab streams", () => {
   test("workspace shortcuts return typing to chat after visiting a terminal", async ({ page }) => {
     const other = await harness.createOtherWorkspace();
     const terminal = await other.createTerminal({ name: "chat-return" });
-    const agent = await createIdleAgent(harness.client, {
+    const agent = await createMockIdleAgent(harness.client, {
       cwd: harness.tempRepo.path,
       workspaceId: harness.workspaceId,
       title: "Shortcut chat",

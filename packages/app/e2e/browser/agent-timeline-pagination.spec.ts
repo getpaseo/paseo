@@ -237,8 +237,9 @@ test.describe("Agent timeline pagination", () => {
   });
 
   test("keeps complete loaded history reachable after reload", async ({ page }) => {
-    test.setTimeout(120_000);
-    const agent = await seedLongMockAgentTimeline({ turns: 80 });
+    test.setTimeout(180_000);
+    // Two rows a turn: more than the replica cache stores for one chat.
+    const agent = await seedLongMockAgentTimeline({ turns: 105 });
     try {
       await openAgentChat(page, agent);
       await scrollTimelineUntilOlderHistoryIsReachable(page, agent.oldestPrompt);
@@ -256,8 +257,9 @@ test.describe("Agent timeline pagination", () => {
   });
 
   test("preserves a live row received before replica hydration", async ({ page }) => {
-    test.setTimeout(120_000);
-    const agent = await seedLongMockAgentTimeline({ turns: 80 });
+    test.setTimeout(180_000);
+    // Two rows a turn: more than the replica cache stores for one chat.
+    const agent = await seedLongMockAgentTimeline({ turns: 105 });
     try {
       await openAgentChat(page, agent);
       await scrollTimelineUntilOlderHistoryIsReachable(page, agent.oldestPrompt);

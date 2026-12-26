@@ -1,4 +1,5 @@
 import { createSwitchDiagnostics } from "./workspace-switch";
+import { pairClocks } from "./clock";
 import type { DaemonClientTrace } from "@getpaseo/client/internal/daemon-client";
 
 type Fields = Record<string, string>;
@@ -10,14 +11,55 @@ interface RenderSample {
   commitTime: number;
 }
 
+export interface NativeRecorder {
+  startRecorder(metadata: Record<string, string>): number;
+  record(name: string, fields: Record<string, string>): void;
+  heartbeat(): void;
+  elapsedMs(): number;
+}
+
+export interface DiagnosticBuild {
+  version: string;
+  revision: string;
+  builtAt: string;
+  reactProfiling: boolean;
+}
+
 /** Bounded render aggregation and scoped trace identity; no payloads enter this boundary. */
-export function createRecorder(write: (name: string, fields: Fields) => void, now: () => number) {
+export function createRecorder(native: NativeRecorder, build: DiagnosticBuild, now: () => number) {
+  let started = false;
   let nextClient = 0;
   const renders = new Map<string, { count: number; totalMs: number; maxMs: number }>();
   const record = (name: string, fields: Fields = {}, at = now()) =>
-    write(name, { ...fields, jsMonoMs: String(at) });
-  const workspaceSwitch = createSwitchDiagnostics(record);
+    native.record(name, { ...fields, jsMonoMs: String(at) });
+  const workspaceSwitch = createSwitchDiagnostics(record, {
+    reactProfiling: build.reactProfiling,
+    pressClocks: () => pairClocks(now, () => native.elapsedMs()),
+  });
+  function flushRenders() {
+    for (const [region, summary] of renders) {
+      record("react.render.summary", {
+        region,
+        count: String(summary.count),
+        totalMs: String(summary.totalMs),
+        maxMs: String(summary.maxMs),
+      });
+    }
+    renders.clear();
+  }
   return {
+    start() {
+      if (started) return;
+      started = true;
+      const heartbeatMs = native.startRecorder({
+        version: build.version,
+        build: build.revision,
+        builtAt: build.builtAt,
+        reactProfiling: String(build.reactProfiling),
+      });
+      setInterval(() => native.heartbeat(), heartbeatMs);
+      setInterval(flushRenders, 1000);
+    },
     record,
     now,
     workspaceSwitch: workspaceSwitch.diagnostics,
@@ -70,17 +112,6 @@ export function createRecorder(write: (name: string, fields: Fields) => void, no
       summary.totalMs += sample.actualDuration;
       summary.maxMs = Math.max(summary.maxMs, sample.actualDuration);
       renders.set(key, summary);
-    },
-    flushRenders() {
-      for (const [region, summary] of renders) {
-        record("react.render.summary", {
-          region,
-          count: String(summary.count),
-          totalMs: String(summary.totalMs),
-          maxMs: String(summary.maxMs),
-        });
-      }
-      renders.clear();
     },
   };
 }

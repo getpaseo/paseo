@@ -27,6 +27,7 @@ import { expandTilde } from "../../utils/path.js";
 import { runPluginBuild } from "./preparation.js";
 import {
   PluginRuntime,
+  type AccessAuthenticators,
   type PluginRpcCaller,
   type PluginWorktreeManagerRuntime,
 } from "./runtime.js";
@@ -60,7 +61,7 @@ interface PluginRuntimePort {
   authentication?: PluginRuntime["authentication"];
   emit?: PluginLifecycle["emit"];
   hasHook?: (name: string) => boolean;
-  authenticateAccess?: PluginRuntime["authenticateAccess"];
+  accessAuthenticators?: AccessAuthenticators;
   checkAccessAdmitBefore?: PluginLifecycle["checkAccessAdmitBefore"];
   checkAccessPolicyBefore?: PluginLifecycle["checkAccessPolicyBefore"];
   checkAccessInvitationBefore?: PluginLifecycle["checkAccessInvitationBefore"];
@@ -239,10 +240,17 @@ export class PluginService {
     );
   }
 
-  readonly authenticateAccess: PluginRuntime["authenticateAccess"] = async (connection) => {
-    await this.waitForRequiredPluginsReady();
-    if (!this.runtime.authenticateAccess) return { type: "abstain" };
-    return this.runtime.authenticateAccess(connection);
+  readonly accessAuthenticators: AccessAuthenticators = {
+    areInstalled: async () => {
+      await this.waitForRequiredPluginsReady();
+      return (await this.runtime.accessAuthenticators?.areInstalled()) ?? false;
+    },
+    authenticate: async (connection) => {
+      await this.waitForRequiredPluginsReady();
+      const authenticators = this.runtime.accessAuthenticators;
+      if (!authenticators) return { type: "abstain" };
+      return authenticators.authenticate(connection);
+    },
   };
 
   readonly checkAccessAdmitBefore: NonNullable<PluginLifecycle["checkAccessAdmitBefore"]> = async (

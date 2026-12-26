@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   resolveCenteredClearance,
   resolveComposerBottomPlacement,
+  resolveDockKeyboardTranslation,
   resolveInlineComposerCapacity,
   resolveComposerCapacity,
   updateComposerCapacity,
@@ -205,5 +206,117 @@ describe("composer viewport", () => {
         centered: false,
       }),
     ).toBe(95);
+  });
+
+  it("drops a stale closed-keyboard reservation when centered flips, and keeps an active keyboard shift", () => {
+    const portraitOpen = updateComposerCapacity(undefined, {
+      height: 850,
+      bottomInset: 0,
+      safeAreaBottom: 34,
+      keyboardGap: 16,
+      centered: false,
+      keyboardShift: 303,
+    });
+    expect(portraitOpen.keyboardReserve).toBe(303);
+
+    // Closing the keyboard in the same layout preserves the reservation.
+    const portraitClosed = updateComposerCapacity(portraitOpen, {
+      height: 850,
+      bottomInset: 0,
+      safeAreaBottom: 34,
+      keyboardGap: 16,
+      centered: false,
+      keyboardShift: 0,
+    });
+    expect(portraitClosed.keyboardReserve).toBe(303);
+
+    // Rotating to a shorter centered landscape viewport with the keyboard closed must not
+    // clamp the form with the stale 303pt portrait keyboard reservation.
+    const landscapeClosed = updateComposerCapacity(portraitClosed, {
+      height: 370,
+      bottomInset: 72,
+      safeAreaBottom: 21,
+      keyboardGap: 0,
+      centered: true,
+      keyboardShift: 0,
+    });
+    expect(landscapeClosed.keyboardReserve).toBe(0);
+    expect(landscapeClosed.capacity).toBe(293);
+
+    // Crossing centered while the keyboard is actively open uses the new orientation's shift.
+    const landscapeOpen = updateComposerCapacity(portraitOpen, {
+      height: 370,
+      bottomInset: 72,
+      safeAreaBottom: 21,
+      keyboardGap: 0,
+      centered: true,
+      keyboardShift: 180,
+    });
+    expect(landscapeOpen.keyboardReserve).toBe(180);
+    expect(landscapeOpen.capacity).toBe(164);
+  });
+});
+
+describe("dock keyboard translation", () => {
+  it("lifts content and composer together by centered clearance in centered mode", () => {
+    const translation = resolveDockKeyboardTranslation({
+      centered: true,
+      fullscreen: false,
+      centeredClearance: 140,
+      inlineKeyboardGap: 16,
+    });
+    expect(translation.content).toEqual(translation.composer);
+    expect(translation.composer).toEqual({
+      enabled: true,
+      bottomClearance: 140,
+      keyboardGap: 0,
+    });
+  });
+
+  it("disables both translate views for centered fullscreen", () => {
+    const translation = resolveDockKeyboardTranslation({
+      centered: true,
+      fullscreen: true,
+      centeredClearance: 140,
+      inlineKeyboardGap: 16,
+    });
+    expect(translation.content).toEqual({
+      enabled: false,
+      bottomClearance: 140,
+      keyboardGap: 0,
+    });
+    expect(translation.composer).toEqual({
+      enabled: false,
+      bottomClearance: 140,
+      keyboardGap: 0,
+    });
+  });
+
+  it("keeps the conversation lifted while disabling composer lift in inline fullscreen", () => {
+    const inline = resolveDockKeyboardTranslation({
+      centered: false,
+      fullscreen: false,
+      centeredClearance: 140,
+      inlineKeyboardGap: 16,
+    });
+    expect(inline.content).toEqual({ enabled: true, bottomClearance: 0, keyboardGap: 16 });
+    expect(inline.composer).toEqual({ enabled: true, bottomClearance: 0, keyboardGap: 16 });
+
+    const inlineFullscreen = resolveDockKeyboardTranslation({
+      centered: false,
+      fullscreen: true,
+      centeredClearance: 140,
+      inlineKeyboardGap: 16,
+    });
+    expect(inlineFullscreen.content).toEqual({
+      enabled: true,
+      bottomClearance: 0,
+      keyboardGap: 16,
+    });
+    expect(inlineFullscreen.composer).toEqual({
+      enabled: false,
+      bottomClearance: 0,
+      keyboardGap: 16,
+    });
   });
 });

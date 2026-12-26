@@ -168,17 +168,22 @@ describe("solveShellLayout", () => {
       intent,
     );
     expect(folded.canDockSidebars).toBe(false);
+    expect(folded.contentArea).toEqual({ x: 12, width: 456 });
+    expect(folded.leading.width).toBe(456);
+    expect(folded.trailing.width).toBe(456);
+    expect(folded.center.width).toBe(456);
+    // WindowLayoutSurface and overlay RegionSlot consume horizontal insets once at the shell root.
     expect(folded.leading.insets).toEqual({
       top: 32,
-      right: 12,
+      right: 0,
       bottom: 20,
-      left: 12,
+      left: 0,
     });
     expect(folded.center.insets).toEqual({
       top: 32,
-      right: 12,
+      right: 0,
       bottom: 20,
-      left: 12,
+      left: 0,
     });
 
     const unfolded = solveShellLayout(
@@ -489,5 +494,99 @@ describe("solveShellLayout", () => {
     expect(solve(2)).toBe(24 + 8 + 84);
     expect(solve(0.85)).toBe(solve(1));
     expect(solve(2)).toBe(24 + 8 + compactHeaderInnerHeight(2));
+  });
+
+  it("solves all four measured iPhone Duo poses with authoritative contentArea and phone shell in folded landscape", () => {
+    const intent = makeIntent({
+      leadingWantedDocked: true,
+      trailingWantedOpen: false,
+      floatingHeaderEligible: true,
+      touchPrimaryPointer: true,
+    });
+
+    // 1. Folded portrait (466×678, trailing system column x: 382..466)
+    const foldedPortrait = solveShellLayout(
+      makeViewport({
+        width: 466,
+        height: 678,
+        safeArea: { top: 26, right: 84, bottom: 26, left: 0 },
+        verticalBarEdge: "trailing",
+        verticalBar: { x: 396, y: 174, width: 44, height: 470 },
+      }),
+      intent,
+    );
+    expect(foldedPortrait.contentArea).toEqual({ x: 0, width: 382 });
+    expect(foldedPortrait.canDockSidebars).toBe(false);
+    expect(foldedPortrait.leading.placement).toBe("overlay");
+    expect(foldedPortrait.leading.width).toBe(382);
+    expect(foldedPortrait.leading.insets).toEqual({ top: 26, right: 0, bottom: 26, left: 0 });
+    expect(foldedPortrait.trailing.placement).toBe("overlay");
+    expect(foldedPortrait.trailing.width).toBe(382);
+    expect(foldedPortrait.trailing.insets).toEqual({ top: 26, right: 0, bottom: 26, left: 0 });
+    expect(foldedPortrait.center.width).toBe(382);
+    expect(foldedPortrait.center.insets).toEqual({ top: 26, right: 0, bottom: 26, left: 0 });
+    expect(foldedPortrait.center.chrome.actionsPlacement).toBe("vertical-bar");
+
+    // 2. Folded landscape (678×466, leading system column x: 0..84 -> contentArea.width 594 < 600 -> phone shell)
+    const foldedLandscape = solveShellLayout(
+      makeViewport({
+        width: 678,
+        height: 466,
+        safeArea: { top: 26, right: 0, bottom: 26, left: 84 },
+        verticalBarEdge: "leading",
+        verticalBar: { x: 26, y: 82, width: 44, height: 350 },
+      }),
+      intent,
+    );
+    expect(foldedLandscape.contentArea).toEqual({ x: 84, width: 594 });
+    expect(foldedLandscape.canDockSidebars).toBe(false);
+    expect(foldedLandscape.leading.placement).toBe("overlay");
+    expect(foldedLandscape.leading.width).toBe(594);
+    expect(foldedLandscape.leading.insets).toEqual({ top: 26, right: 0, bottom: 26, left: 0 });
+    expect(foldedLandscape.trailing.placement).toBe("overlay");
+    expect(foldedLandscape.trailing.width).toBe(594);
+    expect(foldedLandscape.trailing.insets).toEqual({ top: 26, right: 0, bottom: 26, left: 0 });
+    expect(foldedLandscape.center.width).toBe(594);
+    expect(foldedLandscape.center.insets).toEqual({ top: 26, right: 0, bottom: 26, left: 0 });
+    expect(foldedLandscape.center.chrome.actionsPlacement).toBe("vertical-bar");
+
+    // 3. Unfolded landscape (951×669, trailing system column x: 867..951 -> contentArea.width 867 >= 600 -> wide shell)
+    const unfoldedLandscape = solveShellLayout(
+      makeViewport({
+        width: 951,
+        height: 669,
+        safeArea: { top: 26, right: 84, bottom: 26, left: 0 },
+        verticalBarEdge: "trailing",
+        verticalBar: { x: 881, y: 124, width: 44, height: 511 },
+      }),
+      intent,
+    );
+    expect(unfoldedLandscape.contentArea).toEqual({ x: 0, width: 867 });
+    expect(unfoldedLandscape.canDockSidebars).toBe(true);
+    expect(unfoldedLandscape.leading.placement).toBe("dock");
+    expect(unfoldedLandscape.leading.width).toBe(320);
+    expect(unfoldedLandscape.center.width).toBe(547);
+    expect(unfoldedLandscape.center.chrome.headerHeight).toBe(26 + 44);
+    expect(unfoldedLandscape.center.chrome.actionsPlacement).toBe("vertical-bar");
+
+    // 4. Unfolded portrait (669×951, no vertical bar -> contentArea.width 669 >= 600 -> wide shell)
+    const unfoldedPortrait = solveShellLayout(
+      makeViewport({
+        width: 669,
+        height: 951,
+        safeArea: { top: 26, right: 0, bottom: 26, left: 0 },
+        topBand: { top: 26, trailingObstruction: { width: 144, height: 56 } },
+        verticalBarEdge: "none",
+        verticalBar: null,
+        occlusions: [{ x: 525, y: 0, width: 144, height: 82 }],
+      }),
+      intent,
+    );
+    expect(unfoldedPortrait.contentArea).toEqual({ x: 0, width: 669 });
+    expect(unfoldedPortrait.canDockSidebars).toBe(true);
+    expect(unfoldedPortrait.leading.placement).toBe("dock");
+    expect(unfoldedPortrait.leading.width).toBe(269);
+    expect(unfoldedPortrait.center.width).toBe(400);
+    expect(unfoldedPortrait.center.chrome.actionsPlacement).toBe("header");
   });
 });

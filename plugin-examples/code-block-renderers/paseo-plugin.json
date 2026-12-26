@@ -1,0 +1,5 @@
+{
+  "id": "code-block-renderers",
+  "requirements": { "paseo": ">=0.8.0" },
+  "description": "Draws csv and tsv code blocks as tables you can sort"
+}

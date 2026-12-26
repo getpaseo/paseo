@@ -45,6 +45,7 @@ import {
   resolvePluginPanelPresentation,
   type ParsedPluginPanelParams,
 } from "./resolution";
+import { PluginMarkdownSurface } from "../markdown-surface";
 import { resolvePluginPlatform } from "../platform";
 
 const pluginThemeMapping = (theme: Theme) => ({
@@ -222,23 +223,29 @@ function PluginPanelBody({ theme }: { theme: PluginTheme }) {
         Surface={contribution.Component}
         key={`${serverId}/${target.pluginId}/${target.panelId}/${target.context}`}
       >
-        <PluginInstallationProvider plugin={plugin}>
-          <MarkdownOccurrenceContext.Provider value={occurrenceContext}>
-            <PluginSurfaceScope active={isInteractive}>
-              <ValidatedPluginPanel
-                contribution={contribution}
-                target={target}
-                theme={theme}
-                host={host}
-                layout={layout}
-                navigation={navigation}
-                openScreen={openScreen}
-                workspaceId={workspaceId}
-                revision={panelRevision ?? 0}
-              />
-            </PluginSurfaceScope>
-          </MarkdownOccurrenceContext.Provider>
-        </PluginInstallationProvider>
+        <PluginMarkdownSurface
+          serverId={serverId}
+          workspaceId={workspaceId}
+          agentId={target.context === "agent" ? target.agentId : undefined}
+        >
+          <PluginInstallationProvider plugin={plugin}>
+            <MarkdownOccurrenceContext.Provider value={occurrenceContext}>
+              <PluginSurfaceScope active={isInteractive}>
+                <ValidatedPluginPanel
+                  contribution={contribution}
+                  target={target}
+                  theme={theme}
+                  host={host}
+                  layout={layout}
+                  navigation={navigation}
+                  openScreen={openScreen}
+                  workspaceId={workspaceId}
+                  revision={panelRevision ?? 0}
+                />
+              </PluginSurfaceScope>
+            </MarkdownOccurrenceContext.Provider>
+          </PluginInstallationProvider>
+        </PluginMarkdownSurface>
       </SurfaceErrorBoundary>
     </BottomSafeAreaInset>
   );

@@ -24,7 +24,7 @@ import {
 import {
   areNativeGeometryEventsEqual,
   buildViewportSnapshotFromNative,
-  isCompactViewportWidth,
+  isPhoneShell,
   ZERO_SAFE_AREA_INSETS,
 } from "./viewport-model";
 
@@ -53,7 +53,7 @@ function FallbackNativeViewportProvider({ children }: { children: ReactNode }) {
     };
   }, [snapshot]);
 
-  const isCompact = isCompactViewportWidth(snapshot.width);
+  const isCompact = isPhoneShell(snapshot);
 
   return (
     <ViewportContext.Provider value={snapshot}>
@@ -140,7 +140,7 @@ function AtomicNativeViewportProvider({
     };
   }, [resolved.snapshot]);
 
-  const isCompact = isCompactViewportWidth(resolved.snapshot.width);
+  const isCompact = isPhoneShell(resolved.snapshot);
 
   return (
     <View style={styles.root}>

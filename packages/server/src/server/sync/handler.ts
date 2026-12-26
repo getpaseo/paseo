@@ -1,5 +1,6 @@
 import type {
   SyncCursor,
+  SyncErrorCode,
   SyncPageRequest,
   SyncRequest,
   SyncResource,
@@ -9,6 +10,17 @@ import type {
 } from "@getpaseo/protocol/sync/descriptor";
 import type { SessionOutboundMessage } from "@getpaseo/protocol/messages";
 import type { OwnedSubscription, SessionDelivery } from "../session/owned-subscriptions/index.js";
+
+/** `authorize` throws this to refuse a partition. A client retries any other failure. */
+export class SyncRefusedError extends Error {
+  constructor(
+    public readonly code: SyncErrorCode,
+    message: string,
+  ) {
+    super(message);
+    this.name = "SyncRefusedError";
+  }
+}
 
 /** One change a backend publishes, at its sequence within the partition's epoch. */
 export interface SyncLiveFrame<TLive> {
@@ -39,7 +51,10 @@ export interface HandleSyncRequestOptions<TArgs, TSnapshot, TDelta, TLive, TPage
   emitForSource: (message: SessionOutboundMessage, source?: object) => void;
   request: SyncRequest<TArgs, TPage>;
   sourceSocket: object | undefined;
-  /** Throws when this session may not read `args`; the message becomes the response error. */
+  /**
+   * Throws when this session may not read `args`; the message becomes the response error.
+   * Throw `SyncRefusedError` for a refusal, so the client discards what it cached.
+   */
   authorize: (args: TArgs) => void | Promise<void>;
   /** Live authorization predicate checked for delivery and subscription revocation. */
   allow?: (args: TArgs) => boolean;
@@ -101,7 +116,10 @@ export async function handleSyncRequest<TArgs, TSnapshot, TDelta, TLive, TPage>(
     const aborted = owner?.signal.aborted === true;
     await owner?.release().catch(() => undefined);
     if (aborted) return;
-    respond({ error: error instanceof Error ? error.message : String(error) });
+    respond({
+      error: error instanceof Error ? error.message : String(error),
+      ...(error instanceof SyncRefusedError ? { errorCode: error.code } : {}),
+    });
   }
 }
 
