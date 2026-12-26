@@ -235,12 +235,11 @@ downloadTest(
   15 * 60_000,
 );
 
-downloadTest(
-  "installs Parakeet v3 from the published archive",
-  async () => {
-    const modelsDir = mkdtempSync(path.join(tmpdir(), "paseo-parakeet-v3-"));
+downloadTest.each(["parakeet-tdt-0.6b-v2-int8", "parakeet-tdt-0.6b-v3-int8"] as const)(
+  "installs %s from the published archive",
+  async (modelId) => {
+    const modelsDir = mkdtempSync(path.join(tmpdir(), "paseo-parakeet-"));
     const logger = pino({ level: "silent" });
-    const modelId = "parakeet-tdt-0.6b-v3-int8";
     try {
       await ensureSherpaOnnxModel({ modelsDir, modelId, logger });
       expect(await isSherpaOnnxModelInstalled(modelsDir, modelId)).toBe(true);

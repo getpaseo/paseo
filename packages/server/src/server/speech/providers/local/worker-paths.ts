@@ -103,4 +103,19 @@ export class WorkerModelsDirScope {
     const resolvedModelsDir = this.enterModelsDir(modelsDir);
     return resolveSherpaRelativePath(resolvedModelsDir, targetPath, this.pathApi);
   }
+
+  /**
+   * Runs `load` with `modelDir` as the cwd, then returns to `modelsDir`. The pinned
+   * sherpa-onnx looks up external weights (`encoder.int8.weights`) in the cwd, not
+   * beside the model, and aborts the process when they are missing.
+   */
+  loadFromModelDir<T>(modelsDir: string, modelDir: string, load: () => T): T {
+    const resolvedModelsDir = this.enterModelsDir(modelsDir);
+    this.chdir(this.pathApi.resolve(resolvedModelsDir, modelDir));
+    try {
+      return load();
+    } finally {
+      this.chdir(resolvedModelsDir);
+    }
+  }
 }

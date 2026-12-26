@@ -91,6 +91,7 @@ describe("LocalSpeechWorkerRuntime", () => {
     populateDummyModel(modelsDir, "piper-en-us-libritts-r");
 
     const capturedRecognizerConfigs: unknown[] = [];
+    const recognizerCwds: string[] = [];
     const capturedTtsConfigs: unknown[] = [];
     const capturedVadConfigs: unknown[] = [];
 
@@ -99,6 +100,7 @@ describe("LocalSpeechWorkerRuntime", () => {
         config = { featConfig: { sampleRate: 16000 } };
         constructor(config: unknown) {
           capturedRecognizerConfigs.push(config);
+          recognizerCwds.push(observedChdirs.at(-1) ?? "");
         }
         createStream() {
           return { acceptWaveform() {}, free() {} };
@@ -185,16 +187,18 @@ describe("LocalSpeechWorkerRuntime", () => {
       text: "Hello world",
     });
 
-    expect(observedChdirs).toEqual([modelsDir]);
+    const sttModelDir = getLocalSpeechModelDir(modelsDir, "parakeet-tdt-0.6b-v2-int8");
+    expect(recognizerCwds).toEqual([sttModelDir]);
+    expect(observedChdirs).toEqual([modelsDir, sttModelDir, modelsDir]);
 
     expect(capturedRecognizerConfigs[0]).toMatchObject({
       modelConfig: {
         transducer: {
-          encoder: "sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8/encoder.int8.onnx",
-          decoder: "sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8/decoder.int8.onnx",
-          joiner: "sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8/joiner.int8.onnx",
+          encoder: "encoder.int8.onnx",
+          decoder: "decoder.int8.onnx",
+          joiner: "joiner.int8.onnx",
         },
-        tokens: "sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8/tokens.txt",
+        tokens: "tokens.txt",
       },
     });
 
