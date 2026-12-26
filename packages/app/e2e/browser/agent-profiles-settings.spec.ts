@@ -5,7 +5,6 @@ import {
   type ClientRequest,
 } from "../support/helpers/daemon-websocket-gate";
 import {
-  agentProfileRow,
   browserBackWithConfirm,
   browserHistoryJumpWithConfirm,
   createAgentProfile,
@@ -27,6 +26,7 @@ import {
   expectOpenAgentProfileError,
   expectPageWritesLocked,
   expectPageWritesOpen,
+  expectRemoveToAskAbout,
   holdHostConfigWrites,
   fillAgentProfileName,
   fillAgentProfileNotes,
@@ -242,6 +242,43 @@ test.describe("Agent profiles settings", () => {
         await expect(agentProfilePage(page)).toContainText("Host not found", { timeout: 30_000 });
         await pressAgentProfileBack(page);
         await expect(agentProfilePage(page)).toHaveCount(0);
+      });
+    } finally {
+      await seed.restore();
+    }
+  });
+
+  test("a stored ID that spells a route opens its own profile", async ({ page }) => {
+    test.slow();
+    // Config can be written by hand, so any string can be a stored ID.
+    const base = { provider: "mock", model: "one-minute-stream" };
+    const spelledNew = { ...base, id: "new", name: "Named new" };
+    const spelledDots = { ...base, id: "..", name: "Named dots" };
+    const seed = await seedAgentProfiles([spelledNew, spelledDots]);
+
+    try {
+      await page.setViewportSize({ width: 1680, height: 900 });
+      await openAgentProfileSettings(page);
+
+      for (const profile of [spelledNew, spelledDots]) {
+        await test.step(`${profile.id}: row click, reload and typed URL`, async () => {
+          await openAgentProfileEditor(page, profile.name);
+          await expectAgentProfileNameDraft(page, profile.name);
+
+          await page.reload();
+          await expectAgentProfileNameDraft(page, profile.name);
+
+          await page.goto(agentProfilePagePath(profile.id));
+          await expectAgentProfileNameDraft(page, profile.name);
+          await pressAgentProfileBack(page);
+          await expectAgentProfileList(page);
+        });
+      }
+
+      await test.step("New profile is still a page of its own", async () => {
+        await openCreateAgentProfileEditor(page);
+        await expectAgentProfileNameDraft(page, "");
+        await expectAppRoute(page, agentProfilePagePath(null));
       });
     } finally {
       await seed.restore();
@@ -478,17 +515,15 @@ test.describe("Agent profiles settings", () => {
       await openAgentProfileEditor(page, "UI work");
       await fillAgentProfileName(page, "Draft name");
 
-      // The list stays mounted under the page, so it shows when a change has arrived.
       await test.step("Remove asks with the name the profile has now", async () => {
         await renameAgentProfileElsewhere(removed.id, "UI polish");
-        await expect(agentProfileRow(page, "UI polish")).toHaveCount(1);
-        const asked = await removeOpenAgentProfileWithConfirm(page, "dismiss");
-        expect(asked).toContain('Remove "UI polish"?');
+        await expectRemoveToAskAbout(page, "UI polish");
       });
 
+      // A removed profile has no name on the host, so Remove asks by the one the page opened with.
       await test.step("removing it elsewhere leaves the editor and its draft", async () => {
         await removeAgentProfileElsewhere(removed.id);
-        await expect(agentProfileRow(page, "UI polish")).toHaveCount(0);
+        await expectRemoveToAskAbout(page, "UI work");
         await expectAgentProfileNameDraft(page, "Draft name");
       });
 
@@ -509,8 +544,10 @@ test.describe("Agent profiles settings", () => {
 
       await test.step("Duplicate says the profile is gone and creates nothing", async () => {
         await openAgentProfileEditor(page, "Deep review");
+        await renameAgentProfileElsewhere(kept.id, "Deeper review");
+        await expectRemoveToAskAbout(page, "Deeper review");
         await removeAgentProfileElsewhere(kept.id);
-        await expect(agentProfileRow(page, "Deep review")).toHaveCount(0);
+        await expectRemoveToAskAbout(page, "Deep review");
         await duplicateOpenAgentProfile(page);
         await expectOpenAgentProfileError(page, PROFILE_GONE);
         await expectAgentProfileNameDraft(page, "Deep review");

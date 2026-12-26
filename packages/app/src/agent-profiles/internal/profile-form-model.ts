@@ -140,8 +140,6 @@ export interface AgentProfileFormState {
 
   disclosure: AgentProfileFormDisclosure;
   isDirty: boolean;
-  /** Monotonic counter incremented on every user edit that changes the draft. */
-  draftRevision: number;
   /** The write in flight, if any. The editor starts no other until it settles. */
   pendingWrite: AgentProfileWriteKind | null;
   /** Whether any write is in flight. */
@@ -572,7 +570,6 @@ function buildInitialState(snapshot: AgentProfileFormSnapshot): AgentProfileForm
       showControlsField: false,
     },
     isDirty: false,
-    draftRevision: 0,
     pendingWrite: null,
     isSubmitting: false,
     submitError: null,
@@ -689,7 +686,6 @@ export function openAgentProfileForm(snapshot: AgentProfileFormSnapshot): AgentP
   let listeners = new Set<() => void>();
   let closed = false;
   let hasUserEdited = false;
-  let draftRevision = 0;
   let baselineFingerprint = "";
   let autoSuggestedName: string | null =
     snapshot.mode === "create" ? (snapshot.seed?.name ?? null) : null;
@@ -779,7 +775,7 @@ export function openAgentProfileForm(snapshot: AgentProfileFormSnapshot): AgentP
     const submitValue = canSubmit ? buildSubmitValue(resolved) : null;
     const isDirty =
       baselineFingerprint.length > 0 && formDraftFingerprint(resolved) !== baselineFingerprint;
-    return { ...resolved, isDirty, draftRevision, submitValue };
+    return { ...resolved, isDirty, submitValue };
   }
 
   let state: AgentProfileFormState = derive(buildInitialState(snapshot));
@@ -792,15 +788,10 @@ export function openAgentProfileForm(snapshot: AgentProfileFormSnapshot): AgentP
     if (closed) {
       return;
     }
-    const previousFingerprint = formDraftFingerprint(state);
     if (options?.userEdit) {
       hasUserEdited = true;
     }
     let nextState = derive(mutate(state));
-    if (options?.userEdit && formDraftFingerprint(nextState) !== previousFingerprint) {
-      draftRevision += 1;
-      nextState = { ...nextState, draftRevision };
-    }
     // Catalog hydration fills in missing provider defaults (e.g., default mode on a
     // migrated favorite); refresh the clean baseline until the user makes an edit.
     if (!hasUserEdited) {

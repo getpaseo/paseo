@@ -18,6 +18,7 @@ import {
   normalizeSettingsSectionSlug,
   normalizeProjectSettingsRouteId,
   buildProviderSettingsRoute,
+  agentProfileIdFromRouteSegment,
   buildAgentProfileSettingsRoute,
   parseHostAgentRouteFromPathname,
   parseHostWorkspaceOpenIntentFromPathname,
@@ -216,9 +217,23 @@ describe("agent profile settings routes", () => {
     ).toBe("/settings/hosts/host%20a/agent-profiles/legacy_favorite%3Api%3Aanthropic%252Fopus-5.5");
   });
 
+  // A path segment that is empty, "." or ".." is navigation, so these ids are escaped.
+  it.each(["", ".", "..", "~", "~..", "new", "index", "%2e%2e"])(
+    "gives the stored id %j a segment of its own that reads back as the id",
+    (profileId) => {
+      const route = buildAgentProfileSettingsRoute("host", profileId);
+      const segment = decodeURIComponent(
+        route.slice("/settings/hosts/host/agent-profiles/".length),
+      );
+
+      expect(["", ".", ".."]).not.toContain(segment);
+      expect(agentProfileIdFromRouteSegment(segment)).toBe(profileId);
+    },
+  );
+
   it("addresses the profile that has not been saved yet", () => {
     expect(buildAgentProfileSettingsRoute("host a", null)).toBe(
-      "/settings/hosts/host%20a/agent-profiles/new",
+      "/settings/hosts/host%20a/new-agent-profile",
     );
   });
 });

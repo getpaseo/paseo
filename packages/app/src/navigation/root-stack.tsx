@@ -48,6 +48,7 @@ export const UNPROTECTED_ROOT_SCREENS = [
   "settings/hosts/[serverId]/projects/[projectId]",
   "settings/hosts/[serverId]/providers/[providerId]",
   "settings/hosts/[serverId]/agent-profiles/[profileId]",
+  "settings/hosts/[serverId]/new-agent-profile",
 ] as const;
 
 /** A page opened from a list in Settings or Plugins. */

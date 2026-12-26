@@ -526,6 +526,16 @@ export async function removeOpenAgentProfileWithConfirm(
   return answerDialog(page, decision, () => chooseFromPageMenu(page, "remove"));
 }
 
+/**
+ * Asks to remove until the question names `name`, then keeps the profile. The question reads the
+ * host's current list, so this is how the open page shows that a change elsewhere has reached it.
+ */
+export async function expectRemoveToAskAbout(page: Page, name: string): Promise<void> {
+  await expect
+    .poll(() => removeOpenAgentProfileWithConfirm(page, "dismiss"), { timeout: 30_000 })
+    .toContain(`Remove "${name}"?`);
+}
+
 /** The open editor, page or sheet, shows why its last write failed and stays open. */
 export async function expectOpenAgentProfileError(page: Page, message: string): Promise<void> {
   await expect(editSurface(page).getByTestId("agent-profile-submit-error")).toContainText(message, {
