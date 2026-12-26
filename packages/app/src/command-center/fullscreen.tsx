@@ -11,6 +11,7 @@ import { SafeAreaInsetsContext } from "react-native-safe-area-context";
 import { StyleSheet } from "react-native-unistyles";
 import { FloatingBar, floatingBarClearance } from "@/components/ui/floating-bar";
 import { FLOATING_CONTROL_SIZE, FLOATING_GAP } from "@/components/ui/floating-control";
+import { ToolbarChrome } from "@/components/ui/toolbar-chrome";
 import { HEADER_INNER_HEIGHT_MOBILE } from "@/constants/layout";
 import { useStableEvent } from "@/hooks/use-stable-event";
 import { useFlickKeyboardDismiss } from "@/keyboard/flick-dismiss";
@@ -95,9 +96,11 @@ export function CommandCenterFullscreen({
   return (
     <View ref={panelRef} testID="command-center-panel" style={frameStyle}>
       <SafeAreaInsetsContext.Provider value={contentInsets}>
-        <View style={styles.scopeBar} testID="command-center-scope-bar">
-          {scopeBar}
-        </View>
+        <ToolbarChrome bareChromeScope="header-island">
+          <View style={styles.scopeBar} testID="command-center-scope-bar">
+            {scopeBar}
+          </View>
+        </ToolbarChrome>
         <View style={styles.results}>
           <KeyboardTranslateView style={LIFTED_STYLE}>
             {children({
