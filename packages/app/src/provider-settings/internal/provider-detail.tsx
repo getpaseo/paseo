@@ -20,6 +20,7 @@ import { readCustomCommand } from "./custom-command";
 import { readMissingSecret } from "./instance-settings";
 import { useShownSettings } from "./use-shown-settings";
 import {
+  useEnabledSwitch,
   useProviderConfigActions,
   useProviderSettingsWriter,
   type ProviderEntry,
@@ -46,6 +47,8 @@ export interface ProviderDetailState {
   /** A Remove is running, or has succeeded and whatever shows the provider is closing. */
   removing: boolean;
   remove: () => void;
+  /** What the Enabled switch shows. */
+  enabled: boolean;
   /** The Enabled switch is being saved. */
   toggling: boolean;
   setEnabled: (enabled: boolean) => void;
@@ -78,7 +81,7 @@ export function useProviderDetail({
 }): ProviderDetailState {
   const { entries, error, refresh } = useProvidersSnapshot(serverId);
   const connected = useHostRuntimeIsConnected(serverId);
-  const { canRemove, remove, setEnabled, isToggling } = useProviderConfigActions(serverId);
+  const { canRemove, remove, setEnabled } = useProviderConfigActions(serverId);
   const listed = Boolean(entries?.some((entry) => entry.provider === provider));
   const removing = useProviderRemoval({ serverId, providerId: provider, listed });
   const renameSheet = useSheetOpening();
@@ -86,6 +89,7 @@ export function useProviderDetail({
   const presence = readDetailPresence({ provider, connected, entries, error, removing });
   const shown = presence.kind === "found" ? presence.entry : null;
   const label = shown?.label ?? provider;
+  const enabledSwitch = useEnabledSwitch(serverId, provider, shown?.enabled ?? false);
   const installation = useProviderInstallation({ serverId, provider, entry: shown });
   const handleRemove = useCallback(() => {
     if (!shown) return;
@@ -116,7 +120,8 @@ export function useProviderDetail({
     canRemove,
     removing: removing !== null,
     remove: handleRemove,
-    toggling: isToggling(provider),
+    enabled: enabledSwitch.enabled,
+    toggling: enabledSwitch.saving,
     setEnabled: handleSetEnabled,
     installation,
     checking,

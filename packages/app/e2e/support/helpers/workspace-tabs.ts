@@ -1,3 +1,4 @@
+import type { DaemonWebSocketGate } from "./daemon-websocket-gate";
 import { expect, type Locator, type Page } from "@playwright/test";
 
 export async function getWorkspaceTabTestIds(page: Page): Promise<string[]> {
@@ -319,4 +320,20 @@ export async function dragChipTo(
   await page.mouse.move(chipBox.x + chipBox.width / 2 + 12, chipBox.y + chipBox.height / 2 + 4);
   await page.mouse.move(target.x, target.y, { steps: 20 });
   await page.mouse.up();
+}
+
+export async function reloadAgentFromTabMenu(page: Page, agentId: string): Promise<void> {
+  const tabId = `workspace-tab-agent_${agentId}`;
+  await page.getByTestId(tabId).filter({ visible: true }).first().click({ button: "right" });
+  await page.getByTestId(`workspace-tab-context-agent_${agentId}-reload-agent`).click();
+}
+
+export function refuseNextReload(gate: DaemonWebSocketGate, error: string): void {
+  gate.replyToNextClientRequest(
+    (request) => request.type === "refresh_agent_request",
+    (request) => ({
+      type: "rpc_error",
+      payload: { requestType: request.type, error, code: "agent_refresh_failed" },
+    }),
+  );
 }
