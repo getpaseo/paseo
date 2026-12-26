@@ -4046,6 +4046,8 @@ export class CodexAppServerAgentSession implements AgentSession {
   private historySubagentEvents: AgentStreamEvent[] | null = null;
   // A resumed thread's earlier turns and sub-agents are known only after reading its history.
   private historyIndexed = true;
+  private historyWriter?: () => boolean;
+
   private pendingPermissions = new Map<string, AgentPermissionRequest>();
   private mcpElicitationPermissionIds = new Map<number, string>();
   private pendingPermissionHandlers = new Map<string, CodexPendingPermissionHandler>();
@@ -4849,6 +4851,22 @@ export class CodexAppServerAgentSession implements AgentSession {
     }
   }
 
+  private preparingWriter?: Promise<void>;
+
+  async prepareHistoryForSend(): Promise<(() => boolean) | undefined> {
+    if (!this.savedCurrentThreadId()) return;
+    // A thread can be unloaded independently of the app-server connection.
+    if (!this.preparingWriter) {
+      const ready =
+        this.connectionState === "connected" ? this.ensureThreadLoaded() : this.connect();
+      this.preparingWriter = ready.finally(() => {
+        this.preparingWriter = undefined;
+      });
+    }
+    await this.preparingWriter;
+    return this.historyWriter;
+  }
+
   private async ensureThreadLoaded(): Promise<void> {
     if (!this.client || !this.currentThreadId) return;
     // Paseo reads history only when it replays it; the resume response needs no turns.
@@ -4865,10 +4883,16 @@ export class CodexAppServerAgentSession implements AgentSession {
     if (codexConfig) {
       params.config = codexConfig;
     }
+    const client = this.client;
+    const threadId = this.currentThreadId;
+    let resumed = false;
     try {
-      const loaded = toObjectRecord(await this.client.request("thread/loaded/list", {}));
+      const loaded = toObjectRecord(await client.request("thread/loaded/list", {}));
       const ids = Array.isArray(loaded?.data) ? loaded.data : [];
-      if (!ids.includes(this.currentThreadId)) {
+      if (client !== this.client || threadId !== this.currentThreadId)
+        throw new Error("Codex writer changed");
+      if (!ids.includes(threadId)) {
+        resumed = true;
         const customConfig = this.deps.customCodexConfig;
         if (customConfig && codexConfig) {
           const metadata = toObjectRecord(
@@ -4897,6 +4921,7 @@ export class CodexAppServerAgentSession implements AgentSession {
       const threadId = this.currentThreadId;
       const message = error instanceof Error ? error.message : String(error);
       if (isArchivedCodexThreadResumeError(error, threadId)) {
+        resumed = true;
         try {
           await this.client.request("thread/unarchive", { threadId });
         } catch (unarchiveError) {
@@ -4913,6 +4938,19 @@ export class CodexAppServerAgentSession implements AgentSession {
         this.logger.warn({ error, threadId }, "Failed to resume persisted Codex thread");
         throw new Error(`Failed to resume Codex thread ${threadId}: ${message}`, { cause: error });
       }
+    }
+    if (client !== this.client || threadId !== this.currentThreadId)
+      throw new Error("Codex writer changed");
+    if (resumed || this.connectionState !== "connected") {
+      this.stagedHistory = null;
+      const writer = (): boolean =>
+        this.historyWriter === writer &&
+        this.client === client &&
+        !client.isDisposed() &&
+        this.currentThreadId === threadId &&
+        this.connectionState === "connected" &&
+        !this.closed;
+      this.historyWriter = writer;
     }
     await this.instructionSnapshot.apply(
       this.currentThreadId,
@@ -5190,6 +5228,7 @@ export class CodexAppServerAgentSession implements AgentSession {
   async startTurn(
     prompt: AgentPromptInput,
     options?: AgentRunOptions,
+    checkWriter?: () => void,
   ): Promise<{ turnId: string }> {
     if (this.activeForegroundTurnId || this.pendingForegroundStart) {
       throw new Error("A foreground turn is already active");
@@ -5209,7 +5248,8 @@ export class CodexAppServerAgentSession implements AgentSession {
 
     try {
       await this.pendingNotifications;
-      await this.connect();
+      if (checkWriter) checkWriter();
+      else await this.connect();
       const client = this.client;
       if (!client) {
         throw new Error("Codex client not initialized");
@@ -5230,9 +5270,12 @@ export class CodexAppServerAgentSession implements AgentSession {
       }
 
       if (this.currentThreadId) {
-        await this.ensureThreadLoaded();
+        // A prepared turn must never silently resume a different writer after reconciliation.
+        if (checkWriter) checkWriter();
+        else await this.ensureThreadLoaded();
         await this.ensureHistoryIndexed();
       } else {
+        checkWriter?.();
         await this.ensureThread();
       }
 
@@ -5272,6 +5315,7 @@ export class CodexAppServerAgentSession implements AgentSession {
       if (pendingStart.cancelRequested) {
         throw new AgentTurnStartCanceledError();
       }
+      checkWriter?.();
       const turnStartResponse = await client.request(
         "turn/start",
         turnStart.params,
@@ -6016,6 +6060,8 @@ export class CodexAppServerAgentSession implements AgentSession {
             client.request.bind(client),
             this.supportsInstructionSnapshots,
           );
+          // The rewind owns the fork's history. Never reuse the old writer's replay.
+          this.historyWriter = undefined;
           this.currentThreadId = threadId;
           this.runningShellTurnIds.clear();
           // Codex writes a forked thread's rollout when it forks it, even before any turn.

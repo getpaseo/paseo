@@ -857,6 +857,10 @@ export type ActiveTurnSteerDispatchResult =
   | { status: "replaced"; iterator: AsyncGenerator<AgentStreamEvent> };
 
 export interface AgentPromptSubmissionOptions extends AgentRunOptions {
+  /** Mark delivery pending after history and target checks, immediately before submission. */
+  beforeTurn?: () => void | Promise<void>;
+  checkTarget?: () => void;
+  releaseUndelivered?: () => void;
   /** Daemon timeline metadata for uploaded image attachments; never forwarded to providers. */
   uploadedImages?: readonly UploadedImage[];
   /** Per-message uploaded images for multi-row queued batches so images never leak across rows. */
@@ -868,6 +872,8 @@ export interface AgentPromptSubmissionOptions extends AgentRunOptions {
 }
 
 export interface AgentPromptSteerOptions extends AgentSteerOptions {
+  beforeTurn?: () => void | Promise<void>;
+  releaseUndelivered?: () => void;
   /** Daemon timeline metadata for uploaded image attachments; never forwarded to providers. */
   uploadedImages?: readonly UploadedImage[];
   /** Per-message uploaded images for multi-row queued batches so images never leak across rows. */
@@ -915,6 +921,9 @@ function toProviderRunOptions(options?: AgentPromptSubmissionOptions): AgentRunO
     uploadedImagesByMessageId: _byMsg,
     authorsByMessageId: _authors,
     caller: _caller,
+    beforeTurn: _beforeTurn,
+    checkTarget: _checkTarget,
+    releaseUndelivered: _release,
     ...providerOptions
   } = options;
   return providerOptions;
@@ -927,6 +936,8 @@ function toProviderSteerOptions(options?: AgentPromptSteerOptions): AgentSteerOp
     uploadedImagesByMessageId: _byMsg,
     authorsByMessageId: _authors,
     allowReplace: _allowReplace,
+    beforeTurn: _beforeTurn,
+    releaseUndelivered: _refused,
     caller: _caller,
     ...providerOptions
   } = options;
@@ -1618,6 +1629,7 @@ export class AgentManager {
   private readonly providerDefinitions = new Map<AgentProvider, ProviderEnabledFlag>();
   private readonly agents = new Map<string, LiveManagedAgent>();
   private readonly timeline: AgentTimeline;
+  private readonly writerHistory = new WeakMap<() => boolean, Promise<void>>();
   private readonly providerSubagents: ProviderSubagentStore;
   /**
    * Provider children each parent's current runtime reported running. A stored descriptor's status
@@ -4259,41 +4271,117 @@ export class AgentManager {
    * A mismatch in the prompt sequence is reported as `diverged` and changes nothing.
    */
   reconcileProviderHistory(agentId: string): Promise<ProviderHistoryReconcile> {
-    return this.runLifecycleMutation(agentId, async () => {
-      const agent = this.requireSessionAgent(agentId);
-      const history = await this.readProviderHistory(agent.session.streamHistory());
-      const result = await this.timeline.reconcileProviderHistory({ agentId }, history.entries, {
-        publish: (commits) => {
-          for (const commit of commits) {
-            this.publishTimelineEvent(agentId, historyEvent(agent.provider, commit), commit);
-          }
-        },
-      });
-      this.logger.info({ agentId, result: result.kind }, "agent.provider_history.reconciled");
-      if (result.kind === "diverged" || result.kind === "rewind_open") {
-        if (result.kind === "diverged") {
-          this.logger.warn({ agentId, reason: result.reason }, "agent.provider_history.diverged");
+    return this.runLifecycleMutation(agentId, () =>
+      this.reconcileSessionHistory(this.requireSessionAgent(agentId)),
+    );
+  }
+
+  // Read outside the timeline queue. Validate the snapshot in the same queue as the append.
+  async prepareHistoryForSend(
+    agentId: string,
+    run?: PendingForegroundRun,
+  ): Promise<(() => void) | undefined> {
+    const agent = this.requireSessionAgent(agentId);
+    const session = agent.session;
+    if (!session.prepareHistoryForSend || (!run && this.hasInFlightRun(agentId))) return;
+    const writer = await session.prepareHistoryForSend();
+    if (!writer) return;
+    const checkTarget = () => {
+      if (
+        !writer() ||
+        this.agents.get(agentId)?.session !== session ||
+        this.runtimeClosingSessions.has(session) ||
+        this.inFlightAgentCloses.has(agentId) ||
+        this.pendingCancellations.has(agentId) ||
+        this.findPendingProviderSwitchWait(agentId) ||
+        this.lifecycleMutationTails.get(agentId)?.archive
+      ) {
+        throw new Error("Agent changed while synchronizing history");
+      }
+    };
+    const check = () => {
+      checkTarget();
+      if (run ? this.runs.getPendingRun(agentId) !== run : this.hasInFlightRun(agentId))
+        throw new AgentTurnBusyError("Agent run changed while synchronizing history");
+    };
+    check();
+    const joined = this.writerHistory.get(writer);
+    if (joined) {
+      try {
+        await joined;
+        check();
+        return checkTarget;
+      } catch (error) {
+        // A reserved run may have displaced the idle reader it joined.
+        if (!run || !(error instanceof AgentTurnBusyError)) throw error;
+        check();
+      }
+    }
+    const pending = this.syncWriterHistory(agent, check);
+    this.writerHistory.set(writer, pending);
+    try {
+      await pending;
+    } catch (error) {
+      this.writerHistory.delete(writer);
+      throw error;
+    }
+    check();
+    return checkTarget;
+  }
+
+  private async syncWriterHistory(agent: ActiveManagedAgent, check: () => void): Promise<void> {
+    const agentId = agent.id;
+    await this.settleOpenRewind(agent, { judge: false });
+    const before = await this.timeline.describe({ agentId });
+    check();
+    const result = await this.reconcileSessionHistory(agent, (head) => {
+      check();
+      if (before?.epoch !== head.epoch || before.seq !== head.seq)
+        throw new Error("Timeline changed while synchronizing history");
+    });
+    if (result.kind === "rewind_open") throw new RewindOutcomeUnknownError();
+  }
+
+  private async reconcileSessionHistory(
+    agent: ActiveManagedAgent,
+    validate?: (head: TimelineHead) => void,
+  ): Promise<ProviderHistoryReconcile> {
+    const agentId = agent.id;
+    const history = await this.readProviderHistory(agent.session.streamHistory());
+    const result = await this.timeline.reconcileProviderHistory({ agentId }, history.entries, {
+      validate,
+      publish: (commits) => {
+        for (const commit of commits) {
+          this.publishTimelineEvent(agentId, historyEvent(agent.provider, commit), commit);
         }
-        return result;
+      },
+    });
+    if (validate && result.kind === "provider_switch_open")
+      throw new Error("Agent provider changed");
+    this.logger.info({ agentId, result: result.kind }, "agent.provider_history.reconciled");
+    if (result.kind === "diverged" || result.kind === "rewind_open") {
+      if (result.kind === "diverged") {
+        this.logger.warn({ agentId, reason: result.reason }, "agent.provider_history.diverged");
       }
-      if (result.kind === "unchanged") {
-        if (history.sessionMetrics !== undefined) {
-          agent.sessionMetrics = history.sessionMetrics;
-          this.emitState(agent);
-        }
-        return result;
-      }
-      if (result.kind === "unpublished") {
-        this.logger.error({ err: result.error, agentId }, "Failed to publish provider history");
-      }
-      await this.applyProviderSubagentHistory(agentId, history.subagents, { dispatch: true });
+      return result;
+    }
+    if (result.kind === "unchanged") {
       if (history.sessionMetrics !== undefined) {
         agent.sessionMetrics = history.sessionMetrics;
+        this.emitState(agent);
       }
-      this.touchUpdatedAt(agent);
-      this.emitState(agent);
-      return { kind: "appended" };
-    });
+      return result;
+    }
+    if (result.kind === "unpublished") {
+      this.logger.error({ err: result.error, agentId }, "Failed to publish provider history");
+    }
+    await this.applyProviderSubagentHistory(agentId, history.subagents, { dispatch: true });
+    if (history.sessionMetrics !== undefined) {
+      agent.sessionMetrics = history.sessionMetrics;
+    }
+    this.touchUpdatedAt(agent);
+    this.emitState(agent);
+    return { kind: "appended" };
   }
 
   /** Whether the timeline holds the agent's history, so reads need no provider session. */
@@ -6117,12 +6205,40 @@ export class AgentManager {
       return null;
     }
     let effectivePrompt = prompt;
+    let preparing = Boolean(agent.session.prepareHistoryForSend || options?.beforeTurn);
+    let check = options?.checkTarget;
     try {
-      // A rewind still open from an earlier failure must settle before the conversation moves on.
       await this.settleOpenRewind(agent, { judge: false });
       effectivePrompt = await this.maybeAttachEmptySegmentHandoff(agent, prompt);
+      if (preparing) {
+        check ??= await this.prepareHistoryForSend(agentId, pendingRun);
+        check?.();
+        if (pendingRun.settled || this.agents.get(agentId)?.session !== agent.session)
+          throw new Error("Agent changed while synchronizing history");
+        // SQLite marks pending synchronously. Do not yield between that write and startTurn.
+        const ready = options?.beforeTurn?.();
+        if (ready) {
+          await ready;
+          check?.();
+          if (pendingRun.settled) throw new Error("Agent run was canceled before submission");
+        }
+        preparing = false;
+      }
       this.trackPendingSubmittedPrompt(agentId, options, effectivePrompt);
-      const result = await agent.session.startTurn(effectivePrompt, toProviderRunOptions(options));
+      const providerOptions = toProviderRunOptions(options);
+      const checkWriter = check;
+      const result = checkWriter
+        ? await agent.session.startTurn(effectivePrompt, providerOptions, () => {
+            // Only this guard runs before the native request. A transport error is ambiguous.
+            try {
+              checkWriter();
+            } catch (error) {
+              preparing = true;
+              options?.releaseUndelivered?.();
+              throw error;
+            }
+          })
+        : await agent.session.startTurn(effectivePrompt, providerOptions);
       if (pendingRun.settled) {
         this.clearPendingSubmittedPrompt(agentId, options);
         throw new Error(`Agent ${agentId} run was canceled before its turn started`);
@@ -6160,15 +6276,17 @@ export class AgentManager {
       if (pendingRun.settled) {
         throw error;
       }
-      if (isStaleProviderSessionError(error)) {
+      // Nothing was submitted. Release the claim without publishing a rejected prompt.
+      if (preparing || isStaleProviderSessionError(error)) {
         this.runs.settleForegroundStart(pendingRun, {
           status: "failed",
-          error: error.message,
-          stale: true,
+          error: error instanceof Error ? error.message : String(error),
+          stale: isStaleProviderSessionError(error) ? true : undefined,
         });
         agent.pendingTurnClaim = null;
         if (!agent.activeForegroundTurnId) agent.lifecycle = "idle";
         this.runs.settleForegroundRun(agentId, pendingRun.token);
+        if (preparing) this.emitState(agent);
         throw error;
       }
       agent.pendingTurnClaim = null;
@@ -6731,10 +6849,13 @@ export class AgentManager {
 
     const result = agent.session.steerActiveTurn
       ? await this.runSteerAdmission(agent, expectedTurnId, async () => {
+          const preparing = options?.beforeTurn?.();
+          if (preparing) await preparing;
           const admission = await agent.session.steerActiveTurn!(prompt, {
             ...toProviderSteerOptions(options),
             expectedTurnId,
           });
+          if (admission.status === "unavailable") options?.releaseUndelivered?.();
           if (admission.status === "accepted") {
             this.applySteerCaller(agent, expectedTurnId, options?.caller);
             this.runs.noteSteeredNotificationSources(

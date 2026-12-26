@@ -47,8 +47,8 @@ test("message retries survive a restart without submitting twice", async () => {
     agentId: "agent",
     messageId: "arrival",
     request: { text: "hello" },
-    send: async (beforeDispatch: () => Promise<void>) => {
-      await beforeDispatch();
+    send: async (beforeDispatch: () => void) => {
+      beforeDispatch();
       deliveries++;
     },
   };
@@ -61,6 +61,26 @@ test("message retries survive a restart without submitting twice", async () => {
   expect(deliveries).toBe(2);
 });
 
+test("only a definitively refused steer releases pending before replacement", async () => {
+  const { requests } = await fixture();
+  const input = { agentId: "agent", messageId: "steer", request: { text: "hello" } };
+  await expect(
+    requests.send({
+      ...input,
+      send: async (mark, refused) => {
+        mark();
+        refused();
+        throw new Error("replacement history unavailable");
+      },
+    }),
+  ).rejects.toThrow("replacement history unavailable");
+  const send = vi.fn(async (mark: () => void) => {
+    mark();
+  });
+  await Promise.all([requests.send({ ...input, send }), requests.send({ ...input, send })]);
+  expect(send).toHaveBeenCalledTimes(1);
+});
+
 test("ambiguous provider delivery is never blindly replayed after restart", async () => {
   const directory = await createTempDir("agent-requests-");
   const daemon = startDaemon(directory);
@@ -69,8 +89,8 @@ test("ambiguous provider delivery is never blindly replayed after restart", asyn
     agentId: "agent",
     messageId: "arrival",
     request: {},
-    send: async (beforeDispatch: () => Promise<void>) => {
-      await beforeDispatch();
+    send: async (beforeDispatch: () => void) => {
+      beforeDispatch();
       deliveries++;
       throw new Error("connection lost");
     },
@@ -91,9 +111,9 @@ test("a send that fails before beforeDispatch can be retried with the same messa
     agentId: "agent",
     messageId: "message",
     request: {},
-    send: async (beforeDispatch: () => Promise<void>) => {
+    send: async (beforeDispatch: () => void) => {
       if (!available) throw new Error("mode change failed");
-      await beforeDispatch();
+      beforeDispatch();
       sends++;
     },
   };
@@ -140,8 +160,8 @@ function deliveringInput(messageId: string, deliveries: string[]) {
     agentId: "agent",
     messageId,
     request: {},
-    send: async (beforeDispatch: () => Promise<void>) => {
-      await beforeDispatch();
+    send: async (beforeDispatch: () => void) => {
+      beforeDispatch();
       deliveries.push(messageId);
     },
   };
@@ -152,8 +172,8 @@ function lostInput(messageId: string) {
     agentId: "agent",
     messageId,
     request: {},
-    send: async (beforeDispatch: () => Promise<void>) => {
-      await beforeDispatch();
+    send: async (beforeDispatch: () => void) => {
+      beforeDispatch();
       throw new Error("connection lost");
     },
   };

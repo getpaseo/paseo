@@ -14,12 +14,12 @@ interface SendMessageInput {
   messageId: string;
   request: unknown;
   /**
-   * Delivers the message. It awaits `beforeDispatch` immediately before the provider can receive
+   * Delivers the message. It calls `beforeDispatch` synchronously immediately before the provider can receive
    * the message; a failure before that call proves nothing was submitted and leaves no receipt.
    * Returning `"queued"` hands delivery ownership to the queue, so no completed receipt is written
    * until `complete` is called on dispatch.
    */
-  send: (beforeDispatch: () => Promise<void>) => Promise<"queued" | void>;
+  send: (beforeDispatch: () => void, releaseUndelivered: () => void) => Promise<"queued" | void>;
 }
 
 interface AcceptMessageInput {
@@ -141,8 +141,10 @@ export class MessageReceipts {
     const fingerprint = digest(input.request);
     if (this.isDelivered(key, fingerprint)) return;
     const receipt = { fingerprint, agentId: input.agentId };
-    const outcome = await input.send(async () =>
-      this.table.save(key, { ...receipt, state: "pending" }),
+    const outcome = await input.send(
+      () => this.table.save(key, { ...receipt, state: "pending" }),
+      // Only an explicit refusal or a failed pre-submit guard proves non-delivery.
+      () => this.table.releaseUndelivered(key, fingerprint),
     );
     if (outcome !== "queued") this.table.save(key, { ...receipt, state: "completed" });
   }

@@ -980,6 +980,212 @@ async function reloadAgent(manager: AgentManager, agentId: string) {
   return manager.reconcileProviderHistory(agentId);
 }
 
+test.each(["interrupt", "steer"] as const)(
+  "a failed writer replay releases the %s replacement claim",
+  async (activeTurnBehavior) => {
+    const cwd = mkdtempSync(join(tmpdir(), "agent-replacement-history-"));
+    class Writer extends SteeringTestSession {
+      async prepareHistoryForSend() {
+        return this.startCount ? () => true : undefined;
+      }
+      override async *streamHistory(): AsyncGenerator<AgentStreamEvent> {
+        if (this.startCount) throw new Error("replacement history unavailable");
+        yield* super.streamHistory();
+      }
+    }
+    const session = new Writer({ provider: "codex", cwd });
+    const client = new TestAgentClient();
+    vi.spyOn(client, "createSession").mockResolvedValue(session);
+    const storage = new AgentStorage(join(cwd, "agents"), logger);
+    const manager = new AgentManager({ clients: { codex: client }, registry: storage, logger });
+    const { id } = await manager.createAgent({ provider: "codex", cwd }, undefined, {
+      workspaceId: undefined,
+    });
+    try {
+      const first = manager.runAgent(id, "first");
+      await manager.waitForAgentRunStart(id);
+      session.steerResult = "unavailable";
+      const beforeDispatch = vi.fn();
+      const releaseUndelivered = vi.fn();
+      const replacement = await sendPreparedPromptToAgent({
+        agentManager: manager,
+        agentStorage: storage,
+        agentId: id,
+        prompt: "second",
+        logger,
+        activeTurnBehavior,
+        beforeDispatch,
+        releaseUndelivered,
+      });
+      if (replacement.disposition !== "turn_started") throw new Error("expected replacement");
+      await expect(replacement.started).rejects.toThrow("replacement history unavailable");
+      expect(beforeDispatch).toHaveBeenCalledTimes(activeTurnBehavior === "steer" ? 1 : 0);
+      expect(releaseUndelivered).toHaveBeenCalledTimes(activeTurnBehavior === "steer" ? 1 : 0);
+      await first;
+      expect(manager.getAgent(id)).toMatchObject({ lifecycle: "idle", pendingTurnClaim: null });
+      expect(manager.hasInFlightRun(id)).toBe(false);
+      expect(session.startCount).toBe(1);
+    } finally {
+      await manager.closeAgent(id);
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  },
+);
+
+test("resumed history is reconciled once per writer before sending, including direct runs", async () => {
+  const cwd = mkdtempSync(join(tmpdir(), "agent-history-send-"));
+  const history: AgentTimelineItem[] = [{ type: "user_message", text: "A", messageId: "a" }];
+  let reads = 0;
+  let fail = false;
+  let revision = () => true;
+  let duringRead: (() => Promise<void>) | undefined;
+  class Writer extends TestAgentSession {
+    async prepareHistoryForSend() {
+      return revision;
+    }
+    override async *streamHistory(): AsyncGenerator<AgentStreamEvent> {
+      reads++;
+      for (const item of history) yield { type: "timeline", provider: "codex", item };
+      await duringRead?.();
+      if (fail) throw new Error("history unavailable");
+    }
+  }
+  const session = new Writer({ provider: "codex", cwd });
+  const start = vi.spyOn(session, "startTurn");
+  const client = new TestAgentClient();
+  vi.spyOn(client, "createSession").mockResolvedValue(session);
+  const storage = new AgentStorage(join(cwd, "agents"), logger);
+  const backend = new DeferredTimelineBackend();
+  const manager = new AgentManager({
+    clients: { codex: client },
+    registry: storage,
+    logger,
+    timeline: new AgentTimeline(backend),
+  });
+  const { id } = await manager.createAgent({ provider: "codex", cwd }, undefined, {
+    workspaceId: undefined,
+  });
+  try {
+    const prompts = async () =>
+      (await manager.fetchTimeline(id)).rows
+        .map((row) => row.item)
+        .filter((item) => item.type === "user_message")
+        .map((item) => item.text);
+    reads = 0;
+    history.push({ type: "user_message", text: "B", messageId: "b" });
+    fail = true;
+    await expect(manager.runAgent(id, "C")).rejects.toThrow("history unavailable");
+    const beforeDispatch = vi.fn(async () => {});
+    const input = {
+      agentManager: manager,
+      agentStorage: storage,
+      agentId: id,
+      prompt: "C",
+      logger,
+    };
+    const send = () => sendPreparedPromptToAgent({ ...input, beforeDispatch });
+    const started = async () => {
+      const result = await send();
+      if (result.disposition !== "turn_started") throw new Error("expected a foreground turn");
+      await result.started;
+    };
+    await expect(send()).rejects.toThrow("history unavailable");
+    expect(beforeDispatch).not.toHaveBeenCalled();
+    expect(start).not.toHaveBeenCalled();
+    expect(manager.hasInFlightRun(id)).toBe(false);
+    expect(await prompts()).not.toContain("B");
+    const admit = vi.fn(() => true);
+    await expect(sendPreparedPromptToAgent({ ...input, idleOnly: true, admit })).rejects.toThrow(
+      "history unavailable",
+    );
+    expect(admit).not.toHaveBeenCalled();
+    fail = false;
+    backend.failNextAppend = true;
+    await expect(send()).rejects.toThrow("disk full");
+    expect(beforeDispatch).not.toHaveBeenCalled();
+    expect(await prompts()).not.toContain("B");
+    await Promise.all([manager.prepareHistoryForSend(id), manager.prepareHistoryForSend(id)]);
+    expect(await prompts()).toEqual(["A", "B"]);
+    await manager.runAgent(id, "C");
+    expect(reads).toBe(5);
+    expect(start).toHaveBeenCalledTimes(1);
+    revision = () => true;
+    history.push({ type: "user_message", text: "D", messageId: "d" });
+    duringRead = async () => {
+      await manager.appendTimelineItem(id, { type: "assistant_message", text: "concurrent" });
+    };
+    await expect(manager.prepareHistoryForSend(id)).rejects.toThrow(/changed/);
+    expect(await prompts()).toEqual(["A", "B"]);
+    duringRead = undefined;
+    await manager.runAgent(id, "E");
+    expect(await prompts()).toEqual(["A", "B", "D"]);
+    revision = () => true;
+    history[1] = { type: "user_message", text: "fork", messageId: "other" };
+    history.push({ type: "user_message", text: "new tail", messageId: "tail" });
+    await manager.runAgent(id, "F");
+    expect(await prompts()).toEqual(["A", "B", "D"]);
+    let current = true;
+    revision = () => current;
+    const intercept = vi.spyOn(manager, "tryRunOutOfBand").mockImplementationOnce(async () => {
+      current = false;
+      return false;
+    });
+    await expect(send()).rejects.toThrow(/changed/);
+    intercept.mockRestore();
+    expect(beforeDispatch).not.toHaveBeenCalled();
+    expect(start).toHaveBeenCalledTimes(3);
+    beforeDispatch.mockImplementationOnce(async () => {
+      await Promise.resolve();
+      current = false;
+    });
+    current = true;
+    revision = () => current;
+    await expect(started()).rejects.toThrow(/changed/);
+    expect(start).toHaveBeenCalledTimes(3);
+    revision = () => true;
+    beforeDispatch.mockRejectedValueOnce(new Error("receipt failed"));
+    await expect(started()).rejects.toThrow("receipt failed");
+    expect(manager.hasInFlightRun(id)).toBe(false);
+    expect(start).toHaveBeenCalledTimes(3);
+    await started();
+    await vi.waitFor(() => expect(manager.hasInFlightRun(id)).toBe(false));
+    expect(start).toHaveBeenCalledTimes(4);
+    expect(beforeDispatch).toHaveBeenCalledTimes(3);
+
+    revision = () => true;
+    let stop: Promise<unknown> | undefined;
+    const interrupt = vi.spyOn(session, "interrupt");
+    duringRead = async () => {
+      stop = manager.cancelAgentRun(id);
+      await vi.waitFor(() => expect(interrupt).toHaveBeenCalled());
+    };
+    await expect(manager.runAgent(id, "stopped")).rejects.toThrow(/changed/);
+    await stop;
+    expect(manager.hasInFlightRun(id)).toBe(false);
+    expect(start).toHaveBeenCalledTimes(4);
+
+    // A reserved run can outlive the idle preflight it joined.
+    const reading = deferred<void>();
+    const resume = deferred<void>();
+    duringRead = async () => {
+      reading.resolve();
+      await resume.promise;
+    };
+    revision = () => true;
+    const idle = manager.prepareHistoryForSend(id);
+    await reading.promise;
+    const direct = manager.runAgent(id, "direct");
+    const rejectedIdle = expect(idle).rejects.toThrow(/changed/);
+    resume.resolve();
+    await rejectedIdle;
+    await direct;
+    expect(start).toHaveBeenCalledTimes(5);
+  } finally {
+    await manager.closeAgent(id);
+    rmSync(cwd, { recursive: true, force: true });
+  }
+});
+
 test("Reload agent keeps the history and its identity, and adds only what the provider continued", async () => {
   const workdir = mkdtempSync(join(tmpdir(), "agent-manager-timeline-reload-"));
   const providerHistory: AgentTimelineItem[] = [
