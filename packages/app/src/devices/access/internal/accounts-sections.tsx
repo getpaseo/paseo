@@ -142,14 +142,14 @@ export function YourAccountSection({
   account,
   nowMs,
   actions,
-  disabled = false,
+  disabled,
   onEditProfile,
 }: {
   serverId: string;
   account: YourAccountView;
   nowMs: number;
   actions: AccountsSectionActions;
-  disabled?: boolean;
+  disabled: boolean;
   onEditProfile: () => void;
 }) {
   const { t } = useTranslation();
@@ -177,7 +177,7 @@ export function SharedAccessSection({
   invitations,
   nowMs,
   actions,
-  disabled = false,
+  disabled,
   onAddDeviceForAccount,
 }: {
   serverId: string;
@@ -185,7 +185,7 @@ export function SharedAccessSection({
   invitations: readonly InvitationView[];
   nowMs: number;
   actions: AccountsSectionActions;
-  disabled?: boolean;
+  disabled: boolean;
   /** Offers `Add device` on each shared account. Without it the button is not drawn. */
   onAddDeviceForAccount?: (account: InviteTargetAccount) => void;
 }) {
@@ -246,7 +246,7 @@ function AccountRow({
   account,
   nowMs,
   actions,
-  disabled = false,
+  disabled,
   defaultExpanded = false,
   onAddDevice,
   onEditProfile,
@@ -255,7 +255,7 @@ function AccountRow({
   account: AccountView;
   nowMs: number;
   actions: AccountsSectionActions;
-  disabled?: boolean;
+  disabled: boolean;
   defaultExpanded?: boolean;
   onAddDevice?: (account: InviteTargetAccount) => void;
   /** Offers `Edit` on the row. Only your own account has a profile you can change. */

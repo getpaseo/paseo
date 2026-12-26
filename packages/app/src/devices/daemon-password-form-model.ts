@@ -318,20 +318,22 @@ export function openDaemonPasswordForm(
     },
 
     finishSubmitError(error) {
+      const nextStep = stepOnHost(state.step, host);
       const fieldErrors: DaemonPasswordFormFieldErrors = { ...EMPTY_FIELD_ERRORS };
       let submitError: string | null = null;
-      if (error.code === "incorrect_password") {
-        fieldErrors.currentPassword = "incorrect_password";
-      } else if (error.code === "current_password_required") {
-        fieldErrors.currentPassword = "current_password_required";
-      } else if (error.code === "invalid_password") {
+      if (
+        (error.code === "incorrect_password" || error.code === "current_password_required") &&
+        nextStep.needsCurrentPassword
+      ) {
+        fieldErrors.currentPassword = error.code;
+      } else if (error.code === "invalid_password" && state.step !== "remove") {
         fieldErrors.newPassword = "invalid_password";
       } else {
         submitError = error.message;
       }
       publish({
         ...state,
-        ...stepOnHost(state.step, host),
+        ...nextStep,
         submitting: false,
         fieldErrors,
         submitError,

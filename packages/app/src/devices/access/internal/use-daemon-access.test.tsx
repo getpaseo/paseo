@@ -5,8 +5,11 @@ import { type PropsWithChildren } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { renderHook, waitFor } from "@testing-library/react";
 import { describe, expect, it, onTestFinished } from "vitest";
+import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { createAppDeviceKeyStore } from "@/devices/device-key-store";
 import { HostRuntimeStore, HostRuntimeStoreProvider } from "@/runtime/host-runtime";
+import { connectReconnectingHost } from "@/test/reconnecting-host";
+import { releasable } from "@/test/releasable";
 import { inMemoryDeviceKeyStorage } from "@/test-utils/device-key-storage";
 import { resolveAccessState, useDaemonAccess, type AccessSources } from "./use-daemon-access";
 
@@ -125,5 +128,79 @@ describe("useDaemonAccess", () => {
       expect(result.current.deviceKey).toEqual({ status: "ready", publicKeyB64: ownKey }),
     );
     unmount();
+  });
+
+  it("waits for fresh access status after reconnect instead of stitching epoch 1 status onto epoch 2 directory, and surfaces epoch 2 status errors", async () => {
+    let releaseStatus: (() => void) | null = null;
+    let statusAccount = "acct_a";
+    let failStatus = false;
+    let directoryCalls = 0;
+
+    const observeAccessAccounts: DaemonClient["observeAccessAccounts"] = (listener) => {
+      directoryCalls += 1;
+      const subscriptionId = `accounts-${directoryCalls}`;
+      const snapshot = {
+        requestId: `req-${directoryCalls}`,
+        subscriptionId,
+        accounts: [],
+        invitations: [],
+      };
+      queueMicrotask(() => listener?.(snapshot));
+      return {
+        subscriptionId,
+        ready: Promise.resolve(snapshot),
+        subscribe: () => () => {},
+        ...releasable(),
+      };
+    };
+
+    const connection = await connectReconnectingHost({
+      serverId: "daemon-access-reconnect",
+      features: { daemonAccounts: true },
+      answers: {
+        observeAccessAccounts,
+        getAccessStatus: async () => {
+          if (releaseStatus !== null) {
+            await new Promise<void>((resolve) => {
+              releaseStatus = resolve;
+            });
+          }
+          if (failStatus) throw new Error("epoch 2 access status failed");
+          return status(statusAccount);
+        },
+      },
+    });
+
+    const { result } = connection.render(() => useDaemonAccess("daemon-access-reconnect", true));
+    await waitFor(() =>
+      expect(result.current.state).toMatchObject({
+        status: "ready",
+        currentAccount: { id: "acct_a" },
+      }),
+    );
+
+    await connection.disconnect();
+
+    // Hold epoch 2 status while epoch 2 directory resolves immediately.
+    statusAccount = "acct_b";
+    releaseStatus = () => {};
+    await connection.reconnect();
+    await waitFor(() => expect(directoryCalls).toBeGreaterThanOrEqual(2));
+    // Must stay loading while epoch 2 status is pending — never stitch acct_a onto epoch 2.
+    expect(result.current.state).toEqual({ status: "loading" });
+
+    // Releasing epoch 2 status with a failure must surface status: "error" instead of stale acct_a.
+    failStatus = true;
+    const release = releaseStatus;
+    releaseStatus = null;
+    release?.();
+    await waitFor(
+      () =>
+        expect(result.current.state).toEqual({
+          status: "error",
+          message: "epoch 2 access status failed",
+        }),
+      { timeout: 3_000 },
+    );
   });
 });

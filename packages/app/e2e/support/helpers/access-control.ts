@@ -158,6 +158,22 @@ export function holdInviteRefresh(gate: DaemonWebSocketGate): ClientRequestRoute
   );
 }
 
+/** Holds the next profile name save until the test releases or drops it. */
+export function holdProfileUpdate(gate: DaemonWebSocketGate): ClientRequestRouteHandle {
+  return gate.routeClientRequests(
+    (request) => (request.type === "access.account.update.request" ? "hold" : null),
+    "The profile update is held",
+  );
+}
+
+/** Holds the access status read that confirms who is signed in after reconnect. */
+export function holdAccessStatusRefresh(gate: DaemonWebSocketGate): ClientRequestRouteHandle {
+  return gate.routeClientRequests(
+    (request) => (request.type === "access.status.get.request" ? "hold" : null),
+    "The access status refresh is held",
+  );
+}
+
 /** The password was submitted and its form is still open, waiting for the host. */
 export async function expectSettingHostPassword(page: Page): Promise<void> {
   const submit = page.getByRole("button", { name: "Setting...", exact: true });
@@ -550,12 +566,15 @@ export async function expectEditProfileClosed(page: Page): Promise<void> {
 
 export async function expectDevicesPageOnline(page: Page): Promise<void> {
   await expect(page.getByTestId("devices-offline-banner")).toHaveCount(0);
+  await expect(page.getByTestId("host-connection-error")).toHaveCount(0);
   await expect(page.getByTestId("devices-pair-button")).toBeEnabled();
   await expect(page.getByTestId("devices-password-row").getByRole("button")).toBeEnabled();
 }
 
 export async function expectDevicesPageStayedMountedOffline(page: Page): Promise<void> {
   await expect(page.getByText("Unable to load devices", { exact: true })).toHaveCount(0);
+  await expect(page.getByTestId("host-connection-error")).toBeVisible();
+  await expect(page.getByTestId("devices-offline-banner")).toHaveCount(0);
   await expect(page.getByTestId("devices-access-card")).toBeVisible();
   await expect(page.getByTestId("devices-password-row").getByRole("button")).toBeDisabled();
   await expect(page.getByTestId("devices-pair-button")).toBeDisabled();

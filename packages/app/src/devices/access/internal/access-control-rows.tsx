@@ -14,12 +14,12 @@ const HINTS: Record<AccessControlSetting["effect"], string> = {
 /** A change is confirmed by a surface the caller owns, so this only asks to open it. */
 export function AccessControlSwitchRow({
   setting,
-  disabled = false,
+  disabled,
   onRequestEnable,
   onRequestDisable,
 }: {
   setting: AccessControlSetting;
-  disabled?: boolean;
+  disabled: boolean;
   onRequestEnable: () => void;
   onRequestDisable: () => void;
 }) {
@@ -45,10 +45,10 @@ export function AccessControlSwitchRow({
 
 /** Requiring an invite over the relay is one-way, so this goes away for good once it is done. */
 export function RelayInvitesCallout({
-  disabled = false,
+  disabled,
   onRequest,
 }: {
-  disabled?: boolean;
+  disabled: boolean;
   onRequest: () => void;
 }) {
   const { t } = useTranslation();

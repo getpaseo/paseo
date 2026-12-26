@@ -5,6 +5,7 @@ import {
 } from "@getpaseo/protocol/binary-frames/terminal-wire";
 import { daemonWsRoutePattern, wsRoutePatternForPort } from "./daemon-port";
 import { createDroppableSockets } from "./droppable-sockets";
+import { stripServerInfoFeaturesFromText, type ServerFeature } from "./server-features";
 import { createWsFrameAssembler, sendWsFrames } from "./ws-frames";
 
 export interface DirectoryBootstrapCounts {
@@ -169,24 +170,6 @@ function stripAssistantMessageId(
   const event = (envelope.message?.payload ?? envelope.payload)?.event;
   if (event?.type !== "timeline" || event.item?.type !== "assistant_message") return null;
   delete event.item.messageId;
-  return JSON.stringify(envelope);
-}
-
-function stripServerInfoFeatures(
-  text: string | null,
-  features: ReadonlySet<string>,
-  messageType: unknown,
-): string | null {
-  if (features.size === 0 || messageType !== "status" || text === null) return null;
-  const envelope = JSON.parse(text) as {
-    message?: { payload?: { status?: unknown; features?: Record<string, unknown> } };
-    payload?: { status?: unknown; features?: Record<string, unknown> };
-  };
-  const payload = envelope.message?.payload ?? envelope.payload;
-  if (payload?.status !== "server_info" || !payload.features) return null;
-  for (const feature of features) {
-    delete payload.features[feature];
-  }
   return JSON.stringify(envelope);
 }
 
@@ -442,10 +425,10 @@ function createKeyedWaiters() {
 /** Gates the shared E2E daemon, or the daemon on `port` for a spec that runs its own. */
 export async function installDaemonWebSocketGate(
   page: Page,
-  options: { port?: number; stripServerFeatures?: readonly string[] } = {},
+  options: { port?: number; stripServerFeatures?: readonly ServerFeature[] } = {},
 ) {
   const sockets = createDroppableSockets();
-  const strippedServerFeatures = new Set(options.stripServerFeatures ?? []);
+  const strippedServerFeatures = new Set<ServerFeature>(options.stripServerFeatures ?? []);
   let reconnectWithFreshClient = false;
   let suppressAgentStream = false;
   let forceTimelineEpochReset = false;
@@ -825,7 +808,11 @@ export async function installDaemonWebSocketGate(
     const isTimelineResponse = serverMessage?.type === "fetch_agent_timeline_response";
     apply(stripAssistantMessageId(current, stripAssistantMessageIds, serverMessage?.type));
     apply(rewriteShellToolCommand(current, shellToolCommandOverride));
-    apply(stripServerInfoFeatures(current, strippedServerFeatures, serverMessage?.type));
+    apply(
+      serverMessage?.type === "status"
+        ? stripServerInfoFeaturesFromText(current, strippedServerFeatures)
+        : null,
+    );
     if (isTimelineResponse) {
       apply(failTimelineResponse(current, failingTimelineAgentId));
     }

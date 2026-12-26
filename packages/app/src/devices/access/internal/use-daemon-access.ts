@@ -154,11 +154,17 @@ export function useDaemonAccess(serverId: string, enabled: boolean): DaemonAcces
     () =>
       resolveAccessState({
         epoch,
-        statusData: statusQuery.data,
-        statusError: statusQuery.error,
+        statusData: statusQuery.isCurrentConnection ? statusQuery.data : undefined,
+        statusError: statusQuery.currentConnectionError,
         directory,
       }),
-    [directory, epoch, statusQuery.data, statusQuery.error],
+    [
+      directory,
+      epoch,
+      statusQuery.currentConnectionError,
+      statusQuery.data,
+      statusQuery.isCurrentConnection,
+    ],
   );
 
   return { state, deviceKey, setPolicy, revokeCredential, revokeAccount, revokeInvitation };

@@ -21,6 +21,8 @@ export interface EditAccountSheetProps {
   serverId: string;
   /** The signed-in account: the host edits no one else's profile from here. */
   account: { id: string; label: string; avatarRevision: string | null };
+  /** True only while the current live connection confirms `account.id` is still signed in. */
+  accountConfirmed: boolean;
 }
 
 const AVATAR_SIZE = 40;
@@ -34,7 +36,12 @@ export function EditAccountSheet(props: EditAccountSheetProps) {
   return <OpenEditAccountSheet key={`${props.serverId}:${props.account.id}`} {...props} />;
 }
 
-function OpenEditAccountSheet({ onClose, serverId, account }: EditAccountSheetProps) {
+function OpenEditAccountSheet({
+  onClose,
+  serverId,
+  account,
+  accountConfirmed,
+}: EditAccountSheetProps) {
   const { t } = useTranslation();
   const toast = useToast();
   const client = useHostRuntimeClient(serverId);
@@ -52,6 +59,9 @@ function OpenEditAccountSheet({ onClose, serverId, account }: EditAccountSheetPr
 
   const mutation = useMutation({
     mutationFn: async () => {
+      if (!accountConfirmed) {
+        return false;
+      }
       if (!client) {
         form.setError({ scope: "submit", reason: "connectionLost" });
         return false;
@@ -65,6 +75,7 @@ function OpenEditAccountSheet({ onClose, serverId, account }: EditAccountSheetPr
     },
   });
   const isSaving = mutation.isPending;
+  const canSave = state.canSubmit && accountConfirmed;
 
   const handleClose = useCallback(() => {
     if (isSaving) return;
@@ -104,7 +115,7 @@ function OpenEditAccountSheet({ onClose, serverId, account }: EditAccountSheetPr
             variant="default"
             style={styles.footerButton}
             onPress={handleSubmit}
-            disabled={!state.canSubmit}
+            disabled={!canSave}
             loading={isSaving}
             testID="edit-profile-save"
           >
@@ -113,7 +124,7 @@ function OpenEditAccountSheet({ onClose, serverId, account }: EditAccountSheetPr
         </View>
       </View>
     ),
-    [handleClose, handleSubmit, isSaving, state.canSubmit, submitError, t],
+    [canSave, handleClose, handleSubmit, isSaving, submitError, t],
   );
 
   return (

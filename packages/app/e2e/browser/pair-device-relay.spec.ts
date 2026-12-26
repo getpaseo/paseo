@@ -101,9 +101,11 @@ import {
   expectToast,
   expectToConnectAgain,
   expectWrongHostPassword,
+  holdAccessStatusRefresh,
   holdInviteCreate,
   holdInviteRefresh,
   holdPasswordChange,
+  holdProfileUpdate,
   interceptSignOut,
   openAddDeviceForPerson,
   openEditProfile,
@@ -454,6 +456,18 @@ test("a sheet stays open and says so when the connection to the host is lost", a
       });
       await setHostPasswordFromAnotherDevice(daemon, null);
       await expectHostPassword(page, "Off");
+
+      // A Set password sheet auto-closes on reconnect if the password was already set while away.
+      await openHostPasswordSheet(page);
+      await gate.drop();
+      await gate.waitForBlockedConnection();
+      await setHostPasswordFromAnotherDevice(daemon, "applied-before-drop");
+      gate.restore();
+      await expectDevicesPageOnline(page);
+      await expectHostPasswordSheetClosed(page);
+      await expectHostPassword(page, "On");
+      await setHostPasswordFromAnotherDevice(daemon, null);
+      await expectHostPassword(page, "Off");
     });
 
     await test.step("Add device and Edit profile survive a connection drop on a phone", async () => {
@@ -486,11 +500,29 @@ test("a sheet stays open and says so when the connection to the host is lost", a
       await closePairOrInviteSheet(page);
 
       await openEditProfile(page);
-      await gate.drop();
-      await gate.waitForBlockedConnection();
-      await submitProfileNameChange(page, "Mo Offline");
-      await expectSheetLostConnection(page, "edit-profile");
-      gate.restore();
+      const heldProfileSave = holdProfileUpdate(gate);
+      try {
+        await submitProfileNameChange(page, "Mo Offline");
+        await heldProfileSave.waitForHeldRequest();
+        await gate.drop();
+        await expectSheetLostConnection(page, "edit-profile");
+        await expect(page.getByTestId("edit-profile-save")).toBeDisabled();
+      } finally {
+        heldProfileSave.remove();
+      }
+      // Hold the reconnect access refresh: Save stays disabled until the current connection
+      // confirms the signed-in account, preventing a previous account's draft from saving onto
+      // another account.
+      const heldAccess = holdAccessStatusRefresh(gate);
+      try {
+        gate.restore();
+        await heldAccess.waitForHeldRequest();
+        await expect(page.getByTestId("edit-profile-name")).toHaveValue("Mo Offline");
+        await expect(page.getByTestId("edit-profile-save")).toBeDisabled();
+        heldAccess.release();
+      } finally {
+        heldAccess.remove();
+      }
       await expectDevicesPageOnline(page);
       await page.getByTestId("edit-profile-save").click();
       await expectEditProfileClosed(page);

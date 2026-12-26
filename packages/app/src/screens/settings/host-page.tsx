@@ -45,6 +45,7 @@ import {
   useHostRuntimeIsConnected,
   useHostRuntimeSnapshot,
   useHosts,
+  type HostRuntimeSnapshot,
 } from "@/runtime/host-runtime";
 import { ProviderList, type AddProvider } from "@/provider-settings";
 import { HostUsageSection } from "@/usage";
@@ -227,6 +228,30 @@ function HostStatusBadges({ serverId }: { serverId: string }) {
   );
 }
 
+export type HostConnectionAlertState =
+  | { kind: "refusal"; rejection: NonNullable<HostRuntimeSnapshot["helloRejection"]> }
+  | { kind: "error"; message: string }
+  | { kind: "fallback" }
+  | { kind: "none" };
+
+/** Single owner of the Settings connection-alert slot: refusal > connection error > page fallback. */
+export function resolveHostConnectionAlert(
+  snapshot: Pick<HostRuntimeSnapshot, "helloRejection" | "lastError"> | null | undefined,
+  hasFallback: boolean,
+): HostConnectionAlertState {
+  if (snapshot?.helloRejection) {
+    return { kind: "refusal", rejection: snapshot.helloRejection };
+  }
+  const message =
+    typeof snapshot?.lastError === "string" && snapshot.lastError.trim().length > 0
+      ? snapshot.lastError.trim()
+      : null;
+  if (message) {
+    return { kind: "error", message };
+  }
+  return hasFallback ? { kind: "fallback" } : { kind: "none" };
+}
+
 export function HostConnectionError({
   serverId,
   fallback,
@@ -240,35 +265,35 @@ export function HostConnectionError({
   const snapshot = useHostRuntimeSnapshot(serverId);
   const host = useHostProfile(serverId);
   const hostName = host?.label?.trim() || serverId;
-  if (snapshot?.helloRejection) {
+  const alertState = resolveHostConnectionAlert(snapshot, Boolean(fallback));
+  if (alertState.kind === "refusal") {
     return (
       <View style={styles.connectionError}>
         <HostRefusalAlert
           serverId={serverId}
           hostName={hostName}
-          rejection={snapshot.helloRejection}
+          rejection={alertState.rejection}
           testID="host-connection-error"
         />
       </View>
     );
   }
-  const connectionError =
-    typeof snapshot?.lastError === "string" && snapshot.lastError.trim().length > 0
-      ? snapshot.lastError.trim()
-      : null;
-  if (connectionError) {
+  if (alertState.kind === "error") {
     return (
       <View style={styles.connectionError}>
         <InlineAlert
           size="sm"
           variant="error"
-          title={connectionError}
+          title={alertState.message}
           testID="host-connection-error"
         />
       </View>
     );
   }
-  return fallback ? <View style={styles.connectionError}>{fallback}</View> : null;
+  if (alertState.kind === "fallback") {
+    return <View style={styles.connectionError}>{fallback}</View>;
+  }
+  return null;
 }
 
 export function HostDevicesPage({ serverId }: { serverId: string }) {

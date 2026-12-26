@@ -30,7 +30,10 @@ type PairStep = "ways" | "relay";
 export function PairDeviceHeaderAction({ serverId }: { serverId: string }) {
   const isOnline = useHostRuntimeIsConnected(serverId);
   const serverInfo = useSessionStore((state) => state.sessions[serverId]?.serverInfo ?? null);
-  if (serverInfo?.features?.daemonAccounts !== true) {
+  if (serverInfo === null) {
+    return null;
+  }
+  if (serverInfo.features?.daemonAccounts !== true) {
     return <LegacyPairDeviceAction key={serverId} serverId={serverId} disabled={!isOnline} />;
   }
   return canManageAccess(serverInfo.permissions) ? (

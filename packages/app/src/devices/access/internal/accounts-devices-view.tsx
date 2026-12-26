@@ -105,13 +105,47 @@ function OfflineConnectionBanner({
 }
 
 /** The sheet is mounted fresh for each open, so one edit never carries into the next. */
-function useEditProfile(serverId: string, model: DevicesScreenModel | null) {
+function useEditProfile(input: {
+  serverId: string;
+  model: DevicesScreenModel | null;
+  liveModel: DevicesScreenModel | null;
+  isOnline: boolean;
+}) {
+  const { serverId, model, liveModel, isOnline } = input;
   const account = model !== null && model.mode !== "legacy" ? model.yourAccount : null;
-  const [editing, setEditing] = useState(false);
-  const editProfile = useCallback(() => setEditing(true), []);
-  const close = useCallback(() => setEditing(false), []);
-  const editProfileSheet = account ? (
-    <EditAccountSheet visible={editing} onClose={close} serverId={serverId} account={account} />
+  const liveAccountId =
+    liveModel !== null && liveModel.mode !== "legacy" ? (liveModel.yourAccount?.id ?? null) : null;
+  const [editingAccountId, setEditingAccountId] = useState<string | null>(null);
+  const editProfile = useCallback(() => {
+    if (account) setEditingAccountId(account.id);
+  }, [account]);
+  const close = useCallback(() => setEditingAccountId(null), []);
+
+  // Once the live connection answers, close if the signed-in account changed or disappeared so an
+  // open draft never morphs into another account or reopens by itself later.
+  const accountChanged =
+    editingAccountId !== null &&
+    liveModel !== null &&
+    (liveModel.mode === "legacy" || liveAccountId !== editingAccountId);
+  if (accountChanged) {
+    setEditingAccountId(null);
+  }
+
+  const editingAccount =
+    editingAccountId !== null && account?.id === editingAccountId ? account : null;
+  const accountConfirmed =
+    isOnline &&
+    editingAccount !== null &&
+    liveModel !== null &&
+    liveAccountId === editingAccount.id;
+  const editProfileSheet = editingAccount ? (
+    <EditAccountSheet
+      visible
+      onClose={close}
+      serverId={serverId}
+      account={editingAccount}
+      accountConfirmed={accountConfirmed}
+    />
   ) : null;
   return { editProfile, editProfileSheet };
 }
@@ -282,7 +316,12 @@ export function AccountsDevicesView({
 
   const [inviteFor, setInviteFor] = useState<InviteTargetAccount | null>(null);
   const handleCloseInvite = useCallback(() => setInviteFor(null), []);
-  const { editProfile, editProfileSheet } = useEditProfile(serverId, model);
+  const { editProfile, editProfileSheet } = useEditProfile({
+    serverId,
+    model,
+    liveModel,
+    isOnline,
+  });
   const accessControl = useAccessControl({ serverId, model, actions });
   const signOut = useSignOut({ serverId, model, actions, nowMs });
 
