@@ -320,7 +320,7 @@ describe("Connect another device", () => {
     expect(harness.requests).toEqual([]);
     expect(harness.model.getState()).toMatchObject({ step: "creating", retry: "hidden" });
 
-    harness.model.applyCurrentAccount(null, { current: false, error: "Failed to read account" });
+    harness.model.applyCurrentAccount(null, "Failed to read account");
     expect(harness.requests).toEqual([]);
     expect(harness.model.getState()).toMatchObject({
       step: "form",
@@ -337,7 +337,7 @@ describe("Connect another device", () => {
       retry: "hidden",
     });
 
-    harness.model.applyCurrentAccount("acct_delegated_owner", { current: true, error: null });
+    harness.model.applyCurrentAccount("acct_delegated_owner", null);
     harness.model.applyEndpoints(EVERYTHING);
     expect(harness.requests).toEqual([
       {

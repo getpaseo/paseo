@@ -39,7 +39,7 @@ export function useInviteForm(serverId: string, flow: InviteFlow): InviteForm {
 
   const [model] = useState(() =>
     openInviteForm(
-      { flow, currentAccountId: null, accountCurrent: false, endpoints: null },
+      { flow, currentAccountId: null, endpoints: null },
       {
         async createInvitation(request) {
           if (!latestClient.current) throw new Error(latestDisconnectedMessage.current);
@@ -51,12 +51,11 @@ export function useInviteForm(serverId: string, flow: InviteFlow): InviteForm {
       },
     ),
   );
+  // Only pass an account ID confirmed on the current connection epoch; null while stale or unknown.
+  const confirmedAccountId = accountCurrent ? currentAccountId : null;
   useEffect(() => {
-    model.applyCurrentAccount(currentAccountId, {
-      current: accountCurrent,
-      error: accountError,
-    });
-  }, [model, currentAccountId, accountCurrent, accountError]);
+    model.applyCurrentAccount(confirmedAccountId, accountError);
+  }, [model, confirmedAccountId, accountError]);
   useEffect(() => {
     model.applyEndpoints(endpoints);
   }, [model, endpoints]);
