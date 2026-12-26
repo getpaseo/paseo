@@ -1,64 +1,7 @@
 import { expect, test } from "vitest";
+import { fakeTwoWayAudio } from "@/test-utils/fake-native-audio";
 import type { AudioEngineCallbacks } from "./audio-engine-types";
 import { createNativeAudioEngine, type NativeAudioEngineDeps } from "./native-audio-engine";
-
-// In-memory stand-in for `@getpaseo/expo-two-way-audio`, matching its iOS and Android modules:
-// one native engine per app, `initialize()` reuses it, `tearDown()` frees it, and
-// `toggleRecording(true)` / `startDictation()` return false while no engine exists.
-// Session handling follows iOS: recording activates the OS audio session, stopping does not
-// deactivate it, and `releaseAudioSession()` deactivates it only while nothing is recording.
-function fakeTwoWayAudio({
-  captureAvailable = true,
-  permissionRequestError,
-}: { captureAvailable?: boolean; permissionRequestError?: Error } = {}) {
-  let engine: { recording: boolean; sessionActive: boolean } | null = null;
-  const calls = { initialize: 0, tearDown: 0 };
-  const native: NativeAudioEngineDeps["native"] = {
-    async initialize() {
-      calls.initialize += 1;
-      engine ??= { recording: false, sessionActive: false };
-      return true;
-    },
-    tearDown() {
-      calls.tearDown += 1;
-      engine = null;
-    },
-    toggleRecording(value: boolean) {
-      if (!engine) return false;
-      engine.recording = value;
-      if (value) engine.sessionActive = true;
-      return value;
-    },
-    startDictation() {
-      if (!engine || !captureAvailable) return false;
-      engine.recording = true;
-      engine.sessionActive = true;
-      return true;
-    },
-    releaseAudioSession() {
-      if (engine && !engine.recording) engine.sessionActive = false;
-    },
-    playPCMData() {},
-    resumePlayback() {},
-    stopPlayback() {},
-    async getMicrophonePermissionsAsync() {
-      return { granted: !permissionRequestError };
-    },
-    async requestMicrophonePermissionsAsync() {
-      if (permissionRequestError) throw permissionRequestError;
-      return { granted: true };
-    },
-    addExpoTwoWayAudioEventListener() {
-      return { remove() {} };
-    },
-  };
-  return {
-    native,
-    calls,
-    hasEngine: () => engine !== null,
-    sessionActive: () => engine?.sessionActive ?? false,
-  };
-}
 
 const recordingCallbacks: AudioEngineCallbacks = {
   onCaptureData() {},
