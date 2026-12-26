@@ -18,6 +18,7 @@ import {
   isAgentToolCallItem,
   mergeAgentToolCallItem,
   normalizeChunk,
+  reconcileSplitCompactions,
   replaceWithCanonicalStream,
   reduceStreamUpdate,
   streamTimelineItemIdentity,
@@ -1431,6 +1432,17 @@ function isNewOrStreamingThought(
   return position?.epoch === cursor.epoch && position.seq === cursor.seq;
 }
 
+// A compaction can load its completion and its start from different pages.
+function pairSplitCompactions(result: TimelinePathResult): TimelinePathResult {
+  const { cursor } = result;
+  if (!cursor) return result;
+  const lanes = reconcileSplitCompactions(
+    { tail: result.tail, head: result.head },
+    { epoch: cursor.epoch, ranges: [cursor, ...(cursor.retainedRanges ?? [])] },
+  );
+  return { ...result, ...lanes };
+}
+
 // A reset, prompt jump or forward page can all end in an open snapshot.
 // The latest visible row can precede a hidden event, so check the daemon position.
 function resumeOpenThought(
@@ -1602,7 +1614,9 @@ export function processTimelineResponse(
     });
   }
 
-  if (!discard) timelineResult = resumeOpenThought(timelineResult, input);
+  if (!discard) {
+    timelineResult = resumeOpenThought(pairSplitCompactions(timelineResult), input);
+  }
   const nextTail = stampTimelineTurnMetrics(timelineResult.tail, payload.epoch, pageEntries);
   const nextHead = stampTimelineTurnMetrics(timelineResult.head, payload.epoch, pageEntries);
   const { cursor: nextCursor, cursorChanged } = mergeResponseActiveSegmentCursor(
