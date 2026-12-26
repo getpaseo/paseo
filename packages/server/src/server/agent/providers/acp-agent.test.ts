@@ -1000,6 +1000,89 @@ describe("ACPAgentSession terminal tools", () => {
       exitStatus: { exitCode: 0, signal: null },
     });
   });
+
+  test("streams throttled running shell output from ACP createTerminal to its tool_call", async () => {
+    vi.useFakeTimers();
+    try {
+      const child = createTerminalChildStub();
+      vi.spyOn(spawnUtils, "spawnProcess").mockReturnValue(child);
+      const session = createSession();
+      const events: AgentStreamEvent[] = [];
+      session.subscribe((event) => events.push(event));
+
+      const { terminalId } = await session.createTerminal({
+        sessionId: "session-1",
+        command: "npm test",
+      });
+
+      const internal = session as unknown as {
+        translateSessionUpdate: (update: SessionNotification["update"]) => AgentStreamEvent[];
+      };
+      for (const event of internal.translateSessionUpdate({
+        sessionUpdate: "tool_call",
+        toolCallId: "acp-live-1",
+        title: "npm test",
+        kind: "execute",
+        status: "in_progress",
+        content: [{ type: "terminal", terminalId }],
+      })) {
+        events.push(event);
+      }
+
+      // First chunk flushes immediately (leading edge).
+      child.stdout?.emit("data", Buffer.from("line 1\n", "utf8"));
+      expect(events.at(-1)).toMatchObject({
+        type: "timeline",
+        item: {
+          type: "tool_call",
+          callId: "acp-live-1",
+          status: "running",
+          detail: { type: "shell", output: "line 1\n" },
+        },
+      });
+
+      // Rapid subsequent chunks coalesce into one trailing flush.
+      child.stdout?.emit("data", Buffer.from("line 2\n", "utf8"));
+      child.stderr?.emit("data", Buffer.from("warn 3\n", "utf8"));
+      const countBeforeTimer = events.length;
+      await vi.advanceTimersByTimeAsync(250);
+      expect(events.length).toBe(countBeforeTimer + 1);
+      expect(events.at(-1)).toMatchObject({
+        type: "timeline",
+        item: {
+          type: "tool_call",
+          callId: "acp-live-1",
+          status: "running",
+          detail: { type: "shell", output: "line 1\nline 2\nwarn 3\n" },
+        },
+      });
+
+      // Completing the tool_call cancels any pending timer so no stale running update arrives.
+      child.stdout?.emit("data", Buffer.from("line 4\n", "utf8"));
+      for (const event of internal.translateSessionUpdate({
+        sessionUpdate: "tool_call_update",
+        toolCallId: "acp-live-1",
+        status: "completed",
+      })) {
+        events.push(event);
+      }
+      const countAfterCompleted = events.length;
+      expect(events.at(-1)).toMatchObject({
+        type: "timeline",
+        item: {
+          type: "tool_call",
+          callId: "acp-live-1",
+          status: "completed",
+          detail: { type: "shell", output: "line 1\nline 2\nwarn 3\nline 4\n" },
+        },
+      });
+
+      await vi.advanceTimersByTimeAsync(500);
+      expect(events.length).toBe(countAfterCompleted);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe("mapACPUsage", () => {
