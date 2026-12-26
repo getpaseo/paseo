@@ -368,12 +368,22 @@ describe("registerOutputMuteWindow and command handlers", () => {
   });
 });
 
+const PACKAGED_TEST_LAYOUT = {
+  isPackaged: true,
+  resourcesPath: "/app/resources",
+  packageRoot: "/repo/packages/desktop",
+  arch: "x64",
+} as const;
+
+const PACKAGED_WINDOWS_HELPER_PATH = path.join("/app/resources", "bin", "paseo-output-mute.exe");
+
 describe("createSystemOutputMutePlatform", () => {
   it("macOS mutes in a single osascript call and restores default output", async () => {
     const { warnings, warn } = createWarnRecorder();
     const runner = createFakeRunner(() => ({ ok: true, stdout: "muted\n", stderr: "" }));
     const platform = createSystemOutputMutePlatform({
       platform: "darwin",
+      layout: PACKAGED_TEST_LAYOUT,
       runCommand: runner.run,
       warn,
     });
@@ -407,6 +417,7 @@ describe("createSystemOutputMutePlatform", () => {
     const runner = createFakeRunner(() => ({ ok: true, stdout: "", stderr: "" }));
     const platform = createSystemOutputMutePlatform({
       platform: "darwin",
+      layout: PACKAGED_TEST_LAYOUT,
       runCommand: runner.run,
       warn,
     });
@@ -428,6 +439,7 @@ describe("createSystemOutputMutePlatform", () => {
     });
     const platform = createSystemOutputMutePlatform({
       platform: "darwin",
+      layout: PACKAGED_TEST_LAYOUT,
       runCommand: runner.run,
       warn,
     });
@@ -444,6 +456,7 @@ describe("createSystemOutputMutePlatform", () => {
     const runner = createLinuxAudioFake({ wpctl: {} });
     const platform = createSystemOutputMutePlatform({
       platform: "linux",
+      layout: PACKAGED_TEST_LAYOUT,
       runCommand: runner.run,
       warn,
     });
@@ -476,6 +489,7 @@ describe("createSystemOutputMutePlatform", () => {
     });
     const platform = createSystemOutputMutePlatform({
       platform: "linux",
+      layout: PACKAGED_TEST_LAYOUT,
       runCommand: runner.run,
       warn,
     });
@@ -506,6 +520,7 @@ describe("createSystemOutputMutePlatform", () => {
     });
     const platform = createSystemOutputMutePlatform({
       platform: "linux",
+      layout: PACKAGED_TEST_LAYOUT,
       runCommand: runner.run,
       warn,
     });
@@ -531,7 +546,11 @@ describe("createSystemOutputMutePlatform", () => {
         volumeOutput: "Volume: 0.45 [MUTED]\n",
       },
     });
-    const platform = createSystemOutputMutePlatform({ platform: "linux", runCommand: runner.run });
+    const platform = createSystemOutputMutePlatform({
+      platform: "linux",
+      layout: PACKAGED_TEST_LAYOUT,
+      runCommand: runner.run,
+    });
 
     expect(await platform.muteIfUnmuted()).toBeNull();
     expect(formatCalls(runner.calls)).toEqual([
@@ -550,6 +569,7 @@ describe("createSystemOutputMutePlatform", () => {
     });
     const platform = createSystemOutputMutePlatform({
       platform: "linux",
+      layout: PACKAGED_TEST_LAYOUT,
       runCommand: runner.run,
       warn,
     });
@@ -578,7 +598,11 @@ describe("createSystemOutputMutePlatform", () => {
         sinkMuteOutput: "Other Mute: no\n",
       },
     });
-    const platform = createSystemOutputMutePlatform({ platform: "linux", runCommand: runner.run });
+    const platform = createSystemOutputMutePlatform({
+      platform: "linux",
+      layout: PACKAGED_TEST_LAYOUT,
+      runCommand: runner.run,
+    });
 
     expect(await platform.muteIfUnmuted()).toBeNull();
     expect(runner.calls.some((c) => c.args[0] === "set-sink-mute")).toBe(false);
@@ -594,7 +618,11 @@ describe("createSystemOutputMutePlatform", () => {
         sinkMuteOutput: "Mute: no\n",
       },
     });
-    const platform = createSystemOutputMutePlatform({ platform: "linux", runCommand: runner.run });
+    const platform = createSystemOutputMutePlatform({
+      platform: "linux",
+      layout: PACKAGED_TEST_LAYOUT,
+      runCommand: runner.run,
+    });
 
     const restore = await platform.muteIfUnmuted();
     expect(restore).not.toBeNull();
@@ -609,13 +637,6 @@ describe("createSystemOutputMutePlatform", () => {
 
   it("Windows mutes via bundled helper and restores the exact pinned WASAPI endpoint ID", async () => {
     const { warnings, warn } = createWarnRecorder();
-    const layout = {
-      isPackaged: true,
-      resourcesPath: "/app/resources",
-      packageRoot: "/repo/packages/desktop",
-      arch: "x64",
-    };
-    const helperPath = resolveWindowsOutputMuteHelperPath(layout);
     const endpointId = "{0.0.0.00000000}.{11111111-2222-3333-4444-555555555555}";
     const runner = createFakeRunner((_command, args) => {
       if (args[0] === "mute") {
@@ -625,52 +646,54 @@ describe("createSystemOutputMutePlatform", () => {
     });
     const platform = createSystemOutputMutePlatform({
       platform: "win32",
-      layout,
+      layout: PACKAGED_TEST_LAYOUT,
       runCommand: runner.run,
       warn,
     });
 
     const restore = await platform.muteIfUnmuted();
     expect(restore).not.toBeNull();
-    expect(formatCalls(runner.calls)).toEqual([[helperPath, "mute"]]);
+    expect(formatCalls(runner.calls)).toEqual([[PACKAGED_WINDOWS_HELPER_PATH, "mute"]]);
     expect(runner.calls[0]?.options.timeoutMs).toBeGreaterThan(0);
 
     await restore?.();
-    expect(formatCalls(runner.calls.slice(1))).toEqual([[helperPath, "unmute", endpointId]]);
+    expect(formatCalls(runner.calls.slice(1))).toEqual([
+      [PACKAGED_WINDOWS_HELPER_PATH, "unmute", endpointId],
+    ]);
     expect(warnings).toEqual([]);
   });
 
   it("Windows returns null without warning when output is already muted or no audio endpoint exists", async () => {
     const { warnings, warn } = createWarnRecorder();
-    const layout = {
-      isPackaged: true,
-      resourcesPath: "/app/resources",
-      packageRoot: "/repo/packages/desktop",
-      arch: "x64",
-    };
-    const helperPath = resolveWindowsOutputMuteHelperPath(layout);
     const runner = createFakeRunner(() => ({ ok: true, stdout: "", stderr: "" }));
     const platform = createSystemOutputMutePlatform({
       platform: "win32",
-      layout,
+      layout: PACKAGED_TEST_LAYOUT,
       runCommand: runner.run,
       warn,
     });
 
     expect(await platform.muteIfUnmuted()).toBeNull();
-    expect(formatCalls(runner.calls)).toEqual([[helperPath, "mute"]]);
+    expect(formatCalls(runner.calls)).toEqual([[PACKAGED_WINDOWS_HELPER_PATH, "mute"]]);
     expect(warnings).toEqual([]);
   });
 
   it("Windows warns once and never wedges the controller queue when helper binary is missing", async () => {
     const { warnings, warn } = createWarnRecorder();
-    const layout = {
+    const devLayout = {
       isPackaged: false,
       resourcesPath: "/unused",
       packageRoot: "/repo/packages/desktop",
       arch: "x64",
     };
-    const helperPath = resolveWindowsOutputMuteHelperPath(layout);
+    const devHelperPath = path.join(
+      "/repo/packages/desktop",
+      "native",
+      "output-mute",
+      "dist",
+      "win32-x64",
+      "paseo-output-mute.exe",
+    );
     const runner = createFakeRunner(() => ({
       ok: false,
       stdout: "",
@@ -679,7 +702,7 @@ describe("createSystemOutputMutePlatform", () => {
     }));
     const platform = createSystemOutputMutePlatform({
       platform: "win32",
-      layout,
+      layout: devLayout,
       runCommand: runner.run,
       warn,
     });
@@ -693,28 +716,13 @@ describe("createSystemOutputMutePlatform", () => {
     expect(warnings).toHaveLength(1);
     expect(warnings[0]?.message).toContain("not found");
     expect(formatCalls(runner.calls)).toEqual([
-      [helperPath, "mute"],
-      [helperPath, "mute"],
+      [devHelperPath, "mute"],
+      [devHelperPath, "mute"],
     ]);
-  });
-
-  it("Windows throws if app layout is omitted so misconfiguration cannot fail silently", () => {
-    expect(() =>
-      createSystemOutputMutePlatform({
-        platform: "win32",
-      }),
-    ).toThrow(/requires layout on win32/);
   });
 
   it("Windows logs non-zero mute and restore failures without wedging subsequent recordings", async () => {
     const { warnings, warn } = createWarnRecorder();
-    const layout = {
-      isPackaged: true,
-      resourcesPath: "/app/resources",
-      packageRoot: "/repo/packages/desktop",
-      arch: "x64",
-    };
-    const helperPath = resolveWindowsOutputMuteHelperPath(layout);
     const endpointId = "{0.0.0.00000000}.{speakers}";
     let callCount = 0;
     const runner = createFakeRunner((_command, args) => {
@@ -732,7 +740,7 @@ describe("createSystemOutputMutePlatform", () => {
     });
     const platform = createSystemOutputMutePlatform({
       platform: "win32",
-      layout,
+      layout: PACKAGED_TEST_LAYOUT,
       runCommand: runner.run,
       warn,
     });
@@ -755,23 +763,18 @@ describe("createSystemOutputMutePlatform", () => {
     await controller.restore(3);
     expect(warnings).toHaveLength(2);
     expect(formatCalls(runner.calls)).toEqual([
-      [helperPath, "mute"],
-      [helperPath, "mute"],
-      [helperPath, "unmute", endpointId],
-      [helperPath, "mute"],
-      [helperPath, "unmute", endpointId],
+      [PACKAGED_WINDOWS_HELPER_PATH, "mute"],
+      [PACKAGED_WINDOWS_HELPER_PATH, "mute"],
+      [PACKAGED_WINDOWS_HELPER_PATH, "unmute", endpointId],
+      [PACKAGED_WINDOWS_HELPER_PATH, "mute"],
+      [PACKAGED_WINDOWS_HELPER_PATH, "unmute", endpointId],
     ]);
   });
 
   it("resolves Windows helper paths for packaged and local dev layouts", () => {
-    expect(
-      resolveWindowsOutputMuteHelperPath({
-        isPackaged: true,
-        resourcesPath: "/app/resources",
-        packageRoot: "/repo/packages/desktop",
-        arch: "x64",
-      }),
-    ).toBe(path.join("/app/resources", "bin", "paseo-output-mute.exe"));
+    expect(resolveWindowsOutputMuteHelperPath(PACKAGED_TEST_LAYOUT)).toBe(
+      PACKAGED_WINDOWS_HELPER_PATH,
+    );
 
     expect(
       resolveWindowsOutputMuteHelperPath({
@@ -834,6 +837,7 @@ describe("createSystemOutputMutePlatform", () => {
     const runner = createFakeRunner(() => ({ ok: true, stdout: "", stderr: "" }));
     const platform = createSystemOutputMutePlatform({
       platform: "freebsd",
+      layout: PACKAGED_TEST_LAYOUT,
       runCommand: runner.run,
     });
 

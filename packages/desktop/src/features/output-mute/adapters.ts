@@ -324,7 +324,7 @@ function createWindowsOutputMutePlatform(
 
 export function createSystemOutputMutePlatform(options: {
   platform: NodeJS.Platform;
-  layout?: OutputMuteAppLayout;
+  layout: OutputMuteAppLayout;
   runCommand?: CommandRunner;
   warn?: OutputMuteLogger;
 }): OutputMutePlatform {
@@ -335,16 +335,12 @@ export function createSystemOutputMutePlatform(options: {
       return createMacOsOutputMutePlatform(runCommand, warn);
     case "linux":
       return createLinuxOutputMutePlatform(runCommand, warn);
-    case "win32": {
-      if (!options.layout) {
-        throw new Error("createSystemOutputMutePlatform requires layout on win32");
-      }
+    case "win32":
       return createWindowsOutputMutePlatform(
         runCommand,
         warn,
         resolveWindowsOutputMuteHelperPath(options.layout),
       );
-    }
     default:
       return NOOP_PLATFORM;
   }

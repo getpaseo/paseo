@@ -174,7 +174,8 @@ describe("desktop packaging", () => {
         runTests: boolean;
         targets: Array<{ arch: string; target: string }>;
       };
-      assertStaticCrtBinary: (binaryPath: string) => string[];
+      parseDumpbinDependents: (stdout: string) => string[];
+      assertStaticCrtImports: (imports: string[], binaryPath: string) => string[];
     };
     expect(buildScript.parseBuildArgs([])).toEqual({
       installTargets: false,
@@ -196,53 +197,49 @@ describe("desktop packaging", () => {
       /Unknown argument/,
     );
 
-    const buildSyntheticPe = (dllNames: string[]): Buffer => {
-      const peOffset = 0x80;
-      const optHeaderSize = 0xf0;
-      const sectionTableOffset = peOffset + 24 + optHeaderSize;
-      const rdataFileOffset = 0x200;
-      const rdataRva = 0x2000;
-      const descTableSize = (dllNames.length + 1) * 20;
-      const namesBytes = Buffer.concat(dllNames.map((name) => Buffer.from(`${name}\0`, "ascii")));
-      const totalSize = rdataFileOffset + descTableSize + namesBytes.length + 16;
-      const buf = Buffer.alloc(totalSize);
-      buf.write("MZ", 0, "ascii");
-      buf.writeUInt32LE(peOffset, 0x3c);
-      buf.write("PE\0\0", peOffset, "ascii");
-      buf.writeUInt16LE(1, peOffset + 6); // NumberOfSections
-      buf.writeUInt16LE(optHeaderSize, peOffset + 20); // SizeOfOptionalHeader
-      const optOffset = peOffset + 24;
-      buf.writeUInt16LE(0x20b, optOffset); // PE32+
-      buf.writeUInt32LE(rdataRva, optOffset + 112 + 8); // Import Directory RVA
-      buf.writeUInt32LE(descTableSize, optOffset + 112 + 12); // Import Directory Size
-      buf.writeUInt32LE(descTableSize + namesBytes.length, sectionTableOffset + 8); // VirtualSize
-      buf.writeUInt32LE(rdataRva, sectionTableOffset + 12); // VirtualAddress
-      buf.writeUInt32LE(descTableSize + namesBytes.length, sectionTableOffset + 16); // SizeOfRawData
-      buf.writeUInt32LE(rdataFileOffset, sectionTableOffset + 20); // PointerToRawData
+    const staticOutput = [
+      "Dump of file paseo-output-mute.exe",
+      "",
+      "File Type: EXECUTABLE IMAGE",
+      "",
+      "  Image has the following dependencies:",
+      "",
+      "    kernel32.dll",
+      "    ole32.dll",
+      "    combase.dll",
+      "    ntdll.dll",
+      "",
+      "  Summary",
+      "",
+      "        2000 .rdata",
+    ].join("\r\n");
+    const staticImports = buildScript.parseDumpbinDependents(staticOutput);
+    expect(buildScript.assertStaticCrtImports(staticImports, "paseo-output-mute.exe")).toEqual([
+      "kernel32.dll",
+      "ole32.dll",
+      "combase.dll",
+      "ntdll.dll",
+    ]);
 
-      let nameCursor = rdataFileOffset + descTableSize;
-      for (let i = 0; i < dllNames.length; i += 1) {
-        const desc = rdataFileOffset + i * 20;
-        const nameBytes = Buffer.from(`${dllNames[i]}\0`, "ascii");
-        nameBytes.copy(buf, nameCursor);
-        buf.writeUInt32LE(rdataRva + (nameCursor - rdataFileOffset), desc + 12);
-        nameCursor += nameBytes.length;
-      }
-      return buf;
-    };
+    const dynamicOutput = [
+      "  Image has the following dependencies:",
+      "",
+      "    KERNEL32.dll",
+      "    VCRUNTIME140.dll",
+      "    api-ms-win-crt-runtime-l1-1-0.dll",
+      "",
+      "  Summary",
+    ].join("\r\n");
+    expect(() =>
+      buildScript.assertStaticCrtImports(
+        buildScript.parseDumpbinDependents(dynamicOutput),
+        "paseo-output-mute.exe",
+      ),
+    ).toThrow(/VCRUNTIME140\.dll/);
 
-    const tempDir = mkdtempSync(join(tmpdir(), "paseo-pe-crt-test-"));
-    try {
-      const staticExe = join(tempDir, "static.exe");
-      const dynamicExe = join(tempDir, "dynamic.exe");
-      writeFileSync(staticExe, buildSyntheticPe(["KERNEL32.dll", "ole32.dll"]));
-      writeFileSync(dynamicExe, buildSyntheticPe(["KERNEL32.dll", "VCRUNTIME140.dll"]));
-
-      expect(buildScript.assertStaticCrtBinary(staticExe)).toEqual(["KERNEL32.dll", "ole32.dll"]);
-      expect(() => buildScript.assertStaticCrtBinary(dynamicExe)).toThrow(/VCRUNTIME140\.dll/);
-    } finally {
-      rmSync(tempDir, { recursive: true, force: true });
-    }
+    expect(() => buildScript.assertStaticCrtImports([], "paseo-output-mute.exe")).toThrow(
+      /OS DLL imports/,
+    );
   });
 
   // electron-builder packs production dependencies declared in package.json into

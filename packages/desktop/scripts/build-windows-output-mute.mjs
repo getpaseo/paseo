@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, statSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -57,80 +57,34 @@ export function parseBuildArgs(argv) {
   };
 }
 
-export function listPeImportDlls(buffer) {
-  if (buffer.length < 0x40 || buffer[0] !== 0x4d || buffer[1] !== 0x5a) {
-    throw new Error("Invalid PE header: missing MZ signature");
-  }
-  const peOffset = buffer.readUInt32LE(0x3c);
-  if (
-    peOffset + 24 > buffer.length ||
-    buffer[peOffset] !== 0x50 ||
-    buffer[peOffset + 1] !== 0x45 ||
-    buffer[peOffset + 2] !== 0x00 ||
-    buffer[peOffset + 3] !== 0x00
-  ) {
-    throw new Error("Invalid PE header: missing PE signature");
-  }
-
-  const numberOfSections = buffer.readUInt16LE(peOffset + 6);
-  const sizeOfOptionalHeader = buffer.readUInt16LE(peOffset + 20);
-  const optOffset = peOffset + 24;
-  const magic = buffer.readUInt16LE(optOffset);
-  if (magic !== 0x20b && magic !== 0x10b) {
-    throw new Error(`Unsupported PE optional header magic: 0x${magic.toString(16)}`);
-  }
-
-  const dataDirOffset = optOffset + (magic === 0x20b ? 112 : 96);
-  const importRva = buffer.readUInt32LE(dataDirOffset + 8);
-  const importSize = buffer.readUInt32LE(dataDirOffset + 12);
-  if (importRva === 0 || importSize === 0) {
-    return [];
-  }
-
-  const sections = [];
-  const sectionsOffset = optOffset + sizeOfOptionalHeader;
-  for (let i = 0; i < numberOfSections; i += 1) {
-    const entryOffset = sectionsOffset + i * 40;
-    sections.push({
-      virtualSize: buffer.readUInt32LE(entryOffset + 8),
-      virtualAddress: buffer.readUInt32LE(entryOffset + 12),
-      sizeOfRawData: buffer.readUInt32LE(entryOffset + 16),
-      pointerToRawData: buffer.readUInt32LE(entryOffset + 20),
-    });
-  }
-
-  function rvaToOffset(rva) {
-    for (const section of sections) {
-      const span = Math.max(section.virtualSize, section.sizeOfRawData);
-      if (rva >= section.virtualAddress && rva < section.virtualAddress + span) {
-        return section.pointerToRawData + (rva - section.virtualAddress);
-      }
-    }
-    throw new Error(`Could not map PE RVA 0x${rva.toString(16)} to file offset`);
-  }
-
+export function parseDumpbinDependents(stdout) {
   const dlls = [];
-  let descOffset = rvaToOffset(importRva);
-  while (descOffset + 20 <= buffer.length) {
-    const originalFirstThunk = buffer.readUInt32LE(descOffset);
-    const nameRva = buffer.readUInt32LE(descOffset + 12);
-    const firstThunk = buffer.readUInt32LE(descOffset + 16);
-    if (originalFirstThunk === 0 && nameRva === 0 && firstThunk === 0) {
+  let inDependencies = false;
+
+  for (const rawLine of stdout.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (/^Image has the following dependencies:/i.test(line)) {
+      inDependencies = true;
+      continue;
+    }
+    if (!inDependencies) {
+      continue;
+    }
+    if (/^Summary$/i.test(line)) {
       break;
     }
-    const nameOffset = rvaToOffset(nameRva);
-    const nulOffset = buffer.indexOf(0, nameOffset);
-    if (nulOffset === -1) {
-      throw new Error("Unterminated PE import DLL name");
+    if (/\.dll$/i.test(line)) {
+      dlls.push(line);
     }
-    dlls.push(buffer.subarray(nameOffset, nulOffset).toString("ascii"));
-    descOffset += 20;
   }
+
   return dlls;
 }
 
-export function assertStaticCrtBinary(binaryPath) {
-  const imports = listPeImportDlls(readFileSync(binaryPath));
+export function assertStaticCrtImports(imports, binaryPath) {
+  if (imports.length === 0) {
+    throw new Error(`Expected ${binaryPath} to report OS DLL imports, got none`);
+  }
   const dynamicCrtImports = imports.filter((dll) => DYNAMIC_CRT_DLL_PATTERN.test(dll));
   if (dynamicCrtImports.length > 0) {
     throw new Error(
@@ -140,11 +94,62 @@ export function assertStaticCrtBinary(binaryPath) {
   return imports;
 }
 
-function runStep(command, args, cwd) {
+function findDumpbinExecutable() {
+  const onPath = spawnSync("where.exe", ["dumpbin.exe"], { encoding: "utf8" });
+  if (onPath.status === 0) {
+    const candidate = onPath.stdout.split(/\r?\n/).find((line) => line.trim().length > 0);
+    if (candidate && existsSync(candidate.trim())) {
+      return candidate.trim();
+    }
+  }
+
+  const programFilesX86 = process.env["ProgramFiles(x86)"] ?? "C:\\Program Files (x86)";
+  const vswhere = path.join(programFilesX86, "Microsoft Visual Studio", "Installer", "vswhere.exe");
+  if (existsSync(vswhere)) {
+    const hostArch = process.arch === "arm64" ? "arm64" : "x64";
+    const patterns = [
+      `VC\\Tools\\MSVC\\**\\bin\\Host${hostArch}\\${hostArch}\\dumpbin.exe`,
+      "VC\\Tools\\MSVC\\**\\bin\\Hostx64\\x64\\dumpbin.exe",
+    ];
+    for (const pattern of patterns) {
+      const found = spawnSync(vswhere, ["-latest", "-products", "*", "-find", pattern], {
+        encoding: "utf8",
+      });
+      if (found.status === 0) {
+        const candidate = found.stdout.split(/\r?\n/).find((line) => line.trim().length > 0);
+        if (candidate && existsSync(candidate.trim())) {
+          return candidate.trim();
+        }
+      }
+    }
+  }
+
+  throw new Error("Could not locate dumpbin.exe to verify static CRT imports");
+}
+
+function inspectStaticCrtBinary(binaryPath) {
+  const dumpbin = findDumpbinExecutable();
+  const result = spawnSync(dumpbin, ["/nologo", "/dependents", binaryPath], {
+    encoding: "utf8",
+  });
+  if (result.error) {
+    throw result.error;
+  }
+  if (result.status !== 0) {
+    throw new Error(
+      `dumpbin /dependents failed for ${binaryPath} (code ${result.status}): ${
+        result.stderr?.trim() || result.stdout?.trim() || "<empty>"
+      }`,
+    );
+  }
+  return assertStaticCrtImports(parseDumpbinDependents(result.stdout ?? ""), binaryPath);
+}
+
+function runStep(command, args, cwd, env = process.env) {
   const result = spawnSync(command, args, {
     cwd,
     stdio: "inherit",
-    env: process.env,
+    env,
   });
   if (result.error) {
     throw result.error;
@@ -159,23 +164,25 @@ export function buildWindowsOutputMuteHelpers(plan, options = {}) {
   const targetRoot = process.env.CARGO_TARGET_DIR
     ? path.resolve(process.env.CARGO_TARGET_DIR)
     : path.join(crateDir, "target");
+  // Pass an absolute CARGO_TARGET_DIR so relative caller values match staging even with cwd = crateDir.
+  const cargoEnv = { ...process.env, CARGO_TARGET_DIR: targetRoot };
 
   if (plan.installTargets && plan.targets.length > 0) {
     const targetTriples = plan.targets.map((entry) => entry.target);
     console.log(`[output-mute] ensuring Rust targets: ${targetTriples.join(", ")}`);
-    runStep("rustup", ["target", "add", ...targetTriples], crateDir);
+    runStep("rustup", ["target", "add", ...targetTriples], crateDir, cargoEnv);
   }
 
   if (plan.runTests) {
     console.log("[output-mute] running Rust unit tests");
-    runStep("cargo", ["test", "--locked"], crateDir);
+    runStep("cargo", ["test", "--locked"], crateDir, cargoEnv);
   }
 
   const outputs = [];
   for (const { arch, target } of plan.targets) {
     console.log(`[output-mute] building ${BINARY_NAME} for win32-${arch} (${target})`);
     // Run Cargo inside `crateDir` so `.cargo/config.toml` (`+crt-static`) is always picked up.
-    runStep("cargo", ["build", "--release", "--locked", "--target", target], crateDir);
+    runStep("cargo", ["build", "--release", "--locked", "--target", target], crateDir, cargoEnv);
 
     const builtBinary = path.join(targetRoot, target, "release", BINARY_NAME);
     if (!existsSync(builtBinary)) {
@@ -187,7 +194,7 @@ export function buildWindowsOutputMuteHelpers(plan, options = {}) {
     mkdirSync(stagedDir, { recursive: true });
     copyFileSync(builtBinary, stagedBinary);
 
-    const imports = assertStaticCrtBinary(stagedBinary);
+    const imports = inspectStaticCrtBinary(stagedBinary);
     const sizeKb = (statSync(stagedBinary).size / 1024).toFixed(1);
     console.log(
       `[output-mute] staged ${stagedBinary} (${sizeKb} KiB; imports: ${imports.join(", ")})`,
