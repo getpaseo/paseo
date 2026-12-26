@@ -145,4 +145,24 @@ describe("mcpServerModelFor host-runtime lifetime", () => {
 
     expect(mcpServerModelFor(SERVER_ID, storeA)).not.toBe(mcpServerModelFor(SERVER_ID, storeB));
   });
+
+  it("does not cache or attach a permanent runtime listener for absent hosts", async () => {
+    const store = await connectHostRuntime({
+      serverId: SERVER_ID,
+      client: mcpClient({ accountId: "acc-a" }),
+    });
+    stores.push(store);
+
+    let subscribeCalls = 0;
+    const originalSubscribe = store.subscribe.bind(store);
+    store.subscribe = (id, listener) => {
+      subscribeCalls += 1;
+      return originalSubscribe(id, listener);
+    };
+
+    const firstAbsent = mcpServerModelFor("srv-never-added", store);
+    const secondAbsent = mcpServerModelFor("srv-never-added", store);
+    expect(firstAbsent).not.toBe(secondAbsent);
+    expect(subscribeCalls).toBe(0);
+  });
 });

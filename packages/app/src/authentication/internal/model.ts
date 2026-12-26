@@ -12,7 +12,10 @@ export interface AuthenticationPorts {
   client: AuthenticationClient | null;
   attempts: {
     read(): Promise<{ id: string; submittedPrompt: string | null } | null>;
-    reserveWrite(): (receipt: { id: string; submittedPrompt: string | null }) => Promise<void>;
+    reserveWrite(): (
+      receipt: { id: string; submittedPrompt: string | null },
+      options?: { clearPrompt?: string },
+    ) => Promise<void>;
     retire(id: string): Promise<void>;
   };
   confirmMutation(operation: "disconnect" | "revoke"): Promise<boolean>;
@@ -448,10 +451,14 @@ export function openAuthentication(
       try {
         await save({ id: attempt.id, submittedPrompt: promptId });
         if (!canContinue(epoch, promptId) || activeClient !== client) {
-          // The answer never left this client, so the user may still give it.
+          // The answer never left this client, so clear both in-memory and persisted submitted
+          // markers (only if no newer write superseded this reservation) so reopening can retry.
           if (!closed && state.attemptId === attempt.id && state.submittedPrompt === promptId) {
             publish({ submittedPrompt: null });
           }
+          await save({ id: attempt.id, submittedPrompt: null }, { clearPrompt: promptId }).catch(
+            () => {},
+          );
           return;
         }
         const result = await client.authentication.input(attempt.id, promptId, value);

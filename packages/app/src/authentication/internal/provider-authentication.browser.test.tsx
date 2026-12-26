@@ -69,6 +69,8 @@ function createAuthClient(input: {
   connection: ReturnType<typeof createHostConnection>;
   source?: AuthSource;
   attempt?: AuthAttempt;
+  accountId?: string;
+  delaySnapshots?: boolean;
 }) {
   const currentSource = input.source ?? SOURCE;
   let emitSources:
@@ -89,18 +91,22 @@ function createAuthClient(input: {
   const authentication: DaemonClient["authentication"] = {
     observeSources: () => ({
       subscriptionId: "auth-sources",
-      ready: Promise.resolve({
-        requestId: "auth-sources",
-        subscriptionId: "auth-sources",
-        sources: [currentSource],
-      }),
+      ready: input.delaySnapshots
+        ? new Promise(() => {})
+        : Promise.resolve({
+            requestId: "auth-sources",
+            subscriptionId: "auth-sources",
+            sources: [currentSource],
+          }),
       subscribe(observer: SourcesObserver) {
         emitSources = observer.snapshot;
-        observer.snapshot({
-          requestId: "auth-sources",
-          subscriptionId: "auth-sources",
-          sources: [currentSource],
-        });
+        if (!input.delaySnapshots) {
+          observer.snapshot({
+            requestId: "auth-sources",
+            subscriptionId: "auth-sources",
+            sources: [currentSource],
+          });
+        }
         return () => {
           emitSources = null;
         };
@@ -112,11 +118,13 @@ function createAuthClient(input: {
       const attempt = input.attempt ?? WAITING_ATTEMPT;
       return {
         subscriptionId: `attempt-${id}`,
-        ready: Promise.resolve({
-          requestId: `attempt-${id}`,
-          subscriptionId: `attempt-${id}`,
-          attempt,
-        }),
+        ready: input.delaySnapshots
+          ? new Promise(() => {})
+          : Promise.resolve({
+              requestId: `attempt-${id}`,
+              subscriptionId: `attempt-${id}`,
+              attempt,
+            }),
         subscribe(observer: AttemptObserver) {
           emitAttempt = observer.snapshot;
           return () => {
@@ -147,7 +155,25 @@ function createAuthClient(input: {
     serverId: SERVER_ID,
     connection: input.connection,
     features: { pluginAuthentication: true },
-    answers: { authentication },
+    answers: {
+      ...(input.accountId
+        ? {
+            getLastServerInfoMessage: () => ({
+              status: "server_info" as const,
+              serverId: SERVER_ID,
+              hostname: "host",
+              version: "0.23.0",
+              features: { pluginAuthentication: true },
+              currentAccount: {
+                id: input.accountId!,
+                label: input.accountId!,
+                avatarRevision: null,
+              },
+            }),
+          }
+        : {}),
+      authentication,
+    },
   });
 
   return {
@@ -262,6 +288,66 @@ describe("ProviderAuthentication reconnect lifecycle", () => {
     });
     await vi.waitFor(() => {
       expect(document.body.textContent).toContain("Sign-in complete");
+    });
+  });
+
+  it("resets loaded account details, active sign-in instructions, and recovery scope when the host account changes", async () => {
+    const connection1 = createHostConnection();
+    const alice = createAuthClient({
+      connection: connection1,
+      accountId: "acc-alice",
+      source: { ...SOURCE, status: { status: "connected", accountLabel: "alice@example.com" } },
+      attempt: WAITING_ATTEMPT,
+    });
+    const store = await connectHostRuntime({ serverId: SERVER_ID, client: alice.client });
+    runtimeStore = store;
+
+    mount(store, <ProviderAuthentication serverId={SERVER_ID} entry={ENTRY} />);
+    await vi.waitFor(() => {
+      expect(document.body.textContent).toContain("Connected · alice@example.com");
+      expect(findButton("Sign in").getAttribute("aria-disabled")).not.toBe("true");
+    });
+
+    await act(async () => {
+      findButton("Sign in").click();
+    });
+    await vi.waitFor(() => {
+      expect(document.body.textContent).toContain("Enter the verification code from your browser.");
+    });
+
+    // Adopt a connected client signed in as Bob with delayed snapshots: Alice's label,
+    // instructions, and recovery receipt must disappear immediately rather than bleeding into Bob.
+    const connection2 = createHostConnection();
+    const bob = createAuthClient({
+      connection: connection2,
+      accountId: "acc-bob",
+      delaySnapshots: true,
+      source: { ...SOURCE, status: { status: "connected", accountLabel: "bob@example.com" } },
+    });
+    await act(async () => {
+      await store.upsertDirectConnection({
+        serverId: SERVER_ID,
+        endpoint: "127.0.0.1:1",
+        existingClient: bob.client,
+      });
+    });
+
+    await vi.waitFor(() => {
+      expect(document.body.textContent).not.toContain("alice@example.com");
+      expect(document.body.textContent).not.toContain(
+        "Enter the verification code from your browser.",
+      );
+    });
+    expect(bob.observedAttempts).toEqual([]);
+
+    // Once Bob's sources arrive, Bob's account shows cleanly.
+    act(() => {
+      bob.emitSources([
+        { ...SOURCE, status: { status: "connected", accountLabel: "bob@example.com" } },
+      ]);
+    });
+    await vi.waitFor(() => {
+      expect(document.body.textContent).toContain("Connected · bob@example.com");
     });
   });
 });

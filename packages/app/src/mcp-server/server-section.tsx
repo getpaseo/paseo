@@ -239,7 +239,15 @@ function TunnelRow({
     mutationFn: (tunnelProviderId: string | null) => model.configure({ tunnelProviderId }),
   });
   const { mutate } = choose;
-  const stop = useCallback(() => mutate(null), [mutate]);
+  const selectProvider = useCallback(
+    (tunnelProviderId: string) => {
+      if (!offline) mutate(tunnelProviderId);
+    },
+    [mutate, offline],
+  );
+  const stop = useCallback(() => {
+    if (!offline) mutate(null);
+  }, [mutate, offline]);
 
   const saved = tunnelView(status);
   // From the moment a provider is chosen or retried, the row shows the tunnel connecting.
@@ -276,7 +284,7 @@ function TunnelRow({
       testID="mcp-server-tunnel"
     >
       {view.kind === "none" ? (
-        <DropdownMenu>
+        <DropdownMenu key={offline ? "offline" : "online"}>
           <DropdownTrigger
             disabled={offline || view.requiresAuth}
             accessibilityRole="button"
@@ -288,8 +296,9 @@ function TunnelRow({
           <DropdownMenuContent side="bottom" align="end" width={280}>
             <TunnelProviderMenuItems
               load={providers.load}
+              disabled={offline || choose.isPending}
               onRetry={providers.retry}
-              onSelect={mutate}
+              onSelect={selectProvider}
               testID="mcp-server-tunnel"
             />
           </DropdownMenuContent>
@@ -312,11 +321,12 @@ function TunnelRow({
             </Button>
           ) : null}
           <SettingsRowMenu
+            key={offline ? "offline" : "online"}
             label={t("mcpServer.urls.tunnelActions")}
             disabled={offline || choose.isPending}
             testID="mcp-server-tunnel-menu"
           >
-            <DropdownMenuItem onSelect={stop} testID="mcp-server-tunnel-stop">
+            <DropdownMenuItem disabled={offline} onSelect={stop} testID="mcp-server-tunnel-stop">
               {t("mcpServer.urls.tunnelStop")}
             </DropdownMenuItem>
           </SettingsRowMenu>
@@ -378,14 +388,23 @@ function CustomUrlRow({
           </Button>
         ) : null}
         <SettingsRowMenu
+          key={offline ? "offline" : "online"}
           label={t("mcpServer.urls.customUrlActions")}
           disabled={offline || remove.isPending}
           testID="mcp-server-public-url-menu"
         >
-          <DropdownMenuItem onSelect={onEdit} testID="mcp-server-public-url-edit">
+          <DropdownMenuItem
+            disabled={offline}
+            onSelect={onEdit}
+            testID="mcp-server-public-url-edit"
+          >
             {t("mcpServer.urls.customUrlEdit")}
           </DropdownMenuItem>
-          <DropdownMenuItem onSelect={removeUrl} testID="mcp-server-public-url-remove">
+          <DropdownMenuItem
+            disabled={offline}
+            onSelect={removeUrl}
+            testID="mcp-server-public-url-remove"
+          >
             {t("mcpServer.urls.customUrlRemove")}
           </DropdownMenuItem>
         </SettingsRowMenu>

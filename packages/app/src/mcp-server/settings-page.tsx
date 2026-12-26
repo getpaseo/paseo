@@ -11,10 +11,9 @@ import {
 } from "@/components/settings";
 import { Alert as InlineAlert } from "@/components/ui/alert";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
-import { useHostRuntimeStore } from "@/runtime/host-runtime";
 import { AccessSection } from "./access-section";
 import { ConnectAppSheet } from "./connect-app-sheet";
-import { mcpServerModelFor, useMcpServer } from "./host";
+import { useMcpServer, useMcpServerModel } from "./host";
 import type { McpServerModel } from "./model";
 import { ServerSection, UrlsSection } from "./server-section";
 
@@ -26,10 +25,26 @@ export function McpServerSettings({
   serverId: string;
   model?: McpServerModel;
 }) {
+  if (model) {
+    return <McpServerSettingsContent serverId={serverId} model={model} />;
+  }
+  return <McpServerSettingsForHost serverId={serverId} />;
+}
+
+function McpServerSettingsForHost({ serverId }: { serverId: string }) {
+  const model = useMcpServerModel(serverId);
+  return <McpServerSettingsContent serverId={serverId} model={model} />;
+}
+
+function McpServerSettingsContent({
+  serverId,
+  model,
+}: {
+  serverId: string;
+  model: McpServerModel;
+}) {
   const { t } = useTranslation();
-  const runtime = useHostRuntimeStore();
-  const resolvedModel = model ?? mcpServerModelFor(serverId, runtime);
-  const state = useMcpServer(resolvedModel);
+  const state = useMcpServer(model);
 
   if (state.host === "unsupported" || (state.host === "offline" && !state.retained)) {
     return (
@@ -73,15 +88,15 @@ export function McpServerSettings({
           />
         </View>
       ) : null}
-      <ServerSection model={resolvedModel} status={status} />
-      <UrlsSection serverId={serverId} model={resolvedModel} status={status} />
+      <ServerSection model={model} status={status} />
+      <UrlsSection serverId={serverId} model={model} status={status} />
       <AccessSection
-        model={resolvedModel}
+        model={model}
         status={status}
         signInSupported={view.signIn}
         access={view.access}
       />
-      <SetupGuidesSection model={resolvedModel} status={status} signInSupported={view.signIn} />
+      <SetupGuidesSection model={model} status={status} signInSupported={view.signIn} />
     </View>
   );
 }

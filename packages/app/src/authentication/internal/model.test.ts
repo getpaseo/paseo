@@ -812,3 +812,68 @@ test("in-flight disconnect confirmation across a client swap does not dispatch t
   expect(secondDisconnects).toBe(0);
   model.close();
 });
+
+test("clearing an unsent submittedPrompt persists to recovery storage so reopening can retry, without overwriting a newer submission", async () => {
+  const records = new Map<string, string>();
+  const storage = {
+    getItem: async (key: string) => records.get(key) ?? null,
+    setItem: async (key: string, value: string) => {
+      records.set(key, value);
+    },
+    removeItem: async (key: string) => {
+      records.delete(key);
+    },
+  };
+  const writeGate = deferred<void>();
+  let holdNextWrite = false;
+  const gatedStorage = {
+    getItem: storage.getItem,
+    setItem: async (key: string, value: string) => {
+      if (holdNextWrite) {
+        holdNextWrite = false;
+        await writeGate.promise;
+      }
+      await storage.setItem(key, value);
+    },
+    removeItem: storage.removeItem,
+  };
+
+  const first = harness();
+  first.ports.attempts = openRecoveryStore(gatedStorage, Promise.resolve("host-client-source"));
+  const model = await started(first);
+
+  // Start submit, hold AsyncStorage write, then detach client before input() can send.
+  holdNextWrite = true;
+  const abortedSubmit = model.submit("first", "secret");
+  model.attachClient(null);
+  writeGate.resolve();
+  await abortedSubmit;
+
+  expect(first.submitted).toEqual([]);
+  expect(model.getState().submittedPrompt).toBeNull();
+  expect(await first.ports.attempts.read()).toEqual({ id: "attempt", submittedPrompt: null });
+  model.close();
+
+  // Reopen with the same recovery store: waiting prompt must still be submittable.
+  const reopenedHarness = harness();
+  reopenedHarness.ports.attempts = openRecoveryStore(
+    storage,
+    Promise.resolve("host-client-source"),
+  );
+  const reopened = openAuthentication("source", "key", reopenedHarness.ports);
+  await flush();
+  reopenedHarness.update(waiting);
+  expect(reopened.getState().submittedPrompt).toBeNull();
+  await reopened.submit("first", "secret");
+  expect(reopenedHarness.submitted).toEqual(["first"]);
+  reopened.close();
+
+  // A stale clearPrompt from an older reservation must never erase a newer submission.
+  const store = openRecoveryStore(storage, Promise.resolve("host-client-source-2"));
+  const olderSave = store.reserveWrite();
+  await olderSave({ id: "attempt", submittedPrompt: "first" });
+  const newerSave = store.reserveWrite();
+  await newerSave({ id: "attempt", submittedPrompt: "first" });
+  await olderSave({ id: "attempt", submittedPrompt: null }, { clearPrompt: "first" });
+  expect(await store.read()).toEqual({ id: "attempt", submittedPrompt: "first" });
+});

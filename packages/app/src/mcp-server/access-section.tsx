@@ -370,13 +370,21 @@ function DefaultAccessRow({ model, status }: { model: McpServerModel; status: Mc
     return list;
   }, [selection, t]);
 
+  const { mutate } = choose;
+  const onValueChange = useCallback(
+    (value: DefaultAccessSelection) => {
+      if (!offline) mutate(value);
+    },
+    [mutate, offline],
+  );
   return (
     <SettingsSelect
+      key={offline ? "offline" : "online"}
       label={t("mcpServer.auth.defaultAccess")}
       hint={defaultAccessHint(activeValue, status, t)}
       value={activeValue}
       options={options}
-      onValueChange={choose.mutate}
+      onValueChange={onValueChange}
       disabled={offline || choose.isPending}
       error={
         choose.error

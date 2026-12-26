@@ -17,6 +17,7 @@ import { StatusBadge } from "@/components/ui/status-badge";
 import { SettingsSection } from "@/components/settings/headings/settings-section";
 import { useHostFeatureAvailability } from "@/runtime/host-features";
 import { useHostRuntimeClient } from "@/runtime/host-runtime";
+import { useSessionStore } from "@/stores/session-store";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { getOrCreateClientId } from "@/utils/client-id";
 import { confirmDialog } from "@/utils/confirm-dialog";
@@ -46,15 +47,22 @@ export function ProviderAuthentication({
 }) {
   const availability = useHostFeatureAvailability(serverId, "pluginAuthentication");
   const client = useHostRuntimeClient(serverId);
+  const accountScope = useSessionStore((state) => {
+    const info = state.sessions[serverId]?.serverInfo;
+    const accountId = info?.currentAccount?.id ?? null;
+    const credentialId = info?.currentCredentialId ?? null;
+    return accountId || credentialId ? JSON.stringify([accountId, credentialId]) : "";
+  });
   if (!entry.authentication) return null;
   if (availability === false) {
     return <Alert description="Update the host to manage this provider's account" />;
   }
   return (
     <Account
-      key={`${serverId}:${entry.authentication.sourceId}:${entry.authentication.credentialType ?? ""}`}
+      key={`${serverId}:${accountScope}:${entry.authentication.sourceId}:${entry.authentication.credentialType ?? ""}`}
       client={client}
       serverId={serverId}
+      accountScope={accountScope}
       entry={entry}
       link={entry.authentication}
     />
@@ -63,11 +71,13 @@ export function ProviderAuthentication({
 function Account({
   client,
   serverId,
+  accountScope,
   entry,
   link,
 }: {
   client: DaemonClient | null;
   serverId: string;
+  accountScope: string;
   entry: ProviderSnapshotEntry;
   link: NonNullable<ProviderSnapshotEntry["authentication"]>;
 }) {
@@ -76,7 +86,12 @@ function Account({
   clientRef.current = client;
   useEffect(() => {
     const key = getOrCreateClientId().then(
-      (id) => `@paseo:authentication-attempt:${JSON.stringify([serverId, id, link.sourceId])}`,
+      (id) =>
+        `@paseo:authentication-attempt:${JSON.stringify(
+          accountScope
+            ? [serverId, id, link.sourceId, accountScope]
+            : [serverId, id, link.sourceId],
+        )}`,
     );
     const opened = openAuthentication(link.sourceId, link.credentialType, {
       client: clientRef.current,
@@ -96,7 +111,7 @@ function Account({
     });
     setModel(opened);
     return () => opened.close();
-  }, [serverId, link.sourceId, link.credentialType]);
+  }, [serverId, accountScope, link.sourceId, link.credentialType]);
   useEffect(() => {
     model?.attachClient(client);
   }, [model, client]);

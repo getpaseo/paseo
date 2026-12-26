@@ -103,7 +103,7 @@ function recordingModel(overrides: Partial<McpServerClient> = {}): {
   return { model, calls };
 }
 
-function mount(node: React.ReactNode) {
+function mount(node: React.ReactNode, store?: HostRuntimeStore) {
   unmount();
   container = document.createElement("div");
   document.body.appendChild(container);
@@ -111,16 +111,20 @@ function mount(node: React.ReactNode) {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const scopes = createActionScopeStore();
   const actions = createActionRegistry({ scopes });
-  const fakeHostClient = createConnectedHostClient({
-    serverId: "srv-1",
-    answers: {
-      listTunnelProviders: async () => ({
-        requestId: "tunnel-providers",
-        ...(await currentTunnelProviders()),
-      }),
-    },
-  });
-  mountedRuntime = fakeHostRuntime({ "srv-1": { client: fakeHostClient } });
+  if (store) {
+    mountedRuntime = store;
+  } else {
+    const fakeHostClient = createConnectedHostClient({
+      serverId: "srv-1",
+      answers: {
+        listTunnelProviders: async () => ({
+          requestId: "tunnel-providers",
+          ...(await currentTunnelProviders()),
+        }),
+      },
+    });
+    mountedRuntime = fakeHostRuntime({ "srv-1": { client: fakeHostClient } });
+  }
   act(() => {
     root?.render(
       <HostRuntimeStoreProvider store={mountedRuntime!}>
@@ -811,31 +815,7 @@ describe("reconnect and offline sheet state", () => {
     useSessionStore.getState().clearSession(SERVER_ID);
   });
 
-  function mountWithStore(store: HostRuntimeStore, node: React.ReactNode) {
-    unmount();
-    container = document.createElement("div");
-    document.body.appendChild(container);
-    root = createRoot(container);
-    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    const scopes = createActionScopeStore();
-    const actions = createActionRegistry({ scopes });
-    mountedRuntime = store;
-    act(() => {
-      root?.render(
-        <HostRuntimeStoreProvider store={store}>
-          <ActionRegistryProvider actions={actions} scopes={scopes}>
-            <QueryClientProvider client={queryClient}>
-              <I18nextProvider i18n={i18n}>
-                <ToastProvider>{node}</ToastProvider>
-              </I18nextProvider>
-            </QueryClientProvider>
-          </ActionRegistryProvider>
-        </HostRuntimeStoreProvider>,
-      );
-    });
-  }
-
-  it("retains cached status and access across transient disconnect, disables controls and open sheets offline, and holds approval prompts until fresh access arrives", async () => {
+  it("retains cached status and access across transient disconnect, disables controls and open sheets offline, and delivers fresh data and prompts on reconnect", async () => {
     const connection = createHostConnection();
     let emitStatus:
       | ((snapshot: { subscriptionId: string; status: McpServerStatus }) => void)
@@ -918,12 +898,12 @@ describe("reconnect and offline sheet state", () => {
     });
 
     try {
-      mountWithStore(
-        store,
+      mount(
         <>
           <McpServerSettings serverId={SERVER_ID} />
           <McpServerApprovalPrompts />
         </>,
+        store,
       );
 
       await vi.waitFor(() => {
@@ -987,17 +967,147 @@ describe("reconnect and offline sheet state", () => {
       });
       expect(document.querySelector('[data-testid="mcp-server-approval"]')).toBeNull();
 
-      // Fresh access with no approvals keeps prompt closed.
+      // Fresh access updates the rendered credential label and keeps the prompt closed when none wait.
       act(() => {
         emitAccess?.({
           subscriptionId: "sub-access",
-          credentials: [fakeCredential({ id: "cred-1", label: "Alice CLI" })],
+          credentials: [fakeCredential({ id: "cred-1", label: "Alice Reconnected CLI" })],
           approvals: [],
         });
       });
+      expect(byTestId("mcp-server-credential-cred-1").textContent).toContain(
+        "Alice Reconnected CLI",
+      );
       expect(document.querySelector('[data-testid="mcp-server-approval"]')).toBeNull();
+
+      // A new waiting approval arriving on the reconnected subscription opens the prompt.
+      act(() => {
+        emitAccess?.({
+          subscriptionId: "sub-access",
+          credentials: [fakeCredential({ id: "cred-1", label: "Alice Reconnected CLI" })],
+          approvals: [
+            fakeApproval("approval-fresh", {
+              clientName: "Cursor",
+              redirectHost: "cursor.com",
+              verificationCode: "789-012",
+            }),
+          ],
+        });
+      });
+      expect(byTestId("mcp-server-approval-redirect").textContent).toBe("cursor.com");
+      expect(byTestId("mcp-server-approval-code").textContent).toBe("789-012");
       expect(configureCalls).toEqual([]);
       expect(createCodeCalls).toEqual([]);
+    } finally {
+      store.dispose();
+    }
+  });
+
+  it("closes open Add tunnel and Default access menus when the host disconnects so offline selections cannot mutate", async () => {
+    const connection = createHostConnection();
+    const configureCalls: unknown[] = [];
+    const client = createConnectedHostClient({
+      serverId: SERVER_ID,
+      connection,
+      features: { mcpServer: true, mcpServerOAuth: true },
+      answers: {
+        getLastServerInfoMessage: () =>
+          connection.getState().status === "connected"
+            ? {
+                status: "server_info",
+                serverId: SERVER_ID,
+                hostname: "host",
+                version: "0.23.0",
+                features: { mcpServer: true, mcpServerOAuth: true },
+              }
+            : null,
+        listTunnelProviders: async () => ({
+          requestId: "tunnel-providers",
+          providers: [CLOUDFLARE],
+        }),
+        observeMcpServerStatus: () => ({
+          subscriptionId: "sub-status",
+          ready: Promise.resolve({ subscriptionId: "sub-status", status: BOTH_ON }),
+          subscribe(observer) {
+            observer.snapshot({ subscriptionId: "sub-status", status: BOTH_ON });
+            return () => {};
+          },
+          ...releasable(),
+        }),
+        observeMcpServerAccess: () => ({
+          subscriptionId: "sub-access",
+          ready: Promise.resolve({
+            subscriptionId: "sub-access",
+            credentials: [],
+            approvals: [],
+          }),
+          subscribe(observer) {
+            observer.snapshot({
+              subscriptionId: "sub-access",
+              credentials: [],
+              approvals: [],
+            });
+            return () => {};
+          },
+          ...releasable(),
+        }),
+        configureMcpServer: async (patch) => {
+          configureCalls.push(patch);
+          return BOTH_ON;
+        },
+      },
+    });
+    const store = await connectHostRuntime({ serverId: SERVER_ID, client });
+
+    try {
+      // 1. Open Add tunnel with Cloudflare loaded, then disconnect: menu closes & trigger disables.
+      mount(<McpServerSettings serverId={SERVER_ID} />, store);
+      await vi.waitFor(() => byTestId("mcp-server-tunnel-add"));
+      await press("mcp-server-tunnel-add");
+      await vi.waitFor(() => byTestId("mcp-server-tunnel-provider-cloudflared"));
+
+      act(() => connection.disconnect());
+      expect(
+        document.querySelector('[data-testid="mcp-server-tunnel-provider-cloudflared"]'),
+      ).toBeNull();
+      expect(byTestId("mcp-server-tunnel-add").getAttribute("aria-disabled")).toBe("true");
+
+      // 2. Reconnect with both auth modes off so Default access is shown; open menu, then disconnect.
+      act(() => connection.reconnect());
+      await vi.waitFor(() => {
+        expect(store.getSnapshot(SERVER_ID)?.connectionStatus).toBe("online");
+      });
+      const model = createMcpServerModel({
+        getClient: () =>
+          connection.getState().status === "connected"
+            ? (client as unknown as McpServerClient)
+            : null,
+        subscribe: (listener) => store.subscribe(SERVER_ID, listener),
+      });
+      const stop = model.subscribe(() => {});
+      mount(
+        <AccessSection model={model} status={ALL_OFF} signInSupported access={EMPTY_ACCESS} />,
+        store,
+      );
+
+      await act(async () => {
+        byTestId("mcp-server-default-access")
+          .querySelector<HTMLElement>('[role="button"]')
+          ?.click();
+      });
+      await vi.waitFor(() => {
+        expect(document.body.textContent).toContain("Read-only");
+      });
+
+      act(() => connection.disconnect());
+      expect(document.body.textContent).not.toContain("Orchestrate");
+      expect(
+        byTestId("mcp-server-default-access")
+          .querySelector<HTMLElement>('[role="button"]')
+          ?.getAttribute("aria-disabled"),
+      ).toBe("true");
+      expect(configureCalls).toEqual([]);
+      stop();
     } finally {
       store.dispose();
     }
