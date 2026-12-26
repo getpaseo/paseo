@@ -131,22 +131,34 @@ describe("LocalAudioRecording", () => {
     }
   });
 
-  it("isolates stored bytes from caller buffer reuse while exposing direct read views", () => {
+  it("isolates stored bytes from Uint8Array and Buffer scratch reuse while exposing direct read views", () => {
     const recording = new LocalAudioRecording();
-    const scratch = new Uint8Array([1, 2, 3, 4]);
+    const uint8Scratch = new Uint8Array([1, 2, 3, 4]);
+    const bufferScratch = Buffer.from([5, 6, 7, 8]);
     recording.start();
-    recording.append(scratch);
+    recording.append(uint8Scratch);
+    recording.append(bufferScratch);
 
-    // Mutating the caller's scratch buffer after append must not corrupt stored audio.
-    scratch.fill(0xff);
+    // Mutating caller scratch buffers after append must not corrupt stored or sealed audio.
+    recording.stopAndSeal();
+    uint8Scratch.fill(0xff);
+    bufferScratch.fill(0x00);
+
     const firstSnapshot = recording.getChunks();
     const secondSnapshot = recording.getChunks();
     expect(firstSnapshot[0]).toEqual(new Uint8Array([1, 2, 3, 4]));
+    expect(firstSnapshot[1]).toEqual(new Uint8Array([5, 6, 7, 8]));
     expect(firstSnapshot[0]).toBe(secondSnapshot[0]);
+    expect(recording.asReader().getChunkBase64(0)).toBe(
+      Buffer.from([1, 2, 3, 4]).toString("base64"),
+    );
+    expect(recording.asReader().getChunkBase64(1)).toBe(
+      Buffer.from([5, 6, 7, 8]).toString("base64"),
+    );
 
     (firstSnapshot as Uint8Array[]).push(new Uint8Array([9]));
-    expect(recording.getChunkCount()).toBe(1);
-    expect(recording.getTotalByteLength()).toBe(4);
+    expect(recording.getChunkCount()).toBe(2);
+    expect(recording.getTotalByteLength()).toBe(8);
   });
 
   it.each([

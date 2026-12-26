@@ -38,12 +38,6 @@ function createDeferred<T>(): Deferred<T> {
   return { promise, resolve, reject };
 }
 
-async function drainMicrotasks(turns = 8): Promise<void> {
-  for (let i = 0; i < turns; i += 1) {
-    await Promise.resolve();
-  }
-}
-
 class FakeClock {
   nowMs = 0;
   readonly scheduledDelays: number[] = [];
@@ -422,8 +416,8 @@ describe("DictationTranscriptionTransport", () => {
     expect(transport.getState()).toEqual({ kind: "finalizing" });
 
     hungStart.reject(new DictationStreamError("Timed out starting d1", { retryable: true }));
+    await hungStart.promise.catch(() => undefined);
     client.emitStreamError("d1", "Late server error for d1", false);
-    await drainMicrotasks();
 
     expect(transport.getState()).toEqual({ kind: "finalizing" });
     expect(recording.getChunkCount()).toBe(1);
@@ -432,12 +426,15 @@ describe("DictationTranscriptionTransport", () => {
     await harness.waitForState((s) => s.kind === "completed");
 
     expect(transport.getState()).toEqual({ kind: "completed", text: "hello world" });
+    expect(harness.states.map((s) => s.kind)).toEqual(["starting", "finalizing", "completed"]);
     expect(client.finishes).toEqual([{ id: "d2", finalSeq: 0 }]);
   });
 
   it("drains the last chunk before finishing when pause, resume, append, and confirm occur in the same turn", async () => {
     const harness = createHarness();
-    const { client, recording } = harness;
+    const { client, recording, transport } = harness;
+    const chunkDeferred = createDeferred<void>();
+    client.chunkHandler = () => chunkDeferred.promise;
 
     harness.startAndAttach([]);
     await harness.waitForState((s) => s.kind === "streaming");
@@ -447,6 +444,12 @@ describe("DictationTranscriptionTransport", () => {
     recording.append(new Uint8Array([42, 43]));
     harness.confirm();
 
+    await client.waitFor(() => client.chunks.length === 1);
+    expect(transport.getState()).toEqual({ kind: "finalizing" });
+    // Finish must wait for the in-flight chunk send to resolve before being issued.
+    expect(client.finishes).toEqual([]);
+
+    chunkDeferred.resolve(undefined);
     await harness.waitForState((s) => s.kind === "completed");
     expect(client.chunks).toEqual([
       { id: "d1", seq: 0, audio: recording.getChunkBase64(0), format: recording.format },
@@ -547,8 +550,8 @@ describe("DictationTranscriptionTransport", () => {
       const startsBefore = client.starts.length;
       client.setConnectionState({ status: "disconnected" });
       client.setConnectionState({ status: "connected" });
-      await drainMicrotasks();
       expect(client.starts.length).toBe(startsBefore);
+      expect(transport.getState()).toEqual(expectedState);
     }
   });
 
@@ -730,7 +733,6 @@ describe("DictationTranscriptionTransport", () => {
     cancelled.transport.cancel();
     expect(cancelled.clock.pendingCount).toBe(0);
     cancelled.clock.advanceBy(10);
-    await drainMicrotasks();
     expect(cancelled.client.chunks).toHaveLength(128);
     expect(cancelled.transport.getState()).toEqual({ kind: "idle" });
   });
@@ -781,7 +783,6 @@ describe("DictationTranscriptionTransport", () => {
 
     const startsAfterCancel = harness.client.starts.length;
     harness.clock.advanceBy(10_000);
-    await drainMicrotasks();
     expect(harness.client.starts.length).toBe(startsAfterCancel);
 
     harness.client.startHandler = () => startDeferred.promise;
@@ -790,8 +791,12 @@ describe("DictationTranscriptionTransport", () => {
     harness.transport.cancel();
     expect(harness.client.cancels).toContain("d2");
 
+    const statesAfterCancel: TransportState["kind"][] = [];
+    const unsubscribeStates = harness.transport.subscribe((next) =>
+      statesAfterCancel.push(next.kind),
+    );
     startDeferred.reject(new DictationStreamError("Stale failure", { retryable: false }));
-    await drainMicrotasks();
+    await startDeferred.promise.catch(() => undefined);
     expect(harness.transport.getState()).toEqual({ kind: "idle" });
 
     harness.client.startHandler = async () => undefined;
@@ -799,6 +804,8 @@ describe("DictationTranscriptionTransport", () => {
     await harness.waitForState((s) => s.kind === "streaming");
     harness.confirm();
     await harness.waitForState((s) => s.kind === "completed");
+    unsubscribeStates();
+    expect(statesAfterCancel).toEqual(["starting", "streaming", "finalizing", "completed"]);
 
     const cancelsBeforeReset = harness.client.cancels.length;
     harness.transport.reset();

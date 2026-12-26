@@ -90,12 +90,12 @@ export class LocalAudioRecording {
     this.notify();
   }
 
-  /** Copies incoming PCM16 bytes so capture sources can safely reuse scratch buffers. */
+  /** Copies incoming PCM16 bytes so capture sources can safely reuse Uint8Array or Buffer scratch buffers. */
   append(chunk: Uint8Array): boolean {
     if (this.phase !== "recording" || chunk.byteLength === 0) {
       return false;
     }
-    this.chunks.push(chunk.slice());
+    this.chunks.push(new Uint8Array(chunk));
     this.totalByteLength += chunk.byteLength;
     this.notify();
     return true;
