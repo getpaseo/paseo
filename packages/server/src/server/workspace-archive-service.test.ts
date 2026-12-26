@@ -14,6 +14,7 @@ import {
 import { archiveCommand } from "./worktree/commands.js";
 import { createWorktree, listPaseoWorktrees, type WorktreeConfig } from "../utils/worktree.js";
 import type { ManagedAgent } from "./agent/agent-manager.js";
+import { ArchiveWorkspaceMismatchError } from "./agent/archive-workspace-error.js";
 import type { AgentStorage, StoredAgentRecord } from "./agent/agent-storage.js";
 import type { WorkspaceGitService } from "./workspace-git-service.js";
 import { createTestProjectConfigStore } from "../test-utils/project-config-store.js";
@@ -1493,6 +1494,44 @@ describe("archiveByScope", () => {
     expect(result.archivedAgentIds).toContain(agentId);
     expect(deps.archivedSnapshotIds).toEqual([agentId]);
     expect(deps.agentManager.archiveAgent).not.toHaveBeenCalled();
+  });
+
+  test("excludes moved agents but keeps other IDs on teardown failure", async () => {
+    const { repoDir } = createGitRepo();
+    const workspaceId = "ws-move-before-archive";
+    const deps = createArchiveDeps({
+      paseoHome: repoDir,
+      activeWorkspaces: [{ workspaceId, cwd: repoDir, kind: "local_checkout" }],
+    });
+    const live = { id: "moved-live", workspaceId } as ManagedAgent;
+    deps.agentManager.listAgents = () => [live];
+    deps.agentManager.getAgent = (id) => (id === live.id ? live : null);
+    deps.agentStorage.listByWorkspace = async () =>
+      [
+        { id: live.id, workspaceId, archivedAt: null },
+        { id: "moved-stored", workspaceId, archivedAt: null },
+        { id: "failed", workspaceId, archivedAt: null },
+        { id: "closed", workspaceId, archivedAt: "2020-01-01T00:00:00.000Z" },
+        { id: "archived", workspaceId, archivedAt: null },
+      ] as StoredAgentRecord[];
+    deps.agentManager.archiveAgent = async () => {
+      throw new ArchiveWorkspaceMismatchError();
+    };
+    deps.agentManager.archiveSnapshot = async (id, archivedAt) => {
+      if (id === "moved-stored") throw new ArchiveWorkspaceMismatchError();
+      if (id === "failed") throw new Error("Agent moved before workspace archive");
+      return { id, workspaceId, archivedAt } as StoredAgentRecord;
+    };
+
+    const result = await archiveByScope(deps, {
+      scope: { kind: "workspace", workspaceId },
+      requestId: "req-move-before-archive",
+    });
+
+    expect(result).toMatchObject({
+      status: "archived",
+      archivedAgentIds: ["failed", "closed", "archived"],
+    });
   });
 
   test("worktree scope archives three workspaces on the directory and removes it", async () => {

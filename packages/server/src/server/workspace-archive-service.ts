@@ -4,6 +4,7 @@ import type { TerminalManager } from "../terminal/terminal-manager.js";
 import { createRealpathAwarePathMatcher } from "../utils/path.js";
 import { readWorktreeHeadReference } from "../utils/worktree.js";
 import type { AgentManager } from "./agent/agent-manager.js";
+import { ArchiveWorkspaceMismatchError } from "./agent/archive-workspace-error.js";
 import type { AgentStorage, StoredAgentRecord } from "./agent/agent-storage.js";
 import type { ProjectConfigStore } from "../utils/paseo-config-file.js";
 import type { PluginLifecycle } from "./plugins/lifecycle/index.js";
@@ -191,9 +192,15 @@ export async function archiveWorkspaceContents(
     Promise.allSettled(
       agentIdsToArchive.map((agentId) => {
         if (dependencies.agentManager.getAgent(agentId)) {
-          return dependencies.agentManager.archiveAgent(agentId, archivedAt, options);
+          return dependencies.agentManager.archiveAgent(agentId, archivedAt, {
+            ...options,
+            expectedWorkspaceId: workspaceId,
+          });
         }
-        return dependencies.agentManager.archiveSnapshot(agentId, archivedAt, options);
+        return dependencies.agentManager.archiveSnapshot(agentId, archivedAt, {
+          ...options,
+          expectedWorkspaceId: workspaceId,
+        });
       }),
     ),
     Promise.allSettled([dependencies.killTerminalsForWorkspace(workspaceId)]),
@@ -202,6 +209,9 @@ export async function archiveWorkspaceContents(
   for (const [index, result] of agentResults.entries()) {
     const agentId = agentIdsToArchive[index]!;
     if (result.status === "rejected") {
+      if (result.reason instanceof ArchiveWorkspaceMismatchError) {
+        archivedAgents.delete(agentId);
+      }
       dependencies.sessionLogger?.warn(
         { err: result.reason, workspaceId, agentId },
         "Workspace archive teardown step failed; continuing",

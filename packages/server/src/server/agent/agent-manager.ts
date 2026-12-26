@@ -94,6 +94,7 @@ import {
   RewindNotAppliedError,
   checkClientAvailability,
 } from "./agent-sdk-types.js";
+import { ArchiveWorkspaceMismatchError } from "./archive-workspace-error.js";
 import { buildArchivedAgentRecord, type ArchivedStoredAgentRecord } from "./agent-archive.js";
 import type {
   JsonValue,
@@ -782,7 +783,11 @@ export interface ArchivedQueueBoundary {
 
 interface LifecycleMutationTail {
   settled: Promise<void>;
-  archive?: { requestedArchivedAt?: string; result: Promise<{ archivedAt: string }> };
+  archive?: {
+    requestedArchivedAt?: string;
+    expectedWorkspaceId?: string;
+    result: Promise<{ archivedAt: string }>;
+  };
 }
 
 export interface ProviderAvailability {
@@ -4751,13 +4756,25 @@ export class AgentManager {
     return preClosure;
   }
 
+  private async assertArchiveWorkspace(agentId: string, expected: string): Promise<void> {
+    const agent = this.agents.get(agentId) ?? (await this.registry?.get(agentId));
+    if (agent?.workspaceId !== expected) throw new ArchiveWorkspaceMismatchError();
+  }
+
   async archiveAgent(
     agentId: string,
     archivedAt?: string,
-    options?: { actorAgentId?: string; caller?: DaemonCaller },
+    options?: { expectedWorkspaceId?: string; actorAgentId?: string; caller?: DaemonCaller },
   ): Promise<{ archivedAt: string }> {
-    return this.runAgentArchive(agentId, archivedAt, () =>
-      this.archiveAgentUnlocked(agentId, archivedAt, options),
+    return this.runAgentArchive(
+      agentId,
+      archivedAt,
+      async () => {
+        if (options?.expectedWorkspaceId)
+          await this.assertArchiveWorkspace(agentId, options.expectedWorkspaceId);
+        return this.archiveAgentUnlocked(agentId, archivedAt, options);
+      },
+      options?.expectedWorkspaceId,
     );
   }
 
@@ -4789,14 +4806,20 @@ export class AgentManager {
     agentId: string,
     requestedArchivedAt: string | undefined,
     archive: () => Promise<{ archivedAt: string }>,
+    expectedWorkspaceId?: string,
   ): Promise<{ archivedAt: string }> {
     const current = this.lifecycleMutationTails.get(agentId)?.archive;
-    if (current && current.requestedArchivedAt === requestedArchivedAt) return current.result;
+    if (
+      current &&
+      current.requestedArchivedAt === requestedArchivedAt &&
+      current.expectedWorkspaceId === expectedWorkspaceId
+    )
+      return current.result;
 
     // Only consecutive archives share a result. The timestamp is visible before
     // the child cascade finishes, so duplicates must also wait for that outcome.
     const { result, tail } = this.enqueueLifecycleMutation(agentId, archive);
-    tail.archive = { requestedArchivedAt, result };
+    tail.archive = { requestedArchivedAt, expectedWorkspaceId, result };
     return result;
   }
 
@@ -5704,11 +5727,13 @@ export class AgentManager {
   async archiveSnapshot(
     agentId: string,
     archivedAt: string,
-    options?: { actorAgentId?: string },
+    options?: { expectedWorkspaceId?: string; actorAgentId?: string },
   ): Promise<StoredAgentRecord> {
-    return this.runLifecycleMutation(agentId, () =>
-      this.archiveSnapshotUnlocked(agentId, archivedAt, options),
-    );
+    return this.runLifecycleMutation(agentId, async () => {
+      if (options?.expectedWorkspaceId)
+        await this.assertArchiveWorkspace(agentId, options.expectedWorkspaceId);
+      return this.archiveSnapshotUnlocked(agentId, archivedAt, options);
+    });
   }
 
   private async archiveSnapshotUnlocked(
