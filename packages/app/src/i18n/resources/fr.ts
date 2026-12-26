@@ -503,8 +503,8 @@ export const fr: TranslationResources = {
         waitingForHost: "En attente de l’hôte · Audio conservé",
         retryingTranscription:
           "Nouvel essai de transcription ({{attempt}}/{{max}}) · Audio conservé",
-        failed: "Échec de la transcription · Audio conservé",
-        failedWithReason: "Échec de la transcription · Audio conservé · {{reason}}",
+        recordingInterrupted: "Enregistrement interrompu · Audio conservé",
+        transcriptionFailed: "Échec de la transcription · Audio conservé · {{reason}}",
       },
       empty: {
         noAudio: "Aucun son n'a été enregistré. Une autre app utilise-t-elle le micro ?",

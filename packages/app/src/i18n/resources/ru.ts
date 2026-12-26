@@ -504,8 +504,8 @@ export const ru: TranslationResources = {
         savedLocally: "Аудио сохранено на устройстве · {{reason}}",
         waitingForHost: "Ожидание хоста · Аудио сохранено",
         retryingTranscription: "Повтор транскрипции ({{attempt}}/{{max}}) · Аудио сохранено",
-        failed: "Ошибка транскрипции · Аудио сохранено",
-        failedWithReason: "Ошибка транскрипции · Аудио сохранено · {{reason}}",
+        recordingInterrupted: "Запись прервана · Аудио сохранено",
+        transcriptionFailed: "Ошибка транскрипции · Аудио сохранено · {{reason}}",
       },
       empty: {
         noAudio: "Звук не записан. Возможно, микрофон занят другим приложением?",

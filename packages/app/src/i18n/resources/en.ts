@@ -495,8 +495,8 @@ export const en = {
         savedLocally: "Audio saved locally · {{reason}}",
         waitingForHost: "Waiting for host · Audio saved",
         retryingTranscription: "Retrying transcription ({{attempt}}/{{max}}) · Audio saved",
-        failed: "Transcription failed · Audio saved",
-        failedWithReason: "Transcription failed · Audio saved · {{reason}}",
+        recordingInterrupted: "Recording interrupted · Audio saved",
+        transcriptionFailed: "Transcription failed · Audio saved · {{reason}}",
       },
       empty: {
         noAudio: "No audio was recorded. Is another app using the microphone?",

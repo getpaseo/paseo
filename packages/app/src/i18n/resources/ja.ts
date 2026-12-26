@@ -502,8 +502,8 @@ export const ja: TranslationResources = {
         savedLocally: "音声は端末に保存済み · {{reason}}",
         waitingForHost: "ホストを待機中 · 音声は保存済み",
         retryingTranscription: "文字起こしを再試行中 ({{attempt}}/{{max}}) · 音声は保存済み",
-        failed: "文字起こしに失敗しました · 音声は保存済み",
-        failedWithReason: "文字起こしに失敗しました · 音声は保存済み · {{reason}}",
+        recordingInterrupted: "録音が中断されました · 音声は保存済み",
+        transcriptionFailed: "文字起こしに失敗しました · 音声は保存済み · {{reason}}",
       },
       empty: {
         noAudio: "音声が録音されませんでした。別のアプリがマイクを使用していませんか？",

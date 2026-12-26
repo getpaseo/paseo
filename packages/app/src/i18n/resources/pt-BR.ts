@@ -501,8 +501,8 @@ export const ptBR: TranslationResources = {
         savedLocally: "Áudio salvo no dispositivo · {{reason}}",
         waitingForHost: "Aguardando o host · Áudio salvo",
         retryingTranscription: "Tentando transcrever de novo ({{attempt}}/{{max}}) · Áudio salvo",
-        failed: "Falha na transcrição · Áudio salvo",
-        failedWithReason: "Falha na transcrição · Áudio salvo · {{reason}}",
+        recordingInterrupted: "Gravação interrompida · Áudio salvo",
+        transcriptionFailed: "Falha na transcrição · Áudio salvo · {{reason}}",
       },
       empty: {
         noAudio: "Nenhum áudio foi gravado. Outro app está usando o microfone?",

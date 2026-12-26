@@ -221,20 +221,26 @@ test.describe("Decoupled dictation capture and transport resilience", () => {
       await expectComposerVisible(page);
 
       await test.step("one toast counts the attempts and leaves on recovery", async () => {
-        dictation.configure({
-          failChunk: (attempt) =>
-            attempt < 2 ? { error: "Transient STT disconnect", retryable: true } : null,
-          transcriptText: "Recovered on the third stream",
-        });
+        const failStreamsBefore = (heldAttempt: number) =>
+          dictation.configure({
+            failChunk: (attempt) =>
+              attempt < heldAttempt ? { error: "Transient STT disconnect", retryable: true } : null,
+            holdChunks: () => true,
+            transcriptText: "",
+          });
+        failStreamsBefore(1);
         await startRecording(page);
 
         await expect(toast).toHaveText("Connection issue · Retrying (1/3) — audio saved");
         await expectDictationMessage(page, "Connection issue · Retrying (1/3) — audio saved");
         const firstToast = await toast.elementHandle();
+
+        failStreamsBefore(2);
         await expect(toast).toHaveText("Connection issue · Retrying (2/3) — audio saved");
         expect(await isSameElement(toast, firstToast)).toBe(true);
         await expectNoErrorToast("Transient STT disconnect");
 
+        dictation.configure({ transcriptText: "Recovered on the third stream" });
         await expect(toast).toHaveCount(0);
         await expect(page.getByTestId("dictation-message")).toHaveCount(0);
         await confirmDictationInsert(page);

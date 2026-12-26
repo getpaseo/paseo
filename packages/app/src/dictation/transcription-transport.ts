@@ -15,6 +15,9 @@ const FALLBACK_ERROR_REASON = "Dictation transcription failed";
 
 export type TransportEmptyReason = "no-audio" | "no-transcript";
 
+/** Whether the microphone stopped early or the recorded audio could not be transcribed. */
+export type TransportFailureCause = "capture" | "transcription";
+
 export type TransportState =
   | { kind: "idle" }
   | { kind: "waiting_for_connection" }
@@ -23,7 +26,7 @@ export type TransportState =
   | { kind: "retrying"; attempt: number; maxAttempts: 3; reason: string }
   | { kind: "finalizing" }
   | { kind: "paused_after_retries"; reason: string; retryable: boolean }
-  | { kind: "failed"; reason: string; retryable: boolean }
+  | { kind: "failed"; cause: TransportFailureCause; reason: string; retryable: boolean }
   | { kind: "empty"; reason: TransportEmptyReason }
   | { kind: "completed"; text: string };
 
@@ -274,6 +277,7 @@ export class DictationTranscriptionTransport {
     this.retryAttempt = 0;
     this.setState({
       kind: "failed",
+      cause: "capture",
       reason: trimmed.length > 0 ? trimmed : FALLBACK_ERROR_REASON,
       retryable: true,
     });
@@ -682,7 +686,7 @@ export class DictationTranscriptionTransport {
 
     const retryable = !isNonRetryable;
     if (isFinalizing) {
-      this.setState({ kind: "failed", reason, retryable });
+      this.setState({ kind: "failed", cause: "transcription", reason, retryable });
       return;
     }
     this.setState({ kind: "paused_after_retries", reason, retryable });

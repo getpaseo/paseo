@@ -2,7 +2,7 @@ import { cleanup, fireEvent, render } from "@testing-library/react";
 import type { CSSProperties } from "react";
 import { I18nextProvider } from "react-i18next";
 import { afterEach, describe, expect, it } from "vitest";
-import type { TransportState } from "@/dictation";
+import type { TransportFailureCause, TransportState } from "@/dictation";
 import type { DictationStatus } from "@/hooks/use-dictation";
 import { i18n } from "@/i18n/i18next";
 import { DictationOverlay } from "./dictation-controls";
@@ -14,10 +14,19 @@ const LONG_REASON =
 
 const RECORDING: DictationStatus = { kind: "recording" };
 const UPLOADING: DictationStatus = { kind: "uploading" };
-const FAILED: DictationStatus = { kind: "failed" };
 
 function retrying(attempt: number): TransportState {
   return { kind: "retrying", attempt, maxAttempts: 3, reason: "Socket stalled" };
+}
+
+function failed(
+  cause: TransportFailureCause,
+  reason: string,
+): Pick<OverlayCase, "status" | "transportState"> {
+  return {
+    status: { kind: "failed", cause, reason },
+    transportState: { kind: "failed", cause, reason, retryable: true },
+  };
 }
 
 interface OverlayCase {
@@ -115,9 +124,15 @@ const CASES: OverlayCase[] = [
   })),
   {
     name: "failed after confirm",
-    status: FAILED,
-    transportState: { kind: "failed", reason: LONG_REASON, retryable: true },
+    ...failed("transcription", LONG_REASON),
     message: `Transcription failed · Audio saved · ${LONG_REASON}`,
+    buttons: DECISION_BUTTONS,
+    spinner: false,
+  },
+  {
+    name: "microphone interrupted with saved audio",
+    ...failed("capture", "Dictation was interrupted by another audio source."),
+    message: "Recording interrupted · Audio saved",
     buttons: DECISION_BUTTONS,
     spinner: false,
   },
@@ -198,12 +213,9 @@ describe("DictationOverlay", () => {
     expect(pressed).toEqual(["cancel"]);
     cleanup();
 
-    const failed = renderOverlay({
-      status: FAILED,
-      transportState: { kind: "failed", reason: "Timed out", retryable: true },
-    });
-    fireEvent.click(failed.getByRole("button", { name: "Retry dictation" }));
-    fireEvent.click(failed.getByRole("button", { name: "Discard recording" }));
+    const undecided = renderOverlay(failed("transcription", "Timed out"));
+    fireEvent.click(undecided.getByRole("button", { name: "Retry dictation" }));
+    fireEvent.click(undecided.getByRole("button", { name: "Discard recording" }));
     expect(pressed).toEqual(["cancel", "retry", "discard"]);
   });
 

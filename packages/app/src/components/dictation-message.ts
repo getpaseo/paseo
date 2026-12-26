@@ -23,7 +23,9 @@ export function resolveDictationMessage(
     case "uploading":
       return resolveUploadingMessage(t, transportState);
     case "failed":
-      return resolveFailedMessage(t, transportState);
+      return status.cause === "capture"
+        ? t("message.dictation.status.recordingInterrupted")
+        : t("message.dictation.status.transcriptionFailed", { reason: status.reason });
     case "empty":
       return t(EMPTY_REASON_MESSAGE_KEYS[status.reason]);
   }
@@ -59,11 +61,4 @@ function resolveUploadingMessage(t: TFunction, transportState: TransportState): 
     default:
       return null;
   }
-}
-
-function resolveFailedMessage(t: TFunction, transportState: TransportState): string {
-  if (transportState.kind === "failed" || transportState.kind === "paused_after_retries") {
-    return t("message.dictation.status.failedWithReason", { reason: transportState.reason });
-  }
-  return t("message.dictation.status.failed");
 }

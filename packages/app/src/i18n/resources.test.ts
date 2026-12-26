@@ -781,7 +781,7 @@ describe("translation resources", () => {
     expect(en.message.dictation.insert).toBe("Insert transcription");
     expect(en.message.dictation.insertAndSend).toBe("Insert transcription and send");
     expect(en.message.dictation.discard).toBe("Discard recording");
-    expect(en.message.dictation.status.failedWithReason).toBe(
+    expect(en.message.dictation.status.transcriptionFailed).toBe(
       "Transcription failed · Audio saved · {{reason}}",
     );
     expect(en.message.question.submit).toBe("Submit");

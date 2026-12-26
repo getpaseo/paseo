@@ -504,8 +504,8 @@ export const ar: TranslationResources = {
         savedLocally: "الصوت محفوظ محليًا · {{reason}}",
         waitingForHost: "في انتظار المضيف · الصوت محفوظ",
         retryingTranscription: "إعادة محاولة النسخ ({{attempt}}/{{max}}) · الصوت محفوظ",
-        failed: "فشل النسخ · الصوت محفوظ",
-        failedWithReason: "فشل النسخ · الصوت محفوظ · {{reason}}",
+        recordingInterrupted: "انقطع التسجيل · الصوت محفوظ",
+        transcriptionFailed: "فشل النسخ · الصوت محفوظ · {{reason}}",
       },
       empty: {
         noAudio: "لم يُسجَّل أي صوت. هل يستخدم تطبيق آخر الميكروفون؟",

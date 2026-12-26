@@ -503,8 +503,8 @@ export const es: TranslationResources = {
         waitingForHost: "Esperando al host · Audio guardado",
         retryingTranscription:
           "Reintentando la transcripción ({{attempt}}/{{max}}) · Audio guardado",
-        failed: "Falló la transcripción · Audio guardado",
-        failedWithReason: "Falló la transcripción · Audio guardado · {{reason}}",
+        recordingInterrupted: "Grabación interrumpida · Audio guardado",
+        transcriptionFailed: "Falló la transcripción · Audio guardado · {{reason}}",
       },
       empty: {
         noAudio: "No se grabó audio. ¿Otra app está usando el micrófono?",

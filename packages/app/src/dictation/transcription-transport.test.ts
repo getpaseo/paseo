@@ -515,21 +515,27 @@ describe("DictationTranscriptionTransport", () => {
   });
 
   it.each([
-    ["non-retryable while recording", false, false, "paused_after_retries", []],
-    ["non-retryable after confirm", true, false, "failed", []],
+    ["non-retryable while recording", false, false, { kind: "paused_after_retries" }, []],
+    ["non-retryable after confirm", true, false, { kind: "failed", cause: "transcription" }, []],
     [
       "retryable while recording (ack -1, no loop)",
       false,
       true,
-      "paused_after_retries",
+      { kind: "paused_after_retries" },
       [1000, 2000, 4000],
     ],
-    ["retryable after confirm", true, true, "failed", [1000, 2000, 4000]],
-  ] as const)("handles %s", async (_label, sealed, retryable, expectedKind, expectedDelays) => {
+    [
+      "retryable after confirm",
+      true,
+      true,
+      { kind: "failed", cause: "transcription" },
+      [1000, 2000, 4000],
+    ],
+  ] as const)("handles %s", async (_label, sealed, retryable, expected, expectedDelays) => {
     const harness = createHarness();
     const { client, clock, recording, transport } = harness;
     const errorMessage = retryable ? "STT worker crashed" : "Local speech model missing";
-    const expectedState = { kind: expectedKind, reason: errorMessage, retryable };
+    const expectedState = { ...expected, reason: errorMessage, retryable };
 
     if (sealed) {
       client.finishHandler = () =>
@@ -558,7 +564,7 @@ describe("DictationTranscriptionTransport", () => {
       }
     }
 
-    await harness.waitForState((s) => s.kind === expectedKind);
+    await harness.waitForState((s) => s.kind === expected.kind);
     expect(clock.scheduledDelays).toEqual(expectedDelays);
     expect(transport.getState()).toEqual(expectedState);
     expect(recording.getChunkCount()).toBe(1);
@@ -938,17 +944,17 @@ describe("DictationTranscriptionTransport", () => {
     withAudio.startAndAttach([new Uint8Array([1, 2]), new Uint8Array([3, 4])]);
     await withAudio.waitForState((s) => s.kind === "streaming");
 
-    const outcomeWithAudio = failDictationCapture(
+    failDictationCapture(
       withAudio.recording,
       withAudio.transport,
       "Dictation was interrupted by another audio source.",
     );
 
-    expect(outcomeWithAudio).toBe("failed");
     expect(withAudio.recording.getPhase()).toBe("stopped");
     expect(withAudio.client.cancels).toEqual(["d1"]);
     expect(withAudio.transport.getState()).toEqual({
       kind: "failed",
+      cause: "capture",
       reason: "Dictation was interrupted by another audio source.",
       retryable: true,
     });
@@ -972,12 +978,11 @@ describe("DictationTranscriptionTransport", () => {
     const withoutAudio = createHarness();
     withoutAudio.startAndAttach([]);
     await withoutAudio.waitForState((s) => s.kind === "streaming");
-    const outcomeWithoutAudio = failDictationCapture(
+    failDictationCapture(
       withoutAudio.recording,
       withoutAudio.transport,
       "Dictation was interrupted by another audio source.",
     );
-    expect(outcomeWithoutAudio).toBe("discarded");
     expect(withoutAudio.recording.getPhase()).toBe("idle");
     expect(withoutAudio.client.cancels).toEqual(["d1"]);
     expect(withoutAudio.transport.getState()).toEqual({ kind: "idle" });

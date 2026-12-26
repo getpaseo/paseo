@@ -496,8 +496,8 @@ export const zhCN: TranslationResources = {
         savedLocally: "音频已保存在本地 · {{reason}}",
         waitingForHost: "正在等待主机 · 音频已保存",
         retryingTranscription: "正在重试转写 ({{attempt}}/{{max}}) · 音频已保存",
-        failed: "转写失败 · 音频已保存",
-        failedWithReason: "转写失败 · 音频已保存 · {{reason}}",
+        recordingInterrupted: "录音已中断 · 音频已保存",
+        transcriptionFailed: "转写失败 · 音频已保存 · {{reason}}",
       },
       empty: {
         noAudio: "未录到音频。是否有其他应用正在使用麦克风？",

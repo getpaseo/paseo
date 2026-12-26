@@ -497,8 +497,8 @@ export const ko: TranslationResources = {
         savedLocally: "오디오가 기기에 저장됨 · {{reason}}",
         waitingForHost: "호스트 대기 중 · 오디오 저장됨",
         retryingTranscription: "전사 다시 시도 중 ({{attempt}}/{{max}}) · 오디오 저장됨",
-        failed: "전사 실패 · 오디오 저장됨",
-        failedWithReason: "전사 실패 · 오디오 저장됨 · {{reason}}",
+        recordingInterrupted: "녹음 중단됨 · 오디오 저장됨",
+        transcriptionFailed: "전사 실패 · 오디오 저장됨 · {{reason}}",
       },
       empty: {
         noAudio: "녹음된 오디오가 없습니다. 다른 앱이 마이크를 사용 중인가요?",
