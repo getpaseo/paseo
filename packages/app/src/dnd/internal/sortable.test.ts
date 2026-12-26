@@ -683,4 +683,52 @@ describe("sortable-controller: async preview anchoring & scroll-shifted listRect
       { payload: incoming, insertionIndex: 0 },
     ]);
   });
+
+  it("defers displacement reset when onCommitReorder returns true until host commits, and resets immediately when rejected", () => {
+    const { session, ctrl, offsets, reorders } = setupController("vertical");
+    let deferCommit = true;
+    ctrl.syncProps({
+      axis: "vertical",
+      feedback: "displace",
+      keys: ["a", "b", "c"],
+      disabled: false,
+      onCommitReorder: (key, from, to) => {
+        reorders.push({ key, from, to });
+        return deferCommit;
+      },
+    });
+    const payload: DragPayload = { kind: "sortable-item", groupId: "L1", itemId: "a", index: 0 };
+    const dragId1 = session.activate({
+      sourceId: sortableSourceId("L1", "a"),
+      payload,
+      axis: "vertical",
+      pointer: { x: 50, y: 20 },
+    });
+    ctrl.beginDrag("a", 0);
+    ctrl.updateFromDropContext(mkCtx(payload, 50, 110, { x: 0, y: 0, width: 200, height: 120 }));
+    expect([offsets.b.value, offsets.c.value]).toEqual([-40, -40]);
+
+    // Committed drop with deferred host reconciliation holds sibling displacements until post-commit reset.
+    ctrl.handleDrop(mkCtx(payload, 50, 110, { x: 0, y: 0, width: 200, height: 120 }));
+    expect(reorders).toEqual([{ key: "a", from: 0, to: 2 }]);
+    expect([offsets.b.value, offsets.c.value]).toEqual([-40, -40]);
+    ctrl.resetDisplacements();
+    expect([offsets.a.value, offsets.b.value, offsets.c.value]).toEqual([0, 0, 0]);
+    session.cancel(dragId1);
+
+    // Rejected commit (returns false) resets displacements immediately so rows never stick displaced.
+    deferCommit = false;
+    const dragId2 = session.activate({
+      sourceId: sortableSourceId("L1", "a"),
+      payload,
+      axis: "vertical",
+      pointer: { x: 50, y: 20 },
+    });
+    ctrl.beginDrag("a", 0);
+    ctrl.updateFromDropContext(mkCtx(payload, 50, 70, { x: 0, y: 0, width: 200, height: 120 }));
+    expect(offsets.b.value).toBe(-40);
+    ctrl.handleDrop(mkCtx(payload, 50, 70, { x: 0, y: 0, width: 200, height: 120 }));
+    expect([offsets.a.value, offsets.b.value, offsets.c.value]).toEqual([0, 0, 0]);
+    session.cancel(dragId2);
+  });
 });

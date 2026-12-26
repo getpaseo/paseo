@@ -331,6 +331,10 @@ export function createNativeDragGroupController(
       }
       const { source, session, overlay } = entry;
       const driverOwnsOverlay = host.canDriveOverlayOnUI(overlay);
+      if (driverOwnsOverlay && overlay) {
+        overlay.x.value = panX;
+        overlay.y.value = panY;
+      }
       phase = { status: "activating", rowToken, sid };
       const dragId = session.activate({
         ...source,

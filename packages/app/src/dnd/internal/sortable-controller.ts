@@ -46,12 +46,17 @@ export interface SortableControllerConfig {
   keys: readonly string[];
   disabled: boolean;
   writeDisplacement: DisplacementWriter;
+  /**
+   * Commits a reorder. Return `true` when the host will reconcile row displacements atomically
+   * with the reordered commit (e.g. fresh epoch transform hosts on Fabric or post-commit
+   * `resetDisplacements()`), or `false`/`void` to reset displacements immediately.
+   */
   onCommitReorder: (
     movedKey: string,
     fromIndex: number,
     toIndex: number,
     dragStartKeys: readonly string[],
-  ) => void;
+  ) => boolean | void;
   onExternalDrop?: (payload: DragPayload, insertionIndex: number) => void;
 }
 
@@ -246,10 +251,12 @@ export function createSortableController(initial: SortableControllerConfig) {
     });
   };
 
-  const clearPointerDrag = () => {
+  const clearPointerDrag = (options?: { resetOffsets?: boolean }) => {
     activeDrag = null;
     externalHover = null;
-    resetDisplacements();
+    if (options?.resetOffsets !== false) {
+      resetDisplacements();
+    }
     setIndicatorState(null);
     setPreviewAnchor(null);
   };
@@ -361,9 +368,11 @@ export function createSortableController(initial: SortableControllerConfig) {
       }
     },
     onCommit: (movedKey, fromIndex, toIndex, liftKeys) => {
-      resetDisplacements();
       setIndicatorState(null);
-      onCommitReorder(movedKey, fromIndex, toIndex, liftKeys);
+      const deferred = onCommitReorder(movedKey, fromIndex, toIndex, liftKeys) === true;
+      if (!deferred) {
+        resetDisplacements();
+      }
     },
   });
 
@@ -604,10 +613,15 @@ export function createSortableController(initial: SortableControllerConfig) {
         const resolved = rect ? resolvePointerDestination(drag, ctx.pointer, rect) : null;
         const finalTarget = resolved ? resolved.targetIndex : drag.targetIndex;
         const { key, fromIndex, dragStartKeys } = drag;
-        clearPointerDrag();
         if (finalTarget !== fromIndex) {
-          onCommitReorder(key, fromIndex, finalTarget, dragStartKeys);
+          clearPointerDrag({ resetOffsets: false });
+          const deferred = onCommitReorder(key, fromIndex, finalTarget, dragStartKeys) === true;
+          if (!deferred) {
+            resetDisplacements();
+          }
+          return;
         }
+        clearPointerDrag();
         return;
       }
 
@@ -627,6 +641,7 @@ export function createSortableController(initial: SortableControllerConfig) {
       clearPointerDrag();
     },
 
+    resetDisplacements,
     cancelActiveDrag,
 
     getLiveListRect: (): WindowRect | null => activeDrag?.liveListRect ?? null,

@@ -842,4 +842,51 @@ describe("Native pan worklet pipeline", () => {
     env.group.unregisterRow(horizontalRow);
     expect(env.currentOverlay()).toBeNull();
   });
+
+  it("seeds driver-owned overlay coordinates and OverlaySnapshot.startPointer before emitting overlaySubs on activation", () => {
+    const env = setupPanPipeline({ initialAxis: "vertical" });
+    const groupOverlay = { x: cell(0), y: cell(0) };
+    const session = createDragSession();
+    const observedAtMount: Array<{
+      x: number;
+      y: number;
+      startPointer: { x: number; y: number } | undefined;
+    }> = [];
+    session.subscribeOverlay(() => {
+      const snap = session.getOverlaySnapshot();
+      if (!snap) return;
+      observedAtMount.push({
+        x: groupOverlay.x.value,
+        y: groupOverlay.y.value,
+        startPointer: snap.startPointer,
+      });
+    });
+
+    const row = env.group.allocateRowToken();
+    env.group.upsertRow(row, {
+      session,
+      overlay: groupOverlay,
+      source: {
+        id: "alpha",
+        payload: ITEM_1,
+        disabled: false,
+        handleOnly: true,
+        axis: "vertical",
+        renderPreview: () => "preview",
+      },
+    });
+
+    env.group.onRowTouch(row, "start", true, 32, 420);
+    env.touchesDown(1, 32, 420);
+    env.timers.advance(180);
+
+    expect(observedAtMount).toEqual([
+      {
+        x: 32,
+        y: 420,
+        startPointer: { x: 32, y: 420 },
+      },
+    ]);
+    env.finalize();
+  });
 });

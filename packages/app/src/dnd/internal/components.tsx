@@ -13,11 +13,11 @@ import {
   type ReactNode,
 } from "react";
 import {
-  StyleSheet as RNStyleSheet,
   View,
   type LayoutChangeEvent,
   type NativeScrollEvent,
   type NativeSyntheticEvent,
+  type ViewStyle,
 } from "react-native";
 import Animated, {
   useAnimatedStyle,
@@ -58,9 +58,6 @@ const DragRuntimeContext = createContext<DragRuntimeValue | null>(null);
 const ScrollScopeContext = createContext<readonly string[]>([]);
 export const DropDepthContext = createContext<number>(0);
 export const DragHandleKeyboardContext = createContext<DragHandleKeyboardBinding | null>(null);
-const previewStyle = RNStyleSheet.create({
-  root: { position: "absolute", top: 0, left: 0, pointerEvents: "none" },
-}).root;
 
 export function useDragRuntime(): DragRuntimeValue {
   const runtime = useContext(DragRuntimeContext);
@@ -77,14 +74,26 @@ const DragPreviewFrame = memo(function DragPreviewFrame({
   x: SharedValue<number>;
   y: SharedValue<number>;
 }): ReactElement {
+  const { x: startX, y: startY } = snapshot.startPointer;
+  // Position the layout origin at startPointer and animate only the delta from startPointer so
+  // frame 1 on Fabric paints at the lifted slot even before Reanimated's UI style attaches.
+  const baseStyle = useMemo<ViewStyle>(
+    () => ({
+      position: "absolute",
+      left: startX,
+      top: startY,
+      pointerEvents: "none",
+    }),
+    [startX, startY],
+  );
   const anim = useAnimatedStyle(
     () => ({
-      transform: [{ translateX: x.value }, { translateY: y.value }],
+      transform: [{ translateX: x.value - startX }, { translateY: y.value - startY }],
     }),
-    [x, y],
+    [startX, startY, x, y],
   );
   return (
-    <Animated.View style={[previewStyle, anim]} testID="dnd-overlay-preview">
+    <Animated.View style={[baseStyle, anim]} testID="dnd-overlay-preview">
       {snapshot.renderPreview()}
     </Animated.View>
   );
@@ -98,7 +107,7 @@ function DragOverlayHost({ session, overlayX, overlayY }: DragRuntimeValue): Rea
   );
   return snap ? (
     <DragOverlayPortal>
-      <DragPreviewFrame snapshot={snap} x={overlayX} y={overlayY} />
+      <DragPreviewFrame key={snap.dragId} snapshot={snap} x={overlayX} y={overlayY} />
     </DragOverlayPortal>
   ) : null;
 }
@@ -422,7 +431,8 @@ export function useDragScrollContainer(
   const isV = axis === "vertical";
   const report = useCallback(
     (patch: { offset?: number; contentSize?: number; viewportSize?: number }) => {
-      if (session && slotRef.current) session.reportContainerScroll(id, slotRef.current.token, patch);
+      if (session && slotRef.current)
+        session.reportContainerScroll(id, slotRef.current.token, patch);
     },
     [id, session, slotRef],
   );
