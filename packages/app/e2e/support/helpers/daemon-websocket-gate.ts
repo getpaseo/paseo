@@ -188,6 +188,24 @@ function stripCanonicalSubmittedPrompts(
   return JSON.stringify(envelope);
 }
 
+function stripServerInfoFeatures(
+  text: string | null,
+  features: readonly string[],
+  messageType: unknown,
+): string | null {
+  if (features.length === 0 || messageType !== "status" || text === null) return null;
+  const envelope = JSON.parse(text) as {
+    message?: { payload?: { status?: unknown; features?: Record<string, unknown> } };
+    payload?: { status?: unknown; features?: Record<string, unknown> };
+  };
+  const payload = envelope.message?.payload ?? envelope.payload;
+  if (payload?.status !== "server_info" || !payload.features) return null;
+  for (const feature of features) {
+    delete payload.features[feature];
+  }
+  return JSON.stringify(envelope);
+}
+
 function forceTimelineReset(text: string | null, enabled: boolean): string | null {
   if (!enabled || text === null) return null;
   const envelope = JSON.parse(text) as {
@@ -438,8 +456,12 @@ function createKeyedWaiters() {
 }
 
 /** Gates the shared E2E daemon, or the daemon on `port` for a spec that runs its own. */
-export async function installDaemonWebSocketGate(page: Page, options: { port?: number } = {}) {
+export async function installDaemonWebSocketGate(
+  page: Page,
+  options: { port?: number; stripServerFeatures?: readonly string[] } = {},
+) {
   const sockets = createDroppableSockets();
+  const strippedServerFeatures = options.stripServerFeatures ?? [];
   let reconnectWithFreshClient = false;
   let suppressAgentStream = false;
   let forceTimelineEpochReset = false;
@@ -827,6 +849,7 @@ export async function installDaemonWebSocketGate(page: Page, options: { port?: n
         serverMessage?.type,
       ),
     );
+    apply(stripServerInfoFeatures(current, strippedServerFeatures, serverMessage?.type));
     if (isTimelineResponse) {
       apply(failTimelineResponse(current, failingTimelineAgentId));
     }

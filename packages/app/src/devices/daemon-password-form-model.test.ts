@@ -1,6 +1,9 @@
 import { describe, expect, test } from "vitest";
+import { DaemonRpcError } from "@getpaseo/client";
+import { DaemonConnectionError } from "@getpaseo/client/internal/daemon-client";
 import {
   changeDaemonPassword,
+  classifyPasswordSubmitError,
   DAEMON_PASSWORD_MAX_BYTES,
   DAEMON_PASSWORD_MIN_CHARS,
   openDaemonPasswordForm,
@@ -284,5 +287,30 @@ describe("daemon password form model", () => {
 
   test("a local-only profile with no saved copy does not start one", async () => {
     expect(await savedByChange({ route: "ownerSocket", password: "new-password" })).toEqual([]);
+  });
+
+  test("classifyPasswordSubmitError distinguishes connection loss from host refusals", () => {
+    const messages = {
+      connectionLost: "Connection lost. Paseo could not confirm that the change was made.",
+      fallback: "Unable to save",
+    };
+
+    expect(
+      classifyPasswordSubmitError(new DaemonConnectionError("Transport closed (code 0)"), messages),
+    ).toEqual({ message: messages.connectionLost });
+
+    expect(
+      classifyPasswordSubmitError(
+        new DaemonRpcError({
+          requestId: "req_1",
+          code: "incorrect_password",
+          error: "Wrong password",
+        }),
+        messages,
+      ),
+    ).toEqual({ code: "incorrect_password", message: "Wrong password" });
+
+    expect(classifyPasswordSubmitError(new Error("Boom"), messages)).toEqual({ message: "Boom" });
+    expect(classifyPasswordSubmitError("raw", messages)).toEqual({ message: messages.fallback });
   });
 });

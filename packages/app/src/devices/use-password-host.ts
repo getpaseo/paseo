@@ -1,4 +1,5 @@
 import { useMemo } from "react";
+import { useRetainedValue } from "@/hooks/use-retained-value";
 import { useSessionStore } from "@/stores/session-store";
 import { useAccessStatus } from "./access/use-access-status";
 import type { PasswordHost } from "./host-password-effects";
@@ -12,7 +13,9 @@ export function usePasswordHost(
 ): PasswordHost {
   const serverInfo = useSessionStore((state) => state.sessions[serverId]?.serverInfo ?? null);
   const hasAccounts = serverInfo?.features?.daemonAccounts === true;
-  const { data: access } = useAccessStatus(serverId, enabled && hasAccounts);
+  const { data: liveAccess } = useAccessStatus(serverId, enabled && hasAccounts);
+  // Keep the last access answer while the host is away or re-reading after a reconnect.
+  const access = useRetainedValue(liveAccess, liveAccess !== undefined);
   const isLocalCredential = serverInfo?.localCredentialAuth === true;
   // COMPAT(independentHostPassword): added in v0.23.0, remove gate after 2027-06-25.
   const independentHostPassword = serverInfo?.features?.independentHostPassword === true;

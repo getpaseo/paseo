@@ -33,6 +33,7 @@ import {
 } from "@/screens/settings/terminal-profile-edit-modal";
 import { LocalDaemonSection } from "@/desktop/components/desktop-updates-section";
 import { ConnectedDevicesView } from "@/devices";
+import { formatHostConnectionError } from "@/devices/connected-devices-view";
 import { useActiveRefusalHost } from "@/hosts/host-refusal-sheet-state";
 import { useDaemonConfig } from "@/hooks/use-daemon-config";
 import { useIsLocalDaemon, useLocalDaemonServerId } from "@/hooks/use-is-local-daemon";
@@ -245,9 +246,7 @@ export function HostConnectionError({ serverId }: { serverId: string }) {
       </View>
     );
   }
-  const lastError = snapshot?.lastError ?? null;
-  const connectionError =
-    typeof lastError === "string" && lastError.trim().length > 0 ? lastError.trim() : null;
+  const connectionError = formatHostConnectionError(snapshot?.lastError);
   if (!connectionError) return null;
   return (
     <View style={styles.connectionError}>

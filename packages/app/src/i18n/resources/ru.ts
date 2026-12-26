@@ -2412,6 +2412,11 @@ export const ru: TranslationResources = {
         removed: "Пароль хоста удалён",
       },
     },
+    offline: {
+      reconnecting: "Повторное подключение к хосту...",
+      hostOffline: "Хост не в сети",
+      unavailable: "Подключитесь к этому хосту, чтобы управлять устройствами",
+    },
     connected: {
       title: "Устройства",
       thisDevice: "Это устройство",

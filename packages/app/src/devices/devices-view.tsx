@@ -6,7 +6,11 @@ import { useDevicesData } from "./connected-devices-view";
  * host shows its password and connected clients.
  */
 export function ConnectedDevicesView({ serverId }: { serverId: string }) {
+  // Everything retained while a host is away belongs to one host, never the next one opened.
+  return <HostDevicesContent key={serverId} serverId={serverId} />;
+}
+
+function HostDevicesContent({ serverId }: { serverId: string }) {
   const data = useDevicesData(serverId);
-  // An open sheet and what it last heard belong to one host.
-  return <AccountsDevicesView key={serverId} data={data} />;
+  return <AccountsDevicesView data={data} />;
 }

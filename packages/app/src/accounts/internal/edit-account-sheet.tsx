@@ -6,6 +6,7 @@ import { useMutation } from "@tanstack/react-query";
 import { getUploadMaxBytes } from "@/attachments/upload-limit";
 import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-modal-sheet";
 import { AccountAvatar } from "@/components/account-avatar";
+import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Field, FormTextInput } from "@/components/ui/form-field";
 import { useToast } from "@/contexts/toast-context";
@@ -52,7 +53,7 @@ function OpenEditAccountSheet({ onClose, serverId, account }: EditAccountSheetPr
   const mutation = useMutation({
     mutationFn: async () => {
       if (!client) {
-        form.setError({ scope: "name", message: t("workspace.terminal.hostDisconnected") });
+        form.setError({ scope: "submit", reason: "connectionLost" });
         return false;
       }
       return form.save(client);
@@ -81,31 +82,38 @@ function OpenEditAccountSheet({ onClose, serverId, account }: EditAccountSheetPr
     });
   }, [client, form, pickFiles]);
 
+  const submitError =
+    state.error?.scope === "submit" ? t("devices.access.changeConnectionLost") : null;
   const header = useMemo<SheetHeader>(() => ({ title: t("accounts.profile.title") }), [t]);
   const footer = useMemo(
     () => (
       <View style={styles.footer}>
-        <Button
-          variant="secondary"
-          style={styles.footerButton}
-          onPress={handleClose}
-          disabled={isSaving}
-        >
-          {t("common.actions.cancel")}
-        </Button>
-        <Button
-          variant="default"
-          style={styles.footerButton}
-          onPress={handleSubmit}
-          disabled={!state.canSubmit}
-          loading={isSaving}
-          testID="edit-profile-save"
-        >
-          {t("accounts.profile.save")}
-        </Button>
+        {submitError ? (
+          <Alert size="sm" variant="error" description={submitError} testID="edit-profile-error" />
+        ) : null}
+        <View style={styles.footerActions}>
+          <Button
+            variant="secondary"
+            style={styles.footerButton}
+            onPress={handleClose}
+            disabled={isSaving}
+          >
+            {t("common.actions.cancel")}
+          </Button>
+          <Button
+            variant="default"
+            style={styles.footerButton}
+            onPress={handleSubmit}
+            disabled={!state.canSubmit}
+            loading={isSaving}
+            testID="edit-profile-save"
+          >
+            {t("accounts.profile.save")}
+          </Button>
+        </View>
       </View>
     ),
-    [handleClose, handleSubmit, isSaving, state.canSubmit, t],
+    [handleClose, handleSubmit, isSaving, state.canSubmit, submitError, t],
   );
 
   return (
@@ -180,6 +188,9 @@ const styles = StyleSheet.create((theme) => ({
   },
   footer: {
     flex: 1,
+    gap: theme.spacing[3],
+  },
+  footerActions: {
     flexDirection: "row",
     justifyContent: "flex-end",
     gap: theme.spacing[2],

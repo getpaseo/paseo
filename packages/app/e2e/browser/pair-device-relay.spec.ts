@@ -65,10 +65,14 @@ import {
   expectAccessControl,
   expectConnection,
   expectAccessControlSheetSays,
+  expectDevicesNeverLoadedOffline,
+  expectDevicesPageOnline,
+  expectDevicesPageStayedMountedOffline,
   expectDisconnectedByAccessControl,
   expectDisconnectedConnection,
   expectDisconnectedByPassword,
   expectDisconnectedBySignOut,
+  expectEditProfileClosed,
   expectHostPassword,
   expectHostPasswordSheetClosed,
   expectSettingHostPassword,
@@ -98,6 +102,8 @@ import {
   expectWrongHostPassword,
   holdPasswordChange,
   interceptSignOut,
+  openAddDeviceForPerson,
+  openEditProfile,
   openEnableAccessControl,
   openHostPasswordSheet,
   openRemovePerson,
@@ -111,6 +117,7 @@ import {
   submitEnableAccessControl,
   submitHostPasswordChange,
   submitNewHostPassword,
+  submitProfileNameChange,
 } from "../support/helpers/access-control";
 import { installDaemonWebSocketGate } from "../support/helpers/daemon-websocket-gate";
 import { stripServerFeature } from "../support/helpers/server-features";
@@ -374,7 +381,7 @@ test("signs out a device, then removes its person, saying what each needs to com
 });
 
 test("a sheet stays open and says so when the connection to the host is lost", async ({ page }) => {
-  test.setTimeout(120_000);
+  test.setTimeout(180_000);
   const daemon = await startIsolatedHostDaemon("pair-device-browser-sheet-offline", {
     mutableRelay: { enabled: true },
   });
@@ -399,7 +406,7 @@ test("a sheet stays open and says so when the connection to the host is lost", a
       await expectSheetLostConnection(page, "sign-out-device");
       held.remove();
       gate.restore();
-      await expectPersonListed(page, "Alex");
+      await expectDevicesPageOnline(page);
       await confirmSignOut(page, "sign-out-device");
       await expectSignOutSheetClosed(page, "sign-out-device");
     });
@@ -412,10 +419,103 @@ test("a sheet stays open and says so when the connection to the host is lost", a
       await submitEnableAccessControl(page);
       await expectSheetLostConnection(page, "turn-on-access-control");
       gate.restore();
+      await expectDevicesPageOnline(page);
       await expectAccessControl(page, "off");
       await pressAgainInPlace(page);
       await expectAccessControl(page, "on");
       await expectNoAccessControlSheet(page);
+    });
+
+    await test.step("A change applied before reconnect auto-closes the sheet once the host returns", async () => {
+      await openTurnOffAccessControl(page);
+      await gate.drop();
+      await gate.waitForBlockedConnection();
+      await page.getByRole("button", { name: "Turn off", exact: true }).click();
+      await expectSheetLostConnection(page, "turn-off-access-control");
+      await changeAccessFromHostCli(daemon, "disable");
+      gate.restore();
+      await expectDevicesPageOnline(page);
+      await expectNoAccessControlSheet(page);
+      await expectAccessControl(page, "off");
+      await enableAccessControl(page);
+    });
+
+    await test.step("Changing the host password on a phone, cut off mid-save", async () => {
+      await setHostPasswordFromAnotherDevice(daemon, "initial-secret-1");
+      await expectHostPassword(page, "On");
+      await page.setViewportSize({ width: 390, height: 844 });
+      await openHostPasswordSheet(page);
+      const held = holdPasswordChange(gate);
+      await submitHostPasswordChange(page, {
+        current: "initial-secret-1",
+        next: "rotated-secret-2",
+      });
+      await held.waitForHeldRequest();
+      await gate.drop();
+      await expectSheetLostConnection(page, "daemon-password");
+      held.remove();
+      gate.restore();
+      await expectDevicesPageOnline(page);
+      await page.getByTestId("daemon-password-submit-button").click();
+      await expectHostPasswordSheetClosed(page);
+      await expectToast(page, "Password changed.");
+      await setHostPasswordFromAnotherDevice(daemon, null);
+      await expectHostPassword(page, "Off");
+    });
+
+    await test.step("Add device and Edit profile survive a connection drop on a phone", async () => {
+      await page.setViewportSize({ width: 390, height: 844 });
+      await openAddDeviceForPerson(page, "Alex");
+      await gate.drop();
+      await gate.waitForBlockedConnection();
+      await page.getByTestId("pair-or-invite-create").click();
+      await expectSheetLostConnection(page, "pair-or-invite");
+      gate.restore();
+      await expectDevicesPageOnline(page);
+      await submitInvite(page);
+      await expectPairingOffer(page, daemon);
+      await closePairOrInviteSheet(page);
+
+      await openEditProfile(page);
+      await gate.drop();
+      await gate.waitForBlockedConnection();
+      await submitProfileNameChange(page, "Mo Offline");
+      await expectSheetLostConnection(page, "edit-profile");
+      gate.restore();
+      await expectDevicesPageOnline(page);
+      await page.getByTestId("edit-profile-save").click();
+      await expectEditProfileClosed(page);
+      await expectToast(page, "Profile updated");
+    });
+
+    await test.step("A Devices page stays mounted while the host is away, and never leaks onto an offline host", async () => {
+      await page.setViewportSize({ width: 1280, height: 720 });
+      await gate.drop();
+      await gate.waitForBlockedConnection();
+      await expectDevicesPageStayedMountedOffline(page);
+      gate.restore();
+      await expectDevicesPageOnline(page);
+
+      // Add a second host, stop it, return to the loaded host's Devices page, then switch directly
+      // to the stopped host's Devices page to prove retained state never leaks across hosts.
+      const offlineDaemon = await startIsolatedHostDaemon("pair-device-browser-offline-host", {
+        mutableRelay: { enabled: true },
+      });
+      try {
+        const offlinePort = offlineDaemon.port;
+        const offlineServerId = offlineDaemon.serverId;
+        await addDirectHostFromSettings(page, { host: "127.0.0.1", port: offlinePort });
+        await offlineDaemon.close();
+        await selectSettingsHost(page, daemon.serverId);
+        await openSettingsHostSection(page, daemon.serverId, "devices");
+        await expectPersonListed(page, "Alex");
+        await selectSettingsHost(page, offlineServerId);
+        await expectDevicesNeverLoadedOffline(page);
+      } finally {
+        await offlineDaemon.close();
+      }
+      await selectSettingsHost(page, daemon.serverId);
+      await expectPersonListed(page, "Alex");
     });
 
     await test.step("Removing a person in a wide window while the host is away", async () => {
@@ -427,7 +527,7 @@ test("a sheet stays open and says so when the connection to the host is lost", a
       await confirmSignOut(page, "remove-person");
       await expectSheetLostConnection(page, "remove-person");
       gate.restore();
-      await expectPersonListed(page, "Alex");
+      await expectDevicesPageOnline(page);
       await pressAgainInPlace(page);
       await expectSignOutSheetClosed(page, "remove-person");
       await expectNoSharedAccess(page);
@@ -504,7 +604,10 @@ test("sets, changes and removes the password of a host without accounts", async 
     mutableRelay: { enabled: true },
   });
   try {
-    await stripServerFeature(page, { port: String(daemon.port), feature: "daemonAccounts" });
+    const gate = await installDaemonWebSocketGate(page, {
+      port: daemon.port,
+      stripServerFeatures: ["daemonAccounts"],
+    });
     await openDevicesPage(page, daemon);
     await test.step("Setting it from the sheet that pairs a device", async () => {
       await openRelayPairing(page);
@@ -518,12 +621,22 @@ test("sets, changes and removes the password of a host without accounts", async 
 
     await openHostPasswordSheet(page);
     await expectPasswordSheetSays(page, "Everyone using the current password is signed out.");
-    await submitHostPasswordChange(page, {
-      current: "correct-horse-battery",
-      next: "battery-staple",
+    await test.step("Dropping the connection mid-change keeps the sheet open with an error", async () => {
+      const held = holdPasswordChange(gate);
+      await submitHostPasswordChange(page, {
+        current: "correct-horse-battery",
+        next: "battery-staple",
+      });
+      await held.waitForHeldRequest();
+      await gate.drop();
+      await expectSheetLostConnection(page, "daemon-password");
+      held.remove();
+      gate.restore();
+      await expectDevicesPageOnline(page);
+      await page.getByTestId("daemon-password-submit-button").click();
+      await expectHostPasswordSheetClosed(page);
+      await expectToast(page, "Password changed.");
     });
-    await expectHostPasswordSheetClosed(page);
-    await expectToast(page, "Password changed.");
 
     await openHostPasswordSheet(page);
     await startRemovingHostPassword(page);

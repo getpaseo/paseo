@@ -14,10 +14,12 @@ const HINTS: Record<AccessControlSetting["effect"], string> = {
 /** A change is confirmed by a surface the caller owns, so this only asks to open it. */
 export function AccessControlSwitchRow({
   setting,
+  disabled = false,
   onRequestEnable,
   onRequestDisable,
 }: {
   setting: AccessControlSetting;
+  disabled?: boolean;
   onRequestEnable: () => void;
   onRequestDisable: () => void;
 }) {
@@ -35,14 +37,20 @@ export function AccessControlSwitchRow({
       hint={t(HINTS[setting.effect])}
       value={setting.on}
       onValueChange={handleToggle}
-      disabled={setting.effect === "held_on_by_password"}
+      disabled={disabled || setting.effect === "held_on_by_password"}
       testID="devices-access-control-row"
     />
   );
 }
 
 /** Requiring an invite over the relay is one-way, so this goes away for good once it is done. */
-export function RelayInvitesCallout({ onRequest }: { onRequest: () => void }) {
+export function RelayInvitesCallout({
+  disabled = false,
+  onRequest,
+}: {
+  disabled?: boolean;
+  onRequest: () => void;
+}) {
   const { t } = useTranslation();
   return (
     <Alert
@@ -51,7 +59,7 @@ export function RelayInvitesCallout({ onRequest }: { onRequest: () => void }) {
       description={t("devices.access.relayUpgradeLabel")}
       testID="devices-relay-callout"
     >
-      <Button size="sm" variant="outline" onPress={onRequest}>
+      <Button size="sm" variant="outline" disabled={disabled} onPress={onRequest}>
         {t("devices.access.relayUpgradeAction")}
       </Button>
     </Alert>

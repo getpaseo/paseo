@@ -142,12 +142,14 @@ export function YourAccountSection({
   account,
   nowMs,
   actions,
+  disabled = false,
   onEditProfile,
 }: {
   serverId: string;
   account: YourAccountView;
   nowMs: number;
   actions: AccountsSectionActions;
+  disabled?: boolean;
   onEditProfile: () => void;
 }) {
   const { t } = useTranslation();
@@ -159,10 +161,11 @@ export function YourAccountSection({
           account={account}
           nowMs={nowMs}
           actions={actions}
+          disabled={disabled}
           defaultExpanded
           onEditProfile={onEditProfile}
         />
-        {invitationRows(account.pendingInvitations, actions)}
+        {invitationRows(account.pendingInvitations, actions, disabled)}
       </SettingsCard>
     </SettingsSection>
   );
@@ -174,6 +177,7 @@ export function SharedAccessSection({
   invitations,
   nowMs,
   actions,
+  disabled = false,
   onAddDeviceForAccount,
 }: {
   serverId: string;
@@ -181,6 +185,7 @@ export function SharedAccessSection({
   invitations: readonly InvitationView[];
   nowMs: number;
   actions: AccountsSectionActions;
+  disabled?: boolean;
   /** Offers `Add device` on each shared account. Without it the button is not drawn. */
   onAddDeviceForAccount?: (account: InviteTargetAccount) => void;
 }) {
@@ -196,10 +201,11 @@ export function SharedAccessSection({
             account={account}
             nowMs={nowMs}
             actions={actions}
+            disabled={disabled}
             onAddDevice={onAddDeviceForAccount}
           />
         ))}
-        {invitationRows(invitations, actions)}
+        {invitationRows(invitations, actions, disabled)}
       </SettingsCard>
     </SettingsSection>
   );
@@ -240,6 +246,7 @@ function AccountRow({
   account,
   nowMs,
   actions,
+  disabled = false,
   defaultExpanded = false,
   onAddDevice,
   onEditProfile,
@@ -248,6 +255,7 @@ function AccountRow({
   account: AccountView;
   nowMs: number;
   actions: AccountsSectionActions;
+  disabled?: boolean;
   defaultExpanded?: boolean;
   onAddDevice?: (account: InviteTargetAccount) => void;
   /** Offers `Edit` on the row. Only your own account has a profile you can change. */
@@ -263,11 +271,17 @@ function AccountRow({
   const editButton = useMemo(
     () =>
       onEditProfile ? (
-        <Button variant="outline" size="sm" onPress={onEditProfile} testID="devices-edit-profile">
+        <Button
+          variant="outline"
+          size="sm"
+          disabled={disabled}
+          onPress={onEditProfile}
+          testID="devices-edit-profile"
+        >
           {t("accounts.profile.edit")}
         </Button>
       ) : undefined,
-    [onEditProfile, t],
+    [disabled, onEditProfile, t],
   );
   return (
     <SettingsCollapsibleRow
@@ -285,6 +299,7 @@ function AccountRow({
           key={device.credentialId}
           device={device}
           nowMs={nowMs}
+          disabled={disabled}
           onSignOut={actions.requestSignOut}
         />
       ))}
@@ -294,6 +309,7 @@ function AccountRow({
       {showAddDevice || showRemove ? (
         <AccountActionsRow
           account={account}
+          disabled={disabled}
           onAddDevice={showAddDevice ? onAddDevice : undefined}
           onRemove={showRemove ? actions.requestRemoval : undefined}
         />
@@ -305,10 +321,12 @@ function AccountRow({
 function DeviceRow({
   device,
   nowMs,
+  disabled,
   onSignOut,
 }: {
   device: DeviceView;
   nowMs: number;
+  disabled: boolean;
   onSignOut: AccountsSectionActions["requestSignOut"];
 }) {
   const { t } = useTranslation();
@@ -334,6 +352,7 @@ function DeviceRow({
         {device.signOut ? (
           <Button
             variant="outline"
+            disabled={disabled}
             onPress={handleSignOut}
             testID={`devices-sign-out-device-${device.credentialId}`}
           >
@@ -351,10 +370,12 @@ function DeviceRow({
  */
 function AccountActionsRow({
   account,
+  disabled,
   onAddDevice,
   onRemove,
 }: {
   account: AccountView;
+  disabled: boolean;
   onAddDevice?: (account: InviteTargetAccount) => void;
   onRemove?: AccountsSectionActions["requestRemoval"];
 }) {
@@ -370,6 +391,7 @@ function AccountActionsRow({
           <Button
             variant="outline"
             leftIcon={Plus}
+            disabled={disabled}
             onPress={handleAddDevice}
             testID={`devices-add-device-${account.id}`}
           >
@@ -382,6 +404,7 @@ function AccountActionsRow({
             numberOfLines={1}
             style={styles.nameButton}
             textStyle={styles.nameButtonText}
+            disabled={disabled}
             onPress={handleRemove}
             testID={`devices-remove-account-${account.id}`}
           >
@@ -394,11 +417,16 @@ function AccountActionsRow({
 }
 
 /** A list rather than a component, so the card around it divides each row from the next. */
-function invitationRows(invitations: readonly InvitationView[], actions: AccountsSectionActions) {
+function invitationRows(
+  invitations: readonly InvitationView[],
+  actions: AccountsSectionActions,
+  disabled: boolean,
+) {
   return invitations.map((invitation) => (
     <InvitationRow
       key={invitation.id}
       invitation={invitation}
+      disabled={disabled}
       onRevoke={actions.revokeInvitation}
     />
   ));
@@ -407,9 +435,11 @@ function invitationRows(invitations: readonly InvitationView[], actions: Account
 /** A pending invite offers Revoke only: the link is shown once, when it is created. */
 function InvitationRow({
   invitation,
+  disabled,
   onRevoke,
 }: {
   invitation: InvitationView;
+  disabled: boolean;
   onRevoke: AccountsSectionActions["revokeInvitation"];
 }) {
   const { t } = useTranslation();
@@ -430,6 +460,7 @@ function InvitationRow({
       {invitation.canRevoke ? (
         <Button
           variant="outline"
+          disabled={disabled}
           onPress={handleRevoke}
           testID={`devices-revoke-invitation-${invitation.id}`}
         >
