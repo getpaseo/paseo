@@ -1,4 +1,5 @@
 import { mcpServer } from "./mcp-server";
+import { paseoToolActions } from "./paseo-tool-actions";
 import { pluginGallery } from "./plugin-gallery";
 
 export const en = {
@@ -2909,6 +2910,7 @@ export const en = {
       one: "called Paseo {{count}} time",
       other: "called Paseo {{count}} times",
     },
+    paseoActions: paseoToolActions.en,
     and: "and",
   },
   renameModal: {
