@@ -55,7 +55,16 @@ export type BlockLine =
       firstLinePrefix: string;
       continuationPrefix: string;
     }
-  | { kind: "text"; quoteDepth: number; afterQuotes: number; containerIndent: number };
+  | {
+      kind: "text";
+      quoteDepth: number;
+      afterQuotes: number;
+      containerIndent: number;
+      /** Offset of the line's content, past any list markers the scanner peeled. */
+      contentStart: number;
+      /** True when a list marker opened an item on this line. */
+      opensItem: boolean;
+    };
 
 export function isWhitespaceChar(ch: string | undefined): boolean {
   return ch === " " || ch === "\t" || ch === "\n" || ch === "\r" || ch === "\f" || ch === "\v";
@@ -415,7 +424,14 @@ function classifyTextBlockLine(
       (state.inParagraph && !peeledList && /^(?:-+|=+)[ \t]*$/.test(trimmed)));
   state.inParagraph = !endsParagraph;
   state.prevQuoteDepth = quoteDepth;
-  return { kind: "text", quoteDepth, afterQuotes, containerIndent };
+  return {
+    kind: "text",
+    quoteDepth,
+    afterQuotes,
+    containerIndent,
+    contentStart: trimmedOffset,
+    opensItem: peeledList,
+  };
 }
 
 function buildFenceBlockLine(
@@ -499,7 +515,14 @@ export function classifyBlockLine(
     }
     if (isBlankRange(source, cursor, contentEnd)) {
       state.prevQuoteDepth = quoteDepth;
-      return { kind: "text", quoteDepth, afterQuotes: cursor, containerIndent };
+      return {
+        kind: "text",
+        quoteDepth,
+        afterQuotes: cursor,
+        containerIndent,
+        contentStart: cursor,
+        opensItem: true,
+      };
     }
   }
 

@@ -33,7 +33,7 @@ export interface MathBlockSpan {
 
 type FenceLine = Extract<BlockLine, { kind: "fence" }>;
 
-type FenceCloseResult =
+export type FenceCloseResult =
   | { closed: true; bodyEnd: number; closeLineEnd: number }
   | { closed: false; exitedAt: number };
 
@@ -147,7 +147,7 @@ function isAtLineStart(source: string, index: number): boolean {
   return index === 0 || source[index - 1] === "\n" || source[index - 1] === "\r";
 }
 
-function findClosingFence(
+export function findClosingFence(
   source: string,
   contentStart: number,
   quoteDepth: number,
