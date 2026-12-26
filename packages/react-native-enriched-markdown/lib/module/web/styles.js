@@ -210,9 +210,12 @@ function imageStyle(style) {
     };
   }
   if (image.maxHeight > 0) {
+    // Fit inside the max height without upscaling: a small standalone image keeps
+    // its own size while a larger screenshot scales down to the available width.
     return {
       ...base,
-      width: '100%',
+      alignSelf: 'flex-start',
+      width: 'auto',
       height: 'auto',
       maxHeight: image.maxHeight,
       objectFit
