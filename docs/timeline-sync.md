@@ -87,13 +87,32 @@ Large unbounded timeline responses can exceed relay frame limits, so catch-up us
 
 Page limits are projected-item targets. A tool call lifecycle is one projected item even if it spans many source sequence numbers, and assistant/reasoning chunks are merged before counting. The response carries `seqStart`, `seqEnd`, `sourceSeqRanges`, and `collapsed` so clients can advance sequence cursors without rendering delta rows.
 
+The app applies live events in history order. A row that directly follows the loaded end is applied
+at once, also while a read is on its way, so a chat that missed nothing keeps streaming. The first
+row that does not follow waits in the stream queue with everything that arrives after it. Turn and
+permission events have no sequence number, so they keep their place in that queue. Nothing waiting is
+shown or saved. A saved copy without a range has no known end, so every live row waits for its first
+page. So does a new chat: the app subscribes only after the daemon answers the create, so the prompt
+and often the start of the reply are never sent live.
+
+When a page lands, the queue continues from the end that page loaded: rows the page already brought
+are skipped and the rest are applied. If the queue still cannot continue, the app asks once for the
+rows after the loaded end. If the answer does not reach the waiting row either, that row is dropped.
+A failed read changes nothing in the queue. If rows are waiting, the app repeats the read once by
+itself, then shows the error with Retry. A successful read earns the chat another automatic repeat. A
+read that failed because the connection dropped is left to the reconnect, which reads again anyway. A
+read that is never answered fails after the client's 60-second request timeout.
+
+A chat keeps at most `MAX_WAITING_STREAM_EVENTS`. Past that it keeps the newest row, which is still
+ahead of the loaded end and so has the others read again.
+
 When live delivery detects a sequence gap, the app fetches `direction: "after"` its end cursor. If
 the daemon responds with `hasNewer: true`, the app immediately fetches the next page from
 `endCursor`. Gap recovery is complete only when `hasNewer: false`.
 
 A chat that was empty when it last caught up has no end cursor to compare a live row against. Such a
 row starts coverage only if it is the epoch's first row, seq 1. A later row means the chat missed the
-rows before it, such as a prompt sent while the app was offline, so the app drops it and recovers
+rows before it, such as a prompt sent while the app was offline, so that row waits and the app recovers
 after seq 0. Coverage started at that later row would make the resume page look already applied, and
 the chat and its replica cache would keep only the end of the reply. A recovery that waits behind a
 running catch-up starts after whatever that catch-up applied, because the app applies a forward page
@@ -101,8 +120,8 @@ row by row and an older cursor repeats rows.
 
 A live row whose epoch differs from the local cursor is a rewind or replacement this client never
 saw as an invalidation, not a stale row. The app recovers like a gap: it asks `after` its own
-cursor, and the daemon answers that stale epoch with a reset tail. Dropping the rows instead would
-leave the chat on pre-rewind history while the new epoch streams.
+cursor, and the daemon answers that stale epoch with a reset tail. Dropping the rows without asking
+would leave the chat on pre-rewind history while the new epoch streams.
 
 Initialization timeouts guard lack of catch-up progress, not the full multi-page sync. A successful page that queues the next `after` page refreshes the watchdog.
 
@@ -122,7 +141,19 @@ Source coverage still includes interleaved tool updates.
 Canonical IDs define runs. With missing IDs, human prompts, heartbeats and typed received
 agent messages each start a fallback turn. This deterministic fallback is shared by paging
 and presentation; it cannot recover historical batching or steering. An underfilled viewport
-loads older history until it fills or history is exhausted. Further history is user-driven.
+auto-loads older history until the viewport fills, history is exhausted, the leading folded
+turn is partial (cut across pages), or loaded history reaches the client auto-load budget
+(item count, recursive payload byte estimate using UTF-8 string lengths with a depth-12 cutoff,
+or consecutive remote auto-fill pages). When auto-loading stops on a cut turn, the viewport
+reveals and shows a Load earlier control above the first row. The control stays disabled while
+a painted cache is waiting for host sync so it cannot trigger a dead click. Further history is
+user-driven.
+
+In Collapse turns, every finished turn that has a reply and work folds behind a summary row
+whether or not its prompt is loaded, keyed by `turn:<turnId>` (or the reply ID when `turnId`
+is absent) so open/fold state survives older pages arriving. A leading promptless folded turn
+below unloaded history (`hasOlder`) shows plain tool counts alongside a separate Partial
+indicator.
 
 A failed catch-up or subscription reconcile retries on its own, doubling from 1s to a 30s ceiling.
 A fixed 1s retry turned a persistent daemon-side refusal — a Codex thread that already has an active
@@ -136,9 +167,8 @@ boolean, so the button reports in-flight and the callout returns to `error` when
 
 Reaching the history-start threshold loads one older page and preserves the visible content anchor.
 Cursor progress does not trigger another page. The user must leave and return to the threshold unless
-the anchored page still leaves the viewport at history start, as with short or compacted content; in
-that case pagination continues as one loading operation until the page fills the viewport or history
-is exhausted.
+the anchored page still leaves the viewport at history start and loaded history remains within the
+auto-load budget; otherwise pagination stops and leaves the Load earlier control available.
 
 ## Durable item anchors
 
@@ -212,10 +242,14 @@ catch-up: none can run or fail until the host returns, so the running footer sta
 "Reconnecting to host" and the check on reconnect resolves it. Releasing it offline would put a
 completed footer under messages known to be behind. Surfaces outside the timeline (the sidebar,
 tabs, the composer's stop and send controls) read the true status and never see this state. Live
-delivery needs no hold because `applyStreamEvent` commits queued rows before it applies turn
-liveness. Queued prompts are published as canonical `user_message` rows before `turn_started` and
-before the queue store removes them, and the client commits accepted prompt rows synchronously so
-the prompt enters the transcript and leaves the queue tray in one store write. When a foreground
+delivery to a current chat needs no hold: `applyStreamEvent` commits queued rows before it applies
+turn liveness. In a chat that is behind, rows can wait for a page while their turn's start and end
+apply at once. A turn that was open when the chat fell behind is held as above. A turn that started
+and ended while the chat was behind is not: until the page lands, the footer shows the last loaded
+turn as completed, and the new prompt and reply are missing. Queued prompts are published as
+canonical `user_message` rows before `turn_started` and before the queue store removes them, and the
+client commits accepted prompt rows synchronously so the prompt enters the transcript and leaves the
+queue tray in one store write. When a foreground
 turn ends with a replacement or ready queued follow-up already claimed, `turn_completed` (or
 `turn_canceled`) and agent snapshots carry `nextTurnPending: true` so turn liveness stays active
 through drain and turn start and settles to idle as soon as the claim releases.
@@ -231,14 +265,18 @@ Foregrounding probes a nominally connected session immediately. A healthy respon
 socket; a failed three-second probe starts reconnecting without waiting for the background heartbeat
 or retry backoff. This cannot keep a mobile socket alive after the operating system suspends it.
 
-- The same epoch and `window.maxSeq` is an exact display no-op. The app advances synchronization
-  bookkeeping without replacing timeline arrays, preserving an upward-scrolled viewport.
+- A page of the same epoch whose `window.maxSeq` is not past the local end cursor is an exact display
+  no-op, because live rows can pass a page on its way. The app advances synchronization bookkeeping
+  without replacing timeline arrays, preserving an upward-scrolled viewport. A rewind adds a row, so
+  within an epoch the daemon's end moves back only if it lost its last rows, to a power loss or a
+  restored database. A chat that already holds later rows then skips new ones until the sequence
+  passes its end or an `after` read answers with a reset.
 - When the page overlaps or is adjacent to the local end cursor, its rows are
   [upserted](#projected-pages-upsert-by-row). A row the app already holds at the same seq does not
   change.
 - A true middle gap or epoch change atomically replaces stale canonical history with the
-  latest tail. The replacement reconciles positioned live rows beyond its coverage and unresolved
-  local submissions; it never retains two discontiguous canonical ranges.
+  latest tail and keeps unresolved local submissions. It never retains two discontiguous canonical
+  ranges.
 
 The installed tail carries `hasOlder`, so history skipped by a replacement remains reachable through
 ordinary backward pagination. A backward page from another epoch is discarded. One that leaves a gap
@@ -343,14 +381,14 @@ The stored `hasOlder` says that history exists before the first stored item, so 
 persistence dropped one. It does not depend on the range. A painted chat keeps it across live rows,
 and fetches older history only once synchronized.
 
-If older items are left out, or the window contains a discontiguous retained range, has a live head,
-or includes presentation data the cache cannot encode losslessly, persistence drops the range and
-keeps a display-only tail. Never slice items while retaining the pre-slice range; that falsely
-certifies discarded source rows. A display-only row paints without granting synchronization
-authority, so the owner uses the ordinary bounded `tail` bootstrap.
+If older items are left out, or the window contains a discontiguous retained range or presentation
+data the cache cannot encode losslessly, persistence drops the range and keeps a display-only tail.
+Never slice items while retaining the pre-slice range; that falsely certifies discarded source rows.
+A display-only row paints without granting synchronization authority, so the owner uses the ordinary
+bounded `tail` bootstrap.
 
-Live rows received between cache paint and catch-up stay in the separate live head and reconcile with
-the authoritative range through the existing forward-page path. The cache does not persist sync
+Live rows that follow a painted copy extend its range and are saved with it. The chat stays
+unsynchronized until a page or a `current` answer confirms it. The cache does not persist sync
 generation or unreconciled local submissions.
 
 Every daemon-derived live item carries its timeline epoch and sequence position. Bootstrap
@@ -521,8 +559,7 @@ live overlay: cursorless items stay there during continuity replacement until ca
 arrive, while a destructive replacement retains only active submission transactions.
 
 Canonical replacement owns both timeline lanes. A matching local row keeps its presentation ID and
-payload while taking the canonical row's ordered position. If a live assistant head is the
-canonical assistant prefix, it stays in the head lane. No row may be returned in both lanes.
+payload while taking the canonical row's ordered position. No row may be returned in both lanes.
 
 ## Relevant code
 

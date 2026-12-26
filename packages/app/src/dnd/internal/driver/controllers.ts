@@ -10,7 +10,10 @@ export const WEB_TOUCH_HOLD_MS = 180;
 export const WEB_TOUCH_SLOP_PX = 6;
 export const NATIVE_HOLD_MS = 180;
 export const NATIVE_HOLD_SLOP_PX = 4;
+export const HORIZONTAL_CANCEL_SLOP_PX = 10;
+export const VERTICAL_SIMULTANEOUS_ACTIVATION_PX = 6;
 export type TimerHandle = ReturnType<typeof setTimeout> | number;
+export type NativePanMoveDecision = "wait" | "fail" | "activate";
 
 export interface DragSourceConfig extends Omit<
   ActivateDragInput,
@@ -31,6 +34,12 @@ export interface PointerDriverHostProps {
   overlayY: SharedValue<number>;
   children: ReactNode;
 }
+export interface PointerDragGroupProps {
+  axis: DragAxis;
+  disabled?: boolean;
+  simultaneousGestureRef?: RefObject<GestureType | undefined>;
+  children: ReactNode;
+}
 export interface WebPointerSample {
   pointerId: number;
   pointerType: string;
@@ -38,7 +47,7 @@ export interface WebPointerSample {
   clientX: number;
   clientY: number;
 }
-interface TimerHost {
+export interface TimerHost {
   setTimer?: (cb: () => void, ms: number) => TimerHandle;
   clearTimer?: (id: TimerHandle) => void;
 }
@@ -47,14 +56,55 @@ export interface WebPointerHost extends TimerHost {
   suspendSurfaces: () => () => void;
   bindTracking: (active: boolean) => void;
 }
+export interface SharedCell<T> {
+  value: T;
+}
+export interface OverlayPair {
+  x: SharedCell<number>;
+  y: SharedCell<number>;
+}
 export interface NativeDragHost extends TimerHost {
   triggerHaptic: () => void;
   setContentDragActive: (active: boolean) => void;
-  markArmedOnUI: (sessionId: number, startX: number, startY: number) => void;
+  canDriveOverlayOnUI: (overlay: OverlayPair | null) => boolean;
+  markArmedOnUI: (
+    sessionId: number,
+    startX: number,
+    startY: number,
+    axis: DragAxis,
+    driveOverlay: boolean,
+  ) => void;
   disarmOnUI: () => void;
 }
 
-function makeTimer(h: TimerHost) {
+export function exceedsNativeHoldSlop(dx: number, dy: number): boolean {
+  "worklet";
+  return Math.hypot(dx, dy) > NATIVE_HOLD_SLOP_PX;
+}
+
+export function decideNativePanMove(input: {
+  dx: number;
+  dy: number;
+  armed: boolean;
+  axis: DragAxis;
+  hasSimultaneous: boolean;
+}): NativePanMoveDecision {
+  "worklet";
+  const { dx, dy, armed, axis, hasSimultaneous } = input;
+  if (!armed) {
+    return exceedsNativeHoldSlop(dx, dy) ? "fail" : "wait";
+  }
+  if (hasSimultaneous && axis === "vertical") {
+    const absDx = Math.abs(dx);
+    const absDy = Math.abs(dy);
+    if (absDx > HORIZONTAL_CANCEL_SLOP_PX && absDx > absDy) return "fail";
+    if (absDy >= VERTICAL_SIMULTANEOUS_ACTIVATION_PX && absDy > absDx) return "activate";
+    return "wait";
+  }
+  return "activate";
+}
+
+export function makeTimer(h: TimerHost) {
   let id: TimerHandle | null = null;
   const clear = h.clearTimer ?? ((t: TimerHandle) => clearTimeout(t));
   const set = h.setTimer ?? ((cb: () => void, ms: number) => setTimeout(cb, ms));
@@ -162,120 +212,4 @@ export function createWebPointerController(
   };
 }
 
-export function createNativeDragController(
-  session: DragSession,
-  host: NativeDragHost,
-  initial: DragSourceConfig,
-) {
-  let cfg = initial;
-  let panId = 0;
-  let pendingId: number | null = null;
-  let activeId: number | null = null;
-  let activeDragId: number | null = null;
-  let scrollLocked = false;
-  let terminalId: number | null = null;
-  let handleOrigin: { x: number; y: number } | null = null;
-  const timer = makeTimer(host);
-
-  const stopHold = () => {
-    timer.stop();
-    pendingId = null;
-  };
-  const releaseActive = () => {
-    if (activeId === null) return;
-    activeId = null;
-    activeDragId = null;
-    host.disarmOnUI();
-    if (scrollLocked) {
-      scrollLocked = false;
-      host.setContentDragActive(false);
-    }
-  };
-  const startHold = (sid: number, x: number, y: number) => {
-    stopHold();
-    pendingId = sid;
-    timer.start(() => {
-      if (pendingId !== sid || terminalId === sid || cfg.disabled) return;
-      pendingId = null;
-      activeId = sid;
-      const id = session.activate({
-        ...cfg,
-        sourceId: cfg.id,
-        pointer: { x, y },
-        driverOwnsOverlay: true,
-        onRevoke: () => {
-          if (activeId === sid) releaseActive();
-        },
-      });
-      if (activeId === sid && session.getStatus() === "active") {
-        activeDragId = id;
-        scrollLocked = true;
-        host.triggerHaptic();
-        host.setContentDragActive(true);
-        host.markArmedOnUI(sid, x, y);
-      } else {
-        releaseActive();
-      }
-    }, NATIVE_HOLD_MS);
-  };
-  const finish = (sid: number, dropAt: { x: number; y: number } | null) => {
-    if (pendingId === sid) stopHold();
-    handleOrigin = null;
-    if (terminalId === sid) return;
-    terminalId = sid;
-    if (activeId !== sid) return;
-    const ownedDragId = activeDragId;
-    releaseActive();
-    if (ownedDragId === null) return;
-    if (dropAt) session.drop(ownedDragId, dropAt);
-    else session.cancel(ownedDragId);
-  };
-  const dispose = () => {
-    stopHold();
-    handleOrigin = null;
-    if (activeId !== null) finish(activeId, null);
-  };
-
-  return {
-    updateConfig: (next: DragSourceConfig) => {
-      cfg = next;
-      if (next.disabled && (pendingId !== null || activeId !== null)) dispose();
-    },
-    beginPanTouch: (sid: number, x: number, y: number) => {
-      if (activeId !== null) return;
-      stopHold();
-      panId = sid;
-      if (cfg.disabled) return;
-      if (!cfg.handleOnly) startHold(sid, x, y);
-      else if (handleOrigin) startHold(sid, handleOrigin.x, handleOrigin.y);
-    },
-    onHandleTouch: (kind: "start" | "move" | "end", x = 0, y = 0) => {
-      if (kind === "start") {
-        if (cfg.disabled || activeId !== null) return;
-        handleOrigin = { x, y };
-        if (panId > 0 && terminalId !== panId && pendingId !== panId) startHold(panId, x, y);
-      } else if (
-        kind === "end" ||
-        (handleOrigin && Math.hypot(x - handleOrigin.x, y - handleOrigin.y) > NATIVE_HOLD_SLOP_PX)
-      ) {
-        handleOrigin = null;
-        if (activeId === null) stopHold();
-      }
-    },
-    failPendingOnScroll: (sid: number) => {
-      if (pendingId === sid) {
-        stopHold();
-        handleOrigin = null;
-      }
-    },
-    move: (sid: number, x: number, y: number) => {
-      if (activeId === sid && activeDragId !== null) session.move(activeDragId, x, y);
-    },
-    end: (sid: number, ok: boolean, x: number, y: number) => finish(sid, ok ? { x, y } : null),
-    finalize: (sid: number) => finish(sid, null),
-    dispose,
-  };
-}
-
 export type WebPointerController = ReturnType<typeof createWebPointerController>;
-export type NativeDragController = ReturnType<typeof createNativeDragController>;

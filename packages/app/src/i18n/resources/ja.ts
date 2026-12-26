@@ -1982,6 +1982,7 @@ export const ja: TranslationResources = {
     chooseModelForCommands: "コマンドを表示するにはモデルを選択してください",
   },
   loadOlderHistory: {
+    action: "以前を読み込む",
     failed: "古い履歴を読み込めませんでした",
   },
   imageAttachmentPicker: {
@@ -2885,6 +2886,7 @@ export const ja: TranslationResources = {
   },
   turnSummary: {
     details: "ターンの詳細を表示",
+    partial: "一部のみ",
     sentBy: "{{name}} から送信",
     showMore: "もっと見る",
     showLess: "折りたたむ",
@@ -3248,6 +3250,13 @@ export const ja: TranslationResources = {
         keyPlaceholder: "sk-...",
         optionalKeyPlaceholder: "任意",
         savedKeyPlaceholder: "保存済み",
+        clearKey: "クリア",
+        keepKey: "保持",
+        keyWillBeCleared: "保存すると、保存済みのキーが消去されます。",
+        keyClearedForNewHost: "新しいサーバーに切り替わるため、保存済みのキーが消去されます。",
+        modelSearchPlaceholder: "モデル ID を検索または入力...",
+        voiceSearchPlaceholder: "音声 ID を検索または入力...",
+        customValuePrefix: "使用",
         missingKey: "API キーがありません",
         baseUrl: "ベース URL",
         baseUrlHint: "OpenAI 互換サーバー用です。OpenAI を使う場合は空欄のままにします。",

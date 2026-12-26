@@ -10,6 +10,10 @@ import {
   TOOLBAR_CONTROL_SIZES,
 } from "@/components/ui/control-geometry";
 import {
+  resolveToolbarStyle,
+  resolveWideTopRowClearance,
+} from "@/components/ui/toolbar-chrome-model";
+import {
   BAR_HEIGHT,
   COMPACT_CONTENT_WIDTH,
   compactHeaderInnerHeight,
@@ -275,7 +279,7 @@ function resolveCenterChrome(input: {
     compact: false,
     touchPrimaryPointer: input.intent.touchPrimaryPointer,
   });
-  const wideHeaderInnerHeight = BAR_HEIGHT[wideSizing];
+  const wideToolbarStyle = resolveToolbarStyle(wideSizing === "touch");
   const barUse = resolveBarUse(
     { viewport: input.viewport, canDockSidebars: input.canDockSidebars },
     "center",
@@ -287,7 +291,9 @@ function resolveCenterChrome(input: {
     barUse,
   });
 
-  let headerHeight = input.centerTopInset + wideHeaderInnerHeight;
+  let headerHeight = input.canDockSidebars
+    ? resolveWideTopRowClearance(input.centerTopInset, wideToolbarStyle)
+    : input.centerTopInset + BAR_HEIGHT[wideSizing];
   if (headerVariant === "compact" && !usesCompactTitlebarHeight) {
     headerHeight =
       input.centerTopInset +

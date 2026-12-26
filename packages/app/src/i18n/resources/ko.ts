@@ -1987,6 +1987,7 @@ export const ko: TranslationResources = {
     chooseModelForCommands: "명령을 보려면 모델을 선택하세요",
   },
   loadOlderHistory: {
+    action: "이전 내용 불러오기",
     failed: "이전 기록을 불러올 수 없습니다",
   },
   imageAttachmentPicker: {
@@ -2880,6 +2881,7 @@ export const ko: TranslationResources = {
   },
   turnSummary: {
     details: "턴 세부 정보 보기",
+    partial: "일부",
     sentBy: "{{name}}이(가) 보냄",
     showMore: "더 보기",
     showLess: "접기",
@@ -3288,6 +3290,13 @@ export const ko: TranslationResources = {
         keyPlaceholder: "sk-...",
         optionalKeyPlaceholder: "선택 사항",
         savedKeyPlaceholder: "저장됨",
+        clearKey: "지우기",
+        keepKey: "유지",
+        keyWillBeCleared: "저장하면 저장된 키가 삭제됩니다.",
+        keyClearedForNewHost: "새 서버로 변경되어 저장된 키가 삭제됩니다.",
+        modelSearchPlaceholder: "모델 ID 검색 또는 입력...",
+        voiceSearchPlaceholder: "음성 ID 검색 또는 입력...",
+        customValuePrefix: "사용",
         missingKey: "API 키 없음",
         baseUrl: "기본 URL",
         baseUrlHint: "OpenAI 호환 서버용입니다. OpenAI를 사용하려면 비워 두세요.",

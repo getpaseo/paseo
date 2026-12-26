@@ -1990,6 +1990,7 @@ export const en = {
     chooseModelForCommands: "Select a model to see commands",
   },
   loadOlderHistory: {
+    action: "Load earlier",
     failed: "Couldn't load older history",
   },
   imageAttachmentPicker: {
@@ -2880,6 +2881,7 @@ export const en = {
   },
   turnSummary: {
     details: "View turn details",
+    partial: "Partial",
     sentBy: "Sent by {{name}}",
     showMore: "Show more",
     showLess: "Show less",
@@ -3373,6 +3375,13 @@ export const en = {
         keyPlaceholder: "sk-...",
         optionalKeyPlaceholder: "Optional",
         savedKeyPlaceholder: "Saved",
+        clearKey: "Clear",
+        keepKey: "Keep",
+        keyWillBeCleared: "Saved key will be cleared when you save.",
+        keyClearedForNewHost: "Saved key will be cleared for the new server.",
+        modelSearchPlaceholder: "Search or enter model ID...",
+        voiceSearchPlaceholder: "Search or enter voice ID...",
+        customValuePrefix: "Use",
         missingKey: "API key missing",
         baseUrl: "Base URL",
         baseUrlHint: "For OpenAI-compatible servers. Leave empty to use OpenAI.",

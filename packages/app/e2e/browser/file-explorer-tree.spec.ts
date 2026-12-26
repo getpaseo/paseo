@@ -15,6 +15,7 @@ import {
   expectExplorerEntryHidden,
   expectExplorerEntryVisible,
   expectFileTabOpen,
+  expectWorkspaceFileDraggable,
   fileExplorerEntry,
   fileExplorerTree,
   openFileExplorer,
@@ -249,7 +250,7 @@ test.describe("file explorer filter", () => {
     await expect(filterMatches(page)).toHaveCount(1);
     await expect(filterMatch(page, "report.csv")).toContainText("data/nested");
     // Draggable onto the chat, like a tree row.
-    await expect(filterMatch(page, "report.csv").locator('[draggable="true"]')).toHaveCount(1);
+    await expectWorkspaceFileDraggable(page, filterMatch(page, "report.csv"), "report.csv");
 
     await filterMatch(page, "report.csv").click({ button: "right" });
     const menu = page.getByTestId(/file-filter-row-\d+-context-menu$/);

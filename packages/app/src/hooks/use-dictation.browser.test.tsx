@@ -5,15 +5,17 @@ import { afterEach, describe, expect, it } from "vitest";
 import { microphoneOwners } from "@/audio/microphone-owners";
 import type { OutputMute } from "@/audio/output-mute";
 import { useDictation, type UseDictationResult } from "@/hooks/use-dictation";
-import { useDictationAudioSource } from "@/hooks/use-dictation-audio-source";
-import type { DictationAudioSource } from "@/hooks/use-dictation-audio-source.types";
+import {
+  type DictationAudioSource,
+  useDictationAudioSource,
+} from "@/hooks/use-dictation-audio-source";
 import type { DictationClient } from "@/hooks/use-dictation.shared";
 import { i18n } from "@/i18n/i18next";
 import { createFakeDictationDaemon } from "@/test-utils/fake-dictation-daemon";
 import { installSyntheticMicrophone } from "@/test-utils/synthetic-microphone";
 
 const latestHandle: { current: UseDictationResult | null } = { current: null };
-const latestAudioSource: { current: DictationAudioSource | null; segments: string[] } = {
+const latestAudioSource: { current: DictationAudioSource | null; segments: Uint8Array[] } = {
   current: null,
   segments: [],
 };
@@ -335,9 +337,34 @@ describe("useDictation", () => {
     });
     expect(outputMute.calls).toEqual(["mute", "restore", "mute", "restore"]);
   });
+
+  it("bridges Uint8Array capture chunks to base64 on confirm", async () => {
+    const mic = installSyntheticMicrophone();
+    const sentPayloads: string[] = [];
+    const daemon = createFakeDictationDaemon({
+      finishDictationStream: async (dictationId) => ({ dictationId, text: "hello" }),
+    });
+    const originalSend = daemon.client.sendDictationStreamChunk;
+    daemon.client.sendDictationStreamChunk = (id, seq, audio, fmt) => {
+      sentPayloads.push(audio);
+      return originalSend(id, seq, audio, fmt);
+    };
+    render(
+      <I18nextProvider i18n={i18n}>
+        <DictationProbe targetKey="first" client={daemon.client} muteAudioWhileDictating={false} />
+      </I18nextProvider>,
+    );
+    await act(async () => {
+      await latestHandle.current!.startDictation();
+      mic.deliverPcmFrame();
+      await latestHandle.current!.confirmDictation();
+    });
+    expect(daemon.chunks).toEqual([{ dictationId: daemon.started[0], seq: 0 }]);
+    expect(atob(sentPayloads[0]).length).toBeGreaterThan(0);
+  });
 });
 
-function recordAudioSegment(segment: string) {
+function recordAudioSegment(segment: Uint8Array) {
   latestAudioSource.segments.push(segment);
 }
 
@@ -368,6 +395,8 @@ describe("useDictationAudioSource", () => {
       await normalStop;
     });
     expect(latestAudioSource.segments).toHaveLength(1);
+    expect(latestAudioSource.segments[0]).toBeInstanceOf(Uint8Array);
+    expect(latestAudioSource.segments[0].byteLength).toBeGreaterThan(0);
 
     // Discard during an in-flight non-discard stop invalidates the pending flush.
     latestAudioSource.segments.length = 0;

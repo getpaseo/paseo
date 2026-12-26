@@ -36,6 +36,13 @@ export function useVerticalBarUse(region: VerticalBarRegion = "center"): Vertica
   return resolveBarUse({ viewport: layout, canDockSidebars: !isCompact }, region);
 }
 
+/** Direction pointing inward from an active vertical bar into `contentArea`, or `null` without one. */
+export function useVerticalBarInwardDirection(): "left" | "right" | null {
+  const layout = useWindowLayout();
+  if (!layout || layout.verticalBarEdge === "none" || !layout.verticalBar) return null;
+  return layout.verticalBarEdge === "leading" ? "right" : "left";
+}
+
 const VerticalBarOverflowContext =
   createContext<readonly VerticalBarOverflowTrigger<ReactNode>[]>(EMPTY_OVERFLOW);
 

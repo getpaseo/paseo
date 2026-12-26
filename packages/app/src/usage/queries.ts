@@ -308,8 +308,9 @@ export function useUsageHostReports({ serverId, shouldPoll = false }: UsageHostR
   const query = useHostReportsQuery(serverId, {
     enabled: setting.enabled,
     // Respect `staleTimeMs` instead of the `"always"` default so hiding and
-    // reopening the sidebar does not trigger an extra fetch or reset `dataUpdatedAt`.
-    refetchOnMount: true,
+    // reopening the sidebar does not trigger an extra fetch or reset `dataUpdatedAt`, and do not
+    // refetch stale cached reports when an inactive offscreen drawer warms up on idle.
+    refetchOnMount: shouldPoll,
     // Re-read after every update of the reports, so the next poll is due five minutes after the
     // last one landed, however often the summary was hidden in between.
     refetchInterval: shouldPoll ? pollDelay : false,

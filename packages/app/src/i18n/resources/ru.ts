@@ -2005,6 +2005,7 @@ export const ru: TranslationResources = {
     chooseModelForCommands: "Выберите модель, чтобы увидеть команды",
   },
   loadOlderHistory: {
+    action: "Загрузить ранее",
     failed: "Не удалось загрузить старую историю.",
   },
   imageAttachmentPicker: {
@@ -2913,6 +2914,7 @@ export const ru: TranslationResources = {
   },
   turnSummary: {
     details: "Показать подробности хода",
+    partial: "Частично",
     sentBy: "Отправлено агентом {{name}}",
     showMore: "Показать больше",
     showLess: "Свернуть",
@@ -3316,6 +3318,13 @@ export const ru: TranslationResources = {
         keyPlaceholder: "sk-...",
         optionalKeyPlaceholder: "Необязательно",
         savedKeyPlaceholder: "Сохранён",
+        clearKey: "Очистить",
+        keepKey: "Оставить",
+        keyWillBeCleared: "Сохранённый ключ будет удалён при сохранении.",
+        keyClearedForNewHost: "Сохранённый ключ будет удалён для нового сервера.",
+        modelSearchPlaceholder: "Поиск или ввод ID модели...",
+        voiceSearchPlaceholder: "Поиск или ввод ID голоса...",
+        customValuePrefix: "Использовать",
         missingKey: "Нет API-ключа",
         baseUrl: "Базовый URL",
         baseUrlHint:

@@ -4,6 +4,7 @@ import { ScreenHeader } from "./screen-header";
 import { ScreenTitle } from "./screen-title";
 import { CompactHeader, WideHeaderBarGroups } from "./compact-header";
 import { SidebarMenuToggle } from "./sidebar-menu-toggle";
+import { useToolbarStyle } from "@/components/ui/toolbar-chrome";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import type { VerticalBarGroupSpec } from "@/window-layout";
 
@@ -25,6 +26,7 @@ export function MenuHeader({
   testID,
 }: MenuHeaderProps) {
   const isCompact = useIsCompactFormFactor();
+  const toolbarStyle = useToolbarStyle();
   const wideRight = useMemo(
     () =>
       rightContent || barGroups?.length ? (
@@ -48,12 +50,12 @@ export function MenuHeader({
     <ScreenHeader
       left={
         <>
-          <SidebarMenuToggle />
+          <SidebarMenuToggle pill />
           {title && <ScreenTitle>{title}</ScreenTitle>}
         </>
       }
       right={wideRight}
-      leftStyle={styles.left}
+      leftStyle={toolbarStyle === "pill" ? undefined : styles.left}
       borderless={borderless}
       testID={testID}
     />

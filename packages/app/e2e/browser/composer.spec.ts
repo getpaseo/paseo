@@ -1,6 +1,6 @@
 import type { Locator } from "@playwright/test";
 import { textDragBounds } from "../support/helpers/text-selection";
-import { expect, test, type Page } from "../support/fixtures";
+import { expect, isolatedHostTest, test, type Page } from "../support/fixtures";
 import {
   awaitAssistantMessage,
   expectAgentIdle,
@@ -91,7 +91,10 @@ import {
   openChatFind,
 } from "../support/helpers/chat-find";
 import { openFileExplorer } from "../support/helpers/file-explorer";
-import { createTempGithubRepo, hasGithubAuth } from "../support/helpers/github-fixtures";
+import {
+  createTempGithubRepo,
+  resolveGithubDaemonAuthEnv,
+} from "../support/helpers/github-fixtures";
 import { clickNewChat } from "../support/helpers/launcher";
 import {
   openAgentRoute,
@@ -1354,31 +1357,6 @@ test.describe("Composer attachments", () => {
     await expectComposerEditable(page);
   });
 
-  test("attaches an issue and a pull request from the repository picker", async ({ page }) => {
-    test.setTimeout(120_000);
-    if (!hasGithubAuth()) {
-      test.skip(true, "GitHub auth not available in this environment");
-    }
-    const ghRepo = await createTempGithubRepo({
-      category: "attachments",
-      issues: [{ title: "fix: attachment issue" }],
-      prs: [{ title: "feat: attachment pull request", state: "open" }],
-    });
-    const handle = await openGithubWorkspace(page, ghRepo.prs[0].localPath);
-    try {
-      await clickNewChat(page);
-      await expectComposerVisible(page);
-      await selectGithubOption(page, "", `issue:${ghRepo.issues[0].number}`);
-      await expectGithubAttachmentPill(page, ghRepo.issues[0]);
-      await selectGithubOption(page, "", `change_request:${ghRepo.prs[0].number}`);
-      await expectGithubAttachmentPill(page, ghRepo.prs[0]);
-      await expectGithubAttachmentPill(page, ghRepo.issues[0]);
-    } finally {
-      await handle.cleanup();
-      await ghRepo.cleanup();
-    }
-  });
-
   test("drops files in New Workspace and locks the composer while creating an agent", async ({
     page,
   }) => {
@@ -1459,6 +1437,38 @@ test.describe("Composer attachments", () => {
       await agent.cleanup();
     }
   });
+});
+
+const githubAuthEnv = resolveGithubDaemonAuthEnv();
+
+isolatedHostTest.describe("Composer GitHub attachments", () => {
+  isolatedHostTest.skip(!githubAuthEnv, "GitHub auth not available in this environment");
+  isolatedHostTest.use({ e2eIsolatedHostEnvironment: githubAuthEnv ?? {} });
+
+  isolatedHostTest(
+    "attaches an issue and a pull request from the repository picker",
+    async ({ page }) => {
+      isolatedHostTest.setTimeout(120_000);
+      const ghRepo = await createTempGithubRepo({
+        category: "attachments",
+        issues: [{ title: "fix: attachment issue" }],
+        prs: [{ title: "feat: attachment pull request", state: "open" }],
+      });
+      const handle = await openGithubWorkspace(page, ghRepo.prs[0].localPath);
+      try {
+        await clickNewChat(page);
+        await expectComposerVisible(page);
+        await selectGithubOption(page, "", `issue:${ghRepo.issues[0].number}`);
+        await expectGithubAttachmentPill(page, ghRepo.issues[0]);
+        await selectGithubOption(page, "", `change_request:${ghRepo.prs[0].number}`);
+        await expectGithubAttachmentPill(page, ghRepo.prs[0]);
+        await expectGithubAttachmentPill(page, ghRepo.issues[0]);
+      } finally {
+        await handle.cleanup();
+        await ghRepo.cleanup();
+      }
+    },
+  );
 });
 
 test.describe("Composer autocomplete, mentions, and recall", () => {

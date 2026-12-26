@@ -2011,6 +2011,7 @@ export const es: TranslationResources = {
     chooseModelForCommands: "Selecciona un modelo para ver los comandos",
   },
   loadOlderHistory: {
+    action: "Cargar anteriores",
     failed: "No se pudo cargar el historial anterior",
   },
   imageAttachmentPicker: {
@@ -2916,6 +2917,7 @@ export const es: TranslationResources = {
   },
   turnSummary: {
     details: "Ver detalles del turno",
+    partial: "Parcial",
     sentBy: "Enviado por {{name}}",
     showMore: "Mostrar más",
     showLess: "Mostrar menos",
@@ -3279,6 +3281,13 @@ export const es: TranslationResources = {
         keyPlaceholder: "sk-...",
         optionalKeyPlaceholder: "Opcional",
         savedKeyPlaceholder: "Guardada",
+        clearKey: "Borrar",
+        keepKey: "Mantener",
+        keyWillBeCleared: "La clave guardada se borrará al guardar.",
+        keyClearedForNewHost: "La clave guardada se borrará para el nuevo servidor.",
+        modelSearchPlaceholder: "Buscar o escribir ID de modelo...",
+        voiceSearchPlaceholder: "Buscar o escribir ID de voz...",
+        customValuePrefix: "Usar",
         missingKey: "Falta la clave de API",
         baseUrl: "URL base",
         baseUrlHint: "Para servidores compatibles con OpenAI. Déjala vacía para usar OpenAI.",

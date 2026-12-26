@@ -1,27 +1,24 @@
 import { Children, createContext, useContext, useMemo, type ReactNode } from "react";
 import { View, type StyleProp, type ViewProps, type ViewStyle } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
-import { BAR_HEIGHT } from "@/constants/layout";
 import { useIsTouchPrimaryPointer } from "@/hooks/pointer-capabilities";
 import { FloatingCapsule, type FloatingCapsuleOrientation } from "./floating-action-button";
-import { FLOATING_CONTROL_SIZE, FLOATING_GAP } from "./floating-control";
+import { FLOATING_GAP } from "./floating-control";
 import { IconButtonChromeProvider, type IconButtonChromeScope } from "./icon-button-chrome";
 import { PillGroup } from "./pill-surface";
+import {
+  resolveToolbarStyle,
+  resolveWideTopRowClearance,
+  resolveWideTouchTopRowPadding,
+  type ToolbarStyle,
+} from "./toolbar-chrome-model";
 
-export type ToolbarStyle = "pill" | "bare-icon";
-
-/** Single style gate: strictly driven by primary pointer so desktop stays on bare icons at any width. */
-export function resolveToolbarStyle(touchPrimaryPointer: boolean): ToolbarStyle {
-  return touchPrimaryPointer ? "pill" : "bare-icon";
-}
-
-/** Wide top-row clearance: 36pt on pointer, or 12pt below 48pt pills centered on 44pt touch rows. */
-export function resolveWideTopRowClearance(topInset: number, style: ToolbarStyle): number {
-  if (style === "bare-icon") {
-    return topInset + BAR_HEIGHT.pointer;
-  }
-  return topInset + BAR_HEIGHT.touch / 2 + FLOATING_CONTROL_SIZE / 2 + FLOATING_GAP;
-}
+export {
+  resolveToolbarStyle,
+  resolveWideTopRowClearance,
+  resolveWideTouchTopRowPadding,
+  type ToolbarStyle,
+};
 
 const ToolbarStyleContext = createContext<ToolbarStyle | null>(null);
 

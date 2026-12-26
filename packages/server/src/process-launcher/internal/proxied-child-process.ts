@@ -5,6 +5,8 @@ import type { Readable, Writable } from "node:stream";
 import { DeferredReadable, DeferredWritable } from "./deferred-streams.js";
 import type { ProxiedStdioTuple, StdioFd } from "./protocol.js";
 
+export type ChildLifecyclePhase = "spawning" | "running" | "exited" | "closed";
+
 export interface ProxiedChildProcessOptions {
   readonly command: string;
   readonly args: readonly string[];
@@ -90,10 +92,8 @@ export class ProxiedChildProcess extends EventEmitter {
   private readonly pendingAttachFds = new Set<StdioFd>();
   private readonly stagedSockets = new Map<StdioFd, net.Socket>();
   private openOutputStreams = 0;
-  private hasEmittedSpawn = false;
-  private hasExited = false;
-  private hasClosed = false;
-  private hasFailed = false;
+  private lifecyclePhase: ChildLifecyclePhase = "spawning";
+  private knownExit = false;
   private pendingExit: {
     readonly code: number | null;
     readonly signal: NodeJS.Signals | null;
@@ -145,6 +145,9 @@ export class ProxiedChildProcess extends EventEmitter {
     if (options.timeout !== undefined && options.timeout > 0) {
       this.timeoutHandle = setTimeout(() => {
         this.timeoutHandle = null;
+        if (this.knownExit || this.lifecyclePhase === "closed") {
+          return;
+        }
         if (this.pid !== undefined && this.detached) {
           killProcessTarget(this.pid, true, this.killSignal);
           this.killed = true;
@@ -159,14 +162,16 @@ export class ProxiedChildProcess extends EventEmitter {
       const abortSignal = options.signal;
       const onAbort = (): void => {
         this.abortCleanup = null;
-        if (this.hasExited || this.hasClosed || this.hasFailed) {
+        if (this.lifecyclePhase === "exited" || this.lifecyclePhase === "closed") {
           return;
         }
-        if (this.pid !== undefined && this.detached) {
-          killProcessTarget(this.pid, true, this.killSignal);
-          this.killed = true;
-        } else {
-          this.kill(this.killSignal);
+        if (!this.knownExit) {
+          if (this.pid !== undefined && this.detached) {
+            killProcessTarget(this.pid, true, this.killSignal);
+            this.killed = true;
+          } else {
+            this.kill(this.killSignal);
+          }
         }
         this.emit("error", createAbortError(abortSignal.reason));
       };
@@ -179,16 +184,24 @@ export class ProxiedChildProcess extends EventEmitter {
     return this.refed;
   }
 
-  get isActive(): boolean {
-    return !this.hasClosed && !this.hasFailed;
+  get phase(): ChildLifecyclePhase {
+    return this.lifecyclePhase;
   }
 
-  get hasProcessExited(): boolean {
-    return this.hasExited;
+  get isActive(): boolean {
+    return this.lifecyclePhase !== "closed";
+  }
+
+  get hasKnownExit(): boolean {
+    return this.knownExit;
+  }
+
+  get missingAttachFds(): readonly StdioFd[] {
+    return Array.from(this.pendingAttachFds);
   }
 
   attachSocket(fd: StdioFd, socket: net.Socket): void {
-    if (this.hasFailed || this.hasClosed || !this.pendingAttachFds.has(fd)) {
+    if (this.lifecyclePhase !== "spawning" || !this.pendingAttachFds.has(fd)) {
       socket.destroy();
       return;
     }
@@ -201,7 +214,7 @@ export class ProxiedChildProcess extends EventEmitter {
     socket.on("error", this.onStagedSocketError);
     this.stagedSockets.set(fd, socket);
     this.pendingAttachFds.delete(fd);
-    this.maybeEmitSpawn();
+    this.maybeTransitionToRunning();
   }
 
   /**
@@ -209,7 +222,7 @@ export class ProxiedChildProcess extends EventEmitter {
    * attach fresh sockets without closing `stdin` or losing queued writes.
    */
   resetForRetry(): void {
-    if (this.hasEmittedSpawn || this.hasFailed || this.hasClosed) {
+    if (this.lifecyclePhase !== "spawning") {
       return;
     }
     this.destroyStagedSockets();
@@ -220,8 +233,13 @@ export class ProxiedChildProcess extends EventEmitter {
   }
 
   handleSpawned(pid: number): void {
-    if (this.hasFailed || this.hasClosed) {
-      killProcessTarget(pid, this.detached, "SIGKILL");
+    if (this.lifecyclePhase === "closed") {
+      if (!this.knownExit) {
+        killProcessTarget(pid, this.detached, "SIGKILL");
+      }
+      return;
+    }
+    if (this.lifecyclePhase !== "spawning") {
       return;
     }
 
@@ -229,17 +247,20 @@ export class ProxiedChildProcess extends EventEmitter {
     if (this.pendingKill !== null) {
       const pendingSignal = this.pendingKill;
       this.pendingKill = null;
-      killProcessTarget(pid, this.detached, pendingSignal);
+      if (!this.knownExit) {
+        killProcessTarget(pid, this.detached, pendingSignal);
+      }
     }
 
-    this.maybeEmitSpawn();
+    this.maybeTransitionToRunning();
   }
 
   handleExit(code: number | null, signal: NodeJS.Signals | null): void {
-    if (this.hasFailed || this.hasExited || this.hasClosed) {
+    if (this.lifecyclePhase === "exited" || this.lifecyclePhase === "closed" || this.knownExit) {
       return;
     }
-    if (!this.hasEmittedSpawn) {
+    this.knownExit = true;
+    if (this.lifecyclePhase === "spawning") {
       this.pendingExit = { code, signal };
       return;
     }
@@ -251,51 +272,26 @@ export class ProxiedChildProcess extends EventEmitter {
     closeCode?: number | null,
     closeSignal?: NodeJS.Signals | null,
   ): void {
-    if (this.hasFailed || this.hasClosed) {
-      return;
-    }
-
-    this.hasFailed = true;
-    this.hasClosed = true;
-    this.clearLifecycleGuards();
-    this.destroyStagedSockets();
-    this.stdin?.closeSilently();
-    this.stdout?.endSilently();
-    this.stderr?.endSilently();
-    this.onSettled();
-
     const resolvedCode = resolveFailureCloseCode(closeCode, error);
     const resolvedSignal = closeSignal ?? null;
-
-    this.emit("error", error);
-    this.emit("close", resolvedCode, resolvedSignal);
+    this.closeWithFailure(error, resolvedCode, resolvedSignal);
   }
 
-  failAfterHelperCrash(error: NodeJS.ErrnoException): void {
-    if (this.hasFailed || this.hasClosed) {
+  handleHelperLost(error: NodeJS.ErrnoException): void {
+    if (this.lifecyclePhase === "exited" || this.lifecyclePhase === "closed") {
       return;
     }
-
-    if (this.pid !== undefined) {
-      killProcessTarget(this.pid, this.detached, "SIGKILL");
-      this.killed = true;
+    if (this.lifecyclePhase === "spawning") {
+      this.failBeforeSpawn(error);
+      return;
     }
-
-    this.hasFailed = true;
-    this.hasClosed = true;
-    this.clearLifecycleGuards();
-    this.destroyStagedSockets();
-    this.stdin?.closeSilently();
-    this.stdout?.endSilently();
-    this.stderr?.endSilently();
-    this.onSettled();
-
-    this.emit("error", error);
-    this.emit("close", this.exitCode, this.signalCode ?? "SIGKILL");
+    const willBeKilled = this.killed || (this.pid !== undefined && !this.knownExit);
+    const closeSignal = willBeKilled ? (this.signalCode ?? "SIGKILL") : this.signalCode;
+    this.closeWithFailure(error, this.exitCode, closeSignal);
   }
 
   kill(signal: NodeJS.Signals | number = "SIGTERM"): boolean {
-    if (this.hasExited || this.hasFailed || this.hasClosed) {
+    if (this.lifecyclePhase === "exited" || this.lifecyclePhase === "closed" || this.knownExit) {
       return false;
     }
 
@@ -393,15 +389,15 @@ export class ProxiedChildProcess extends EventEmitter {
     }
   }
 
-  private maybeEmitSpawn(): void {
-    if (this.hasEmittedSpawn || this.hasFailed || this.hasClosed) {
+  private maybeTransitionToRunning(): void {
+    if (this.lifecyclePhase !== "spawning") {
       return;
     }
     if (this.pid === undefined || this.pendingAttachFds.size > 0) {
       return;
     }
 
-    this.hasEmittedSpawn = true;
+    this.lifecyclePhase = "running";
     this.attachStagedSockets();
     this.emit("spawn");
     this.stdout?.activate();
@@ -415,7 +411,7 @@ export class ProxiedChildProcess extends EventEmitter {
   }
 
   private deliverExit(code: number | null, signal: NodeJS.Signals | null): void {
-    this.hasExited = true;
+    this.lifecyclePhase = "exited";
     this.exitCode = code;
     this.signalCode = signal;
     this.clearLifecycleGuards();
@@ -428,13 +424,41 @@ export class ProxiedChildProcess extends EventEmitter {
   }
 
   private maybeEmitClose(): void {
-    if (this.hasClosed || !this.hasExited || this.openOutputStreams > 0) {
+    if (this.lifecyclePhase !== "exited" || this.openOutputStreams > 0) {
       return;
     }
-    this.hasClosed = true;
+    this.lifecyclePhase = "closed";
     this.clearLifecycleGuards();
     this.onSettled();
     this.emit("close", this.exitCode, this.signalCode);
+  }
+
+  private closeWithFailure(
+    error: NodeJS.ErrnoException,
+    closeCode: number | null,
+    closeSignal: NodeJS.Signals | null,
+  ): void {
+    if (this.lifecyclePhase === "closed") {
+      return;
+    }
+
+    if (this.pid !== undefined && !this.knownExit) {
+      killProcessTarget(this.pid, this.detached, "SIGKILL");
+      this.killed = true;
+    }
+
+    this.lifecyclePhase = "closed";
+    this.pendingExit = null;
+    this.pendingKill = null;
+    this.clearLifecycleGuards();
+    this.destroyStagedSockets();
+    this.stdin?.closeSilently();
+    this.stdout?.endSilently();
+    this.stderr?.endSilently();
+    this.onSettled();
+
+    this.emit("error", error);
+    this.emit("close", closeCode, closeSignal);
   }
 
   private clearLifecycleGuards(): void {

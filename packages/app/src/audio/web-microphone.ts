@@ -2,7 +2,7 @@ import { isElectronRuntime } from "@/desktop/host";
 import { AudioCaptureStartError } from "./audio-engine-types";
 import { resampleToPcm16 } from "./pcm";
 
-/** Browser microphone capture shared by voice mode, composer dictation and plugin recordings. */
+/** Browser microphone capture shared by voice mode and plugin recordings. */
 
 export const CAPTURE_SAMPLE_RATE = 16000;
 
@@ -74,7 +74,7 @@ export interface Pcm16Capture {
 
 /**
  * Feed `stream` through `context` and emit 16 kHz PCM16. Throws when the context cannot read
- * the stream (some stubbed test environments), so callers can fall back.
+ * the stream.
  */
 export function connectPcm16Capture(
   context: AudioContext,

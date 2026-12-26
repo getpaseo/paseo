@@ -1989,6 +1989,7 @@ export const ar: TranslationResources = {
     chooseModelForCommands: "اختر نموذجًا لعرض الأوامر",
   },
   loadOlderHistory: {
+    action: "تحميل الأقدم",
     failed: "تعذر تحميل السجل الأقدم",
   },
   imageAttachmentPicker: {
@@ -2882,6 +2883,7 @@ export const ar: TranslationResources = {
   },
   turnSummary: {
     details: "عرض تفاصيل الجولة",
+    partial: "جزئي",
     sentBy: "أرسلها {{name}}",
     showMore: "عرض المزيد",
     showLess: "عرض أقل",
@@ -3279,6 +3281,13 @@ export const ar: TranslationResources = {
         keyPlaceholder: "sk-...",
         optionalKeyPlaceholder: "اختياري",
         savedKeyPlaceholder: "محفوظ",
+        clearKey: "مسح",
+        keepKey: "الإبقاء",
+        keyWillBeCleared: "سيتم مسح المفتاح المحفوظ عند الحفظ.",
+        keyClearedForNewHost: "سيتم مسح المفتاح المحفوظ للخادم الجديد.",
+        modelSearchPlaceholder: "ابحث أو أدخل معرّف النموذج...",
+        voiceSearchPlaceholder: "ابحث أو أدخل معرّف الصوت...",
+        customValuePrefix: "استخدام",
         missingKey: "مفتاح API مفقود",
         baseUrl: "عنوان URL الأساسي",
         baseUrlHint: "للخوادم المتوافقة مع OpenAI. اتركه فارغًا لاستخدام OpenAI.",

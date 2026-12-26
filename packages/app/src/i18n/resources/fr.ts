@@ -2026,6 +2026,7 @@ export const fr: TranslationResources = {
     chooseModelForCommands: "Sélectionnez un modèle pour afficher les commandes",
   },
   loadOlderHistory: {
+    action: "Charger plus ancien",
     failed: "Impossible de charger l’historique plus ancien",
   },
   imageAttachmentPicker: {
@@ -2938,6 +2939,7 @@ export const fr: TranslationResources = {
   },
   turnSummary: {
     details: "Voir les détails du tour",
+    partial: "Partiel",
     sentBy: "Envoyé par {{name}}",
     showMore: "Afficher plus",
     showLess: "Afficher moins",
@@ -3346,6 +3348,13 @@ export const fr: TranslationResources = {
         keyPlaceholder: "sk-...",
         optionalKeyPlaceholder: "Facultatif",
         savedKeyPlaceholder: "Enregistrée",
+        clearKey: "Effacer",
+        keepKey: "Conserver",
+        keyWillBeCleared: "La clé enregistrée sera effacée lors de l'enregistrement.",
+        keyClearedForNewHost: "La clé enregistrée sera effacée pour le nouveau serveur.",
+        modelSearchPlaceholder: "Rechercher ou saisir un ID de modèle...",
+        voiceSearchPlaceholder: "Rechercher ou saisir un ID de voix...",
+        customValuePrefix: "Utiliser",
         missingKey: "Clé d'API manquante",
         baseUrl: "URL de base",
         baseUrlHint: "Pour les serveurs compatibles OpenAI. Laissez vide pour utiliser OpenAI.",

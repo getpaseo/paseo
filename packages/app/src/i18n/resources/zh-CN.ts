@@ -1957,6 +1957,7 @@ export const zhCN: TranslationResources = {
     chooseModelForCommands: "选择模型以查看命令",
   },
   loadOlderHistory: {
+    action: "加载更早内容",
     failed: "无法加载更早历史",
   },
   imageAttachmentPicker: {
@@ -2831,6 +2832,7 @@ export const zhCN: TranslationResources = {
   },
   turnSummary: {
     details: "查看轮次详情",
+    partial: "部分",
     sentBy: "由 {{name}} 发送",
     showMore: "展开",
     showLess: "收起",
@@ -3227,6 +3229,13 @@ export const zhCN: TranslationResources = {
         keyPlaceholder: "sk-...",
         optionalKeyPlaceholder: "可选",
         savedKeyPlaceholder: "已保存",
+        clearKey: "清除",
+        keepKey: "保留",
+        keyWillBeCleared: "保存后将清除已保存的密钥。",
+        keyClearedForNewHost: "切换至新服务器时将清除已保存的密钥。",
+        modelSearchPlaceholder: "搜索或输入模型 ID...",
+        voiceSearchPlaceholder: "搜索或输入音色 ID...",
+        customValuePrefix: "使用",
         missingKey: "缺少 API 密钥",
         baseUrl: "基础 URL",
         baseUrlHint: "用于兼容 OpenAI 的服务器。留空则使用 OpenAI。",
