@@ -1,6 +1,7 @@
 import { renderPromptAttachmentAsText } from "../prompt-attachments.js";
 import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
+import type { SubmissionKeys } from "../timeline/index.js";
 import type { UserMessageAuthor } from "@getpaseo/protocol/agent-types";
 import type {
   AgentPromptContentBlock,
@@ -352,6 +353,17 @@ export function projectedMessageIds(item: AgentTimelineItem): string[] {
   return [AGENT_MESSAGE_CALL, CHANGE_REQUEST_CALL]
     .filter((prefix) => item.callId.startsWith(prefix))
     .map((prefix) => item.callId.slice(prefix.length));
+}
+
+/** Everything `projectedMessageIds` can find these messages under. */
+export function submissionKeys(messageIds: readonly string[]): SubmissionKeys {
+  return {
+    messageIds,
+    toolCallIds: messageIds.flatMap((id) => [
+      `${AGENT_MESSAGE_CALL}${id}`,
+      `${CHANGE_REQUEST_CALL}${id}`,
+    ]),
+  };
 }
 
 /**

@@ -189,6 +189,31 @@ function sentTerminalFrames(
     );
 }
 
+function sentMessages(socket: MockSocket) {
+  return sentEnvelopes(socket).map((envelope) => envelope.message);
+}
+
+/** Handles `request` with a reply that fails the way one past V8's maximum string length does. */
+function answerUnserializably(
+  delivery: SessionDelivery,
+  socket: MockSocket,
+  request: { type: "fetch_agent_timeline_request"; agentId: string; requestId: string },
+): Promise<void> {
+  return delivery.request(socket, request, async () => {
+    delivery.reply({
+      type: "fetch_agent_timeline_response",
+      payload: {
+        requestId: request.requestId,
+        entries: {
+          toJSON() {
+            throw new RangeError("Invalid string length");
+          },
+        },
+      },
+    } as never);
+  });
+}
+
 const BinaryFrameSchema = z.object({
   kind: z.literal("terminal"),
   frame: z.object({
@@ -783,6 +808,50 @@ describe("relay external socket reconnect behavior", () => {
       [CLIENT_CAPS.reasoningMergeEnum]: true,
     });
 
+    await server.close();
+  });
+
+  test("answers a request with rpc_error when its response cannot be serialized", async () => {
+    const server = createServer();
+    const socket = new MockSocket();
+
+    await asInternals<WebSocketServerInternals>(server).attachSocket(socket, createDirectRequest());
+    socket.emit(
+      "message",
+      JSON.stringify(
+        createHelloMessage("client-unserializable", {
+          capabilities: { [CLIENT_CAPS.ownedSubscriptions]: true },
+        }),
+      ),
+    );
+    await vi.waitFor(() => expect(sessionMock.instances).toHaveLength(1));
+    const session = sessionMock.instances[0];
+    const request = {
+      type: "fetch_agent_timeline_request" as const,
+      agentId: "agent-1",
+      requestId: "req-oversized",
+    };
+    session.handleMessage.mockImplementation(() =>
+      answerUnserializably(session.delivery, socket, request),
+    );
+
+    socket.emit(
+      "message",
+      JSON.stringify({
+        type: "session",
+        message: request,
+      }),
+    );
+
+    const failure = {
+      type: "rpc_error",
+      payload: {
+        requestId: request.requestId,
+        error: "The daemon could not serialize the response: Invalid string length",
+        code: "response_serialization_failed",
+      },
+    };
+    await vi.waitFor(() => expect(sentMessages(socket)).toContainEqual(failure));
     await server.close();
   });
 

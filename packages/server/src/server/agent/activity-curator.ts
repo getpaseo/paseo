@@ -1,11 +1,15 @@
 import type { AgentTimelineItem, ToolCallTimelineItem } from "./agent-sdk-types.js";
 import type { AgentAttachment } from "@getpaseo/protocol/messages";
-import type { AgentTimelineRow } from "./agent-timeline-store-types.js";
+import { setImmediate } from "node:timers/promises";
 import { isLikelyExternalToolName } from "@getpaseo/protocol/tool-name-normalization";
 import { legacyAgentNotificationToolCall } from "@getpaseo/protocol/paseo-tool-presentation/index";
 import { isTimelineTurnTrigger } from "@getpaseo/protocol/timeline-turn";
 import { buildToolCallDisplayModel } from "@getpaseo/protocol/tool-call-display";
-import { projectTimelineRows, selectItemsByProjectedLimit } from "./timeline-projection.js";
+import {
+  projectTimelineRows,
+  selectItemsByProjectedLimit,
+  type ProjectedTimelineRow,
+} from "./timeline-projection.js";
 
 const DEFAULT_MAX_ITEMS = 0;
 const MAX_TOOL_INPUT_CHARS = 400;
@@ -261,55 +265,79 @@ interface ForkCursorBoundary {
   cursor: { epoch: string; seq: number };
 }
 
-function selectForkContextRows(input: {
-  rows: readonly AgentTimelineRow[];
-  cursorBoundary?: ForkCursorBoundary | null;
-  boundaryMessageId?: string | null;
-}): {
-  items: AgentTimelineItem[];
-  boundaryCursor: { epoch: string; seq: number } | null;
-  boundaryMessageId: string | null;
-} {
-  const projectedRows = projectTimelineRows({ rows: input.rows, mode: "projected" });
-  const boundaryCursor = input.cursorBoundary?.cursor ?? null;
-  const boundaryMessageId = input.boundaryMessageId?.trim() || null;
-  if (!boundaryCursor && !boundaryMessageId) {
-    return {
-      items: projectedRows.map((entry) => entry.item),
-      boundaryCursor: null,
-      boundaryMessageId: null,
-    };
-  }
+/** Walks a history's stored rows, newest batch first and each batch in display order. */
+export type ForkHistoryWalk = () => AsyncIterable<readonly ProjectedTimelineRow[]>;
 
-  if (
-    input.cursorBoundary &&
-    input.cursorBoundary.cursor.epoch !== input.cursorBoundary.timelineEpoch
-  ) {
-    throw new Error("Selected timeline position is no longer available.");
-  }
-  const boundaryIndex = boundaryCursor
-    ? projectedRows.findIndex((row) => row.seqEnd === boundaryCursor.seq)
-    : projectedRows.findLastIndex(
-        (row) => row.item.type === "assistant_message" && row.item.messageId === boundaryMessageId,
-      );
-  if (boundaryIndex < 0) {
-    throw new Error(
-      boundaryCursor
-        ? "Selected timeline position is no longer available."
-        : "Selected assistant message is no longer available.",
-    );
-  }
-  const boundarySeq = projectedRows[boundaryIndex].seqEnd;
+const POSITION_UNAVAILABLE = "Selected timeline position is no longer available.";
+const MESSAGE_UNAVAILABLE = "Selected assistant message is no longer available.";
+
+/** The row's part in a fork taken at `boundarySeq`; null when the fork leaves it out. */
+function atCheckpoint(row: ProjectedTimelineRow, boundarySeq: number): ProjectedTimelineRow | null {
+  if (row.seqEnd <= boundarySeq) return row;
   // Only tool calls and plugin cards fold later updates into an earlier row, and a fork doesn't
   // copy plugin cards. So the only row that spans the checkpoint and still reaches the fork is a
   // tool call.
-  const items = projectedRows.flatMap((row) => {
-    if (row.seqEnd <= boundarySeq) return [row.item];
-    if (row.seqStart > boundarySeq || row.item.type !== "tool_call") return [];
-    return [toolCallAtCheckpoint(row.item)];
-  });
+  if (row.seqStart > boundarySeq || row.item.type !== "tool_call") return null;
+  return { ...row, item: toolCallAtCheckpoint(row.item) };
+}
 
-  return { items, boundaryCursor, boundaryMessageId };
+async function findReplySeq(walk: ForkHistoryWalk, messageId: string): Promise<number> {
+  for await (const rows of walk()) {
+    const reply = rows.findLast(
+      (row) => row.item.type === "assistant_message" && row.item.messageId === messageId,
+    );
+    if (reply) return reply.seqEnd;
+    await setImmediate();
+  }
+  throw new Error(MESSAGE_UNAVAILABLE);
+}
+
+function curateForkEntries(rows: readonly ProjectedTimelineRow[]): ActivityEntry[] {
+  return curateProjectedActivityEntries(
+    rows.map((row) => row.item),
+    {
+      maxItems: 0,
+      labelAssistantMessages: true,
+      includeKinds: FORK_CONTEXT_KINDS,
+      includeExternalToolInput: false,
+    },
+  );
+}
+
+/**
+ * The newest part of the history up to the boundary, as far back as `budget` characters of context
+ * reach, and how many items the whole history holds up to that boundary.
+ */
+async function selectForkContext(input: {
+  walk: ForkHistoryWalk;
+  historySize: number;
+  budget: number;
+  boundaryCursor: { epoch: string; seq: number } | null;
+  boundaryMessageId: string | null;
+}): Promise<{ entries: ActivityEntry[]; itemCount: number }> {
+  const { boundaryCursor, boundaryMessageId } = input;
+  let boundarySeq = Number.MAX_SAFE_INTEGER;
+  if (boundaryCursor) boundarySeq = boundaryCursor.seq;
+  else if (boundaryMessageId) boundarySeq = await findReplySeq(input.walk, boundaryMessageId);
+
+  const batches: ActivityEntry[][] = [];
+  let length = -1;
+  let leftOut = 0;
+  let foundCursor = !boundaryCursor;
+  for await (const rows of input.walk()) {
+    foundCursor ||= rows.some((row) => row.seqEnd === boundarySeq);
+    const kept = rows.flatMap((row) => atCheckpoint(row, boundarySeq) ?? []);
+    leftOut += rows.length - kept.length;
+    if (length <= input.budget) {
+      const entries = curateForkEntries(kept);
+      length += entries.reduce((total, entry) => total + entry.text.length + 1, 0);
+      batches.unshift(entries);
+    }
+    if (foundCursor && length > input.budget) break;
+    await setImmediate();
+  }
+  if (!foundCursor) throw new Error(POSITION_UNAVAILABLE);
+  return { entries: batches.flat(), itemCount: input.historySize - leftOut };
 }
 
 /**
@@ -367,31 +395,37 @@ function fitForkContextEntries(entries: ActivityEntry[], budget: number): string
   return FORK_HISTORY_OMITTED + selected.toReversed().join("\n");
 }
 
-export function buildAgentForkContextAttachment(input: {
-  rows: readonly AgentTimelineRow[];
+export async function buildAgentForkContextAttachment(input: {
+  walk: ForkHistoryWalk;
+  /** Items in the history `walk` visits. */
+  historySize: number;
   cursorBoundary?: ForkCursorBoundary | null;
   boundaryMessageId?: string | null;
   agentTitle?: string | null;
   cwd?: string | null;
-}): {
+}): Promise<{
   attachment: TextAgentAttachment;
   itemCount: number;
   boundaryCursor: { epoch: string; seq: number } | null;
   boundaryMessageId: string | null;
-} {
-  const selected = selectForkContextRows({
-    rows: input.rows,
-    cursorBoundary: input.cursorBoundary,
-    boundaryMessageId: input.boundaryMessageId,
-  });
-  const entries = curateProjectedActivityEntries(selected.items, {
-    maxItems: 0,
-    labelAssistantMessages: true,
-    includeKinds: FORK_CONTEXT_KINDS,
-    includeExternalToolInput: false,
-  });
+}> {
+  const boundaryCursor = input.cursorBoundary?.cursor ?? null;
+  const boundaryMessageId = input.boundaryMessageId?.trim() || null;
+  if (
+    input.cursorBoundary &&
+    input.cursorBoundary.cursor.epoch !== input.cursorBoundary.timelineEpoch
+  ) {
+    throw new Error(POSITION_UNAVAILABLE);
+  }
   const metadata = { agentTitle: input.agentTitle, cwd: input.cwd };
   const budget = MAX_FORK_CONTEXT_CHARS - buildForkContextText({ body: "", ...metadata }).length;
+  const { entries, itemCount } = await selectForkContext({
+    walk: input.walk,
+    historySize: input.historySize,
+    budget,
+    boundaryCursor,
+    boundaryMessageId,
+  });
   const body =
     entries.length > 0 ? fitForkContextEntries(entries, budget) : "No chat history to display.";
   return {
@@ -406,8 +440,8 @@ export function buildAgentForkContextAttachment(input: {
         cwd: input.cwd,
       }),
     },
-    itemCount: selected.items.length,
-    boundaryCursor: selected.boundaryCursor,
-    boundaryMessageId: selected.boundaryMessageId,
+    itemCount,
+    boundaryCursor,
+    boundaryMessageId,
   };
 }

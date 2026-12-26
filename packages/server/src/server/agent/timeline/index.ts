@@ -2,9 +2,11 @@ import type { DaemonDatabase } from "../../database/index.js";
 import { AgentTimeline } from "./internal/agent-timeline.js";
 import { cancelRunningChildren, SqliteTimelineBackend } from "./internal/sqlite-backend.js";
 
+export type { SubmissionKeys } from "./internal/backend.js";
 export {
   AgentTimeline,
   TimelineClosedError,
+  TimelineHistoryChangedError,
   TimelineProviderSwitchPendingError,
   TimelineRewindBoundaryError,
   TimelineRewindPendingError,
@@ -27,6 +29,7 @@ export {
   type TimelineRewindIntent,
   type TimelineRewindVerdict,
   type TimelineScope,
+  type TimelineSearchResult,
   type TimelineSeed,
 } from "./internal/agent-timeline.js";
 export { timelineSchema } from "./internal/sqlite-backend.js";

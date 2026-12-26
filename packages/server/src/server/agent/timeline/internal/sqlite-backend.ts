@@ -36,6 +36,7 @@ import type {
   AgentTimelineBackend,
   ChildUpdatePlan,
   RetiredChildSelector,
+  SubmissionKeys,
   TimelineBackendAppendResult,
   TimelineBackendCommitProviderSwitchResult,
   TimelineBackendRetireResult,
@@ -574,6 +575,61 @@ export class SqliteTimelineBackend implements AgentTimelineBackend {
 
   readRows(scope: TimelineScope): ProjectedTimelineRow[] {
     return this.database.read((sql) => readActiveRows(sql, requireScope(sql, scope).id, {}));
+  }
+
+  rowsBefore(scope: TimelineScope, seqStart: number, limit: number): ProjectedTimelineRow[] {
+    return this.database.read((sql) => {
+      const { id } = requireScope(sql, scope);
+      return sql
+        .all<RowRecord>(
+          `SELECT seq_start, item_type, row FROM timeline_rows WHERE ${ACTIVE} ` +
+            "AND seq_start < ? ORDER BY seq_start DESC LIMIT ?",
+          id,
+          seqStart,
+          limit,
+        )
+        .toReversed()
+        .map((record) => withText(sql, id, parseRow(record)));
+    });
+  }
+
+  rowsAfter(scope: TimelineScope, seqStart: number, limit: number): ProjectedTimelineRow[] {
+    return this.database.read((sql) => {
+      const { id } = requireScope(sql, scope);
+      return sql
+        .all<RowRecord>(
+          `SELECT seq_start, item_type, row FROM timeline_rows WHERE ${ACTIVE} ` +
+            "AND seq_start > ? ORDER BY seq_start LIMIT ?",
+          id,
+          seqStart,
+          limit,
+        )
+        .map((record) => withText(sql, id, parseRow(record)));
+    });
+  }
+
+  findSubmitted(scope: TimelineScope, keys: SubmissionKeys): AgentTimelineItem[] {
+    return this.database.read((sql) => {
+      const { id } = requireScope(sql, scope);
+      const messageIds = JSON.stringify(keys.messageIds);
+      // Neither row type keeps streamed text beside it.
+      const matches = sql.all<RowRecord>(
+        FIND_SUBMITTED_ROWS_SQL,
+        id,
+        messageIds,
+        messageIds,
+        id,
+        JSON.stringify(keys.toolCallIds),
+      );
+      const lastPrompt = sql.get<RowRecord>(
+        `SELECT seq_start, item_type, row FROM timeline_rows WHERE ${ACTIVE} ` +
+          "AND item_type = 'user_message' ORDER BY seq_start DESC LIMIT 1",
+        id,
+      );
+      return [...matches, ...(lastPrompt ? [lastPrompt] : [])].map(
+        (record) => parseRow(record).item,
+      );
+    });
   }
 
   lastItem(scope: TimelineScope): AgentTimelineItem | null {
@@ -1171,6 +1227,16 @@ function findIdentityRow(sql: ReadSql, scopeId: number, identity: string): RowRe
     identity,
   );
 }
+
+const FIND_SUBMITTED_ROWS_SQL =
+  "SELECT seq_start, item_type, row FROM timeline_rows " +
+  "WHERE scope_id = ? AND retired_by IS NULL AND item_type = 'user_message' " +
+  "AND (client_message_id IN (SELECT value FROM json_each(?)) " +
+  "OR json_extract(row, '$.item.messageId') IN (SELECT value FROM json_each(?))) " +
+  "UNION ALL SELECT seq_start, item_type, row FROM timeline_rows " +
+  "WHERE scope_id = ? AND retired_by IS NULL AND item_type = 'tool_call' " +
+  "AND identity IN (SELECT value FROM json_each(?)) " +
+  "ORDER BY seq_start";
 
 export const FIND_SUBMITTED_PROMPT_RECORD_SQL =
   "SELECT seq_start, item_type, row FROM timeline_rows INDEXED BY timeline_rows_client_message " +

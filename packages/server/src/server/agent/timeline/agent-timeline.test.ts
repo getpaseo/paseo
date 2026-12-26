@@ -2111,3 +2111,106 @@ describe.each(TIMELINE_CONTRACT_BACKENDS)("turn metrics over a '$name' backend",
     ]);
   });
 });
+
+describe.each(TIMELINE_CONTRACT_BACKENDS)("bounded reads over a $name backend", ({ create }) => {
+  const scope = root("agent");
+
+  async function prompts(count: number): Promise<AgentTimeline> {
+    const timeline = new AgentTimeline(create());
+    await timeline.create(scope, {
+      entries: Array.from({ length: count }, (_, index) => ({
+        item: { type: "user_message", text: `p${index + 1}`, messageId: `u${index + 1}` },
+      })),
+    });
+    return timeline;
+  }
+
+  const seqs = (rows: readonly AgentTimelineRow[]) => rows.map((row) => row.seq);
+  const range = (from: number, to: number) =>
+    Array.from({ length: to - from + 1 }, (_, index) => from + index);
+
+  it("walks a head's rows newest batch first, without rows committed after it", async () => {
+    const timeline = await prompts(450);
+    const head = (await timeline.describe(scope))!;
+    await append(timeline, scope.agentId, { type: "user_message", text: "later" });
+
+    const batches: number[][] = [];
+    for await (const rows of timeline.walkBack(scope, head)) batches.push(seqs(rows));
+
+    expect(batches).toEqual([range(251, 450), range(51, 250), range(1, 50)]);
+  });
+
+  it("stops a walk when a rewind retires history under it", async () => {
+    const timeline = await prompts(250);
+    const walk = timeline.walkBack(scope, (await timeline.describe(scope))!);
+    await walk.next();
+    const intent = await timeline.beginRewind(scope, "u10");
+    await timeline.recordRewindCut(scope, intent.id, { kind: "at_target" });
+    await timeline.completeRewind(scope, intent.id);
+
+    await expect(walk.next()).rejects.toThrow("History changed");
+  });
+
+  it("counts the displayed rows across appends, a rewind, and an import", async () => {
+    const timeline = new AgentTimeline(create());
+    const imported = await timeline.importHistory(scope, [
+      { item: { type: "user_message", text: "a", messageId: "a" } },
+      { item: { type: "assistant_message", text: "A", messageId: "A" } },
+    ]);
+    expect(imported).toMatchObject({ head: { size: 2 } });
+    await append(timeline, scope.agentId, { type: "assistant_message", text: "+", messageId: "A" });
+    await append(timeline, scope.agentId, { type: "user_message", text: "b", messageId: "b" });
+    await append(timeline, scope.agentId, { type: "assistant_message", text: "B" });
+    const size = async () => (await timeline.describe(scope))!.size;
+    expect(await size()).toBe((await timeline.readRows(scope)).length);
+    expect(await size()).toBe(4);
+
+    const intent = await timeline.beginRewind(scope, "b");
+    await timeline.recordRewindCut(scope, intent.id, { kind: "at_target" });
+    await timeline.completeRewind(scope, intent.id);
+
+    expect(await size()).toBe((await timeline.readRows(scope)).length);
+    expect(await size()).toBe(2);
+  });
+
+  it("finds submitted messages by id, followed by the last prompt", async () => {
+    const timeline = new AgentTimeline(create());
+    await timeline.create(scope);
+    const call = (callId: string): AgentTimelineItem => ({
+      type: "tool_call",
+      callId,
+      name: "message",
+      status: "completed",
+      error: null,
+      detail: { type: "plain_text" },
+    });
+    const submitted: AgentTimelineItem[] = [
+      { type: "user_message", text: "by client id", messageId: "p1", clientMessageId: "c1" },
+      { type: "user_message", text: "by message id", messageId: "c2" },
+      call("delivery:c3"),
+    ];
+    const last: AgentTimelineItem = { type: "user_message", text: "last", messageId: "c5" };
+    for (const item of [...submitted, call("delivery:other"), last]) {
+      await append(timeline, scope.agentId, item);
+    }
+    await append(timeline, scope.agentId, { type: "assistant_message", text: "reply" });
+
+    const found = await timeline.findSubmitted(scope, {
+      messageIds: ["c1", "c2", "c3", "c4"],
+      toolCallIds: ["delivery:c3", "delivery:c4"],
+    });
+    expect(found).toEqual([...submitted, last]);
+
+    const intent = await timeline.beginRewind(scope, "c2");
+    await timeline.recordRewindCut(scope, intent.id, { kind: "at_target" });
+    await timeline.completeRewind(scope, intent.id);
+
+    // The only prompt left is also the last one, so it comes twice.
+    expect(
+      await timeline.findSubmitted(scope, {
+        messageIds: ["c1", "c2", "c3"],
+        toolCallIds: ["delivery:c3"],
+      }),
+    ).toEqual([submitted[0], submitted[0]]);
+  });
+});

@@ -20,6 +20,7 @@ import type { ProviderSubagentDescriptor } from "../../provider-subagents/store.
 import type {
   AgentTimelineBackend,
   ChildUpdatePlan,
+  SubmissionKeys,
   TimelineChild,
   TimelineEntry,
   TimelineHead,
@@ -32,6 +33,10 @@ import type {
 import { UnknownTimelineError } from "./backend.js";
 import { MemoryTimelineBackend } from "./memory-backend.js";
 import { planProviderHistory } from "./provider-history.js";
+import { searchTimeline, type TimelineSearchPage } from "./search.js";
+
+/** Rows one step of a walk holds at once. */
+const WALK_BATCH_ROWS = 200;
 
 export type {
   TimelineChild,
@@ -43,6 +48,12 @@ export type {
   TimelineSeed,
 } from "./backend.js";
 export type { TimelineRetirement } from "../../timeline-projection.js";
+
+export interface TimelineSearchResult extends TimelineSearchPage {
+  /** The history the locations belong to. */
+  epoch: string;
+  retirementCount: number;
+}
 
 export interface TimelinePrompts {
   head: TimelineHead;
@@ -90,6 +101,14 @@ export type TimelineRewindVerdict =
   | { kind: "unknown"; reason: string }
   /** No rewind with this id is open. */
   | { kind: "absent" };
+
+/** A rewind or replacement changed the history while it was being read. */
+export class TimelineHistoryChangedError extends Error {
+  constructor() {
+    super("History changed while it was being read");
+    this.name = "TimelineHistoryChangedError";
+  }
+}
 
 /** Another rewind is open on the history; it must settle first. */
 /** The timeline was closed for shutdown; it takes no more operations. */
@@ -483,6 +502,70 @@ export class AgentTimeline {
     return this.run(scope, () => this.backendFor(scope).readRows(scope));
   }
 
+  /**
+   * Walks the rows `head` describes, newest batch first and each batch in display order, holding
+   * one batch at a time. Rows committed after `head` are not visited. Throws
+   * `TimelineHistoryChangedError` once a rewind or replacement changes what `head` described.
+   * A long walk yields to the event loop only if its consumer does.
+   */
+  async *walkBack(
+    scope: TimelineScope,
+    head: TimelineHead,
+  ): AsyncGenerator<ProjectedTimelineRow[], void> {
+    let before = head.seq + 1;
+    while (true) {
+      const rows = await this.readAt(scope, head, (backend) =>
+        backend.rowsBefore(scope, before, WALK_BATCH_ROWS),
+      );
+      if (rows.length > 0) yield rows;
+      if (rows.length < WALK_BATCH_ROWS) return;
+      before = rows[0]!.seqStart;
+    }
+  }
+
+  /** `walkBack` in the other direction: the rows anchored after `seqStart`, oldest batch first. */
+  async *walkForward(
+    scope: TimelineScope,
+    head: TimelineHead,
+    seqStart = 0,
+  ): AsyncGenerator<ProjectedTimelineRow[], void> {
+    let after = seqStart;
+    while (true) {
+      const rows = await this.readAt(scope, head, (backend) =>
+        backend.rowsAfter(scope, after, WALK_BATCH_ROWS),
+      );
+      const described = rows.filter((row) => row.seqStart <= head.seq);
+      if (described.length > 0) yield described;
+      if (rows.length < WALK_BATCH_ROWS || described.length < rows.length) return;
+      after = rows.at(-1)!.seqStart;
+    }
+  }
+
+  /**
+   * Where `query` occurs in the user and assistant messages after `cursor`, a bounded page of
+   * locations at a time.
+   */
+  async search(
+    scope: TimelineScope,
+    input: { query: string; cursor?: number },
+  ): Promise<TimelineSearchResult> {
+    const head = await this.run(scope, () => this.requireHead(scope));
+    const page = await searchTimeline({
+      ...input,
+      batches: this.walkForward(scope, head, input.cursor),
+    });
+    await this.readAt(scope, head, () => undefined);
+    return { epoch: head.epoch, retirementCount: head.retirementCount, ...page };
+  }
+
+  /**
+   * The history's evidence that messages reached the agent: the user messages and tool calls
+   * `keys` names, followed by the last user message.
+   */
+  findSubmitted(scope: TimelineScope, keys: SubmissionKeys): Promise<AgentTimelineItem[]> {
+    return this.run(scope, () => this.backendFor(scope).findSubmitted(scope, keys));
+  }
+
   /** The active user prompt rows and the head they belong to, without replies or tool output. */
   readPrompts(scope: TimelineScope): Promise<TimelinePrompts> {
     return this.run(scope, async () => ({
@@ -779,6 +862,21 @@ export class AgentTimeline {
 
   private backendFor(scope: TimelineScope): AgentTimelineBackend {
     return this.memoryAgents.has(scope.agentId) ? this.memory : this.backend;
+  }
+
+  /** Runs `read` only while `head` still describes the history. */
+  private readAt<T>(
+    scope: TimelineScope,
+    head: TimelineHead,
+    read: (backend: AgentTimelineBackend) => T | Promise<T>,
+  ): Promise<T> {
+    return this.run(scope, async () => {
+      const current = await this.requireHead(scope);
+      if (current.epoch !== head.epoch || current.retirementCount !== head.retirementCount) {
+        throw new TimelineHistoryChangedError();
+      }
+      return read(this.backendFor(scope));
+    });
   }
 
   private async prompts(scope: TimelineScope): Promise<TimelinePrompt[]> {

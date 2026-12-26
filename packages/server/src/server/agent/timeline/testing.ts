@@ -16,6 +16,7 @@ import type {
   ChildUpdatePlan,
   MaybePromise,
   RetiredChildSelector,
+  SubmissionKeys,
   TimelineBackendAppendResult,
   TimelineBackendCommitProviderSwitchResult,
   TimelineBackendRetireResult,
@@ -201,6 +202,23 @@ export class DeferredTimelineBackend implements AgentTimelineBackend {
   readRows(scope: TimelineScope): Promise<ProjectedTimelineRow[]> {
     this.readRowsCalls += 1;
     return this.defer(() => this.inner.readRows(scope));
+  }
+  rowsBefore(
+    scope: TimelineScope,
+    seqStart: number,
+    limit: number,
+  ): Promise<ProjectedTimelineRow[]> {
+    return this.defer(() => this.inner.rowsBefore(scope, seqStart, limit));
+  }
+  rowsAfter(
+    scope: TimelineScope,
+    seqStart: number,
+    limit: number,
+  ): Promise<ProjectedTimelineRow[]> {
+    return this.defer(() => this.inner.rowsAfter(scope, seqStart, limit));
+  }
+  findSubmitted(scope: TimelineScope, keys: SubmissionKeys): Promise<AgentTimelineItem[]> {
+    return this.defer(() => this.inner.findSubmitted(scope, keys));
   }
   lastItem(scope: TimelineScope): Promise<AgentTimelineItem | null> {
     return this.defer(() => this.inner.lastItem(scope));

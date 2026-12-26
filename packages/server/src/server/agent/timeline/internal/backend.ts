@@ -110,6 +110,13 @@ export interface TimelinePrompt {
   submitted: boolean;
 }
 
+/** The ids a delivered message can appear under in a history. */
+export interface SubmissionKeys {
+  /** A user message's `clientMessageId` or `messageId`. */
+  messageIds: readonly string[];
+  toolCallIds: readonly string[];
+}
+
 /** A provider child of an agent: its listing, stored with the child's scope. */
 export interface TimelineChild {
   subagentId: string;
@@ -223,6 +230,23 @@ export interface AgentTimelineBackend {
     options: AgentTimelineFetchOptions,
   ): MaybePromise<AgentTimelineFetchResult>;
   readRows(scope: TimelineScope): MaybePromise<ProjectedTimelineRow[]>;
+  /** The newest `limit` active rows anchored before `seqStart`, in display order. */
+  rowsBefore(
+    scope: TimelineScope,
+    seqStart: number,
+    limit: number,
+  ): MaybePromise<ProjectedTimelineRow[]>;
+  /** The oldest `limit` active rows anchored after `seqStart`, in display order. */
+  rowsAfter(
+    scope: TimelineScope,
+    seqStart: number,
+    limit: number,
+  ): MaybePromise<ProjectedTimelineRow[]>;
+  /**
+   * The active user messages and tool calls `keys` names, in display order, followed by the last
+   * user message.
+   */
+  findSubmitted(scope: TimelineScope, keys: SubmissionKeys): MaybePromise<AgentTimelineItem[]>;
   lastItem(scope: TimelineScope): MaybePromise<AgentTimelineItem | null>;
   /** The trailing run of assistant messages joined, skipping later non-assistant rows. */
   lastAssistantMessage(scope: TimelineScope, turnId?: string): MaybePromise<string | null>;

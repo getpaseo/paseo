@@ -29,6 +29,7 @@ import type {
 } from "../agent-sdk-types.js";
 import { resolveAgentPrompt, type ResolvedAgentPrompt } from "../prompt-attachments.js";
 import {
+  submissionKeys,
   envelopeMessage,
   prepareAgentMessage,
   prepareAuthoredMessage,
@@ -40,6 +41,7 @@ import {
   type QueuedMessageReason,
 } from "./guidance.js";
 import { findSubmitted } from "./internal/submitted.js";
+import type { SubmissionKeys } from "../timeline/index.js";
 import {
   toQueuedSenderFromIdentity,
   toUserMessageAuthor,
@@ -278,8 +280,14 @@ interface Dependencies {
   recipientStatus?: (recipientId: string) => Promise<RecipientStartupStatus>;
   /** Called after startup recovery confirms durable removal of `clearedMessageIds` rows. */
   onClearedMessageIdsPurged?: (recipientId: string, ids: readonly string[]) => Promise<void> | void;
-  /** The recipient's history, to tell which interrupted dispatches already reached it. */
-  readHistory?: (recipientId: string) => Promise<readonly AgentTimelineItem[]>;
+  /**
+   * The part of the recipient's history that tells which interrupted dispatches already reached
+   * it: the items `keys` names and the last user message.
+   */
+  readHistory?: (
+    recipientId: string,
+    keys: SubmissionKeys,
+  ) => Promise<readonly AgentTimelineItem[]>;
   /** A message reached its recipient. Resolves before the message leaves the store. */
   onDelivered?: (
     message: Pick<EnqueueStoreInput, "recipientId" | "id" | "fingerprint">,
@@ -1606,7 +1614,8 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
   async function reconcile(recipientId: string, interrupted: Admitted[]): Promise<void> {
     let history: readonly AgentTimelineItem[] = [];
     try {
-      history = (await dependencies.readHistory?.(recipientId)) ?? [];
+      const keys = submissionKeys(idsOf(interrupted));
+      history = (await dependencies.readHistory?.(recipientId, keys)) ?? [];
     } catch (error) {
       // Without a history, send again: a repeat is recoverable and a lost message is not.
       report(error, recipientId, idsOf(interrupted));

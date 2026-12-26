@@ -143,6 +143,7 @@ import {
   AgentTimeline,
   type TimelineAppendResult,
   type TimelineCommit,
+  type SubmissionKeys,
   type TimelineHead,
   type TimelinePrompts,
   type TimelineEntry,
@@ -2795,6 +2796,30 @@ export class AgentManager {
   async getTimelineRows(id: string): Promise<AgentTimelineRow[]> {
     await this.requireHistory(id);
     return await this.timeline.readRows({ agentId: id });
+  }
+
+  /** The history's head, its displayed row count included, without reading a row. */
+  async describeTimeline(id: string): Promise<TimelineHead> {
+    await this.requireHistory(id);
+    const head = await this.timeline.describe({ agentId: id });
+    if (!head) throw new Error(`Unknown agent '${id}'`);
+    return head;
+  }
+
+  /** See `AgentTimeline.walkBack`. `head` comes from `describeTimeline`. */
+  walkTimelineBack(id: string, head: TimelineHead) {
+    return this.timeline.walkBack({ agentId: id }, head);
+  }
+
+  async searchTimeline(id: string, input: { query: string; cursor?: number }) {
+    await this.requireHistory(id);
+    return await this.timeline.search({ agentId: id }, input);
+  }
+
+  /** See `AgentTimeline.findSubmitted`. */
+  async findSubmittedItems(id: string, keys: SubmissionKeys): Promise<AgentTimelineItem[]> {
+    await this.requireHistory(id);
+    return await this.timeline.findSubmitted({ agentId: id }, keys);
   }
 
   /** The agent's active prompt rows and timeline head, without its replies or tool output. */

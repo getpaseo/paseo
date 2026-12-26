@@ -13,6 +13,7 @@ import type {
   TimelineBackendAppendResult,
   TimelineBackendCommitProviderSwitchResult,
   RetiredChildSelector,
+  SubmissionKeys,
   TimelineBackendRetireResult,
   TimelineChild,
   TimelineEntry,
@@ -281,6 +282,37 @@ export class MemoryTimelineBackend implements AgentTimelineBackend {
 
   readRows(scope: TimelineScope): ProjectedTimelineRow[] {
     return this.requireState(scope).projection.getRows().map(cloneRow);
+  }
+
+  rowsBefore(scope: TimelineScope, seqStart: number, limit: number): ProjectedTimelineRow[] {
+    return this.requireState(scope)
+      .projection.getRows()
+      .filter((row) => row.seqStart < seqStart)
+      .slice(-limit)
+      .map(cloneRow);
+  }
+
+  rowsAfter(scope: TimelineScope, seqStart: number, limit: number): ProjectedTimelineRow[] {
+    return this.requireState(scope)
+      .projection.getRows()
+      .filter((row) => row.seqStart > seqStart)
+      .slice(0, limit)
+      .map(cloneRow);
+  }
+
+  findSubmitted(scope: TimelineScope, keys: SubmissionKeys): AgentTimelineItem[] {
+    const rows = this.requireState(scope).projection.getRows();
+    const messageIds = new Set(keys.messageIds);
+    const toolCallIds = new Set(keys.toolCallIds);
+    const matches = rows.filter(({ item }) => {
+      if (item.type === "tool_call") return toolCallIds.has(item.callId);
+      if (item.type !== "user_message") return false;
+      return [item.clientMessageId, item.messageId].some(
+        (id) => id !== undefined && messageIds.has(id),
+      );
+    });
+    const lastPrompt = rows.findLast((row) => row.item.type === "user_message");
+    return [...matches, ...(lastPrompt ? [lastPrompt] : [])].map((row) => cloneRow(row).item);
   }
 
   lastItem(scope: TimelineScope): AgentTimelineItem | null {

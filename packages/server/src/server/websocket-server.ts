@@ -407,6 +407,25 @@ type WebSocketRuntimeDiagnosticPayload = WebSocketRuntimeDiagnosticSnapshot<
 >;
 type WebSocketRuntimeMetricsLogPayload = Omit<WebSocketRuntimeDiagnosticPayload, "collectedAt">;
 
+// A reply too big for one string would otherwise leave its request waiting until it times out.
+function serializationFailureReply(
+  message: WSOutboundMessage,
+  error: unknown,
+): WSOutboundMessage | null {
+  if (message.type !== "session" || !("payload" in message.message)) return null;
+  const payload = message.message.payload as { requestId?: unknown };
+  if (typeof payload.requestId !== "string") return null;
+  const reason = error instanceof Error ? error.message : String(error);
+  return wrapSessionMessage({
+    type: "rpc_error",
+    payload: {
+      requestId: payload.requestId,
+      error: `The daemon could not serialize the response: ${reason}`,
+      code: "response_serialization_failed",
+    },
+  });
+}
+
 function resolveTerminalAttentionReason(input: {
   attentionReason?: TerminalActivity["attentionReason"];
   previousState: "working" | "idle" | "attention" | null;
@@ -1197,7 +1216,7 @@ export class VoiceAssistantWebSocketServer {
       },
       onClearedMessageIdsPurged: (agentId, purgedIds) =>
         agentManager.removeArchivedQueueIds(agentId, purgedIds),
-      readHistory: async (agentId) => {
+      readHistory: async (agentId, keys) => {
         // Saved history is read without opening the provider, so it also reads when the
         // provider cannot be opened.
         await loadAgentHistory(agentId, {
@@ -1206,7 +1225,7 @@ export class VoiceAssistantWebSocketServer {
           logger: this.logger,
           purpose: "history",
         });
-        return agentManager.getTimeline(agentId);
+        return agentManager.findSubmittedItems(agentId, keys);
       },
       onDelivered: async ({ recipientId, id, fingerprint }) => {
         if (fingerprint)
@@ -2020,7 +2039,10 @@ export class VoiceAssistantWebSocketServer {
       payload = JSON.stringify(message);
     } catch (err) {
       this.logger.warn({ err }, "ws_serialize_failed");
-      return null;
+      const failure = serializationFailureReply(message, err);
+      if (!failure) return null;
+      // These sockets were cleared to receive the reply this stands in for.
+      payload = JSON.stringify(failure);
     }
 
     return { sockets: writableSockets, payload, bytes: outboundFrameByteLength(payload) };
