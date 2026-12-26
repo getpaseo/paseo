@@ -359,6 +359,17 @@ export const PersistedConfigSchema = z
           .strict()
           .optional(),
         usage: z.object({ enabled: z.boolean().optional() }).optional(),
+        notifications: z
+          .object({
+            forceHidePreviews: z
+              .boolean()
+              .optional()
+              .describe(
+                "Strip previews from mobile pushes before sending them to Expo, regardless of device preferences. Defaults to false.",
+              ),
+          })
+          .strict()
+          .optional(),
         // COMPAT(legacyToolsConfig): added in v0.18.2, remove after 2027-06-01.
         browserTools: z
           .object({

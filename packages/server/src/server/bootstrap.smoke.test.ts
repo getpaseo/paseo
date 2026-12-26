@@ -606,7 +606,7 @@ describe("paseo daemon bootstrap", () => {
     }
   });
 
-  test("reload applies live HTTP, MCP, Git, provider, relay, and app policies", async () => {
+  test("reload applies live HTTP, MCP, Git, notification, provider, relay, and app policies", async () => {
     const paseoHomeRoot = await mkdtemp(path.join(os.tmpdir(), "paseo-config-reload-runtime-"));
     const paseoHome = path.join(paseoHomeRoot, ".paseo");
     const agentCwd = await mkdtemp(path.join(os.tmpdir(), "paseo-config-reload-agent-"));
@@ -690,6 +690,7 @@ describe("paseo daemon bootstrap", () => {
           trustedProxies: true as const,
           mcp: { enabled: false, injectIntoAgents: false },
           git: { maxProcessesPerSecond: 5, maxProcessConcurrency: 1 },
+          notifications: { forceHidePreviews: true },
           relay: { ...initialPersisted.daemon.relay, enabled: true },
         },
         app: { baseUrl: "https://after.example.test" },
@@ -713,6 +714,7 @@ describe("paseo daemon bootstrap", () => {
           "daemon.git.maxProcessesPerSecond",
           "daemon.hostnames",
           "daemon.mcp.enabled",
+          "daemon.notifications.forceHidePreviews",
           "daemon.relay.enabled",
           "daemon.trustedProxies",
         ],
@@ -751,6 +753,10 @@ describe("paseo daemon bootstrap", () => {
           })
         ).status,
       ).toBe(404);
+      const patched = await client.patchDaemonConfig({
+        notifications: { forceHidePreviews: false },
+      });
+      expect(patched.config.notifications?.forceHidePreviews).toBe(true);
       expect(snapshotGitCommandRuntimeMetrics()).toMatchObject({
         concurrencyLimit: 1,
         maxProcessesPerSecond: 5,
