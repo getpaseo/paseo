@@ -266,6 +266,67 @@ describe("daemon-manager commands", () => {
       consoleWarn.mockRestore();
     }
   }, 15_000);
+
+  it("awaits outputMute.restoreAll() before stopping the daemon on install_app_update", async () => {
+    const events: string[] = [];
+    let markRestoreStarted!: () => void;
+    const restoreStarted = new Promise<void>((resolve) => {
+      markRestoreStarted = resolve;
+    });
+    let releaseRestore!: () => void;
+    const restoreDone = new Promise<void>((resolve) => {
+      releaseRestore = resolve;
+    });
+    mocks.downloadAndInstallUpdate.mockImplementation(
+      async (_input: unknown, onBeforeQuit?: () => Promise<void>) => {
+        await onBeforeQuit?.();
+        events.push("quit-and-install");
+        return { installed: true, version: "1.2.4", message: "Update downloaded." };
+      },
+    );
+
+    const handlers = createDaemonCommandHandlers({
+      outputMute: {
+        mute: async () => {},
+        restore: async () => {},
+        restoreAll: async () => {
+          events.push("restore-mute:start");
+          markRestoreStarted();
+          await restoreDone;
+          events.push("restore-mute:done");
+        },
+      },
+    });
+
+    const installPromise = handlers.install_app_update({});
+    await restoreStarted;
+    expect(events).toEqual(["restore-mute:start"]);
+
+    releaseRestore();
+    await installPromise;
+    expect(events).toEqual(["restore-mute:start", "restore-mute:done", "quit-and-install"]);
+  });
+
+  it("registers arg-less mute_output and restore_output commands keyed on senderWebContentsId", async () => {
+    const calls: string[] = [];
+    const handlers = createDaemonCommandHandlers({
+      outputMute: {
+        mute: async (windowId) => {
+          calls.push(`mute:${windowId}`);
+        },
+        restore: async (windowId) => {
+          calls.push(`restore:${windowId}`);
+        },
+        restoreAll: async () => {
+          calls.push("restoreAll");
+        },
+      },
+    });
+
+    await handlers.mute_output?.({ windowId: 999 }, { senderWebContentsId: 7 });
+    await handlers.restore_output?.({ windowId: 999 }, { senderWebContentsId: 7 });
+    expect(calls).toEqual(["mute:7", "restore:7"]);
+  });
 });
 
 describe("desktop stops and terminals", () => {

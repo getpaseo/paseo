@@ -289,4 +289,76 @@ describe("quit-lifecycle", () => {
     await waitForQuitLifecycle();
     expect(exits).toEqual([0]);
   });
+
+  it("awaits restoreOutputMute before stopping the daemon on before-quit", async () => {
+    const restoreStarted = deferred<void>();
+    const releaseRestore = deferred<void>();
+    const stopStarted = deferred<void>();
+    const exited = deferred<void>();
+    const events: string[] = [];
+
+    const quitLifecycle = createQuitLifecycle({
+      app: {
+        exit: () => {
+          events.push("exit");
+          exited.resolve();
+        },
+      },
+      closeTransportSessions: () => events.push("close-transports"),
+      restoreOutputMute: async () => {
+        events.push("restore-mute:start");
+        restoreStarted.resolve();
+        await releaseRestore.promise;
+        events.push("restore-mute:done");
+      },
+      stopDesktopManagedDaemonIfNeeded: async () => {
+        events.push("stop-daemon");
+        stopStarted.resolve();
+        return false;
+      },
+      installAppUpdateOnQuit: async () => false,
+      createUpdateDeadlineSignal: () => new AbortController().signal,
+      onStopError: () => events.push("stop-error"),
+      onUpdateError: () => events.push("update-error"),
+    });
+
+    quitLifecycle.handleBeforeQuit({ preventDefault: () => events.push("prevent-default") });
+    await restoreStarted.promise;
+    expect(events).toEqual(["close-transports", "prevent-default", "restore-mute:start"]);
+
+    releaseRestore.resolve();
+    await stopStarted.promise;
+    await exited.promise;
+    expect(events).toEqual([
+      "close-transports",
+      "prevent-default",
+      "restore-mute:start",
+      "restore-mute:done",
+      "stop-daemon",
+      "exit",
+    ]);
+  });
+
+  it("invokes restoreOutputMute on before-quit-for-update", async () => {
+    const restoreStarted = deferred<void>();
+    const events: string[] = [];
+
+    const quitLifecycle = createQuitLifecycle({
+      app: { exit: () => events.push("exit") },
+      closeTransportSessions: () => events.push("close-transports"),
+      restoreOutputMute: async () => {
+        events.push("restore-mute");
+        restoreStarted.resolve();
+      },
+      stopDesktopManagedDaemonIfNeeded: async () => false,
+      installAppUpdateOnQuit: async () => false,
+      createUpdateDeadlineSignal: () => new AbortController().signal,
+      onStopError: () => {},
+      onUpdateError: () => {},
+    });
+
+    quitLifecycle.handleBeforeQuitForUpdate();
+    await restoreStarted.promise;
+    expect(events).toEqual(["restore-mute"]);
+  });
 });
