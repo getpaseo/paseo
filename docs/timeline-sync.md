@@ -569,4 +569,7 @@ payload while taking the canonical row's ordered position. No row may be returne
 - App viewed-agent synchronization: `packages/app/src/timeline/viewed-timeline-sync.ts`
 - App stream/timeline reducer: `packages/app/src/timeline/session-stream-reducers.ts`
 - App projected row upsert: `packages/app/src/timeline/projected-rows.ts`
+- Arrival-order tests: `packages/app/src/timeline/arrival-orders/` replays chats in the orders live
+  events, subscribe answers and pages can reach the app, and checks the chat shown and saved. Change
+  what the daemon sends or when, and change its simulated daemon with it.
 - Session wiring: `packages/app/src/contexts/session-context.tsx`
