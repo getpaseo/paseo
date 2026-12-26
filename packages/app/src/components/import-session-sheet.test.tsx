@@ -547,7 +547,7 @@ describe("ImportSessionSheet", () => {
     screen.getByText("Make the rows readable and provider opaque");
   });
 
-  it("keeps cached rows visible and revalidates when reopened", async () => {
+  it("keeps cached rows visible when reopened and revalidates after invalidation", async () => {
     const fetchRecentProviderSessions = vi.fn(async () => ({
       requestId: "recent-provider-sessions",
       entries: [
@@ -596,6 +596,16 @@ describe("ImportSessionSheet", () => {
 
     rerender(<TestSheet visible={false} />);
     fetchRecentProviderSessions.mockClear();
+    rerender(<TestSheet visible />);
+
+    await screen.findByText("Cached importable session");
+    expect(fetchRecentProviderSessions).not.toHaveBeenCalled();
+
+    rerender(<TestSheet visible={false} />);
+    await queryClient.invalidateQueries({
+      queryKey: ["recent-provider-sessions", "server-1", "/repo/paseo"],
+      refetchType: "none",
+    });
     rerender(<TestSheet visible />);
 
     await screen.findByText("Cached importable session");

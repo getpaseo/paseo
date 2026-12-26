@@ -135,8 +135,8 @@ function buildSessionsQueriesConfig(args: {
         );
         return previous?.response ? { response: previous.response, requestError: null } : undefined;
       },
-      // Refetch when the sheet reopens (keeping cached rows visible while refreshing) and after errors.
-      staleTimeMs: 0,
+      // Successful listings stay fresh until invalidated; failed listings refetch when the sheet reopens.
+      immutableWhen: (data) => data.requestError == null,
       read: async (hostClient): Promise<SessionsListing> => {
         try {
           const response = await hostClient.fetchRecentProviderSessions({
