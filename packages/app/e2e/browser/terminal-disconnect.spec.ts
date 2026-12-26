@@ -16,11 +16,11 @@ import {
   expectKeptTerminalView,
   expectTerminalReconnected,
   expectTerminalReconnecting,
-  readTerminalView,
   rememberTerminalView,
   watchTerminalNotices,
 } from "../support/helpers/terminal-disconnect";
-import { getTerminalBufferText } from "../support/helpers/terminal-perf";
+import { getTerminalBufferSnapshot, getTerminalBufferText } from "../support/helpers/terminal-perf";
+import type { SeedDaemonClient } from "../support/helpers/seed-client";
 
 /** Prints history to scroll through, then answers every line it reads. */
 const ECHO_PROGRAM = {
@@ -43,9 +43,23 @@ async function scrollTerminalToLine(page: Page, line: number): Promise<void> {
 }
 
 async function wheelTerminalUp(page: Page): Promise<void> {
-  const { firstRow } = await readTerminalView(page);
+  const { viewportY } = await getTerminalBufferSnapshot(page);
   await page.mouse.wheel(0, -200);
-  await expect.poll(async () => (await readTerminalView(page)).firstRow).toBeLessThan(firstRow);
+  await expect
+    .poll(async () => (await getTerminalBufferSnapshot(page)).viewportY)
+    .toBeLessThan(viewportY);
+}
+
+async function reconnectSeedClients(clients: readonly SeedDaemonClient[]): Promise<void> {
+  await expect
+    .poll(
+      async () => {
+        const results = await Promise.allSettled(clients.map((client) => client.connect()));
+        return results.every((result) => result.status === "fulfilled");
+      },
+      { timeout: 60_000, intervals: [200, 500, 1_000] },
+    )
+    .toBe(true);
 }
 
 /** Reads the terminal on its host, past the app that lost it. */
@@ -103,10 +117,10 @@ test.describe("a terminal whose host disconnects", () => {
 
     await test.step("The screen and scrollback stay after the connection drops", async () => {
       await scrollTerminalToLine(page, 40);
-      const before = await readTerminalView(page);
+      const before = await getTerminalBufferSnapshot(page);
       await disconnectTerminalHost(gate);
       await expectTerminalReconnecting(page);
-      expect(await readTerminalView(page)).toEqual(before);
+      expect(await getTerminalBufferSnapshot(page)).toEqual(before);
       await expectKeptTerminalView(page);
       await expect(terminalTab(page, terminal.id)).toBeVisible();
     });
@@ -125,15 +139,23 @@ test.describe("a terminal whose host disconnects", () => {
       expect(await getTerminalBufferText(page)).not.toContain("from-the-host");
     });
 
-    await test.step("Reconnecting repaints the same view and takes typing again", async () => {
+    await test.step("Typing stays blocked after subscribe until the replay commits", async () => {
+      gate.holdTerminalReplay();
       gate.restore();
+      await gate.waitForHeldTerminalReplay();
+      await expectTerminalReconnecting(page);
+      await sendLine(page, "during-slow-replay");
+      expect(await getTerminalBufferText(page)).not.toContain("from-the-host");
+      gate.releaseHeldTerminalReplay();
       await expectTerminalReconnected(page);
       await expectTerminalBufferLine(page, "heard from-the-host");
       expect(await getTerminalBufferText(page)).toContain("history-1\n");
       await expectKeptTerminalView(page);
       await sendLine(page, "typed-online");
       await expectTerminalBufferLine(page, "heard typed-online");
-      expect(await getTerminalBufferText(page)).not.toContain("typed-offline");
+      const text = await getTerminalBufferText(page);
+      expect(text).not.toContain("typed-offline");
+      expect(text).not.toContain("during-slow-replay");
     });
 
     expect(await notices.seen()).toEqual([]);
@@ -189,15 +211,21 @@ test.describe("a terminal whose host disconnects", () => {
     await rememberTerminalView(page);
     const notices = await watchTerminalNotices(page);
 
-    await harness.restartDaemon();
-    await expectTerminalReconnecting(page);
-    await expectTerminalReconnected(page, { timeout: 60_000 });
-    // The restart also dropped the clients that clean up after this test.
-    await Promise.all([harness.client.connect(), e2eWorkerClient.connect()]);
-    await expectKeptTerminalView(page);
-    await sendLine(page, "after-restart");
-    await expectTerminalBufferLine(page, "heard after-restart");
-    expect(await notices.seen()).toEqual([]);
+    gate.holdNextClientRequest("subscribe_terminal_request");
+    try {
+      await harness.restartDaemon();
+      await gate.waitForHeldClientRequest();
+      await expectTerminalReconnecting(page);
+      gate.releaseHeldClientRequest();
+      await expectTerminalReconnected(page, { timeout: 60_000 });
+      await expectKeptTerminalView(page);
+      await sendLine(page, "after-restart");
+      await expectTerminalBufferLine(page, "heard after-restart");
+      expect(await notices.seen()).toEqual([]);
+    } finally {
+      // The restart also dropped the clients that clean up after this test.
+      await reconnectSeedClients([harness.client, e2eWorkerClient]);
+    }
   });
 
   test("keeps the phone key bar in place with its keys disabled", async ({ page }) => {

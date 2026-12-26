@@ -973,7 +973,7 @@ export class TerminalEmulatorRuntime {
     onFilePaste?.(file);
   }
 
-  replay(event: TerminalReplayEvent): void {
+  replay(event: TerminalReplayEvent): Promise<void> | void {
     if (event.type === "begin") {
       this.replayResize ??= { shouldClaim: false };
       this.replayBegin = event;
@@ -988,8 +988,14 @@ export class TerminalEmulatorRuntime {
       this.write({ data, suppressInput: true });
     }
     if (event.type === "end") {
-      this.outputOperations.push({ type: "fit", data: EMPTY_TERMINAL_OUTPUT });
-      this.processOutputQueue();
+      return new Promise<void>((resolve) => {
+        this.outputOperations.push({
+          type: "fit",
+          data: EMPTY_TERMINAL_OUTPUT,
+          onCommitted: resolve,
+        });
+        this.processOutputQueue();
+      });
     }
   }
 

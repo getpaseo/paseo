@@ -79,11 +79,24 @@ describe("terminal connection", () => {
     expect(viewAfter([...gone, attaching, failed("Terminal not found")])).toEqual(silent);
   });
 
-  it("reports every other failure", () => {
-    expect(viewAfter([attaching, failed("Terminal not found")]).error).toBe("Terminal not found");
-    expect(viewAfter([disconnected, attaching, failed("Out of slots")]).error).toBe("Out of slots");
-    expect(viewAfter([attaching, attached, failed("Terminal exited")]).error).toBe(
-      "Terminal exited",
-    );
+  it("reports every other failure and keeps the view read-only", () => {
+    expect(viewAfter([attaching, failed("Terminal not found")])).toEqual({
+      isReconnecting: false,
+      isAttaching: false,
+      acceptsInput: false,
+      error: "Terminal not found",
+    });
+    expect(viewAfter([disconnected, attaching, failed("Snapshot read failed")])).toEqual({
+      isReconnecting: false,
+      isAttaching: false,
+      acceptsInput: false,
+      error: "Snapshot read failed",
+    });
+    expect(viewAfter([attaching, attached, failed("Terminal exited")])).toEqual({
+      isReconnecting: false,
+      isAttaching: false,
+      acceptsInput: false,
+      error: "Terminal exited",
+    });
   });
 });

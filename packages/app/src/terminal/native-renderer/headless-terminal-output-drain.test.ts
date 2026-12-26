@@ -537,3 +537,37 @@ test("holds captured geometry across mid-replay measurement changes", async () =
     drain.dispose();
   }
 });
+
+test("resolves replay end only after the replacement frame paints", async () => {
+  const frameRecorder = createFrameRecorder();
+  const terminal = createNativeHeadlessTerminal({ rows: 4, cols: 20, scrollbackLines: 100 });
+  const painted: string[] = [];
+  const drain = createNativeTerminalOutputDrain({
+    write: (chunk) => terminal.write(chunk),
+    reset: () => terminal.reset(),
+    restoreSize: () => {},
+    getViewportState: () => terminal.getViewportState(),
+    onPaint: (state) => painted.push(rowText(state.grid[0]!)),
+    scheduleFrame: frameRecorder.scheduleFrame,
+    cancelFrame: frameRecorder.cancelFrame,
+  });
+  try {
+    let committed = false;
+    drain.replay({ type: "begin", rows: 4, cols: 20 });
+    drain.replay({ type: "data", data: new TextEncoder().encode("fresh-prompt") });
+    const done = (async () => {
+      await drain.replay({ type: "end" });
+      committed = true;
+    })();
+    await drain.flush();
+    expect(committed).toBe(false);
+    expect(painted).toEqual([]);
+    frameRecorder.frames.shift()?.();
+    await done;
+    expect(committed).toBe(true);
+    expect(painted).toEqual(["fresh-prompt"]);
+  } finally {
+    drain.dispose();
+    terminal.dispose();
+  }
+});

@@ -35,17 +35,6 @@ export async function expectTerminalReconnected(
   await expect(visibleTerminal(page)).toHaveCount(1);
 }
 
-/** The text the terminal holds and the row it is scrolled to. */
-export async function readTerminalView(page: Page): Promise<{ firstRow: number; text: string }> {
-  return page.evaluate(() => {
-    const buffer = window.__paseoTerminal!.buffer.active;
-    const lines = Array.from({ length: buffer.length }, (_, row) =>
-      buffer.getLine(row)?.translateToString(true),
-    );
-    return { firstRow: buffer.viewportY, text: lines.join("\n") };
-  });
-}
-
 /** Marks the view on screen, for `expectKeptTerminalView` to recognize it later. */
 export async function rememberTerminalView(page: Page): Promise<void> {
   await page.evaluate(() => {

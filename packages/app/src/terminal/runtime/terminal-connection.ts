@@ -56,7 +56,7 @@ export function resolveTerminalConnectionView(input: {
   return {
     isReconnecting,
     isAttaching: !isReconnecting && connection.status === "attaching",
-    acceptsInput: !isReconnecting && connection.status !== "gone",
+    acceptsInput: !isReconnecting && connection.status !== "gone" && connection.status !== "failed",
     error: !isReconnecting && connection.status === "failed" ? connection.error : null,
   };
 }

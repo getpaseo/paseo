@@ -12,7 +12,7 @@ export interface NativeTerminalParseSample {
 }
 
 export interface NativeTerminalOutputDrain {
-  replay(event: import("@getpaseo/client").TerminalReplayEvent): void;
+  replay(event: import("@getpaseo/client").TerminalReplayEvent): Promise<void> | void;
   enqueueText(text: string): void;
   resize(): void;
   clear(): void;
@@ -67,10 +67,11 @@ export function createNativeTerminalOutputDrain(
   const chunkChars = options.chunkChars ?? NATIVE_TERMINAL_PARSE_CHUNK_CHARS;
   const chunksPerTurn = options.chunksPerTurn ?? NATIVE_TERMINAL_PARSE_CHUNKS_PER_TURN;
   const idleWaiters: Array<() => void> = [];
+  const replayCommitWaiters: Array<() => void> = [];
   type Operation =
     | { type: "write"; text: string }
     | { type: "reset"; size?: { rows: number; cols: number } }
-    | { type: "restore-size" };
+    | { type: "restore-size"; onCommitted?: () => void };
   let operations: Operation[] = [];
   let queuedChars = 0;
   let drainScheduled = false;
@@ -90,6 +91,12 @@ export function createNativeTerminalOutputDrain(
     }
   }
 
+  function flushReplayCommits(): void {
+    while (replayCommitWaiters.length > 0) {
+      replayCommitWaiters.shift()?.();
+    }
+  }
+
   // A replay erases the screen first, so a frame painted before its end would flash.
   function requestPaint(): void {
     if (disposed || replaying || paintFrame !== null) {
@@ -104,6 +111,7 @@ export function createNativeTerminalOutputDrain(
       if (state) {
         options.onPaint(state);
       }
+      flushReplayCommits();
     });
   }
 
@@ -138,13 +146,17 @@ export function createNativeTerminalOutputDrain(
       while (operations.length > 0 && parsedChunks < chunksPerTurn) {
         if (disposed || activeGeneration !== generation) return;
         const operation = operations[0]!;
-        if (operation.type !== "write") {
+        if (operation.type === "reset") {
           operations.shift();
-          if (operation.type === "reset") options.reset(operation.size);
-          else {
-            options.restoreSize();
-            replaying = false;
-          }
+          options.reset(operation.size);
+          requestPaint();
+          continue;
+        }
+        if (operation.type === "restore-size") {
+          operations.shift();
+          options.restoreSize();
+          replaying = false;
+          if (operation.onCommitted) replayCommitWaiters.push(operation.onCommitted);
           requestPaint();
           continue;
         }
@@ -175,12 +187,13 @@ export function createNativeTerminalOutputDrain(
   }
 
   return {
-    replay(event): void {
+    replay(event): Promise<void> | void {
       if (disposed) return;
       if (event.type === "begin") {
         replaying = true;
         generation++;
         replayDecoder.decode();
+        replayCommitWaiters.length = 0;
         operations = [
           {
             type: "reset",
@@ -189,13 +202,18 @@ export function createNativeTerminalOutputDrain(
         ];
         queuedChars = 0;
         cancelPendingPaint();
-      } else if (event.type === "data") {
-        this.enqueueText(replayDecoder.decode(event.data, { stream: true }));
-      } else {
-        this.enqueueText(replayDecoder.decode());
-        operations.push({ type: "restore-size" });
+        scheduleDrain();
+        return;
       }
-      scheduleDrain();
+      if (event.type === "data") {
+        this.enqueueText(replayDecoder.decode(event.data, { stream: true }));
+        return;
+      }
+      this.enqueueText(replayDecoder.decode());
+      return new Promise<void>((resolve) => {
+        operations.push({ type: "restore-size", onCommitted: resolve });
+        scheduleDrain();
+      });
     },
     enqueueText(text: string): void {
       if (disposed || !text) return;
@@ -215,6 +233,7 @@ export function createNativeTerminalOutputDrain(
     clear(): void {
       if (disposed) return;
       generation += 1;
+      replayCommitWaiters.length = 0;
       operations = [{ type: "restore-size" }, { type: "reset" }];
       queuedChars = 0;
       replayDecoder.decode();
@@ -236,9 +255,14 @@ export function createNativeTerminalOutputDrain(
     dispose(): void {
       disposed = true;
       generation += 1;
+      const pending = operations;
       operations = [];
       queuedChars = 0;
       cancelPendingPaint();
+      for (const operation of pending) {
+        if (operation.type === "restore-size") operation.onCommitted?.();
+      }
+      flushReplayCommits();
       while (idleWaiters.length > 0) {
         idleWaiters.shift()?.();
       }

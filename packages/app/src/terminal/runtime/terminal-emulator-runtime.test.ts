@@ -500,12 +500,20 @@ describe("terminal-emulator-runtime", () => {
     expect(writeTexts).toEqual(["\x1bc"]);
   });
 
-  it("restores worker-rendered ANSI through the replay lifecycle", () => {
+  it("restores worker-rendered ANSI through the replay lifecycle", async () => {
     const { runtime, terminal, writeTexts, writeCallbacks } = createRuntimeWithTerminal();
+    let committed = false;
     runtime.replay({ type: "begin" });
     runtime.replay({ type: "data", data: terminalOutput("restored screen") });
-    runtime.replay({ type: "end" });
+    const done = (async () => {
+      await runtime.replay({ type: "end" });
+      committed = true;
+    })();
+    await Promise.resolve();
+    expect(committed).toBe(false);
     writeCallbacks[0]?.();
+    await done;
+    expect(committed).toBe(true);
     expect(terminal.resetCalls).toBe(0);
     expect(writeTexts).toEqual(["\x1bcrestored screen"]);
   });

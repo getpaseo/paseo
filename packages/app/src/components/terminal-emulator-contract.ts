@@ -82,7 +82,8 @@ export type TerminalLocalFileLinkTarget = InlinePathTarget;
 export interface TerminalEmulatorHandle {
   find?: TerminalFindHandle;
   writeOutput: (data: TerminalOutputData) => void;
-  replay: (event: import("@getpaseo/client").TerminalReplayEvent) => void;
+  /** On `"end"`, may return a promise that resolves once the replay has committed to the view. */
+  replay: (event: import("@getpaseo/client").TerminalReplayEvent) => Promise<void> | void;
   paste: (text: string) => void;
   copySelection: (clipboard: TerminalClipboardWriter) => Promise<string>;
   clear: () => void;

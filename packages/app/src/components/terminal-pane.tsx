@@ -726,9 +726,8 @@ export function TerminalPane({
       client,
       getPreferredSize: getPreferredStreamSize,
       onOutput: handleStreamOutput,
-      onReplay: ({ terminalId: id, replay }) => {
-        if (terminalIdRef.current === id) emulatorRef.current?.replay(replay);
-      },
+      onReplay: ({ terminalId: id, replay }) =>
+        terminalIdRef.current === id ? emulatorRef.current?.replay(replay) : undefined,
       onExit: handleStreamExit,
       getRestoreOptions: getStreamRestoreOptions,
       onStatusChange: (stream) => updateConnection({ type: "stream", stream }),
