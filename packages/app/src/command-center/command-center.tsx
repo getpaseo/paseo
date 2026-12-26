@@ -107,6 +107,7 @@ import { useSidebarViewStore } from "@/stores/sidebar-view-store";
 import {
   navigateToWorkspace,
   useActiveWorkspaceSelection,
+  useDeferredActiveWorkspaceSelection,
 } from "@/stores/navigation-active-workspace-store";
 import { ActionScope, useActionRegistry } from "@/actions";
 import {
@@ -1868,7 +1869,7 @@ const TAB_PLACEHOLDER_KEYS = {
 } as const satisfies Record<CommandCenterTab, string>;
 
 function CommandCenterArchiveAgentHeadHold(): null {
-  const activeWorkspace = useActiveWorkspaceSelection();
+  const activeWorkspace = useDeferredActiveWorkspaceSelection();
   useHoldArchivedAgentHead(activeWorkspace);
   return null;
 }

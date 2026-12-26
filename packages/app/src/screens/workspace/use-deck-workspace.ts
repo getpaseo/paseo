@@ -1,10 +1,14 @@
 import { useEffect, useState } from "react";
 import {
   unstable_cancelCallback as cancelTask,
-  unstable_NormalPriority as NormalPriority,
+  unstable_UserBlockingPriority as UserBlockingPriority,
   unstable_scheduleCallback as scheduleTask,
 } from "scheduler";
 import type { WorkspaceRef } from "@/workspace/ref";
+
+function areSameWorkspace(a: WorkspaceRef | null, b: WorkspaceRef | null): boolean {
+  return a === b || (a !== null && b !== null && a.key === b.key);
+}
 
 /**
  * The workspace the deck shows for the route's workspace: the same one, except that a change from
@@ -19,16 +23,29 @@ import type { WorkspaceRef } from "@/workspace/ref";
  * outgoing screen's cleanup, the destination's effects and what they re-render run while the frame
  * is being drawn instead of ahead of it.
  *
- * Gaining or losing the route's focus is not delayed, so returning to a workspace never commits
- * an empty deck.
+ * Scheduled at `UserBlockingPriority` so the destination render runs ahead of `NormalPriority`
+ * background observers (shortcuts, callouts, plugin actions) while still assigning React's
+ * `DefaultLane` (lane 32) so passive effects stay out of the commit task.
+ *
+ * Gaining or losing the route's focus is not delayed, so leaving or returning to a workspace
+ * synchronizes immediately and never commits a stale or empty deck.
  */
 export function useDeckWorkspace(routeWorkspace: WorkspaceRef | null): WorkspaceRef | null {
   const [followed, setFollowed] = useState(routeWorkspace);
+
+  // Leaving or returning to the workspace route, or re-rendering the same workspace with a fresh
+  // ref, takes effect immediately in this render without scheduling a split task.
+  const immediate =
+    routeWorkspace === null || followed === null || areSameWorkspace(routeWorkspace, followed);
+  if (immediate && followed !== routeWorkspace) {
+    setFollowed(routeWorkspace);
+  }
+
   useEffect(() => {
-    if (routeWorkspace === followed) return;
-    const task = scheduleTask(NormalPriority, () => setFollowed(routeWorkspace));
+    if (immediate) return;
+    const task = scheduleTask(UserBlockingPriority, () => setFollowed(routeWorkspace));
     return () => cancelTask(task);
-  }, [routeWorkspace, followed]);
-  if (routeWorkspace === null || followed === null) return routeWorkspace;
-  return followed;
+  }, [immediate, routeWorkspace]);
+
+  return immediate ? routeWorkspace : followed;
 }

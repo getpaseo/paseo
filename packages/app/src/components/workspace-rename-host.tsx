@@ -1,8 +1,35 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { WorkspaceRenameModal } from "@/workspace-rename";
 import { useActionHandler } from "@/actions";
-import { useActiveWorkspaceSelection } from "@/stores/navigation-active-workspace-store";
-import { useWorkspaceFields } from "@/stores/session-store-hooks";
+import { useGetCurrentRouteLocation, useSubscribeRouteLocation } from "@/navigation/route-location";
+import { useSessionStore } from "@/stores/session-store";
+import { resolveWorkspaceMapKeyByIdentity } from "@/utils/workspace-identity";
+
+interface RenameTarget {
+  serverId: string;
+  workspaceId: string;
+  name: string;
+  title: string | null;
+}
+
+function resolveRenameTarget(
+  selection: { serverId: string; workspaceId: string } | null,
+): RenameTarget | null {
+  if (!selection) return null;
+  const workspaces = useSessionStore.getState().sessions[selection.serverId]?.workspaces;
+  const key = resolveWorkspaceMapKeyByIdentity({
+    workspaces,
+    workspaceId: selection.workspaceId,
+  });
+  const workspace = key ? workspaces?.get(key) : undefined;
+  if (!workspace) return null;
+  return {
+    serverId: selection.serverId,
+    workspaceId: workspace.id,
+    name: workspace.name,
+    title: workspace.title ?? null,
+  };
+}
 
 /**
  * The rename dialog used to live only on the sidebar row, so it was unreachable whenever that row
@@ -10,21 +37,16 @@ import { useWorkspaceFields } from "@/stores/session-store-hooks";
  * mode. This is the same fix `use-global-workspace-pin-action.ts` applies to pin: one registration
  * keyed on the active route selection.
  *
+ * Reads the live route and session store imperatively on shortcut evaluation/dispatch so switching
+ * workspaces does not re-render a closed modal host during the route commit.
+ *
  * Sidebar rows keep their own modal instances. They rename *their* workspace, not the active one.
  */
 export function WorkspaceRenameHost() {
-  const selection = useActiveWorkspaceSelection();
-  const serverId = selection?.serverId ?? null;
-  const routeWorkspaceId = selection?.workspaceId ?? null;
-  // Narrow projection so the dialog doesn't re-render on every gitRuntime/diffStat tick.
-  // `id` is projected rather than reusing the route id: the route carries an opaque workspace id
-  // that is not guaranteed to equal the descriptor id, and setWorkspaceTitle needs the descriptor.
-  const fields = useWorkspaceFields(serverId, routeWorkspaceId, (workspace) => ({
-    id: workspace.id,
-    name: workspace.name,
-    title: workspace.title ?? null,
-  }));
-  const [isOpen, setIsOpen] = useState(false);
+  const getRouteLocation = useGetCurrentRouteLocation();
+  const [openTarget, setOpenTarget] = useState<RenameTarget | null>(null);
+  const openTargetRef = useRef<RenameTarget | null>(null);
+  openTargetRef.current = openTarget;
   const openFrameRef = useRef<number | null>(null);
 
   const cancelPendingOpen = useCallback(() => {
@@ -41,43 +63,45 @@ export function WorkspaceRenameHost() {
   // lands the dialog behind it, and on web the palette's teardown steals focus back from the
   // input. Wait a frame. (The caller has already cleared the focus-restore element.)
   const handle = useCallback(() => {
-    if (!fields) return { handled: false } as const;
+    const target = resolveRenameTarget(getRouteLocation().activeWorkspace);
+    if (!target) return { handled: false } as const;
     cancelPendingOpen();
     openFrameRef.current = requestAnimationFrame(() => {
       openFrameRef.current = null;
-      setIsOpen(true);
+      setOpenTarget(target);
     });
-  }, [cancelPendingOpen, fields]);
+  }, [cancelPendingOpen, getRouteLocation]);
 
   const handleClose = useCallback(() => {
     cancelPendingOpen();
-    setIsOpen(false);
+    setOpenTarget(null);
   }, [cancelPendingOpen]);
 
   // Closing on workspace change avoids renaming whatever the user navigated to instead.
-  useEffect(() => {
-    cancelPendingOpen();
-    setIsOpen(false);
-  }, [cancelPendingOpen, serverId, routeWorkspaceId]);
-
-  useActionHandler("paseo/workspace.rename", handle, {
-    enabled: serverId !== null && fields !== null,
-  });
-
-  const workspace = useMemo(
-    () =>
-      serverId && fields
-        ? { serverId, workspaceId: fields.id, name: fields.name, title: fields.title }
-        : null,
-    [fields, serverId],
+  useSubscribeRouteLocation(
+    useCallback(() => {
+      cancelPendingOpen();
+      if (openTargetRef.current !== null) {
+        setOpenTarget(null);
+      }
+    }, [cancelPendingOpen]),
   );
 
-  if (!workspace) return null;
+  const isEnabled = useCallback(
+    () => resolveRenameTarget(getRouteLocation().activeWorkspace) !== null,
+    [getRouteLocation],
+  );
+
+  useActionHandler("paseo/workspace.rename", handle, {
+    enabled: isEnabled,
+  });
+
+  if (!openTarget) return null;
 
   return (
     <WorkspaceRenameModal
-      visible={isOpen}
-      workspace={workspace}
+      visible
+      workspace={openTarget}
       onClose={handleClose}
       testID="workspace-rename-modal-global"
     />
