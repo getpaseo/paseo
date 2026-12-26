@@ -46,12 +46,13 @@ nav: TypeScript SDK API
 
 ## `client.agents` {#clientagents}
 
-| 方法                 | 结果                   | 行为                                                                                      |
-| -------------------- | ---------------------- | ----------------------------------------------------------------------------------------- |
-| `list(options?)`     | `PaseoAgentListResult` | 列出一页 Agent。`scope`、`filter`、`sort`、`page` 和 `subscribe` 与 daemon 目录查询一致。 |
-| `create(options)`    | `PaseoAgentHandle`     | 为 `cwd` 创建一个 Agent 和一个新的工作区。需要 `config`。                                 |
-| `ref(agentOrId)`     | `PaseoAgentHandle`     | 创建一个本地句柄，不发起请求。                                                            |
-| `subscribe(handler)` | 取消订阅函数           | 此 API 实例的本地监听器。需要一个由你持有的 `list({ subscribe: {} })` 观察。              |
+| 方法                           | 结果                   | 行为                                                                                      |
+| ------------------------------ | ---------------------- | ----------------------------------------------------------------------------------------- |
+| `list(options?)`               | `PaseoAgentListResult` | 列出一页 Agent。`scope`、`filter`、`sort`、`page` 和 `subscribe` 与 daemon 目录查询一致。 |
+| `create(options)`              | `PaseoAgentHandle`     | 为 `cwd` 创建一个 Agent 和一个新的工作区。需要 `config`。                                 |
+| `ref(agentOrId)`               | `PaseoAgentHandle`     | 创建一个本地句柄，不发起请求。                                                            |
+| `subscribe(handler)`           | 取消订阅函数           | 此 API 实例的本地监听器。需要一个由你持有的 `list({ subscribe: {} })` 观察。              |
+| `subscribeAttention(listener)` | 订阅                   | 当某个 Agent 需要人处理时发出通知。见 [Agent 提醒](#agent-attention)。                    |
 
 `list({ subscribe: {} })` 还会返回一个 `subscriptionId` 和一个由你持有的 `subscription`。它的 `subscribe({ snapshot, update, error? })` 回调会先收到快照，再收到限定范围的线上更新；`release()` 结束这次观察。支持该能力的 daemon 会分配 ID，并让各个观察相互独立。较旧的 daemon 使用本地 ID 及其既有的共享投递行为。普通的列表调用不会创建观察。工作区列表遵循同样的契约。见 [Provider 与事件](/docs/sdk/providers-and-events)。
 
@@ -95,6 +96,37 @@ toolPolicy: {
 该策略叠加在 `modeId` 和 `options` 之上，适用于所有 Provider。它只回应 Provider 发出的询问：Provider 自行放行或拦截的工具不会经过该策略。无人值守的 Agent 应使用 `unmatched: "deny"`。这类 Agent 的子 Agent 同样会拒绝，但不继承其批准项。
 
 `tool` 的名称因 Provider 而异（Claude Code 中是 `Bash`，OpenCode 中是 `shell`）。它从不匹配 MCP 工具。
+
+### Agent 提醒 {#agent-attention}
+
+`subscribeAttention(listener)` 投递主机实时发出的提醒：某个 Agent 完成、出错或等待权限确认时发出。它并非每个回合一个事件：如果回合结束时该 Agent 仍在等待它启动的其他 Agent，不会发出 `finished` 提醒；已有待处理的权限请求时，新到的权限请求不会再次提醒。无需先列出或跟踪 Agent。调用返回值或 `release()` 即可停止。
+
+```ts
+const attention = paseo.agents.subscribeAttention((event) => {
+  if (event.type === "error") {
+    console.error(event.error);
+    return;
+  }
+  console.log(event.agentId, event.reason, event.timestamp);
+});
+await attention.ready;
+
+// 用完之后
+await attention.release();
+```
+
+| 事件                                                | 含义                                              |
+| --------------------------------------------------- | ------------------------------------------------- |
+| `{ type: "attention", agentId, reason, timestamp }` | `reason` 为 `finished`、`error` 或 `permission`。 |
+| `{ type: "error", error }`                          | 订阅失败，并且已经释放。                          |
+
+带父级的 Agent 和后台 Agent 不会发出提醒。
+
+事件只包含实时内容。断开连接期间发出的提醒不会重放；要补齐这段时间，请读取各个 Agent 的 `requiresAttention` 和 `attentionReason`。
+
+接收事件需要 `workspace.read` 或 `hub.execute` 权限。有 `daemon.read` 但两者都没有的调用方，订阅的 `ready` 会正常 resolve，但收不到任何事件。
+
+当客户端未连接，或主机不支持 `features.explicitEventSubscriptions` 时，`subscribeAttention` 会抛出错误。`paseo.dispose()` 和关闭客户端都会结束订阅。
 
 ### Agent 句柄 {#agent-handle}
 

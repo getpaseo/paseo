@@ -48,12 +48,13 @@ Create a new client after `close()`.
 
 ## `client.agents` {#clientagents}
 
-| Method               | Result                 | Behavior                                                                                                     |
-| -------------------- | ---------------------- | ------------------------------------------------------------------------------------------------------------ |
-| `list(options?)`     | `PaseoAgentListResult` | Lists a page of agents. `scope`, `filter`, `sort`, `page`, and `subscribe` match the daemon directory query. |
-| `create(options)`    | `PaseoAgentHandle`     | Creates an agent and a fresh workspace for `cwd`. Requires `config`.                                         |
-| `ref(agentOrId)`     | `PaseoAgentHandle`     | Creates a local handle without fetching.                                                                     |
-| `subscribe(handler)` | Unsubscribe function   | Local listener for this API instance. Requires an owned `list({ subscribe: {} })` observation.               |
+| Method                         | Result                 | Behavior                                                                                                     |
+| ------------------------------ | ---------------------- | ------------------------------------------------------------------------------------------------------------ |
+| `list(options?)`               | `PaseoAgentListResult` | Lists a page of agents. `scope`, `filter`, `sort`, `page`, and `subscribe` match the daemon directory query. |
+| `create(options)`              | `PaseoAgentHandle`     | Creates an agent and a fresh workspace for `cwd`. Requires `config`.                                         |
+| `ref(agentOrId)`               | `PaseoAgentHandle`     | Creates a local handle without fetching.                                                                     |
+| `subscribe(handler)`           | Unsubscribe function   | Local listener for this API instance. Requires an owned `list({ subscribe: {} })` observation.               |
+| `subscribeAttention(listener)` | Subscription           | Reports when an agent needs a person. See [agent attention](#agent-attention).                               |
 
 `list({ subscribe: {} })` also returns a `subscriptionId` and an owned `subscription`. Its `subscribe({ snapshot, update, error? })` callbacks receive the snapshot before scoped wire updates; `release()` ends that observation. Capable daemons assign the ID and keep observations independent. Older daemons use local IDs and their established shared delivery behavior. Plain lists create no observation. The same contract applies to workspace lists. See [Providers and events](/docs/sdk/providers-and-events).
 
@@ -97,6 +98,37 @@ toolPolicy: {
 The policy applies on top of `modeId` and `options`, for every provider. It answers only what the provider asks about: a tool the provider allows or blocks on its own never reaches the policy. Use `unmatched: "deny"` for agents nobody watches. Subagents of such an agent refuse too, without inheriting its approvals.
 
 A `tool` name differs between providers (`Bash` in Claude Code, `shell` in OpenCode). It never matches an MCP tool.
+
+### Agent attention {#agent-attention}
+
+`subscribeAttention(listener)` delivers the host's live attention alerts, raised when an agent finishes, fails, or waits on a permission. It is not one event per turn: a turn that ends while the agent still waits on agents it started raises no `finished` alert, and a permission request that arrives while another is pending raises no new one. You do not need to list or follow agents first. Call the result, or `release()`, to stop.
+
+```ts
+const attention = paseo.agents.subscribeAttention((event) => {
+  if (event.type === "error") {
+    console.error(event.error);
+    return;
+  }
+  console.log(event.agentId, event.reason, event.timestamp);
+});
+await attention.ready;
+
+// When you are done
+await attention.release();
+```
+
+| Event                                               | Meaning                                           |
+| --------------------------------------------------- | ------------------------------------------------- |
+| `{ type: "attention", agentId, reason, timestamp }` | `reason` is `finished`, `error`, or `permission`. |
+| `{ type: "error", error }`                          | The subscription failed and was released.         |
+
+Agents with a parent and background agents raise no attention.
+
+Events are live only. Alerts raised while you are disconnected are not replayed; read `requiresAttention` and `attentionReason` from the agents to catch up.
+
+Delivery needs the `workspace.read` or `hub.execute` permission. A caller that has `daemon.read` and neither of those gets a subscription whose `ready` resolves and that receives no events.
+
+`subscribeAttention` throws when the client is disconnected or the host does not support `features.explicitEventSubscriptions`. `paseo.dispose()` and closing the client end the subscription.
 
 ### Agent handle {#agent-handle}
 

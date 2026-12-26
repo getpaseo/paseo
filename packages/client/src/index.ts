@@ -39,6 +39,15 @@ export type {
   PaseoWorkspaceScript,
   PaseoWorkspaceScriptsHandle,
 } from "./workspace-scripts/index.js";
+import {
+  subscribeAgentAttention,
+  type PaseoAgentAttentionEvent,
+  type PaseoAgentAttentionSubscription,
+} from "./agent-attention/index.js";
+export type {
+  PaseoAgentAttentionEvent,
+  PaseoAgentAttentionSubscription,
+} from "./agent-attention/index.js";
 import { parseProviderModel } from "./provider-model/index.js";
 import { createScheduleActions, type PaseoScheduleActions } from "./schedules/index.js";
 export type {
@@ -935,6 +944,14 @@ export interface PaseoAgentActions {
    * The returned function only removes this SDK listener.
    */
   subscribe(handler: PaseoAgentUpdateHandler): () => void;
+  /**
+   * Calls `listener` with the host's attention alerts: an agent finished, failed or asks for
+   * permission. Not every turn raises one. Delivers live events only: await `ready` before starting work whose outcome you must hear about. Release it by
+   * calling it, with `release()`, or by disposing the API.
+   */
+  subscribeAttention(
+    listener: (event: PaseoAgentAttentionEvent) => void,
+  ): PaseoAgentAttentionSubscription;
 }
 
 export type PaseoProviderModelsResult = ListProviderModelsResponseMessage["payload"];
@@ -1391,6 +1408,8 @@ export function createPaseoApi(
       ref: (agent) => createAgentHandle(agent),
       create: (options) => createAgent(options),
       subscribe: listenAgents,
+      subscribeAttention: (listener) =>
+        subscribeAgentAttention({ client: daemonClient, own, listener }),
     },
     authentication: {
       ...daemonClient.authentication,

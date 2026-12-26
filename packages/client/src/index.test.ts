@@ -15,6 +15,7 @@ import { CLIENT_CAPS } from "@getpaseo/protocol/client-capabilities";
 import { DaemonClient } from "./daemon-client.js";
 import type {
   PaseoAgent,
+  PaseoAgentAttentionEvent,
   PaseoAgentHandle,
   PaseoClient,
   PaseoClientConfig,
@@ -3313,6 +3314,10 @@ const gatedSdkCalls: Record<string, GatedSdkCall> = {
     call: (c) => c.terminals.ref("t").subscribe(() => {}),
   },
   "providers.listUsage": { call: (c) => c.providers.listUsage() },
+  "agents.subscribeAttention": {
+    feature: "explicitEventSubscriptions",
+    call: (c) => c.agents.subscribeAttention(() => {}),
+  },
   ...requestOptionCalls,
   "workspaces.listArchived before": {
     feature: "archiveHeads",
@@ -3947,6 +3952,112 @@ test("a refused workspace label subscription rejects ready and delivers an error
   ]);
   await client.close();
 });
+
+const ATTENTION_FEATURES = { ownedSubscriptions: true, explicitEventSubscriptions: true };
+
+const ATTENTION_EVENT: PaseoAgentAttentionEvent = {
+  type: "attention",
+  agentId: "agent_sdk",
+  reason: "permission",
+  timestamp: "2026-05-16T00:00:00.000Z",
+};
+
+function sendAttention(ws: FakeWebSocket, subscriptionId: string): void {
+  const { type: _type, ...attention } = ATTENTION_EVENT;
+  const notification = {
+    title: "Agent needs permission",
+    body: "Run a command",
+    data: { serverId: "srv_sdk_test", agentId: attention.agentId, reason: attention.reason },
+  };
+  ws.message(
+    sessionMessage({
+      type: "agent_attention_required",
+      payload: { subscriptionId, ...attention, shouldNotify: true, notification },
+    }),
+  );
+}
+
+async function subscribeAttention() {
+  const { client, ws } = await connectClient(ATTENTION_FEATURES);
+  const events: PaseoAgentAttentionEvent[] = [];
+  const subscription = client.agents.subscribeAttention((event) => events.push(event));
+  const request = lastSent(ws);
+  acknowledgeObservation(ws, "attention-1");
+  await subscription.ready;
+  return { client, ws, events, subscription, request };
+}
+
+test("an attention subscription delivers events without notification fields", async () => {
+  const { client, ws, events, request } = await subscribeAttention();
+  // No `notifications`: the subscriber must not take the in-app notification from the app.
+  expect(request).toStrictEqual({
+    type: "session.events.set_subscription.request",
+    events: ["agent_attention_required"],
+    requestId: expect.any(String),
+  });
+
+  sendAttention(ws, "attention-1");
+
+  expect(events).toStrictEqual([ATTENTION_EVENT]);
+  await client.close();
+});
+
+test.each(["unsubscribe", "release", "dispose"])(
+  "%s stops an attention subscription and releases it on the host",
+  async (ending) => {
+    const { client, ws, events, subscription } = await subscribeAttention();
+
+    if (ending === "unsubscribe") subscription();
+    else if (ending === "release") await subscription.release();
+    else await client.dispose();
+    await vi.waitFor(() =>
+      expect(releaseRequests(ws)).toMatchObject([{ subscriptionId: "attention-1" }]),
+    );
+    sendAttention(ws, "attention-1");
+
+    expect(events).toStrictEqual([]);
+    await client.close();
+  },
+);
+
+test("an attention subscription keeps delivering after a reconnect", async () => {
+  const { client, ws, events } = await subscribeAttention();
+
+  const next = await reconnect(client, ws, ATTENTION_FEATURES);
+  acknowledgeObservation(next, "attention-2");
+  sendAttention(next, "attention-2");
+
+  expect(events).toStrictEqual([ATTENTION_EVENT]);
+  await client.close();
+});
+
+test.each(["setup", "reconnect"])(
+  "an attention subscription the host refuses at %s delivers an error event",
+  async (phase) => {
+    const { client, ws } = await connectClient(ATTENTION_FEATURES);
+    const events: PaseoAgentAttentionEvent[] = [];
+    const subscription = client.agents.subscribeAttention((event) => events.push(event));
+    let host = ws;
+    if (phase === "reconnect") {
+      acknowledgeObservation(ws, "attention-1");
+      await subscription.ready;
+      host = await reconnect(client, ws, ATTENTION_FEATURES);
+    }
+
+    answer(host, "rpc_error", {
+      requestType: "session.events.set_subscription.request",
+      error: "Not authorized",
+    });
+
+    await vi.waitFor(() =>
+      expect(events).toStrictEqual([
+        { type: "error", error: expect.stringContaining("Not authorized") },
+      ]),
+    );
+    if (phase === "setup") await expect(subscription.ready).rejects.toThrow("Not authorized");
+    await client.close();
+  },
+);
 
 const WEB_SCRIPT = {
   scriptName: "web",

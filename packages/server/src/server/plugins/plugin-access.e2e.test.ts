@@ -15,6 +15,7 @@ import { createTestAgentClient, createTestAgentClients } from "../test-utils/fak
 import { createTestPaseoDaemon } from "../test-utils/paseo-daemon.js";
 import { makeTestDaemonClient, writeTestPlugin } from "./test-fixtures/access-e2e-harness.js";
 import { probeAgentControl } from "./test-fixtures/agent-control-probe.js";
+import { createAttentionLog } from "./test-fixtures/attention-log.js";
 import { probeScheduleAccess } from "./test-fixtures/schedule-access-probe.js";
 
 interface AuditRecord {
@@ -886,6 +887,172 @@ export default function contribute(server: PluginServerContext) {
     });
     await expect(probeAsService()).resolves.toEqual(denied);
     await expect(schedules.list()).resolves.toEqual([expect.objectContaining({ id: kept.id })]);
+  } finally {
+    await collaborator?.close().catch(() => undefined);
+    await owner.close().catch(() => undefined);
+    await daemon.close();
+  }
+}, 90_000);
+
+test("agent attention needs workspace.read in every plugin context", async () => {
+  const workspaceDirectory = await createTempDir("paseo-attention-workspace-");
+  const version = resolveDaemonVersion(import.meta.url);
+  const pluginDirectory = await writeTestPlugin(
+    "attention-guard",
+    version,
+    `import { defineRpc, defineSubscription } from "@getpaseo/plugin";
+import type { PluginServerContext } from "@getpaseo/plugin/server";
+import { z } from "zod";
+import { createAttentionLog } from "./server/attention-log";
+
+const followAsCaller = defineSubscription({
+  name: "follow-as-caller",
+  permissions: ["daemon.read"],
+  input: z.object({}),
+  event: z.discriminatedUnion("type", [
+    z.strictObject({ type: z.literal("following") }),
+    z.strictObject({
+      type: z.literal("attention"),
+      agentId: z.string(),
+      reason: z.enum(["finished", "error", "permission"]),
+      timestamp: z.string(),
+    }),
+    z.strictObject({ type: z.literal("error"), error: z.string() }),
+  ]),
+});
+const heardByService = defineRpc({
+  name: "heard-by-service",
+  permissions: ["daemon.manage"],
+  input: z.object({ through: z.string() }),
+  output: z.object({ agentIds: z.array(z.string()) }),
+});
+
+export default async function contribute(server: PluginServerContext) {
+  const log = createAttentionLog();
+  await server.paseo.agents.subscribeAttention(log.record).ready;
+  server.handle(heardByService, async ({ through }) => ({ agentIds: await log.through(through) }));
+  server.handle(followAsCaller, async (_input, ctx) => {
+    const subscription = ctx.paseo.agents.subscribeAttention((event) => void ctx.push(event));
+    await subscription.ready;
+    await ctx.push({ type: "following" });
+    await new Promise<void>((resolve) => {
+      ctx.signal.addEventListener("abort", () => resolve(), { once: true });
+    });
+    await subscription.release();
+  });
+  return () => undefined;
+}
+`,
+  );
+  await mkdir(path.join(pluginDirectory, "server"));
+  await copyFile(
+    new URL("./test-fixtures/attention-log.ts", import.meta.url),
+    path.join(pluginDirectory, "server", "attention-log.ts"),
+  );
+
+  const daemon = await createTestPaseoDaemon({
+    agentClients: { ...createTestAgentClients(), pi: createTestAgentClient("pi") },
+  });
+  const url = `ws://127.0.0.1:${daemon.port}/ws`;
+  const owner = makeDeviceClient({ url, version });
+  let collaborator: DaemonClient | null = null;
+
+  try {
+    await owner.connect();
+    await owner.patchDaemonConfig({ pluginsEnabled: true });
+    await owner.installDirectoryPlugin(pluginDirectory);
+    const opened = await owner.openProject(workspaceDirectory);
+    if (!opened.workspace) throw new Error(opened.error ?? "Workspace did not open");
+    const workspaceId = opened.workspace.id;
+    const heardByOwner = createAttentionLog();
+    await createPaseoApi(owner).agents.subscribeAttention(heardByOwner.record).ready;
+    /** Finishes an agent and returns once the daemon has sent its alert to every recipient. */
+    const finishAgent = async () => {
+      const { id } = await owner.createAgent({
+        workspaceId,
+        config: { provider: "pi", model: "test", cwd: workspaceDirectory },
+        initialPrompt: "Initial prompt",
+      });
+      await heardByOwner.through(id);
+      return id;
+    };
+    const heardByService = (through: string) =>
+      owner.invokePluginRpc("attention-guard", "heard-by-service", { through });
+
+    const invite = await owner.createAccessInvitation({
+      targetKind: "new_account",
+      targetLabel: "Watcher",
+      targetPermissions: ["automation.manage"],
+    });
+    collaborator = makeDeviceClient({ url, version, invite: invite.token });
+    await collaborator.connect();
+    const accountId = (await collaborator.getAccessStatus()).currentAccount.id;
+    const client = createPaseoApi(collaborator);
+
+    // With no read permission the host refuses the subscription itself.
+    const heardWhenRefused = createAttentionLog();
+    await expect(
+      client.agents.subscribeAttention(heardWhenRefused.record).ready,
+    ).rejects.toMatchObject({ code: "access_denied" });
+    expect(heardWhenRefused.events).toEqual([{ type: "error", error: expect.any(String) }]);
+
+    // daemon.read may subscribe, from the client SDK and from ctx.paseo, but hears no agent.
+    await owner.updateAccessAccount({ accountId, permissions: ["daemon.read"] });
+    const heardBySdk = createAttentionLog();
+    await client.agents.subscribeAttention(heardBySdk.record).ready;
+    const heardByCaller = createAttentionLog();
+    const follow = collaborator.observePluginRpc("attention-guard", "follow-as-caller", {});
+    await new Promise<void>((following, failed) => {
+      // Ending early fails this wait, and every later wait on what the caller hears.
+      const ended = (error: string) => {
+        heardByCaller.record({ type: "error", error });
+        failed(new Error(error));
+      };
+      follow.subscribe({
+        snapshot: () => undefined,
+        error: (error) => ended(String(error)),
+        update: (message) => {
+          if (message.type === "plugin.rpc.closed") {
+            ended(message.payload.error ?? "The plugin closed the subscription");
+          }
+          if (message.type !== "plugin.rpc.event") return;
+          const event = message.payload.event as
+            | Parameters<typeof heardByCaller.record>[0]
+            | { type: "following" };
+          if (event.type === "following") following();
+          else heardByCaller.record(event);
+        },
+      });
+    });
+
+    // server.paseo starts as an unrestricted service account.
+    const first = await finishAgent();
+    await expect(heardByService(first)).resolves.toEqual({ agentIds: [first] });
+    await owner.updateAccessAccount({
+      accountId: "plugin:attention-guard",
+      permissions: ["daemon.read"],
+    });
+    await finishAgent(); // heard by the owner only
+
+    // Adding workspace.read is enough.
+    for (const id of [accountId, "plugin:attention-guard"]) {
+      await owner.updateAccessAccount({
+        accountId: id,
+        permissions: ["daemon.read", "workspace.read"],
+      });
+    }
+    const last = await finishAgent();
+    await expect(heardBySdk.through(last)).resolves.toEqual([last]);
+    await expect(heardByCaller.through(last)).resolves.toEqual([last]);
+    await expect(heardByService(last)).resolves.toEqual({ agentIds: [first, last] });
+    const alert = {
+      type: "attention",
+      agentId: last,
+      reason: "finished",
+      timestamp: expect.any(String),
+    };
+    expect(heardBySdk.events).toStrictEqual([alert]);
+    expect(heardByCaller.events).toStrictEqual([alert]);
   } finally {
     await collaborator?.close().catch(() => undefined);
     await owner.close().catch(() => undefined);
