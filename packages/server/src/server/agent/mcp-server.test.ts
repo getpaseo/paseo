@@ -281,6 +281,16 @@ function buildAgentManagerSpies() {
     getLastAssistantMessage: vi.fn().mockResolvedValue(null),
     listAgents: vi.fn().mockReturnValue([]),
     getTimeline: vi.fn().mockReturnValue([]),
+    describeTimeline: vi.fn().mockResolvedValue({
+      epoch: "epoch-test",
+      seq: 0,
+      size: 0,
+      retirementCount: 0,
+      activeSegmentStartSeq: 0,
+      rewind: null,
+      providerSwitch: null,
+    }),
+    walkTimelineBack: vi.fn(async function* () {}),
     loadAgentFromRecord: vi.fn(),
     hasStoredHistory: vi.fn().mockResolvedValue(false),
     appendTimelineItem: vi.fn().mockResolvedValue(undefined),
@@ -9384,6 +9394,39 @@ describe("agent snapshot MCP serialization", () => {
     ]);
   });
 
+  function stubActivityTimeline(
+    spies: ReturnType<typeof buildAgentManagerSpies>,
+    items: readonly Record<string, unknown>[],
+  ): { batchSizes: Array<number | undefined> } {
+    const rows = items.map((item, index) => ({
+      seq: index + 1,
+      seqStart: index + 1,
+      seqEnd: index + 1,
+      timestamp: "2026-04-11T00:00:00.000Z",
+      item,
+    }));
+    const batchSizes: Array<number | undefined> = [];
+    spies.describeTimeline.mockResolvedValue({
+      epoch: "epoch-test",
+      seq: rows.length,
+      size: rows.length,
+      retirementCount: 0,
+      activeSegmentStartSeq: 0,
+      rewind: null,
+      providerSwitch: null,
+    });
+    spies.walkTimelineBack.mockImplementation(async function* (
+      _id: string,
+      options?: { batchSize?: number },
+    ) {
+      batchSizes.push(options?.batchSize);
+      for (let index = rows.length - 1; index >= 0; index -= 1) {
+        yield rows[index]!;
+      }
+    });
+    return { batchSizes };
+  }
+
   it("loads archived agents before reading get_agent_activity", async () => {
     const { agentManager, agentStorage, spies } = createTestDeps();
     const record = createStoredRecord({ id: "archived-activity-agent" });
@@ -9398,7 +9441,7 @@ describe("agent snapshot MCP serialization", () => {
       resumed = true;
       return snapshot;
     });
-    spies.agentManager.getTimeline.mockReturnValue([
+    stubActivityTimeline(spies.agentManager, [
       {
         kind: "status",
         timestamp: "2026-04-11T00:00:00.000Z",
@@ -9431,9 +9474,7 @@ describe("agent snapshot MCP serialization", () => {
     spies.agentManager.getAgent.mockReturnValue(null);
     spies.agentStorage.get.mockResolvedValue(record);
     spies.agentManager.hasStoredHistory.mockResolvedValue(true);
-    spies.agentManager.getTimeline.mockReturnValue([
-      { type: "assistant_message", text: "Stored reply" },
-    ]);
+    stubActivityTimeline(spies.agentManager, [{ type: "assistant_message", text: "Stored reply" }]);
 
     const server = await createAgentMcpServer({
       agentManager,
@@ -9458,14 +9499,9 @@ describe("agent snapshot MCP serialization", () => {
     const { agentManager, agentStorage, spies } = createTestDeps();
     const snapshot = createManagedAgent({ id: "live-activity-agent", currentModeId: "default" });
     spies.agentManager.getAgent.mockReturnValue(snapshot);
-    spies.agentManager.getTimeline.mockReturnValue([
+    stubActivityTimeline(spies.agentManager, [
       { type: "user_message", text: "Say hi" },
-      { type: "assistant_message", text: "Hello " },
-      { type: "assistant_message", text: "world" },
-      { type: "assistant_message", text: "." },
-      { type: "assistant_message", text: " How" },
-      { type: "assistant_message", text: " are" },
-      { type: "assistant_message", text: " you?" },
+      { type: "assistant_message", text: "Hello world. How are you?" },
     ]);
 
     const server = await createAgentMcpServer({
@@ -9485,16 +9521,13 @@ describe("agent snapshot MCP serialization", () => {
     const { agentManager, agentStorage, spies } = createTestDeps();
     const snapshot = createManagedAgent({ id: "live-activity-agent-2", currentModeId: "default" });
     spies.agentManager.getAgent.mockReturnValue(snapshot);
-    spies.agentManager.getTimeline.mockReturnValue([
+    stubActivityTimeline(spies.agentManager, [
       { type: "user_message", text: "u1" },
-      { type: "assistant_message", text: "first " },
-      { type: "assistant_message", text: "answer" },
+      { type: "assistant_message", text: "first answer" },
       { type: "user_message", text: "u2" },
-      { type: "assistant_message", text: "second " },
-      { type: "assistant_message", text: "answer" },
+      { type: "assistant_message", text: "second answer" },
       { type: "user_message", text: "u3" },
-      { type: "assistant_message", text: "third " },
-      { type: "assistant_message", text: "answer" },
+      { type: "assistant_message", text: "third answer" },
     ]);
 
     const server = await createAgentMcpServer({
@@ -9512,6 +9545,80 @@ describe("agent snapshot MCP serialization", () => {
     expect(content).not.toContain("[User] u2");
     expect(content).not.toContain("second answer");
     expect(content).not.toContain("first answer");
+  });
+
+  it("get_agent_activity defaults to the newest 200 entries with Showing 200 of N without calling getTimeline", async () => {
+    const { agentManager, agentStorage, spies } = createTestDeps();
+    const snapshot = createManagedAgent({ id: "activity-default-200", currentModeId: "default" });
+    spies.agentManager.getAgent.mockReturnValue(snapshot);
+    spies.agentManager.getTimeline.mockImplementation(() => {
+      throw new Error("must not call getTimeline");
+    });
+
+    const { batchSizes } = stubActivityTimeline(
+      spies.agentManager,
+      Array.from({ length: 250 }, (_, index) => ({
+        type: "user_message" as const,
+        text: `entry-${index + 1}`,
+      })),
+    );
+
+    const server = await createAgentMcpServer({
+      agentManager,
+      agentStorage,
+      logger: createTestLogger(),
+      providerSnapshotManager: createClaudeOnlyManager(),
+    });
+    const tool = registeredTool(server, "get_agent_activity");
+    const response = await tool.handler({ agentId: "activity-default-200" });
+
+    expect(spies.agentManager.getTimeline).not.toHaveBeenCalled();
+    expect(spies.agentManager.describeTimeline).toHaveBeenCalledWith("activity-default-200");
+    expect(spies.agentManager.walkTimelineBack).toHaveBeenCalledTimes(1);
+    expect(batchSizes[0]).toBeLessThanOrEqual(200);
+    expect(response.structuredContent.updateCount).toBe(250);
+    const content = String(response.structuredContent.content);
+    expect(content).toContain("Showing 200 of 250 activities (limited to 200)");
+    expect(content).toContain("[User] entry-51");
+    expect(content).toContain("[User] entry-250");
+    expect(content).not.toContain("[User] entry-50\n");
+  });
+
+  it("get_agent_activity honors explicit limit > 200 via bounded backward batches without calling getTimeline", async () => {
+    const { agentManager, agentStorage, spies } = createTestDeps();
+    const snapshot = createManagedAgent({ id: "activity-explicit-250", currentModeId: "default" });
+    spies.agentManager.getAgent.mockReturnValue(snapshot);
+    spies.agentManager.getTimeline.mockImplementation(() => {
+      throw new Error("must not call getTimeline");
+    });
+
+    const { batchSizes } = stubActivityTimeline(
+      spies.agentManager,
+      Array.from({ length: 350 }, (_, index) => ({
+        type: "user_message" as const,
+        text: `item-${index + 1}`,
+      })),
+    );
+
+    const server = await createAgentMcpServer({
+      agentManager,
+      agentStorage,
+      logger: createTestLogger(),
+      providerSnapshotManager: createClaudeOnlyManager(),
+    });
+    const tool = registeredTool(server, "get_agent_activity");
+    const response = await tool.handler({ agentId: "activity-explicit-250", limit: 250 });
+
+    expect(spies.agentManager.getTimeline).not.toHaveBeenCalled();
+    expect(spies.agentManager.describeTimeline).toHaveBeenCalledWith("activity-explicit-250");
+    expect(spies.agentManager.walkTimelineBack).toHaveBeenCalledTimes(1);
+    expect(batchSizes[0]).toBeLessThanOrEqual(200);
+    expect(response.structuredContent.updateCount).toBe(350);
+    const content = String(response.structuredContent.content);
+    expect(content).toContain("Showing 250 of 350 activities (limited to 250)");
+    expect(content).toContain("[User] item-101");
+    expect(content).toContain("[User] item-350");
+    expect(content).not.toContain("[User] item-100\n");
   });
 });
 
