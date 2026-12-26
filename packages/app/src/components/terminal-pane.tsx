@@ -91,7 +91,10 @@ import {
   terminalDefaultColorsFromTheme,
   terminalDefaultColorsKey,
 } from "@/utils/terminal-default-colors";
-import { TerminalConnectionSession } from "@/terminal/runtime/terminal-connection";
+import {
+  isQueueableTerminalData,
+  TerminalConnectionSession,
+} from "@/terminal/runtime/terminal-connection";
 import type { PendingCreation } from "@/workspace/screen-model";
 import { TerminalStreamController } from "@/terminal/runtime/terminal-stream-controller";
 import { resolveTerminalRestoreOptions } from "@/terminal/runtime/terminal-restore-options";
@@ -468,6 +471,7 @@ function TerminalPaneLive({
     () =>
       new TerminalConnectionSession<TerminalInputEntry>({
         deliver: (entry) => dispatchInputNow(entry),
+        canQueue: (entry) => entry.type !== "data" || isQueueableTerminalData(entry.data),
       }),
   );
   useSyncExternalStore(

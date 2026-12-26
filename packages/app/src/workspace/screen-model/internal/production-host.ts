@@ -21,6 +21,7 @@ import {
   closeWorkspacePane,
   closeWorkspaceTab,
   closeWorkspaceTabs,
+  registerWorkspacePendingTerminals,
   reopenClosedWorkspaceTab,
 } from "@/workspace-tabs/close";
 import { openExplorerSidebarView, toggleExplorerSidebar } from "@/workspace-tabs/explorer-sidebar";
@@ -37,6 +38,7 @@ const PRODUCTION_TAB_CLOSE_HOST = {
   closeTabs: closeWorkspaceTabs,
   closePane: closeWorkspacePane,
   reopenClosedTab: reopenClosedWorkspaceTab,
+  bindPendingTerminals: registerWorkspacePendingTerminals,
 };
 
 function scheduleAnimationFrame(callback: () => void): () => void {
@@ -120,7 +122,6 @@ const PRODUCTION_SCRIPTS: Omit<WorkspaceHostPort["scripts"], "notifyFailure"> = 
       throw new Error(result.error);
     }
   },
-  refreshTerminals: refreshTerminalList,
 };
 
 const PRODUCTION_TERMINALS: Omit<WorkspaceHostPort["terminals"], "notify"> = {

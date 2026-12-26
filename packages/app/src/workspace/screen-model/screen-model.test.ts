@@ -171,6 +171,11 @@ function createFakeWorkspaceHost(layout = createTestLayoutStore()) {
     );
   }
 
+  const pendingTerminalsByWorkspace = new Map<
+    string,
+    { has(terminalId: string): boolean; cancel(terminalId: string): void }
+  >();
+
   const host: WorkspaceHostPort = {
     layout,
     revealTab(workspaceKey, tabId) {
@@ -183,17 +188,23 @@ function createFakeWorkspaceHost(layout = createTestLayoutStore()) {
       return tabId;
     },
     tabs: {
-      async closeTab(workspaceKey, tabId, options) {
+      bindPendingTerminals(workspaceKey, handler) {
+        pendingTerminalsByWorkspace.set(workspaceKey, handler);
+        return () => {
+          if (pendingTerminalsByWorkspace.get(workspaceKey) === handler) {
+            pendingTerminalsByWorkspace.delete(workspaceKey);
+          }
+        };
+      },
+      async closeTab(workspaceKey, tabId) {
         const layoutState = layout.getState().layoutByWorkspace[workspaceKey];
         const tab = layoutState
           ? collectAllTabs(layoutState.root).find((candidate) => candidate.tabId === tabId)
           : undefined;
-        if (
-          tab?.target.kind === "terminal" &&
-          options?.pendingTerminals?.has(tab.target.terminalId)
-        ) {
+        const pending = pendingTerminalsByWorkspace.get(workspaceKey);
+        if (tab?.target.kind === "terminal" && pending?.has(tab.target.terminalId)) {
           layout.getState().closeTab(workspaceKey, tabId);
-          options.pendingTerminals.cancel(tab.target.terminalId);
+          pending.cancel(tab.target.terminalId);
           return true;
         }
         closeCalls.push({ workspaceKey, tabId });
@@ -286,12 +297,6 @@ function createFakeWorkspaceHost(layout = createTestLayoutStore()) {
       },
       async closeTunnel(input) {
         await holdScriptRequest({ kind: "closeTunnel", ...input });
-      },
-      refreshTerminals: (target) => {
-        refreshedTerminalLists.push(target);
-        for (const notify of refreshWaiters.splice(0)) {
-          notify();
-        }
       },
       notifyFailure: (message) => scriptFailures.push(message),
     },
@@ -2623,7 +2628,8 @@ describe("WorkspaceScreenModel optimistic terminal creations (terminalCreateWith
       { serverId: "srv-1", terminalId: id2 },
     ]);
 
-    // Case 3: cancelled create lost connection and NEVER spawned -> fresh list clears the entry.
+    // Case 3: cancelled create lost connection, first reconnect list is still empty while the
+    // worker is spawning, then a later list reports id3 -> cancellation survived and kills id3.
     const { tab: tab3, id: id3 } = openTerminal();
     await model.commands.tabs.close(tab3.tabId);
     const awaiting3 = nextPendingUpdate();
@@ -2634,8 +2640,15 @@ describe("WorkspaceScreenModel optimistic terminal creations (terminalCreateWith
     model.pendingCreations.observe(READY_TO_CREATE);
     await refresh3;
     model.scripts.observe(observation([], { liveIds: [], listedAt: 4 }));
-    expect(pendingIds(model).has(id3)).toBe(false);
-    expect(fake.killedTerminals).toHaveLength(2);
+    expect(pendingIds(model).has(id3)).toBe(true);
+    const killed3 = settled(() => !pendingIds(model).has(id3));
+    model.scripts.observe(observation([], { liveIds: [id3], listedAt: 5 }));
+    await killed3;
+    expect(fake.killedTerminals).toEqual([
+      { serverId: "srv-1", terminalId: id1 },
+      { serverId: "srv-1", terminalId: id2 },
+      { serverId: "srv-1", terminalId: id3 },
+    ]);
   });
 
   it("keeps failed tab open with inline failure and retries with the same terminalId", async () => {

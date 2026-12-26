@@ -113,8 +113,6 @@ type RequestPhase =
       isCancelled: boolean;
       /** True when a refresh should run once the host is online to confirm whether it spawned. */
       needsRefresh: boolean;
-      /** When non-null, a fresh list after this timestamp without the id proves it never spawned. */
-      dropIfAbsentAfter: number | null;
     }
   | { phase: "failed"; failure: TerminalCreateFailure };
 
@@ -261,6 +259,21 @@ export function createPendingCreations(
     publish();
   }
 
+  /** Settles a client-id creation once the host's live terminal list reports its id. */
+  function trySettleFromTerminalList(terminalId: string): boolean {
+    const entry = entries.get(terminalId);
+    if (
+      entry?.source !== "request" ||
+      !entry.hasClientId ||
+      !latestLiveIds.has(terminalId) ||
+      (entry.phase.phase !== "waiting" && entry.phase.phase !== "awaitingList")
+    ) {
+      return false;
+    }
+    settle(terminalId);
+    return true;
+  }
+
   function fail(terminalId: string, failure: TerminalCreateFailure): void {
     const entry = entries.get(terminalId);
     if (entry?.source !== "request") {
@@ -289,7 +302,6 @@ export function createPendingCreations(
       phase: "awaitingList",
       isCancelled: isCancelled(terminalId),
       needsRefresh: false,
-      dropIfAbsentAfter: null,
     });
     host.terminals.refreshTerminals({
       serverId: target.serverId,
@@ -325,7 +337,6 @@ export function createPendingCreations(
                 phase: "awaitingList",
                 isCancelled: true,
                 needsRefresh: true,
-                dropIfAbsentAfter: null,
               });
             } else {
               remove(terminalId);
@@ -355,12 +366,7 @@ export function createPendingCreations(
     if (entry?.source !== "request") {
       return;
     }
-    if (
-      entry.hasClientId &&
-      latestLiveIds.has(terminalId) &&
-      (entry.phase.phase === "waiting" || entry.phase.phase === "awaitingList")
-    ) {
-      settle(terminalId);
+    if (trySettleFromTerminalList(terminalId)) {
       return;
     }
     const conditions = observer.current();
@@ -369,7 +375,6 @@ export function createPendingCreations(
         setRequestPhase(terminalId, {
           ...entry.phase,
           needsRefresh: false,
-          dropIfAbsentAfter: latestListedAt,
         });
         host.terminals.refreshTerminals({
           serverId,
@@ -467,7 +472,6 @@ export function createPendingCreations(
               phase: "awaitingList",
               isCancelled: true,
               needsRefresh: true,
-              dropIfAbsentAfter: null,
             });
             run(terminalId);
             return;
@@ -506,24 +510,7 @@ export function createPendingCreations(
           }
           continue;
         }
-        if (!entry.hasClientId) {
-          continue;
-        }
-        if (
-          latestLiveIds.has(terminalId) &&
-          (entry.phase.phase === "waiting" || entry.phase.phase === "awaitingList")
-        ) {
-          settle(terminalId);
-          continue;
-        }
-        if (
-          entry.phase.phase === "awaitingList" &&
-          !entry.phase.needsRefresh &&
-          entry.phase.dropIfAbsentAfter !== null &&
-          listedAt > entry.phase.dropIfAbsentAfter
-        ) {
-          remove(terminalId);
-        }
+        trySettleFromTerminalList(terminalId);
       }
       if (clearedRecentlyCreated) {
         publish();

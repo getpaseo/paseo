@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   INITIAL_TERMINAL_CONNECTION,
+  isQueueableTerminalData,
   MAX_PENDING_TERMINAL_INPUT_QUEUE,
   resolveTerminalConnectionView,
   TerminalConnectionSession,
@@ -249,5 +250,26 @@ describe("TerminalConnectionSession", () => {
     session.dispatch(attached);
     expect(delivered).toHaveLength(512);
     expect([delivered[0], delivered[511]]).toEqual([0, 511]);
+  });
+
+  it("drops multiline IME/clipboard commits during startup while keeping typing, single-line commits, and Enter", () => {
+    const delivered: string[] = [];
+    const session = new TerminalConnectionSession<string>({
+      deliver: (entry) => delivered.push(entry),
+      canQueue: isQueueableTerminalData,
+    });
+    syncOnline(session, { pendingPhase: "creating" });
+
+    expect(session.submit("echo ")).toBe("queued");
+    expect(session.submit("ok")).toBe("queued");
+    expect(session.submit("\r")).toBe("queued");
+    expect(session.submit("\n")).toBe("queued");
+    expect(session.submit("echo pasted\recho run\r")).toBe("dropped");
+    expect(session.submit("rm -rf /tmp/x\n")).toBe("dropped");
+
+    syncOnline(session);
+    session.dispatch(attached);
+    expect(delivered).toEqual(["echo ", "ok", "\r", "\n"]);
+    expect(session.submit("live\r")).toBe("sent");
   });
 });

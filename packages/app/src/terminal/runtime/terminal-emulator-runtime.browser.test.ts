@@ -52,10 +52,12 @@ interface MountedTerminal {
 
 class FakeClipboard implements TerminalClipboard {
   text = "";
+  textReads = 0;
   image: { mimeType: string; bytes: number[] } | null = null;
   imageReads = 0;
 
   async readText(): Promise<string> {
+    this.textReads += 1;
     return this.text;
   }
 
@@ -941,18 +943,19 @@ describe("incremental replay lifecycle", () => {
     typeText(mounted, "a");
     pasteText(mounted, "echo one\necho two\n");
     mounted.runtime.paste("echo imperative\n");
-    const textarea = mounted.host.querySelector("textarea");
-    textarea?.dispatchEvent(
-      new KeyboardEvent("keydown", {
-        key: "v",
-        code: "KeyV",
-        ctrlKey: true,
-        bubbles: true,
-        cancelable: true,
-      }),
-    );
+    const textarea = mounted.host.querySelector(".xterm-helper-textarea");
+    expect(textarea).not.toBeNull();
+    const ctrlV = new KeyboardEvent("keydown", {
+      key: "v",
+      code: "KeyV",
+      ctrlKey: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    textarea!.dispatchEvent(ctrlV);
+    expect(ctrlV.defaultPrevented).toBe(true);
+    expect(mounted.clipboard.textReads).toBe(0);
     typeText(mounted, "b");
-    await new Promise<void>((resolve) => setTimeout(resolve, 20));
     expect(mounted.inputs).toEqual(["a", "b"]);
 
     mounted.runtime.setAllowPaste(true);

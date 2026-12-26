@@ -119,7 +119,12 @@ function createFakeDialog() {
 
 let activeReplica: AgentDirectoryReplica | null = null;
 
-function setup() {
+function setup(setupOptions?: {
+  pendingTerminals?: {
+    has(workspaceKey: string, terminalId: string): boolean;
+    cancel(workspaceKey: string, terminalId: string): void;
+  };
+}) {
   const daemon = createFakeDaemon();
   let currentDaemon = daemon;
   const dialog = createFakeDialog();
@@ -173,6 +178,7 @@ function setup() {
         record.dismissed = true;
       };
     },
+    ...(setupOptions?.pendingTerminals ? { pendingTerminals: setupOptions.pendingTerminals } : {}),
     queryClient,
   });
   return {
@@ -1265,21 +1271,19 @@ describe("closed-tab recovery and archive undo toast", () => {
   });
 
   it("cancels pending terminals in bulk close without calling closeItems for them", async () => {
-    const { closeTabs, daemon, dialog } = setup();
+    const cancelled: string[] = [];
+    const { closeTabs, daemon, dialog } = setup({
+      pendingTerminals: {
+        has: (wk, id) => wk === WORKSPACE_KEY && id === "trm_pending12345678",
+        cancel: (_wk, id) => cancelled.push(id),
+      },
+    });
     const keepTab = open({ kind: "file", path: "src/keep.ts" });
     const pendingTab = open({ kind: "terminal", terminalId: "trm_pending12345678" });
     const liveTab = open({ kind: "terminal", terminalId: "trm_live87654321" });
-    const cancelled: string[] = [];
     dialog.answer(true);
 
-    await expect(
-      closeTabs(WORKSPACE_KEY, [pendingTab, liveTab], "others", {
-        pendingTerminals: {
-          has: (id) => id === "trm_pending12345678",
-          cancel: (id) => cancelled.push(id),
-        },
-      }),
-    ).resolves.toBe(true);
+    await expect(closeTabs(WORKSPACE_KEY, [pendingTab, liveTab], "others")).resolves.toBe(true);
 
     expect(cancelled).toEqual(["trm_pending12345678"]);
     expect(daemon.requests).toEqual([
@@ -1289,19 +1293,17 @@ describe("closed-tab recovery and archive undo toast", () => {
   });
 
   it("closes a single pending terminal tab immediately without confirmation and cancels it", async () => {
-    const { closeTab, daemon, dialog } = setup();
+    const cancelled: string[] = [];
+    const { closeTab, daemon, dialog } = setup({
+      pendingTerminals: {
+        has: (wk, id) => wk === WORKSPACE_KEY && id === "trm_pending12345678",
+        cancel: (_wk, id) => cancelled.push(id),
+      },
+    });
     const keepTab = open({ kind: "file", path: "src/keep.ts" });
     const pendingTab = open({ kind: "terminal", terminalId: "trm_pending12345678" });
-    const cancelled: string[] = [];
 
-    await expect(
-      closeTab(WORKSPACE_KEY, pendingTab, {
-        pendingTerminals: {
-          has: (id) => id === "trm_pending12345678",
-          cancel: (id) => cancelled.push(id),
-        },
-      }),
-    ).resolves.toBe(true);
+    await expect(closeTab(WORKSPACE_KEY, pendingTab)).resolves.toBe(true);
 
     expect(dialog.prompts).toEqual([]);
     expect(cancelled).toEqual(["trm_pending12345678"]);
@@ -1310,11 +1312,16 @@ describe("closed-tab recovery and archive undo toast", () => {
   });
 
   it("kills a terminal in bulk close if it finishes starting before confirmation resolves", async () => {
-    const { closeTabs, daemon, dialog } = setup();
-    const keepTab = open({ kind: "file", path: "src/keep.ts" });
-    const startingTab = open({ kind: "terminal", terminalId: "trm_attachduring00" });
     const pendingIds = new Set(["trm_attachduring00"]);
     const cancelled: string[] = [];
+    const { closeTabs, daemon, dialog } = setup({
+      pendingTerminals: {
+        has: (wk, id) => wk === WORKSPACE_KEY && pendingIds.has(id),
+        cancel: (_wk, id) => cancelled.push(id),
+      },
+    });
+    const keepTab = open({ kind: "file", path: "src/keep.ts" });
+    const startingTab = open({ kind: "terminal", terminalId: "trm_attachduring00" });
 
     let resolveConfirm!: (value: boolean) => void;
     dialog.answer(
@@ -1323,12 +1330,7 @@ describe("closed-tab recovery and archive undo toast", () => {
       }),
     );
 
-    const closing = closeTabs(WORKSPACE_KEY, [startingTab], "others", {
-      pendingTerminals: {
-        has: (id) => pendingIds.has(id),
-        cancel: (id) => cancelled.push(id),
-      },
-    });
+    const closing = closeTabs(WORKSPACE_KEY, [startingTab], "others");
     expect(dialog.prompts).toHaveLength(1);
 
     // Terminal finishes starting and becomes live before the user confirms.

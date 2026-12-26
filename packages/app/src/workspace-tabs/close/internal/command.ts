@@ -71,18 +71,15 @@ export interface WorkspaceTabClosePorts {
     onUndo: () => void;
     onDismiss: () => void;
   }) => DismissToast;
+  pendingTerminals?: {
+    has(workspaceKey: string, terminalId: string): boolean;
+    cancel(workspaceKey: string, terminalId: string): void;
+  };
   queryClient: QueryClient;
 }
 
 /** Which neighbours of a tab are being closed together; picks the prompt's title. */
 export type BulkCloseScope = "left" | "right" | "others";
-
-export interface TerminalCloseOptions {
-  pendingTerminals?: {
-    has(terminalId: string): boolean;
-    cancel(terminalId: string): void;
-  };
-}
 
 export type ClosingWorkspaceTabs = Readonly<Record<string, ReadonlySet<string> | undefined>>;
 
@@ -546,12 +543,11 @@ export function createWorkspaceTabClose(ports: WorkspaceTabClosePorts) {
     serverId: string;
     tabId: string;
     terminalId: string;
-    pendingTerminals?: TerminalCloseOptions["pendingTerminals"];
   }): Promise<boolean> {
-    const { workspaceKey, serverId, tabId, terminalId, pendingTerminals } = input;
-    if (pendingTerminals?.has(terminalId)) {
+    const { workspaceKey, serverId, tabId, terminalId } = input;
+    if (ports.pendingTerminals?.has(workspaceKey, terminalId)) {
       removeTab(workspaceKey, serverId, tabId, { kind: "terminal", terminalId });
-      pendingTerminals.cancel(terminalId);
+      ports.pendingTerminals.cancel(workspaceKey, terminalId);
       return true;
     }
     const confirmed = await ports.confirm({
@@ -651,19 +647,11 @@ export function createWorkspaceTabClose(ports: WorkspaceTabClosePorts) {
   }
 
   /** Closes one tab after its guards, then releases what it owns. Resolves true once removed. */
-  async function closeTab(
-    workspaceKey: string,
-    tabId: string,
-    options?: TerminalCloseOptions,
-  ): Promise<boolean> {
-    return whileClosing(workspaceKey, tabId, () => closeTabNow(workspaceKey, tabId, options));
+  async function closeTab(workspaceKey: string, tabId: string): Promise<boolean> {
+    return whileClosing(workspaceKey, tabId, () => closeTabNow(workspaceKey, tabId));
   }
 
-  async function closeTabNow(
-    workspaceKey: string,
-    tabId: string,
-    options?: TerminalCloseOptions,
-  ): Promise<boolean> {
+  async function closeTabNow(workspaceKey: string, tabId: string): Promise<boolean> {
     const identity = parseWorkspaceTabPersistenceKey(workspaceKey);
     if (!identity) {
       return false;
@@ -689,13 +677,7 @@ export function createWorkspaceTabClose(ports: WorkspaceTabClosePorts) {
     const { target } = tab;
     if (target.kind === "terminal") {
       const { terminalId } = target;
-      return closeTerminalTab({
-        workspaceKey,
-        serverId,
-        tabId,
-        terminalId,
-        pendingTerminals: options?.pendingTerminals,
-      });
+      return closeTerminalTab({ workspaceKey, serverId, tabId, terminalId });
     }
     if (target.kind === "agent") {
       const { agentId } = target;
@@ -722,7 +704,6 @@ export function createWorkspaceTabClose(ports: WorkspaceTabClosePorts) {
     workspaceKey: string,
     tabIds: readonly string[],
     prompt: keyof typeof BULK_CLOSE_PROMPTS,
-    options?: TerminalCloseOptions,
   ): Promise<boolean> {
     const identity = parseWorkspaceTabPersistenceKey(workspaceKey);
     if (!identity) {
@@ -736,7 +717,7 @@ export function createWorkspaceTabClose(ports: WorkspaceTabClosePorts) {
           getAgentClosePolicy(serverId, agentId).policy.kind === "layout-only"
             ? "layout-only"
             : "archive",
-        (terminalId) => options?.pendingTerminals?.has(terminalId) ?? false,
+        (terminalId) => ports.pendingTerminals?.has(workspaceKey, terminalId) ?? false,
       );
     const tabsToConfirm = pickTabs(workspaceKey, tabIds);
     if (tabsToConfirm.length === 0) {
@@ -862,7 +843,7 @@ export function createWorkspaceTabClose(ports: WorkspaceTabClosePorts) {
       },
       cancelPendingTerminals: (terminalIds) => {
         for (const terminalId of terminalIds) {
-          options?.pendingTerminals?.cancel(terminalId);
+          ports.pendingTerminals?.cancel(workspaceKey, terminalId);
         }
       },
       archiveAgentBatch: (agentIds) => {
@@ -912,17 +893,12 @@ export function createWorkspaceTabClose(ports: WorkspaceTabClosePorts) {
     workspaceKey: string,
     tabIds: readonly string[],
     scope: BulkCloseScope,
-    options?: TerminalCloseOptions,
   ): Promise<boolean> {
-    return closeTogether(workspaceKey, tabIds, scope, options);
+    return closeTogether(workspaceKey, tabIds, scope);
   }
 
   /** Closes a pane and its tabs behind one prompt. Resolves true once the pane is gone. */
-  async function closePane(
-    workspaceKey: string,
-    paneId: string,
-    options?: TerminalCloseOptions,
-  ): Promise<boolean> {
+  async function closePane(workspaceKey: string, paneId: string): Promise<boolean> {
     const state = useWorkspaceLayoutStore.getState();
     const layout = state.layoutByWorkspace[workspaceKey];
     if (!layout) {
@@ -936,7 +912,7 @@ export function createWorkspaceTabClose(ports: WorkspaceTabClosePorts) {
     if (!pane || !canDismissPaneInLayout(layout, paneId, explorerSidebarPaneId)) {
       return false;
     }
-    if (!(await closeTogether(workspaceKey, pane.tabIds, "pane", options))) {
+    if (!(await closeTogether(workspaceKey, pane.tabIds, "pane"))) {
       return false;
     }
     useWorkspaceLayoutStore.getState().closePane(workspaceKey, paneId);

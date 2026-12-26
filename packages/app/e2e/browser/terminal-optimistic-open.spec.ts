@@ -115,6 +115,13 @@ function holdCreateTerminalRequests(gate: DaemonWebSocketGate) {
   );
 }
 
+async function expectHeldCount(
+  route: ReturnType<typeof holdCreateTerminalRequests>,
+  count: number,
+): Promise<void> {
+  await expect.poll(() => route.heldCount()).toBe(count);
+}
+
 test.describe("optimistic terminal opening", () => {
   let harness: TerminalE2EHarness;
   let gate: DaemonWebSocketGate;
@@ -197,6 +204,7 @@ test.describe("optimistic terminal opening", () => {
         expect(secondId).not.toBe(firstId);
         expect(secondId).toMatch(/^trm_[0-9a-f]{16}$/);
 
+        await expectHeldCount(createRoute, 2);
         createRoute.release();
         await expectHostTerminalsExist(harness, [firstId, secondId]);
         await waitForTerminalAttached(page);

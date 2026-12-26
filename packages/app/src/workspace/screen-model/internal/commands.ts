@@ -148,11 +148,6 @@ export function createWorkspaceCommands(
     return { layout, paneState };
   }
 
-  const pendingTerminals = {
-    has: (terminalId: string) => pendingCreations.get(terminalId) !== null,
-    cancel: pendingCreations.cancel,
-  };
-
   const tabs: WorkspaceTabCommands = {
     open(target, options) {
       return host.layout.getState().openTab({
@@ -226,7 +221,7 @@ export function createWorkspaceCommands(
     },
     async close(tabId) {
       host.onUserAction();
-      await host.tabs.closeTab(workspaceKey, tabId, { pendingTerminals });
+      await host.tabs.closeTab(workspaceKey, tabId);
     },
     async closeOthers(tabId, paneId) {
       const paneTabIds = resolvePaneTabIds(tabId, paneId);
@@ -237,7 +232,7 @@ export function createWorkspaceCommands(
       if (others.length === 0) {
         return;
       }
-      await host.tabs.closeTabs(workspaceKey, others, "others", { pendingTerminals });
+      await host.tabs.closeTabs(workspaceKey, others, "others");
     },
     async closeToLeft(tabId, paneId) {
       const paneTabIds = resolvePaneTabIds(tabId, paneId);
@@ -248,9 +243,7 @@ export function createWorkspaceCommands(
       if (index <= 0) {
         return;
       }
-      await host.tabs.closeTabs(workspaceKey, paneTabIds.slice(0, index), "left", {
-        pendingTerminals,
-      });
+      await host.tabs.closeTabs(workspaceKey, paneTabIds.slice(0, index), "left");
     },
     async closeToRight(tabId, paneId) {
       const paneTabIds = resolvePaneTabIds(tabId, paneId);
@@ -261,9 +254,7 @@ export function createWorkspaceCommands(
       if (index < 0 || index >= paneTabIds.length - 1) {
         return;
       }
-      await host.tabs.closeTabs(workspaceKey, paneTabIds.slice(index + 1), "right", {
-        pendingTerminals,
-      });
+      await host.tabs.closeTabs(workspaceKey, paneTabIds.slice(index + 1), "right");
     },
     async reopenClosed() {
       await host.tabs.reopenClosedTab(workspaceKey);
@@ -304,7 +295,7 @@ export function createWorkspaceCommands(
       return host.layout.getState().splitPaneEmpty(workspaceKey, input);
     },
     async close(paneId) {
-      await host.tabs.closePane(workspaceKey, paneId, { pendingTerminals });
+      await host.tabs.closePane(workspaceKey, paneId);
     },
     resize(groupId, sizes) {
       host.layout.getState().resizeSplit(workspaceKey, groupId, sizes);

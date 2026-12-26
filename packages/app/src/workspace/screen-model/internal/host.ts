@@ -41,31 +41,20 @@ export interface WorkspaceLayoutStoreApi {
   subscribe(listener: () => void): () => void;
 }
 
-/** Pending terminal creations owned by the workspace, so close can cancel them silently. */
-export interface PendingTerminalCloseHandler {
-  has(terminalId: string): boolean;
-  cancel(terminalId: string): void;
-}
-
 /** Tab and pane close/reopen capability supplied by the host environment. */
 export interface WorkspaceTabCloseHost {
-  closeTab(
-    workspaceKey: string,
-    tabId: string,
-    options?: { pendingTerminals?: PendingTerminalCloseHandler },
-  ): Promise<boolean>;
+  closeTab(workspaceKey: string, tabId: string): Promise<boolean>;
   closeTabs(
     workspaceKey: string,
     tabIds: readonly string[],
     scope: BulkCloseScope,
-    options?: { pendingTerminals?: PendingTerminalCloseHandler },
   ): Promise<boolean>;
-  closePane(
-    workspaceKey: string,
-    paneId: string,
-    options?: { pendingTerminals?: PendingTerminalCloseHandler },
-  ): Promise<boolean>;
+  closePane(workspaceKey: string, paneId: string): Promise<boolean>;
   reopenClosedTab(workspaceKey: string): Promise<boolean> | boolean;
+  bindPendingTerminals?(
+    workspaceKey: string,
+    handler: { has(terminalId: string): boolean; cancel(terminalId: string): void },
+  ): () => void;
 }
 
 /** Where a newly created tab lands: beside the existing tabs of a pane, or in place of a tab. */
@@ -198,8 +187,6 @@ export interface WorkspaceHostPort {
       input: WorkspaceScriptsTarget & { scriptName: string; providerId: string },
     ): Promise<void>;
     closeTunnel(input: WorkspaceScriptsTarget & { scriptName: string }): Promise<void>;
-    /** Reloads the terminal list, which gains the terminal a script just started. */
-    refreshTerminals(target: WorkspaceTerminalListTarget): void;
     /** Tells the user an operation failed. */
     notifyFailure(message: string): void;
   };

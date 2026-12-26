@@ -10,8 +10,27 @@ import { createWorkspaceTabClose, type BulkCloseScope } from "./internal/command
 
 export type { BulkCloseScope };
 
+export interface WorkspacePendingTerminals {
+  has(terminalId: string): boolean;
+  cancel(terminalId: string): void;
+}
+
 const NO_CLOSING_TAB_IDS: ReadonlySet<string> = new Set();
+const pendingTerminalsByWorkspace = new Map<string, WorkspacePendingTerminals>();
 let appToast: ToastApi | null = null;
+
+/** Registers a workspace's pending terminal creations so every tab/pane close cancels them. */
+export function registerWorkspacePendingTerminals(
+  workspaceKey: string,
+  handler: WorkspacePendingTerminals,
+): () => void {
+  pendingTerminalsByWorkspace.set(workspaceKey, handler);
+  return () => {
+    if (pendingTerminalsByWorkspace.get(workspaceKey) === handler) {
+      pendingTerminalsByWorkspace.delete(workspaceKey);
+    }
+  };
+}
 
 const workspaceTabClose = createWorkspaceTabClose({
   confirm: confirmDialog,
@@ -32,6 +51,13 @@ const workspaceTabClose = createWorkspaceTabClose({
     getHostRuntimeStore().isAgentArchiving(serverId, agentId),
   showAgentArchivedToast: (input) =>
     appToast ? showAgentArchivedToast(appToast, input) : () => {},
+  pendingTerminals: {
+    has: (workspaceKey, terminalId) =>
+      pendingTerminalsByWorkspace.get(workspaceKey)?.has(terminalId) ?? false,
+    cancel: (workspaceKey, terminalId) => {
+      pendingTerminalsByWorkspace.get(workspaceKey)?.cancel(terminalId);
+    },
+  },
   queryClient,
 });
 

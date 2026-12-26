@@ -108,6 +108,11 @@ export interface TerminalConnectionHostSnapshot {
   pendingPhase?: TerminalPendingPhase | null;
 }
 
+/** Multiline commits (e.g. Android keyboard clipboard paste) cannot queue before bracketed paste is known. */
+export function isQueueableTerminalData(data: string): boolean {
+  return data.length <= 1 || (!data.includes("\r") && !data.includes("\n"));
+}
+
 /** Owns connection transitions together with early-typing queueing, FIFO flushing, and disposal. */
 export class TerminalConnectionSession<T> {
   private connection: TerminalConnection = INITIAL_TERMINAL_CONNECTION;
@@ -121,10 +126,16 @@ export class TerminalConnectionSession<T> {
   private queue: T[] = [];
   private readonly listeners = new Set<() => void>();
   private readonly deliver: (entry: T) => void;
+  private readonly canQueue?: (entry: T) => boolean;
   private readonly maxQueueEntries: number;
 
-  constructor(options: { deliver: (entry: T) => void; maxQueueEntries?: number }) {
+  constructor(options: {
+    deliver: (entry: T) => void;
+    canQueue?: (entry: T) => boolean;
+    maxQueueEntries?: number;
+  }) {
     this.deliver = options.deliver;
+    this.canQueue = options.canQueue;
     this.maxQueueEntries = options.maxQueueEntries ?? MAX_PENDING_TERMINAL_INPUT_QUEUE;
   }
 
@@ -181,7 +192,9 @@ export class TerminalConnectionSession<T> {
     const { inputMode } = this.getView();
     if (inputMode === "drop") return "dropped";
     if (inputMode === "queue") {
-      if (this.queue.length >= this.maxQueueEntries) return "dropped";
+      if ((this.canQueue && !this.canQueue(entry)) || this.queue.length >= this.maxQueueEntries) {
+        return "dropped";
+      }
       this.queue.push(entry);
       return "queued";
     }
