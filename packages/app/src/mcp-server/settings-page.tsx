@@ -11,6 +11,7 @@ import {
 } from "@/components/settings";
 import { Alert as InlineAlert } from "@/components/ui/alert";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
+import { useHostRuntimeStore } from "@/runtime/host-runtime";
 import { AccessSection } from "./access-section";
 import { ConnectAppSheet } from "./connect-app-sheet";
 import { mcpServerModelFor, useMcpServer } from "./host";
@@ -26,10 +27,11 @@ export function McpServerSettings({
   model?: McpServerModel;
 }) {
   const { t } = useTranslation();
-  const resolvedModel = model ?? mcpServerModelFor(serverId);
+  const runtime = useHostRuntimeStore();
+  const resolvedModel = model ?? mcpServerModelFor(serverId, runtime);
   const state = useMcpServer(resolvedModel);
 
-  if (state.host === "offline" || state.host === "unsupported") {
+  if (state.host === "unsupported" || (state.host === "offline" && !state.retained)) {
     return (
       <SettingsCard>
         <SettingsRow
@@ -39,34 +41,47 @@ export function McpServerSettings({
       </SettingsCard>
     );
   }
-  if (state.status.kind === "error") {
+  const offline = state.host !== "online";
+  const view = state.host === "online" ? state : state.retained;
+  if (!view) return null;
+  if (view.status.kind === "error") {
     return (
       <InlineAlert
         size="sm"
         variant="error"
-        title={t("mcpServer.loadFailed", { message: state.status.message })}
+        title={t("mcpServer.loadFailed", { message: view.status.message })}
       />
     );
   }
-  if (state.status.kind === "loading") {
+  if (view.status.kind === "loading") {
     return (
       <View style={styles.loading} testID="mcp-server-loading">
         <LoadingSpinner size="large" color={styles.spinnerColor.color} />
       </View>
     );
   }
-  const status = state.status.value;
+  const status = view.status.value;
   return (
     <View>
+      {offline ? (
+        <View style={styles.offlineBanner}>
+          <InlineAlert
+            size="sm"
+            variant="warning"
+            title={t("mcpServer.unavailable")}
+            testID="mcp-server-offline"
+          />
+        </View>
+      ) : null}
       <ServerSection model={resolvedModel} status={status} />
       <UrlsSection serverId={serverId} model={resolvedModel} status={status} />
       <AccessSection
         model={resolvedModel}
         status={status}
-        signInSupported={state.signIn}
-        access={state.access}
+        signInSupported={view.signIn}
+        access={view.access}
       />
-      <SetupGuidesSection model={resolvedModel} status={status} signInSupported={state.signIn} />
+      <SetupGuidesSection model={resolvedModel} status={status} signInSupported={view.signIn} />
     </View>
   );
 }
@@ -114,6 +129,9 @@ const styles = StyleSheet.create((theme) => ({
   loading: {
     paddingVertical: theme.spacing[8],
     alignItems: "center",
+  },
+  offlineBanner: {
+    marginBottom: theme.spacing[4],
   },
   spinnerColor: {
     color: theme.colors.foregroundMuted,

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import AsyncStorage from "@react-native-async-storage/async-storage";
@@ -15,8 +15,8 @@ import { ScrollableCodeSurface } from "@/components/ui/scrollable-code-surface";
 import { SelectField } from "@/components/ui/select-field";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { SettingsSection } from "@/components/settings/headings/settings-section";
-import { useHostFeature } from "@/runtime/host-features";
-import { useHostRuntimeClient, useHostRuntimeSnapshot } from "@/runtime/host-runtime";
+import { useHostFeatureAvailability } from "@/runtime/host-features";
+import { useHostRuntimeClient } from "@/runtime/host-runtime";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { getOrCreateClientId } from "@/utils/client-id";
 import { confirmDialog } from "@/utils/confirm-dialog";
@@ -44,15 +44,15 @@ export function ProviderAuthentication({
   serverId: string;
   entry: ProviderSnapshotEntry;
 }) {
-  const supported = useHostFeature(serverId, "pluginAuthentication");
+  const availability = useHostFeatureAvailability(serverId, "pluginAuthentication");
   const client = useHostRuntimeClient(serverId);
-  const runtime = useHostRuntimeSnapshot(serverId);
   if (!entry.authentication) return null;
-  if (!client) return <Alert description="Host offline. Reconnect to manage this account." />;
-  if (!supported) return <Alert description="Update the host to manage this provider's account" />;
+  if (availability === false) {
+    return <Alert description="Update the host to manage this provider's account" />;
+  }
   return (
     <Account
-      key={`${serverId}:${runtime?.clientGeneration}:${entry.authentication.sourceId}:${entry.authentication.credentialType ?? ""}`}
+      key={`${serverId}:${entry.authentication.sourceId}:${entry.authentication.credentialType ?? ""}`}
       client={client}
       serverId={serverId}
       entry={entry}
@@ -66,18 +66,20 @@ function Account({
   entry,
   link,
 }: {
-  client: DaemonClient;
+  client: DaemonClient | null;
   serverId: string;
   entry: ProviderSnapshotEntry;
   link: NonNullable<ProviderSnapshotEntry["authentication"]>;
 }) {
   const [model, setModel] = useState<AuthenticationModel | null>(null);
+  const clientRef = useRef(client);
+  clientRef.current = client;
   useEffect(() => {
     const key = getOrCreateClientId().then(
       (id) => `@paseo:authentication-attempt:${JSON.stringify([serverId, id, link.sourceId])}`,
     );
     const opened = openAuthentication(link.sourceId, link.credentialType, {
-      client,
+      client: clientRef.current,
       attempts: openRecoveryStore(AsyncStorage, key),
       confirmMutation: (operation) =>
         confirmDialog({
@@ -94,7 +96,10 @@ function Account({
     });
     setModel(opened);
     return () => opened.close();
-  }, [client, serverId, link.sourceId, link.credentialType]);
+  }, [serverId, link.sourceId, link.credentialType]);
+  useEffect(() => {
+    model?.attachClient(client);
+  }, [model, client]);
   return model ? (
     <AccountView model={model} entry={entry} />
   ) : (
@@ -156,6 +161,9 @@ function AccountStatus({
   state: AuthenticationState;
   providerReady: boolean;
 }) {
+  if (!state.online && !state.sourcesLoaded && !state.attempt) {
+    return <Alert description="Host offline. Reconnect to manage this account." />;
+  }
   const source = state.source;
   const envOverride = isEnvOverrideStatus(source?.status);
   const envKey = source?.status.status === "connected" ? source.status.envKey : undefined;

@@ -25,6 +25,7 @@ import { Field, FormTextInput } from "@/components/ui/form-field";
 import { StatusBadge, type StatusBadgeVariant } from "@/components/ui/status-badge";
 import { useHostQuery } from "@/data/host-query";
 import { TunnelProviderMenuItems, type TunnelProvidersLoad } from "@/tunnels/provider-picker";
+import { useMcpServer } from "./host";
 import type { McpServerConfigPatch, McpServerModel } from "./model";
 import { useCopy } from "./parts";
 import { customMcpUrl, hostMcpUrls, mcpUrlKind, tunnelView, type TunnelView } from "./presentation";
@@ -48,6 +49,7 @@ export function ServerSection({
   status: McpServerStatus;
 }) {
   const { t } = useTranslation();
+  const offline = useMcpServer(model).host !== "online";
   const configure = useMutation({
     mutationFn: (patch: McpServerConfigPatch) => model.configure(patch),
   });
@@ -78,7 +80,8 @@ export function ServerSection({
           hint={t("mcpServer.server.enableHint")}
           labelAccessory={statusBadge}
           value={enabled}
-          onValueChange={configure.isPending ? undefined : setEnabled}
+          onValueChange={offline || configure.isPending ? undefined : setEnabled}
+          disabled={offline || configure.isPending}
           error={
             configure.error
               ? t("mcpServer.server.saveFailed", { message: configure.error.message })
@@ -229,6 +232,7 @@ function TunnelRow({
   status: McpServerStatus;
 }) {
   const { t } = useTranslation();
+  const offline = useMcpServer(model).host !== "online";
   const copy = useCopy();
   const providers = useTunnelProviders(serverId);
   const choose = useMutation({
@@ -274,7 +278,7 @@ function TunnelRow({
       {view.kind === "none" ? (
         <DropdownMenu>
           <DropdownTrigger
-            disabled={view.requiresAuth}
+            disabled={offline || view.requiresAuth}
             accessibilityRole="button"
             accessibilityLabel={t("mcpServer.urls.tunnelAdd")}
             testID="mcp-server-tunnel-add"
@@ -301,7 +305,7 @@ function TunnelRow({
             <Button
               variant="outline"
               onPress={retry}
-              disabled={choose.isPending}
+              disabled={offline || choose.isPending}
               testID="mcp-server-tunnel-retry"
             >
               {t("common.actions.retry")}
@@ -309,7 +313,7 @@ function TunnelRow({
           ) : null}
           <SettingsRowMenu
             label={t("mcpServer.urls.tunnelActions")}
-            disabled={choose.isPending}
+            disabled={offline || choose.isPending}
             testID="mcp-server-tunnel-menu"
           >
             <DropdownMenuItem onSelect={stop} testID="mcp-server-tunnel-stop">
@@ -333,6 +337,7 @@ function CustomUrlRow({
   onEdit(): void;
 }) {
   const { t } = useTranslation();
+  const offline = useMcpServer(model).host !== "online";
   const copy = useCopy();
   const remove = useMutation({
     mutationFn: () => model.configure({ publicUrl: null }),
@@ -350,6 +355,7 @@ function CustomUrlRow({
       <SettingsAddRow
         label={t("mcpServer.urls.customUrlAdd")}
         onPress={onEdit}
+        disabled={offline}
         testID="mcp-server-public-url-add"
       />
     );
@@ -373,7 +379,7 @@ function CustomUrlRow({
         ) : null}
         <SettingsRowMenu
           label={t("mcpServer.urls.customUrlActions")}
-          disabled={remove.isPending}
+          disabled={offline || remove.isPending}
           testID="mcp-server-public-url-menu"
         >
           <DropdownMenuItem onSelect={onEdit} testID="mcp-server-public-url-edit">
@@ -449,6 +455,7 @@ function CustomUrlForm({
   onDone(): void;
 }) {
   const { t } = useTranslation();
+  const offline = useMcpServer(model).host !== "online";
   const [url, setUrl] = useState(status.publicUrl ?? "");
   const save = useMutation({
     mutationFn: (publicUrl: string | null) => model.configure({ publicUrl }),
@@ -458,6 +465,14 @@ function CustomUrlForm({
   const submit = useCallback(() => mutate(url.trim() || null), [mutate, url]);
   return (
     <View style={styles.stack}>
+      {offline ? (
+        <InlineAlert
+          size="sm"
+          variant="warning"
+          title={t("mcpServer.unavailable")}
+          testID="mcp-server-public-url-offline"
+        />
+      ) : null}
       <Field label={t("mcpServer.urls.customUrl")} hint={t("mcpServer.urls.customUrlHint")}>
         <FormTextInput
           initialValue={status.publicUrl ?? ""}
@@ -481,7 +496,7 @@ function CustomUrlForm({
         variant="default"
         onPress={submit}
         loading={save.isPending}
-        disabled={save.isPending}
+        disabled={offline || save.isPending}
         testID="mcp-server-public-url-save"
       >
         {t("common.actions.save")}

@@ -14,7 +14,7 @@ import { Button } from "@/components/ui/button";
 import { useHosts } from "@/runtime/host-runtime";
 import { CODE_SURFACE_DATASET } from "@/styles/code-surface";
 import { settingsStyles } from "@/styles/settings";
-import { mcpServerModelFor, useMcpServer } from "./host";
+import { useMcpServer, useMcpServerModel } from "./host";
 import type { McpServerModel } from "./model";
 import { DEFAULT_PRESET, PresetPicker } from "./parts";
 
@@ -35,6 +35,7 @@ export function ApprovalSheet({
   hostLabel: string;
 }) {
   const { t } = useTranslation();
+  const offline = useMcpServer(model).host !== "online";
   const [preset, setPreset] = useState<McpServerPermissionPreset>(DEFAULT_PRESET);
   const decide = useMutation({
     mutationFn: (decision: Decision) =>
@@ -91,7 +92,7 @@ export function ApprovalSheet({
             variant="secondary"
             style={styles.action}
             onPress={deny}
-            disabled={decide.isPending}
+            disabled={offline || decide.isPending}
             testID="mcp-server-approval-deny"
           >
             {t("mcpServer.approval.deny")}
@@ -101,7 +102,7 @@ export function ApprovalSheet({
             style={styles.action}
             onPress={approve}
             loading={decide.isPending && decide.variables?.kind === "approve"}
-            disabled={decide.isPending}
+            disabled={offline || decide.isPending}
             testID="mcp-server-approval-approve"
           >
             {t("mcpServer.approval.approve")}
@@ -125,7 +126,7 @@ function Detail({ label, value, testID }: { label: string; value: string; testID
 
 /** Prompts for one host's waiting sign-ins while this device is connected to it. */
 function HostApprovalPrompt({ serverId, hostLabel }: { serverId: string; hostLabel: string }) {
-  const model = mcpServerModelFor(serverId);
+  const model = useMcpServerModel(serverId);
   const state = useMcpServer(model);
   if (state.host !== "online" || !state.prompt) return null;
   // A new key per sign-in starts each prompt with the default access and no stale error.
