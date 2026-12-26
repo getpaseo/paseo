@@ -86,6 +86,7 @@ export interface NativeDragHost extends TimerHost {
   triggerHaptic: () => void;
   setContentDragActive: (active: boolean) => void;
   canDriveOverlayOnUI: (overlay: OverlayPair | null) => boolean;
+  seedOverlayOnUI: (x: number, y: number) => void;
   markArmedOnUI: (
     sessionId: number,
     startX: number,

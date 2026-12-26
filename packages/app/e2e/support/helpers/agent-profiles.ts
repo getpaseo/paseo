@@ -3,6 +3,7 @@ import type { AgentProfile } from "@getpaseo/protocol/messages";
 import { buildAgentProfileSettingsRoute, buildSettingsHostSectionRoute } from "@/utils/host-routes";
 import { gotoAppShell, openSettings } from "./app";
 import { connectDaemonClient } from "./daemon-client-loader";
+import { dragGripAboveTarget } from "./drag-reorder";
 import type { ClientRequestRouteHandle, DaemonWebSocketGate } from "./daemon-websocket-gate";
 import { getServerId } from "./server-id";
 import { expectAppRoute } from "./route-assertions";
@@ -297,19 +298,13 @@ export async function dragAgentProfileAbove(
   name: string,
   targetName: string,
 ): Promise<void> {
-  const row = agentProfileRow(page, name);
-  const target = agentProfileRow(page, targetName);
-  await row.hover();
-  const handle = await agentProfileDragHandle(page, name).boundingBox();
-  const targetBox = await target.boundingBox();
-  if (!handle || !targetBox) throw new Error("Both agent profile rows must be on screen to drag.");
-  const x = handle.x + handle.width / 2;
-  const startY = handle.y + handle.height / 2;
-  await page.mouse.move(x, startY);
-  await page.mouse.down();
-  await page.mouse.move(x, startY - 10, { steps: 3 });
-  await page.mouse.move(x, targetBox.y + 4, { steps: 12 });
-  await page.mouse.up();
+  await dragGripAboveTarget(
+    page,
+    agentProfileRow(page, name),
+    agentProfileDragHandle(page, name),
+    agentProfileRow(page, targetName),
+    "Both agent profile rows must be on screen to drag.",
+  );
 }
 
 export async function moveAgentProfileUp(page: Page, name: string): Promise<void> {

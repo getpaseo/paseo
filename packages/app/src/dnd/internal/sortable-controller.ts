@@ -344,6 +344,18 @@ export function createSortableController(initial: SortableControllerConfig) {
     return externalHover;
   };
 
+  const commitReorder = (
+    movedKey: string,
+    fromIndex: number,
+    toIndex: number,
+    startKeys: readonly string[],
+  ) => {
+    const deferred = onCommitReorder(movedKey, fromIndex, toIndex, startKeys) === true;
+    if (!deferred) {
+      resetDisplacements();
+    }
+  };
+
   const keyboard = createKeyboardReorderController({
     keys,
     axis,
@@ -369,10 +381,7 @@ export function createSortableController(initial: SortableControllerConfig) {
     },
     onCommit: (movedKey, fromIndex, toIndex, liftKeys) => {
       setIndicatorState(null);
-      const deferred = onCommitReorder(movedKey, fromIndex, toIndex, liftKeys) === true;
-      if (!deferred) {
-        resetDisplacements();
-      }
+      commitReorder(movedKey, fromIndex, toIndex, liftKeys);
     },
   });
 
@@ -615,10 +624,7 @@ export function createSortableController(initial: SortableControllerConfig) {
         const { key, fromIndex, dragStartKeys } = drag;
         if (finalTarget !== fromIndex) {
           clearPointerDrag({ resetOffsets: false });
-          const deferred = onCommitReorder(key, fromIndex, finalTarget, dragStartKeys) === true;
-          if (!deferred) {
-            resetDisplacements();
-          }
+          commitReorder(key, fromIndex, finalTarget, dragStartKeys);
           return;
         }
         clearPointerDrag();

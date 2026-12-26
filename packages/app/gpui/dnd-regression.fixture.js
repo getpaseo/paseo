@@ -14,11 +14,7 @@ import {
   SortableList,
   useDragScrollContainer,
 } from "../src/dnd";
-import {
-  dispatchTopOverlayKeyDown,
-  KeyboardRoot,
-  subscribeHardwareKeyboard,
-} from "../src/keyboard";
+import { KeyboardRoot, subscribeHardwareKeyboard } from "../src/keyboard";
 
 UnistylesRuntime.setAdaptiveThemes(false);
 UnistylesRuntime.setTheme("dark");
@@ -133,8 +129,6 @@ function DndRegressionScene() {
   useEffect(() => {
     return subscribeHardwareKeyboard((input) => {
       if (input.phase !== "down" || input.key !== "Escape") return;
-      const event = { ...input, preventDefault() {}, stopPropagation() {} };
-      if (dispatchTopOverlayKeyDown(event)) return;
       setState((prev) => ({
         ...prev,
         unhandledEscapes: prev.unhandledEscapes + 1,

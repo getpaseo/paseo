@@ -684,9 +684,10 @@ describe("sortable-controller: async preview anchoring & scroll-shifted listRect
     ]);
   });
 
-  it("defers displacement reset when onCommitReorder returns true until host commits, and resets immediately when rejected", () => {
+  it("defers displacement reset for pointer and keyboard commits when onCommitReorder returns true, and resets immediately when rejected", () => {
     const { session, ctrl, offsets, reorders } = setupController("vertical");
     let deferCommit = true;
+    const press = (key: string) => ({ key, preventDefault: () => {} });
     ctrl.syncProps({
       axis: "vertical",
       feedback: "displace",
@@ -708,7 +709,7 @@ describe("sortable-controller: async preview anchoring & scroll-shifted listRect
     ctrl.updateFromDropContext(mkCtx(payload, 50, 110, { x: 0, y: 0, width: 200, height: 120 }));
     expect([offsets.b.value, offsets.c.value]).toEqual([-40, -40]);
 
-    // Committed drop with deferred host reconciliation holds sibling displacements until post-commit reset.
+    // Committed pointer drop with deferred host reconciliation holds sibling displacements until post-commit reset.
     ctrl.handleDrop(mkCtx(payload, 50, 110, { x: 0, y: 0, width: 200, height: 120 }));
     expect(reorders).toEqual([{ key: "a", from: 0, to: 2 }]);
     expect([offsets.b.value, offsets.c.value]).toEqual([-40, -40]);
@@ -716,7 +717,17 @@ describe("sortable-controller: async preview anchoring & scroll-shifted listRect
     expect([offsets.a.value, offsets.b.value, offsets.c.value]).toEqual([0, 0, 0]);
     session.cancel(dragId1);
 
-    // Rejected commit (returns false) resets displacements immediately so rows never stick displaced.
+    // Keyboard commit (Space -> ArrowDown -> Enter) shares the exact same defer-until-reconcile path.
+    expect(ctrl.handleKeyDown("a", press(" "))).toBe(true);
+    expect(ctrl.handleKeyDown("a", press("ArrowDown"))).toBe(true);
+    expect([offsets.a.value, offsets.b.value, offsets.c.value]).toEqual([40, -40, 0]);
+    expect(ctrl.handleKeyDown("a", press("Enter"))).toBe(true);
+    expect(reorders.at(-1)).toEqual({ key: "a", from: 0, to: 1 });
+    expect([offsets.a.value, offsets.b.value, offsets.c.value]).toEqual([40, -40, 0]);
+    ctrl.resetDisplacements();
+    expect([offsets.a.value, offsets.b.value, offsets.c.value]).toEqual([0, 0, 0]);
+
+    // Rejected commits (returns false) reset displacements immediately for both pointer and keyboard.
     deferCommit = false;
     const dragId2 = session.activate({
       sourceId: sortableSourceId("L1", "a"),
@@ -730,5 +741,11 @@ describe("sortable-controller: async preview anchoring & scroll-shifted listRect
     ctrl.handleDrop(mkCtx(payload, 50, 70, { x: 0, y: 0, width: 200, height: 120 }));
     expect([offsets.a.value, offsets.b.value, offsets.c.value]).toEqual([0, 0, 0]);
     session.cancel(dragId2);
+
+    expect(ctrl.handleKeyDown("a", press(" "))).toBe(true);
+    expect(ctrl.handleKeyDown("a", press("ArrowDown"))).toBe(true);
+    expect([offsets.a.value, offsets.b.value, offsets.c.value]).toEqual([40, -40, 0]);
+    expect(ctrl.handleKeyDown("a", press("Enter"))).toBe(true);
+    expect([offsets.a.value, offsets.b.value, offsets.c.value]).toEqual([0, 0, 0]);
   });
 });

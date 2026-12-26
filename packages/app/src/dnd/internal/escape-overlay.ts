@@ -1,5 +1,5 @@
 import { useCallback } from "react";
-import { useOverlayKeys, type KeyboardInputEvent } from "@/keyboard";
+import { useOverlayKeyHandler, type KeyboardInputEvent } from "@/keyboard";
 import { OVERLAY_Z } from "@/lib/overlay-root";
 
 const ESCAPE_OVERLAY_KEYS = ["Escape"] as const;
@@ -25,12 +25,11 @@ export function useDragEscapeOverlay(options: {
     },
     [onEscape],
   );
-  useOverlayKeys({
+  useOverlayKeyHandler({
     name,
     keys: ESCAPE_OVERLAY_KEYS,
     active,
     layer: DND_ESCAPE_OVERLAY_LAYER,
-    manageFocus: false,
     onKeyDown: handleKeyDown,
   });
 }

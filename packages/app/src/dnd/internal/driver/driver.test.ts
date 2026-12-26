@@ -177,6 +177,7 @@ describe("NativeDragController", () => {
             locks.push(active);
           },
           canDriveOverlayOnUI: () => true,
+          seedOverlayOnUI: () => {},
           markArmedOnUI: (sid: number) => void armed.push(sid),
           disarmOnUI: onDisarm,
         },
@@ -231,6 +232,7 @@ describe("NativeDragController", () => {
         triggerHaptic: () => {},
         setContentDragActive: () => {},
         canDriveOverlayOnUI: () => true,
+        seedOverlayOnUI: () => {},
         markArmedOnUI: (sid: number) => void armed.push(sid),
         disarmOnUI: () => {},
       },
@@ -365,6 +367,7 @@ describe("NativeDragGroupController", () => {
         locks.push(active);
       },
       canDriveOverlayOnUI: () => true,
+      seedOverlayOnUI: () => {},
       markArmedOnUI: (sid, x, y, armedAxis) => void armed.push({ sid, x, y, axis: armedAxis }),
       disarmOnUI: () => void (disarms += 1),
     });

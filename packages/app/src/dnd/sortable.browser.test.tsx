@@ -3,7 +3,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { ScrollView, StyleSheet as RNStyleSheet, Text, View } from "react-native";
 import { PortalHost, PortalProvider } from "@gorhom/portal";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { dispatchTopOverlayKeyDown, useOverlayKeys } from "@/keyboard";
+import { dispatchTopOverlayKeyDown, useOverlayKeyHandler } from "@/keyboard";
 import { OVERLAY_Z } from "@/lib/overlay-root";
 import {
   DragHandle,
@@ -790,12 +790,11 @@ describe("SortableList browser behavior", () => {
         reorderLog.push(next.map(keyOf));
         setItems(next);
       }, []);
-      useOverlayKeys({
+      useOverlayKeyHandler({
         name: "paseo/dialog",
         keys: ["Escape"],
         active: withModal,
         layer: OVERLAY_Z.modal,
-        manageFocus: false,
         onKeyDown: (event) => {
           if (event.key !== "Escape") return false;
           event.preventDefault();
