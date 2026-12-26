@@ -47,7 +47,7 @@ import type {
   TimelineScope,
   TimelineSeed,
 } from "./backend.js";
-import { UnknownTimelineError } from "./backend.js";
+import { isPromptRow, UnknownTimelineError, type PromptTimelineRow } from "./backend.js";
 import { fetchTimelinePage } from "./fetch-page.js";
 import { buildSourceRow } from "./source-row.js";
 
@@ -316,7 +316,7 @@ export class SqliteTimelineBackend implements AgentTimelineBackend {
     });
   }
 
-  promptRows(scope: TimelineScope): ProjectedTimelineRow[] {
+  promptRows(scope: TimelineScope): PromptTimelineRow[] {
     return this.database.read((sql) => {
       const { id } = requireScope(sql, scope);
       // A prompt's text is in its row; only streamed text rows keep chunks beside it.
@@ -326,7 +326,8 @@ export class SqliteTimelineBackend implements AgentTimelineBackend {
             "AND item_type = 'user_message' ORDER BY seq_start",
           id,
         )
-        .map(parseRow);
+        .map(parseRow)
+        .filter(isPromptRow);
     });
   }
 

@@ -7330,6 +7330,7 @@ test("reload and resume report the stored row count without reading the whole hi
     const stored = await h.manager.fetchTimeline(agent.id, { limit: 0 });
     expect(stored.rows).toHaveLength(2);
     const persistence = h.manager.getAgent(agent.id)!.persistence!;
+    const readsBefore = backend.fullHistoryReads;
 
     await h.session.handleMessage({
       type: "refresh_agent_request",
@@ -7350,7 +7351,7 @@ test("reload and resume report the stored row count without reading the whole hi
       // Resume by handle opens a new agent holding the fake provider's replay.
       { status: "agent_resumed", requestId: "req-resume", timelineSize: 1 },
     ]);
-    expect(backend.readRowsCalls).toBe(0);
+    expect(backend.fullHistoryReads).toBe(readsBefore);
   } finally {
     await h.cleanup();
   }

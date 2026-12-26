@@ -17459,13 +17459,13 @@ test.each([
       text: "A long conversation".repeat(10_000),
     });
     expect(await manager.getTimeline(agent.id)).toHaveLength(1);
-    const readsBeforeDispatch = timelineStore.readRowsCalls;
+    const readsBeforeDispatch = timelineStore.fullHistoryReads;
     const session = client.sessions[0]!;
     session.pushEvent({ type: "turn_started", provider: "codex", turnId: "hook-turn" });
     await expect
       .poll(() => events.filter(({ name }) => name === "agent.turn.before").length)
       .toBe(1);
-    expect(timelineStore.readRowsCalls).toBe(readsBeforeDispatch);
+    expect(timelineStore.fullHistoryReads).toBe(readsBeforeDispatch);
     session.pushEvent(terminalEvent);
     await expect
       .poll(() => events.filter(({ name }) => name === "agent.turn.after"))
@@ -17488,7 +17488,7 @@ test.each([
           },
         },
       ]);
-    expect(timelineStore.readRowsCalls).toBe(readsBeforeDispatch);
+    expect(timelineStore.fullHistoryReads).toBe(readsBeforeDispatch);
   },
 );
 
@@ -17649,7 +17649,7 @@ test("reads the last durable assistant response without loading a stored-only ch
     "Partial work saved before restart",
   );
   expect(manager.getAgent("stored-child")).toBeNull();
-  expect(backend.readRowsCalls).toBe(0);
+  expect(backend.fullHistoryReads).toBe(0);
 });
 
 describe.each(TIMELINE_CONTRACT_BACKENDS)(
@@ -17661,11 +17661,13 @@ describe.each(TIMELINE_CONTRACT_BACKENDS)(
       const backend = new DeferredTimelineBackend(create());
       const timeline = new AgentTimeline(backend);
       const manager = new AgentManager({ clients: {}, timeline, logger });
-      const sizes = async () => ({
-        stored: (await manager.describeTimeline(agentId)).size,
-        displayed: (await manager.fetchTimeline(agentId, { direction: "tail", limit: 0 })).rows
-          .length,
-      });
+      const sizes = async () => {
+        const readsBefore = backend.fullHistoryReads;
+        const { size } = await manager.describeTimeline(agentId);
+        expect(backend.fullHistoryReads).toBe(readsBefore);
+        const { rows } = await manager.fetchTimeline(agentId, { direction: "tail", limit: 0 });
+        return { stored: size, displayed: rows.length };
+      };
       const shell = (status: "running" | "completed"): AgentTimelineItem => ({
         type: "tool_call",
         callId: "call-1",
@@ -17695,7 +17697,6 @@ describe.each(TIMELINE_CONTRACT_BACKENDS)(
       await timeline.recordRewindCut(scope, intent.id, { kind: "at_target" });
       await timeline.completeRewind(scope, intent.id);
       expect(await sizes()).toEqual({ stored: 2, displayed: 2 });
-      expect(backend.readRowsCalls).toBe(0);
     });
 
     test("rejects an agent that has no history", async () => {

@@ -109,13 +109,20 @@ export interface TimelinePrompt {
   submitted: boolean;
 }
 
-export function toTimelinePrompt(row: ProjectedTimelineRow): TimelinePrompt {
-  const item = row.item as Extract<AgentTimelineItem, { type: "user_message" }>;
+export type PromptTimelineRow = ProjectedTimelineRow & {
+  item: Extract<AgentTimelineItem, { type: "user_message" }>;
+};
+
+export function isPromptRow(row: ProjectedTimelineRow): row is PromptTimelineRow {
+  return row.item.type === "user_message";
+}
+
+export function toTimelinePrompt(row: PromptTimelineRow): TimelinePrompt {
   return {
     seqStart: row.seqStart,
-    messageId: item.messageId,
+    messageId: row.item.messageId,
     providerMessageId: row.providerMessageId,
-    submitted: item.clientMessageId !== undefined,
+    submitted: row.item.clientMessageId !== undefined,
   };
 }
 
@@ -174,7 +181,7 @@ export interface AgentTimelineBackend {
   /** Whether a new entry would land on retired history (see `TimelineProjection.isRetired`). */
   isRetired(scope: TimelineScope, entry: TimelineEntry): MaybePromise<boolean>;
   /** Active user prompt rows in display order, read without the rest of the history. */
-  promptRows(scope: TimelineScope): MaybePromise<ProjectedTimelineRow[]>;
+  promptRows(scope: TimelineScope): MaybePromise<PromptTimelineRow[]>;
   setRewind(scope: TimelineScope, rewind: TimelineRewindIntent | null): MaybePromise<TimelineHead>;
   setProviderSwitch(
     scope: TimelineScope,

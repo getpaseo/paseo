@@ -29,7 +29,7 @@ import type {
   TimelineScope,
   TimelineSeed,
 } from "./backend.js";
-import { toTimelinePrompt, UnknownTimelineError } from "./backend.js";
+import { toTimelinePrompt, UnknownTimelineError, type PromptTimelineRow } from "./backend.js";
 import { MemoryTimelineBackend } from "./memory-backend.js";
 import { planProviderHistory } from "./provider-history.js";
 
@@ -46,7 +46,7 @@ export type { TimelineRetirement } from "../../timeline-projection.js";
 
 export interface TimelinePrompts {
   head: TimelineHead;
-  rows: ProjectedTimelineRow[];
+  rows: PromptTimelineRow[];
 }
 
 export interface TimelineCommit {

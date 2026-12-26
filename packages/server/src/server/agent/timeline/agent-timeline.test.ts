@@ -1577,7 +1577,7 @@ describe.each(TIMELINE_CONTRACT_BACKENDS)("provider history over a $name backend
       kind: "diverged",
       reason: "The provider history is missing turns Paseo shows",
     });
-    expect(backend.readRowsCalls).toBe(0);
+    expect(backend.fullHistoryReads).toBe(0);
   });
 
   it("leaves existing history alone when asked to import", async () => {

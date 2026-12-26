@@ -2,8 +2,7 @@ import {
   limitAgentTimelineItemContent,
   limitAgentTimelineText,
 } from "../../agent-timeline-content.js";
-import type { ProjectedTimelineRow } from "../../timeline-projection.js";
-import { toTimelinePrompt, type TimelineEntry } from "./backend.js";
+import { toTimelinePrompt, type PromptTimelineRow, type TimelineEntry } from "./backend.js";
 
 export type ProviderHistoryPlan =
   | { kind: "unchanged" }
@@ -32,7 +31,7 @@ interface ProviderPrompt extends Prompt {
  */
 export function planProviderHistory(input: {
   /** The active user prompt rows, in display order; no other row is compared. */
-  promptRows: readonly ProjectedTimelineRow[];
+  promptRows: readonly PromptTimelineRow[];
   /** Original (unbounded) provider entries with `providerMessageId` resolved. */
   provider: readonly TimelineEntry[];
   activeSegmentStartSeq?: number;
@@ -73,14 +72,13 @@ export function planProviderHistory(input: {
   return { kind: "append", entries: input.provider.slice(next.start) };
 }
 
-function ownedPrompts(promptRows: readonly ProjectedTimelineRow[]): {
+function ownedPrompts(promptRows: readonly PromptTimelineRow[]): {
   prompts: OwnedPrompt[];
   trailingUndeliveredPrompt: boolean;
 } {
   const acknowledged: OwnedPrompt[] = [];
   let trailingUndeliveredPrompt = false;
   for (const row of promptRows) {
-    if (row.item.type !== "user_message") continue;
     const prompt = toTimelinePrompt(row);
     trailingUndeliveredPrompt = prompt.submitted && !prompt.providerMessageId;
     if (!trailingUndeliveredPrompt) {
