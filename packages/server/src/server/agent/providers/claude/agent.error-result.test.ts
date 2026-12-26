@@ -1,3 +1,4 @@
+import type { SDKResultSuccess } from "@anthropic-ai/claude-agent-sdk";
 import { expect, test } from "vitest";
 import { createTestLogger } from "../../../../test-utils/test-logger.js";
 import { collectSessionTurnEvents } from "../test-utils/session-stream-adapter.js";
@@ -18,6 +19,7 @@ interface ScriptedTurn {
     | "error_during_execution"
     | "error_max_budget_usd"
     | "error_max_structured_output_retries";
+  resultOverrides?: Partial<SDKResultSuccess> & { errors?: string[]; terminal_reason?: string };
   usage?: {
     inputTokens: number;
     cachedInputTokens: number;
@@ -80,6 +82,7 @@ function scriptedQuery(turns: ScriptedTurn[]): ClaudeQueryFactory {
           modelUsage: {},
           permission_denials: [],
           uuid: `result-${index}`,
+          ...turn.resultOverrides,
         };
       }
     })();
@@ -131,6 +134,79 @@ function terminal(events: Awaited<ReturnType<typeof runTurns>>[number]) {
       event.type === "turn_canceled",
   );
 }
+
+const ORDINARY_REPLY = "ORDINARY_FINAL_ASSISTANT_REPLY";
+const UNCHECKED_WARNING =
+  "Auto mode could not check some actions Claude tried, so they did not run: Bash. " +
+  "To run them, try again or use another permission mode. [auto_mode_unchecked]";
+const uncheckedTurn = {
+  after: ORDINARY_REPLY,
+  isError: true,
+  resultOverrides: {
+    api_error_status: null,
+    stop_reason: "end_turn",
+    terminal_reason: "completed",
+    num_turns: 2,
+    result: ORDINARY_REPLY,
+    errors: [UNCHECKED_WARNING],
+    permission_denials: [
+      {
+        tool_name: "Bash",
+        tool_use_id: "toolu_01",
+        tool_input: { command: "pwd", description: "Print working directory" },
+        auto_mode_unchecked: "no_verdict",
+      },
+    ],
+  },
+} satisfies ScriptedTurn;
+
+test("an unchecked-only auto mode result completes with one copy of the assistant reply", async () => {
+  const [events] = await runTurns([uncheckedTurn]);
+
+  expect(terminal(events)).toMatchObject({ type: "turn_completed" });
+  expect(events.filter((event) => event.type === "turn_failed")).toEqual([]);
+  expect(assistantTexts(events)).toEqual([ORDINARY_REPLY]);
+  expect(
+    events.flatMap((event) =>
+      event.type === "timeline" && event.item.type === "notification" ? [event.item] : [],
+    ),
+  ).toEqual([{ type: "notification", level: "warning", message: UNCHECKED_WARNING }]);
+});
+
+test.each([
+  { reason: "an API error status", resultOverrides: { api_error_status: 429 } },
+  {
+    reason: "an unrelated error alongside the unchecked warning",
+    resultOverrides: { errors: [UNCHECKED_WARNING, "API Error: 401 Unauthorized"] },
+  },
+  { reason: "no unchecked denial", resultOverrides: { permission_denials: [] } },
+] satisfies { reason: string; resultOverrides: ScriptedTurn["resultOverrides"] }[])(
+  "an error result with $reason still fails",
+  async ({ resultOverrides }) => {
+    const [events] = await runTurns([
+      {
+        ...uncheckedTurn,
+        resultOverrides: { ...uncheckedTurn.resultOverrides, ...resultOverrides },
+      },
+    ]);
+
+    expect(terminal(events)).toMatchObject({ type: "turn_failed" });
+  },
+);
+
+test("a terminal rate-limit reply still fails alongside an unchecked denial", async () => {
+  const [events] = await runTurns([
+    {
+      ...uncheckedTurn,
+      after: undefined,
+      errorReply: LIMIT,
+      resultOverrides: { ...uncheckedTurn.resultOverrides, result: LIMIT },
+    },
+  ]);
+
+  expect(terminal(events)).toMatchObject({ type: "turn_failed", error: LIMIT });
+  expect(assistantTexts(events)).toEqual([]);
+});
 
 test("a turn Claude Code ends on an API error fails with the error, shown once", async () => {
   const [limited, overloaded, next] = await runTurns([
