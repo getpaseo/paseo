@@ -94,15 +94,19 @@ const rateLimit = { limit: 5000, remaining: 4900, resetAt: time(-50) };
 /** The daemon asks about many workspaces in one query, with one `tN` alias per workspace. */
 function batch(query) {
   const data = { rateLimit };
-  const parts = query.split(/\n(?=\s*(?:t|origin)\d+: repository)/).slice(1);
+  const parts = query
+    .replace(/\s+/g, " ")
+    .split(/(?=\b(?:t|origin)\d+: ?repository ?\()/)
+    .slice(1);
   for (const part of parts) {
-    const [, alias, owner, name] = part.match(
-      /(\w+): repository\(owner: "([^"]+)", name: "([^"]+)"/,
-    );
+    const alias = part.match(/^\w+/)[0];
+    const owner = part.match(/\bowner: ?"([^"]+)"/)?.[1];
+    const name = part.match(/\bname: ?"([^"]+)"/)?.[1];
     const repo = `${owner}/${name}`;
     const requests = REPOS[repo] ?? [];
-    const branch = part.match(/headRefName: "([^"]+)"/)?.[1];
-    const number = Number(part.match(/pullRequest\(number: (\d+)/)?.[1]);
+    const branch = part.match(/\bheadRefName: ?"([^"]+)"/)?.[1];
+    const number = Number(part.match(/\bpullRequest ?\(number: ?(\d+)/)?.[1]);
+    if (!owner || !name || (alias.startsWith("t") && !branch && !number)) unanswered(part);
     data[alias] = repository(repo);
     if (branch) {
       const nodes = requests
@@ -118,6 +122,14 @@ function batch(query) {
     }
   }
   return { data };
+}
+
+/** Records a query the samples do not cover. The staging script fails when it finds one. */
+function unanswered(query) {
+  if (process.env.DEMO_GH_LOG)
+    appendFileSync(process.env.DEMO_GH_LOG, `${process.cwd()} ${query}\n`);
+  process.stderr.write(`The demo gh does not answer: ${query}\n`);
+  process.exit(1);
 }
 
 const field = (name) => args.find((arg) => arg.startsWith(`${name}=`))?.slice(name.length + 1);
@@ -168,8 +180,5 @@ if (args[0] === "--version") {
     },
   });
 } else {
-  if (process.env.DEMO_GH_LOG)
-    appendFileSync(process.env.DEMO_GH_LOG, `${process.cwd()} ${text}\n`);
-  process.stderr.write(`The demo gh does not answer: ${text}\n`);
-  process.exit(1);
+  unanswered(text);
 }

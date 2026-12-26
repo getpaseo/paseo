@@ -26,7 +26,7 @@ Use the default theme. System resolves to Pure Black on a dark device. If the Ma
    npx tsx assets/readme-screenshots/demo/stage.mts
    ```
 
-   It starts three daemons on ports 7801 to 7803 and the website's dev server on port 3000. The projects are local clones, and pull requests and usage are sample data. The scripted agents come from [store screenshots](../store-screenshots/README.md).
+   It starts three daemons on ports 7801 to 7803 and the website's dev server on port 3000. The projects are local clones, and pull requests and usage are sample data. The hosts and scripted agents come from [store screenshots](../store-screenshots/README.md).
 
 2. Open a packaged Mac app with its own `--user-data-dir` and a `--remote-debugging-port`. Turn off its built-in daemon and add the three hosts. Group the sidebar by status and open "Paseo homepage".
 

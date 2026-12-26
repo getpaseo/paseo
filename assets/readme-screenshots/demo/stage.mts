@@ -6,29 +6,21 @@
 // pull requests and sample usage. The projects are local clones with no access to GitHub. The
 // story is the one the homepage tells. Leave it running while you capture.
 import { execFileSync } from "node:child_process";
-import { copyFileSync, existsSync, readFileSync } from "node:fs";
+import { copyFileSync, existsSync } from "node:fs";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parentAddressLabels } from "@getpaseo/protocol/agent-labels";
-import { DaemonClient } from "../../../packages/server/src/server/test-utils/daemon-client.js";
-import { createTestPaseoDaemon } from "../../../packages/server/src/server/test-utils/paseo-daemon.js";
-import {
-  type AgentScript,
-  ScriptedAgentClient,
-  type ScriptStep,
-} from "../../store-screenshots/demo/scripted-agents.mjs";
+import { startDemoHost } from "../../store-screenshots/demo/demo-host.mjs";
+import type { ScriptStep } from "../../store-screenshots/demo/scripted-agents.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(here, "../../..");
-const demoRoot = process.env.DEMO_ROOT ?? path.join(repoRoot, ".dev/readme-capture");
+// Every run deletes this directory first, so it is always the script's own.
+const demoRoot = path.join(process.env.DEMO_ROOT ?? path.join(repoRoot, ".dev"), "readme-capture");
 const basePort = Number(process.env.DEMO_PORT ?? 7801);
 // The commit that rebuilt the homepage. The demo workspace holds its real diff.
 const HOMEPAGE_COMMIT = "27d206a0d78ff6cd18ed74a389ca40befd7b1556";
-
-const PROVIDERS = ["claude", "codex", "opencode", "pi"] as const;
-type Provider = (typeof PROVIDERS)[number];
-const scripts: AgentScript[] = [];
 
 /**
  * Moves this process's clock, so the workspaces do not all show the same age. The daemons run in
@@ -107,65 +99,14 @@ async function prepareProject(
 const STOREFRONT_ICON = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="8" fill="#e8590c"/><path d="M9 13h14l-1.2 10H10.2z" fill="#fff"/><path d="M12.5 13a3.5 3.5 0 0 1 7 0" fill="none" stroke="#fff" stroke-width="2"/></svg>\n`;
 
 async function startHost(name: string, index: number) {
-  const home = path.join(demoRoot, name, "home");
-  await mkdir(home, { recursive: true });
-  const daemon = await createTestPaseoDaemon({
-    agentClients: Object.fromEntries(
-      PROVIDERS.map((provider) => [provider, new ScriptedAgentClient(provider, scripts)]),
-    ),
-    listen: "127.0.0.1",
-    listenPort: basePort + index,
-    paseoHomeRoot: home,
-    mcpEnabled: false,
-    cleanup: false,
-    corsAllowedOrigins: ["*"],
-    pluginsEnabled: true,
-    plugins: {
-      "demo-usage": { source: "directory", path: path.join(here, "usage"), enabled: true },
-    },
-  });
-  const client = new DaemonClient({
-    url: `ws://127.0.0.1:${daemon.port}/ws`,
+  const host = await startDemoHost({
+    home: path.join(demoRoot, name, "home"),
+    port: basePort + index,
     appVersion: "0.22.4",
+    providers: ["claude", "codex", "opencode", "pi"],
+    plugins: { "demo-usage": path.join(here, "usage") },
   });
-  await client.connect();
-  await client.fetchAgents({ subscribe: {} });
-  const serverId = readFileSync(path.join(daemon.paseoHome, "server-id"), "utf8").trim();
-
-  async function addProject(repo: string): Promise<string> {
-    const added = await client.addProject(repo);
-    return added.project!.projectId;
-  }
-
-  async function worktree(projectId: string, title: string, branchName: string) {
-    const { workspace } = await client.createWorkspace({
-      title,
-      source: { kind: "worktree", projectId, action: "branch-off", baseBranch: "main", branchName },
-    });
-    if (!workspace) throw new Error(`No workspace for ${title}`);
-    return { id: workspace.id, cwd: workspace.workspaceDirectory! };
-  }
-
-  async function agent(input: {
-    provider: Provider;
-    workspace: { id: string; cwd: string };
-    title: string;
-    script: AgentScript;
-    labels?: Record<string, string>;
-  }) {
-    scripts.push(input.script);
-    return client.createAgent({
-      provider: input.provider,
-      cwd: input.workspace.cwd,
-      workspaceId: input.workspace.id,
-      title: input.title,
-      initialPrompt: input.script.prompt,
-      labels: input.labels,
-      ...(input.provider === "claude" ? { modeId: "auto" } : {}),
-    });
-  }
-
-  return { name, daemon, client, serverId, addProject, worktree, agent };
+  return { name, ...host };
 }
 
 const shell = (command: string, output = ""): ScriptStep => ({
@@ -203,7 +144,8 @@ async function main(): Promise<void> {
   await mkdir(bin);
   copyFileSync(path.join(here, "gh.mjs"), path.join(bin, "gh"));
   process.env.PATH = `${bin}${path.delimiter}${process.env.PATH}`;
-  process.env.DEMO_GH_LOG = path.join(demoRoot, "gh-unanswered.log");
+  const unansweredQueries = path.join(demoRoot, "gh-unanswered.log");
+  process.env.DEMO_GH_LOG = unansweredQueries;
 
   const [macbook, devbox, macMini] = await Promise.all(
     ["macbook", "devbox", "mac-mini"].map(startHost),
@@ -247,6 +189,7 @@ async function main(): Promise<void> {
     id: (
       await devbox.agent({
         provider: "claude",
+        modeId: "auto",
         workspace: permissions,
         title: "Design semantic permission system",
         script: {
@@ -296,18 +239,14 @@ async function main(): Promise<void> {
     ).id,
   });
   setClock(120);
-  const dotfiles = (
-    await macbook.client.createWorkspace({
-      title: "skills / dotfiles",
-      source: { kind: "directory", path: dotfilesRepo, projectId: dotfilesProject },
-    })
-  ).workspace!;
+  const dotfiles = await macbook.checkout(dotfilesProject, "skills / dotfiles", dotfilesRepo);
   done.push({
     host: macbook,
     id: (
       await macbook.agent({
         provider: "claude",
-        workspace: { id: dotfiles.id, cwd: dotfilesRepo },
+        modeId: "auto",
+        workspace: dotfiles,
         title: "Tidy up the review skill",
         script: {
           prompt: "Tidy up my review skill.",
@@ -352,6 +291,7 @@ async function main(): Promise<void> {
   );
   await macMini.agent({
     provider: "claude",
+    modeId: "auto",
     workspace: safeArea,
     title: "Fix commit safe area in emulators",
     script: {
@@ -368,6 +308,7 @@ async function main(): Promise<void> {
   );
   await macbook.agent({
     provider: "claude",
+    modeId: "auto",
     workspace: korean,
     title: "Korean translations for Settings",
     script: {
@@ -418,6 +359,18 @@ async function main(): Promise<void> {
     });
   const type = (terminalId: string, line: string) =>
     devbox.client.sendTerminalInput(terminalId, { type: "input", data: `${line}\r` });
+  const waitForOutput = async (terminalId: string, expected: RegExp) => {
+    const deadline = performance.now() + 90_000;
+    let screen = "";
+    while (performance.now() < deadline) {
+      screen = (await devbox.client.captureTerminal(terminalId, { stripAnsi: true })).lines.join(
+        "\n",
+      );
+      if (expected.test(screen)) return;
+      await pause(500);
+    }
+    throw new Error(`The terminal never showed ${expected}. It shows:\n${screen}`);
+  };
 
   await devbox.agent({
     provider: "codex",
@@ -435,6 +388,7 @@ async function main(): Promise<void> {
   });
   const orchestrator = await devbox.agent({
     provider: "claude",
+    modeId: "auto",
     workspace: homepage,
     title: "Claude Code",
     script: {
@@ -523,14 +477,20 @@ async function main(): Promise<void> {
   type(editor, `vim -u ${path.join(here, "vimrc")} hero.tsx`);
   // The first lines vitest prints hold the checkout's path.
   type(tests, "npx vitest run packages/website/src/components | tail -n +4");
-  await pause(15_000);
+  await waitForOutput(tests, /Tests\s+\d+ passed/);
   type(tests, "git diff --shortstat main");
+  await waitForOutput(tests, /files changed/);
+  await waitForOutput(editor, /export function Hero/);
+  await waitForOutput(devServer, /ready in/);
+  if (existsSync(unansweredQueries)) {
+    throw new Error(`The sample gh could not answer the queries in ${unansweredQueries}`);
+  }
 
   const hosts = [
     { label: "MacBook Pro", host: macbook },
     { label: "devbox", host: devbox },
     { label: "mac-mini", host: macMini },
-  ].map(({ label, host }) => ({ label, port: host.daemon.port, serverId: host.serverId }));
+  ].map(({ label, host }) => ({ label, port: host.port, serverId: host.serverId }));
   const state = {
     hosts,
     hero: {
@@ -545,10 +505,7 @@ async function main(): Promise<void> {
   console.log(`READY ${path.join(demoRoot, "state.json")}`);
 
   const stop = async () => {
-    for (const { client, daemon } of [macbook, devbox, macMini]) {
-      await client.close();
-      await daemon.close();
-    }
+    for (const host of [macbook, devbox, macMini]) await host.stop();
     process.exit(0);
   };
   process.on("SIGTERM", stop);

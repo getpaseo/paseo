@@ -48,7 +48,7 @@ Paseo is an open source environment for working with coding agents. Start them, 
 - **Many agents at once:** Give each task its own [workspace](https://paseo.sh/docs/workspaces) and Git worktree, so agents do not overwrite each other's work.
 - **Orchestration:** An agent in Paseo can create worktrees, start other agents, and send them messages, across providers.
 - **Review and merge:** Read diffs, edit files, use terminals, check your app in the built-in browser, and merge pull requests, in split panes that you arrange.
-- **Native mobile apps:** Everything on your desktop is on your phone. Start agents, review changes, and merge from iOS or Android.
+- **Native mobile apps:** Start agents, use terminals, review changes, and merge from iOS or Android, wherever you are.
 - **Any machine:** Run agents on your laptop, a server at home, or the cloud. Connect directly, through SSH or Tailscale, or through the optional end-to-end encrypted relay.
 - **Automation:** Use the [CLI](#cli), the [TypeScript SDK](#typescript-sdk), or the [MCP server](https://paseo.sh/docs/mcp). [Paseo Hub](https://paseo.sh/docs/hub) starts agents on your machines from a GitHub issue, a Slack message, or a schedule.
 - **Voice:** Dictate a task or talk it through in voice mode.
