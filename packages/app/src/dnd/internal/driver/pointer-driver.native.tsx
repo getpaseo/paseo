@@ -12,8 +12,11 @@ import {
 } from "react";
 import { View, type GestureResponderEvent } from "react-native";
 import { GestureDetector } from "react-native-gesture-handler";
-import type { DragHandleProps } from "../../types";
-import type { PointerDragGroupProps, PointerDriverHostProps } from "./controllers";
+import type {
+  PointerDragGroupProps,
+  PointerDragHandleProps,
+  PointerDriverHostProps,
+} from "./controllers";
 import {
   createNativeDragController,
   createNativeDragGroupController,
@@ -199,7 +202,7 @@ export function PointerDriverHost(props: PointerDriverHostProps): ReactElement {
   return <StandalonePointerDriverHost {...props} />;
 }
 
-export function PointerDragHandle(props: DragHandleProps): ReactElement {
+export function PointerDragHandle(props: PointerDragHandleProps): ReactElement {
   const onHandleTouch = useContext(NativeHandleContext);
   const touchProps = useMemo(
     () => (onHandleTouch ? createTouchProps(onHandleTouch) : undefined),

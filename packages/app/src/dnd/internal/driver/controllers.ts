@@ -2,8 +2,23 @@ import type { ReactNode, RefObject } from "react";
 import type { StyleProp, ViewStyle } from "react-native";
 import type { GestureType } from "react-native-gesture-handler";
 import type { SharedValue } from "react-native-reanimated";
-import type { DragAxis } from "../../types";
+import type { DragAxis, DragHandleProps } from "../../types";
 import type { ActivateDragInput, DragSession } from "../session";
+
+export interface DragHandleKeyEvent {
+  key: string;
+  preventDefault: () => void;
+}
+
+export interface DragHandleKeyboardBinding {
+  onKeyDown: (event: DragHandleKeyEvent) => boolean;
+  onBlur?: () => void;
+  focusable?: boolean;
+}
+
+export interface PointerDragHandleProps extends DragHandleProps {
+  keyboard?: DragHandleKeyboardBinding | null;
+}
 
 export const WEB_MOUSE_THRESHOLD_PX = 6;
 export const WEB_TOUCH_HOLD_MS = 180;

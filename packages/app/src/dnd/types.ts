@@ -1,4 +1,4 @@
-import type { ReactNode, RefObject } from "react";
+import type { ReactElement, ReactNode, RefObject } from "react";
 import type {
   LayoutChangeEvent,
   NativeScrollEvent,
@@ -115,4 +115,38 @@ export interface DragScrollContainerBinding {
     scrollEventThrottle: number;
   };
   ScrollScope: (props: { children: ReactNode }) => ReactNode;
+}
+
+export type SortableFeedback = "displace" | "indicator";
+
+export interface SortableListRenderItemInfo<T> {
+  item: T;
+  index: number;
+  isDragging: boolean;
+}
+
+/**
+ * Props for a single-list reorderable container built on `@/dnd`.
+ *
+ * Note on React Native Fabric (`REQUIRES_TRANSFORM_HOST_EPOCH_RESET`): when a drop moves rows on
+ * Fabric, the moved rows' transform host views reset their key epoch in the same commit as the new
+ * order so Fabric never flashes a stale Reanimated transform. Local React state inside a moved
+ * row's subtree therefore resets on drop; keep state that must survive a reorder in the list's
+ * owner keyed by item key.
+ */
+export interface SortableListProps<T> {
+  data: readonly T[];
+  keyExtractor: (item: T, index: number) => string;
+  renderItem: (info: SortableListRenderItemInfo<T>) => ReactElement;
+  onReorder: (nextData: T[], movedKey: string, fromIndex: number, toIndex: number) => void;
+  axis?: "vertical" | "horizontal";
+  handleOnly?: boolean;
+  feedback?: SortableFeedback;
+  disabled?: boolean;
+  simultaneousGestureRef?: RefObject<GestureType | undefined>;
+  renderPreview?: (item: T) => ReactNode;
+  renderInsertionIndicator?: (index: number) => ReactElement | null;
+  style?: StyleProp<ViewStyle>;
+  itemStyle?: StyleProp<ViewStyle>;
+  testID?: string;
 }
