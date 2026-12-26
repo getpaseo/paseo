@@ -1,56 +1,82 @@
-import {
-  effectiveProviderSettings,
-  visibleProviderConfigFields,
-  type ProviderConfigField,
-  type ProviderInstanceSettingsSnapshot,
+import type {
+  ProviderConfigField,
+  ProviderInstanceSettingsSnapshot,
 } from "@getpaseo/protocol/provider-config";
-import { useCallback, useMemo, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { useTranslation } from "react-i18next";
+import { View } from "react-native";
+import { StyleSheet } from "react-native-unistyles";
 import {
   SettingsCard,
+  SettingsRow,
   SettingsSection,
   SettingsSelect,
   SettingsSwitch,
 } from "@/components/settings";
-import { DirectorySetting } from "./directory-setting";
-import { DraftTextControls, DraftTextRow, type DraftTextProps } from "./draft-text-row";
+import { Button } from "@/components/ui/button";
+import { FormTextInput } from "@/components/ui/form-field";
+import { ScrollableCodeSurface } from "@/components/ui/scrollable-code-surface";
+import { SegmentedControl } from "@/components/ui/segmented-control";
+import { useToast } from "@/contexts/toast-api-context";
+import { copyToClipboard } from "@/utils/copy-to-clipboard";
 import { type ProviderSettingsWriter } from "./instance-settings";
-import { useValueWrite } from "./use-value-write";
+import {
+  openProviderSettingsForm,
+  type DirectoryMode,
+  type ProviderSettingsFormHost,
+  type ProviderSettingsFormModel,
+} from "./settings-form-model";
 
 /** The settings a provider declares. A select's text or secret field shares its line. */
 export function ProviderSettingsForm({
   settings,
   values,
   writer,
+  onDirtyChange,
 }: {
-  /** Its values trail the config, so the form reads config instead. */
   settings: Omit<ProviderInstanceSettingsSnapshot, "values">;
   values: Record<string, unknown>;
   writer: ProviderSettingsWriter;
+  onDirtyChange?: (dirty: boolean) => void;
 }) {
   const { t } = useTranslation();
-  const [previews, setPreviews] = useState<Record<string, string>>({});
-  const previewCustom = useCallback((key: string, path: string | undefined) => {
-    setPreviews((current) => {
-      if (current[key] === path) return current;
-      const next = { ...current };
-      if (path === undefined) delete next[key];
-      else next[key] = path;
-      return next;
-    });
-  }, []);
   const { fields, secretStatus, managedDirPath } = settings;
-  const effective = effectiveProviderSettings(fields, values);
-  const preview = { ...values };
-  for (const [key, path] of Object.entries(previews)) preview[key] = { mode: "custom", path };
-  const shown = visibleProviderConfigFields(fields, preview);
+  const host = useMemo<ProviderSettingsFormHost>(
+    () => ({ fields, values, secretStatus, managedDirPath }),
+    [fields, managedDirPath, secretStatus, values],
+  );
+  const [model] = useState(() => openProviderSettingsForm(host));
+  useEffect(() => model.applyHost(host), [host, model]);
+  useEffect(() => () => model.close(), [model]);
+
+  const state = useSyncExternalStore(model.subscribe, model.getState, model.getState);
+  const onDirtyChangeRef = useRef(onDirtyChange);
+  onDirtyChangeRef.current = onDirtyChange;
+  useLayoutEffect(() => void onDirtyChangeRef.current?.(state.isDirty), [state.isDirty]);
+  useLayoutEffect(() => () => onDirtyChangeRef.current?.(false), []);
+
+  const handleSave = useCallback(() => void model.save(writer), [model, writer]);
+
+  const shown = state.visibleFields;
   if (shown.length === 0) return null;
   const { rows, lines } = arrangeFields(fields, shown);
-  const textState = (field: TextConfigField) => ({
+  const textState = (field: TextConfigField): TextSettingState => ({
     field,
-    value: effective[field.key],
-    secretStored: secretStatus[field.key] === true,
-    writer,
+    text: state.textValues[field.key] ?? "",
+    revision: state.revisions[field.key] ?? 0,
+    secretStored: state.secretStatus[field.key] === true,
+    pendingClear: state.pendingSecretClears[field.key] === true,
+    disabled: state.isSaving,
+    model,
+    onSubmit: handleSave,
   });
   return (
     <SettingsSection title={t("settings.providers.instance.settings")}>
@@ -62,9 +88,12 @@ export function ProviderSettingsForm({
                 <DirectorySetting
                   key={field.key}
                   field={field}
-                  value={values[field.key]}
-                  writer={writer}
-                  previewCustom={previewCustom}
+                  mode={state.directoryModes[field.key] ?? null}
+                  path={state.textValues[field.key] ?? ""}
+                  revision={state.revisions[field.key] ?? 0}
+                  disabled={state.isSaving}
+                  model={model}
+                  onSubmit={handleSave}
                   managedPath={managedDirPath}
                 />
               );
@@ -74,8 +103,9 @@ export function ProviderSettingsForm({
                 <SelectSetting
                   key={field.key}
                   field={field}
-                  value={effective[field.key]}
-                  writer={writer}
+                  value={state.effective[field.key]}
+                  disabled={state.isSaving}
+                  model={model}
                   paired={line !== undefined}
                   beside={line?.field ? textState(line.field) : null}
                 />
@@ -86,14 +116,26 @@ export function ProviderSettingsForm({
                 <ToggleSetting
                   key={field.key}
                   field={field}
-                  value={effective[field.key] === true}
-                  writer={writer}
+                  value={state.effective[field.key] === true}
+                  disabled={state.isSaving}
+                  model={model}
                 />
               );
             default:
               return <TextSetting key={field.key} {...textState(field)} />;
           }
         })}
+        <SettingsRow error={state.error ?? undefined} testID="provider-settings-footer">
+          <Button
+            variant="default"
+            disabled={!state.canSave}
+            loading={state.isSaving}
+            onPress={handleSave}
+            testID="provider-settings-save"
+          >
+            {t("common.actions.save")}
+          </Button>
+        </SettingsRow>
       </SettingsCard>
     </SettingsSection>
   );
@@ -101,10 +143,8 @@ export function ProviderSettingsForm({
 
 type SelectConfigField = Extract<ProviderConfigField, { options: unknown }>;
 type ToggleConfigField = Extract<ProviderConfigField, { type: "toggle" }>;
-// The protocol declares text and secret as one shape.
 type TextConfigField = Extract<ProviderConfigField, { type: "text" | "secret" }>;
 
-/** A select's line, and the field on it while the chosen option brings one. */
 interface SelectLine {
   field?: TextConfigField;
 }
@@ -144,65 +184,52 @@ function selectOfOnlyOption(
 
 interface TextSettingState {
   field: TextConfigField;
-  value: unknown;
+  text: string;
+  revision: number;
   secretStored: boolean;
-  writer: ProviderSettingsWriter;
+  pendingClear: boolean;
+  disabled: boolean;
+  model: ProviderSettingsFormModel;
+  onSubmit: () => void;
 }
 
 function SelectSetting({
   field,
   value,
-  writer,
+  disabled,
+  model,
   paired,
   beside,
 }: {
   field: SelectConfigField;
   value: unknown;
-  writer: ProviderSettingsWriter;
+  disabled: boolean;
+  model: ProviderSettingsFormModel;
   /** Whether any option brings a field, so the select keeps a line for it. */
   paired: boolean;
   /** The field the chosen option brings. */
   beside: TextSettingState | null;
 }) {
   const { t } = useTranslation();
-  const { error, write } = useValueWrite(field.key, writer);
-  const attached = beside?.field;
-  // One stay of a field on this line. A field that leaves and comes back starts a new one, so an
-  // error reported during an earlier stay is not shown again.
-  const stay = useMemo(() => ({ key: attached?.key }), [attached?.key]);
-  const [besideError, setBesideError] = useState<{ stay: object; message: string } | null>(null);
-  const reportBeside = useCallback(
-    (message: string | null) => setBesideError(message === null ? null : { stay, message }),
-    [stay],
+  const handleSelect = useCallback(
+    (next: string) => model.setSelect(field.key, next),
+    [field.key, model],
   );
-  const attachedValue = beside?.value;
-  const attachedStored = beside?.secretStored === true;
   const input = useMemo(
-    () =>
-      attached ? (
-        <TextBeside
-          key={attached.key}
-          field={attached}
-          value={attachedValue}
-          secretStored={attachedStored}
-          writer={writer}
-          onError={reportBeside}
-        />
-      ) : null,
-    [attached, attachedStored, attachedValue, reportBeside, writer],
+    () => (beside ? <TextBeside key={beside.field.key} {...beside} /> : null),
+    [beside],
   );
   const selected = typeof value === "string" ? value : undefined;
   const hint = field.options.find((option) => option.value === selected)?.description;
-  const fieldError = besideError?.stay === stay ? besideError.message : null;
   return (
     <SettingsSelect
       label={field.label}
       hint={beside?.field.description ?? hint ?? field.description}
-      error={error ?? fieldError}
       value={selected}
+      disabled={disabled}
       placeholder={t("settings.providers.instance.notSet")}
       options={field.options}
-      onValueChange={write}
+      onValueChange={handleSelect}
       controlLayout={paired ? "paired" : undefined}
       beside={input}
     />
@@ -212,74 +239,203 @@ function SelectSetting({
 function ToggleSetting({
   field,
   value,
-  writer,
+  disabled,
+  model,
 }: {
   field: ToggleConfigField;
   value: boolean;
-  writer: ProviderSettingsWriter;
+  disabled: boolean;
+  model: ProviderSettingsFormModel;
 }) {
-  const { error, write } = useValueWrite(field.key, writer);
+  const handleToggle = useCallback(
+    (next: boolean) => model.setToggle(field.key, next),
+    [field.key, model],
+  );
   return (
     <SettingsSwitch
       label={field.label}
       hint={field.description}
-      error={error}
       value={value}
-      onValueChange={write}
+      disabled={disabled}
+      onValueChange={handleToggle}
     />
   );
 }
 
 function TextSetting(state: TextSettingState) {
-  const text = useTextSetting(state);
-  return <DraftTextRow hint={state.field.description} {...text} />;
+  return (
+    <SettingsRow label={state.field.label} hint={state.field.description} controlLayout="stacked">
+      <View style={styles.line}>
+        <TextBeside {...state} />
+      </View>
+    </SettingsRow>
+  );
 }
 
 function TextBeside({
-  onError,
-  ...state
-}: TextSettingState & { onError: (message: string | null) => void }) {
-  const text = useTextSetting(state);
-  return <DraftTextControls {...text} onError={onError} />;
-}
-
-/** How one text or secret field is read and saved, wherever it is drawn. */
-function useTextSetting({ field, value, secretStored, writer }: TextSettingState): DraftTextProps {
+  field,
+  text,
+  revision,
+  secretStored,
+  pendingClear,
+  disabled,
+  model,
+  onSubmit,
+}: TextSettingState) {
   const { t } = useTranslation();
   const secret = field.type === "secret";
-  const save = useCallback(
-    async (next: string) => {
-      if (!secret) {
-        // An emptied field is unset, so the provider's own default applies again.
-        await writer.saveValue(field.key, next === "" ? undefined : next);
-        return;
-      }
-      await writer.saveSecret(field.key, next);
+  const onChangeText = useCallback(
+    (next: string) => {
+      if (secret) model.setSecretText(field.key, next);
+      else model.setText(field.key, next);
     },
-    [field.key, secret, writer],
+    [field.key, model, secret],
   );
-  const clear = useMemo(
-    () => ({ enabled: secretStored, run: () => writer.saveSecret(field.key, null) }),
-    [field.key, secretStored, writer],
-  );
+  const onClear = useCallback(() => model.clearSecret(field.key), [field.key, model]);
+  const onUndo = useCallback(() => model.undoClearSecret(field.key), [field.key, model]);
   const empty = field.placeholder ?? t("settings.providers.instance.notSet");
-  if (!secret) {
-    return {
-      label: field.label,
-      placeholder: empty,
-      value: typeof value === "string" ? value : "",
-      onSave: save,
-    };
-  }
-  return {
-    secret,
-    label: field.label,
-    // A stored secret never comes back, so dots stand in for it.
-    placeholder: secretStored ? STORED_SECRET : empty,
-    value: "",
-    onSave: save,
-    clear,
-  };
+  const placeholder = secret && secretStored && !pendingClear ? STORED_SECRET : empty;
+  return (
+    <>
+      <View style={styles.input}>
+        <FormTextInput
+          initialValue={text}
+          resetKey={revision}
+          editable={!disabled}
+          onChangeText={onChangeText}
+          onSubmitEditing={onSubmit}
+          placeholder={placeholder}
+          secureTextEntry={secret}
+          autoCapitalize="none"
+          autoCorrect={false}
+          accessibilityLabel={field.label}
+        />
+      </View>
+      {secret ? (
+        <View style={styles.actions}>
+          <Button
+            variant="ghost"
+            onPress={pendingClear ? onUndo : onClear}
+            disabled={(!pendingClear && !secretStored) || disabled}
+            accessibilityLabel={t(
+              pendingClear
+                ? "settings.providers.instance.undoClearField"
+                : "settings.providers.instance.clearField",
+              { label: field.label },
+            )}
+          >
+            {t(
+              pendingClear
+                ? "settings.providers.instance.undo"
+                : "settings.providers.instance.clear",
+            )}
+          </Button>
+        </View>
+      ) : null}
+    </>
+  );
 }
 
 const STORED_SECRET = "••••••••";
+
+function DirectorySetting({
+  field,
+  mode,
+  path,
+  revision,
+  disabled,
+  model,
+  onSubmit,
+  managedPath,
+}: {
+  field: Extract<ProviderConfigField, { type: "directory" }>;
+  mode: DirectoryMode | null;
+  path: string;
+  revision: number;
+  disabled: boolean;
+  model: ProviderSettingsFormModel;
+  onSubmit: () => void;
+  managedPath?: string;
+}) {
+  const { t } = useTranslation();
+  const toast = useToast();
+  const pick = useCallback(
+    (next: DirectoryMode) => model.setDirectoryMode(field.key, next),
+    [field.key, model],
+  );
+  const typePath = useCallback(
+    (text: string) => model.setDirectoryPath(field.key, text),
+    [field.key, model],
+  );
+  const copyManaged = useCallback(() => {
+    if (managedPath) void copyToClipboard(managedPath).then(() => toast.copied(field.label));
+  }, [field.label, managedPath, toast]);
+  const hint = {
+    default: field.description,
+    managed: t("settings.providers.instance.managedHint"),
+    custom: t("settings.providers.instance.customHint"),
+  }[mode ?? "default"];
+  return (
+    <SettingsRow label={field.label} hint={hint} controlLayout="stacked">
+      <SegmentedControl<DirectoryMode>
+        fill
+        variant="track"
+        options={[
+          { value: "default", label: t("settings.providers.instance.defaultMode") },
+          { value: "managed", label: t("settings.providers.instance.managedMode") },
+          { value: "custom", label: t("settings.providers.instance.customMode") },
+        ]}
+        value={mode}
+        onValueChange={pick}
+      />
+      {mode === "custom" ? (
+        <View style={styles.dirPath}>
+          <FormTextInput
+            initialValue={path}
+            resetKey={revision}
+            editable={!disabled}
+            accessibilityLabel={field.label}
+            placeholder={t("settings.providers.instance.folderPath")}
+            autoCapitalize="none"
+            autoCorrect={false}
+            onChangeText={typePath}
+            onSubmitEditing={onSubmit}
+            style={styles.dirBlock}
+          />
+        </View>
+      ) : null}
+      {mode === "managed" && managedPath ? (
+        <View style={styles.dirPath}>
+          <View style={styles.dirBlock}>
+            <ScrollableCodeSurface horizontal={false}>{managedPath}</ScrollableCodeSurface>
+          </View>
+          <Button
+            variant="outline"
+            onPress={copyManaged}
+            accessibilityLabel={t("settings.providers.instance.copyField", { label: field.label })}
+          >
+            {t("common.actions.copy")}
+          </Button>
+        </View>
+      ) : null}
+    </SettingsRow>
+  );
+}
+
+const styles = StyleSheet.create((theme) => ({
+  line: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: theme.spacing[2] },
+  input: { flexGrow: 1, flexShrink: 1, flexBasis: 0, minWidth: theme.spacing[24] },
+  actions: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: theme.spacing[2],
+    marginLeft: "auto",
+  },
+  dirPath: {
+    marginTop: theme.spacing[2],
+    flexDirection: "row",
+    alignItems: "center",
+    gap: theme.spacing[2],
+  },
+  dirBlock: { flex: 1, minWidth: 0 },
+}));

@@ -175,8 +175,9 @@ export function createClaudeInstanceHooks(
     },
 
     signInCommand(context) {
+      if (context.settings.credentialSource !== "cli_login") return undefined;
       const directories = resolveDirectories(context);
-      if (!directories || context.settings.credentialSource !== "cli_login") return undefined;
+      if (!directories) return ["claude", "auth", "login"];
       // The terminal it is pasted into may export either variable, so the command sets both.
       return [
         `CLAUDE_CONFIG_DIR=${directories.home.path}`,

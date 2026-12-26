@@ -156,8 +156,9 @@ export function createCodexInstanceHooks(
     },
 
     signInCommand(context) {
+      if (context.settings.credentialSource !== "cli_login") return undefined;
       const home = codexInstanceHome(context).forLaunch(context.id);
-      if (!home || context.settings.credentialSource !== "cli_login") return undefined;
+      if (!home) return ["codex", "login"];
       return [`CODEX_HOME=${home.path}`, "codex", "login"];
     },
   };

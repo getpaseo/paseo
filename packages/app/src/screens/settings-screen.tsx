@@ -1747,9 +1747,11 @@ function SettingsScreenContent({ view, onContentLayout }: SettingsScreenProps) {
 
   const handleOpenProvider = useCallback(
     (providerId: string) => {
+      // The open provider's own row replaces nothing, so it must not ask about its unsaved edits.
+      if (view.kind === "provider" && view.providerId === providerId) return;
       openListItem((serverId, options) => openProviderSettings(serverId, providerId, options));
     },
-    [openListItem],
+    [openListItem, view],
   );
 
   const handleOpenProject = useCallback(

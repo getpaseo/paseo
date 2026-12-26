@@ -1,4 +1,4 @@
-import { useCallback } from "react";
+import { useCallback, useMemo } from "react";
 import { useIsMutating, useMutation } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { View } from "react-native";
@@ -17,7 +17,7 @@ import {
 } from "./detail-sections";
 import { AdvancedSection } from "./advanced-section";
 import { readCustomCommand } from "./custom-command";
-import { readMissingSecret } from "./instance-settings";
+import { readMissingSecret, readSettingValues } from "./instance-settings";
 import { useShownSettings } from "./use-shown-settings";
 import {
   useEnabledSwitch,
@@ -183,18 +183,17 @@ export function useShownSections({
   detail: ProviderDetailState;
   entry: ProviderEntry;
 }) {
-  const { values, missingSecret } = useShownSettings({
+  const { missingSecret } = useShownSettings({
     serverId,
     providerId: entry.provider,
     settings: entry.instanceSettings,
   });
-  const sections = readDetailSections({
+  return readDetailSections({
     entry,
     missingSecret,
     installation: detail.installation,
     installGuide: readAcpProviderInstallGuide(detail.provider),
   });
-  return { ...sections, values };
 }
 
 /**
@@ -213,18 +212,27 @@ export function ProviderDetail(props: ProviderDetailProps) {
 interface ProviderDetailProps {
   serverId: string;
   detail: ProviderDetailState;
+  onSettingsDirtyChange?: (dirty: boolean) => void;
 }
 
-function AccountDetail({ serverId, detail }: ProviderDetailProps) {
+function AccountDetail({ serverId, detail, onSettingsDirtyChange }: ProviderDetailProps) {
   const { presence } = detail;
   if (presence.kind !== "found") return <AbsentProvider presence={presence} />;
-  return <FoundProvider serverId={serverId} detail={detail} entry={presence.entry} />;
+  return (
+    <FoundProvider
+      serverId={serverId}
+      detail={detail}
+      entry={presence.entry}
+      onSettingsDirtyChange={onSettingsDirtyChange}
+    />
+  );
 }
 
 function FoundProvider({
   serverId,
   detail,
   entry,
+  onSettingsDirtyChange,
 }: ProviderDetailProps & {
   entry: ProviderEntry;
 }) {
@@ -240,7 +248,7 @@ function FoundProvider({
           serverId={serverId}
           provider={entry.provider}
           settings={entry.instanceSettings}
-          values={sections.values}
+          onDirtyChange={onSettingsDirtyChange}
         />
       ) : null}
       {instances && entry.signInCommand ? <SignInCommand command={entry.signInCommand} /> : null}
@@ -279,17 +287,30 @@ function InstanceSettings({
   serverId,
   provider,
   settings,
-  values,
+  onDirtyChange,
 }: {
   serverId: string;
   provider: string;
   /** From the host's snapshot, which is what says whether a secret is stored. */
   settings: NonNullable<ProviderEntry["instanceSettings"]>;
-  values: Record<string, unknown>;
+  onDirtyChange?: (dirty: boolean) => void;
 }) {
   const writer = useProviderSettingsWriter(serverId, provider);
   const { config } = useDaemonConfig(serverId);
+  // Feed strictly accepted host config (never optimistic in-flight picks) so isDirty and leave
+  // guards stay armed while Save is in flight until the host accepts the write.
+  const values = useMemo(
+    () => (config ? readSettingValues(settings.fields, config, provider) : null),
+    [config, provider, settings.fields],
+  );
   // A write sends the stored record back whole, so there is nothing to edit until it has loaded.
-  if (!config) return null;
-  return <ProviderSettingsForm settings={settings} values={values} writer={writer} />;
+  if (!values) return null;
+  return (
+    <ProviderSettingsForm
+      settings={settings}
+      values={values}
+      writer={writer}
+      onDirtyChange={onDirtyChange}
+    />
+  );
 }
