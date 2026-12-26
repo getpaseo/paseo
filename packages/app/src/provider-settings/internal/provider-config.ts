@@ -8,6 +8,7 @@ import {
 import { useTranslation } from "react-i18next";
 import { Alert } from "react-native";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
+import type { MutableDaemonConfigPatch } from "@getpaseo/protocol/messages";
 import { useToast } from "@/contexts/toast-api-context";
 import { readDaemonConfig } from "@/data/daemon-config";
 import { fetchProvidersSnapshot } from "@/data/providers-snapshot";
@@ -30,6 +31,8 @@ import { createProviderSettingsWriter, type ProviderSettingsWriter } from "./ins
 import { useRemoveFromHost } from "./provider-removal";
 
 export type ProviderEntry = NonNullable<ReturnType<typeof useProvidersSnapshot>["entries"]>[number];
+
+type ProviderPatch = NonNullable<MutableDaemonConfigPatch["providers"]>[string];
 
 type NumberedProviderConfig =
   | ReturnType<typeof newInstanceConfig>
@@ -250,6 +253,23 @@ export function useProviderConfigActions(serverId: string): ProviderConfigAction
     addInstance,
     addCustomCommand,
   };
+}
+
+/**
+ * Writes fields of one provider's config entry; a field left out keeps its value. Rejects when there
+ * is no host to write to.
+ */
+export function useProviderPatch(serverId: string, providerId: string) {
+  const { t } = useTranslation();
+  const { patchConfig } = useDaemonConfig(serverId);
+  return useCallback(
+    async (patch: ProviderPatch) => {
+      const saved = await patchConfig({ providers: { [providerId]: patch } });
+      // Nothing was written without a connection to the host.
+      if (!saved) throw new Error(t("workspace.terminal.hostDisconnected"));
+    },
+    [patchConfig, providerId, t],
+  );
 }
 
 /** Writes one instance's declared settings: values to config, secrets to the host's secret store. */

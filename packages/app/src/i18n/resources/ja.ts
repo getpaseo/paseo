@@ -4118,6 +4118,7 @@ export const ja: TranslationResources = {
         removing: "Removing...",
         rename: "名前を変更",
         renameNamed: "{{name}} の名前を変更",
+        editCommand: "コマンドを編集",
       },
       remove: {
         confirmTitle: "Remove {{name}}?",

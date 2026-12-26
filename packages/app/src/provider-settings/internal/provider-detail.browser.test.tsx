@@ -7,6 +7,7 @@ import type { ToastApi } from "@/components/toast-host";
 import { ToastApiProvider } from "@/contexts/toast-api-context";
 import { daemonConfigQueryKey } from "@/data/daemon-config";
 import { useSessionStore } from "@/stores/session-store";
+import { ProviderCommandSheet } from "./provider-command-sheet";
 import type { ProviderEntry } from "./provider-config";
 import { ProviderDetail, type ProviderDetailState } from "./provider-detail";
 import { ProviderHeaderRename, ProviderHeaderStatus } from "./provider-header";
@@ -324,6 +325,70 @@ it("keeps the rename sheet and what was typed when the host cannot be reached", 
   await expect.element(nameField()).toHaveValue("Client account");
 });
 
+it("forgets why a rename failed once the name changes", async () => {
+  renderRenameSheet();
+  await nameField().fill("Client account");
+  await save().click();
+  await expect.element(page.getByText("Host is not connected")).toBeVisible();
+
+  await nameField().fill("Client accounts");
+
+  await expect.element(page.getByText("Host is not connected")).not.toBeInTheDocument();
+});
+
+const myAgentConfig = {
+  ...config,
+  providers: {
+    "my-agent": { extends: "acp", label: "My agent", command: ["my-agent", "--acp"] },
+  },
+};
+
+/** The Edit command sheet, open, on a host that cannot be reached to write. */
+function renderCommandSheet() {
+  const queryClient = new QueryClient();
+  connectHost(queryClient, "host");
+  queryClient.setQueryData(daemonConfigQueryKey("host"), myAgentConfig);
+  const sheet = (visible: boolean) => (
+    <QueryClientProvider client={queryClient}>
+      <ProviderCommandSheet
+        serverId="host"
+        providerId="my-agent"
+        visible={visible}
+        opening={1}
+        onClose={stay}
+      />
+    </QueryClientProvider>
+  );
+  const rerender = renderInHost(sheet(true));
+  return { close: () => rerender(sheet(false)) };
+}
+
+const commandField = () => page.getByRole("textbox", { name: "Launch command", exact: true });
+const saveCommand = () => page.getByTestId("provider-command-save");
+
+it("keeps the typed command when the host cannot be reached, until it changes", async () => {
+  renderCommandSheet();
+  await commandField().fill("my-agent --acp --verbose");
+
+  await saveCommand().click();
+
+  await expect.element(page.getByText("Host is not connected")).toBeVisible();
+  await expect.element(commandField()).toHaveValue("my-agent --acp --verbose");
+  await commandField().fill("my-agent --acp --quiet");
+  await expect.element(page.getByText("Host is not connected")).not.toBeInTheDocument();
+});
+
+it("keeps the typed command while the sheet closes", async () => {
+  const sheet = renderCommandSheet();
+  await commandField().fill("my-agent --acp --verbose");
+  const field = commandField().element() as HTMLTextAreaElement;
+
+  sheet.close();
+
+  expect(field.isConnected).toBe(true);
+  expect(field.value).toBe("my-agent --acp --verbose");
+});
+
 it("offers the pencil once the host's config says what a rename would replace", async () => {
   const queryClient = new QueryClient();
   connectHost(queryClient, "host");
@@ -432,4 +497,16 @@ it("keeps the variable sheet and what was typed when the host cannot be reached"
   await expect.element(page.getByText("Host is not connected")).toBeVisible();
   await expect.element(variableName()).toHaveValue("REGION");
   await expect.element(variableValue()).toHaveValue("eu");
+});
+
+it("forgets why a variable failed to save once it changes", async () => {
+  renderVariables(undefined);
+  await addVariable().click();
+  await variableName().fill("REGION");
+  await saveVariable().click();
+  await expect.element(page.getByText("Host is not connected")).toBeVisible();
+
+  await variableValue().fill("eu");
+
+  await expect.element(page.getByText("Host is not connected")).not.toBeInTheDocument();
 });

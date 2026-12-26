@@ -4209,6 +4209,7 @@ export const ru: TranslationResources = {
         removing: "Удаление...",
         rename: "Переименовать",
         renameNamed: "Переименовать {{name}}",
+        editCommand: "Изменить команду",
       },
       remove: {
         confirmTitle: "Удалить {{name}}?",
