@@ -508,8 +508,8 @@ Three groups of containers spend an inset and give their content 0 for that edge
   inset, so the composer dock sits the same in a sheet as in a tab.
 - `SheetVisibleFrame`, `MenuSheetSurface` (`MenuSheetFillFrame`, `MenuSheetCanvasBody`, and
   `MenuSheetScrollView`), and `CommandCenterFullscreen` pad horizontal `contentArea` clearance
-  via `useContentAreaPadding()` from `@/shell-layout` and zero `left` and `right` for descendants.
-  Their sheet backgrounds and fullscreen scrims still span the full window width.
+  via `useContentAreaFrameInsets()` from `@/shell-layout`, which also zeroes `left` and `right`
+  for descendants. Their sheet backgrounds and fullscreen scrims still span the full window width.
 - `WindowLayoutSurface` on a wide web layout pads the top inset, the status bar of an iOS Home
   Screen web app (`docs/design.md`, section 9).
 

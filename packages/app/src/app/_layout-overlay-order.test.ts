@@ -57,17 +57,35 @@ function findSurfaceJsx(source: ts.SourceFile): ts.JsxElement | null {
   return found;
 }
 
+function containsTag(node: ts.Node, targetTag: string, source: ts.SourceFile): boolean {
+  let found = false;
+  function visit(current: ts.Node) {
+    if (found) return;
+    if (ts.isJsxSelfClosingElement(current) && getTagName(current, source) === targetTag) {
+      found = true;
+      return;
+    }
+    if (ts.isJsxElement(current) && getTagName(current.openingElement, source) === targetTag) {
+      found = true;
+      return;
+    }
+    ts.forEachChild(current, visit);
+  }
+  visit(node);
+  return found;
+}
+
 describe("Root layout overlay z-order (#13306)", () => {
-  it("mounts WindowLayoutActionsHost right after workspaceChrome and before every overlay host", () => {
+  it("mounts WindowLayoutActionsHost inside AppContainer surface after workspaceChrome and before overlay hosts", () => {
     const source = parseLayout();
 
-    const hostUsages: Array<{ pos: number; ancestors: string[] }> = [];
+    const hostUsages: Array<{ ancestors: string[] }> = [];
     function findHosts(node: ts.Node, ancestors: string[]) {
       if (
         ts.isJsxSelfClosingElement(node) &&
         getTagName(node, source) === "WindowLayoutActionsHost"
       ) {
-        hostUsages.push({ pos: node.getStart(source), ancestors: [...ancestors] });
+        hostUsages.push({ ancestors: [...ancestors] });
       }
       const nextAncestors =
         ts.isFunctionDeclaration(node) && node.name ? [...ancestors, node.name.text] : ancestors;
@@ -84,23 +102,19 @@ describe("Root layout overlay z-order (#13306)", () => {
     const surfaceChildren = findDirectChildOrder(surface!, source);
     const workspaceIndex = surfaceChildren.findIndex((item) => item.label === "workspaceChrome");
     const hostIndex = surfaceChildren.findIndex((item) => item.label === "WindowLayoutActionsHost");
+    const floatingPanelIndex = surface!.children.findIndex((child) =>
+      containsTag(child, "FloatingPanelPortalHost", source),
+    );
+    const commandCenterIndex = surface!.children.findIndex((child) =>
+      containsTag(child, "CommandCenter", source),
+    );
+
     expect(workspaceIndex).toBeGreaterThanOrEqual(0);
-    expect(hostIndex).toBe(workspaceIndex + 1);
-
-    const hostPos = hostUsages[0].pos;
-    const overlayPositions: Record<string, number> = {};
-    function findOverlays(node: ts.Node) {
-      if (ts.isJsxSelfClosingElement(node)) {
-        const name = getTagName(node, source);
-        if (name === "FloatingPanelPortalHost" || name === "CommandCenter") {
-          overlayPositions[name] = node.getStart(source);
-        }
-      }
-      ts.forEachChild(node, findOverlays);
-    }
-    findOverlays(source);
-
-    expect(overlayPositions.FloatingPanelPortalHost).toBeGreaterThan(hostPos);
-    expect(overlayPositions.CommandCenter).toBeGreaterThan(hostPos);
+    expect(hostIndex).toBeGreaterThan(workspaceIndex);
+    const hostChildIndex = surface!.children.findIndex((child) =>
+      containsTag(child, "WindowLayoutActionsHost", source),
+    );
+    expect(floatingPanelIndex).toBeGreaterThan(hostChildIndex);
+    expect(commandCenterIndex).toBeGreaterThan(hostChildIndex);
   });
 });

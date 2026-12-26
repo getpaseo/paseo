@@ -6,89 +6,10 @@ import { SafeAreaInsetsContext, useSafeAreaInsets } from "react-native-safe-area
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
 
-const sheetSharedValue = (value: unknown) => ({
-  get: () => value,
-  set: () => undefined,
-  value,
-});
-
-// `vitest.config.ts` aliases `@gorhom/bottom-sheet` to a no-op stub whose `BottomSheetModal`
-// returns `null`. Provide a layout-faithful passthrough so `MenuSheetScrollView` renders inside
-// the browser viewport and we can assert its real horizontal clamping.
 vi.mock("@gorhom/bottom-sheet", async () => {
-  const ReactModule = await import("react");
-  const { View: RNView, ScrollView: RNScrollView } = await import("react-native");
-  const PassThrough = ({ children }: { children?: ReactNode }) => children;
-  const BottomSheetModal = ReactModule.forwardRef(({ children }: { children?: ReactNode }, ref) => {
-    ReactModule.useImperativeHandle(ref, () => ({
-      present: () => undefined,
-      dismiss: () => undefined,
-      snapToIndex: () => undefined,
-      snapToPosition: () => undefined,
-      expand: () => undefined,
-      collapse: () => undefined,
-      close: () => undefined,
-      forceClose: () => undefined,
-    }));
-    return ReactModule.createElement(RNView, { style: { width: "100%", height: 420 } }, children);
-  });
-  return {
-    default: BottomSheetModal,
-    BottomSheetModal,
-    BottomSheetModalProvider: PassThrough,
-    BottomSheetModalInternalProvider: PassThrough,
-    BottomSheetBackdrop: () => null,
-    BottomSheetHandle: () => null,
-    BottomSheetScrollView: RNScrollView,
-    BottomSheetFlatList: RNScrollView,
-    BottomSheetView: RNView,
-    BottomSheetTextInput: () => null,
-    KEYBOARD_STATUS: { SHOWN: "SHOWN", HIDDEN: "HIDDEN" },
-    INITIAL_CONTAINER_LAYOUT: {
-      height: 420,
-      offset: { top: 0, bottom: 0, left: 0, right: 0 },
-    },
-    useBottomSheetModal: () => ({
-      dismiss: () => false,
-      dismissAll: () => undefined,
-    }),
-    useBottomSheet: () => ({
-      close: () => undefined,
-      dismiss: () => undefined,
-      expand: () => undefined,
-      collapse: () => undefined,
-      snapToIndex: () => undefined,
-      snapToPosition: () => undefined,
-      forceClose: () => undefined,
-    }),
-    useBottomSheetGestureHandlers: () => {
-      const ignore = () => undefined;
-      return {
-        handlePanGestureHandler: {
-          handleOnStart: ignore,
-          handleOnChange: ignore,
-          handleOnEnd: ignore,
-          handleOnFinalize: ignore,
-        },
-      };
-    },
-    useBottomSheetModalInternal: () => ({
-      hostName: "bottom-sheet",
-      containerLayoutState: sheetSharedValue({
-        height: 420,
-        offset: { top: 0, bottom: 0, left: 0, right: 0 },
-      }),
-      mountSheet: () => undefined,
-      unmountSheet: () => undefined,
-      willUnmountSheet: () => undefined,
-    }),
-    useBottomSheetInternal: () => ({
-      animatedDetentsState: sheetSharedValue({ detents: [100] }),
-      animatedKeyboardState: sheetSharedValue({ heightWithinContainer: 0, status: "HIDDEN" }),
-      animatedLayoutState: sheetSharedValue({ containerHeight: 420, handleHeight: 24 }),
-      animatedPosition: sheetSharedValue(100),
-    }),
-  };
+  const { createGorhomSheetPassthrough } =
+    await import("@/components/ui/isolated-bottom-sheet-modal/testing/gorhom-passthrough");
+  return createGorhomSheetPassthrough(420);
 });
 
 import { CoreRegistriesProvider } from "@/core-actions/testing";

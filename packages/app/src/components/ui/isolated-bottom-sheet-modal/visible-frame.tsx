@@ -1,9 +1,9 @@
-import { useMemo, type ReactNode } from "react";
+import type { ReactNode } from "react";
 import { View, StyleSheet } from "react-native";
 import { KEYBOARD_STATUS, useBottomSheetInternal } from "@gorhom/bottom-sheet";
 import Animated, { useAnimatedStyle } from "react-native-reanimated";
 import { SafeAreaInsetsContext, useSafeAreaInsets } from "react-native-safe-area-context";
-import { useContentAreaPadding } from "@/shell-layout";
+import { useContentAreaFrameInsets } from "@/shell-layout";
 import {
   getBottomSheetSafeAreaPaddingBottom,
   getBottomSheetVisibleContentHeight,
@@ -57,17 +57,8 @@ export function SheetVisibleFrame({
    */
   safeAreaInset?: "footer" | "frame" | "none";
 }) {
-  const insets = useSafeAreaInsets();
-  const safeAreaBottom = insets.bottom;
-  const sidePadding = useContentAreaPadding();
-  const sideInsetStyle = useMemo(
-    () => ({ paddingLeft: sidePadding.left, paddingRight: sidePadding.right }),
-    [sidePadding.left, sidePadding.right],
-  );
-  const contentInsets = useMemo(
-    () => ({ top: insets.top, bottom: insets.bottom, left: 0, right: 0 }),
-    [insets.top, insets.bottom],
-  );
+  const { paddingStyle: sideInsetStyle, contentInsets } = useContentAreaFrameInsets();
+  const safeAreaBottom = contentInsets.bottom;
   const { animatedDetentsState, animatedKeyboardState, animatedLayoutState, animatedPosition } =
     useBottomSheetInternal();
   const padFrame = safeAreaInset === "frame" || (safeAreaInset === "footer" && Boolean(footer));

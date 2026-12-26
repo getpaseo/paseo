@@ -12,6 +12,7 @@ export {
   useCenterChromeLayout,
   useCenterRegionLayout,
   useContentArea,
+  useContentAreaFrameInsets,
   useContentAreaPadding,
   useEffectiveOverlay,
   useGetLeadingPresentation,
@@ -23,6 +24,7 @@ export {
   useShellChromeCorners,
   useShellLayout,
   useTrailingRegionLayout,
+  type ContentAreaFrameInsets,
   type ShellLayoutProviderProps,
 } from "./provider";
 export { CenterSlot, RegionSlot, type CenterSlotProps, type RegionSlotProps } from "./region-slot";

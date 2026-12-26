@@ -31,8 +31,8 @@ import Animated, {
   useSharedValue,
 } from "react-native-reanimated";
 import ChevronLeft from "lucide-react-native/icons/chevron-left";
-import { SafeAreaInsetsContext, useSafeAreaInsets } from "react-native-safe-area-context";
-import { useContentAreaPadding } from "@/shell-layout";
+import { SafeAreaInsetsContext } from "react-native-safe-area-context";
+import { useContentAreaFrameInsets } from "@/shell-layout";
 import { BottomSafeAreaInset } from "@/components/ui/bottom-safe-area-inset";
 import {
   BottomSheetScope,
@@ -570,16 +570,8 @@ function MenuSheetCanvasBody({
     enableDynamicSizing,
   } = useBottomSheetInternal();
   const attachContentDrag = useAttachSheetContentDrag();
-  const safeAreaInsets = useSafeAreaInsets();
-  const sidePadding = useContentAreaPadding();
-  const sideInsetStyle = useMemo(
-    () => ({ paddingLeft: sidePadding.left, paddingRight: sidePadding.right }),
-    [sidePadding.left, sidePadding.right],
-  );
-  const contentInsets = useMemo(
-    () => ({ top: safeAreaInsets.top, bottom: safeAreaInsets.bottom, left: 0, right: 0 }),
-    [safeAreaInsets.top, safeAreaInsets.bottom],
-  );
+  const { paddingStyle: sideInsetStyle, contentInsets } = useContentAreaFrameInsets();
+  const safeAreaInsets = contentInsets;
   const [scrollCount, setScrollCount] = useState(0);
   const [intrinsicScrollMode, setIntrinsicScrollMode] = useState(false);
   const scrollCountRef = useRef(0);
@@ -946,16 +938,8 @@ function MenuSheetCanvasBody({
 }
 
 function MenuSheetFillFrame({ testID, children }: { testID?: string; children: ReactNode }) {
-  const insets = useSafeAreaInsets();
-  const sidePadding = useContentAreaPadding();
-  const frameStyle = useMemo(
-    () => [styles.fillPage, { paddingLeft: sidePadding.left, paddingRight: sidePadding.right }],
-    [sidePadding.left, sidePadding.right],
-  );
-  const contentInsets = useMemo(
-    () => ({ top: insets.top, bottom: insets.bottom, left: 0, right: 0 }),
-    [insets.top, insets.bottom],
-  );
+  const { paddingStyle, contentInsets } = useContentAreaFrameInsets();
+  const frameStyle = useMemo(() => [styles.fillPage, paddingStyle], [paddingStyle]);
   return (
     <View style={frameStyle} testID={testID}>
       <SafeAreaInsetsContext.Provider value={contentInsets}>
@@ -978,22 +962,17 @@ function MenuSheetScrollView({
   testID?: string;
   children: ReactNode;
 }) {
-  const safeAreaInsets = useSafeAreaInsets();
-  const sidePadding = useContentAreaPadding();
+  const { padding, contentInsets } = useContentAreaFrameInsets();
   const contentStyle = useMemo(
     () => ({
       paddingBottom: getMenuSheetBottomPadding({
-        safeAreaBottom: safeAreaInsets.bottom,
+        safeAreaBottom: contentInsets.bottom,
         breathingRoom: SPACING[1],
       }),
-      paddingLeft: sidePadding.left,
-      paddingRight: sidePadding.right,
+      paddingLeft: padding.left,
+      paddingRight: padding.right,
     }),
-    [safeAreaInsets.bottom, sidePadding.left, sidePadding.right],
-  );
-  const contentInsets = useMemo(
-    () => ({ top: safeAreaInsets.top, bottom: safeAreaInsets.bottom, left: 0, right: 0 }),
-    [safeAreaInsets.top, safeAreaInsets.bottom],
+    [contentInsets.bottom, padding.left, padding.right],
   );
   return (
     <BottomSheetScrollView

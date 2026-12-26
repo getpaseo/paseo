@@ -7,7 +7,7 @@ import {
   type NativeSyntheticEvent,
   type ScrollViewProps,
 } from "react-native";
-import { SafeAreaInsetsContext, useSafeAreaInsets } from "react-native-safe-area-context";
+import { SafeAreaInsetsContext } from "react-native-safe-area-context";
 import { StyleSheet } from "react-native-unistyles";
 import { FloatingBar, floatingBarClearance } from "@/components/ui/floating-bar";
 import { FLOATING_CONTROL_SIZE, FLOATING_GAP } from "@/components/ui/floating-control";
@@ -15,7 +15,7 @@ import { HEADER_INNER_HEIGHT_MOBILE } from "@/constants/layout";
 import { useStableEvent } from "@/hooks/use-stable-event";
 import { useFlickKeyboardDismiss } from "@/keyboard/flick-dismiss";
 import { KeyboardLiftReservation, KeyboardTranslateView } from "@/keyboard/shift";
-import { useContentAreaPadding } from "@/shell-layout";
+import { useContentAreaFrameInsets } from "@/shell-layout";
 
 /** What the results list takes from the frame. The list is inverted: its near end sits under the bar. */
 export interface CommandCenterResultsFrame {
@@ -66,18 +66,11 @@ export function CommandCenterFullscreen({
   onListScrollBeginDrag: (event: ScrollEvent) => void;
   children: (results: CommandCenterResultsFrame) => ReactNode;
 }) {
-  const insets = useSafeAreaInsets();
-  const sidePadding = useContentAreaPadding();
+  const { paddingStyle, contentInsets } = useContentAreaFrameInsets();
+  const insets = contentInsets;
   const frameStyle = useMemo(
-    () => [
-      styles.frame(insets.top),
-      { paddingLeft: sidePadding.left, paddingRight: sidePadding.right },
-    ],
-    [insets.top, sidePadding.left, sidePadding.right],
-  );
-  const contentInsets = useMemo(
-    () => ({ top: insets.top, bottom: insets.bottom, left: 0, right: 0 }),
-    [insets.top, insets.bottom],
+    () => [styles.frame(insets.top), paddingStyle],
+    [insets.top, paddingStyle],
   );
   // The list is inverted, so its far end is the content end.
   const keyboardDismiss = useFlickKeyboardDismiss({ farEnd: "end" });
