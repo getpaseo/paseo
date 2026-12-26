@@ -11,6 +11,7 @@ import { isWeb } from "@/constants/platform";
 import {
   SWITCH_ERROR_CONTENT,
   SwitchDestinationProvider,
+  SwitchMountMarker,
   useSwitchDestinationReport,
   type FirstContent,
   type SwitchDestination,
@@ -29,6 +30,12 @@ function resolveGateSwitchReport(cover: GatedWorkspaceRouteState | null): FirstC
     return SWITCH_ERROR_CONTENT;
   }
   return SWITCH_RECOVERY_CONTENT;
+}
+
+function canLiftGateOnMount(cover: GatedWorkspaceRouteState | null): boolean {
+  if (!cover) return false;
+  if (cover.kind === "loading") return cover.waitingFor !== "cache";
+  return true;
 }
 
 /**
@@ -117,11 +124,16 @@ export function WorkspaceGate({
 
   return (
     <View style={styles.host}>
-      {/* The probe and the cover are siblings, so each needs its own key per workspace. */}
+      {/* The probe, marker, and cover are siblings, so each needs its own key per workspace. */}
       <SwitchLaidOutProbe
         key={`probe:${workspaceKey}`}
         destination={switchDestination}
         isRouteFocused={isFocused}
+      />
+      <SwitchMountMarker
+        key={`marker:${workspaceKey}`}
+        switchId={isFocused && switchDestination ? switchDestination.id : 0}
+        liftOnMount={canLiftGateOnMount(cover)}
       />
       {gate.isContentMounted ? (
         <View

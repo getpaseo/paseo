@@ -175,6 +175,14 @@ const CASES = [
     web: path.join(APP_DIR, "modules/paseo-press-feedback/src/ui/feedback.tsx"),
   },
   {
+    label: "switch cover surface",
+    origin: path.join(APP_DIR, "src/mobile-panels/switch-cover.tsx"),
+    specifier: "./switch-cover-surface",
+    gpui: path.join(APP_DIR, "src/mobile-panels/switch-cover-surface.gpui.tsx"),
+    native: path.join(APP_DIR, "src/mobile-panels/switch-cover-surface.native.tsx"),
+    web: path.join(APP_DIR, "src/mobile-panels/switch-cover-surface.tsx"),
+  },
+  {
     label: "pointer capabilities",
     origin: path.join(APP_DIR, "src/components/ui/control-sizing.ts"),
     specifier: "@/hooks/pointer-capabilities",
