@@ -6,7 +6,7 @@ import { within } from "@testing-library/dom";
 import { flushSync } from "react-dom";
 import { createRoot, type Root } from "react-dom/client";
 import { I18nextProvider } from "react-i18next";
-import { Text, View, type LayoutChangeEvent } from "react-native";
+import { Dimensions, Text, View, type LayoutChangeEvent } from "react-native";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import {
@@ -17,6 +17,7 @@ import {
   unstable_scheduleCallback as scheduleTask,
 } from "scheduler";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { page } from "vitest/browser";
 import type { AgentAttachment } from "@getpaseo/protocol/messages";
 import { UserMessage } from "@/components/message";
 import { createUserMessageExpansion } from "@/components/user-message/expansion";
@@ -27,8 +28,10 @@ import { CompactModelSheet } from "@/composer/agent-controls/model-sheet";
 import type { AgentSheetControls } from "@/composer/agent-controls/sheet-home";
 import { ToastApiProvider } from "@/contexts/toast-api-context";
 import { CoreRegistriesProvider } from "@/core-actions/testing";
+import { createCoreRegistries } from "@/core-actions/internal/provider";
 import { useAgentAttentionClear } from "@/hooks/use-agent-attention-clear";
 import { useContainerWidthBelow } from "@/hooks/use-container-width";
+import { useGlobalWorkspaceArchiveAction } from "@/hooks/use-global-workspace-archive-action";
 import { useCombinedMeasuredWidthSelection, useMeasuredWidth } from "@/hooks/use-measured-width";
 import { i18n } from "@/i18n/i18next";
 import { KeyboardRoot } from "@/keyboard";
@@ -46,6 +49,10 @@ import { useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
 import { seedSessionWorkspaces } from "@/test/seed-session";
 import { LayoutCommitDeferralProvider } from "@/utils/layout-commit-deferral";
 import { workspaceRef, type WorkspaceRef } from "@/workspace/ref";
+import {
+  isWorkspaceArchiveAttemptPending,
+  subscribeWorkspaceArchiveAttempts,
+} from "@/workspace/workspace-archive";
 
 beforeEach(async () => {
   vi.stubGlobal("React", React);
@@ -654,6 +661,12 @@ describe("useDeckWorkspace", () => {
   });
 
   it("folds thinking label and uses remembered ellipsis on the very first commit when CompactModelSheet mounts fresh from a terminal workspace", async () => {
+    const initialViewportWidth = window.innerWidth;
+    const initialViewportHeight = window.innerHeight;
+    // Use a real compact phone viewport (distinct from the default desktop viewport used by
+    // earlier tests) so the cold frame-width estimate is exercised independently of test order.
+    await page.viewport(390, 844);
+    await expect.poll(() => Dimensions.get("window").width).toBe(390);
     const events: string[] = [];
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     const longProviders: ProviderSelectorProvider[] = [
@@ -746,43 +759,47 @@ describe("useDeckWorkspace", () => {
       );
     }
 
-    // 1. Start on terminal workspace (no CompactModelSheet mounted)
-    flushSync(() => {
-      root.render(<Harness routeWorkspace={WS_A} />);
-    });
-    await flushScheduler();
-    events.length = 0;
+    try {
+      // 1. Start on terminal workspace (no CompactModelSheet mounted)
+      flushSync(() => {
+        root.render(<Harness routeWorkspace={WS_A} />);
+      });
+      await flushScheduler();
+      events.length = 0;
 
-    // 2. Switch terminal (WS_A) -> chat (WS_B): CompactModelSheet mounts fresh and must fold
-    // thinking label on the very first commit without leaking passive effects.
-    flushSync(() => {
-      root.render(<Harness routeWorkspace={WS_B} />);
-    });
-    await flushScheduler();
+      // 2. Switch terminal (WS_A) -> chat (WS_B): CompactModelSheet mounts fresh and must fold
+      // thinking label on the very first commit using the cold phone frame estimate (no cache).
+      flushSync(() => {
+        root.render(<Harness routeWorkspace={WS_B} />);
+      });
+      await flushScheduler();
 
-    expect(firstCommitObservations.at(-1)?.ws).toBe("ws-b");
-    expect(firstCommitObservations.at(-1)?.thinkingShown).toBe(false);
-    expectPassiveEffectsAfterTaskEnd(events, { fromId: "ws-a", toId: "ws-b" });
+      expect(firstCommitObservations.at(-1)?.ws).toBe("ws-b");
+      expect(firstCommitObservations.at(-1)?.thinkingShown).toBe(false);
+      expectPassiveEffectsAfterTaskEnd(events, { fromId: "ws-a", toId: "ws-b" });
 
-    // 3. Switch back to terminal (unmounts CompactModelSheet), then return to WS_B:
-    // fresh mount must reuse remembered frame width and word-boundary ellipsis on Frame 1.
-    flushSync(() => {
-      root.render(<Harness routeWorkspace={WS_A} />);
-    });
-    await flushScheduler();
-    events.length = 0;
-    firstCommitObservations.length = 0;
+      // 3. Switch back to terminal (unmounts CompactModelSheet), then return to WS_B:
+      // fresh mount must reuse remembered frame width and word-boundary ellipsis on Frame 1.
+      flushSync(() => {
+        root.render(<Harness routeWorkspace={WS_A} />);
+      });
+      await flushScheduler();
+      events.length = 0;
+      firstCommitObservations.length = 0;
 
-    flushSync(() => {
-      root.render(<Harness routeWorkspace={WS_B} />);
-    });
-    await flushScheduler();
+      flushSync(() => {
+        root.render(<Harness routeWorkspace={WS_B} />);
+      });
+      await flushScheduler();
 
-    expect(firstCommitObservations.at(-1)?.ws).toBe("ws-b");
-    expect(firstCommitObservations.at(-1)?.thinkingShown).toBe(false);
-    expect(firstCommitObservations.at(-1)?.modelText).toContain("…");
-    expectPassiveEffectsAfterTaskEnd(events, { fromId: "ws-a", toId: "ws-b" });
-    queryClient.clear();
+      expect(firstCommitObservations.at(-1)?.ws).toBe("ws-b");
+      expect(firstCommitObservations.at(-1)?.thinkingShown).toBe(false);
+      expect(firstCommitObservations.at(-1)?.modelText).toContain("…");
+      expectPassiveEffectsAfterTaskEnd(events, { fromId: "ws-a", toId: "ws-b" });
+    } finally {
+      queryClient.clear();
+      await page.viewport(initialViewportWidth, initialViewportHeight);
+    }
   });
 
   it("cancels the first pending workspace on double-tap within the split window and jumps straight to the second", async () => {
@@ -1020,6 +1037,67 @@ describe("narrowed route-commit subscribers", () => {
     await flushScheduler();
 
     expect(latestDeferredId).toBe("ws-a");
+  });
+
+  it("dispatches the global Archive shortcut against the live route ws-b while deferred selection still reports ws-a", async () => {
+    useSessionStore.getState().initializeSession("srv", null, 1);
+    seedSessionWorkspaces(
+      "srv",
+      new Map([
+        ["ws-a", makeWorkspace("ws-a")],
+        ["ws-b", makeWorkspace("ws-b")],
+      ]),
+    );
+    const store = createMemoryRouteLocationStore("/h/srv/workspace/ws-a");
+    const core = createCoreRegistries();
+    let latestDeferredId: string | null = null;
+    const startedTargets: string[] = [];
+
+    const stopObserving = subscribeWorkspaceArchiveAttempts(() => {
+      if (isWorkspaceArchiveAttemptPending({ serverId: "srv", workspaceId: "ws-a" })) {
+        startedTargets.push("ws-a");
+      }
+      if (isWorkspaceArchiveAttemptPending({ serverId: "srv", workspaceId: "ws-b" })) {
+        startedTargets.push("ws-b");
+      }
+    });
+
+    function ArchiveShortcutProbe() {
+      const deferred = useDeferredActiveWorkspaceSelection();
+      latestDeferredId = deferred?.workspaceId ?? null;
+      useGlobalWorkspaceArchiveAction();
+      return null;
+    }
+
+    try {
+      flushSync(() => {
+        root.render(
+          <ToastApiProvider api={TEST_TOAST}>
+            <CoreRegistriesProvider registries={core}>
+              <KeyboardRoot>
+                <RouteLocationProvider store={store}>
+                  <ArchiveShortcutProbe />
+                </RouteLocationProvider>
+              </KeyboardRoot>
+            </CoreRegistriesProvider>
+          </ToastApiProvider>,
+        );
+      });
+      await flushScheduler();
+      expect(latestDeferredId).toBe("ws-a");
+
+      // Navigate A -> B synchronously; deferred chrome still reports ws-a until its NormalPriority
+      // task runs, so dispatching Archive right now must target ws-b (not ws-a).
+      store.setPathname("/h/srv/workspace/ws-b");
+      expect(latestDeferredId).toBe("ws-a");
+      expect(core.actions.dispatch("paseo/workspace.archive")).toBe(true);
+
+      await flushScheduler();
+      expect(startedTargets).toContain("ws-b");
+      expect(startedTargets).not.toContain("ws-a");
+    } finally {
+      stopObserving();
+    }
   });
 
   it("does not re-render outgoing chat attention hook when focusWorkspace moves focusRequest to another workspace", async () => {
