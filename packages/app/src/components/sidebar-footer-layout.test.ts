@@ -1,10 +1,17 @@
 import { describe, expect, it } from "vitest";
 import {
   resolveSidebarFooterLayout,
+  resolveSidebarFooterPadding,
   SIDEBAR_FOOTER_ACTIONS,
   sidebarFooterActions,
 } from "@/components/sidebar-footer-layout";
+import { iconSizeFor, TOOLBAR_CONTROL_SIZES } from "@/components/ui/control-geometry";
+import {
+  SIDEBAR_CONTENT_END_INSET,
+  TRAILING_GLYPH_INSET,
+} from "@/components/sidebar/sidebar-metrics";
 import { DEFAULT_SIDEBAR_WIDTH, MIN_SIDEBAR_WIDTH } from "@/stores/panel-store";
+import { SPACING } from "@/styles/theme";
 
 const TOUCH = 44;
 const POINTER = 28;
@@ -210,5 +217,117 @@ describe("sidebar footer actions", () => {
 
   it("keeps the Usage icon when the sidebar Usage item is off", () => {
     expect(sidebarFooterActions({ usageItemShown: false })).toEqual(SIDEBAR_FOOTER_ACTIONS);
+  });
+});
+
+describe("sidebar footer rail padding", () => {
+  const leadingGlyphStart = SPACING[4];
+  const trailingGlyphCenterInset = SPACING[2] + SIDEBAR_CONTENT_END_INSET + TRAILING_GLYPH_INSET;
+
+  it.each([
+    {
+      sizing: "pointer" as const,
+      expectedPadding: { left: 10, right: 8 },
+      expectedLeadingCenter: 24,
+      expectedTrailingInset: 22,
+    },
+    {
+      sizing: "touch" as const,
+      expectedPadding: { left: 4, right: 0 },
+      expectedLeadingCenter: 26,
+      expectedTrailingInset: 22,
+    },
+  ])(
+    "places first and last glyphs on outer rails for $sizing sizing",
+    ({ sizing, expectedPadding, expectedLeadingCenter, expectedTrailingInset }) => {
+      const buttonSize = TOOLBAR_CONTROL_SIZES[sizing];
+      const padding = resolveSidebarFooterPadding({
+        leadingGlyphStart,
+        trailingGlyphCenterInset,
+        glyphSize: iconSizeFor("md")[sizing],
+        buttonSize,
+      });
+
+      expect(padding).toEqual(expectedPadding);
+      expect(padding.left + buttonSize / 2).toBe(expectedLeadingCenter);
+      expect(padding.right + buttonSize / 2).toBe(expectedTrailingInset);
+    },
+  );
+
+  it("keeps expected overflow splits with rail-aligned padding across docked widths", () => {
+    const pointerPad = resolveSidebarFooterPadding({
+      leadingGlyphStart,
+      trailingGlyphCenterInset,
+      glyphSize: iconSizeFor("md").pointer,
+      buttonSize: TOOLBAR_CONTROL_SIZES.pointer,
+    });
+    const touchPad = resolveSidebarFooterPadding({
+      leadingGlyphStart,
+      trailingGlyphCenterInset,
+      glyphSize: iconSizeFor("md").touch,
+      buttonSize: TOOLBAR_CONTROL_SIZES.touch,
+    });
+    const pointerRowPadding = (pointerPad.left + pointerPad.right) / 2;
+    const touchRowPadding = (touchPad.left + touchPad.right) / 2;
+
+    // 200pt docked sidebar minus 1pt divider -> 199pt inner width.
+    expect(
+      resolveSidebarFooterLayout({
+        rowWidth: MIN_SIDEBAR_WIDTH - 1,
+        controlSize: TOOLBAR_CONTROL_SIZES.pointer,
+        rowPadding: pointerRowPadding,
+        actions: SIDEBAR_FOOTER_ACTIONS,
+      }).inline,
+    ).toEqual(["add-project", "hosts", "schedules", "archived", "settings"]);
+
+    // Touch 200pt min width keeps the same 3 core inline actions plus caret.
+    expect(
+      resolveSidebarFooterLayout({
+        rowWidth: MIN_SIDEBAR_WIDTH - 1,
+        controlSize: TOOLBAR_CONTROL_SIZES.touch,
+        rowPadding: touchRowPadding,
+        actions: SIDEBAR_FOOTER_ACTIONS,
+      }).inline,
+    ).toEqual(["add-project", "hosts", "settings"]);
+
+    // Touch 268pt unfolded portrait keeps 4 core inline actions plus caret.
+    expect(
+      resolveSidebarFooterLayout({
+        rowWidth: 267,
+        controlSize: TOOLBAR_CONTROL_SIZES.touch,
+        rowPadding: touchRowPadding,
+        actions: SIDEBAR_FOOTER_ACTIONS,
+      }).inline,
+    ).toEqual(["add-project", "hosts", "schedules", "settings"]);
+
+    // Touch 318.67pt unfolded landscape fits 6 core inline actions plus caret.
+    expect(
+      resolveSidebarFooterLayout({
+        rowWidth: 317.67,
+        controlSize: TOOLBAR_CONTROL_SIZES.touch,
+        rowPadding: touchRowPadding,
+        actions: SIDEBAR_FOOTER_ACTIONS,
+      }).inline,
+    ).toEqual(["add-project", "hosts", "schedules", "archived", "plugins", "settings"]);
+
+    // Touch 370pt fits all 8 actions inline without overflow.
+    expect(
+      resolveSidebarFooterLayout({
+        rowWidth: 369,
+        controlSize: TOOLBAR_CONTROL_SIZES.touch,
+        rowPadding: touchRowPadding,
+        actions: SIDEBAR_FOOTER_ACTIONS,
+      }).overflow,
+    ).toEqual([]);
+
+    // Pointer 248pt (touchscreen laptop spec) fits all 8 actions inline without overflow.
+    expect(
+      resolveSidebarFooterLayout({
+        rowWidth: 247,
+        controlSize: TOOLBAR_CONTROL_SIZES.pointer,
+        rowPadding: pointerRowPadding,
+        actions: SIDEBAR_FOOTER_ACTIONS,
+      }).overflow,
+    ).toEqual([]);
   });
 });

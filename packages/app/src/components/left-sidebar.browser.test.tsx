@@ -5,6 +5,7 @@ import { Dimensions } from "react-native";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
 import { defaultHostAppearance } from "@/hosts/appearance";
+import { installTestPlugins } from "@/plugins/testing";
 import { getHostRuntimeStore } from "@/runtime/host-runtime";
 import { LeadingShellFixture } from "@/shell-layout/testing";
 import type { ShellIntent } from "@/shell-layout/types";
@@ -126,6 +127,92 @@ function selectedRowInsets(container: HTMLElement) {
     hasLine: line !== undefined,
   };
 }
+
+function glyphCenterX(container: HTMLElement, selector: string): number {
+  const el = container.querySelector(selector);
+  if (!el) throw new Error(`Missing element for ${selector}`);
+  const glyph = el.querySelector("[data-icon], svg");
+  if (!glyph) throw new Error(`Missing glyph inside ${selector}`);
+  const rect = glyph.getBoundingClientRect();
+  return (rect.left + rect.right) / 2;
+}
+
+describe("LeftSidebar footer glyph rails", () => {
+  it.each([
+    { label: "default width", width: 320, overflowExpected: false },
+    { label: "minimum width", width: 200, overflowExpected: true },
+  ])(
+    "aligns first and last footer glyphs with top-bar outer rails at $label ($width pt)",
+    async ({ width, overflowExpected }) => {
+      const container = await mountSidebar({
+        viewport: { width: 1280, height: 800 },
+        intent: { ...INTENT, leadingPreferredWidth: width },
+      });
+
+      await expect
+        .poll(() => container.querySelector('[data-testid="sidebar-add-project"]'))
+        .not.toBeNull();
+      await expect
+        .poll(() => container.querySelector('[data-testid="sidebar-settings"]'))
+        .not.toBeNull();
+
+      const hasOverflow =
+        container.querySelector('[data-testid="sidebar-footer-overflow"]') !== null;
+      expect(hasOverflow).toBe(overflowExpected);
+
+      const topLeading = glyphCenterX(container, '[data-testid="menu-button"]');
+      const topTrailing = glyphCenterX(container, '[data-testid="sidebar-global-new-workspace"]');
+      const footerLeading = glyphCenterX(container, '[data-testid="sidebar-add-project"]');
+      const footerTrailing = glyphCenterX(container, '[data-testid="sidebar-settings"]');
+
+      expect(footerLeading).toBeCloseTo(topLeading, 1);
+      expect(footerTrailing).toBeCloseTo(topTrailing, 1);
+    },
+  );
+
+  it("keeps first and last footer glyphs on outer rails when plugin icons overflow", async () => {
+    const plugin = "rail-overflow-plugins";
+    const bundle = `(function(require) {
+      const React = require("react");
+      const ui = require("@getpaseo/plugin/client/ui");
+      return { default(client) {
+        const stops = ["one", "two", "three"].map((id) =>
+          client.addSidebarFooterIcon({
+            id,
+            title: "Plugin " + id,
+            Component() {
+              return React.createElement(ui.SidebarFooterIcon, { icon: "Bell", onPress() {} });
+            },
+          }),
+        );
+        return () => { for (const stop of stops) stop(); };
+      } };
+    })`;
+    const installed = installTestPlugins([{ id: plugin, clientBundle: bundle }], SERVER_ID);
+    mounted.push(() => installed.clear());
+
+    const container = await mountSidebar({
+      viewport: { width: 1280, height: 800 },
+      intent: { ...INTENT, leadingPreferredWidth: 200 },
+    });
+
+    await expect
+      .poll(() => container.querySelector('[data-testid="sidebar-footer-overflow"]'))
+      .not.toBeNull();
+    // Core chrome stays inline longest; plugin icons overflow behind the caret first.
+    expect(
+      container.querySelector(`[data-testid="plugin-sidebar-footer-${plugin}-three"]`),
+    ).toBeNull();
+
+    const topLeading = glyphCenterX(container, '[data-testid="menu-button"]');
+    const topTrailing = glyphCenterX(container, '[data-testid="sidebar-global-new-workspace"]');
+    const footerLeading = glyphCenterX(container, '[data-testid="sidebar-add-project"]');
+    const footerTrailing = glyphCenterX(container, '[data-testid="sidebar-settings"]');
+
+    expect(footerLeading).toBeCloseTo(topLeading, 1);
+    expect(footerTrailing).toBeCloseTo(topTrailing, 1);
+  });
+});
 
 describe("LeftSidebar selected row inset", () => {
   it.each([
