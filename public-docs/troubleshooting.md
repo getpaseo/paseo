@@ -50,12 +50,6 @@ Pass `--host` when the affected daemon is not the CLI's default local daemon.
 
 A `not found` result combined with a **Daemon PATH** missing the binary's directory means your terminal sees that directory but the daemon does not.
 
-### Check sign-in separately
-
-A provider can show as **Ready** (**available** in `paseo provider ls`) and still fail to authenticate when you send a prompt. Claude Code and Codex check whether Paseo can find their executable. Antigravity also checks the reported `agy` version. The diagnostic report can include extra clues. Claude Code's **Auth** row shows the output of its auth status command, and Antigravity's **SSH session** row tells you which sign-in environment it uses.
-
-If a prompt fails with a sign-in error, check the provider CLI on the daemon host with the same user and provider environment. For Claude Code, run `claude auth status`.
-
 ### Fix the path
 
 For a durable fix, add the binary's directory to `PATH` in your login shell configuration and restart Paseo. See [Why the Paseo environment can differ from your terminal](#why-the-paseo-environment-can-differ-from-your-terminal).
@@ -77,6 +71,12 @@ To pin a binary path directly instead, set `command` in `~/.paseo/config.json`:
 `command` takes `[binary, ...args]` and replaces the default launch command for that provider (see [Custom binary](/docs/providers/custom#custom-binary)). Run `which -a claude` to find the binary path. Run `type -a claude` to check whether `claude` is a shell alias or function. Aliases and functions do not work because Paseo runs the binary directly, so point `command` at the underlying executable. After editing `config.json`, reload the configuration (see [Changes to config.json do not take effect](#changes-to-configjson-do-not-take-effect)).
 
 See [Custom providers](/docs/providers/custom) for alternative endpoints, profiles, custom binaries, and ACP agents, and [Providers](/docs/providers) for per-agent install steps.
+
+## Check sign-in separately
+
+A provider can show **Ready** (**available** in `paseo provider ls`) and still return a sign-in error when you send a prompt. Paseo checks whether it can find the Claude Code and Codex executables. For Antigravity, Paseo also checks the version reported by `agy`.
+
+Check sign-in on the daemon host using the same user and provider environment as the daemon. For example, run `claude auth status` for Claude Code. The diagnostic report includes an **Auth** row only when the diagnostic gets a result from that command.
 
 ## Why the Paseo environment can differ from your terminal
 

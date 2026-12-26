@@ -48,12 +48,6 @@ paseo --host <host:port> provider diagnostic <provider> --json
 
 如果结果显示 `not found` 且 **Daemon PATH** 缺少二进制文件所在目录，说明你的终端能看到该目录，但 daemon 看不到。
 
-### 单独检查登录状态 {#check-sign-in-separately}
-
-Provider 即使显示为 **Ready**（`paseo provider ls` 中显示为 **available**），也可能在发送提示词时认证失败。Claude Code 和 Codex 会检查 Paseo 能否找到各自的可执行文件。Antigravity 还会检查 `agy` 报告的版本。诊断报告可以提供更多线索。Claude Code 的 **Auth** 行显示其认证状态命令的输出，Antigravity 的 **SSH session** 行则显示它使用的登录环境。
-
-如果发送提示词时遇到登录错误，请在 daemon 主机上以相同的用户和 Provider 环境检查对应的 CLI。对于 Claude Code，运行 `claude auth status`。
-
 ### 修复路径 {#fix-the-path}
 
 持久的修复方式是在登录 shell 的配置文件中将该二进制目录加入 `PATH`，然后重启 Paseo。参见 [Paseo 的环境为何可能与终端不同](#why-the-paseo-environment-can-differ-from-your-terminal)。
@@ -75,6 +69,12 @@ Provider 即使显示为 **Ready**（`paseo provider ls` 中显示为 **availabl
 `command` 接受 `[binary, ...args]`，并替换该 Provider 的默认启动命令（参见[自定义二进制文件](/docs/providers/custom#custom-binary)）。运行 `which -a claude` 查找二进制路径；运行 `type -a claude` 检查 `claude` 是否只是 shell 别名或函数。别名和函数无法生效，因为 Paseo 直接运行二进制文件，所以需要将 `command` 指向实际的可执行文件。修改 `config.json` 后，请重新加载配置（参见[修改 config.json 后未生效](#changes-to-configjson-do-not-take-effect)）。
 
 更多关于自定义端点、别名、自定义二进制文件和 ACP Agent 的说明见[自定义 Provider](/docs/providers/custom)，各 Agent 的安装步骤见 [Provider](/docs/providers)。
+
+## 单独检查登录状态 {#check-sign-in-separately}
+
+即使 Provider 显示为 **Ready**（在 `paseo provider ls` 中显示为 **available**），发送提示词时仍可能出现登录错误。Paseo 会检查能否找到 Claude Code 和 Codex 的可执行文件。对于 Antigravity，Paseo 还会检查 `agy` 报告的版本。
+
+请在运行 daemon 的主机上，使用与 daemon 相同的用户和 Provider 环境检查登录状态。例如，使用 Claude Code 时，运行 `claude auth status`。只有当诊断程序从该命令获得结果时，报告中才会显示 **Auth** 行。
 
 ## Paseo 的环境为何可能与终端不同 {#why-the-paseo-environment-can-differ-from-your-terminal}
 
