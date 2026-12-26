@@ -1988,6 +1988,7 @@ export const ar: TranslationResources = {
     chooseModelForCommands: "اختر نموذجًا لعرض الأوامر",
   },
   loadOlderHistory: {
+    action: "تحميل الأقدم",
     failed: "تعذر تحميل السجل الأقدم",
   },
   imageAttachmentPicker: {
@@ -2881,6 +2882,7 @@ export const ar: TranslationResources = {
   },
   turnSummary: {
     details: "عرض تفاصيل الجولة",
+    partial: "جزئي",
     sentBy: "أرسلها {{name}}",
     showMore: "عرض المزيد",
     showLess: "عرض أقل",

@@ -1995,6 +1995,7 @@ export const ptBR: TranslationResources = {
     chooseModelForCommands: "Selecione um modelo para ver os comandos",
   },
   loadOlderHistory: {
+    action: "Carregar anteriores",
     failed: "Não foi possível carregar o histórico mais antigo",
   },
   imageAttachmentPicker: {
@@ -2897,6 +2898,7 @@ export const ptBR: TranslationResources = {
   },
   turnSummary: {
     details: "Ver detalhes do turno",
+    partial: "Parcial",
     sentBy: "Enviado por {{name}}",
     showMore: "Mostrar mais",
     showLess: "Mostrar menos",

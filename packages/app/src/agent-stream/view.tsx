@@ -129,6 +129,7 @@ import { isWeb } from "@/constants/platform";
 import type { Theme } from "@/styles/theme";
 import { recordRenderProfileReasons } from "@/utils/render-profiler";
 import { useRetainedPanelActive } from "@/components/retained-panel";
+import { isLoadedHistoryWithinAutoLoadBudget } from "./history-start-pagination";
 import { useStreamHistoryWindow } from "./use-stream-history-window";
 import { PluginMarkdownSurface } from "@/plugins/markdown-surface";
 import { PluginTimelineItemView, useInstalledTimelineTransform } from "@/plugins/timeline";
@@ -443,6 +444,25 @@ function ScrollToBottomButton({
   );
 }
 
+function hasLeadingPartialTurnSummary(items: readonly StreamItem[]): boolean {
+  const first = items[0];
+  return first?.kind === "turn_summary" && first.isPartial === true;
+}
+
+function resolveOlderHistoryProgressKey(
+  remoteProgressKey: string | null,
+  historyWindowStart: number,
+  hasLocalHistory: boolean,
+): string | null {
+  if (hasLocalHistory) {
+    return `${remoteProgressKey ?? "local"}:${historyWindowStart}`;
+  }
+  if (remoteProgressKey === null) {
+    return null;
+  }
+  return `${remoteProgressKey}:${historyWindowStart}`;
+}
+
 const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamViewProps>(
   function AgentStreamView(
     {
@@ -646,6 +666,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
           isTurnActive,
           activeTurnId: effectiveTurnPresentation.turnId,
           hasPendingPermission: pendingPermissionItems.length > 0,
+          hasOlderHistory: remoteHasOlder,
         }),
       [
         presentStream,
@@ -659,6 +680,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
         unfoldedTurnHostIds,
         isTurnActive,
         effectiveTurnPresentation.turnId,
+        remoteHasOlder,
       ],
     );
     turnCollapse.syncLiveTurn(presentation.turns.liveTurn);
@@ -674,7 +696,16 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
     });
     const isLoadingOlder = remoteIsLoadingOlder;
     const hasOlder = hasLocalHistory || remoteHasOlder;
-    const progressKey = `${remoteProgressKey ?? "local"}:${historyWindowStart}`;
+    const leadingPartialTurn = hasLeadingPartialTurnSummary(presentation.tail);
+    const canAutoLoadOlderHistory = useMemo(
+      () => !leadingPartialTurn && isLoadedHistoryWithinAutoLoadBudget(effectiveStreamItems),
+      [effectiveStreamItems, leadingPartialTurn],
+    );
+    const progressKey = resolveOlderHistoryProgressKey(
+      remoteProgressKey,
+      historyWindowStart,
+      hasLocalHistory,
+    );
 
     const baseRenderModel = useMemo(() => {
       return buildAgentStreamRenderModel({
@@ -1367,6 +1398,8 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
                       onNearHistoryStart: loadOlder,
                       isLoadingOlderHistory: isLoadingOlder,
                       hasOlderHistory: hasOlder,
+                      isLocalHistoryReveal: hasLocalHistory,
+                      canAutoLoadOlderHistory,
                       olderHistoryProgressKey: progressKey,
                       scrollEnabled: streamScrollEnabled,
                       listStyle: stylesheet.list,

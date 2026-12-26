@@ -1989,6 +1989,7 @@ export const en = {
     chooseModelForCommands: "Select a model to see commands",
   },
   loadOlderHistory: {
+    action: "Load earlier",
     failed: "Couldn't load older history",
   },
   imageAttachmentPicker: {
@@ -2879,6 +2880,7 @@ export const en = {
   },
   turnSummary: {
     details: "View turn details",
+    partial: "Partial",
     sentBy: "Sent by {{name}}",
     showMore: "Show more",
     showLess: "Show less",

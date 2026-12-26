@@ -42,6 +42,8 @@ export interface CollapseTurnsInput {
   tail: StreamItem[];
   /** The latest turn is still producing output, so it stays unfolded. */
   isLatestTurnOpen: boolean;
+  /** True when older rows exist above the start of `tail`, making a leading promptless turn partial. */
+  hasOlderHistory?: boolean;
   expandedHostIds: ReadonlySet<string>;
   /** Turns that ended with a tool call or group open; they stay as they ran. */
   unfoldedHostIds: ReadonlySet<string>;
@@ -92,30 +94,38 @@ function hasSameCounts(a: Record<string, number>, b: Record<string, number>): bo
   return keys.length === Object.keys(b).length && keys.every((key) => a[key] === b[key]);
 }
 
-function summaryRow(
-  host: StreamItem,
-  expanded: boolean,
-  tools: OverviewSummary,
-  previous: TurnSummaryItem | undefined,
-): TurnSummaryItem {
+function summaryRow(input: {
+  turnKey: string;
+  anchor: StreamItem;
+  turnId: string | undefined;
+  expanded: boolean;
+  isPartial: boolean;
+  tools: OverviewSummary;
+  previous: TurnSummaryItem | undefined;
+}): TurnSummaryItem {
+  const { turnKey, anchor, turnId, expanded, isPartial, tools, previous } = input;
+  const id = `turn-summary:${turnKey}`;
   if (
     previous &&
+    previous.id === id &&
     previous.expanded === expanded &&
+    Boolean(previous.isPartial) === isPartial &&
     hasSameWork(previous.tools, tools) &&
-    hasSamePosition(previous.timelineCursor, host.timelineCursor)
+    hasSamePosition(previous.timelineCursor, anchor.timelineCursor)
   ) {
     return previous;
   }
   return {
     kind: "turn_summary",
-    id: `turn-summary:${host.id}`,
-    // The row stands at its host's place in the timeline, so the reading position over it
-    // still resolves to the turn's prompt.
-    ...(host.timelineCursor !== undefined ? { timelineCursor: host.timelineCursor } : {}),
-    ...(host.turnId !== undefined ? { turnId: host.turnId } : {}),
-    timestamp: host.timestamp,
-    hostId: host.id,
+    id,
+    // The row stands at its anchor's place in the timeline, so the reading position over it
+    // resolves to the turn's prompt (or first loaded row for a split turn).
+    ...(anchor.timelineCursor !== undefined ? { timelineCursor: anchor.timelineCursor } : {}),
+    ...(turnId !== undefined ? { turnId } : {}),
+    timestamp: anchor.timestamp,
+    hostId: turnKey,
     expanded,
+    ...(isPartial ? { isPartial: true } : {}),
     tools,
   };
 }
@@ -163,13 +173,103 @@ function collectCallIds(
   return [...ids];
 }
 
+function resolveTurnKey(input: {
+  turnId: string | undefined;
+  replyId: string;
+  nextItem: StreamItem | undefined;
+}): string {
+  const { turnId, replyId, nextItem } = input;
+  if (turnId === undefined) return replyId;
+  // A steered visual turn can share a runtime turnId with a later visual turn in the same run;
+  // disambiguate earlier segments while keeping the final segment's key stable as `turn:<turnId>`.
+  return nextItem?.turnId === turnId ? `turn:${turnId}:${replyId}` : `turn:${turnId}`;
+}
+
+function isTurnUnfolded(
+  unfoldedHostIds: ReadonlySet<string>,
+  turnKey: string,
+  host: StreamItem | undefined,
+  firstItemId: string,
+): boolean {
+  return (
+    unfoldedHostIds.has(turnKey) ||
+    (host !== undefined && unfoldedHostIds.has(host.id)) ||
+    unfoldedHostIds.has(firstItemId)
+  );
+}
+
+function resolveLiveTurnInfo(input: {
+  host: StreamItem | undefined;
+  runItems: readonly StreamItem[];
+  getGroupedCalls: CollapseTurnsInput["getGroupedCalls"];
+}): LiveTurnInfo | null {
+  const { host, runItems, getGroupedCalls } = input;
+  const first = runItems[0];
+  const liveTurnId = host?.turnId ?? first?.turnId;
+  const liveHostId = liveTurnId ? `turn:${liveTurnId}` : (host?.id ?? first?.id);
+  if (!liveHostId) return null;
+  return {
+    hostId: liveHostId,
+    callIds: collectCallIds(runItems, getGroupedCalls),
+  };
+}
+
+function expandFoldedRows(
+  folded: readonly StreamItem[],
+  expanded: boolean,
+  getGroupedCalls: CollapseTurnsInput["getGroupedCalls"],
+): StreamItem[] {
+  if (!expanded) return [...folded];
+  return folded.flatMap<StreamItem>((item) =>
+    item.kind === "tool_call" || item.kind === "thought"
+      ? [...(getGroupedCalls(item.id) ?? [item])]
+      : [item],
+  );
+}
+
+function recordFoldedRowMappings(input: {
+  revealed: readonly StreamItem[];
+  turnKey: string;
+  expanded: boolean;
+  replacementRowId: string;
+  hostIdByFoldedMessageId: Map<string, string>;
+  nestedItemIds: Set<string>;
+  hostIdByHiddenRowId: Map<string, string>;
+}): void {
+  const {
+    revealed,
+    turnKey,
+    expanded,
+    replacementRowId,
+    hostIdByFoldedMessageId,
+    nestedItemIds,
+    hostIdByHiddenRowId,
+  } = input;
+  for (const item of revealed) {
+    if (staysVisibleWhenCollapsed(item)) continue;
+    hostIdByFoldedMessageId.set(getStreamItemMessageId(item), turnKey);
+    if (expanded) nestedItemIds.add(item.id);
+    else hostIdByHiddenRowId.set(item.id, replacementRowId);
+  }
+}
+
+function hasFoldableWork(tools: OverviewSummary, folded: readonly StreamItem[]): boolean {
+  return hasWork(tools) || folded.some((item) => getAssistantReply(item));
+}
+
+function visibleFoldedRows(
+  folded: readonly StreamItem[],
+  revealed: readonly StreamItem[],
+  expanded: boolean,
+): StreamItem[] {
+  return expanded ? [...revealed] : folded.filter((item) => staysVisibleWhenCollapsed(item));
+}
+
 /**
- * Folds each answered turn behind a summary row under its user message: everything the agent
- * did before its last message collapses into that row, and the last message stays in the chat.
- * A turn folds only once it is complete, its user message is loaded, and it sent messages or
- * called tools before its reply. Reasoning is revealed only when the turn opens. The running
- * turn is not folded; it reports the calls inside it so the view can leave it as it ran when
- * the reader had one open.
+ * Folds every finished turn that has a reply and work behind a summary row, whether or not its
+ * prompt is loaded. A summary row carries a stable key (`turn:<turnId>` or the reply's message id)
+ * so open/fold state survives older pages arriving. When a leading promptless turn sits below
+ * unloaded history (`hasOlderHistory`), the summary row marks itself partial.
  */
 export function collapseTurns(input: CollapseTurnsInput): TurnCollapse {
   const { tail } = input;
@@ -183,51 +283,62 @@ export function collapseTurns(input: CollapseTurnsInput): TurnCollapse {
   let runStart = 0;
   const flushRun = (runEnd: number) => {
     const host = tail[runStart - 1];
+    const summaryHost = host && canHostSummary(host) ? host : undefined;
     const isClosed = runEnd < tail.length || !input.isLatestTurnOpen;
-    const hasHost = host && canHostSummary(host);
-    if (hasHost && !isClosed) {
-      liveTurn = {
-        hostId: host.id,
-        callIds: collectCallIds(tail.slice(runStart, runEnd), input.getGroupedCalls),
-      };
+    if (!isClosed && (summaryHost || runEnd > runStart)) {
+      liveTurn = resolveLiveTurnInfo({
+        host,
+        runItems: tail.slice(runStart, runEnd),
+        getGroupedCalls: input.getGroupedCalls,
+      });
     }
     const replyIndex = findLastReplyIndex(tail, runStart, runEnd);
-    if (!hasHost || !isClosed || replyIndex <= runStart || input.unfoldedHostIds.has(host.id)) {
+    if (!isClosed || replyIndex <= runStart) {
       output.push(...tail.slice(runStart, runEnd));
       return;
     }
+    const reply = tail[replyIndex]!;
+    const turnId = reply.turnId ?? host?.turnId ?? tail[runStart]?.turnId;
+    const turnKey = resolveTurnKey({
+      turnId,
+      replyId: getStreamItemMessageId(reply),
+      nextItem: tail[runEnd],
+    });
     const folded = tail.slice(runStart, replyIndex);
     const tools = summarizeTurn(folded, input.getGroupedCalls);
-    if (!hasWork(tools) && !folded.some((item) => getAssistantReply(item))) {
+    if (
+      isTurnUnfolded(input.unfoldedHostIds, turnKey, host, tail[runStart]!.id) ||
+      !hasFoldableWork(tools, folded)
+    ) {
       output.push(...tail.slice(runStart, runEnd));
       return;
     }
-    const expanded = input.expandedHostIds.has(host.id);
-    const summary = summaryRow(
-      host,
+    const expanded = input.expandedHostIds.has(turnKey);
+    const summary = summaryRow({
+      turnKey,
+      anchor: summaryHost ?? folded[0]!,
+      turnId,
       expanded,
+      isPartial: !summaryHost && runStart === 0 && input.hasOlderHistory === true,
       tools,
-      input.previousSummaryRowsByHostId.get(host.id),
-    );
-    summaryRowsByHostId.set(host.id, summary);
-    const revealed = expanded
-      ? folded.flatMap<StreamItem>((item) =>
-          item.kind === "tool_call" || item.kind === "thought"
-            ? [...(input.getGroupedCalls(item.id) ?? [item])]
-            : [item],
-        )
-      : folded;
-    for (const item of revealed) {
-      if (staysVisibleWhenCollapsed(item)) continue;
-      hostIdByFoldedMessageId.set(getStreamItemMessageId(item), host.id);
-      if (expanded) nestedItemIds.add(item.id);
-      else hostIdByHiddenRowId.set(item.id, host.id);
-    }
+      previous: input.previousSummaryRowsByHostId.get(turnKey),
+    });
+    summaryRowsByHostId.set(turnKey, summary);
+    const revealed = expandFoldedRows(folded, expanded, input.getGroupedCalls);
+    recordFoldedRowMappings({
+      revealed,
+      turnKey,
+      expanded,
+      replacementRowId: summaryHost?.id ?? summary.id,
+      hostIdByFoldedMessageId,
+      nestedItemIds,
+      hostIdByHiddenRowId,
+    });
     output.push(
       summary,
-      ...(expanded ? revealed : folded.filter((item) => staysVisibleWhenCollapsed(item))),
+      ...visibleFoldedRows(folded, revealed, expanded),
+      ...tail.slice(replyIndex, runEnd),
     );
-    output.push(...tail.slice(replyIndex, runEnd));
   };
 
   for (let index = 0; index < tail.length; index += 1) {

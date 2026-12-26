@@ -35,6 +35,8 @@ interface PresentationInput {
   isTurnActive: boolean;
   activeTurnId?: string | null;
   hasPendingPermission?: boolean;
+  /** True when older rows exist above the loaded timeline. */
+  hasOlderHistory?: boolean;
 }
 
 export interface StreamPresentation extends ToolCallDetailProjection {
@@ -143,6 +145,7 @@ export function createStreamPresentation() {
   let historyGroupHosts: ReadonlyMap<string, string> = new Map();
   let collapsedSource: StreamItem[] | undefined;
   let collapsedIsLatestTurnOpen = false;
+  let collapsedHasOlderHistory = false;
   let collapsedExpandedHostIds: ReadonlySet<string> | undefined;
   let collapsedUnfoldedHostIds: ReadonlySet<string> | undefined;
   let collapsed: TurnCollapse | undefined;
@@ -182,16 +185,19 @@ export function createStreamPresentation() {
       input.isTurnActive,
       input.activeTurnId,
     );
+    const hasOlderHistory = Boolean(input.hasOlderHistory);
     if (
       !collapsed ||
       collapsedSource !== projection.tail ||
       collapsedIsLatestTurnOpen !== isLatestTurnOpen ||
+      collapsedHasOlderHistory !== hasOlderHistory ||
       collapsedExpandedHostIds !== input.expandedTurnHostIds ||
       collapsedUnfoldedHostIds !== (input.unfoldedTurnHostIds ?? NO_HOSTS)
     ) {
       collapsed = collapseTurns({
         tail: projection.tail,
         isLatestTurnOpen,
+        hasOlderHistory,
         expandedHostIds: input.expandedTurnHostIds,
         unfoldedHostIds: input.unfoldedTurnHostIds ?? NO_HOSTS,
         getGroupedCalls: (itemId) => projection.groupsByHostId.get(itemId)?.run.calls,
@@ -200,6 +206,7 @@ export function createStreamPresentation() {
       });
       collapsedSource = projection.tail;
       collapsedIsLatestTurnOpen = isLatestTurnOpen;
+      collapsedHasOlderHistory = hasOlderHistory;
       collapsedExpandedHostIds = input.expandedTurnHostIds;
       collapsedUnfoldedHostIds = input.unfoldedTurnHostIds ?? NO_HOSTS;
     }

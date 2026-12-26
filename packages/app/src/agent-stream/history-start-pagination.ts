@@ -1,6 +1,72 @@
+import { replicaPayloadBytes } from "@/runtime/replica-cache/payload-bytes";
+import type { StreamItem } from "@/types/stream";
 import type { HistoryStartSettleOutcome } from "./history-start-settle-scheduler";
 
 export const HISTORY_START_THRESHOLD_PX = 96;
+export const AUTO_LOAD_OLDER_MAX_ITEMS = 400;
+export const AUTO_LOAD_OLDER_MAX_BYTES = 512 * 1024;
+export const MAX_AUTO_FILL_PAGES = 3;
+
+const itemByteEstimates = new WeakMap<StreamItem, number>();
+
+function estimateValueBytes(value: unknown, depth: number): number {
+  if (value === null || value === undefined) return 4;
+  switch (typeof value) {
+    case "string":
+      return replicaPayloadBytes(value);
+    case "number":
+      return 8;
+    case "boolean":
+      return 4;
+    case "object": {
+      if (value instanceof Date) return 24;
+      if (depth >= 12) return 32;
+      if (Array.isArray(value)) {
+        let bytes = 2;
+        for (const entry of value) bytes += estimateValueBytes(entry, depth + 1) + 1;
+        return bytes;
+      }
+      let bytes = 2;
+      for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
+        bytes += replicaPayloadBytes(key) + estimateValueBytes(entry, depth + 1) + 2;
+      }
+      return bytes;
+    }
+    default:
+      return 8;
+  }
+}
+
+/**
+ * Real UTF-8 byte estimate for a StreamItem across all fields (including `tool_call` `payload.data`,
+ * `plugin` `data`, and `todo_list` `items`), memoized per immutable item object.
+ */
+export function estimateStreamItemBytes(item: StreamItem): number {
+  const cached = itemByteEstimates.get(item);
+  if (cached !== undefined) return cached;
+  const bytes = estimateValueBytes(item, 0);
+  itemByteEstimates.set(item, bytes);
+  return bytes;
+}
+
+/**
+ * Returns false once loaded history has reached the bounded auto-load ceiling (row count or UTF-8
+ * bytes across all item payloads), so an underfilled split oversized turn stops auto-loading and
+ * hands control to the explicit "Load earlier" action.
+ */
+export function isLoadedHistoryWithinAutoLoadBudget(items: readonly StreamItem[]): boolean {
+  if (items.length >= AUTO_LOAD_OLDER_MAX_ITEMS) {
+    return false;
+  }
+  let totalBytes = 0;
+  for (const item of items) {
+    totalBytes += estimateStreamItemBytes(item);
+    if (totalBytes >= AUTO_LOAD_OLDER_MAX_BYTES) {
+      return false;
+    }
+  }
+  return true;
+}
 
 export interface HistoryStartPaginationInput {
   distanceFromHistoryStart: number;
@@ -9,6 +75,10 @@ export interface HistoryStartPaginationInput {
   isLoadingOlderHistory: boolean;
   isReady: boolean;
   progressKey: string | null;
+  /** True when the next load only reveals already-fetched local rows (zero network I/O). */
+  isLocalHistoryReveal?: boolean;
+  /** False once loaded data reaches the auto-load budget; explicit user clicks still load one page. */
+  canAutoLoadOlder?: boolean;
 }
 
 export interface HistoryStartPaginationState {
@@ -32,6 +102,8 @@ export function createHistoryStartPagination(input: {
   let requestedKey: string | null = null;
   let completed = false;
   let fill = false;
+  let manual = false;
+  let autoFillPages = 0;
   let generation = 0;
   let timeout: ReturnType<typeof setTimeout> | undefined;
 
@@ -47,6 +119,7 @@ export function createHistoryStartPagination(input: {
   };
   const finish = (status: HistoryStartPaginationState["status"]) => {
     clear();
+    manual = false;
     publish(status, true);
   };
   const fail = () => finish("failed");
@@ -66,39 +139,15 @@ export function createHistoryStartPagination(input: {
     }
   };
 
-  const update = () => {
-    const geometry = input.read();
-    if (isHistoryStartLoadingOperation(state)) watchProgress(geometry);
-    if (!geometry) return;
-    if (state.status === "loading") {
-      if (!completed) return;
-      if (geometry.progressKey !== null && geometry.progressKey !== requestedKey) {
-        publish("settling");
-        input.scheduleSettle();
-      } else if (!geometry.hasOlderHistory) {
-        finish("dormant");
-      }
-      return;
+  const startLoad = (
+    geometry: HistoryStartPaginationInput,
+    options: { isFill: boolean; isManual: boolean },
+  ) => {
+    fill = options.isFill;
+    manual = options.isManual;
+    if (options.isFill && !geometry.isLocalHistoryReveal) {
+      autoFillPages += 1;
     }
-    if (state.status === "settling") {
-      // Readiness can come back without a resize (panel activation, scroll, prompt jump).
-      // Re-arm the settle pass so a pending transition is not stranded.
-      input.scheduleSettle();
-      return;
-    }
-    if (state.status === "failed" || !geometry.isReady) return;
-    const atStart = geometry.distanceFromHistoryStart <= HISTORY_START_THRESHOLD_PX;
-    if (state.status === "dormant" && !geometry.isUnderfilled) {
-      publish("dormant", true);
-      return;
-    }
-    if (!atStart || (!geometry.isUnderfilled && state.status !== "ready")) return;
-    if (!geometry.hasOlderHistory) {
-      finish("dormant");
-      return;
-    }
-    if (geometry.isLoadingOlderHistory || geometry.progressKey === null) return;
-    fill = geometry.isUnderfilled;
     requestedKey = geometry.progressKey;
     completed = false;
     publish("loading");
@@ -120,6 +169,49 @@ export function createHistoryStartPagination(input: {
       },
     );
   };
+
+  const canAutoContinue = (geometry: HistoryStartPaginationInput): boolean =>
+    geometry.isLocalHistoryReveal === true ||
+    (geometry.canAutoLoadOlder !== false && autoFillPages < MAX_AUTO_FILL_PAGES);
+
+  const advanceLoading = (geometry: HistoryStartPaginationInput) => {
+    if (!completed) return;
+    if (geometry.progressKey !== null && geometry.progressKey !== requestedKey) {
+      publish("settling");
+      input.scheduleSettle();
+    } else if (!geometry.hasOlderHistory) {
+      finish("dormant");
+    }
+  };
+
+  const update = () => {
+    const geometry = input.read();
+    if (isHistoryStartLoadingOperation(state)) watchProgress(geometry);
+    if (!geometry) return;
+    if (state.status === "loading") {
+      advanceLoading(geometry);
+      return;
+    }
+    if (state.status === "settling") {
+      // Readiness can come back without a resize (panel activation, scroll, prompt jump).
+      // Re-arm the settle pass so a pending transition is not stranded.
+      input.scheduleSettle();
+      return;
+    }
+    if (state.status === "failed" || !geometry.isReady) return;
+    const atStart = geometry.distanceFromHistoryStart <= HISTORY_START_THRESHOLD_PX;
+    if (state.status === "dormant" && !geometry.isUnderfilled) {
+      publish("dormant", true);
+      return;
+    }
+    if (!atStart || (!geometry.isUnderfilled && state.status !== "ready")) return;
+    if (!geometry.hasOlderHistory || (geometry.isUnderfilled && !canAutoContinue(geometry))) {
+      finish("dormant");
+      return;
+    }
+    if (geometry.isLoadingOlderHistory || geometry.progressKey === null) return;
+    startLoad(geometry, { isFill: geometry.isUnderfilled, isManual: false });
+  };
   return {
     get state() {
       return state;
@@ -137,28 +229,59 @@ export function createHistoryStartPagination(input: {
         watchProgress(geometry);
         return "retry";
       }
+      const wasManual = manual;
       clear();
-      if (fill && !geometry.isUnderfilled) {
+      manual = false;
+      if (wasManual) {
+        publish(
+          geometry.distanceFromHistoryStart > HISTORY_START_THRESHOLD_PX ? "ready" : "dormant",
+          true,
+        );
+      } else if (fill && !geometry.isUnderfilled) {
+        autoFillPages = 0;
         publish("dormant", true);
       } else if (geometry.distanceFromHistoryStart > HISTORY_START_THRESHOLD_PX) {
+        autoFillPages = 0;
         publish("ready", true);
       } else if (!geometry.hasOlderHistory) {
         publish("dormant", true);
+      } else if (!canAutoContinue(geometry)) {
+        publish("dormant", true);
       } else {
+        // A filled viewport whose prepended page folded into an existing turn can still leave
+        // the scroll offset at history start; count remote continuations toward the same cap.
+        if (!geometry.isUnderfilled && !geometry.isLocalHistoryReveal) autoFillPages += 1;
         publish("ready");
         update();
       }
       return "done";
     },
     rearm() {
+      const geometry = input.read();
+      if (geometry && !geometry.isUnderfilled) autoFillPages = 0;
       if (state.status === "dormant" || state.status === "failed") publish("ready", true);
       update();
+    },
+    loadManual() {
+      if (isHistoryStartLoadingOperation(state)) return;
+      const geometry = input.read();
+      if (!geometry || !geometry.hasOlderHistory) {
+        if (state.status === "failed") publish("dormant", true);
+        return;
+      }
+      if (!geometry.isReady || geometry.isLoadingOlderHistory || geometry.progressKey === null) {
+        return;
+      }
+      publish(state.status, true);
+      startLoad(geometry, { isFill: false, isManual: true });
     },
     reveal() {
       publish(state.status, true);
     },
     reset(visible: boolean) {
       clear();
+      autoFillPages = 0;
+      manual = false;
       publish("dormant", visible);
     },
     dispose: clear,

@@ -2026,6 +2026,7 @@ export const fr: TranslationResources = {
     chooseModelForCommands: "Sélectionnez un modèle pour afficher les commandes",
   },
   loadOlderHistory: {
+    action: "Charger plus ancien",
     failed: "Impossible de charger l’historique plus ancien",
   },
   imageAttachmentPicker: {
@@ -2938,6 +2939,7 @@ export const fr: TranslationResources = {
   },
   turnSummary: {
     details: "Voir les détails du tour",
+    partial: "Partiel",
     sentBy: "Envoyé par {{name}}",
     showMore: "Afficher plus",
     showLess: "Afficher moins",

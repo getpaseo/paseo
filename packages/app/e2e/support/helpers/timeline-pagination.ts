@@ -44,6 +44,16 @@ export interface ItemPagedToolGroupAgent extends MockAgentWorkspace {
   loadedCommands: number;
 }
 
+export interface SplitOversizedTurnAgent extends MockAgentWorkspace {
+  oldestPrompt: string;
+  oversizedTurnPrompt: string;
+  totalCommands: number;
+  /** Commands loaded in the initial cut tail page (39 commands + 1 final reply). */
+  initialLoadedCommands: number;
+  /** Commands loaded after one manual Load earlier page (+40 commands). */
+  afterFirstManualLoadCommands: number;
+}
+
 interface ToolCallGroupPositionSnapshot {
   top: number;
 }
@@ -76,6 +86,7 @@ interface OlderHistoryPages {
   expectRepeatedEntries(): void;
   expectOwnedTextRendered(text: string): Promise<void>;
   releasePage(pageNumber: number): void;
+  failPage(pageNumber: number): void;
   requestCount(): number;
 }
 
@@ -177,6 +188,130 @@ export async function seedItemPagedToolGroupTimeline(): Promise<ItemPagedToolGro
     totalCommands,
     loadedCommands,
   };
+}
+
+/**
+ * Older short turns followed by one oversized 100-command turn. Under item paging (40 rows/page),
+ * the initial tail ends mid-turn (39 commands + 1 final reply), so auto-load stops immediately on
+ * the cut turn and hands control to "Load earlier".
+ */
+export async function seedSplitOversizedTurnTimeline(): Promise<SplitOversizedTurnAgent> {
+  const agent = await seedMockAgentWorkspace({
+    repoPrefix: "timeline-split-oversized-turn-",
+    title: "Split oversized turn pagination",
+  });
+  const olderTurns = 6;
+  const totalCommands = 100;
+  const olderPrompt = (index: number) =>
+    `split-turn-older-${index}: emit 1 coalesced agent stream updates`;
+  const oversizedTurnPrompt = `emit ${totalCommands} tool agent stream updates`;
+
+  for (let index = 0; index < olderTurns; index += 1) {
+    await agent.client.sendAgentMessage(agent.agentId, olderPrompt(index));
+    await agent.client.waitForFinish(agent.agentId, 15_000);
+  }
+  await agent.client.sendAgentMessage(agent.agentId, oversizedTurnPrompt);
+  await agent.client.waitForFinish(agent.agentId, 30_000);
+
+  return {
+    ...agent,
+    oldestPrompt: olderPrompt(0),
+    oversizedTurnPrompt,
+    totalCommands,
+    initialLoadedCommands: ITEM_PAGE_SIZE - 1,
+    afterFirstManualLoadCommands: ITEM_PAGE_SIZE * 2 - 1,
+  };
+}
+
+export async function expectPartialTurnSummary(page: Page, commandCount: number): Promise<void> {
+  const timeline = page.locator('[data-testid="agent-chat-scroll"]:visible').first();
+  const summary = timeline.getByTestId("turn-summary").first();
+  await expect(summary).toBeVisible({ timeout: 15_000 });
+  await expect(summary).toContainText(`Ran ${commandCount} commands`);
+  await expect(summary).not.toContainText(`${commandCount}+`);
+  await expect(summary.getByTestId("turn-summary-partial")).toHaveText("Partial");
+}
+
+export async function expectCompleteTurnSummary(page: Page, commandCount: number): Promise<void> {
+  const timeline = page.locator('[data-testid="agent-chat-scroll"]:visible').first();
+  const summary = timeline.getByTestId("turn-summary").first();
+  await expect(summary).toBeVisible({ timeout: 15_000 });
+  await expect(summary).toContainText(`Ran ${commandCount} commands`);
+  await expect(summary.getByTestId("turn-summary-partial")).toHaveCount(0);
+}
+
+export async function openTurnSummary(page: Page): Promise<void> {
+  const timeline = page.locator('[data-testid="agent-chat-scroll"]:visible').first();
+  const button = timeline.getByTestId("turn-summary").first().getByRole("button");
+  await expect(button).toBeVisible();
+  await expect(timeline.getByTestId("tool-call-badge")).toHaveCount(0);
+  await button.click();
+  await expect(timeline.getByTestId("tool-call-badge").first()).toBeVisible({ timeout: 10_000 });
+}
+
+export async function expectTurnSummaryExpanded(page: Page): Promise<void> {
+  const timeline = page.locator('[data-testid="agent-chat-scroll"]:visible').first();
+  await expect(timeline.getByTestId("tool-call-badge").first()).toBeVisible({ timeout: 10_000 });
+}
+
+export async function rememberTurnSummaryPosition(page: Page): Promise<{ top: number }> {
+  const timeline = page.locator('[data-testid="agent-chat-scroll"]:visible').first();
+  const summary = timeline.getByTestId("turn-summary").first();
+  await expect(summary).toBeVisible();
+  const box = await summary.boundingBox();
+  if (!box) {
+    throw new Error("Expected a rendered turn summary row");
+  }
+  return { top: box.y };
+}
+
+export async function expectTurnSummaryPositionPreserved(
+  page: Page,
+  before: { top: number },
+): Promise<void> {
+  const timeline = page.locator('[data-testid="agent-chat-scroll"]:visible').first();
+  const summary = timeline.getByTestId("turn-summary").first();
+  await expect(summary).toBeVisible();
+  await expect
+    .poll(
+      async () => {
+        const box = await summary.boundingBox();
+        return box ? Math.abs(box.y - before.top) : Number.POSITIVE_INFINITY;
+      },
+      { message: "turn summary keeps its viewport position after prepend" },
+    )
+    .toBeLessThanOrEqual(2);
+}
+
+export async function expectLoadEarlierVisible(page: Page): Promise<void> {
+  const slot = page.getByTestId("older-history-slot");
+  await expect(slot.getByRole("button", { name: "Load earlier", exact: true })).toBeVisible({
+    timeout: 15_000,
+  });
+}
+
+export async function clickLoadEarlierHistory(page: Page): Promise<void> {
+  const slot = page.getByTestId("older-history-slot");
+  const button = slot.getByRole("button", { name: "Load earlier", exact: true });
+  await expect(button).toBeVisible({ timeout: 15_000 });
+  await button.click();
+}
+
+export async function expectRetryOlderHistoryVisible(page: Page): Promise<void> {
+  const slot = page.getByTestId("older-history-slot");
+  await expect(slot.getByRole("button", { name: "Retry", exact: true })).toBeVisible({
+    timeout: 15_000,
+  });
+}
+
+export async function clickRetryOlderHistory(page: Page): Promise<void> {
+  // Move the pointer off the failure toast (whose hover pauses auto-dismiss) before clicking Retry.
+  await page.mouse.move(0, 0);
+  await expect(page.getByTestId("agent-load-older-history-toast")).toBeHidden({ timeout: 10_000 });
+  const slot = page.getByTestId("older-history-slot");
+  const button = slot.getByRole("button", { name: "Retry", exact: true });
+  await expect(button).toBeVisible({ timeout: 15_000 });
+  await button.click();
 }
 
 export async function useChatDisplay(
@@ -446,6 +581,9 @@ export async function holdOlderHistoryPages(
     releasePage(pageNumber) {
       gate.releasePage(pageNumber);
     },
+    failPage(pageNumber) {
+      gate.failPage(pageNumber);
+    },
     requestCount() {
       return gate.getRequestCount();
     },
@@ -562,9 +700,8 @@ export async function expectFoldedTurnAtReadingPosition(page: Page, prompt: stri
   const timeline = page.locator('[data-testid="agent-chat-scroll"]:visible').first();
   const promptRow = timeline.locator("[data-history-row-id]").filter({ hasText: prompt });
   await expect(promptRow).toBeVisible({ timeout: 15_000 });
-  // The folded turn's summary line is the row under its prompt.
-  const hostId = await promptRow.getAttribute("data-history-row-id");
-  const summaryRow = timeline.locator(`[data-history-row-id="turn-summary:${hostId}"]`);
+  // The folded turn's summary line is the row immediately under its prompt.
+  const summaryRow = promptRow.locator("xpath=following-sibling::div[@data-history-row-id][1]");
   await expect(summaryRow.getByTestId("turn-summary")).toBeVisible();
   await expect
     .poll(
