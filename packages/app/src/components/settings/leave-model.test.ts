@@ -185,13 +185,16 @@ describe("leaving after the page's own Save or Remove", () => {
     expect(leave).toHaveBeenCalledOnce();
   });
 
-  it("leaves once Cancel closes browser Back's question", async () => {
+  it("leaves once browser Back's Cancel has put the page's history entry back", async () => {
     const stayed = model.browserBack.confirmDiscard();
 
     page.leaveAfterOwnAction(goBack);
     await answer(false);
 
     expect(await stayed).toBe(false);
+    // Navigating now would collide with the traversal that restores the entry.
+    expect(leave).not.toHaveBeenCalled();
+    model.browserBack.onStayed?.();
     await vi.advanceTimersByTimeAsync(0);
     expect(leave).toHaveBeenCalledOnce();
   });

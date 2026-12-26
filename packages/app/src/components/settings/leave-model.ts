@@ -168,9 +168,10 @@ export function createLeaveModel(
         const discard = await ask();
         // The traversal is replayed as soon as this resolves, and removes the route.
         if (discard) approve();
-        else runOwnLeave();
         return discard;
       },
+      // Unlike the other questions, this Cancel is over only once history is back.
+      onStayed: runOwnLeave,
     },
     cameToFront: () => {
       isInFront = true;

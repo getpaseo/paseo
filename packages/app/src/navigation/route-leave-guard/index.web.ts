@@ -102,6 +102,7 @@ export function createWebPopStateGuard(win: PopStateWindowLike): WebPopStateGuar
   let revertingTargetId: string | null = null;
   let revertStepDirection: 1 | -1 = 1;
   let revertStepsRemaining = 0;
+  let whenReverted: (() => void) | undefined;
   let isReplaying = false;
   let revertResetTimer: ReturnType<typeof setTimeout> | null = null;
   let entryIds: Array<string | null> = [];
@@ -114,19 +115,24 @@ export function createWebPopStateGuard(win: PopStateWindowLike): WebPopStateGuar
     isReverting = false;
     revertingTargetId = null;
     revertStepsRemaining = 0;
+    whenReverted = undefined;
     if (revertResetTimer !== null) {
       clearTimeout(revertResetTimer);
       revertResetTimer = null;
     }
   };
 
+  const finishRevert = () => {
+    const reverted = whenReverted;
+    clearRevertState();
+    reverted?.();
+  };
+
   const armRevertTimer = () => {
     if (revertResetTimer !== null) {
       clearTimeout(revertResetTimer);
     }
-    revertResetTimer = setTimeout(() => {
-      clearRevertState();
-    }, REVERT_TIMEOUT_MS);
+    revertResetTimer = setTimeout(finishRevert, REVERT_TIMEOUT_MS);
   };
 
   const revertToSavedEntry = (savedId: string | null, returnDelta: number) => {
@@ -159,7 +165,7 @@ export function createWebPopStateGuard(win: PopStateWindowLike): WebPopStateGuar
     if (landedIdx >= 0) {
       currentIdx = landedIdx;
     }
-    clearRevertState();
+    finishRevert();
   };
 
   const handlePopState = (event: PopStateEvent) => {
@@ -205,7 +211,10 @@ export function createWebPopStateGuard(win: PopStateWindowLike): WebPopStateGuar
           isReplaying = true;
           win.dispatchEvent(createPopStateEvent(event.state));
         } else if (returnDelta !== 0) {
+          whenReverted = guard.onStayed;
           revertToSavedEntry(savedId, returnDelta);
+        } else {
+          guard.onStayed?.();
         }
       } finally {
         confirmInFlight = false;
