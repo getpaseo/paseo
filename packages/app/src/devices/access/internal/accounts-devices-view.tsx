@@ -265,7 +265,7 @@ export function AccountsDevicesView({
   renderConnectionAlert,
 }: {
   data: DevicesData;
-  renderConnectionAlert?: (fallback?: ReactNode) => ReactNode;
+  renderConnectionAlert: (fallback?: ReactNode) => ReactNode;
 }) {
   const { t } = useTranslation();
   const { serverId, serverInfo, isOnline, connectionStatus } = data;
@@ -289,7 +289,7 @@ export function AccountsDevicesView({
   if (model === null) {
     return (
       <View>
-        {renderConnectionAlert?.()}
+        {renderConnectionAlert()}
         {isOnline ? <AccessLoadRow state={access.state} /> : <DevicesOfflineNotice />}
       </View>
     );
@@ -300,12 +300,7 @@ export function AccountsDevicesView({
   const offlineFallback = !isOnline ? (
     <OfflineConnectionBanner connectionStatus={connectionStatus} />
   ) : undefined;
-  let connectionAlert: ReactNode = null;
-  if (renderConnectionAlert) {
-    connectionAlert = renderConnectionAlert(offlineFallback);
-  } else if (offlineFallback) {
-    connectionAlert = <View style={settingsStyles.section}>{offlineFallback}</View>;
-  }
+  const connectionAlert = renderConnectionAlert(offlineFallback);
   const accessErrorBanner =
     isOnline && access.state.status === "error" ? (
       <View style={settingsStyles.section}>

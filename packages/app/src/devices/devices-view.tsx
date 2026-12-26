@@ -11,7 +11,7 @@ export function ConnectedDevicesView({
   renderConnectionAlert,
 }: {
   serverId: string;
-  renderConnectionAlert?: (fallback?: ReactNode) => ReactNode;
+  renderConnectionAlert: (fallback?: ReactNode) => ReactNode;
 }) {
   // Everything retained while a host is away belongs to one host, never the next one opened.
   return (
@@ -28,7 +28,7 @@ function HostDevicesContent({
   renderConnectionAlert,
 }: {
   serverId: string;
-  renderConnectionAlert?: (fallback?: ReactNode) => ReactNode;
+  renderConnectionAlert: (fallback?: ReactNode) => ReactNode;
 }) {
   const data = useDevicesData(serverId);
   return <AccountsDevicesView data={data} renderConnectionAlert={renderConnectionAlert} />;
