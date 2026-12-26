@@ -1,21 +1,10 @@
 import { QueryClient, QueryObserver } from "@tanstack/react-query";
 import { describe, expect, it } from "vitest";
 import { hostQueryOptions } from "@/data/host-query";
-import type { HostRuntimeStore } from "@/runtime/host-runtime";
+import { fakeHostRuntime } from "@/test/fake-host-runtime";
 import { commitFileDiffQueryOptions } from "./commit-file-diff-query";
 
 const file = { path: "a.ts", isNew: true, isDeleted: false, additions: 0, deletions: 0, hunks: [] };
-
-function runtimeFor(
-  serverId: string,
-  getCommitFileDiff: () => Promise<{ file: typeof file | null }>,
-): HostRuntimeStore {
-  return {
-    getClient: (id: string) => (id === serverId ? { getCommitFileDiff } : null),
-    getSnapshot: (id: string) =>
-      id === serverId ? { connectionStatus: "online" } : { connectionStatus: "offline" },
-  } as unknown as HostRuntimeStore;
-}
 
 describe("commit file diff fetching", () => {
   it("reuses a cached commit body on remount and fetches on explicit refresh", async () => {
@@ -29,9 +18,15 @@ describe("commit file diff fetching", () => {
         path: "a.ts",
         enabled: true,
       }),
-      runtimeFor("host", async () => {
-        calls++;
-        return { file };
+      fakeHostRuntime({
+        host: {
+          client: {
+            async getCommitFileDiff() {
+              calls++;
+              return { file };
+            },
+          },
+        },
       }),
     );
     queryClient.setQueryData(
@@ -63,7 +58,15 @@ describe("commit file diff fetching", () => {
         path: "a.ts",
         enabled: true,
       }),
-      runtimeFor("host", async () => ({ file })),
+      fakeHostRuntime({
+        host: {
+          client: {
+            async getCommitFileDiff() {
+              return { file };
+            },
+          },
+        },
+      }),
     );
     queryClient.setQueryData(options.queryKey, { file: null });
     const observer = new QueryObserver(queryClient, options);

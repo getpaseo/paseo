@@ -2,7 +2,7 @@ import { QueryClient, QueryObserver } from "@tanstack/react-query";
 import { describe, expect, it } from "vitest";
 import { hostQueryOptions } from "@/data/host-query";
 import type { CheckoutStatusClient, CheckoutStatusPayload } from "@/git/checkout-status-cache";
-import type { HostRuntimeStore } from "@/runtime/host-runtime";
+import { fakeHostRuntime } from "@/test/fake-host-runtime";
 import {
   buildWorkspaceCheckoutStatusQuerySpec,
   createWorkspaceCheckoutStatusFocusTracker,
@@ -69,22 +69,12 @@ function makeInput(
   };
 }
 
-function makeRuntime(client: CheckoutStatusClient | null, online = true): HostRuntimeStore {
-  return {
-    getClient: (serverId: string) => (serverId === "srv-1" ? client : null),
-    getSnapshot: (serverId: string) =>
-      serverId === "srv-1" && online
-        ? { connectionStatus: "online" }
-        : { connectionStatus: "offline" },
-  } as unknown as HostRuntimeStore;
-}
-
 function toObserverOptions(
   spec: ReturnType<typeof buildWorkspaceCheckoutStatusQuerySpec>,
   client: CheckoutStatusClient | null,
   online = true,
 ) {
-  return hostQueryOptions(spec, makeRuntime(client, online));
+  return hostQueryOptions(spec, fakeHostRuntime({ "srv-1": { client, online } }));
 }
 
 function waitForQueryBranch(

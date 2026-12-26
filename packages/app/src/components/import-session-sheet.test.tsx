@@ -12,6 +12,7 @@ import type { ProviderSnapshotEntry } from "@getpaseo/protocol/agent-types";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ImportSessionSheet } from "@/components/import-session-sheet";
 import { HostRuntimeStoreProvider, type HostRuntimeStore } from "@/runtime/host-runtime";
+import { fakeHostRuntime } from "@/test/fake-host-runtime";
 
 const { theme } = vi.hoisted(() => ({
   theme: {
@@ -234,12 +235,7 @@ vi.mock("@/runtime/host-runtime", () => ({
 function runtimeForClient(
   client: Pick<DaemonClient, "fetchRecentProviderSessions" | "importAgent">,
 ): HostRuntimeStore {
-  return {
-    subscribe: () => () => {},
-    getClient: (id: string) => (id === "server-1" ? client : null),
-    getSnapshot: (id: string) =>
-      id === "server-1" ? { connectionStatus: "online" } : { connectionStatus: "offline" },
-  } as unknown as HostRuntimeStore;
+  return fakeHostRuntime({ "server-1": { client } });
 }
 
 const mockHostProjects = vi.hoisted(() => ({

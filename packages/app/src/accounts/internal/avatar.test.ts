@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryObserver } from "@tanstack/react-query";
 import { hostQueryOptions } from "@/data/host-query";
-import type { HostRuntimeStore } from "@/runtime/host-runtime";
+import { fakeHostRuntime } from "@/test/fake-host-runtime";
 import {
   accountAvatarQuery,
   fetchAccountAvatar,
@@ -62,14 +62,6 @@ describe("fetchAccountAvatar", () => {
 });
 
 describe("reading an account's image through the query cache", () => {
-  function runtimeFor(source: AvatarSource | null): HostRuntimeStore {
-    return {
-      getClient: (id: string) => (id === "host" ? source : null),
-      getSnapshot: (id: string) =>
-        id === "host" && source ? { connectionStatus: "online" } : { connectionStatus: "offline" },
-    } as unknown as HostRuntimeStore;
-  }
-
   function reader(
     client: QueryClient,
     host: ReturnType<typeof createFakeHost>,
@@ -86,7 +78,7 @@ describe("reading an account's image through the query cache", () => {
           hostHasAccounts: true,
           ...queryOverrides,
         }),
-        runtimeFor(source),
+        fakeHostRuntime({ host: { client: source, online: source !== null } }),
       ),
     );
     const stop = observer.subscribe(() => {});

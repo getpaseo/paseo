@@ -9,6 +9,7 @@ import { ActionRegistryProvider, createActionRegistry, createActionScopeStore } 
 import { ToastProvider } from "@/contexts/toast-context";
 import { HostRuntimeStoreProvider, type HostRuntimeStore } from "@/runtime/host-runtime";
 import { createConnectedHostClient } from "@/test/connected-host";
+import { fakeHostRuntime } from "@/test/fake-host-runtime";
 import { i18n } from "@/i18n/i18next";
 import { AccessSection } from "./access-section";
 import { ConnectAppSteps } from "./connect-app-sheet";
@@ -113,12 +114,7 @@ function mount(node: React.ReactNode) {
       }),
     },
   });
-  mountedRuntime = {
-    subscribe: () => () => {},
-    getClient: (id: string) => (id === "srv-1" ? fakeHostClient : null),
-    getSnapshot: (id: string) =>
-      id === "srv-1" ? { connectionStatus: "online" } : { connectionStatus: "offline" },
-  } as unknown as HostRuntimeStore;
+  mountedRuntime = fakeHostRuntime({ "srv-1": { client: fakeHostClient } });
   act(() => {
     root?.render(
       <HostRuntimeStoreProvider store={mountedRuntime!}>

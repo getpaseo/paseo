@@ -7,6 +7,7 @@ import { MutableDaemonConfigSchema } from "@getpaseo/protocol/messages";
 import type { ToastApi } from "@/components/toast-host";
 import { ToastApiProvider } from "@/contexts/toast-api-context";
 import { daemonConfigQueryKey } from "@/data/daemon-config";
+import { fakeHostRuntime } from "@/test/fake-host-runtime";
 import { HostRuntimeStoreProvider, type HostRuntimeStore } from "@/runtime/host-runtime";
 import { useSessionStore } from "@/stores/session-store";
 import { ProviderCommandSheet } from "./provider-command-sheet";
@@ -581,12 +582,7 @@ type PageClient = NonNullable<ProviderSettingsWriterDeps["client"]>;
 
 /** The part of the runtime store the page reads: the host's client. */
 function storeWith(client: PageClient): HostRuntimeStore {
-  const runtime = { client, connectionStatus: "online" };
-  return {
-    subscribe: () => () => {},
-    getClient: () => client,
-    getSnapshot: () => runtime,
-  } as unknown as HostRuntimeStore;
+  return fakeHostRuntime({ host: { client } });
 }
 
 function headerFor(detail: ProviderDetailState, entry: ProviderEntry) {
