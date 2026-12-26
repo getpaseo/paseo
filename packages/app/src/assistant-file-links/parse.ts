@@ -279,10 +279,48 @@ function parseSandboxAbsolutePathLink(
   });
 }
 
+function parseWorkspaceUncLink(
+  value: string,
+  options: AssistantHrefParseOptions,
+): InlinePathTarget | null | undefined {
+  // URL.pathname omits the host (and file://localhost loses it even in URL.host).
+  // Match the original UNC spelling only against the already open workspace.
+  const root = options.workspaceRoot?.replace(/\\/g, "/").replace(/\/+$/, "");
+  if (!root || !/^\/\/(?!\.\/)[^/?]+\/[^/]+/.test(root)) return undefined;
+  const token = value
+    .trim()
+    .replace(/\\/g, "/")
+    .replace(/^file:/i, "");
+  if (!/^\/\/[^/]/.test(token)) return undefined;
+  const fragment = token.indexOf("#");
+  const beforeHash = fragment < 0 ? token : token.slice(0, fragment);
+  const decode = options.decodeHref || /^file:/i.test(value.trim());
+  const rawPath = decode ? (beforeHash.split("?")[0] ?? "") : beforeHash;
+  const inline = fragment < 0 ? parseInlinePathToken(rawPath) : null;
+  const filename = inline?.path ?? rawPath;
+  const path = decode ? safeDecodeURIComponent(filename).replace(/\\/g, "/") : filename;
+  const prefix = path.slice(0, root.length);
+  if (
+    prefix.toLowerCase() !== root.toLowerCase() ||
+    (path.length !== root.length && path[root.length] !== "/") ||
+    path.split("/").includes("..")
+  ) {
+    return null;
+  }
+
+  const canonical = root + path.slice(root.length);
+  if (inline) return { ...inline, raw: value, path: canonical };
+  const lines = parseLineFragment(fragment < 0 ? "" : token.slice(fragment));
+  return lines ? { raw: value, path: canonical, ...lines } : null;
+}
+
 export function parseAssistantFileLink(
   value: string,
   options: AssistantHrefParseOptions = {},
 ): InlinePathTarget | null {
+  const unc = parseWorkspaceUncLink(value, options);
+  if (unc !== undefined) return unc;
+
   const fileUrlTarget = parseFileProtocolUrl(value);
   if (fileUrlTarget) {
     return fileUrlTarget;
