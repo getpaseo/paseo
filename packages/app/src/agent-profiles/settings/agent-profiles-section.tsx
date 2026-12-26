@@ -319,25 +319,23 @@ function useAgentProfileRosterActions({
 
 function RosterBody({
   serverId,
+  canShowRoster,
   isConnected,
-  isSupported,
-  profilesLoaded,
   totalCount,
   searchQuery,
   onSearchChange,
   children,
 }: {
   serverId: string;
+  canShowRoster: boolean;
   isConnected: boolean;
-  isSupported: boolean;
-  profilesLoaded: boolean;
   totalCount: number;
   searchQuery: string;
   onSearchChange: (text: string) => void;
   children: ReactElement;
 }): ReactElement {
   const { t } = useTranslation();
-  if ((!isConnected && !profilesLoaded) || (isConnected && !isSupported)) {
+  if (!canShowRoster) {
     return (
       <AgentProfilesNotice
         message={t(unavailableMessageKey(isConnected))}
@@ -374,8 +372,8 @@ function RosterBody({
 function AgentProfilesList({
   serverId,
   isHostFound,
+  canShowRoster,
   isConnected,
-  isSupported,
   profiles,
   selectedProfileId,
   onOpenProfile,
@@ -383,8 +381,8 @@ function AgentProfilesList({
 }: {
   serverId: string;
   isHostFound: boolean;
+  canShowRoster: boolean;
   isConnected: boolean;
-  isSupported: boolean;
   profiles: AgentProfile[] | null;
   selectedProfileId: string | null;
   onOpenProfile: (profileId: string | null) => void;
@@ -497,9 +495,8 @@ function AgentProfilesList({
     <View onLayout={handlePaneLayout} testID="agent-profiles-page">
       <RosterBody
         serverId={serverId}
+        canShowRoster={canShowRoster}
         isConnected={isConnected}
-        isSupported={isSupported}
-        profilesLoaded={profilesLoaded}
         totalCount={totalCount}
         searchQuery={searchQuery}
         onSearchChange={setSearchQuery}
@@ -575,8 +572,8 @@ export function AgentProfilesListAndItem({
       <AgentProfilesList
         serverId={serverId}
         isHostFound={isHostFound}
+        canShowRoster={canShowRoster}
         isConnected={isConnected}
-        isSupported={isSupported}
         profiles={profiles}
         selectedProfileId={selectedProfileId}
         onOpenProfile={onOpenProfile}
@@ -584,9 +581,9 @@ export function AgentProfilesListAndItem({
       />
     ),
     [
+      canShowRoster,
       isConnected,
       isHostFound,
-      isSupported,
       onOpenProfile,
       onProfileRemoved,
       profiles,

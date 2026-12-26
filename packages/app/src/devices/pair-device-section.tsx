@@ -7,7 +7,11 @@ import { useTranslation } from "react-i18next";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { ExternalLink } from "@/components/ui/external-link";
-import { useHostRuntimeClient, useHostRuntimeSnapshot } from "@/runtime/host-runtime";
+import {
+  useHostRuntimeClient,
+  useHostRuntimeIsConnected,
+  useHostRuntimeSnapshot,
+} from "@/runtime/host-runtime";
 import { useSessionStore, type DaemonServerInfo } from "@/stores/session-store";
 import type { Theme } from "@/styles/theme";
 import { CopyableLink } from "./copyable-link";
@@ -44,6 +48,7 @@ export interface PairDeviceSectionProps {
 
 export function PairDeviceSection({ serverId, onClose, onOpenPassword }: PairDeviceSectionProps) {
   const client = useHostRuntimeClient(serverId);
+  const isConnected = useHostRuntimeIsConnected(serverId);
   const runtimeSnapshot = useHostRuntimeSnapshot(serverId);
   const serverInfo = useSessionStore((state) => state.sessions[serverId]?.serverInfo ?? null);
   const isDisconnected =
@@ -57,6 +62,7 @@ export function PairDeviceSection({ serverId, onClose, onOpenPassword }: PairDev
     <View testID="pair-device-content">
       <PairDeviceBody
         offer={offer}
+        isConnected={isConnected}
         isDisconnected={isDisconnected}
         canConfigureRelay={canConfigureRelay}
         enablePending={enableRelay.isPending}
@@ -74,6 +80,7 @@ export function PairDeviceSection({ serverId, onClose, onOpenPassword }: PairDev
 
 interface PairDeviceBodyProps {
   offer: RelayOfferState;
+  isConnected: boolean;
   isDisconnected: boolean;
   canConfigureRelay: boolean;
   enablePending: boolean;
@@ -95,7 +102,7 @@ function PairDeviceBody(props: PairDeviceBodyProps) {
       <OfferLoadError message={t("workspace.terminal.hostDisconnected")} onRetry={props.onRetry} />
     );
   }
-  const offlineBanner = props.isDisconnected ? (
+  const offlineBanner = !props.isConnected ? (
     <Alert
       size="sm"
       variant="warning"
@@ -181,7 +188,7 @@ function RelayConsent(props: PairDeviceBodyProps) {
           <Button
             variant="default"
             style={FLEX_ONE_STYLE}
-            disabled={props.isDisconnected}
+            disabled={!props.isConnected}
             loading={props.enablePending}
             onPress={props.onEnableRelay}
           >
@@ -237,7 +244,7 @@ function PairingOffer(props: PairDeviceBodyProps & { offer: { url: string } }) {
             <Button
               variant="secondary"
               size="sm"
-              disabled={props.isDisconnected}
+              disabled={!props.isConnected}
               onPress={props.onOpenPassword}
               testID="pairing-set-password-button"
             >

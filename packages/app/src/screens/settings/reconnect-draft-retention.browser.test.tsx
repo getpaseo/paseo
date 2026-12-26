@@ -816,7 +816,7 @@ describe("Settings reconnect view gates and draft retention", () => {
     const serverId = "srv-pair-device";
     const onOpenPassword = vi.fn();
 
-    const { connection } = await mountWithHost({
+    const { connection, store } = await mountWithHost({
       serverId,
       features: {
         daemonStatusRpc: true,
@@ -847,6 +847,18 @@ describe("Settings reconnect view gates and draft retention", () => {
 
     await expect.poll(() => queryTestId("pair-device-offline-alert")).not.toBeNull();
     expect(byTestId("pair-device-offline-alert").getAttribute("role")).toBe("alert");
+    expect(resolveInput(byTestId("pair-device-content")).value).toBe(
+      "https://paseo.sh/pair#cached-offer",
+    );
+    expect(isDisabled(byTestId("pairing-set-password-button"))).toBe(true);
+
+    // During reconnect retries (`connecting`), keep the cached offer mounted, warning visible, and actions disabled.
+    await act(async () => {
+      connection.connecting();
+    });
+
+    await expect.poll(() => store.getSnapshot(serverId)?.connectionStatus).toBe("connecting");
+    expect(queryTestId("pair-device-offline-alert")).not.toBeNull();
     expect(resolveInput(byTestId("pair-device-content")).value).toBe(
       "https://paseo.sh/pair#cached-offer",
     );

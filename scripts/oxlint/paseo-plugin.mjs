@@ -2110,10 +2110,17 @@ function extractObjectPropEntries(objectExpr) {
   return entries;
 }
 
-function resolveLocalCallSite(node, localFns) {
+function resolvesToLocalFunction(identNode, fnNode, sourceCode) {
+  const def = findDefinition(identNode, sourceCode);
+  return Boolean(def) && (def.node === fnNode || def.node === fnNode.parent);
+}
+
+function resolveLocalCallSite(node, localFns, sourceCode) {
   if (node.type === "JSXOpeningElement" && node.name?.type === "JSXIdentifier") {
     const fnNode = localFns.get(node.name.name);
-    return fnNode ? { fnNode, entries: extractJsxPropEntries(node) } : null;
+    return fnNode && resolvesToLocalFunction(node.name, fnNode, sourceCode)
+      ? { fnNode, entries: extractJsxPropEntries(node) }
+      : null;
   }
   if (
     node.type === "CallExpression" &&
@@ -2121,13 +2128,15 @@ function resolveLocalCallSite(node, localFns) {
     node.arguments[0]?.type === "ObjectExpression"
   ) {
     const fnNode = localFns.get(node.callee.name);
-    return fnNode ? { fnNode, entries: extractObjectPropEntries(node.arguments[0]) } : null;
+    return fnNode && resolvesToLocalFunction(node.callee, fnNode, sourceCode)
+      ? { fnNode, entries: extractObjectPropEntries(node.arguments[0]) }
+      : null;
   }
   return null;
 }
 
-function recordCallSiteProps(node, localFns, callProps, callCounts) {
-  const site = resolveLocalCallSite(node, localFns);
+function recordCallSiteProps(node, localFns, sourceCode, callProps, callCounts) {
+  const site = resolveLocalCallSite(node, localFns, sourceCode);
   if (!site) return;
   const { fnNode, entries } = site;
   callCounts.set(fnNode, (callCounts.get(fnNode) ?? 0) + 1);
@@ -2175,7 +2184,9 @@ function collectLocalPropValues(programNode, sourceCode) {
   const localFns = collectLocalFunctions(programNode);
   const callProps = new Map();
   const callCounts = new Map();
-  walkAst(programNode, (node) => recordCallSiteProps(node, localFns, callProps, callCounts));
+  walkAst(programNode, (node) =>
+    recordCallSiteProps(node, localFns, sourceCode, callProps, callCounts),
+  );
 
   const localPropValues = new Map();
   const evalOffline = createOfflineEvaluator(sourceCode, localPropValues);

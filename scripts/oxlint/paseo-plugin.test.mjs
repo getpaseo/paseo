@@ -997,6 +997,12 @@ for (const [name, source] of [
       "export function Roster({ serverId, isSupported }) { const isConnected = useHostRuntimeIsConnected(serverId); const isAvailable = isConnected && isSupported; return <RosterBody isAvailable={isAvailable}><Row /></RosterBody>; }\n",
   ],
   [
+    "top-level local helper component not diluted by a shadowed inner component with the same name",
+    "function Body({ available }) { if (!available) return <Notice />; return <View />; }\n" +
+      "export function Outer({ serverId }) { const isConnected = useHostRuntimeIsConnected(serverId); return <Body available={isConnected} />; }\n" +
+      "export function Unrelated({ hasData }) { function Body({ available }) { return available ? <View /> : null; } return <Body available={hasData} />; }\n",
+  ],
+  [
     "JSX key referencing clientGeneration",
     "export function Auth({ serverId, runtime }) { return <Account key={`${serverId}:${runtime?.clientGeneration}`} />; }\n",
   ],
