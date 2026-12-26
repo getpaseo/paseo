@@ -315,9 +315,11 @@ export function HostToolsPage({ serverId }: { serverId: string }) {
 export function HostAgentProfilesPage({
   serverId,
   onBack,
+  onOpenProfile,
 }: {
   serverId: string;
   onBack?: () => void;
+  onOpenProfile: (profileId: string | null) => void;
 }) {
   const { t } = useTranslation();
   const host = useHostProfile(serverId);
@@ -334,7 +336,7 @@ export function HostAgentProfilesPage({
     );
   }
 
-  return <AgentProfilesPage serverId={serverId} onBack={onBack} />;
+  return <AgentProfilesPage serverId={serverId} onBack={onBack} onOpenProfile={onOpenProfile} />;
 }
 
 export function HostWorkspacesPage({ serverId }: { serverId: string }) {

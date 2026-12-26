@@ -3913,6 +3913,7 @@ export const ar: TranslationResources = {
       },
       agentProfiles: {
         sectionTitle: "ملفات تعريف الوكيل",
+        backToProfiles: "العودة إلى ملفات تعريف الوكيل",
         sectionDescription:
           "احفظ إعدادات الوكيل لاختيارها بسرعة ولكي يستخدمها الوكلاء عند تفويض العمل",
         unavailable: "اتصل بهذا المضيف لإدارة ملفات تعريف الوكيل",

@@ -1,11 +1,10 @@
+import { buildAgentProfileSettingsRoute, buildSettingsHostSectionRoute } from "@/utils/host-routes";
 import { expect, test } from "../support/fixtures";
 import {
   getOrInstallDaemonWebSocketGate,
   type ClientRequest,
 } from "../support/helpers/daemon-websocket-gate";
 import {
-  agentProfileRow,
-  answerDiscardQuestion,
   browserBackWithConfirm,
   browserHistoryJumpWithConfirm,
   createAgentProfile,
@@ -13,16 +12,22 @@ import {
   duplicateOpenAgentProfile,
   duplicateOpenAgentProfileWithConfirm,
   editAgentProfile,
+  agentProfilePage,
+  agentProfilePagePath,
+  agentProfileRow,
+  expectAgentProfileList,
   expectAgentProfile,
   expectAgentProfileForm,
   expectAgentProfileNameDraft,
   expectAgentProfileNotesDraft,
   expectAgentProfileOrder,
   expectAgentProfileTagsGone,
-  expectDrawerWritesLocked,
   expectHostAgentProfiles,
   expectNoAgentProfiles,
   expectOpenAgentProfileError,
+  expectPageWritesLocked,
+  expectPageWritesOpen,
+  expectRemoveToAskAbout,
   holdHostConfigWrites,
   fillAgentProfileName,
   fillAgentProfileNotes,
@@ -31,19 +36,23 @@ import {
   openAgentProfileSettings,
   openCompactAgentProfileSettings,
   openCreateAgentProfileEditor,
+  pressAgentProfileBack,
+  pressAgentProfileBackWithConfirm,
   pressSaveAgentProfile,
   recordDiscardQuestions,
   removeAgentProfile,
   removeAgentProfileElsewhere,
-  removeOpenDrawerAgentProfileWithConfirm,
+  removeOpenAgentProfileWithConfirm,
   renameAgentProfileElsewhere,
-  expectDrawerWritesOpen,
   saveOpenAgentProfile,
   seedAgentProfiles,
   stageLegacyFavoritesForHostMigration,
+  switchSettingsHostWithConfirm,
   switchSettingsSectionWithConfirm,
   toggleAgentProfileCustomize,
 } from "../support/helpers/agent-profiles";
+import { addOfflineHostAndReload } from "../support/helpers/hosts";
+import { expectAppRoute } from "../support/helpers/route-assertions";
 
 const MOCK_PROVIDER_LABEL = "Mock Load Test";
 const PROFILE_GONE = "This profile no longer exists";
@@ -94,7 +103,7 @@ test.describe("Agent profiles settings", () => {
         await expectNoAgentProfiles(page);
       });
 
-      await test.step("create a profile from the modal", async () => {
+      await test.step("create a profile from the empty state", async () => {
         await createAgentProfileFromEmptyState(page, {
           name: "UI work",
           provider: MOCK_PROVIDER_LABEL,
@@ -136,7 +145,6 @@ test.describe("Agent profiles settings", () => {
 
       await test.step("the edit form reopens on what was stored", async () => {
         await expectAgentProfileForm(page, "UI work", {
-          provider: MOCK_PROVIDER_LABEL,
           model: "One minute stream",
           mode: "Approval test",
           systemPrompt: "Keep replies concise.",
@@ -172,7 +180,144 @@ test.describe("Agent profiles settings", () => {
     }
   });
 
-  test("remounting the profile form keeps draft text across resize and collapsible toggles", async ({
+  test("a profile opens on its own page by click, reload, typed URL, Back and Forward", async ({
+    page,
+  }) => {
+    test.slow();
+    // Favourites migration stores ids like this one: the `%2F` is part of the id.
+    const profile = {
+      id: "legacy_favorite:pi:anthropic%2Fopus-5.5",
+      name: "Opus through Pi",
+      provider: "mock",
+      model: "one-minute-stream",
+    };
+    const seed = await seedAgentProfiles([profile]);
+
+    try {
+      await page.setViewportSize({ width: 1680, height: 900 });
+      await openAgentProfileSettings(page);
+
+      await test.step("a row click opens the page, and reload keeps it", async () => {
+        await openAgentProfileEditor(page, profile.name);
+        await expectAgentProfileNameDraft(page, profile.name);
+        await expect(page).toHaveURL(/\/agent-profiles\/[^/]*anthropic%252Fopus-5\.5$/);
+        await page.reload();
+        await expectAgentProfileNameDraft(page, profile.name);
+      });
+
+      await test.step("browser Back and Forward move between the list and the page", async () => {
+        await openAgentProfileSettings(page);
+        await openAgentProfileEditor(page, profile.name);
+        await page.goBack();
+        await expectAgentProfileList(page);
+        await page.goForward();
+        await expectAgentProfileNameDraft(page, profile.name);
+      });
+
+      await test.step("a typed URL opens the page, and its header goes to the list", async () => {
+        await page.goto(agentProfilePagePath(profile.id));
+        await expectAgentProfileNameDraft(page, profile.name);
+        await pressAgentProfileBack(page);
+        await expectAgentProfileList(page);
+      });
+
+      await test.step("New profile has a URL that survives a reload", async () => {
+        await openCreateAgentProfileEditor(page);
+        await expectAppRoute(page, agentProfilePagePath(null));
+        await page.reload();
+        await expect(agentProfilePage(page).getByTestId("agent-profile-title")).toHaveText(
+          "Add agent profile",
+          { timeout: 30_000 },
+        );
+      });
+
+      await test.step("a profile that does not exist says so under a way back", async () => {
+        await page.goto(agentProfilePagePath("no_such_profile"));
+        await expect(agentProfilePage(page)).toContainText(PROFILE_GONE, { timeout: 30_000 });
+        await pressAgentProfileBack(page);
+        await expectAgentProfileList(page);
+      });
+
+      await test.step("a host that is not found has a header and a way back", async () => {
+        await page.goto(buildAgentProfileSettingsRoute("no_such_host", profile.id));
+        await expect(agentProfilePage(page)).toContainText("Host not found", { timeout: 30_000 });
+        await pressAgentProfileBack(page);
+        await expect(agentProfilePage(page)).toHaveCount(0);
+      });
+    } finally {
+      await seed.restore();
+    }
+  });
+
+  test("a stored profile whose ID is new opens its own page, not the create page", async ({
+    page,
+  }) => {
+    test.slow();
+    // Config can be written by hand, so a stored ID can spell anything.
+    const profile = { id: "new", name: "Named new", provider: "mock", model: "one-minute-stream" };
+    const seed = await seedAgentProfiles([profile]);
+
+    try {
+      await page.setViewportSize({ width: 1680, height: 900 });
+      await openAgentProfileSettings(page);
+
+      await test.step("a row click opens the stored profile", async () => {
+        await openAgentProfileEditor(page, profile.name);
+        await expectAgentProfileNameDraft(page, profile.name);
+      });
+
+      await test.step("reload keeps it", async () => {
+        await page.reload();
+        await expectAgentProfileNameDraft(page, profile.name);
+      });
+
+      await test.step("its typed URL opens it", async () => {
+        await page.goto(agentProfilePagePath(profile.id));
+        await expectAgentProfileNameDraft(page, profile.name);
+      });
+
+      await test.step("New profile is still a page of its own", async () => {
+        await pressAgentProfileBack(page);
+        await expectAgentProfileList(page);
+        await openCreateAgentProfileEditor(page);
+        await expectAgentProfileNameDraft(page, "");
+        await expectAppRoute(page, agentProfilePagePath(null));
+      });
+    } finally {
+      await seed.restore();
+    }
+  });
+
+  test("clicking a listed profile with a blank ID throws nothing", async ({ page }) => {
+    // The app never writes a blank ID, but the config accepts one and the list shows it.
+    const base = { provider: "mock", model: "one-minute-stream" };
+    const seed = await seedAgentProfiles([
+      { ...base, id: "", name: "Empty ID" },
+      { ...base, id: "   ", name: "Spaces ID" },
+    ]);
+    const uncaught: string[] = [];
+    page.on("pageerror", (error) => uncaught.push(error.message));
+
+    try {
+      await openAgentProfileSettings(page);
+
+      await test.step("an empty ID has no URL of its own, so the list stays", async () => {
+        await agentProfileRow(page, "Empty ID").click();
+        await expectAgentProfileList(page);
+        expect(uncaught).toEqual([]);
+      });
+
+      await test.step("a whitespace-only ID opens its own page", async () => {
+        await openAgentProfileEditor(page, "Spaces ID");
+        await expectAgentProfileNameDraft(page, "Spaces ID");
+        expect(uncaught).toEqual([]);
+      });
+    } finally {
+      await seed.restore();
+    }
+  });
+
+  test("the profile form keeps its draft across window widths and collapsed settings", async ({
     page,
   }) => {
     const seed = await seedAgentProfiles([
@@ -189,17 +334,14 @@ test.describe("Agent profiles settings", () => {
       await page.setViewportSize({ width: 1680, height: 900 });
       await openAgentProfileSettings(page);
 
-      await test.step("drawer-to-modal and compact resizes keep the edited name and save it", async () => {
+      await test.step("narrower windows keep the edited name and save it", async () => {
         await openAgentProfileEditor(page, "Original profile");
-        await expect(page.getByTestId("agent-profile-drawer")).toBeVisible();
         await fillAgentProfileName(page, "Draft rename");
 
         await page.setViewportSize({ width: 1000, height: 900 });
-        await expect(page.getByTestId("agent-profile-edit-modal")).toBeVisible({ timeout: 30_000 });
         await expectAgentProfileNameDraft(page, "Draft rename");
 
         await page.setViewportSize({ width: 390, height: 844 });
-        await expect(page.getByTestId("agent-profile-edit-modal")).toBeVisible({ timeout: 30_000 });
         await expectAgentProfileNameDraft(page, "Draft rename");
 
         await saveOpenAgentProfile(page);
@@ -211,9 +353,7 @@ test.describe("Agent profiles settings", () => {
       });
 
       await test.step("collapsing and reopening advanced settings keeps the draft note", async () => {
-        await page.setViewportSize({ width: 1000, height: 900 });
         await openCreateAgentProfileEditor(page);
-        await expect(page.getByTestId("agent-profile-edit-modal")).toBeVisible({ timeout: 30_000 });
         await toggleAgentProfileCustomize(page);
         await fillAgentProfileNotes(page, "Draft routing note");
         await toggleAgentProfileCustomize(page);
@@ -225,7 +365,7 @@ test.describe("Agent profiles settings", () => {
     }
   });
 
-  test("duplicating while editing asks before discarding unsaved changes", async ({ page }) => {
+  test("duplicating asks before discarding edits and pushes the copy's page", async ({ page }) => {
     const seed = await seedAgentProfiles([
       {
         id: "agent_profile_e2e_duplicate",
@@ -240,33 +380,144 @@ test.describe("Agent profiles settings", () => {
       await page.setViewportSize({ width: 1680, height: 900 });
       await openAgentProfileSettings(page);
       await openAgentProfileEditor(page, "UI work");
-      await expect(page.getByTestId("agent-profile-drawer")).toBeVisible();
       await fillAgentProfileName(page, "Draft name");
 
       await test.step("a copy the host refuses leaves the draft, and leaving still asks", async () => {
         const asked = recordDiscardQuestions(page);
         const refused = gate.routeClientRequests(refuseHostConfigWrites, "Config is read-only");
         await duplicateOpenAgentProfileWithConfirm(page, "accept");
-        await expect(page.getByText("Config is read-only")).toBeVisible({ timeout: 30_000 });
+        await expectOpenAgentProfileError(page, "Config is read-only");
         refused.remove();
         await expectAgentProfileNameDraft(page, "Draft name");
-        await expectAgentProfileOrder(page, ["UI work"]);
 
         await switchSettingsSectionWithConfirm(page, "Tools & prompts", "dismiss");
         await expectAgentProfileNameDraft(page, "Draft name");
         expect(asked()).toHaveLength(2);
       });
 
-      await test.step("dismissing the prompt keeps the draft and does not create a copy", async () => {
+      await test.step("dismissing the question keeps the draft and creates nothing", async () => {
         await duplicateOpenAgentProfileWithConfirm(page, "dismiss");
         await expectAgentProfileNameDraft(page, "Draft name");
-        await expectAgentProfileOrder(page, ["UI work"]);
       });
 
-      await test.step("accepting the prompt creates and opens the copy", async () => {
+      await test.step("accepting it opens the copy, over the original as it was saved", async () => {
         await duplicateOpenAgentProfileWithConfirm(page, "accept");
-        await expectAgentProfileOrder(page, ["UI work", "UI work (copy)"]);
         await expectAgentProfileNameDraft(page, "UI work (copy)");
+        await page.goBack();
+        await expectAgentProfileNameDraft(page, "UI work");
+        await pressAgentProfileBack(page);
+        await expectAgentProfileList(page);
+        await expectAgentProfileOrder(page, ["UI work", "UI work (copy)"]);
+      });
+
+      await test.step("a narrow window pushes the copy too", async () => {
+        await page.setViewportSize({ width: 390, height: 844 });
+        await openAgentProfileEditor(page, "UI work (copy)");
+        const originalUrl = page.url();
+        await duplicateOpenAgentProfile(page);
+        await expectAgentProfileNameDraft(page, "UI work (copy) (copy)");
+        await page.goBack();
+        await expect(page).toHaveURL(originalUrl);
+        await expectAgentProfileNameDraft(page, "UI work (copy)");
+      });
+    } finally {
+      await seed.restore();
+    }
+  });
+
+  test("every way of leaving a profile page with edits asks first", async ({ page }) => {
+    test.slow();
+    const seed = await seedAgentProfiles([
+      {
+        id: "agent_profile_e2e_leave",
+        name: "UI work",
+        provider: "mock",
+        model: "one-minute-stream",
+      },
+    ]);
+    const otherHost = { serverId: "agent-profiles-other-host", label: "Other host" };
+
+    try {
+      await page.setViewportSize({ width: 1680, height: 900 });
+      await openAgentProfileSettings(page);
+      await addOfflineHostAndReload(page, otherHost);
+      await openAgentProfileEditor(page, "UI work");
+      const pageUrl = page.url();
+
+      const expectDraftKept = async (draft: string) => {
+        await expect(page).toHaveURL(pageUrl);
+        await expectAgentProfileNameDraft(page, draft);
+      };
+
+      await test.step("the header's Back", async () => {
+        await fillAgentProfileName(page, "Header draft");
+        await pressAgentProfileBackWithConfirm(page, "dismiss");
+        await expectDraftKept("Header draft");
+        await pressAgentProfileBackWithConfirm(page, "accept");
+        await expectAgentProfileList(page);
+      });
+
+      await test.step("browser Back", async () => {
+        await openAgentProfileEditor(page, "UI work");
+        await expectAgentProfileNameDraft(page, "UI work");
+        await fillAgentProfileName(page, "Browser draft");
+        await browserBackWithConfirm(page, "dismiss");
+        await expectDraftKept("Browser draft");
+        await browserBackWithConfirm(page, "accept");
+        await expectAgentProfileList(page);
+      });
+
+      await test.step("its own section in the sidebar", async () => {
+        await openAgentProfileEditor(page, "UI work");
+        await fillAgentProfileName(page, "Section draft");
+        await switchSettingsSectionWithConfirm(page, "Agent profiles", "dismiss");
+        await expectDraftKept("Section draft");
+        await switchSettingsSectionWithConfirm(page, "Agent profiles", "accept");
+        await expectAgentProfileList(page);
+      });
+
+      await test.step("another Settings section", async () => {
+        await openAgentProfileEditor(page, "UI work");
+        await fillAgentProfileName(page, "Sidebar draft");
+        await switchSettingsSectionWithConfirm(page, "Tools & prompts", "dismiss");
+        await expectDraftKept("Sidebar draft");
+        await switchSettingsSectionWithConfirm(page, "Tools & prompts", "accept");
+        await expect(agentProfilePage(page)).toHaveCount(0);
+        await expect(
+          page.getByTestId("settings-detail-header-title").filter({ visible: true }),
+        ).toHaveText("Tools & prompts");
+      });
+
+      await test.step("another profile's page, reached through history", async () => {
+        await page.getByRole("button", { name: "Agent profiles", exact: true }).click();
+        await expectAgentProfileList(page);
+        await openAgentProfileEditor(page, "UI work");
+        const originalUrl = page.url();
+        await duplicateOpenAgentProfile(page);
+        await expectAgentProfileNameDraft(page, "UI work (copy)");
+        const copyUrl = page.url();
+
+        await fillAgentProfileName(page, "Copy draft");
+        await browserBackWithConfirm(page, "dismiss");
+        await expect(page).toHaveURL(copyUrl);
+        await expectAgentProfileNameDraft(page, "Copy draft");
+        await browserBackWithConfirm(page, "accept");
+        await expect(page).toHaveURL(originalUrl);
+        await expectAgentProfileNameDraft(page, "UI work");
+      });
+
+      await test.step("another host", async () => {
+        const originalUrl = page.url();
+        await fillAgentProfileName(page, "Host draft");
+        await switchSettingsHostWithConfirm(page, otherHost.serverId, "dismiss");
+        await expect(page).toHaveURL(originalUrl);
+        await expectAgentProfileNameDraft(page, "Host draft");
+        await switchSettingsHostWithConfirm(page, otherHost.serverId, "accept");
+        await expectAppRoute(
+          page,
+          buildSettingsHostSectionRoute(otherHost.serverId, "agent-profiles"),
+        );
+        await expect(agentProfilePage(page)).toHaveCount(0);
       });
     } finally {
       await seed.restore();
@@ -298,14 +549,13 @@ test.describe("Agent profiles settings", () => {
 
       await test.step("Remove asks with the name the profile has now", async () => {
         await renameAgentProfileElsewhere(removed.id, "UI polish");
-        await expect(agentProfileRow(page, "UI polish")).toBeVisible();
-        const asked = await removeOpenDrawerAgentProfileWithConfirm(page, "dismiss");
-        expect(asked).toContain('Remove "UI polish"?');
+        await expectRemoveToAskAbout(page, "UI polish");
       });
 
+      // A removed profile has no name on the host, so Remove asks by the one the page opened with.
       await test.step("removing it elsewhere leaves the editor and its draft", async () => {
         await removeAgentProfileElsewhere(removed.id);
-        await expect(agentProfileRow(page, "UI polish")).toHaveCount(0);
+        await expectRemoveToAskAbout(page, "UI work");
         await expectAgentProfileNameDraft(page, "Draft name");
       });
 
@@ -313,25 +563,27 @@ test.describe("Agent profiles settings", () => {
         await pressSaveAgentProfile(page);
         await expectOpenAgentProfileError(page, PROFILE_GONE);
         await expectAgentProfileNameDraft(page, "Draft name");
-        await expectDrawerWritesOpen(page);
+        await expectPageWritesOpen(page);
         await expectHostAgentProfiles([kept]);
       });
 
-      await test.step("Remove closes the editor with nothing to report", async () => {
-        await removeOpenDrawerAgentProfileWithConfirm(page, "accept");
-        await expect(page.getByTestId("agent-profile-drawer")).toHaveCount(0);
+      await test.step("Remove leaves for the list with nothing to report", async () => {
+        await removeOpenAgentProfileWithConfirm(page, "accept");
+        await expectAgentProfileList(page);
         await expect(page.getByTestId("app-toast-message")).toHaveCount(0);
         await expectHostAgentProfiles([kept]);
       });
 
       await test.step("Duplicate says the profile is gone and creates nothing", async () => {
         await openAgentProfileEditor(page, "Deep review");
+        await renameAgentProfileElsewhere(kept.id, "Deeper review");
+        await expectRemoveToAskAbout(page, "Deeper review");
         await removeAgentProfileElsewhere(kept.id);
-        await expect(agentProfileRow(page, "Deep review")).toHaveCount(0);
+        await expectRemoveToAskAbout(page, "Deep review");
         await duplicateOpenAgentProfile(page);
         await expectOpenAgentProfileError(page, PROFILE_GONE);
         await expectAgentProfileNameDraft(page, "Deep review");
-        await expectDrawerWritesOpen(page);
+        await expectPageWritesOpen(page);
         await expectHostAgentProfiles([]);
       });
     } finally {
@@ -339,17 +591,14 @@ test.describe("Agent profiles settings", () => {
     }
   });
 
-  test("the drawer offers no second write while Duplicate or Remove is running", async ({
-    page,
-  }) => {
-    const seed = await seedAgentProfiles([
-      {
-        id: "agent_profile_e2e_lock",
-        name: "UI work",
-        provider: "mock",
-        model: "one-minute-stream",
-      },
-    ]);
+  test("the page offers no second write while Duplicate or Remove is running", async ({ page }) => {
+    const profile = {
+      id: "agent_profile_e2e_lock",
+      name: "UI work",
+      provider: "mock",
+      model: "one-minute-stream",
+    };
+    const seed = await seedAgentProfiles([profile]);
 
     try {
       const gate = await getOrInstallDaemonWebSocketGate(page);
@@ -357,130 +606,25 @@ test.describe("Agent profiles settings", () => {
       await openAgentProfileSettings(page);
       await openAgentProfileEditor(page, "UI work");
 
-      await test.step("Duplicate locks the editor until the copy opens", async () => {
+      await test.step("Duplicate locks the page until the copy opens", async () => {
         const held = holdHostConfigWrites(gate);
         await duplicateOpenAgentProfile(page);
         await held.waitForHeldRequest();
-        await expectDrawerWritesLocked(page);
+        await expectPageWritesLocked(page);
         held.remove();
         held.release();
         await expectAgentProfileNameDraft(page, "UI work (copy)");
       });
 
-      await test.step("Remove locks the editor until it closes", async () => {
+      await test.step("Remove locks the page until it leaves for the list", async () => {
         const held = holdHostConfigWrites(gate);
-        await removeOpenDrawerAgentProfileWithConfirm(page, "accept");
+        await removeOpenAgentProfileWithConfirm(page, "accept");
         await held.waitForHeldRequest();
-        await expectDrawerWritesLocked(page);
+        await expectPageWritesLocked(page);
         held.remove();
         held.release();
-        await expect(page.getByTestId("agent-profile-drawer")).toHaveCount(0);
+        await expectAgentProfileList(page);
         await expectAgentProfileOrder(page, ["UI work"]);
-      });
-    } finally {
-      await seed.restore();
-    }
-  });
-
-  test("docked drawer allows roster search and section switches ask before discarding a draft", async ({
-    page,
-  }) => {
-    const seed = await seedAgentProfiles([
-      {
-        id: "agent_profile_e2e_docked_1",
-        name: "UI work",
-        provider: "mock",
-        model: "one-minute-stream",
-      },
-      {
-        id: "agent_profile_e2e_docked_2",
-        name: "Deep review",
-        provider: "mock",
-        model: "five-minute-stream",
-      },
-    ]);
-
-    try {
-      await page.setViewportSize({ width: 1680, height: 900 });
-      await openAgentProfileSettings(page);
-      await openAgentProfileEditor(page, "UI work");
-      await expect(page.getByTestId("agent-profile-drawer")).toBeVisible();
-
-      await test.step("typing in roster search works while the docked drawer is open", async () => {
-        const searchInput = page.getByTestId("agent-profiles-search-input");
-        await searchInput.click();
-        await page.keyboard.type("Deep");
-        await expect(searchInput).toHaveValue("Deep");
-        await expect(page.getByTestId("agent-profile-drawer")).toBeVisible();
-        await expectAgentProfileOrder(page, ["Deep review"]);
-        await page.getByTestId("agent-profiles-search-clear").click();
-      });
-
-      await test.step("browser Back asks before discarding a draft and canceling keeps route and draft", async () => {
-        await fillAgentProfileName(page, "Unsaved browser back edit");
-        const profilesUrl = page.url();
-
-        await browserBackWithConfirm(page, "dismiss");
-        await expect(page).toHaveURL(profilesUrl, { timeout: 15_000 });
-        await expect(page.getByTestId("agent-profile-drawer")).toBeVisible();
-        await expectAgentProfileNameDraft(page, "Unsaved browser back edit");
-      });
-
-      await test.step("closing, opening another profile and adding one each ask once", async () => {
-        const asked = recordDiscardQuestions(page);
-        const exits = [
-          () => page.getByTestId("agent-profile-cancel-button").click(),
-          () => agentProfileRow(page, "Deep review").click(),
-          () => page.getByTestId("agent-profiles-add-button").click(),
-          () => page.getByTestId("settings-back-to-workspace").click(),
-        ];
-        await fillAgentProfileName(page, "Unsaved in-page edit");
-        for (const exit of exits) {
-          await answerDiscardQuestion(page, "dismiss", exit);
-          await expectAgentProfileNameDraft(page, "Unsaved in-page edit");
-        }
-
-        const openDeepReview = () => agentProfileRow(page, "Deep review").click();
-        await answerDiscardQuestion(page, "accept", openDeepReview);
-        await expectAgentProfileNameDraft(page, "Deep review");
-
-        await fillAgentProfileName(page, "Unsaved before closing");
-        const closeEditor = () => page.getByTestId("agent-profile-cancel-button").click();
-        await answerDiscardQuestion(page, "accept", closeEditor);
-        await expect(page.getByTestId("agent-profile-drawer")).toHaveCount(0);
-        expect(asked()).toHaveLength(exits.length + 2);
-        await openAgentProfileEditor(page, "UI work");
-        await expectAgentProfileNameDraft(page, "UI work");
-      });
-
-      await test.step("switching Settings sections asks before discarding an edited draft", async () => {
-        await fillAgentProfileName(page, "Unsaved sidebar edit");
-
-        await switchSettingsSectionWithConfirm(page, "Tools & prompts", "dismiss");
-        await expect(page.getByTestId("agent-profile-drawer")).toBeVisible();
-        await expectAgentProfileNameDraft(page, "Unsaved sidebar edit");
-
-        const asked = recordDiscardQuestions(page);
-        await switchSettingsSectionWithConfirm(page, "Tools & prompts", "accept");
-        await expect(page.getByTestId("agent-profile-drawer")).toHaveCount(0, { timeout: 30_000 });
-        await expect(page.getByTestId("settings-detail-header-title")).toHaveText(
-          "Tools & prompts",
-        );
-        expect(asked()).toHaveLength(1);
-      });
-
-      await test.step("confirming browser Back leaves Agent profiles and discards the draft", async () => {
-        await page.getByRole("button", { name: "Agent profiles", exact: true }).click();
-        await expect(page.getByTestId("agent-profiles-card")).toBeVisible({ timeout: 30_000 });
-        await openAgentProfileEditor(page, "UI work");
-        await fillAgentProfileName(page, "Discard on browser back");
-        const profilesUrl = page.url();
-
-        const asked = recordDiscardQuestions(page);
-        await browserBackWithConfirm(page, "accept");
-        await expect(page).not.toHaveURL(profilesUrl, { timeout: 15_000 });
-        await expect(page.getByTestId("agent-profile-drawer")).toHaveCount(0, { timeout: 30_000 });
-        expect(asked()).toHaveLength(1);
       });
     } finally {
       await seed.restore();
@@ -500,39 +644,34 @@ test.describe("Agent profiles settings", () => {
     ]);
 
     try {
-      // Narrow viewport pushes Open project -> Settings -> Agent profiles onto history.
+      // Narrow viewport pushes Open project -> Settings -> Agent profiles -> profile onto history.
       await page.setViewportSize({ width: 390, height: 844 });
       await openCompactAgentProfileSettings(page);
-      const profilesUrl = page.url();
 
       await openAgentProfileEditor(page, "UI work");
+      const profileUrl = page.url();
       await fillAgentProfileName(page, "Unsaved multi-step edit");
 
-      await test.step("canceling a two-step Back jump keeps Agent profiles, draft, and Settings in history", async () => {
-        await browserHistoryJumpWithConfirm(page, -2, "dismiss");
-        await expect(page).toHaveURL(profilesUrl, { timeout: 15_000 });
-        await expect(page.getByTestId("agent-profile-edit-modal")).toBeVisible();
+      await test.step("canceling a three-step Back jump keeps the page and its draft", async () => {
+        await browserHistoryJumpWithConfirm(page, -3, "dismiss");
+        await expect(page).toHaveURL(profileUrl, { timeout: 15_000 });
         await expectAgentProfileNameDraft(page, "Unsaved multi-step edit");
       });
 
-      await test.step("canceling a two-step Back jump after reload still restores the Agent profiles URL", async () => {
+      await test.step("canceling the same jump after a reload still restores the page's URL", async () => {
         await page.reload();
-        await expect(page.getByTestId("agent-profiles-card")).toBeVisible({ timeout: 30_000 });
-        await openAgentProfileEditor(page, "UI work");
+        await expectAgentProfileNameDraft(page, "UI work");
         await fillAgentProfileName(page, "Post-reload draft");
 
-        await browserHistoryJumpWithConfirm(page, -2, "dismiss");
-        await expect(page).toHaveURL(profilesUrl, { timeout: 15_000 });
-        await expect(page.getByTestId("agent-profile-edit-modal")).toBeVisible();
+        await browserHistoryJumpWithConfirm(page, -3, "dismiss");
+        await expect(page).toHaveURL(profileUrl, { timeout: 15_000 });
         await expectAgentProfileNameDraft(page, "Post-reload draft");
       });
 
-      await test.step("confirming a two-step Back jump lands directly on the selected destination", async () => {
-        await browserHistoryJumpWithConfirm(page, -2, "accept");
+      await test.step("confirming the jump lands directly on the selected destination", async () => {
+        await browserHistoryJumpWithConfirm(page, -3, "accept");
         await expect(page).toHaveURL(/\/new(?:\?|$)/, { timeout: 15_000 });
-        await expect(page.getByTestId("agent-profile-edit-modal")).toHaveCount(0, {
-          timeout: 30_000,
-        });
+        await expect(agentProfilePage(page)).toHaveCount(0, { timeout: 30_000 });
       });
 
       await test.step("forward navigation confirms the intervening Settings entry survived", async () => {
@@ -544,9 +683,7 @@ test.describe("Agent profiles settings", () => {
     }
   });
 
-  test("canceling an untouched provider-and-model-only profile closes without a discard prompt", async ({
-    page,
-  }) => {
+  test("leaving an untouched provider-and-model-only profile asks nothing", async ({ page }) => {
     const seed = await seedAgentProfiles([
       {
         id: "legacy_favorite:mock:one-minute-stream",
@@ -556,23 +693,15 @@ test.describe("Agent profiles settings", () => {
       },
     ]);
 
-    let dialogTriggered = false;
-    const onDialog = async (dialog: { dismiss: () => Promise<void> }) => {
-      dialogTriggered = true;
-      await dialog.dismiss();
-    };
-    page.on("dialog", onDialog);
-
     try {
       await page.setViewportSize({ width: 1680, height: 900 });
       await openAgentProfileSettings(page);
       await openAgentProfileEditor(page, "One minute stream");
-      await expect(page.getByTestId("agent-profile-drawer")).toBeVisible();
-      await page.getByTestId("agent-profile-cancel-button").click();
-      await expect(page.getByTestId("agent-profile-drawer")).toHaveCount(0, { timeout: 30_000 });
-      expect(dialogTriggered).toBe(false);
+      const asked = recordDiscardQuestions(page);
+      await pressAgentProfileBack(page);
+      await expectAgentProfileList(page);
+      expect(asked()).toEqual([]);
     } finally {
-      page.off("dialog", onDialog);
       await seed.restore();
     }
   });

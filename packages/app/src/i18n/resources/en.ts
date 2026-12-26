@@ -4020,6 +4020,7 @@ export const en = {
       },
       agentProfiles: {
         sectionTitle: "Agent profiles",
+        backToProfiles: "Back to agent profiles",
         sectionDescription:
           "Save agent settings that you can pick quickly and that agents can use to delegate work",
         unavailable: "Connect to this host to manage agent profiles",
