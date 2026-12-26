@@ -14,6 +14,12 @@ export interface ArchiveCursor {
   workspaceId: string;
 }
 
+function compareCodeUnits(left: string, right: string): number {
+  if (left < right) return -1;
+  if (left > right) return 1;
+  return 0;
+}
+
 export function projectNamesOf(projects: readonly PersistedProjectRecord[]): Map<string, string> {
   return new Map(
     projects.map((project) => [project.projectId, resolveProjectDisplayName(project)]),
@@ -91,7 +97,7 @@ export async function agentsOfWorkspaces(
     agents.get(workspace.workspaceId)!.push(record);
   }
   for (const list of agents.values()) {
-    list.sort((left, right) => lastUsedAt(right).localeCompare(lastUsedAt(left)));
+    list.sort((left, right) => compareCodeUnits(lastUsedAt(right), lastUsedAt(left)));
   }
   return agents;
 }
