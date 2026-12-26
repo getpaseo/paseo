@@ -257,21 +257,23 @@ function createLinuxOutputMutePlatform(
   };
 }
 
-export function resolveWindowsOutputMuteHelperPath(options: {
-  isPackaged: boolean;
-  resourcesPath: string;
-  packageRoot: string;
-  arch: string;
-}): string {
-  if (options.isPackaged) {
-    return path.join(options.resourcesPath, "bin", WINDOWS_HELPER_FILENAME);
+export interface OutputMuteAppLayout {
+  readonly isPackaged: boolean;
+  readonly resourcesPath: string;
+  readonly packageRoot: string;
+  readonly arch: string;
+}
+
+export function resolveWindowsOutputMuteHelperPath(layout: OutputMuteAppLayout): string {
+  if (layout.isPackaged) {
+    return path.join(layout.resourcesPath, "bin", WINDOWS_HELPER_FILENAME);
   }
   return path.join(
-    options.packageRoot,
+    layout.packageRoot,
     "native",
     "output-mute",
     "dist",
-    `win32-${options.arch}`,
+    `win32-${layout.arch}`,
     WINDOWS_HELPER_FILENAME,
   );
 }
@@ -279,7 +281,7 @@ export function resolveWindowsOutputMuteHelperPath(options: {
 function createWindowsOutputMutePlatform(
   runCommand: CommandRunner,
   warn: OutputMuteLogger,
-  helperPath: string | null | undefined,
+  helperPath: string,
 ): OutputMutePlatform {
   let missingHelperWarned = false;
 
@@ -289,16 +291,12 @@ function createWindowsOutputMutePlatform(
     }
     missingHelperWarned = true;
     warn("[output-mute] Windows output-mute helper not found; skipping mute", {
-      helperPath: helperPath ?? null,
+      helperPath,
     });
   }
 
   return {
     async muteIfUnmuted() {
-      if (!helperPath) {
-        warnMissingHelperOnce();
-        return null;
-      }
       const result = await runCommand(helperPath, ["mute"], buildCommandOptions());
       if (!result.ok) {
         if (result.errorCode === "ENOENT") {
@@ -326,7 +324,7 @@ function createWindowsOutputMutePlatform(
 
 export function createSystemOutputMutePlatform(options: {
   platform: NodeJS.Platform;
-  windowsHelperPath?: string | null;
+  layout?: OutputMuteAppLayout;
   runCommand?: CommandRunner;
   warn?: OutputMuteLogger;
 }): OutputMutePlatform {
@@ -337,8 +335,16 @@ export function createSystemOutputMutePlatform(options: {
       return createMacOsOutputMutePlatform(runCommand, warn);
     case "linux":
       return createLinuxOutputMutePlatform(runCommand, warn);
-    case "win32":
-      return createWindowsOutputMutePlatform(runCommand, warn, options.windowsHelperPath);
+    case "win32": {
+      if (!options.layout) {
+        throw new Error("createSystemOutputMutePlatform requires layout on win32");
+      }
+      return createWindowsOutputMutePlatform(
+        runCommand,
+        warn,
+        resolveWindowsOutputMuteHelperPath(options.layout),
+      );
+    }
     default:
       return NOOP_PLATFORM;
   }

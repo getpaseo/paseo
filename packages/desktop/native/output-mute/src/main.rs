@@ -85,19 +85,9 @@ fn run_command<B: AudioOutputBackend>(
 }
 
 fn main() -> ExitCode {
-    let command = match parse_command(env::args().skip(1)) {
-        Ok(command) => command,
-        Err(CliError::Usage(message)) => {
-            eprintln!("{message}");
-            return ExitCode::from(2);
-        }
-        Err(CliError::ActionFailed(message)) => {
-            eprintln!("{message}");
-            return ExitCode::FAILURE;
-        }
-    };
-
-    match run_command(command, &SystemAudioOutput) {
+    match parse_command(env::args().skip(1))
+        .and_then(|command| run_command(command, &SystemAudioOutput))
+    {
         Ok(RunOutcome::Muted(device_id)) => {
             println!("{device_id}");
             ExitCode::SUCCESS

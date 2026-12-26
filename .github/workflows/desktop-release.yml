@@ -499,9 +499,7 @@ jobs:
 
       - name: Build Windows output-mute helper (x64 and arm64)
         shell: bash
-        run: |
-          rustup target add x86_64-pc-windows-msvc aarch64-pc-windows-msvc
-          node packages/desktop/scripts/build-windows-output-mute.mjs --arch all
+        run: node packages/desktop/scripts/build-windows-output-mute.mjs --install-targets
 
       - name: Build desktop release
         shell: bash

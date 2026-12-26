@@ -157,31 +157,92 @@ describe("desktop packaging", () => {
     expect(config).toContain("- paseo");
   });
 
-  it("bundles the per-arch Windows output-mute helper into resources/bin", async () => {
-    const config = readFileSync(join(packageRoot, "electron-builder.yml"), "utf8");
+  it("bundles the per-arch Windows output-mute helper into resources/bin and verifies static CRT", async () => {
+    const yaml = requireFromTest("js-yaml") as { load: (input: string) => unknown };
+    const parsed = yaml.load(readFileSync(join(packageRoot, "electron-builder.yml"), "utf8")) as {
+      win?: { extraResources?: Array<{ from?: string; to?: string }> };
+    };
 
-    expect(config).toContain("from: native/output-mute/dist/win32-${arch}/paseo-output-mute.exe");
-    expect(config).toContain("to: bin/paseo-output-mute.exe");
+    expect(parsed.win?.extraResources).toContainEqual({
+      from: "native/output-mute/dist/win32-${arch}/paseo-output-mute.exe",
+      to: "bin/paseo-output-mute.exe",
+    });
 
     const buildScript = (await import("../../scripts/build-windows-output-mute.mjs")) as {
-      parseBuildArgs: (argv: string[]) => Array<{ arch: string; target: string }>;
+      parseBuildArgs: (argv: string[]) => {
+        installTargets: boolean;
+        runTests: boolean;
+        targets: Array<{ arch: string; target: string }>;
+      };
+      assertStaticCrtBinary: (binaryPath: string) => string[];
     };
-    expect(buildScript.parseBuildArgs([])).toEqual([
-      { arch: "x64", target: "x86_64-pc-windows-msvc" },
-      { arch: "arm64", target: "aarch64-pc-windows-msvc" },
-    ]);
-    expect(buildScript.parseBuildArgs(["--arch", "arm64"])).toEqual([
-      { arch: "arm64", target: "aarch64-pc-windows-msvc" },
-    ]);
-    expect(
-      buildScript.parseBuildArgs(["--arch=x64", "--target=x86_64-pc-windows-gnullvm"]),
-    ).toEqual([{ arch: "x64", target: "x86_64-pc-windows-gnullvm" }]);
+    expect(buildScript.parseBuildArgs([])).toEqual({
+      installTargets: false,
+      runTests: false,
+      targets: [
+        { arch: "x64", target: "x86_64-pc-windows-msvc" },
+        { arch: "arm64", target: "aarch64-pc-windows-msvc" },
+      ],
+    });
+    expect(buildScript.parseBuildArgs(["--arch", "arm64", "--install-targets", "--test"])).toEqual({
+      installTargets: true,
+      runTests: true,
+      targets: [{ arch: "arm64", target: "aarch64-pc-windows-msvc" }],
+    });
     expect(() => buildScript.parseBuildArgs(["--arch", "ia32"])).toThrow(
       /Unsupported Windows architecture/,
     );
-    expect(() =>
-      buildScript.parseBuildArgs(["--arch", "all", "--target", "x86_64-pc-windows-msvc"]),
-    ).toThrow(/single --arch/);
+    expect(() => buildScript.parseBuildArgs(["--target", "aarch64-pc-windows-msvc"])).toThrow(
+      /Unknown argument/,
+    );
+
+    const buildSyntheticPe = (dllNames: string[]): Buffer => {
+      const peOffset = 0x80;
+      const optHeaderSize = 0xf0;
+      const sectionTableOffset = peOffset + 24 + optHeaderSize;
+      const rdataFileOffset = 0x200;
+      const rdataRva = 0x2000;
+      const descTableSize = (dllNames.length + 1) * 20;
+      const namesBytes = Buffer.concat(dllNames.map((name) => Buffer.from(`${name}\0`, "ascii")));
+      const totalSize = rdataFileOffset + descTableSize + namesBytes.length + 16;
+      const buf = Buffer.alloc(totalSize);
+      buf.write("MZ", 0, "ascii");
+      buf.writeUInt32LE(peOffset, 0x3c);
+      buf.write("PE\0\0", peOffset, "ascii");
+      buf.writeUInt16LE(1, peOffset + 6); // NumberOfSections
+      buf.writeUInt16LE(optHeaderSize, peOffset + 20); // SizeOfOptionalHeader
+      const optOffset = peOffset + 24;
+      buf.writeUInt16LE(0x20b, optOffset); // PE32+
+      buf.writeUInt32LE(rdataRva, optOffset + 112 + 8); // Import Directory RVA
+      buf.writeUInt32LE(descTableSize, optOffset + 112 + 12); // Import Directory Size
+      buf.writeUInt32LE(descTableSize + namesBytes.length, sectionTableOffset + 8); // VirtualSize
+      buf.writeUInt32LE(rdataRva, sectionTableOffset + 12); // VirtualAddress
+      buf.writeUInt32LE(descTableSize + namesBytes.length, sectionTableOffset + 16); // SizeOfRawData
+      buf.writeUInt32LE(rdataFileOffset, sectionTableOffset + 20); // PointerToRawData
+
+      let nameCursor = rdataFileOffset + descTableSize;
+      for (let i = 0; i < dllNames.length; i += 1) {
+        const desc = rdataFileOffset + i * 20;
+        const nameBytes = Buffer.from(`${dllNames[i]}\0`, "ascii");
+        nameBytes.copy(buf, nameCursor);
+        buf.writeUInt32LE(rdataRva + (nameCursor - rdataFileOffset), desc + 12);
+        nameCursor += nameBytes.length;
+      }
+      return buf;
+    };
+
+    const tempDir = mkdtempSync(join(tmpdir(), "paseo-pe-crt-test-"));
+    try {
+      const staticExe = join(tempDir, "static.exe");
+      const dynamicExe = join(tempDir, "dynamic.exe");
+      writeFileSync(staticExe, buildSyntheticPe(["KERNEL32.dll", "ole32.dll"]));
+      writeFileSync(dynamicExe, buildSyntheticPe(["KERNEL32.dll", "VCRUNTIME140.dll"]));
+
+      expect(buildScript.assertStaticCrtBinary(staticExe)).toEqual(["KERNEL32.dll", "ole32.dll"]);
+      expect(() => buildScript.assertStaticCrtBinary(dynamicExe)).toThrow(/VCRUNTIME140\.dll/);
+    } finally {
+      rmSync(tempDir, { recursive: true, force: true });
+    }
   });
 
   // electron-builder packs production dependencies declared in package.json into

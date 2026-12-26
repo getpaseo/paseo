@@ -507,10 +507,7 @@ jobs:
       - name: Test and build Windows output-mute helper (x64 and arm64)
         if: ${{ runner.os == 'Windows' }}
         shell: bash
-        run: |
-          rustup target add x86_64-pc-windows-msvc aarch64-pc-windows-msvc
-          cargo test --locked --manifest-path packages/desktop/native/output-mute/Cargo.toml
-          node packages/desktop/scripts/build-windows-output-mute.mjs --arch all
+        run: node packages/desktop/scripts/build-windows-output-mute.mjs --install-targets --test
 
       - name: Upload Windows output-mute helper binaries
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

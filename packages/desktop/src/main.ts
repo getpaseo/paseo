@@ -37,7 +37,6 @@ import { closeAllTransportSessions, registerTransportWindow } from "./daemon/loc
 import {
   createSystemOutputMuteController,
   registerOutputMuteWindow,
-  resolveWindowsOutputMuteHelperPath,
 } from "./features/output-mute/index.js";
 import {
   applyDesktopWindowChromeMode,
@@ -151,12 +150,12 @@ const internalNavigationInbox = new InternalNavigationInbox<PaseoInternalLinkTar
 const desktopAttachments = createDesktopAttachmentManager();
 const outputMute = createSystemOutputMuteController({
   platform: process.platform,
-  windowsHelperPath: resolveWindowsOutputMuteHelperPath({
+  layout: {
     isPackaged: app.isPackaged,
     resourcesPath: process.resourcesPath,
     packageRoot: path.resolve(__dirname, ".."),
     arch: process.arch,
-  }),
+  },
   warn: (message, details) => log.warn(message, details),
 });
 
