@@ -85,11 +85,20 @@ function dumpTables(database: DaemonDatabase): Record<string, unknown[]> {
   });
 }
 
+type ReadQueryObserver = (
+  query: string,
+  params: readonly unknown[],
+  rows: readonly unknown[],
+) => void;
+
 /** Counts the rows the backend's queries return, to prove a read touches a bounded slice. */
 class CountingDatabase implements DaemonDatabase {
   rowsRead = 0;
 
-  constructor(private readonly inner: DaemonDatabase) {}
+  constructor(
+    private readonly inner: DaemonDatabase,
+    private readonly onRead?: ReadQueryObserver,
+  ) {}
 
   write<T>(fn: (sql: WriteSql) => T): T {
     return this.inner.write((sql) => fn({ ...this.counting(sql), run: sql.run, exec: sql.exec }));
@@ -104,24 +113,27 @@ class CountingDatabase implements DaemonDatabase {
   }
 
   private counting(sql: ReadSql): ReadSql {
+    const record = (query: string, params: readonly unknown[], rows: readonly unknown[]) => {
+      this.rowsRead += rows.length;
+      this.onRead?.(query, params, rows);
+    };
     return {
       get: (query, ...params) => {
         const row = sql.get(query, ...params);
-        if (row !== undefined) this.rowsRead += 1;
+        if (row !== undefined) record(query, params, [row]);
         return row as never;
       },
       all: (query, ...params) => {
         const rows = sql.all(query, ...params);
-        this.rowsRead += rows.length;
+        record(query, params, rows);
         return rows as never;
       },
       iterate: <T>(query: string, ...params: Parameters<ReadSql["get"]>[1][]) => {
         const rows = sql.iterate<T>(query, ...params);
-        const count = () => (this.rowsRead += 1);
         return {
           *[Symbol.iterator]() {
             for (const row of rows) {
-              count();
+              record(query, params, [row]);
               yield row;
             }
           },
@@ -1224,46 +1236,24 @@ describe("timeline write byte bounds", () => {
     const raw = openTestTimelineDatabase();
     const hydratedRows = new Set<number>();
     const hydratedText = new Set<number>();
-    const track = (query: string, params: readonly unknown[], result: unknown): void => {
+    const unrecognizedQueries: string[] = [];
+    const database = new CountingDatabase(raw, (query, params, rows) => {
       if (/\bselect\b[^]*\brow\b[^]*\bfrom\s+timeline_rows\b/i.test(query)) {
-        let list: unknown[] = [];
-        if (Array.isArray(result)) list = result;
-        else if (result !== undefined) list = [result];
-        for (const row of list as Array<{ seq_start?: number }>) {
-          if (typeof row.seq_start === "number") hydratedRows.add(row.seq_start);
+        for (const row of rows) {
+          const anchor = (row as { seq_start?: unknown }).seq_start;
+          if (typeof anchor === "number") hydratedRows.add(anchor);
+          else unrecognizedQueries.push(query);
         }
       }
-      if (/\bfrom\s+timeline_text\b/i.test(query) && typeof params[1] === "number") {
-        hydratedText.add(params[1]);
+      if (/\bfrom\s+timeline_text\b/i.test(query)) {
+        if (/\bseq_start\s*=\s*\?/i.test(query) && typeof params[1] === "number") {
+          hydratedText.add(params[1]);
+        } else {
+          unrecognizedQueries.push(query);
+        }
       }
-    };
-    const backend = new SqliteTimelineBackend({
-      write: (fn) => raw.write(fn),
-      read: (fn) =>
-        raw.read((sql) =>
-          fn({
-            get: (q, ...p) => {
-              const r = sql.get(q, ...p);
-              track(q, p, r);
-              return r as never;
-            },
-            all: (q, ...p) => {
-              const r = sql.all(q, ...p);
-              track(q, p, r);
-              return r as never;
-            },
-            iterate: <T>(q: string, ...p: Parameters<ReadSql["get"]>[1][]) => ({
-              *[Symbol.iterator]() {
-                for (const r of sql.iterate<T>(q, ...p)) {
-                  track(q, p, r);
-                  yield r;
-                }
-              },
-            }),
-          }),
-        ),
-      close: () => raw.close(),
     });
+    const backend = new SqliteTimelineBackend(database);
     backend.create(scope, { epoch: "e-lazy" });
     for (let turn = 0; turn < 30; turn++) {
       const turnId = `t${turn}`;
@@ -1290,11 +1280,19 @@ describe("timeline write byte bounds", () => {
     ] satisfies AgentTimelineFetchOptions[]) {
       hydratedRows.clear();
       hydratedText.clear();
+      unrecognizedQueries.length = 0;
       const page = backend.fetch(scope, options);
       const selected = new Set(page.rows.map((row) => row.seqStart));
+      const selectedText = new Set(
+        page.rows
+          .filter((row) => row.item.type === "assistant_message" || row.item.type === "reasoning")
+          .map((row) => row.seqStart),
+      );
       expect(selected.size).toBeGreaterThan(0);
+      expect(selectedText.size).toBeGreaterThan(0);
+      expect(unrecognizedQueries).toEqual([]);
       expect(hydratedRows).toEqual(selected);
-      for (const anchor of hydratedText) expect(selected.has(anchor)).toBe(true);
+      expect(hydratedText).toEqual(selectedText);
     }
     raw.close();
   });

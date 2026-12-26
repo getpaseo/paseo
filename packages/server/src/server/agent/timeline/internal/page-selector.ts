@@ -48,7 +48,7 @@ export interface ProjectedTimelinePageOptions {
   bounds: { minSeq: number; maxSeq: number };
   direction: TimelineLimitDirection;
   cursorSeq?: number;
-  limit?: number;
+  limit: number;
 }
 
 export interface ProjectedTimelinePageSelection {
@@ -120,14 +120,22 @@ function contiguousCoverageEnd(
   return endSeq >= startSeq ? endSeq : null;
 }
 
+function requestedWindowStart(
+  source: TimelinePageSource,
+  limit: number,
+  atOrBefore?: number,
+): number {
+  return (
+    (limit > 0 ? source.nthActiveSeqStartFromEnd(limit, atOrBefore) : undefined) ??
+    source.firstActiveSeqStart()
+  );
+}
+
 function selectTail(
   source: TimelinePageSource,
   input: ProjectedTimelinePageOptions,
 ): ProjectedTimelinePageSelection {
-  const limit = Math.max(0, Math.floor(input.limit ?? 0));
-  const requested =
-    (limit > 0 ? source.nthActiveSeqStartFromEnd(limit) : undefined) ??
-    source.firstActiveSeqStart();
+  const requested = requestedWindowStart(source, input.limit);
   const covered = source.spanStartAtOrBefore(requested);
   const start = input.wholeTurns ? wholeTurnWindowStart(source, covered) : covered;
   return {
@@ -145,7 +153,6 @@ function selectAfter(
   input: ProjectedTimelinePageOptions,
 ): ProjectedTimelinePageSelection {
   const startSeq = Math.max(input.bounds.minSeq, (input.cursorSeq ?? input.bounds.minSeq - 1) + 1);
-  const limit = Math.max(0, Math.floor(input.limit ?? 0));
   const anchors = new Set<number>();
   const covered: TimelineSeqRange[] = [];
   const retirements: TimelineRetirement[] = [];
@@ -160,7 +167,7 @@ function selectAfter(
       if (retirement) retirements.push(retirement);
     }
     // Each retirement counts toward the limit, so a page stays bounded however many it crosses.
-    if (limit > 0 && anchors.size + retirements.length >= limit) break;
+    if (input.limit > 0 && anchors.size + retirements.length >= input.limit) break;
   }
   const entries = [...anchors]
     .sort((left, right) => left - right)
@@ -200,10 +207,7 @@ function selectBefore(
       retirements: [],
     };
   }
-  const limit = Math.max(0, Math.floor(input.limit ?? 0));
-  const requested =
-    (limit > 0 ? source.nthActiveSeqStartFromEnd(limit, endSeq) : undefined) ??
-    source.firstActiveSeqStart();
+  const requested = requestedWindowStart(source, input.limit, endSeq);
   const start = input.wholeTurns ? wholeTurnWindowStart(source, requested) : requested;
   let selectedEnd = endSeq;
   if (input.wholeTurns && input.mergeWindow) {
@@ -233,45 +237,51 @@ export function selectTimelinePage(
   source: TimelinePageSource,
   input: ProjectedTimelinePageOptions,
 ): ProjectedTimelinePageSelection {
+  const normalized: ProjectedTimelinePageOptions = {
+    ...input,
+    limit: Math.max(0, Math.floor(input.limit)),
+  };
   if (!source.hasActiveRows && source.hasSourceRanges()) {
     // Every row is retired. Forward pages still advance; a tail covers the whole window.
-    if (input.direction === "after") return selectAfter(source, input);
-    if (input.direction === "tail") {
+    if (normalized.direction === "after") return selectAfter(source, normalized);
+    if (normalized.direction === "tail") {
       return {
         entries: [],
-        startSeq: input.bounds.minSeq,
-        endSeq: input.bounds.maxSeq,
+        startSeq: normalized.bounds.minSeq,
+        endSeq: normalized.bounds.maxSeq,
         hasOlder: false,
         hasNewer: false,
-        retirements: retirementsInSpan(source, input.bounds.minSeq, input.bounds.maxSeq),
+        retirements: retirementsInSpan(source, normalized.bounds.minSeq, normalized.bounds.maxSeq),
       };
     }
   }
   if (!source.hasActiveRows) {
     const cursor =
-      input.cursorSeq ??
-      (input.direction === "before" ? input.bounds.maxSeq + 1 : input.bounds.minSeq - 1);
+      normalized.cursorSeq ??
+      (normalized.direction === "before"
+        ? normalized.bounds.maxSeq + 1
+        : normalized.bounds.minSeq - 1);
     return {
       entries: [],
       startSeq: null,
       endSeq: null,
       hasOlder:
-        input.direction === "after"
-          ? cursor >= input.bounds.minSeq
-          : input.direction === "before" && cursor > input.bounds.minSeq,
+        normalized.direction === "after"
+          ? cursor >= normalized.bounds.minSeq
+          : normalized.direction === "before" && cursor > normalized.bounds.minSeq,
       hasNewer:
-        input.direction === "after"
-          ? cursor < input.bounds.maxSeq
-          : input.direction === "before" && cursor <= input.bounds.maxSeq,
+        normalized.direction === "after"
+          ? cursor < normalized.bounds.maxSeq
+          : normalized.direction === "before" && cursor <= normalized.bounds.maxSeq,
       retirements: [],
     };
   }
-  switch (input.direction) {
+  switch (normalized.direction) {
     case "tail":
-      return selectTail(source, input);
+      return selectTail(source, normalized);
     case "after":
-      return selectAfter(source, input);
+      return selectAfter(source, normalized);
     case "before":
-      return selectBefore(source, input);
+      return selectBefore(source, normalized);
   }
 }

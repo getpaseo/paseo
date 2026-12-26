@@ -715,21 +715,6 @@ export class TimelineProjection {
       turnTrigger: isTimelineTurnTrigger(row.item),
     });
 
-    const lowerBound = <T>(
-      list: readonly T[],
-      key: (item: T) => number,
-      target: number,
-    ): number => {
-      let low = 0;
-      let high = list.length;
-      while (low < high) {
-        const middle = (low + high) >>> 1;
-        if (key(list[middle]) < target) low = middle + 1;
-        else high = middle;
-      }
-      return low;
-    };
-
     return {
       get hasActiveRows() {
         return rows.length > 0;
@@ -863,18 +848,22 @@ export class TimelineProjection {
   }
 }
 
+function lowerBound<T>(list: readonly T[], key: (item: T) => number, target: number): number {
+  let low = 0;
+  let high = list.length;
+  while (low < high) {
+    const middle = (low + high) >>> 1;
+    if (key(list[middle]) < target) low = middle + 1;
+    else high = middle;
+  }
+  return low;
+}
+
 export function firstRowAnchoredAtOrAfter(
   rows: readonly Pick<ProjectedTimelineRow, "seqStart">[],
   seq: number,
 ): number {
-  let low = 0;
-  let high = rows.length;
-  while (low < high) {
-    const middle = (low + high) >>> 1;
-    if (rows[middle].seqStart < seq) low = middle + 1;
-    else high = middle;
-  }
-  return low;
+  return lowerBound(rows, (row) => row.seqStart, seq);
 }
 
 export function firstRowAnchoredAfter(

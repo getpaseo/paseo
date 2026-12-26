@@ -34,8 +34,6 @@ import type {
 import { MemoryTimelineBackend } from "./internal/memory-backend.js";
 import { SqliteTimelineBackend, timelineSchema } from "./internal/sqlite-backend.js";
 
-export { MemoryTimelineBackend, SqliteTimelineBackend };
-
 /**
  * Testing entry point of the timeline module. Production code imports `./index.js`.
  */
