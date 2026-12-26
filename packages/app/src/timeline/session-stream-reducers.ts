@@ -71,16 +71,6 @@ export interface AgentStreamReducerSideEffect {
 type TimelineDirection = "tail" | "before" | "after";
 type InitRequestDirection = "tail" | "after";
 
-type SessionTimelineSeqCursor =
-  | {
-      epoch: string;
-      endSeq: number;
-    }
-  | null
-  | undefined;
-
-type SessionTimelineSeqDecision = "accept" | "drop_stale" | "drop_epoch" | "gap" | "init";
-
 /** A conversation rewind took the rows anchored in `[retireFromSeq, seq)` out of the conversation. */
 export interface TimelineRetirement {
   seq: number;
@@ -257,33 +247,6 @@ interface TimelinePathResult {
   acknowledgedClientMessageIds: string[];
 }
 
-function classifySessionTimelineSeq({
-  cursor,
-  epoch,
-  seq,
-}: {
-  cursor: SessionTimelineSeqCursor;
-  epoch: string;
-  seq: number;
-}): SessionTimelineSeqDecision {
-  if (!cursor) {
-    // A synced chat without coverage was empty when it last caught up. Only an epoch's
-    // first row can start coverage; a later row means rows before it were missed, for
-    // example while offline, and a cursor started there would hide them from catch-up.
-    return seq === 1 ? "init" : "gap";
-  }
-  if (cursor.epoch !== epoch) {
-    return "drop_epoch";
-  }
-  if (seq <= cursor.endSeq) {
-    return "drop_stale";
-  }
-  if (seq === cursor.endSeq + 1) {
-    return "accept";
-  }
-  return "gap";
-}
-
 function deriveBootstrapTailTimelinePolicy({
   direction,
   reset,
@@ -328,7 +291,7 @@ type ResumeTailPolicy =
   | { kind: "not_resume" }
   | { kind: "discard" }
   | { kind: "append" }
-  | { kind: "replace"; preserveContinuity: boolean };
+  | { kind: "replace" };
 
 function deriveResumeTailPolicy(input: {
   direction: TimelineDirection;
@@ -343,7 +306,7 @@ function deriveResumeTailPolicy(input: {
     return { kind: "not_resume" };
   }
   if (input.currentCursor.epoch !== input.epoch) {
-    return { kind: "replace", preserveContinuity: false };
+    return { kind: "replace" };
   }
   // Live rows can overtake a page on its way. A rewind adds a row, so within an epoch the daemon's
   // end moves back only if it lost its last rows, to a power loss or a restored database.
@@ -353,20 +316,7 @@ function deriveResumeTailPolicy(input: {
   if (input.pageStartSeq !== null && input.pageStartSeq <= input.currentCursor.endSeq + 1) {
     return { kind: "append" };
   }
-  return { kind: "replace", preserveContinuity: true };
-}
-
-function shouldPreserveReplacementContinuity(input: {
-  isResumeReplacement: boolean;
-  resumePolicy: ResumeTailPolicy;
-  currentEpoch: string | undefined;
-  responseEpoch: string;
-  reset: boolean;
-}): boolean {
-  if (input.isResumeReplacement && input.resumePolicy.kind === "replace") {
-    return input.resumePolicy.preserveContinuity;
-  }
-  return input.currentEpoch === input.responseEpoch || !input.reset;
+  return { kind: "replace" };
 }
 
 type TimelinePageMode = "replace" | "after" | "before" | "mergeWindow";
@@ -585,10 +535,12 @@ function applyTimelineReplacePath(args: {
   currentHead: StreamItem[];
   currentCursor: TimelineCursor | undefined;
   sendingClientMessageIds: readonly string[];
-  preserveContinuity: boolean;
 }): TimelinePathResult {
   const { units, payload, bootstrapPolicy, currentTail, currentHead, currentCursor } = args;
-  const { sendingClientMessageIds, preserveContinuity } = args;
+  const { sendingClientMessageIds } = args;
+  // A bootstrap page keeps what already arrived; any other replacement only within its epoch.
+  const isBootstrap = bootstrapPolicy.replace && !payload.reset;
+  const preserveContinuity = isBootstrap || currentCursor?.epoch === payload.epoch;
   const coverage = acceptTimelinePageCoverage("replace", payload, units, currentCursor);
   const mounted = preserveContinuity ? currentTail : [];
   const rows = reconcileReplacementRows({
@@ -670,34 +622,14 @@ function mergeResponseActiveSegmentCursor(
   return { cursor, cursorChanged };
 }
 
-function advanceLiveActiveSegmentCursor(input: {
-  event: AgentStreamEventPayload;
-  seq: number | undefined;
-  epoch: string | undefined;
-  nextCursor: TimelineCursor | null;
-  currentCursor: TimelineCursor | undefined;
-}): { cursor: TimelineCursor | null; cursorChanged: boolean } {
-  const { event, seq, epoch, nextCursor, currentCursor } = input;
-  const cursorChanged = nextCursor !== null;
-  if (
-    event.type !== "timeline" ||
-    event.item.type !== "provider_switch" ||
-    typeof seq !== "number" ||
-    typeof epoch !== "string"
-  ) {
-    return { cursor: nextCursor, cursorChanged };
-  }
-  const baseCursor =
-    nextCursor ??
-    (currentCursor?.epoch === epoch ? currentCursor : { epoch, startSeq: seq, endSeq: seq });
-  const nextActiveSegment = Math.max(baseCursor.activeSegmentStartSeq ?? 0, seq);
-  if (baseCursor.activeSegmentStartSeq !== nextActiveSegment || nextCursor === null) {
-    return {
-      cursor: { ...baseCursor, activeSegmentStartSeq: nextActiveSegment },
-      cursorChanged: true,
-    };
-  }
-  return { cursor: nextCursor, cursorChanged };
+/** A live provider switch starts a new active segment at its row, the new loaded end. */
+function advanceLiveActiveSegmentCursor(
+  event: AgentStreamEventPayload,
+  cursor: TimelineCursor | null,
+): TimelineCursor | null {
+  if (!cursor || event.type !== "timeline" || event.item.type !== "provider_switch") return cursor;
+  const activeSegmentStartSeq = Math.max(cursor.activeSegmentStartSeq ?? 0, cursor.endSeq);
+  return { ...cursor, activeSegmentStartSeq };
 }
 
 // A replacement hydrates even a live thought as ready. At an already known
@@ -855,24 +787,14 @@ export function processTimelineResponse(
       currentCursor,
     });
   } else if (replace || resumeTailPolicy.kind === "replace") {
-    const isResumeReplacement = resumeTailPolicy.kind === "replace";
     timelineResult = applyTimelineReplacePath({
       units: timelineUnits,
       payload,
-      bootstrapPolicy: isResumeReplacement
-        ? { replace: true, catchUpCursor: null }
-        : bootstrapPolicy,
+      bootstrapPolicy,
       currentTail,
       currentHead,
       currentCursor,
       sendingClientMessageIds,
-      preserveContinuity: shouldPreserveReplacementContinuity({
-        isResumeReplacement,
-        resumePolicy: resumeTailPolicy,
-        currentEpoch: currentCursor?.epoch,
-        responseEpoch: payload.epoch,
-        reset: payload.reset,
-      }),
     });
   } else {
     const incrementalUnits =
@@ -1077,22 +999,20 @@ function placeLiveEvent(
   };
   if (history === "unplaced") return ahead;
   const first: TimelineCursor = { epoch, startSeq: seq, endSeq: seq };
-  switch (classifySessionTimelineSeq({ cursor: currentCursor ?? null, epoch, seq })) {
-    case "init":
-      return { kind: "next", cursor: first };
-    case "accept":
-      return { kind: "next", cursor: { ...first, ...currentCursor, endSeq: seq } };
-    case "drop_stale":
-      return { kind: "loaded" };
-    case "drop_epoch":
-      // The first row of a new epoch replaces a current chat. One still catching up has a page
-      // coming. A later row means a rewind or replacement this client did not observe: the daemon
-      // answers a read from the old epoch with a reset tail, which installs current history.
-      if (history !== "current" || seq !== 1) return ahead;
-      return { kind: "next", cursor: first, startsNewHistory: true };
-    case "gap":
-      return ahead;
+  // A synced chat without coverage was empty when it last caught up. Only an epoch's first row
+  // can start coverage; a later row means rows before it were missed, for example while offline,
+  // and a cursor started there would hide them from catch-up.
+  if (!currentCursor) return seq === 1 ? { kind: "next", cursor: first } : ahead;
+  if (currentCursor.epoch !== epoch) {
+    // The first row of a new epoch replaces a current chat. One still catching up has a page
+    // coming. A later row means a rewind or replacement this client did not observe: the daemon
+    // answers a read from the old epoch with a reset tail, which installs current history.
+    if (history !== "current" || seq !== 1) return ahead;
+    return { kind: "next", cursor: first, startsNewHistory: true };
   }
+  if (seq <= currentCursor.endSeq) return { kind: "loaded" };
+  if (seq > currentCursor.endSeq + 1) return ahead;
+  return { kind: "next", cursor: { ...currentCursor, endSeq: seq } };
 }
 
 function unchangedByEvent(input: ProcessAgentStreamEventInput): ProcessAgentStreamEventOutput {
@@ -1161,7 +1081,6 @@ function applyPlacedEvent(
   const event = input.event;
   if (event.type === "rewind") return applyRewind({ ...input, event }, placement.cursor);
   const {
-    seq,
     epoch,
     currentTail,
     currentHead,
@@ -1214,21 +1133,15 @@ function applyPlacedEvent(
     });
   }
   const { tail, head, changedTail, changedHead } = streamResult;
-  const { cursor: nextTimelineCursor, cursorChanged } = advanceLiveActiveSegmentCursor({
-    event,
-    seq,
-    epoch,
-    nextCursor: placement.cursor,
-    currentCursor,
-  });
+  const cursor = advanceLiveActiveSegmentCursor(event, placement.cursor);
 
   return {
     tail,
     head,
     changedTail,
     changedHead,
-    cursor: nextTimelineCursor,
-    cursorChanged,
+    cursor,
+    cursorChanged: cursor !== null,
     acknowledgedClientMessageIds: streamResult.acknowledgedClientMessageIds ?? [],
     ...(event.type === "timeline" && event.item.type === "todo"
       ? { taskSnapshot: event.item.items }
@@ -1608,32 +1521,7 @@ export function createSessionAgentStreamReducerQueue(
       }
       if (result.cursorChanged && result.cursor) {
         const nextCursor = result.cursor;
-        const lastEvent = events.at(-1);
-        setAgentTimelineCursor(serverId, (prev) => {
-          const current = prev.get(agentId);
-          if (
-            current &&
-            lastEvent &&
-            typeof lastEvent.seq === "number" &&
-            typeof lastEvent.epoch === "string" &&
-            current.epoch === lastEvent.epoch &&
-            lastEvent.seq >= current.startSeq &&
-            lastEvent.seq <= current.endSeq
-          ) {
-            return prev;
-          }
-          if (
-            current &&
-            current.epoch === nextCursor.epoch &&
-            current.startSeq === nextCursor.startSeq &&
-            current.endSeq === nextCursor.endSeq
-          ) {
-            return prev;
-          }
-          const next = new Map(prev);
-          next.set(agentId, nextCursor);
-          return next;
-        });
+        setAgentTimelineCursor(serverId, (prev) => new Map(prev).set(agentId, nextCursor));
       }
       onCommitted?.(agentId);
     },

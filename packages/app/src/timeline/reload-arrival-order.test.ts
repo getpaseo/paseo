@@ -520,6 +520,26 @@ describe("a long absence", () => {
   });
 });
 
+describe("a page that starts right after a row still queued", () => {
+  it("keeps the queued row", async () => {
+    const daemon = new DaemonHistory();
+    await openCurrentChat(daemon);
+    device.reconnect();
+    const latest = await device.nextRead();
+    daemon.record(prompt("first"), reply("one", "m1"));
+    device.live(...daemon.live(1));
+    device.receive(...daemon.live(2));
+    daemon.startTurn("turn-2");
+    daemon.record(prompt("second"));
+
+    // The newest turn alone: the page starts at seq 3, and only the queued row leads up to it.
+    latest.deliver(daemon.page(latest.request, 1));
+    await device.settle(daemon);
+
+    expectChat(["prompt: first", "reply(m1): one", "prompt: second"], 3);
+  });
+});
+
 describe("a read that does not answer normally", () => {
   /** A current chat, then a gap in its live rows: row 3 never arrived, row 4 did. */
   async function openChatWithGap(daemon: DaemonHistory): Promise<PendingRead> {
