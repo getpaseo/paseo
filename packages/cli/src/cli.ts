@@ -3,6 +3,7 @@ import { withOutput } from "./output/with-output.js";
 import {
   addDaemonHostOption,
   addGlobalCliOptions,
+  addLocalDaemonOptions,
   addJsonAndDaemonHostOptions,
   getGlobalCliOptions,
   selectSubcommandWithCommander,
@@ -21,6 +22,18 @@ interface CommandManifestEntry {
 }
 
 const COMMAND_MANIFEST: readonly CommandManifestEntry[] = [
+  {
+    name: "attach-image",
+    args: ["<file>"],
+    description: "Copy an image into the local Paseo home and print a Markdown link",
+    load: async () => {
+      const { runAttachImage } = await import("./commands/attach-image.js");
+      return addLocalDaemonOptions(new Command("attach-image"))
+        .description("Copy an image into the local Paseo home and print a Markdown link")
+        .argument("<file>", "PNG, JPEG, GIF or WebP file to keep after the original is removed")
+        .action(withOutput<{ markdown: string }, [string]>(runAttachImage));
+    },
+  },
   {
     name: "host",
     args: [],
