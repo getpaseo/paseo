@@ -49,12 +49,13 @@ import {
 import { DismissBackdrop } from "@/components/ui/dismiss-backdrop";
 import {
   IconButtonChromeProvider,
-  iconButtonChromeGlyphSize,
   iconButtonChromeHang,
   mutedIconColorMapping,
+  useIconButtonChromeGlyphSize,
 } from "@/components/ui/icon-button-chrome";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { ToolbarButton } from "@/components/ui/pane-content-toolbar";
+import { ToolbarPill, useToolbarStyle } from "@/components/ui/toolbar-chrome";
 
 // Horizontal indent token shared by the sheet header (title, back arrow,
 // leading icon, search input icon) and any row primitive rendered inside the
@@ -189,6 +190,12 @@ const styles = StyleSheet.create((theme) => ({
     flexShrink: 0,
     marginVertical: HEADER_BUTTON_HANG,
     marginRight: HEADER_BUTTON_HANG,
+  },
+  headerTrailingPill: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: theme.spacing[2],
+    flexShrink: 0,
   },
   // Without a header the close button floats over the card's top-right corner.
   floatingClose: {
@@ -401,7 +408,7 @@ export function SheetHeaderIconButton({
   testID?: string;
 }) {
   const compact = useIsCompactFormFactor();
-  const glyphSize = iconButtonChromeGlyphSize("large", compact);
+  const glyphSize = useIconButtonChromeGlyphSize("large", compact);
   return (
     <ToolbarButton
       label={label}
@@ -433,29 +440,29 @@ export function SheetHeaderMenuButton({
   testID?: string;
 }) {
   const compact = useIsCompactFormFactor();
+  const glyphSize = useIconButtonChromeGlyphSize("large", compact);
   return (
     <ToolbarButton kind="menu" label={label} compact={compact} disabled={disabled} testID={testID}>
-      <ThemedHeaderGlyph
-        icon={icon}
-        size={iconButtonChromeGlyphSize("large", compact)}
-        uniProps={mutedIconColorMapping}
-      />
+      <ThemedHeaderGlyph icon={icon} size={glyphSize} uniProps={mutedIconColorMapping} />
     </ToolbarButton>
   );
 }
 
 function SheetHeaderBackButton({ back }: { back: SheetHeaderBack }) {
   const { t } = useTranslation();
-  return (
-    <View style={styles.headerBack}>
+  const toolbarStyle = useToolbarStyle();
+  const button = (
+    <ToolbarPill floating={false} testID="sheet-header-back-pill">
       <SheetHeaderIconButton
         icon={ArrowLeft}
         label={back.accessibilityLabel ?? back.label ?? t("common.actions.back")}
         onPress={back.onPress}
         testID="sheet-header-back"
       />
-    </View>
+    </ToolbarPill>
   );
+  if (toolbarStyle === "pill") return button;
+  return <View style={styles.headerBack}>{button}</View>;
 }
 
 /** A plain-text header subtitle: one muted line under the title that truncates, never the title. */
@@ -516,6 +523,8 @@ export function SheetHeaderView({
     [search],
   );
 
+  const toolbarStyle = useToolbarStyle();
+
   return (
     <View style={styles.headerContainer} testID={testID}>
       <IconButtonChromeProvider value="header-island">
@@ -526,15 +535,23 @@ export function SheetHeaderView({
             <SheetHeaderTitle header={header} style={titleStyle} />
             {header.subtitle}
           </View>
-          <View style={styles.headerTrailing}>
+          <View
+            style={
+              toolbarStyle === "pill" && showCloseButton
+                ? styles.headerTrailingPill
+                : styles.headerTrailing
+            }
+          >
             {header.actions}
             {showCloseButton ? (
-              <SheetHeaderIconButton
-                icon={X}
-                label={t("common.actions.close")}
-                onPress={onClose}
-                testID={closeTestID}
-              />
+              <ToolbarPill floating={false} testID="sheet-header-close-pill">
+                <SheetHeaderIconButton
+                  icon={X}
+                  label={t("common.actions.close")}
+                  onPress={onClose}
+                  testID={closeTestID}
+                />
+              </ToolbarPill>
             ) : null}
           </View>
         </View>
@@ -1087,7 +1104,9 @@ function AdaptiveModalSheetPresentation({
       {header || !dismissible ? null : (
         <IconButtonChromeProvider value="header-island">
           <View style={styles.floatingClose}>
-            <SheetHeaderIconButton icon={X} label={t("common.actions.close")} onPress={onClose} />
+            <ToolbarPill floating={false} testID="sheet-header-close-pill">
+              <SheetHeaderIconButton icon={X} label={t("common.actions.close")} onPress={onClose} />
+            </ToolbarPill>
           </View>
         </IconButtonChromeProvider>
       )}

@@ -1,15 +1,26 @@
 import { PortalProvider } from "@gorhom/portal";
+import ArrowLeft from "lucide-react-native/icons/arrow-left";
+import MoreVertical from "lucide-react-native/icons/ellipsis-vertical";
 import React, { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { Text } from "react-native";
+import { Text, View } from "react-native";
 import { SafeAreaInsetsContext } from "react-native-safe-area-context";
 import { UnistylesRuntime } from "react-native-unistyles";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { page } from "vitest/browser";
+import { CommandCenterFullscreen } from "@/command-center/fullscreen";
+import {
+  SheetHeaderIconButton,
+  SheetHeaderView,
+  type SheetHeader,
+} from "@/components/adaptive-modal-sheet";
+import { AttachmentLightbox } from "@/components/attachment-lightbox";
 import { BackHeader } from "@/components/headers/back-header";
 import { CompactHeader } from "@/components/headers/compact-header";
 import { MenuHeader } from "@/components/headers/menu-header";
 import { FLOATING_CONTROL_SIZE } from "@/components/ui/floating-control";
 import { ToolbarButton } from "@/components/ui/pane-content-toolbar";
+import { ToolbarPill } from "@/components/ui/toolbar-chrome";
 import { CoreRegistriesProvider } from "@/core-actions/testing";
 import {
   createNativePointerCapabilitiesSource,
@@ -17,10 +28,11 @@ import {
   type PointerCapabilitiesSource,
 } from "@/hooks/pointer-capabilities";
 import { i18n } from "@/i18n/i18next";
+import { KeyboardShiftProvider } from "@/keyboard/shift";
 import { CompactViewportContext, ViewportContext, type ViewportSnapshot } from "@/shell-layout";
 import { usePanelStore } from "@/stores/panel-store";
 import { VerticalBarSlotHost, type VerticalBarGroupSpec, type WindowLayout } from "@/window-layout";
-import { WindowLayoutContext } from "@/window-layout/context";
+import { WindowInsetsContext, WindowLayoutContext } from "@/window-layout/context";
 
 void i18n;
 
@@ -34,6 +46,7 @@ const POINTER: PointerCapabilitiesSource = {
 };
 const ZERO_INSETS = { top: 0, right: 0, bottom: 0, left: 0 };
 const DUO_INSETS = { top: 26, right: 0, bottom: 26, left: 0 };
+const DUO_OVERLAY_INSETS = { top: 26, right: 84, bottom: 26, left: 0 };
 const IPHONE_INSETS = { top: 59, right: 0, bottom: 34, left: 0 };
 
 const IPHONE: WindowLayout = {
@@ -72,6 +85,27 @@ const BAR_GROUPS: readonly VerticalBarGroupSpec<ReactNode>[] = [
   },
 ];
 const LABELLED_ACTION = <Text testID="labelled-action">Import session</Text>;
+const SHEET_HEADER: SheetHeader = {
+  title: "Agent settings",
+  back: { onPress: noop, label: "Back" },
+  actions: (
+    <SheetHeaderIconButton
+      icon={MoreVertical}
+      label="More"
+      onPress={noop}
+      testID="sheet-header-action"
+    />
+  ),
+};
+const LIGHTBOX_SOURCE = { type: "uri" as const, uri: "data:image/png;base64,iVBORw0KGgo=" };
+const CC_SCOPE_BAR = (
+  <ToolbarPill floating={false} testID="cc-back-pill">
+    <ToolbarButton size="large" label="Back" onPress={noop} testID="cc-back-btn">
+      <ArrowLeft size={20} />
+    </ToolbarButton>
+  </ToolbarPill>
+);
+const EMPTY_VIEW = <View />;
 
 let root: Root;
 let host: HTMLDivElement;
@@ -106,14 +140,16 @@ function ViewportShell({
   const snapshot = makeSnapshot(layout, safeArea);
   return (
     <SafeAreaInsetsContext.Provider value={safeArea}>
-      <ViewportContext.Provider value={snapshot}>
-        <CompactViewportContext.Provider value={compact}>
-          <WindowLayoutContext.Provider value={layout}>
-            <VerticalBarSlotHost />
-            {children}
-          </WindowLayoutContext.Provider>
-        </CompactViewportContext.Provider>
-      </ViewportContext.Provider>
+      <WindowInsetsContext.Provider value={safeArea}>
+        <ViewportContext.Provider value={snapshot}>
+          <CompactViewportContext.Provider value={compact}>
+            <WindowLayoutContext.Provider value={layout}>
+              <VerticalBarSlotHost />
+              {children}
+            </WindowLayoutContext.Provider>
+          </CompactViewportContext.Provider>
+        </ViewportContext.Provider>
+      </WindowInsetsContext.Provider>
     </SafeAreaInsetsContext.Provider>
   );
 }
@@ -129,11 +165,13 @@ function renderChrome(
     root.render(
       <CoreRegistriesProvider>
         <PointerCapabilitiesProvider value={pointer}>
-          <PortalProvider>
-            <ViewportShell layout={layout} safeArea={safeArea} compact={compact}>
-              {children}
-            </ViewportShell>
-          </PortalProvider>
+          <KeyboardShiftProvider>
+            <PortalProvider>
+              <ViewportShell layout={layout} safeArea={safeArea} compact={compact}>
+                {children}
+              </ViewportShell>
+            </PortalProvider>
+          </KeyboardShiftProvider>
         </PointerCapabilitiesProvider>
       </CoreRegistriesProvider>,
     ),
@@ -165,9 +203,10 @@ beforeEach(() => {
   root = createRoot(host);
 });
 
-afterEach(() => {
+afterEach(async () => {
   act(() => root.unmount());
   host.remove();
+  if (window.innerWidth !== 1280 || window.innerHeight !== 800) await page.viewport(1280, 800);
   usePanelStore.setState(initialPanel, true);
   UnistylesRuntime.setTheme("light");
   vi.unstubAllGlobals();
@@ -244,5 +283,59 @@ describe("CompactHeader, BackHeader, and MenuHeader toolbar chrome and vertical 
       false,
     );
     expect(byId("header-more-trigger")).not.toBeNull();
+  });
+});
+
+describe("Overlay top rows (AdaptiveModalSheet, CommandCenterFullscreen, AttachmentLightbox)", () => {
+  it("renders SheetHeaderView back and close as 48pt pills on touch and bare icons on pointer without VerticalBarSlot or leaking pill chrome to actions", async () => {
+    await page.viewport(466, 678);
+    await expect.poll(() => window.innerWidth).toBe(466);
+    const node = <SheetHeaderView header={SHEET_HEADER} onClose={noop} closeTestID="sheet-close" />;
+    renderChrome(FOLDED_PORTRAIT, DUO_OVERLAY_INSETS, node, TOUCH);
+    expect(byId("vertical-bar-slot")).toBeNull();
+    expectChromeMode("sheet-header-back-pill", "pill");
+    expectChromeMode("sheet-header-close-pill", "pill");
+    // Un-pilled header.actions keep header-island chrome instead of inheriting floating 40pt pill sizing.
+    const actionEl = byId("sheet-header-action")!;
+    expect(Math.round(actionEl.getBoundingClientRect().height)).toBe(26);
+    expect(Math.round(byId("sheet-close")!.getBoundingClientRect().height)).toBe(40);
+
+    renderChrome(FOLDED_PORTRAIT, DUO_OVERLAY_INSETS, node, POINTER);
+    expectChromeMode("sheet-header-back-pill", "bare");
+    expectChromeMode("sheet-header-close-pill", "bare");
+    expect(Math.round(byId("sheet-close")!.getBoundingClientRect().height)).toBe(26);
+  });
+
+  it("provides ToolbarChrome in CommandCenterFullscreen scopeBar for touch pills vs pointer bare icons without VerticalBarSlot", () => {
+    const node = (
+      <CommandCenterFullscreen
+        panelRef={noop}
+        onRequestClose={noop}
+        scopeBar={CC_SCOPE_BAR}
+        fieldRow={EMPTY_VIEW}
+        onListScroll={noop}
+        onListScrollBeginDrag={noop}
+      >
+        {() => <Text>Results</Text>}
+      </CommandCenterFullscreen>
+    );
+    renderChrome(FOLDED_PORTRAIT, DUO_OVERLAY_INSETS, node, TOUCH);
+    expect(byId("vertical-bar-slot")).toBeNull();
+    expectChromeMode("cc-back-pill", "pill");
+
+    renderChrome(FOLDED_PORTRAIT, DUO_OVERLAY_INSETS, node, POINTER);
+    expectChromeMode("cc-back-pill", "bare");
+  });
+
+  it("renders AttachmentLightbox close in its own top row as 48pt pill on touch and bare icon on pointer without VerticalBarSlot", async () => {
+    await page.viewport(466, 678);
+    const node = <AttachmentLightbox source={LIGHTBOX_SOURCE} onClose={noop} />;
+    renderChrome(FOLDED_PORTRAIT, DUO_OVERLAY_INSETS, node, TOUCH);
+    expect(byId("vertical-bar-slot", document)).toBeNull();
+    const touchPill = expectChromeMode("attachment-lightbox-close-pill", "pill", document);
+    expect(touchPill.getBoundingClientRect().right).toBeLessThanOrEqual(382);
+
+    renderChrome(FOLDED_PORTRAIT, DUO_OVERLAY_INSETS, node, POINTER);
+    expectChromeMode("attachment-lightbox-close-pill", "bare", document);
   });
 });
