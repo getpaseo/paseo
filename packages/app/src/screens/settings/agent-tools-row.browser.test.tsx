@@ -207,17 +207,19 @@ describe("AgentToolsRow collapsible behavior", () => {
       );
     });
 
-    expect(byTestId("host-page-tools-master-switch")?.getAttribute("aria-disabled")).not.toBe(
-      "true",
-    );
+    const requireMasterSwitch = () => {
+      const node = byTestId("host-page-tools-master-switch");
+      if (!node) throw new Error("Missing host-page-tools-master-switch");
+      return node;
+    };
+
+    expect(requireMasterSwitch().getAttribute("aria-disabled")).not.toBe("true");
     act(() => setStatus("offline"));
-    expect(byTestId("host-page-tools-master-switch")?.getAttribute("aria-disabled")).toBe("true");
+    expect(requireMasterSwitch().getAttribute("aria-disabled")).toBe("true");
     expect(document.body.textContent).toContain("Host is not connected");
 
     act(() => setStatus("online"));
-    expect(byTestId("host-page-tools-master-switch")?.getAttribute("aria-disabled")).not.toBe(
-      "true",
-    );
+    expect(requireMasterSwitch().getAttribute("aria-disabled")).not.toBe("true");
     useSessionStore.getState().clearSession(serverId);
   });
 });

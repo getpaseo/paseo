@@ -103,7 +103,7 @@ describe("createAccountDirectories", () => {
     expect(host.streams).toHaveLength(1);
 
     host.streams[0].send([account("a", "Alex")]);
-    expect(directories.read("host")?.snapshot?.accounts.map((entry) => entry.label)).toEqual([
+    expect(directories.read(connection)?.snapshot?.accounts.map((entry) => entry.label)).toEqual([
       "Alex",
     ]);
     expect(devicesChanged).toEqual(["d"]);
@@ -117,9 +117,7 @@ describe("createAccountDirectories", () => {
 
     stopChat();
     expect(host.streams[0].released).toBe(true);
-    expect(directories.read("host")?.snapshot?.accounts.map((entry) => entry.label)).toEqual([
-      "Alexandra",
-    ]);
+    expect(directories.read(connection)).toBeNull();
   });
 
   it("hands a follower every answer in turn, starting with the one already read", () => {
@@ -156,7 +154,7 @@ describe("createAccountDirectories", () => {
     expect(host.streams).toHaveLength(2);
   });
 
-  it("keeps the previous directory across reconnect epochs while refreshing on the new stream, and isolates other hosts", () => {
+  it("keeps each connection's directory apart", () => {
     const host = createFakeHost();
     const directories = createAccountDirectories();
     const { replica } = createHostAccounts("host");
@@ -164,28 +162,18 @@ describe("createAccountDirectories", () => {
     const reconnected = { ...first, epoch: 2 };
     const other = { ...first, serverId: "other" };
 
-    const stopFirst = directories.subscribe(first, () => {});
-    host.streams[0].send([account("a", "Alex")]);
-    expect(directories.read("host")?.snapshot?.accounts.map((entry) => entry.id)).toEqual(["a"]);
-
+    directories.subscribe(first, () => {});
     directories.subscribe(reconnected, () => {});
-    // New stream opens on reconnect, previous stream is released, cached snapshot stays visible.
-    expect(host.streams).toHaveLength(2);
-    expect(host.streams[0].released).toBe(true);
-    expect(directories.read("host")?.snapshot?.accounts.map((entry) => entry.id)).toEqual(["a"]);
-
     directories.subscribe(other, () => {});
-    expect(host.streams).toHaveLength(3);
-    expect(directories.read("other")).toBeNull();
+    host.streams[1].send([account("b")]);
 
-    host.streams[1].send([account("b", "Bea")]);
-    expect(directories.read("host")?.snapshot?.accounts.map((entry) => entry.id)).toEqual(["b"]);
-    expect(directories.read("host")?.epoch).toBe(2);
-    expect(directories.read("other")).toBeNull();
-    stopFirst();
+    expect(host.streams).toHaveLength(3);
+    expect(directories.read(first)).toBeNull();
+    expect(directories.read(reconnected)?.snapshot?.accounts).toHaveLength(1);
+    expect(directories.read(other)).toBeNull();
   });
 
-  it("keeps the previous snapshot visible across disconnect and resubscribe until the reconnect snapshot arrives", () => {
+  it("keeps who is on the host across a reconnect, but not devices or accepted invites", () => {
     const host = createFakeHost();
     const directories = createAccountDirectories();
     const { replica, names } = createHostAccounts("host");
@@ -215,18 +203,15 @@ describe("createAccountDirectories", () => {
     directories.follow(reconnected, (snapshot) => inviteFormSaw.push(idsOf(snapshot)));
 
     expect(names()).toEqual(["Mo", "Alex"]);
-    expect(directories.read("host")?.snapshot?.accounts.map((entry) => entry.id)).toEqual([
-      "owner",
-      "alex",
-    ]);
-    expect(inviteFormSaw).toEqual(["owner,alex"]);
+    expect(directories.read(reconnected)).toBeNull();
+    expect(inviteFormSaw).toEqual([]);
 
     host.streams[1].send([account("owner", "Mo")]);
     expect(names()).toEqual(["Mo"]);
-    expect(inviteFormSaw).toEqual(["owner,alex", "owner"]);
+    expect(inviteFormSaw).toEqual(["owner"]);
   });
 
-  it("keeps the cached snapshot and host accounts when a refresh fails", () => {
+  it("keeps who is on the host when the list cannot be read", () => {
     const host = createFakeHost();
     const directories = createAccountDirectories();
     const { replica, names } = createHostAccounts("host");
@@ -236,10 +221,7 @@ describe("createAccountDirectories", () => {
 
     host.streams[0].fail(new Error("lost"));
 
-    expect(directories.read("host")).toMatchObject({
-      snapshot: { accounts: [account("owner", "Mo"), account("alex", "Alex")] },
-      error: "lost",
-    });
+    expect(directories.read(connection)).toMatchObject({ snapshot: null, error: "lost" });
     expect(names()).toEqual(["Mo", "Alex"]);
   });
 });
