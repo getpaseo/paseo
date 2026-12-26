@@ -67,4 +67,22 @@ describe("resolveSearch", () => {
   it("is idle when disabled", () => {
     expect(resolve({ enabled: false })).toEqual({ items: [], pending: false, error: null });
   });
+
+  it("keeps cached items without spinning while offline", () => {
+    expect(resolve({ online: false })).toEqual({
+      items: ["/code/app"],
+      pending: false,
+      error: null,
+    });
+    expect(resolve({ online: false, query: "apps", debouncedQuery: "apps" })).toEqual({
+      items: ["/code/app"],
+      pending: false,
+      error: null,
+    });
+    expect(resolve({ online: false, hostId: "host-2" })).toEqual({
+      items: [],
+      pending: false,
+      error: null,
+    });
+  });
 });

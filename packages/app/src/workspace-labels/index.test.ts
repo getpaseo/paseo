@@ -98,7 +98,7 @@ describe("workspace label projection", () => {
     ]);
   });
 
-  test("owns online filtering and target precedence in one public projection", () => {
+  test("keeps cached labels from offline hosts while honoring target precedence and excluding unsupported hosts", () => {
     const projection = projectWorkspaceLabels(
       {
         online: {
@@ -113,14 +113,23 @@ describe("workspace label projection", () => {
           error: null,
           labels: [
             { name: "urgent", color: "sky" },
-            { name: "Hidden", color: "emerald" },
+            { name: "Cached", color: "emerald" },
           ],
+        },
+        unsupported: {
+          serverId: "unsupported",
+          status: "unsupported",
+          error: null,
+          labels: [{ name: "Ignored", color: "amber" }],
         },
       },
       "offline",
     );
 
-    expect(projection.labels).toEqual([{ name: "Urgent", color: "red" }]);
+    expect(projection.labels).toEqual([
+      { name: "Cached", color: "emerald" },
+      { name: "urgent", color: "sky" },
+    ]);
     expect(projection.targetHost?.status).toBe("offline");
   });
 

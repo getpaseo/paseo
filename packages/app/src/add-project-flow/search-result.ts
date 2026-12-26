@@ -23,6 +23,8 @@ export interface SearchAnswer<T> {
  */
 export function resolveSearch<T>(input: {
   enabled: boolean;
+  /** False while the host is disconnected: cached items stay up without spinning. */
+  online?: boolean;
   hostId: string | null;
   /** What the user typed. */
   query: string;
@@ -34,14 +36,14 @@ export function resolveSearch<T>(input: {
   failed: string | null;
   empty: T[];
 }): SearchResult<T> {
-  const { enabled, hostId, query, debouncedQuery, data, failed, empty } = input;
+  const { enabled, online = true, hostId, query, debouncedQuery, data, failed, empty } = input;
   if (!enabled) return { items: empty, pending: false, error: null };
-  if (failed) {
+  if (online && failed) {
     return query === debouncedQuery
       ? { items: empty, pending: false, error: failed }
       : { items: empty, pending: true, error: null };
   }
   const answer = data?.hostId === hostId ? data : undefined;
   if (answer?.query === query) return { items: answer.items, pending: false, error: answer.error };
-  return { items: answer && !answer.error ? answer.items : empty, pending: true, error: null };
+  return { items: answer && !answer.error ? answer.items : empty, pending: online, error: null };
 }

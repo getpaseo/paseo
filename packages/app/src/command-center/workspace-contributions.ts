@@ -12,6 +12,10 @@ export interface WorkspaceCommandCenterLabelChoice {
   /** Whether the current workspace already carries this label. */
   assigned: boolean;
   icon?: CommandCenterIcon;
+  /** True while the workspace host is disconnected so cached labels stay readable without running. */
+  disabled?: boolean;
+  /** Quiet trailing hint shown while disabled. */
+  hint?: string;
 }
 
 export interface WorkspaceFileSearchContributionInput {
@@ -777,12 +781,14 @@ function buildLabelContributions(
     rank: 30 + index,
     keywords: ["label", "tag", choice.name],
     visibility: "query" as const,
-    run: () => source.toggleLabel(choice.name, !choice.assigned),
+    ...(choice.disabled ? { disabled: true } : {}),
+    run: choice.disabled ? () => {} : () => source.toggleLabel(choice.name, !choice.assigned),
     presentation: {
       kind: "choice" as const,
       path: [source.labels.labelsGroup, choice.name] as const,
       icon: choice.icon,
       selected: choice.assigned,
+      ...(choice.hint ? { hint: choice.hint } : {}),
       testId: `command-center-workspace-label-${choice.name}`,
     },
   }));
