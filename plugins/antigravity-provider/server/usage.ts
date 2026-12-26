@@ -169,6 +169,13 @@ export class Usage {
             launch.command,
             [...launch.args.slice(0, acpIndex), "-p", "/usage", "--output-format", "json"],
             {
+              env: {
+                // `agy -p` runs the CLI auto-updater on startup unless disabled; on Windows the
+                // detached updater allocates a visible terminal window.
+                AGY_CLI_DISABLE_AUTO_UPDATE: "1",
+                ...launch.env,
+              },
+              timeout: 18_000,
               env: launch.env,
               timeout: this.options.commandTimeoutMs ?? 18_000,
               maxBuffer: 1024 * 1024,
