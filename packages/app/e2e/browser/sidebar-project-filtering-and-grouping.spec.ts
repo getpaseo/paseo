@@ -18,8 +18,12 @@ import {
 } from "../support/helpers/isolated-host-daemon";
 import {
   beginWorkspaceFromProject,
+  captureProjectSidebar,
   createWorkspaceWithoutAgent,
+  enableProjectNesting,
   expectProjectContainsWorkspaces,
+  expectProjectHidden,
+  expectProjectNestedUnder,
   expectProjectSettingsName,
   expectProjectWorkspaceCountForHost,
   expectSeparateProjects,
@@ -31,6 +35,7 @@ import {
   openProjectsForSettingsHost,
   renameProject,
   selectWorkspaceHost,
+  toggleProjectCollapsed,
 } from "../support/helpers/project-grouping";
 import { projectEquivalenceViewKey } from "../support/helpers/project-view-key";
 import {
@@ -482,6 +487,7 @@ test.describe("Sidebar project and host filtering", () => {
         await expect(page.getByRole("menuitem")).toHaveText([
           /^Grouping/,
           /^Sort/,
+          "Nest projects by directory",
           /^Title/,
           "Show",
           "Project",
@@ -696,6 +702,41 @@ test.describe("Sidebar project grouping and naming", () => {
       { projectName: "Repository root project", workspaceName: "Repository root workspace" },
       { projectName: "App package project", workspaceName: "App package workspace" },
     ]);
+  });
+
+  test("nests a subdirectory project and folds it with its parent", async ({
+    page,
+    rootAndSubdirectoryProjects,
+  }, testInfo) => {
+    await openScenario(page, rootAndSubdirectoryProjects);
+    await expectSeparateProjects(page, [
+      { projectName: "Repository root project", workspaceName: "Repository root workspace" },
+      { projectName: "App package project", workspaceName: "App package workspace" },
+    ]);
+    await captureProjectSidebar(page, testInfo.outputPath("flat-projects.png"));
+
+    await enableProjectNesting(page);
+    await expectProjectNestedUnder({
+      page,
+      parentName: "Repository root project",
+      childName: "App package project",
+    });
+    await captureProjectSidebar(page, testInfo.outputPath("nested-projects.png"));
+
+    await toggleProjectCollapsed(page, "Repository root project");
+    await expectProjectHidden(page, "App package project");
+    await toggleProjectCollapsed(page, "Repository root project");
+    await expectProjectNestedUnder({
+      page,
+      parentName: "Repository root project",
+      childName: "App package project",
+    });
+    await page.reload();
+    await expectProjectNestedUnder({
+      page,
+      parentName: "Repository root project",
+      childName: "App package project",
+    });
   });
 
   test("keeps two clones of the same repository on one host separate", async ({

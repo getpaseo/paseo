@@ -133,6 +133,7 @@ function baseInput(overrides: Partial<ProjectionInput> = {}): ProjectionInput {
     ]),
     projectNamesByViewKey: new Map([["project", "Project"]]),
     groupMode: "project",
+    nestProjects: false,
     workspaceSort: "created",
     workspaceSortSupported: true,
     pinnedCollapsed: false,
@@ -338,6 +339,65 @@ describe("buildSidebarProjection (unified Phase 2 data model)", () => {
           ghostTestID: "sidebar-project-new-workspace-row-project",
         }),
       },
+    ]);
+  });
+
+  it("nests projects by directory in rows and shortcuts, and folds children with their parent", () => {
+    const child = makeWorkspace("child", "done", [], "child");
+    const parent = makeWorkspace("parent", "done", [], "parent");
+    const childProject = makeProject([child.placement], "child");
+    childProject.hosts[0]!.iconWorkingDir = "/repo/parent/child";
+    const input = baseInput({
+      projects: [childProject, makeProject([parent.placement], "parent")],
+      pinnedKeys: { pinnedWorkspaceKeys: [], pinnedAtByKey: {} },
+      workspaceEntriesByKey: new Map([
+        [child.entry.workspaceKey, child.entry],
+        [parent.entry.workspaceKey, parent.entry],
+      ]),
+    });
+    const projectBlock = (overrides: Partial<ProjectionInput>) => {
+      const merged = { ...input, ...overrides };
+      const projection = buildSidebarProjection(merged);
+      expect(buildSidebarShortcutsProjection(merged).shortcuts).toEqual(projection.shortcuts);
+      const block = findSection(projection.sections, "section:workspaces")?.body[0];
+      if (block?.kind !== "sections") throw new Error("expected the project sections block");
+      return {
+        projects: block.items.map(({ key, depth, orderKey }) => ({ key, depth, orderKey })),
+        order: block.order,
+        shortcuts: projection.shortcuts.shortcutTargets.map((target) => target.workspaceId),
+      };
+    };
+
+    expect(projectBlock({})).toEqual({
+      projects: [
+        { key: "project:child", depth: undefined, orderKey: "child" },
+        { key: "project:parent", depth: undefined, orderKey: "parent" },
+      ],
+      order: { kind: "projects" },
+      shortcuts: ["child", "parent"],
+    });
+    expect(projectBlock({ nestProjects: true })).toEqual({
+      projects: [
+        { key: "project:parent", depth: 0, orderKey: null },
+        { key: "project:child", depth: 1, orderKey: null },
+      ],
+      order: null,
+      shortcuts: ["parent", "child"],
+    });
+    const folded = { nestProjects: true, collapsedProjectKeys: new Set(["parent"]) };
+    expect(projectBlock(folded)).toEqual({
+      projects: [{ key: "project:parent", depth: 0, orderKey: null }],
+      order: null,
+      shortcuts: [],
+    });
+
+    const collapsedSection = buildSidebarProjection({
+      ...input,
+      ...folded,
+      workspacesCollapsed: true,
+    });
+    expect(collectVisibleKeys(collapsedSection.sections, child.entry.workspaceKey)).toEqual([
+      child.entry.workspaceKey,
     ]);
   });
 

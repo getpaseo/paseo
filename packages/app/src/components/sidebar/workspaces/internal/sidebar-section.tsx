@@ -335,7 +335,11 @@ function GroupSectionView({
       collapsable={false}
       role={section.accessibilityLabel ? "group" : undefined}
       accessibilityLabel={section.accessibilityLabel}
-      style={sidebarGroupStyles.block}
+      style={
+        section.depth
+          ? [sidebarGroupStyles.block, styles.nested(section.depth)]
+          : sidebarGroupStyles.block
+      }
       testID={section.testID}
     >
       {section.header ? (
@@ -385,11 +389,7 @@ function SectionBlockView({
         );
       }
       return (
-        <>
-          {block.items.map((child) => (
-            <SidebarSectionView key={child.key} section={child} callbacks={callbacks} />
-          ))}
-        </>
+        <UnorderedSectionsBlock items={block.items} testID={block.testID} callbacks={callbacks} />
       );
 
     case "empty":
@@ -459,6 +459,26 @@ function DraggableRowsBlock({
       extraData={onToggleWorkspacePin}
       parentGestureRef={parentGestureRef}
     />
+  );
+}
+
+function UnorderedSectionsBlock({
+  items,
+  testID,
+  callbacks,
+}: {
+  items: readonly SidebarSection[];
+  testID?: string;
+  callbacks: SidebarSectionCallbacks;
+}) {
+  const children = items.map((child) => (
+    <SidebarSectionView key={child.key} section={child} callbacks={callbacks} />
+  ));
+  if (testID === undefined) return children;
+  return (
+    <View testID={testID} style={styles.sectionsListContainer}>
+      {children}
+    </View>
   );
 }
 
@@ -548,4 +568,5 @@ const styles = StyleSheet.create({
   sectionsListContainer: {
     width: "100%",
   },
+  nested: (depth: number) => ({ marginLeft: depth * 12 }),
 });
