@@ -93,12 +93,17 @@ export async function recordDictation(page: Page, observed: { waitForAudio(): Pr
   await page.getByRole("button", { name: "Insert transcription", exact: true }).click();
 }
 
+export async function expectDictationMessage(
+  page: Page,
+  message: string | RegExp,
+  options?: { timeout?: number },
+) {
+  await expect(page.getByTestId("dictation-message")).toHaveText(message, options);
+}
+
 export async function expectEmptyDictation(page: Page) {
-  const message = page.getByText("No transcription was returned. Tap retry to try again.", {
-    exact: true,
-  });
-  await expect(message).toBeVisible();
-  await expect(page.getByRole("button", { name: "Cancel dictation" })).toBeVisible();
+  await expectDictationMessage(page, "No transcription returned · Audio saved");
+  await expect(page.getByRole("button", { name: "Discard recording" })).toBeVisible();
   await expect(page.getByRole("button", { name: "Retry dictation" })).toBeVisible();
 }
 
@@ -107,5 +112,5 @@ export async function retryDictation(page: Page) {
 }
 
 export async function discardDictation(page: Page) {
-  await page.getByRole("button", { name: "Cancel dictation", exact: true }).click();
+  await page.getByRole("button", { name: "Discard recording", exact: true }).click();
 }

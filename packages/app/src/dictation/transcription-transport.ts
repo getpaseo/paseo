@@ -15,6 +15,9 @@ const FALLBACK_ERROR_REASON = "Dictation transcription failed";
 
 export type TransportEmptyReason = "no-audio" | "no-transcript";
 
+/** Whether the microphone stopped early or the recorded audio could not be transcribed. */
+export type TransportFailureCause = "capture" | "transcription";
+
 export type TransportState =
   | { kind: "idle" }
   | { kind: "waiting_for_connection" }
@@ -23,7 +26,7 @@ export type TransportState =
   | { kind: "retrying"; attempt: number; maxAttempts: 3; reason: string }
   | { kind: "finalizing" }
   | { kind: "paused_after_retries"; reason: string; retryable: boolean }
-  | { kind: "failed"; reason: string; retryable: boolean }
+  | { kind: "failed"; cause: TransportFailureCause; reason: string; retryable: boolean }
   | { kind: "empty"; reason: TransportEmptyReason }
   | { kind: "completed"; text: string };
 
@@ -225,7 +228,8 @@ export class DictationTranscriptionTransport {
       this.enterEmptyNoAudio();
       return;
     }
-    if (this.state.kind === "finalizing" || this.state.kind === "completed") {
+    const isFinishing = this.finalizeRequested && this.streamStarted;
+    if (isFinishing || this.state.kind === "finalizing" || this.state.kind === "completed") {
       return;
     }
 
@@ -238,7 +242,7 @@ export class DictationTranscriptionTransport {
       return;
     }
 
-    if (this.state.kind === "streaming" && this.activeDictationId !== null && this.streamStarted) {
+    if (this.activeDictationId !== null && this.streamStarted) {
       const dictationId = this.activeDictationId;
       const epoch = this.streamEpoch;
       this.setState({ kind: "finalizing" });
@@ -273,6 +277,7 @@ export class DictationTranscriptionTransport {
     this.retryAttempt = 0;
     this.setState({
       kind: "failed",
+      cause: "capture",
       reason: trimmed.length > 0 ? trimmed : FALLBACK_ERROR_REASON,
       retryable: true,
     });
@@ -370,7 +375,7 @@ export class DictationTranscriptionTransport {
   }
 
   private handleReaderUpdate(): void {
-    if (this.state.kind !== "streaming" || !this.streamStarted || this.activeDictationId === null) {
+    if (this.finalizeRequested || !this.streamStarted || this.activeDictationId === null) {
       return;
     }
     void this.ensureChunksFlushed(this.activeDictationId, this.streamEpoch);
@@ -412,6 +417,7 @@ export class DictationTranscriptionTransport {
       if (event.ackSeq >= 0 && event.ackSeq > this.highestProgressSeq) {
         this.highestProgressSeq = event.ackSeq;
         this.retryAttempt = 0;
+        this.showStreamProgress();
       }
       return;
     }
@@ -474,13 +480,23 @@ export class DictationTranscriptionTransport {
     }
 
     this.streamStarted = true;
+    this.showStreamProgress();
     if (this.finalizeRequested) {
-      this.setState({ kind: "finalizing" });
       await this.finishActiveStream(dictationId, epoch);
       return;
     }
-    this.setState({ kind: "streaming" });
     await this.ensureChunksFlushed(dictationId, epoch);
+  }
+
+  /**
+   * An accepted start does not end a retry: the replay can hit the same failure again. The retry
+   * stays visible until the server takes audio past the point where the last attempt failed.
+   */
+  private showStreamProgress(): void {
+    if (!this.streamStarted || this.retryAttempt > 0) {
+      return;
+    }
+    this.setState({ kind: this.finalizeRequested ? "finalizing" : "streaming" });
   }
 
   private ensureChunksFlushed(dictationId: string, epoch: number): Promise<boolean> {
@@ -670,7 +686,7 @@ export class DictationTranscriptionTransport {
 
     const retryable = !isNonRetryable;
     if (isFinalizing) {
-      this.setState({ kind: "failed", reason, retryable });
+      this.setState({ kind: "failed", cause: "transcription", reason, retryable });
       return;
     }
     this.setState({ kind: "paused_after_retries", reason, retryable });

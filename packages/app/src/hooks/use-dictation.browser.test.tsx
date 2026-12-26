@@ -47,6 +47,11 @@ function createTranscriptCollector() {
   return { all, onTranscript, next };
 }
 
+function createErrorCollector() {
+  const all: string[] = [];
+  return { all, onError: (error: Error) => void all.push(error.message) };
+}
+
 function recordCommitPhases(phases: string[]): React.ProfilerOnRenderCallback {
   return (_, phase) => {
     phases.push(phase);
@@ -128,6 +133,7 @@ function DictationProbe({
   muteAudioWhileDictating = true,
   outputMute,
   onTranscript = NOOP,
+  onError,
   createAudioSource,
 }: {
   targetKey: string;
@@ -135,12 +141,14 @@ function DictationProbe({
   muteAudioWhileDictating?: boolean;
   outputMute?: OutputMute;
   onTranscript?: (text: string, meta: { requestId: string }) => void;
+  onError?: (error: Error) => void;
   createAudioSource?: (config: DictationAudioSourceConfig) => DictationAudioSourceController;
 }) {
   const handle = useDictation({
     targetKey,
     client,
     onTranscript,
+    onError,
     muteAudioWhileDictating,
     outputMute,
     createAudioSource,
@@ -648,6 +656,8 @@ describe("useDictation", () => {
       },
     });
 
+    const errors = createErrorCollector();
+
     render(
       <I18nextProvider i18n={i18n}>
         <DictationProbe
@@ -656,6 +666,7 @@ describe("useDictation", () => {
           muteAudioWhileDictating={false}
           createAudioSource={audioSource.factory}
           onTranscript={transcripts.onTranscript}
+          onError={errors.onError}
         />
       </I18nextProvider>,
     );
@@ -672,14 +683,25 @@ describe("useDictation", () => {
       await daemon.waitFor(hasFirstFinish);
     });
 
-    expect(latestHandle.current!.status).toEqual({ kind: "failed" });
+    expect(latestHandle.current!.status).toEqual({
+      kind: "failed",
+      cause: "transcription",
+      reason: "Speech model unavailable",
+    });
     expect(latestHandle.current!.hasBufferedAudio).toBe(true);
+
+    // The bar reports a failed transcription, so nothing is raised over it.
+    expect(errors.all).toEqual([]);
 
     // Attempting to start a new recording must not wipe buffered failed audio.
     await act(async () => {
       await latestHandle.current!.startDictation();
     });
-    expect(latestHandle.current!.status).toEqual({ kind: "failed" });
+    expect(latestHandle.current!.status).toEqual({
+      kind: "failed",
+      cause: "transcription",
+      reason: "Speech model unavailable",
+    });
     expect(latestHandle.current!.hasBufferedAudio).toBe(true);
 
     // Retrying replays the preserved audio and completes.
@@ -705,6 +727,8 @@ describe("useDictation", () => {
       }),
     });
 
+    const errors = createErrorCollector();
+
     render(
       <I18nextProvider i18n={i18n}>
         <DictationProbe
@@ -713,6 +737,7 @@ describe("useDictation", () => {
           outputMute={outputMute}
           createAudioSource={audioSource.factory}
           onTranscript={transcripts.onTranscript}
+          onError={errors.onError}
         />
       </I18nextProvider>,
     );
@@ -740,7 +765,13 @@ describe("useDictation", () => {
     act(() => {
       audioSource.triggerInterruption();
     });
-    expect(latestHandle.current!.status).toEqual({ kind: "failed" });
+    const interrupted = {
+      kind: "failed",
+      cause: "capture",
+      reason: "Dictation was interrupted by another audio source.",
+    };
+    expect(latestHandle.current!.status).toEqual(interrupted);
+    expect(errors.all).toEqual([interrupted.reason]);
     expect(latestHandle.current!.hasBufferedAudio).toBe(true);
     expect(latestHandle.current!.transportState.kind).toBe("failed");
     expect(outputMute.calls).toEqual(["mute", "restore"]);
@@ -751,7 +782,7 @@ describe("useDictation", () => {
       await confirmPromise;
     });
 
-    expect(latestHandle.current!.status).toEqual({ kind: "failed" });
+    expect(latestHandle.current!.status).toEqual(interrupted);
     expect(latestHandle.current!.isProcessing).toBe(false);
     expect(daemon.finishing).toEqual([]);
     expect(latestHandle.current!.hasBufferedAudio).toBe(true);

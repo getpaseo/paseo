@@ -1,56 +1,28 @@
-import { LoadingSpinner } from "@/components/ui/loading-spinner";
-import { useMemo } from "react";
 import { View, Text, Pressable } from "react-native";
-import { StyleSheet, useUnistyles } from "react-native-unistyles";
+import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import X from "lucide-react-native/icons/x";
 import ArrowUp from "lucide-react-native/icons/arrow-up";
 import RefreshCcw from "lucide-react-native/icons/refresh-ccw";
-import Check from "lucide-react-native/icons/check";
-import Mic from "lucide-react-native/icons/mic";
 import Pencil from "lucide-react-native/icons/pencil";
 import { useTranslation } from "react-i18next";
-import type { TFunction } from "i18next";
-import { VolumeMeter } from "./volume-meter";
+import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { FOOTER_HEIGHT } from "@/constants/layout";
+import type { TransportState } from "@/dictation";
 import { awaitsDictationDecision, type DictationStatus } from "@/hooks/use-dictation";
-import type { TransportEmptyReason } from "@/dictation";
+import type { Theme } from "@/styles/theme";
+import { resolveDictationMessage } from "./dictation-message";
+import { VolumeMeter } from "./volume-meter";
 
-interface DictationControlsProps {
+interface DictationOverlayProps {
   volume: number;
   duration: number;
-  transcript?: string;
-  isRecording: boolean;
-  isProcessing: boolean;
   status: DictationStatus;
-  onStart: () => void;
+  transportState: TransportState;
   onCancel: () => void;
   onAccept: () => void;
   onAcceptAndSend: () => void;
-  onRetry?: () => void;
-  onDiscard?: () => void;
-  disabled?: boolean;
-}
-
-const EMPTY_REASON_MESSAGE_KEYS = {
-  "no-audio": "message.dictation.empty.noAudio",
-  "no-transcript": "message.dictation.empty.noTranscript",
-} as const satisfies Record<TransportEmptyReason, string>;
-
-function resolveResultText(input: {
-  t: TFunction;
-  status: DictationStatus;
-  errorText?: string;
-}): string | null {
-  const { t, status, errorText } = input;
-  if (status.kind === "empty") {
-    return t(EMPTY_REASON_MESSAGE_KEYS[status.reason]);
-  }
-  if (status.kind !== "failed") {
-    return null;
-  }
-  return errorText
-    ? t("message.dictation.failed", { error: errorText })
-    : t("message.dictation.failedRetry");
+  onRetry: () => void;
+  onDiscard: () => void;
 }
 
 function formatDuration(seconds: number): string {
@@ -59,376 +31,220 @@ function formatDuration(seconds: number): string {
   return `${mins.toString().padStart(2, "0")}:${secs.toString().padStart(2, "0")}`;
 }
 
-export function DictationControls({
-  volume,
-  duration,
-  isRecording,
-  isProcessing,
-  status,
-  onStart,
-  onCancel,
-  onAccept,
-  onAcceptAndSend,
-  onRetry,
-  onDiscard,
-  disabled = false,
-}: DictationControlsProps) {
-  const { theme } = useUnistyles();
-  const { t } = useTranslation();
-  const isFailed = status.kind === "failed";
-  const showActiveState = isRecording || isProcessing || isFailed;
-  const actionsDisabled = isProcessing;
-  const handleCancel = isFailed && onDiscard ? onDiscard : onCancel;
-
-  const micButtonStyle = useMemo(
-    () => [styles.micButton, disabled && styles.buttonDisabled],
-    [disabled],
-  );
-  const timerTextStyle = useMemo(
-    () => [styles.timerText, { color: theme.colors.foreground }],
-    [theme.colors.foreground],
-  );
-  const cancelButtonStyle = useMemo(() => [styles.actionButton, styles.actionButtonCancel], []);
-
-  if (!showActiveState) {
-    return (
-      <Pressable
-        onPress={onStart}
-        disabled={disabled}
-        accessibilityRole="button"
-        accessibilityLabel={t("message.dictation.start")}
-        style={micButtonStyle}
-      >
-        <Mic size={theme.iconSize.md} color={theme.colors.foreground} />
-      </Pressable>
-    );
-  }
-
-  return (
-    <View style={styles.activeContainer}>
-      <View style={styles.meterWrapper}>
-        <VolumeMeter volume={volume} isMuted={false} isSpeaking={false} orientation="horizontal" />
-      </View>
-      <Text style={timerTextStyle}>
-        {status.kind === "paused" ? t("message.dictation.paused") : formatDuration(duration)}
-      </Text>
-      <View style={styles.actionGroup}>
-        <Pressable
-          onPress={handleCancel}
-          disabled={false}
-          accessibilityLabel={t("message.dictation.cancel")}
-          style={cancelButtonStyle}
-        >
-          <X size={theme.iconSize.sm} color={theme.colors.foreground} />
-        </Pressable>
-        {actionsDisabled ? (
-          <View style={styles.loadingContainer}>
-            <LoadingSpinner size="small" color={theme.colors.foreground} />
-          </View>
-        ) : null}
-        {!actionsDisabled && isFailed ? (
-          <Pressable
-            onPress={onRetry}
-            accessibilityLabel={t("message.dictation.retry")}
-            style={[styles.actionButton, styles.actionButtonConfirm]}
-          >
-            <RefreshCcw size={theme.iconSize.sm} color={theme.colors.surface0} />
-          </Pressable>
-        ) : null}
-        {!actionsDisabled && !isFailed ? (
-          <>
-            <Pressable
-              onPress={onAccept}
-              accessibilityLabel={t("message.dictation.insert")}
-              style={[styles.actionButton, styles.actionButtonSecondary]}
-            >
-              <Check size={theme.iconSize.sm} color={theme.colors.foreground} />
-            </Pressable>
-            <Pressable
-              onPress={onAcceptAndSend}
-              accessibilityLabel={t("message.dictation.insertAndSend")}
-              style={[styles.actionButton, styles.actionButtonConfirm]}
-            >
-              <ArrowUp size={theme.iconSize.sm} color={theme.colors.surface0} />
-            </Pressable>
-          </>
-        ) : null}
-      </View>
-    </View>
-  );
-}
-
-/**
- * Full-width overlay variant for the agent input footer.
- * Uses blue background with white icons.
- */
+/** Fills the composer while a recording is captured, transcribed or waiting on a decision. */
 export function DictationOverlay({
   volume,
   duration,
-  isRecording,
-  isProcessing,
   status,
-  errorText,
+  transportState,
   onCancel,
   onAccept,
   onAcceptAndSend,
   onRetry,
   onDiscard,
-}: Omit<DictationControlsProps, "onStart" | "disabled" | "transcript"> & {
-  errorText?: string;
-}) {
-  const { theme } = useUnistyles();
+}: DictationOverlayProps) {
   const { t } = useTranslation();
-  const isEmpty = status.kind === "empty";
-  // An empty result is a finished attempt the user has to acknowledge, like a failure.
-  const isFailed = awaitsDictationDecision(status);
-  const canRetry = !isEmpty || status.reason !== "no-audio";
-  const showActiveState = isRecording || isProcessing || isFailed;
-  const actionsDisabled = isProcessing;
-  const handleCancel = isFailed && onDiscard ? onDiscard : onCancel;
-  const resultText = resolveResultText({ t, status, errorText });
+  const awaitsDecision = awaitsDictationDecision(status);
+  const hasAudio = !(status.kind === "empty" && status.reason === "no-audio");
+  const isCapturing = status.kind === "recording";
+  const message = resolveDictationMessage(t, { status, transportState });
 
-  const containerStyle = useMemo(
-    () => [
-      overlayStyles.container,
-      isEmpty && overlayStyles.emptyContainer,
-      { backgroundColor: theme.colors.accent },
-    ],
-    [theme.colors.accent, isEmpty],
-  );
-  const overlayTimerTextStyle = useMemo(
-    () => [overlayStyles.timerText, { color: theme.colors.accentForeground }],
-    [theme.colors.accentForeground],
-  );
-  const overlayTranscriptTextStyle = useMemo(
-    () => [overlayStyles.transcriptText, { color: theme.colors.accentForeground, opacity: 0.95 }],
-    [theme.colors.accentForeground],
-  );
-  const overlayRetryButtonStyle = useMemo(
-    () => [overlayStyles.actionButton, { backgroundColor: theme.colors.accentForeground }],
-    [theme.colors.accentForeground],
-  );
-  const overlayConfirmButtonStyle = overlayRetryButtonStyle;
-
-  if (!showActiveState) {
+  if (status.kind === "idle") {
     return null;
   }
 
   return (
-    <View style={containerStyle}>
+    <View style={styles.container}>
       <Pressable
-        onPress={handleCancel}
-        disabled={false}
+        onPress={awaitsDecision ? onDiscard : onCancel}
         accessibilityRole="button"
-        accessibilityLabel={t("message.dictation.cancel")}
-        style={overlayStyles.cancelButton}
+        accessibilityLabel={t(
+          awaitsDecision ? "message.dictation.discard" : "message.dictation.cancel",
+        )}
+        style={[styles.button, styles.cancelButton]}
       >
-        <X size={theme.iconSize.lg} color={theme.colors.accentForeground} strokeWidth={2.5} />
+        <ThemedX uniProps={onAccentIconMapping} strokeWidth={2.5} />
       </Pressable>
 
-      <View style={overlayStyles.centerContainer}>
-        {!isEmpty ? (
-          <View style={overlayStyles.meterRow}>
-            <VolumeMeter
-              volume={volume}
-              isMuted={false}
-              isSpeaking={false}
-              orientation="horizontal"
-              color={theme.colors.accentForeground}
-            />
-            <Text style={overlayTimerTextStyle}>{formatDuration(duration)}</Text>
+      <View style={styles.center}>
+        {hasAudio ? (
+          <View style={styles.meterRow}>
+            <View style={[styles.meterSlot, !isCapturing && styles.closedMeterSlot]}>
+              <ThemedVolumeMeter
+                uniProps={onAccentColorMapping}
+                volume={volume}
+                isMuted={!isCapturing}
+                orientation="horizontal"
+                variant={message ? "compact" : "default"}
+              />
+            </View>
+            <Text style={styles.timer}>{formatDuration(duration)}</Text>
           </View>
         ) : null}
-        {status.kind === "paused" ? (
-          <Text numberOfLines={2} style={overlayTranscriptTextStyle}>
-            {t("message.dictation.paused")}
-          </Text>
-        ) : null}
-        {resultText ? (
-          <Text numberOfLines={isEmpty ? undefined : 2} style={overlayTranscriptTextStyle}>
-            {resultText}
+        {message ? (
+          <Text
+            testID="dictation-message"
+            numberOfLines={isCapturing ? 2 : 3}
+            accessibilityLiveRegion="polite"
+            style={styles.message}
+          >
+            {message}
           </Text>
         ) : null}
       </View>
 
-      <View style={overlayStyles.actionButtonsContainer}>
-        {actionsDisabled ? (
-          <View style={overlayStyles.loadingContainer}>
-            <LoadingSpinner size="small" color={theme.colors.accentForeground} />
-          </View>
-        ) : null}
-        {!actionsDisabled && isFailed && canRetry ? (
-          <Pressable
-            onPress={onRetry}
-            accessibilityRole="button"
-            accessibilityLabel={t("message.dictation.retry")}
-            style={overlayRetryButtonStyle}
-          >
-            <RefreshCcw size={theme.iconSize.lg} color={theme.colors.accent} strokeWidth={2.5} />
-          </Pressable>
-        ) : null}
-        {!actionsDisabled && !isFailed ? (
-          <>
-            <Pressable
-              onPress={onAccept}
-              accessibilityRole="button"
-              accessibilityLabel={t("message.dictation.insert")}
-              style={[overlayStyles.actionButton, OVERLAY_ACCEPT_BUTTON_BG]}
-            >
-              <Pencil
-                size={theme.iconSize.lg}
-                color={theme.colors.accentForeground}
-                strokeWidth={2.5}
-              />
-            </Pressable>
-            <Pressable
-              onPress={onAcceptAndSend}
-              accessibilityRole="button"
-              accessibilityLabel={t("message.dictation.insertAndSend")}
-              style={overlayConfirmButtonStyle}
-            >
-              <ArrowUp size={theme.iconSize.lg} color={theme.colors.accent} strokeWidth={2.5} />
-            </Pressable>
-          </>
-        ) : null}
-      </View>
+      {hasAudio ? (
+        <View style={styles.actions}>
+          <DictationActions
+            status={status}
+            onAccept={onAccept}
+            onAcceptAndSend={onAcceptAndSend}
+            onRetry={onRetry}
+          />
+        </View>
+      ) : null}
     </View>
   );
 }
 
-const BUTTON_SIZE = 32;
+function DictationActions({
+  status,
+  onAccept,
+  onAcceptAndSend,
+  onRetry,
+}: Pick<DictationOverlayProps, "status" | "onAccept" | "onAcceptAndSend" | "onRetry">) {
+  const { t } = useTranslation();
+
+  if (status.kind === "uploading") {
+    return (
+      <View style={styles.button}>
+        <ThemedLoadingSpinner uniProps={onAccentColorMapping} size="small" />
+      </View>
+    );
+  }
+  if (awaitsDictationDecision(status)) {
+    return (
+      <Pressable
+        onPress={onRetry}
+        accessibilityRole="button"
+        accessibilityLabel={t("message.dictation.retry")}
+        style={[styles.button, styles.primaryButton]}
+      >
+        <ThemedRefreshCcw uniProps={accentIconMapping} strokeWidth={2.5} />
+      </Pressable>
+    );
+  }
+  return (
+    <>
+      <Pressable
+        onPress={onAccept}
+        accessibilityRole="button"
+        accessibilityLabel={t("message.dictation.insert")}
+        style={styles.button}
+      >
+        <View style={styles.secondaryFill} />
+        <ThemedPencil uniProps={onAccentIconMapping} strokeWidth={2.5} />
+      </Pressable>
+      <Pressable
+        onPress={onAcceptAndSend}
+        accessibilityRole="button"
+        accessibilityLabel={t("message.dictation.insertAndSend")}
+        style={[styles.button, styles.primaryButton]}
+      >
+        <ThemedArrowUp uniProps={accentIconMapping} strokeWidth={2.5} />
+      </Pressable>
+    </>
+  );
+}
+
+const ThemedX = withUnistyles(X);
+const ThemedArrowUp = withUnistyles(ArrowUp);
+const ThemedPencil = withUnistyles(Pencil);
+const ThemedRefreshCcw = withUnistyles(RefreshCcw);
+const ThemedLoadingSpinner = withUnistyles(LoadingSpinner);
+const ThemedVolumeMeter = withUnistyles(VolumeMeter);
+
+const onAccentColorMapping = (theme: Theme) => ({ color: theme.colors.accentForeground });
+const onAccentIconMapping = (theme: Theme) => ({
+  color: theme.colors.accentForeground,
+  size: theme.iconSize.lg,
+});
+const accentIconMapping = (theme: Theme) => ({
+  color: theme.colors.accent,
+  size: theme.iconSize.lg,
+});
+
+const BUTTON_SIZE = 44;
+/** The meter's widest variant. Holding it keeps the timer still when the meter shrinks. */
+const METER_WIDTH = 40;
 
 const styles = StyleSheet.create((theme) => ({
-  micButton: {
-    width: BUTTON_SIZE,
-    height: BUTTON_SIZE,
-    borderRadius: theme.borderRadius.full,
-    alignItems: "center",
-    justifyContent: "center",
-    borderWidth: theme.borderWidth[1],
-    borderColor: theme.colors.borderAccent,
-    backgroundColor: theme.colors.surface0,
-  },
-  activeContainer: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: theme.spacing[3],
-  },
-  meterWrapper: {
-    width: 80,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  timerText: {
-    fontSize: theme.fontSize.base,
-    fontWeight: theme.fontWeight.semibold,
-    fontVariant: ["tabular-nums"],
-  },
-  actionGroup: {
-    flexDirection: "row",
-    gap: theme.spacing[2],
-  },
-  actionButton: {
-    width: BUTTON_SIZE,
-    height: BUTTON_SIZE,
-    borderRadius: theme.borderRadius.full,
-    alignItems: "center",
-    justifyContent: "center",
-    borderWidth: theme.borderWidth[1],
-  },
-  actionButtonCancel: {
-    borderColor: theme.colors.borderAccent,
-    backgroundColor: theme.colors.surface0,
-  },
-  actionButtonSecondary: {
-    borderColor: theme.colors.borderAccent,
-    backgroundColor: theme.colors.surface0,
-  },
-  actionButtonConfirm: {
-    borderColor: theme.colors.foreground,
-    backgroundColor: theme.colors.foreground,
-  },
-  buttonDisabled: {
-    opacity: 0.4,
-  },
-  loadingContainer: {
-    width: BUTTON_SIZE,
-    height: BUTTON_SIZE,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  statusLabel: {
-    fontSize: theme.fontSize.sm,
-    fontWeight: theme.fontWeight.semibold,
-  },
-}));
-
-const OVERLAY_BUTTON_SIZE = 44;
-const OVERLAY_VERTICAL_PADDING = (FOOTER_HEIGHT - OVERLAY_BUTTON_SIZE) / 2;
-
-const overlayStyles = StyleSheet.create((theme) => ({
   container: {
     flexDirection: "row",
     alignItems: "center",
     width: "100%",
-    borderRadius: theme.borderRadius["2xl"],
-    justifyContent: "space-between",
-    paddingHorizontal: theme.spacing[4],
-    paddingVertical: OVERLAY_VERTICAL_PADDING,
     height: FOOTER_HEIGHT,
+    borderRadius: theme.borderRadius["2xl"],
+    paddingHorizontal: theme.spacing[4],
+    backgroundColor: theme.colors.accent,
   },
-  emptyContainer: { height: "auto", minHeight: FOOTER_HEIGHT },
-  cancelButton: {
-    width: OVERLAY_BUTTON_SIZE,
-    height: OVERLAY_BUTTON_SIZE,
-    borderRadius: theme.borderRadius.full,
-    backgroundColor: "rgba(0, 0, 0, 0.15)",
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  centerContainer: {
+  center: {
     flex: 1,
-    flexDirection: "column",
     alignItems: "center",
     justifyContent: "center",
-    gap: theme.spacing[2],
   },
   meterRow: {
     flexDirection: "row",
     alignItems: "center",
-    justifyContent: "center",
     gap: theme.spacing[4],
   },
-  timerText: {
+  meterSlot: {
+    width: METER_WIDTH,
+    alignItems: "center",
+  },
+  // Resting dots need only the timer's height. That leaves the bar room for a third message line.
+  closedMeterSlot: {
+    height: theme.fontSize.lg,
+    justifyContent: "center",
+  },
+  timer: {
     fontSize: theme.fontSize.lg,
     fontWeight: theme.fontWeight.semibold,
     fontVariant: ["tabular-nums"],
+    color: theme.colors.accentForeground,
   },
-  transcriptText: {
-    fontSize: theme.fontSize.base,
-    fontWeight: theme.fontWeight.normal,
+  message: {
+    fontSize: theme.fontSize.sm,
     textAlign: "center",
     paddingHorizontal: theme.spacing[2],
-    opacity: 0.9,
+    color: theme.colors.accentForeground,
   },
-  actionButtonsContainer: {
+  // Room for both buttons in every state, so the timer stays centered on the same point.
+  actions: {
     flexDirection: "row",
-    alignItems: "center",
+    justifyContent: "flex-end",
     gap: theme.spacing[2],
+    width: BUTTON_SIZE * 2 + theme.spacing[2],
   },
-  actionButton: {
-    width: OVERLAY_BUTTON_SIZE,
-    height: OVERLAY_BUTTON_SIZE,
+  button: {
+    width: BUTTON_SIZE,
+    height: BUTTON_SIZE,
     borderRadius: theme.borderRadius.full,
     alignItems: "center",
     justifyContent: "center",
   },
-  loadingContainer: {
-    width: OVERLAY_BUTTON_SIZE,
-    height: OVERLAY_BUTTON_SIZE,
-    alignItems: "center",
-    justifyContent: "center",
+  cancelButton: {
+    backgroundColor: "rgba(0, 0, 0, 0.15)",
+  },
+  primaryButton: {
+    backgroundColor: theme.colors.accentForeground,
+  },
+  // A layer with opacity, because theme colors are CSS variables on web and cannot take an alpha.
+  secondaryFill: {
+    position: "absolute",
+    inset: 0,
+    borderRadius: theme.borderRadius.full,
+    backgroundColor: theme.colors.accentForeground,
+    opacity: 0.25,
   },
 }));
-
-const OVERLAY_ACCEPT_BUTTON_BG = { backgroundColor: "rgba(255, 255, 255, 0.25)" };

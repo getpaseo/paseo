@@ -3,6 +3,7 @@ import type {
   DaemonDictationClientSource,
   RecordingPhase,
   TransportEmptyReason,
+  TransportFailureCause,
   TransportState,
 } from "@/dictation";
 import { i18n } from "@/i18n/i18next";
@@ -14,7 +15,8 @@ export type DictationStatus =
   | { kind: "recording" }
   | { kind: "paused" }
   | { kind: "uploading" }
-  | { kind: "failed" }
+  // The recording ended early or could not be transcribed. Its audio is kept for retry.
+  | { kind: "failed"; cause: TransportFailureCause; reason: string }
   // Finished without text; captured audio remains available for retry.
   | { kind: "empty"; reason: TransportEmptyReason };
 

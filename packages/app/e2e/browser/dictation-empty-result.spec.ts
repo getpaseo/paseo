@@ -7,6 +7,7 @@ import {
 } from "../support/helpers/composer";
 import {
   discardDictation,
+  expectDictationMessage,
   expectEmptyDictation,
   installSyntheticMicrophone,
   observeDictation,
@@ -65,7 +66,7 @@ test.describe("Dictation empty result", () => {
       expect(observed.recordings[1]).toEqual(observed.recordings[0]);
       expect(observed.recordings[2]).toEqual(observed.recordings[0]);
       expect(observed.recordings[3]).toEqual(observed.recordings[0]);
-      await page.getByRole("button", { name: "Cancel dictation" }).press("Enter");
+      await page.getByRole("button", { name: "Discard recording" }).press("Enter");
       await expect(composerLocator(page)).toBeEditable();
       await expectComposerText(page, "Keep this draft");
     } finally {
@@ -111,7 +112,9 @@ test("keeps the timer visible when transcription fails", async ({ page }) => {
     await openAgentRoute(page, agent);
     await expectComposerVisible(page);
     await recordDictation(page, observed);
-    await expect(page.getByText(/^Dictation failed/)).toBeVisible({ timeout: 20_000 });
+    await expectDictationMessage(page, /^Transcription failed · Audio saved · ./, {
+      timeout: 20_000,
+    });
     await expect(page.getByRole("button", { name: "Retry dictation" })).toBeVisible();
     await expect(page.getByText(/^\d{2}:\d{2}$/)).toBeVisible();
     await discardDictation(page);

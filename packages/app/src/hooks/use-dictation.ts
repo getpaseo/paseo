@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import { AudioCaptureStartError, type AudioCaptureStartFailure } from "@/audio";
 import { outputMute as defaultOutputMute, type OutputMute } from "@/audio/output-mute";
@@ -31,7 +31,6 @@ const IDLE_STATUS: DictationStatus = { kind: "idle" };
 const RECORDING_STATUS: DictationStatus = { kind: "recording" };
 const PAUSED_STATUS: DictationStatus = { kind: "paused" };
 const UPLOADING_STATUS: DictationStatus = { kind: "uploading" };
-const FAILED_STATUS: DictationStatus = { kind: "failed" };
 const EMPTY_STATUS: Record<TransportEmptyReason, DictationStatus> = {
   "no-audio": { kind: "empty", reason: "no-audio" },
   "no-transcript": { kind: "empty", reason: "no-transcript" },
@@ -65,11 +64,12 @@ function deriveDictationStatus(input: {
   if (input.transportState.kind === "empty") {
     return EMPTY_STATUS[input.transportState.reason];
   }
-  if (
-    input.transportState.kind === "failed" ||
-    (input.recordingPhase === "stopped" && input.transportState.kind === "paused_after_retries")
-  ) {
-    return FAILED_STATUS;
+  if (input.transportState.kind === "failed") {
+    const { cause, reason } = input.transportState;
+    return { kind: "failed", cause, reason };
+  }
+  if (input.recordingPhase === "stopped" && input.transportState.kind === "paused_after_retries") {
+    return { kind: "failed", cause: "transcription", reason: input.transportState.reason };
   }
   if (
     input.recordingPhase === "stopped" &&
@@ -214,16 +214,12 @@ export function useDictation(
     }
   }, [enableDuration, stopDurationTracking]);
 
-  const reportError = useCallback((err: unknown, context?: string) => {
+  const reportError = useCallback((err: unknown, context: string) => {
     const normalized = toError(err);
     if (normalized.name === "AttemptCancelledError") {
       return;
     }
-    if (context) {
-      console.error(`[useDictation] ${context}`, normalized);
-    } else {
-      console.error("[useDictation]", normalized);
-    }
+    console.error(`[useDictation] ${context}`, normalized);
     hasNonIdleStateRef.current = true;
     setError(normalized.message);
     onErrorRef.current?.(normalized);
@@ -275,8 +271,14 @@ export function useDictation(
         isRecordingRef.current = false;
         setIsRecording(false);
         const failure = new Error(next.reason);
+        // A capture failure is reported where the microphone stops. A failed transcription keeps
+        // its audio and `status` explains it, so it is not an `onError`.
+        if (next.cause === "transcription") {
+          console.error("[useDictation] Failed to transcribe dictation", failure);
+          hasNonIdleStateRef.current = true;
+          setError(failure.message);
+        }
         onPermanentFailureRef.current?.(failure, { requestId: generateMessageId() });
-        reportError(failure, "Failed to complete dictation");
       }
     };
 
@@ -299,7 +301,7 @@ export function useDictation(
       transport.dispose();
       recording.stopAndDiscard();
     };
-  }, [reportError, stopDurationTracking]);
+  }, [stopDurationTracking]);
 
   const muteAudioWhileDictatingRef = useRef(muteAudioWhileDictating);
   muteAudioWhileDictatingRef.current = muteAudioWhileDictating;
@@ -321,14 +323,8 @@ export function useDictation(
       confirmGateRef.current = { busy: false };
       setIsConfirmingAudioStop(false);
 
-      const outcome = failDictationCapture(
-        recordingRef.current!,
-        transportRef.current!,
-        normalized.message,
-      );
-      if (outcome === "discarded") {
-        reportError(normalized, "Failed to complete dictation");
-      }
+      failDictationCapture(recordingRef.current!, transportRef.current!, normalized.message);
+      reportError(normalized, "Dictation capture failed");
     },
     [reportError, stopDurationTracking],
   );
@@ -596,13 +592,18 @@ export function useDictation(
       recordingPhase === "stopped" &&
       isTransportProcessingWhenStopped(transportState.kind));
 
-  const status = deriveDictationStatus({
-    isRecording,
-    isConfirmingAudioStop,
-    isPaused: audio.isPaused,
-    recordingPhase,
-    transportState,
-  });
+  const isPaused = audio.isPaused;
+  const status = useMemo(
+    () =>
+      deriveDictationStatus({
+        isRecording,
+        isConfirmingAudioStop,
+        isPaused,
+        recordingPhase,
+        transportState,
+      }),
+    [isRecording, isConfirmingAudioStop, isPaused, recordingPhase, transportState],
+  );
 
   return {
     isRecording,
