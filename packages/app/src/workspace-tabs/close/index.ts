@@ -15,22 +15,36 @@ export interface WorkspacePendingTerminals {
   cancel(terminalId: string): void;
 }
 
+export interface PendingTerminalsRegistry {
+  register(workspaceKey: string, handler: WorkspacePendingTerminals): () => void;
+  has(workspaceKey: string, terminalId: string): boolean;
+  cancel(workspaceKey: string, terminalId: string): void;
+}
+
+export function createPendingTerminalsRegistry(): PendingTerminalsRegistry {
+  const byWorkspace = new Map<string, WorkspacePendingTerminals>();
+  return {
+    register(workspaceKey, handler) {
+      byWorkspace.set(workspaceKey, handler);
+      return () => {
+        if (byWorkspace.get(workspaceKey) === handler) {
+          byWorkspace.delete(workspaceKey);
+        }
+      };
+    },
+    has: (workspaceKey, terminalId) => byWorkspace.get(workspaceKey)?.has(terminalId) ?? false,
+    cancel(workspaceKey, terminalId) {
+      byWorkspace.get(workspaceKey)?.cancel(terminalId);
+    },
+  };
+}
+
 const NO_CLOSING_TAB_IDS: ReadonlySet<string> = new Set();
-const pendingTerminalsByWorkspace = new Map<string, WorkspacePendingTerminals>();
+const pendingTerminalsRegistry = createPendingTerminalsRegistry();
 let appToast: ToastApi | null = null;
 
 /** Registers a workspace's pending terminal creations so every tab/pane close cancels them. */
-export function registerWorkspacePendingTerminals(
-  workspaceKey: string,
-  handler: WorkspacePendingTerminals,
-): () => void {
-  pendingTerminalsByWorkspace.set(workspaceKey, handler);
-  return () => {
-    if (pendingTerminalsByWorkspace.get(workspaceKey) === handler) {
-      pendingTerminalsByWorkspace.delete(workspaceKey);
-    }
-  };
-}
+export const registerWorkspacePendingTerminals = pendingTerminalsRegistry.register;
 
 const workspaceTabClose = createWorkspaceTabClose({
   confirm: confirmDialog,
@@ -51,13 +65,7 @@ const workspaceTabClose = createWorkspaceTabClose({
     getHostRuntimeStore().isAgentArchiving(serverId, agentId),
   showAgentArchivedToast: (input) =>
     appToast ? showAgentArchivedToast(appToast, input) : () => {},
-  pendingTerminals: {
-    has: (workspaceKey, terminalId) =>
-      pendingTerminalsByWorkspace.get(workspaceKey)?.has(terminalId) ?? false,
-    cancel: (workspaceKey, terminalId) => {
-      pendingTerminalsByWorkspace.get(workspaceKey)?.cancel(terminalId);
-    },
-  },
+  pendingTerminals: pendingTerminalsRegistry,
   queryClient,
 });
 

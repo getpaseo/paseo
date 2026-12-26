@@ -8,7 +8,7 @@ import {
   findPaneContainingTab,
 } from "@/stores/workspace-layout-store";
 import { createTestDiffFile, createTestDiffModelInput } from "@/git/diff-document/testing";
-import type { BulkCloseScope } from "@/workspace-tabs/close";
+import { createPendingTerminalsRegistry, type BulkCloseScope } from "@/workspace-tabs/close";
 import type { WorkspaceTabTarget } from "@/workspace-tabs/model";
 import { workspaceRef } from "@/workspace/ref";
 import {
@@ -171,10 +171,7 @@ function createFakeWorkspaceHost(layout = createTestLayoutStore()) {
     );
   }
 
-  const pendingTerminalsByWorkspace = new Map<
-    string,
-    { has(terminalId: string): boolean; cancel(terminalId: string): void }
-  >();
+  const pendingTerminals = createPendingTerminalsRegistry();
 
   const host: WorkspaceHostPort = {
     layout,
@@ -188,23 +185,18 @@ function createFakeWorkspaceHost(layout = createTestLayoutStore()) {
       return tabId;
     },
     tabs: {
-      bindPendingTerminals(workspaceKey, handler) {
-        pendingTerminalsByWorkspace.set(workspaceKey, handler);
-        return () => {
-          if (pendingTerminalsByWorkspace.get(workspaceKey) === handler) {
-            pendingTerminalsByWorkspace.delete(workspaceKey);
-          }
-        };
-      },
+      bindPendingTerminals: pendingTerminals.register,
       async closeTab(workspaceKey, tabId) {
         const layoutState = layout.getState().layoutByWorkspace[workspaceKey];
         const tab = layoutState
           ? collectAllTabs(layoutState.root).find((candidate) => candidate.tabId === tabId)
           : undefined;
-        const pending = pendingTerminalsByWorkspace.get(workspaceKey);
-        if (tab?.target.kind === "terminal" && pending?.has(tab.target.terminalId)) {
+        if (
+          tab?.target.kind === "terminal" &&
+          pendingTerminals.has(workspaceKey, tab.target.terminalId)
+        ) {
           layout.getState().closeTab(workspaceKey, tabId);
-          pending.cancel(tab.target.terminalId);
+          pendingTerminals.cancel(workspaceKey, tab.target.terminalId);
           return true;
         }
         closeCalls.push({ workspaceKey, tabId });
@@ -2712,6 +2704,25 @@ describe("WorkspaceScreenModel optimistic terminal creations (terminalCreateWith
     fake.answerTerminalCreate({ terminalId: creating.id });
     await done;
     expect(fake.killedTerminals).toEqual([{ serverId: "srv-1", terminalId: creating.id }]);
+  });
+
+  it("keeps the replacement model's pending terminal binding when an older model disposes", async () => {
+    const { ws, fake, model: firstModel } = createOptimisticModel();
+    const secondModel = createWorkspaceScreenModel(ws, fake.host);
+    secondModel.pendingCreations.observe(NOT_READY);
+    // Disposing the replaced model must not clear the active model's registry entry.
+    firstModel.dispose();
+
+    secondModel.commands.create.terminal();
+    const tab = collectAllTabs(fake.layout.getState().layoutByWorkspace[ws.key].root).find(
+      (candidate) => candidate.target.kind === "terminal",
+    )!;
+    const id = tab.target.kind === "terminal" ? tab.target.terminalId : "";
+
+    await secondModel.commands.tabs.close(tab.tabId);
+    expect(fake.closeCalls).toEqual([]);
+    expect(pendingIds(secondModel).has(id)).toBe(false);
+    secondModel.dispose();
   });
 });
 
