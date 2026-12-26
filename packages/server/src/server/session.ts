@@ -320,11 +320,9 @@ import {
   type WorkspaceArchiveFactory,
 } from "./workspace-archive/index.js";
 import type { ScheduleSummary } from "@getpaseo/protocol/schedule/types";
+import type { SyncCollectionDelta } from "@getpaseo/protocol/sync/descriptor";
 import { createArchiveHeads, listArchivedWorkspaces, type ArchiveHeads } from "./archive/index.js";
-import {
-  createLiveHeartbeatsBackend,
-  type LiveHeartbeatsBackend,
-} from "./schedule/live-heartbeats.js";
+import type { LiveHeartbeatsBackend } from "./schedule/live-heartbeats.js";
 import { renameCurrentBranch as renameCurrentBranchDefault } from "../utils/checkout-git.js";
 import { isValidCheckoutDirectoryName } from "../utils/checkout-directory-name.js";
 import {
@@ -702,8 +700,8 @@ export interface SessionOptions {
   agentQueue?: AgentQueueBackend;
   /** The daemon's archive heads, shared by every session. A session without them builds its own. */
   archiveHeads?: ArchiveHeads;
-  /** The daemon's live heartbeats collection, shared by every session. */
-  liveHeartbeats?: LiveHeartbeatsBackend;
+  /** The daemon's live heartbeats collection, owned by the WebSocket server and shared by every session. */
+  liveHeartbeats: LiveHeartbeatsBackend;
   /** The daemon's file observer, owned by bootstrap and shared by every session. */
   workspaceFileObserver: FileObserver;
   /** The daemon's project config store, owned by bootstrap and shared by every session. */
@@ -1175,7 +1173,6 @@ export class Session {
   private readonly archiveHeads: ArchiveHeads;
   private readonly ownsArchiveHeads: boolean;
   private readonly liveHeartbeats: LiveHeartbeatsBackend;
-  private readonly ownsLiveHeartbeats: boolean;
   private readonly workspaceFileObserver: FileObserver;
   private readonly projectConfigStore: ProjectConfigStore;
   private readonly createAgentLifecycleDispatch: CreateAgentLifecycleDispatch;
@@ -1289,8 +1286,7 @@ export class Session {
         onError: (error, resource) =>
           this.sessionLogger.error({ err: error, resource }, "Failed to emit archive head update"),
       });
-    this.ownsLiveHeartbeats = !options.liveHeartbeats;
-    this.liveHeartbeats = this.resolveLiveHeartbeats(options);
+    this.liveHeartbeats = options.liveHeartbeats;
     this.creationService = options.creationService;
     this.worktreesRoot = worktreesRoot;
     const canAccessDaemonState = () =>
@@ -11488,23 +11484,17 @@ export class Session {
     });
   }
 
-  private resolveLiveHeartbeats(options: SessionOptions): LiveHeartbeatsBackend {
-    if (options.liveHeartbeats) return options.liveHeartbeats;
-    return createLiveHeartbeatsBackend({
-      scheduleService: options.scheduleService,
-      onError: (error) =>
-        this.sessionLogger.error({ err: error }, "Failed to emit live heartbeats update"),
-    });
-  }
-
   private handleLiveHeartbeatsSyncRequest(
     msg: Extract<SessionInboundMessage, { type: "heartbeat.live.sync.request" }>,
     source?: object,
   ): Promise<void> {
     const visibleTargets = new Map<string, ScopedLocationTarget>();
+    const trackTarget = (schedule: ScheduleSummary): ScopedLocationTarget | undefined => {
+      if (schedule.target.type !== "agent") return undefined;
+      return this.scopeResolver.getAgentSync(schedule.target.agentId);
+    };
     const recordVisible = (schedule: ScheduleSummary): boolean => {
-      if (schedule.target.type !== "agent") return false;
-      const location = this.scopeResolver.getAgentSync(schedule.target.agentId);
+      const location = trackTarget(schedule);
       if (!location || !this.scopeResolver.allowsLocationSync(location)) {
         visibleTargets.delete(schedule.id);
         return false;
@@ -11516,6 +11506,24 @@ export class Session {
       const location = visibleTargets.get(scheduleId);
       visibleTargets.delete(scheduleId);
       return location !== undefined && this.scopeResolver.allowsLocationSync(location);
+    };
+    const projectDelta = (
+      delta: SyncCollectionDelta<ScheduleSummary, null>,
+    ): SyncCollectionDelta<ScheduleSummary, null> => {
+      if (!this.authorization.hasScope()) {
+        for (const entry of delta.upserts) {
+          const location = trackTarget(entry.value);
+          if (location) visibleTargets.set(entry.value.id, location);
+          else visibleTargets.delete(entry.value.id);
+        }
+        for (const entry of delta.removals) {
+          visibleTargets.delete(entry.id);
+        }
+        return delta;
+      }
+      const upserts = delta.upserts.filter((entry) => recordVisible(entry.value));
+      const removals = delta.removals.filter((entry) => allowsRemoval(entry.id));
+      return { ...delta, upserts, removals };
     };
     // Scoped sessions always sync from a small filtered snapshot so cursor catch-up never drops
     // removals for deleted agents or leaks foreign tombstones, and visibleTargets starts accurate.
@@ -11537,24 +11545,31 @@ export class Session {
       },
       allow: () => this.authorization.allowsPermission("automation.manage"),
       projectResponse: (result) => {
-        if (!this.authorization.hasScope()) return result;
         if (result.mode === "snapshot") {
           visibleTargets.clear();
+          if (!this.authorization.hasScope()) {
+            for (const entry of result.snapshot.items) {
+              const location = trackTarget(entry.value);
+              if (location) visibleTargets.set(entry.value.id, location);
+            }
+            return result;
+          }
           const items = result.snapshot.items.filter((entry) => recordVisible(entry.value));
           return { ...result, snapshot: { ...result.snapshot, items } };
         }
-        const upserts = result.delta.upserts.filter((entry) => recordVisible(entry.value));
-        const removals = result.delta.removals.filter((entry) => allowsRemoval(entry.id));
-        return { ...result, delta: { ...result.delta, upserts, removals } };
+        return { ...result, delta: projectDelta(result.delta) };
       },
       projectLive: (delta) => {
-        if (!this.authorization.hasScope()) return delta;
-        const upserts = delta.upserts.filter((entry) => recordVisible(entry.value));
-        const removals = delta.removals.filter((entry) => allowsRemoval(entry.id));
-        if (upserts.length === 0 && removals.length === 0 && delta.meta === undefined) {
+        const projected = projectDelta(delta);
+        if (
+          this.authorization.hasScope() &&
+          projected.upserts.length === 0 &&
+          projected.removals.length === 0 &&
+          projected.meta === undefined
+        ) {
           return null;
         }
-        return { ...delta, upserts, removals };
+        return projected;
       },
     });
   }
@@ -12880,9 +12895,6 @@ export class Session {
     }
     if (this.ownsArchiveHeads) {
       this.archiveHeads.close();
-    }
-    if (this.ownsLiveHeartbeats) {
-      this.liveHeartbeats.close();
     }
     this.unsubscribeProjectMutations?.();
     this.unsubscribeProjectMutations = null;

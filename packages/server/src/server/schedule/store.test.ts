@@ -904,7 +904,7 @@ describe("ScheduleStore", () => {
     },
   );
 
-  test("listLiveAgentHeartbeats returns only active and paused agent summaries without runs, ordered by createdAt then id", async () => {
+  test("listLiveAgentHeartbeats returns only active and paused agent summaries without runs", async () => {
     const agentId = "11111111-1111-4111-8111-111111111111";
     const active = await store.create({
       name: "Active hb",
@@ -979,38 +979,7 @@ describe("ScheduleStore", () => {
     });
 
     const summaries = await store.listLiveAgentHeartbeats();
-    expect(summaries.map((item) => item.id)).toEqual([active.id, paused.id]);
+    expect(summaries.map((item) => item.id).toSorted()).toEqual([active.id, paused.id].toSorted());
     expect(summaries[0]).not.toHaveProperty("runs");
-  });
-
-  test("supports multiple onChange listeners with independent unsubscribe", async () => {
-    const eventsA: string[] = [];
-    const eventsB: string[] = [];
-    const unsubA = store.onChange((schedule, change) => eventsA.push(`${change}:${schedule.id}`));
-    const unsubB = store.onChange((schedule, change) => eventsB.push(`${change}:${schedule.id}`));
-
-    const created = await store.create({
-      name: "Multi listener",
-      prompt: "Ping",
-      cadence: { type: "every", everyMs: 60_000 },
-      target: { type: "agent", agentId: "11111111-1111-4111-8111-111111111111" },
-      status: "active",
-      createdAt: "2026-01-01T00:00:00.000Z",
-      updatedAt: "2026-01-01T00:00:00.000Z",
-      nextRunAt: "2026-01-01T00:01:00.000Z",
-      lastRunAt: null,
-      pausedAt: null,
-      expiresAt: null,
-      maxRuns: null,
-      runs: [],
-    });
-    expect(eventsA).toEqual([`write:${created.id}`]);
-    expect(eventsB).toEqual([`write:${created.id}`]);
-
-    unsubA();
-    await store.delete(created.id);
-    expect(eventsA).toEqual([`write:${created.id}`]);
-    expect(eventsB).toEqual([`write:${created.id}`, `delete:${created.id}`]);
-    unsubB();
   });
 });

@@ -17,11 +17,7 @@ import { resolveCreateAgentTitles } from "../agent/create-agent-title.js";
 import { type BoundCreateAgentCommand, formatProviderModel } from "../agent/create-agent/create.js";
 import type { PersistedWorkspaceRecord } from "../workspace-registry.js";
 import type { CreatePaseoWorktreeWorkflowResult } from "../worktree-session.js";
-import {
-  InvalidScheduleIdError,
-  ScheduleStore,
-  type ScheduleStoreChangeListener,
-} from "./store.js";
+import { InvalidScheduleIdError, ScheduleStore } from "./store.js";
 
 export { InvalidScheduleIdError };
 import { computeNextRunAt, validateScheduleCadence } from "./cron.js";
@@ -345,6 +341,7 @@ export class ScheduleService {
   ) => Promise<ScheduleExecutionResult>;
   private readonly runningScheduleIds = new Set<string>();
   private readonly heartbeatStops = new Map<string, () => Promise<void>>();
+  private readonly liveHeartbeatListeners = new Set<() => void>();
   private recovering = false;
   private recovery: Promise<void> | null = null;
   private dispatchReady: ReturnType<typeof createDispatchReadiness> | null =
@@ -357,7 +354,7 @@ export class ScheduleService {
     this.store = new ScheduleStore(
       join(options.paseoHome, "schedules"),
       this.logger,
-      (schedule, change) => this.syncHeartbeat(schedule, change),
+      (schedule, change) => this.handleStoreChange(schedule, change),
     );
     this.agentStorage = options.agentStorage;
     this.createAgent = options.createAgent;
@@ -506,8 +503,20 @@ export class ScheduleService {
     return this.store.listLiveAgentHeartbeats();
   }
 
-  onChange(listener: ScheduleStoreChangeListener): () => void {
-    return this.store.onChange(listener);
+  /** Fires whenever an agent-targeted schedule is written or deleted (never for `new-agent` schedules). */
+  onLiveHeartbeatsChanged(listener: () => void): () => void {
+    this.liveHeartbeatListeners.add(listener);
+    return () => {
+      this.liveHeartbeatListeners.delete(listener);
+    };
+  }
+
+  private handleStoreChange(schedule: StoredSchedule, change: "write" | "delete"): void {
+    this.syncHeartbeat(schedule, change);
+    if (schedule.target.type !== "agent") return;
+    for (const listener of Array.from(this.liveHeartbeatListeners)) {
+      listener();
+    }
   }
 
   async inspect(id: string): Promise<StoredSchedule> {

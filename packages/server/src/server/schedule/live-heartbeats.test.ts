@@ -1,19 +1,21 @@
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
-import { createTempDirSync, removeTempDirSync } from "../../test-utils/temp-dir.js";
+import { LiveHeartbeatCollection, type CollectionState } from "@getpaseo/client";
 import type { SessionScope } from "@getpaseo/protocol/access";
 import { DAEMON_PERMISSIONS, type DaemonPermission } from "@getpaseo/protocol/daemon-permissions";
-import type { ScheduleSummary, StoredSchedule } from "@getpaseo/protocol/schedule/types";
+import type { ScheduleSummary } from "@getpaseo/protocol/schedule/types";
 import type { SyncCollectionDelta } from "@getpaseo/protocol/sync/descriptor";
+import { createTempDirSync, removeTempDirSync } from "../../test-utils/temp-dir.js";
 import { createTestLogger } from "../../test-utils/test-logger.js";
+import { ProjectIconStore } from "../../utils/project-custom-icon.js";
 import { agentStorageSchema, type StoredAgentRecord } from "../agent/agent-storage.js";
 import { openDaemonDatabase, type DaemonDatabase } from "../database/index.js";
 import type { SessionInboundMessage, SessionOutboundMessage } from "../messages.js";
 import { Session, type SessionOptions } from "../session.js";
-import { ScheduleSession } from "../session/schedule/schedule-session.js";
-import { ProjectIconStore } from "../../utils/project-custom-icon.js";
-import { createStub } from "../test-utils/class-mocks.js";
 import { TestAgentStorage } from "../test-utils/agent-storage.js";
+import { createStub } from "../test-utils/class-mocks.js";
+import { DaemonClient } from "../test-utils/daemon-client.js";
+import { createTestPaseoDaemon } from "../test-utils/paseo-daemon.js";
 import {
   asCheckoutDiffManager,
   asDaemonConfigStore,
@@ -25,11 +27,10 @@ import {
   createTestCreationService,
   createTestProjectConfigResources,
 } from "../test-utils/session-stubs.js";
-import { createWorkspaceRuntimeStore } from "../workspace-runtime-store/index.js";
 import type { PersistedWorkspaceRecord, WorkspaceRegistry } from "../workspace-registry.js";
+import { createWorkspaceRuntimeStore } from "../workspace-runtime-store/index.js";
 import { createLiveHeartbeatsBackend, type LiveHeartbeatsBackend } from "./live-heartbeats.js";
-import type { ScheduleService } from "./service.js";
-import { ScheduleStore } from "./store.js";
+import { ScheduleService } from "./service.js";
 
 const AGENT_A = "11111111-1111-4111-8111-111111111111";
 const AGENT_B = "22222222-2222-4222-8222-222222222222";
@@ -38,27 +39,6 @@ const WS_B = "wks_beta";
 
 type HeartbeatResponse = Extract<SessionOutboundMessage, { type: "heartbeat.live.sync.response" }>;
 type HeartbeatUpdate = Extract<SessionOutboundMessage, { type: "heartbeat.live.update" }>;
-
-function makeStoredSchedule(
-  overrides: Partial<Omit<StoredSchedule, "id">> = {},
-): Omit<StoredSchedule, "id"> {
-  return {
-    name: "Probe",
-    prompt: "Check status",
-    cadence: { type: "every", everyMs: 60_000 },
-    target: { type: "agent", agentId: AGENT_A },
-    status: "active",
-    createdAt: "2026-12-01T00:00:00.000Z",
-    updatedAt: "2026-12-01T00:00:00.000Z",
-    nextRunAt: "2026-12-01T00:01:00.000Z",
-    lastRunAt: null,
-    pausedAt: null,
-    expiresAt: null,
-    maxRuns: null,
-    runs: [],
-    ...overrides,
-  };
-}
 
 function makeWorkspace(workspaceId: string, cwd: string): PersistedWorkspaceRecord {
   return {
@@ -84,19 +64,62 @@ function makeStoredAgent(id: string, workspaceId: string, cwd: string): StoredAg
   };
 }
 
+function createTestScheduleService(
+  paseoHome: string,
+  agentStorage: TestAgentStorage,
+  nowMs = Date.parse("2026-12-01T00:00:00.000Z"),
+): { scheduleService: ScheduleService; advanceClock: (ms: number) => void } {
+  let currentMs = nowMs;
+  const scheduleService = new ScheduleService({
+    paseoHome,
+    logger: createTestLogger(),
+    agentManager: createStub({
+      getAgent: () => undefined,
+      setDaemonBackgroundWork: () => {},
+      removeDaemonBackgroundWork: () => {},
+    }),
+    agentStorage,
+    createAgent: createStub({}),
+    createDirectoryWorkspace: async () => makeWorkspace(WS_A, paseoHome),
+    createPaseoWorktreeWorkspace: async () => {
+      throw new Error("not used");
+    },
+    archiveWorkspace: async () => {},
+    now: () => new Date(currentMs),
+    runner: async () => ({ agentId: AGENT_A, output: "ok" }),
+  });
+  return {
+    scheduleService,
+    advanceClock: (ms: number) => {
+      currentMs += ms;
+    },
+  };
+}
+
 describe("LiveHeartbeatsBackend", () => {
   let tempDir: string;
-  let store: ScheduleStore;
+  let database: DaemonDatabase;
+  let agentStorage: TestAgentStorage;
+  let scheduleService: ScheduleService;
+  let advanceClock: (ms: number) => void;
   let backend: LiveHeartbeatsBackend;
 
-  beforeEach(() => {
+  beforeEach(async () => {
     tempDir = createTempDirSync("paseo-live-hb-");
-    store = new ScheduleStore(path.join(tempDir, "schedules"), createTestLogger());
-    backend = createLiveHeartbeatsBackend({ scheduleService: store });
+    const logger = createTestLogger();
+    database = openDaemonDatabase({ path: ":memory:", modules: [agentStorageSchema], logger });
+    agentStorage = new TestAgentStorage(path.join(tempDir, "agents"), logger, { database });
+    await agentStorage.initialize();
+    await agentStorage.upsert(makeStoredAgent(AGENT_A, WS_A, tempDir));
+    ({ scheduleService, advanceClock } = createTestScheduleService(tempDir, agentStorage));
+    await scheduleService.start();
+    backend = createLiveHeartbeatsBackend({ scheduleService });
   });
 
-  afterEach(() => {
+  afterEach(async () => {
     backend.close();
+    await scheduleService.stop();
+    database.close();
     removeTempDirSync(tempDir);
   });
 
@@ -109,55 +132,52 @@ describe("LiveHeartbeatsBackend", () => {
     if (initial.mode !== "snapshot") throw new Error("expected snapshot");
     expect(initial.snapshot).toEqual({ items: [], meta: null });
 
-    const created = await store.create(makeStoredSchedule());
+    const created = await scheduleService.create({
+      name: "Probe",
+      prompt: "Check status",
+      cadence: { type: "every", everyMs: 60_000 },
+      target: { type: "agent", agentId: AGENT_A },
+      maxRuns: 1,
+    });
     await backend.flush({});
     expect(frames).toHaveLength(1);
     expect(frames[0]?.event.upserts.map((u) => [u.value.id, u.value.status])).toEqual([
       [created.id, "active"],
     ]);
 
-    // new-agent schedules are ignored completely (no frame, no sequence advance).
-    await store.create(
-      makeStoredSchedule({
-        target: { type: "new-agent", config: { provider: "claude", cwd: tempDir } },
-      }),
-    );
+    // new-agent schedules are filtered at ScheduleService before notifying listeners.
+    await scheduleService.create({
+      name: "Spawn",
+      prompt: "Run once",
+      cadence: { type: "every", everyMs: 60_000 },
+      target: { type: "new-agent", config: { provider: "claude", cwd: tempDir } },
+    });
     await backend.flush({});
     expect(frames).toHaveLength(1);
 
-    await store.update(created.id, (s) => ({
-      ...s,
-      status: "paused",
-      pausedAt: "2026-12-01T00:02:00.000Z",
-      nextRunAt: null,
-    }));
+    await scheduleService.pause(created.id);
     await backend.flush({});
     expect(frames.at(-1)?.event.upserts[0]?.value.status).toBe("paused");
 
-    await store.update(created.id, (s) => ({
-      ...s,
-      status: "active",
-      pausedAt: null,
-      nextRunAt: "2026-12-01T00:03:00.000Z",
-    }));
+    await scheduleService.resume(created.id);
     await backend.flush({});
     expect(frames.at(-1)?.event.upserts[0]?.value.status).toBe("active");
 
-    // Completing removes it from the live collection.
-    await store.update(created.id, (s) => ({
-      ...s,
-      status: "completed",
-      nextRunAt: null,
-    }));
+    // Reaching maxRuns on a scheduled tick completes the heartbeat and emits a removal.
+    advanceClock(60_000);
+    await scheduleService.tick();
     await backend.flush({});
     expect(frames.at(-1)?.event.removals.map((r) => r.id)).toEqual([created.id]);
 
-    // Deleting a second live heartbeat also emits a removal.
-    const second = await store.create(
-      makeStoredSchedule({ createdAt: "2026-12-01T00:04:00.000Z" }),
-    );
+    // Deleting a live heartbeat also emits a removal.
+    const second = await scheduleService.create({
+      name: "Second",
+      prompt: "Ping",
+      cadence: { type: "every", everyMs: 60_000 },
+      target: { type: "agent", agentId: AGENT_A },
+    });
     await backend.flush({});
-    await store.delete(second.id);
+    await scheduleService.delete(second.id);
     await backend.flush({});
     expect(frames.at(-1)?.event.removals.map((r) => r.id)).toEqual([second.id]);
 
@@ -169,22 +189,19 @@ describe("Session heartbeat.live sync & scoping", () => {
   let tempDir: string;
   let database: DaemonDatabase;
   let agentStorage: TestAgentStorage;
-  let store: ScheduleStore;
+  let scheduleService: ScheduleService;
   let liveHeartbeats: LiveHeartbeatsBackend;
   const sessions: Session[] = [];
 
   beforeEach(async () => {
     tempDir = createTempDirSync("paseo-live-hb-session-");
     const logger = createTestLogger();
-    database = openDaemonDatabase({
-      path: ":memory:",
-      modules: [agentStorageSchema],
-      logger,
-    });
+    database = openDaemonDatabase({ path: ":memory:", modules: [agentStorageSchema], logger });
     agentStorage = new TestAgentStorage(path.join(tempDir, "agents"), logger, { database });
     await agentStorage.initialize();
-    store = new ScheduleStore(path.join(tempDir, "schedules"), logger);
-    liveHeartbeats = createLiveHeartbeatsBackend({ scheduleService: store });
+    ({ scheduleService } = createTestScheduleService(tempDir, agentStorage));
+    await scheduleService.start();
+    liveHeartbeats = createLiveHeartbeatsBackend({ scheduleService });
   });
 
   afterEach(async () => {
@@ -192,6 +209,7 @@ describe("Session heartbeat.live sync & scoping", () => {
       await session.cleanup();
     }
     liveHeartbeats.close();
+    await scheduleService.stop();
     database.close();
     removeTempDirSync(tempDir);
   });
@@ -245,10 +263,7 @@ describe("Session heartbeat.live sync & scoping", () => {
       agentMessages: createAgentMessageDeliveryStub(),
       downloadTokenStore: asDownloadTokenStore(),
       pushNotifications: asPushNotifications(),
-      scheduleService: createStub<ScheduleService>({
-        listLiveAgentHeartbeats: () => store.listLiveAgentHeartbeats(),
-        onChange: (listener) => store.onChange(listener),
-      }),
+      scheduleService,
       liveHeartbeats,
       checkoutDiffManager: asCheckoutDiffManager({
         subscribe: async () => ({
@@ -277,34 +292,45 @@ describe("Session heartbeat.live sync & scoping", () => {
     });
     sessions.push(session);
     const send = (msg: SessionInboundMessage) => session.handleMessage(msg);
-    return { session, emitted, send, dirA, dirB, liveAgents };
+    return { session, emitted, send, dirA, dirB };
   }
 
-  test("unscoped session uses cursor catch-up across reconnects", async () => {
-    const hb = await store.create(
-      makeStoredSchedule({ target: { type: "agent", agentId: AGENT_A } }),
-    );
-    const { send, emitted } = createHarness();
+  test("unscoped reconnect resumes via cursor catch-up after the last subscriber disconnects", async () => {
+    await agentStorage.upsert(makeStoredAgent(AGENT_A, WS_A, path.join(tempDir, "ws-a")));
+    const hb = await scheduleService.create({
+      name: "Probe",
+      prompt: "Check",
+      cadence: { type: "every", everyMs: 60_000 },
+      target: { type: "agent", agentId: AGENT_A },
+    });
 
-    await send({ type: "heartbeat.live.sync.request", requestId: "r1", args: {}, subscribe: {} });
-    const first = emitted.find(
+    const firstHarness = createHarness();
+    await firstHarness.send({
+      type: "heartbeat.live.sync.request",
+      requestId: "r1",
+      args: {},
+      subscribe: {},
+    });
+    const first = firstHarness.emitted.find(
       (m): m is HeartbeatResponse =>
         m.type === "heartbeat.live.sync.response" && m.payload.requestId === "r1",
     );
     expect(first?.payload.sync?.mode).toBe("snapshot");
     expect(first?.payload.snapshot?.items.map((i) => i.value.id)).toEqual([hb.id]);
-
     const cursor = { epoch: first!.payload.sync!.epoch, afterSeq: first!.payload.sync!.headSeq };
-    await store.delete(hb.id);
-    await liveHeartbeats.flush({});
 
-    await send({
+    // Disconnect the last subscriber before mutating so the retained partition becomes dirty.
+    await firstHarness.session.cleanup();
+    await scheduleService.delete(hb.id);
+
+    const secondHarness = createHarness();
+    await secondHarness.send({
       type: "heartbeat.live.sync.request",
       requestId: "r2",
       args: {},
       sync: cursor,
     });
-    const second = emitted.find(
+    const second = secondHarness.emitted.find(
       (m): m is HeartbeatResponse =>
         m.type === "heartbeat.live.sync.response" && m.payload.requestId === "r2",
     );
@@ -313,22 +339,24 @@ describe("Session heartbeat.live sync & scoping", () => {
   });
 
   test("resolves stored-only agents via AgentStorage.peekSync, filters scoped snapshots and removals, and recovers on scoped resume after agent deletion", async () => {
-    const dirA = path.join(tempDir, "ws-a");
-    const dirB = path.join(tempDir, "ws-b");
-    // Stored-only agents (absent from live agentManager, simulating daemon restart).
-    await agentStorage.upsert(makeStoredAgent(AGENT_A, WS_A, dirA));
-    await agentStorage.upsert(makeStoredAgent(AGENT_B, WS_B, dirB));
+    await agentStorage.upsert(makeStoredAgent(AGENT_A, WS_A, path.join(tempDir, "ws-a")));
+    await agentStorage.upsert(makeStoredAgent(AGENT_B, WS_B, path.join(tempDir, "ws-b")));
 
-    const hbA = await store.create(
-      makeStoredSchedule({ target: { type: "agent", agentId: AGENT_A } }),
-    );
-    const hbB = await store.create(
-      makeStoredSchedule({ target: { type: "agent", agentId: AGENT_B } }),
-    );
+    const hbA = await scheduleService.create({
+      name: "A",
+      prompt: "Check A",
+      cadence: { type: "every", everyMs: 60_000 },
+      target: { type: "agent", agentId: AGENT_A },
+    });
+    const hbB = await scheduleService.create({
+      name: "B",
+      prompt: "Check B",
+      cadence: { type: "every", everyMs: 60_000 },
+      target: { type: "agent", agentId: AGENT_B },
+    });
 
     const { send, emitted } = createHarness({ scope: { workspaceIds: [WS_A] } });
 
-    // Initial subscribe returns only WS_A's stored-only agent heartbeat.
     await send({ type: "heartbeat.live.sync.request", requestId: "r1", args: {}, subscribe: {} });
     const first = emitted.find(
       (m): m is HeartbeatResponse =>
@@ -341,26 +369,22 @@ describe("Session heartbeat.live sync & scoping", () => {
       afterSeq: first!.payload.sync!.headSeq,
     };
 
-    // Foreign workspace update and deletion emit zero frames to WS_A session.
+    // Foreign workspace pause and deletion emit zero frames to WS_A session.
     const countBeforeForeign = emitted.length;
-    await store.update(hbB.id, (s) => ({
-      ...s,
-      status: "paused",
-      pausedAt: "2026-12-01T00:05:00.000Z",
-    }));
-    await store.delete(hbB.id);
+    await scheduleService.pause(hbB.id);
+    await scheduleService.delete(hbB.id);
     await liveHeartbeats.flush({});
     expect(emitted).toHaveLength(countBeforeForeign);
 
-    // Allowed agent deleted from storage BEFORE its heartbeat is deleted -> live removal still delivered.
+    // Allowed agent deleted from storage BEFORE its heartbeat is deleted -> live removal delivered.
     await agentStorage.remove(AGENT_A);
-    await store.delete(hbA.id);
+    await scheduleService.delete(hbA.id);
     await liveHeartbeats.flush({});
     const updates = emitted.filter((m): m is HeartbeatUpdate => m.type === "heartbeat.live.update");
     expect(updates).toHaveLength(1);
     expect(updates[0]?.payload.event.removals.map((r) => r.id)).toEqual([hbA.id]);
 
-    // Scoped resume passing a stale cursor strips sync and returns a fresh filtered snapshot.
+    // Scoped resume with a stale cursor strips sync and returns a fresh filtered snapshot.
     await send({
       type: "heartbeat.live.sync.request",
       requestId: "r2",
@@ -375,46 +399,62 @@ describe("Session heartbeat.live sync & scoping", () => {
     expect(resumed?.payload.snapshot?.items).toEqual([]);
   });
 
-  test("dynamic applyScope narrowing blocks revoked workspace removals without breaking still-allowed workspace removals", async () => {
-    const dirA = path.join(tempDir, "ws-a");
-    const dirB = path.join(tempDir, "ws-b");
-    await agentStorage.upsert(makeStoredAgent(AGENT_A, WS_A, dirA));
-    await agentStorage.upsert(makeStoredAgent(AGENT_B, WS_B, dirB));
+  test.each([
+    { label: "explicit A+B scope", initialScope: { workspaceIds: [WS_A, WS_B] } as SessionScope },
+    { label: "unrestricted session", initialScope: undefined },
+  ])(
+    "dynamic applyScope narrowing from $label blocks revoked workspace removals while preserving allowed removals after agent deletion",
+    async ({ initialScope }) => {
+      await agentStorage.upsert(makeStoredAgent(AGENT_A, WS_A, path.join(tempDir, "ws-a")));
+      await agentStorage.upsert(makeStoredAgent(AGENT_B, WS_B, path.join(tempDir, "ws-b")));
 
-    const hbA = await store.create(
-      makeStoredSchedule({ target: { type: "agent", agentId: AGENT_A } }),
-    );
-    const hbB = await store.create(
-      makeStoredSchedule({ target: { type: "agent", agentId: AGENT_B } }),
-    );
+      const hbA = await scheduleService.create({
+        name: "A",
+        prompt: "Check A",
+        cadence: { type: "every", everyMs: 60_000 },
+        target: { type: "agent", agentId: AGENT_A },
+      });
+      const hbB = await scheduleService.create({
+        name: "B",
+        prompt: "Check B",
+        cadence: { type: "every", everyMs: 60_000 },
+        target: { type: "agent", agentId: AGENT_B },
+      });
 
-    const { session, send, emitted } = createHarness({ scope: { workspaceIds: [WS_A, WS_B] } });
+      const { session, send, emitted } = createHarness(initialScope ? { scope: initialScope } : {});
 
-    await send({ type: "heartbeat.live.sync.request", requestId: "r1", args: {}, subscribe: {} });
-    const first = emitted.find(
-      (m): m is HeartbeatResponse =>
-        m.type === "heartbeat.live.sync.response" && m.payload.requestId === "r1",
-    );
-    expect(first?.payload.snapshot?.items.map((i) => i.value.id)).toEqual([hbA.id, hbB.id]);
+      await send({ type: "heartbeat.live.sync.request", requestId: "r1", args: {}, subscribe: {} });
+      const first = emitted.find(
+        (m): m is HeartbeatResponse =>
+          m.type === "heartbeat.live.sync.response" && m.payload.requestId === "r1",
+      );
+      expect(first?.payload.snapshot?.items.map((i) => i.value.id).toSorted()).toEqual(
+        [hbA.id, hbB.id].toSorted(),
+      );
 
-    // Dynamically revoke WS_B while subscription stays active.
-    await session.applyScope({ workspaceIds: [WS_A] });
+      // Dynamically revoke WS_B while subscription stays active.
+      await session.applyScope({ workspaceIds: [WS_A] });
 
-    const countAfterNarrow = emitted.length;
-    await store.delete(hbB.id);
-    await liveHeartbeats.flush({});
-    expect(emitted).toHaveLength(countAfterNarrow);
+      const countAfterNarrow = emitted.length;
+      await scheduleService.delete(hbB.id);
+      await liveHeartbeats.flush({});
+      expect(emitted).toHaveLength(countAfterNarrow);
 
-    // WS_A remains allowed even if AGENT_A is removed before hbA is deleted.
-    await agentStorage.remove(AGENT_A);
-    await store.delete(hbA.id);
-    await liveHeartbeats.flush({});
-    const updates = emitted.filter((m): m is HeartbeatUpdate => m.type === "heartbeat.live.update");
-    expect(updates).toHaveLength(1);
-    expect(updates[0]?.payload.event.removals.map((r) => r.id)).toEqual([hbA.id]);
-  });
+      // WS_A remains allowed even if AGENT_A is removed before hbA is deleted.
+      await agentStorage.remove(AGENT_A);
+      await scheduleService.delete(hbA.id);
+      await liveHeartbeats.flush({});
+      const updates = emitted.filter(
+        (m): m is HeartbeatUpdate => m.type === "heartbeat.live.update",
+      );
+      expect(updates).toHaveLength(1);
+      expect(updates[0]?.payload.event.removals.map((r) => r.id)).toEqual([hbA.id]);
+    },
+  );
 
   test("rejects unauthorized sessions and stops live delivery when automation.manage is revoked", async () => {
+    await agentStorage.upsert(makeStoredAgent(AGENT_A, WS_A, path.join(tempDir, "ws-a")));
+
     const { send, emitted } = createHarness({ permissions: ["workspace.read"] });
     await send({ type: "heartbeat.live.sync.request", requestId: "r-denied", args: {} });
     expect(emitted).toContainEqual(
@@ -434,12 +474,16 @@ describe("Session heartbeat.live sync & scoping", () => {
     const countAfterSub = allowed.emitted.length;
     allowed.session.setPermissions(["workspace.read"]);
 
-    await store.create(makeStoredSchedule({ target: { type: "agent", agentId: AGENT_A } }));
+    await scheduleService.create({
+      name: "After revoke",
+      prompt: "Ping",
+      cadence: { type: "every", everyMs: 60_000 },
+      target: { type: "agent", agentId: AGENT_A },
+    });
     await liveHeartbeats.flush({});
     expect(allowed.emitted).toHaveLength(countAfterSub);
 
-    // If automation.manage is revoked mid-flight (during scope refresh), authorize refuses before
-    // reading or opening a subscription, and fail-closed outbound checks emit zero heartbeat data.
+    // Mid-flight revocation during scope refresh refuses before reading or opening a subscription.
     let midFlightSession: Session | undefined;
     const midFlight = createHarness({
       permissions: ["automation.manage"],
@@ -454,100 +498,143 @@ describe("Session heartbeat.live sync & scoping", () => {
       subscribe: {},
     });
     expect(midFlight.emitted).toEqual([]);
-    await store.create(makeStoredSchedule({ target: { type: "agent", agentId: AGENT_A } }));
+    await scheduleService.create({
+      name: "After mid-flight revoke",
+      prompt: "Ping",
+      cadence: { type: "every", everyMs: 60_000 },
+      target: { type: "agent", agentId: AGENT_A },
+    });
     await liveHeartbeats.flush({});
     expect(midFlight.emitted).toEqual([]);
   });
 
-  test("ScheduleSession flushes live heartbeats before emitting mutation responses", async () => {
-    const order: string[] = [];
-    const stored = { ...makeStoredSchedule(), id: "hb-order" };
-    const scheduleSession = new ScheduleSession({
-      host: { emit: (msg) => order.push(`emit:${msg.type}`) },
-      scheduleService: createStub<ScheduleService>({
-        create: async () => {
-          order.push("service:create");
-          return stored;
-        },
-        pause: async () => {
-          order.push("service:pause");
-          return { ...stored, status: "paused" };
-        },
-        resume: async () => {
-          order.push("service:resume");
-          return stored;
-        },
-        update: async () => {
-          order.push("service:update");
-          return stored;
-        },
-        runOnce: async () => {
-          order.push("service:runOnce");
-          return stored;
-        },
-        delete: async () => {
-          order.push("service:delete");
-        },
-      }),
-      logger: createTestLogger(),
-      flushLiveHeartbeats: async () => {
-        order.push("flush");
+  test("emits live heartbeat updates before schedule mutation RPC responses on a subscribed session", async () => {
+    await agentStorage.upsert(makeStoredAgent(AGENT_A, WS_A, path.join(tempDir, "ws-a")));
+    const { send, emitted } = createHarness();
+
+    await send({ type: "heartbeat.live.sync.request", requestId: "sub", args: {}, subscribe: {} });
+
+    const assertUpdateBeforeResponse = async (
+      request: SessionInboundMessage,
+      responseType: SessionOutboundMessage["type"],
+    ): Promise<SessionOutboundMessage> => {
+      const startIndex = emitted.length;
+      await send(request);
+      const batch = emitted.slice(startIndex);
+      const updateIndex = batch.findIndex((m) => m.type === "heartbeat.live.update");
+      const responseIndex = batch.findIndex((m) => m.type === responseType);
+      expect(updateIndex).toBeGreaterThanOrEqual(0);
+      expect(responseIndex).toBeGreaterThan(updateIndex);
+      return batch[responseIndex]!;
+    };
+
+    const created = await assertUpdateBeforeResponse(
+      {
+        type: "schedule/create",
+        requestId: "1",
+        prompt: "Initial",
+        cadence: { type: "every", everyMs: 60_000 },
+        target: { type: "agent", agentId: AGENT_A },
       },
-    });
+      "schedule/create/response",
+    );
+    if (created.type !== "schedule/create/response") throw new Error("expected create response");
+    const scheduleId = created.payload.schedule.id;
 
-    await scheduleSession.handleScheduleCreateRequest({
-      type: "schedule/create",
-      requestId: "1",
-      prompt: "p",
-      cadence: { type: "every", everyMs: 60_000 },
-      target: { type: "agent", agentId: AGENT_A },
-    });
-    await scheduleSession.handleSchedulePauseRequest({
-      type: "schedule/pause",
-      requestId: "2",
-      scheduleId: "hb-order",
-    });
-    await scheduleSession.handleScheduleResumeRequest({
-      type: "schedule/resume",
-      requestId: "3",
-      scheduleId: "hb-order",
-    });
-    await scheduleSession.handleScheduleUpdateRequest({
-      type: "schedule/update",
-      requestId: "4",
-      scheduleId: "hb-order",
-      prompt: "p2",
-    });
-    await scheduleSession.handleScheduleRunOnceRequest({
-      type: "schedule/run-once",
-      requestId: "5",
-      scheduleId: "hb-order",
-    });
-    await scheduleSession.handleScheduleDeleteRequest({
-      type: "schedule/delete",
-      requestId: "6",
-      scheduleId: "hb-order",
-    });
-
-    expect(order).toEqual([
-      "service:create",
-      "flush",
-      "emit:schedule/create/response",
-      "service:pause",
-      "flush",
-      "emit:schedule/pause/response",
-      "service:resume",
-      "flush",
-      "emit:schedule/resume/response",
-      "service:update",
-      "flush",
-      "emit:schedule/update/response",
-      "service:runOnce",
-      "flush",
-      "emit:schedule/run-once/response",
-      "service:delete",
-      "flush",
-      "emit:schedule/delete/response",
-    ]);
+    await assertUpdateBeforeResponse(
+      { type: "schedule/pause", requestId: "2", scheduleId },
+      "schedule/pause/response",
+    );
+    await assertUpdateBeforeResponse(
+      { type: "schedule/resume", requestId: "3", scheduleId },
+      "schedule/resume/response",
+    );
+    await assertUpdateBeforeResponse(
+      { type: "schedule/update", requestId: "4", scheduleId, prompt: "Updated" },
+      "schedule/update/response",
+    );
+    await assertUpdateBeforeResponse(
+      { type: "schedule/run-once", requestId: "5", scheduleId },
+      "schedule/run-once/response",
+    );
+    await assertUpdateBeforeResponse(
+      { type: "schedule/delete", requestId: "6", scheduleId },
+      "schedule/delete/response",
+    );
   });
+});
+
+describe("LiveHeartbeatCollection client-to-daemon integration", () => {
+  test("advertises liveHeartbeats and streams create, pause, and delete through a real daemon", async () => {
+    const daemon = await createTestPaseoDaemon({ pluginsEnabled: false });
+    const client = new DaemonClient({
+      url: `ws://127.0.0.1:${daemon.port}/ws`,
+      appVersion: "0.23.0",
+    });
+    let releaseSync: (() => void) | undefined;
+
+    try {
+      await client.connect();
+      expect(client.getLastServerInfoMessage()?.features?.liveHeartbeats).toBe(true);
+
+      const agent = await client.createAgent({ provider: "claude", cwd: daemon.workDir });
+
+      const store = client.sync(LiveHeartbeatCollection, {});
+      let latest = store.getSnapshot();
+      const waitForState = (
+        predicate: (state: CollectionState<ScheduleSummary, null>) => boolean,
+      ): Promise<CollectionState<ScheduleSummary, null>> =>
+        new Promise((resolve, reject) => {
+          const current = store.getSnapshot();
+          if (current.status === "ready" && current.data && predicate(current.data)) {
+            resolve(current.data);
+            return;
+          }
+          const timer = setTimeout(() => {
+            reject(
+              new Error(
+                `Timed out waiting for live heartbeat state; got ${JSON.stringify(latest)}`,
+              ),
+            );
+          }, 5_000);
+          const unsub = store.subscribe(() => {
+            latest = store.getSnapshot();
+            if (latest.status === "ready" && latest.data && predicate(latest.data)) {
+              clearTimeout(timer);
+              unsub();
+              resolve(latest.data);
+            }
+          });
+        });
+
+      releaseSync = store.subscribe(() => {
+        latest = store.getSnapshot();
+      });
+
+      const initial = await waitForState(() => true);
+      expect(initial.items).toEqual([]);
+
+      const created = await client.scheduleCreate({
+        prompt: "Check repo",
+        cadence: { type: "every", everyMs: 60_000 },
+        target: { type: "agent", agentId: agent.id },
+      });
+      const afterCreate = await waitForState((state) => state.byId.has(created.schedule.id));
+      expect(afterCreate.byId.get(created.schedule.id)?.status).toBe("active");
+
+      await client.schedulePause({ id: created.schedule.id });
+      const afterPause = await waitForState(
+        (state) => state.byId.get(created.schedule.id)?.status === "paused",
+      );
+      expect(afterPause.byId.get(created.schedule.id)?.status).toBe("paused");
+
+      await client.scheduleDelete({ id: created.schedule.id });
+      const afterDelete = await waitForState((state) => !state.byId.has(created.schedule.id));
+      expect(afterDelete.items).toEqual([]);
+    } finally {
+      releaseSync?.();
+      await client.close().catch(() => undefined);
+      await daemon.close();
+    }
+  }, 30_000);
 });

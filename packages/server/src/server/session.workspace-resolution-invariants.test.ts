@@ -1,7 +1,7 @@
 import { createWorkspaceRuntimeStore } from "./workspace-runtime-store/index.js";
 import { createAgentMessageDeliveryStub } from "./test-utils/session-stubs.js";
 import {
-  asScheduleService,
+  asLiveHeartbeats,
   createMessageReceiptsStub,
   createTestCreationService,
   createTestProjectConfigResources,
@@ -188,7 +188,8 @@ function createHarness(input: {
       },
     }),
     filesystem: { isDirectory: async () => true, ensureDirectory: async () => {} },
-    scheduleService: asScheduleService({ list: async () => [] }),
+    scheduleService: createStub<SessionOptions["scheduleService"]>({}),
+    liveHeartbeats: asLiveHeartbeats(),
     checkoutDiffManager: createStub<SessionOptions["checkoutDiffManager"]>({
       subscribe: async () => ({
         initial: { cwd: "/tmp", files: [], error: null },
