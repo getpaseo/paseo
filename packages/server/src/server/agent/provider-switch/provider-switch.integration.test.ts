@@ -811,10 +811,17 @@ describe("AgentManager provider switching", () => {
     expect(done.status).toBe("idle");
   });
 
-  it("preserves all 80 pre-switch rows without wholeTurns extension on retry and normal handoffs", async () => {
+  it("preserves all 80 pre-switch rows without wholeTurns or full prompt scans on retry and normal handoffs", async () => {
     const { cwd, manager, timeline, codex } = createHarness();
     const created = await manager.createAgent({ provider: "claude", cwd }, randomUUID(), {});
     const scope = { agentId: created.id };
+    const expectedEntries = Array.from(
+      { length: 80 },
+      (_, index) => `[User] pre-switch-${index + 21}`,
+    );
+
+    const extractPreSwitchEntries = (text: string): string[] =>
+      text.split("\n").filter((line) => line.startsWith("[User] pre-switch-"));
 
     // Build a single long turn (>80 rows) before switching so wholeTurns would pull extra rows.
     const preSwitchEntries = Array.from({ length: 100 }, (_, index) => ({
@@ -828,12 +835,31 @@ describe("AgentManager provider switching", () => {
     }));
     await timeline.append(scope, preSwitchEntries);
 
-    const fetchCalls: Array<Parameters<typeof timeline.fetch>[1]> = [];
+    const fetchResults: number[] = [];
+    const fetchWholeTurns: Array<boolean | undefined> = [];
     const originalFetch = timeline.fetch.bind(timeline);
     timeline.fetch = (async (fetchScope, options) => {
-      fetchCalls.push(options);
-      return await originalFetch(fetchScope, options);
+      fetchWholeTurns.push(options?.wholeTurns);
+      const result = await originalFetch(fetchScope, options);
+      fetchResults.push(result.rows.length);
+      return result;
     }) as typeof timeline.fetch;
+
+    let readPromptsCalls = 0;
+    const originalReadPrompts = timeline.readPrompts.bind(timeline);
+    timeline.readPrompts = (async (promptScope) => {
+      readPromptsCalls += 1;
+      return await originalReadPrompts(promptScope);
+    }) as typeof timeline.readPrompts;
+
+    let walkedRows = 0;
+    const originalWalkBack = timeline.walkBack.bind(timeline);
+    timeline.walkBack = async function* (walkScope, options) {
+      for await (const row of originalWalkBack(walkScope, options)) {
+        walkedRows += 1;
+        yield row;
+      }
+    };
 
     // First switch commits the provider_switch marker while leaving the new segment empty.
     const firstSwitch = await manager.switchAgentProvider(created.id, {
@@ -841,50 +867,40 @@ describe("AgentManager provider switching", () => {
       prompt: "Attempt 1",
       messageId: "msg-sw1",
     });
-    const firstHandoffText = renderProviderPromptText(firstSwitch.handoffPrompt);
-    expect(firstHandoffText).toContain("pre-switch-21");
-    expect(firstHandoffText).toContain("pre-switch-100");
-    expect(firstHandoffText).not.toContain("pre-switch-20\n");
-
-    const normalTailCall = fetchCalls.find((options) => options?.direction === "tail");
-    expect(normalTailCall).toEqual({ direction: "tail", limit: 80 });
-    expect(normalTailCall?.wholeTurns).toBeUndefined();
+    expect(extractPreSwitchEntries(renderProviderPromptText(firstSwitch.handoffPrompt))).toEqual(
+      expectedEntries,
+    );
+    expect(Math.max(...fetchResults)).toBe(80);
+    expect(fetchWholeTurns.every((flag) => flag === undefined)).toBe(true);
 
     // Retry switch on the empty committed segment (tryResumeCommittedEmptySegmentSwitch).
-    fetchCalls.length = 0;
-    const head = await timeline.describe(scope);
-    expect(head?.activeSegmentStartSeq).toBeGreaterThan(0);
-
+    fetchResults.length = 0;
+    fetchWholeTurns.length = 0;
+    readPromptsCalls = 0;
+    walkedRows = 0;
     const retrySwitch = await manager.switchAgentProvider(created.id, {
       toProvider: "codex",
       prompt: "Attempt 2",
       messageId: "msg-sw2",
     });
-    const retryHandoffText = renderProviderPromptText(retrySwitch.handoffPrompt);
-    // All 80 rows immediately before the marker must be present (marker must not displace pre-switch-21).
-    expect(retryHandoffText).toContain("pre-switch-21");
-    expect(retryHandoffText).toContain("pre-switch-100");
-    // Row before the 80-row window must not be pulled in by wholeTurns.
-    expect(retryHandoffText).not.toContain("pre-switch-20\n");
+    expect(extractPreSwitchEntries(renderProviderPromptText(retrySwitch.handoffPrompt))).toEqual(
+      expectedEntries,
+    );
+    expect(readPromptsCalls).toBe(0);
+    expect(walkedRows).toBe(1);
+    expect(fetchResults.reduce((sum, count) => sum + count, 0)).toBeLessThanOrEqual(81);
+    expect(fetchWholeTurns.every((flag) => flag === undefined)).toBe(true);
 
-    expect(fetchCalls.some((options) => options?.direction === "tail")).toBe(false);
-    expect(fetchCalls).toContainEqual({
-      direction: "before",
-      cursor: { epoch: head!.epoch, seq: head!.activeSegmentStartSeq },
-      limit: 80,
-    });
-    expect(fetchCalls.every((options) => options?.wholeTurns === undefined)).toBe(true);
-
-    // Also verify maybeAttachEmptySegmentHandoff omits wholeTurns on the first prompt without attachment.
-    fetchCalls.length = 0;
+    // Also verify maybeAttachEmptySegmentHandoff preserves all 80 ordered entries without wholeTurns.
+    fetchResults.length = 0;
+    fetchWholeTurns.length = 0;
     await runAndWaitIdle(manager, created.id, "Prompt without handoff attachment", "msg-sw3");
     const delivered = renderProviderPromptText(
       codex.createdSessions[0]!.receivedPrompts[0]!.prompt,
     );
-    expect(delivered).toContain("pre-switch-21");
-    expect(delivered).toContain("pre-switch-100");
-    expect(delivered).not.toContain("pre-switch-20\n");
-    expect(fetchCalls.every((options) => options?.wholeTurns === undefined)).toBe(true);
+    expect(extractPreSwitchEntries(delivered)).toEqual(expectedEntries);
+    expect(fetchResults.reduce((sum, count) => sum + count, 0)).toBeLessThanOrEqual(81);
+    expect(fetchWholeTurns.every((flag) => flag === undefined)).toBe(true);
   });
 });
 

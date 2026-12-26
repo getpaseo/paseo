@@ -3766,10 +3766,17 @@ export class AgentManager {
     if (!activeHead || activeHead.activeSegmentStartSeq <= 0) {
       return null;
     }
-    const { rows: promptRows } = await this.timeline.readPrompts(scope);
-    const hasPromptInSegment = promptRows.some(
-      (row) => row.seqStart > activeHead.activeSegmentStartSeq,
-    );
+    let hasPromptInSegment = false;
+    for await (const row of this.timeline.walkBack(scope, {
+      batchSize: HANDOFF_TAIL_LIMIT,
+      expected: activeHead,
+    })) {
+      if (row.seqStart <= activeHead.activeSegmentStartSeq) break;
+      if (row.item.type === "user_message") {
+        hasPromptInSegment = true;
+        break;
+      }
+    }
     if (hasPromptInSegment) {
       return null;
     }

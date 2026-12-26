@@ -107,13 +107,18 @@ export interface AgentWaitWithTimeoutResult extends WaitForAgentResult {
   timedOut: boolean;
 }
 
+export type AgentWaitManager = Pick<
+  AgentManager,
+  "waitForAgentEvent" | "getAgent" | "fetchTimeline"
+>;
+
 /**
  * Wraps agentManager.waitForAgentEvent with a self-imposed timeout.
  * Returns a friendly message when timeout occurs, rather than letting
  * the SDK tool timeout trigger a generic "tool failed" error.
  */
 export async function waitForAgentWithTimeout(
-  agentManager: AgentManager,
+  agentManager: AgentWaitManager,
   agentId: string,
   options?: {
     signal?: AbortSignal;

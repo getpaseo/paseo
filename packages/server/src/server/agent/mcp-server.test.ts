@@ -9397,7 +9397,7 @@ describe("agent snapshot MCP serialization", () => {
   function stubActivityTimeline(
     spies: ReturnType<typeof buildAgentManagerSpies>,
     items: readonly Record<string, unknown>[],
-  ): { batchSizes: Array<number | undefined> } {
+  ): { batchSizes: Array<number | undefined>; getYieldedCount: () => number } {
     const rows = items.map((item, index) => ({
       seq: index + 1,
       seqStart: index + 1,
@@ -9406,6 +9406,7 @@ describe("agent snapshot MCP serialization", () => {
       item,
     }));
     const batchSizes: Array<number | undefined> = [];
+    let yielded = 0;
     spies.describeTimeline.mockResolvedValue({
       epoch: "epoch-test",
       seq: rows.length,
@@ -9421,10 +9422,11 @@ describe("agent snapshot MCP serialization", () => {
     ) {
       batchSizes.push(options?.batchSize);
       for (let index = rows.length - 1; index >= 0; index -= 1) {
+        yielded += 1;
         yield rows[index]!;
       }
     });
-    return { batchSizes };
+    return { batchSizes, getYieldedCount: () => yielded };
   }
 
   it("loads archived agents before reading get_agent_activity", async () => {
@@ -9547,17 +9549,32 @@ describe("agent snapshot MCP serialization", () => {
     expect(content).not.toContain("first answer");
   });
 
-  it("get_agent_activity defaults to the newest 200 entries with Showing 200 of N without calling getTimeline", async () => {
+  it.each([
+    {
+      name: "get_agent_activity defaults to the newest 200 entries with Showing 200 of N without calling getTimeline",
+      agentId: "activity-default-200",
+      total: 250,
+      limit: undefined,
+      expectedCount: 200,
+    },
+    {
+      name: "get_agent_activity honors explicit limit > 200 via bounded backward batches without calling getTimeline",
+      agentId: "activity-explicit-250",
+      total: 350,
+      limit: 250,
+      expectedCount: 250,
+    },
+  ])("$name", async ({ agentId, total, limit, expectedCount }) => {
     const { agentManager, agentStorage, spies } = createTestDeps();
-    const snapshot = createManagedAgent({ id: "activity-default-200", currentModeId: "default" });
+    const snapshot = createManagedAgent({ id: agentId, currentModeId: "default" });
     spies.agentManager.getAgent.mockReturnValue(snapshot);
     spies.agentManager.getTimeline.mockImplementation(() => {
       throw new Error("must not call getTimeline");
     });
 
-    const { batchSizes } = stubActivityTimeline(
+    const { batchSizes, getYieldedCount } = stubActivityTimeline(
       spies.agentManager,
-      Array.from({ length: 250 }, (_, index) => ({
+      Array.from({ length: total }, (_, index) => ({
         type: "user_message" as const,
         text: `entry-${index + 1}`,
       })),
@@ -9570,55 +9587,27 @@ describe("agent snapshot MCP serialization", () => {
       providerSnapshotManager: createClaudeOnlyManager(),
     });
     const tool = registeredTool(server, "get_agent_activity");
-    const response = await tool.handler({ agentId: "activity-default-200" });
+    const response = await tool.handler(limit === undefined ? { agentId } : { agentId, limit });
 
     expect(spies.agentManager.getTimeline).not.toHaveBeenCalled();
-    expect(spies.agentManager.describeTimeline).toHaveBeenCalledWith("activity-default-200");
+    expect(spies.agentManager.describeTimeline).toHaveBeenCalledWith(agentId);
     expect(spies.agentManager.walkTimelineBack).toHaveBeenCalledTimes(1);
     expect(batchSizes[0]).toBeLessThanOrEqual(200);
-    expect(response.structuredContent.updateCount).toBe(250);
+    expect(getYieldedCount()).toBe(expectedCount);
+    expect(response.structuredContent.updateCount).toBe(total);
+
+    const firstIncluded = total - expectedCount + 1;
     const content = String(response.structuredContent.content);
-    expect(content).toContain("Showing 200 of 250 activities (limited to 200)");
-    expect(content).toContain("[User] entry-51");
-    expect(content).toContain("[User] entry-250");
-    expect(content).not.toContain("[User] entry-50\n");
-  });
-
-  it("get_agent_activity honors explicit limit > 200 via bounded backward batches without calling getTimeline", async () => {
-    const { agentManager, agentStorage, spies } = createTestDeps();
-    const snapshot = createManagedAgent({ id: "activity-explicit-250", currentModeId: "default" });
-    spies.agentManager.getAgent.mockReturnValue(snapshot);
-    spies.agentManager.getTimeline.mockImplementation(() => {
-      throw new Error("must not call getTimeline");
-    });
-
-    const { batchSizes } = stubActivityTimeline(
-      spies.agentManager,
-      Array.from({ length: 350 }, (_, index) => ({
-        type: "user_message" as const,
-        text: `item-${index + 1}`,
-      })),
+    const lines = content.split("\n");
+    expect(lines[0]).toBe(
+      `Showing ${expectedCount} of ${total} activities (limited to ${expectedCount})`,
     );
-
-    const server = await createAgentMcpServer({
-      agentManager,
-      agentStorage,
-      logger: createTestLogger(),
-      providerSnapshotManager: createClaudeOnlyManager(),
-    });
-    const tool = registeredTool(server, "get_agent_activity");
-    const response = await tool.handler({ agentId: "activity-explicit-250", limit: 250 });
-
-    expect(spies.agentManager.getTimeline).not.toHaveBeenCalled();
-    expect(spies.agentManager.describeTimeline).toHaveBeenCalledWith("activity-explicit-250");
-    expect(spies.agentManager.walkTimelineBack).toHaveBeenCalledTimes(1);
-    expect(batchSizes[0]).toBeLessThanOrEqual(200);
-    expect(response.structuredContent.updateCount).toBe(350);
-    const content = String(response.structuredContent.content);
-    expect(content).toContain("Showing 250 of 350 activities (limited to 250)");
-    expect(content).toContain("[User] item-101");
-    expect(content).toContain("[User] item-350");
-    expect(content).not.toContain("[User] item-100\n");
+    expect(lines.slice(2)).toEqual(
+      Array.from(
+        { length: expectedCount },
+        (_, offset) => `[User] entry-${firstIncluded + offset}`,
+      ),
+    );
   });
 });
 

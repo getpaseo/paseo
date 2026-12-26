@@ -278,9 +278,8 @@ export function summarizeAgentActivity(timeline: AgentTimelineItem[], limit?: nu
 }
 
 export async function summarizeRecentAgentActivity(input: {
-  totalProjected: number;
+  head: Pick<TimelineHead, "size" | "epoch" | "retirementCount">;
   walkBack: (options?: TimelineWalkBackOptions) => AsyncIterable<ProjectedTimelineRow>;
-  head?: Pick<TimelineHead, "epoch" | "retirementCount">;
   limit?: number;
 }): Promise<{ updateCount: number; content: string }> {
   const effectiveLimit =
@@ -290,14 +289,14 @@ export async function summarizeRecentAgentActivity(input: {
   const collected: ProjectedTimelineRow[] = [];
   const walkOptions: TimelineWalkBackOptions = {
     batchSize: Math.min(effectiveLimit, AGENT_ACTIVITY_WALK_BATCH_SIZE),
-    ...(input.head ? { expected: input.head } : {}),
+    expected: { epoch: input.head.epoch, retirementCount: input.head.retirementCount },
   };
   for await (const row of input.walkBack(walkOptions)) {
     collected.push(row);
     if (collected.length >= effectiveLimit) break;
   }
   collected.reverse();
-  const totalProjected = Math.max(input.totalProjected, collected.length);
+  const totalProjected = Math.max(input.head.size, collected.length);
   const countHeader = formatActivityCountHeader(collected.length, totalProjected, effectiveLimit);
   const body = formatActivityEntries(
     curateProjectedActivityEntries(collected.map((row) => row.item)),

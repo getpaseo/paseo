@@ -1,8 +1,12 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { AgentManager } from "./agent-manager.js";
 import type { AgentTimelineFetchResult } from "./agent-timeline-store-types.js";
+import type { ManagedAgent } from "./agent-manager.js";
 import type { ProjectedTimelineRow } from "./timeline-projection.js";
-import { AGENT_WAIT_TIMEOUT_MS, waitForAgentWithTimeout } from "./mcp-shared.js";
+import {
+  AGENT_WAIT_TIMEOUT_MS,
+  waitForAgentWithTimeout,
+  type AgentWaitManager,
+} from "./mcp-shared.js";
 
 function projectedRows(texts: string[]): ProjectedTimelineRow[] {
   return texts.map((text, index) => ({
@@ -42,18 +46,17 @@ describe("waitForAgentWithTimeout", () => {
     vi.useRealTimers();
   });
 
-  it("reads only the newest 5 rows on timeout without calling getTimeline", async () => {
+  it("reads only the newest 5 rows on timeout via bounded fetchTimeline", async () => {
     vi.useFakeTimers();
-    const getTimeline = vi.fn().mockRejectedValue(new Error("must not call getTimeline"));
-    const fetchTimeline = vi
-      .fn()
+    const fetchTimeline: AgentWaitManager["fetchTimeline"] = vi
+      .fn<AgentWaitManager["fetchTimeline"]>()
       .mockResolvedValue(
         tailFetchResult(
           projectedRows(["row-0-span-extra", "row-1", "row-2", "row-3", "row-4", "row-5"]),
         ),
       );
-    const waitForAgentEvent = vi.fn(
-      (_agentId: string, options?: { signal?: AbortSignal }) =>
+    const waitForAgentEvent: AgentWaitManager["waitForAgentEvent"] = vi.fn(
+      (_agentId, options) =>
         new Promise<never>((_resolve, reject) => {
           const onAbort = () => reject(options?.signal?.reason);
           options?.signal?.addEventListener("abort", onAbort, { once: true });
@@ -61,10 +64,9 @@ describe("waitForAgentWithTimeout", () => {
     );
     const agentManager = {
       waitForAgentEvent,
-      getAgent: vi.fn().mockReturnValue({ lifecycle: "running" }),
-      getTimeline,
+      getAgent: () => ({ lifecycle: "running" }) as ManagedAgent,
       fetchTimeline,
-    } as unknown as AgentManager;
+    } satisfies AgentWaitManager;
 
     const pending = waitForAgentWithTimeout(agentManager, "agent-1");
     await vi.advanceTimersByTimeAsync(AGENT_WAIT_TIMEOUT_MS);
@@ -72,7 +74,6 @@ describe("waitForAgentWithTimeout", () => {
 
     expect(result.timedOut).toBe(true);
     expect(result.status).toBe("running");
-    expect(getTimeline).not.toHaveBeenCalled();
     expect(fetchTimeline).toHaveBeenCalledWith("agent-1", {
       direction: "tail",
       limit: 5,
