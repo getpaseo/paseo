@@ -109,6 +109,25 @@ describe("worker-paths", () => {
     ]);
   });
 
+  it("returns to modelsDir when loading from a model directory fails", () => {
+    const chdirs: string[] = [];
+    const scope = new WorkerModelsDirScope({
+      mkdirSync() {},
+      chdir(target) {
+        chdirs.push(target);
+      },
+    });
+    const modelsDir = path.resolve("/tmp", "models");
+    const modelDir = path.join(modelsDir, "parakeet");
+
+    const failToLoad = () => {
+      throw new Error("load failed");
+    };
+
+    expect(() => scope.loadFromModelDir(modelsDir, modelDir, failToLoad)).toThrow("load failed");
+    expect(chdirs).toEqual([modelsDir, modelDir, modelsDir]);
+  });
+
   it("keeps relative modelsDir anchored to initial baseCwd across repeated calls", () => {
     const baseCwd = path.resolve("/tmp", "app-root");
     const expectedModelsDir = path.join(baseCwd, "models", "한글");
