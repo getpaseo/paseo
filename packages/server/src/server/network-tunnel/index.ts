@@ -2,17 +2,27 @@ import type pino from "pino";
 import { WS_CLOSE_DAEMON_AUTH_FAILED } from "@getpaseo/protocol/websocket-close-codes";
 import type { DaemonPermission } from "../authorization/index.js";
 import {
+  bindAdmissionToCredential,
   NetworkTunnelTicketStore,
+  promoteAdmissionToPassword,
   type IssuedTunnelTicket,
   type NetworkTunnelTicketStoreOptions,
   type TunnelAdmission,
+  type TunnelAdmissionTransition,
+  type TunnelAuthStanding,
   type TunnelHolder,
   type TunnelTicketIdentity,
 } from "./internal/ticket-store.js";
 import type { HostResolver } from "./internal/destination-policy.js";
 import { TunnelSession, type TunnelSocketLike } from "./internal/tunnel-session.js";
 
-export type { IssuedTunnelTicket, TunnelAdmission, TunnelSocketLike, TunnelTicketIdentity };
+export type {
+  IssuedTunnelTicket,
+  TunnelAdmission,
+  TunnelAuthStanding,
+  TunnelSocketLike,
+  TunnelTicketIdentity,
+};
 
 export interface NetworkTunnelServiceOptions {
   ticketStore?: NetworkTunnelTicketStoreOptions;
@@ -105,29 +115,22 @@ export class NetworkTunnelService {
   }
 
   /**
-   * A session that enrolled its device under an open policy now holds that credential, so the
-   * tickets and tunnels it opened before are revoked along with the credential.
+   * A session that enrolled its device under an open policy or from password-only standing now
+   * holds that credential, so the tickets and tunnels it opened before are revoked with it.
    */
   bindSessionToCredential(sessionId: string, credentialId: string): void {
-    this.tickets.bindSessionToCredential(sessionId, credentialId);
-    for (const session of this.activeSessions) {
-      if (session.sessionId === sessionId) {
-        session.bindToCredential(credentialId);
-      }
-    }
+    this.updateSessionAdmission(sessionId, (admission) =>
+      bindAdmissionToCredential(admission, credentialId),
+    );
   }
 
   /**
    * A session that set the first host password under an open policy now stands on that password,
-   * so policy changes that revoke unprotected tunnels leave its tickets and tunnels alone.
+   * so policy changes that revoke unprotected tunnels leave its tickets and tunnels alone while
+   * later password changes still revoke them.
    */
   markSessionProtectedByPassword(sessionId: string): void {
-    this.tickets.markSessionProtectedByPassword(sessionId);
-    for (const session of this.activeSessions) {
-      if (session.sessionId === sessionId) {
-        session.markProtectedByPassword();
-      }
-    }
+    this.updateSessionAdmission(sessionId, promoteAdmissionToPassword);
   }
 
   /** Revokes the tickets and tunnels admitted with this device credential, whatever became of the issuing session. */
@@ -142,10 +145,32 @@ export class NetworkTunnelService {
   revokeUnprotected(options: { relayOnly: boolean; exceptSessionId?: string }): void {
     this.revokeWhere(
       (holder) =>
-        holder.admission?.unprotected === true &&
+        holder.admission?.standing === "unprotected" &&
         (!options.relayOnly || holder.admission.viaRelay) &&
         (options.exceptSessionId === undefined || holder.sessionId !== options.exceptSessionId),
     );
+  }
+
+  /**
+   * Revokes tickets and tunnels that rested on an open policy or on the host password alone,
+   * including ones whose issuing control session has since expired.
+   */
+  revokePasswordAndUnprotected(options: { exceptSessionId?: string } = {}): void {
+    this.revokeWhere(
+      (holder) =>
+        (holder.admission?.standing === "unprotected" ||
+          holder.admission?.standing === "password") &&
+        (options.exceptSessionId === undefined || holder.sessionId !== options.exceptSessionId),
+    );
+  }
+
+  private updateSessionAdmission(sessionId: string, transition: TunnelAdmissionTransition): void {
+    this.tickets.updateSessionAdmission(sessionId, transition);
+    for (const session of this.activeSessions) {
+      if (session.sessionId === sessionId) {
+        session.updateAdmission(transition);
+      }
+    }
   }
 
   private revokeWhere(matches: (holder: TunnelHolder) => boolean): void {

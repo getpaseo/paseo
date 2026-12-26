@@ -15,6 +15,7 @@ import {
   PASSWORD_HASH,
   signedIn,
   type RunningHost,
+  type SeededHost,
 } from "./test-utils/admission-host.js";
 import type { DaemonClient } from "./test-utils/daemon-client.js";
 
@@ -44,10 +45,32 @@ async function savedSignInsOf(operator: DaemonClient, key: DeviceKey): Promise<s
     .map((credential) => credential.id);
 }
 
+/** Identifies an Owner connection's own session ID via the host's connected-clients API. */
+async function sessionIdOf(connection: Connection): Promise<string> {
+  const response = await connection.request({
+    type: "daemon.clients.list.request",
+    includeInternal: true,
+  });
+  const sessions = response.payload?.sessions as
+    | Array<{ sessionId: string; isCurrentSession: boolean }>
+    | undefined;
+  const self = sessions?.find((session) => session.isCurrentSession);
+  if (!self) {
+    throw new Error(`Expected current session in daemon.clients.list.response`);
+  }
+  return self.sessionId;
+}
+
 /** How the host reports a connected session to an Owner opening the Devices or access sheets. */
-async function reportedStandingOf(operator: DaemonClient, connection: Connection) {
+async function reportedStandingOf(
+  operator: DaemonClient,
+  target: { sessionId: string } | { credentialId: string },
+) {
   const { sessions } = await operator.listConnectedClients({ includeInternal: true });
-  const match = sessions.find((session) => session.deviceKey?.endsWith(`:${connection.clientId}`));
+  const match =
+    "sessionId" in target
+      ? sessions.find((session) => session.sessionId === target.sessionId)
+      : sessions.find((session) => session.credentialId === target.credentialId);
   if (!match) return null;
   return { authMethod: match.authMethod, credentialId: match.credentialId ?? null };
 }
@@ -278,19 +301,33 @@ describe("password changes", () => {
         disconnectedSessionCount: 1,
         enrolledCredentialId: null,
       });
-      expect(await reportedStandingOf(operator, sessions.setter)).toEqual({
+      expect(
+        await reportedStandingOf(operator, { sessionId: await sessionIdOf(sessions.setter) }),
+      ).toEqual({
         authMethod: "password",
         credentialId: null,
       });
-      expect(await reportedStandingOf(operator, sessions["Owner device"])).toEqual({
+      expect(
+        await reportedStandingOf(operator, {
+          sessionId: await sessionIdOf(sessions["Owner device"]),
+        }),
+      ).toEqual({
         authMethod: "device_key",
         credentialId: signedIn(sessions["Owner device"]).credentialId,
       });
-      expect(await reportedStandingOf(operator, sessions["Teammate device"])).toEqual({
+      expect(
+        await reportedStandingOf(operator, {
+          credentialId: signedIn(sessions["Teammate device"]).credentialId,
+        }),
+      ).toEqual({
         authMethod: "device_key",
         credentialId: signedIn(sessions["Teammate device"]).credentialId,
       });
-      expect(await reportedStandingOf(operator, sessions["local socket"])).toEqual({
+      expect(
+        await reportedStandingOf(operator, {
+          sessionId: await sessionIdOf(sessions["local socket"]),
+        }),
+      ).toEqual({
         authMethod: "local_credential",
         credentialId: null,
       });
@@ -385,7 +422,7 @@ describe("password changes", () => {
         passwordConfigured: true,
         enrolledCredentialId: null,
       });
-      expect(await reportedStandingOf(operator, older)).toEqual({
+      expect(await reportedStandingOf(operator, { sessionId: await sessionIdOf(older) })).toEqual({
         authMethod: "unprotected",
         credentialId: null,
       });
@@ -397,34 +434,43 @@ describe("password changes", () => {
     },
   );
 
-  test("setting the first password from a saved sign-in or the local route keeps its own standing", async () => {
-    const savedHost = await hosts.start("off", "none");
-    const savedOperator = await savedHost.operator();
-    const owner = await savedHost.connect("direct", {
-      key: savedHost.seed.devices.owner,
-      keepsHostPassword: true,
-    });
-    await owner.request({ type: "daemon.auth.password.set.request", password: PASSWORD });
-    expect(await reportedStandingOf(savedOperator, owner)).toEqual({
-      authMethod: "device_key",
-      credentialId: signedIn(owner).credentialId,
-    });
-    await savedOperator.setAccessPolicy({ mode: "protected" });
-    await savedOperator.setDaemonPassword({ password: NEW_PASSWORD });
-    expect(await owner.status()).toBe(OPEN);
+  test.each([
+    {
+      label: "saved sign-in",
+      connect: (host: SeededHost) =>
+        host.connect("direct", { key: host.seed.devices.owner, keepsHostPassword: true }),
+      expectedStanding: (connection: Connection) => ({
+        authMethod: "device_key",
+        credentialId: signedIn(connection).credentialId,
+      }),
+    },
+    {
+      label: "local route",
+      connect: (host: SeededHost) => host.connect("socket", { keepsHostPassword: true }),
+      expectedStanding: () => ({
+        authMethod: "local_credential",
+        credentialId: null,
+      }),
+    },
+  ])(
+    "setting the first password from a $label keeps its own standing",
+    async ({ connect, expectedStanding }) => {
+      const host = await hosts.start("off", "none");
+      const operator = await host.operator();
+      const caller = await connect(host);
 
-    const localHost = await hosts.start("off", "none");
-    const localOperator = await localHost.operator();
-    const local = await localHost.connect("socket", { keepsHostPassword: true });
-    await local.request({ type: "daemon.auth.password.set.request", password: PASSWORD });
-    expect(await reportedStandingOf(localOperator, local)).toEqual({
-      authMethod: "local_credential",
-      credentialId: null,
-    });
-    await localOperator.setAccessPolicy({ mode: "protected" });
-    await localOperator.setDaemonPassword({ password: NEW_PASSWORD });
-    expect(await local.status()).toBe(OPEN);
-  });
+      await caller.request({ type: "daemon.auth.password.set.request", password: PASSWORD });
+
+      expect(await reportedStandingOf(operator, { sessionId: await sessionIdOf(caller) })).toEqual(
+        expectedStanding(caller),
+      );
+
+      await operator.setAccessPolicy({ mode: "protected" });
+      await operator.setDaemonPassword({ password: NEW_PASSWORD });
+
+      expect(await caller.status()).toBe(OPEN);
+    },
+  );
 
   test("adding or changing one by config reload disconnects like the RPC does", async () => {
     const host = await hosts.start("off", "none");

@@ -105,7 +105,11 @@ import {
   type WSTunnelHelloMessage,
   wrapSessionMessage,
 } from "./messages.js";
-import { NetworkTunnelService, type TunnelAdmission } from "./network-tunnel/index.js";
+import {
+  NetworkTunnelService,
+  type TunnelAdmission,
+  type TunnelAuthStanding,
+} from "./network-tunnel/index.js";
 import {
   asUint8Array,
   decodeBinaryFrame,
@@ -613,6 +617,11 @@ function loginSurvivesPasswordChange(login: {
 
 function restsOnMoreThanPassword(connection: SessionConnection): boolean {
   return connection.authMethod === "plugin" || loginSurvivesPasswordChange(connection);
+}
+
+function tunnelAuthStandingOf(connection: SessionConnection): TunnelAuthStanding {
+  if (restsOnMoreThanPassword(connection)) return "protected";
+  return connection.authMethod === "unprotected" ? "unprotected" : "password";
 }
 
 type PasswordChangeCloseReason =
@@ -2377,7 +2386,7 @@ export class VoiceAssistantWebSocketServer {
         connection
           ? {
               credentialId: connection.credentialId ?? null,
-              unprotected: connection.authMethod === "unprotected",
+              standing: tunnelAuthStandingOf(connection),
               viaRelay: this.connectionUsesRelayTransport(connection),
             }
           : undefined,
@@ -4389,8 +4398,7 @@ export class VoiceAssistantWebSocketServer {
     closeReason: PasswordChangeCloseReason;
   }): Promise<number> {
     // Tunnels outlive the session that issued them, so they are revoked by how they were admitted.
-    this.networkTunnel.revokeUnprotected({
-      relayOnly: false,
+    this.networkTunnel.revokePasswordAndUnprotected({
       exceptSessionId: options.exceptSessionId,
     });
     return this.evictSessionsMatching({
@@ -5001,7 +5009,7 @@ export class VoiceAssistantWebSocketServer {
     const viaRelay = pending.identity.transport === "relay";
     if (
       viaRelay &&
-      redeemed.admission?.unprotected === true &&
+      redeemed.admission?.standing === "unprotected" &&
       this.accessService?.getPolicy().relayRequiresAuth === true
     ) {
       pending.connectionLogger.warn(

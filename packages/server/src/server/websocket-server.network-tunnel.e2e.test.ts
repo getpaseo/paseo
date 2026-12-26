@@ -609,18 +609,24 @@ describe("WebSocketServer network tunnel E2E", () => {
   );
 
   test(
-    "a tunnel opened by a device that keeps the password survives turning access control on after it sets the first password",
+    "tunnels and unused tickets from a password setter survive access control turning on and close when another owner rotates the password after its session expires",
     async () => {
       daemon = await createTestPaseoDaemon();
-      const setter = await connectDirectDaemonClient(daemon.port, "tunnel-password-setter", {
-        deviceKeyStore: createMemoryDeviceKeyStore(),
-        reconnect: { enabled: false },
-      });
+      const { client: setter, socket: setterSocket } = await connectDirectDaemonClientWithSocket(
+        daemon.port,
+        "tunnel-password-setter",
+        {
+          deviceKeyStore: createMemoryDeviceKeyStore(),
+          reconnect: { enabled: false },
+        },
+      );
+      const setterSessionId = await currentSessionId(setter);
 
-      const { ticket } = await setter.createNetworkTunnelTicket();
+      const { ticket: liveTicket } = await setter.createNetworkTunnelTicket();
+      const { ticket: unusedTicket } = await setter.createNetworkTunnelTicket();
       const httpTarget = await startLocalHttpTarget();
-      const tunnel = await openDirectTunnel(daemon.port, ticket);
-      await expectTunnelServes(tunnel, httpTarget.port);
+      const liveTunnel = await openDirectTunnel(daemon.port, liveTicket);
+      await expectTunnelServes(liveTunnel, httpTarget.port);
 
       await setter.setDaemonPassword({ password: "correct horse battery" });
       const admin = await connectDirectDaemonClient(daemon.port, "tunnel-password-admin", {
@@ -630,7 +636,76 @@ describe("WebSocketServer network tunnel E2E", () => {
       });
       await admin.setAccessPolicy({ mode: "protected" });
 
+      await expectTunnelServes(liveTunnel, httpTarget.port);
+      const lateTunnel = await openDirectTunnel(daemon.port, unusedTicket);
+      await expectTunnelServes(lateTunnel, httpTarget.port);
+
+      await expireDisconnectedSession({
+        socket: setterSocket,
+        observer: admin,
+        sessionId: setterSessionId,
+      });
+      await expectTunnelServes(liveTunnel, httpTarget.port);
+      await expectTunnelServes(lateTunnel, httpTarget.port);
+
+      await admin.setDaemonPassword({
+        password: "rotated horse battery",
+        currentPassword: "correct horse battery",
+      });
+
+      await expect(liveTunnel.closed).resolves.toBe(4401);
+      await expect(lateTunnel.closed).resolves.toBe(4401);
+    },
+    TEST_TIMEOUT_MS,
+  );
+
+  test(
+    "revoking the credential a password-backed session enrolled on password removal closes its earlier tunnel after its session expires",
+    async () => {
+      daemon = await createTestPaseoDaemon();
+      const { client: setter, socket: setterSocket } = await connectDirectDaemonClientWithSocket(
+        daemon.port,
+        "tunnel-password-enroller",
+        {
+          deviceKeyStore: createMemoryDeviceKeyStore(),
+          deviceLabel: "Password enroller",
+          reconnect: { enabled: false },
+        },
+      );
+      const setterSessionId = await currentSessionId(setter);
+
+      const { ticket } = await setter.createNetworkTunnelTicket();
+      const httpTarget = await startLocalHttpTarget();
+      const tunnel = await openDirectTunnel(daemon.port, ticket);
       await expectTunnelServes(tunnel, httpTarget.port);
+
+      await setter.setDaemonPassword({ password: "correct horse battery" });
+      const admin = await connectDirectDaemonClient(daemon.port, "tunnel-enroller-admin", {
+        password: "correct horse battery",
+        deviceKeyStore: createMemoryDeviceKeyStore(),
+        reconnect: { enabled: false },
+      });
+      await admin.setAccessPolicy({ mode: "protected" });
+
+      // Removing the password under access control enrolls the setter's proven key.
+      const removal = await setter.setDaemonPassword({
+        password: null,
+        currentPassword: "correct horse battery",
+      });
+      expect(removal.enrolledCredentialId).toBeTruthy();
+
+      await expireDisconnectedSession({
+        socket: setterSocket,
+        observer: admin,
+        sessionId: setterSessionId,
+      });
+      await expectTunnelServes(tunnel, httpTarget.port);
+
+      await admin.revokeAccessCredential(removal.enrolledCredentialId!);
+
+      expect(await Promise.race([tunnel.closed, pause(3_000).then(() => "open" as const)])).toBe(
+        4401,
+      );
     },
     TEST_TIMEOUT_MS,
   );

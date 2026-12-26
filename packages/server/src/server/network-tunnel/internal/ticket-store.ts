@@ -4,34 +4,51 @@ import type { DaemonPermission } from "../../authorization/index.js";
 export const DEFAULT_TUNNEL_TICKET_TTL_MS = 30_000;
 export const DEFAULT_MAX_TUNNEL_TICKETS = 1024;
 
+export type TunnelAuthStanding = "unprotected" | "password" | "protected";
+
 /**
  * How the issuer was admitted. A tunnel keeps it for as long as it lives, so a revocation can
  * find the tunnel after the session that issued its ticket is gone.
  */
 export interface TunnelAdmission {
   credentialId: string | null;
-  /** Admitted by an open policy, with no credential. */
-  unprotected: boolean;
+  /**
+   * How the issuer stood when it opened the tunnel:
+   * - `"unprotected"`: admitted by an open policy, revoked by access control and password changes;
+   * - `"password"`: admitted by (or promoted by setting) the host password alone, preserved across
+   *   access control changes and revoked by password changes;
+   * - `"protected"`: backed by a device credential, local socket, hub, or plugin.
+   */
+  standing: TunnelAuthStanding;
   viaRelay: boolean;
 }
 
+export type TunnelAdmissionTransition = (admission: TunnelAdmission) => TunnelAdmission;
+
 /**
- * What a session's uncredentialed admission becomes once the session holds a device credential:
- * the credential now answers for it, so revoking the credential reaches it.
+ * Binds an uncredentialed admission to a newly enrolled device credential so revoking that
+ * credential reaches tickets and tunnels opened before enrollment. Admissions already backed by a
+ * credential or another non-password authority are returned unchanged.
  */
-export function admissionBoundToCredential(
+export function bindAdmissionToCredential(
   admission: TunnelAdmission,
   credentialId: string,
 ): TunnelAdmission {
-  return { ...admission, credentialId, unprotected: false };
+  if (admission.credentialId !== null || admission.standing === "protected") {
+    return admission;
+  }
+  return { ...admission, credentialId, standing: "protected" };
 }
 
 /**
- * What a session's open-mode admission becomes once it sets the first host password: it now stands
- * on that password, so policy changes that revoke unprotected tunnels leave it alone.
+ * Promotes an open-policy admission to password standing when its session sets the first host
+ * password. Policy changes then preserve it while later password changes still revoke it.
  */
-export function admissionProtectedByPassword(admission: TunnelAdmission): TunnelAdmission {
-  return { ...admission, unprotected: false };
+export function promoteAdmissionToPassword(admission: TunnelAdmission): TunnelAdmission {
+  if (admission.standing !== "unprotected" || admission.credentialId !== null) {
+    return admission;
+  }
+  return { ...admission, standing: "password" };
 }
 
 export interface TunnelTicketIdentity {
@@ -133,22 +150,10 @@ export class NetworkTunnelTicketStore {
     }
   }
 
-  bindSessionToCredential(sessionId: string, credentialId: string): void {
+  updateSessionAdmission(sessionId: string, transition: TunnelAdmissionTransition): void {
     for (const stored of this.tickets.values()) {
-      if (
-        stored.sessionId === sessionId &&
-        stored.admission &&
-        stored.admission.credentialId === null
-      ) {
-        stored.admission = admissionBoundToCredential(stored.admission, credentialId);
-      }
-    }
-  }
-
-  markSessionProtectedByPassword(sessionId: string): void {
-    for (const stored of this.tickets.values()) {
-      if (stored.sessionId === sessionId && stored.admission?.unprotected) {
-        stored.admission = admissionProtectedByPassword(stored.admission);
+      if (stored.sessionId === sessionId && stored.admission) {
+        stored.admission = transition(stored.admission);
       }
     }
   }
