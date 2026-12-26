@@ -178,12 +178,14 @@ paseo run --provider <provider>/<model> --workspace <workspace-id> "<prompt>"
 paseo run --provider <provider>/<model> --new-workspace worktree --worktree-mode branch-off --new-branch fix-x --base origin/main "<prompt>"
 # If the provider chooses its own model, omit the model ID.
 paseo run --provider <provider> --workspace <workspace-id> "<prompt>"
-paseo send <agent-id> "<follow-up>"
-paseo send <agent-id> --behavior steer "<follow-up that cannot wait>"
+paseo send <agent-id> --no-wait "<follow-up>"
+paseo send <agent-id> --no-wait --behavior steer "<follow-up that cannot wait>"
 paseo ls
 paseo schedule create --cron "*/15 * * * *" "ping main build"
 paseo heartbeat create --cron "*/15 * * * *" "check the build"
 ```
+
+From an agent, pass `--no-wait`: without it, `paseo send` waits for the recipient's turn to end and can outlast the shell call's timeout.
 
 Discover with `paseo --help` and `paseo <cmd> --help`.
 
