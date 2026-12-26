@@ -614,7 +614,7 @@ export async function expectNoAddressToShare(page: Page): Promise<void> {
   await expect(page.getByTestId("pair-or-invite-no-address")).toContainText(
     "This host has no address to share",
   );
-  await expect(page.getByRole("button", { name: "Create invite", exact: true })).toBeDisabled();
+  await expect(page.getByRole("img", { name: "Pairing QR code" })).toHaveCount(0);
 }
 
 export async function submitInvite(page: Page): Promise<void> {
