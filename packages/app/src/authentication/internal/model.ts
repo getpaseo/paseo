@@ -290,7 +290,7 @@ export function openAuthentication(
 
   async function action(
     label: PendingLabel,
-    operation: () => Promise<void>,
+    operation: (stillCurrent: () => boolean) => Promise<void>,
     success?: string,
     failure?: string,
   ) {
@@ -302,7 +302,7 @@ export function openAuthentication(
       !closed && epoch === generation && (!tracksStep || revision === attemptRevision);
     publish({ pending: label, notice: null });
     try {
-      await operation();
+      await operation(stillCurrent);
       if (stillCurrent() && success) notice(success, "success");
     } catch (error) {
       if (error instanceof MutationDismissed) return;
@@ -315,6 +315,27 @@ export function openAuthentication(
     } finally {
       if (!closed && epoch === generation && state.pending === label) publish({ pending: null });
     }
+  }
+  function confirmAndDispatch(
+    label: PendingLabel,
+    kind: "disconnect" | "revoke",
+    run: (client: NonNullable<AuthenticationPorts["client"]>) => Promise<unknown>,
+    success: string,
+  ) {
+    if (isEnvOverrideStatus(state.source?.status)) return Promise.resolve();
+    const client = activeClient;
+    if (!client) return Promise.resolve();
+    return action(
+      label,
+      async (stillCurrent) => {
+        const confirmed = await ports.confirmMutation(kind);
+        if (!confirmed || !stillCurrent() || !state.online || activeClient !== client) {
+          throw new MutationDismissed();
+        }
+        await run(client);
+      },
+      success,
+    );
   }
   const canContinue = (epoch: number, promptId: string) =>
     !closed &&
@@ -444,26 +465,18 @@ export function openAuthentication(
         observeAttempt(state.attemptId);
     },
     disconnect() {
-      if (isEnvOverrideStatus(state.source?.status)) return Promise.resolve();
-      return action(
+      return confirmAndDispatch(
         PENDING.disconnect,
-        async () => {
-          if (await ports.confirmMutation("disconnect"))
-            await activeClient!.authentication.disconnect(sourceId);
-          else throw new MutationDismissed();
-        },
+        "disconnect",
+        (client) => client.authentication.disconnect(sourceId),
         "Disconnected. Running sessions can retain credentials already issued to them.",
       );
     },
     revoke() {
-      if (isEnvOverrideStatus(state.source?.status)) return Promise.resolve();
-      return action(
+      return confirmAndDispatch(
         PENDING.revoke,
-        async () => {
-          if (await ports.confirmMutation("revoke"))
-            await activeClient!.authentication.revoke(sourceId);
-          else throw new MutationDismissed();
-        },
+        "revoke",
+        (client) => client.authentication.revoke(sourceId),
         "Revoked and disconnected",
       );
     },

@@ -710,3 +710,74 @@ test("a direct client swap clears pending so dismissing a confirmation never fre
   expect(model.getState().online).toBe(true);
   model.close();
 });
+
+test("accepting a stale revoke or disconnect confirmation after client swap, null client, or disconnect never dispatches", async () => {
+  // 1. Direct client swap while confirmation is open -> neither client receives revoke.
+  const first = harness();
+  let firstRevokes = 0;
+  let secondRevokes = 0;
+  first.client.authentication.revoke = async () => {
+    firstRevokes++;
+    return { requestId: "revoke-1" };
+  };
+  const swapConfirm = deferred<boolean>();
+  first.ports.confirmMutation = () => swapConfirm.promise;
+  const swapModel = await started(first);
+  const swapPending = swapModel.revoke();
+  expect(swapModel.getState().pending).toBe("Revoke");
+
+  const second = harness();
+  second.client.authentication.revoke = async () => {
+    secondRevokes++;
+    return { requestId: "revoke-2" };
+  };
+  swapModel.attachClient(second.ports.client);
+  expect(swapModel.getState().pending).toBeNull();
+
+  swapConfirm.resolve(true);
+  await swapPending;
+  expect(firstRevokes).toBe(0);
+  expect(secondRevokes).toBe(0);
+  expect(swapModel.getState().notice).toBeNull();
+  swapModel.close();
+
+  // 2. Client becomes null while confirmation is open -> does not throw or dispatch.
+  const detached = harness();
+  let detachedDisconnects = 0;
+  detached.client.authentication.disconnect = async () => {
+    detachedDisconnects++;
+    return { requestId: "disconnect-1" };
+  };
+  const nullConfirm = deferred<boolean>();
+  detached.ports.confirmMutation = () => nullConfirm.promise;
+  const nullModel = await started(detached);
+  const nullPending = nullModel.disconnect();
+
+  nullModel.attachClient(null);
+  nullConfirm.resolve(true);
+  await expect(nullPending).resolves.toBeUndefined();
+  expect(detachedDisconnects).toBe(0);
+  expect(nullModel.getState().online).toBe(false);
+  expect(nullModel.getState().pending).toBeNull();
+  nullModel.close();
+
+  // 3. Same client goes offline while confirmation is open -> does not dispatch or report success.
+  const offline = harness();
+  let offlineRevokes = 0;
+  offline.client.authentication.revoke = async () => {
+    offlineRevokes++;
+    return { requestId: "revoke-offline" };
+  };
+  const offlineConfirm = deferred<boolean>();
+  offline.ports.confirmMutation = () => offlineConfirm.promise;
+  const offlineModel = await started(offline);
+  const offlinePending = offlineModel.revoke();
+
+  offline.online(false);
+  offlineConfirm.resolve(true);
+  await offlinePending;
+  expect(offlineRevokes).toBe(0);
+  expect(offlineModel.getState().notice).toBeNull();
+  expect(offlineModel.getState().pending).toBeNull();
+  offlineModel.close();
+});

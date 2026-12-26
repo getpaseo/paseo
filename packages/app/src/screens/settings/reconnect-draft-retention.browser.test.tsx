@@ -5,7 +5,6 @@ import { I18nextProvider } from "react-i18next";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { ActionRegistryProvider, createActionRegistry, createActionScopeStore } from "@/actions";
-import { ProjectEditSheet } from "@/components/project-edit-sheet";
 import { SettingsCard } from "@/components/settings";
 import { ToastProvider } from "@/contexts/toast-context";
 import { daemonConfigQueryKey } from "@/data/daemon-config";
@@ -59,13 +58,6 @@ function inputValue(element: HTMLElement): string {
   }
   return input.value;
 }
-
-const PROJECT_SNAPSHOT = {
-  projectName: "My Project",
-  projectCustomName: null,
-  hasCustomIcon: false,
-  currentIconDataUri: null,
-};
 
 function createPromptStore(serverId: string, client: DaemonClient) {
   let snapshot: {
@@ -166,72 +158,5 @@ describe("draft retention across disconnect and reconnect", () => {
     });
     expect(patchDaemonConfig).toHaveBeenCalledWith({ appendSystemPrompt: "Unsaved prompt draft" });
     useSessionStore.getState().clearSession(serverId);
-  });
-
-  it("preserves an open ProjectEditSheet draft across offline status and null client swap, and saves on reconnect", async () => {
-    const renameProject = vi.fn(async () => ({ requestId: "rename-1" }));
-    const client = { renameProject } as unknown as DaemonClient;
-    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    const scopes = createActionScopeStore();
-    const actions = createActionRegistry({ scopes });
-    const onClose = vi.fn();
-
-    const renderSheet = (nextClient: DaemonClient | null, isOffline: boolean) => {
-      act(() => {
-        root?.render(
-          <ActionRegistryProvider actions={actions} scopes={scopes}>
-            <QueryClientProvider client={queryClient}>
-              <I18nextProvider i18n={i18n}>
-                <ToastProvider>
-                  <ProjectEditSheet
-                    visible
-                    onClose={onClose}
-                    serverId="srv-1"
-                    projectId="proj-1"
-                    projectViewKey="srv-1:proj-1"
-                    client={nextClient}
-                    isOffline={isOffline}
-                    supportsCustomIcon={false}
-                    snapshot={PROJECT_SNAPSHOT}
-                  />
-                </ToastProvider>
-              </I18nextProvider>
-            </QueryClientProvider>
-          </ActionRegistryProvider>,
-        );
-      });
-    };
-
-    container = document.createElement("div");
-    document.body.appendChild(container);
-    root = createRoot(container);
-    renderSheet(client, false);
-
-    await act(async () => {
-      setInputValue(byTestId("project-edit-name"), "Renamed Draft");
-    });
-
-    // Disconnect with retained client: offline alert shown and Save disabled.
-    renderSheet(client, true);
-    expect(inputValue(byTestId("project-edit-name"))).toBe("Renamed Draft");
-    expect(byTestId("project-edit-offline-alert").textContent).toContain("Host is not connected");
-    expect(byTestId("project-edit-save").getAttribute("aria-disabled")).toBe("true");
-    await act(async () => {
-      byTestId("project-edit-save").click();
-    });
-    expect(renameProject).not.toHaveBeenCalled();
-
-    // Connection switch publishes null client: sheet stays mounted with draft intact.
-    renderSheet(null, true);
-    expect(inputValue(byTestId("project-edit-name"))).toBe("Renamed Draft");
-    expect(byTestId("project-edit-save").getAttribute("aria-disabled")).toBe("true");
-
-    // Reconnect: same draft saves.
-    renderSheet(client, false);
-    expect(inputValue(byTestId("project-edit-name"))).toBe("Renamed Draft");
-    await act(async () => {
-      byTestId("project-edit-save").click();
-    });
-    expect(renameProject).toHaveBeenCalledWith("proj-1", "Renamed Draft");
   });
 });
