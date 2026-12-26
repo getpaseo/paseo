@@ -1,11 +1,7 @@
 import { expect, test } from "vitest";
 import { fakeTwoWayAudio } from "@/test-utils/fake-native-audio";
 import type { AudioEngineCallbacks } from "./audio-engine-types";
-import {
-  adaptExpoTwoWayAudio,
-  createNativeAudioEngine,
-  type NativeAudioEngineDeps,
-} from "./native-audio-engine";
+import { createNativeAudioEngine, type NativeAudioEngineDeps } from "./native-audio-engine";
 
 const recordingCallbacks: AudioEngineCallbacks = {
   onCaptureData() {},
@@ -282,32 +278,9 @@ test("synchronous native toggleRecording(false) waits for queued onMicrophoneDat
 });
 
 test("destroy unblocks a synchronous stopCapture waiting for onRecordingChange(false)", async () => {
-  const fake = fakeTwoWayAudio();
-  const raw = {
-    initialize: fake.native.initialize,
-    tearDown: fake.native.tearDown,
-    toggleRecording: (value: boolean) =>
-      value ? (fake.native.toggleRecording(true) as boolean) : false,
-    startDictation: () => fake.native.startDictation() as boolean,
-    releaseAudioSession: fake.native.releaseAudioSession,
-    playPCMData: fake.native.playPCMData,
-    resumePlayback: fake.native.resumePlayback,
-    stopPlayback: fake.native.stopPlayback,
-    getMicrophonePermissionsAsync: fake.native.getMicrophonePermissionsAsync,
-    requestMicrophonePermissionsAsync: fake.native.requestMicrophonePermissionsAsync,
-    addExpoTwoWayAudioEventListener: ((
-      event: string,
-      listener: (ev: { data: Uint8Array }) => void,
-    ) => {
-      if (event === "onRecordingChange") {
-        return { remove() {} };
-      }
-      return fake.native.addExpoTwoWayAudioEventListener(event as "onMicrophoneData", listener);
-    }) as Parameters<typeof adaptExpoTwoWayAudio>[0]["addExpoTwoWayAudioEventListener"],
-  };
-  const native = adaptExpoTwoWayAudio(raw);
+  const fake = fakeTwoWayAudio({ withholdStopAck: true });
   const chunks: Uint8Array[] = [];
-  const engine = createNativeAudioEngine(deps(native), {
+  const engine = createNativeAudioEngine(deps(fake.native), {
     onCaptureData: (pcm) => chunks.push(pcm),
     onVolumeLevel() {},
   });

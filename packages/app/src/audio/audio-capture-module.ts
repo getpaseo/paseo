@@ -142,12 +142,8 @@ export function createAudioCaptureTwoWayAudio(capture: AudioCaptureModule): TwoW
       return true;
     },
     stopRecording: releaseCapture,
-    async toggleRecording(value) {
-      if (value) {
-        throw new Error("Conversation capture is not available in the GPUI build yet.");
-      }
-      await releaseCapture();
-      return false;
+    async startRecording() {
+      throw new Error("Conversation capture is not available in the GPUI build yet.");
     },
     releaseAudioSession() {},
     async getMicrophonePermissionsAsync() {

@@ -1,3 +1,4 @@
+import type { ExpoTwoWayAudioEventMap } from "@getpaseo/expo-two-way-audio";
 import type {
   AudioEngine,
   AudioEngineCallbacks,
@@ -18,18 +19,17 @@ interface MicrophonePermission {
   granted: boolean;
 }
 
-interface TwoWayAudioEvents {
-  onMicrophoneData: { data: Uint8Array };
-  onInputVolumeLevelData: { data: number };
-  onAudioInterruption: { data: string };
-}
+type TwoWayAudioEvents = Pick<
+  ExpoTwoWayAudioEventMap,
+  "onMicrophoneData" | "onInputVolumeLevelData" | "onAudioInterruption"
+>;
 
 /** The surface of `@getpaseo/expo-two-way-audio` the engine drives. */
 export interface TwoWayAudioModule {
   initialize(): Promise<boolean>;
   tearDown(): void;
-  /** Opens capture (`true`) or closes it (`false`) during cancelled-start cleanup. */
-  toggleRecording(value: boolean): boolean | Promise<boolean>;
+  /** Opens conversation capture. */
+  startRecording(): boolean | Promise<boolean>;
   /** Stops capture and settles only once every in-flight microphone frame has been delivered to JS. */
   stopRecording(options?: { signal?: AbortSignal }): Promise<void>;
   /** Rejects when the device cannot be opened; a rejection that is an `AudioCaptureStartError` keeps its reason. */
@@ -56,21 +56,9 @@ export interface ExpoTwoWayAudioNativeModule {
   stopPlayback(): void;
   getMicrophonePermissionsAsync(): Promise<MicrophonePermission>;
   requestMicrophonePermissionsAsync(): Promise<MicrophonePermission>;
-  addExpoTwoWayAudioEventListener(
-    event: "onMicrophoneData",
-    listener: (event: { data: Uint8Array }) => void,
-  ): NativeSubscription;
-  addExpoTwoWayAudioEventListener(
-    event: "onInputVolumeLevelData",
-    listener: (event: { data: number }) => void,
-  ): NativeSubscription;
-  addExpoTwoWayAudioEventListener(
-    event: "onAudioInterruption",
-    listener: (event: { data: string }) => void,
-  ): NativeSubscription;
-  addExpoTwoWayAudioEventListener(
-    event: "onRecordingChange",
-    listener: (event: { data: boolean }) => void,
+  addExpoTwoWayAudioEventListener<K extends keyof ExpoTwoWayAudioEventMap>(
+    event: K,
+    listener: (event: ExpoTwoWayAudioEventMap[K]) => void,
   ): NativeSubscription;
 }
 
@@ -92,7 +80,7 @@ export function adaptExpoTwoWayAudio(
     Pick<ExpoTwoWayAudioNativeModule, "resumePlayback" | "stopPlayback"> = {
     initialize: () => raw.initialize(),
     tearDown: () => raw.tearDown(),
-    toggleRecording: (value) => raw.toggleRecording(value),
+    startRecording: () => raw.toggleRecording(true),
     startDictation: () => raw.startDictation(),
     releaseAudioSession: () => raw.releaseAudioSession(),
     playPCMData: (data) => raw.playPCMData(data),
@@ -101,10 +89,7 @@ export function adaptExpoTwoWayAudio(
     getMicrophonePermissionsAsync: () => raw.getMicrophonePermissionsAsync(),
     requestMicrophonePermissionsAsync: () => raw.requestMicrophonePermissionsAsync(),
     addExpoTwoWayAudioEventListener: (event, listener) =>
-      raw.addExpoTwoWayAudioEventListener(
-        event as "onMicrophoneData",
-        listener as (event: { data: Uint8Array }) => void,
-      ),
+      raw.addExpoTwoWayAudioEventListener(event, listener),
     stopRecording(options?: { signal?: AbortSignal }): Promise<void> {
       if (options?.signal?.aborted) {
         return Promise.resolve();
@@ -363,7 +348,7 @@ export function createNativeAudioEngine(
       }
       const isRecording = await (options?.captureMode === "dictation"
         ? native.startDictation()
-        : native.toggleRecording(true));
+        : native.startRecording());
       if (refs.destroyed) {
         // The device opened for an engine that no longer exists; give its capture back.
         await native.stopRecording();

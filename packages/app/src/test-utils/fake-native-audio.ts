@@ -1,3 +1,4 @@
+import type { ExpoTwoWayAudioEventMap } from "@getpaseo/expo-two-way-audio";
 import { Buffer } from "buffer";
 import type { AudioCaptureModule } from "@/audio/audio-capture-module";
 import {
@@ -154,13 +155,6 @@ export function fakeAudioCapture({
   };
 }
 
-interface TwoWayAudioEvents {
-  onMicrophoneData: { data: Uint8Array };
-  onInputVolumeLevelData: { data: number };
-  onAudioInterruption: { data: string };
-  onRecordingChange: { data: boolean };
-}
-
 export interface FakeTwoWayAudioOptions {
   captureAvailable?: boolean;
   permissionRequestError?: Error;
@@ -168,6 +162,8 @@ export interface FakeTwoWayAudioOptions {
   holdStop?: boolean;
   /** Queue a microphone frame and `onRecordingChange(false)` asynchronously after synchronous stop. */
   queuedStopFrame?: Uint8Array;
+  /** Omit `onRecordingChange(false)` on synchronous stop so abort/destroy handling can be tested. */
+  withholdStopAck?: boolean;
 }
 
 /**
@@ -183,22 +179,26 @@ export function fakeTwoWayAudio({
   holdStart = false,
   holdStop = false,
   queuedStopFrame,
+  withholdStopAck = false,
 }: FakeTwoWayAudioOptions = {}) {
   let engine: { recording: boolean; sessionActive: boolean } | null = null;
   const calls = { initialize: 0, tearDown: 0 };
   const log: string[] = [];
   const startGate = createOperationGate("start");
   const stopGate = createOperationGate("stop");
-  const listeners: { [K in keyof TwoWayAudioEvents]: Set<Listener<TwoWayAudioEvents[K]>> } = {
+  const listeners: {
+    [K in keyof ExpoTwoWayAudioEventMap]: Set<Listener<ExpoTwoWayAudioEventMap[K]>>;
+  } = {
     onMicrophoneData: new Set(),
     onInputVolumeLevelData: new Set(),
+    onOutputVolumeLevelData: new Set(),
     onAudioInterruption: new Set(),
     onRecordingChange: new Set(),
   };
 
-  function addExpoTwoWayAudioEventListener<K extends keyof TwoWayAudioEvents>(
+  function addExpoTwoWayAudioEventListener<K extends keyof ExpoTwoWayAudioEventMap>(
     event: K,
-    listener: Listener<TwoWayAudioEvents[K]>,
+    listener: Listener<ExpoTwoWayAudioEventMap[K]>,
   ): Subscription {
     if (!Object.hasOwn(listeners, event)) {
       throw new Error(`Unsupported two-way audio event: ${String(event)}`);
@@ -249,12 +249,12 @@ export function fakeTwoWayAudio({
       }
       if (value) {
         log.push("start:begin");
-        if (holdStart) {
-          return startGate.wait().then(completeStart) as unknown as boolean;
-        }
         return completeStart();
       }
       log.push("stop:begin");
+      if (withholdStopAck) {
+        return false;
+      }
       if (queuedStopFrame) {
         setTimeout(() => {
           for (const listener of listeners.onMicrophoneData) {
@@ -271,11 +271,6 @@ export function fakeTwoWayAudio({
         return false;
       }
       log.push("start:begin");
-      if (holdStart) {
-        return startGate
-          .wait()
-          .then(() => (captureAvailable ? completeStart() : false)) as unknown as boolean;
-      }
       return completeStart();
     },
     releaseAudioSession() {
@@ -295,13 +290,32 @@ export function fakeTwoWayAudio({
       }
       return { granted: true };
     },
-    addExpoTwoWayAudioEventListener:
-      addExpoTwoWayAudioEventListener as ExpoTwoWayAudioNativeModule["addExpoTwoWayAudioEventListener"],
+    addExpoTwoWayAudioEventListener,
   };
 
   const adapted = adaptExpoTwoWayAudio(raw);
   const native: NativeAudioEngineDeps["native"] = {
     ...adapted,
+    startRecording() {
+      if (!engine) {
+        return false;
+      }
+      if (holdStart) {
+        log.push("start:begin");
+        return startGate.wait().then(completeStart);
+      }
+      return adapted.startRecording();
+    },
+    startDictation() {
+      if (!engine || !captureAvailable) {
+        return false;
+      }
+      if (holdStart) {
+        log.push("start:begin");
+        return startGate.wait().then(() => (captureAvailable ? completeStart() : false));
+      }
+      return adapted.startDictation();
+    },
     async stopRecording(options) {
       if (holdStop) {
         log.push("stop:begin");
