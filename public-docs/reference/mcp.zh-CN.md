@@ -245,13 +245,13 @@ Paseo 全部 71 个内置工具的完整参考，分为两个作用域：
 :::entry[`get_agent_activity` — 获取整理后的 Agent 时间线摘要 {#get_agent_activity}]
 **作用域**：`both` · **分组**：`orchestration` · **权限**：`workspace.read`
 
-返回近期时间线条目的整理摘要（`{ agentId, updateCount, currentModeId, content }`）。在本地主机上，省略 `limit` 时默认返回最新的 200 条。
+返回近期时间线条目的整理摘要（`{ agentId, updateCount, currentModeId, content }`）。省略 `limit` 时默认返回最新的 200 条。
 
-| 参数       | 类型     | 必填 | 说明                                                                                 |
-| ---------- | -------- | ---- | ------------------------------------------------------------------------------------ |
-| `agentId`  | `string` | 是   | 完整 Agent UUID 或唯一 ID 前缀。                                                     |
-| `limit`    | `number` | 否   | 最多返回的近期活动条数。在本地主机上省略时默认为 200；传入更大的数字可获取更多条目。 |
-| `serverId` | `string` | 否   | 来自 `list_hosts` 的目标主机 ID；省略表示当前主机。                                  |
+| 参数       | 类型     | 必填 | 说明                                                                     |
+| ---------- | -------- | ---- | ------------------------------------------------------------------------ |
+| `agentId`  | `string` | 是   | 完整 Agent UUID 或唯一 ID 前缀。                                         |
+| `limit`    | `number` | 否   | 最多返回的近期活动条数。省略时默认为 200；传入更大的数字可获取更多条目。 |
+| `serverId` | `string` | 否   | 来自 `list_hosts` 的目标主机 ID；省略表示当前主机。                      |
 
 :::
 

@@ -1681,3 +1681,136 @@ for (const kind of ["agent", "workspace"] as const) {
     },
   );
 }
+
+test("remote getActivity defaults to the newest 200 entries and honors explicit limit > 200 via bounded backward batches without limit 0", async () => {
+  const remoteAgent = makeCompatAgentRecord({ id: "ag_remote_activity" });
+  const total = 250;
+  const allEntries = Array.from({ length: total }, (_, index) => {
+    const seq = index + 1;
+    return {
+      provider: "claude" as const,
+      item: { type: "user_message" as const, text: `remote-entry-${seq}` },
+      timestamp: `2026-05-16T00:00:${String(seq % 60).padStart(2, "0")}.000Z`,
+      seqStart: seq,
+      seqEnd: seq,
+      sourceSeqRanges: [{ startSeq: seq, endSeq: seq }],
+      collapsed: [],
+    };
+  });
+
+  const timelineRequests: Array<Record<string, unknown>> = [];
+  const socket = new OlderHostSocket();
+  const baseSend = socket.send.bind(socket);
+  const sendSession = (message: object) =>
+    socket.onmessage?.({ data: JSON.stringify({ type: "session", message }) });
+  socket.send = (data: string) => {
+    const frame = JSON.parse(data);
+    if (frame.type === "session" && frame.message.type === "fetch_agent_request") {
+      sendSession({
+        type: "fetch_agent_response",
+        payload: {
+          requestId: frame.message.requestId,
+          agent: remoteAgent,
+          project: null,
+          error: null,
+        },
+      });
+      return;
+    }
+    if (frame.type === "session" && frame.message.type === "fetch_agent_timeline_request") {
+      const msg = frame.message as {
+        requestId: string;
+        agentId: string;
+        direction?: "tail" | "before" | "after";
+        cursor?: { epoch: string; seq: number };
+        limit?: number;
+      };
+      timelineRequests.push(msg);
+      const limit = msg.limit && msg.limit > 0 ? msg.limit : total;
+      const beforeSeq = msg.direction === "before" && msg.cursor ? msg.cursor.seq : total + 1;
+      const eligible = allEntries.filter((entry) => entry.seqStart < beforeSeq);
+      const slice = eligible.slice(-limit);
+      sendSession({
+        type: "fetch_agent_timeline_response",
+        payload: {
+          requestId: msg.requestId,
+          agentId: msg.agentId,
+          agent: remoteAgent,
+          direction: msg.direction ?? "tail",
+          projection: "projected",
+          epoch: "epoch-remote",
+          reset: false,
+          staleCursor: false,
+          gap: false,
+          window: { minSeq: 1, maxSeq: total, nextSeq: total + 1 },
+          startCursor: slice[0] ? { epoch: "epoch-remote", seq: slice[0].seqStart } : null,
+          endCursor: slice.at(-1) ? { epoch: "epoch-remote", seq: slice.at(-1)!.seqEnd } : null,
+          hasOlder: eligible.length > slice.length,
+          hasNewer: beforeSeq <= total,
+          entries: slice,
+          error: null,
+        },
+      });
+      return;
+    }
+    baseSend(data);
+  };
+  const client = new DaemonClient({
+    url: "ws://remote-activity.test",
+    clientId: "remote-activity-test",
+    webSocketFactory: () => socket,
+    reconnect: { enabled: false },
+  });
+  clients.push(client);
+  await client.connect();
+
+  const callGetActivity = async (limit?: number) => {
+    timelineRequests.length = 0;
+    const res = await resolverFor(client, null).use("srv_older", (host) =>
+      host.getActivity(
+        { agentId: remoteAgent.id, ...(limit !== undefined ? { limit } : {}) },
+        {} as never,
+      ),
+    );
+    return res.structuredContent as { agentId: string; updateCount: number; content: string };
+  };
+
+  const defaultActivity = await callGetActivity();
+  expect(timelineRequests).toEqual([expect.objectContaining({ direction: "tail", limit: 200 })]);
+  expect(defaultActivity.updateCount).toBe(200);
+  const defaultLines = defaultActivity.content.split("\n");
+  expect(defaultLines[0]).toBe(
+    "Showing latest 200 activities (limited to 200; older activities exist)",
+  );
+  expect(defaultLines.slice(2)).toEqual(
+    Array.from({ length: 200 }, (_, offset) => `[User] remote-entry-${offset + 51}`),
+  );
+
+  const fullActivity = await callGetActivity(250);
+  expect(timelineRequests).toEqual([
+    expect.objectContaining({ direction: "tail", limit: 200 }),
+    expect.objectContaining({
+      direction: "before",
+      cursor: { epoch: "epoch-remote", seq: 51 },
+      limit: 200,
+    }),
+  ]);
+  expect(fullActivity.updateCount).toBe(250);
+  const fullLines = fullActivity.content.split("\n");
+  expect(fullLines[0]).toBe("Showing all 250 activities");
+  expect(fullLines.slice(2)).toEqual(
+    Array.from({ length: 250 }, (_, offset) => `[User] remote-entry-${offset + 1}`),
+  );
+
+  const trimmedActivity = await callGetActivity(225);
+  expect(timelineRequests).toHaveLength(2);
+  expect(timelineRequests.every((req) => req.limit !== 0)).toBe(true);
+  expect(trimmedActivity.updateCount).toBe(225);
+  const trimmedLines = trimmedActivity.content.split("\n");
+  expect(trimmedLines[0]).toBe(
+    "Showing latest 225 activities (limited to 225; older activities exist)",
+  );
+  expect(trimmedLines.slice(2)).toEqual(
+    Array.from({ length: 225 }, (_, offset) => `[User] remote-entry-${offset + 26}`),
+  );
+});

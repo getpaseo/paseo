@@ -4,11 +4,8 @@ import { isLikelyExternalToolName } from "@getpaseo/protocol/tool-name-normaliza
 import { legacyAgentNotificationToolCall } from "@getpaseo/protocol/paseo-tool-presentation/index";
 import { isTimelineTurnTrigger } from "@getpaseo/protocol/timeline-turn";
 import { buildToolCallDisplayModel } from "@getpaseo/protocol/tool-call-display";
-import {
-  projectTimelineRows,
-  selectItemsByProjectedLimit,
-  type ProjectedTimelineRow,
-} from "./timeline-projection.js";
+import { projectTimelineRows, type ProjectedTimelineRow } from "./timeline-projection.js";
+import type { FetchAgentTimelinePayload } from "@getpaseo/client/internal/daemon-client";
 import type { TimelineHead, TimelineWalkBackOptions } from "./timeline/index.js";
 
 const DEFAULT_MAX_ITEMS = 0;
@@ -232,22 +229,37 @@ function curateAgentActivityEntries(
 export const DEFAULT_AGENT_ACTIVITY_LIMIT = 200;
 const AGENT_ACTIVITY_WALK_BATCH_SIZE = 200;
 
+function normalizeActivityLimit(limit: number | undefined): number {
+  return limit !== undefined && Number.isFinite(limit) && Math.floor(limit) > 0
+    ? Math.floor(limit)
+    : DEFAULT_AGENT_ACTIVITY_LIMIT;
+}
+
 function formatActivityEntries(entries: readonly ActivityEntry[]): string {
   return entries.length > 0
     ? entries.map((entry) => entry.text).join("\n")
     : "No activity to display.";
 }
 
-function formatActivityCountHeader(
-  shownProjected: number,
-  totalProjected: number,
-  limit?: number,
-): string {
-  const noun = totalProjected === 1 ? "activity" : "activities";
-  if (limit && shownProjected < totalProjected) {
-    return `Showing ${shownProjected} of ${totalProjected} ${noun} (limited to ${limit})`;
+function formatActivityCountHeader(input: {
+  shownProjected: number;
+  totalProjected?: number;
+  hasOlder: boolean;
+  limit: number;
+}): string {
+  const { shownProjected, totalProjected, hasOlder, limit } = input;
+  if (totalProjected !== undefined) {
+    const noun = totalProjected === 1 ? "activity" : "activities";
+    if (shownProjected < totalProjected) {
+      return `Showing ${shownProjected} of ${totalProjected} ${noun} (limited to ${limit})`;
+    }
+    return `Showing all ${totalProjected} ${noun}`;
   }
-  return `Showing all ${totalProjected} ${noun}`;
+  const noun = shownProjected === 1 ? "activity" : "activities";
+  if (hasOlder) {
+    return `Showing latest ${shownProjected} ${noun} (limited to ${limit}; older activities exist)`;
+  }
+  return `Showing all ${shownProjected} ${noun}`;
 }
 
 /**
@@ -260,20 +272,37 @@ export function curateAgentActivity(
   return formatActivityEntries(curateAgentActivityEntries(timeline, options));
 }
 
-export function summarizeAgentActivity(timeline: AgentTimelineItem[], limit?: number) {
-  const selection = selectItemsByProjectedLimit({
-    items: timeline,
-    direction: "tail",
-    limit: limit ?? 0,
+export async function summarizePagedAgentActivity(input: {
+  pages: (options: {
+    limit: number;
+  }) => AsyncIterable<Pick<FetchAgentTimelinePayload, "entries" | "hasOlder">>;
+  limit?: number;
+}): Promise<{ updateCount: number; content: string }> {
+  const effectiveLimit = normalizeActivityLimit(input.limit);
+  const batchSize = Math.min(effectiveLimit, AGENT_ACTIVITY_WALK_BATCH_SIZE);
+  const collected: AgentTimelineItem[] = [];
+  let hasOlder = false;
+  for await (const page of input.pages({ limit: batchSize })) {
+    for (let index = page.entries.length - 1; index >= 0; index -= 1) {
+      collected.push(page.entries[index]!.item);
+      if (collected.length >= effectiveLimit) {
+        hasOlder = page.hasOlder || index > 0;
+        break;
+      }
+    }
+    if (collected.length >= effectiveLimit) break;
+    hasOlder = page.hasOlder;
+  }
+  collected.reverse();
+  const countHeader = formatActivityCountHeader({
+    shownProjected: collected.length,
+    hasOlder,
+    limit: effectiveLimit,
   });
-  const countHeader = formatActivityCountHeader(
-    selection.shownProjected,
-    selection.totalProjected,
-    limit,
-  );
+  const body = formatActivityEntries(curateProjectedActivityEntries(collected));
   return {
-    updateCount: timeline.length,
-    content: `${countHeader}\n\n${curateAgentActivity(selection.items)}`,
+    updateCount: collected.length,
+    content: `${countHeader}\n\n${body}`,
   };
 }
 
@@ -282,10 +311,7 @@ export async function summarizeRecentAgentActivity(input: {
   walkBack: (options?: TimelineWalkBackOptions) => AsyncIterable<ProjectedTimelineRow>;
   limit?: number;
 }): Promise<{ updateCount: number; content: string }> {
-  const effectiveLimit =
-    input.limit !== undefined && Number.isFinite(input.limit) && Math.floor(input.limit) > 0
-      ? Math.floor(input.limit)
-      : DEFAULT_AGENT_ACTIVITY_LIMIT;
+  const effectiveLimit = normalizeActivityLimit(input.limit);
   const collected: ProjectedTimelineRow[] = [];
   const walkOptions: TimelineWalkBackOptions = {
     batchSize: Math.min(effectiveLimit, AGENT_ACTIVITY_WALK_BATCH_SIZE),
@@ -297,7 +323,12 @@ export async function summarizeRecentAgentActivity(input: {
   }
   collected.reverse();
   const totalProjected = Math.max(input.head.size, collected.length);
-  const countHeader = formatActivityCountHeader(collected.length, totalProjected, effectiveLimit);
+  const countHeader = formatActivityCountHeader({
+    shownProjected: collected.length,
+    totalProjected,
+    hasOlder: collected.length < totalProjected,
+    limit: effectiveLimit,
+  });
   const body = formatActivityEntries(
     curateProjectedActivityEntries(collected.map((row) => row.item)),
   );

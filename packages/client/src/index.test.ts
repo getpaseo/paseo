@@ -3203,6 +3203,116 @@ test("agent timeline listPrompts returns the prompt index without the wire envel
   await client.close();
 });
 
+test("agent timeline pages() and fetchAll() paginate bounded requests, update snapshot, and honor AbortSignal", async () => {
+  const { client, ws, agent } = await connectAgent();
+  const updatedAgent = createAgent({ title: "Paged Agent" });
+  const replyPage = (
+    seqs: number[],
+    opts: {
+      direction: "tail" | "before";
+      hasOlder: boolean;
+      maxSeq: number;
+      agent?: ReturnType<typeof createAgent> | null;
+    },
+  ) =>
+    answer(ws, "fetch_agent_timeline_response", {
+      agentId: "agent_sdk",
+      agent: opts.agent ?? null,
+      direction: opts.direction,
+      projection: "projected",
+      epoch: "epoch-1",
+      reset: false,
+      staleCursor: false,
+      gap: false,
+      window: { minSeq: 1, maxSeq: opts.maxSeq, nextSeq: opts.maxSeq + 1 },
+      startCursor: { epoch: "epoch-1", seq: seqs[0]! },
+      endCursor: { epoch: "epoch-1", seq: seqs.at(-1)! },
+      hasOlder: opts.hasOlder,
+      hasNewer: opts.direction === "before",
+      entries: seqs.map((seq) => ({
+        provider: "claude" as const,
+        item: { type: "user_message" as const, text: `msg-${seq}` },
+        timestamp: `2026-05-16T00:00:0${seq}.000Z`,
+        seqStart: seq,
+        seqEnd: seq,
+        sourceSeqRanges: [{ startSeq: seq, endSeq: seq }],
+        collapsed: [],
+      })),
+      error: null,
+    });
+
+  const collected: number[][] = [];
+  const walk = (async () => {
+    for await (const page of agent.timeline.pages({ limit: 2 })) {
+      collected.push(page.entries.map((entry) => entry.seqStart));
+    }
+  })();
+  await vi.waitFor(() =>
+    expect(lastSent(ws)).toMatchObject({
+      type: "fetch_agent_timeline_request",
+      direction: "tail",
+      limit: 2,
+    }),
+  );
+  replyPage([2, 3], { direction: "tail", hasOlder: true, maxSeq: 3, agent: updatedAgent });
+  await vi.waitFor(() =>
+    expect(lastSent(ws)).toMatchObject({
+      type: "fetch_agent_timeline_request",
+      direction: "before",
+      cursor: { epoch: "epoch-1", seq: 2 },
+      limit: 2,
+    }),
+  );
+  replyPage([1], { direction: "before", hasOlder: false, maxSeq: 3 });
+  await walk;
+  expect(collected).toEqual([[2, 3], [1]]);
+  expect(agent.current()).toEqual(updatedAgent);
+
+  const allPromise = agent.timeline.fetchAll({ pageSize: 2, maxEntries: 3 });
+  await vi.waitFor(() =>
+    expect(lastSent(ws)).toMatchObject({
+      type: "fetch_agent_timeline_request",
+      direction: "tail",
+      limit: 2,
+    }),
+  );
+  replyPage([3, 4], { direction: "tail", hasOlder: true, maxSeq: 4 });
+  await vi.waitFor(() =>
+    expect(lastSent(ws)).toMatchObject({
+      type: "fetch_agent_timeline_request",
+      direction: "before",
+      cursor: { epoch: "epoch-1", seq: 3 },
+      limit: 2,
+    }),
+  );
+  replyPage([1, 2], { direction: "before", hasOlder: false, maxSeq: 4 });
+  const all = await allPromise;
+  expect(all.entries.map((entry) => entry.seqStart)).toEqual([2, 3, 4]);
+  expect(all).toMatchObject({
+    startCursor: { epoch: "epoch-1", seq: 2 },
+    truncated: true,
+    hasOlder: true,
+    pageCount: 2,
+  });
+
+  const abortController = new AbortController();
+  const abortedWalk = (async () => {
+    for await (const _page of agent.timeline.pages({ signal: abortController.signal })) {
+      // aborted before response
+    }
+  })();
+  await vi.waitFor(() =>
+    expect(lastSent(ws)).toMatchObject({
+      type: "fetch_agent_timeline_request",
+      direction: "tail",
+      limit: 200,
+    }),
+  );
+  abortController.abort();
+  await expect(abortedWalk).rejects.toMatchObject({ name: "AbortError" });
+  await client.close();
+});
+
 interface GatedSdkCall {
   /** The `server_info.features` flag an older host lacks; the call must name it. */
   feature?: string;

@@ -8,6 +8,7 @@ import type {
 } from "@getpaseo/client/internal/daemon-client";
 import { DaemonConnectionError } from "@getpaseo/client/internal/daemon-client-core";
 import { toCommandError } from "../../output/index.js";
+import { runAttachSession } from "./attach.js";
 import {
   createFollowJsonWriter,
   createFollowTranscriptWriter,
@@ -51,21 +52,21 @@ function page(seq: number, hasOlder: boolean): FetchAgentTimelinePayload {
 }
 
 describe("one-shot timeline paging", () => {
-  it("retries only oversized pages at the same cursor with a smaller limit", async () => {
+  it("walks bounded pages in chronological order and stops early on tailCount without limit 0", async () => {
     const requests: Array<Parameters<DaemonClient["fetchAgentTimeline"]>[1]> = [];
+    const responses = [page(3, true), page(2, true), page(1, false)];
     const client = {
       async fetchAgentTimeline(
         _agentId: string,
         options?: Parameters<DaemonClient["fetchAgentTimeline"]>[1],
       ) {
         requests.push(options);
-        if (requests.length === 1) return page(3, true);
-        if (requests.length === 2) throw new Error("Logical message too large");
-        return page(1, false);
+        return responses.shift()!;
       },
     };
     expect(await fetchOneShotTimelineItems(client, "agent", undefined, undefined)).toEqual([
       { type: "user_message", text: "row 1" },
+      { type: "user_message", text: "row 2" },
       { type: "user_message", text: "row 3" },
     ]);
     expect(
@@ -73,25 +74,36 @@ describe("one-shot timeline paging", () => {
     ).toEqual([
       ["tail", 200, undefined],
       ["before", 200, { epoch: "epoch", seq: 3 }],
-      ["before", 100, { epoch: "epoch", seq: 3 }],
+      ["before", 200, { epoch: "epoch", seq: 2 }],
+    ]);
+
+    requests.length = 0;
+    const tailResponses = [page(3, true), page(2, true), page(1, false)];
+    expect(
+      await fetchOneShotTimelineItems(
+        {
+          async fetchAgentTimeline(_agentId, options) {
+            requests.push(options);
+            return tailResponses.shift()!;
+          },
+        },
+        "agent",
+        undefined,
+        2,
+      ),
+    ).toEqual([
+      { type: "user_message", text: "row 2" },
+      { type: "user_message", text: "row 3" },
+    ]);
+    expect(
+      requests.map((request) => [request?.direction, request?.limit, request?.cursor]),
+    ).toEqual([
+      ["tail", 2, undefined],
+      ["before", 2, { epoch: "epoch", seq: 3 }],
     ]);
   });
 
-  it("fails promptly if a single-row page is still oversized", async () => {
-    let calls = 0;
-    const client = {
-      async fetchAgentTimeline() {
-        calls++;
-        throw new Error("Logical message too large");
-      },
-    };
-    await expect(fetchOneShotTimelineItems(client, "agent", undefined, 1)).rejects.toThrow(
-      "even at limit 1",
-    );
-    expect(calls).toBe(1);
-  });
-
-  it("does not retry other errors", async () => {
+  it("propagates transport errors without retrying", async () => {
     let calls = 0;
     const client = {
       async fetchAgentTimeline() {
@@ -761,5 +773,60 @@ describe("runFollowMode", () => {
     expect(harness.unsubscribedTimeline).toBe(1);
     expect(harness.closeCalls).toBe(1);
     expect(harness.connectionListenerCount).toBe(0);
+  });
+
+  it("fetches initial history with a bounded positive tail limit in follow mode and attach", async () => {
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    const followRequests: Array<Parameters<DaemonClient["fetchAgentTimeline"]>[1]> = [];
+    const followStop = new AbortController();
+    const followHarness = createFollowTestClient({
+      fetchAgentTimeline: async (_agentId, options) => {
+        followRequests.push(options);
+        return page(1, false);
+      },
+    });
+
+    const followRun = runFollowMode({
+      client: followHarness.client as unknown as DaemonClient,
+      agentId: "agent_1",
+      options: { daemonTarget: { kind: "endpoint", host: "127.0.0.1:1234" } },
+      sinceTimestampMs: undefined,
+      signal: followStop.signal,
+    });
+    await vi.waitFor(() => {
+      expect(followHarness.timelineSubscriptions).toBe(1);
+    }, FOLLOW_WAIT);
+    followHarness.resolveReady();
+    followStop.abort();
+    await followRun;
+
+    expect(followRequests).toHaveLength(1);
+    expect(followRequests[0]).toMatchObject({ direction: "tail", projection: "projected" });
+    expect(followRequests[0]?.limit).toBeGreaterThan(0);
+
+    const attachRequests: Array<Parameters<DaemonClient["fetchAgentTimeline"]>[1]> = [];
+    const attachStop = new AbortController();
+    const attachHarness = createFollowTestClient({
+      fetchAgentTimeline: async (_agentId, options) => {
+        attachRequests.push(options);
+        return page(1, false);
+      },
+    });
+
+    const attachRun = runAttachSession({
+      client: attachHarness.client as unknown as DaemonClient,
+      agentId: "agent_1",
+      signal: attachStop.signal,
+    });
+    await vi.waitFor(() => {
+      expect(attachHarness.timelineSubscriptions).toBe(1);
+    }, FOLLOW_WAIT);
+    attachHarness.resolveReady();
+    attachStop.abort();
+    await attachRun;
+
+    expect(attachRequests).toHaveLength(1);
+    expect(attachRequests[0]).toMatchObject({ direction: "tail", projection: "projected" });
+    expect(attachRequests[0]?.limit).toBeGreaterThan(0);
   });
 });

@@ -39,6 +39,20 @@ import type {
 import type { DaemonClientsSnapshot, HelloClientInfo } from "@getpaseo/protocol/daemon-clients";
 import type { PluginListingDetail, PluginListingIndex } from "@getpaseo/protocol/plugin-registry";
 import { legacyUsageIcon } from "./legacy-usage-icons.js";
+import {
+  DEFAULT_TIMELINE_PAGE_LIMIT,
+  iterateAgentTimelinePages,
+  type PaseoAgentTimelineFetchAllOptions,
+  type PaseoAgentTimelineFetchAllResult,
+  type PaseoAgentTimelinePagesOptions,
+} from "./timeline-paging/index.js";
+export {
+  DEFAULT_TIMELINE_PAGE_LIMIT,
+  iterateAgentTimelinePages,
+  type PaseoAgentTimelineFetchAllOptions,
+  type PaseoAgentTimelineFetchAllResult,
+  type PaseoAgentTimelinePagesOptions,
+};
 import { subscribeTimeline, type TimelineMessage } from "./timeline-subscription/index.js";
 import { ProviderSnapshotUpdates } from "./provider-snapshots/index.js";
 import {
@@ -1206,6 +1220,7 @@ export interface FetchAgentTimelineOptions {
   mergeWindow?: boolean;
   requestId?: string;
   timeout?: number;
+  signal?: AbortSignal;
 }
 
 export interface AgentTimelineSearchOptions extends DaemonRequestOptions {
@@ -5051,6 +5066,7 @@ export class DaemonClientCore {
       requestId: resolvedRequestId,
       message,
       timeout: options.timeout,
+      signal: options.signal,
       options: { skipQueue: true },
       select: (msg) => {
         if (msg.type !== "fetch_agent_timeline_response") {
@@ -5068,6 +5084,21 @@ export class DaemonClientCore {
     }
 
     return payload;
+  }
+
+  /**
+   * Walks bounded timeline pages one RPC at a time (`tail` -> `before`, or `after` forward).
+   * Validates monotonic cursors, rejects mid-walk resets or epoch changes, honors `signal`,
+   * and never issues `limit: 0`.
+   */
+  fetchAgentTimelinePages(
+    agentId: string,
+    options?: PaseoAgentTimelinePagesOptions,
+  ): AsyncIterable<FetchAgentTimelinePayload> {
+    return iterateAgentTimelinePages(
+      (pageOptions) => this.fetchAgentTimeline(agentId, pageOptions),
+      options,
+    );
   }
 
   async appendAgentTimelineItem(
