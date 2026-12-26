@@ -48,10 +48,13 @@ export function parseTerminalReplayMetadata(input: unknown): TerminalReplayMetad
   };
 }
 
+const textEncoder = typeof TextEncoder !== "undefined" ? new TextEncoder() : null;
+const EMPTY_BYTES = new Uint8Array(0);
+
 export function asUint8Array(data: unknown): Uint8Array | null {
   if (typeof data === "string") {
-    if (typeof TextEncoder !== "undefined") {
-      return new TextEncoder().encode(data);
+    if (textEncoder !== null) {
+      return textEncoder.encode(data);
     }
     if (typeof Buffer !== "undefined") {
       return new Uint8Array(Buffer.from(data, "utf8"));
@@ -78,16 +81,7 @@ export function asUint8Array(data: unknown): Uint8Array | null {
 }
 
 function isTerminalStreamOpcode(value: number): value is TerminalStreamOpcode {
-  return (
-    value === TerminalStreamOpcode.Output ||
-    value === TerminalStreamOpcode.Input ||
-    value === TerminalStreamOpcode.Resize ||
-    value === TerminalStreamOpcode.Snapshot ||
-    value === TerminalStreamOpcode.ReplayBegin ||
-    value === TerminalStreamOpcode.ReplayData ||
-    value === TerminalStreamOpcode.ReplayEnd ||
-    value === TerminalStreamOpcode.Restore
-  );
+  return value >= TerminalStreamOpcode.Output && value <= TerminalStreamOpcode.ReplayEnd;
 }
 
 export function encodeTerminalStreamFrame(input: {
@@ -95,11 +89,14 @@ export function encodeTerminalStreamFrame(input: {
   slot: number;
   payload?: Uint8Array | ArrayBuffer | string;
 }): Uint8Array {
-  const payload = asUint8Array(input.payload ?? new Uint8Array(0)) ?? new Uint8Array(0);
+  const payload =
+    input.payload !== undefined ? (asUint8Array(input.payload) ?? EMPTY_BYTES) : EMPTY_BYTES;
   const bytes = new Uint8Array(2 + payload.byteLength);
   bytes[0] = input.opcode;
   bytes[1] = input.slot & 0xff;
-  bytes.set(payload, 2);
+  if (payload.byteLength > 0) {
+    bytes.set(payload, 2);
+  }
   return bytes;
 }
 
@@ -107,13 +104,13 @@ export function decodeTerminalStreamFrame(bytes: Uint8Array): TerminalStreamFram
   if (bytes.byteLength < 2) {
     return null;
   }
-  const opcode = bytes[0];
+  const opcode = bytes[0]!;
   if (!isTerminalStreamOpcode(opcode)) {
     return null;
   }
   return {
     opcode,
-    slot: bytes[1],
+    slot: bytes[1]!,
     payload: bytes.subarray(2),
   };
 }

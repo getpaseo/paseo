@@ -78,33 +78,45 @@ function parseFileBeginMetadata(input: unknown): FileBeginMetadata | null {
   };
 }
 
+const textEncoder = new TextEncoder();
+const textDecoder = new TextDecoder();
+const EMPTY_BYTES = new Uint8Array(0);
+const requestIdScratch = new Uint8Array(0xff);
+
 export function encodeFileTransferFrame(input: FileTransferFrameInput): Uint8Array {
-  const requestId = encodeRequestId(input.requestId);
+  const requestIdLength = encodeRequestIdIntoScratch(input.requestId);
 
   if (input.opcode === FileTransferOpcode.FileBegin) {
     const metadata = encodeJsonPayload(input.metadata);
     if (metadata.byteLength > 0xffff) {
       throw new RangeError("FileBegin metadata is too long");
     }
-    const bytes = new Uint8Array(4 + requestId.byteLength + metadata.byteLength);
-    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    const metadataOffset = 2 + requestIdLength;
+    const bytes = new Uint8Array(metadataOffset + 2 + metadata.byteLength);
     bytes[0] = input.opcode;
-    bytes[1] = requestId.byteLength;
-    bytes.set(requestId, 2);
-    view.setUint16(2 + requestId.byteLength, metadata.byteLength);
-    bytes.set(metadata, 4 + requestId.byteLength);
+    bytes[1] = requestIdLength;
+    for (let i = 0; i < requestIdLength; i += 1) {
+      bytes[2 + i] = requestIdScratch[i]!;
+    }
+    bytes[metadataOffset] = (metadata.byteLength >>> 8) & 0xff;
+    bytes[metadataOffset + 1] = metadata.byteLength & 0xff;
+    bytes.set(metadata, metadataOffset + 2);
     return bytes;
   }
 
   const payload =
-    input.opcode === FileTransferOpcode.FileChunk
-      ? (asUint8Array(input.payload ?? new Uint8Array()) ?? new Uint8Array())
-      : new Uint8Array();
-  const bytes = new Uint8Array(2 + requestId.byteLength + payload.byteLength);
+    input.opcode === FileTransferOpcode.FileChunk && input.payload !== undefined
+      ? (asUint8Array(input.payload) ?? EMPTY_BYTES)
+      : EMPTY_BYTES;
+  const bytes = new Uint8Array(2 + requestIdLength + payload.byteLength);
   bytes[0] = input.opcode;
-  bytes[1] = requestId.byteLength;
-  bytes.set(requestId, 2);
-  bytes.set(payload, 2 + requestId.byteLength);
+  bytes[1] = requestIdLength;
+  for (let i = 0; i < requestIdLength; i += 1) {
+    bytes[2 + i] = requestIdScratch[i]!;
+  }
+  if (payload.byteLength > 0) {
+    bytes.set(payload, 2 + requestIdLength);
+  }
   return bytes;
 }
 
@@ -112,11 +124,11 @@ export function decodeFileTransferFrame(bytes: Uint8Array): FileTransferFrame | 
   if (bytes.byteLength < 2) {
     return null;
   }
-  const opcode = bytes[0];
+  const opcode = bytes[0]!;
   if (!isFileTransferOpcode(opcode)) {
     return null;
   }
-  const requestIdLength = bytes[1];
+  const requestIdLength = bytes[1]!;
   if (requestIdLength === 0 || requestIdLength > bytes.byteLength - 2) {
     return null;
   }
@@ -128,14 +140,13 @@ export function decodeFileTransferFrame(bytes: Uint8Array): FileTransferFrame | 
     if (body.byteLength < 2) {
       return null;
     }
-    const view = new DataView(body.buffer, body.byteOffset, body.byteLength);
-    const metadataLength = view.getUint16(0);
+    const metadataLength = (body[0]! << 8) | body[1]!;
     if (metadataLength !== body.byteLength - 2) {
       return null;
     }
     const metadataBytes = body.subarray(2);
     const metadata = parseFileBeginMetadata(decodeJsonPayload(metadataBytes));
-    return metadata ? { opcode, requestId, metadata, payload: new Uint8Array() } : null;
+    return metadata ? { opcode, requestId, metadata, payload: EMPTY_BYTES } : null;
   }
 
   if (opcode === FileTransferOpcode.FileChunk) {
@@ -145,39 +156,38 @@ export function decodeFileTransferFrame(bytes: Uint8Array): FileTransferFrame | 
   if (body.byteLength !== 0) {
     return null;
   }
-  return { opcode, requestId, payload: new Uint8Array() };
+  return { opcode, requestId, payload: EMPTY_BYTES };
 }
 
 function isFileTransferOpcode(value: number): value is FileTransferOpcode {
-  return (
-    value === FileTransferOpcode.FileBegin ||
-    value === FileTransferOpcode.FileChunk ||
-    value === FileTransferOpcode.FileEnd
-  );
+  return value >= FileTransferOpcode.FileBegin && value <= FileTransferOpcode.FileEnd;
 }
 
 function encodeJsonPayload(value: unknown): Uint8Array {
-  return new TextEncoder().encode(JSON.stringify(value));
+  return textEncoder.encode(JSON.stringify(value));
 }
 
-function encodeRequestId(requestId: string): Uint8Array {
-  const bytes = new TextEncoder().encode(requestId);
-  if (bytes.byteLength === 0) {
+function encodeRequestIdIntoScratch(requestId: string): number {
+  if (requestId.length === 0) {
     throw new RangeError("File transfer requestId is required");
   }
-  if (bytes.byteLength > 0xff) {
+  if (requestId.length > 0xff) {
     throw new RangeError("File transfer requestId is too long");
   }
-  return bytes;
+  const { read, written } = textEncoder.encodeInto(requestId, requestIdScratch);
+  if (read < requestId.length) {
+    throw new RangeError("File transfer requestId is too long");
+  }
+  return written;
 }
 
 function decodeRequestId(bytes: Uint8Array): string {
-  return new TextDecoder().decode(bytes);
+  return textDecoder.decode(bytes);
 }
 
 function decodeJsonPayload(bytes: Uint8Array): unknown {
   try {
-    return JSON.parse(new TextDecoder().decode(bytes));
+    return JSON.parse(textDecoder.decode(bytes));
   } catch {
     return null;
   }

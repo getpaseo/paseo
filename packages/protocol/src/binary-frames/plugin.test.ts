@@ -91,5 +91,69 @@ describe("the plugin byte rule", () => {
     expect(() => assertPluginWireValue({ frames: [{ data: new Uint8Array(1) }] }, "event")).toThrow(
       "event.frames[0].data is a Uint8Array. Bytes cross the wire only as the whole value: send the Uint8Array itself, or encode it into the value.",
     );
+    expect(() =>
+      assertPluginWireValue([1, { nested: [null, { raw: new Uint8Array(2) }] }], "payload"),
+    ).toThrow(
+      new TypeError(
+        "payload[1].nested[1].raw is a Uint8Array. Bytes cross the wire only as the whole value: send the Uint8Array itself, or encode it into the value.",
+      ),
+    );
+    expect(() => assertPluginWireValue([new Uint8Array(0)], "arg")).toThrow(
+      new TypeError(
+        "arg[0] is a Uint8Array. Bytes cross the wire only as the whole value: send the Uint8Array itself, or encode it into the value.",
+      ),
+    );
+  });
+
+  it("handles null-prototype objects and ignores inherited prototype properties in assertPluginWireValue", () => {
+    const nullProto = Object.create(null) as Record<string, unknown>;
+    nullProto.buf = new Uint8Array(1);
+    expect(() => assertPluginWireValue(nullProto, "input")).toThrow(
+      new TypeError(
+        "input.buf is a Uint8Array. Bytes cross the wire only as the whole value: send the Uint8Array itself, or encode it into the value.",
+      ),
+    );
+
+    const proto = { inherited: new Uint8Array(1) };
+    const child = Object.create(proto) as Record<string, unknown>;
+    child.ok = "yes";
+    expect(() => assertPluginWireValue(child, "input")).not.toThrow();
+  });
+});
+
+describe("plugin binary frame wire edge cases", () => {
+  it("encodes big-endian u16 input header >= 256 bytes and decodes non-zero byteOffset views", () => {
+    const method = "m".repeat(300);
+    const payload = new Uint8Array([42, 43, 44]);
+    const frame = encodePluginInputFrame({
+      requestId: "req-long-hdr",
+      pluginId: "uploads",
+      method,
+      payload,
+    });
+    const idLen = frame[1]!;
+    const headerBytes = new TextEncoder().encode(JSON.stringify({ pluginId: "uploads", method }));
+    expect(headerBytes.byteLength).toBeGreaterThan(256);
+    expect(frame[2 + idLen]).toBe((headerBytes.byteLength >>> 8) & 0xff);
+    expect(frame[3 + idLen]).toBe(headerBytes.byteLength & 0xff);
+
+    const padded = new Uint8Array(frame.byteLength + 11);
+    padded.set(frame, 3);
+    expect(decodePluginFrame(padded.subarray(3, 3 + frame.byteLength))).toEqual({
+      opcode: PluginFrameOpcode.Input,
+      requestId: "req-long-hdr",
+      pluginId: "uploads",
+      method,
+      payload,
+    });
+  });
+
+  it("validates empty and multi-byte UTF-8 plugin frame IDs", () => {
+    expect(() => encodePluginEventFrame("", new Uint8Array())).toThrow(
+      new RangeError("Plugin frame ID is required"),
+    );
+    expect(() => encodePluginOutputFrame("界".repeat(86), new Uint8Array())).toThrow(
+      new RangeError("Plugin frame ID is too long"),
+    );
   });
 });

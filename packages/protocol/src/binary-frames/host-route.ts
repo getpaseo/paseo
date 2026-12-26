@@ -13,24 +13,34 @@ export interface HostRouteFrame {
   routeId: string;
   payload: Uint8Array;
 }
+const textEncoder = new TextEncoder();
+const fatalUtf8Decoder = new TextDecoder("utf-8", { fatal: true });
+const routeIdScratch = new Uint8Array(MAX_HOST_ROUTE_ID_BYTES);
+
 export function encodeHostRouteFrame(routeId: string, payload: Uint8Array): Uint8Array {
-  const id = new TextEncoder().encode(routeId);
-  if (!id.length || id.length > MAX_HOST_ROUTE_ID_BYTES) throw new Error("Invalid host route ID");
+  if (!routeId.length || routeId.length > MAX_HOST_ROUTE_ID_BYTES) {
+    throw new Error("Invalid host route ID");
+  }
+  const { read, written } = textEncoder.encodeInto(routeId, routeIdScratch);
+  if (read < routeId.length || !written) throw new Error("Invalid host route ID");
   if (payload.byteLength > MAX_ROUTED_PAYLOAD_BYTES) throw new Error("Host frame is too large");
-  const frame = new Uint8Array(3 + id.length + payload.byteLength);
+  const frame = new Uint8Array(3 + written + payload.byteLength);
   frame[0] = HOST_ROUTE_OPCODE;
-  new DataView(frame.buffer).setUint16(1, id.length);
-  frame.set(id, 3);
-  frame.set(payload, 3 + id.length);
+  frame[1] = (written >>> 8) & 0xff;
+  frame[2] = written & 0xff;
+  for (let i = 0; i < written; i += 1) {
+    frame[3 + i] = routeIdScratch[i]!;
+  }
+  frame.set(payload, 3 + written);
   return frame;
 }
 export function decodeHostRouteFrame(bytes: Uint8Array): HostRouteFrame | null {
   if (bytes[0] !== HOST_ROUTE_OPCODE || bytes.length < 3) return null;
-  const length = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint16(1);
+  const length = (bytes[1]! << 8) | bytes[2]!;
   if (!length || length > MAX_HOST_ROUTE_ID_BYTES || bytes.length < 3 + length) return null;
   if (bytes.length - 3 - length > MAX_ROUTED_PAYLOAD_BYTES) return null;
   try {
-    const routeId = new TextDecoder("utf-8", { fatal: true }).decode(bytes.subarray(3, 3 + length));
+    const routeId = fatalUtf8Decoder.decode(bytes.subarray(3, 3 + length));
     return { routeId, payload: bytes.subarray(3 + length) };
   } catch {
     return null;
