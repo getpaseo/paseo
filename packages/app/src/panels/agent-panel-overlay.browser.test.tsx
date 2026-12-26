@@ -1,4 +1,5 @@
 import { PortalProvider } from "@gorhom/portal";
+import { DragProvider } from "@/dnd";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -135,7 +136,9 @@ function AppTestProviders({
         <I18nextProvider i18n={i18n}>
           <CoreActionsProvider>
             <ToastProvider>
-              <PortalProvider>{children}</PortalProvider>
+              <PortalProvider>
+                <DragProvider>{children}</DragProvider>
+              </PortalProvider>
             </ToastProvider>
           </CoreActionsProvider>
         </I18nextProvider>

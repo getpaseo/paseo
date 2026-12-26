@@ -38,6 +38,7 @@ import {
 import { CHAT_COLUMN_RAIL_DATASET, ChatColumnRailSurface } from "@/chat-rail";
 import { ArchivedAgentCallout } from "@/components/archived-agent-callout";
 import { ComposerDock } from "@/composer/dock";
+import { WorkspaceFileDropZone } from "@/attachments/workspace-file-dnd";
 import { FileDropZone } from "@/components/file-drop/file-drop-zone";
 import { useRetainedPanelActive } from "@/components/retained-panel";
 import { RetainedChatContent } from "./retained-chat-content";
@@ -1800,7 +1801,9 @@ function ChatSurface({
     <OverlayDismissalScope>
       <ChatColumnRailSurface serverId={serverId}>
         <FileDropZone style={styles.container} disabled={disabled}>
-          <ComposerDock fullscreen={fullscreen}>{children}</ComposerDock>
+          <WorkspaceFileDropZone style={styles.container} disabled={disabled}>
+            <ComposerDock fullscreen={fullscreen}>{children}</ComposerDock>
+          </WorkspaceFileDropZone>
         </FileDropZone>
       </ChatColumnRailSurface>
     </OverlayDismissalScope>

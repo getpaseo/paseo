@@ -30,12 +30,57 @@ export function PointerDragGroup({ children }: PointerDragGroupProps): ReactNode
 const WebHandleContext = createContext<WebPointerController | null>(null);
 let iframeLocks = 0;
 let iframeStyle: HTMLStyleElement | null = null;
+let dragEndReason: "drop" | "cancel" | "escape" = "cancel";
+
+function suppressTrailingClick(awaitPointerUp: boolean): void {
+  if (typeof window === "undefined") return;
+  let active = true;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  const cleanup = () => {
+    if (!active) return;
+    active = false;
+    window.removeEventListener("click", onClick, true);
+    window.removeEventListener("pointerdown", cleanup, true);
+    window.removeEventListener("pointerup", onPointerUp, true);
+    window.removeEventListener("pointercancel", cleanup, true);
+    if (timer !== null) {
+      clearTimeout(timer);
+      timer = null;
+    }
+  };
+  const scheduleCleanup = () => {
+    if (active && timer === null) {
+      timer = setTimeout(cleanup, 0);
+    }
+  };
+  const onClick = (event: MouseEvent) => {
+    // Keyboard activations (Enter/Space) have detail === 0 and must never be swallowed.
+    if (event.detail === 0) return;
+    event.preventDefault();
+    event.stopPropagation();
+    cleanup();
+  };
+  const onPointerUp = () => {
+    window.removeEventListener("pointerup", onPointerUp, true);
+    window.removeEventListener("pointercancel", cleanup, true);
+    scheduleCleanup();
+  };
+  window.addEventListener("click", onClick, true);
+  window.addEventListener("pointerdown", cleanup, true);
+  if (awaitPointerUp) {
+    window.addEventListener("pointerup", onPointerUp, true);
+    window.addEventListener("pointercancel", cleanup, true);
+  } else {
+    scheduleCleanup();
+  }
+}
 
 function suspendWebSurfaces(): () => void {
   const releaseBrowser = suspendBrowserSurfacePointerEvents();
   if (typeof document !== "undefined" && ++iframeLocks === 1 && !iframeStyle) {
     iframeStyle = document.createElement("style");
-    iframeStyle.textContent = "iframe { pointer-events: none !important; }";
+    iframeStyle.textContent =
+      "iframe { pointer-events: none !important; } body { user-select: none !important; -webkit-user-select: none !important; }";
     document.head.appendChild(iframeStyle);
   }
   let done = false;
@@ -46,6 +91,11 @@ function suspendWebSurfaces(): () => void {
     if (typeof document !== "undefined" && iframeLocks > 0 && --iframeLocks === 0) {
       iframeStyle?.remove();
       iframeStyle = null;
+    }
+    if (dragEndReason === "drop") {
+      suppressTrailingClick(false);
+    } else if (dragEndReason === "escape") {
+      suppressTrailingClick(true);
     }
   };
 }
@@ -93,12 +143,32 @@ export function PointerDriverHost(props: PointerDriverHostProps): ReactElement {
               "pointermove",
               (e) => e instanceof PointerEvent && c.onPointerMove(toSample(e)),
             ],
-            [window, "pointerup", (e) => e instanceof PointerEvent && c.onPointerUp(toSample(e))],
+            [
+              window,
+              "pointerup",
+              (e) => {
+                if (!(e instanceof PointerEvent)) return;
+                dragEndReason = "drop";
+                try {
+                  c.onPointerUp(toSample(e));
+                } finally {
+                  dragEndReason = "cancel";
+                }
+              },
+            ],
             [window, "pointercancel", onCancel],
             [
               window,
               "keydown",
-              (e) => e instanceof KeyboardEvent && c.onKeyDown(e.key) && e.preventDefault(),
+              (e) => {
+                if (!(e instanceof KeyboardEvent)) return;
+                dragEndReason = "escape";
+                try {
+                  if (c.onKeyDown(e.key)) e.preventDefault();
+                } finally {
+                  dragEndReason = "cancel";
+                }
+              },
             ],
             [window, "blur", c.onBlur],
           ];
