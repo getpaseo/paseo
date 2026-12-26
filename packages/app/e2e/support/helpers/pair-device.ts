@@ -650,7 +650,7 @@ export async function fillInviteSomeone(
     .click();
 }
 
-export async function expectCollaboratorRoleDetails(page: Page): Promise<void> {
+export async function expectCollaboratorRoleDetails(page: Page): Promise<Locator> {
   const roleCard = page.getByTestId("pair-or-invite-role");
   const capabilities = page.getByTestId("pair-or-invite-role-capabilities");
   await expect(
@@ -659,12 +659,12 @@ export async function expectCollaboratorRoleDetails(page: Page): Promise<void> {
   await expect(
     capabilities.getByText("What the app lets a Collaborator do", { exact: true }),
   ).toBeVisible();
-  await expect(
-    capabilities.getByText(
-      "Agents and terminals run as the host's own user, not as the Collaborator. They can use that user's files and commands, including ones that change host settings and who has access.",
-      { exact: true },
-    ),
-  ).toBeVisible();
+  const hostUserStatement = capabilities.getByText(
+    "Agents and terminals run as the host's own user, not as the Collaborator. They can use that user's files and commands, including ones that change host settings and who has access.",
+    { exact: true },
+  );
+  await expect(hostUserStatement).toBeVisible();
+  return hostUserStatement;
 }
 
 export async function expectOwnerRoleDetails(page: Page): Promise<void> {
@@ -715,11 +715,6 @@ export async function revokeOwnPendingInvite(page: Page): Promise<void> {
   await invitation.getByRole("button", { name: "Revoke", exact: true }).click();
   expect(await question).toContain("Revoke invite for Owner?");
   await expect(invitation).toHaveCount(0);
-}
-
-export async function cancelPairOrInviteSheet(page: Page): Promise<void> {
-  await page.getByRole("button", { name: "Cancel", exact: true }).click();
-  await expect(page.getByRole("button", { name: "Create invite", exact: true })).toHaveCount(0);
 }
 
 interface InvitationReader {

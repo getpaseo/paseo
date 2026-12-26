@@ -48,4 +48,39 @@ describe("useInviteEndpoints", () => {
       expect(render.currentAccountId).toBe("account-a");
     }
   });
+
+  it("surfaces a failed account read as accountError instead of marking endpoints current", async () => {
+    let shouldFail = true;
+    const connection = await connectReconnectingHost({
+      serverId: "invite-endpoints-error",
+      answers: {
+        getDaemonStatus: async () =>
+          ({ requestId: "status", listen: "192.168.1.4:6767" }) as DaemonStatus,
+        getAccessStatus: async () => {
+          if (shouldFail) throw new Error("Access status unavailable");
+          return {
+            requestId: "access",
+            policy: {
+              mode: "open",
+              relayRequiresAuth: false,
+              updatedAt: "2026-12-01T00:00:00.000Z",
+            },
+            currentAccount: { id: "account-delegated" },
+          } as AccessStatus;
+        },
+      },
+    });
+    const { result } = connection.render(() => useInviteEndpoints("invite-endpoints-error"));
+    await waitFor(() => expect(result.current.accountError).toBe("Access status unavailable"), {
+      timeout: 3_000,
+    });
+    expect(result.current.currentAccountId).toBeNull();
+    expect(result.current.endpoints?.current).toBe(false);
+
+    shouldFail = false;
+    result.current.retryAccount();
+    await waitFor(() => expect(result.current.currentAccountId).toBe("account-delegated"));
+    expect(result.current.accountError).toBeNull();
+    expect(result.current.endpoints?.current).toBe(true);
+  });
 });

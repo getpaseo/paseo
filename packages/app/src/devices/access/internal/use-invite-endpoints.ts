@@ -1,9 +1,10 @@
-import { useMemo } from "react";
+import { useCallback, useMemo } from "react";
 import type { DirectEndpoint } from "@getpaseo/protocol/invite-links";
 import { useHostQuery } from "@/data/host-query";
 import { useAccessStatus } from "@/devices/access/use-access-status";
 import { useRelayPairing, type RelayEnabling } from "@/devices/use-relay-pairing";
 import { useHostRuntimeSnapshot } from "@/runtime/host-runtime";
+import { toErrorMessage } from "@/utils/error-messages";
 import type { InviteEndpoints } from "./invite-form-model";
 
 /** A TCP listener is `host:port`; anything else (a socket path) has no address to share. */
@@ -44,6 +45,10 @@ export function useInviteEndpoints(serverId: string): {
   endpoints: InviteEndpoints | null;
   /** The account this connection signed in as; a reconnect can sign in as another one. */
   currentAccountId: string | null;
+  /** Set when the current connection failed to read the signed-in account. */
+  accountError: string | null;
+  /** Re-reads the signed-in account after a failed status check. */
+  retryAccount: () => void;
   enableRelay: RelayEnabling;
 } {
   const runtime = useHostRuntimeSnapshot(serverId);
@@ -60,11 +65,13 @@ export function useInviteEndpoints(serverId: string): {
   });
 
   const accessQuery = useAccessStatus(serverId, true);
+  const { refetch: refetchAccess } = accessQuery;
+  const retryAccount = useCallback(() => {
+    void refetchAccess();
+  }, [refetchAccess]);
 
   const waitingOnRelay = offer.status === "loading";
-  const hasCurrentAccess =
-    accessQuery.isCurrentConnection ||
-    (!accessQuery.isFetching && accessQuery.currentConnectionError !== null);
+  const hasCurrentAccess = accessQuery.isCurrentConnection;
   const current = isConnected && !statusQuery.isFetching && hasCurrentAccess && !isOfferFetching;
   const waitingOnStatus =
     (statusQuery.isFetching && !statusQuery.isFetchedAfterMount) ||
@@ -85,9 +92,12 @@ export function useInviteEndpoints(serverId: string): {
     };
   }, [canConfigureRelay, current, relayOffer, status, waitingOnRelay, waitingOnStatus]);
 
-  const currentAccountId = accessQuery.isError
-    ? null
-    : (accessQuery.data?.currentAccount?.id ?? null);
+  const accountError =
+    !accessQuery.isFetching && accessQuery.currentConnectionError !== null
+      ? toErrorMessage(accessQuery.currentConnectionError)
+      : null;
+  const currentAccountId =
+    accountError !== null ? null : (accessQuery.data?.currentAccount?.id ?? null);
 
-  return { endpoints, currentAccountId, enableRelay };
+  return { endpoints, currentAccountId, accountError, retryAccount, enableRelay };
 }

@@ -288,6 +288,87 @@ function useSignOut(input: {
   return { rowActions, sheet };
 }
 
+function OwnerDevicesBody({
+  data,
+  model,
+  nowMs,
+  controlsDisabled,
+  accessControl,
+  signOutActions,
+  showConnectivity,
+  onEditProfile,
+  onConnectAnotherDevice,
+  onInviteSomeone,
+  onConnectDeviceForAccount,
+}: {
+  data: DevicesData;
+  model: OwnerModel;
+  nowMs: number;
+  controlsDisabled: boolean;
+  accessControl: ReturnType<typeof useAccessControl>;
+  signOutActions: AccountsSectionActions;
+  showConnectivity: boolean;
+  onEditProfile: () => void;
+  onConnectAnotherDevice: () => void;
+  onInviteSomeone: () => void;
+  onConnectDeviceForAccount: (account: InviteTargetAccount) => void;
+}) {
+  const { t } = useTranslation();
+  const { serverId, serverInfo } = data;
+  return (
+    <>
+      <View style={settingsStyles.section}>
+        <SignInStatusAlert status={model.hostAccess.signIn} />
+      </View>
+      <DevicesAccessSection
+        serverId={serverId}
+        disabled={controlsDisabled}
+        serverInfo={serverInfo}
+        connections={data.connections}
+        accessControl={accessControl.switchRow(model, controlsDisabled)}
+        callout={accessControl.relayCallout(model, controlsDisabled)}
+      />
+      {model.yourAccount ? (
+        <YourAccountSection
+          serverId={serverId}
+          account={model.yourAccount}
+          nowMs={nowMs}
+          actions={signOutActions}
+          disabled={controlsDisabled}
+          onEditProfile={onEditProfile}
+          onConnectAnotherDevice={onConnectAnotherDevice}
+        />
+      ) : null}
+      <SharedAccessSection
+        serverId={serverId}
+        accounts={model.sharedAccounts}
+        invitations={model.sharedInvitations}
+        nowMs={nowMs}
+        actions={signOutActions}
+        disabled={controlsDisabled}
+        onInviteSomeone={model.canInvitePeople ? onInviteSomeone : undefined}
+        onAddDeviceForAccount={onConnectDeviceForAccount}
+      />
+      {model.otherConnections ? (
+        <OtherConnectionsSection sessions={model.otherConnections} />
+      ) : (
+        <ConnectedClientsSection data={data}>
+          {model.yourAccount ? null : (
+            <SettingsAddRow
+              label={t("devices.access.connectAnotherDevice")}
+              onPress={onConnectAnotherDevice}
+              disabled={controlsDisabled}
+              testID="devices-connect-another-device"
+            />
+          )}
+        </ConnectedClientsSection>
+      )}
+      {showConnectivity ? <TailscaleSection serverId={serverId} /> : null}
+      <HostsSectionIfAny data={data} />
+    </>
+  );
+}
+
 /**
  * The Devices screen of a host with accounts: who may connect, which accounts and devices exist,
  * and the switches that change it. A host without accounts keeps the screen it always had.
@@ -367,9 +448,7 @@ export function AccountsDevicesView({
       </View>
     ) : null;
 
-  const connectivity = canManageDaemon(serverInfo?.permissions) ? (
-    <TailscaleSection serverId={serverId} />
-  ) : null;
+  const showConnectivity = canManageDaemon(serverInfo?.permissions);
 
   let body: ReactNode;
   if (model.mode === "legacy") {
@@ -385,63 +464,24 @@ export function AccountsDevicesView({
           disabled={controlsDisabled}
           onEditProfile={editProfile}
         />
-        {connectivity}
+        {showConnectivity ? <TailscaleSection serverId={serverId} /> : null}
       </>
     );
   } else {
     body = (
-      <>
-        <View style={settingsStyles.section}>
-          <SignInStatusAlert status={model.hostAccess.signIn} />
-        </View>
-        <DevicesAccessSection
-          serverId={serverId}
-          disabled={controlsDisabled}
-          serverInfo={serverInfo}
-          connections={data.connections}
-          accessControl={accessControl.switchRow(model, controlsDisabled)}
-          callout={accessControl.relayCallout(model, controlsDisabled)}
-        />
-        {model.yourAccount ? (
-          <YourAccountSection
-            serverId={serverId}
-            account={model.yourAccount}
-            nowMs={nowMs}
-            actions={signOut.rowActions}
-            disabled={controlsDisabled}
-            onEditProfile={editProfile}
-            onConnectAnotherDevice={handleConnectAnotherDevice}
-          />
-        ) : null}
-        <SharedAccessSection
-          serverId={serverId}
-          accounts={model.sharedAccounts}
-          invitations={model.sharedInvitations}
-          nowMs={nowMs}
-          actions={signOut.rowActions}
-          disabled={controlsDisabled}
-          canInvitePeople={model.canInvitePeople}
-          onInviteSomeone={handleInviteSomeone}
-          onAddDeviceForAccount={handleConnectDeviceForAccount}
-        />
-        {model.otherConnections ? (
-          <OtherConnectionsSection sessions={model.otherConnections} />
-        ) : null}
-        {model.otherConnections ? null : (
-          <ConnectedClientsSection data={data}>
-            {model.yourAccount ? null : (
-              <SettingsAddRow
-                label={t("devices.access.connectAnotherDevice")}
-                onPress={handleConnectAnotherDevice}
-                disabled={controlsDisabled}
-                testID="devices-connect-another-device"
-              />
-            )}
-          </ConnectedClientsSection>
-        )}
-        {connectivity}
-        <HostsSectionIfAny data={data} />
-      </>
+      <OwnerDevicesBody
+        data={data}
+        model={model}
+        nowMs={nowMs}
+        controlsDisabled={controlsDisabled}
+        accessControl={accessControl}
+        signOutActions={signOut.rowActions}
+        showConnectivity={showConnectivity}
+        onEditProfile={editProfile}
+        onConnectAnotherDevice={handleConnectAnotherDevice}
+        onInviteSomeone={handleInviteSomeone}
+        onConnectDeviceForAccount={handleConnectDeviceForAccount}
+      />
     );
   }
 

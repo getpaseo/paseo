@@ -33,7 +33,6 @@ export const INVITE_EXPIRES_IN_MS = 10 * 60_000;
 /** The daemon refuses a longer account label. */
 export const MAX_NAME_LENGTH = 128;
 const CONNECTION_ORDER: readonly InviteConnection[] = ["relay", "direct", "tailscale"];
-const BUILT_IN_OWNER_ID = "owner";
 
 export type InviteRoleCapabilityKind = "allow" | "deny" | "host";
 
@@ -108,6 +107,8 @@ export interface InviteFormSeed {
   flow: InviteFlow;
   /** The signed-in account, which `Connect another device` adds a device to. Null until the host says. */
   currentAccountId: string | null;
+  /** Non-null when reading the signed-in account failed on the current connection. */
+  accountError?: string | null;
   /** Null until the host answers. */
   endpoints: InviteEndpoints | null;
 }
@@ -116,8 +117,13 @@ export interface InviteFormDeps {
   createInvitation(
     request: AccessInvitationRequest,
   ): Promise<{ token: string; invitation: AccessInvitationSummary }>;
+  /** Re-reads the signed-in account after an identity read failure. */
+  retryAccount?(): void;
   now?(): number;
 }
+
+/** Whether the footer offers `Create new invite`, and whether it can act right now. */
+export type InviteRetryState = "hidden" | "disabled" | "ready";
 
 /** Why no invite came back. A failure without a message of its own is worded by the view. */
 export type InviteSubmitError =
@@ -143,8 +149,8 @@ interface InviteFormFields {
   submitError: InviteSubmitError | null;
   /** Whether the Invite someone form can submit right now. */
   canSubmit: boolean;
-  /** Whether Create new invite can issue a fresh invite right now. */
-  canRetry: boolean;
+  /** Whether the footer shows `Create new invite` and whether it can run right now. */
+  retry: InviteRetryState;
 }
 
 /**
@@ -172,10 +178,10 @@ export type InviteFormState =
 export interface InviteFormModel {
   getState(): InviteFormState;
   subscribe(listener: () => void): () => void;
-  /** Null when the host stops saying. */
-  applyCurrentAccount(accountId: string | null): void;
+  /** Null when the host stops saying; `accountError` is set when reading it failed on this connection. */
+  applyCurrentAccount(accountId: string | null, accountError?: string | null): void;
   applyEndpoints(endpoints: InviteEndpoints | null): void;
-  /** The host's accounts directory, each time it arrives. Tells what became of the invite and provides the Owner fallback account. */
+  /** The host's accounts directory, each time it arrives. Tells what became of the invite. */
   applyDirectory(directory: AccessAccountsSnapshot): void;
   setName(name: string): void;
   setRole(role: InviteRole): void;
@@ -216,6 +222,7 @@ interface Inputs {
   role: InviteRole;
   connectionChoice: InviteConnection | null;
   currentAccountId: string | null;
+  accountError: string | null;
   endpoints: InviteEndpoints | null;
   /** The last directory to arrive; it can list a new invite before the create request answers. */
   directory: AccessAccountsSnapshot | null;
@@ -288,21 +295,6 @@ function sameExpiry(a: InviteExpiry, b: InviteExpiry): boolean {
   return a.unit === b.unit && a.count === b.count;
 }
 
-/**
- * `owner.account` fallback: when the acting Owner session has no saved account (e.g. password-only
- * or open session where status omitted currentAccount), use the host's first Owner account.
- */
-function firstOwnerAccountId(directory: AccessAccountsSnapshot | null): string | null {
-  if (!directory) return null;
-  const builtIn = directory.accounts.find((entry) => entry.id === BUILT_IN_OWNER_ID);
-  if (builtIn) return builtIn.id;
-  return (
-    directory.accounts.find(
-      (entry) => !entry.service && entry.permissions?.includes("access.manage"),
-    )?.id ?? null
-  );
-}
-
 export function openInviteForm(seed: InviteFormSeed, deps: InviteFormDeps): InviteFormModel {
   const now = deps.now ?? Date.now;
   const listeners = new Set<() => void>();
@@ -314,6 +306,7 @@ export function openInviteForm(seed: InviteFormSeed, deps: InviteFormDeps): Invi
     role: "collaborator",
     connectionChoice: null,
     currentAccountId: seed.currentAccountId,
+    accountError: seed.accountError ?? null,
     endpoints: seed.endpoints,
     directory: null,
     phase: { step: "form" },
@@ -323,16 +316,30 @@ export function openInviteForm(seed: InviteFormSeed, deps: InviteFormDeps): Invi
   };
   let requestInFlight = false;
 
-  function resolveTargetAccountId(current: Inputs): string | null {
-    if (flow.kind !== "connect_device") return null;
-    if (targetAccount) return targetAccount.id;
-    if (current.currentAccountId !== null) return current.currentAccountId;
-    // Only fall back to the directory's first Owner account once endpoints are current so we never
-    // race ahead of a reconnecting session's fresh `currentAccountId`.
-    if (current.endpoints?.current === true) {
-      return firstOwnerAccountId(current.directory);
-    }
-    return null;
+  interface CreationReadiness {
+    available: Connections;
+    targetAccountId: string | null;
+    accountFailed: boolean;
+    loading: boolean;
+    readyToCreate: boolean;
+  }
+
+  /** One place decides whether the form has everything needed to issue an invite right now. */
+  function resolveCreationReadiness(current: Inputs): CreationReadiness {
+    const available = availableConnections(current.endpoints);
+    const targetAccountId =
+      flow.kind === "connect_device" ? (targetAccount?.id ?? current.currentAccountId) : null;
+    const needsAccount = flow.kind === "connect_device" && targetAccount === null;
+    const accountFailed = needsAccount && targetAccountId === null && current.accountError !== null;
+    const loading =
+      !accountFailed && (current.endpoints === null || (needsAccount && targetAccountId === null));
+    const readyToCreate =
+      !loading &&
+      !accountFailed &&
+      current.endpoints?.current === true &&
+      available.ready.length > 0 &&
+      (flow.kind === "invite_someone" || targetAccountId !== null);
+    return { available, targetAccountId, accountFailed, loading, readyToCreate };
   }
 
   function resolveConnection(
@@ -350,9 +357,67 @@ export function openInviteForm(seed: InviteFormSeed, deps: InviteFormDeps): Invi
     return flow.kind === "invite_someone" ? name.trim() || null : null;
   }
 
-  function deriveFields(current: Inputs): InviteFormFields {
-    const available = availableConnections(current.endpoints);
-    const connection = resolveConnection(current, available);
+  function deriveShareState(
+    baseFields: Omit<InviteFormFields, "retry">,
+    phase: Extract<Phase, { step: "share" }>,
+    current: Inputs,
+    readyToCreate: boolean,
+  ): Extract<InviteFormState, { step: "share" }> {
+    const timeLeftMs = phase.expiresAtMs - now();
+    const shareLinks = current.endpoints ? linksFor(phase.token, current.endpoints) : null;
+    const chosen =
+      baseFields.connection && shareLinks ? (shareLinks[baseFields.connection] ?? null) : null;
+    const linkKind: InviteLinkKind =
+      chosen?.kind ?? (baseFields.connection === "relay" ? "open" : "paste");
+    const joinedDeviceLabel =
+      phase.progress.ending === "joined" ? phase.progress.deviceLabel : null;
+    const status: InviteStatus = phase.progress.ending ?? (timeLeftMs <= 0 ? "expired" : "live");
+    let retry: InviteRetryState = "hidden";
+    if (status === "expired" || status === "inactive") {
+      retry = flow.kind === "invite_someone" || readyToCreate ? "ready" : "disabled";
+    }
+    return {
+      ...baseFields,
+      retry,
+      step: "share",
+      link: chosen?.url ?? null,
+      linkKind,
+      expiry: describeInviteExpiry(timeLeftMs),
+      status,
+      joinedDeviceLabel,
+    };
+  }
+
+  function derivePreShareState(
+    baseFields: Omit<InviteFormFields, "retry">,
+    phase: Exclude<Phase, { step: "share" }>,
+    current: Inputs,
+    readiness: CreationReadiness,
+  ): Extract<InviteFormState, { step: "form" | "creating" }> {
+    const waitingToAutoCreate =
+      flow.kind === "connect_device" &&
+      phase.step === "form" &&
+      current.wantsAutoCreate &&
+      baseFields.submitError === null &&
+      readiness.loading;
+    let retry: InviteRetryState = "hidden";
+    if (
+      flow.kind === "connect_device" &&
+      phase.step === "form" &&
+      baseFields.submitError !== null
+    ) {
+      retry = readiness.accountFailed || readiness.readyToCreate ? "ready" : "disabled";
+    }
+    return {
+      ...baseFields,
+      retry,
+      step: waitingToAutoCreate ? "creating" : phase.step,
+    };
+  }
+
+  function derive(current: Inputs): InviteFormState {
+    const readiness = resolveCreationReadiness(current);
+    const connection = resolveConnection(current, readiness.available);
     const { phase } = current;
     const submitted = phase.step === "form" ? null : phase.submitted;
     const name = submitted ? submitted.name : current.name;
@@ -361,67 +426,30 @@ export function openInviteForm(seed: InviteFormSeed, deps: InviteFormDeps): Invi
       connection === "relay" &&
       current.endpoints !== null &&
       current.endpoints.relayPairingUrl === null;
-    const targetAccountId = resolveTargetAccountId(current);
-    const needsAccount = flow.kind === "connect_device" && targetAccount === null;
-    const loading = current.endpoints === null || (needsAccount && targetAccountId === null);
-    const hasReadyRoute = available.ready.length > 0;
-    const readyToCreate =
-      !loading &&
-      current.endpoints?.current === true &&
-      hasReadyRoute &&
-      (flow.kind === "invite_someone" || targetAccountId !== null);
+    const submitError: InviteSubmitError | null =
+      current.submitError ??
+      (readiness.accountFailed && current.accountError !== null
+        ? { kind: "failed", message: current.accountError }
+        : null);
 
-    return {
+    const baseFields: Omit<InviteFormFields, "retry"> = {
       flow,
-      loading,
+      loading: readiness.loading,
       name,
       role,
       connection,
-      connections: available.offered,
+      connections: readiness.available.offered,
       relayIsOff,
       recipient: submitted ? submitted.recipient : recipientOf(name),
       nameError: current.nameError,
-      submitError: current.submitError,
-      canSubmit: flow.kind === "invite_someone" && phase.step === "form" && readyToCreate,
-      canRetry: readyToCreate && phase.step !== "creating",
+      submitError,
+      canSubmit: flow.kind === "invite_someone" && phase.step === "form" && readiness.readyToCreate,
     };
-  }
 
-  function derive(current: Inputs): InviteFormState {
-    const fields = deriveFields(current);
-    const { phase } = current;
     if (phase.step === "share") {
-      const timeLeftMs = phase.expiresAtMs - now();
-      const shareLinks = current.endpoints ? linksFor(phase.token, current.endpoints) : null;
-      const chosen =
-        fields.connection && shareLinks ? (shareLinks[fields.connection] ?? null) : null;
-      const linkKind: InviteLinkKind =
-        chosen?.kind ?? (fields.connection === "relay" ? "open" : "paste");
-      const joinedDeviceLabel =
-        phase.progress.ending === "joined" ? phase.progress.deviceLabel : null;
-      return {
-        ...fields,
-        step: "share",
-        link: chosen?.url ?? null,
-        linkKind,
-        expiry: describeInviteExpiry(timeLeftMs),
-        status: phase.progress.ending ?? (timeLeftMs <= 0 ? "expired" : "live"),
-        joinedDeviceLabel,
-      };
+      return deriveShareState(baseFields, phase, current, readiness.readyToCreate);
     }
-    // In `connect_device`, while waiting for initial endpoints/account (with no error and not
-    // blocked on relay-off / no-address), present `creating` so the UI shows the 5d skeleton
-    // straight away.
-    const waitingToAutoCreate =
-      flow.kind === "connect_device" &&
-      phase.step === "form" &&
-      current.wantsAutoCreate &&
-      current.submitError === null &&
-      fields.loading;
-    return {
-      ...fields,
-      step: waitingToAutoCreate ? "creating" : phase.step,
-    };
+    return derivePreShareState(baseFields, phase, current, readiness);
   }
 
   let state = derive(inputs);
@@ -436,10 +464,12 @@ export function openInviteForm(seed: InviteFormSeed, deps: InviteFormDeps): Invi
     notify();
   }
 
-  function buildRequest(submitted: Submitted): AccessInvitationRequest | null {
+  function buildRequest(
+    submitted: Submitted,
+    targetAccountId: string | null,
+  ): AccessInvitationRequest | null {
     const expiresInMs = INVITE_EXPIRES_IN_MS;
     if (flow.kind === "connect_device") {
-      const targetAccountId = resolveTargetAccountId(inputs);
       if (targetAccountId === null) return null;
       return { targetKind: "existing_account", targetAccountId, expiresInMs };
     }
@@ -453,14 +483,14 @@ export function openInviteForm(seed: InviteFormSeed, deps: InviteFormDeps): Invi
 
   async function createInvite(): Promise<void> {
     if (requestInFlight) return;
-    const available = availableConnections(inputs.endpoints);
-    if (inputs.endpoints?.current !== true || available.ready.length === 0) return;
+    const { readyToCreate, targetAccountId } = resolveCreationReadiness(inputs);
+    if (!readyToCreate) return;
     const submitted: Submitted = {
       name: inputs.name.trim(),
       role: inputs.role,
       recipient: recipientOf(inputs.name),
     };
-    const request = buildRequest(submitted);
+    const request = buildRequest(submitted, targetAccountId);
     if (request === null) return;
 
     requestInFlight = true;
@@ -523,9 +553,7 @@ export function openInviteForm(seed: InviteFormSeed, deps: InviteFormDeps): Invi
     ) {
       return;
     }
-    const available = availableConnections(inputs.endpoints);
-    if (inputs.endpoints?.current !== true || available.ready.length === 0) return;
-    if (resolveTargetAccountId(inputs) === null) return;
+    if (!resolveCreationReadiness(inputs).readyToCreate) return;
     void createInvite();
   }
 
@@ -575,9 +603,11 @@ export function openInviteForm(seed: InviteFormSeed, deps: InviteFormDeps): Invi
         listeners.delete(listener);
       };
     },
-    applyCurrentAccount(currentAccountId) {
-      if (inputs.currentAccountId === currentAccountId) return;
-      publish({ currentAccountId });
+    applyCurrentAccount(currentAccountId, accountError = null) {
+      if (inputs.currentAccountId === currentAccountId && inputs.accountError === accountError) {
+        return;
+      }
+      publish({ currentAccountId, accountError });
       maybeAutoCreate();
     },
     applyEndpoints(endpoints) {
@@ -590,7 +620,7 @@ export function openInviteForm(seed: InviteFormSeed, deps: InviteFormDeps): Invi
     setRole: (role) => editForm({ role }),
     setConnection(connection) {
       if (state.connections.includes(connection) && inputs.connectionChoice !== connection) {
-        publish({ connectionChoice: connection, submitError: null });
+        publish({ connectionChoice: connection });
       }
     },
     submit,
@@ -604,7 +634,16 @@ export function openInviteForm(seed: InviteFormSeed, deps: InviteFormDeps): Invi
     startOver() {
       if (flow.kind === "connect_device") {
         if (requestInFlight) return;
-        publish({ phase: { step: "form" }, wantsAutoCreate: true, submitError: null });
+        const retryIdentity = resolveCreationReadiness(inputs).accountFailed;
+        publish({
+          phase: { step: "form" },
+          wantsAutoCreate: true,
+          submitError: null,
+          ...(retryIdentity ? { accountError: null } : {}),
+        });
+        if (retryIdentity) {
+          deps.retryAccount?.();
+        }
         maybeAutoCreate();
         return;
       }

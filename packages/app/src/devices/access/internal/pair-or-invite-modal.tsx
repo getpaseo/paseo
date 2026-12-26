@@ -149,9 +149,6 @@ function PairOrInviteSheet({
       </View>
     );
   } else {
-    const showCreateNew =
-      (state.step === "share" && (state.status === "expired" || state.status === "inactive")) ||
-      (flow.kind === "connect_device" && state.step === "form" && state.submitError !== null);
     footer = (
       <View style={styles.footer}>
         {state.submitError ? (
@@ -166,11 +163,11 @@ function PairOrInviteSheet({
           <Button variant="secondary" onPress={onClose} testID="pair-or-invite-done">
             {t("devices.invite.done")}
           </Button>
-          {showCreateNew ? (
+          {state.retry !== "hidden" ? (
             <Button
               variant="default"
               onPress={model.startOver}
-              disabled={!state.canRetry}
+              disabled={state.retry === "disabled"}
               testID="pair-or-invite-create-new"
             >
               {t("devices.invite.createNew")}

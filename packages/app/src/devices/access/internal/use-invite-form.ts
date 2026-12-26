@@ -25,14 +25,17 @@ export interface InviteForm {
 export function useInviteForm(serverId: string, flow: InviteFlow): InviteForm {
   const { t } = useTranslation();
   const client = useHostRuntimeClient(serverId);
-  const { endpoints, currentAccountId, enableRelay } = useInviteEndpoints(serverId);
+  const { endpoints, currentAccountId, accountError, retryAccount, enableRelay } =
+    useInviteEndpoints(serverId);
 
   const latestClient = useRef(client);
+  const latestRetryAccount = useRef(retryAccount);
   const latestDisconnectedMessage = useRef(t("workspace.terminal.hostDisconnected"));
   useEffect(() => {
     latestClient.current = client;
+    latestRetryAccount.current = retryAccount;
     latestDisconnectedMessage.current = t("workspace.terminal.hostDisconnected");
-  }, [client, t]);
+  }, [client, retryAccount, t]);
 
   const [model] = useState(() =>
     openInviteForm(
@@ -42,12 +45,15 @@ export function useInviteForm(serverId: string, flow: InviteFlow): InviteForm {
           if (!latestClient.current) throw new Error(latestDisconnectedMessage.current);
           return latestClient.current.createAccessInvitation(request);
         },
+        retryAccount() {
+          latestRetryAccount.current();
+        },
       },
     ),
   );
   useEffect(() => {
-    model.applyCurrentAccount(currentAccountId);
-  }, [model, currentAccountId]);
+    model.applyCurrentAccount(currentAccountId, accountError);
+  }, [model, currentAccountId, accountError]);
   useEffect(() => {
     model.applyEndpoints(endpoints);
   }, [model, endpoints]);

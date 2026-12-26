@@ -212,4 +212,55 @@ describe("useInviteForm", () => {
     const link = share.step === "share" ? (share.link ?? "") : "";
     expect(parseConnectionOfferFromUrl(link)?.relay.endpoint).toBe("new.relay.example:443");
   });
+
+  it("surfaces a failed account lookup on Connect another device and retries cleanly", async () => {
+    let shouldFail = true;
+    const createAccessInvitation = vi.fn(
+      async () =>
+        ({
+          token: "invite-token",
+          invitation: {
+            createdAt: "2026-12-01T00:00:00.000Z",
+            expiresAt: "2026-12-01T00:10:00.000Z",
+          },
+        }) as Invitation,
+    );
+    const connection = await connectReconnectingHost({
+      serverId: "invite-form-account-error",
+      answers: {
+        getDaemonStatus: async () =>
+          ({ requestId: "status", listen: "192.168.1.4:6767" }) as DaemonStatus,
+        getAccessStatus: async () => {
+          if (shouldFail) throw new Error("Account lookup failed");
+          return {
+            requestId: "access",
+            currentAccount: { id: "account-delegated" },
+          } as AccessStatus;
+        },
+        observeAccessAccounts: silentDirectory,
+        createAccessInvitation,
+      },
+    });
+    const { result } = connection.render(() =>
+      useInviteForm("invite-form-account-error", CONNECT_SELF),
+    );
+    await waitFor(
+      () =>
+        expect(result.current.state).toMatchObject({
+          step: "form",
+          submitError: { kind: "failed", message: "Account lookup failed" },
+          retry: "ready",
+        }),
+      { timeout: 3_000 },
+    );
+    expect(createAccessInvitation).not.toHaveBeenCalled();
+
+    shouldFail = false;
+    act(() => result.current.model.startOver());
+    await waitFor(() => expect(result.current.state.step).toBe("share"));
+    expect(createAccessInvitation).toHaveBeenCalledTimes(1);
+    expect(createAccessInvitation).toHaveBeenLastCalledWith(
+      expect.objectContaining({ targetAccountId: "account-delegated" }),
+    );
+  });
 });

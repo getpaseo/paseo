@@ -191,14 +191,9 @@ test("hides Invite someone while access control is off, and shows honest role ca
 
     await page.setViewportSize({ width: 390, height: 844 });
     await openInviteSomeone(page);
-    await expectCollaboratorRoleDetails(page);
+    const hostUserStatement = await expectCollaboratorRoleDetails(page);
     // On a phone the Collaborator host-user statement fits in view without scrolling.
-    await expect(
-      page.getByText(
-        "Agents and terminals run as the host's own user, not as the Collaborator. They can use that user's files and commands, including ones that change host settings and who has access.",
-        { exact: true },
-      ),
-    ).toBeInViewport({ ratio: 1 });
+    await expect(hostUserStatement).toBeInViewport({ ratio: 1 });
 
     await fillInviteSomeone(page, "Alex", "owner");
     await expectOwnerRoleDetails(page);

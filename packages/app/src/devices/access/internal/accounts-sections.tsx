@@ -189,7 +189,6 @@ export function SharedAccessSection({
   nowMs,
   actions,
   disabled,
-  canInvitePeople,
   onInviteSomeone,
   onAddDeviceForAccount,
 }: {
@@ -199,15 +198,13 @@ export function SharedAccessSection({
   nowMs: number;
   actions: AccountsSectionActions;
   disabled: boolean;
-  /** True only while access control is on. */
-  canInvitePeople: boolean;
+  /** Offers `Invite someone` at the bottom of the card when passed (only while access control is on). */
   onInviteSomeone?: () => void;
   /** Offers `Connect another device` inside each shared account. Without it the row is not drawn. */
   onAddDeviceForAccount?: (account: InviteTargetAccount) => void;
 }) {
   const { t } = useTranslation();
-  const showInviteRow = canInvitePeople && onInviteSomeone !== undefined;
-  if (accounts.length === 0 && invitations.length === 0 && !showInviteRow) return null;
+  if (accounts.length === 0 && invitations.length === 0 && !onInviteSomeone) return null;
   return (
     <SettingsSection title={t("devices.access.sharedTitle")}>
       <SettingsCard testID="devices-shared-access-card">
@@ -223,7 +220,7 @@ export function SharedAccessSection({
           />
         ))}
         {invitationRows(invitations, actions, disabled)}
-        {showInviteRow ? (
+        {onInviteSomeone ? (
           <SettingsAddRow
             label={t("devices.access.inviteSomeone")}
             onPress={onInviteSomeone}
