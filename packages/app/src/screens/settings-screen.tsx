@@ -1674,7 +1674,6 @@ function SettingsScreenContent({ view, onContentLayout }: SettingsScreenProps) {
     (serverId: string, providerId: string) =>
       view.kind === "provider" && view.serverId === serverId && view.providerId === providerId,
   );
-  const leaveAfterOwnAction = useLeaveAfterOwnAction();
   const leaveRemovedProvider = useStableEvent((serverId: string, providerId: string) => {
     if (isOpenProvider(serverId, providerId)) handleBackFromDetail();
   });
