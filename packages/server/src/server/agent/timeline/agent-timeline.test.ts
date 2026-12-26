@@ -10,6 +10,7 @@ import { DeferredTimelineBackend, switchProvider, TIMELINE_CONTRACT_BACKENDS } f
 import { selectReferenceProjectedTimelinePage } from "../test-utils/timeline-page-reference.js";
 import {
   AgentTimeline,
+  TimelineHistoryChangedError,
   TimelineRewindBoundaryError,
   TimelineRewindPendingError,
   TimelineRewindTargetError,
@@ -2233,6 +2234,326 @@ describe.each(TIMELINE_CONTRACT_BACKENDS)(
         matches: [],
         lastPrompt: null,
       });
+    });
+  },
+);
+
+describe.each(
+  TIMELINE_CONTRACT_BACKENDS.flatMap(({ name, create }) => [
+    { name, createTimeline: () => new AgentTimeline(create()) },
+    {
+      name: `deferred ${name}`,
+      createTimeline: () => new AgentTimeline(new DeferredTimelineBackend(create())),
+    },
+  ]),
+)("AgentTimeline bounded walk and search over a $name backend", ({ createTimeline }) => {
+  it("walks active projected rows backward across batches in descending seqStart order", async () => {
+    const timeline = createTimeline();
+    const scope = root("walk-order");
+    await timeline.create(scope, { epoch: "e1" });
+    await timeline.append(scope, [
+      { item: { type: "user_message", text: "p1", messageId: "m1" } },
+      { item: { type: "assistant_message", text: "a1-" } },
+      { item: { type: "assistant_message", text: "part2" } },
+      { item: { type: "user_message", text: "p2", messageId: "m2" } },
+      { item: { type: "assistant_message", text: "a2" } },
+      { item: { type: "user_message", text: "p3", messageId: "m3" } },
+    ]);
+    // Retire p3 so retired rows are skipped by walkBack.
+    const intent = await timeline.beginRewind(scope, "m3");
+    await timeline.recordRewindCut(scope, intent.id, { kind: "at_target" });
+    await timeline.completeRewind(scope, intent.id);
+
+    const all: number[] = [];
+    for await (const row of timeline.walkBack(scope, { batchSize: 2 })) {
+      all.push(row.seqStart);
+    }
+    expect(all).toEqual([5, 4, 2, 1]);
+
+    const beforeFive: number[] = [];
+    for await (const row of timeline.walkBack(scope, { beforeSeq: 5, batchSize: 2 })) {
+      beforeFive.push(row.seqStart);
+    }
+    expect(beforeFive).toEqual([4, 2, 1]);
+  });
+
+  it("rejects walkBack cleanly when a rewind or epoch replacement occurs mid-walk", async () => {
+    const timeline = createTimeline();
+    const scope = root("walk-rewind");
+    await timeline.create(scope, { epoch: "e1" });
+    await timeline.append(scope, [
+      { item: { type: "user_message", text: "p1", messageId: "m1" } },
+      { item: { type: "assistant_message", text: "a1" } },
+      { item: { type: "user_message", text: "p2", messageId: "m2" } },
+      { item: { type: "assistant_message", text: "a2" } },
+    ]);
+
+    await expect(
+      (async () => {
+        let seen = 0;
+        for await (const _row of timeline.walkBack(scope, { batchSize: 2 })) {
+          seen += 1;
+          if (seen === 2) {
+            const intent = await timeline.beginRewind(scope, "m2");
+            await timeline.recordRewindCut(scope, intent.id, { kind: "at_target" });
+            await timeline.completeRewind(scope, intent.id);
+          }
+        }
+      })(),
+    ).rejects.toThrow(TimelineHistoryChangedError);
+
+    await timeline.append(scope, [
+      { item: { type: "user_message", text: "p3", messageId: "m3" } },
+      { item: { type: "assistant_message", text: "a3" } },
+    ]);
+
+    await expect(
+      (async () => {
+        let seen = 0;
+        for await (const _row of timeline.walkBack(scope, { batchSize: 2 })) {
+          seen += 1;
+          if (seen === 2) {
+            await timeline.create(scope, { epoch: "e2" });
+          }
+        }
+      })(),
+    ).rejects.toThrow(TimelineHistoryChangedError);
+  });
+
+  it("applies read-time item size limiting inside walkBack and search for oversized stored rows", async () => {
+    const timeline = createTimeline();
+    const scope = root("walk-oversized");
+    const hugeUserText = `${"u".repeat(300_000)} tail-needle`;
+    const hugeToolOutput = "o".repeat(120_000);
+    await timeline.create(scope, {
+      epoch: "e-huge",
+      rows: [
+        {
+          seq: 1,
+          timestamp: "2026-11-25T10:00:00.000Z",
+          item: { type: "user_message", text: hugeUserText },
+        },
+        {
+          seq: 2,
+          timestamp: "2026-11-25T10:00:01.000Z",
+          item: {
+            type: "tool_call",
+            callId: "c1",
+            name: "shell",
+            status: "completed",
+            error: null,
+            detail: { type: "shell", command: "cat big", output: hugeToolOutput },
+          },
+        },
+      ],
+    });
+
+    const walked = [];
+    for await (const row of timeline.walkBack(scope, { batchSize: 1 })) {
+      walked.push(row);
+    }
+    expect(walked).toHaveLength(2);
+    expect(Buffer.byteLength(JSON.stringify(walked[0]!.item), "utf8")).toBeLessThanOrEqual(
+      64 * 1024,
+    );
+    expect(Buffer.byteLength(JSON.stringify(walked[1]!.item), "utf8")).toBeLessThanOrEqual(
+      256 * 1024,
+    );
+    expect(walked[1]!.item).toEqual(
+      limitAgentTimelineItemContent({ type: "user_message", text: hugeUserText }),
+    );
+
+    const searchRes = await timeline.search(scope, { query: "tail-needle" });
+    expect(searchRes.locations).toEqual([]);
+  });
+
+  it("searches formatted assistant text, literal user text, code, and block boundaries", async () => {
+    const timeline = createTimeline();
+    const scope = root("search-basic");
+    await timeline.create(scope, { epoch: "e-search" });
+    await timeline.append(scope, [
+      { item: { type: "user_message", text: "hello **world**" } },
+      { item: { type: "assistant_message", text: "İ😀hello **world** and " } },
+      { item: { type: "assistant_message", text: "hello *world*" } },
+      {
+        item: {
+          type: "assistant_message",
+          text: "[hello &amp; world](https://example.com)",
+          messageId: "separate",
+        },
+      },
+      {
+        item: {
+          type: "assistant_message",
+          text: "```ts\nconst value = 'a.b';\n```",
+          messageId: "code",
+        },
+      },
+      { item: { type: "reasoning", text: "a.b" } },
+      { item: { type: "todo", items: [{ text: "a.b", completed: false }] } },
+      { item: { type: "user_message", text: "axb" } },
+      { item: { type: "user_message", text: "a.b" } },
+      {
+        item: {
+          type: "assistant_message",
+          text: "target one\n\ntarget two\n\n- target three\n- end target",
+          messageId: "blocks",
+        },
+      },
+      { item: { type: "user_message", text: "TARGET target" } },
+      {
+        item: {
+          type: "assistant_message",
+          text: "hello &amp; **world**\nnext line",
+          messageId: "entities",
+        },
+      },
+    ]);
+
+    expect(await timeline.search(scope, { query: "hello world" })).toEqual({
+      epoch: "e-search",
+      retirementCount: 0,
+      locations: [{ seq: 3, role: "assistant", count: 2 }],
+      nextCursor: null,
+    });
+    expect((await timeline.search(scope, { query: "a.b" })).locations).toEqual([
+      { seq: 5, role: "assistant", count: 1 },
+      { seq: 9, role: "user", count: 1 },
+    ]);
+    expect((await timeline.search(scope, { query: "hello & world" })).locations).toEqual([
+      { seq: 4, role: "assistant", count: 1 },
+      { seq: 12, role: "assistant", count: 1 },
+    ]);
+    expect((await timeline.search(scope, { query: "world next" })).locations).toEqual([
+      { seq: 12, role: "assistant", count: 1 },
+    ]);
+    expect((await timeline.search(scope, { query: "target" })).locations).toEqual([
+      { seq: 10, role: "assistant", count: 4 },
+      { seq: 11, role: "user", count: 2 },
+    ]);
+    expect((await timeline.search(scope, { query: "end target" })).locations).toEqual([
+      { seq: 10, role: "assistant", count: 1 },
+    ]);
+    expect((await timeline.search(scope, { query: "two target" })).locations).toEqual([]);
+    expect((await timeline.search(scope, { query: "one target" })).locations).toEqual([]);
+    expect(await timeline.search(scope, { query: "   " })).toEqual({
+      epoch: "e-search",
+      retirementCount: 0,
+      locations: [],
+      nextCursor: null,
+    });
+  });
+
+  it("paginates search results across bounded batches without losing locations", async () => {
+    const timeline = createTimeline();
+    const scope = root("search-page");
+    await timeline.create(scope, { epoch: "e-page" });
+    await timeline.append(
+      scope,
+      Array.from({ length: 202 }, (_, index) => ({
+        item: {
+          type: "user_message" as const,
+          text: "target",
+          messageId: `u-${index + 1}`,
+        },
+      })),
+    );
+
+    const first = await timeline.search(scope, { query: "target", batchSize: 50 });
+    expect(first.epoch).toBe("e-page");
+    expect(first.retirementCount).toBe(0);
+    expect(first.locations).toHaveLength(200);
+    expect(first.nextCursor).toBe(200);
+
+    const second = await timeline.search(scope, {
+      query: "target",
+      cursor: first.nextCursor!,
+      batchSize: 50,
+    });
+    expect(second).toEqual({
+      epoch: "e-page",
+      retirementCount: 0,
+      locations: [
+        { seq: 201, role: "user", count: 1 },
+        { seq: 202, role: "user", count: 1 },
+      ],
+      nextCursor: null,
+    });
+  });
+});
+
+describe.each(TIMELINE_CONTRACT_BACKENDS)(
+  "AgentTimeline bounded walk and search read bounds ($name)",
+  ({ create }) => {
+    it("reads walkBack and search without full-history reads", async () => {
+      const backend = new DeferredTimelineBackend(create());
+      const timeline = new AgentTimeline(backend);
+      const scope = root("bounded-reads");
+      await timeline.create(scope, { epoch: "e-bounds" });
+      await timeline.append(
+        scope,
+        Array.from({ length: 12 }, (_, index) => ({
+          item: { type: "user_message" as const, text: `target-${index + 1}` },
+        })),
+      );
+
+      const walked: number[] = [];
+      for await (const row of timeline.walkBack(scope, { batchSize: 4 })) {
+        walked.push(row.seqStart);
+      }
+      expect(walked).toHaveLength(12);
+      const found = await timeline.search(scope, { query: "target", batchSize: 4 });
+      expect(found.locations).toHaveLength(12);
+      expect(backend.fullHistoryReads).toBe(0);
+    });
+
+    it("fails search cleanly when a rewind completes after the first batch is read", async () => {
+      let batchesRead = 0;
+      let triggerRewind: (() => void) | null = null;
+      class MidSearchRewindBackend extends DeferredTimelineBackend {
+        override async rowsAfter(
+          scope: TimelineScope,
+          options: { afterSeq?: number; limit: number },
+        ) {
+          const rows = await super.rowsAfter(scope, options);
+          batchesRead += 1;
+          if (batchesRead === 1) {
+            triggerRewind?.();
+          }
+          return rows;
+        }
+      }
+      const backend = new MidSearchRewindBackend(create());
+      const timeline = new AgentTimeline(backend);
+      const scope = root("search-rewind");
+      await timeline.create(scope, { epoch: "e-rw" });
+      await timeline.append(
+        scope,
+        Array.from({ length: 20 }, (_, index) => ({
+          item: {
+            type: "user_message" as const,
+            text: "target",
+            messageId: `u-${index + 1}`,
+          },
+        })),
+      );
+      const intent = await timeline.beginRewind(scope, "u-15");
+      await timeline.recordRewindCut(scope, intent.id, { kind: "at_target" });
+
+      // Queue completeRewind while batch 1 is still inside `this.run`, so the per-agent queue
+      // guarantees completeRewind runs strictly after batch 1 and strictly before batch 2.
+      let rewindCompletion: Promise<TimelineRewindCompletion> | null = null;
+      triggerRewind = () => {
+        rewindCompletion = timeline.completeRewind(scope, intent.id);
+      };
+
+      const searchPromise = timeline.search(scope, { query: "target", batchSize: 5 });
+      await expect(searchPromise).rejects.toThrow(TimelineHistoryChangedError);
+      await expect(searchPromise).rejects.toThrow("History changed; search again");
+
+      expect(batchesRead).toBe(1);
+      expect(rewindCompletion).not.toBeNull();
+      expect((await rewindCompletion!).kind).toBe("retired");
     });
   },
 );

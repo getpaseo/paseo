@@ -7,6 +7,7 @@ export {
   type DeliveryEvidence,
   type DeliveryKeys,
   TimelineClosedError,
+  TimelineHistoryChangedError,
   TimelineProviderSwitchPendingError,
   TimelineRewindBoundaryError,
   TimelineRewindPendingError,
@@ -29,7 +30,11 @@ export {
   type TimelineRewindIntent,
   type TimelineRewindVerdict,
   type TimelineScope,
+  type TimelineSearchLocation,
+  type TimelineSearchOptions,
+  type TimelineSearchResult,
   type TimelineSeed,
+  type TimelineWalkBackOptions,
 } from "./internal/agent-timeline.js";
 export { timelineSchema } from "./internal/sqlite-backend.js";
 

@@ -256,6 +256,22 @@ export interface AgentTimelineBackend {
     scope: TimelineScope,
     options: AgentTimelineFetchOptions,
   ): MaybePromise<AgentTimelineFetchResult>;
+  /**
+   * Active projected rows anchored strictly before `beforeSeq` (or from the newest row when
+   * omitted), newest first, up to `limit` rows.
+   */
+  rowsBefore(
+    scope: TimelineScope,
+    options: { beforeSeq?: number; limit: number },
+  ): MaybePromise<ProjectedTimelineRow[]>;
+  /**
+   * Active projected rows anchored strictly after `afterSeq` (or from the oldest row when omitted),
+   * oldest first, up to `limit` rows.
+   */
+  rowsAfter(
+    scope: TimelineScope,
+    options: { afterSeq?: number; limit: number },
+  ): MaybePromise<ProjectedTimelineRow[]>;
   readRows(scope: TimelineScope): MaybePromise<ProjectedTimelineRow[]>;
   lastItem(scope: TimelineScope): MaybePromise<AgentTimelineItem | null>;
   /** The trailing run of assistant messages joined, skipping later non-assistant rows. */

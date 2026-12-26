@@ -1,4 +1,9 @@
 import { describe, expect, it } from "vitest";
+import {
+  sliceProjectedRowsAfter,
+  sliceProjectedRowsBefore,
+  type ProjectedTimelineRow,
+} from "../timeline-projection.js";
 import type { AgentTimelineItem } from "../agent-sdk-types.js";
 import type { AgentTimelineFetchOptions } from "../agent-timeline-store-types.js";
 import type { ProviderSubagentDescriptor } from "../provider-subagents/store.js";
@@ -9,6 +14,10 @@ import {
   FIND_DELIVERED_TOOL_CALLS_SQL,
   FIND_LAST_PROMPT_SQL,
   FIND_SUBMITTED_PROMPT_RECORD_SQL,
+  ROWS_AFTER_SQL,
+  ROWS_AFTER_UNBOUNDED_SQL,
+  ROWS_BEFORE_SQL,
+  ROWS_BEFORE_UNBOUNDED_SQL,
   SqliteTimelineBackend,
 } from "./internal/sqlite-backend.js";
 import { nextTestDatabasePath } from "../../test-utils/test-database-path.js";
@@ -215,6 +224,14 @@ function expectSameHistory(
   expect(sqlite.lastItem(target)).toEqual(memory.lastItem(target));
   expect(sqlite.lastAssistantMessage(target)).toEqual(memory.lastAssistantMessage(target));
   const maxSeq = memory.head(target)!.seq;
+  for (const cursorSeq of [undefined, Math.floor(maxSeq / 2)]) {
+    expect(sqlite.rowsBefore(target, { beforeSeq: cursorSeq, limit: 5 })).toEqual(
+      memory.rowsBefore(target, { beforeSeq: cursorSeq, limit: 5 }),
+    );
+    expect(sqlite.rowsAfter(target, { afterSeq: cursorSeq, limit: 5 })).toEqual(
+      memory.rowsAfter(target, { afterSeq: cursorSeq, limit: 5 }),
+    );
+  }
   for (const direction of ["tail", "before", "after"] as const) {
     for (const wholeTurns of [false, true]) {
       for (const limit of [0, 1, 3, 10]) {
@@ -995,5 +1012,103 @@ describe("timeline write byte bounds", () => {
       text: "hello …[truncated] world",
     });
     database.close();
+  });
+
+  it("uses the timeline_rows_active index and reads bounded slices for rowsBefore and rowsAfter", async () => {
+    const raw = openTestTimelineDatabase();
+    const counting = new CountingDatabase(raw);
+    const sqlite = new SqliteTimelineBackend(counting);
+    const memory = new MemoryTimelineBackend();
+
+    for (const backend of [memory, sqlite]) {
+      backend.create(scope, { epoch: "e-walk" });
+      for (let i = 1; i <= 50; i += 1) {
+        backend.append(scope, [entry({ type: "user_message", text: `msg-${i}` })]);
+      }
+    }
+
+    expect(sqlite.rowsBefore(scope, { limit: 5 })).toEqual(memory.rowsBefore(scope, { limit: 5 }));
+    expect(sqlite.rowsBefore(scope, { beforeSeq: 20, limit: 5 })).toEqual(
+      memory.rowsBefore(scope, { beforeSeq: 20, limit: 5 }),
+    );
+    expect(sqlite.rowsAfter(scope, { limit: 5 })).toEqual(memory.rowsAfter(scope, { limit: 5 }));
+    expect(sqlite.rowsAfter(scope, { afterSeq: 20, limit: 5 })).toEqual(
+      memory.rowsAfter(scope, { afterSeq: 20, limit: 5 }),
+    );
+    expect(sqlite.rowsBefore(scope, { limit: 0 })).toEqual([]);
+    expect(memory.rowsBefore(scope, { limit: 0 })).toEqual([]);
+
+    counting.rowsRead = 0;
+    const beforeSlice = sqlite.rowsBefore(scope, { beforeSeq: 40, limit: 3 });
+    expect(beforeSlice.map((row) => row.seqStart)).toEqual([39, 38, 37]);
+    // 1 scope lookup + 3 active rows.
+    expect(counting.rowsRead).toBeLessThanOrEqual(4);
+
+    counting.rowsRead = 0;
+    const afterSlice = sqlite.rowsAfter(scope, { afterSeq: 40, limit: 3 });
+    expect(afterSlice.map((row) => row.seqStart)).toEqual([41, 42, 43]);
+    expect(counting.rowsRead).toBeLessThanOrEqual(4);
+
+    const beforePlan = raw.read((sql) =>
+      sql.all<{ detail: string }>(`EXPLAIN QUERY PLAN ${ROWS_BEFORE_SQL}`, 1, 40, 3),
+    );
+    expect(beforePlan.map((row) => row.detail).join("\n")).toContain("timeline_rows_active");
+
+    const beforeUnboundedPlan = raw.read((sql) =>
+      sql.all<{ detail: string }>(`EXPLAIN QUERY PLAN ${ROWS_BEFORE_UNBOUNDED_SQL}`, 1, 3),
+    );
+    expect(beforeUnboundedPlan.map((row) => row.detail).join("\n")).toContain(
+      "timeline_rows_active",
+    );
+
+    const afterPlan = raw.read((sql) =>
+      sql.all<{ detail: string }>(`EXPLAIN QUERY PLAN ${ROWS_AFTER_SQL}`, 1, 40, 3),
+    );
+    expect(afterPlan.map((row) => row.detail).join("\n")).toContain("timeline_rows_active");
+
+    const afterUnboundedPlan = raw.read((sql) =>
+      sql.all<{ detail: string }>(`EXPLAIN QUERY PLAN ${ROWS_AFTER_UNBOUNDED_SQL}`, 1, 3),
+    );
+    expect(afterUnboundedPlan.map((row) => row.detail).join("\n")).toContain(
+      "timeline_rows_active",
+    );
+
+    raw.close();
+  });
+
+  it("slices directly in the projection without touching or copying the full history", () => {
+    const rows: ProjectedTimelineRow[] = Array.from({ length: 1_000 }, (_, index) => {
+      const seq = index + 1;
+      return {
+        seq,
+        seqStart: seq,
+        seqEnd: seq,
+        sourceSeqRanges: [{ startSeq: seq, endSeq: seq }],
+        collapsed: [],
+        timestamp: TIMESTAMP,
+        item: { type: "user_message", text: `row-${seq}` },
+      };
+    });
+
+    let elementReads = 0;
+    const instrumented = new Proxy(rows, {
+      get(target, prop, receiver) {
+        if (typeof prop === "string" && /^\d+$/.test(prop)) {
+          elementReads += 1;
+        }
+        return Reflect.get(target, prop, receiver);
+      },
+    });
+
+    elementReads = 0;
+    const back = sliceProjectedRowsBefore(instrumented, { beforeSeq: 500, limit: 5 });
+    expect(back.map((row) => row.seqStart)).toEqual([499, 498, 497, 496, 495]);
+    // Binary search (~10 probes) + 5 window reads; a full copy or linear scan would read 1,000.
+    expect(elementReads).toBeLessThan(25);
+
+    elementReads = 0;
+    const forward = sliceProjectedRowsAfter(instrumented, { afterSeq: 500, limit: 5 });
+    expect(forward.map((row) => row.seqStart)).toEqual([501, 502, 503, 504, 505]);
+    expect(elementReads).toBeLessThan(25);
   });
 });

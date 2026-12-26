@@ -203,6 +203,19 @@ const SCOPE_COLUMNS =
 const SHAPE_COLUMNS = "seq_start, turn_id, turn_trigger, item_type";
 const ACTIVE = "scope_id = ? AND retired_by IS NULL";
 
+export const ROWS_BEFORE_UNBOUNDED_SQL =
+  `SELECT seq_start, item_type, row FROM timeline_rows WHERE ${ACTIVE} ` +
+  "ORDER BY seq_start DESC LIMIT ?";
+export const ROWS_BEFORE_SQL =
+  `SELECT seq_start, item_type, row FROM timeline_rows WHERE ${ACTIVE} ` +
+  "AND seq_start < ? ORDER BY seq_start DESC LIMIT ?";
+export const ROWS_AFTER_UNBOUNDED_SQL =
+  `SELECT seq_start, item_type, row FROM timeline_rows WHERE ${ACTIVE} ` +
+  "ORDER BY seq_start ASC LIMIT ?";
+export const ROWS_AFTER_SQL =
+  `SELECT seq_start, item_type, row FROM timeline_rows WHERE ${ACTIVE} ` +
+  "AND seq_start > ? ORDER BY seq_start ASC LIMIT ?";
+
 const TRUNCATED_TEXT_MARKER_SEQ = Number.MAX_SAFE_INTEGER;
 
 type TextItemType = "assistant_message" | "reasoning";
@@ -597,6 +610,38 @@ export class SqliteTimelineBackend implements AgentTimelineBackend {
         options,
         selectPage: (page) => new StoredPageSelection(sql, record).select(page),
       });
+    });
+  }
+
+  rowsBefore(
+    scope: TimelineScope,
+    options: { beforeSeq?: number; limit: number },
+  ): ProjectedTimelineRow[] {
+    return this.database.read((sql) => {
+      const { id } = requireScope(sql, scope);
+      const limit = Math.max(0, Math.floor(options.limit));
+      if (limit === 0) return [];
+      const records =
+        options.beforeSeq === undefined
+          ? sql.all<RowRecord>(ROWS_BEFORE_UNBOUNDED_SQL, id, limit)
+          : sql.all<RowRecord>(ROWS_BEFORE_SQL, id, options.beforeSeq, limit);
+      return records.map((record) => withText(sql, id, parseRow(record)));
+    });
+  }
+
+  rowsAfter(
+    scope: TimelineScope,
+    options: { afterSeq?: number; limit: number },
+  ): ProjectedTimelineRow[] {
+    return this.database.read((sql) => {
+      const { id } = requireScope(sql, scope);
+      const limit = Math.max(0, Math.floor(options.limit));
+      if (limit === 0) return [];
+      const records =
+        options.afterSeq === undefined
+          ? sql.all<RowRecord>(ROWS_AFTER_UNBOUNDED_SQL, id, limit)
+          : sql.all<RowRecord>(ROWS_AFTER_SQL, id, options.afterSeq, limit);
+      return records.map((record) => withText(sql, id, parseRow(record)));
     });
   }
 
