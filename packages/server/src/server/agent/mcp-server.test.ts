@@ -2106,6 +2106,143 @@ describe("create_agent MCP tool", () => {
     );
   });
 
+  it("accepts stringified settings, nested features, and labels through an MCP call", async () => {
+    const { agentManager, agentStorage, spies } = createTestDeps();
+    spies.agentManager.createAgent.mockResolvedValue({
+      id: "stringified-settings-agent",
+      provider: "codex",
+      cwd: existingCwd,
+      lifecycle: "idle",
+      currentModeId: null,
+      availableModes: [],
+      config: { title: "Stringified settings" },
+    } as ManagedAgent);
+    const server = await createAgentMcpServer({
+      agentManager,
+      agentStorage,
+      providerSnapshotManager: createOpenCodeManager().manager,
+      ensureWorkspaceForCreate,
+      logger,
+    });
+    const client = await connectInMemoryMcpClient(server);
+    try {
+      for (const input of [
+        {
+          settings:
+            '{"modeId":"full-access","thinkingOptionId":"high","features":{"service_tier":"default"}}',
+          labels: '{"source":"mcp"}',
+        },
+        {
+          settings: {
+            modeId: "full-access",
+            features: '{"service_tier":"default"}',
+          },
+          labels: { source: "mcp" },
+        },
+      ]) {
+        const result = await client.callTool({
+          name: "create_agent",
+          arguments: {
+            ...detachedDirectoryWorkspace(existingCwd),
+            title: "Stringified settings",
+            provider: "codex/gpt-5.4",
+            initialPrompt: "Do work",
+            ...input,
+          },
+        });
+        expect(result.isError).not.toBe(true);
+      }
+      expect(spies.agentManager.createAgent).toHaveBeenNthCalledWith(
+        1,
+        expect.objectContaining({
+          providerOptions: { service_tier: "default" },
+        }),
+        undefined,
+        expect.objectContaining({
+          labels: { source: "mcp" },
+          workspaceId: "workspace-created",
+        }),
+      );
+      expect(spies.agentManager.createAgent).toHaveBeenNthCalledWith(
+        2,
+        expect.objectContaining({
+          providerOptions: { service_tier: "default" },
+        }),
+        undefined,
+        expect.objectContaining({ labels: { source: "mcp" } }),
+      );
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  });
+
+  it("normalizes stringified settings for agent-scoped create_agent calls", async () => {
+    const { agentManager, agentStorage, spies } = createTestDeps();
+    spies.agentManager.getAgent.mockReturnValue({
+      id: "parent-agent",
+      config: {},
+      cwd: existingCwd,
+      workspaceId: "wks_parent",
+      provider: "codex",
+      currentModeId: "full-access",
+    } as ManagedAgent);
+    spies.agentManager.createAgent.mockResolvedValue({
+      id: "child-agent",
+      provider: "codex",
+      cwd: existingCwd,
+      lifecycle: "idle",
+      currentModeId: null,
+      availableModes: [],
+      config: { title: "Child" },
+    } as ManagedAgent);
+    const server = await createAgentMcpServer({
+      agentManager,
+      agentStorage,
+      providerSnapshotManager: createOpenCodeManager().manager,
+      callerAgentId: "parent-agent",
+      logger,
+    });
+    const client = await connectInMemoryMcpClient(server);
+    try {
+      const baseArguments = {
+        title: "Child",
+        provider: "codex/gpt-5.4",
+        initialPrompt: "Do work",
+        settings:
+          '{"modeId":"full-access","thinkingOptionId":"high","features":{"service_tier":"default"}}',
+      };
+      const result = await client.callTool({
+        name: "create_agent",
+        arguments: baseArguments,
+      });
+      expect(result.isError).not.toBe(true);
+      expect(spies.agentManager.createAgent).toHaveBeenCalledWith(
+        expect.objectContaining({
+          modeId: "full-access",
+          thinkingOptionId: "high",
+          providerOptions: { service_tier: "default" },
+        }),
+        undefined,
+        expect.objectContaining({ workspaceId: "wks_parent" }),
+      );
+
+      for (const settings of ["{bad", "[1,2]", '{"unknown":true}']) {
+        const invalidResult = await client.callTool({
+          name: "create_agent",
+          arguments: { ...baseArguments, settings },
+        });
+        expect(invalidResult.isError).toBe(true);
+        expect(invalidResult.content[0]).toMatchObject({
+          text: expect.stringContaining("Invalid arguments for tool create_agent"),
+        });
+      }
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  });
+
   it("returns create_agent structured content with full provider modes", async () => {
     const { agentManager, agentStorage, spies } = createTestDeps();
     spies.agentManager.createAgent.mockResolvedValue({
@@ -6881,6 +7018,89 @@ describe("update_agent MCP tool", () => {
       labels: { role: "worker" },
     });
     expect(response.structuredContent).toEqual({ success: true });
+  });
+
+  it("normalizes stringified object arguments through MCP calls and preserves listed schemas", async () => {
+    const { agentManager, agentStorage, spies } = createTestDeps();
+    const server = await createAgentMcpServer({
+      agentManager,
+      agentStorage,
+      providerSnapshotManager: createOpenCodeManager().manager,
+      logger,
+    });
+    const client = await connectInMemoryMcpClient(server);
+    try {
+      const result = await client.callTool({
+        name: "update_agent",
+        arguments: {
+          agentId: "agent-1",
+          labels: '{"role":"worker"}',
+          settings: '{"modeId":"full-access","features":{"fast_mode":true}}',
+        },
+      });
+      expect(result.isError).not.toBe(true);
+      expect(spies.agentManager.applyAgentConfig).toHaveBeenCalledWith("agent-1", {
+        modeId: "full-access",
+        options: { fast_mode: true },
+      });
+      expect(spies.agentManager.updateAgentMetadata).toHaveBeenCalledWith("agent-1", {
+        labels: { role: "worker" },
+      });
+
+      for (const invalid of ["{bad", "[1,2]", "123", "null"]) {
+        const invalidResult = await client.callTool({
+          name: "update_agent",
+          arguments: { agentId: "agent-1", settings: invalid },
+        });
+        expect(invalidResult.isError).toBe(true);
+        expect(invalidResult.content[0]).toMatchObject({
+          text: expect.stringContaining("Invalid arguments for tool update_agent"),
+        });
+      }
+      const unknownKeyResult = await client.callTool({
+        name: "update_agent",
+        arguments: { agentId: "agent-1", settings: '{"unknown":true}' },
+      });
+      expect(unknownKeyResult.isError).toBe(true);
+      const wrongTypeResult = await client.callTool({
+        name: "update_agent",
+        arguments: { agentId: "agent-1", settings: '{"modeId":123}' },
+      });
+      expect(wrongTypeResult.isError).toBe(true);
+
+      const { tools } = await client.listTools();
+      const updateSchema = tools.find((tool) => tool.name === "update_agent")!.inputSchema;
+      expect(updateSchema).toMatchObject({
+        type: "object",
+        properties: {
+          labels: { type: "object", additionalProperties: { type: "string" } },
+          settings: {
+            type: "object",
+            additionalProperties: false,
+            properties: {
+              features: { type: "object", additionalProperties: {} },
+            },
+          },
+        },
+      });
+      const createSchema = tools.find((tool) => tool.name === "create_agent")!.inputSchema;
+      expect(createSchema).toMatchObject({
+        type: "object",
+        properties: {
+          labels: { type: "object", additionalProperties: { type: "string" } },
+          settings: {
+            type: "object",
+            additionalProperties: false,
+            properties: {
+              features: { type: "object", additionalProperties: {} },
+            },
+          },
+        },
+      });
+    } finally {
+      await client.close();
+      await server.close();
+    }
   });
 
   it("reports success for a no-op update with neither metadata nor settings", async () => {
