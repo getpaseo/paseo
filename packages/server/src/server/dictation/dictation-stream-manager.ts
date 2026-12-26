@@ -760,6 +760,7 @@ export class DictationStreamManager {
 
     const timeoutMs = Math.max(
       this.finalTimeoutMs,
+      this.finalIdleTimeoutMs,
       Math.min(this.finalHardCeilingMs, this.finalTimeoutMs + extraMs),
     );
 
@@ -772,9 +773,6 @@ export class DictationStreamManager {
   }
 
   private maybeAutoCommitDictationSegment(state: DictationStreamState): void {
-    if (state.finishRequested) {
-      return;
-    }
     if (state.autoCommitBytes <= 0 || state.bytesSinceCommit < state.autoCommitBytes) {
       return;
     }

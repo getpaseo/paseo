@@ -500,32 +500,59 @@ describe("LocalSpeechWorkerClient (serial dispatch, coalescing, purge, and timeo
     workers[0].respond(workers[0].sent[0], { requiredSampleRate: 16000 });
     const { sessionId } = await createPromise;
 
-    // Pipeline 40 segments: each has 3x 5s appends (= 15s = 480_000 bytes) + 1 commit
-    const fiveSecondsPcm16 = Buffer.alloc(16000 * 2 * 5, 1);
+    // Pipeline 40 segments: each has 3 distinguishable 5s appends (= 15s = 480_000 bytes) + 1 commit
+    const chunkBytes = 16000 * 2 * 5;
+    const makeTaggedChunk = (seg: number, part: number): Buffer => {
+      const buf = Buffer.alloc(chunkBytes, (seg * 3 + part + 1) & 0xff);
+      buf.writeUInt16LE(seg, 0);
+      buf.writeUInt16LE(part, 2);
+      buf.writeUInt16LE(seg, chunkBytes - 4);
+      buf.writeUInt16LE(part, chunkBytes - 2);
+      return buf;
+    };
+    const expectTaggedSlice = (
+      payload: Buffer,
+      sliceIndex: number,
+      seg: number,
+      part: number,
+    ): void => {
+      const offset = sliceIndex * chunkBytes;
+      expect(payload.readUInt16LE(offset)).toBe(seg);
+      expect(payload.readUInt16LE(offset + 2)).toBe(part);
+      expect(payload.readUInt16LE(offset + chunkBytes - 4)).toBe(seg);
+      expect(payload.readUInt16LE(offset + chunkBytes - 2)).toBe(part);
+      expect(payload[offset + 4]).toBe((seg * 3 + part + 1) & 0xff);
+    };
+
     for (let seg = 0; seg < 40; seg += 1) {
-      client.appendSessionAudio(sessionId, fiveSecondsPcm16);
-      client.appendSessionAudio(sessionId, fiveSecondsPcm16);
-      client.appendSessionAudio(sessionId, fiveSecondsPcm16);
+      client.appendSessionAudio(sessionId, makeTaggedChunk(seg, 0));
+      client.appendSessionAudio(sessionId, makeTaggedChunk(seg, 1));
+      client.appendSessionAudio(sessionId, makeTaggedChunk(seg, 2));
       client.commitSession(sessionId);
     }
 
     // Only the very first append should be dispatched immediately; the rest sit in the FIFO queue.
     expect(workers[0].sent).toHaveLength(2);
-    expect(workers[0].sent[1]).toMatchObject({ type: "session.append", sessionId });
-    expect(
-      (workers[0].sent[1] as Extract<LocalSpeechWorkerRequest, { type: "session.append" }>).audio
-        .byteLength,
-    ).toBe(fiveSecondsPcm16.byteLength);
+    const firstAppend = workers[0].sent[1];
+    expect(firstAppend).toMatchObject({ type: "session.append", sessionId });
+    if (firstAppend.type !== "session.append") {
+      throw new Error("Expected initial session.append");
+    }
+    expect(firstAppend.audio.byteLength).toBe(chunkBytes);
+    expectTaggedSlice(Buffer.from(firstAppend.audio), 0, 0, 0);
 
-    // Respond to append #1 -> next dispatched should be the coalesced 2x5s (10s) append for seg 0!
-    workers[0].respond(workers[0].sent[1]);
+    // Respond to append #1 -> next dispatched should be the coalesced parts (1, 2) for seg 0 in exact order!
+    workers[0].respond(firstAppend);
     expect(workers[0].sent).toHaveLength(3);
     const coalescedFirstSeg = workers[0].sent[2];
     expect(coalescedFirstSeg).toMatchObject({ type: "session.append", sessionId });
     if (coalescedFirstSeg.type !== "session.append") {
       throw new Error("Expected coalesced session.append");
     }
-    expect(coalescedFirstSeg.audio.byteLength).toBe(fiveSecondsPcm16.byteLength * 2);
+    expect(coalescedFirstSeg.audio.byteLength).toBe(chunkBytes * 2);
+    const firstSegBuf = Buffer.from(coalescedFirstSeg.audio);
+    expectTaggedSlice(firstSegBuf, 0, 0, 1);
+    expectTaggedSlice(firstSegBuf, 1, 0, 2);
 
     // Respond to coalesced append -> commit for seg 0 dispatches with 30s + 15*2s = 60s timeout
     workers[0].respond(coalescedFirstSeg);
@@ -536,7 +563,7 @@ describe("LocalSpeechWorkerClient (serial dispatch, coalescing, purge, and timeo
     expect(errors).toEqual([]);
     workers[0].respond(workers[0].sent[3]);
 
-    // Drain remaining 39 segments; each should have 1 coalesced 15s append + 1 commit (78 IPC messages)
+    // Drain remaining 39 segments; each should have 1 coalesced 15s append with parts (0, 1, 2) in exact order + 1 commit
     // and simulate 5s decode per commit (= 195s total, well past 30s/60s from enqueue time!)
     for (let seg = 1; seg < 40; seg += 1) {
       const appendMsg = workers[0].sent.at(-1)!;
@@ -544,7 +571,11 @@ describe("LocalSpeechWorkerClient (serial dispatch, coalescing, purge, and timeo
       if (appendMsg.type !== "session.append") {
         throw new Error("Expected coalesced 15s session.append");
       }
-      expect(appendMsg.audio.byteLength).toBe(fiveSecondsPcm16.byteLength * 3);
+      expect(appendMsg.audio.byteLength).toBe(chunkBytes * 3);
+      const segBuf = Buffer.from(appendMsg.audio);
+      expectTaggedSlice(segBuf, 0, seg, 0);
+      expectTaggedSlice(segBuf, 1, seg, 1);
+      expectTaggedSlice(segBuf, 2, seg, 2);
       workers[0].respond(appendMsg);
 
       const commitMsg = workers[0].sent.at(-1)!;
@@ -715,13 +746,12 @@ describe("LocalSpeechWorkerClient (serial dispatch, coalescing, purge, and timeo
     client.closeSession(sessionA);
     expect(workers).toHaveLength(1);
 
-    // Late close event from killed worker is ignored
-    workers[0].emit("close", null, "SIGKILL");
-
-    // Next session spawns a fresh worker cleanly
+    // Next session spawns a fresh worker cleanly; a late close from the old worker
+    // arriving while createB is in flight must not disturb the replacement worker
     const emitterB = new EventEmitter();
     const createB = client.createSession("dictationStt", emitterB);
     expect(workers).toHaveLength(2);
+    workers[0].emit("close", null, "SIGKILL");
     workers[1].respond(workers[1].sent[0], { requiredSampleRate: 16000 });
     const { sessionId: sessionB } = await createB;
     expect(sessionB).not.toBe(sessionA);

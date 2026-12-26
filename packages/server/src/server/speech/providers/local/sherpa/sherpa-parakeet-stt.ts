@@ -8,12 +8,7 @@ import type {
   TranscriptionResult,
 } from "../../../speech-provider.js";
 import { Pcm16MonoResampler } from "../../../../agent/pcm16-resampler.js";
-import {
-  parsePcm16MonoWav,
-  parsePcmRateFromFormat,
-  pcm16lePeakAbs,
-  pcm16leToFloat32,
-} from "../../../audio.js";
+import { decodePcm16AudioInput, pcm16lePeakAbs, pcm16leToFloat32 } from "../../../audio.js";
 import { SherpaOfflineRecognizerEngine } from "./sherpa-offline-recognizer.js";
 
 export interface SherpaParakeetSttConfig {
@@ -126,20 +121,11 @@ export class SherpaOnnxParakeetSTT implements SpeechToTextProvider {
 
   public async transcribeAudio(audioBuffer: Buffer, format: string): Promise<TranscriptionResult> {
     const start = Date.now();
-
-    let inputRate: number;
-    let pcm16: Buffer;
-
-    if (format.toLowerCase().includes("audio/wav")) {
-      const parsed = parsePcm16MonoWav(audioBuffer);
-      inputRate = parsed.sampleRate;
-      pcm16 = parsed.pcm16;
-    } else if (format.toLowerCase().includes("audio/pcm")) {
-      inputRate = parsePcmRateFromFormat(format, this.engine.sampleRate) ?? this.engine.sampleRate;
-      pcm16 = audioBuffer;
-    } else {
-      throw new Error(`Unsupported audio format for sherpa Parakeet STT: ${format}`);
-    }
+    let { sampleRate: inputRate, pcm16 } = decodePcm16AudioInput(
+      audioBuffer,
+      format,
+      this.engine.sampleRate,
+    );
 
     if (pcm16.length === 0) {
       return { text: "", duration: Date.now() - start, isLowConfidence: true };

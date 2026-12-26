@@ -5,7 +5,7 @@ import { Readable } from "node:stream";
 import { fileURLToPath } from "node:url";
 import type pino from "pino";
 
-import { parsePcm16MonoWav, parsePcmRateFromFormat } from "../../audio.js";
+import { decodePcm16AudioInput } from "../../audio.js";
 import type {
   SpeechStreamResult,
   SpeechToTextProvider,
@@ -36,7 +36,6 @@ const AUDIO_TIMEOUT_MS_PER_SECOND = 2_000;
 const DEFAULT_IDLE_TTL_MS = 5 * 60 * 1000;
 const DEFAULT_LOCAL_SAMPLE_RATE = 16000;
 const PCM16_BYTES_PER_SAMPLE = 2;
-const WAV_HEADER_FALLBACK_BYTES = 44;
 const STDERR_TAIL_MAX_CHARS = 8000;
 const USER_ERROR_STDERR_MAX_CHARS = 1000;
 
@@ -93,6 +92,12 @@ interface ActiveRequest {
   timeout: ReturnType<typeof setTimeout>;
   timeoutMs: number;
   dispatchedAt: number;
+}
+
+interface WorkerSessionState {
+  readonly emitter: EventEmitter;
+  sampleRate: number;
+  bufferedBytes: number;
 }
 
 interface LocalSpeechWorkerClientOptions {
@@ -168,21 +173,16 @@ function concatBuffersToWorkerBytes(chunks: readonly Buffer[]): LocalSpeechWorke
 }
 
 function estimateTranscribeAudioSeconds(audio: LocalSpeechWorkerBytes, format: string): number {
-  const buffer = workerBytesToBuffer(audio);
-  if (format.toLowerCase().includes("audio/wav")) {
-    try {
-      const parsed = parsePcm16MonoWav(buffer);
-      return parsed.pcm16.byteLength / (parsed.sampleRate * PCM16_BYTES_PER_SAMPLE);
-    } catch {
-      return (
-        Math.max(0, buffer.byteLength - WAV_HEADER_FALLBACK_BYTES) /
-        (DEFAULT_LOCAL_SAMPLE_RATE * PCM16_BYTES_PER_SAMPLE)
-      );
-    }
+  try {
+    const { sampleRate, pcm16 } = decodePcm16AudioInput(
+      workerBytesToBuffer(audio),
+      format,
+      DEFAULT_LOCAL_SAMPLE_RATE,
+    );
+    return pcm16.byteLength / (sampleRate * PCM16_BYTES_PER_SAMPLE);
+  } catch {
+    return 0;
   }
-  const sampleRate =
-    parsePcmRateFromFormat(format, DEFAULT_LOCAL_SAMPLE_RATE) ?? DEFAULT_LOCAL_SAMPLE_RATE;
-  return buffer.byteLength / (sampleRate * PCM16_BYTES_PER_SAMPLE);
 }
 
 function getRequestSessionId(input: NonAppendWorkerRequestInput): string | null {
@@ -303,10 +303,7 @@ export class LocalSpeechWorkerClient {
   private readonly forkWorker: () => LocalSpeechWorkerProcess;
   private readonly requestQueue: QueuedRequest[] = [];
   private activeRequest: ActiveRequest | null = null;
-  private readonly activeSessionIds = new Set<string>();
-  private readonly sessionEmitters = new Map<string, EventEmitter>();
-  private readonly bufferedBytesBySession = new Map<string, number>();
-  private readonly sessionSampleRates = new Map<string, number>();
+  private readonly sessions = new Map<string, WorkerSessionState>();
   private worker: LocalSpeechWorkerProcess | null = null;
   private workerPid: number | null = null;
   private stderrTail = "";
@@ -350,8 +347,11 @@ export class LocalSpeechWorkerClient {
     emitter: EventEmitter,
   ): Promise<{ sessionId: string; requiredSampleRate: number }> {
     const sessionId = randomUUID();
-    this.activeSessionIds.add(sessionId);
-    this.sessionEmitters.set(sessionId, emitter);
+    this.sessions.set(sessionId, {
+      emitter,
+      sampleRate: DEFAULT_LOCAL_SAMPLE_RATE,
+      bufferedBytes: 0,
+    });
     try {
       const result = await this.enqueueRequest<LocalSpeechCreateSessionResult>({
         type: "session.create",
@@ -359,16 +359,13 @@ export class LocalSpeechWorkerClient {
         sessionId,
         kind,
       });
-      if (this.activeSessionIds.has(sessionId)) {
-        this.sessionSampleRates.set(sessionId, result.requiredSampleRate);
-        this.bufferedBytesBySession.set(sessionId, 0);
+      const session = this.sessions.get(sessionId);
+      if (session) {
+        session.sampleRate = result.requiredSampleRate;
       }
       return { sessionId, requiredSampleRate: result.requiredSampleRate };
     } catch (err) {
-      this.activeSessionIds.delete(sessionId);
-      this.sessionEmitters.delete(sessionId);
-      this.bufferedBytesBySession.delete(sessionId);
-      this.sessionSampleRates.delete(sessionId);
+      this.sessions.delete(sessionId);
       this.scheduleIdleShutdownIfReady();
       throw err;
     }
@@ -405,10 +402,7 @@ export class LocalSpeechWorkerClient {
   }
 
   closeSession(sessionId: string): void {
-    this.activeSessionIds.delete(sessionId);
-    this.sessionEmitters.delete(sessionId);
-    this.bufferedBytesBySession.delete(sessionId);
-    this.sessionSampleRates.delete(sessionId);
+    this.sessions.delete(sessionId);
     this.purgeQueuedSessionRequests(sessionId);
 
     if (this.worker && !this.worker.killed && this.worker.connected) {
@@ -514,6 +508,7 @@ export class LocalSpeechWorkerClient {
 
     const worker = this.ensureWorker();
     const timeoutMs = this.computeDispatchTimeoutMs(message);
+    this.recordDispatchedSessionAudio(message);
     const requestSummary = summarizeWorkerRequest(message);
     this.clearIdleTimer();
 
@@ -564,36 +559,55 @@ export class LocalSpeechWorkerClient {
     switch (message.type) {
       case "session.create":
         return this.sessionCreateTimeoutMs;
-      case "session.append": {
-        const previous = this.bufferedBytesBySession.get(message.sessionId) ?? 0;
-        this.bufferedBytesBySession.set(message.sessionId, previous + message.audio.byteLength);
-        return this.requestTimeoutMs;
-      }
       case "session.commit": {
-        const bufferedBytes = this.bufferedBytesBySession.get(message.sessionId) ?? 0;
-        this.bufferedBytesBySession.set(message.sessionId, 0);
-        const sampleRate =
-          this.sessionSampleRates.get(message.sessionId) ?? DEFAULT_LOCAL_SAMPLE_RATE;
+        const session = this.sessions.get(message.sessionId);
+        const bufferedBytes = session?.bufferedBytes ?? 0;
+        const sampleRate = session?.sampleRate ?? DEFAULT_LOCAL_SAMPLE_RATE;
         const bufferedSeconds = bufferedBytes / (sampleRate * PCM16_BYTES_PER_SAMPLE);
         return this.requestTimeoutMs + Math.ceil(bufferedSeconds * AUDIO_TIMEOUT_MS_PER_SECOND);
       }
-      case "session.clear":
-        this.bufferedBytesBySession.set(message.sessionId, 0);
-        return this.requestTimeoutMs;
-      case "session.close":
-        this.bufferedBytesBySession.delete(message.sessionId);
-        this.sessionSampleRates.delete(message.sessionId);
-        return this.requestTimeoutMs;
       case "stt.transcribe": {
         const estimatedAudioSeconds = estimateTranscribeAudioSeconds(message.audio, message.format);
         return (
           this.requestTimeoutMs + Math.ceil(estimatedAudioSeconds * AUDIO_TIMEOUT_MS_PER_SECOND)
         );
       }
+      case "session.append":
+      case "session.clear":
+      case "session.close":
       case "session.flush":
       case "session.reset":
       case "tts.synthesize":
         return this.requestTimeoutMs;
+    }
+  }
+
+  private recordDispatchedSessionAudio(message: LocalSpeechWorkerRequest): void {
+    switch (message.type) {
+      case "session.append": {
+        const session = this.sessions.get(message.sessionId);
+        if (session) {
+          session.bufferedBytes += message.audio.byteLength;
+        }
+        return;
+      }
+      case "session.commit":
+      case "session.clear": {
+        const session = this.sessions.get(message.sessionId);
+        if (session) {
+          session.bufferedBytes = 0;
+        }
+        return;
+      }
+      case "session.close":
+        this.sessions.delete(message.sessionId);
+        return;
+      case "session.create":
+      case "session.flush":
+      case "session.reset":
+      case "stt.transcribe":
+      case "tts.synthesize":
+        return;
     }
   }
 
@@ -613,7 +627,7 @@ export class LocalSpeechWorkerClient {
         requestType: active.type,
         timeoutMs: active.timeoutMs,
         queuedCount: this.requestQueue.length,
-        activeSessionCount: this.activeSessionIds.size,
+        activeSessionCount: this.sessions.size,
         summary: active.summary,
         stderrTail: this.getStderrTail() || null,
       },
@@ -642,16 +656,11 @@ export class LocalSpeechWorkerClient {
       this.activeRequest = null;
     }
     const queued = this.requestQueue.splice(0);
-    const emitters: Array<[string, EventEmitter]> = [];
-    for (const [sessionId, emitter] of this.sessionEmitters) {
-      if (this.activeSessionIds.has(sessionId)) {
-        emitters.push([sessionId, emitter]);
-      }
-    }
-    this.activeSessionIds.clear();
-    this.sessionEmitters.clear();
-    this.bufferedBytesBySession.clear();
-    this.sessionSampleRates.clear();
+    const emitters: Array<[string, EventEmitter]> = Array.from(
+      this.sessions.entries(),
+      ([sessionId, session]) => [sessionId, session.emitter],
+    );
+    this.sessions.clear();
     return { active, queued, emitters };
   }
 
@@ -762,7 +771,7 @@ export class LocalSpeechWorkerClient {
       return;
     }
 
-    const emitter = this.sessionEmitters.get(message.sessionId);
+    const emitter = this.sessions.get(message.sessionId)?.emitter;
     if (!emitter) {
       return;
     }
@@ -795,7 +804,7 @@ export class LocalSpeechWorkerClient {
     this.intentionalWorkerCloses.delete(worker);
     const workerPid = worker.pid ?? (wasCurrentWorker ? this.workerPid : null);
     const pendingRequests = wasCurrentWorker ? this.describePendingRequests() : [];
-    const activeSessionCount = wasCurrentWorker ? this.activeSessionIds.size : 0;
+    const activeSessionCount = wasCurrentWorker ? this.sessions.size : 0;
     const stderrTail = wasCurrentWorker ? this.getStderrTail() : "";
 
     if (wasIntentionalClose) {
@@ -913,7 +922,7 @@ export class LocalSpeechWorkerClient {
   }
 
   private emitSessionError(sessionId: string, error: unknown): void {
-    const emitter = this.sessionEmitters.get(sessionId);
+    const emitter = this.sessions.get(sessionId)?.emitter;
     if (!emitter) {
       return;
     }
@@ -945,7 +954,7 @@ export class LocalSpeechWorkerClient {
       !this.worker ||
       this.activeRequest !== null ||
       this.requestQueue.length > 0 ||
-      this.activeSessionIds.size > 0
+      this.sessions.size > 0
     ) {
       return;
     }
@@ -954,7 +963,7 @@ export class LocalSpeechWorkerClient {
       if (
         this.activeRequest === null &&
         this.requestQueue.length === 0 &&
-        this.activeSessionIds.size === 0
+        this.sessions.size === 0
       ) {
         this.shutdown();
       }

@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
 import { EventEmitter } from "node:events";
+import { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import pino from "pino";
 
 import {
@@ -485,6 +486,7 @@ describe("DictationStreamManager (provider-agnostic provider)", () => {
       sessionId: "s1",
       stt: new FakeSttProvider(session),
       finalTimeoutMs: 5000,
+      finalIdleTimeoutMs: 5000,
     });
 
     await manager.handleStart("d-uncommitted-timeout", "audio/pcm;rate=24000;bits=16");
@@ -1361,6 +1363,164 @@ describe("DictationStreamManager (progress-resetting watchdog and debug audio ga
       ).toEqual(expect.stringMatching(/combined\.wav$/));
     } finally {
       rmSync(debugDir, { recursive: true, force: true });
+    }
+  });
+
+  it("auto-commits buffered replay chunks in segments even when handleFinish arrives before stt.connect() resolves", async () => {
+    process.env.PASEO_DICTATION_DEBUG = "false";
+
+    const session = new GatedRealtimeSession({ resolvedSampleRate: 16000 });
+    const emitted: DictationStreamOutboundMessage[] = [];
+    const manager = new DictationStreamManager({
+      logger: pino({ level: "silent" }),
+      emit: (msg) => emitted.push(msg),
+      sessionId: "replay-autocommit",
+      stt: new FakeSttProvider(session),
+      autoCommitSeconds: 2,
+    });
+
+    await manager.handleStart("d-replay-seg", "audio/pcm;rate=16000;bits=16");
+    // Buffer 5 seconds of audio (5 x 1s chunks) + finish BEFORE stt.connect() finishes
+    for (let seq = 0; seq < 5; seq += 1) {
+      await manager.handleChunk({
+        dictationId: "d-replay-seg",
+        seq,
+        audioBase64: buildPcmBase64(2000, 16000),
+        format: "audio/pcm;rate=16000;bits=16",
+      });
+    }
+    const finishPromise = manager.handleFinish("d-replay-seg", 4);
+    await Promise.resolve();
+
+    session.connectGate.resolve();
+    await finishPromise;
+
+    // 5s with 2s auto-commit must produce 3 segments (2s + 2s + 1s tail), not 1 giant 5s commit
+    expect(session.commitCalls).toBe(3);
+
+    for (let seg = 1; seg <= 3; seg += 1) {
+      session.emitCommitted(`seg-${seg}`);
+      session.emitTranscript(`seg-${seg}`, `chunk${seg}`, true);
+    }
+    await vi.waitFor(() => {
+      expect(finalsFrom(emitted)).toEqual(["chunk1 chunk2 chunk3"]);
+    });
+  });
+
+  it("advertises at least the server idle budget so the SDK does not abandon a valid 35-second final decode", async () => {
+    vi.useFakeTimers({
+      toFake: ["Date", "setTimeout", "clearTimeout", "setInterval", "clearInterval", "performance"],
+    });
+    process.env.PASEO_DICTATION_DEBUG = "false";
+    const session = new FakeRealtimeSession();
+    let onInboundMessage: ((raw: string) => void) | null = null;
+    let triggerOpen: (() => void) | null = null;
+    const manager = new DictationStreamManager({
+      logger: pino({ level: "silent" }),
+      emit: (msg) => {
+        if (msg.type === "activity_log") {
+          return;
+        }
+        onInboundMessage?.(JSON.stringify({ type: "session", message: msg }));
+      },
+      sessionId: "sdk-manager-joint",
+      stt: new FakeSttProvider(session),
+      autoCommitSeconds: 15,
+    });
+
+    const client = new DaemonClient({
+      url: "ws://test",
+      clientId: "clsk_joint_test",
+      logger: pino({ level: "silent" }),
+      reconnect: { enabled: false },
+      livenessHeartbeat: false,
+      transportFactory: () => ({
+        send(raw: string | Uint8Array | ArrayBuffer) {
+          if (typeof raw !== "string") return;
+          const parsed = JSON.parse(raw) as {
+            type: string;
+            message?: {
+              type: string;
+              dictationId?: string;
+              format?: string;
+              seq?: number;
+              audio?: string;
+              finalSeq?: number;
+            };
+          };
+          const msg = parsed.message;
+          if (!msg) return;
+          if (msg.type === "dictation_stream_start") {
+            void manager.handleStart(msg.dictationId!, msg.format!);
+          } else if (msg.type === "dictation_stream_chunk") {
+            void manager.handleChunk({
+              dictationId: msg.dictationId!,
+              seq: msg.seq!,
+              audioBase64: msg.audio!,
+              format: msg.format!,
+            });
+          } else if (msg.type === "dictation_stream_finish") {
+            void manager.handleFinish(msg.dictationId!, msg.finalSeq!);
+          }
+        },
+        close() {},
+        onMessage(cb) {
+          onInboundMessage = (data) => cb(data, false);
+          return () => {};
+        },
+        onOpen(cb) {
+          triggerOpen = cb;
+          return () => {};
+        },
+        onClose() {
+          return () => {};
+        },
+        onError() {
+          return () => {};
+        },
+      }),
+    });
+
+    try {
+      const connectPromise = client.connect();
+      triggerOpen?.();
+      onInboundMessage?.(
+        JSON.stringify({
+          type: "session",
+          message: {
+            type: "status",
+            payload: {
+              status: "server_info",
+              serverId: "srv_joint_test",
+              hostname: null,
+              version: null,
+              features: {},
+            },
+          },
+        }),
+      );
+      await connectPromise;
+      await client.startDictationStream("d-slow-decode", "audio/pcm;rate=24000;bits=16");
+      await client.sendDictationStreamChunk(
+        "d-slow-decode",
+        0,
+        buildPcmBase64(2000, 2400),
+        "audio/pcm;rate=24000;bits=16",
+      );
+
+      const finishPromise = client.finishDictationStream("d-slow-decode", 0);
+      // 35 seconds elapse with zero mid-segment partials (commit-only decoding) — past the old 30s SDK timeout
+      await vi.advanceTimersByTimeAsync(35_000);
+      session.emitCommitted("seg-final");
+      session.emitTranscript("seg-final", "completed after 35 seconds", true);
+
+      await expect(finishPromise).resolves.toEqual({
+        dictationId: "d-slow-decode",
+        text: "completed after 35 seconds",
+      });
+    } finally {
+      await client.close();
+      manager.cleanupAll();
     }
   });
 });
