@@ -6,7 +6,8 @@ const { openAiConstructorOptionsMock, transcriptionsCreateMock } = vi.hoisted(()
   transcriptionsCreateMock: vi.fn(),
 }));
 
-vi.mock("openai", () => ({
+vi.mock("openai", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("openai")>()),
   OpenAI: vi.fn(function OpenAI(options: unknown) {
     openAiConstructorOptionsMock(options);
     return {
@@ -20,6 +21,7 @@ vi.mock("openai", () => ({
 }));
 
 import { parsePcm16MonoWav } from "../../audio.js";
+import { APIConnectionError } from "openai";
 import { OpenAISTT } from "./stt.js";
 
 function makePcm16(samples: number[]): Buffer {
@@ -121,6 +123,7 @@ describe("OpenAISTT", () => {
           response_format: "json",
           include: ["logprobs"],
         }),
+        expect.anything(),
       );
       const request = transcriptionsCreateMock.mock.calls[0][0];
       expect(request).not.toHaveProperty("language");
@@ -261,5 +264,40 @@ describe("OpenAISTT", () => {
         isFinal: true,
       }),
     );
+  });
+
+  test("bounds each transcription request by the audio length and does not retry it", async () => {
+    stubReadableTranscription({ text: "hello" });
+    const provider = new OpenAISTT({ apiKey: "sk-test" }, pino({ level: "silent" }));
+
+    await runSingleCommit(provider, { pcm16: Buffer.alloc(320_000, 1) });
+
+    expect(transcriptionsCreateMock).toHaveBeenCalledWith(expect.anything(), {
+      timeout: 70_002,
+      maxRetries: 0,
+    });
+  });
+
+  test("asks again with the same audio while the server is unreachable", async () => {
+    vi.useFakeTimers();
+    try {
+      stubReadableTranscription({ text: "hello" });
+      transcriptionsCreateMock.mockImplementationOnce(
+        async (request: { file: NodeJS.ReadableStream }) => {
+          await readUploadStream(request.file);
+          throw new APIConnectionError({ message: "refused" });
+        },
+      );
+      const provider = new OpenAISTT({ apiKey: "sk-test" }, pino({ level: "silent" }));
+      const transcript = runSingleCommit(provider);
+
+      await vi.waitFor(() => expect(transcriptionsCreateMock).toHaveBeenCalledTimes(1));
+      await vi.advanceTimersByTimeAsync(1_000);
+
+      await expect(transcript).resolves.toMatchObject({ transcript: "hello" });
+      expect(transcriptionsCreateMock).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
