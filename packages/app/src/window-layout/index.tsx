@@ -6,6 +6,7 @@ export {
   filterPresentVerticalBarGroups,
   VerticalBarSlot,
   VerticalBarSlotHost,
+  useVerticalBarInwardDirection,
   useVerticalBarOverflow,
   useVerticalBarUse,
   type VerticalBarSlotProps,
