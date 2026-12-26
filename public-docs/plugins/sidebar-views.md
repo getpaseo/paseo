@@ -71,6 +71,19 @@ The view renders once across connected hosts. `active.workspace` and `active.age
 `openProject` starts the new workspace flow. Navigation closes the compact sidebar. Call
 `dismiss()` after navigation you implement yourself.
 
+The view stays mounted while the sidebar is collapsed or the phone drawer is closed, so it opens
+without reloading. `visible` is `true` while the user can see the sidebar and `false` while it is
+hidden. A view that renders live data can hold its last rows while `visible` is `false` and catch up
+when it turns `true`. In the phone app the drawer closes without a layout change, so this prop is
+the only way a view can tell. It is `undefined` on Paseo apps 0.21.5 and older.
+
+```tsx
+function Workspaces({ visible }: PluginSidebarViewProps) {
+  const paused = visible === false;
+  // ...
+}
+```
+
 ## Query refs, read each row
 
 `useWorkspaces`, `useAgents`, `useProjects` and `useTerminals` return immutable arrays of refs.

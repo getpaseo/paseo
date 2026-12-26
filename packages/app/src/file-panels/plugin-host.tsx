@@ -3,6 +3,7 @@ import type { PluginFilePanelProps } from "@getpaseo/plugin/client";
 import { StyleSheet } from "react-native-unistyles";
 import { MarkdownOccurrenceContext } from "@/components/markdown/occurrence-context";
 import { BottomSafeAreaInset } from "@/components/ui/bottom-safe-area-inset";
+import { useRetainedPanelActive } from "@/components/retained-panel";
 import { usePanelTab } from "@/panels/panel-instance-attributes";
 import { usePaneFocus } from "@/panels/pane-context";
 import { PluginInstallationProvider } from "@/plugins/installation-provider";
@@ -25,8 +26,9 @@ function MountedPluginFilePanel({
   suspendPendingSave?: () => () => void;
 }) {
   const tab = usePanelTab({ suspendPendingSave });
+  const visible = useRetainedPanelActive();
   const Component = panel.contribution.Component;
-  return <Component {...props} tab={tab} />;
+  return <Component {...props} tab={tab} visible={visible} />;
 }
 
 export function PluginFilePanelHost({
