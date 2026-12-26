@@ -1,8 +1,10 @@
 import {
   chmodSync,
+  closeSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
+  openSync,
   readFileSync,
   rmSync,
   writeFileSync,
@@ -177,6 +179,37 @@ describe("probeExecutable", () => {
         const pid = Number(readFileSync(pidFile, "utf8"));
         expect(() => process.kill(pid, 0)).toThrow(expect.objectContaining({ code: "ESRCH" }));
       }
+    },
+  );
+
+  // POSIX-only: file-descriptor exhaustion relies on /dev/null and POSIX fd bookkeeping.
+  // The vitest forks pool gives this file its own process, so the table is refilled
+  // and emptied inside one test without starving the rest of the suite.
+  test.skipIf(isPlatform("win32"))(
+    "reports an installed binary as available when spawning fails on transient resource exhaustion",
+    async () => {
+      const fds: number[] = [];
+      try {
+        for (;;) {
+          fds.push(openSync("/dev/null", "r"));
+        }
+      } catch (error) {
+        expect((error as NodeJS.ErrnoException).code).toMatch(/^EMFILE|ENFILE$/);
+      }
+      try {
+        // The fd table is full, so spawning /bin/sh for the probe fails with EMFILE
+        // before the binary is ever reached. That failure says nothing about the
+        // binary: a daemon under memory or process pressure must not report every
+        // installed provider as unavailable.
+        const result = await probeExecutable("/bin/sh", timeoutMs);
+        expect(result).toBe(true);
+      } finally {
+        for (const fd of fds) {
+          closeSync(fd);
+        }
+      }
+      // The table is drained again: spawning recovers, and so does probing.
+      expect(await probeExecutable("/bin/sh", timeoutMs)).toBe(true);
     },
   );
 });

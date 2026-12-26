@@ -125,12 +125,10 @@ function classifyProbeError(error: unknown): boolean {
   const err = error as NodeJS.ErrnoException & {
     killed?: boolean;
   };
-  if (err.killed) {
-    return true;
-  }
-  if (typeof err.code === "number") {
-    return true;
-  }
+  // Only definitive absence or brokenness is negative evidence: ENOENT proves
+  // the file is missing, EACCES and ENOEXEC prove it exists but cannot execute,
+  // and UNKNOWN is how Windows surfaces an invalid executable image (for
+  // example a corrupt or empty .exe failing CreateProcess).
   if (
     err.code === "ENOENT" ||
     err.code === "EACCES" ||
@@ -139,7 +137,13 @@ function classifyProbeError(error: unknown): boolean {
   ) {
     return false;
   }
-  return false;
+  // Everything else is inconclusive and treated optimistically: a numeric exit
+  // code means the binary ran, a kill means the probe timed out after spawning,
+  // and spawn-resource failures (EMFILE, ENFILE, EAGAIN, ENOMEM, ETXTBSY, ...)
+  // reflect transient machine state, not the binary. Folding those into
+  // "unavailable" makes every installed provider flap whenever the host is
+  // under load.
+  return true;
 }
 
 /**
