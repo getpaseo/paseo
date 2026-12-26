@@ -7,6 +7,7 @@ import { MutableDaemonConfigSchema } from "@getpaseo/protocol/messages";
 import type { ToastApi } from "@/components/toast-host";
 import { ToastApiProvider } from "@/contexts/toast-api-context";
 import { daemonConfigQueryKey } from "@/data/daemon-config";
+import { HostRuntimeStoreProvider, type HostRuntimeStore } from "@/runtime/host-runtime";
 import { useSessionStore } from "@/stores/session-store";
 import { ProviderCommandSheet } from "./provider-command-sheet";
 import { ProviderEditSheet, useProviderEdit } from "./provider-edit-sheet";
@@ -16,12 +17,14 @@ import { ProviderHeaderRename, ProviderHeaderStatus } from "./provider-header";
 import { ProviderRenameSheet } from "./provider-rename-sheet";
 import { ProviderStatusLine } from "./provider-status-line";
 import { renderInHost } from "./render-in-host";
+import type { ProviderSettingsWriterDeps } from "./instance-settings";
+import { hostWith } from "./settings-host";
 
 const config = MutableDaemonConfigSchema.parse({ mcp: { injectIntoAgents: false } });
 const stay = () => {};
 const toast: ToastApi = { copied: stay, show: () => stay, error: stay };
 
-function connectHost(queryClient: QueryClient, serverId: string, providerInstances = true) {
+function connectSession(serverId: string, providerInstances = true) {
   const store = useSessionStore.getState();
   store.initializeSession(serverId, null);
   onTestFinished(() => store.clearSession(serverId));
@@ -31,10 +34,16 @@ function connectHost(queryClient: QueryClient, serverId: string, providerInstanc
     version: null,
     features: { providerInstances },
   });
+}
+
+/** A session with the host, and a config that sets nothing. */
+function connectHost(queryClient: QueryClient, serverId: string, providerInstances = true) {
+  connectSession(serverId, providerInstances);
   queryClient.setQueryData(daemonConfigQueryKey(serverId), config);
 }
 
 const installedState: ProviderDetailState["installation"] = {
+  beforeAsking: { state: { status: "loading" }, updates: { status: "hidden" } },
   state: {
     status: "ready",
     installation: { inspection: { status: "installed", version: "1.0.0" }, canUpdate: false },
@@ -201,9 +210,11 @@ it.each([
   connectHost(queryClient, "host", instances);
   const entry = tokenless(status);
   renderInHost(
-    <ToastApiProvider api={toast}>
-      <ProviderHeaderStatus serverId="host" detail={found(entry)} entry={entry} />
-    </ToastApiProvider>,
+    <QueryClientProvider client={queryClient}>
+      <ToastApiProvider api={toast}>
+        <ProviderHeaderStatus serverId="host" detail={found(entry)} entry={entry} />
+      </ToastApiProvider>
+    </QueryClientProvider>,
   );
 
   await expect.element(page.getByTestId("provider-status")).toHaveTextContent(line);
@@ -538,4 +549,153 @@ it("keeps the variable sheet and what was typed until it changes", async () => {
   await variableValue().fill("us");
 
   await expect.element(page.getByText("Host is not connected")).not.toBeInTheDocument();
+});
+
+const credentialFields: ProviderConfigField[] = [
+  {
+    type: "select",
+    key: "credentialSource",
+    label: "Credential source",
+    default: "cli_login",
+    options: [
+      { value: "cli_login", label: "CLI login" },
+      { value: "api_key", label: "API key" },
+    ],
+  },
+  {
+    type: "secret",
+    key: "apiKey",
+    label: "API key",
+    required: true,
+    visibleWhen: { key: "credentialSource", equals: "api_key" },
+  },
+];
+
+/** The host does not inspect a provider that is missing a required key. */
+function awaitingKey(entry: ProviderEntry): ProviderDetailState {
+  return { ...found(entry), installation: { ...installedState, state: { status: "unsupported" } } };
+}
+
+type PageClient = NonNullable<ProviderSettingsWriterDeps["client"]>;
+
+/** The part of the runtime store the page reads: the host's client. */
+function storeWith(client: PageClient): HostRuntimeStore {
+  const runtime: { client: PageClient } = { client };
+  return {
+    subscribe: () => () => {},
+    getSnapshot: () => runtime,
+  } as unknown as HostRuntimeStore;
+}
+
+function headerFor(detail: ProviderDetailState, entry: ProviderEntry) {
+  return <ProviderHeaderStatus serverId="host" detail={detail} entry={entry} />;
+}
+
+/**
+ * Claude Work as its host last published it, on a host that answers no write. The host reports a
+ * provider that needs a key as failing, and nothing about its installation.
+ */
+function renderClaudeWork({ source, keyStored }: { source: string; keyStored: boolean }) {
+  const host = hostWith({ credentialSource: source });
+  host.holdSecretReplies();
+  connectSession("host");
+  const hostNeedsKey = source === "api_key" && !keyStored;
+  const entry: ProviderEntry = {
+    provider: "claude-work",
+    extends: "claude",
+    status: hostNeedsKey ? "error" : "ready",
+    enabled: true,
+    fetchedAt: "2026-01-01T00:00:00.000Z",
+    instanceSettings: {
+      fields: credentialFields,
+      values: { credentialSource: source },
+      secretStatus: { apiKey: keyStored },
+    },
+  };
+  const detail = hostNeedsKey ? awaitingKey(entry) : found(entry);
+  const header = headerFor(detail, entry);
+  const store = storeWith(host.client);
+  renderInHost(
+    <HostRuntimeStoreProvider store={store}>
+      <QueryClientProvider client={host.queryClient}>
+        <ToastApiProvider api={toast}>
+          {header}
+          <ProviderDetail serverId="host" detail={detail} />
+        </ToastApiProvider>
+      </QueryClientProvider>
+    </HostRuntimeStoreProvider>,
+  );
+}
+
+async function chooseSource(from: string, to: string) {
+  await page.getByRole("button", { name: `Credential source: ${from}` }).click();
+  await page.getByText(to, { exact: true }).last().click();
+}
+
+const WITHOUT_A_KEY = ["provider-settings-form", "provider-advanced", "provider-custom-models"];
+const RUNNING = [
+  "provider-settings-form",
+  "provider-installation",
+  "provider-advanced",
+  "provider-custom-models",
+  "provider-model-list",
+];
+/** Installation holds its place; the models wait for the provider to run again. */
+const AWAITING_HOST = [
+  "provider-settings-form",
+  "provider-installation",
+  "provider-advanced",
+  "provider-custom-models",
+];
+
+it("drops what needs a key as soon as a source without a saved one is chosen", async () => {
+  renderClaudeWork({ source: "cli_login", keyStored: false });
+  await expect.poll(shownSections).toEqual(RUNNING);
+
+  await chooseSource("CLI login", "API key");
+
+  await expect.poll(shownSections).toEqual(WITHOUT_A_KEY);
+});
+
+it("holds Installation's place as soon as the chosen source needs no key", async () => {
+  renderClaudeWork({ source: "api_key", keyStored: false });
+  await expect.poll(shownSections).toEqual(WITHOUT_A_KEY);
+
+  await chooseSource("API key", "CLI login");
+
+  await expect.poll(shownSections).toEqual(AWAITING_HOST);
+  await expect.element(page.getByTestId("provider-installation")).toHaveTextContent("Checking");
+});
+
+it("holds Installation's place while the first key is being saved", async () => {
+  renderClaudeWork({ source: "api_key", keyStored: false });
+  await expect.poll(shownSections).toEqual(WITHOUT_A_KEY);
+
+  await page.getByLabelText("API key", { exact: true }).fill("sk-test");
+  await page.getByRole("button", { name: "Save API key" }).click();
+
+  await expect.poll(shownSections).toEqual(AWAITING_HOST);
+});
+
+const statusLine = () => page.getByTestId("provider-status");
+const modelList = () => page.getByTestId("provider-model-list");
+
+it("says when the provider was last checked in one place, as the model list goes", async () => {
+  renderClaudeWork({ source: "cli_login", keyStored: false });
+  await expect.element(modelList()).toHaveTextContent("Checked");
+  await expect.element(statusLine()).not.toHaveTextContent("Checked");
+
+  await chooseSource("CLI login", "API key");
+
+  await expect.element(statusLine()).toHaveTextContent("Checked");
+  await expect.element(modelList()).not.toBeInTheDocument();
+});
+
+it("drops what needs a key while a saved one is being cleared", async () => {
+  renderClaudeWork({ source: "api_key", keyStored: true });
+  await expect.poll(shownSections).toEqual(RUNNING);
+
+  await page.getByRole("button", { name: "Clear API key" }).click();
+
+  await expect.poll(shownSections).toEqual(WITHOUT_A_KEY);
 });

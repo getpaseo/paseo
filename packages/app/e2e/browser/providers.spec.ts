@@ -2,7 +2,11 @@ import { readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { Dialog, Locator } from "@playwright/test";
 import { expect, test, type Page } from "../support/fixtures";
-import { openCompactModelPage, openModelPicker } from "../support/helpers/agent-profiles";
+import {
+  holdHostConfigWrites,
+  openCompactModelPage,
+  openModelPicker,
+} from "../support/helpers/agent-profiles";
 import { gotoAppShell, openSettings } from "../support/helpers/app";
 import { expectComposerVisible } from "../support/helpers/composer";
 import {
@@ -642,6 +646,7 @@ test("duplicates a provider, configures it, renames it and deletes it", async ({
     clientIdPrefix: "provider-instances-e2e",
   });
   try {
+    const gate = await installDaemonWebSocketGate(page);
     await gotoAppShell(page);
     await openSettings(page);
     await openSettingsHost(page, getServerId());
@@ -684,6 +689,33 @@ test("duplicates a provider, configures it, renames it and deletes it", async ({
     });
 
     const installation = page.getByTestId("provider-installation");
+
+    await test.step("drops and restores Installation with the source, before the host has it", async () => {
+      await expect(installation).toBeVisible();
+      const toKey = holdHostConfigWrites(gate);
+      await chooseProviderSetting(page, {
+        field: "Credential source",
+        current: "CLI login",
+        next: "API key",
+      });
+      await expect(installation).toHaveCount(0);
+      await toKey.waitForHeldRequest();
+      toKey.release();
+      toKey.remove();
+      await expectProviderStatus(page, "Needs API key");
+
+      const toLogin = holdHostConfigWrites(gate);
+      await chooseProviderSetting(page, {
+        field: "Credential source",
+        current: "API key",
+        next: "CLI login",
+      });
+      await expect(installation).toBeVisible();
+      await toLogin.waitForHeldRequest();
+      toLogin.release();
+      toLogin.remove();
+      await expect(page.getByTestId("provider-status")).not.toContainText("Needs API key");
+    });
 
     await test.step("saves a Base URL and a name without losing the key typed beside them", async () => {
       await expect(installation).toBeVisible();
