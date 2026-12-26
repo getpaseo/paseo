@@ -4,31 +4,26 @@ import {
   type DocumentLifetimeWebContents,
 } from "../../window/document-lifetime.js";
 import {
-  createSystemOutputMuteAdapter,
+  createSystemOutputMutePlatform,
+  type CommandOptions,
   type CommandResult,
   type CommandRunner,
-  type OutputMuteAdapter,
-  type OutputMuteBackend,
-  type OutputMuteReadResult,
-  type OutputMuteTarget,
+  type OutputMutePlatform,
+  type OutputMuteRestore,
 } from "./adapters.js";
 
 export {
-  createSystemOutputMuteAdapter,
+  createSystemOutputMutePlatform,
+  type CommandOptions,
   type CommandResult,
   type CommandRunner,
-  type OutputMuteAdapter,
-  type OutputMuteBackend,
-  type OutputMuteReadResult,
-  type OutputMuteTarget,
+  type OutputMutePlatform,
+  type OutputMuteRestore,
 };
 
-const DEFAULT_CLAIM_ID = "default";
-
 export interface OutputMuteController {
-  mute(windowId: number, claimId?: string): Promise<void>;
-  restore(windowId: number, claimId?: string): Promise<void>;
-  releaseWindow(windowId: number): Promise<void>;
+  mute(windowId: number): Promise<void>;
+  restore(windowId: number): Promise<void>;
   restoreAll(): Promise<void>;
 }
 
@@ -36,26 +31,13 @@ export interface OutputMuteWebContents extends DocumentLifetimeWebContents {
   readonly id: number;
 }
 
-function targetKey(target: OutputMuteTarget): string {
-  return `${target.backend}:${target.deviceId}`;
-}
-
-function readClaimId(args?: Record<string, unknown>): string | undefined {
-  if (!args || typeof args.claimId !== "string") {
-    return undefined;
-  }
-  const trimmed = args.claimId.trim();
-  return trimmed.length > 0 ? trimmed : undefined;
-}
-
 export function createOutputMuteController({
-  adapter,
+  platform,
 }: {
-  adapter: OutputMuteAdapter;
+  platform: OutputMutePlatform;
 }): OutputMuteController {
-  const claimsByWindow = new Map<number, Set<string>>();
-  let activeMutedTarget: OutputMuteTarget | null = null;
-  const pendingRestores = new Map<string, OutputMuteTarget>();
+  const activeWindows = new Set<number>();
+  let activeRestore: OutputMuteRestore | null = null;
   let queue: Promise<void> = Promise.resolve();
 
   function enqueue(operation: () => Promise<void>): Promise<void> {
@@ -64,90 +46,53 @@ export function createOutputMuteController({
     return next;
   }
 
-  function hasAnyActiveClaim(): boolean {
-    return claimsByWindow.size > 0;
-  }
-
-  async function flushPendingRestores(): Promise<void> {
-    for (const [key, target] of pendingRestores.entries()) {
-      if (await adapter.setMuted(target, false)) {
-        pendingRestores.delete(key);
-      }
+  async function runActiveRestore(): Promise<void> {
+    const restore = activeRestore;
+    activeRestore = null;
+    if (!restore) {
+      return;
     }
-  }
-
-  async function releaseActiveMute(): Promise<void> {
-    if (activeMutedTarget !== null) {
-      pendingRestores.set(targetKey(activeMutedTarget), activeMutedTarget);
-      activeMutedTarget = null;
+    try {
+      await restore();
+    } catch {
+      // Best-effort restore: never poison the queue or block quit or later recordings.
     }
-    await flushPendingRestores();
   }
 
   return {
-    mute(windowId, claimId = DEFAULT_CLAIM_ID) {
+    mute(windowId) {
       return enqueue(async () => {
-        const hadActiveClaims = hasAnyActiveClaim();
-        let windowClaims = claimsByWindow.get(windowId);
-        if (!windowClaims) {
-          windowClaims = new Set();
-          claimsByWindow.set(windowId, windowClaims);
-        }
-        if (windowClaims.has(claimId)) {
+        if (activeWindows.has(windowId)) {
           return;
         }
-        windowClaims.add(claimId);
-
-        if (hadActiveClaims) {
-          // Another window or split pane already holds the mute claim; never re-mute if the user unmuted.
+        const hadActiveWindows = activeWindows.size > 0;
+        activeWindows.add(windowId);
+        if (hadActiveWindows) {
+          // Another window already holds the mute claim; never re-mute if the user unmuted.
           return;
         }
-
-        // Retry any previously failed restores without blocking muting of the current default output.
-        await flushPendingRestores();
-
-        const state = await adapter.readMuted();
-        if (state.status !== "unmuted") {
-          return;
-        }
-
-        if (await adapter.setMuted(state.target, true)) {
-          activeMutedTarget = state.target;
-          pendingRestores.delete(targetKey(state.target));
+        try {
+          activeRestore = await platform.muteIfUnmuted();
+        } catch {
+          activeRestore = null;
         }
       });
     },
-    restore(windowId, claimId = DEFAULT_CLAIM_ID) {
+    restore(windowId) {
       return enqueue(async () => {
-        const windowClaims = claimsByWindow.get(windowId);
-        if (!windowClaims || !windowClaims.has(claimId)) {
+        if (!activeWindows.delete(windowId)) {
           return;
         }
-        windowClaims.delete(claimId);
-        if (windowClaims.size === 0) {
-          claimsByWindow.delete(windowId);
-        }
-        if (hasAnyActiveClaim()) {
+        if (activeWindows.size > 0) {
           return;
         }
-        await releaseActiveMute();
-      });
-    },
-    releaseWindow(windowId) {
-      return enqueue(async () => {
-        if (!claimsByWindow.delete(windowId)) {
-          return;
-        }
-        if (hasAnyActiveClaim()) {
-          return;
-        }
-        await releaseActiveMute();
+        await runActiveRestore();
       });
     },
     restoreAll() {
       return enqueue(async () => {
-        claimsByWindow.clear();
-        await releaseActiveMute();
+        activeWindows.clear();
+        await runActiveRestore();
       });
     },
   };
@@ -158,7 +103,7 @@ export function registerOutputMuteWindow(
   controller: OutputMuteController,
 ): void {
   onWebContentsDocumentEnd(contents, () => {
-    void controller.releaseWindow(contents.id);
+    void controller.restore(contents.id);
   });
 }
 
@@ -168,17 +113,17 @@ export function createOutputMuteCommandHandlers({
   controller: OutputMuteController;
 }): Record<string, DesktopCommandHandler> {
   return {
-    mute_output: (args, context) => {
+    mute_output: (_args, context) => {
       if (context?.senderWebContentsId === undefined) {
         return;
       }
-      return controller.mute(context.senderWebContentsId, readClaimId(args));
+      return controller.mute(context.senderWebContentsId);
     },
-    restore_output: (args, context) => {
+    restore_output: (_args, context) => {
       if (context?.senderWebContentsId === undefined) {
         return;
       }
-      return controller.restore(context.senderWebContentsId, readClaimId(args));
+      return controller.restore(context.senderWebContentsId);
     },
   };
 }

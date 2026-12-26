@@ -266,6 +266,41 @@ describe("daemon-manager commands", () => {
       consoleWarn.mockRestore();
     }
   }, 15_000);
+
+  it("awaits outputMute.restoreAll() before stopping the daemon on install_app_update", async () => {
+    const events: string[] = [];
+    let releaseRestore!: () => void;
+    const restoreDone = new Promise<void>((resolve) => {
+      releaseRestore = resolve;
+    });
+    mocks.downloadAndInstallUpdate.mockImplementation(
+      async (_input: unknown, onBeforeQuit?: () => Promise<void>) => {
+        await onBeforeQuit?.();
+        events.push("quit-and-install");
+        return { installed: true, version: "1.2.4", message: "Update downloaded." };
+      },
+    );
+
+    const handlers = createDaemonCommandHandlers({
+      outputMute: {
+        mute: async () => {},
+        restore: async () => {},
+        restoreAll: async () => {
+          events.push("restore-mute:start");
+          await restoreDone;
+          events.push("restore-mute:done");
+        },
+      },
+    });
+
+    const installPromise = handlers.install_app_update({});
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(events).toEqual(["restore-mute:start"]);
+
+    releaseRestore();
+    await installPromise;
+    expect(events).toEqual(["restore-mute:start", "restore-mute:done", "quit-and-install"]);
+  });
 });
 
 describe("desktop stops and terminals", () => {

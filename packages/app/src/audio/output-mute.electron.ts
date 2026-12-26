@@ -13,14 +13,13 @@ export function isElectronOutputMuteSupported(platform: string | undefined): boo
 
 export function createElectronOutputMute(deps: {
   getPlatform: () => string | undefined;
-  invoke: (command: OutputMuteCommand, args?: { claimId: string }) => Promise<unknown>;
+  invoke: (command: OutputMuteCommand) => Promise<unknown>;
 }): OutputMute {
-  async function send(command: OutputMuteCommand, claimId?: string): Promise<void> {
-    if (!isElectronOutputMuteSupported(deps.getPlatform())) {
-      return;
-    }
+  let activeClaims = 0;
+
+  async function send(command: OutputMuteCommand): Promise<void> {
     try {
-      await deps.invoke(command, claimId ? { claimId } : undefined);
+      await deps.invoke(command);
     } catch {
       // Output mute is best-effort; never interrupt dictation when IPC is unavailable.
     }
@@ -30,12 +29,31 @@ export function createElectronOutputMute(deps: {
     get isSupported() {
       return isElectronOutputMuteSupported(deps.getPlatform());
     },
-    mute: (claimId) => send("mute_output", claimId),
-    restore: (claimId) => send("restore_output", claimId),
+    async mute() {
+      if (!isElectronOutputMuteSupported(deps.getPlatform())) {
+        return;
+      }
+      activeClaims += 1;
+      if (activeClaims === 1) {
+        await send("mute_output");
+      }
+    },
+    async restore() {
+      if (!isElectronOutputMuteSupported(deps.getPlatform())) {
+        return;
+      }
+      if (activeClaims === 0) {
+        return;
+      }
+      activeClaims -= 1;
+      if (activeClaims === 0) {
+        await send("restore_output");
+      }
+    },
   };
 }
 
 export const outputMute: OutputMute = createElectronOutputMute({
   getPlatform: () => getDesktopHost()?.platform,
-  invoke: (command, args) => invokeDesktopCommand(command, args),
+  invoke: (command) => invokeDesktopCommand(command),
 });

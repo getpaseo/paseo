@@ -1,8 +1,11 @@
 import { act, cleanup, render } from "@testing-library/react";
+import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
+import type { SessionOutboundMessage } from "@getpaseo/protocol/messages";
 import { Profiler } from "react";
 import { I18nextProvider } from "react-i18next";
 import { afterEach, describe, expect, it, onTestFinished } from "vitest";
 import type { OutputMute } from "@/audio/output-mute";
+import type { DictationStreamClient } from "@/dictation/dictation-stream-sender";
 import { useDictation, type UseDictationResult } from "@/hooks/use-dictation";
 import { i18n } from "@/i18n/i18next";
 
@@ -35,6 +38,43 @@ function createFakeOutputMute(): OutputMute & { calls: Array<"mute" | "restore">
   };
 }
 
+function createConnectedDictationClient() {
+  const rawListeners = new Set<(message: SessionOutboundMessage) => void>();
+  const started: string[] = [];
+  const cancelled: string[] = [];
+  const chunks: Array<{ dictationId: string; seq: number }> = [];
+
+  const client: DictationStreamClient & {
+    subscribeConnectionStatus: (listener: (status: { status: string }) => void) => () => void;
+    on: (event: string, listener: (message: SessionOutboundMessage) => void) => () => void;
+  } = {
+    isConnected: true,
+    subscribeConnectionStatus: () => () => {},
+    on: () => () => {},
+    subscribeRawMessages: (listener) => {
+      rawListeners.add(listener);
+      return () => rawListeners.delete(listener);
+    },
+    startDictationStream: async (dictationId) => {
+      started.push(dictationId);
+    },
+    sendDictationStreamChunk: (dictationId, seq) => {
+      chunks.push({ dictationId, seq });
+    },
+    finishDictationStream: async (dictationId) => ({ dictationId, text: "" }),
+    cancelDictationStream: (dictationId) => {
+      cancelled.push(dictationId);
+    },
+  };
+
+  return {
+    client: client as unknown as DaemonClient,
+    started,
+    cancelled,
+    chunks,
+  };
+}
+
 function installSyntheticMicrophone() {
   const context = new AudioContext();
   const { stream } = context.createMediaStreamDestination();
@@ -42,7 +82,9 @@ function installSyntheticMicrophone() {
     navigator.mediaDevices,
     "getUserMedia",
   );
+  const originalCreateScriptProcessor = AudioContext.prototype.createScriptProcessor;
   const tracks: MediaStreamTrack[] = [];
+  let latestProcessor: ScriptProcessorNode | null = null;
 
   Object.defineProperty(navigator.mediaDevices, "getUserMedia", {
     configurable: true,
@@ -53,7 +95,14 @@ function installSyntheticMicrophone() {
     },
   });
 
+  AudioContext.prototype.createScriptProcessor = function (...args) {
+    const processor = originalCreateScriptProcessor.apply(this, args);
+    latestProcessor = processor;
+    return processor;
+  };
+
   onTestFinished(async () => {
+    AudioContext.prototype.createScriptProcessor = originalCreateScriptProcessor;
     if (originalGetUserMedia) {
       Object.defineProperty(navigator.mediaDevices, "getUserMedia", originalGetUserMedia);
     } else {
@@ -66,6 +115,14 @@ function installSyntheticMicrophone() {
   });
 
   return {
+    deliverPcmFrame() {
+      if (!latestProcessor?.onaudioprocess) {
+        throw new Error("Expected active ScriptProcessorNode");
+      }
+      const inputBuffer = context.createBuffer(1, 4096, context.sampleRate);
+      inputBuffer.getChannelData(0).fill(0.25);
+      latestProcessor.onaudioprocess({ inputBuffer } as AudioProcessingEvent);
+    },
     endLatestTrack() {
       const track = tracks.at(-1);
       track?.dispatchEvent(new Event("ended"));
@@ -75,16 +132,18 @@ function installSyntheticMicrophone() {
 
 function DictationProbe({
   targetKey,
+  client = null,
   muteAudioWhileDictating = true,
   outputMute,
 }: {
   targetKey: string;
+  client?: DaemonClient | null;
   muteAudioWhileDictating?: boolean;
   outputMute?: OutputMute;
 }) {
   const handle = useDictation({
     targetKey,
-    client: null,
+    client,
     onTranscript: NOOP,
     muteAudioWhileDictating,
     outputMute,
@@ -165,5 +224,39 @@ describe("useDictation", () => {
       );
     });
     expect(outputMute.calls).toEqual(["mute", "restore"]);
+  });
+
+  it("cancels the active stream without opening a new stream when track ends with buffered PCM", async () => {
+    const mic = installSyntheticMicrophone();
+    const outputMute = createFakeOutputMute();
+    const daemon = createConnectedDictationClient();
+
+    render(
+      <I18nextProvider i18n={i18n}>
+        <DictationProbe targetKey="first" client={daemon.client} outputMute={outputMute} />
+      </I18nextProvider>,
+    );
+
+    await act(async () => {
+      await latestHandle.current!.startDictation();
+    });
+    expect(daemon.started).toHaveLength(1);
+    expect(outputMute.calls).toEqual(["mute"]);
+
+    // Buffer a partial (< 1s) PCM frame so stop() has pending audio in memory.
+    await act(async () => {
+      mic.deliverPcmFrame();
+    });
+    expect(latestHandle.current!.volume).toBeGreaterThan(0);
+
+    await act(async () => {
+      mic.endLatestTrack();
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    });
+
+    expect(outputMute.calls).toEqual(["mute", "restore"]);
+    expect(daemon.cancelled).toEqual([daemon.started[0]]);
+    expect(daemon.started).toHaveLength(1);
+    expect(daemon.chunks).toEqual([]);
   });
 });

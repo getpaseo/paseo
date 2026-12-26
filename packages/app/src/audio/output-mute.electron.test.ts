@@ -11,22 +11,29 @@ describe("isElectronOutputMuteSupported", () => {
 });
 
 describe("createElectronOutputMute", () => {
-  it("invokes mute_output and restore_output on supported platforms", async () => {
-    const calls: Array<{ command: string; args?: { claimId: string } }> = [];
+  it("ref-counts overlapping panes and sends arg-less IPC only on 0->1 and 1->0", async () => {
+    const calls: string[] = [];
     const outputMute = createElectronOutputMute({
       getPlatform: () => "darwin",
-      invoke: async (command, args) => {
-        calls.push({ command, args });
+      invoke: async (command) => {
+        calls.push(command);
       },
     });
 
     expect(outputMute.isSupported).toBe(true);
-    await outputMute.mute("pane-a");
-    await outputMute.restore("pane-a");
-    expect(calls).toEqual([
-      { command: "mute_output", args: { claimId: "pane-a" } },
-      { command: "restore_output", args: { claimId: "pane-a" } },
-    ]);
+    await outputMute.restore();
+    expect(calls).toEqual([]);
+
+    await outputMute.mute();
+    await outputMute.mute();
+    expect(calls).toEqual(["mute_output"]);
+
+    await outputMute.restore();
+    expect(calls).toEqual(["mute_output"]);
+
+    await outputMute.restore();
+    await outputMute.restore();
+    expect(calls).toEqual(["mute_output", "restore_output"]);
   });
 
   it("no-ops on Windows Electron", async () => {

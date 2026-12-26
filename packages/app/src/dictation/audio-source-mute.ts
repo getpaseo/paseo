@@ -1,10 +1,7 @@
 import type { OutputMute } from "@/audio/output-mute";
 
-let nextClaimSeq = 0;
-
-function createClaimId(): string {
-  nextClaimSeq += 1;
-  return `dictation-${nextClaimSeq}-${Math.random().toString(36).slice(2, 10)}`;
+interface MuteClaim {
+  release(): void;
 }
 
 export interface DictationMuteController {
@@ -21,38 +18,52 @@ export function createDictationMuteController({
   outputMute: OutputMute;
   isEnabled: () => boolean;
 }): DictationMuteController {
-  let activeClaimId: string | null = null;
+  let currentClaim: MuteClaim | null = null;
+
+  function acquireClaim(): MuteClaim | null {
+    if (!outputMute.isSupported || !isEnabled()) {
+      return null;
+    }
+
+    let released = false;
+    const claim: MuteClaim = {
+      release() {
+        if (released) {
+          return;
+        }
+        released = true;
+        if (currentClaim === claim) {
+          currentClaim = null;
+        }
+        void outputMute.restore().catch(() => undefined);
+      },
+    };
+    currentClaim = claim;
+    // Fire without awaiting so OS audio calls never delay microphone capture.
+    void outputMute.mute().catch(() => undefined);
+    return claim;
+  }
 
   function release(): void {
-    if (activeClaimId === null) {
-      return;
-    }
-    const claimId = activeClaimId;
-    activeClaimId = null;
-    void outputMute.restore(claimId).catch(() => undefined);
+    currentClaim?.release();
   }
 
   return {
     async start<T>(startMicrophone: () => Promise<T>): Promise<T> {
-      if (outputMute.isSupported && isEnabled() && activeClaimId === null) {
-        const claimId = createClaimId();
-        activeClaimId = claimId;
-        // Fire without awaiting so OS audio calls never delay microphone capture.
-        void outputMute.mute(claimId).catch(() => undefined);
-      }
-
+      const claim = currentClaim ?? acquireClaim();
       try {
         return await startMicrophone();
       } catch (error) {
-        release();
+        claim?.release();
         throw error;
       }
     },
     async stop<T>(stopMicrophone: () => Promise<T>): Promise<T> {
+      const claim = currentClaim;
       try {
         return await stopMicrophone();
       } finally {
-        release();
+        claim?.release();
       }
     },
     handleInterruption(onInterruption: () => void): void {

@@ -4,11 +4,22 @@ const COMMAND_TIMEOUT_MS = 2_000;
 const WPCTL_DEFAULT_SINK = "@DEFAULT_AUDIO_SINK@";
 const PACTL_DEFAULT_SINK = "@DEFAULT_SINK@";
 
-export type OutputMuteBackend = "osascript" | "wpctl" | "pactl";
+const MACOS_MUTE_IF_UNMUTED_ARGS = [
+  "-e",
+  "if output muted of (get volume settings) is false then",
+  "-e",
+  "set volume output muted true",
+  "-e",
+  'return "muted"',
+  "-e",
+  "end if",
+] as const;
 
-export interface OutputMuteTarget {
-  readonly backend: OutputMuteBackend;
-  readonly deviceId: string;
+export type OutputMuteRestore = () => Promise<void>;
+
+export interface OutputMutePlatform {
+  /** Mutes default output only if currently unmuted; returns a bound restore callback or null. */
+  muteIfUnmuted(): Promise<OutputMuteRestore | null>;
 }
 
 export interface CommandResult {
@@ -18,37 +29,38 @@ export interface CommandResult {
   notFound?: boolean;
 }
 
+export interface CommandOptions {
+  readonly timeoutMs: number;
+  readonly env: NodeJS.ProcessEnv;
+}
+
 export type CommandRunner = (
   command: string,
   args: readonly string[],
-  timeoutMs: number,
+  options: CommandOptions,
 ) => Promise<CommandResult>;
 
-export type OutputMuteReadResult =
-  | { status: "muted" }
-  | { status: "unmuted"; target: OutputMuteTarget }
-  | { status: "unsupported" };
-
-export interface OutputMuteAdapter {
-  readMuted(): Promise<OutputMuteReadResult>;
-  setMuted(target: OutputMuteTarget, muted: boolean): Promise<boolean>;
-}
-
-const NOOP_ADAPTER: OutputMuteAdapter = {
-  readMuted: async () => ({ status: "unsupported" }),
-  setMuted: async () => false,
+const NOOP_PLATFORM: OutputMutePlatform = {
+  muteIfUnmuted: async () => null,
 };
+
+function buildCommandOptions(): CommandOptions {
+  return {
+    timeoutMs: COMMAND_TIMEOUT_MS,
+    env: { ...process.env, LC_ALL: "C" },
+  };
+}
 
 function runOsCommand(
   command: string,
   args: readonly string[],
-  timeoutMs: number,
+  options: CommandOptions,
 ): Promise<CommandResult> {
   return new Promise((resolve) => {
     execFile(
       command,
       [...args],
-      { timeout: timeoutMs, windowsHide: true, encoding: "utf8" },
+      { timeout: options.timeoutMs, env: options.env, windowsHide: true, encoding: "utf8" },
       (error, stdout, stderr) => {
         if (!error) {
           resolve({ exitCode: 0, stdout: stdout ?? "", stderr: stderr ?? "" });
@@ -69,37 +81,25 @@ function runOsCommand(
   });
 }
 
-function createMacOsOutputMuteAdapter(runCommand: CommandRunner): OutputMuteAdapter {
+function createMacOsOutputMutePlatform(runCommand: CommandRunner): OutputMutePlatform {
   return {
-    async readMuted() {
+    async muteIfUnmuted() {
       const result = await runCommand(
         "osascript",
-        ["-e", "output muted of (get volume settings)"],
-        COMMAND_TIMEOUT_MS,
+        MACOS_MUTE_IF_UNMUTED_ARGS,
+        buildCommandOptions(),
       );
-      if (result.exitCode !== 0 || result.notFound) {
-        return { status: "unsupported" };
+      if (result.notFound || result.exitCode !== 0 || result.stdout.trim() !== "muted") {
+        return null;
       }
-      const value = result.stdout.trim().toLowerCase();
-      if (value === "true") {
-        return { status: "muted" };
-      }
-      if (value === "false") {
-        // osascript has no per-device mute API; it always targets the current default output.
-        return { status: "unmuted", target: { backend: "osascript", deviceId: "default" } };
-      }
-      return { status: "unsupported" };
-    },
-    async setMuted(target, muted) {
-      if (target.backend !== "osascript") {
-        return false;
-      }
-      const result = await runCommand(
-        "osascript",
-        ["-e", `set volume output muted ${muted ? "true" : "false"}`],
-        COMMAND_TIMEOUT_MS,
-      );
-      return result.exitCode === 0 && !result.notFound;
+      // osascript has no per-device mute API; restore targets the current default output.
+      return async () => {
+        await runCommand(
+          "osascript",
+          ["-e", "set volume output muted false"],
+          buildCommandOptions(),
+        );
+      };
     },
   };
 }
@@ -109,36 +109,47 @@ function parseWpctlSinkId(stdout: string): string | null {
   return match?.[1] ?? null;
 }
 
-function parseWpctlMuteState(stdout: string, deviceId: string): OutputMuteReadResult {
-  if (!/^Volume:/i.test(stdout.trim())) {
-    return { status: "unsupported" };
-  }
-  return /\[MUTED\]/i.test(stdout)
-    ? { status: "muted" }
-    : { status: "unmuted", target: { backend: "wpctl", deviceId } };
-}
+type WpctlOutcome =
+  | { kind: "unavailable" }
+  | { kind: "handled"; restore: OutputMuteRestore | null };
 
-function parsePactlMuteState(stdout: string, deviceId: string): OutputMuteReadResult {
-  if (/\byes\b/i.test(stdout)) {
-    return { status: "muted" };
-  }
-  if (/\bno\b/i.test(stdout)) {
-    return { status: "unmuted", target: { backend: "pactl", deviceId } };
-  }
-  return { status: "unsupported" };
-}
-
-function createLinuxOutputMuteAdapter(runCommand: CommandRunner): OutputMuteAdapter {
-  async function resolveWpctlTarget(): Promise<string | null> {
-    const inspect = await runCommand("wpctl", ["inspect", WPCTL_DEFAULT_SINK], COMMAND_TIMEOUT_MS);
+function createLinuxOutputMutePlatform(runCommand: CommandRunner): OutputMutePlatform {
+  async function tryMuteWithWpctl(): Promise<WpctlOutcome> {
+    const inspect = await runCommand(
+      "wpctl",
+      ["inspect", WPCTL_DEFAULT_SINK],
+      buildCommandOptions(),
+    );
     if (inspect.notFound || inspect.exitCode !== 0) {
-      return null;
+      return { kind: "unavailable" };
     }
-    return parseWpctlSinkId(inspect.stdout);
+    const sinkId = parseWpctlSinkId(inspect.stdout);
+    if (sinkId === null) {
+      return { kind: "unavailable" };
+    }
+
+    const volume = await runCommand("wpctl", ["get-volume", sinkId], buildCommandOptions());
+    if (volume.notFound || volume.exitCode !== 0 || !/^Volume:/i.test(volume.stdout.trim())) {
+      return { kind: "unavailable" };
+    }
+    if (/\[MUTED\]/i.test(volume.stdout)) {
+      return { kind: "handled", restore: null };
+    }
+
+    const muted = await runCommand("wpctl", ["set-mute", sinkId, "1"], buildCommandOptions());
+    if (muted.notFound || muted.exitCode !== 0) {
+      return { kind: "handled", restore: null };
+    }
+    return {
+      kind: "handled",
+      restore: async () => {
+        await runCommand("wpctl", ["set-mute", sinkId, "0"], buildCommandOptions());
+      },
+    };
   }
 
-  async function resolvePactlTarget(): Promise<string | null> {
-    const defaultSink = await runCommand("pactl", ["get-default-sink"], COMMAND_TIMEOUT_MS);
+  async function tryMuteWithPactl(): Promise<OutputMuteRestore | null> {
+    const defaultSink = await runCommand("pactl", ["get-default-sink"], buildCommandOptions());
     if (defaultSink.notFound || defaultSink.exitCode !== 0) {
       return null;
     }
@@ -146,79 +157,51 @@ function createLinuxOutputMuteAdapter(runCommand: CommandRunner): OutputMuteAdap
     if (sinkName.length === 0 || sinkName === PACTL_DEFAULT_SINK) {
       return null;
     }
-    return sinkName;
-  }
 
-  async function readWithWpctl(): Promise<OutputMuteReadResult | null> {
-    const deviceId = await resolveWpctlTarget();
-    if (deviceId === null) {
+    const state = await runCommand("pactl", ["get-sink-mute", sinkName], buildCommandOptions());
+    if (state.notFound || state.exitCode !== 0) {
       return null;
     }
-    const result = await runCommand("wpctl", ["get-volume", deviceId], COMMAND_TIMEOUT_MS);
-    if (result.notFound || result.exitCode !== 0) {
+    const match = /^Mute:\s*(yes|no)\b/im.exec(state.stdout);
+    if (!match || match[1].toLowerCase() !== "no") {
       return null;
     }
-    return parseWpctlMuteState(result.stdout, deviceId);
-  }
 
-  async function readWithPactl(): Promise<OutputMuteReadResult | null> {
-    const deviceId = await resolvePactlTarget();
-    if (deviceId === null) {
+    const muted = await runCommand(
+      "pactl",
+      ["set-sink-mute", sinkName, "1"],
+      buildCommandOptions(),
+    );
+    if (muted.notFound || muted.exitCode !== 0) {
       return null;
     }
-    const result = await runCommand("pactl", ["get-sink-mute", deviceId], COMMAND_TIMEOUT_MS);
-    if (result.notFound || result.exitCode !== 0) {
-      return null;
-    }
-    return parsePactlMuteState(result.stdout, deviceId);
+    return async () => {
+      await runCommand("pactl", ["set-sink-mute", sinkName, "0"], buildCommandOptions());
+    };
   }
 
   return {
-    async readMuted() {
-      const wpctl = await readWithWpctl();
-      if (wpctl !== null) {
-        return wpctl;
+    async muteIfUnmuted() {
+      const wpctl = await tryMuteWithWpctl();
+      if (wpctl.kind === "handled") {
+        return wpctl.restore;
       }
-      const pactl = await readWithPactl();
-      if (pactl !== null) {
-        return pactl;
-      }
-      return { status: "unsupported" };
-    },
-    async setMuted(target, muted) {
-      const flag = muted ? "1" : "0";
-      if (target.backend === "wpctl") {
-        const result = await runCommand(
-          "wpctl",
-          ["set-mute", target.deviceId, flag],
-          COMMAND_TIMEOUT_MS,
-        );
-        return !result.notFound && result.exitCode === 0;
-      }
-      if (target.backend === "pactl") {
-        const result = await runCommand(
-          "pactl",
-          ["set-sink-mute", target.deviceId, flag],
-          COMMAND_TIMEOUT_MS,
-        );
-        return !result.notFound && result.exitCode === 0;
-      }
-      return false;
+      return tryMuteWithPactl();
     },
   };
 }
 
-export function createSystemOutputMuteAdapter(options: {
+export function createSystemOutputMutePlatform(options: {
   platform: NodeJS.Platform;
   runCommand?: CommandRunner;
-}): OutputMuteAdapter {
+}): OutputMutePlatform {
   const runCommand = options.runCommand ?? runOsCommand;
   switch (options.platform) {
     case "darwin":
-      return createMacOsOutputMuteAdapter(runCommand);
+      return createMacOsOutputMutePlatform(runCommand);
     case "linux":
-      return createLinuxOutputMuteAdapter(runCommand);
+      return createLinuxOutputMutePlatform(runCommand);
     default:
-      return NOOP_ADAPTER;
+      return NOOP_PLATFORM;
   }
 }

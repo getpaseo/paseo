@@ -147,30 +147,56 @@ describe("createDictationMuteController", () => {
     expect(unsupportedMute.calls).toEqual([]);
   });
 
-  it("issues distinct claimIds for overlapping recordings and restores each matching claim", async () => {
-    const events: Array<{ op: "mute" | "restore"; claimId: string | undefined }> = [];
-    const outputMute: OutputMute = {
-      isSupported: true,
-      async mute(claimId) {
-        events.push({ op: "mute", claimId });
-      },
-      async restore(claimId) {
-        events.push({ op: "restore", claimId });
-      },
-    };
-    const paneA = createDictationMuteController({ outputMute, isEnabled: () => true });
-    const paneB = createDictationMuteController({ outputMute, isEnabled: () => true });
+  it("does not release a new recording's mute when an abandoned recording's stop finishes late", async () => {
+    const outputMute = createFakeOutputMute(true);
+    const controller = createDictationMuteController({
+      outputMute,
+      isEnabled: () => true,
+    });
 
-    await paneA.start(async () => {});
-    await paneB.start(async () => {});
-    await paneA.stop(async () => {});
-    await paneB.stop(async () => {});
+    await controller.start(async () => {});
+    const stopAGate = deferred<void>();
+    const stopA = controller.stop(() => stopAGate.promise);
 
-    expect(events).toHaveLength(4);
-    expect(events[0].claimId).toBeTruthy();
-    expect(events[1].claimId).toBeTruthy();
-    expect(events[0].claimId).not.toBe(events[1].claimId);
-    expect(events[2]).toEqual({ op: "restore", claimId: events[0].claimId });
-    expect(events[3]).toEqual({ op: "restore", claimId: events[1].claimId });
+    // abandon() releases recording A immediately while its stopMicrophone() is still pending.
+    controller.release();
+    expect(outputMute.calls).toEqual(["mute", "restore"]);
+
+    // Recording B starts on the same hook before A finishes tearing down.
+    await controller.start(async () => {});
+    expect(outputMute.calls).toEqual(["mute", "restore", "mute"]);
+
+    // Recording A's stop now completes; it must not release Recording B's claim.
+    stopAGate.resolve();
+    await stopA;
+    expect(outputMute.calls).toEqual(["mute", "restore", "mute"]);
+
+    // Stopping Recording B balances mute/restore cleanly.
+    await controller.stop(async () => {});
+    expect(outputMute.calls).toEqual(["mute", "restore", "mute", "restore"]);
+  });
+
+  it("does not release a new recording's mute when an abandoned recording's start fails late", async () => {
+    const outputMute = createFakeOutputMute(true);
+    const controller = createDictationMuteController({
+      outputMute,
+      isEnabled: () => true,
+    });
+
+    const startAGate = deferred<void>();
+    const startA = controller.start(() => startAGate.promise);
+
+    controller.release();
+    expect(outputMute.calls).toEqual(["mute", "restore"]);
+
+    await controller.start(async () => {});
+    expect(outputMute.calls).toEqual(["mute", "restore", "mute"]);
+
+    startAGate.reject(new Error("abandoned mic failure"));
+    await expect(startA).rejects.toThrow("abandoned mic failure");
+    expect(outputMute.calls).toEqual(["mute", "restore", "mute"]);
+
+    await controller.stop(async () => {});
+    expect(outputMute.calls).toEqual(["mute", "restore", "mute", "restore"]);
   });
 });

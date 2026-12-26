@@ -57,6 +57,40 @@ interface RecorderRefs {
   stoppedReject: ((error: unknown) => void) | null;
 }
 
+interface AudioSourceRefs {
+  stream: MediaStream | null;
+  context: AudioContext | null;
+  source: MediaStreamAudioSourceNode | null;
+  processor: ScriptProcessorNode | null;
+  gain: GainNode | null;
+  detachEndedListeners: (() => void) | null;
+  pending: Int16Array;
+  started: boolean;
+  mode: "pcm" | "recorder";
+  recorder: RecorderRefs;
+}
+
+function createEmptyAudioSourceRefs(): AudioSourceRefs {
+  return {
+    stream: null,
+    context: null,
+    source: null,
+    processor: null,
+    gain: null,
+    detachEndedListeners: null,
+    pending: new Int16Array(0),
+    started: false,
+    mode: "pcm",
+    recorder: {
+      recorder: null,
+      audioChunks: [],
+      stoppedPromise: null,
+      stoppedResolve: null,
+      stoppedReject: null,
+    },
+  };
+}
+
 function safeDisconnectNode(node: AudioNode | null): void {
   if (!node) return;
   try {
@@ -173,35 +207,7 @@ export function useDictationAudioSource(config: DictationAudioSourceConfig): Dic
     onInterruptionRef.current = config.onInterruption;
   }, [config.onPcmSegment, config.onError, config.onInterruption]);
 
-  const refs = useRef<{
-    stream: MediaStream | null;
-    context: AudioContext | null;
-    source: MediaStreamAudioSourceNode | null;
-    processor: ScriptProcessorNode | null;
-    gain: GainNode | null;
-    detachEndedListeners: (() => void) | null;
-    pending: Int16Array;
-    started: boolean;
-    mode: "pcm" | "recorder";
-    recorder: RecorderRefs;
-  }>({
-    stream: null,
-    context: null,
-    source: null,
-    processor: null,
-    gain: null,
-    detachEndedListeners: null,
-    pending: new Int16Array(0),
-    started: false,
-    mode: "pcm",
-    recorder: {
-      recorder: null,
-      audioChunks: [],
-      stoppedPromise: null,
-      stoppedResolve: null,
-      stoppedReject: null,
-    },
-  });
+  const refs = useRef<AudioSourceRefs>(createEmptyAudioSourceRefs());
 
   const decodeAudioData = useCallback(
     async (context: AudioContext, buffer: ArrayBuffer): Promise<AudioBuffer> => {
@@ -230,80 +236,73 @@ export function useDictationAudioSource(config: DictationAudioSourceConfig): Dic
     }
   }, []);
 
-  const stop = useCallback(async () => {
-    refs.current.started = false;
-    setVolume(0);
+  const teardown = useCallback(
+    async ({ flush }: { flush: boolean }) => {
+      // Snapshot and reset active refs synchronously before any await so a concurrent
+      // start() owns fresh state and cannot be clobbered when this teardown completes.
+      const snapshot = refs.current;
+      refs.current = createEmptyAudioSourceRefs();
+      setVolume(0);
 
-    const {
-      processor,
-      source,
-      gain,
-      context,
-      stream,
-      detachEndedListeners,
-      pending,
-      mode,
-      recorder,
-    } = refs.current;
+      const {
+        processor,
+        source,
+        gain,
+        context,
+        stream,
+        detachEndedListeners,
+        pending,
+        mode,
+        recorder,
+      } = snapshot;
 
-    detachEndedListeners?.();
-    disconnectDictationAudioGraph({ processor, source, gain, stream });
+      detachEndedListeners?.();
+      disconnectDictationAudioGraph({ processor, source, gain, stream });
 
-    if (mode === "recorder") {
-      stopMediaRecorderIfActive(recorder.recorder);
-      if (recorder.stoppedPromise) {
-        await finalizeRecorderStoppedPromise({
-          stoppedPromise: recorder.stoppedPromise,
-          context,
-          decodeAudioData,
-          emitPcmSegments,
-          onError: onErrorRef.current,
-        });
+      if (mode === "recorder") {
+        stopMediaRecorderIfActive(recorder.recorder);
+        if (recorder.stoppedPromise) {
+          if (flush) {
+            await finalizeRecorderStoppedPromise({
+              stoppedPromise: recorder.stoppedPromise,
+              context,
+              decodeAudioData,
+              emitPcmSegments,
+              onError: onErrorRef.current,
+            });
+          } else {
+            void recorder.stoppedPromise.catch(() => undefined);
+          }
+        }
       }
-    }
 
-    if (context) {
-      try {
-        await context.close();
-      } catch {
-        // no-op
+      if (context) {
+        try {
+          await context.close();
+        } catch {
+          // no-op
+        }
       }
-    }
 
-    if (pending.length > 0) {
-      onPcmSegmentRef.current(int16ToBase64(pending));
-    }
+      if (flush && pending.length > 0) {
+        onPcmSegmentRef.current(int16ToBase64(pending));
+      }
+    },
+    [decodeAudioData, emitPcmSegments],
+  );
 
-    refs.current = {
-      stream: null,
-      context: null,
-      source: null,
-      processor: null,
-      gain: null,
-      detachEndedListeners: null,
-      pending: new Int16Array(0),
-      started: false,
-      mode: "pcm",
-      recorder: {
-        recorder: null,
-        audioChunks: [],
-        stoppedPromise: null,
-        stoppedResolve: null,
-        stoppedReject: null,
-      },
-    };
-  }, [decodeAudioData, emitPcmSegments]);
+  const stop = useCallback(() => teardown({ flush: true }), [teardown]);
 
   const watchStreamEnded = useCallback(
     (stream: MediaStream): (() => void) => {
       const tracks = stream.getAudioTracks();
       let handled = false;
       const handleEnded = () => {
-        if (handled || !refs.current.started) {
+        if (handled || refs.current.stream !== stream || !refs.current.started) {
           return;
         }
         handled = true;
-        void stop().catch(() => undefined);
+        void teardown({ flush: false }).catch(() => undefined);
         onInterruptionRef.current?.();
       };
       for (const track of tracks) {
@@ -316,7 +315,7 @@ export function useDictationAudioSource(config: DictationAudioSourceConfig): Dic
         }
       };
     },
-    [stop],
+    [teardown],
   );
 
   const start = useCallback(async () => {
@@ -465,11 +464,11 @@ export function useDictationAudioSource(config: DictationAudioSourceConfig): Dic
 
   useEffect(() => {
     return () => {
-      void stop().catch((err) => {
+      void teardown({ flush: false }).catch((err) => {
         onErrorRef.current?.(err instanceof Error ? err : new Error(String(err)));
       });
     };
-  }, [stop]);
+  }, [teardown]);
 
   return useMemo(
     () => ({

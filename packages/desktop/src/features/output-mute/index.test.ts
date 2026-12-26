@@ -3,15 +3,14 @@ import { describe, expect, it } from "vitest";
 import {
   createOutputMuteCommandHandlers,
   createOutputMuteController,
-  createSystemOutputMuteAdapter,
+  createSystemOutputMutePlatform,
   registerOutputMuteWindow,
+  type CommandOptions,
   type CommandResult,
   type CommandRunner,
-  type OutputMuteAdapter,
-  type OutputMuteBackend,
   type OutputMuteController,
-  type OutputMuteReadResult,
-  type OutputMuteTarget,
+  type OutputMutePlatform,
+  type OutputMuteRestore,
 } from "./index";
 
 function deferred<T>() {
@@ -22,37 +21,29 @@ function deferred<T>() {
   return { promise, resolve };
 }
 
-function targetId(target: OutputMuteTarget): string {
-  return `${target.backend}:${target.deviceId}`;
-}
-
-class FakeAdapter implements OutputMuteAdapter {
-  defaultTarget: OutputMuteTarget = { backend: "wpctl", deviceId: "sink-a" };
-  mutedByTarget = new Map<string, boolean>();
+class FakePlatform implements OutputMutePlatform {
   calls: string[] = [];
-  setMutedResult = true;
-  onReadMuted?: () => Promise<OutputMuteReadResult>;
-  onSetMuted?: (target: OutputMuteTarget, muted: boolean) => Promise<boolean>;
+  muted = false;
+  shouldMute = true;
+  restoreThrows = false;
+  onMuteIfUnmuted?: () => Promise<OutputMuteRestore | null>;
 
-  async readMuted(): Promise<OutputMuteReadResult> {
-    this.calls.push(`read:${targetId(this.defaultTarget)}`);
-    if (this.onReadMuted) {
-      return this.onReadMuted();
+  async muteIfUnmuted(): Promise<OutputMuteRestore | null> {
+    this.calls.push("muteIfUnmuted");
+    if (this.onMuteIfUnmuted) {
+      return this.onMuteIfUnmuted();
     }
-    return this.mutedByTarget.get(targetId(this.defaultTarget))
-      ? { status: "muted" }
-      : { status: "unmuted", target: this.defaultTarget };
-  }
-
-  async setMuted(target: OutputMuteTarget, muted: boolean): Promise<boolean> {
-    this.calls.push(`${muted ? "mute" : "unmute"}:${targetId(target)}`);
-    if (this.onSetMuted) {
-      return this.onSetMuted(target, muted);
+    if (!this.shouldMute || this.muted) {
+      return null;
     }
-    if (this.setMutedResult) {
-      this.mutedByTarget.set(targetId(target), muted);
-    }
-    return this.setMutedResult;
+    this.muted = true;
+    return async () => {
+      this.calls.push("restore");
+      if (this.restoreThrows) {
+        throw new Error("restore failed");
+      }
+      this.muted = false;
+    };
   }
 }
 
@@ -62,298 +53,163 @@ class FakeWebContents extends EventEmitter {
   }
 }
 
-function createFakeRunner(respond: (command: string, args: readonly string[]) => CommandResult): {
-  calls: Array<{ command: string; args: readonly string[] }>;
+function createFakeRunner(
+  respond: (command: string, args: readonly string[], options: CommandOptions) => CommandResult,
+): {
+  calls: Array<{ command: string; args: readonly string[]; options: CommandOptions }>;
   run: CommandRunner;
 } {
-  const calls: Array<{ command: string; args: readonly string[] }> = [];
+  const calls: Array<{ command: string; args: readonly string[]; options: CommandOptions }> = [];
   return {
     calls,
-    run: async (command, args) => {
-      calls.push({ command, args });
-      return respond(command, args);
+    run: async (command, args, options) => {
+      calls.push({ command, args, options });
+      return respond(command, args, options);
     },
   };
 }
 
 describe("createOutputMuteController", () => {
-  it("mutes on first claim and restores the exact target when the claim releases", async () => {
-    const adapter = new FakeAdapter();
-    const controller = createOutputMuteController({ adapter });
+  it("mutes on first window claim and runs the bound restore callback on last release", async () => {
+    const platform = new FakePlatform();
+    const controller = createOutputMuteController({ platform });
 
     await controller.mute(1);
-    expect(adapter.calls).toEqual(["read:wpctl:sink-a", "mute:wpctl:sink-a"]);
-    expect(adapter.mutedByTarget.get("wpctl:sink-a")).toBe(true);
-
-    // Switching default output to already-muted sink-b must still unmute sink-a, never sink-b.
-    adapter.defaultTarget = { backend: "wpctl", deviceId: "sink-b" };
-    adapter.mutedByTarget.set("wpctl:sink-b", true);
+    expect(platform.calls).toEqual(["muteIfUnmuted"]);
+    expect(platform.muted).toBe(true);
 
     await controller.restore(1);
-    expect(adapter.calls).toEqual([
-      "read:wpctl:sink-a",
-      "mute:wpctl:sink-a",
-      "unmute:wpctl:sink-a",
-    ]);
-    expect(adapter.mutedByTarget.get("wpctl:sink-a")).toBe(false);
-    expect(adapter.mutedByTarget.get("wpctl:sink-b")).toBe(true);
+    expect(platform.calls).toEqual(["muteIfUnmuted", "restore"]);
+    expect(platform.muted).toBe(false);
   });
 
-  it("keeps muting new default outputs even when restoring a disconnected sink previously failed", async () => {
-    const adapter = new FakeAdapter();
-    let failSinkAUnmute = true;
-    adapter.onSetMuted = async (target, muted) => {
-      if (!muted && target.deviceId === "sink-a" && failSinkAUnmute) {
-        return false;
-      }
-      adapter.mutedByTarget.set(targetId(target), muted);
-      return true;
-    };
-    const controller = createOutputMuteController({ adapter });
-
-    // Mute headphones A, unplug/fail unmute on release.
-    await controller.mute(1);
-    await controller.restore(1);
-    expect(adapter.mutedByTarget.get("wpctl:sink-a")).toBe(true);
-
-    // Switch default output to speakers B and start a new recording:
-    // retries A, still reads and mutes B.
-    adapter.defaultTarget = { backend: "wpctl", deviceId: "sink-b" };
-    await controller.mute(1);
-    expect(adapter.mutedByTarget.get("wpctl:sink-b")).toBe(true);
-
-    // Headphones A come back before release: both A and B get unmuted cleanly.
-    failSinkAUnmute = false;
-    await controller.restore(1);
-    expect(adapter.mutedByTarget.get("wpctl:sink-a")).toBe(false);
-    expect(adapter.mutedByTarget.get("wpctl:sink-b")).toBe(false);
-  });
-
-  it("preserves backend identity when a pending restore retries after another backend read", async () => {
-    const adapter = new FakeAdapter();
-    let failFirstWpctlUnmute = true;
-    adapter.onSetMuted = async (target, muted) => {
-      if (!muted && target.backend === "wpctl" && failFirstWpctlUnmute) {
-        failFirstWpctlUnmute = false;
-        return false;
-      }
-      adapter.mutedByTarget.set(targetId(target), muted);
-      return true;
-    };
-    const controller = createOutputMuteController({ adapter });
+  it("never unmutes when system output was already muted or unsupported", async () => {
+    const platform = new FakePlatform();
+    platform.muted = true;
+    const controller = createOutputMuteController({ platform });
 
     await controller.mute(1);
     await controller.restore(1);
+    expect(platform.calls).toEqual(["muteIfUnmuted"]);
+    expect(platform.muted).toBe(true);
 
-    // Next recording switches to pactl backend.
-    adapter.defaultTarget = { backend: "pactl", deviceId: "alsa_output.speakers" };
-    await controller.mute(1);
-    expect(adapter.calls).toEqual([
-      "read:wpctl:sink-a",
-      "mute:wpctl:sink-a",
-      "unmute:wpctl:sink-a",
-      "unmute:wpctl:sink-a",
-      "read:pactl:alsa_output.speakers",
-      "mute:pactl:alsa_output.speakers",
-    ]);
-  });
-
-  it("never unmutes when system output was already muted before dictation", async () => {
-    const adapter = new FakeAdapter();
-    adapter.mutedByTarget.set("wpctl:sink-a", true);
-    const controller = createOutputMuteController({ adapter });
-
-    await controller.mute(1);
-    expect(adapter.calls).toEqual(["read:wpctl:sink-a"]);
-
-    await controller.restore(1);
-    expect(adapter.calls).toEqual(["read:wpctl:sink-a"]);
-    expect(adapter.mutedByTarget.get("wpctl:sink-a")).toBe(true);
-
-    // A later dictation after the user unmutes starts clean.
-    adapter.mutedByTarget.set("wpctl:sink-a", false);
+    // After the user manually unmutes, a later dictation mutes and restores normally.
+    platform.muted = false;
     await controller.mute(1);
     await controller.restore(1);
-    expect(adapter.calls).toEqual([
-      "read:wpctl:sink-a",
-      "read:wpctl:sink-a",
-      "mute:wpctl:sink-a",
-      "unmute:wpctl:sink-a",
-    ]);
-  });
-
-  it("treats a device without a mute switch as a graceful no-op", async () => {
-    const adapter = new FakeAdapter();
-    adapter.onReadMuted = async () => ({ status: "unsupported" });
-    const controller = createOutputMuteController({ adapter });
-
-    await controller.mute(1);
-    await controller.restore(1);
-
-    expect(adapter.calls).toEqual(["read:wpctl:sink-a"]);
-  });
-
-  it("does not restore when setMuted(true) fails", async () => {
-    const adapter = new FakeAdapter();
-    adapter.setMutedResult = false;
-    const controller = createOutputMuteController({ adapter });
-
-    await controller.mute(1);
-    await controller.restore(1);
-
-    expect(adapter.calls).toEqual(["read:wpctl:sink-a", "mute:wpctl:sink-a"]);
+    expect(platform.calls).toEqual(["muteIfUnmuted", "muteIfUnmuted", "restore"]);
+    expect(platform.muted).toBe(false);
   });
 
   it("is idempotent for repeated mute, repeated restore, and restore without mute", async () => {
-    const adapter = new FakeAdapter();
-    const controller = createOutputMuteController({ adapter });
+    const platform = new FakePlatform();
+    const controller = createOutputMuteController({ platform });
 
-    await controller.restore(1, "pane-a");
-    expect(adapter.calls).toEqual([]);
+    await controller.restore(1);
+    expect(platform.calls).toEqual([]);
 
-    await controller.mute(1, "pane-a");
-    await controller.mute(1, "pane-a");
-    expect(adapter.calls).toEqual(["read:wpctl:sink-a", "mute:wpctl:sink-a"]);
+    await controller.mute(1);
+    await controller.mute(1);
+    expect(platform.calls).toEqual(["muteIfUnmuted"]);
 
-    await controller.restore(1, "pane-a");
-    await controller.restore(1, "pane-a");
-    expect(adapter.calls).toEqual([
-      "read:wpctl:sink-a",
-      "mute:wpctl:sink-a",
-      "unmute:wpctl:sink-a",
-    ]);
+    await controller.restore(1);
+    await controller.restore(1);
+    expect(platform.calls).toEqual(["muteIfUnmuted", "restore"]);
   });
 
-  it("tracks overlapping split panes within one window and releases all of them on releaseWindow", async () => {
-    const adapter = new FakeAdapter();
-    const controller = createOutputMuteController({ adapter });
+  it("ref-counts across windows and never re-mutes if the user unmuted mid-dictation", async () => {
+    const platform = new FakePlatform();
+    const controller = createOutputMuteController({ platform });
 
-    await controller.mute(1, "pane-a");
-    await controller.mute(1, "pane-b");
-    expect(adapter.calls).toEqual(["read:wpctl:sink-a", "mute:wpctl:sink-a"]);
-
-    // Stopping pane A must keep audio muted because pane B is still recording.
-    await controller.restore(1, "pane-a");
-    expect(adapter.calls).toEqual(["read:wpctl:sink-a", "mute:wpctl:sink-a"]);
-
-    // Stopping pane B now restores audio.
-    await controller.restore(1, "pane-b");
-    expect(adapter.calls).toEqual([
-      "read:wpctl:sink-a",
-      "mute:wpctl:sink-a",
-      "unmute:wpctl:sink-a",
-    ]);
-
-    // Document teardown clears all remaining claims for that window.
-    adapter.calls.length = 0;
-    await controller.mute(1, "pane-a");
-    await controller.mute(1, "pane-b");
-    await controller.releaseWindow(1);
-    expect(adapter.calls).toEqual([
-      "read:wpctl:sink-a",
-      "mute:wpctl:sink-a",
-      "unmute:wpctl:sink-a",
-    ]);
-  });
-
-  it("ref-counts claims across windows and unmutes only after the last window restores", async () => {
-    const adapter = new FakeAdapter();
-    const controller = createOutputMuteController({ adapter });
-
-    await controller.mute(1, "win-1");
+    await controller.mute(1);
     // User manually unmutes while window 1 is dictating.
-    adapter.mutedByTarget.set("wpctl:sink-a", false);
+    platform.muted = false;
 
-    // Window 2 starts dictating: must not re-read or re-mute.
-    await controller.mute(2, "win-2");
-    expect(adapter.calls).toEqual(["read:wpctl:sink-a", "mute:wpctl:sink-a"]);
+    // Window 2 joins: must not re-mute.
+    await controller.mute(2);
+    expect(platform.calls).toEqual(["muteIfUnmuted"]);
 
-    // Window 1 finishes: window 2 is still active so no unmute yet.
-    await controller.restore(1, "win-1");
-    expect(adapter.calls).toEqual(["read:wpctl:sink-a", "mute:wpctl:sink-a"]);
+    // Window 1 finishes: window 2 is still active so no restore yet.
+    await controller.restore(1);
+    expect(platform.calls).toEqual(["muteIfUnmuted"]);
 
-    // Window 2 finishes: now unmute runs.
-    await controller.restore(2, "win-2");
-    expect(adapter.calls).toEqual([
-      "read:wpctl:sink-a",
-      "mute:wpctl:sink-a",
-      "unmute:wpctl:sink-a",
-    ]);
+    // Window 2 finishes: now restore runs.
+    await controller.restore(2);
+    expect(platform.calls).toEqual(["muteIfUnmuted", "restore"]);
   });
 
   it("serializes rapid mute-then-restore so audio is never left muted", async () => {
-    const readGate = deferred<OutputMuteReadResult>();
-    const adapter = new FakeAdapter();
-    adapter.onReadMuted = async () => readGate.promise;
-    const controller = createOutputMuteController({ adapter });
+    const muteGate = deferred<OutputMuteRestore | null>();
+    const platform = new FakePlatform();
+    platform.onMuteIfUnmuted = () => muteGate.promise;
+    const controller = createOutputMuteController({ platform });
 
-    const mutePromise = controller.mute(1, "pane-a");
-    const restorePromise = controller.restore(1, "pane-a");
+    const mutePromise = controller.mute(1);
+    const restorePromise = controller.restore(1);
 
-    readGate.resolve({ status: "unmuted", target: { backend: "wpctl", deviceId: "sink-a" } });
+    muteGate.resolve(async () => {
+      platform.calls.push("restore");
+      platform.muted = false;
+    });
     await Promise.all([mutePromise, restorePromise]);
 
-    expect(adapter.calls).toEqual([
-      "read:wpctl:sink-a",
-      "mute:wpctl:sink-a",
-      "unmute:wpctl:sink-a",
-    ]);
-    expect(adapter.mutedByTarget.get("wpctl:sink-a")).toBe(false);
+    expect(platform.calls).toEqual(["muteIfUnmuted", "restore"]);
+  });
+
+  it("clears restore ownership on best-effort failure without poisoning later recordings", async () => {
+    const platform = new FakePlatform();
+    platform.restoreThrows = true;
+    const controller = createOutputMuteController({ platform });
+
+    await controller.mute(1);
+    await controller.restore(1);
+    expect(platform.calls).toEqual(["muteIfUnmuted", "restore"]);
+
+    // Subsequent recording works cleanly after the failed restore.
+    platform.restoreThrows = false;
+    platform.muted = false;
+    await controller.mute(1);
+    await controller.restore(1);
+    expect(platform.calls).toEqual(["muteIfUnmuted", "restore", "muteIfUnmuted", "restore"]);
   });
 
   it("restoreAll unmutes regardless of remaining window claims", async () => {
-    const adapter = new FakeAdapter();
-    const controller = createOutputMuteController({ adapter });
+    const platform = new FakePlatform();
+    const controller = createOutputMuteController({ platform });
 
-    await controller.mute(1, "pane-a");
-    await controller.mute(2, "pane-b");
+    await controller.mute(1);
+    await controller.mute(2);
     await controller.restoreAll();
+    expect(platform.calls).toEqual(["muteIfUnmuted", "restore"]);
+    expect(platform.muted).toBe(false);
 
-    expect(adapter.calls).toEqual([
-      "read:wpctl:sink-a",
-      "mute:wpctl:sink-a",
-      "unmute:wpctl:sink-a",
-    ]);
-    expect(adapter.mutedByTarget.get("wpctl:sink-a")).toBe(false);
-
-    // Subsequent restore calls are no-ops.
-    await controller.restore(1, "pane-a");
-    await controller.restore(2, "pane-b");
-    expect(adapter.calls).toEqual([
-      "read:wpctl:sink-a",
-      "mute:wpctl:sink-a",
-      "unmute:wpctl:sink-a",
-    ]);
+    // Subsequent window restores are no-ops.
+    await controller.restore(1);
+    await controller.restore(2);
+    expect(platform.calls).toEqual(["muteIfUnmuted", "restore"]);
   });
 
-  it("routes mute_output and restore_output commands by senderWebContentsId and claimId", async () => {
-    const adapter = new FakeAdapter();
-    const controller = createOutputMuteController({ adapter });
+  it("routes arg-less mute_output and restore_output commands by senderWebContentsId", async () => {
+    const platform = new FakePlatform();
+    const controller = createOutputMuteController({ platform });
     const handlers = createOutputMuteCommandHandlers({ controller });
 
-    await handlers.mute_output({ claimId: "pane-a" }, { senderWebContentsId: 7 });
-    await handlers.mute_output({ claimId: "pane-b" }, { senderWebContentsId: 7 });
+    await handlers.mute_output(undefined, { senderWebContentsId: 7 });
     await handlers.mute_output(undefined, { senderWebContentsId: undefined });
     await handlers.restore_output(undefined, { senderWebContentsId: undefined });
-    await handlers.restore_output({ claimId: "pane-a" }, { senderWebContentsId: 7 });
-    expect(adapter.calls).toEqual(["read:wpctl:sink-a", "mute:wpctl:sink-a"]);
+    expect(platform.calls).toEqual(["muteIfUnmuted"]);
 
-    await handlers.restore_output({ claimId: "pane-b" }, { senderWebContentsId: 7 });
-    expect(adapter.calls).toEqual([
-      "read:wpctl:sink-a",
-      "mute:wpctl:sink-a",
-      "unmute:wpctl:sink-a",
-    ]);
+    await handlers.restore_output(undefined, { senderWebContentsId: 7 });
+    expect(platform.calls).toEqual(["muteIfUnmuted", "restore"]);
   });
 });
 
 describe("registerOutputMuteWindow", () => {
-  it("ignores same-document and subframe navigation and calls releaseWindow on main-frame reload, crash, and destroy", () => {
+  it("ignores same-document and subframe navigation and restores on main-frame reload, crash, and destroy", () => {
     const releases: number[] = [];
     const controller: OutputMuteController = {
       mute: async () => {},
-      restore: async () => {},
-      releaseWindow: async (windowId) => {
+      restore: async (windowId) => {
         releases.push(windowId);
       },
       restoreAll: async () => {},
@@ -372,44 +228,43 @@ describe("registerOutputMuteWindow", () => {
   });
 });
 
-describe("createSystemOutputMuteAdapter", () => {
-  it("uses osascript on macOS and treats missing value as unsupported", async () => {
+describe("createSystemOutputMutePlatform", () => {
+  it("mutes macOS in a single osascript invocation and returns a restore callback", async () => {
     const fake = createFakeRunner((_cmd, args) => {
-      if (args[1]?.includes("output muted of")) {
-        return { exitCode: 0, stdout: "false\n", stderr: "" };
+      if (args.includes('return "muted"')) {
+        return { exitCode: 0, stdout: "muted\n", stderr: "" };
       }
       return { exitCode: 0, stdout: "", stderr: "" };
     });
-    const adapter = createSystemOutputMuteAdapter({ platform: "darwin", runCommand: fake.run });
+    const platform = createSystemOutputMutePlatform({ platform: "darwin", runCommand: fake.run });
 
-    const macTarget: OutputMuteTarget = { backend: "osascript", deviceId: "default" };
-    expect(await adapter.readMuted()).toEqual({ status: "unmuted", target: macTarget });
-    expect(await adapter.setMuted(macTarget, true)).toBe(true);
-    expect(await adapter.setMuted(macTarget, false)).toBe(true);
-    expect(fake.calls).toEqual([
-      { command: "osascript", args: ["-e", "output muted of (get volume settings)"] },
-      { command: "osascript", args: ["-e", "set volume output muted true"] },
-      { command: "osascript", args: ["-e", "set volume output muted false"] },
-    ]);
+    const restore = await platform.muteIfUnmuted();
+    expect(restore).not.toBeNull();
+    expect(fake.calls).toHaveLength(1);
+    expect(fake.calls[0].command).toBe("osascript");
+    expect(fake.calls[0].options.env.LC_ALL).toBe("C");
 
-    const muted = createSystemOutputMuteAdapter({
-      platform: "darwin",
-      runCommand: createFakeRunner(() => ({ exitCode: 0, stdout: "true\n", stderr: "" })).run,
-    });
-    expect(await muted.readMuted()).toEqual({ status: "muted" });
-
-    const noSwitch = createSystemOutputMuteAdapter({
-      platform: "darwin",
-      runCommand: createFakeRunner(() => ({
-        exitCode: 0,
-        stdout: "missing value\n",
-        stderr: "",
-      })).run,
-    });
-    expect(await noSwitch.readMuted()).toEqual({ status: "unsupported" });
+    await restore!();
+    expect(fake.calls).toHaveLength(2);
+    expect(fake.calls[1].command).toBe("osascript");
+    expect(fake.calls[1].args).toEqual(["-e", "set volume output muted false"]);
   });
 
-  it("pins Linux wpctl mute and restore to the resolved sink ID and backend", async () => {
+  it("returns null on macOS when output is already muted or has no mute switch", async () => {
+    const alreadyMuted = createSystemOutputMutePlatform({
+      platform: "darwin",
+      runCommand: createFakeRunner(() => ({ exitCode: 0, stdout: "\n", stderr: "" })).run,
+    });
+    expect(await alreadyMuted.muteIfUnmuted()).toBeNull();
+
+    const failed = createSystemOutputMutePlatform({
+      platform: "darwin",
+      runCommand: createFakeRunner(() => ({ exitCode: 1, stdout: "", stderr: "error" })).run,
+    });
+    expect(await failed.muteIfUnmuted()).toBeNull();
+  });
+
+  it("pins Linux wpctl restore to the resolved sink ID and sets LC_ALL=C", async () => {
     const fake = createFakeRunner((command, args) => {
       if (command === "wpctl" && args[0] === "inspect") {
         return { exitCode: 0, stdout: "id 54, type PipeWire:Interface:Node\n", stderr: "" };
@@ -419,21 +274,40 @@ describe("createSystemOutputMuteAdapter", () => {
       }
       return { exitCode: 0, stdout: "", stderr: "" };
     });
-    const adapter = createSystemOutputMuteAdapter({ platform: "linux", runCommand: fake.run });
+    const platform = createSystemOutputMutePlatform({ platform: "linux", runCommand: fake.run });
 
-    const target: OutputMuteTarget = { backend: "wpctl", deviceId: "54" };
-    expect(await adapter.readMuted()).toEqual({ status: "unmuted", target });
-    expect(await adapter.setMuted(target, true)).toBe(true);
-    expect(await adapter.setMuted(target, false)).toBe(true);
-    expect(fake.calls).toEqual([
+    const restore = await platform.muteIfUnmuted();
+    expect(restore).not.toBeNull();
+    await restore!();
+
+    expect(fake.calls.map(({ command, args }) => ({ command, args }))).toEqual([
       { command: "wpctl", args: ["inspect", "@DEFAULT_AUDIO_SINK@"] },
       { command: "wpctl", args: ["get-volume", "54"] },
       { command: "wpctl", args: ["set-mute", "54", "1"] },
       { command: "wpctl", args: ["set-mute", "54", "0"] },
     ]);
+    for (const call of fake.calls) {
+      expect(call.options.env.LC_ALL).toBe("C");
+    }
   });
 
-  it("falls back from wpctl to pactl when wpctl cannot pin a concrete sink ID", async () => {
+  it("does not fall back to pactl when wpctl reports the sink is already muted", async () => {
+    const fake = createFakeRunner((command, args) => {
+      if (command === "wpctl" && args[0] === "inspect") {
+        return { exitCode: 0, stdout: "id 54, type PipeWire:Interface:Node\n", stderr: "" };
+      }
+      if (command === "wpctl" && args[0] === "get-volume") {
+        return { exitCode: 0, stdout: "Volume: 0.45 [MUTED]\n", stderr: "" };
+      }
+      return { exitCode: 0, stdout: "Mute: no\n", stderr: "" };
+    });
+    const platform = createSystemOutputMutePlatform({ platform: "linux", runCommand: fake.run });
+
+    expect(await platform.muteIfUnmuted()).toBeNull();
+    expect(fake.calls.map((c) => c.command)).toEqual(["wpctl", "wpctl"]);
+  });
+
+  it("falls back to pactl with LC_ALL=C, anchored Mute parsing, and pinned sink name", async () => {
     const fake = createFakeRunner((command, args) => {
       if (command === "wpctl" && args[0] === "inspect") {
         return { exitCode: 1, stdout: "", stderr: "Object not found" };
@@ -446,55 +320,59 @@ describe("createSystemOutputMuteAdapter", () => {
       }
       return { exitCode: 0, stdout: "", stderr: "" };
     });
-    const adapter = createSystemOutputMuteAdapter({ platform: "linux", runCommand: fake.run });
+    const platform = createSystemOutputMutePlatform({ platform: "linux", runCommand: fake.run });
 
-    const target: OutputMuteTarget = { backend: "pactl", deviceId: "alsa_output.headphones" };
-    expect(await adapter.readMuted()).toEqual({ status: "unmuted", target });
-    expect(await adapter.setMuted(target, true)).toBe(true);
-    expect(fake.calls).toEqual([
+    const restore = await platform.muteIfUnmuted();
+    expect(restore).not.toBeNull();
+    await restore!();
+
+    expect(fake.calls.map(({ command, args }) => ({ command, args }))).toEqual([
       { command: "wpctl", args: ["inspect", "@DEFAULT_AUDIO_SINK@"] },
       { command: "pactl", args: ["get-default-sink"] },
       { command: "pactl", args: ["get-sink-mute", "alsa_output.headphones"] },
       { command: "pactl", args: ["set-sink-mute", "alsa_output.headphones", "1"] },
+      { command: "pactl", args: ["set-sink-mute", "alsa_output.headphones", "0"] },
     ]);
+    for (const call of fake.calls) {
+      expect(call.options.env.LC_ALL).toBe("C");
+    }
   });
 
-  it("returns unsupported when neither Linux backend can pin a concrete sink ID", async () => {
-    const fake = createFakeRunner((command, args) => {
-      if (command === "wpctl" && args[0] === "inspect") {
-        return { exitCode: 0, stdout: "unparseable output\n", stderr: "" };
-      }
-      if (command === "pactl" && args[0] === "get-default-sink") {
-        return { exitCode: 0, stdout: "@DEFAULT_SINK@\n", stderr: "" };
-      }
-      return { exitCode: 0, stdout: "Mute: no\n", stderr: "" };
+  it("rejects unanchored pactl output and unpinnable Linux sinks", async () => {
+    const unanchored = createSystemOutputMutePlatform({
+      platform: "linux",
+      runCommand: createFakeRunner((command, args) => {
+        if (command === "wpctl") {
+          return { exitCode: -1, stdout: "", stderr: "", notFound: true };
+        }
+        if (command === "pactl" && args[0] === "get-default-sink") {
+          return { exitCode: 0, stdout: "alsa_output.headphones\n", stderr: "" };
+        }
+        return { exitCode: 0, stdout: "Failure: No such entity\n", stderr: "" };
+      }).run,
     });
-    const adapter = createSystemOutputMuteAdapter({ platform: "linux", runCommand: fake.run });
+    expect(await unanchored.muteIfUnmuted()).toBeNull();
 
-    expect(await adapter.readMuted()).toEqual({ status: "unsupported" });
+    const unpinnable = createSystemOutputMutePlatform({
+      platform: "linux",
+      runCommand: createFakeRunner((command, args) => {
+        if (command === "wpctl" && args[0] === "inspect") {
+          return { exitCode: 0, stdout: "unparseable output\n", stderr: "" };
+        }
+        if (command === "pactl" && args[0] === "get-default-sink") {
+          return { exitCode: 0, stdout: "@DEFAULT_SINK@\n", stderr: "" };
+        }
+        return { exitCode: 0, stdout: "Mute: no\n", stderr: "" };
+      }).run,
+    });
+    expect(await unpinnable.muteIfUnmuted()).toBeNull();
   });
 
-  it("dispatches setMuted solely on target.backend even without a prior read", async () => {
-    const fake = createFakeRunner(() => ({ exitCode: 0, stdout: "", stderr: "" }));
-    const adapter = createSystemOutputMuteAdapter({ platform: "linux", runCommand: fake.run });
+  it("returns null on Windows without invoking any OS command", async () => {
+    const fake = createFakeRunner(() => ({ exitCode: 0, stdout: "muted\n", stderr: "" }));
+    const platform = createSystemOutputMutePlatform({ platform: "win32", runCommand: fake.run });
 
-    const wpctlTarget: OutputMuteTarget = { backend: "wpctl", deviceId: "54" };
-    const osascriptTarget: OutputMuteTarget = {
-      backend: "osascript" satisfies OutputMuteBackend,
-      deviceId: "default",
-    };
-
-    expect(await adapter.setMuted(wpctlTarget, false)).toBe(true);
-    expect(await adapter.setMuted(osascriptTarget, false)).toBe(false);
-    expect(fake.calls).toEqual([{ command: "wpctl", args: ["set-mute", "54", "0"] }]);
-  });
-
-  it("returns unsupported on Windows until native helper lands", async () => {
-    const fake = createFakeRunner(() => ({ exitCode: 0, stdout: "false\n", stderr: "" }));
-    const adapter = createSystemOutputMuteAdapter({ platform: "win32", runCommand: fake.run });
-
-    expect(await adapter.readMuted()).toEqual({ status: "unsupported" });
-    expect(await adapter.setMuted({ backend: "osascript", deviceId: "default" }, true)).toBe(false);
+    expect(await platform.muteIfUnmuted()).toBeNull();
     expect(fake.calls).toEqual([]);
   });
 });

@@ -275,6 +275,7 @@ export function useDictation(
     },
     onInterruption: () => {
       muteControllerRef.current!.handleInterruption(() => {
+        discardsAudioRef.current = true;
         try {
           senderRef.current?.cancel();
         } catch {

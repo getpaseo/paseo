@@ -36,7 +36,7 @@ import { parsePassthroughCliArgsFromArgv, runPassthroughCli } from "./daemon/cli
 import { closeAllTransportSessions, registerTransportWindow } from "./daemon/local-transport.js";
 import {
   createOutputMuteController,
-  createSystemOutputMuteAdapter,
+  createSystemOutputMutePlatform,
   registerOutputMuteWindow,
 } from "./features/output-mute/index.js";
 import {
@@ -150,7 +150,7 @@ const pendingBrowserWindowOpenRequests = new PendingBrowserWindowOpenRequests();
 const internalNavigationInbox = new InternalNavigationInbox<PaseoInternalLinkTarget>();
 const desktopAttachments = createDesktopAttachmentManager();
 const outputMute = createOutputMuteController({
-  adapter: createSystemOutputMuteAdapter({ platform: process.platform }),
+  platform: createSystemOutputMutePlatform({ platform: process.platform }),
 });
 
 // A second-instance launch can arrive before the packaged protocol handler,

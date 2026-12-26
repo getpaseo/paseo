@@ -576,6 +576,9 @@ export function createDaemonCommandHandlers(options?: {
       return downloadAndInstallUpdate(
         { currentVersion, releaseChannel: await resolveRequestedReleaseChannel(args) },
         async () => {
+          await options?.outputMute?.restoreAll().catch((error) => {
+            log.error("[output-mute] failed to restore audio output before app update", error);
+          });
           await stopDesktopDaemon("app_update");
         },
       );
