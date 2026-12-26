@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useMemo, type ComponentType } from "react";
+import { useCallback, useMemo, type ComponentType } from "react";
 import { View } from "react-native";
 import { useTranslation } from "react-i18next";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
@@ -23,8 +23,8 @@ import { WorkspacePaneContent } from "@/screens/workspace/workspace-pane-content
 import { useWorkspaceLayoutStore, type SheetTab } from "@/stores/workspace-layout-store";
 import { useWorkspaceFileActions, WorkspaceFileActionItems } from "@/workspace/file-actions";
 import { useWorkspaceRef } from "@/workspace/context";
-import { workspaceTabTargetsEqual } from "@/workspace-tabs/identity";
 import type { WorkspaceTabTarget } from "@/workspace-tabs/model";
+import { SheetPaneExitContext } from "./exit";
 import { useSheetPaneHost } from "./host";
 
 function PanelIcon({
@@ -52,13 +52,6 @@ export interface SheetPaneProps {
   /** Read outside the sheet's portal, so it arrives with `sheet`. */
   panelRevision: number;
 }
-
-interface SheetPaneExit {
-  close: () => void;
-  opener: WorkspaceTabTarget | null;
-}
-
-const SheetPaneExitContext = createContext<SheetPaneExit | null>(null);
 
 /**
  * A tab shown in a sheet: its header (icon, title, Back, Open as tab, Close), which drags the
@@ -132,7 +125,7 @@ export function SheetPane({
     }),
     [tab],
   );
-  const exit = useMemo<SheetPaneExit>(() => ({ close: onClose, opener }), [onClose, opener]);
+  const exit = useMemo(() => ({ close: onClose, opener }), [onClose, opener]);
   const isPaneFocused = isTop && host.isWorkspaceFocused;
   useViewedAgent({
     sourceId: `${workspaceKey}:sheet:${tab.tabId}`,
@@ -194,22 +187,6 @@ function SheetFileMenu({ path, onClose }: { path: string; onClose: () => void })
         />
       </DropdownMenuContent>
     </DropdownMenu>
-  );
-}
-
-/**
- * Leaves the sheet the calling pane is shown in, if any, on the way to `destination`. Answers
- * whether closing the sheet already lands there, so the caller navigates only when it does not.
- */
-export function useLeaveSheet(): (destination: WorkspaceTabTarget) => boolean {
-  const exit = useContext(SheetPaneExitContext);
-  return useCallback(
-    (destination) => {
-      if (!exit) return false;
-      exit.close();
-      return exit.opener !== null && workspaceTabTargetsEqual(exit.opener, destination);
-    },
-    [exit],
   );
 }
 

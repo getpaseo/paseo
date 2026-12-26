@@ -2882,7 +2882,8 @@ import { Markdown } from "@getpaseo/plugin/client/ui";
 | `children`  | `string`                 | The Markdown. Updating it renders the new content; `""` renders nothing. |
 | `workspace` | `WorkspaceRef \| string` | Optional. The workspace the content belongs to.                          |
 
-The host supplies theme, text selection, code blocks, tables, diagrams, and link handling.
+The host supplies theme, text selection, code blocks, tables, diagrams, and link handling. The host's
+[Markdown matchers](#markdown-matchers) apply to it.
 
 Relative file links and images, and forge references such as `#12`, resolve against a
 workspace. Inside one, such as in a workspace panel, `Markdown` uses it. Pass `workspace`
@@ -4676,6 +4677,101 @@ does not wait for `onSubmit` or show a pending state; use a composer pill or pan
 Precedence is built-in client commands, plugin commands, then provider commands. A lower-precedence
 collision is omitted. Built-in aliases also reserve their names. The first plugin in stable catalog
 order wins a collision between plugins. Commands do not run while the composer has attachments.
+
+## Markdown matchers
+
+Register a matcher to make text in Markdown pressable, such as `INC-4821` in an agent's reply.
+It applies to the Markdown of the host the plugin is installed on: agent messages, plans and
+questions, Markdown file previews, the pull request panel, and your own
+[`<Markdown>`](#markdown). See the [Markdown matcher example](https://github.com/getpaseo/paseo/tree/main/plugin-examples/markdown-matcher).
+
+```ts
+client.addMarkdownMatcher({
+  id: "incident",
+  pattern: /\bINC-\d{3,8}\b/,
+  style: { color: "statusWarning", backgroundColor: "surface2" },
+  onPress({ match, context, openScreen }) {
+    openScreen({ screenId: "incident", params: { incident: match.text, from: context } });
+  },
+});
+```
+
+| Field     | Required | Meaning                                                                         |
+| --------- | -------- | ------------------------------------------------------------------------------- |
+| `id`      | Yes      | Unique within the plugin. Lowercase letters, digits, `-`; starts with a letter. |
+| `pattern` | Yes      | A `RegExp` within the [limits below](#matcher-patterns).                        |
+| `style`   | No       | `color`, `backgroundColor` and `underline`. Omit it to look like a link.        |
+| `onPress` | Yes      | Called with the press context. May return a promise.                            |
+
+`addMarkdownMatcher` returns a remover.
+
+### Where matches appear
+
+- A matcher reads prose only. It skips inline code, code blocks, links, images and math, and a
+  match cannot cross formatting such as `ENG-**12**`.
+- Paseo's own links win, such as URLs, file paths and `#123` references.
+- When two matchers match the same text, the plugin that sorts first by plugin ID wins, then the
+  matcher registered first. Register the narrower pattern first.
+- The matched text alone decides which matcher owns a match, so lookarounds do not tell two
+  matchers apart. With `(?<=@)INC-\d+` registered before `INC-\d+`, the first also handles and
+  styles a plain `INC-1`.
+- A match at the end of a reply that is still streaming ignores presses until more text arrives.
+- Long-press and right-click open no link menu on a match.
+
+### Match style
+
+Without `style`, a match looks like a link. Any `style` removes the link color and underline:
+the match takes the surrounding text color, plus only what you set.
+
+`color` and `backgroundColor` take [theme color names](#theme-and-layout), such as `accent` or
+`statusWarning`, so they follow the user's theme. `underline` is a boolean.
+
+### Press context
+
+`onPress` receives `match.text` and the same context as a
+[Command Center item](#command-center-items), chosen by where the text is shown:
+
+| `context`     | Where the text is                                   | Adds                                    |
+| ------------- | --------------------------------------------------- | --------------------------------------- |
+| `"agent"`     | An agent's chat                                     | `workspace`, `agent`, `workspaceLayout` |
+| `"workspace"` | A workspace view, such as a file preview            | `workspace`, `workspaceLayout`          |
+| `"global"`    | A plugin screen or sidebar view outside a workspace | Nothing                                 |
+
+[`<Markdown workspace>`](#markdown) takes its place from the workspace it names, wherever it is
+drawn: the context is `"workspace"` for that workspace, or `"agent"` when the surrounding agent
+belongs to it. A `WorkspaceRef` on another host uses that host's matchers.
+
+`openScreen` and `openSettings` first close the popover, modal, sheet or compact sidebar that the
+match is in.
+
+Check `context` before you read `workspace` or `agent`. To open a URL, call
+[`openExternalUrl`](#external-links-and-workspace-browsers) directly in `onPress`. If `onPress`
+throws or rejects, Paseo shows the error message in a toast.
+
+### Matcher patterns
+
+The same pattern runs on web, desktop, iOS and Android, so it can use only what they all read
+alike and can match quickly. Registration throws for anything else, and the message says what to
+change.
+
+|            | Supported                                                                                                              | Not supported                                                                |
+| ---------- | ---------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------- |
+| Flags      | `i` for ASCII letters, `g` (ignored)                                                                                   | `m`, `s`, `u`, `v`, `y`, `d`                                                 |
+| Characters | Literals, `\d`, `\w`, classes such as `[A-Z0-9_-]`                                                                     | `.`, `\s`, `\D`, `\W`, `\S`, `[^…]`, `\p{…}`                                 |
+| Boundaries | `\b`, `\B`, and a lookahead or lookbehind of one character or class, such as `(?<![\w-])`                              | `^`, `$`, longer lookarounds                                                 |
+| Repeats    | `?`, `*`, `+` and `{n,m}` on a character or class, counts up to 64. `?`, `{n}` and `{n,m}` on a group, counts up to 16 | Lazy repeats, `*`, `+` or `{n,}` on a group, a repeated group inside another |
+| Groups     | `(…)` and `(?:…)`, with up to 32 alternatives in the pattern                                                           | Backreferences, empty alternatives, a pattern that can match empty text      |
+
+To keep matching fast:
+
+- Start with `\b`, a lookbehind or a fixed character: `\bENG-\d+`, not `\d+-ENG`.
+- Do not let an unlimited repeat run into text it can also match: `\b\w+\d+` is rejected.
+- After a leading `\b` or `\B`, start with something that is always a word character or never
+  one: `\b[A-Z]`, not `\b[A-Z.]`.
+
+Apps released before Markdown matchers have no `addMarkdownMatcher`. Set
+[`requirements.app`](#requirements) to a release that has it, or check
+`client.addMarkdownMatcher` before you call it.
 
 ## Header buttons
 

@@ -39,7 +39,7 @@ import { Markdown } from "../react-native/markdown";
 import { PluginInstallationProvider } from "../installation-provider";
 import { pluginRegistry } from "../registry";
 import type { InstalledPlugin } from "../types";
-import { PluginCodeBlockSurface, usePluginCodeBlockSurfaceBridge } from "./index";
+import { PluginMarkdownSurface, usePluginMarkdownSurfaceBridge } from "../markdown-surface";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -190,9 +190,9 @@ function contexts(inputs: PluginCodeBlockRenderInput[]) {
 
 function renderOnHost(text: string, options: { streaming?: boolean } = {}): void {
   render(
-    <PluginCodeBlockSurface serverId="host-a">
+    <PluginMarkdownSurface serverId="host-a">
       <MarkdownRenderer text={text} streaming={options.streaming} />
-    </PluginCodeBlockSurface>,
+    </PluginMarkdownSurface>,
   );
 }
 
@@ -260,9 +260,9 @@ describe("plugin code block renderers", () => {
       return null;
     }
     render(
-      <PluginCodeBlockSurface serverId="host-a">
+      <PluginMarkdownSurface serverId="host-a">
         <Probe />
-      </PluginCodeBlockSurface>,
+      </PluginMarkdownSurface>,
     );
     const chart = { language: "chart", phase: "complete" } as const;
 
@@ -389,7 +389,7 @@ describe("plugin code block renderers", () => {
     function Surface() {
       const [, setTick] = useState(0);
       rerender = () => setTick((tick) => tick + 1);
-      return <PluginCodeBlockSurface serverId="host-a">{probe}</PluginCodeBlockSurface>;
+      return <PluginMarkdownSurface serverId="host-a">{probe}</PluginMarkdownSurface>;
     }
     render(<Surface />);
 
@@ -407,15 +407,15 @@ describe("plugin code block surface context", () => {
 
     render(
       <>
-        <PluginCodeBlockSurface serverId="host-a" workspaceId="workspace-1" agentId="agent-1">
+        <PluginMarkdownSurface serverId="host-a" workspaceId="workspace-1" agentId="agent-1">
           <MarkdownRenderer text={fence("agent")} />
-        </PluginCodeBlockSurface>
-        <PluginCodeBlockSurface serverId="host-a" workspaceId="workspace-1">
+        </PluginMarkdownSurface>
+        <PluginMarkdownSurface serverId="host-a" workspaceId="workspace-1">
           <MarkdownRenderer text={fence("workspace")} />
-        </PluginCodeBlockSurface>
-        <PluginCodeBlockSurface serverId="host-a">
+        </PluginMarkdownSurface>
+        <PluginMarkdownSurface serverId="host-a">
           <MarkdownRenderer text={fence("global")} />
-        </PluginCodeBlockSurface>
+        </PluginMarkdownSurface>
       </>,
     );
 
@@ -436,11 +436,11 @@ describe("plugin code block surface context", () => {
         <PluginInstallationProvider plugin={alpha}>
           <Markdown>{fence("screen")}</Markdown>
         </PluginInstallationProvider>
-        <PluginCodeBlockSurface serverId="host-a" workspaceId="workspace-1">
+        <PluginMarkdownSurface serverId="host-a" workspaceId="workspace-1">
           <PluginInstallationProvider plugin={alpha}>
             <Markdown>{fence("panel")}</Markdown>
           </PluginInstallationProvider>
-        </PluginCodeBlockSurface>
+        </PluginMarkdownSurface>
       </>,
     );
 
@@ -649,13 +649,13 @@ describe("plugin code block surfaces", () => {
     installRecorder(inputs);
     let bridge: ((children: ReactNode) => ReactNode) | undefined;
     function Capture() {
-      bridge = usePluginCodeBlockSurfaceBridge();
+      bridge = usePluginMarkdownSurfaceBridge();
       return null;
     }
     render(
-      <PluginCodeBlockSurface serverId="host-a" workspaceId="workspace-1" agentId="agent-1">
+      <PluginMarkdownSurface serverId="host-a" workspaceId="workspace-1" agentId="agent-1">
         <Capture />
-      </PluginCodeBlockSurface>,
+      </PluginMarkdownSurface>,
     );
 
     // A native sheet mounts its content outside the tree that opened it.

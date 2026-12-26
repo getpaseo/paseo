@@ -1,48 +1,36 @@
-import type { MarkdownStyle } from "react-native-enriched-markdown";
-import { markdownLinkLook, markdownProseColor } from "@/components/markdown/styles";
+import type { PluginMarkdownMatcherStyle } from "@getpaseo/plugin/client";
+import type {
+  MarkdownLinkVariantOptions,
+  MarkdownLinkVariants,
+} from "@/components/markdown/renderer";
+import { markdownLinkLook } from "@/components/markdown/styles";
 import { toPluginTheme } from "@/plugins/theme";
-import type { Theme } from "@/styles/theme";
-import type { HostMarkdownMatcher, MarkdownMatcherStyle } from "./matcher";
-import { inPrecedenceOrder } from "./precedence";
+import type { HostMarkdownMatcher } from "./matcher";
 
-type LinkVariants = NonNullable<MarkdownStyle["linkVariants"]>;
-
-interface LinkVariantOptions {
-  theme: Theme;
-  /** The surface draws its prose muted. */
-  muted?: boolean;
-  /** From the prepared Markdown source. Paseo's own links keep the link look. */
-  builtInLinkPattern: string;
-}
-
-/**
- * The `markdownStyle.linkVariants` that draw a host's matches, or undefined when every match looks
- * like a link and the static style already does it.
- *
- * Use the result in place of the static `linkVariants`, not after them: the static entry matches
- * any text that is not a URL, and the engine takes the first key that matches.
- */
-export function buildMarkdownMatcherLinkVariants(
-  matchers: readonly HostMarkdownMatcher[],
-  { theme, muted = false, builtInLinkPattern }: LinkVariantOptions,
-): LinkVariants | undefined {
-  if (matchers.every((matcher) => matcher.style === undefined)) {
-    return undefined;
-  }
+/** The variants that draw each match in its owner's style. Takes matchers in precedence order. */
+export function buildLinkVariants(
+  ordered: readonly HostMarkdownMatcher[],
+  { theme, proseColor, builtInLinkPattern }: MarkdownLinkVariantOptions,
+): MarkdownLinkVariants {
   const linkLook = markdownLinkLook(theme);
-  const variants: LinkVariants = { [builtInLinkPattern]: linkLook };
+  const variants: MarkdownLinkVariants = { [builtInLinkPattern]: linkLook };
   // A matcher without a style still gets an entry, so a later styled one cannot restyle its matches.
-  for (const { pattern, style } of inPrecedenceOrder(matchers)) {
-    variants[pattern.wholeTextSource] ??= style ? resetLook(style, theme, muted) : linkLook;
+  for (const { pattern, style } of ordered) {
+    variants[pattern.wholeTextSource] ??= style
+      ? resetLook(style, toPluginTheme(theme).colors, proseColor)
+      : linkLook;
   }
   return variants;
 }
 
 /** Starts from prose, not from the link look. The engine fills an omitted color from the link's. */
-function resetLook(style: MarkdownMatcherStyle, theme: Theme, muted: boolean) {
-  const { colors } = toPluginTheme(theme);
+function resetLook(
+  style: Readonly<PluginMarkdownMatcherStyle>,
+  colors: ReturnType<typeof toPluginTheme>["colors"],
+  proseColor: string,
+) {
   return {
-    color: style.color ? colors[style.color] : markdownProseColor(theme, muted),
+    color: style.color ? colors[style.color] : proseColor,
     underline: style.underline ?? false,
     ...(style.backgroundColor && { backgroundColor: colors[style.backgroundColor] }),
   };

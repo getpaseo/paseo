@@ -24,9 +24,12 @@ import {
   openWorkspaceTargetBeside,
   type OpenWorkspaceTargetInput,
 } from "@/workspace-tabs/open-beside";
-import { PluginCodeBlockFallbackSurface } from "../code-block-renderers";
 import { usePluginHostNavigation } from "../host-navigation";
 import { usePluginInstallationServerId } from "../installation-provider";
+import {
+  PluginMarkdownFallbackSurface,
+  PluginMarkdownWorkspaceMatchers,
+} from "../markdown-surface";
 import { useLeavePluginOverlay } from "../overlay-leave";
 
 export function Markdown({ children, workspace }: MarkdownProps) {
@@ -48,9 +51,9 @@ export function Markdown({ children, workspace }: MarkdownProps) {
 
   if (!installationServerId) return content;
   return (
-    <PluginCodeBlockFallbackSurface serverId={installationServerId}>
+    <PluginMarkdownFallbackSurface serverId={installationServerId}>
       {content}
-    </PluginCodeBlockFallbackSurface>
+    </PluginMarkdownFallbackSurface>
   );
 }
 
@@ -164,14 +167,16 @@ function NamedWorkspaceMarkdown({
   const opensUrls = panes ? Boolean(panes.onOpenBrowserUrl) : isKnown && Boolean(openBrowser);
 
   return (
-    <WorkspaceLinkEnvironment
-      serverId={serverId}
-      workspaceId={id}
-      paneWorkspace={panes?.workspace}
-      onOpenWorkspaceFile={opensFiles ? openPath : undefined}
-      onOpenBrowserUrl={opensUrls ? openBrowserUrl : undefined}
-    >
-      <HostMarkdown text={text} serverId={serverId} workspaceRoot={directory ?? undefined} />
-    </WorkspaceLinkEnvironment>
+    <PluginMarkdownWorkspaceMatchers serverId={serverId} workspaceId={id}>
+      <WorkspaceLinkEnvironment
+        serverId={serverId}
+        workspaceId={id}
+        paneWorkspace={panes?.workspace}
+        onOpenWorkspaceFile={opensFiles ? openPath : undefined}
+        onOpenBrowserUrl={opensUrls ? openBrowserUrl : undefined}
+      >
+        <HostMarkdown text={text} serverId={serverId} workspaceRoot={directory ?? undefined} />
+      </WorkspaceLinkEnvironment>
+    </PluginMarkdownWorkspaceMatchers>
   );
 }

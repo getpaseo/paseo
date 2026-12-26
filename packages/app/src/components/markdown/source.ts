@@ -159,7 +159,8 @@ function withMatcherPatterns(
  * keep the parsed tree alive.
  */
 function createBuiltInLinkCheck(builtInLinkPattern: string) {
-  return (text: string): boolean => new RegExp(builtInLinkPattern).test(text);
+  const pattern = new RegExp(builtInLinkPattern);
+  return (text: string): boolean => pattern.test(text);
 }
 
 function inlineCodePattern(inlineCodePaths: ReadonlySet<string>): RegExp {

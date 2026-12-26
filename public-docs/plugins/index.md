@@ -14,6 +14,7 @@ A plugin is a TypeScript project installed into one Paseo daemon. It can add
 [file panels](/docs/reference/plugins#file-panels),
 [Command Center items](/docs/reference/plugins#command-center-items),
 [slash commands](/docs/reference/plugins#slash-commands),
+[Markdown matchers](/docs/reference/plugins#markdown-matchers),
 [composer items](/docs/reference/plugins#composer-items),
 [New workspace items](/docs/reference/plugins#new-workspace-items),
 [composer pills](/docs/reference/plugins#composer-pills),
