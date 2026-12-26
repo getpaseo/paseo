@@ -431,6 +431,14 @@ describe("createTerminal", () => {
     },
   );
 
+  it("names a terminal with a trm_ id when the caller gives none", async () => {
+    const session = trackSession(
+      await createTerminal({ workspaceId: "ws-test", cwd: realpathSync(tmpdir()) }),
+    );
+
+    expect(session.id).toMatch(/^trm_[0-9a-f]{16}$/);
+  });
+
   it("creates a terminal session with an id, name, and cwd", async () => {
     const session = trackSession(
       await createTerminal({

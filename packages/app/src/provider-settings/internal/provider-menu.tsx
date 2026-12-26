@@ -2,6 +2,7 @@ import Copy from "lucide-react-native/icons/copy";
 import ExternalLink from "lucide-react-native/icons/external-link";
 import Pencil from "lucide-react-native/icons/pencil";
 import RotateCw from "lucide-react-native/icons/rotate-cw";
+import SquareTerminal from "lucide-react-native/icons/square-terminal";
 import Stethoscope from "lucide-react-native/icons/stethoscope";
 import Trash2 from "lucide-react-native/icons/trash";
 import { Fragment, useCallback, type ReactNode } from "react";
@@ -15,6 +16,7 @@ import { ICON_SIZE, type Theme } from "@/styles/theme";
 import { openExternalUrl } from "@/utils/open-external-url";
 import { DiagnosticSheet } from "./diagnostic-sheet";
 import { InstanceSheet } from "./instance-sheet";
+import { ProviderCommandSheet } from "./provider-command-sheet";
 import type { ProviderEntry } from "./provider-config";
 import { readProviderView, useRenamable, type ProviderDetailState } from "./provider-detail";
 import { readProviderMenuItems } from "./provider-menu-items";
@@ -46,6 +48,7 @@ export function useProviderMenu({
   const renamable = useRenamable(serverId, entry);
   const diagnostic = useSheetOpening();
   const duplication = useSheetOpening();
+  const commandEdit = useSheetOpening();
   const { t } = useTranslation();
   const { close: closeDuplication } = duplication;
   const handleDuplicated = useCallback(
@@ -87,6 +90,17 @@ export function useProviderMenu({
             testID="provider-menu-rename"
           >
             {t("settings.providers.actions.rename")}
+          </DropdownMenuItem>
+        );
+      case "editCommand":
+        return (
+          <DropdownMenuItem
+            key={item.kind}
+            leading={commandIcon}
+            onSelect={commandEdit.open}
+            testID="provider-edit-command"
+          >
+            {t("settings.providers.actions.editCommand")}
           </DropdownMenuItem>
         );
       case "diagnostic":
@@ -140,6 +154,15 @@ export function useProviderMenu({
           onCreated={handleDuplicated}
         />
       ) : null}
+      {commandEdit.opening > 0 ? (
+        <ProviderCommandSheet
+          serverId={serverId}
+          providerId={entry.provider}
+          visible={commandEdit.visible}
+          opening={commandEdit.opening}
+          onClose={commandEdit.close}
+        />
+      ) : null}
       {renamable ? (
         <ProviderRenameSheet
           serverId={serverId}
@@ -163,6 +186,7 @@ export function useProviderMenu({
 const ThemedRotateCw = withUnistyles(RotateCw);
 const ThemedCopy = withUnistyles(Copy);
 const ThemedPencil = withUnistyles(Pencil);
+const ThemedSquareTerminal = withUnistyles(SquareTerminal);
 const ThemedStethoscope = withUnistyles(Stethoscope);
 const ThemedExternalLink = withUnistyles(ExternalLink);
 const ThemedTrash2 = withUnistyles(Trash2);
@@ -172,6 +196,7 @@ const destructiveIconColorMapping = (theme: Theme) => ({ color: theme.colors.des
 const checkIcon = <ThemedRotateCw size={ICON_SIZE.sm} uniProps={mutedIconColorMapping} />;
 const duplicateIcon = <ThemedCopy size={ICON_SIZE.sm} uniProps={mutedIconColorMapping} />;
 const renameIcon = <ThemedPencil size={ICON_SIZE.sm} uniProps={mutedIconColorMapping} />;
+const commandIcon = <ThemedSquareTerminal size={ICON_SIZE.sm} uniProps={mutedIconColorMapping} />;
 const diagnosticIcon = <ThemedStethoscope size={ICON_SIZE.sm} uniProps={mutedIconColorMapping} />;
 const docsIcon = <ThemedExternalLink size={ICON_SIZE.sm} uniProps={mutedIconColorMapping} />;
 const removeIcon = <ThemedTrash2 size={ICON_SIZE.sm} uniProps={destructiveIconColorMapping} />;

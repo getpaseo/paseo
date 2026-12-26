@@ -46,7 +46,6 @@ import {
   createAuthenticationSession,
   isAuthenticationRequest,
 } from "./authentication/index.js";
-import { searchTimeline } from "./agent/chat-search/index.js";
 import type { BrowserToolsBroker } from "./browser-tools/broker.js";
 import { BrowserAutomationHostCapabilitySchema } from "@getpaseo/protocol/browser-automation/capabilities";
 import type {
@@ -77,7 +76,7 @@ import {
   toQueuedAgentMessagePayload,
   type AgentQueueBackend,
 } from "./session/agent-queue-source.js";
-import { handleSyncRequest } from "./sync/index.js";
+import { handleSyncRequest, SyncRefusedError } from "./sync/index.js";
 import { legacyWireEpoch, readLegacyWireCursor } from "./session/legacy-rewind-epoch/index.js";
 import { v4 as uuidv4 } from "uuid";
 import { lstat, mkdtemp, rename, rm, stat } from "node:fs/promises";
@@ -587,6 +586,14 @@ interface PendingWorkspaceFlush {
   resolve: () => void;
   reject: (error: unknown) => void;
 }
+
+interface TimelineSubscription {
+  owner: OwnedSubscription;
+  agentIds: ReadonlySet<string>;
+  /** The chats this subscription has sent a message about. */
+  sentAgentIds: Set<string>;
+}
+
 interface WorkspaceUpdatesSubscriptionState {
   subscriptionId: string;
   owner: OwnedSubscription;
@@ -1090,10 +1097,7 @@ export class Session {
   private registryMutationQueue: Promise<void> = Promise.resolve();
   private projectUpdateQueue: Promise<void> = Promise.resolve();
   private isCleanedUp = false;
-  private readonly timelineSubscriptions = new Map<
-    string,
-    { owner: OwnedSubscription; agentIds: Set<string> }
-  >();
+  private readonly timelineSubscriptions = new Map<string, TimelineSubscription>();
   private readonly clientSources = new Map<
     object,
     {
@@ -1954,11 +1958,18 @@ export class Session {
     source?: object,
   ): Promise<void> {
     const agentIds = [...new Set(msg.agentIds)].sort();
-    // Attach before comparing: a row appended after the comparison reaches this owner live.
-    const owner = this.subscribeAgentTimelines(agentIds);
+    // Attach before comparing: a row appended after the answer reaches this owner live.
+    const { owner, sentAgentIds } = this.subscribeAgentTimelines(agentIds);
     const freshness = msg.cursors
       ? await this.answerTimelineFreshness(agentIds, msg.cursors, source)
-      : {};
+      : null;
+    // The client drops messages for a subscription it has not been told about, so a chat sent
+    // something before this answer has to fetch it. Nothing may await between here and the answer.
+    for (const agentId of sentAgentIds) {
+      if (freshness?.timelines[agentId] !== "current") continue;
+      freshness.timelines[agentId] = "behind";
+      delete freshness.agents[agentId];
+    }
     this.emitForSource(
       {
         type: "agent.timeline.set_subscription.response",
@@ -1973,7 +1984,7 @@ export class Session {
     );
   }
 
-  private subscribeAgentTimelines(agentIds: string[]): OwnedSubscription {
+  private subscribeAgentTimelines(agentIds: string[]): TimelineSubscription {
     const owner = this.delivery.begin(
       "timelines",
       undefined,
@@ -1989,10 +2000,24 @@ export class Session {
           agentIds.every((id) => this.scopeResolver.allowsAgentIdSync(id)),
       },
     );
-    this.timelineSubscriptions.set(owner.id, { owner, agentIds: new Set(agentIds) });
+    const subscription: TimelineSubscription = {
+      owner,
+      agentIds: new Set(agentIds),
+      sentAgentIds: new Set(),
+    };
+    this.timelineSubscriptions.set(owner.id, subscription);
     this.refreshObservationProducers();
     this.workspaceObservation.scheduleReconcile({ immediate: true });
-    return owner;
+    return subscription;
+  }
+
+  private sendToTimelineSubscription(
+    subscription: TimelineSubscription,
+    agentId: string,
+    message: SessionOutboundMessage,
+  ): void {
+    subscription.sentAgentIds.add(agentId);
+    subscription.owner.emit(message);
   }
 
   // COMPAT(timelineItemCapabilities): plugin items added in v0.8.0, notifications in v0.7.2,
@@ -2048,7 +2073,7 @@ export class Session {
         !this.supportsTimelineItem(serializedEvent.item, source)
       )
         continue;
-      subscription.owner.emit(messageFor(source));
+      this.sendToTimelineSubscription(subscription, event.agentId, messageFor(source));
     }
     // COMPAT(ownedSubscriptions): added in v0.8.0, remove implicit timeline delivery after 2027-03-09.
     for (const [source, { capabilities }] of this.clientSources) {
@@ -6649,7 +6674,7 @@ export class Session {
       }
       await unarchiveAgentState(this.agentStorage, this.agentManager, snapshot.id);
       await this.agentUpdates.forwardLiveAgent(snapshot);
-      const timelineSize = (await this.agentManager.getTimeline(snapshot.id)).length;
+      const { size: timelineSize } = await this.agentManager.describeTimeline(snapshot.id);
       if (requestId) {
         const agentPayload = await this.buildAgentPayload(snapshot);
         this.emit({
@@ -6798,7 +6823,7 @@ export class Session {
       } else if (!liveAgent && storedRecord && !storedRecord.archivedAt) {
         await this.agentUpdates.forwardStoredAgent(storedRecord);
       }
-      const timelineSize = (await this.agentManager.getTimeline(agentId)).length;
+      const { size: timelineSize } = await this.agentManager.describeTimeline(agentId);
       if (requestId) {
         this.emit({
           type: "status",
@@ -7001,7 +7026,7 @@ export class Session {
       const source = subscription.owner.source;
       if (!subscription.agentIds.has(agentId)) continue;
       if (this.appliesRewinds(source)) {
-        subscription.owner.emit(rewind);
+        this.sendToTimelineSubscription(subscription, agentId, rewind);
         continue;
       }
       // COMPAT(timelineRewindOperations): added in v0.18.0, remove after 2027-05-25. An older
@@ -7011,7 +7036,7 @@ export class Session {
         (source !== initiatingSource &&
           this.supportsForSource(CLIENT_CAPS.timelineReplacementInvalidation, source))
       ) {
-        subscription.owner.emit(replacement);
+        this.sendToTimelineSubscription(subscription, agentId, replacement);
       }
     }
     // COMPAT(timelineReplacementInvalidation): added in v0.5.0, remove reconstructed replay after 2027-02-21.
@@ -10964,6 +10989,7 @@ export class Session {
         cursor,
         limit: msg.limit,
         wholeTurns: msg.wholeTurns,
+        mergeWindow: msg.mergeWindow,
       });
       const record =
         historySource.kind === "stored"
@@ -11109,20 +11135,11 @@ export class Session {
   ): Promise<void> {
     try {
       await this.loadAgentHistoryPayload(msg.agentId);
-      const rows = await this.agentManager.getTimelineRows(msg.agentId);
-      const before = await this.agentManager.fetchTimeline(msg.agentId, {
-        direction: "tail",
-        limit: 1,
+      const result = await this.agentManager.searchTimeline(msg.agentId, {
+        query: msg.query,
+        cursor: msg.cursor,
       });
-      const result = await searchTimeline({ rows, query: msg.query, cursor: msg.cursor });
-      const after = await this.agentManager.fetchTimeline(msg.agentId, {
-        direction: "tail",
-        limit: 1,
-      });
-      if (after.epoch !== before.epoch || after.retirementCount !== before.retirementCount) {
-        throw new Error("History changed; search again");
-      }
-      const epoch = this.wireEpoch(before.epoch, before.retirementCount, source);
+      const epoch = this.wireEpoch(result.epoch, result.retirementCount, source);
       this.emitForSource(
         {
           type: "agent.timeline.search.response",
@@ -11130,7 +11147,8 @@ export class Session {
             requestId: msg.requestId,
             agentId: msg.agentId,
             epoch,
-            ...result,
+            locations: result.locations,
+            nextCursor: result.nextCursor,
             error: null,
           },
         },
@@ -11354,7 +11372,7 @@ export class Session {
       sourceSocket: source,
       authorize: async ({ agentId }) => {
         const target = await this.resolveVisibleAgent(agentId);
-        if ("error" in target) throw new Error(target.error);
+        if ("error" in target) throw new SyncRefusedError("not_found", target.error);
       },
       allow: ({ agentId }) =>
         !this.authorization.hasScope() || this.scopeResolver.allowsAgentIdSync(agentId),
@@ -11437,7 +11455,7 @@ export class Session {
       sourceSocket: source,
       authorize: async ({ workspaceId }) => {
         if (!(await this.workspaceRegistry.get(workspaceId))) {
-          throw new Error("Workspace not found");
+          throw new SyncRefusedError("not_found", "Workspace not found");
         }
       },
       allow: ({ workspaceId }) =>
@@ -11675,18 +11693,19 @@ export class Session {
   ): Promise<void> {
     try {
       const agentPayload = await this.loadAgentHistoryPayload(msg.agentId);
-      const timeline = await this.agentManager.fetchTimeline(msg.agentId, {
-        direction: "tail",
-        limit: 0,
-      });
-      const forkContext = buildAgentForkContextAttachment({
-        rows: timeline.rows,
-        cursorBoundary: msg.boundaryCursor
-          ? {
-              timelineEpoch: this.wireEpoch(timeline.epoch, timeline.retirementCount),
-              cursor: msg.boundaryCursor,
-            }
-          : null,
+      const head = msg.boundaryCursor
+        ? await this.agentManager.describeTimeline(msg.agentId)
+        : null;
+      const forkContext = await buildAgentForkContextAttachment({
+        walkBack: (options) => this.agentManager.walkTimelineBack(msg.agentId, options),
+        cursorBoundary:
+          msg.boundaryCursor && head
+            ? {
+                timelineEpoch: this.wireEpoch(head.epoch, head.retirementCount),
+                head,
+                cursor: msg.boundaryCursor,
+              }
+            : null,
         boundaryMessageId: msg.boundaryMessageId,
         agentTitle: agentPayload.title,
         cwd: agentPayload.cwd,

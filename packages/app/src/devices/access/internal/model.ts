@@ -4,7 +4,10 @@ import type {
   AccessInvitationSummary,
   AccessPolicy,
 } from "@getpaseo/protocol/access";
-import type { DaemonSessionSummary } from "@getpaseo/protocol/daemon-clients";
+import type {
+  DaemonSessionSummary,
+  DaemonSessionTransport,
+} from "@getpaseo/protocol/daemon-clients";
 import type { DaemonPermission } from "@getpaseo/protocol/daemon-permissions";
 import { canManageAccess } from "@/devices/can-manage-access";
 import { partitionSessions, sessionsSignedInAs, type LiveClients } from "@/devices/live-clients";
@@ -19,6 +22,7 @@ import {
   type AccessControlEffects,
   type AccessControlHost,
 } from "./access-control-effects";
+import { describeSignOut, type SignOutEffects, type SignOutHost } from "./sign-out-effects";
 
 /**
  * What the Devices screen shows for a host with accounts. Plain data in, plain data out: the host's
@@ -83,7 +87,10 @@ export interface DeviceView {
   lastUsedAt: string;
   isThisDevice: boolean;
   presence: DevicePresence;
-  canRevoke: boolean;
+  /** How it is connected, or was until it dropped a moment ago. Empty when the host does not say. */
+  routes: DaemonSessionTransport[];
+  /** Null when this device is not offered to be signed out. */
+  signOut: SignOutEffects | null;
 }
 
 /** What names an account on screen. */
@@ -99,7 +106,8 @@ export interface AccountView extends AccountIdentity {
   devices: DeviceView[];
   onlineCount: number;
   canAddDevice: boolean;
-  canRevokeAccount: boolean;
+  /** What removing the person does. Null when that is not offered. */
+  removal: SignOutEffects | null;
 }
 
 /** Your own account, with the invites still waiting to add a device to it. */
@@ -316,6 +324,9 @@ function buildAccountView(
     .filter((credential) => credential.revokedAt === null)
     .map((credential) => buildDeviceView(credential, entry.id, context))
     .sort(compareDevices);
+  // Your own account is neither extended nor removed from here, and nobody removes the built-in owner.
+  const canRemove =
+    !isCurrentAccount && entry.id !== BUILT_IN_OWNER_ID && mayChangeAccount(context, entry.id);
   return {
     id: entry.id,
     label: entry.label,
@@ -323,11 +334,9 @@ function buildAccountView(
     role,
     devices,
     onlineCount: devices.filter((device) => device.presence === "online").length,
-    // Your own account is neither extended nor revoked from here, and nobody revokes the built-in owner.
     canAddDevice:
       !isCurrentAccount && mayChangeAccount(context, entry.id) && holdsAllOf(entry, context),
-    canRevokeAccount:
-      !isCurrentAccount && entry.id !== BUILT_IN_OWNER_ID && mayChangeAccount(context, entry.id),
+    removal: canRemove ? describeSignOut(devices, signOutHostOf(context)) : null,
   };
 }
 
@@ -349,23 +358,34 @@ function buildDeviceView(
       ? keyMatches || sessions?.some((session) => session.isCurrentSession) === true
       : credential.id === currentCredentialId;
   // A session kept with no sockets is a device that dropped and has not come back yet.
-  const isConnected = sessions?.some((session) => session.socketCount > 0) || isThisDevice;
+  const connected = sessions?.filter((session) => session.socketCount > 0) ?? [];
+  const latest = connected.length > 0 ? connected : (sessions ?? []);
   let presence: DevicePresence = "unknown";
-  if (isConnected) presence = "online";
+  if (connected.length > 0 || isThisDevice) presence = "online";
   else if (sessions !== null) presence = "offline";
-  return {
+  const device = {
     credentialId: credential.id,
     label: credential.label,
     lastUsedAt: credential.lastUsedAt,
-    isThisDevice,
     presence,
-    // Revoking the device in use locks the user out, and so does revoking it before this device
-    // knows which one it is.
-    canRevoke:
-      (currentCredentialId !== undefined || deviceKey.status === "ready") &&
-      !isThisDevice &&
-      mayChangeAccount(context, accountId),
+    routes: latest.map((session) => session.transport),
   };
+  // Signing out the device in use locks the user out, and so does signing it out before this
+  // device knows which one it is.
+  const canSignOut =
+    (currentCredentialId !== undefined || deviceKey.status === "ready") &&
+    !isThisDevice &&
+    mayChangeAccount(context, accountId);
+  return {
+    ...device,
+    isThisDevice,
+    signOut: canSignOut ? describeSignOut([device], signOutHostOf(context)) : null,
+  };
+}
+
+function signOutHostOf(context: Context): SignOutHost {
+  const { access, passwordConfigured, independentHostPassword } = context;
+  return { policy: access.policy, passwordConfigured, independentHostPassword };
 }
 
 function compareDevices(a: DeviceView, b: DeviceView): number {

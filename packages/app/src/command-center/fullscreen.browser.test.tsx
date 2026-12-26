@@ -11,6 +11,15 @@ import { SafeAreaInsetsContext } from "react-native-safe-area-context";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { CoreRegistriesProvider } from "@/core-actions/testing";
+import {
+  PointerCapabilitiesProvider,
+  type PointerCapabilitiesSource,
+} from "@/hooks/pointer-capabilities";
+import {
+  expectToolbarChromeMode,
+  FINE_POINTER_SOURCE,
+  TOUCH_POINTER_SOURCE,
+} from "@/test/toolbar-chrome";
 import { defaultHostAppearance } from "@/hosts/appearance";
 import { i18n } from "@/i18n/i18next";
 import { keepArchiveHead } from "@/test/archive-head";
@@ -31,7 +40,8 @@ import { useSessionStore, type WorkspaceDescriptor } from "@/stores/session-stor
 import { seedSessionWorkspaces } from "@/test/seed-session";
 import type { HostProfile } from "@/types/host-connection";
 import { CommandCenter } from "./command-center";
-import { CommandCenterProvider } from "./provider";
+import type { CommandCenterContribution } from "./contributions";
+import { CommandCenterProvider, useCommandCenterActions } from "./provider";
 
 interface PendingRequest {
   query?: string;
@@ -41,7 +51,35 @@ interface PendingRequest {
 
 const SERVER_ID = "srv-1";
 const ZERO_INSETS = { top: 0, bottom: 0, left: 0, right: 0 };
+const DUO_PORTRAIT_INSETS = { top: 26, right: 84, bottom: 26, left: 0 };
 const PHONE_FRAME = { position: "relative" as const, width: 390, height: 844 };
+const TEST_SUBLIST_ACTIONS: readonly CommandCenterContribution[] = [
+  {
+    id: "test-themes-action",
+    group: "actions",
+    groupRank: 0,
+    rank: 0,
+    keywords: [],
+    visibility: "always",
+    presentation: { kind: "action", title: "Change theme" },
+    sublist: {
+      kind: "items",
+      id: "test-themes",
+      title: "Change theme",
+      placeholder: "Search themes...",
+      items: [],
+    },
+  },
+];
+
+function TestSublistRegistrar() {
+  useCommandCenterActions({
+    sourceId: "test-sublist",
+    enabled: true,
+    actions: TEST_SUBLIST_ACTIONS,
+  });
+  return null;
+}
 
 function syncTestHosts(serverIds: readonly string[]) {
   const store = getHostRuntimeStore() as unknown as {
@@ -301,7 +339,7 @@ describe("CommandCenterFullscreen inverted search", () => {
     });
   });
 
-  afterEach(() => {
+  afterEach(async () => {
     useKeyboardShortcutsStore.setState({
       commandCenterOpen: false,
       commandCenterTab: "all",
@@ -311,6 +349,9 @@ describe("CommandCenterFullscreen inverted search", () => {
     useSessionStore.getState().clearSession(SERVER_ID);
     cleanup();
     queryClient.clear();
+    if (window.innerWidth !== 1280 || window.innerHeight !== 800) {
+      await page.viewport(1280, 800);
+    }
   });
 
   it("shows archived matches from the head immediately, Searching archived while pending, no No matches, and appends deep matches when the host answers", async () => {
@@ -353,6 +394,156 @@ describe("CommandCenterFullscreen inverted search", () => {
     expect(getLastWorkspaceSelection()).toEqual({
       serverId: SERVER_ID,
       workspaceId: "warm-1",
+    });
+  });
+
+  const DUO_COMMAND_CENTER_FRAMES = {
+    portrait: { position: "relative" as const, width: 466, height: 678 },
+    landscape: { position: "relative" as const, width: 678, height: 466 },
+  } as const;
+
+  function DuoFullscreenProviders({
+    insets,
+    children,
+  }: {
+    insets: { top: number; right: number; bottom: number; left: number };
+    children: React.ReactNode;
+  }) {
+    return (
+      <I18nextProvider i18n={i18n}>
+        <QueryClientProvider client={queryClient}>
+          <SafeAreaInsetsContext.Provider value={insets}>
+            <ViewportProvider>
+              <KeyboardProvider>{children}</KeyboardProvider>
+            </ViewportProvider>
+          </SafeAreaInsetsContext.Provider>
+        </QueryClientProvider>
+      </I18nextProvider>
+    );
+  }
+
+  function DuoFullscreenOverlayProviders({ children }: { children: React.ReactNode }) {
+    return (
+      <KeyboardShiftProvider>
+        <CoreRegistriesProvider>
+          <CommandCenterProvider>{children}</CommandCenterProvider>
+        </CoreRegistriesProvider>
+      </KeyboardShiftProvider>
+    );
+  }
+
+  function DuoFullscreenHarness({
+    insets,
+    frameStyle,
+    pointer = TOUCH_POINTER_SOURCE,
+  }: {
+    insets: { top: number; right: number; bottom: number; left: number };
+    frameStyle: (typeof DUO_COMMAND_CENTER_FRAMES)[keyof typeof DUO_COMMAND_CENTER_FRAMES];
+    pointer?: PointerCapabilitiesSource;
+  }) {
+    return (
+      <PointerCapabilitiesProvider value={pointer}>
+        <TestNavigationRouter
+          initialPathname="/"
+          onCommitActiveWorkspace={recordCommittedWorkspaceSelection}
+        >
+          <DuoFullscreenProviders insets={insets}>
+            <DuoFullscreenOverlayProviders>
+              <View style={frameStyle}>
+                <TestSublistRegistrar />
+                <CommandCenter compactBottomSheet />
+              </View>
+            </DuoFullscreenOverlayProviders>
+          </DuoFullscreenProviders>
+        </TestNavigationRouter>
+      </PointerCapabilitiesProvider>
+    );
+  }
+
+  const getWindowWidth = () => Dimensions.get("window").width;
+
+  describe("CommandCenterFullscreen content-area clamping on folded Duo", () => {
+    it.each([
+      {
+        name: "folded portrait (466x678, right inset 84)",
+        width: 466,
+        height: 678,
+        insets: { top: 26, right: 84, bottom: 26, left: 0 },
+        contentArea: { x: 0, width: 382 },
+        frameStyle: DUO_COMMAND_CENTER_FRAMES.portrait,
+      },
+      {
+        name: "folded landscape (678x466, left inset 84)",
+        width: 678,
+        height: 466,
+        insets: { top: 26, right: 0, bottom: 26, left: 84 },
+        contentArea: { x: 84, width: 594 },
+        frameStyle: DUO_COMMAND_CENTER_FRAMES.landscape,
+      },
+    ])(
+      "keeps scope bar, search bar, and close button inside contentArea on $name while backdrop spans full window",
+      async (pose) => {
+        await page.viewport(pose.width, pose.height);
+        await expect.poll(getWindowWidth).toBe(pose.width);
+
+        const view = render(
+          <DuoFullscreenHarness insets={pose.insets} frameStyle={pose.frameStyle} />,
+        );
+
+        const panel = await view.findByTestId("command-center-panel");
+        const scopeBar = await view.findByTestId("command-center-scope-bar");
+        const bar = await view.findByTestId("command-center-bar");
+        const closeButton = await view.findByTestId("command-center-close");
+
+        const panelRect = panel.getBoundingClientRect();
+        const scopeRect = scopeBar.getBoundingClientRect();
+        const barRect = bar.getBoundingClientRect();
+        const closeRect = closeButton.getBoundingClientRect();
+
+        expect(Math.round(panelRect.left)).toBe(0);
+        expect(Math.round(panelRect.width)).toBe(pose.width);
+
+        expect(scopeRect.left).toBeGreaterThanOrEqual(pose.contentArea.x);
+        expect(scopeRect.right).toBeLessThanOrEqual(pose.contentArea.x + pose.contentArea.width);
+        expect(barRect.left).toBeGreaterThanOrEqual(pose.contentArea.x);
+        expect(barRect.right).toBeLessThanOrEqual(pose.contentArea.x + pose.contentArea.width);
+        expect(closeRect.left).toBeGreaterThanOrEqual(pose.contentArea.x);
+        expect(closeRect.right).toBeLessThanOrEqual(pose.contentArea.x + pose.contentArea.width);
+      },
+    );
+
+    it("renders production sublist back and close controls as 48pt pills on touch and bare icons on pointer without VerticalBarSlot", async () => {
+      await page.viewport(466, 678);
+      await expect.poll(getWindowWidth).toBe(466);
+
+      const view = render(
+        <DuoFullscreenHarness
+          insets={DUO_PORTRAIT_INSETS}
+          frameStyle={DUO_COMMAND_CENTER_FRAMES.portrait}
+          pointer={TOUCH_POINTER_SOURCE}
+        />,
+      );
+
+      await view.findByTestId("command-center-panel");
+      expect(view.queryByTestId("vertical-bar-slot")).toBeNull();
+      expectToolbarChromeMode(await view.findByTestId("command-center-close-pill"), "pill");
+
+      await userEvent.click(await view.findByTestId("command-center-tab-actions"));
+      await userEvent.click(await view.findByText("Change theme"));
+
+      expectToolbarChromeMode(await view.findByTestId("command-center-sublist-back-pill"), "pill");
+      expectToolbarChromeMode(await view.findByTestId("command-center-close-pill"), "pill");
+
+      view.rerender(
+        <DuoFullscreenHarness
+          insets={DUO_PORTRAIT_INSETS}
+          frameStyle={DUO_COMMAND_CENTER_FRAMES.portrait}
+          pointer={FINE_POINTER_SOURCE}
+        />,
+      );
+
+      expectToolbarChromeMode(await view.findByTestId("command-center-sublist-back-pill"), "bare");
+      expectToolbarChromeMode(await view.findByTestId("command-center-close-pill"), "bare");
     });
   });
 });

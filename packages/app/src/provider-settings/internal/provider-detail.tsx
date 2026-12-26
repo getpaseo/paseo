@@ -11,14 +11,16 @@ import { useHostFeature } from "@/runtime/host-features";
 import { useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import {
   readDetailPresence,
+  readDetailSections,
   readShownInstallation,
-  readShownModels,
   type DetailPresence,
 } from "./detail-sections";
 import { AdvancedSection } from "./advanced-section";
+import { readCustomCommand } from "./custom-command";
 import { readMissingSecret } from "./instance-settings";
-import { useSettingValues } from "./use-setting-values";
+import { useShownSettings } from "./use-shown-settings";
 import {
+  useEnabledSwitch,
   useProviderConfigActions,
   useProviderSettingsWriter,
   type ProviderEntry,
@@ -45,6 +47,8 @@ export interface ProviderDetailState {
   /** A Remove is running, or has succeeded and whatever shows the provider is closing. */
   removing: boolean;
   remove: () => void;
+  /** What the Enabled switch shows. */
+  enabled: boolean;
   /** The Enabled switch is being saved. */
   toggling: boolean;
   setEnabled: (enabled: boolean) => void;
@@ -77,7 +81,7 @@ export function useProviderDetail({
 }): ProviderDetailState {
   const { entries, error, refresh } = useProvidersSnapshot(serverId);
   const connected = useHostRuntimeIsConnected(serverId);
-  const { canRemove, remove, setEnabled, isToggling } = useProviderConfigActions(serverId);
+  const { canRemove, remove, setEnabled } = useProviderConfigActions(serverId);
   const listed = Boolean(entries?.some((entry) => entry.provider === provider));
   const removing = useProviderRemoval({ serverId, providerId: provider, listed });
   const renameSheet = useSheetOpening();
@@ -85,6 +89,7 @@ export function useProviderDetail({
   const presence = readDetailPresence({ provider, connected, entries, error, removing });
   const shown = presence.kind === "found" ? presence.entry : null;
   const label = shown?.label ?? provider;
+  const enabledSwitch = useEnabledSwitch(serverId, provider, shown?.enabled ?? false);
   const installation = useProviderInstallation({ serverId, provider, entry: shown });
   const handleRemove = useCallback(() => {
     if (!shown) return;
@@ -115,7 +120,8 @@ export function useProviderDetail({
     canRemove,
     removing: removing !== null,
     remove: handleRemove,
-    toggling: isToggling(provider),
+    enabled: enabledSwitch.enabled,
+    toggling: enabledSwitch.saving,
     setEnabled: handleSetEnabled,
     installation,
     checking,
@@ -126,11 +132,15 @@ export function useProviderDetail({
   };
 }
 
-/** A duplicate's name and description are the user's, once the host's config says what they are. */
+/**
+ * The name and description of a duplicate or a custom command provider are the user's, once the
+ * host's config says what they are. The host reports `extends` only for a duplicate.
+ */
 export function useRenamable(serverId: string, entry: ProviderEntry): boolean {
   const instances = useHostFeature(serverId, "providerInstances");
   const { config } = useDaemonConfig(serverId);
-  return instances && Boolean(entry.extends) && config !== null;
+  if (!instances || !config) return false;
+  return Boolean(entry.extends) || readCustomCommand(entry.provider, config.providers) !== null;
 }
 
 /** The parts of a provider's detail that follow from its state. */
@@ -157,15 +167,34 @@ export function readProviderView({
     busy: detail.checking || entry.status === "loading",
     run: detail.checkAgain,
   };
-  const models = readShownModels(entry, installation);
-  return {
+  return { missingSecret, installation, refresh };
+}
+
+/**
+ * The sections as the page's own settings have them, and the values that decide them. The header
+ * and the body both read this, so Refresh is in one of them and never both.
+ */
+export function useShownSections({
+  serverId,
+  detail,
+  entry,
+}: {
+  serverId: string;
+  detail: ProviderDetailState;
+  entry: ProviderEntry;
+}) {
+  const { values, missingSecret } = useShownSettings({
+    serverId,
+    providerId: entry.provider,
+    settings: entry.instanceSettings,
+  });
+  const sections = readDetailSections({
+    entry,
     missingSecret,
-    installation,
-    models,
-    refresh,
-    // The model list says when the provider was last checked; without it the status line does.
-    checkedIn: models === "all" ? ("models" as const) : ("status" as const),
-  };
+    installation: detail.installation,
+    installGuide: readAcpProviderInstallGuide(detail.provider),
+  });
+  return { ...sections, values };
 }
 
 /**
@@ -187,12 +216,22 @@ interface ProviderDetailProps {
 }
 
 function AccountDetail({ serverId, detail }: ProviderDetailProps) {
-  const { presence, installation } = detail;
-  const instances = useHostFeature(serverId, "providerInstances");
+  const { presence } = detail;
   if (presence.kind !== "found") return <AbsentProvider presence={presence} />;
+  return <FoundProvider serverId={serverId} detail={detail} entry={presence.entry} />;
+}
 
-  const entry = presence.entry;
+function FoundProvider({
+  serverId,
+  detail,
+  entry,
+}: ProviderDetailProps & {
+  entry: ProviderEntry;
+}) {
+  const { installation } = detail;
+  const instances = useHostFeature(serverId, "providerInstances");
   const view = readProviderView({ detail, entry, instances });
+  const sections = useShownSections({ serverId, detail, entry });
 
   return (
     <View testID="provider-detail">
@@ -201,23 +240,24 @@ function AccountDetail({ serverId, detail }: ProviderDetailProps) {
           serverId={serverId}
           provider={entry.provider}
           settings={entry.instanceSettings}
+          values={sections.values}
         />
       ) : null}
       {instances && entry.signInCommand ? <SignInCommand command={entry.signInCommand} /> : null}
       <ProviderAuthentication serverId={serverId} entry={entry} />
       <ProviderInstallationSection
-        state={view.installation}
-        updates={installation.updates}
+        state={sections.installation}
+        updates={sections.updates}
         action={installation.action}
       />
       {instances ? (
         <AdvancedSection serverId={serverId} provider={entry.provider} disabled={detail.removing} />
       ) : null}
-      {view.models ? (
+      {sections.models ? (
         <ProviderModels
           serverId={serverId}
           entry={entry}
-          refresh={view.checkedIn === "models" ? view.refresh : null}
+          refresh={sections.checkedIn === "models" ? view.refresh : null}
         />
       ) : null}
     </View>
@@ -239,14 +279,16 @@ function InstanceSettings({
   serverId,
   provider,
   settings,
+  values,
 }: {
   serverId: string;
   provider: string;
+  /** From the host's snapshot, which is what says whether a secret is stored. */
   settings: NonNullable<ProviderEntry["instanceSettings"]>;
+  values: Record<string, unknown>;
 }) {
   const writer = useProviderSettingsWriter(serverId, provider);
   const { config } = useDaemonConfig(serverId);
-  const values = useSettingValues({ serverId, providerId: provider, fields: settings.fields });
   // A write sends the stored record back whole, so there is nothing to edit until it has loaded.
   if (!config) return null;
   return <ProviderSettingsForm settings={settings} values={values} writer={writer} />;

@@ -20,11 +20,18 @@ export interface SettingsLeave {
    * opening a copy. If the action fails, the edits are still there and leaving still asks.
    */
   confirmAction: (action: () => void) => void;
+}
+
+/** One open item page, for leaving once its own Save or Remove has succeeded. */
+export interface SettingsPage {
   /**
-   * Runs `leave` without asking, for a page whose Save or Remove just succeeded and that has not
-   * rendered as clean yet. Navigation that `leave` starts is not asked about.
+   * Runs `leave` once, without asking: the page's edits are saved, or have nothing left to be saved
+   * to. It runs while the page's screen is in front with no question open, so it waits for the user
+   * to come back or to answer Cancel. Discard takes them where they were going instead.
    */
-  leaveWithoutAsking: (leave: () => void) => void;
+  leaveAfterOwnAction: (leave: () => void) => void;
+  /** The page is gone, and so is anything it was waiting to do. */
+  close: () => void;
 }
 
 export interface LeaveModel extends SettingsLeave {
@@ -37,15 +44,19 @@ export interface LeaveModel extends SettingsLeave {
   removalRequested: (replay: () => void) => void;
   /** Answers browser Back and Forward while the page is in front. */
   browserBack: RouteLeaveGuard;
+  /** The page's screen is in front, at first or again. */
+  cameToFront: () => void;
   /** Another screen came in front of the page's screen. */
   leftFront: () => void;
+  openPage: () => SettingsPage;
 }
 
 /** How long an approved leave that removes nothing keeps browser and native Back from asking. */
 const APPROVAL_BACKSTOP_MS = 2_000;
 
 /**
- * One Settings screen's open question and the answer to it.
+ * One Settings screen's open question, the answer to it, and a page waiting to leave after its own
+ * action.
  *
  * A "yes, discard" is an approval that waits for the navigation it was given to. Expo Router queues
  * `router.push`, `replace` and `back` and dispatches them after a later render, which may be many
@@ -58,12 +69,17 @@ export function createLeaveModel(
 ): LeaveModel {
   let changes: SettingsUnsavedChanges | null = null;
   let isAsking = false;
+  /** Browser Back was canceled, and the history entry it left is still being restored. */
+  let isRestoringHistory = false;
   let isApproved = false;
+  let isInFront = false;
+  let ownLeave: { page: SettingsPage; leave: () => void } | null = null;
   let backstop: ReturnType<typeof setTimeout> | undefined;
   const listeners = new Set<() => void>();
 
   const isDirty = () => Boolean(changes?.isDirty);
-  const wouldLoseEdits = () => isDirty() && !isApproved;
+  // A page waiting to leave has already saved or removed what it was editing.
+  const wouldLoseEdits = () => isDirty() && !isApproved && !ownLeave;
 
   const endApproval = () => {
     clearTimeout(backstop);
@@ -87,6 +103,17 @@ export function createLeaveModel(
     }
   };
 
+  const leaveApproved = (leave: () => void) => {
+    approve();
+    leave();
+  };
+  const runOwnLeave = () => {
+    if (!ownLeave || !isInFront || isAsking || isRestoringHistory) return;
+    const { leave } = ownLeave;
+    ownLeave = null;
+    leaveApproved(leave);
+  };
+
   const confirmAction = (action: () => void) => {
     if (isAsking) return;
     if (!wouldLoseEdits()) {
@@ -95,18 +122,31 @@ export function createLeaveModel(
     }
     void ask().then((discard) => {
       if (discard) action();
+      else runOwnLeave();
       return discard;
     });
   };
-  const leaveWithoutAsking = (leave: () => void) => {
-    approve();
-    leave();
+
+  const openPage = (): SettingsPage => {
+    let isGone = false;
+    const page: SettingsPage = {
+      leaveAfterOwnAction: (leave) => {
+        if (isGone) return;
+        ownLeave = { page, leave };
+        runOwnLeave();
+      },
+      close: () => {
+        isGone = true;
+        if (ownLeave?.page === page) ownLeave = null;
+      },
+    };
+    return page;
   };
 
   return {
     confirmAction,
-    leaveWithoutAsking,
-    confirmLeave: (leave) => confirmAction(() => leaveWithoutAsking(leave)),
+    openPage,
+    confirmLeave: (leave) => confirmAction(() => leaveApproved(leave)),
     declare: (next) => {
       const wasDirty = isDirty();
       changes = next;
@@ -130,9 +170,22 @@ export function createLeaveModel(
         const discard = await ask();
         // The traversal is replayed as soon as this resolves, and removes the route.
         if (discard) approve();
+        // Unlike the other questions, this Cancel is over only once history is back.
+        else isRestoringHistory = true;
         return discard;
       },
+      onStayed: () => {
+        isRestoringHistory = false;
+        runOwnLeave();
+      },
     },
-    leftFront: endApproval,
+    cameToFront: () => {
+      isInFront = true;
+      runOwnLeave();
+    },
+    leftFront: () => {
+      isInFront = false;
+      endApproval();
+    },
   };
 }

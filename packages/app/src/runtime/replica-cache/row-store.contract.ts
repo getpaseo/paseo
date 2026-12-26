@@ -13,6 +13,7 @@ const ALL_KINDS: ReplicaRow["kind"][] = [
   "agent",
   "checkpoint",
   "project",
+  "sync",
   "timeline",
   "workspace",
 ];
@@ -59,6 +60,7 @@ export function runReplicaRowStoreContract(
         upserts: [
           row("server-b", "checkpoint", "singleton", '{"cursor":2}'),
           row("server-a", "agent", "agent-1", '{"status":"running"}'),
+          row("server-a", "sync", '["agent.queue","agent-1"]', '{"items":[]}'),
           row("server-a", "timeline", "singleton", "not parsed by the row store"),
           row("server-a", "accounts", "singleton", '{"accounts":[]}'),
         ],
@@ -71,6 +73,7 @@ export function runReplicaRowStoreContract(
           rows: [
             row("server-a", "accounts", "singleton", '{"accounts":[]}'),
             row("server-a", "agent", "agent-1", '{"status":"running"}'),
+            row("server-a", "sync", '["agent.queue","agent-1"]', '{"items":[]}'),
             row("server-a", "timeline", "singleton", "not parsed by the row store"),
           ],
         },
@@ -78,6 +81,28 @@ export function runReplicaRowStoreContract(
           serverId: "server-b",
           rows: [row("server-b", "checkpoint", "singleton", '{"cursor":2}')],
         },
+      ]);
+    });
+
+    it("ignores sync rows when an older reader queries only directory, timeline, or accounts kinds", async () => {
+      await store.apply({
+        upserts: [
+          row("server-a", "agent", "agent-1", "agent"),
+          row("server-a", "timeline", "agent-1", "timeline"),
+          row("server-a", "accounts", "singleton", "accounts"),
+          row("server-a", "sync", '["workspace.archive","head"]', '{"build":"0.23.0"}'),
+        ],
+        deletes: [],
+      });
+
+      expect(await store.read("server-a", ["agent", "checkpoint", "project", "workspace"])).toEqual(
+        [row("server-a", "agent", "agent-1", "agent")],
+      );
+      expect(await store.read("server-a", ["timeline"], ["agent-1"])).toEqual([
+        row("server-a", "timeline", "agent-1", "timeline"),
+      ]);
+      expect(await store.read("server-a", ["accounts"], ["singleton"])).toEqual([
+        row("server-a", "accounts", "singleton", "accounts"),
       ]);
     });
 

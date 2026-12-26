@@ -836,6 +836,8 @@ export const es: TranslationResources = {
       fileUploaded: "Archivo subido",
       pasteFileFailed: "No se pudo pegar el archivo: {{reason}}",
       uploadingFile: "Subiendo archivo…",
+      startFailedTitle: "No se pudo iniciar la terminal",
+      directoryUnavailable: "No se encontró el directorio del espacio de trabajo.",
     },
     sheet: {
       openAsTab: "Abrir como pestaña",
@@ -971,8 +973,6 @@ export const es: TranslationResources = {
       toasts: {
         workspacePathUnavailable: "La rutaWorkspaceaún no está disponible",
         branchNameUnavailable: "Nombre de la sucursal no disponible",
-        terminalQueued:
-          "Preparando el espacio de trabajo, abriendo la terminal cuando esté listo...",
         workspacePathCopiedLabel: "RutaWorkspace",
         branchNameCopiedLabel: "Nombre de la sucursal",
       },
@@ -2011,6 +2011,7 @@ export const es: TranslationResources = {
     chooseModelForCommands: "Selecciona un modelo para ver los comandos",
   },
   loadOlderHistory: {
+    action: "Cargar anteriores",
     failed: "No se pudo cargar el historial anterior",
   },
   imageAttachmentPicker: {
@@ -2273,6 +2274,7 @@ export const es: TranslationResources = {
       passwordOrInviteRequired: "Se requiere la contraseña del host o una invitación",
       passwordOrInviteRequiredHint: "Cualquiera que tenga una de las dos puede conectarse",
       afterChange: "Después de este cambio",
+      toConnectAgain: "Para volver a conectarse",
     },
     access: {
       title: "Acceso",
@@ -2299,7 +2301,10 @@ export const es: TranslationResources = {
       deviceCount_other: "{{count}} dispositivos",
       online: "En línea",
       revoke: "Revocar",
-      revokeAccess: "Revocar acceso",
+      signOut: "Cerrar sesión",
+      signOutTitle: "Cerrar sesión en {{name}}",
+      remove: "Eliminar",
+      removeTitle: "Eliminar a {{name}}",
       addDevice: "Añadir dispositivo",
       inviteExpiresMinutes: "La invitación caduca en {{count}} min",
       inviteExpiresHours: "La invitación caduca en {{count}} h",
@@ -2308,14 +2313,15 @@ export const es: TranslationResources = {
       loading: "Cargando acceso...",
       loadError: "No se pudo cargar el acceso",
       otherConnectionsTitle: "Otras conexiones",
-      revokeDeviceTitle: "¿Revocar {{name}}?",
       revokeDeviceMessage: "Este dispositivo se desconecta y pierde su acceso.",
-      revokeAccountTitle: "¿Revocar el acceso de {{name}}?",
       revokeAccountMessage: "Todos sus dispositivos se desconectan y pierden su acceso.",
       revokeInviteTitle: "¿Revocar la invitación de {{name}}?",
       revokeInviteMessage: "El enlace de invitación deja de funcionar.",
       revokePasswordNote: "Cualquiera con la contraseña del host puede seguir conectándose.",
       changeError: "No se pudo cambiar el control de acceso",
+      changeBusy: "Todavía se está guardando otro cambio. Inténtalo de nuevo.",
+      changeConnectionLost:
+        "Se perdió la conexión. Paseo no pudo confirmar que se hiciera el cambio.",
       revokeError: "No se pudo revocar",
     },
     accessControl: {
@@ -2911,6 +2917,7 @@ export const es: TranslationResources = {
   },
   turnSummary: {
     details: "Ver detalles del turno",
+    partial: "Parcial",
     sentBy: "Enviado por {{name}}",
     showMore: "Mostrar más",
     showLess: "Mostrar menos",
@@ -3239,6 +3246,7 @@ export const es: TranslationResources = {
       providers: {
         local: "Local",
         openai: "OpenAI",
+        openaiCompatible: "Compatible con OpenAI",
       },
       voice: "Voz",
       save: "Guardar",
@@ -3258,6 +3266,7 @@ export const es: TranslationResources = {
         title: "Dictado",
         enabled: "Dictado",
         enabledHint: "Habla en el cuadro de mensaje en lugar de escribir",
+        muteAudio: "Silenciar el audio durante el dictado",
       },
       voiceMode: {
         title: "Modo de voz",
@@ -3268,11 +3277,30 @@ export const es: TranslationResources = {
       openai: {
         apiKey: "Clave de API",
         apiKeyHint: "Se guarda en el host y no se vuelve a mostrar.",
+        apiKeyOptionalHint: "Opcional. Se guarda en el host y no se vuelve a mostrar.",
         keyPlaceholder: "sk-...",
+        optionalKeyPlaceholder: "Opcional",
         savedKeyPlaceholder: "Guardada",
+        clearKey: "Borrar",
+        keepKey: "Mantener",
+        keyWillBeCleared: "La clave guardada se borrará al guardar.",
+        keyClearedForNewHost: "La clave guardada se borrará para el nuevo servidor.",
+        modelSearchPlaceholder: "Buscar o escribir ID de modelo...",
+        voiceSearchPlaceholder: "Buscar o escribir ID de voz...",
+        customValuePrefix: "Usar",
         missingKey: "Falta la clave de API",
         baseUrl: "URL base",
         baseUrlHint: "Para servidores compatibles con OpenAI. Déjala vacía para usar OpenAI.",
+        ttsBaseUrlHint: "URL de tu servidor de texto a voz compatible con OpenAI.",
+        ttsBaseUrlRequiredHint: "Obligatoria",
+        ttsBaseUrlRequiredError: "Introduce una URL de servidor compatible con OpenAI.",
+        ttsBaseUrlDiscontinuedError:
+          "El endpoint alojado de texto a voz de OpenAI fue descontinuado. Introduce otra URL de servidor.",
+        ttsBaseUrlInvalidError: "Introduce una URL de servidor HTTP o HTTPS válida.",
+        ttsDiscontinued:
+          "OpenAI descontinuó el servicio de texto a voz el 6 de enero de 2027. Cambia a Local o introduce una URL de servidor compatible con OpenAI.",
+        ttsDiscontinuedShort: "Descontinuado el 6 ene 2027",
+        ttsServerUrlRequiredSummary: "URL del servidor obligatoria",
       },
       models: {
         loading: "Cargando modelos...",
@@ -3925,10 +3953,12 @@ export const es: TranslationResources = {
       },
       agentProfiles: {
         sectionTitle: "Perfiles de agente",
+        backToProfiles: "Volver a perfiles de agente",
         sectionDescription:
           "Guarda configuraciones de agente que puedes elegir rápido y que los agentes pueden usar para delegar trabajo",
         unavailable: "Conéctese a este host para administrar perfiles de agente",
         unsupported: "Este host ejecuta un daemon que aún no admite perfiles de agente",
+        notFound: "Este perfil ya no existe",
         emptyState:
           "Aún no hay perfiles. Agregue uno para iniciar agentes con un proveedor y un modelo guardados.",
         addProfileTitle: "Agregar perfil de agente",
@@ -3973,8 +4003,6 @@ export const es: TranslationResources = {
         moveToTop: "Mover al principio",
         profileActions: "Acciones para {{name}}",
         reorderProfile: "Reordenar {{name}}",
-        previousProfile: "Perfil anterior",
-        nextProfile: "Perfil siguiente",
         chooseModelPlaceholder: "Seleccionar un modelo",
         searchModelsPlaceholder: "Buscar modelos",
         chooseModelSubtitle: "Seleccionar un modelo",
@@ -4108,6 +4136,7 @@ export const es: TranslationResources = {
       },
       providerDetails: "Detalles del proveedor{{name}}",
       enableProvider: "Habilitar{{name}}",
+      reorderProvider: "Reordenar {{name}}",
       unavailable: "Conéctese a este host para ver proveedores",
       loading: "Cargando...",
       addErrorTitle: "Unable to add provider",
@@ -4163,6 +4192,7 @@ export const es: TranslationResources = {
         removing: "Removing...",
         rename: "Renombrar",
         renameNamed: "Renombrar {{name}}",
+        editCommand: "Editar comando",
       },
       remove: {
         confirmTitle: "Remove {{name}}?",

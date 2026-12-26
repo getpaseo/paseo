@@ -61,7 +61,6 @@ const TEST_LAUNCHER: NewTabLauncher = {
   showChanges: false,
   showPullRequest: false,
   showBrowser: false,
-  terminalDisabled: true,
   launch: NOOP,
 };
 const SHELL_INTENT: ShellIntent = {

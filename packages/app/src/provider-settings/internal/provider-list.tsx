@@ -2,6 +2,7 @@ import { useCallback, useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import { View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
+import { DraggableList, type DraggableRenderItemInfo } from "@/components/draggable-list";
 import { SettingsAddRow, SettingsCard } from "@/components/settings";
 import { SkeletonPulse, useSkeletonPulse } from "@/components/ui/skeleton";
 import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
@@ -15,6 +16,7 @@ import { useProviderDetail } from "./provider-detail";
 import { ProviderGlyph } from "./provider-glyph";
 import { useProviderMenu } from "./provider-menu";
 import { ProviderNotice } from "./provider-notice";
+import { useProviderOrder } from "./provider-order";
 import { ProviderRow } from "./provider-row";
 import { readRowSummary } from "./row-summary";
 import type { ProviderSheetFrame } from "./sheet-frame";
@@ -53,7 +55,31 @@ export function ProviderList({
     [closeAddProvider, onOpenProvider],
   );
   const { entries, isLoading } = useProvidersSnapshot(serverId);
-  const definitions = useMemo(() => buildProviderDefinitions(entries), [entries]);
+  const listed = useMemo(() => readListedProviders(entries), [entries]);
+  const { rows, canReorder, reorder } = useProviderOrder(serverId, listed);
+  const handleDragEnd = useCallback(
+    (next: ListedRow[]) => reorder(next.map((row) => row.id)),
+    [reorder],
+  );
+  const renderProvider = useCallback(
+    ({ item, isActive }: DraggableRenderItemInfo<ListedRow>) => (
+      <View style={settingsStyles.rowBorder}>
+        <ListedProvider
+          serverId={serverId}
+          entry={item.entry}
+          label={item.label}
+          selected={selectedProviderId === item.id}
+          reorderable={canReorder}
+          dragging={isActive}
+          onOpen={onOpenProvider}
+          onRemoved={onRemoved}
+        />
+      </View>
+    ),
+    [canReorder, onOpenProvider, onRemoved, selectedProviderId, serverId],
+  );
+  // The host is part of the key, so nothing read on one host shows on another.
+  const providerKey = useCallback((row: ListedRow) => `${serverId}:${row.id}`, [serverId]);
 
   let body: React.ReactNode;
   if (!canAdd) {
@@ -63,22 +89,17 @@ export function ProviderList({
   } else {
     body = (
       <SettingsCard testID="provider-list">
-        {definitions.map((definition) => {
-          const entry = entries?.find((candidate) => candidate.provider === definition.id);
-          if (!entry) return null;
-          return (
-            <ListedProvider
-              // The host is part of the key, so nothing read on one host shows on another.
-              key={`${serverId}:${definition.id}`}
-              serverId={serverId}
-              entry={entry}
-              label={definition.label}
-              selected={selectedProviderId === definition.id}
-              onOpen={onOpenProvider}
-              onRemoved={onRemoved}
-            />
-          );
-        })}
+        <DraggableList
+          data={rows}
+          keyExtractor={providerKey}
+          renderItem={renderProvider}
+          onDragEnd={handleDragEnd}
+          extraData={renderProvider}
+          scrollEnabled={false}
+          scaleActiveRow={false}
+          useDragHandle
+          containerStyle={styles.rows}
+        />
         <SettingsAddRow
           label={t("settings.providers.addProvider")}
           onPress={addProvider.open}
@@ -107,12 +128,28 @@ export function ProviderList({
   );
 }
 
+interface ListedRow {
+  id: string;
+  label: string;
+  entry: ProviderEntry;
+}
+
+/** The providers the list shows, in the host's order. */
+function readListedProviders(entries: ProviderEntry[] | undefined): ListedRow[] {
+  return buildProviderDefinitions(entries).flatMap(({ id, label }) => {
+    const entry = entries?.find((candidate) => candidate.provider === id);
+    return entry ? [{ id, label, entry }] : [];
+  });
+}
+
 /** A row reads its provider itself, as its page does; both share the same requests. */
 function ListedProvider({
   serverId,
   entry,
   label,
   selected,
+  reorderable,
+  dragging,
   onOpen,
   onRemoved,
 }: {
@@ -120,9 +157,12 @@ function ListedProvider({
   entry: ProviderEntry;
   label: string;
   selected: boolean;
+  reorderable: boolean;
+  dragging: boolean;
   onOpen: (provider: string) => void;
   onRemoved: ProviderListProps["onRemoved"];
 }) {
+  const reorder = useMemo(() => (reorderable ? { dragging } : undefined), [dragging, reorderable]);
   const handleRemoved = useCallback(
     () => onRemoved?.(serverId, entry.provider),
     [entry.provider, onRemoved, serverId],
@@ -163,9 +203,10 @@ function ListedProvider({
         summary={readRowSummary(entry, detail.installation)}
         checking={detail.checking}
         menu={rowMenu}
-        enabled={entry.enabled}
+        enabled={detail.enabled}
         busy={detail.toggling || detail.removing}
         selected={selected}
+        reorder={reorder}
         onOpen={handleOpen}
         onToggle={detail.setEnabled}
       />
@@ -198,6 +239,11 @@ function ProviderRowsSkeleton() {
 }
 
 const styles = StyleSheet.create((theme) => ({
+  // Every row carries its own top border, so none changes height when a drop makes it first or
+  // takes it off the top. The first row's border goes under the card's.
+  rows: {
+    marginTop: -1,
+  },
   skeletonRow: createCardRowGeometry(theme),
   skeletonContent: {
     flex: 1,

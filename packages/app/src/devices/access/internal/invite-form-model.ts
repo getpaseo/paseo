@@ -14,7 +14,7 @@ import {
 } from "./invite-progress";
 import { describeInviteExpiry, type InviteExpiry } from "./model";
 import { findOpenRoutes, type SignInRules } from "@getpaseo/protocol/sign-in-status";
-import { messageOf } from "@/utils/message-of";
+import { toErrorMessage } from "@/utils/error-messages";
 
 /**
  * The `+ Pair or invite` form: who the invite is for, how they reach this host, the link that
@@ -35,6 +35,11 @@ export const MAX_NAME_LENGTH = 128;
 const CONNECTION_ORDER: readonly InviteConnection[] = ["relay", "direct", "tailscale"];
 
 export interface InviteEndpoints {
+  /**
+   * False while the host is away, or has come back and not yet answered again. The form still
+   * shows its earlier answers and makes no invite from them.
+   */
+  current: boolean;
   /** What a device without an invite needs. Null when the host would not say; no warning is shown then. */
   signInRules: SignInRules | null;
   /** The relay pairing URL, when relay is on. */
@@ -345,7 +350,12 @@ export function openInviteForm(seed: InviteFormSeed, deps: InviteFormDeps): Invi
         connection,
         recipientRole(targetAccount, asksWho, role) === "collaborator",
       ),
-      canSubmit: phase.step === "form" && !loading && connection !== null && !relayIsOff,
+      canSubmit:
+        phase.step === "form" &&
+        !loading &&
+        current.endpoints?.current === true &&
+        connection !== null &&
+        !relayIsOff,
     };
   }
 
@@ -457,7 +467,7 @@ export function openInviteForm(seed: InviteFormSeed, deps: InviteFormDeps): Invi
     } catch (error) {
       publish({
         phase: { step: "form" },
-        submitError: { kind: "failed", message: messageOf(error) },
+        submitError: { kind: "failed", message: toErrorMessage(error) },
       });
     }
   }

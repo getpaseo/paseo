@@ -2,11 +2,8 @@ import type { QueryClient } from "@tanstack/react-query";
 import { isAgentTurnRunning } from "@getpaseo/protocol/agent-state-bucket";
 import { listChangedAgents } from "@/stores/session-agent-index";
 import { useSessionStore, type Agent } from "@/stores/session-store";
-import {
-  isScheduleListForHost,
-  schedulesQueryBaseKey,
-  type FetchAggregatedSchedulesState,
-} from "./aggregated-schedules";
+import type { ScheduleSummary } from "@getpaseo/protocol/schedule/types";
+import { hostSchedulesQueryKey } from "./aggregated-schedules";
 
 /**
  * Keeps a host's schedule list current for its agents' heartbeats. The host does not push schedule
@@ -42,9 +39,7 @@ export function mountHeartbeatSync({
       );
     });
     if (!changed) return;
-    void queryClient.invalidateQueries({
-      predicate: (query) => isScheduleListForHost(query.queryKey, serverId),
-    });
+    void queryClient.invalidateQueries({ queryKey: hostSchedulesQueryKey(serverId) });
   });
 }
 
@@ -55,17 +50,10 @@ function waitingWork(agent: Agent | undefined): number {
 }
 
 function cachedHeartbeatAgents(queryClient: QueryClient, serverId: string): Set<string> {
-  const lists = queryClient.getQueriesData<FetchAggregatedSchedulesState>({
-    queryKey: schedulesQueryBaseKey,
-  });
+  const schedules = queryClient.getQueryData<ScheduleSummary[]>(hostSchedulesQueryKey(serverId));
   const agentIds = new Set<string>();
-  for (const [, list] of lists) {
-    if (list?.status !== "loaded") continue;
-    for (const schedule of list.data) {
-      if (schedule.serverId === serverId && schedule.target.type === "agent") {
-        agentIds.add(schedule.target.agentId);
-      }
-    }
+  for (const schedule of schedules ?? []) {
+    if (schedule.target.type === "agent") agentIds.add(schedule.target.agentId);
   }
   return agentIds;
 }

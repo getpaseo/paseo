@@ -34,7 +34,6 @@ const LAUNCHER: NewTabLauncher = {
   showChanges: false,
   showPullRequest: false,
   showBrowser: false,
-  terminalDisabled: false,
   launch: MODEL.commands.create.launch,
 };
 const queryClient = new QueryClient();

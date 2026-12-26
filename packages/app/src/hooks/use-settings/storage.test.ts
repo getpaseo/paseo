@@ -1417,4 +1417,30 @@ describe("notification preferences storage", () => {
       },
     });
   });
+
+  it("defaults muteAudioWhileDictating to true when absent or malformed and preserves explicit false", async () => {
+    const missingDeps = makeDeps({
+      storage: createInMemoryKeyValueStorage({
+        [APP_SETTINGS_KEY]: JSON.stringify({ vimKeybindings: true }),
+      }),
+    });
+    const missingSettings = await loadAppSettingsFromStorage(missingDeps);
+    expect(missingSettings.muteAudioWhileDictating).toBe(true);
+    expect(missingSettings.vimKeybindings).toBe(true);
+
+    const malformedDeps = makeDeps({
+      storage: createInMemoryKeyValueStorage({
+        [APP_SETTINGS_KEY]: JSON.stringify({ muteAudioWhileDictating: "yes" }),
+      }),
+    });
+    expect((await loadAppSettingsFromStorage(malformedDeps)).muteAudioWhileDictating).toBe(true);
+
+    const queryClient = new QueryClient();
+    await saveAppSettings({
+      queryClient,
+      deps: missingDeps,
+      updates: { muteAudioWhileDictating: false },
+    });
+    expect((await loadAppSettingsFromStorage(missingDeps)).muteAudioWhileDictating).toBe(false);
+  });
 });

@@ -70,14 +70,9 @@ export const PhoneSidebarChrome = memo(function PhoneSidebarChrome({
   const listTop = useMemo(
     () =>
       enabled ? (
-        <PhoneListTopView
-          plugins={plugins}
-          showCloseButton={showCloseButton}
-          rightInset={safeArea.right}
-          actions={actions}
-        />
+        <PhoneListTopView plugins={plugins} showCloseButton={showCloseButton} actions={actions} />
       ) : undefined,
-    [actions, enabled, plugins, safeArea.right, showCloseButton],
+    [actions, enabled, plugins, showCloseButton],
   );
   return (
     <UsageSidebarRoot>
@@ -157,12 +152,10 @@ function PhoneHostsButton({
 export const PhoneListTopView = memo(function PhoneListTopView({
   plugins,
   showCloseButton = false,
-  rightInset,
   actions,
 }: {
   plugins: readonly PluginSidebarNavItem[];
   showCloseButton?: boolean;
-  rightInset: number;
   actions: PhoneMoreActions;
 }) {
   const { t } = useTranslation();
@@ -173,7 +166,7 @@ export const PhoneListTopView = memo(function PhoneListTopView({
   return (
     <View>
       <View style={styles.leadingLine}>
-        <View style={styles.closeLine(rightInset)}>
+        <View style={styles.closeLine}>
           <View style={styles.logoSlot} aria-hidden testID="sidebar-phone-logo">
             <PaseoLockup height={LOCKUP_HEIGHT} />
           </View>
@@ -221,15 +214,15 @@ const styles = StyleSheet.create((theme) => ({
     paddingTop: theme.spacing[2],
     marginBottom: leadingLineGap(TOP_LINE_HEIGHT, iconSizeFor("md")),
   },
-  closeLine: (rightInset: number) => ({
+  closeLine: {
     height: TOP_LINE_HEIGHT,
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
     gap: theme.spacing[2],
     paddingLeft: theme.spacing[4],
-    paddingRight: FLOATING_RAIL + rightInset,
-  }),
+    paddingRight: FLOATING_RAIL,
+  },
   logoSlot: {
     // Optical: pulls the 22pt lockup left so the butterfly's visible ink sits on the 16pt rail.
     marginLeft: -LOCKUP_INK_LEFT_OFFSET,

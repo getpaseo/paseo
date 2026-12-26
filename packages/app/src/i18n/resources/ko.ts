@@ -831,6 +831,8 @@ export const ko: TranslationResources = {
       fileUploaded: "파일을 업로드했습니다",
       pasteFileFailed: "파일을 붙여넣지 못했습니다: {{reason}}",
       uploadingFile: "파일 업로드 중…",
+      startFailedTitle: "터미널을 시작하지 못했습니다",
+      directoryUnavailable: "워크스페이스 디렉터리를 찾을 수 없습니다.",
     },
     sheet: {
       openAsTab: "탭으로 열기",
@@ -964,7 +966,6 @@ export const ko: TranslationResources = {
       toasts: {
         workspacePathUnavailable: "워크스페이스 경로를 아직 사용할 수 없습니다",
         branchNameUnavailable: "브랜치 이름을 사용할 수 없습니다",
-        terminalQueued: "워크스페이스 준비 중, 준비되면 터미널을 엽니다...",
         workspacePathCopiedLabel: "워크스페이스 경로",
         branchNameCopiedLabel: "브랜치 이름",
       },
@@ -1986,6 +1987,7 @@ export const ko: TranslationResources = {
     chooseModelForCommands: "명령을 보려면 모델을 선택하세요",
   },
   loadOlderHistory: {
+    action: "이전 내용 불러오기",
     failed: "이전 기록을 불러올 수 없습니다",
   },
   imageAttachmentPicker: {
@@ -2244,6 +2246,7 @@ export const ko: TranslationResources = {
       passwordOrInviteRequired: "호스트 비밀번호 또는 초대 필요",
       passwordOrInviteRequiredHint: "둘 중 하나가 있으면 누구나 연결할 수 있습니다",
       afterChange: "변경 후",
+      toConnectAgain: "다시 연결하려면",
     },
     access: {
       title: "액세스",
@@ -2269,7 +2272,10 @@ export const ko: TranslationResources = {
       deviceCount_other: "기기 {{count}}대",
       online: "온라인",
       revoke: "취소",
-      revokeAccess: "액세스 취소",
+      signOut: "로그아웃",
+      signOutTitle: "{{name}} 로그아웃",
+      remove: "제거",
+      removeTitle: "{{name}} 제거",
       addDevice: "기기 추가",
       inviteExpiresMinutes: "초대가 {{count}}분 후 만료됩니다",
       inviteExpiresHours: "초대가 {{count}}시간 후 만료됩니다",
@@ -2278,14 +2284,14 @@ export const ko: TranslationResources = {
       loading: "액세스 불러오는 중...",
       loadError: "액세스를 불러올 수 없습니다",
       otherConnectionsTitle: "기타 연결",
-      revokeDeviceTitle: "{{name}}을(를) 취소할까요?",
       revokeDeviceMessage: "이 기기는 연결이 끊어지고 액세스를 잃습니다.",
-      revokeAccountTitle: "{{name}}의 액세스를 취소할까요?",
       revokeAccountMessage: "이 계정의 모든 기기가 연결이 끊어지고 액세스를 잃습니다.",
       revokeInviteTitle: "{{name}}의 초대를 취소할까요?",
       revokeInviteMessage: "초대 링크가 더 이상 작동하지 않습니다.",
       revokePasswordNote: "호스트 비밀번호를 아는 사람은 계속 연결할 수 있습니다.",
       changeError: "액세스 제어를 변경할 수 없습니다",
+      changeBusy: "다른 변경 사항을 저장하는 중입니다. 다시 시도하세요.",
+      changeConnectionLost: "연결이 끊겼습니다. Paseo에서 변경이 적용되었는지 확인하지 못했습니다.",
       revokeError: "취소할 수 없습니다",
     },
     accessControl: {
@@ -2875,6 +2881,7 @@ export const ko: TranslationResources = {
   },
   turnSummary: {
     details: "턴 세부 정보 보기",
+    partial: "일부",
     sentBy: "{{name}}이(가) 보냄",
     showMore: "더 보기",
     showLess: "접기",
@@ -3248,6 +3255,7 @@ export const ko: TranslationResources = {
       providers: {
         local: "로컬",
         openai: "OpenAI",
+        openaiCompatible: "OpenAI 호환",
       },
       voice: "목소리",
       save: "저장",
@@ -3267,6 +3275,7 @@ export const ko: TranslationResources = {
         title: "받아쓰기",
         enabled: "받아쓰기",
         enabledHint: "입력하는 대신 메시지 상자에 말하세요",
+        muteAudio: "받아쓰기 중 오디오 음소거",
       },
       voiceMode: {
         title: "음성 모드",
@@ -3277,11 +3286,30 @@ export const ko: TranslationResources = {
       openai: {
         apiKey: "API 키",
         apiKeyHint: "호스트에 저장되며 다시 표시되지 않습니다.",
+        apiKeyOptionalHint: "선택 사항. 호스트에 저장되며 다시 표시되지 않습니다.",
         keyPlaceholder: "sk-...",
+        optionalKeyPlaceholder: "선택 사항",
         savedKeyPlaceholder: "저장됨",
+        clearKey: "지우기",
+        keepKey: "유지",
+        keyWillBeCleared: "저장하면 저장된 키가 삭제됩니다.",
+        keyClearedForNewHost: "새 서버로 변경되어 저장된 키가 삭제됩니다.",
+        modelSearchPlaceholder: "모델 ID 검색 또는 입력...",
+        voiceSearchPlaceholder: "음성 ID 검색 또는 입력...",
+        customValuePrefix: "사용",
         missingKey: "API 키 없음",
         baseUrl: "기본 URL",
         baseUrlHint: "OpenAI 호환 서버용입니다. OpenAI를 사용하려면 비워 두세요.",
+        ttsBaseUrlHint: "OpenAI 호환 텍스트 음성 변환 서버의 URL입니다.",
+        ttsBaseUrlRequiredHint: "필수",
+        ttsBaseUrlRequiredError: "OpenAI 호환 서버 URL을 입력하세요.",
+        ttsBaseUrlDiscontinuedError:
+          "OpenAI 호스팅 텍스트 음성 변환 엔드포인트는 종료되었습니다. 다른 서버 URL을 입력하세요.",
+        ttsBaseUrlInvalidError: "유효한 HTTP 또는 HTTPS 서버 URL을 입력하세요.",
+        ttsDiscontinued:
+          "OpenAI가 2027년 1월 6일부로 텍스트 음성 변환(TTS)을 종료했습니다. 로컬로 전환하거나 OpenAI 호환 서버 URL을 입력하세요.",
+        ttsDiscontinuedShort: "2027년 1월 6일 종료",
+        ttsServerUrlRequiredSummary: "서버 URL 필요",
       },
       models: {
         loading: "모델을 불러오는 중...",
@@ -3931,10 +3959,12 @@ export const ko: TranslationResources = {
       },
       agentProfiles: {
         sectionTitle: "에이전트 프로필",
+        backToProfiles: "에이전트 프로필로 돌아가기",
         sectionDescription:
           "빠르게 선택할 수 있고 에이전트가 작업을 위임할 때도 사용할 수 있는 에이전트 설정을 저장합니다",
         unavailable: "에이전트 프로필을 관리하려면 이 호스트에 연결하세요",
         unsupported: "이 호스트에서 실행 중인 데몬은 아직 에이전트 프로필을 지원하지 않습니다",
+        notFound: "이 프로필은 더 이상 존재하지 않습니다",
         emptyState:
           "아직 프로필이 없습니다. 저장된 프로바이더와 모델로 에이전트를 시작하려면 하나 추가하세요.",
         addProfileTitle: "에이전트 프로필 추가",
@@ -3979,8 +4009,6 @@ export const ko: TranslationResources = {
         moveToTop: "맨 위로 이동",
         profileActions: "{{name}} 작업",
         reorderProfile: "{{name}} 순서 변경",
-        previousProfile: "이전 프로필",
-        nextProfile: "다음 프로필",
         chooseModelPlaceholder: "모델 선택",
         searchModelsPlaceholder: "모델 검색",
         chooseModelSubtitle: "모델 선택",
@@ -4112,6 +4140,7 @@ export const ko: TranslationResources = {
       },
       providerDetails: "{{name}} 프로바이더 세부 정보",
       enableProvider: "{{name}} 활성화",
+      reorderProvider: "{{name}} 순서 변경",
       unavailable: "프로바이더를 보려면 이 호스트에 연결하세요",
       loading: "불러오는 중...",
       addErrorTitle: "프로바이더를 추가할 수 없습니다",
@@ -4166,6 +4195,7 @@ export const ko: TranslationResources = {
         removing: "제거 중...",
         rename: "이름 바꾸기",
         renameNamed: "{{name}} 이름 바꾸기",
+        editCommand: "명령 편집",
       },
       remove: {
         confirmTitle: "{{name}}를 제거하시겠습니까?",

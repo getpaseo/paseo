@@ -34,7 +34,10 @@ import { SettingsSection } from "@/components/settings/headings/settings-section
 import type { PageTitleParent } from "@/components/page-layout";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { SettingsCard, SettingsDetailHeader, SettingsRow } from "@/components/settings";
-import { useSettingsLeave, useSettingsUnsavedChanges } from "@/components/settings/unsaved-changes";
+import {
+  useLeaveAfterOwnAction,
+  useSettingsUnsavedChanges,
+} from "@/components/settings/unsaved-changes";
 import { settingsStyles } from "@/styles/settings";
 import { useProjects } from "@/hooks/use-projects";
 import type { ProjectEditFormSnapshot } from "@/projects/edit-form";
@@ -161,11 +164,10 @@ export default function ProjectSettingsScreen({
     [shownTarget],
   );
   const activeDisplayName = shownTarget?.selectedHost.projectName ?? "";
-  const { leaveWithoutAsking } = useSettingsLeave();
-  // There is nothing left to save the edits to.
+  const leaveAfterOwnAction = useLeaveAfterOwnAction();
   const handleRemoved = useCallback(
-    () => leaveWithoutAsking(onBackToProjects),
-    [leaveWithoutAsking, onBackToProjects],
+    () => leaveAfterOwnAction(onBackToProjects),
+    [leaveAfterOwnAction, onBackToProjects],
   );
   const { isRemoving, removeProject } = useRemoveProject({
     displayName: activeDisplayName,

@@ -294,7 +294,7 @@ describe("Codex prompt hook rejection", () => {
         appServer.completeTurn();
         await failure;
 
-        expect(await manager.getTimeline(agent.id)).toEqual([
+        expect(await readAllAgentTimelineItems(manager, agent.id)).toEqual([
           {
             type: "user_message",
             text: "Disallowed prompt",
@@ -579,6 +579,7 @@ import { TestAgentStorage as AgentStorage } from "../../test-utils/agent-storage
 import { buildProviderRegistry } from "../provider-registry.js";
 import { isolatePaseoHome } from "../../../test-utils/isolated-paseo-home.js";
 import { mergeToolCallItems } from "../timeline-projection.js";
+import { readAllAgentTimelineItems, readAllTimelineRows } from "../timeline/testing.js";
 
 isolatePaseoHome();
 
@@ -2015,7 +2016,7 @@ function createReopenableCodexAgent(threads: Record<string, unknown[]>, registry
     // Cold-loads the agent, closes its runtime, and reopens it while Paseo keeps its timeline.
     async loadCloseAndReopen(): Promise<AgentTimelineItem[]> {
       await open();
-      const projected = await manager.getTimeline(agentId);
+      const projected = await readAllAgentTimelineItems(manager, agentId);
       await manager.closeAgent(agentId);
       await open();
       return projected;
@@ -4522,7 +4523,7 @@ describe("Codex app-server provider", () => {
         "thread/read",
       ]);
       expect(historyMethods(1)).toEqual(["thread/loaded/list", "thread/resume"]);
-      expect(await codex.manager.getTimeline(codex.agentId)).toEqual(projected);
+      expect(await readAllAgentTimelineItems(codex.manager, codex.agentId)).toEqual(projected);
     } finally {
       await codex.close();
     }
@@ -4576,7 +4577,7 @@ describe("Codex app-server provider", () => {
       expect(codex.latestAppServer().recordedRollbacks).toEqual([
         { threadId: "forked-thread", numTurns: 1 },
       ]);
-      expect(await codex.manager.getTimeline(codex.agentId)).toEqual([
+      expect(await readAllAgentTimelineItems(codex.manager, codex.agentId)).toEqual([
         expect.objectContaining({ type: "user_message", messageId: "user-1", text: "First" }),
         expect.objectContaining({ type: "assistant_message", text: "First answer." }),
       ]);
@@ -4629,7 +4630,7 @@ describe("Codex app-server provider", () => {
       appServer.completeTurn({ threadId: "saved-thread" });
       await run;
 
-      const toolCalls = (await codex.manager.getTimeline(codex.agentId)).filter(
+      const toolCalls = (await readAllAgentTimelineItems(codex.manager, codex.agentId)).filter(
         (item) => item.type === "tool_call",
       );
       expect(new Set(toolCalls.map((item) => item.callId))).toEqual(new Set(["spawn-child"]));
@@ -4983,7 +4984,7 @@ describe("Codex app-server provider", () => {
     const intent = await timeline.beginRewind(scope, "second");
     await timeline.recordRewindCut(scope, intent.id, cut);
     await timeline.completeRewind(scope, intent.id);
-    expect((await timeline.readRows(scope)).map((row) => row.item)).toEqual([
+    expect((await readAllTimelineRows(timeline, scope)).map((row) => row.item)).toEqual([
       { type: "user_message", text: "zero", messageId: "zero" },
       { type: "user_message", text: "queued", messageId: "queued" },
       { type: "assistant_message", text: "reply zero" },

@@ -14,6 +14,7 @@ import { useHostFeature } from "@/runtime/host-features";
 import { useHostRuntimeClient } from "@/runtime/host-runtime";
 import {
   installationQuery,
+  readBeforeAsking,
   readInstallation,
   readUpdates,
   updateCheckQuery,
@@ -24,6 +25,8 @@ import type { ProviderEntry } from "./provider-config";
 export interface ProviderInstallationRead {
   state: ProviderInstallationState;
   updates: ProviderUpdatesState;
+  /** For the page to show while the host's snapshot still says it would refuse to be asked. */
+  beforeAsking: { state: ProviderInstallationState; updates: ProviderUpdatesState };
   /** Absent when the host cannot report provider installations. */
   action: ProviderUpdateAction | undefined;
   /**
@@ -64,6 +67,7 @@ export function useProviderInstallation(input: {
   const updateCheck = updateCheckQuery(subject, state);
   const updatesQueryResult = useFetchQuery(updateCheck);
   const updates = readUpdates(queryClient, subject, state, updatesQueryResult);
+  const beforeAsking = readBeforeAsking(queryClient, subject);
 
   // An update already running is followed even while the provider waits for a secret.
   const observes = supported && entry !== null && Boolean(client);
@@ -156,5 +160,5 @@ export function useProviderInstallation(input: {
     await Promise.allSettled(asked);
   };
 
-  return { state, updates, action, refresh };
+  return { state, updates, beforeAsking, action, refresh };
 }

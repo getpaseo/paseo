@@ -1,4 +1,5 @@
 import { rm } from "node:fs/promises";
+import { createIsolatedTestDaemonEnv } from "../../../server/src/test-utils/isolated-daemon-env.mjs";
 
 /** What every test daemon runs with: no relay, and speech off unless the shell turns it on. */
 export const TEST_DAEMON_ENV_DEFAULTS: Record<string, string> = {
@@ -16,10 +17,8 @@ export function envWithoutPaseo(base: NodeJS.ProcessEnv = process.env): NodeJS.P
 /** Environment for a daemon process that owns `paseoHome`. */
 export function isolatedDaemonEnv(input: { paseoHome: string; listen: string }): NodeJS.ProcessEnv {
   return {
-    ...envWithoutPaseo(),
+    ...createIsolatedTestDaemonEnv(envWithoutPaseo(), input.paseoHome),
     ...TEST_DAEMON_ENV_DEFAULTS,
-    HOME: input.paseoHome,
-    USERPROFILE: input.paseoHome,
     PASEO_HOME: input.paseoHome,
     PASEO_LISTEN: input.listen,
     CI: "true",

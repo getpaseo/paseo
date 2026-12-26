@@ -1,4 +1,8 @@
-import { useOverlayRegistration, type KeyboardInputEvent } from "@/keyboard";
+import {
+  isRestoringOverlayFocus,
+  useOverlayRegistration,
+  type KeyboardInputEvent,
+} from "@/keyboard";
 import {
   createContext,
   useCallback,
@@ -240,6 +244,9 @@ function PointerHoverCard({
     const trigger = triggerRef.current as unknown as HTMLElement | null;
     if (!trigger) return;
     const focusEntered = (event: FocusEvent) => {
+      // Closing an unmounted overlay restores focus on a microtask, after passive effects have
+      // re-attached this listener. Restored focus is not the user moving onto the trigger.
+      if (isRestoringOverlayFocus()) return;
       const target = event.target as Element;
       keyboardFocusedRef.current = target.matches(":focus-visible");
       if (trigger.contains(target)) {

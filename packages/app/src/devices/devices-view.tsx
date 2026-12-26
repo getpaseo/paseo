@@ -7,5 +7,6 @@ import { useDevicesData } from "./connected-devices-view";
  */
 export function ConnectedDevicesView({ serverId }: { serverId: string }) {
   const data = useDevicesData(serverId);
-  return <AccountsDevicesView data={data} />;
+  // An open sheet and what it last heard belong to one host.
+  return <AccountsDevicesView key={serverId} data={data} />;
 }

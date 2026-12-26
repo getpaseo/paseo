@@ -1,3 +1,4 @@
+import { DaemonConnectionError } from "@getpaseo/client/internal/daemon-client";
 import { describe, expect, it } from "vitest";
 import { createChangeLock, runConfirmed, runFromSheet } from "./change-lock";
 
@@ -32,6 +33,15 @@ describe("runFromSheet", () => {
       throw new Error("Only owners can do that.");
     });
     expect(failed).toEqual({ status: "failed", message: "Only owners can do that." });
+    expect(await runFromSheet(exclusive, async () => {})).toEqual({ status: "done" });
+  });
+
+  it("tells a lost connection from a refusal and accepts a retry", async () => {
+    const exclusive = createChangeLock();
+    const lost = await runFromSheet(exclusive, async () => {
+      throw new DaemonConnectionError("Transport closed (code 0)");
+    });
+    expect(lost).toEqual({ status: "connection_lost" });
     expect(await runFromSheet(exclusive, async () => {})).toEqual({ status: "done" });
   });
 });

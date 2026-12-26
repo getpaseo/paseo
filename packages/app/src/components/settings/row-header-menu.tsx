@@ -20,15 +20,12 @@ export interface SettingsRowHeaderMenu {
 }
 
 /**
- * A row's menu button and the row handlers that reveal it. The button shows while the row is
- * pointed at or holds keyboard focus and while the menu is open, and always on a touch screen or
- * where a pointer cannot hover. Hidden, it keeps its place, so nothing in the row moves.
+ * Shared reveal rule for hover- and keyboard-revealed row controls (kebab, drag grip): shown
+ * while the row is pointed at, holds keyboard focus, has its menu open, or on touch devices.
  */
-export function useRowHeaderMenu(
-  menu: SettingsRowHeaderMenu | undefined,
-  pointerOver: boolean,
-): {
-  button: ReactNode;
+export function useRowAffordanceVisibility(pointerOver: boolean): {
+  shown: boolean;
+  menuProps: { open: boolean; onOpenChange: (open: boolean) => void };
   onFocus: NonNullable<ViewProps["onFocus"]>;
   onBlur: NonNullable<ViewProps["onBlur"]>;
 } {
@@ -42,6 +39,25 @@ export function useRowHeaderMenu(
     [],
   );
   const onBlur = useCallback(() => setKeyboardFocused(false), []);
+  return { shown, menuProps, onFocus, onBlur };
+}
+
+/**
+ * A row's menu button and the row handlers that reveal it. The button shows while the row is
+ * pointed at or holds keyboard focus and while the menu is open, and always on a touch screen or
+ * where a pointer cannot hover. Hidden, it keeps its place, so nothing in the row moves.
+ */
+export function useRowHeaderMenu(
+  menu: SettingsRowHeaderMenu | undefined,
+  pointerOver: boolean,
+): {
+  button: ReactNode;
+  /** The row's controls are showing. */
+  shown: boolean;
+  onFocus: NonNullable<ViewProps["onFocus"]>;
+  onBlur: NonNullable<ViewProps["onBlur"]>;
+} {
+  const { shown, menuProps, onFocus, onBlur } = useRowAffordanceVisibility(pointerOver);
   const button = menu ? (
     <View style={styles.slot}>
       <View style={shown ? styles.shown : styles.hidden} pointerEvents={shown ? "auto" : "none"}>
@@ -57,7 +73,7 @@ export function useRowHeaderMenu(
       </View>
     </View>
   ) : null;
-  return { button, onFocus, onBlur };
+  return { button, shown, onFocus, onBlur };
 }
 
 const styles = StyleSheet.create((theme) => ({

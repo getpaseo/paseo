@@ -10,13 +10,13 @@ import type { AccessMode } from "@getpaseo/protocol/access";
 import { accessStatusQueryKey } from "@/data/access-status";
 import { useAccountDirectory, type Directory } from "@/accounts";
 import { useAccessStatus } from "@/devices/access/use-access-status";
-import { messageOf } from "@/utils/message-of";
 import {
   useHostRuntimeClient,
   useHostRuntimeSnapshot,
   useHostRuntimeStore,
 } from "@/runtime/host-runtime";
 import type { DeviceKeyState } from "./model";
+import { toErrorMessage } from "@/utils/error-messages";
 
 type AccessStatusResult = AccessStatusGetResponse["payload"];
 type AccessPolicySetResult = AccessPolicySetResponse["payload"];
@@ -62,7 +62,8 @@ export interface AccessSources {
 export function resolveAccessState(sources: AccessSources): DaemonAccessState {
   const { epoch, statusData, statusError } = sources;
   const directory = sources.directory?.epoch === epoch ? sources.directory : null;
-  const error = statusData === undefined && statusError ? messageOf(statusError) : directory?.error;
+  const error =
+    statusData === undefined && statusError ? toErrorMessage(statusError) : directory?.error;
   if (error) return { status: "error", message: error };
   if (!statusData || !directory?.snapshot) return { status: "loading" };
   return {
@@ -123,13 +124,12 @@ export function useDaemonAccess(serverId: string, enabled: boolean): DaemonAcces
   const setPolicy = useCallback<DaemonAccess["setPolicy"]>(
     async (input) => {
       const result = await requireClient().setAccessPolicy(input);
-      queryClient.setQueryData<AccessStatusResult>(
-        accessStatusQueryKey(serverId, epoch),
-        (previous) => (previous ? { ...previous, policy: result.policy } : previous),
+      queryClient.setQueryData<AccessStatusResult>(accessStatusQueryKey(serverId), (previous) =>
+        previous ? { ...previous, policy: result.policy } : previous,
       );
       return result;
     },
-    [epoch, queryClient, requireClient, serverId],
+    [queryClient, requireClient, serverId],
   );
   const revokeCredential = useCallback<DaemonAccess["revokeCredential"]>(
     async (credentialId) => {

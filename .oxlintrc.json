@@ -1042,8 +1042,14 @@
               },
               {
                 "name": "@tanstack/react-query",
-                "importNames": ["useQuery", "useInfiniteQuery", "useQueries"],
-                "message": "App reads must go through useReplicaQuery/useFetchQuery from @/data/query. Grandfathered files may only leave the override burn-down list."
+                "importNames": [
+                  "useQuery",
+                  "useInfiniteQuery",
+                  "useQueries",
+                  "useSuspenseQuery",
+                  "QueryObserver"
+                ],
+                "message": "App reads must go through the hooks in @/data/query, or @/data/host-query for a host. Grandfathered files may only leave the override burn-down list."
               },
               {
                 "name": "react-native-unistyles",
@@ -1106,7 +1112,6 @@
         "packages/app/src/hooks/use-archive-agent.ts",
         "packages/app/src/hooks/use-agent-autocomplete.ts",
         "packages/app/src/hooks/use-agent-commands-query.ts",
-        "packages/app/src/hooks/use-agent-history.ts",
         "packages/app/src/hooks/use-branch-switcher.ts",
         "packages/app/src/hooks/use-changes-preferences/index.ts",
         "packages/app/src/hooks/use-draft-agent-features.ts",
@@ -1233,8 +1238,14 @@
               },
               {
                 "name": "@tanstack/react-query",
-                "importNames": ["useQuery", "useInfiniteQuery", "useQueries"],
-                "message": "App reads must go through useReplicaQuery/useFetchQuery from @/data/query. Grandfathered files may only leave the override burn-down list."
+                "importNames": [
+                  "useQuery",
+                  "useInfiniteQuery",
+                  "useQueries",
+                  "useSuspenseQuery",
+                  "QueryObserver"
+                ],
+                "message": "App reads must go through the hooks in @/data/query, or @/data/host-query for a host. Grandfathered files may only leave the override burn-down list."
               }
             ]
           }
@@ -1310,10 +1321,40 @@
     {
       "files": ["packages/app/src/**/*.{ts,tsx}"],
       "rules": {
+        "paseo/no-connection-in-query-key": "error",
         "paseo/no-raw-pressable": "error",
         "paseo/no-raw-settings-row": "error",
         "paseo/no-raw-text-input": "error",
+        "paseo/no-raw-window-geometry": [
+          "error",
+          {
+            "allow": [
+              // Merges topBand.trailingObstruction with desktop window-control obstructions.
+              "utils/desktop-window.tsx"
+            ]
+          }
+        ],
+        "paseo/no-side-safe-area-insets": [
+          "error",
+          {
+            "allow": [
+              // Pre-shell screens mounted outside WindowLayoutSurface.
+              "components/root-error-boundary.tsx",
+              "components/welcome-screen/index.tsx",
+              // Fullscreen <Modal> surfaces rendered over the full window via WindowSafeArea.
+              "components/attachment-lightbox.tsx",
+              "components/markdown/fence/mermaid/fullscreen-viewer.web.tsx"
+            ]
+          }
+        ],
         "paseo/rich-text-boundary": "error"
+      }
+    },
+    {
+      "files": ["packages/app/src/**/*.{test,spec}.{ts,tsx}"],
+      "rules": {
+        "paseo/no-raw-window-geometry": "off",
+        "paseo/no-side-safe-area-insets": "off"
       }
     },
     // Styled input chrome and focus rings are owned by FormTextInput / SearchField in

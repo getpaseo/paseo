@@ -16,7 +16,6 @@ import {
 } from "@/runtime/host-runtime";
 import { useSessionStore } from "@/stores/session-store";
 import { orderHostsLocalFirst } from "@/types/host-connection";
-import { pluginErrorText } from "./error-text";
 import {
   pluginCopy,
   type PluginClientState,
@@ -24,6 +23,7 @@ import {
   type PluginHostState,
 } from "./plugin-hosts";
 import { pluginUpdatesQueryInput } from "./queries";
+import { toErrorMessage } from "@/utils/error-messages";
 
 function readClientState(serverId: string, pluginId: string): PluginClientState {
   return {
@@ -129,7 +129,7 @@ export function usePluginHosts(): PluginHost[] {
       serverId,
       label,
       state,
-      error: state === "failed" ? pluginErrorText(list.error) : undefined,
+      error: state === "failed" ? toErrorMessage(list.error) : undefined,
       pluginsEnabled: configs[index] ? configs[index].pluginsEnabled === true : undefined,
       canManage: canManage[index]!,
       installs: {

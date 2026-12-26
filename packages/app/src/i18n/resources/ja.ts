@@ -836,6 +836,8 @@ export const ja: TranslationResources = {
       fileUploaded: "ファイルをアップロードしました",
       pasteFileFailed: "ファイルを貼り付けられませんでした: {{reason}}",
       uploadingFile: "ファイルをアップロード中…",
+      startFailedTitle: "ターミナルを起動できませんでした",
+      directoryUnavailable: "ワークスペースのディレクトリが見つかりません。",
     },
     sheet: {
       openAsTab: "タブで開く",
@@ -968,7 +970,6 @@ export const ja: TranslationResources = {
       toasts: {
         workspacePathUnavailable: "ワークスペースパスはまだ利用できません",
         branchNameUnavailable: "ブランチ名が利用できません",
-        terminalQueued: "ワークスペースを準備中、準備ができたらターミナルを開きます...",
         workspacePathCopiedLabel: "ワークスペースパス",
         branchNameCopiedLabel: "ブランチ名",
       },
@@ -1981,6 +1982,7 @@ export const ja: TranslationResources = {
     chooseModelForCommands: "コマンドを表示するにはモデルを選択してください",
   },
   loadOlderHistory: {
+    action: "以前を読み込む",
     failed: "古い履歴を読み込めませんでした",
   },
   imageAttachmentPicker: {
@@ -2240,6 +2242,7 @@ export const ja: TranslationResources = {
       passwordOrInviteRequired: "ホストのパスワードまたは招待が必要",
       passwordOrInviteRequiredHint: "どちらかを持つ人は誰でも接続できます",
       afterChange: "変更後",
+      toConnectAgain: "再接続するには",
     },
     access: {
       title: "アクセス",
@@ -2266,7 +2269,10 @@ export const ja: TranslationResources = {
       deviceCount_other: "{{count}} 台のデバイス",
       online: "オンライン",
       revoke: "取り消す",
-      revokeAccess: "アクセスを取り消す",
+      signOut: "サインアウト",
+      signOutTitle: "{{name}} をサインアウト",
+      remove: "削除",
+      removeTitle: "{{name}} を削除",
       addDevice: "デバイスを追加",
       inviteExpiresMinutes: "招待は {{count}} 分後に期限切れ",
       inviteExpiresHours: "招待は {{count}} 時間後に期限切れ",
@@ -2275,14 +2281,15 @@ export const ja: TranslationResources = {
       loading: "アクセスを読み込み中...",
       loadError: "アクセスを読み込めませんでした",
       otherConnectionsTitle: "その他の接続",
-      revokeDeviceTitle: "{{name}} を取り消しますか？",
       revokeDeviceMessage: "このデバイスは切断され、アクセスが失われます。",
-      revokeAccountTitle: "{{name}} のアクセスを取り消しますか？",
       revokeAccountMessage: "このアカウントのすべてのデバイスが切断され、アクセスが失われます。",
       revokeInviteTitle: "{{name}} の招待を取り消しますか？",
       revokeInviteMessage: "招待リンクは使えなくなります。",
       revokePasswordNote: "ホストのパスワードを知っている人は引き続き接続できます。",
       changeError: "アクセス制御を変更できませんでした",
+      changeBusy: "別の変更を保存中です。もう一度お試しください。",
+      changeConnectionLost:
+        "接続が切断されました。Paseo は変更が行われたことを確認できませんでした。",
       revokeError: "取り消せませんでした",
     },
     accessControl: {
@@ -2879,6 +2886,7 @@ export const ja: TranslationResources = {
   },
   turnSummary: {
     details: "ターンの詳細を表示",
+    partial: "一部のみ",
     sentBy: "{{name}} から送信",
     showMore: "もっと見る",
     showLess: "折りたたむ",
@@ -3207,6 +3215,7 @@ export const ja: TranslationResources = {
       providers: {
         local: "ローカル",
         openai: "OpenAI",
+        openaiCompatible: "OpenAI 互換",
       },
       voice: "ボイス",
       save: "保存",
@@ -3226,6 +3235,7 @@ export const ja: TranslationResources = {
         title: "音声入力",
         enabled: "音声入力",
         enabledHint: "入力する代わりにメッセージ欄に話しかけます",
+        muteAudio: "音声入力中は音声をミュート",
       },
       voiceMode: {
         title: "ボイスモード",
@@ -3236,11 +3246,30 @@ export const ja: TranslationResources = {
       openai: {
         apiKey: "API キー",
         apiKeyHint: "ホストに保存され、再表示されません。",
+        apiKeyOptionalHint: "任意。ホストに保存され、再表示されません。",
         keyPlaceholder: "sk-...",
+        optionalKeyPlaceholder: "任意",
         savedKeyPlaceholder: "保存済み",
+        clearKey: "クリア",
+        keepKey: "保持",
+        keyWillBeCleared: "保存すると、保存済みのキーが消去されます。",
+        keyClearedForNewHost: "新しいサーバーに切り替わるため、保存済みのキーが消去されます。",
+        modelSearchPlaceholder: "モデル ID を検索または入力...",
+        voiceSearchPlaceholder: "音声 ID を検索または入力...",
+        customValuePrefix: "使用",
         missingKey: "API キーがありません",
         baseUrl: "ベース URL",
         baseUrlHint: "OpenAI 互換サーバー用です。OpenAI を使う場合は空欄のままにします。",
+        ttsBaseUrlHint: "OpenAI 互換の音声合成サーバーの URL です。",
+        ttsBaseUrlRequiredHint: "必須",
+        ttsBaseUrlRequiredError: "OpenAI 互換サーバーの URL を入力してください。",
+        ttsBaseUrlDiscontinuedError:
+          "OpenAI ホストの音声合成エンドポイントは終了しました。別のサーバー URL を入力してください。",
+        ttsBaseUrlInvalidError: "有効な HTTP または HTTPS のサーバー URL を入力してください。",
+        ttsDiscontinued:
+          "OpenAI は 2027年1月6日に音声合成（Text-to-Speech）を終了しました。ローカルに切り替えるか、OpenAI 互換サーバーの URL を入力してください。",
+        ttsDiscontinuedShort: "2027年1月6日に終了",
+        ttsServerUrlRequiredSummary: "サーバー URL が必要です",
       },
       models: {
         loading: "モデルを読み込み中...",
@@ -3889,10 +3918,12 @@ export const ja: TranslationResources = {
       },
       agentProfiles: {
         sectionTitle: "エージェントプロファイル",
+        backToProfiles: "エージェントプロファイルに戻る",
         sectionDescription:
           "素早く選べるエージェント設定を保存します。エージェントが作業を委任するときにも使えます",
         unavailable: "エージェントプロファイルを管理するにはこのホストに接続してください",
         unsupported: "このホストで動作するデーモンはまだエージェントプロファイルに対応していません",
+        notFound: "このプロファイルはもう存在しません",
         emptyState:
           "プロファイルがまだありません。保存したプロバイダーとモデルでエージェントを起動するために追加してください。",
         addProfileTitle: "エージェントプロファイルを追加",
@@ -3938,8 +3969,6 @@ export const ja: TranslationResources = {
         moveToTop: "一番上に移動",
         profileActions: "{{name}} の操作",
         reorderProfile: "{{name}} を並べ替え",
-        previousProfile: "前のプロファイル",
-        nextProfile: "次のプロファイル",
         chooseModelPlaceholder: "モデルを選択",
         searchModelsPlaceholder: "モデルを検索",
         chooseModelSubtitle: "モデルを選択",
@@ -4071,6 +4100,7 @@ export const ja: TranslationResources = {
       },
       providerDetails: "{{name}}プロバイダーの詳細",
       enableProvider: "{{name}}を有効にする",
+      reorderProvider: "{{name}} を並べ替え",
       unavailable: "プロバイダーを見るにはこのホストに接続してください",
       loading: "読み込み中...",
       addErrorTitle: "プロバイダーを追加できません",
@@ -4125,6 +4155,7 @@ export const ja: TranslationResources = {
         removing: "Removing...",
         rename: "名前を変更",
         renameNamed: "{{name}} の名前を変更",
+        editCommand: "コマンドを編集",
       },
       remove: {
         confirmTitle: "Remove {{name}}?",

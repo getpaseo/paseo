@@ -1,6 +1,4 @@
-import { tmpdir } from "node:os";
 import { randomUUID } from "node:crypto";
-import path from "node:path";
 import type { Page } from "@playwright/test";
 import type { UsageReport, UsageReportEntry } from "@getpaseo/protocol/messages";
 import { expect, test } from "../support/fixtures";
@@ -95,31 +93,6 @@ import { buildNewWorkspaceRoute } from "@/utils/host-routes";
 const WIDE = { width: 1440, height: 900 };
 const COMPACT = { width: 390, height: 844 };
 const ICON = '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8" fill="currentColor"/></svg>';
-
-const emptyHome = path.join(tmpdir(), `paseo-usage-empty-${randomUUID()}`);
-test.use({
-  e2eDaemonEnvironment: {
-    HOME: emptyHome,
-    USERPROFILE: emptyHome,
-    CODEX_HOME: emptyHome,
-    CLAUDE_CONFIG_DIR: emptyHome,
-    XDG_DATA_HOME: emptyHome,
-    PI_CODING_AGENT_DIR: emptyHome,
-    COPILOT_TOKEN: "",
-    GITHUB_TOKEN: "",
-    GITHUB_PAT: "",
-    CURSOR_ACCESS_TOKEN: "",
-    CURSOR_TOKEN: "",
-    GROK_API_KEY: "",
-    GROK_TOKEN: "",
-    KIMI_TOKEN: "",
-    KIMI_API_KEY: "",
-    KIMI_CODE_HOME: emptyHome,
-    MINIMAX_API_KEY: "",
-    ZAI_API_KEY: "",
-    GLM_API_KEY: "",
-  },
-});
 
 function forcedRefreshes(usage: UsageReportsFixture): UsageListRequest[] {
   return usage.listRequests().filter((request) => request.forceRefresh);
@@ -813,6 +786,42 @@ test.describe("usage modal and settings", () => {
     await expect(page.getByText("Claude", { exact: true })).toBeVisible();
     await openUsageOptions(page);
     await expect(page.getByRole("switch", { name: "Check usage", exact: true })).toHaveCount(0);
+  });
+
+  test("the sidebar keeps the last report while its only reporting host is away", async ({
+    page,
+  }) => {
+    test.setTimeout(180_000);
+    const secondary = await startIsolatedHostDaemon(
+      `srv_usage_${randomUUID().replaceAll("-", "").slice(0, 12)}`,
+    );
+    try {
+      await seedSidebarFooterPreferences(page, [{ key: "usage", visible: true }]);
+      await installUsageReportsFixture(page, { usageSupported: false });
+      const usage = await installUsageReportsFixture(page, {
+        port: secondary.port,
+        lists: [[weeklyReport("beta", 12)]],
+      });
+      await gotoAppShell(page);
+      await addConnectedHostAndReload(page, {
+        serverId: secondary.serverId,
+        label: "Secondary box",
+        port: secondary.port,
+      });
+      await expectPinnedUsage(page, ["12% Weekly"]);
+
+      await usage.drop();
+      await usage.waitForBlockedConnection();
+      await expectPinnedUsage(page, ["12% Weekly"]);
+
+      usage.restore();
+      // Once the app has subscribed again, a report the host pushes moves the row.
+      await usage.waitForUsageReportSubscription();
+      usage.pushReportUpdate(weeklyReport("beta", 40));
+      await expectPinnedUsage(page, ["40% Weekly"]);
+    } finally {
+      await secondary.close();
+    }
   });
 
   test("a host picked in the Usage modal syncs with the sidebar across reload on desktop and phone", async ({

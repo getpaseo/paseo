@@ -452,4 +452,74 @@ describe("daemon E2E - timeline window", () => {
     expect(timeline.endCursor?.seq).toBe(500);
     expect(timeline.hasOlder).toBe(true);
   });
+
+  test("before without mergeWindow stops at cursor - 1 while prompt jump with mergeWindow completes target turn", async () => {
+    const cwd = tmpCwd();
+    const agent = await ctx.client.createAgent({
+      provider: "codex",
+      cwd,
+      title: "Timeline Before Partition And Prompt Jump Test",
+      modeId: "full-access",
+    });
+    const manager = ctx.daemon.daemon.agentManager;
+    for (const [turnId, prompt] of [
+      ["t1", "first"],
+      ["t2", "second"],
+      ["t3", "third"],
+    ] as const) {
+      await manager.appendTimelineItem(
+        agent.id,
+        { type: "user_message", text: prompt, messageId: `msg-${turnId}` },
+        { turnId },
+      );
+      await manager.appendTimelineItem(
+        agent.id,
+        { type: "assistant_message", text: `${prompt}-a`, messageId: `${turnId}-a` },
+        { turnId },
+      );
+      await manager.appendTimelineItem(
+        agent.id,
+        { type: "assistant_message", text: `${prompt}-b`, messageId: `${turnId}-b` },
+        { turnId },
+      );
+    }
+
+    // Load a partial tail starting inside turn 3 (seq 9 of [7, 8, 9]).
+    const tail = await ctx.client.fetchAgentTimeline(agent.id, {
+      direction: "tail",
+      limit: 1,
+    });
+    expect(tail.entries.map((entry) => entry.seqStart)).toEqual([9]);
+    expect(tail.startCursor?.seq).toBe(9);
+
+    // Scrolling up with wholeTurns: true (no mergeWindow) stops cleanly at cursor - 1 (seq 8),
+    // never overlapping seq 9.
+    const older = await ctx.client.fetchAgentTimeline(agent.id, {
+      direction: "before",
+      cursor: { epoch: tail.epoch, seq: tail.startCursor!.seq },
+      limit: 1,
+      wholeTurns: true,
+    });
+    expect(older.entries.map((entry) => entry.seqStart)).toEqual([7, 8]);
+    expect(older.startCursor?.seq).toBe(7);
+    expect(older.endCursor?.seq).toBe(8);
+    expect(older.hasOlder).toBe(true);
+    expect(older.hasNewer).toBe(true);
+
+    // Prompt jump anchored at target.seq + 1 (turn 2 prompt is seq 4 -> cursor 5) with
+    // mergeWindow: true right-extends to include turn 2's full reply [4, 5, 6].
+    const jump = await ctx.client.fetchAgentTimeline(agent.id, {
+      direction: "before",
+      cursor: { epoch: tail.epoch, seq: 5 },
+      limit: 1,
+      wholeTurns: true,
+      mergeWindow: true,
+    });
+    expect(jump.entries.map((entry) => entry.seqStart)).toEqual([4, 5, 6]);
+    expect(jump.startCursor?.seq).toBe(4);
+    expect(jump.endCursor?.seq).toBe(6);
+    expect(jump.mergeWindow).toBe(true);
+    expect(jump.hasOlder).toBe(true);
+    expect(jump.hasNewer).toBe(true);
+  });
 });

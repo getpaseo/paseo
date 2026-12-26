@@ -56,7 +56,7 @@ export interface Spec extends TurboModule {
   /** Resets the terminal. Nothing repaints until `replayEnd`. */
   replayBegin(sessionId: string): void;
   replayData(sessionId: string, data: ArrayBuffer): void;
-  replayEnd(sessionId: string): void;
+  replayEnd(sessionId: string): Promise<void>;
   resize(sessionId: string, cols: number, rows: number): void;
   setTheme(sessionId: string, theme: TerminalPalette): void;
   clear(sessionId: string): void;

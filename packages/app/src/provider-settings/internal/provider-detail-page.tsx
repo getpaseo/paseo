@@ -1,8 +1,9 @@
-import { useMemo } from "react";
+import { useCallback, useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import { View } from "react-native";
 import { withUnistyles } from "react-native-unistyles";
 import { SettingsDetailHeader } from "@/components/settings";
+import { useLeaveAfterOwnAction } from "@/components/settings/unsaved-changes";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { ICON_SIZE, type Theme } from "@/styles/theme";
 import { ProviderDetail, useProviderDetail } from "./provider-detail";
@@ -33,7 +34,12 @@ interface ProviderDetailPageProps {
 function AccountPage({ serverId, provider, onBack, onOpenProvider }: ProviderDetailPageProps) {
   const { t } = useTranslation();
   const isCompact = useIsCompactFormFactor();
-  const detail = useProviderDetail({ serverId, provider, onRemoved: onBack });
+  const leaveAfterOwnAction = useLeaveAfterOwnAction();
+  const leaveRemoved = useCallback(
+    () => leaveAfterOwnAction(onBack),
+    [leaveAfterOwnAction, onBack],
+  );
+  const detail = useProviderDetail({ serverId, provider, onRemoved: leaveRemoved });
   const parent = useMemo(
     () => ({
       label: t("settings.hostSections.providers"),

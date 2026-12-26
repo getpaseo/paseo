@@ -1,16 +1,21 @@
 import { useCallback, useMemo, useRef, useState } from "react";
-import {
-  useMutation,
-  useMutationState,
-  useQueryClient,
-  type QueryClient,
-} from "@tanstack/react-query";
+import { useMutation, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { Alert } from "react-native";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
+import type {
+  GetProvidersSnapshotResponseMessage,
+  MutableDaemonConfigPatch,
+} from "@getpaseo/protocol/messages";
+import { isNative } from "@/constants/platform";
 import { useToast } from "@/contexts/toast-api-context";
 import { readDaemonConfig } from "@/data/daemon-config";
-import { fetchProvidersSnapshot } from "@/data/providers-snapshot";
+import { askProviderInstallationAgain } from "@/data/provider-installation";
+import {
+  fetchProvidersSnapshot,
+  providersSnapshotQueryKey,
+  replaceProvidersSnapshotFetch,
+} from "@/data/providers-snapshot";
 import { useDaemonConfig } from "@/hooks/use-daemon-config";
 import {
   buildAcpProviderConfigPatch,
@@ -28,8 +33,11 @@ import type { AddInstance } from "./instance-form-model";
 import { createInstanceId, newInstanceConfig, readRemovalMessage } from "./instance";
 import { createProviderSettingsWriter, type ProviderSettingsWriter } from "./instance-settings";
 import { useRemoveFromHost } from "./provider-removal";
+import { useCacheRead } from "./use-cache-read";
 
 export type ProviderEntry = NonNullable<ReturnType<typeof useProvidersSnapshot>["entries"]>[number];
+
+type ProviderPatch = NonNullable<MutableDaemonConfigPatch["providers"]>[string];
 
 type NumberedProviderConfig =
   | ReturnType<typeof newInstanceConfig>
@@ -40,9 +48,11 @@ interface Toggle {
   enabled: boolean;
 }
 
+function toggleKey(serverId: string) {
+  return ["provider-enabled", serverId];
+}
+
 export interface ProviderConfigActions {
-  /** The provider's Enabled switch is being saved, from its row or its page. */
-  isToggling: (providerId: string) => boolean;
   setEnabled: (providerId: string, enabled: boolean) => void;
   /** Config owns the provider, so Remove can delete it. */
   canRemove: (entry: ProviderEntry) => boolean;
@@ -88,6 +98,53 @@ async function readHeldProviderIds(input: {
   ]);
 }
 
+/**
+ * What one provider's Enabled switch shows, on its row and on its page: the value being saved, or
+ * else the one the host lists. Both are read together, so a write that just landed is never drawn as
+ * the value from before.
+ */
+export function useEnabledSwitch(
+  serverId: string,
+  providerId: string,
+  listed: boolean,
+): { enabled: boolean; saving: boolean } {
+  const queryClient = useQueryClient();
+  const watched = useMemo(
+    () => ({ queries: [providersSnapshotQueryKey(serverId)], writes: [toggleKey(serverId)] }),
+    [serverId],
+  );
+  const readSaving = () =>
+    queryClient
+      .getMutationCache()
+      .findAll({ mutationKey: toggleKey(serverId), status: "pending" })
+      .map((mutation) => mutation.state.variables as Toggle)
+      .find((toggle) => toggle.providerId === providerId);
+  const read = () => {
+    const saving = readSaving();
+    if (saving) return saving.enabled ? "saving-on" : "saving-off";
+    const snapshot = queryClient.getQueryData<GetProvidersSnapshotResponseMessage["payload"]>(
+      providersSnapshotQueryKey(serverId),
+    );
+    const entry = snapshot?.entries.find((candidate) => candidate.provider === providerId);
+    return (entry?.enabled ?? listed) ? "on" : "off";
+  };
+  const shown = useCacheRead(watched, read);
+  return { enabled: shown.endsWith("on"), saving: shown.startsWith("saving") };
+}
+
+/** Says why a write failed. React Native's Alert does nothing in a browser. */
+function useReportFailure() {
+  const toast = useToast();
+  return useCallback(
+    (title: string, error: unknown) => {
+      const message = error instanceof Error ? error.message : String(error);
+      if (isNative) Alert.alert(title, message);
+      else toast.error(message);
+    },
+    [toast],
+  );
+}
+
 /** Writes a provider's Enabled flag, adds providers and removes config-owned ones. */
 export function useProviderConfigActions(serverId: string): ProviderConfigActions {
   const { t } = useTranslation();
@@ -98,28 +155,28 @@ export function useProviderConfigActions(serverId: string): ProviderConfigAction
   const client = useHostRuntimeClient(serverId);
   const queryClient = useQueryClient();
   const supportsProviderRemoval = useHostFeature(serverId, "providerRemoval");
+  const reportFailure = useReportFailure();
   const removingRef = useRef<string | null>(null);
   const [adding, setAdding] = useState<{ catalogId: string | null } | null>(null);
   const addingRef = useRef(false);
 
-  // A row and the page beside it each hold these actions, so they read a write from its mutation.
-  const toggleKey = ["provider-enabled", serverId];
   const { mutate: toggle } = useMutation({
-    mutationKey: toggleKey,
+    // A row and the page beside it each hold these actions; `useEnabledSwitch` reads this key.
+    mutationKey: toggleKey(serverId),
     // The host may be on this machine or the local network while the browser reports offline.
     networkMode: "always",
-    mutationFn: ({ providerId, enabled }: Toggle) =>
-      patchConfig({ providers: { [providerId]: { enabled } } }),
-    onError: (error) => Alert.alert(t("settings.providers.updateErrorTitle"), error.message),
+    mutationFn: async ({ providerId, enabled }: Toggle) => {
+      if (!client || !(await patchConfig({ providers: { [providerId]: { enabled } } }))) {
+        throw new Error(t("workspace.terminal.hostDisconnected"));
+      }
+      // Read the host's list before letting go of the pressed value, so the switch does not turn
+      // back while the host's push is on its way. The flag is saved either way.
+      await replaceProvidersSnapshotFetch({ client, queryClient, serverId, cwd: null }).catch(
+        () => {},
+      );
+    },
+    onError: (error) => reportFailure(t("settings.providers.updateErrorTitle"), error),
   });
-  const togglingIds = useMutationState({
-    filters: { mutationKey: toggleKey, status: "pending" },
-    select: (mutation) => (mutation.state.variables as Toggle).providerId,
-  });
-  const isToggling = useCallback(
-    (providerId: string) => togglingIds.includes(providerId),
-    [togglingIds],
-  );
   const setEnabled = useCallback(
     (providerId: string, enabled: boolean) => toggle({ providerId, enabled }),
     [toggle],
@@ -155,16 +212,13 @@ export function useProviderConfigActions(serverId: string): ProviderConfigAction
         await removeFromHost(entry);
         return true;
       } catch (error) {
-        Alert.alert(
-          t("settings.providers.remove.errorTitle"),
-          error instanceof Error ? error.message : String(error),
-        );
+        reportFailure(t("settings.providers.remove.errorTitle"), error);
         return false;
       } finally {
         removingRef.current = null;
       }
     },
-    [removeFromHost, t],
+    [removeFromHost, reportFailure, t],
   );
 
   // One addition at a time, from before its ID is chosen until it is listed.
@@ -240,7 +294,6 @@ export function useProviderConfigActions(serverId: string): ProviderConfigAction
   );
 
   return {
-    isToggling,
     setEnabled,
     canRemove,
     remove,
@@ -250,6 +303,48 @@ export function useProviderConfigActions(serverId: string): ProviderConfigAction
     addInstance,
     addCustomCommand,
   };
+}
+
+/**
+ * Writes fields of one provider's config entry; a field left out keeps its value. Rejects when there
+ * is no host to write to.
+ */
+function useProviderPatch(serverId: string, providerId: string) {
+  const { t } = useTranslation();
+  const { patchConfig } = useDaemonConfig(serverId);
+  return useCallback(
+    async (patch: ProviderPatch) => {
+      const saved = await patchConfig({ providers: { [providerId]: patch } });
+      // Nothing was written without a connection to the host.
+      if (!saved) throw new Error(t("workspace.terminal.hostDisconnected"));
+    },
+    [patchConfig, providerId, t],
+  );
+}
+
+/** Writes what a provider is called and how it is described to agents. */
+export function useProviderNaming(
+  serverId: string,
+  providerId: string,
+): (naming: { label?: string; description?: string }) => Promise<void> {
+  return useProviderPatch(serverId, providerId);
+}
+
+/** Replaces the command a provider launches. */
+export function useProviderCommandWriter(
+  serverId: string,
+  providerId: string,
+): (command: string[]) => Promise<void> {
+  const queryClient = useQueryClient();
+  const patch = useProviderPatch(serverId, providerId);
+  return useCallback(
+    async (command: string[]) => {
+      await patch({ command });
+      // Another program may run now, and no published setting shows it.
+      askProviderInstallationAgain(queryClient, serverId, providerId);
+    },
+    [patch, providerId, queryClient, serverId],
+  );
 }
 
 /** Writes one instance's declared settings: values to config, secrets to the host's secret store. */

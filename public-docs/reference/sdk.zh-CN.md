@@ -46,12 +46,15 @@ nav: TypeScript SDK API
 
 ## `client.agents` {#clientagents}
 
-| 方法                 | 结果                   | 行为                                                                                      |
-| -------------------- | ---------------------- | ----------------------------------------------------------------------------------------- |
-| `list(options?)`     | `PaseoAgentListResult` | 列出一页 Agent。`scope`、`filter`、`sort`、`page` 和 `subscribe` 与 daemon 目录查询一致。 |
-| `create(options)`    | `PaseoAgentHandle`     | 为 `cwd` 创建一个 Agent 和一个新的工作区。需要 `config`。                                 |
-| `ref(agentOrId)`     | `PaseoAgentHandle`     | 创建一个本地句柄，不发起请求。                                                            |
-| `subscribe(handler)` | 取消订阅函数           | 此 API 实例的本地监听器。需要一个由你持有的 `list({ subscribe: {} })` 观察。              |
+| 方法                                   | 结果                                | 行为                                                                                      |
+| -------------------------------------- | ----------------------------------- | ----------------------------------------------------------------------------------------- |
+| `list(options?)`                       | `PaseoAgentListResult`              | 列出一页 Agent。`scope`、`filter`、`sort`、`page` 和 `subscribe` 与 daemon 目录查询一致。 |
+| `create(options)`                      | `PaseoAgentHandle`                  | 为 `cwd` 创建一个 Agent 和一个新的工作区。需要 `config`。                                 |
+| `ref(agentOrId)`                       | `PaseoAgentHandle`                  | 创建一个本地句柄，不发起请求。                                                            |
+| `subscribe(handler)`                   | 取消订阅函数                        | 此 API 实例的本地监听器。需要一个由你持有的 `list({ subscribe: {} })` 观察。              |
+| `subscribeAttention(listener)`         | 订阅                                | 当某个 Agent 需要人处理时发出通知。见 [Agent 提醒](#agent-attention)。                    |
+| `listRecentProviderSessions(options?)` | `PaseoRecentProviderSessionsResult` | 列出可以导入的 Provider 会话。见 [Provider 会话](#provider-sessions)。                    |
+| `import(options)`                      | `PaseoAgentHandle`                  | 把一个 Provider 会话导入为 Agent。                                                        |
 
 `list({ subscribe: {} })` 还会返回一个 `subscriptionId` 和一个由你持有的 `subscription`。它的 `subscribe({ snapshot, update, error? })` 回调会先收到快照，再收到限定范围的线上更新；`release()` 结束这次观察。支持该能力的 daemon 会分配 ID，并让各个观察相互独立。较旧的 daemon 使用本地 ID 及其既有的共享投递行为。普通的列表调用不会创建观察。工作区列表遵循同样的契约。见 [Provider 与事件](/docs/sdk/providers-and-events)。
 
@@ -95,6 +98,75 @@ toolPolicy: {
 该策略叠加在 `modeId` 和 `options` 之上，适用于所有 Provider。它只回应 Provider 发出的询问：Provider 自行放行或拦截的工具不会经过该策略。无人值守的 Agent 应使用 `unmatched: "deny"`。这类 Agent 的子 Agent 同样会拒绝，但不继承其批准项。
 
 `tool` 的名称因 Provider 而异（Claude Code 中是 `Bash`，OpenCode 中是 `shell`）。它从不匹配 MCP 工具。
+
+### Agent 提醒 {#agent-attention}
+
+`subscribeAttention(listener)` 投递主机实时发出的提醒：某个 Agent 完成、出错或等待权限确认时发出。它并非每个回合一个事件：如果回合结束时该 Agent 仍在等待它启动的其他 Agent，不会发出 `finished` 提醒；已有待处理的权限请求时，新到的权限请求不会再次提醒。无需先列出或跟踪 Agent。调用返回值或 `release()` 即可停止。
+
+```ts
+const attention = paseo.agents.subscribeAttention((event) => {
+  if (event.type === "error") {
+    console.error(event.error);
+    return;
+  }
+  console.log(event.agentId, event.reason, event.timestamp);
+});
+await attention.ready;
+
+// 用完之后
+await attention.release();
+```
+
+| 事件                                                | 含义                                              |
+| --------------------------------------------------- | ------------------------------------------------- |
+| `{ type: "attention", agentId, reason, timestamp }` | `reason` 为 `finished`、`error` 或 `permission`。 |
+| `{ type: "error", error }`                          | 订阅失败，并且已经释放。                          |
+
+带父级的 Agent 和后台 Agent 不会发出提醒。
+
+事件只包含实时内容。断开连接期间发出的提醒不会重放；要补齐这段时间，请读取各个 Agent 的 `requiresAttention` 和 `attentionReason`。
+
+接收事件需要 `workspace.read` 或 `hub.execute` 权限。有 `daemon.read` 但两者都没有的调用方，订阅的 `ready` 会正常 resolve，但收不到任何事件。
+
+当客户端未连接，或主机不支持 `features.explicitEventSubscriptions` 时，`subscribeAttention` 会抛出错误。`paseo.dispose()` 和关闭客户端都会结束订阅。
+
+### Provider 会话 {#provider-sessions}
+
+Provider 会保存自己的会话，包括在 Paseo 之外开始的会话。`listRecentProviderSessions` 返回还没有 Agent 持有的会话，最近活动的排在前面；`import` 把其中一个变成 Agent。
+
+```ts
+const { entries } = await paseo.agents.listRecentProviderSessions({ cwd: "/repo/app" });
+const session = entries[0];
+if (session) {
+  const agent = await paseo.agents.import({
+    providerId: session.providerId,
+    providerHandleId: session.providerHandleId,
+    cwd: session.cwd,
+  });
+}
+```
+
+| 列表选项    | 含义                                                                          |
+| ----------- | ----------------------------------------------------------------------------- |
+| `cwd`       | 只返回该目录的会话。                                                          |
+| `providers` | 只返回这些 Provider ID 的会话。                                               |
+| `since`     | 只返回在这个 ISO 8601 时间或之后活动过的会话。                                |
+| `limit`     | 返回条数，最多 200。默认 20。                                                 |
+| `query`     | 搜索文本，不区分大小写。空白值会被忽略。需要 `features.importSessionSearch`。 |
+
+结果包含 `entries`，每一项有 `providerId`、`providerLabel`、`providerHandleId`、`cwd`、`title`、`firstPromptPreview`、`lastPromptPreview` 和 `lastActivityAt`。`filteredAlreadyImportedCount` 是因为已有 Agent 持有而被略去的会话数。`providerErrors` 列出无法列出会话的 Provider。没有内容可报告时，这两个字段不会出现。
+
+| 导入选项                         | 含义                                                                                            |
+| -------------------------------- | ----------------------------------------------------------------------------------------------- |
+| `providerId`、`providerHandleId` | 必填。列表中给出的会话。                                                                        |
+| `cwd`                            | 必填。列表中给出的会话目录。                                                                    |
+| `workspaceId`                    | 导入到这个工作区。需要 `features.importSessionWorkspaceTarget`。                                |
+| `newWorkspace`                   | 设为 `true` 时为 `cwd` 创建一个新工作区并导入。较旧的主机会忽略它，使用该目录上已打开的工作区。 |
+| `labels`                         | Agent 的标签。                                                                                  |
+
+`workspaceId` 和 `newWorkspace` 只能传一个。两者都不传时，Agent 加入 `cwd` 上已打开的工作区；没有的话，Paseo 会创建一个。
+
+列出会话需要 `workspace.read` 权限，导入需要 `workspace.write`。两者都接受 `requestId` 和 `timeoutMs`。
 
 ### Agent 句柄 {#agent-handle}
 
@@ -225,12 +297,37 @@ const { subagents } = await agent.providerSubagents.list();
 
 ## `client.projects` {#clientprojects}
 
-| 方法                 | 结果                     | 行为                                                                   |
-| -------------------- | ------------------------ | ---------------------------------------------------------------------- |
-| `list(options?)`     | `PaseoProjectListResult` | 列出每个已注册的项目，包括没有活动工作区的项目。                       |
-| `subscribe(handler)` | 取消订阅函数             | 请求之后的项目更新；取消订阅会释放这项需求。初始状态由 `list()` 提供。 |
+| 方法                                      | 结果                       | 行为                                                                   |
+| ----------------------------------------- | -------------------------- | ---------------------------------------------------------------------- |
+| `list(options?)`                          | `PaseoProjectListResult`   | 列出每个已注册的项目，包括没有活动工作区的项目。                       |
+| `subscribe(handler)`                      | 取消订阅函数               | 请求之后的项目更新；取消订阅会释放这项需求。初始状态由 `list()` 提供。 |
+| `add(cwd, options?)`                      | `PaseoProject`             | 将主机上的一个目录注册为项目。                                         |
+| `rename(projectId, customName, options?)` | `{ customName }`           | 设置自定义名称。`null` 恢复 Paseo 推导出的名称。                       |
+| `remove(projectId, options?)`             | `PaseoProjectRemoveResult` | 移除项目并归档其工作区。                                               |
 
 显式的事件观察和清理见 [Provider 与事件](/docs/sdk/providers-and-events#follow-provider-catalog-changes)。
+
+```ts
+const project = await paseo.projects.add("/Users/me/dev/storefront");
+await paseo.projects.rename(project.projectId, "Storefront");
+
+const result = await paseo.projects.remove(project.projectId);
+if (result.status === "blocked") {
+  for (const { workspaceId, warnings } of result.blocked) {
+    console.warn(workspaceId, warnings.map((warning) => warning.message).join(" "));
+  }
+  console.warn("Already archived:", result.removedWorkspaceIds);
+}
+```
+
+`remove` 接受 `{ force?, requestId?, timeoutMs? }`，resolve 为以下两种结果之一：
+
+- `{ status: "removed", removedWorkspaceIds }`。
+- 当某个工作区有警告时为 `{ status: "blocked", blocked, removedWorkspaceIds }`，项目会保留。`blocked` 列出每个工作区及其 `PaseoArchiveWarning[]`，与[工作区归档](#workspace-archive)的警告相同。`removedWorkspaceIds` 通常为空；如果警告是在移除过程中出现的，其中列出的工作区已经归档。
+
+传 `force: true` 时，Paseo 跳过检查（包括插件检查）并移除项目。除非设置了 `timeoutMs`，`remove` 没有截止时间。
+
+`add`、`rename` 和 `remove` 需要 `workspace.manage` 权限，接受 `requestId` 和 `timeoutMs`。
 
 ## `client.workspaces` {#clientworkspaces}
 
@@ -462,8 +559,44 @@ console.log(latest?.status, latest?.error);
 | `listControls(draftConfig, options?)` | `PaseoProviderControlsResult` | 返回草稿 Agent 将显示的控件以及将使用的选项，由 daemon 根据 `config.json` 默认值和草稿自身的 `providerOptions` 解析得出。 |
 | `listFeatures(draftConfig, options?)` | `PaseoProviderFeaturesResult` | 已弃用；请改用 `listControls`。                                                                                           |
 | `diagnostic(provider)`                | 诊断结果                      | 返回人类可读的设置诊断信息。                                                                                              |
-| `listUsage(options?)`                 | `PaseoProviderUsageResult`    | 返回规范化的订阅窗口、余额和 Provider 详情。不支持时以要求更新主机的错误 reject。选项：`requestId`。                      |
+| `listUsage(options?)`                 | `PaseoProviderUsageResult`    | 已弃用；请改用 [`client.usage.list()`](#clientusage)。                                                                    |
 | `subscribe(handler)`                  | 取消订阅函数                  | 请求之后的目录更新；取消订阅会释放这项需求。                                                                              |
+
+## `client.usage` {#clientusage}
+
+读取主机上各账户的配额和余额报告，数据来自主机的[用量来源](/docs/reference/plugins#usage-sources)。需要 `daemon.read` 权限。
+
+```ts
+const { reports } = await client.usage.list();
+
+for (const entry of reports) {
+  if (entry.report.status !== "available") continue;
+  for (const window of entry.report.windows) {
+    console.log(entry.sourceLabel, window.label, window.usedPct);
+  }
+}
+```
+
+`list(options?)` 返回 `Promise<{ reports: PaseoUsageReportEntry[] }>`。全部报告到齐后 resolve；失败时以主机的错误 reject，包括主机[关闭了用量功能](/docs/reference/configuration)的情况。
+
+| 选项                     | 含义                                                                  |
+| ------------------------ | --------------------------------------------------------------------- |
+| `agentId`                | 只返回该 Agent 所用的账户。不能与 `reportIds` 同时使用。              |
+| `reportIds`              | 只返回这些 `id` 的报告。主机此前没有列出过的 ID 会被忽略。            |
+| `forceRefresh`           | 不读主机缓存，重新获取。手动刷新的用量来源只有这样才会获取。          |
+| `onReport`               | 每收到一份报告调用一次，早于 `list` resolve。回调抛出的错误会被忽略。 |
+| `requestId`、`timeoutMs` | 设置请求 ID，以及等待主机的时长。                                     |
+
+每个条目包含 `id`、`sourceId`、`sourceLabel`、`account`、`fetchedAt` 和 `report`。`report.status` 取值如下：
+
+| 状态          | 含义                                                                |
+| ------------- | ------------------------------------------------------------------- |
+| `available`   | 包含 `windows`，可能还有 `balances`、`details` 和 `planLabel`。     |
+| `unavailable` | 读不到配额。`problem.kind` 为 `expired`、`rejected` 或 `no_quota`。 |
+| `error`       | 获取失败。`error` 是错误信息。                                      |
+| `not_fetched` | 手动刷新的用量来源，daemon 启动后还没有刷新过。                     |
+
+没有用量来源功能的旧主机，会用它的 Provider 用量列表生成报告。它会忽略 `forceRefresh`；带 `agentId` 调用 `list` 会以 `HostFeatureUnsupportedError` reject。
 
 ## `client.config` {#clientconfig}
 

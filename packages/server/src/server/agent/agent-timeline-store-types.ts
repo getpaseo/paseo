@@ -34,6 +34,12 @@ export type AgentTimelineFetchDirection = "tail" | "before" | "after";
 
 export interface AgentTimelineFetchOptions {
   wholeTurns?: boolean;
+  /**
+   * When true on a whole-turn `before` request, allow right-extension past `cursor.seq - 1` to
+   * complete the turn anchored at the cursor (used by prompt jumps). Without this flag, `before`
+   * stops cleanly at `cursor.seq - 1`.
+   */
+  mergeWindow?: boolean;
   direction?: AgentTimelineFetchDirection;
   cursor?: AgentTimelineCursor;
   /**
