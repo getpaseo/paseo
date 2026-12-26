@@ -1189,8 +1189,10 @@ test.describe("reordering providers by dragging their rows", () => {
     await expectProviderBesideList(page, codex);
 
     await dragProvider(page, codex.name, DRAGGABLE[2].name);
-    await expectListedOrder(page, movedTo(passed, codex.name, DRAGGABLE[2].name));
+    const lowered = movedTo(passed, codex.name, DRAGGABLE[2].name);
+    await expectListedOrder(page, lowered);
     await expectProviderBesideList(page, codex);
+    await seeded.expectSavedPlace(codex.id, lowered.indexOf(codex.name));
   });
 
   test("offers no handle on a host that does not apply a provider order", async ({ page }) => {
@@ -1213,7 +1215,9 @@ test.describe("reordering providers by dragging their rows", () => {
     await expectListedOrder(page, registered);
 
     await dragProvider(page, DRAGGABLE[2].name, "Claude");
-    await expectListedOrder(page, movedTo(registered, DRAGGABLE[2].name, "Claude"));
+    const raised = movedTo(registered, DRAGGABLE[2].name, "Claude");
+    await expectListedOrder(page, raised);
+    await seeded.expectSavedPlace(DRAGGABLE[2].id, raised.indexOf(DRAGGABLE[2].name));
   });
 
   test("reorders the others around a provider whose ID the config cannot hold", async ({
@@ -1256,8 +1260,10 @@ test.describe("reordering providers by touch at 390", () => {
 
       await touchDragProvider(page, "Claude", "Codex");
 
-      await expectListedOrder(page, movedTo(registered, "Claude", "Codex"));
+      const passed = movedTo(registered, "Claude", "Codex");
+      await expectListedOrder(page, passed);
       await expectProvidersListAlone(page);
+      await seeded.expectSavedPlace("claude", passed.indexOf("Claude"));
     } finally {
       await seeded.restore();
     }

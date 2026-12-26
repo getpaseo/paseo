@@ -24,13 +24,22 @@ interface ProviderOrderClient {
 /** The order entries a host was written, per provider ID. */
 export type WrittenOrder = Record<string, { order?: number }>;
 
+export interface SeededProviders {
+  /**
+   * Waits until the host holds `place` for a provider. A list shows a drop before the host has it,
+   * so a journey ends on this to keep its write from landing after `restore`.
+   */
+  expectSavedPlace(providerId: string, place: number): Promise<void>;
+  restore(): Promise<void>;
+}
+
 /**
  * Adds providers that are ready to use, and afterwards puts the host's provider entries back, so
  * it lists providers in registration order again.
  */
 export async function seedReorderableProviders(
   providers: { id: string; name: string }[],
-): Promise<{ restore: () => Promise<void> }> {
+): Promise<SeededProviders> {
   const client = await connectDaemonClient<ProviderOrderClient>({
     clientIdPrefix: "provider-order-e2e",
   });
@@ -50,6 +59,13 @@ export async function seedReorderableProviders(
     ),
   });
   return {
+    async expectSavedPlace(providerId, place) {
+      await expect
+        .poll(async () => (await readEntries())[providerId])
+        .toMatchObject({
+          order: place,
+        });
+    },
     async restore() {
       // A patch cannot take a key out of an entry, so an entry that gained `order` is replaced.
       const stale = Object.entries(await readEntries())
