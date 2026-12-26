@@ -45,6 +45,8 @@ export function useInviteEndpoints(serverId: string): {
   endpoints: InviteEndpoints | null;
   /** The account this connection signed in as; a reconnect can sign in as another one. */
   currentAccountId: string | null;
+  /** True once `currentAccountId` has been confirmed on the current connection. */
+  accountCurrent: boolean;
   /** Set when the current connection failed to read the signed-in account. */
   accountError: string | null;
   /** Re-reads the signed-in account after a failed status check. */
@@ -71,11 +73,8 @@ export function useInviteEndpoints(serverId: string): {
   }, [refetchAccess]);
 
   const waitingOnRelay = offer.status === "loading";
-  const hasCurrentAccess = accessQuery.isCurrentConnection;
-  const current = isConnected && !statusQuery.isFetching && hasCurrentAccess && !isOfferFetching;
-  const waitingOnStatus =
-    (statusQuery.isFetching && !statusQuery.isFetchedAfterMount) ||
-    (accessQuery.isFetching && !accessQuery.isFetchedAfterMount);
+  const current = isConnected && !statusQuery.isFetching && !isOfferFetching;
+  const waitingOnStatus = statusQuery.isFetching && !statusQuery.isFetchedAfterMount;
   const relayOffer = offer.status === "ready" ? offer : null;
   const status = statusQuery.isError ? undefined : statusQuery.data;
 
@@ -96,8 +95,9 @@ export function useInviteEndpoints(serverId: string): {
     !accessQuery.isFetching && accessQuery.currentConnectionError !== null
       ? toErrorMessage(accessQuery.currentConnectionError)
       : null;
+  const accountCurrent = accessQuery.isCurrentConnection && accountError === null;
   const currentAccountId =
     accountError !== null ? null : (accessQuery.data?.currentAccount?.id ?? null);
 
-  return { endpoints, currentAccountId, accountError, retryAccount, enableRelay };
+  return { endpoints, currentAccountId, accountCurrent, accountError, retryAccount, enableRelay };
 }

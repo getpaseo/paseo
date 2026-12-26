@@ -107,6 +107,8 @@ export interface InviteFormSeed {
   flow: InviteFlow;
   /** The signed-in account, which `Connect another device` adds a device to. Null until the host says. */
   currentAccountId: string | null;
+  /** True once `currentAccountId` was confirmed on the current connection. Defaults to `currentAccountId !== null`. */
+  accountCurrent?: boolean;
   /** Non-null when reading the signed-in account failed on the current connection. */
   accountError?: string | null;
   /** Null until the host answers. */
@@ -175,11 +177,18 @@ export type InviteFormState =
       joinedDeviceLabel: string | null;
     });
 
+export interface InviteAccountUpdate {
+  /** True once `accountId` has been confirmed on the current connection. Defaults to `accountId !== null`. */
+  current?: boolean;
+  /** Non-null when reading the signed-in account failed on the current connection. */
+  error?: string | null;
+}
+
 export interface InviteFormModel {
   getState(): InviteFormState;
   subscribe(listener: () => void): () => void;
-  /** Null when the host stops saying; `accountError` is set when reading it failed on this connection. */
-  applyCurrentAccount(accountId: string | null, accountError?: string | null): void;
+  /** Updates the signed-in account, whether it is confirmed on the current connection, and any read error. */
+  applyCurrentAccount(accountId: string | null, update?: InviteAccountUpdate): void;
   applyEndpoints(endpoints: InviteEndpoints | null): void;
   /** The host's accounts directory, each time it arrives. Tells what became of the invite. */
   applyDirectory(directory: AccessAccountsSnapshot): void;
@@ -222,6 +231,7 @@ interface Inputs {
   role: InviteRole;
   connectionChoice: InviteConnection | null;
   currentAccountId: string | null;
+  accountCurrent: boolean;
   accountError: string | null;
   endpoints: InviteEndpoints | null;
   /** The last directory to arrive; it can list a new invite before the create request answers. */
@@ -306,6 +316,7 @@ export function openInviteForm(seed: InviteFormSeed, deps: InviteFormDeps): Invi
     role: "collaborator",
     connectionChoice: null,
     currentAccountId: seed.currentAccountId,
+    accountCurrent: seed.accountCurrent ?? seed.currentAccountId !== null,
     accountError: seed.accountError ?? null,
     endpoints: seed.endpoints,
     directory: null,
@@ -330,7 +341,8 @@ export function openInviteForm(seed: InviteFormSeed, deps: InviteFormDeps): Invi
     const targetAccountId =
       flow.kind === "connect_device" ? (targetAccount?.id ?? current.currentAccountId) : null;
     const needsAccount = flow.kind === "connect_device" && targetAccount === null;
-    const accountFailed = needsAccount && targetAccountId === null && current.accountError !== null;
+    const accountFailed = needsAccount && current.accountError !== null;
+    const accountReady = !needsAccount || (targetAccountId !== null && current.accountCurrent);
     const loading =
       !accountFailed && (current.endpoints === null || (needsAccount && targetAccountId === null));
     const readyToCreate =
@@ -338,7 +350,7 @@ export function openInviteForm(seed: InviteFormSeed, deps: InviteFormDeps): Invi
       !accountFailed &&
       current.endpoints?.current === true &&
       available.ready.length > 0 &&
-      (flow.kind === "invite_someone" || targetAccountId !== null);
+      accountReady;
     return { available, targetAccountId, accountFailed, loading, readyToCreate };
   }
 
@@ -603,11 +615,17 @@ export function openInviteForm(seed: InviteFormSeed, deps: InviteFormDeps): Invi
         listeners.delete(listener);
       };
     },
-    applyCurrentAccount(currentAccountId, accountError = null) {
-      if (inputs.currentAccountId === currentAccountId && inputs.accountError === accountError) {
+    applyCurrentAccount(currentAccountId, update) {
+      const accountCurrent = update?.current ?? currentAccountId !== null;
+      const accountError = update?.error ?? null;
+      if (
+        inputs.currentAccountId === currentAccountId &&
+        inputs.accountCurrent === accountCurrent &&
+        inputs.accountError === accountError
+      ) {
         return;
       }
-      publish({ currentAccountId, accountError });
+      publish({ currentAccountId, accountCurrent, accountError });
       maybeAutoCreate();
     },
     applyEndpoints(endpoints) {

@@ -25,7 +25,7 @@ export interface InviteForm {
 export function useInviteForm(serverId: string, flow: InviteFlow): InviteForm {
   const { t } = useTranslation();
   const client = useHostRuntimeClient(serverId);
-  const { endpoints, currentAccountId, accountError, retryAccount, enableRelay } =
+  const { endpoints, currentAccountId, accountCurrent, accountError, retryAccount, enableRelay } =
     useInviteEndpoints(serverId);
 
   const latestClient = useRef(client);
@@ -39,7 +39,7 @@ export function useInviteForm(serverId: string, flow: InviteFlow): InviteForm {
 
   const [model] = useState(() =>
     openInviteForm(
-      { flow, currentAccountId: null, endpoints: null },
+      { flow, currentAccountId: null, accountCurrent: false, endpoints: null },
       {
         async createInvitation(request) {
           if (!latestClient.current) throw new Error(latestDisconnectedMessage.current);
@@ -52,8 +52,11 @@ export function useInviteForm(serverId: string, flow: InviteFlow): InviteForm {
     ),
   );
   useEffect(() => {
-    model.applyCurrentAccount(currentAccountId, accountError);
-  }, [model, currentAccountId, accountError]);
+    model.applyCurrentAccount(currentAccountId, {
+      current: accountCurrent,
+      error: accountError,
+    });
+  }, [model, currentAccountId, accountCurrent, accountError]);
   useEffect(() => {
     model.applyEndpoints(endpoints);
   }, [model, endpoints]);

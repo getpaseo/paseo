@@ -75,11 +75,14 @@ describe("useInviteEndpoints", () => {
       timeout: 3_000,
     });
     expect(result.current.currentAccountId).toBeNull();
-    expect(result.current.endpoints?.current).toBe(false);
+    expect(result.current.accountCurrent).toBe(false);
+    // Route freshness is independent of account identity so Invite someone and target-account pairing keep working.
+    expect(result.current.endpoints?.current).toBe(true);
 
     shouldFail = false;
     result.current.retryAccount();
     await waitFor(() => expect(result.current.currentAccountId).toBe("account-delegated"));
+    expect(result.current.accountCurrent).toBe(true);
     expect(result.current.accountError).toBeNull();
     expect(result.current.endpoints?.current).toBe(true);
   });

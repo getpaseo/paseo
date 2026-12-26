@@ -263,4 +263,81 @@ describe("useInviteForm", () => {
       expect.objectContaining({ targetAccountId: "account-delegated" }),
     );
   });
+
+  it("keeps Invite someone submittable with name and role retained when getAccessStatus fails after reconnect", async () => {
+    let failAccess = false;
+    const { connection, result, createAccessInvitation } = await openFormOnHost({
+      flow: INVITE_SOMEONE,
+      answers: {
+        getDaemonStatus: async () =>
+          ({ requestId: "status", listen: "192.168.1.4:6767" }) as DaemonStatus,
+        getAccessStatus: async () => {
+          if (failAccess) throw new Error("Access status failed after reconnect");
+          return { requestId: "access", currentAccount: { id: "account-a" } } as AccessStatus;
+        },
+      },
+    });
+
+    act(() => {
+      result.current.model.setName("Alex");
+      result.current.model.setRole("owner");
+    });
+
+    await connection.disconnect();
+    expect(result.current.state.canSubmit).toBe(false);
+
+    failAccess = true;
+    await connection.reconnect();
+    await waitFor(() => expect(result.current.state.canSubmit).toBe(true), { timeout: 3_000 });
+    expect(result.current.state).toMatchObject({
+      step: "form",
+      name: "Alex",
+      role: "owner",
+      submitError: null,
+    });
+
+    await act(() => result.current.model.submit());
+    expect(createAccessInvitation).toHaveBeenCalledTimes(1);
+    expect(result.current.state).toMatchObject({
+      step: "share",
+      recipient: "Alex",
+      role: "owner",
+    });
+  });
+
+  it("lets Connect a device for a selected person auto-create even if getAccessStatus fails", async () => {
+    const createAccessInvitation = vi.fn(
+      async () =>
+        ({
+          token: "invite-token",
+          invitation: {
+            createdAt: "2026-12-01T00:00:00.000Z",
+            expiresAt: "2026-12-01T00:10:00.000Z",
+          },
+        }) as Invitation,
+    );
+    const connection = await connectReconnectingHost({
+      serverId: "invite-form-target-account-no-status",
+      answers: {
+        getDaemonStatus: async () =>
+          ({ requestId: "status", listen: "192.168.1.4:6767" }) as DaemonStatus,
+        getAccessStatus: async () => {
+          throw new Error("Access status unavailable");
+        },
+        observeAccessAccounts: silentDirectory,
+        createAccessInvitation,
+      },
+    });
+    const { result } = connection.render(() =>
+      useInviteForm("invite-form-target-account-no-status", {
+        kind: "connect_device",
+        targetAccount: { id: "account-alex", label: "Alex", role: "collaborator" },
+      }),
+    );
+    await waitFor(() => expect(result.current.state.step).toBe("share"));
+    expect(createAccessInvitation).toHaveBeenCalledTimes(1);
+    expect(createAccessInvitation).toHaveBeenLastCalledWith(
+      expect.objectContaining({ targetAccountId: "account-alex" }),
+    );
+  });
 });
