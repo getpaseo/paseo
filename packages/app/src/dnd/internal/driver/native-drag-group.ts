@@ -8,16 +8,12 @@ import {
   NATIVE_HOLD_MS,
   type DragSourceConfig,
   type NativeDragHost,
+  type OverlayPair,
   type SharedCell,
   type TimerHost,
 } from "./controllers";
 
-export type { SharedCell } from "./controllers";
-
-export interface OverlayPair {
-  x: SharedCell<number>;
-  y: SharedCell<number>;
-}
+export type { OverlayPair, SharedCell } from "./controllers";
 
 export interface NativePanTouchPoint {
   id: number;
@@ -47,7 +43,7 @@ export interface NativePanWorkletState {
 
 export function createNativePanHost(options: {
   state: NativePanWorkletState;
-  getOverlay: () => { x: SharedCell<number> | null; y: SharedCell<number> | null };
+  getOverlay: () => OverlayPair | null;
   triggerHaptic: () => void;
   setContentDragActive: (active: boolean) => void;
   setTimer?: TimerHost["setTimer"];
@@ -59,9 +55,9 @@ export function createNativePanHost(options: {
     clearTimer,
     triggerHaptic,
     setContentDragActive,
-    canDriveOverlayOnUI: (x, y) => {
+    canDriveOverlayOnUI: (overlay) => {
       const current = getOverlay();
-      return Boolean(x && y && current.x === x && current.y === y);
+      return Boolean(overlay && current && current.x === overlay.x && current.y === overlay.y);
     },
     markArmedOnUI: (sid, x, y, sourceAxis, driveOverlay) => {
       state.armedSid.value = sid;
@@ -71,7 +67,7 @@ export function createNativePanHost(options: {
       state.startY.value = y;
       if (driveOverlay) {
         const current = getOverlay();
-        if (current.x && current.y) {
+        if (current) {
           current.x.value = x;
           current.y.value = y;
         }
@@ -164,15 +160,14 @@ export function stepNativePanTouchesCancelled(state: NativePanWorkletState): "no
 
 export function stepNativePanUpdate(
   state: NativePanWorkletState,
-  overlayX: SharedCell<number> | null,
-  overlayY: SharedCell<number> | null,
+  overlay: OverlayPair | null,
 ): { sid: number; x: number; y: number } | null {
   "worklet";
   const sid = state.panSid.value;
   if (!state.armed.value || state.armedSid.value !== sid) return null;
   const x = state.primaryX.value;
   const y = state.primaryY.value;
-  if (state.driveOverlayOnUI.value && overlayX && overlayY) {
+  if (state.driveOverlayOnUI.value && overlay) {
     const pt = constrainDragPoint(
       state.armedAxis.value,
       state.startX.value,
@@ -180,8 +175,8 @@ export function stepNativePanUpdate(
       x,
       y,
     );
-    overlayX.value = pt.x;
-    overlayY.value = pt.y;
+    overlay.x.value = pt.x;
+    overlay.y.value = pt.y;
   }
   return { sid, x, y };
 }
@@ -211,8 +206,7 @@ export function stepNativePanFinalize(state: NativePanWorkletState): number {
 export interface NativeGroupRowEntry {
   source: DragSourceConfig;
   session: DragSession;
-  overlayX?: SharedCell<number>;
-  overlayY?: SharedCell<number>;
+  overlay: OverlayPair | null;
 }
 
 type GroupPhase =
@@ -266,15 +260,15 @@ export function createNativeDragGroupController(
   const syncSelectedOverlay = () => {
     let next: OverlayPair | null = null;
     for (const entry of rows.values()) {
-      if (!entry.overlayX || !entry.overlayY) continue;
+      if (!entry.overlay) continue;
       if (
         selectedOverlay &&
-        entry.overlayX === selectedOverlay.x &&
-        entry.overlayY === selectedOverlay.y
+        entry.overlay.x === selectedOverlay.x &&
+        entry.overlay.y === selectedOverlay.y
       ) {
         return;
       }
-      next ??= { x: entry.overlayX, y: entry.overlayY };
+      next ??= entry.overlay;
     }
     if (next?.x === selectedOverlay?.x && next?.y === selectedOverlay?.y) return;
     selectedOverlay = next;
@@ -335,8 +329,8 @@ export function createNativeDragGroupController(
         cancelPending();
         return;
       }
-      const { source, session, overlayX, overlayY } = entry;
-      const driverOwnsOverlay = host.canDriveOverlayOnUI(overlayX, overlayY);
+      const { source, session, overlay } = entry;
+      const driverOwnsOverlay = host.canDriveOverlayOnUI(overlay);
       phase = { status: "activating", rowToken, sid };
       const dragId = session.activate({
         ...source,
@@ -543,7 +537,7 @@ export function createNativeDragController(
   session: DragSession,
   host: NativeDragHost,
   initial: DragSourceConfig,
-  overlay?: { x?: SharedCell<number>; y?: SharedCell<number> },
+  overlay: OverlayPair | null = null,
 ) {
   let rowToken = 0;
   const group = createNativeDragGroupController(host, {
@@ -554,8 +548,7 @@ export function createNativeDragController(
   group.upsertRow(rowToken, {
     source: initial,
     session,
-    overlayX: overlay?.x,
-    overlayY: overlay?.y,
+    overlay,
   });
 
   return {
@@ -565,8 +558,7 @@ export function createNativeDragController(
       group.upsertRow(rowToken, {
         source: next,
         session,
-        overlayX: overlay?.x,
-        overlayY: overlay?.y,
+        overlay,
       });
     },
     beginPanTouch: group.beginPanTouch,

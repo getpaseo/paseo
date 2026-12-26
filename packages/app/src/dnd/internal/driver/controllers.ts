@@ -59,13 +59,14 @@ export interface WebPointerHost extends TimerHost {
 export interface SharedCell<T> {
   value: T;
 }
+export interface OverlayPair {
+  x: SharedCell<number>;
+  y: SharedCell<number>;
+}
 export interface NativeDragHost extends TimerHost {
   triggerHaptic: () => void;
   setContentDragActive: (active: boolean) => void;
-  canDriveOverlayOnUI: (
-    overlayX?: SharedCell<number> | null,
-    overlayY?: SharedCell<number> | null,
-  ) => boolean;
+  canDriveOverlayOnUI: (overlay: OverlayPair | null) => boolean;
   markArmedOnUI: (
     sessionId: number,
     startX: number,

@@ -14,7 +14,7 @@ import { scheduleOnRN } from "react-native-worklets";
 import { useContentDrag } from "@/components/ui/content-drag";
 import { supportsTouchHaptics } from "@/constants/touch-timing";
 import type { DragAxis } from "../../types";
-import type { NativeDragHost, SharedCell } from "./controllers";
+import type { NativeDragHost, OverlayPair } from "./controllers";
 import {
   createNativePanHost,
   stepNativePanEnd,
@@ -40,8 +40,7 @@ export interface UseNativePanOptions<T extends NativePanCallbacks> {
   axis: DragAxis;
   disabled: boolean;
   simultaneousGestureRef?: RefObject<GestureType | undefined>;
-  overlayX: SharedCell<number> | null;
-  overlayY: SharedCell<number> | null;
+  overlay: OverlayPair | null;
   createController: (host: NativeDragHost) => T;
 }
 
@@ -49,8 +48,7 @@ export function useNativePan<T extends NativePanCallbacks>({
   axis,
   disabled,
   simultaneousGestureRef,
-  overlayX,
-  overlayY,
+  overlay,
   createController,
 }: UseNativePanOptions<T>): { panGesture: PanGesture; controller: T } {
   const { attach, setActive } = useContentDrag();
@@ -59,13 +57,10 @@ export function useNativePan<T extends NativePanCallbacks>({
     setActiveRef.current = setActive;
   }, [setActive]);
 
-  const overlayRef = useRef<{
-    x: SharedCell<number> | null;
-    y: SharedCell<number> | null;
-  }>({ x: overlayX, y: overlayY });
+  const overlayRef = useRef<OverlayPair | null>(overlay);
   useLayoutEffect(() => {
-    overlayRef.current = { x: overlayX, y: overlayY };
-  }, [overlayX, overlayY]);
+    overlayRef.current = overlay;
+  }, [overlay]);
 
   const inGesture = useSharedValue(false);
   const primaryTouchId = useSharedValue(-1);
@@ -162,7 +157,7 @@ export function useNativePan<T extends NativePanCallbacks>({
       })
       .onUpdate(() => {
         "worklet";
-        const updated = stepNativePanUpdate(panState, overlayX, overlayY);
+        const updated = stepNativePanUpdate(panState, overlay);
         if (updated) scheduleOnRN(move, updated.sid, updated.x, updated.y);
       })
       .onEnd((_e, ok) => {
@@ -184,8 +179,7 @@ export function useNativePan<T extends NativePanCallbacks>({
     finalize,
     hasSimultaneous,
     move,
-    overlayX,
-    overlayY,
+    overlay,
     panState,
     simultaneousGestureRef,
   ]);

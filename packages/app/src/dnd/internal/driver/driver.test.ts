@@ -374,6 +374,7 @@ describe("NativeDragGroupController", () => {
     const ends: Array<{ id: string; dropped: boolean }> = [];
     group.upsertRow(rowA, {
       session,
+      overlay: null,
       source: {
         id: "r1",
         payload: ITEM_1,
@@ -385,6 +386,7 @@ describe("NativeDragGroupController", () => {
     });
     group.upsertRow(rowB, {
       session,
+      overlay: null,
       source: {
         id: "r2",
         payload: ITEM_2,
@@ -544,6 +546,7 @@ describe("NativeDragGroupController", () => {
     const rowA2 = env.group.allocateRowToken();
     env.group.upsertRow(rowA2, {
       session: env.session,
+      overlay: null,
       source: { id: "r1", payload: ITEM_1, disabled: false, handleOnly: false, axis: "vertical" },
     });
     env.group.beginPanTouch(5, 10, 10);
@@ -604,6 +607,7 @@ describe("NativeDragGroupController", () => {
     const rowCancel = env.group.allocateRowToken();
     env.group.upsertRow(rowCancel, {
       session: env.session,
+      overlay: null,
       source: {
         id: "r-cancel",
         payload: ITEM_1,
@@ -654,7 +658,7 @@ describe("Native pan worklet pipeline", () => {
     let scrollLocked = false;
     const host = createNativePanHost({
       state,
-      getOverlay: () => ({ x: currentOverlay?.x ?? null, y: currentOverlay?.y ?? null }),
+      getOverlay: () => currentOverlay,
       triggerHaptic: () => {},
       setContentDragActive: (active) => void (scrollLocked = active),
       setTimer: timers.setTimer,
@@ -696,11 +700,7 @@ describe("Native pan worklet pipeline", () => {
         }),
       touchesCancelled: () => stepNativePanTouchesCancelled(state),
       update: () => {
-        const updated = stepNativePanUpdate(
-          state,
-          currentOverlay?.x ?? null,
-          currentOverlay?.y ?? null,
-        );
+        const updated = stepNativePanUpdate(state, currentOverlay);
         if (updated) group.move(updated.sid, updated.x, updated.y);
       },
       end: (ok: boolean) => {
@@ -716,8 +716,7 @@ describe("Native pan worklet pipeline", () => {
 
   it("tracks the primary finger through active Android multi-touch movement and release", () => {
     const env = setupPanPipeline({ hasSimultaneous: true });
-    const groupOverlayX = cell(0);
-    const groupOverlayY = cell(0);
+    const groupOverlay = { x: cell(0), y: cell(0) };
     const drops: Array<{ id: string; x: number; y: number }> = [];
     const session = createDragSession();
     session.registerTarget({
@@ -738,35 +737,34 @@ describe("Native pan worklet pipeline", () => {
     const rowA = env.group.allocateRowToken();
     env.group.upsertRow(rowA, {
       session,
-      overlayX: groupOverlayX,
-      overlayY: groupOverlayY,
+      overlay: groupOverlay,
       source: { id: "r1", payload: ITEM_1, disabled: false, handleOnly: false, axis: "vertical" },
     });
 
     // Unarmed touch down must not clobber existing overlay coordinates.
-    groupOverlayX.value = 77;
-    groupOverlayY.value = 88;
+    groupOverlay.x.value = 77;
+    groupOverlay.y.value = 88;
     env.group.onRowTouch(rowA, "start", false, 20, 100, 1, "f1");
     env.touchesDown(1, 20, 100);
-    expect([groupOverlayX.value, groupOverlayY.value]).toEqual([77, 88]);
+    expect([groupOverlay.x.value, groupOverlay.y.value]).toEqual([77, 88]);
 
     // Hold 180ms to arm, then move Finger 1 vertically to activate.
     env.timers.advance(180);
-    expect([groupOverlayX.value, groupOverlayY.value, env.isScrollLocked()]).toEqual([
+    expect([groupOverlay.x.value, groupOverlay.y.value, env.isScrollLocked()]).toEqual([
       20,
       100,
       true,
     ]);
     expect(env.touchesMove(1, 20, 112)).toBe("activate");
     env.update();
-    expect([groupOverlayX.value, groupOverlayY.value]).toEqual([20, 112]);
+    expect([groupOverlay.x.value, groupOverlay.y.value]).toEqual([20, 112]);
 
     // Finger 2 touches down and moves far away while Finger 1 stays at (20, 112):
     // preview and session stay locked to Finger 1 instead of averaging with Finger 2.
     env.touchesDown(2, 300, 500, 2);
     expect(env.touchesMove(2, 300, 550, 2)).toBe("none");
     env.update();
-    expect([groupOverlayX.value, groupOverlayY.value]).toEqual([20, 112]);
+    expect([groupOverlay.x.value, groupOverlay.y.value]).toEqual([20, 112]);
 
     // Finger 1 moves to (20, 180) and lifts while Finger 2 remains down:
     // touchesUp triggers sm.end(), and drop uses Finger 1's (20, 180), not Finger 2's (300, 550).
@@ -781,28 +779,24 @@ describe("Native pan worklet pipeline", () => {
 
   it("yields to horizontal close-swipe after arming, aligns armed source axis, and isolates separate provider overlays", () => {
     const env = setupPanPipeline({ initialAxis: "vertical", hasSimultaneous: true });
-    const groupOverlayX = cell(0);
-    const groupOverlayY = cell(0);
+    const groupOverlay = { x: cell(0), y: cell(0) };
     const session1 = createDragSession();
     const provider2Overlay: Array<[number, number]> = [];
     const session2 = createDragSession({
       onOverlayPointerMove: (x, y) => provider2Overlay.push([x, y]),
     });
-    const otherOverlayX = cell(0);
-    const otherOverlayY = cell(0);
+    const otherOverlay = { x: cell(0), y: cell(0) };
 
     const verticalRow = env.group.allocateRowToken();
     const horizontalRow = env.group.allocateRowToken();
     env.group.upsertRow(verticalRow, {
       session: session1,
-      overlayX: groupOverlayX,
-      overlayY: groupOverlayY,
+      overlay: groupOverlay,
       source: { id: "v", payload: ITEM_1, disabled: false, handleOnly: false, axis: "vertical" },
     });
     env.group.upsertRow(horizontalRow, {
       session: session2,
-      overlayX: otherOverlayX,
-      overlayY: otherOverlayY,
+      overlay: otherOverlay,
       source: { id: "h", payload: ITEM_2, disabled: false, handleOnly: false, axis: "horizontal" },
     });
 
@@ -824,15 +818,15 @@ describe("Native pan worklet pipeline", () => {
     expect([session1.getStatus(), env.isScrollLocked()]).toEqual(["idle", false]);
 
     // Horizontal source in a vertical simultaneous group uses its own authoritative axis to activate
-    // on horizontal movement and drives its own provider's overlay without touching groupOverlayX/Y.
-    groupOverlayX.value = 11;
-    groupOverlayY.value = 22;
+    // on horizontal movement and drives its own provider's overlay without touching groupOverlay.
+    groupOverlay.x.value = 11;
+    groupOverlay.y.value = 22;
     env.group.onRowTouch(horizontalRow, "start", false, 40, 80);
     env.touchesDown(1, 40, 80);
     env.timers.advance(180);
     expect(env.touchesMove(1, 55, 95)).toBe("activate");
     env.update();
-    expect([groupOverlayX.value, groupOverlayY.value]).toEqual([11, 22]);
+    expect([groupOverlay.x.value, groupOverlay.y.value]).toEqual([11, 22]);
     expect(provider2Overlay).toEqual([
       [40, 80],
       [55, 80],
@@ -844,7 +838,7 @@ describe("Native pan worklet pipeline", () => {
     // Unmounting verticalRow promotes horizontalRow's overlay via the single registry,
     // and unmounting the last row clears the selected overlay to null.
     env.group.unregisterRow(verticalRow);
-    expect(env.currentOverlay()).toEqual({ x: otherOverlayX, y: otherOverlayY });
+    expect(env.currentOverlay()).toBe(otherOverlay);
     env.group.unregisterRow(horizontalRow);
     expect(env.currentOverlay()).toBeNull();
   });

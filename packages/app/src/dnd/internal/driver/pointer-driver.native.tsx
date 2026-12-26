@@ -87,8 +87,7 @@ export function PointerDragGroup({
     axis,
     disabled,
     simultaneousGestureRef,
-    overlayX: overlay?.x ?? null,
-    overlayY: overlay?.y ?? null,
+    overlay,
     createController: (host) =>
       createNativeDragGroupController(host, {
         disabled,
@@ -125,10 +124,11 @@ function GroupedPointerDriverHost({
   controller,
 }: PointerDriverHostProps & { controller: NativeDragGroupController }): ReactElement {
   const [rowToken] = useState(() => controller.allocateRowToken());
+  const overlay = useMemo<OverlayPair>(() => ({ x: overlayX, y: overlayY }), [overlayX, overlayY]);
 
   useLayoutEffect(() => {
-    controller.upsertRow(rowToken, { source, session, overlayX, overlayY });
-  }, [controller, overlayX, overlayY, rowToken, session, source]);
+    controller.upsertRow(rowToken, { source, session, overlay });
+  }, [controller, overlay, rowToken, session, source]);
 
   useLayoutEffect(
     () => () => {
@@ -169,14 +169,13 @@ function StandalonePointerDriverHost({
   overlayY,
   children,
 }: PointerDriverHostProps): ReactElement {
+  const overlay = useMemo<OverlayPair>(() => ({ x: overlayX, y: overlayY }), [overlayX, overlayY]);
   const { panGesture, controller } = useNativePan({
     axis: source.axis,
     disabled: source.disabled,
     simultaneousGestureRef,
-    overlayX,
-    overlayY,
-    createController: (host) =>
-      createNativeDragController(session, host, source, { x: overlayX, y: overlayY }),
+    overlay,
+    createController: (host) => createNativeDragController(session, host, source, overlay),
   });
 
   useLayoutEffect(() => {
