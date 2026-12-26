@@ -1,15 +1,6 @@
-import { useCallback, useMemo, useState } from "react";
-import { Text } from "react-native";
+import { useState } from "react";
 import { useTranslation } from "react-i18next";
-import { StyleSheet } from "react-native-unistyles";
-import {
-  AdaptiveModalSheet,
-  SheetHeaderSubtitle,
-  type SheetHeader,
-} from "@/components/adaptive-modal-sheet";
 import { SettingsCard, SettingsRow } from "@/components/settings";
-import { Alert } from "@/components/ui/alert";
-import { Button } from "@/components/ui/button";
 import { Field } from "@/components/ui/form-field";
 import { SignInStatusAlert } from "@/devices/access/sign-in-status-alert";
 import { SessionCard, SessionRow, SessionsPending } from "@/devices/session-card";
@@ -21,9 +12,8 @@ import type {
   StayingDevice,
 } from "./access-control-effects";
 import type { SheetOutcome } from "./change-lock";
+import { ConfirmChangeSheet, SheetIntro } from "./confirm-change-sheet";
 
-const FOOTER_END_ALIGNED = { justifyContent: "flex-end" } as const;
-const SNAP_POINTS: string[] = ["72%", "92%"];
 /** Under a long list of who stays, who is cut off would start below the fold on a phone. */
 const TALL_SNAP_POINTS: string[] = ["92%"];
 const ONLINE_DOT = <StatusDot tone="online" />;
@@ -75,15 +65,10 @@ export interface AccessControlSheetProps {
   change: AccessControlChange;
   hostName: string;
   effects: AccessControlEffects;
-  /** Anything but `done` keeps the sheet open and shows why. */
   onConfirm: () => Promise<SheetOutcome>;
   onClose: () => void;
 }
 
-/**
- * Confirms a change to who may connect by saying what it does on this host before it is made. It
- * cannot be dismissed while the change is in flight, because its answer is what the sheet shows.
- */
 export function AccessControlSheet({
   change,
   hostName,
@@ -92,90 +77,47 @@ export function AccessControlSheet({
   onClose,
 }: AccessControlSheetProps) {
   const { t } = useTranslation();
-  // What was confirmed stays on screen until the host answers: its answer can arrive after news of
-  // the change itself, which would have the sheet describe making it a second time.
-  const [submitted, setSubmitted] = useState<AccessControlEffects | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const effects = submitted ?? currentEffects;
-  const busy = submitted !== null;
   const copy = CHANGES[change];
   // Chosen once, so the sheet holds still when a device comes or goes.
-  const [snapPoints] = useState(() => (needsTallSheet(effects) ? TALL_SNAP_POINTS : SNAP_POINTS));
-
-  const handleConfirm = useCallback(async () => {
-    setSubmitted(currentEffects);
-    setError(null);
-    const outcome = await onConfirm();
-    if (outcome.status === "done") {
-      onClose();
-      return;
-    }
-    setError(outcome.status === "busy" ? t("devices.access.changeError") : outcome.message);
-    setSubmitted(null);
-  }, [currentEffects, onClose, onConfirm, t]);
-
-  const header = useMemo<SheetHeader>(
-    () => ({
-      title: t(copy.title),
-      subtitle: hostName ? <SheetHeaderSubtitle text={hostName} /> : undefined,
-    }),
-    [copy.title, hostName, t],
-  );
-
-  const footer = (
-    <>
-      <Button
-        variant="secondary"
-        onPress={onClose}
-        disabled={busy}
-        testID={`${copy.testID}-cancel`}
-      >
-        {t("common.actions.cancel")}
-      </Button>
-      <Button
-        variant="default"
-        onPress={handleConfirm}
-        loading={busy}
-        testID={`${copy.testID}-confirm`}
-      >
-        {busy ? t(copy.confirming) : t(copy.confirm)}
-      </Button>
-    </>
+  const [snapPoints] = useState(() =>
+    needsTallSheet(currentEffects) ? TALL_SNAP_POINTS : undefined,
   );
 
   return (
-    <AdaptiveModalSheet
-      visible
-      header={header}
-      onClose={onClose}
-      dismissible={!busy}
-      footer={footer}
-      footerContainerStyle={FOOTER_END_ALIGNED}
+    <ConfirmChangeSheet
+      title={t(copy.title)}
+      hostName={hostName}
+      effects={currentEffects}
+      confirmLabel={t(copy.confirm)}
+      savingLabel={t(copy.confirming)}
+      busyMessage={t("devices.access.changeError")}
       snapPoints={snapPoints}
-      desktopMaxWidth={440}
-      testID={`${copy.testID}-sheet`}
+      testID={copy.testID}
+      onConfirm={onConfirm}
+      onClose={onClose}
     >
-      <Text style={styles.intro} testID={`${copy.testID}-info`}>
-        {t(SENTENCES[effects.sentence], { name: effects.accountName })}
-      </Text>
-      <Field
-        label={t("devices.signIn.afterChange")}
-        hint={
-          copy.asksForInvites
-            ? t("devices.accessControl.inviteVersion", { version: INVITE_PASEO_VERSION })
-            : undefined
-        }
-        testID={`${copy.testID}-after-change`}
-      >
-        <SignInStatusAlert status={effects.signInAfter} />
-      </Field>
-      {effects.connections ? (
-        <ConnectionFields connections={effects.connections} testID={copy.testID} />
-      ) : null}
-      {error ? (
-        <Alert size="sm" variant="error" description={error} testID={`${copy.testID}-error`} />
-      ) : null}
-    </AdaptiveModalSheet>
+      {(effects) => (
+        <>
+          <SheetIntro testID={`${copy.testID}-info`}>
+            {t(SENTENCES[effects.sentence], { name: effects.accountName })}
+          </SheetIntro>
+          <Field
+            label={t("devices.signIn.afterChange")}
+            hint={
+              copy.asksForInvites
+                ? t("devices.accessControl.inviteVersion", { version: INVITE_PASEO_VERSION })
+                : undefined
+            }
+            testID={`${copy.testID}-after-change`}
+          >
+            <SignInStatusAlert status={effects.signInAfter} />
+          </Field>
+          {effects.connections ? (
+            <ConnectionFields connections={effects.connections} testID={copy.testID} />
+          ) : null}
+        </>
+      )}
+    </ConfirmChangeSheet>
   );
 }
 
@@ -235,11 +177,3 @@ function SignedInDeviceRow({ device }: { device: Extract<StayingDevice, { kind: 
     />
   );
 }
-
-const styles = StyleSheet.create((theme) => ({
-  intro: {
-    color: theme.colors.foregroundMuted,
-    fontSize: theme.fontSize.base,
-    lineHeight: Math.round(theme.fontSize.base * 1.4),
-  },
-}));
