@@ -6419,6 +6419,78 @@ describe("live updates that name their row", () => {
     },
   );
 
+  it.each(["assistant_message", "reasoning"] as const)(
+    "keeps %s rows that start with the same text at the same time after the turn ends",
+    (type) => {
+      const timestamp = new Date(1000);
+      const { tail, head } = processAgentStreamEvents({
+        events: [
+          { ...liveEvent(2, 2, text(type, "Checking.")), timestamp },
+          { ...liveEvent(3, 3, text(type, "Checking.")), timestamp },
+          { ...liveEvent(4, 3, text(type, " Again.")), timestamp },
+          makeStreamReducerEvent({ type: "turn_completed", provider: "claude" }, 5),
+        ],
+        currentTail: [],
+        currentHead: [],
+        currentCursor: { epoch: "epoch-1", startSeq: 1, endSeq: 1 },
+      });
+
+      expect(head).toEqual([]);
+      expect(tail).toEqual([
+        expect.objectContaining({ text: "Checking.", timelineCursor: position(2) }),
+        expect.objectContaining({ text: "Checking. Again.", timelineCursor: position(4, 3) }),
+      ]);
+      expect(tail[0]?.id).not.toBe(tail[1]?.id);
+    },
+  );
+
+  it.each([
+    { missing: "seq", seq: undefined, epoch: "epoch-1" },
+    { missing: "epoch", seq: 3, epoch: undefined },
+  ])("infers the row when an event names its start without $missing", ({ seq, epoch }) => {
+    const chunk = (value: string) => ({
+      ...liveEvent(3, 2, text("assistant_message", value)),
+      seq,
+      epoch,
+    });
+    const { tail, head } = processAgentStreamEvents({
+      events: [chunk("One "), chunk("reply.")],
+      currentTail: [],
+      currentHead: [],
+      currentCursor: undefined,
+    });
+
+    expect(getAssistantTexts([...tail, ...head])).toEqual(["One reply."]);
+  });
+
+  it("updates a row that is shown even though it starts outside the loaded history", () => {
+    const detail = { type: "read" as const, filePath: "/tmp/example.ts" };
+    const running = makeToolCallTimelineEntry(5, "early", "running", detail, "turn-1");
+    const completed = makeToolCallTimelineEntry(5, "early", "completed", detail, "turn-1");
+    const [shown] = hydrateStreamState([
+      {
+        event: {
+          type: "timeline",
+          provider: "claude",
+          turnId: "turn-1",
+          item: running.item,
+        } as AgentStreamEventPayload,
+        timestamp: new Date(1000),
+        timelineCursor: position(19, 5),
+      },
+    ]);
+    const { tail } = processAgentStreamEvents({
+      events: [liveEvent(21, 5, completed.item)],
+      currentTail: [shown!],
+      currentHead: [],
+      currentCursor: { epoch: "epoch-1", startSeq: 20, endSeq: 20 },
+    });
+
+    expect(tail).toMatchObject([
+      { id: shown!.id, kind: "tool_call", payload: { data: { status: "completed" } } },
+    ]);
+  });
+
   it("resumes the settled row a chunk belongs to", () => {
     const settled: StreamItem = {
       kind: "thought",

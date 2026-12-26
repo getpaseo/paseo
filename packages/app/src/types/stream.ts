@@ -56,16 +56,30 @@ function createUniqueTimelineId(
   return `${base}_${suffixSeed.toString(36)}`;
 }
 
+/** Rows can start with the same text in the same millisecond; the start the daemon named differs. */
+function createTextRowId(
+  state: StreamItem[],
+  prefix: "assistant" | "thought",
+  text: string,
+  timestamp: Date,
+  position: StreamEventPosition,
+): string {
+  if (!position.anchored) return createUniqueTimelineId(state, prefix, text, timestamp);
+  const { epoch, anchorSeq } = position.timelineCursor;
+  return `${prefix}_${epoch}_${anchorSeq}`;
+}
+
 function createAssistantItemId(
   state: StreamItem[],
   messageId: string | undefined,
   text: string,
   timestamp: Date,
-  reservedItemIds?: ReadonlySet<string>,
+  options: StreamUpdateOptions,
   hydratedIds?: ReadonlySet<string>,
 ): string {
+  const { reservedItemIds } = options;
   if (!messageId) {
-    return createUniqueTimelineId(state, "assistant", text, timestamp);
+    return createTextRowId(state, "assistant", text, timestamp, options);
   }
 
   const isOccupied = (id: string) =>
@@ -917,7 +931,7 @@ function preserveReplacementHead(
 }
 
 /** Whether `committed` is the daemon's record of the switch `existing` shows optimistically. */
-export function isMatchingPendingProviderSwitch(
+function isMatchingPendingProviderSwitch(
   existing: StreamItem,
   committed: Pick<ProviderSwitchItem, "fromProvider" | "toProvider">,
 ): existing is ProviderSwitchItem {
@@ -1244,18 +1258,21 @@ export interface TodoListItem {
 
 export type StreamUpdateSource = "live" | "canonical";
 
-interface StreamUpdateOptions {
+/**
+ * Where an event sits in the timeline. When `anchored`, the daemon named the row it belongs to, so
+ * `timelineCursor.anchorSeq` decides which row its text extends. Otherwise the row is inferred from
+ * what precedes the text.
+ */
+export type StreamEventPosition =
+  | { timelineCursor?: TimelinePosition; anchored?: false }
+  | { timelineCursor: TimelinePosition; anchored: true };
+
+type StreamUpdateOptions = StreamEventPosition & {
   source?: StreamUpdateSource;
   reservedItemIds?: ReadonlySet<string>;
-  timelineCursor?: TimelinePosition;
-  /**
-   * The daemon named the row this text belongs to, so `timelineCursor.anchorSeq` decides which row
-   * it extends. Otherwise the row is inferred from what precedes the text.
-   */
-  anchored?: boolean;
   /** Oldest seq loaded without a gap up to this event. */
   contiguousFromSeq?: number;
-}
+};
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -1331,9 +1348,8 @@ function appendUserMessage(
 function findAnchoredRowIndex(
   items: readonly StreamItem[],
   kind: StreamableKind,
-  cursor: TimelinePosition | undefined,
+  cursor: TimelinePosition,
 ): number {
-  if (!cursor) return -1;
   return items.findLastIndex(
     (item) =>
       item.kind === kind &&
@@ -1391,7 +1407,7 @@ function appendAssistantMessage(
   options: StreamUpdateOptions,
   history?: HistoryIndex,
 ): StreamItem[] {
-  const { reservedItemIds, timelineCursor } = options;
+  const { timelineCursor } = options;
   const { chunk, hasContent } = normalizeChunk(text);
   if (!chunk) {
     return state;
@@ -1414,14 +1430,7 @@ function appendAssistantMessage(
   }
 
   const idSeed = chunk.trim() || chunk;
-  const entryId = createAssistantItemId(
-    state,
-    messageId,
-    idSeed,
-    timestamp,
-    reservedItemIds,
-    history?.ids,
-  );
+  const entryId = createAssistantItemId(state, messageId, idSeed, timestamp, options, history?.ids);
   const item: AssistantMessageItem = {
     kind: "assistant_message",
     id: entryId,
@@ -1485,7 +1494,7 @@ function appendThought(
   const idSeed = chunk.trim() || chunk;
   const item: ThoughtItem = {
     kind: "thought",
-    id: createUniqueTimelineId(state, "thought", idSeed, timestamp),
+    id: createTextRowId(state, "thought", idSeed, timestamp, options),
     ...(timelineCursor ? { timelineCursor } : {}),
     text: chunk,
     timestamp,
@@ -2599,6 +2608,13 @@ function applyCanonicalUserMessageEvent(params: {
   };
 }
 
+function isRowMounted(items: readonly StreamItem[], { epoch, anchorSeq }: TimelinePosition) {
+  return items.some(
+    ({ timelineCursor }) =>
+      timelineCursor?.epoch === epoch && timelineCursor.anchorSeq === anchorSeq,
+  );
+}
+
 /**
  * Apply a stream event using head/tail model.
  *
@@ -2610,20 +2626,35 @@ function applyCanonicalUserMessageEvent(params: {
  * - Non-streamable items flush head to tail first, then go to tail
  * - Turn completion events flush head to tail
  */
-export function applyStreamEvent(params: {
-  tail: StreamItem[];
-  head: StreamItem[];
-  event: AgentStreamEventPayload;
-  timestamp: Date;
-  source?: StreamUpdateSource;
-  timelineCursor?: TimelinePosition;
-  anchored?: boolean;
-  contiguousFromSeq?: number;
-  unmatchedUserMessageInsert?: "tail" | "head";
-}): ApplyStreamEventResult {
-  const { tail, head, event, timestamp, timelineCursor, anchored } = params;
+export function applyStreamEvent(
+  params: StreamEventPosition & {
+    tail: StreamItem[];
+    head: StreamItem[];
+    event: AgentStreamEventPayload;
+    timestamp: Date;
+    source?: StreamUpdateSource;
+    contiguousFromSeq?: number;
+    /** Whether the history around a seq is loaded. Without it, all of it is. */
+    isSeqLoaded?: (seq: number) => boolean;
+    unmatchedUserMessageInsert?: "tail" | "head";
+  },
+): ApplyStreamEventResult {
+  const { tail, head, event, timestamp, timelineCursor } = params;
   const source = params.source ?? "live";
-  const options: StreamUpdateOptions = { source, timelineCursor, anchored };
+  const position: StreamEventPosition = params.anchored
+    ? { timelineCursor: params.timelineCursor, anchored: true }
+    : { timelineCursor };
+  const options: StreamUpdateOptions = { source, ...position };
+  // The page that holds an unloaded row brings its current version. Shown now, the update would
+  // read as new work at the end of the chat.
+  if (
+    position.anchored &&
+    position.timelineCursor.anchorSeq < position.timelineCursor.seq &&
+    params.isSeqLoaded?.(position.timelineCursor.anchorSeq) === false &&
+    !isRowMounted([...tail, ...head], position.timelineCursor)
+  ) {
+    return { tail, head, changedTail: false, changedHead: false };
+  }
   const canonicalUserResult = applyCanonicalUserMessageEvent({
     tail,
     head,

@@ -4,6 +4,7 @@ import { selectAgentTimelineState, useSessionStore } from "@/stores/session-stor
 import {
   advanceTimelinePosition,
   type AssistantMessageItem,
+  type StreamEventPosition,
   type StreamItem,
   type TimelinePosition,
   type TodoEntry,
@@ -1893,29 +1894,12 @@ function isSeqLoaded(cursor: TimelineCursor | null | undefined, seq: number): bo
   );
 }
 
-/**
- * An update to a row that lies in history this chat has not loaded. The page that holds the row
- * brings its current version; shown now, the update would read as new work at the end of the chat.
- */
-function isUpdateToUnloadedRow(
-  input: ProcessAgentStreamEventInput & { event: AgentStreamEventPayload },
-): boolean {
-  const { event, seq, seqStart, epoch, currentCursor, currentTail, currentHead } = input;
-  if (seq === undefined || seqStart === undefined || epoch === undefined) return false;
-  if (seqStart >= seq || currentCursor?.epoch !== epoch) return false;
-  if (isSeqLoaded(currentCursor, seqStart)) return false;
-  const [update] = hydrateStreamState([
-    {
-      event,
-      timestamp: input.timestamp,
-      timelineCursor: { epoch, seq, anchorSeq: seqStart },
-    },
-  ]);
-  const identity = update ? streamTimelineItemIdentity(update) : null;
-  const isMounted = (item: StreamItem) =>
-    (item.timelineCursor?.epoch === epoch && item.timelineCursor.anchorSeq === seqStart) ||
-    (identity !== null && streamTimelineItemIdentity(item) === identity);
-  return !currentTail.some(isMounted) && !currentHead.some(isMounted);
+/** A start without a full position cannot be matched, so the row is inferred. */
+function readLivePosition(input: ProcessAgentStreamEventInput): StreamEventPosition {
+  const { event, seq, seqStart, epoch } = input;
+  if (event.type !== "timeline" || seq === undefined || epoch === undefined) return {};
+  if (seqStart === undefined) return { timelineCursor: { epoch, seq, anchorSeq: seq } };
+  return { timelineCursor: { epoch, seq, anchorSeq: seqStart }, anchored: true };
 }
 
 export function processAgentStreamEvent(
@@ -1925,7 +1909,6 @@ export function processAgentStreamEvent(
   if (event.type === "rewind") return processTimelineRewind({ ...input, event });
   const {
     seq,
-    seqStart,
     epoch,
     currentTail,
     currentHead,
@@ -1941,19 +1924,12 @@ export function processAgentStreamEvent(
     currentCursor,
     hasAuthoritativeBaseline,
   });
-  const timelineCursor =
-    event.type === "timeline" && seq !== undefined && epoch !== undefined
-      ? { epoch, seq, anchorSeq: seqStart ?? seq }
-      : undefined;
-  const anchored = seqStart !== undefined;
+  const position = readLivePosition(input);
   // ------------------------------------------------------------------
   // Apply stream event to tail/head
   // ------------------------------------------------------------------
   let streamResult: ReturnType<typeof applyStreamEvent>;
-  if (
-    !sequencing.shouldApplyStreamEvent ||
-    (hasAuthoritativeBaseline && isUpdateToUnloadedRow({ ...input, event }))
-  ) {
+  if (!sequencing.shouldApplyStreamEvent) {
     streamResult = {
       tail: currentTail,
       head: currentHead,
@@ -1968,7 +1944,7 @@ export function processAgentStreamEvent(
         event,
         timestamp,
         source: "live",
-        timelineCursor,
+        ...position,
         unmatchedUserMessageInsert: "head",
       });
     } else {
@@ -1976,8 +1952,7 @@ export function processAgentStreamEvent(
       // directly keeps consecutive reasoning chunks in the same row.
       const overlay = reduceStreamUpdate(currentHead, event, timestamp, {
         source: "live",
-        timelineCursor,
-        anchored,
+        ...position,
       });
       streamResult = {
         tail: currentTail,
@@ -1993,9 +1968,10 @@ export function processAgentStreamEvent(
       event,
       timestamp,
       source: "live",
-      timelineCursor,
-      anchored,
+      ...position,
       contiguousFromSeq: currentCursor?.startSeq,
+      isSeqLoaded: (anchorSeq) =>
+        currentCursor?.epoch !== epoch || isSeqLoaded(currentCursor, anchorSeq),
     });
   }
   const { tail, head, changedTail, changedHead } = streamResult;
