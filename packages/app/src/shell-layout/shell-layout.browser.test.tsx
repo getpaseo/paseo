@@ -4,10 +4,9 @@ import { PluginNavigateProvider, type PluginNavigationRoute } from "@/plugins/na
 import { installTestPlugins } from "@/plugins/testing";
 import { buildDeterministicWorkspaceTabId } from "@/workspace-tabs/identity";
 import { PortalProvider } from "@gorhom/portal";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import React, { act, Profiler, useCallback, useMemo, type ReactNode } from "react";
+import { QueryClient } from "@tanstack/react-query";
+import React, { act, Profiler, useCallback, useMemo } from "react";
 import { createRoot } from "react-dom/client";
-import { I18nextProvider } from "react-i18next";
 import { Dimensions, Text, View } from "react-native";
 import { Gesture, GestureHandlerRootView } from "react-native-gesture-handler";
 import { SafeAreaInsetsContext } from "react-native-safe-area-context";
@@ -16,13 +15,10 @@ import { page, userEvent } from "vitest/browser";
 import { FloatingHeaderLayout } from "@/components/floating-header";
 import { SidebarFooter } from "@/components/left-sidebar";
 import { EditingTextInput } from "@/components/ui/text-input";
-import { ToastProvider } from "@/contexts/toast-context";
-import { CoreActionsProvider } from "@/core-actions";
 import {
   filePanelChoiceListenerCount,
   registerMarkdownTabWithTwoChoices,
 } from "@/file-panels/testing";
-import { i18n } from "@/i18n/i18next";
 import { MobilePanelOverlay } from "@/mobile-panels/presentation";
 import { MobilePanelsProvider } from "@/mobile-panels/provider";
 import { renderThemedStackScreenLayout } from "@/navigation/themed-stack";
@@ -48,7 +44,7 @@ import {
 } from "./provider";
 import { useWorkspaceRowPress } from "../../modules/paseo-press-feedback";
 import { CenterSlot, RegionSlot } from "./region-slot";
-import { LeadingShellFixture } from "./testing";
+import { LeadingShellFixture, ShellBaseProviders } from "./testing";
 import type { ShellIntent, ShellStructuralLayout } from "./types";
 import { ZERO_SAFE_AREA_INSETS } from "./viewport-model";
 import { ViewportProvider } from "./viewport-provider";
@@ -138,7 +134,7 @@ function SidebarFooterHarness({
     [intent.leadingPreferredWidth],
   );
   return (
-    <TabRailProviders queryClient={queryClient}>
+    <ShellBaseProviders queryClient={queryClient}>
       <PluginNavigateProvider navigate={onNavigate}>
         <ViewportProvider>
           <ShellLayoutProvider intent={intent} reconcileOverlayStore={false}>
@@ -158,7 +154,7 @@ function SidebarFooterHarness({
           </ShellLayoutProvider>
         </ViewportProvider>
       </PluginNavigateProvider>
-    </TabRailProviders>
+    </ShellBaseProviders>
   );
 }
 
@@ -168,7 +164,7 @@ const FULL_HEADER_LABEL = <Text testID="sync-header-full">full</Text>;
 function SyncShellHarness({ queryClient }: { queryClient: QueryClient }) {
   const intent = React.useMemo(() => makeIntent({ trailingWantedOpen: true }), []);
   return (
-    <TabRailProviders queryClient={queryClient}>
+    <ShellBaseProviders queryClient={queryClient}>
       <ViewportProvider>
         <ShellLayoutProvider intent={intent}>
           <SidebarFooter
@@ -187,31 +183,11 @@ function SyncShellHarness({ queryClient }: { queryClient: QueryClient }) {
           </AdaptiveWorkspaceChrome>
         </ShellLayoutProvider>
       </ViewportProvider>
-    </TabRailProviders>
+    </ShellBaseProviders>
   );
 }
 
 const TAB_RAIL_INTENT = makeIntent({ trailingWantedOpen: true });
-
-function TabRailProviders({
-  queryClient,
-  children,
-}: {
-  queryClient: QueryClient;
-  children: ReactNode;
-}) {
-  return (
-    <QueryClientProvider client={queryClient}>
-      <I18nextProvider i18n={i18n}>
-        <CoreActionsProvider>
-          <ToastProvider>
-            <PortalProvider>{children}</PortalProvider>
-          </ToastProvider>
-        </CoreActionsProvider>
-      </I18nextProvider>
-    </QueryClientProvider>
-  );
-}
 
 function SingleTabRail({
   paneId,
@@ -901,9 +877,9 @@ describe("Phase 2 ShellLayout Frame-1 rendering", () => {
       ];
       await act(async () =>
         root.render(
-          <TabRailProviders queryClient={queryClient}>
+          <ShellBaseProviders queryClient={queryClient}>
             <TabRailShell showTabs tabs={tabs} />
-          </TabRailProviders>,
+          </ShellBaseProviders>,
         ),
       );
     };
@@ -955,9 +931,9 @@ describe("Phase 2 ShellLayout Frame-1 rendering", () => {
     // Initial mount measures the label text once and caches it on the workspace screen model
     await act(async () => {
       root.render(
-        <TabRailProviders queryClient={queryClient}>
+        <ShellBaseProviders queryClient={queryClient}>
           <TabRailShell showTabs />
-        </TabRailProviders>,
+        </ShellBaseProviders>,
       );
     });
     await expect
@@ -970,9 +946,9 @@ describe("Phase 2 ShellLayout Frame-1 rendering", () => {
     // Unmount tab rails (as in portrait compact mode)
     await act(async () => {
       root.render(
-        <TabRailProviders queryClient={queryClient}>
+        <ShellBaseProviders queryClient={queryClient}>
           <TabRailShell showTabs={false} />
-        </TabRailProviders>,
+        </ShellBaseProviders>,
       );
     });
     expect(container.querySelector('[data-testid="workspace-tab-tab-1"]')).toBeNull();
@@ -982,9 +958,9 @@ describe("Phase 2 ShellLayout Frame-1 rendering", () => {
     // on Frame 1 using ShellLayout.center.chrome.tabRailWidth without sibling cache clobbering!
     await act(async () => {
       root.render(
-        <TabRailProviders queryClient={queryClient}>
+        <ShellBaseProviders queryClient={queryClient}>
           <TabRailShell showTabs />
-        </TabRailProviders>,
+        </ShellBaseProviders>,
       );
     });
     expect(container.querySelector('[data-testid="workspace-tab-tab-1"]')).not.toBeNull();
@@ -1005,7 +981,7 @@ describe("Phase 2 ShellLayout Frame-1 rendering", () => {
     const renderTabs = (start: number) =>
       act(async () => {
         root.render(
-          <TabRailProviders queryClient={queryClient}>
+          <ShellBaseProviders queryClient={queryClient}>
             <ViewportProvider>
               <ShellLayoutProvider intent={TAB_RAIL_INTENT} reconcileOverlayStore={false}>
                 <NewTabLauncherProvider value={TEST_LAUNCHER}>
@@ -1021,7 +997,7 @@ describe("Phase 2 ShellLayout Frame-1 rendering", () => {
                 </NewTabLauncherProvider>
               </ShellLayoutProvider>
             </ViewportProvider>
-          </TabRailProviders>,
+          </ShellBaseProviders>,
         );
       });
 

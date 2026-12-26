@@ -24,15 +24,41 @@ import { ViewportProvider } from "./viewport-provider";
 const SHELL_FILL_STYLE = { flex: 1 } as const;
 const SHELL_ROW_STYLE = { flex: 1, flexDirection: "row" } as const;
 
-function LeadingSidebarProviders({ children }: { children: ReactNode }) {
+export function ShellBaseProviders({
+  queryClient,
+  children,
+}: {
+  queryClient: QueryClient;
+  children: ReactNode;
+}) {
+  return (
+    <QueryClientProvider client={queryClient}>
+      <I18nextProvider i18n={i18n}>
+        <CoreActionsProvider>
+          <ToastProvider>
+            <PortalProvider>{children}</PortalProvider>
+          </ToastProvider>
+        </CoreActionsProvider>
+      </I18nextProvider>
+    </QueryClientProvider>
+  );
+}
+
+function LeadingShellInner({
+  queryClient,
+  children,
+}: {
+  queryClient: QueryClient;
+  children: ReactNode;
+}) {
   return (
     <AddHostProvider>
       <SidebarCalloutProvider>
-        <PortalProvider>
+        <ShellBaseProviders queryClient={queryClient}>
           <ViewportProvider>
             <WindowChromeProvider>{children}</WindowChromeProvider>
           </ViewportProvider>
-        </PortalProvider>
+        </ShellBaseProviders>
       </SidebarCalloutProvider>
     </AddHostProvider>
   );
@@ -50,15 +76,7 @@ export function LeadingShellProviders({
   return (
     <GestureHandlerRootView style={style}>
       <SafeAreaInsetsContext.Provider value={ZERO_SAFE_AREA_INSETS}>
-        <QueryClientProvider client={queryClient}>
-          <I18nextProvider i18n={i18n}>
-            <CoreActionsProvider>
-              <ToastProvider>
-                <LeadingSidebarProviders>{children}</LeadingSidebarProviders>
-              </ToastProvider>
-            </CoreActionsProvider>
-          </I18nextProvider>
-        </QueryClientProvider>
+        <LeadingShellInner queryClient={queryClient}>{children}</LeadingShellInner>
       </SafeAreaInsetsContext.Provider>
     </GestureHandlerRootView>
   );
