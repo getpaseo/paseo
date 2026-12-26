@@ -306,7 +306,6 @@ export interface HostRuntimeControllerDeps {
     clientId: string;
     runtimeGeneration: number;
     deviceKeys: DeviceKeyStore;
-    enrollNewKey?: boolean;
     /** Live getter for the controller's current serverId, following placeholder reconciliation. */
     getServerId?: () => string;
   }) => DaemonClient;
@@ -315,7 +314,6 @@ export interface HostRuntimeControllerDeps {
     connection: HostConnection;
     timeoutMs?: number;
     invite?: string;
-    enrollNewKey?: boolean;
     acceptServerId?: DaemonClientConfig["acceptServerId"];
     deviceKeys: DeviceKeyStore;
     /** Ends the sign-in, unless the host has admitted it. */
@@ -807,8 +805,6 @@ export function buildRuntimeClientConfig(input: {
   syncPersistence?: DaemonClientConfig["syncPersistence"];
   getConnectedOrigin: (serverId: string) => DaemonClient;
   getDeviceKeyStore?: () => DeviceKeyStore;
-  /** Sign in with a new key, replacing this device's saved one once the host takes it. */
-  enrollNewKey?: boolean;
 }): DaemonClientConfig {
   const { host, connection, clientId, runtimeGeneration } = input;
   const appIdentity = resolveAppClientIdentity();
@@ -831,7 +827,6 @@ export function buildRuntimeClientConfig(input: {
       : { deviceKeyStore: (input.getDeviceKeyStore ?? getAppDeviceKeyStore)() }),
     ...(host.serverId && !isPlaceholderServerId(host.serverId) ? { serverId: host.serverId } : {}),
     ...(host.password ? { password: host.password } : {}),
-    ...(input.enrollNewKey ? { deviceAuthMode: "enroll" as const } : {}),
   } satisfies Omit<DaemonClientConfig, "url">;
   return buildRuntimeClientTransportConfig({
     host,
@@ -865,15 +860,7 @@ function createDefaultDeps(
   };
 
   return {
-    createClient: ({
-      host,
-      connection,
-      clientId,
-      runtimeGeneration,
-      deviceKeys,
-      enrollNewKey,
-      getServerId,
-    }) =>
+    createClient: ({ host, connection, clientId, runtimeGeneration, deviceKeys, getServerId }) =>
       new DaemonClient(
         buildRuntimeClientConfig({
           host,
@@ -886,12 +873,10 @@ function createDefaultDeps(
             : {}),
           getConnectedOrigin,
           getDeviceKeyStore: () => deviceKeys,
-          enrollNewKey,
         }),
       ),
     connectToDaemon: async (input) => {
-      const { host, connection, timeoutMs, invite, enrollNewKey, deviceKeys, signal, getServerId } =
-        input;
+      const { host, connection, timeoutMs, invite, deviceKeys, signal, getServerId } = input;
       const { acceptServerId } = input;
       if (connection.type === "routed") {
         const client = new DaemonClient(
@@ -919,7 +904,6 @@ function createDefaultDeps(
           ...(host.serverId ? { serverId: host.serverId } : {}),
           ...(host.password ? { password: host.password } : {}),
           ...(invite ? { invite } : {}),
-          ...(enrollNewKey ? { enrollNewKey } : {}),
           ...(acceptServerId ? { acceptServerId } : {}),
           ...(timeoutMs !== undefined ? { timeoutMs } : {}),
           ...(signal ? { signal } : {}),
@@ -1124,7 +1108,6 @@ export class HostRuntimeController {
         clientId,
         runtimeGeneration: this.snapshot.clientGeneration + 1,
         deviceKeys: this.deviceKeys,
-        enrollNewKey: true,
         getServerId: () => this.host.serverId,
       });
       client.setReconnectEnabled(false);
@@ -2919,8 +2902,6 @@ export class HostRuntimeStore {
       host: probeHost,
       connection,
       ...(invite ? { invite } : {}),
-      // A password someone typed is a new login.
-      ...(password ? { enrollNewKey: true } : {}),
       ...(input.timeoutMs !== undefined ? { timeoutMs: input.timeoutMs } : {}),
       ...(signal ? { signal } : {}),
       ...(acceptServerId ? { acceptServerId } : {}),

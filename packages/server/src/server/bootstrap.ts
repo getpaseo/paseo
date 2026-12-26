@@ -238,6 +238,7 @@ import {
   passwordSourceKeyForHttpRequest,
   resolveAgentMcpCaller,
   type DaemonAuthConfig,
+  type ResolvedDaemonAuthConfig,
 } from "./auth.js";
 import { AgentMcpTokenRegistry } from "./agent/mcp-token-registry.js";
 import { resolveDaemonPasswordStore } from "./auth/daemon-password-store.js";
@@ -996,7 +997,7 @@ async function assemblePaseoDaemon({
     passwordStore,
     logger: logger.child({ module: "access" }),
   });
-  const daemonAuth: DaemonAuthConfig = {
+  const daemonAuth: ResolvedDaemonAuthConfig = {
     getPasswordHash: () => passwordStore.getPasswordHash(),
     verifyPassword: (token, options) => passwordStore.verify(token, options),
     managedByEnv: passwordStore.getStatus().managedByEnv,
@@ -2174,8 +2175,6 @@ async function assemblePaseoDaemon({
         resolveAgentToken: (token) => agentMcpTokens.resolve(token),
         localIpc: isOwnerSocket(req.socket),
         sourceKey: passwordSourceKeyForHttpRequest(req),
-        passwordHash: passwordStore.getPasswordHash(),
-        verifyPassword: (token, options) => passwordStore.verify(token, options),
         accessService,
       });
       if (caller.kind === "unauthorized") {

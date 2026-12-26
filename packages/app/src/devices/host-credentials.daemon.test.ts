@@ -824,7 +824,7 @@ describe("the daemon password as an Owner login", () => {
   );
 
   it(
-    "keeps the password and the saved key, paying one extra handshake, on a host that stores nothing for it",
+    "keeps the password and the saved key without an extra handshake on a host that stores nothing for it",
     async () => {
       const daemon = await bootPasswordDaemon("first");
       // A host stores no sign-in for a password that reaches it only as the connection opens.
@@ -861,10 +861,8 @@ describe("the daemon password as an Owner login", () => {
 
       expect(currentAccountId(client)).toBe("owner");
       expect(client.getLastServerInfoMessage()?.currentCredentialId).toBeNull();
-      expect(sentKeys()).toHaveLength(2);
-      expect(sentKeys()[0]).not.toBe(savedKey);
-      expect(sentKeys()[1]).toBe(savedKey);
-      expect(hellos[1].capabilities[CLIENT_CAPS.keepsHostPassword]).toBe(true);
+      expect(sentKeys()).toEqual([savedKey]);
+      expect(hellos[0].capabilities[CLIENT_CAPS.keepsHostPassword]).toBe(true);
       await expectSavedPassword(daemon.serverId, "first");
       expect(await persistedPublicKey(daemon.serverId)).toBe(savedKey);
 
