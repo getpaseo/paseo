@@ -53,12 +53,6 @@ class FakeClock implements DictationClock {
     return this.timers.filter((timer) => !timer.cancelled).length;
   }
 
-  pendingNonZeroDelays(): number[] {
-    return this.timers
-      .filter((timer) => !timer.cancelled && timer.delayMs > 0)
-      .map((t) => t.delayMs);
-  }
-
   async advanceBy(ms: number): Promise<void> {
     const target = this.now + ms;
     while (true) {

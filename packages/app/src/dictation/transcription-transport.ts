@@ -172,7 +172,6 @@ export class DictationTranscriptionTransport {
 
   private finalizeRequested = false;
   private retryAttempt = 0;
-  private lastRetryReason: string | null = null;
 
   private retryTimer: DictationTimerHandle | null = null;
   private flushTimer: DictationTimerHandle | null = null;
@@ -211,7 +210,6 @@ export class DictationTranscriptionTransport {
     if (this.reader && this.isActiveNetworkState()) {
       this.invalidateCurrentStream();
       this.retryAttempt = 0;
-      this.lastRetryReason = null;
       this.setState({ kind: "waiting_for_connection" });
     }
     this.client = client;
@@ -233,7 +231,6 @@ export class DictationTranscriptionTransport {
     this.invalidateCurrentStream();
     this.finalizeRequested = false;
     this.retryAttempt = 0;
-    this.lastRetryReason = null;
 
     this.reader = reader;
     this.readerCleanup = reader.subscribe(() => {
@@ -249,19 +246,13 @@ export class DictationTranscriptionTransport {
     }
 
     if (this.reader.getChunkCount() === 0) {
-      this.cancelActiveStreamOnServer();
-      this.invalidateCurrentStream();
-      this.finalizeRequested = false;
-      this.retryAttempt = 0;
-      this.lastRetryReason = null;
-      this.setState({ kind: "empty", reason: "no-audio" });
+      this.enterEmptyNoAudio();
       return;
     }
 
     this.finalizeRequested = true;
     this.retryAttempt = 0;
-    this.lastRetryReason = null;
-    this.clearRetryTimer();
+    this.clearTimer("retryTimer");
 
     if (!this.client || !this.client.isConnected) {
       this.invalidateCurrentStream();
@@ -300,8 +291,15 @@ export class DictationTranscriptionTransport {
     this.invalidateCurrentStream();
     this.finalizeRequested = false;
     this.retryAttempt = 0;
-    this.lastRetryReason = null;
     this.setState({ kind: "idle" });
+  }
+
+  private enterEmptyNoAudio(): void {
+    this.cancelActiveStreamOnServer();
+    this.invalidateCurrentStream();
+    this.finalizeRequested = false;
+    this.retryAttempt = 0;
+    this.setState({ kind: "empty", reason: "no-audio" });
   }
 
   private detachClientListeners(): void {
@@ -346,9 +344,9 @@ export class DictationTranscriptionTransport {
   }
 
   private invalidateCurrentStream(): void {
-    this.clearRetryTimer();
-    this.clearFlushTimer();
-    this.clearDrainTimer();
+    this.clearTimer("retryTimer");
+    this.clearTimer("flushTimer");
+    this.clearTimer("drainTimer");
     this.generation += 1;
     this.activeDictationId = null;
     this.streamReady = false;
@@ -520,12 +518,7 @@ export class DictationTranscriptionTransport {
 
     const chunkCount = this.reader.getChunkCount();
     if (chunkCount === 0) {
-      this.cancelActiveStreamOnServer();
-      this.invalidateCurrentStream();
-      this.finalizeRequested = false;
-      this.retryAttempt = 0;
-      this.lastRetryReason = null;
-      this.setState({ kind: "empty", reason: "no-audio" });
+      this.enterEmptyNoAudio();
       return;
     }
 
@@ -540,7 +533,7 @@ export class DictationTranscriptionTransport {
       return;
     }
 
-    this.clearDrainTimer();
+    this.clearTimer("drainTimer");
     this.finishing = true;
     void this.runFinishStream(generation, this.activeDictationId, finalSeq);
   }
@@ -573,7 +566,6 @@ export class DictationTranscriptionTransport {
     this.invalidateCurrentStream();
     this.finalizeRequested = false;
     this.retryAttempt = 0;
-    this.lastRetryReason = null;
 
     const trimmed = result.text.trim();
     if (trimmed.length === 0) {
@@ -612,7 +604,6 @@ export class DictationTranscriptionTransport {
 
     if (this.retryAttempt < MAX_RETRY_ATTEMPTS) {
       this.retryAttempt += 1;
-      this.lastRetryReason = reason;
       const delayMs = this.computeBackoffDelayMs(this.retryAttempt);
       this.setState({
         kind: "retrying",
@@ -650,7 +641,7 @@ export class DictationTranscriptionTransport {
     }
     this.acknowledgedSeq = message.payload.ackSeq;
     if (this.finalizeRequested && this.streamReady && !this.finishing) {
-      this.clearDrainTimer();
+      this.clearTimer("drainTimer");
       this.maybeFinishOrWaitForDrain(this.generation);
     }
   }
@@ -687,7 +678,6 @@ export class DictationTranscriptionTransport {
       const canResumePaused = this.state.kind === "paused_after_retries" && this.state.retryable;
       if (this.state.kind === "waiting_for_connection" || canResumePaused) {
         this.retryAttempt = 0;
-        this.lastRetryReason = null;
         this.startStream();
       }
       return;
@@ -707,7 +697,7 @@ export class DictationTranscriptionTransport {
   }
 
   private scheduleRetry(delayMs: number): void {
-    this.clearRetryTimer();
+    this.clearTimer("retryTimer");
     const generation = this.generation;
     this.retryTimer = this.clock.setTimeout(() => {
       this.retryTimer = null;
@@ -746,28 +736,13 @@ export class DictationTranscriptionTransport {
     }, this.drainIdleTimeoutMs);
   }
 
-  private clearRetryTimer(): void {
-    if (!this.retryTimer) {
+  private clearTimer(name: "retryTimer" | "flushTimer" | "drainTimer"): void {
+    const handle = this[name];
+    if (!handle) {
       return;
     }
-    this.retryTimer.cancel();
-    this.retryTimer = null;
-  }
-
-  private clearFlushTimer(): void {
-    if (!this.flushTimer) {
-      return;
-    }
-    this.flushTimer.cancel();
-    this.flushTimer = null;
-  }
-
-  private clearDrainTimer(): void {
-    if (!this.drainTimer) {
-      return;
-    }
-    this.drainTimer.cancel();
-    this.drainTimer = null;
+    handle.cancel();
+    this[name] = null;
   }
 
   private setState(next: TransportState): void {
