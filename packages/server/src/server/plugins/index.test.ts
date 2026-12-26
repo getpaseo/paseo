@@ -44,6 +44,7 @@ import {
 } from "../../../../../scripts/test-support/npm-registry.mjs";
 import { runGitCommand } from "../../utils/run-git-command.js";
 import { waitForProcessExit } from "../../test-utils/process-probe.js";
+import { createTempDir } from "../../test-utils/temp-dir.js";
 
 const roots: string[] = [];
 const testOwnerCaller: PluginRpcCaller = {
@@ -659,6 +660,37 @@ export default function contribute(server) {
     await service.removePlugin("example");
     expect(cleared).toEqual(["example"]);
     expect(entries).toEqual([]);
+  });
+
+  it("clears the removed plugin's MCP servers from saved sessions through the removal callback", async () => {
+    const home = await createTempDir("paseo-plugin-home-");
+    const calls: { pluginId: string; installDirectory: string }[] = [];
+    const runtime: TestPluginRuntime = {
+      ...emptyUsageRuntime,
+      catalog: () => [],
+      invoke: async () => undefined,
+      getLogs: () => [],
+      clearLogs: () => undefined,
+      startPlugin: async () => undefined,
+      stopPluginById: async () => false,
+      stopAll: async () => undefined,
+      subscribe: () => () => undefined,
+      bindPaseoSessionHost: () => undefined,
+    };
+    const service = createService(
+      home,
+      { example: { source: "directory", path: "/plugins/example", enabled: false } },
+      {
+        runtime,
+        onPluginRemoved: async (removal) => {
+          calls.push(removal);
+        },
+      },
+    );
+
+    await service.removePlugin("example");
+
+    expect(calls).toEqual([{ pluginId: "example", installDirectory: "/plugins/example" }]);
   });
 
   it("publishes each configured plugin after its startup state settles", async () => {

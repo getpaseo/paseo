@@ -503,6 +503,14 @@ export class AgentStorage {
     await this.queueRecordMutation(record.id, () => record);
   }
 
+  async modifyRecord(
+    agentId: string,
+    mutate: (record: StoredAgentRecord) => StoredAgentRecord | null,
+  ): Promise<void> {
+    await this.load();
+    await this.queueRecordMutation(agentId, (existing) => (existing ? mutate(existing) : null));
+  }
+
   private queueRecordMutation(
     agentId: string,
     mutate: (existing: StoredAgentRecord | null) => StoredAgentRecord | null,
