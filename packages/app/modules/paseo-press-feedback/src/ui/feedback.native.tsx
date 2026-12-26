@@ -1,6 +1,14 @@
 import { requireNativeView } from "expo";
-import { type Ref } from "react";
-import { useSettledMobilePanel } from "@/mobile-panels/settled-panel";
+import {
+  useContext,
+  useImperativeHandle,
+  useMemo,
+  useRef,
+  useSyncExternalStore,
+  type Ref,
+} from "react";
+import { createPressReset } from "../press-reset";
+import { SettledPanelContext } from "@/mobile-panels/settled-panel";
 import { withUnistyles } from "react-native-unistyles";
 import { View, StyleSheet, type ViewProps } from "react-native";
 
@@ -25,13 +33,25 @@ export function RowFeedback({
   ref?: Ref<RowFeedbackHandle>;
   selected: boolean;
 }) {
-  const { revision } = useSettledMobilePanel();
-  // Reset after motion. Updating every row during the slide stalls Fabric commits.
+  const panel = useContext(SettledPanelContext);
+  const nativeRef = useRef<RowFeedbackHandle>(null);
+  const reset = useMemo(() => createPressReset(panel), [panel]);
+  const revision = useSyncExternalStore(reset.subscribe, reset.getSnapshot);
+  useImperativeHandle(
+    ref,
+    () => ({
+      async acknowledge() {
+        reset.arm();
+        await nativeRef.current?.acknowledge();
+      },
+    }),
+    [reset],
+  );
   const resetKey = `${selected}:${revision}`;
   return (
     <View pointerEvents="none" style={styles.overlay}>
       <NativeFeedback
-        ref={ref}
+        ref={nativeRef}
         resetKey={resetKey}
         pointerEvents="none"
         style={styles.fill}

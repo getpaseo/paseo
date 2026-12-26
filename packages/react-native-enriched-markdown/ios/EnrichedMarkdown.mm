@@ -8,6 +8,7 @@
 #import "ENRMLinkContextMenus.h"
 #import "ENRMLinkRegexProps.h"
 #import "ENRMMarkdownParser.h"
+#import "ENRMPreparedRenderStore.h"
 #import "ENRMTailFadeInAnimator.h"
 #import "ENRMTextInteractionUtils.h"
 #import "ENRMTextRenderer.h"
@@ -109,6 +110,7 @@ static char kENRMSegmentFadeAnimatorKey;
   ENRMLinkRegexConfig *_inlineCodeLinkRegex;
   NSString *_cachedMarkdown;
   NSString *_renderedMarkdown;
+  NSString *_pendingRenderMarkdown;
   ENRMLatexErrorCoordinator *_latexErrorCoordinator;
   NSMutableArray<RCTUIView *> *_segmentViews;
   NSMutableArray<NSNumber *> *_segmentSignatures;
@@ -116,6 +118,9 @@ static char kENRMSegmentFadeAnimatorKey;
   ENRMDirtyFlags _dirtyFlags;
 
   ENRMAsyncRenderCoordinator *_renderCoordinator;
+  // Text laid out while detached is current when the view attaches; one that
+  // left a window may hold a stale layout and is refreshed on return (#155).
+  BOOL _needsWindowAttachRefresh;
 
   EnrichedMarkdownShadowNode::ConcreteState::Shared _state;
   int _heightUpdateCounter;
@@ -716,6 +721,9 @@ static char kENRMSegmentFadeAnimatorKey;
   }
 
   CGRect contentBounds = [self contentBounds];
+  if (!self.window) {
+    _needsWindowAttachRefresh = contentBounds.size.width <= 0;
+  }
   if (contentBounds.size.width > 0) {
     [self setNeedsLayout];
     CGSize measured = [self measureSize:contentBounds.size.width];
@@ -726,6 +734,13 @@ static char kENRMSegmentFadeAnimatorKey;
 }
 
 - (void)renderMarkdownContent:(NSString *)markdownString
+{
+  [self renderMarkdownContent:markdownString synchronously:NO];
+}
+
+// Parses on the render queue and applies on the main queue, unless
+// `synchronously`: then both run here and any render in flight is dropped.
+- (void)renderMarkdownContent:(NSString *)markdownString synchronously:(BOOL)synchronously
 {
   if (_renderCoordinator.blockAsyncRender)
     return;
@@ -753,43 +768,59 @@ static char kENRMSegmentFadeAnimatorKey;
   __block NSString *renderableMarkdown = nil;
   __block BOOL endsInsideOpenCodeFence = NO;
 
-  [_renderCoordinator
-      scheduleRender:^BOOL {
-        renderableMarkdown = streamingAnimation
-                                 ? ENRMRenderableMarkdownForStreaming(markdownString, tableStreamingMode,
-                                                                      codeBlockStreamingMode, &endsInsideOpenCodeFence)
-                                 : markdownString;
+  BOOL (^render)(void) = ^BOOL {
+    renderableMarkdown = streamingAnimation
+                             ? ENRMRenderableMarkdownForStreaming(markdownString, tableStreamingMode,
+                                                                  codeBlockStreamingMode, &endsInsideOpenCodeFence)
+                             : markdownString;
 
-        if (renderableMarkdown.length == 0) {
-          renderedSegments = @[];
-          return YES;
-        }
+    if (renderableMarkdown.length == 0) {
+      renderedSegments = @[];
+      return YES;
+    }
 
-        MarkdownASTNode *ast = [parser parseMarkdown:renderableMarkdown
-                                               flags:md4cFlags
-                                               isGFM:isGFM
-                                           linkRegex:linkRegex
-                                 inlineCodeLinkRegex:inlineCodeLinkRegex];
-        if (!ast)
-          return NO;
+    MarkdownASTNode *ast = [parser parseMarkdown:renderableMarkdown
+                                           flags:md4cFlags
+                                           isGFM:isGFM
+                                       linkRegex:linkRegex
+                             inlineCodeLinkRegex:inlineCodeLinkRegex];
+    if (!ast)
+      return NO;
 
-        renderedSegments = ENRMRenderSegmentsFromAST(ast, config, allowTrailingMargin, allowFontScaling,
-                                                     maxFontSizeMultiplier, lineBreakStrategy,
-                                                     /*blockquoteContent*/ NO);
-        for (ENRMRenderedSegment *segment in renderedSegments) {
-          if (segment.kind == ENRMSegmentKindText && segment.textResult) {
-            ENRMApplyWritingDirectionMode(segment.textResult.attributedText, writingDirectionMode,
-                                          resolvedLayoutDirection);
-          }
-        }
-        return YES;
+    renderedSegments = ENRMRenderSegmentsFromAST(ast, config, allowTrailingMargin, allowFontScaling,
+                                                 maxFontSizeMultiplier, lineBreakStrategy,
+                                                 /*blockquoteContent*/ NO);
+    for (ENRMRenderedSegment *segment in renderedSegments) {
+      if (segment.kind == ENRMSegmentKindText && segment.textResult) {
+        ENRMApplyWritingDirectionMode(segment.textResult.attributedText, writingDirectionMode, resolvedLayoutDirection);
       }
-      apply:^{
-        self->_renderedStyleFingerprint = self->_pendingStyleFingerprint;
-        [self applyRenderedSegments:renderedSegments
-                   renderedMarkdown:renderableMarkdown
-            endsInsideOpenCodeFence:endsInsideOpenCodeFence];
-      }];
+    }
+    return YES;
+  };
+  dispatch_block_t apply = ^{
+    self->_renderedStyleFingerprint = self->_pendingStyleFingerprint;
+    [self applyRenderedSegments:renderedSegments
+               renderedMarkdown:renderableMarkdown
+        endsInsideOpenCodeFence:endsInsideOpenCodeFence];
+  };
+
+  if (synchronously) {
+    [_renderCoordinator invalidate];
+    // A first render reuses what Yoga's measurement rendered, when it matches.
+    NSArray<ENRMRenderedSegment *> *prepared =
+        _renderedMarkdown.length == 0 && !streamingAnimation
+            ? ENRMTakePreparedSegments({_props, _fontScaleObserver.effectiveFontScale, resolvedLayoutDirection})
+            : nil;
+    if (prepared) {
+      renderedSegments = prepared;
+      renderableMarkdown = markdownString;
+    } else if (!render()) {
+      return;
+    }
+    apply();
+    return;
+  }
+  [_renderCoordinator scheduleRender:render apply:apply];
 }
 
 - (NSArray *)parseAndRenderSegments:(NSString *)markdownString
@@ -907,6 +938,9 @@ static char kENRMSegmentFadeAnimatorKey;
   }];
 
   CGRect contentBounds = [self contentBounds];
+  if (!self.window) {
+    _needsWindowAttachRefresh = contentBounds.size.width <= 0;
+  }
   if (contentBounds.size.width > 0) {
     [self setNeedsLayout];
 
@@ -1322,19 +1356,37 @@ static char kENRMSegmentFadeAnimatorKey;
   if (_dirtyFlags & ENRMDirtyRender) {
     _pendingStyleFingerprint =
         computeStyleFingerprint(newViewProps.markdownStyle) ^ std::hash<bool>{}(newViewProps.allowTrailingMargin);
-    NSString *markdownString = [[NSString alloc] initWithUTF8String:newViewProps.markdown.c_str()];
-    [self renderMarkdownContent:markdownString];
+    // Rendered in finalizeUpdates, once the view has its layout metrics and props.
+    _pendingRenderMarkdown = [[NSString alloc] initWithUTF8String:newViewProps.markdown.c_str()];
     _dirtyFlags &= ~ENRMDirtyRender;
   }
 
   [super updateProps:props oldProps:oldProps];
 }
 
+- (void)finalizeUpdates:(RNComponentViewUpdateMask)updateMask
+{
+  [super finalizeUpdates:updateMask];
+
+  if (_pendingRenderMarkdown) {
+    NSString *markdown = _pendingRenderMarkdown;
+    _pendingRenderMarkdown = nil;
+    // The first content renders inline: Yoga has already laid the view out at
+    // its measured size, so an async render would show it empty (#1131).
+    [self renderMarkdownContent:markdown synchronously:_renderedMarkdown.length == 0];
+  }
+}
+
 - (void)didMoveToWindow
 {
   [super didMoveToWindow];
 
-  if (self.window && _renderedMarkdown != nil) {
+  if (!self.window) {
+    _needsWindowAttachRefresh = YES;
+    return;
+  }
+  if (_renderedMarkdown != nil && _needsWindowAttachRefresh) {
+    _needsWindowAttachRefresh = NO;
     for (RCTUIView *segment in _segmentViews) {
       if ([segment isKindOfClass:[EnrichedMarkdownInternalText class]]) {
         EnrichedMarkdownInternalText *textSegment = (EnrichedMarkdownInternalText *)segment;
@@ -1373,6 +1425,8 @@ static char kENRMSegmentFadeAnimatorKey;
 
   _cachedMarkdown = nil;
   _renderedMarkdown = nil;
+  _pendingRenderMarkdown = nil;
+  _needsWindowAttachRefresh = NO;
   _config = nil;
   _md4cFlags = [EnrichedMarkdown flagsFromProps:resetProps->md4cFlags];
   _isGFM = resetProps->isGFM;

@@ -1,18 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import {
-  collectImageFilesFromClipboardData,
-  filesToImageAttachments,
-} from "./image-attachments-from-files";
+import { isRasterImageFile } from "@/attachments/file-types";
+import { collectImageFiles, filesToImageAttachments } from "./image-attachments-from-files";
 import { __setAttachmentStoreForTests } from "@/attachments/store";
 import type { AttachmentStore } from "@/attachments/types";
-
-function createClipboardItem(params: { kind: string; type: string; file?: File | null }) {
-  return {
-    kind: params.kind,
-    type: params.type,
-    getAsFile: () => params.file ?? null,
-  };
-}
 
 function createTestStore(): AttachmentStore {
   let sequence = 0;
@@ -65,8 +55,8 @@ afterEach(() => {
   __setAttachmentStoreForTests(null);
 });
 
-describe("collectImageFilesFromClipboardData", () => {
-  it("returns only image files from clipboard items", () => {
+describe("collectImageFiles", () => {
+  it("returns only raster image files", () => {
     const imagePng = new File([new Uint8Array([0, 1, 2, 3])], "paste.png", {
       type: "image/png",
     });
@@ -74,50 +64,29 @@ describe("collectImageFilesFromClipboardData", () => {
       type: "text/plain",
     });
 
-    const files = collectImageFilesFromClipboardData({
-      items: [
-        createClipboardItem({ kind: "string", type: "text/plain" }),
-        createClipboardItem({
-          kind: "file",
-          type: "text/plain",
-          file: textFile,
-        }),
-        createClipboardItem({
-          kind: "file",
-          type: "image/png",
-          file: imagePng,
-        }),
-        createClipboardItem({
-          kind: "file",
-          type: "image/jpeg",
-          file: null,
-        }),
-      ],
-    });
-
-    expect(files).toEqual([{ file: imagePng, mimeType: "image/png" }]);
+    expect(collectImageFiles([textFile, imagePng])).toEqual([
+      { file: imagePng, mimeType: "image/png" },
+    ]);
   });
 
-  it("ignores SVG clipboard files", () => {
+  it("splits pasted files so each is an image or another file, never neither", () => {
+    const untypedPng = new File([new Uint8Array([0, 1, 2, 3])], "screenshot.png", { type: "" });
+    const untypedNotes = new File(["notes"], "notes", { type: "" });
+    const files = [untypedPng, untypedNotes];
+
+    const images = collectImageFiles(files).map(({ file }) => file);
+    const others = files.filter((file) => !isRasterImageFile(file));
+
+    expect(images).toEqual([untypedPng]);
+    expect(others).toEqual([untypedNotes]);
+  });
+
+  it("ignores SVG files", () => {
     const svgFile = new File(["<svg />"], "logo.svg", {
       type: "image/svg+xml",
     });
 
-    const files = collectImageFilesFromClipboardData({
-      items: [
-        createClipboardItem({
-          kind: "file",
-          type: "image/svg+xml",
-          file: svgFile,
-        }),
-      ],
-    });
-
-    expect(files).toEqual([]);
-  });
-
-  it("returns an empty array when clipboard data is missing", () => {
-    expect(collectImageFilesFromClipboardData(undefined)).toEqual([]);
+    expect(collectImageFiles([svgFile])).toEqual([]);
   });
 });
 

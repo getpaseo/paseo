@@ -1,7 +1,10 @@
+import { DaemonRpcError } from "@getpaseo/client";
+import { describeDaemonRpcError } from "@getpaseo/client/internal/daemon-client";
 import { RELAY_ROUTE_ID_PATTERN } from "@getpaseo/protocol/connection-offer";
 import type { ServerInfoStatusPayload } from "@getpaseo/protocol/messages";
 import type { HostRuntimeSnapshot } from "@/runtime/host-runtime";
 import type { HostConnection, HostProfile } from "@/types/host-connection";
+import { toErrorMessage } from "@/utils/error-messages";
 
 interface DiagnosticEntry {
   label: string;
@@ -15,6 +18,11 @@ function formatDiagnosticBoolean(value: boolean | undefined): string {
 
 export function formatDiagnosticSection(title: string, entries: DiagnosticEntry[]): string {
   return [title, ...entries.map((entry) => `  ${entry.label}: ${entry.value}`)].join("\n");
+}
+
+/** A report also says which request the host refused; `message` is only what the host said. */
+export function formatDiagnosticError(error: unknown): string {
+  return error instanceof DaemonRpcError ? describeDaemonRpcError(error) : toErrorMessage(error);
 }
 
 export function formatAppDiagnosticHeader(input: {
@@ -116,6 +124,7 @@ const RELAY_ROUTE_ID_GLOBAL_PATTERN = new RegExp(
 export function redactAppDiagnosticReport(report: string, hosts: HostProfile[]): string {
   let redacted = report
     .replace(/paseo:\/\/\S+/gi, "paseo://[redacted]")
+    .replace(/(#(?:offer|connect)=)[^\s"']+/gi, "$1[redacted]")
     .replace(RELAY_ROUTE_ID_GLOBAL_PATTERN, "rt-[redacted]")
     .replace(/\b(?:preimage|grant)\.v1\.[^\s"']+/gi, "[redacted]");
   for (const value of collectSensitiveHostValues(hosts)) {
@@ -123,11 +132,11 @@ export function redactAppDiagnosticReport(report: string, hosts: HostProfile[]):
   }
   return redacted
     .replace(
-      /([?&](?:password|token|secret|key|publicKey|daemonPublicKeyB64|route|routeId|routeSecret)=)[^&\s"']+/gi,
+      /([?&](?:password|invite|token|secret|key|publicKey|daemonPublicKeyB64|route|routeId|routeSecret)=)[^&\s"']+/gi,
       "$1[redacted]",
     )
     .replace(
-      /(["']?(?:password|token|secret|authorization|api[_-]?key|daemonPublicKeyB64|relayKey|routeId|routeSecret|secretB64Url)["']?\s*[:=]\s*)("[^"]+"|'[^']+'|[^\s,}]+)/gi,
+      /(["']?(?:password|invite|token|secret|authorization|api[_-]?key|daemonPublicKeyB64|relayKey|routeId|routeSecret|secretB64Url)["']?\s*[:=]\s*)("[^"]+"|'[^']+'|[^\s,}]+)/gi,
       "$1[redacted]",
     );
 }

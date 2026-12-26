@@ -11,6 +11,8 @@ export interface ActiveRefusalHostScope {
 export interface ManualRefusalSheetOpen {
   serverId: string;
   episode: number;
+  /** Open on the password form rather than the refusal's own first step. */
+  preferPassword: boolean;
 }
 
 export interface FailedRefusalSheetAction {
@@ -53,6 +55,8 @@ export interface HostRefusalSheetTarget {
   rejection: DaemonHelloRejection | null;
   episode: number;
   isManual: boolean;
+  /** The sheet starts on the password form even when the refusal leads with an invite. */
+  preferPassword: boolean;
   actionErrorMessage: string | null;
 }
 
@@ -87,6 +91,7 @@ export function resolveHostRefusalSheetTarget(
       rejection: input.submittingSnapshot.rejection,
       episode: input.submittingSnapshot.episode,
       isManual: input.manualOpen?.serverId === input.submittingServerId,
+      preferPassword: wantsPassword(input.manualOpen, input.submittingServerId),
       actionErrorMessage: null,
     };
   }
@@ -101,6 +106,7 @@ export function resolveHostRefusalSheetTarget(
       rejection: input.failedSnapshot.rejection ?? input.failedAction.rejection,
       episode: input.failedSnapshot.episode,
       isManual: true,
+      preferPassword: wantsPassword(input.manualOpen, input.failedAction.serverId),
       actionErrorMessage: input.failedAction.message,
     };
   }
@@ -115,6 +121,7 @@ export function resolveHostRefusalSheetTarget(
       rejection: input.manualSnapshot.rejection,
       episode: input.manualSnapshot.episode,
       isManual: true,
+      preferPassword: wantsPassword(input.manualOpen, input.manualOpen.serverId),
       actionErrorMessage: null,
     };
   }
@@ -129,11 +136,17 @@ export function resolveHostRefusalSheetTarget(
       rejection: input.activeSnapshot.rejection,
       episode: input.activeSnapshot.episode,
       isManual: false,
+      preferPassword: false,
       actionErrorMessage: null,
     };
   }
 
   return null;
+}
+
+// Only the user's request. `resolveHostRefusal` decides whether the refusal can honor it.
+function wantsPassword(manualOpen: ManualRefusalSheetOpen | null, serverId: string): boolean {
+  return manualOpen?.serverId === serverId && manualOpen.preferPassword;
 }
 
 export function registerActiveRefusalHost(serverId: string): () => void {
@@ -158,16 +171,29 @@ export function useActiveRefusalHost(serverId: string | null | undefined, enable
   }, [enabled, normalized]);
 }
 
-export function openHostRefusalSheet(serverId: string, episode?: number): void {
+export interface OpenHostRefusalSheetOptions {
+  episode?: number;
+  /** Start on the password form. The "Enter password" action asks for this. */
+  preferPassword?: boolean;
+}
+
+export function openHostRefusalSheet(
+  serverId: string,
+  options: OpenHostRefusalSheetOptions = {},
+): void {
   const normalized = serverId.trim();
   if (!normalized) return;
   const resolvedEpisode =
-    episode ?? getHostRuntimeStore().getSnapshot(normalized)?.helloRejectionEpisode ?? 0;
+    options.episode ?? getHostRuntimeStore().getSnapshot(normalized)?.helloRejectionEpisode ?? 0;
   useHostRefusalSheetStore.setState((state) => {
     const nextDismissed = { ...state.dismissedEpisodes };
     delete nextDismissed[normalized];
     return {
-      manualOpen: { serverId: normalized, episode: resolvedEpisode },
+      manualOpen: {
+        serverId: normalized,
+        episode: resolvedEpisode,
+        preferPassword: options.preferPassword === true,
+      },
       failedAction: null,
       dismissedEpisodes: nextDismissed,
     };
@@ -226,6 +252,39 @@ export function clearManualHostRefusalOpen(serverId: string): void {
   useHostRefusalSheetStore.setState((state) =>
     state.manualOpen?.serverId === serverId ? { manualOpen: null } : state,
   );
+}
+
+/** Drops what the sheet remembers about hosts that are no longer saved. */
+function retainHostRefusalHosts(serverIds: ReadonlySet<string>): void {
+  useHostRefusalSheetStore.setState((state) => ({
+    manualOpen:
+      state.manualOpen && serverIds.has(state.manualOpen.serverId) ? state.manualOpen : null,
+    submittingServerId:
+      state.submittingServerId && serverIds.has(state.submittingServerId)
+        ? state.submittingServerId
+        : null,
+    failedAction:
+      state.failedAction && serverIds.has(state.failedAction.serverId) ? state.failedAction : null,
+    // A host added again counts its refusal episodes from the start, so an old dismissal must go.
+    dismissedEpisodes: Object.fromEntries(
+      Object.entries(state.dismissedEpisodes).filter(([serverId]) => serverIds.has(serverId)),
+    ),
+  }));
+}
+
+export interface SavedHostList {
+  getHosts(): ReadonlyArray<{ serverId: string }>;
+  subscribeHostList(listener: () => void): () => void;
+}
+
+/**
+ * A host can be removed from several places, so the sheet follows the saved list itself. The
+ * listener runs before React renders the removal, so no frame shows a sheet for a missing host.
+ */
+export function followHostRemovals(hosts: SavedHostList): () => void {
+  return hosts.subscribeHostList(() => {
+    retainHostRefusalHosts(new Set(hosts.getHosts().map((host) => host.serverId)));
+  });
 }
 
 export function resetHostRefusalSheetState(): void {

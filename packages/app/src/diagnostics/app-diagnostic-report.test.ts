@@ -1,5 +1,7 @@
+import { DaemonRpcError } from "@getpaseo/client";
 import { describe, expect, test } from "vitest";
 import {
+  formatDiagnosticError,
   formatHostRuntimeSection,
   formatServerInfoSection,
   redactAppDiagnosticReport,
@@ -184,6 +186,9 @@ describe("app diagnostics report", () => {
         `routeSecret=super-secret-value`,
         `{"routeSecret":"json-route-secret","secretB64Url":"json-secret-b64url"}`,
         `Authorization: Bearer preimage.v1.${"A".repeat(43)}`,
+        `tcp://secret.example.test:6767?invite=inv_query_secret`,
+        `{"invite":"inv_json_secret"}`,
+        `https://app.paseo.sh/#offer=secretOfferPayloadWithInvite`,
       ].join("\n"),
       [host],
     );
@@ -197,10 +202,27 @@ describe("app diagnostics report", () => {
     expect(redacted).not.toContain("pairing-secret");
     expect(redacted).not.toContain(routeId);
     expect(redacted).not.toContain(otherRouteId);
+    expect(redacted).not.toContain("inv_query_secret");
+    expect(redacted).not.toContain("inv_json_secret");
+    expect(redacted).not.toContain("secretOfferPayloadWithInvite");
     expect(redacted).toContain("route: directTcp");
     expect(redacted).not.toContain("super-secret-value");
     expect(redacted).not.toContain("json-route-secret");
     expect(redacted).not.toContain("json-secret-b64url");
     expect(redacted).not.toContain(`preimage.v1.${"A".repeat(43)}`);
+  });
+
+  test("says which request the host refused and with what code", () => {
+    const refused = new DaemonRpcError({
+      requestId: "r1",
+      requestType: "diagnostics.request",
+      code: "handler_error",
+      error: "Request failed: database is locked",
+    });
+
+    expect(formatDiagnosticError(refused)).toBe(
+      "Request failed: database is locked requestType=diagnostics.request code=handler_error",
+    );
+    expect(formatDiagnosticError(new Error("Socket closed"))).toBe("Socket closed");
   });
 });

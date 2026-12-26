@@ -315,12 +315,126 @@ describe("translation resources", () => {
     expect(countMatchingEnglishStrings(zhCN)).toBeLessThan(maxFallbackStrings);
   });
 
+  it("identifies the host in Chinese skill availability and deletion messages", () => {
+    const skills = zhCN.settings.host.skills;
+    expect(skills.chooseEmpty).toContain("此主机");
+    expect(skills.uninstallMessage).toContain("此主机上的");
+    expect(skills.removeMessage).toContain("此主机上的");
+  });
+
+  it("uses Chinese agent terminology for both send shortcuts in every mode", () => {
+    const { descriptions, commandEnterDescriptions } = zhCN.settings.general.defaultSend;
+    for (const guidance of [descriptions, commandEnterDescriptions]) {
+      for (const text of Object.values(guidance)) {
+        expect(text).toContain("智能体运行时");
+      }
+    }
+  });
+
+  it("uses 智能体 in loading messages and parent agent navigation", () => {
+    const { loadingAgent, loadingHistory } = zhCN.agentPanel.states;
+    const { backToParent, parentAgent, openParent } = zhCN.subagents.parent;
+    for (const label of [loadingAgent, loadingHistory, backToParent, parentAgent, openParent]) {
+      expect(label).toContain("智能体");
+    }
+  });
+
+  it("translates generic product terms inside Chinese sentences", () => {
+    const untranslated = Object.entries(flattenStrings(zhCN))
+      .filter(([, text]) =>
+        /(?<![-{])\b(?:agent|host|provider|model|workspace|project|push|(?:pull|merge) requests?)\b/i.test(
+          text,
+        ),
+      )
+      .map(([key]) => key);
+    expect(untranslated).toEqual([]);
+  });
+
+  it("limits Chinese English matches to names, identifiers, and command examples", () => {
+    const englishStrings = flattenStrings(en);
+    const chineseStrings = flattenStrings(zhCN);
+    const matchingKeys = Object.entries(englishStrings)
+      .filter(([key, value]) => chineseStrings[key] === value)
+      .map(([key]) => key)
+      .sort();
+
+    expect(matchingKeys).toEqual(
+      [
+        "desktop.daemon.status.pid",
+        "devices.auth.hub",
+        "devices.kind.hub",
+        "devices.transport.hub",
+        "devices.transport.tailscale",
+        "mcpServer.auth.oauth",
+        "mcpServer.connect.url",
+        "mcpServer.urls.customUrlPlaceholder",
+        "message.backgroundWork.shell",
+        "newWorkspace.worktreePicker.title",
+        "onboarding.setup.steps.phone.appStore",
+        "onboarding.setup.steps.phone.googlePlay",
+        "onboarding.setup.title",
+        "pairing.direct.modes.uri",
+        "panels.file.filePanels.builtin.html",
+        "panels.file.filePanels.builtin.markdown",
+        "panels.file.filePanels.builtin.owner",
+        "panels.file.filePanels.option",
+        "providerCatalog.types.acp",
+        "providerUsage.timing.resetsAtWeekday",
+        "settings.about.releaseChannel.nightly",
+        "settings.appearance.theme.options.claude",
+        "settings.appearance.theme.options.ghostty",
+        "settings.appearance.theme.options.midnight",
+        "settings.appearance.theme.options.nikus",
+        "settings.appearance.theme.options.zinc",
+        "settings.general.language.options.en",
+        "settings.general.sendShortcut.options.enter",
+        "settings.general.sendShortcut.options.mod-enter",
+        "settings.host.appearance.preview.workspaceName",
+        "settings.host.connectionKinds.ssh",
+        "settings.host.connectionKinds.tailscale",
+        "settings.host.terminalProfiles.argsPlaceholder",
+        "settings.host.terminalProfiles.commandPlaceholder",
+        "settings.host.terminalProfiles.namePlaceholder",
+        "settings.plugins.gallery.actions.sponsorPlatforms.buymeacoffee",
+        "settings.plugins.gallery.details.platformNames.android",
+        "settings.plugins.gallery.details.platformNames.ios",
+        "settings.voice.openai.keyPlaceholder",
+        "settings.voice.providers.openai",
+        "sidebar.help.appName",
+        "sidebar.help.discord",
+        "workspaceSwitcher.hints.cycleKey",
+      ].sort(),
+    );
+  });
+
   it("localizes the pull request empty state in every supported language", () => {
     for (const resource of [ar, es, fr, ja, ko, ptBR, ru, zhCN]) {
       expect(resource.panels.pullRequest.emptyTitle).not.toBe(en.panels.pullRequest.emptyTitle);
       expect(resource.panels.pullRequest.emptyDescription).not.toBe(
         en.panels.pullRequest.emptyDescription,
       );
+    }
+  });
+
+  it("distinguishes Git stashing from staging in Chinese action and restore guidance", () => {
+    const unavailable = zhCN.workspace.git.actions.unavailable;
+    const branchSwitcher = zhCN.branchSwitcher;
+    const stashGuidance = [
+      unavailable.pullDirty,
+      unavailable.pullAndPushDirty,
+      unavailable.mergeDirty,
+      unavailable.updateDirty,
+      branchSwitcher.uncommittedMessage,
+      branchSwitcher.stashAndSwitch,
+      branchSwitcher.failedToStash,
+      branchSwitcher.restoreStashTitle,
+      branchSwitcher.restoreStashMessage,
+      branchSwitcher.stashRestored,
+    ];
+
+    for (const label of stashGuidance) {
+      expect(label).toContain("贮藏（stash）");
+      expect(label).not.toContain("暂存");
     }
   });
 
@@ -361,7 +475,7 @@ describe("translation resources", () => {
     expect(ja.settings.providers.models.many).toBe("{{count}}つのモデル");
     expect(ptBR.settings.providers.models.many).toBe("{{count}} modelos");
     expect(ru.settings.providers.models.many).toBe("{{count}} моделей");
-    expect(zhCN.settings.providers.models.many).toBe("{{count}} 个 Model");
+    expect(zhCN.settings.providers.models.many).toBe("{{count}} 个模型");
   });
 
   it("preserves reviewed Korean status labels", () => {

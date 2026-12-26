@@ -2,6 +2,7 @@ import { nativeHistoryStartGeometry } from "./native-history-start-geometry";
 import { describe, expect, it, vi } from "vitest";
 import {
   createHistoryStartPagination,
+  isHistoryStartVisible,
   isNativeHistoryVisible,
   type HistoryStartPaginationInput,
 } from "./history-start-pagination";
@@ -205,6 +206,21 @@ it("keeps cached history visible after synchronization and subsequent pagination
   expect(h.pagination.settle()).toBe("done");
   expect(h.pagination.state.visible).toBe(true);
   expect(h.requests).toHaveLength(2);
+  h.pagination.dispose();
+});
+
+it("shows an underfilled cached chat with older history, and fetches only once synced", () => {
+  const h = harness();
+  // Painted from cache: history is not authoritative, so the model is not ready.
+  h.set({ isReady: false, progressKey: "local:0" });
+  // Both list strategies reveal a cached chat on mount.
+  h.pagination.reveal();
+  h.pagination.update();
+  expect(h.pagination.state).toEqual({ status: "dormant", visible: true });
+  expect(h.requests).toHaveLength(0);
+  h.set({ isReady: true, progressKey: "epoch-1:20:0" });
+  expect(h.requests).toHaveLength(1);
+  expect(h.pagination.state.visible).toBe(true);
   h.pagination.dispose();
 });
 
@@ -567,4 +583,15 @@ it("fails a completed settle after the progress timeout when no settle scheduler
     pagination.dispose();
     vi.useRealTimers();
   }
+});
+
+it("reveals history immediately when revealInitialHistory flips true before pagination latches", () => {
+  expect(isHistoryStartVisible(false, false)).toBe(false);
+  expect(isHistoryStartVisible(false, true)).toBe(true);
+  expect(isHistoryStartVisible(true, false)).toBe(true);
+
+  expect(isNativeHistoryVisible(false, false, true)).toBe(false);
+  expect(isNativeHistoryVisible(true, false, false)).toBe(false);
+  expect(isNativeHistoryVisible(true, false, true)).toBe(true);
+  expect(isNativeHistoryVisible(true, true, false)).toBe(true);
 });

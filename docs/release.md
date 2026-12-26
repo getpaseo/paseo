@@ -110,8 +110,7 @@ npm dist-tags are independent pointers:
 - A stable release publishes to `latest`.
 - A Nightly publishes to `nightly`.
 - `beta` stays at the last beta it pointed to. `NPM Release` skips beta tags, and stable releases
-  no longer move it. `public-docs/updates.md` tells `beta` users to reinstall with `@latest` or
-  `@nightly`.
+  no longer move it. `public-docs/installation.md` documents the Stable and Nightly release tracks.
 
 ## Release base and source
 
@@ -337,9 +336,10 @@ npm run release:push         # Create tag vX.Y.Z on HEAD and push (starts releas
 Android APK, and iOS TestFlight. `scripts/nightly-release.mjs` makes every decision (version, notes,
 which build is newest, what to delete); the workflow only moves files.
 
-- **Off until enabled.** The cron runs only when the repository variable `NIGHTLY_PUBLISH` is
-  `true`. A manual run defaults to `dry_run`, which plans the Nightly and writes its notes to the
-  run summary without building or publishing.
+- **Off until enabled.** The cron runs, and any run publishes, only when the repository variable
+  `NIGHTLY_PUBLISH` is `true`. A manual run builds and publishes like a scheduled one. Set
+  `dry_run` to plan the Nightly and write its notes to the run summary without building or
+  publishing.
 - **Skips unchanged days.** When the newest Nightly that reached a platform already has `main`'s
   commit, the run publishes nothing. If an earlier iOS Nightly is still recorded under
   `pendingPlatforms.ios`, a quiet-day run still checks App Store Connect (`check_only=true`) and
@@ -473,7 +473,7 @@ npm run release:push
 
 - Beta tags are published GitHub prereleases like `v0.1.41-beta.1`
 - Betas publish no npm packages. `NPM Release` skips beta tags.
-- The user-facing Stable and Nightly instructions, including the public TestFlight join link for the `Paseo Beta` group, live in `public-docs/updates.md` and its `zh-CN` pair. Update them when a release track is added or removed.
+- The user-facing Stable and Nightly instructions, including the public TestFlight join link for the `Paseo Beta` group, live in `public-docs/installation.md` and its `zh-CN` pair. Update them when a release track is added or removed.
 - Betas publish desktop assets and APKs for testing without submitting mobile builds to production stores. Manual `Release iOS Beta` (`release-ios-beta.yml`) is retired, so beta tags no longer launch EAS iOS builds.
 - `release:prep:promote` + `release:ship` creates a fresh stable tag like `v0.1.41`; the final release never reuses the beta tag
 - Desktop assets now come from the Electron package at `packages/desktop`

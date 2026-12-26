@@ -228,6 +228,8 @@ function createService(
     fileObserver,
     deps: {
       subscribe: watcher.subscribe,
+      // No retry jitter, so recovery deadlines in these tests are exact.
+      random: () => 0,
       getCheckoutSnapshotFacts: vi.fn(async (cwd: string) => createCheckoutFacts(cwd)),
       getCheckoutRefDerivedState: vi.fn(async (_cwd, facts, current) => ({
         ...current,

@@ -14,7 +14,8 @@ data class EmphasisStyle(
     ): EmphasisStyle {
       val fontFamily = parser.parseString(map, "fontFamily")
       val fontStyle = parser.parseString(map, "fontStyle")
-      val color = parser.parseOptionalColor(map, "color")
+      // Codegen serializes an unset SharedColor as HostPlatformColor::UndefinedColor (0).
+      val color = parser.parseOptionalColor(map, "color")?.takeIf { it != 0 }
       return EmphasisStyle(fontFamily, fontStyle, color)
     }
   }

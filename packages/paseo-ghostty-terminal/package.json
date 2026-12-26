@@ -1,0 +1,11 @@
+{
+  "name": "@paseo/gpui-ghostty-terminal",
+  "version": "0.1.0",
+  "private": true,
+  "main": "src/index.ts",
+  "codegenConfig": {
+    "name": "PaseoGhosttyTerminalSpec",
+    "type": "all",
+    "jsSrcsDir": "src"
+  }
+}

@@ -1,11 +1,13 @@
 import { renderPromptAttachmentAsText } from "../prompt-attachments.js";
 import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
+import type { UserMessageAuthor } from "@getpaseo/protocol/agent-types";
 import type {
   AgentPromptContentBlock,
   AgentPromptInput,
   AgentTimelineItem,
 } from "../agent-sdk-types.js";
+import type { DeliveryKeys } from "../timeline/index.js";
 
 const agentIdSchema = z.string().min(1);
 const changeRequestSourceSchema = z.object({
@@ -283,6 +285,32 @@ export function prepareAgentMessage(
   return envelopeMessage(prompt, source ?? null, id);
 }
 
+export interface AuthoredMessage {
+  prompt: AgentPromptInput;
+  messageId?: string;
+  authorsByMessageId: ReadonlyMap<string, UserMessageAuthor>;
+}
+
+/**
+ * {@link prepareAgentMessage} for a prompt that may come from a person. A person's prompt is
+ * recorded under an id of its own, so the author has a timeline row to stay on.
+ */
+export function prepareAuthoredMessage(input: {
+  prompt: AgentPromptInput;
+  source?: AgentPromptSource;
+  id?: string;
+  author?: UserMessageAuthor;
+}): AuthoredMessage {
+  const prepared = prepareAgentMessage(input.prompt, input.source, input.id);
+  const messageId = prepared.messageId ?? (input.author ? randomUUID() : undefined);
+  return {
+    prompt: prepared.prompt,
+    messageId,
+    authorsByMessageId:
+      input.author && messageId ? new Map([[messageId, input.author]]) : new Map(),
+  };
+}
+
 /**
  * Mark a prompt unconditionally. A person's prompt (`source` null) needs a marker only when it
  * contains marker syntax or shares a provider prompt with agent messages.
@@ -314,17 +342,32 @@ export function projectAgentMessages(item: AgentTimelineItem): AgentTimelineItem
   return messages.map((message) => projectAgentMessage(item, message));
 }
 
-const AGENT_MESSAGE_CALL = "paseo-agent-message:";
-const CHANGE_REQUEST_CALL = "paseo-change-request:";
+/**
+ * Tool-call id prefixes of delivered messages. The projection below writes them and crash
+ * recovery looks them up.
+ */
+const DELIVERY_CALL_PREFIX = {
+  agentMessage: "paseo-agent-message:",
+  changeRequest: "paseo-change-request:",
+} as const;
+const DELIVERY_CALL_PREFIXES = Object.values(DELIVERY_CALL_PREFIX);
+
+/** What a history could have recorded these messages under. */
+export function deliveryKeys(messageIds: readonly string[]): DeliveryKeys {
+  return {
+    messageIds,
+    callIds: messageIds.flatMap((id) => DELIVERY_CALL_PREFIXES.map((prefix) => `${prefix}${id}`)),
+  };
+}
 
 /** The delivery ids a timeline item stands for, as the projection below names them. */
 export function projectedMessageIds(item: AgentTimelineItem): string[] {
   if (item.type === "user_message")
     return [item.clientMessageId, item.messageId].filter((id) => id !== undefined);
   if (item.type !== "tool_call") return [];
-  return [AGENT_MESSAGE_CALL, CHANGE_REQUEST_CALL]
-    .filter((prefix) => item.callId.startsWith(prefix))
-    .map((prefix) => item.callId.slice(prefix.length));
+  return DELIVERY_CALL_PREFIXES.filter((prefix) => item.callId.startsWith(prefix)).map((prefix) =>
+    item.callId.slice(prefix.length),
+  );
 }
 
 /**
@@ -352,7 +395,7 @@ function projectAgentMessage(
     case "change-request-update":
       return {
         type: "tool_call",
-        callId: `${CHANGE_REQUEST_CALL}${message.id}`,
+        callId: `${DELIVERY_CALL_PREFIX.changeRequest}${message.id}`,
         name: "change_request_update",
         status: "completed",
         error: null,
@@ -361,7 +404,7 @@ function projectAgentMessage(
     case "agent-notification":
       return {
         type: "tool_call",
-        callId: `${AGENT_MESSAGE_CALL}${message.id}`,
+        callId: `${DELIVERY_CALL_PREFIX.agentMessage}${message.id}`,
         name: NOTIFICATION_TOOL_NAMES[source.event],
         status: "completed",
         error: null,
@@ -375,7 +418,7 @@ function projectAgentMessage(
     case "agent-message":
       return {
         type: "tool_call",
-        callId: `${AGENT_MESSAGE_CALL}${message.id}`,
+        callId: `${DELIVERY_CALL_PREFIX.agentMessage}${message.id}`,
         // The wire has no sender on a user message, so clients render this as a "Sent by"
         // bubble. Older clients that predate the bubble expand the plain-text body.
         agentMessage: {

@@ -1,5 +1,6 @@
 import type { ProviderOptions } from "@getpaseo/protocol/agent-types";
 import { parseMcpToolName } from "@getpaseo/protocol/mcp-tool-name";
+import { readFileStamp } from "../../../utils/file-stamp.js";
 import { isWebUrl } from "./tool-call-detail-primitives.js";
 import {
   createBoundedNdJsonStream,
@@ -11,6 +12,7 @@ import { assertChangesAreLive } from "../provider-options.js";
 import { type ChildProcess, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
+import { createReadStream } from "node:fs";
 import fs from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
@@ -94,6 +96,7 @@ import {
   type AgentPromptInput,
   type AgentResumePurpose,
   type AgentCreateSessionOptions,
+  resolveResumeSessionConfig,
   type AgentResumeSessionOptions,
   type AgentRunOptions,
   type AgentRunResult,
@@ -1234,17 +1237,12 @@ export class ACPAgentClient implements AgentClient {
     }
 
     const storedConfig = coerceSessionConfigMetadata(handle.metadata);
-    const cwd = overrides?.cwd ?? storedConfig.cwd;
-    if (!cwd) {
-      throw new Error(`${this.provider} resume requires the original working directory`);
-    }
-
-    const mergedConfig: AgentSessionConfig = {
-      ...storedConfig,
-      ...overrides,
+    const mergedConfig = resolveResumeSessionConfig({
       provider: this.provider,
-      cwd,
-    };
+      metadata: storedConfig,
+      overrides,
+      authoritativeConfig: options?.authoritativeConfig,
+    });
     const providerOptions = ACPProviderOptionsSchema.parse(mergedConfig.providerOptions ?? {});
     const session = new ACPAgentSession(mergedConfig, {
       provider: this.provider,
@@ -1660,8 +1658,7 @@ export class ACPAgentClient implements AgentClient {
         { probe: false },
       );
       if (!availability.resolvedPath) return undefined;
-      const info = await fs.stat(path.resolve(availability.resolvedPath));
-      return `${info.mtimeMs}:${info.size}`;
+      return await readFileStamp(path.resolve(availability.resolvedPath));
     } catch {
       return undefined;
     }
@@ -2607,7 +2604,7 @@ export class ACPAgentSession implements AgentSession, ACPClient {
       this.currentMode = providerResult.currentModeId ?? modeId;
       if (providerResult.configOptions) {
         this.configOptions = this.transformConfigOptions(providerResult.configOptions);
-        this.syncThinkingAfterModeChange();
+        this.syncThinkingAfterConfigChange("mode");
       }
       this.availableModes = this.modesFromConfig().modes;
       this.pushEvent({
@@ -2689,7 +2686,7 @@ export class ACPAgentSession implements AgentSession, ACPClient {
       requestedValue: modeId,
       label: "mode",
     });
-    this.syncThinkingAfterModeChange();
+    this.syncThinkingAfterConfigChange("mode");
     this.reportFeatureChanges(before);
     this.availableModes = this.modesFromConfig().modes;
     this.pushEvent({
@@ -2700,9 +2697,9 @@ export class ACPAgentSession implements AgentSession, ACPClient {
     });
   }
 
-  private syncThinkingAfterModeChange(): void {
+  private syncThinkingAfterConfigChange(change: "mode" | "model"): void {
     const level = deriveCurrentConfigValue(this.configOptions, "thought_level");
-    if (level === null || level === this.thinkingOptionId) return;
+    if ((level === null && change === "mode") || level === this.thinkingOptionId) return;
     this.thinkingOptionId = level;
     this.pushEvent({
       type: "thinking_option_changed",
@@ -2767,25 +2764,11 @@ export class ACPAgentSession implements AgentSession, ACPClient {
       throw new Error("ACP session not initialized");
     }
 
-    if (selection.hasAvailableModels && !selection.availableModel) {
-      this.warnInvalidSelection(
-        modelId,
-        `is not a valid ${this.provider} model. Available options: ${this.availableModels
-          ?.map((model) => model.modelId)
-          .join(", ")}`,
-      );
-      return;
-    }
-
-    if (
-      selection.availableModel &&
-      typeof this.connection.unstable_setSessionModel === "function"
-    ) {
-      try {
-        await this.connection.unstable_setSessionModel({
-          sessionId: this.sessionId,
-          modelId,
-        });
+    const { connection, sessionId } = this;
+    const modelOption = selection.configOption;
+    if (!selection.configChoice || !modelOption) {
+      if (selection.availableModel && typeof connection.unstable_setSessionModel === "function") {
+        await this.runACPRequest(() => connection.unstable_setSessionModel({ sessionId, modelId }));
         this.currentModel = modelId;
         this.pushEvent({
           type: "model_changed",
@@ -2793,16 +2776,19 @@ export class ACPAgentSession implements AgentSession, ACPClient {
           runtimeInfo: this.runtimeInfo(),
         });
         return;
-      } catch {
-        // Fall through to config option path.
       }
-    }
-
-    const modelOption = selection.configOption;
-    if (!modelOption) {
-      throw new Error(this.modelSelectionUnavailableMessage());
-    }
-    if (!selection.configChoice) {
+      if (selection.hasAvailableModels && !selection.availableModel) {
+        this.warnInvalidSelection(
+          modelId,
+          `is not a valid ${this.provider} model. Available options: ${this.availableModels
+            ?.map((model) => model.modelId)
+            .join(", ")}`,
+        );
+        return;
+      }
+      if (!modelOption) {
+        throw new Error(this.modelSelectionUnavailableMessage());
+      }
       this.warnInvalidSelection(
         modelId,
         `is not a valid ${this.provider} model config option. Available options: ${flattenSelectOptions(
@@ -2814,7 +2800,6 @@ export class ACPAgentSession implements AgentSession, ACPClient {
       return;
     }
 
-    const { connection, sessionId } = this;
     const before = this.featureValues();
     const response = await this.runACPRequest(() =>
       connection.setSessionConfigOption({
@@ -2830,6 +2815,7 @@ export class ACPAgentSession implements AgentSession, ACPClient {
       requestedValue: modelId,
       label: "model",
     });
+    this.syncThinkingAfterConfigChange("model");
     this.reportFeatureChanges(before);
     this.pushEvent({
       type: "model_changed",
@@ -3462,14 +3448,37 @@ export class ACPAgentSession implements AgentSession, ACPClient {
   }
 
   async readTextFile(params: ReadTextFileRequest): Promise<{ content: string }> {
-    const raw = await fs.readFile(params.path, "utf8");
-    if (!params.line && !params.limit) {
-      return { content: raw };
-    }
-    const lines = raw.split(/\r?\n/);
     const start = Math.max((params.line ?? 1) - 1, 0);
-    const end = params.limit ? start + params.limit : undefined;
-    return { content: lines.slice(start, end).join("\n") };
+    if (!params.limit || params.limit < 0) {
+      const raw = await fs.readFile(params.path, "utf8");
+      if (!params.line && !params.limit) return { content: raw };
+      const end = params.limit ? start + params.limit : undefined;
+      return { content: raw.split(/\r?\n/).slice(start, end).join("\n") };
+    }
+
+    const lines: string[] = [];
+    let index = 0;
+    let pending = "";
+    for await (const chunk of createReadStream(params.path, { encoding: "utf8" })) {
+      let cursor = 0;
+      for (
+        let newline = chunk.indexOf("\n");
+        newline !== -1;
+        newline = chunk.indexOf("\n", cursor)
+      ) {
+        if (index >= start) {
+          const line = pending + chunk.slice(cursor, newline);
+          lines.push(line.endsWith("\r") ? line.slice(0, -1) : line);
+          if (lines.length === params.limit) return { content: lines.join("\n") };
+        }
+        pending = "";
+        index++;
+        cursor = newline + 1;
+      }
+      if (index >= start) pending += chunk.slice(cursor);
+    }
+    if (index >= start) lines.push(pending);
+    return { content: lines.join("\n") };
   }
 
   async writeTextFile(params: WriteTextFileRequest): Promise<Record<string, never>> {
@@ -3812,30 +3821,19 @@ export class ACPAgentSession implements AgentSession, ACPClient {
   }
 
   private async applyConfiguredThinkingOption(modelChanged: boolean): Promise<void> {
-    if (this.initialHandle) {
-      // Restoring the saved model or mode can also change the current thinking level.
-      this.thinkingOptionId =
-        deriveCurrentConfigValue(this.configOptions, "thought_level") ?? this.thinkingOptionId;
-    }
-
     const requested = this.config.thinkingOptionId;
-    const switchedAtStartup = modelChanged && !this.initialHandle;
-    const usesConfigOptions = !this.thinkingOptionWriter;
-    if (switchedAtStartup && usesConfigOptions) {
-      this.thinkingOptionId = deriveCurrentConfigValue(this.configOptions, "thought_level");
-      if (requested) {
-        const option = findSelectConfigOption({
-          configOptions: this.configOptions,
-          category: "thought_level",
-          value: requested,
-        });
-        if (!findSelectConfigChoice({ option, value: requested })) {
-          return;
-        }
-      }
-    }
     if (!requested || requested === this.thinkingOptionId) {
       return;
+    }
+    if (modelChanged && !this.initialHandle && !this.thinkingOptionWriter) {
+      const option = findSelectConfigOption({
+        configOptions: this.configOptions,
+        category: "thought_level",
+        value: requested,
+      });
+      if (!findSelectConfigChoice({ option, value: requested })) {
+        return;
+      }
     }
 
     try {
@@ -4686,6 +4684,7 @@ function mapPlanToTimeline(plan: Plan): AgentTimelineItem {
     type: "todo",
     items: plan.entries.map((entry) => ({
       text: entry.content,
+      status: entry.status,
       completed: entry.status === "completed",
     })),
   };

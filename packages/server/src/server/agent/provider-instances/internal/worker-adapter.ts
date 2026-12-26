@@ -1,0 +1,66 @@
+import { z } from "zod";
+import { ProviderInstanceConfigurationError, type InstanceHookAdapter } from "./hook-adapter.js";
+import {
+  ResolvedInstanceSchema,
+  WorkerContextResultSchema,
+  type WorkerInstanceCall,
+  type WorkerInstanceMetadata,
+} from "../worker.js";
+
+const SignInCommandSchema = z.array(z.string()).optional();
+
+/**
+ * Adapts hooks that run in a plugin's worker. The worker owns the settings schema, so settings
+ * are validated there.
+ */
+export function createWorkerInstanceAdapter(options: {
+  id: string;
+  metadata: WorkerInstanceMetadata;
+  call: WorkerInstanceCall;
+}): InstanceHookAdapter {
+  const { id, metadata, call } = options;
+  const declares = (operation: WorkerInstanceMetadata["operations"][number]) =>
+    metadata.operations.includes(operation);
+  return {
+    fields: metadata.fields,
+    async contextFor(input) {
+      if (!declares("context")) return { settings: input.settings, secrets: {} };
+      const result = WorkerContextResultSchema.parse(await call({ operation: "context", input }));
+      if ("invalid" in result) {
+        throw new ProviderInstanceConfigurationError(
+          `Provider "${id}" has invalid settings: ${result.invalid}`,
+        );
+      }
+      return result;
+    },
+    ...(declares("resolve")
+      ? {
+          // A declared hook answers with an object; an explicit `{}` adds nothing, but no answer is a fault.
+          resolve: async (context) =>
+            ResolvedInstanceSchema.parse(await call({ operation: "resolve", context })),
+        }
+      : {}),
+    ...(declares("prepare")
+      ? {
+          prepare: async (context) => {
+            await call({ operation: "prepare", context });
+          },
+        }
+      : {}),
+    ...(declares("cleanup")
+      ? {
+          cleanup: async (context, resolved) => {
+            await call({ operation: "cleanup", context, resolved });
+          },
+        }
+      : {}),
+    ...(declares("sign_in_command")
+      ? {
+          signInCommand: async (context, resolved) =>
+            SignInCommandSchema.parse(
+              (await call({ operation: "sign_in_command", context, resolved })) ?? undefined,
+            ),
+        }
+      : {}),
+  };
+}

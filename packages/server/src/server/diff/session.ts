@@ -11,11 +11,13 @@ import type { DiffSubscriptions, DiffSubscription } from "./index.js";
 
 export interface DiffSessionOptions {
   retainWorkspaceDemand: (key: string, cwd: string) => () => void;
+  isPathAllowed?: (cwd: string) => boolean;
 }
 
 export class DiffSession {
   private slots = new Set<number>();
   private readonly retainWorkspaceDemand: (key: string, cwd: string) => () => void;
+  private readonly isPathAllowed?: (cwd: string) => boolean;
 
   constructor(
     private subscriptions: DiffSubscriptions,
@@ -23,6 +25,7 @@ export class DiffSession {
     options: DiffSessionOptions,
   ) {
     this.retainWorkspaceDemand = options.retainWorkspaceDemand;
+    this.isPathAllowed = options.isPathAllowed;
   }
   async subscribe(
     msg: DiffSubscribeRequest,
@@ -42,11 +45,17 @@ export class DiffSession {
     this.slots.add(slot);
     let subscription: DiffSubscription | null = null;
     let releaseDemand: (() => void) | undefined;
-    const owner = ownership.begin("diffs", undefined, async () => {
-      releaseDemand?.();
-      this.slots.delete(slot);
-      await subscription?.release();
-    });
+    const owner = ownership.begin(
+      "diffs",
+      undefined,
+      async () => {
+        releaseDemand?.();
+        this.slots.delete(slot);
+        await subscription?.release();
+      },
+      "diffs",
+      this.isPathAllowed ? { allow: () => this.isPathAllowed!(msg.cwd) } : undefined,
+    );
     if (!owner.signal.aborted) {
       releaseDemand = this.retainWorkspaceDemand(`diff:${owner.id}`, msg.cwd);
     }

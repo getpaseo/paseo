@@ -22,7 +22,6 @@ const SETTINGS_DESTINATIONS = [
   "Voice",
   "Usage",
   "Terminals",
-  "Plugins",
   "Devices",
   "Daemon",
 ];

@@ -4,21 +4,11 @@
  */
 
 import type { IBufferCell, IBufferRange, ILink, ILinkProvider, Terminal } from "@xterm/xterm";
-import type { InlinePathTarget } from "@/assistant-file-links";
-import {
-  detectTerminalLocalLinks,
-  type TerminalLinkSuffix,
-  type TerminalParsedLink,
-} from "./terminal-local-link-parsing";
-
-export interface TerminalLocalFileLinkSource {
-  text: string;
-  path: string;
-  lineStart?: number;
-  lineEnd?: number;
-}
-
-export type TerminalLocalFileLinkTarget = InlinePathTarget;
+import type {
+  TerminalLocalFileLinkSource,
+  TerminalLocalFileLinkTarget,
+} from "@/components/terminal-emulator-contract";
+import { MAX_LINK_LENGTH, resolveTerminalLocalLinks } from "./resolve-terminal-local-links";
 
 export interface TerminalLocalFileLinkProviderOptions {
   resolveLink: (source: TerminalLocalFileLinkSource) => Promise<TerminalLocalFileLinkTarget | null>;
@@ -28,10 +18,6 @@ export interface TerminalLocalFileLinkProviderOptions {
     event: MouseEvent,
   ) => void;
 }
-
-const MAX_LINE_LENGTH = 2_000;
-const MAX_LINK_LENGTH = 500;
-const MAX_RESOLVED_LINKS_IN_LINE = 10;
 
 export function createTerminalLocalFileLinkProvider(
   terminal: Terminal,
@@ -67,46 +53,20 @@ class TerminalLocalFileLinkProvider implements ILinkProvider {
 
   private async provideLinksForLine(bufferLineNumber: number): Promise<ILink[]> {
     const windowed = getWindowedLineContent(this.terminal, bufferLineNumber - 1);
-    if (!windowed || windowed.text.length === 0 || windowed.text.length > MAX_LINE_LENGTH) {
+    if (!windowed) {
       return [];
     }
 
-    const parsedLinks = detectTerminalLocalLinks(windowed.text);
-    const links: ILink[] = [];
-    let resolvedLinkCount = 0;
-    for (const parsedLink of parsedLinks) {
-      if (parsedLink.path.text.length > MAX_LINK_LENGTH) {
-        continue;
-      }
-
-      const source = toLinkSource(windowed.text, parsedLink);
-      if (!source) {
-        continue;
-      }
-
-      const target = await this.options.resolveLink(source);
-      if (!target) {
-        continue;
-      }
-
+    const found = await resolveTerminalLocalLinks(windowed.text, this.options.resolveLink);
+    return found.flatMap(({ start, end, source, target }) => {
       const range = toBufferRange({
         terminal: this.terminal,
         startLine: windowed.startLine,
-        startIndex: parsedLink.prefix?.index ?? parsedLink.path.index,
-        endIndex: getParsedLinkEndIndex(parsedLink),
+        startIndex: start,
+        endIndex: end,
       });
-      if (!range) {
-        continue;
-      }
-
-      links.push(createLocalFileLink({ range, source, target, options: this.options }));
-      resolvedLinkCount += 1;
-      if (resolvedLinkCount >= MAX_RESOLVED_LINKS_IN_LINE) {
-        break;
-      }
-    }
-
-    return links;
+      return range ? [createLocalFileLink({ range, source, target, options: this.options })] : [];
+    });
   }
 }
 
@@ -129,67 +89,6 @@ function createLocalFileLink(input: {
       input.options.openLink(input.target, disposition, event);
     },
   };
-}
-
-function toLinkSource(
-  lineText: string,
-  parsedLink: TerminalParsedLink,
-): TerminalLocalFileLinkSource | null {
-  const path = trimLikelyTrailingPunctuation(parsedLink.path.text);
-  if (!path || path.length !== parsedLink.path.text.length) {
-    return null;
-  }
-
-  const lineStart = parsedLink.suffix?.row;
-  const lineEnd = parsedLink.suffix?.rowEnd;
-  const text = formatLinkSourceText({ path, suffix: parsedLink.suffix });
-  if (!text) {
-    return null;
-  }
-
-  const rawLinkText = lineText.slice(
-    parsedLink.prefix?.index ?? parsedLink.path.index,
-    getParsedLinkEndIndex(parsedLink),
-  );
-  if (!rawLinkText.trim()) {
-    return null;
-  }
-
-  return {
-    text,
-    path,
-    ...(lineStart ? { lineStart } : {}),
-    ...(lineEnd && lineStart && lineEnd >= lineStart ? { lineEnd } : {}),
-  };
-}
-
-function formatLinkSourceText(input: { path: string; suffix?: TerminalLinkSuffix }): string | null {
-  const { path, suffix } = input;
-  if (!suffix?.row) {
-    return path;
-  }
-  let text = `${path}:${suffix.row}`;
-  if (suffix.col) {
-    text += `:${suffix.col}`;
-  }
-  if (suffix.rowEnd) {
-    text += `-${suffix.rowEnd}`;
-    if (suffix.colEnd) {
-      text += `:${suffix.colEnd}`;
-    }
-  }
-  return text;
-}
-
-function trimLikelyTrailingPunctuation(value: string): string {
-  return value.replace(/[\][["'.]+$/, "");
-}
-
-function getParsedLinkEndIndex(parsedLink: TerminalParsedLink): number {
-  if (parsedLink.suffix) {
-    return parsedLink.suffix.suffix.index + parsedLink.suffix.suffix.text.length;
-  }
-  return parsedLink.path.index + parsedLink.path.text.length;
 }
 
 function getWindowedLineContent(

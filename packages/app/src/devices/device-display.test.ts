@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { TFunction } from "i18next";
 import type { DaemonSessionSummary } from "@getpaseo/protocol/daemon-clients";
 import {
+  describeSessionStatus,
   formatAppDetail,
   formatAuthMethodLabel,
   formatDeviceDetail,
@@ -27,6 +28,7 @@ const translations: Record<string, string> = {
   "devices.auth.password": "Password",
   "devices.auth.openAccess": "Open access",
   "devices.auth.hub": "Hub",
+  "devices.status.reconnecting": "Reconnecting",
 };
 
 const t = ((key: string, options?: { host?: string }) => {
@@ -164,5 +166,20 @@ describe("device-display formatting", () => {
     expect(formatAuthMethodLabel("hub", t)).toBe("Hub");
     expect(formatAuthMethodLabel("plugin", t)).toBe("Plugin");
     expect(formatAuthMethodLabel(null, t)).toBeNull();
+  });
+});
+
+describe("describeSessionStatus", () => {
+  it("shows a session with no sockets as reconnecting and one with sockets as connected", () => {
+    expect(describeSessionStatus(makeSession({ socketCount: 0 }), t)).toEqual({
+      isReconnecting: true,
+      tone: "warning",
+      label: "Reconnecting",
+    });
+    expect(describeSessionStatus(makeSession({ socketCount: 1 }), t)).toEqual({
+      isReconnecting: false,
+      tone: "online",
+      label: undefined,
+    });
   });
 });

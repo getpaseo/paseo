@@ -23,6 +23,16 @@ import { killProcessTree, spawnTsx } from "./spawn-node";
 
 const execFileAsync = promisify(execFile);
 
+/** Runs the built CLI. Its ESM graph stays out of Playwright's transforming loader. */
+export async function runBuiltCli(args: string[]): Promise<string> {
+  const { stdout } = await execFileAsync(
+    process.execPath,
+    [path.resolve(__dirname, "../../../../cli/dist/index.js"), ...args],
+    { timeout: 30_000 },
+  );
+  return stdout;
+}
+
 export interface IsolatedHostDaemon {
   serverId: string;
   port: number;
@@ -30,6 +40,14 @@ export interface IsolatedHostDaemon {
   getPid(): number | undefined;
   restart(): Promise<void>;
   close(): Promise<void>;
+}
+
+/** Who can get into this host, as `paseo access ls` reports it. */
+export async function readAccessList(daemon: IsolatedHostDaemon): Promise<{
+  accounts: { label: string; devices: { id: string }[] }[];
+  invitations: { id: string; target: string }[];
+}> {
+  return JSON.parse(await runBuiltCli(["access", "ls", "--home", daemon.paseoHome, "--json"]));
 }
 
 export interface IsolatedHostDaemonOptions {
@@ -220,20 +238,8 @@ export async function startIsolatedHostDaemon(
     : path.resolve(__dirname, "../../../../server");
   let child: ChildProcess | null = null;
   const stopDaemon = async (): Promise<void> => {
-    // The CLI owns graceful shutdown, forced cleanup and detached terminal
-    // reaping. Keep its ESM graph out of Playwright's transforming loader.
-    await execFileAsync(
-      process.execPath,
-      [
-        path.resolve(__dirname, "../../../../cli/dist/index.js"),
-        "daemon",
-        "stop",
-        "--home",
-        paseoHome,
-        "--force",
-      ],
-      { timeout: 30_000 },
-    );
+    // The CLI owns graceful shutdown, forced cleanup and detached terminal reaping.
+    await runBuiltCli(["daemon", "stop", "--home", paseoHome, "--force"]);
     await killProcessTree(child);
   };
   const spawnDaemon = async (): Promise<ChildProcess> => {

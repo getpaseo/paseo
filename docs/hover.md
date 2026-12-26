@@ -107,9 +107,9 @@ backdrop swallowing every click until reload.
 
 Lift the menu's open state to whatever decides to render the trigger, and keep the trigger
 rendered while the menu is up. `useOpenKebabMenuVisibility`
-(`packages/app/src/components/sidebar/use-open-kebab-menu-visibility.ts`) is that shape for the
-sidebar rows: it owns `open`, hands the menu its controlled props, and ORs `open` into the
-row's own `showKebab`.
+(`packages/app/src/components/ui/use-open-kebab-menu-visibility.ts`) is that shape for list
+rows: it owns `open`, hands the menu its controlled props, and ORs `open` into the row's own
+`showKebab`.
 
 ## Touch fallback
 
@@ -121,6 +121,8 @@ const showControls = isHovered || revealsWithoutHover;
 ```
 
 `useRevealsWithoutHover()` (`@/hooks/hover-reveal`) asks the pointer, not the platform: it is true when no mouse-like pointer drives the UI or the layout is compact. Don't use `isNative` for this. A touch-first browser such as iPad Safari is `isWeb` yet cannot hover, and the GPUI desktop client is native yet driven by a mouse, so `isNative` gets both wrong.
+
+A list row's own controls, such as its ⋮ button, also stay drawn on a touch screen that has a mouse attached. Ask `useShowsRowControlsWithoutHover()` from the same module.
 
 `onPointerEnter` / `onPointerLeave` fire on the web and in the GPUI desktop client. They do not fire on iOS or Android. You do not need to gate them: on a touch screen, hover is unreachable and visibility comes from `useRevealsWithoutHover()`. This is why the workspace row's pointer events are not wrapped in `if (isWeb)`.
 

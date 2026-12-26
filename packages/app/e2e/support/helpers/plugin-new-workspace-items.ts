@@ -13,7 +13,7 @@ import {
   submitNewWorkspacePrompt,
 } from "./new-workspace";
 import { approveClientPluginsInUi } from "./plugin-execution-approval";
-import { copyPluginExample } from "./plugin-fixture";
+import { copyPluginExample, withInstalledPreparedPlugins } from "./plugin-fixture";
 import { getServerId } from "./server-id";
 import { createTempGitRepo } from "./workspace";
 import { waitForSidebarHydration } from "./workspace-ui";
@@ -87,15 +87,22 @@ type Client = Awaited<ReturnType<typeof connectNewWorkspaceDaemonClient>>;
 
 /** The daemon fills in the git runtime after it creates the workspace, so wait for the branch. */
 async function readCreatedWorkspace(client: Client, workspaceId: string) {
-  const deadline = Date.now() + 30_000;
-  for (;;) {
-    const { entries } = await client.fetchWorkspaces();
-    const workspace = entries.find((entry) => entry.id === workspaceId);
-    const branch = workspace?.gitRuntime?.currentBranch ?? null;
-    if (workspace && branch) return { branch, metadata: workspace.metadata };
-    if (Date.now() > deadline) throw new Error(`Workspace ${workspaceId} never reported a branch`);
-    await new Promise((resolve) => setTimeout(resolve, 250));
-  }
+  let result: { branch: string; metadata: unknown } | null = null;
+  await expect
+    .poll(
+      async () => {
+        const { entries } = await client.fetchWorkspaces();
+        const workspace = entries.find((entry) => entry.id === workspaceId);
+        const branch = workspace?.gitRuntime?.currentBranch ?? null;
+        if (!workspace || !branch) return false;
+        result = { branch, metadata: workspace.metadata };
+        return true;
+      },
+      { timeout: 30_000, message: `Workspace ${workspaceId} never reported a branch` },
+    )
+    .toBe(true);
+  if (!result) throw new Error(`Workspace ${workspaceId} never reported a branch`);
+  return result;
 }
 
 const PLUGIN_ID = "new-workspace-issues-example";
@@ -130,7 +137,6 @@ export async function withNewWorkspaceIssuesExample(
   }) => Promise<void>,
 ) {
   const client = await connectNewWorkspaceDaemonClient();
-  const previous = await client.getDaemonConfig();
   const example = await copyPluginExample("new-workspace-issues");
   if (options.searchesByProject) await replaceWithProjectSearchItem(example.directory);
   if (options.setsOnMount) await replaceWithMountEffectItem(example.directory);
@@ -142,89 +148,91 @@ export async function withNewWorkspaceIssuesExample(
   try {
     // A detached HEAD leaves the screen with no default base to branch off.
     if (options.detachedHead) execFileSync("git", ["checkout", "--detach"], { cwd: repo.path });
-    await client.patchDaemonConfig({ pluginsEnabled: true });
-    await client.installDirectoryPlugin(example.directory);
-    const project = await openProjectViaDaemon(client, repo.path);
-    const other = otherRepo ? await openProjectViaDaemon(client, otherRepo.path) : null;
-    let target = project;
-    await gotoAppShell(page);
-    await approveClientPluginsInUi(page, [PLUGIN_ID]);
-    await waitForSidebarHydration(page);
-    await openNewWorkspaceComposer(page, project);
-    // The sidebar rows used to reach the screen exist only at desktop width.
-    if (options.compact) await page.setViewportSize(COMPACT);
-    await run({
-      chooseWorktree: () =>
-        test.step("choose a new worktree", async () => {
-          await page.getByTestId("workspace-create-isolation-trigger").click();
-          await page.getByTestId("workspace-create-isolation-worktree").click();
-        }),
-      chooseIssue: (label) =>
-        test.step(`choose the issue "${label}"`, async () => {
-          await page.getByRole("button", { name: "Issue", exact: true }).click();
-          await page.getByText(label, { exact: true }).click();
-        }),
-      firstProjectName: project.projectDisplayName,
-      openIssueList: () =>
-        test.step("open the Issue list", async () => {
-          await page.getByRole("button", { name: "Issue", exact: true }).click();
-        }),
-      closeIssueList: () => test.step("close the Issue list", () => page.keyboard.press("Escape")),
-      expectIssueListText: (text, shown) =>
-        test.step(`the Issue list ${shown ? "shows" : "does not show"} "${text}"`, async () => {
-          const list = page.getByTestId("combobox-desktop-container").last();
-          await expect(list.getByText(text, { exact: true })).toHaveCount(shown ? 1 : 0);
-        }),
-      switchToOtherProject: () =>
-        test.step("switch to the other project", async () => {
-          if (!other) throw new Error("Open the example with otherProject to switch projects");
-          await page.getByRole("button", { name: "Workspace project" }).click();
-          await page
-            .getByTestId("combobox-desktop-container")
-            .last()
-            .getByText(other.projectDisplayName, { exact: true })
-            .click();
-          await expect(page.getByRole("button", { name: "Workspace project" })).toContainText(
-            other.projectDisplayName,
-          );
-          target = other;
-        }),
-      expectIsolation: (isolation) =>
-        test.step(`the screen is on ${isolation}`, () =>
-          expectWorkspaceIsolationSelected(page, isolation)),
-      reopenWithoutPlugin: () =>
-        test.step("reopen the screen without the plugin", async () => {
-          await client.removePlugin(PLUGIN_ID);
-          // Leaving the screen drops its in-memory choice, so only the saved preference is left.
-          await page
-            .getByTestId(`sidebar-workspace-row-${getServerId()}:${project.workspaceId}`)
-            .first()
-            .click();
-          await expect(page.getByTestId("workspace-create-isolation-trigger")).toHaveCount(0);
-          await openNewWorkspaceComposer(page, project);
-          await expect(page.getByRole("button", { name: "Mount", exact: true })).toHaveCount(0);
-        }),
-      createWorkspace: (createOptions) =>
-        test.step("create the workspace and read what it carries", async () => {
-          await submitCreate(page, createOptions?.prompt);
-          const created = await assertNewWorkspaceSidebarAndHeader(page, {
-            serverId: getServerId(),
-            client,
-            previousWorkspaceId: target.workspaceId,
-            projectDisplayName: target.projectDisplayName,
-            // The sidebar is closed at compact width.
-            assertSidebarRow: !options.compact,
-          });
-          createdDirectory = created.workspaceDirectory;
-          return readCreatedWorkspace(client, created.workspaceId);
-        }),
-    });
+    await withInstalledPreparedPlugins(
+      [{ id: PLUGIN_ID, directory: example.directory }],
+      async ({ removePlugin }) => {
+        const project = await openProjectViaDaemon(client, repo.path);
+        const other = otherRepo ? await openProjectViaDaemon(client, otherRepo.path) : null;
+        let target = project;
+        await gotoAppShell(page);
+        await approveClientPluginsInUi(page, [PLUGIN_ID]);
+        await waitForSidebarHydration(page);
+        await openNewWorkspaceComposer(page, project);
+        // The sidebar rows used to reach the screen exist only at desktop width.
+        if (options.compact) await page.setViewportSize(COMPACT);
+        await run({
+          chooseWorktree: () =>
+            test.step("choose a new worktree", async () => {
+              await page.getByTestId("workspace-create-isolation-trigger").click();
+              await page.getByTestId("workspace-create-isolation-worktree").click();
+            }),
+          chooseIssue: (label) =>
+            test.step(`choose the issue "${label}"`, async () => {
+              await page.getByRole("button", { name: "Issue", exact: true }).click();
+              await page.getByText(label, { exact: true }).click();
+            }),
+          firstProjectName: project.projectDisplayName,
+          openIssueList: () =>
+            test.step("open the Issue list", async () => {
+              await page.getByRole("button", { name: "Issue", exact: true }).click();
+            }),
+          closeIssueList: () =>
+            test.step("close the Issue list", () => page.keyboard.press("Escape")),
+          expectIssueListText: (text, shown) =>
+            test.step(`the Issue list ${shown ? "shows" : "does not show"} "${text}"`, async () => {
+              const list = page.getByTestId("combobox-desktop-container").last();
+              await expect(list.getByText(text, { exact: true })).toHaveCount(shown ? 1 : 0);
+            }),
+          switchToOtherProject: () =>
+            test.step("switch to the other project", async () => {
+              if (!other) throw new Error("Open the example with otherProject to switch projects");
+              await page.getByRole("button", { name: "Workspace project" }).click();
+              await page
+                .getByTestId("combobox-desktop-container")
+                .last()
+                .getByText(other.projectDisplayName, { exact: true })
+                .click();
+              await expect(page.getByRole("button", { name: "Workspace project" })).toContainText(
+                other.projectDisplayName,
+              );
+              target = other;
+            }),
+          expectIsolation: (isolation) =>
+            test.step(`the screen is on ${isolation}`, () =>
+              expectWorkspaceIsolationSelected(page, isolation)),
+          reopenWithoutPlugin: () =>
+            test.step("reopen the screen without the plugin", async () => {
+              await removePlugin(PLUGIN_ID);
+              // Leaving the screen drops its in-memory choice, so only the saved preference is left.
+              await page
+                .getByTestId(`sidebar-workspace-row-${getServerId()}:${project.workspaceId}`)
+                .first()
+                .click();
+              await expect(page.getByTestId("workspace-create-isolation-trigger")).toHaveCount(0);
+              await openNewWorkspaceComposer(page, project);
+              await expect(page.getByRole("button", { name: "Mount", exact: true })).toHaveCount(0);
+            }),
+          createWorkspace: (createOptions) =>
+            test.step("create the workspace and read what it carries", async () => {
+              await submitCreate(page, createOptions?.prompt);
+              const created = await assertNewWorkspaceSidebarAndHeader(page, {
+                serverId: getServerId(),
+                client,
+                previousWorkspaceId: target.workspaceId,
+                projectDisplayName: target.projectDisplayName,
+                // The sidebar is closed at compact width.
+                assertSidebarRow: !options.compact,
+              });
+              createdDirectory = created.workspaceDirectory;
+              return readCreatedWorkspace(client, created.workspaceId);
+            }),
+        });
+      },
+    );
   } finally {
     if (createdDirectory) {
       await archiveWorkspaceFromDaemon(client, createdDirectory).catch(() => undefined);
     }
-    await client.removePlugin(PLUGIN_ID).catch(() => undefined);
-    await client.patchDaemonConfig({ pluginsEnabled: previous.config.pluginsEnabled });
     await client.close();
     await example.cleanup();
     await repo.cleanup();

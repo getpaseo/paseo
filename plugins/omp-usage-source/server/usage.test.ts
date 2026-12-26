@@ -864,20 +864,24 @@ describe("OmpUsageSource", () => {
       {
         hasAgent: () => false,
         usageSession: () => null,
-        providerEnvironments: async () => [
-          {
-            provider: "omp",
-            label: "OMP (Broker)",
-            env: {
-              PATH: process.env.PATH ?? "",
-              OMP_AUTH_BROKER_URL: "http://127.0.0.1:4321",
-              OMP_AUTH_BROKER_TOKEN: "provider-only-secret",
-              OMP_PROFILE: "broker",
+        usageProviders: async () => ({
+          environments: [
+            {
+              id: "omp-1",
+              provider: "omp",
+              label: "OMP (Broker)",
+              env: {
+                PATH: process.env.PATH ?? "",
+                OMP_AUTH_BROKER_URL: "http://127.0.0.1:4321",
+                OMP_AUTH_BROKER_TOKEN: "provider-only-secret",
+                OMP_PROFILE: "broker",
+              },
+              configuredEnvKeys: ["OMP_AUTH_BROKER_URL", "OMP_AUTH_BROKER_TOKEN", "OMP_PROFILE"],
+              launch: { command: process.execPath, args: [fakeOmp] },
             },
-            configuredEnvKeys: ["OMP_AUTH_BROKER_URL", "OMP_AUTH_BROKER_TOKEN", "OMP_PROFILE"],
-            launch: { command: process.execPath, args: [fakeOmp] },
-          },
-        ],
+          ],
+          hostProviders: [],
+        }),
       },
     );
     registry.register({
@@ -1042,22 +1046,27 @@ describe("OmpUsageSource", () => {
       {
         hasAgent: () => false,
         usageSession: () => null,
-        providerEnvironments: async () => [
-          {
-            provider: "omp",
-            label: "OMP (TZ override)",
-            env: { PATH: process.env.PATH ?? "", HOME: home, TZ: "America/New_York" },
-            configuredEnvKeys: ["TZ"],
-            launch: { command: process.execPath, args: [fakeOmp] },
-          },
-          {
-            provider: "omp",
-            label: "OMP (Work profile)",
-            env: { PATH: process.env.PATH ?? "", HOME: home, OMP_PROFILE: "work" },
-            configuredEnvKeys: ["OMP_PROFILE"],
-            launch: { command: process.execPath, args: [fakeOmp] },
-          },
-        ],
+        usageProviders: async () => ({
+          environments: [
+            {
+              id: "omp-1",
+              provider: "omp",
+              label: "OMP (TZ override)",
+              env: { PATH: process.env.PATH ?? "", HOME: home, TZ: "America/New_York" },
+              configuredEnvKeys: ["TZ"],
+              launch: { command: process.execPath, args: [fakeOmp] },
+            },
+            {
+              id: "omp-2",
+              provider: "omp",
+              label: "OMP (Work profile)",
+              env: { PATH: process.env.PATH ?? "", HOME: home, OMP_PROFILE: "work" },
+              configuredEnvKeys: ["OMP_PROFILE"],
+              launch: { command: process.execPath, args: [fakeOmp] },
+            },
+          ],
+          hostProviders: [],
+        }),
       },
     );
     registry.register({
@@ -1136,22 +1145,27 @@ describe("OmpUsageSource", () => {
       {
         hasAgent: () => false,
         usageSession: () => null,
-        providerEnvironments: async () => [
-          {
-            provider: "omp",
-            label: "OMP (Store A)",
-            env: { PATH: process.env.PATH ?? "", HOME: home },
-            configuredEnvKeys: [],
-            launch: { command: process.execPath, args: [wrapperA] },
-          },
-          {
-            provider: "omp",
-            label: "OMP (Store B)",
-            env: { PATH: process.env.PATH ?? "", HOME: home },
-            configuredEnvKeys: [],
-            launch: { command: process.execPath, args: [wrapperB] },
-          },
-        ],
+        usageProviders: async () => ({
+          environments: [
+            {
+              id: "omp-1",
+              provider: "omp",
+              label: "OMP (Store A)",
+              env: { PATH: process.env.PATH ?? "", HOME: home },
+              configuredEnvKeys: [],
+              launch: { command: process.execPath, args: [wrapperA] },
+            },
+            {
+              id: "omp-2",
+              provider: "omp",
+              label: "OMP (Store B)",
+              env: { PATH: process.env.PATH ?? "", HOME: home },
+              configuredEnvKeys: [],
+              launch: { command: process.execPath, args: [wrapperB] },
+            },
+          ],
+          hostProviders: [],
+        }),
       },
     );
     registry.register({

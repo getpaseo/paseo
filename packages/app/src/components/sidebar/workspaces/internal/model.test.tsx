@@ -5,8 +5,8 @@ import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { memo, type ReactNode } from "react";
-import { useLocalSearchParams, usePathname } from "expo-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { createMemoryRouteLocationStore, RouteLocationProvider } from "@/navigation/route-location";
 import { resolveSidebarGroupVisibility } from "@/components/sidebar/sidebar-group-visibility";
 import { defaultHostAppearance } from "@/hosts/appearance";
 import { getHostRuntimeStore } from "@/runtime/host-runtime";
@@ -96,8 +96,6 @@ function seedTwoProjects() {
 describe("sidebar model provider (Phase 2 demand and isolation)", () => {
   afterEach(() => {
     cleanup();
-    vi.mocked(usePathname).mockReturnValue("/");
-    vi.mocked(useLocalSearchParams).mockReturnValue({});
     act(() => {
       useKeyboardShortcutsStore.setState({ showShortcutBadges: false });
       useSidebarViewStore.getState().setGroupMode("project");
@@ -1211,7 +1209,7 @@ describe("sidebar model provider (Phase 2 demand and isolation)", () => {
   });
 
   it("wakes strictly 2 selected rows on workspace switch with 0 visualStore updates, including while active=false", () => {
-    vi.mocked(usePathname).mockReturnValue(`/h/${SERVER_ID}/workspace/ws-1`);
+    const routeStore = createMemoryRouteLocationStore(`/h/${SERVER_ID}/workspace/ws-1`);
     act(() => {
       seedTwoProjects();
       useSessionStore.getState().setWorkspaces(
@@ -1257,13 +1255,15 @@ describe("sidebar model provider (Phase 2 demand and isolation)", () => {
 
     const { rerender } = renderHook(() => null, {
       wrapper: ({ children }: { children: ReactNode }) => (
-        <SidebarModelProvider active={activeProp} keyboardNavigationActive={false}>
-          <VisualObserver />
-          <RowProbe workspaceKey={`${SERVER_ID}:ws-1`} slot="ws1" />
-          <RowProbe workspaceKey={`${SERVER_ID}:ws-2`} slot="ws2" />
-          <RowProbe workspaceKey={`${SERVER_ID}:ws-3`} slot="ws3" />
-          {children}
-        </SidebarModelProvider>
+        <RouteLocationProvider store={routeStore}>
+          <SidebarModelProvider active={activeProp} keyboardNavigationActive={false}>
+            <VisualObserver />
+            <RowProbe workspaceKey={`${SERVER_ID}:ws-1`} slot="ws1" />
+            <RowProbe workspaceKey={`${SERVER_ID}:ws-2`} slot="ws2" />
+            <RowProbe workspaceKey={`${SERVER_ID}:ws-3`} slot="ws3" />
+            {children}
+          </SidebarModelProvider>
+        </RouteLocationProvider>
       ),
     });
 
@@ -1274,8 +1274,9 @@ describe("sidebar model provider (Phase 2 demand and isolation)", () => {
     rowRenders.ws1 = 0;
     rowRenders.ws2 = 0;
     rowRenders.ws3 = 0;
-    vi.mocked(usePathname).mockReturnValue(`/h/${SERVER_ID}/workspace/ws-2`);
-    rerender();
+    act(() => {
+      routeStore.setPathname(`/h/${SERVER_ID}/workspace/ws-2`);
+    });
 
     expect(rowSelected).toEqual({ ws1: false, ws2: true, ws3: false });
     expect(visualRenders).toBe(0);
@@ -1288,8 +1289,9 @@ describe("sidebar model provider (Phase 2 demand and isolation)", () => {
     rowRenders.ws1 = 0;
     rowRenders.ws2 = 0;
     rowRenders.ws3 = 0;
-    vi.mocked(usePathname).mockReturnValue(`/h/${SERVER_ID}/workspace/ws-3`);
-    rerender();
+    act(() => {
+      routeStore.setPathname(`/h/${SERVER_ID}/workspace/ws-3`);
+    });
 
     expect(rowSelected).toEqual({ ws1: false, ws2: false, ws3: true });
     expect(visualRenders).toBe(0);

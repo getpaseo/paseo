@@ -16,6 +16,7 @@ import {
   enterComposerFullscreen,
   resizeComposerViewport,
   expectComposerFullscreenControls,
+  expectComposerText,
 } from "../support/helpers/composer";
 import { waitForSidebarHydration } from "../support/helpers/workspace-ui";
 import {
@@ -175,13 +176,13 @@ test.describe("New Workspace dictation submit", () => {
       await harness.waitForCreateRequest();
 
       const composer = page.getByRole("textbox", { name: "Message agent..." });
-      await expect(composer).toHaveValue(TRANSCRIPT);
+      await expectComposerText(composer, TRANSCRIPT);
       await expect(composer).not.toBeEditable();
 
       harness.failWorkspaceCreation();
 
       await expect(composer).toBeEditable();
-      await expect(composer).toHaveValue(TRANSCRIPT);
+      await expectComposerText(composer, TRANSCRIPT);
       await expect(page.getByText(CREATE_FAILURE).first()).toBeVisible();
     } finally {
       await seeded.cleanup();
@@ -223,7 +224,7 @@ test("dictation shortcut leaves retained fullscreen and exposes recording contro
     ).toBeVisible();
     await page.getByRole("button", { name: "Cancel dictation", exact: true }).click();
     await expect(composerLocator(page)).toBeEditable();
-    await expect(composerLocator(page)).toHaveValue(draft);
+    await expectComposerText(page, draft);
     await resizeComposerViewport(page, "portrait");
     await enterComposerFullscreen(page);
     await resizeComposerViewport(page, "landscape");
@@ -232,7 +233,7 @@ test("dictation shortcut leaves retained fullscreen and exposes recording contro
     await expect(
       page.getByText("Realtime voice is disabled in this test.", { exact: true }),
     ).toBeVisible();
-    await expect(composerLocator(page)).toHaveValue(draft);
+    await expectComposerText(page, draft);
   } finally {
     await agent.cleanup();
   }
@@ -278,14 +279,14 @@ test("keeps the draft and retries from the mic after access is restored", async 
     await setMicrophonePermission("denied");
     await startDictationByMic(page);
     await expectDictationPermissionError(page);
-    await expect(composerLocator(page)).toHaveValue(draft);
+    await expectComposerText(page, draft);
 
     await setMicrophonePermission("granted");
     await startDictationByMic(page);
     await expect(page.getByRole("button", { name: "Cancel dictation", exact: true })).toBeVisible();
     await expect(page.getByText("Allow microphone access and try again.")).toHaveCount(0);
     await page.getByRole("button", { name: "Cancel dictation", exact: true }).click();
-    await expect(composerLocator(page)).toHaveValue(draft);
+    await expectComposerText(page, draft);
   } finally {
     await agent.cleanup();
   }
@@ -334,7 +335,7 @@ test("keeps Find focused when dictation finishes", async ({ page }) => {
     await composerLocator(page).press("ControlOrMeta+d");
     await harness.waitForAudio();
     await page.getByRole("button", { name: "Insert transcription", exact: true }).click();
-    await expect(composerLocator(page)).toHaveValue(TRANSCRIPT);
+    await expectComposerText(page, TRANSCRIPT);
     await expect(find).toBeFocused();
   } finally {
     await agent.cleanup();

@@ -2,12 +2,14 @@ import type { WorkspaceArchiveWarning } from "@getpaseo/protocol/messages";
 
 import type { AgentManager } from "../../agent/agent-manager.js";
 import type { WorkspaceBacking } from "./backing.js";
+import type { DaemonCaller } from "../../authorization/index.js";
 
 export interface WorkspaceArchiveCheckTarget {
   readonly workspaceIds: readonly string[];
   readonly backing: WorkspaceBacking | null;
   readonly willDispose: boolean;
   readonly actorAgentId?: string;
+  readonly caller?: DaemonCaller;
 }
 
 export interface WorkspaceArchiveCheck {

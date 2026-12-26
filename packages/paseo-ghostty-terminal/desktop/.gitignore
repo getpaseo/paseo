@@ -1,0 +1,3 @@
+target/
+# Copied from the GPUI app by scripts/test-desktop.mjs, so tests use what ships.
+Cargo.lock

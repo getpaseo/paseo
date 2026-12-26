@@ -2658,7 +2658,12 @@ describe("createGiteaService", () => {
   it("maps a same-repo pull request to a checkout target", async () => {
     const { service } = makeService((args) =>
       args[0] === "api"
-        ? ok(JSON.stringify({ head: { repo: { id: 1 } }, base: { repo: { id: 1 } } }))
+        ? ok(
+            JSON.stringify({
+              head: { ref: "feat/sample-change", repo: { id: 1 } },
+              base: { repo: { id: 1 } },
+            }),
+          )
         : ok(JSON.stringify(STATUS_PR_VIEW)),
     );
 
@@ -2678,6 +2683,7 @@ describe("createGiteaService", () => {
       headRepositoryUrl: null,
       isCrossRepository: false,
       headRefKind: "branch",
+      headTrust: { trusted: true },
     });
   });
 
@@ -2715,9 +2721,57 @@ describe("createGiteaService", () => {
       headRepositoryUrl: "https://gitea.com/contributor/sample-repo",
       isCrossRepository: true,
       headRefKind: "branch",
+      headTrust: { trusted: false, headRepository: "contributor/sample-repo" },
     });
 
     expect(calls).toContainEqual(["api", "repos/{owner}/{repo}/pulls/5"]);
+  });
+
+  it.each([
+    ["only a pull ref", { ref: "refs/pull/5/head" }],
+    ["flow 1", { flow: 1, ref: "feat/sample-change" }],
+  ])("does not trust a pull-ref head reported with %s", async (_name, { flow, ref }) => {
+    const repo = {
+      id: 1,
+      owner: { login: "example-user" },
+      ssh_url: "git@gitea.com:example-user/sample-repo.git",
+      html_url: "https://gitea.com/example-user/sample-repo",
+    };
+    const { service } = makeService((args) =>
+      args[0] === "api"
+        ? ok(
+            JSON.stringify({
+              ...(flow === undefined ? {} : { flow }),
+              head: { ref, label: "", repo },
+              base: { repo },
+            }),
+          )
+        : ok(JSON.stringify(STATUS_PR_VIEW)),
+    );
+
+    const target = await service.getPullRequestCheckoutTarget({ cwd: "/repo", number: 5 });
+
+    expect(target).toMatchObject({
+      headTrust: { trusted: false, headRepository: "example-user/sample-repo" },
+      isCrossRepository: false,
+      headRefKind: "pull-ref",
+    });
+  });
+
+  it.each([
+    ["is missing", {}],
+    ["is empty", { ref: "" }],
+    ["is another ref under refs/", { ref: "refs/for/main" }],
+  ])("does not trust a base repository head whose ref %s", async (_name, head) => {
+    const { service } = makeService((args) =>
+      args[0] === "api"
+        ? ok(JSON.stringify({ head: { ...head, repo: { id: 1 } }, base: { repo: { id: 1 } } }))
+        : ok(JSON.stringify(STATUS_PR_VIEW)),
+    );
+
+    const target = await service.getPullRequestCheckoutTarget({ cwd: "/repo", number: 5 });
+
+    expect(target.headTrust).toEqual({ trusted: false, headRepository: "unknown repository" });
   });
 
   it("skips the origin branch fallback and tracking for an AGit pull request", async () => {
@@ -2810,6 +2864,7 @@ describe("createGiteaService", () => {
       headOwnerLogin: null,
       isCrossRepository: true,
       headRefKind: "branch",
+      headTrust: { trusted: false, headRepository: "unknown repository" },
     });
   });
 
@@ -2934,6 +2989,7 @@ describe("createGiteaService", () => {
         headRepositorySshUrl: null,
         headRepositoryUrl: null,
         isCrossRepository: true,
+        headTrust: { trusted: false, headRepository: "contributor/sample-repo" },
       },
     });
 
@@ -2953,6 +3009,7 @@ describe("createGiteaService", () => {
         headRepositorySshUrl: null,
         headRepositoryUrl: null,
         isCrossRepository: false,
+        headTrust: { trusted: false, headRepository: "unknown repository" },
         headRefKind: "pull-ref",
       },
     });
@@ -2973,6 +3030,7 @@ describe("createGiteaService", () => {
         headRepositorySshUrl: null,
         headRepositoryUrl: null,
         isCrossRepository: true,
+        headTrust: { trusted: false, headRepository: "contributor/sample-repo" },
         headRefKind: "pull-ref",
       },
     });
@@ -2993,6 +3051,7 @@ describe("createGiteaService", () => {
         headRepositorySshUrl: null,
         headRepositoryUrl: null,
         isCrossRepository: true,
+        headTrust: { trusted: false, headRepository: "unknown repository" },
         headRefKind: "pull-ref",
       },
     });

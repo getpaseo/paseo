@@ -1,6 +1,6 @@
 import { expect, type Locator, type TestInfo, type Page } from "@playwright/test";
-import { buildAgentRoute, seedMockAgentWorkspace, type MockAgentWorkspace } from "./mock-agent";
-import { readReplicaCache } from "./replica-cache-storage";
+import { seedMockAgentWorkspace, type MockAgentWorkspace } from "./mock-agent";
+import { waitForDisplayOnlyTimelineCache } from "./replica-cache-storage";
 import {
   delayAgentBootstrapTailResponse,
   delayAgentOlderTimelineResponse,
@@ -321,18 +321,6 @@ export async function expectTimelineAtMaximumScrollWithPromptVisible(
     .toBe(true);
 }
 
-export async function openAgentTimeline(
-  page: Page,
-  agent: MockAgentWorkspace,
-  serverId?: string,
-): Promise<void> {
-  await page.goto(buildAgentRoute(agent.workspaceId, agent.agentId, serverId));
-  await page.waitForURL(
-    (url) => url.pathname.includes("/workspace/") && !url.searchParams.has("open"),
-    { timeout: 60_000 },
-  );
-}
-
 export async function expectTimelinePromptVisible(page: Page, prompt: string): Promise<void> {
   const timeline = page.locator('[data-testid="agent-chat-scroll"]:visible').first();
   await expect(timeline.getByText(prompt, { exact: true })).toBeVisible({ timeout: 30_000 });
@@ -385,15 +373,10 @@ export async function reloadAgentTimelineFromPersistedReplica(
   page: Page,
   agent: LongTimelineAgent,
 ): Promise<void> {
-  await expect
-    .poll(async () => {
-      const cache = await readReplicaCache(page);
-      const timeline = cache?.hosts
-        ?.flatMap((host) => host.timelines)
-        .find((candidate) => candidate.agentId === agent.agentId);
-      return timeline?.items?.length === 50;
-    })
-    .toBe(true);
+  await waitForDisplayOnlyTimelineCache(page, {
+    agentId: agent.agentId,
+    newestText: agent.newestPrompt,
+  });
 
   await page.reload();
   await expectTimelinePromptVisible(page, agent.newestPrompt);
@@ -702,9 +685,14 @@ export async function scrollTimelineUntilOlderHistoryIsReachable(
     }
     const previousHeight = await readTimelineViewport(page);
     await userScrollsTimelineToHistoryStart(page);
+    // The last page can grow the chat before its oldest row renders, leaving nothing more to load.
     await expect
-      .poll(async () => (await readTimelineViewport(page)).scrollHeight)
-      .toBeGreaterThan(previousHeight.scrollHeight);
+      .poll(
+        async () =>
+          (await prompt.count()) > 0 ||
+          (await readTimelineViewport(page)).scrollHeight > previousHeight.scrollHeight,
+      )
+      .toBe(true);
     await waitForTimelineGeometryToSettle(page);
   }
   await expect(prompt).toBeVisible();

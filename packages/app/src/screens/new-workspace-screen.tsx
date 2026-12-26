@@ -14,6 +14,7 @@ import { createNameId } from "mnemonic-id";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Composer } from "@/composer";
 import { ComposerDock } from "@/composer/dock";
+import { ScrollView } from "@/components/ui/scroll-view";
 import { useComposerEditingSession, useComposerFullscreen } from "@/composer/editing-session";
 import { FileDropZone } from "@/components/file-drop/file-drop-zone";
 import {
@@ -898,6 +899,10 @@ export function NewWorkspaceScreen({
     worktreeSlug: createNameId(),
   }));
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const composerError = useMemo(
+    () => (errorMessage ? { message: errorMessage, dismiss: () => setErrorMessage(null) } : null),
+    [errorMessage],
+  );
   const [creationResult, setCreationResult] = useState<
     WorkspaceCreationResult | { workspace: null }
   >({ workspace: null });
@@ -961,7 +966,12 @@ export function NewWorkspaceScreen({
     [terminalComposerValue],
   );
   const terminalTextReplacement = useMemo(
-    () => ({ kind: "replace" as const, key: launchFocusKey, text: terminalComposerValue }),
+    () => ({
+      kind: "replace" as const,
+      key: launchFocusKey,
+      documentKey: "terminal-prompt",
+      text: terminalComposerValue,
+    }),
     [launchFocusKey, terminalComposerValue],
   );
 
@@ -1635,7 +1645,7 @@ export function NewWorkspaceScreen({
       autoFocus={terminalTakesPrompt}
       autoFocusKey={launchFocusKey}
       onFocusInput={handleComposerFocusInput}
-      error={errorMessage}
+      error={composerError}
     />
   ) : (
     <Composer
@@ -1670,7 +1680,7 @@ export function NewWorkspaceScreen({
       onFocusInput={handleComposerFocusInput}
       commandDraft={composerState?.commandDraft}
       agentControls={agentControlsWithDisabled}
-      error={errorMessage}
+      error={composerError}
     />
   );
   return (
@@ -1798,20 +1808,18 @@ function NewWorkspaceLayout({
 }) {
   // In the header on compact layouts, under the composer otherwise.
   const importSessionButton = <ImportSessionButton compact={isCompact} onPress={onImportSession} />;
-  // Compact has no title: the fields name themselves. The free space above pushes them down onto
-  // the composer, where the thumb is.
-  const setupFields = isCompact ? (
-    <>
-      <View style={styles.compactSetupSpace} pointerEvents="none" />
+  // Compact has no title: the fields name themselves. Keeping one ScrollView here
+  // preserves formStack identity across compact/wide flips and lets overflowing setup
+  // fields scroll without expanding over the empty background above them.
+  const setupFields = (
+    <ScrollView style={styles.setupScroll} keyboardShouldPersistTaps="handled">
+      {isCompact ? null : (
+        <View style={styles.composerTitleContainer} pointerEvents="none">
+          <Text style={styles.composerTitle}>{title}</Text>
+        </View>
+      )}
       {formStack}
-    </>
-  ) : (
-    <>
-      <View style={styles.composerTitleContainer} pointerEvents="none">
-        <Text style={styles.composerTitle}>{title}</Text>
-      </View>
-      {formStack}
-    </>
+    </ScrollView>
   );
   return (
     <>
@@ -1846,8 +1854,10 @@ const styles = StyleSheet.create((theme) => ({
     position: "relative",
     flex: 1,
   },
-  compactSetupSpace: {
-    flex: 1,
+  setupScroll: {
+    flexGrow: 0,
+    flexShrink: 1,
+    minHeight: 0,
   },
   composerTitleContainer: {
     marginBottom: theme.spacing[8],

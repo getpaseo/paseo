@@ -15,6 +15,8 @@ interface UseWorkspaceCheckoutStatusInput {
   normalizedServerId: string;
   normalizedWorkspaceId: string;
   workspaceDirectory: string | null;
+  /** A refresh of a status the app already holds is read once this resolves. */
+  beforeRefresh?: () => Promise<void>;
 }
 
 export function useWorkspaceCheckoutStatus(input: UseWorkspaceCheckoutStatusInput) {
@@ -44,7 +46,11 @@ export function useWorkspaceCheckoutStatus(input: UseWorkspaceCheckoutStatusInpu
   const checkoutQuery = useQuery({
     queryKey: querySpec.queryKey,
     enabled: querySpec.enabled,
-    queryFn: querySpec.queryFn,
+    // The header's title waits on the first status, so only a refresh can wait.
+    queryFn: async ({ client, queryKey }) => {
+      if (client.getQueryData(queryKey) !== undefined) await input.beforeRefresh?.();
+      return await querySpec.queryFn();
+    },
     staleTime: querySpec.staleTime,
     refetchOnMount: querySpec.refetchOnMount,
     refetchOnReconnect: querySpec.refetchOnReconnect,

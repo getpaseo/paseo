@@ -2,7 +2,6 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { expect, type Locator, type Page } from "@playwright/test";
-import { openCommandCenter } from "./command-center";
 import { connectNewWorkspaceDaemonClient } from "./new-workspace";
 import { approveClientPluginsInUi } from "./plugin-execution-approval";
 import { pluginRequirements } from "./plugin-fixture";
@@ -25,7 +24,10 @@ export async function approveSidebarPluginsInUi(
 export const WIDE = { width: 1440, height: 900 };
 export const COMPACT = { width: 390, height: 844 };
 
-/** A plugin written against the current API: a screen, header and footer items, a command. */
+/**
+ * A plugin written against the current API: a screen, header and footer items, a command. The
+ * footer popover opens each workspace through `navigation`.
+ */
 const SHOWCASE_SOURCE = `import React from "react";
 import { Pressable, Text, View } from "react-native";
 import { useWorkspaces } from "@getpaseo/plugin/client";
@@ -65,12 +67,14 @@ function DeploysItem({ theme, currentScreen, openScreen }) {
   );
 }
 
-function SyncDetails({ theme, layout, close, openScreen }) {
+function SyncDetails({ theme, layout, close, openScreen, navigation }) {
+  const workspaces = useWorkspaces();
   return (
     <View style={{ padding: 12, gap: 8 }}>
       <Text style={{ color: theme.colors.foreground }}>Sync details</Text>
       <Text style={{ color: theme.colors.foregroundMuted }}>Presentation: {layout.compact ? "compact" : "wide"}</Text>
       <Pressable accessibilityRole="button" accessibilityLabel="Open deploys from popover" onPress={() => openScreen({ screenId: "deploys" })}><Text style={{ color: theme.colors.foreground }}>Open deploys</Text></Pressable>
+      {navigation ? workspaces.map((ref) => <Pressable key={ref.id} accessibilityRole="button" accessibilityLabel={"Open workspace " + ref.id + " from popover"} onPress={() => navigation.openWorkspace({ workspaceId: ref.id })}><Text style={{ color: theme.colors.foreground }}>{"Open workspace " + ref.id}</Text></Pressable>) : null}
       <Pressable accessibilityRole="button" accessibilityLabel="Close sync details" onPress={close}><Text style={{ color: theme.colors.foreground }}>Done</Text></Pressable>
     </View>
   );
@@ -308,12 +312,7 @@ export async function expectRowActive(row: Locator, active: boolean): Promise<vo
   else await expect(row).not.toHaveAttribute("aria-selected", "true");
 }
 
-export async function runCommand(page: Page, title: string): Promise<void> {
-  const panel = await openCommandCenter(page);
-  await panel.getByTestId("command-center-input").fill(title);
-  await panel.getByRole("button", { name: title, exact: true }).click();
-  await expect(panel).not.toBeVisible();
-}
+export { runCommand } from "./command-center";
 
 export async function closeScreen(page: Page): Promise<void> {
   await page.getByTestId("plugin-surface-close").click();

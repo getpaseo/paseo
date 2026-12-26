@@ -1,15 +1,13 @@
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import path from "node:path";
 import { expect, test } from "vitest";
+import { createTempDir } from "../../test-utils/temp-dir.js";
 import type { AgentProvider } from "../agent/agent-sdk-types.js";
 import { DaemonClient } from "../test-utils/daemon-client.js";
 import { createTestAgentClient } from "../test-utils/fake-agent-client.js";
 import { createTestPaseoDaemon } from "../test-utils/paseo-daemon.js";
 
 test("unarchiveAgent restores an archived agent without close/respawn/history-reload, is idempotent, and lazy-resumes across providers", async () => {
-  const artifactRoot = path.resolve(".artifacts");
-  mkdirSync(artifactRoot, { recursive: true });
-  const cwd = mkdtempSync(path.join(artifactRoot, "agent-unarchive-"));
+  const cwd = await createTempDir("agent-unarchive-");
 
   const metrics: Record<
     string,
@@ -78,6 +76,7 @@ test("unarchiveAgent restores an archived agent without close/respawn/history-re
     daemon = await createTestPaseoDaemon({
       paseoHomeRoot: path.join(cwd, "home"),
       workDir: path.join(cwd, "static"),
+      cleanup: false,
       pluginsEnabled: false,
       agentClients: {
         codex: createTrackedProvider("codex", true),
@@ -171,6 +170,5 @@ test("unarchiveAgent restores an archived agent without close/respawn/history-re
   } finally {
     await Promise.all([client?.close(), observer?.close()]);
     await daemon?.close();
-    rmSync(cwd, { force: true, recursive: true });
   }
 }, 30_000);

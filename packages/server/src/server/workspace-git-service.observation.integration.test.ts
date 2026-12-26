@@ -1,3 +1,5 @@
+import { z } from "zod";
+import { createIsolatedGitEnv } from "../utils/git-test-env.js";
 import { flushGitCommandTrace } from "../utils/git-command-trace.js";
 import {
   runWithGitCommandPriority,
@@ -6,8 +8,10 @@ import {
   waitForGitCommandMetricsIdle,
 } from "../utils/run-git-command.js";
 import { createWorkspaceRuntimeStore } from "./workspace-runtime-store/index.js";
-import { mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
-import { execFileSync } from "node:child_process";
+import { mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
+import { execFile, execFileSync } from "node:child_process";
+import { promisify } from "node:util";
+import { fileURLToPath } from "node:url";
 import path from "node:path";
 import { monitorEventLoopDelay } from "node:perf_hooks";
 import pino from "pino";
@@ -570,9 +574,6 @@ test("a late Git-ignored tree is pruned while tracked changes still notify consu
 }, 15_000);
 
 test("Git refresh, command tracing and 10,000 ignored alias events do no synchronous IO", async () => {
-  const { execFile } = await import("node:child_process");
-  const { promisify } = await import("node:util");
-  const { fileURLToPath } = await import("node:url");
   const repositoryRoot = fileURLToPath(new URL("../../../../", import.meta.url));
   const source = `
     import assert from 'node:assert/strict';
@@ -2218,3 +2219,80 @@ test("onWorkspaceStateMayHaveChanged refreshes watched shared refs while watcher
   // Prove the real `.git` watcher observed `refs/remotes/origin/HEAD` and our wrapper suppressed it.
   await expect.poll(() => suppressedOriginHeadEvents, { timeout: 5_000 }).toBeGreaterThan(0);
 }, 30_000);
+
+async function runObservationMeasurement() {
+  const script = fileURLToPath(
+    new URL("../../scripts/measure-git-observation.ts", import.meta.url),
+  );
+  const root = await createTempDir("paseo-measurement-test-");
+  cleanup.push(() => removeTempDir(root));
+  const actualTemp = path.join(root, "actual");
+  const aliasedTemp = path.join(root, "alias");
+  const savedReport = path.join(root, "saved.json");
+  writeFileSync(savedReport, "saved");
+  vi.stubEnv("PASEO_GIT_OBSERVATION_REPORT", savedReport);
+  const gitConfig = path.join(root, "gitconfig");
+  writeFileSync(
+    gitConfig,
+    "[commit]\n  gpgsign = true\n[gpg]\n  program = missing-fixture-signer\n",
+  );
+  vi.stubEnv("GIT_CONFIG_GLOBAL", gitConfig);
+  cleanup.push(async () => {
+    vi.unstubAllEnvs();
+  });
+  mkdirSync(actualTemp);
+  symlinkSync(actualTemp, aliasedTemp, "junction");
+  const { stdout } = await promisify(execFile)(process.execPath, ["--import", "tsx", script], {
+    env: {
+      ...createIsolatedGitEnv(),
+      // A device path disables checkout topology caching.
+      GIT_CONFIG_GLOBAL: "",
+      PASEO_GIT_OBSERVATION_REPORT: "",
+      TMPDIR: aliasedTemp,
+      TMP: aliasedTemp,
+      TEMP: aliasedTemp,
+    },
+    timeout: 60_000,
+    maxBuffer: 1024 * 1024,
+  });
+  const summary = stdout
+    .split("\n")
+    .find((line) => line.startsWith("GIT_OBSERVATION_MEASUREMENT "));
+  if (!summary) throw new Error("Missing Git observation summary");
+  const phase = z.object({
+    gitCommands: z.number(),
+    producers: z.object({ structural: z.number(), worktree: z.number() }),
+    queueAfter: z.object({ inFlight: z.number(), queued: z.number() }),
+  });
+  const report = z
+    .object({
+      phases: z
+        .object({
+          bootstrap: phase,
+          legacyFullRefreshReference: phase,
+          idle: phase,
+          activeDiff: phase,
+          editBurst: phase,
+          ignoredStorm: phase,
+          degradedBootstrap: phase,
+          degradedWatcher: phase,
+        })
+        .strict(),
+    })
+    .parse(JSON.parse(summary.slice("GIT_OBSERVATION_MEASUREMENT ".length)));
+  return { report, savedReport };
+}
+
+test("Git observation measurement separates startup from idle and reaches its degraded summary", async () => {
+  const { report, savedReport } = await runObservationMeasurement();
+  expect(readFileSync(savedReport, "utf8")).toBe("saved");
+  expect(report.phases.idle.gitCommands).toBe(0);
+  expect(report.phases.ignoredStorm.gitCommands).toBe(0);
+  expect(report.phases.bootstrap.producers.structural).toBeGreaterThanOrEqual(1);
+  expect(report.phases.activeDiff.producers.worktree).toBeGreaterThanOrEqual(1);
+  expect(report.phases.editBurst.producers.worktree).toBeLessThanOrEqual(2);
+  expect(report.phases.degradedWatcher.producers.worktree).toBeGreaterThanOrEqual(1);
+  for (const result of Object.values(report.phases)) {
+    expect(result.queueAfter).toEqual({ inFlight: 0, queued: 0 });
+  }
+}, 65_000);

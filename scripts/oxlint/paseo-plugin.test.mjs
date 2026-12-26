@@ -110,13 +110,19 @@ test("repository config enforces no-raw-text-input outside components/ui and bes
   );
   const source =
     'import { EditingTextInput } from "@/components/ui/text-input";\nexport { EditingTextInput };\n';
-  const rejected = lintWithConfig(source, config, "packages/app/src/screens/probe-form.tsx");
-  assert.equal(rejected.failed, true, rejected.output);
-  assert.match(rejected.output, /no-raw-text-input/);
+  for (const filename of [
+    "packages/app/src/screens/probe-form.tsx",
+    "packages/app/src/composer/input/input.tsx",
+  ]) {
+    const rejected = lintWithConfig(source, config, filename);
+    assert.equal(rejected.failed, true, rejected.output);
+    assert.match(rejected.output, /no-raw-text-input/);
+  }
 
   for (const filename of [
     "packages/app/src/components/ui/probe-field.tsx",
-    "packages/app/src/composer/input/input.tsx",
+    "packages/app/src/rich-text/prompt/prompt-editor.tsx",
+    "packages/app/src/rich-text/prompt/prompt-editor.web.tsx",
     "packages/app/src/screens/probe-form.test.tsx",
   ]) {
     const allowed = lintWithConfig(source, config, filename);
@@ -568,6 +574,317 @@ test("repository config enforces server test flake guardrails on server tests on
     [badPoll, "packages/app/src/probe.test.ts"],
   ]) {
     const allowed = lintWithConfig(source, config, filename);
+    assert.equal(allowed.failed, false, allowed.output);
+  }
+});
+
+const RICH_TEXT_RULE = "paseo/rich-text-boundary";
+
+// Every way a module can name another module.
+function importForms(specifier) {
+  const quoted = JSON.stringify(specifier);
+  return {
+    import: `import { a } from ${quoted};\nexport { a };\n`,
+    "import type": `import type { A } from ${quoted};\nexport type { A };\n`,
+    "export from": `export { a } from ${quoted};\n`,
+    "export * from": `export * from ${quoted};\n`,
+    "dynamic import": `export const load = () => import(${quoted});\n`,
+    require: `export const a = require(${quoted});\n`,
+    "type import()": `export type A = typeof import(${quoted});\n`,
+  };
+}
+
+function expectRichTextRejected(specifier, filename, message) {
+  for (const [form, source] of Object.entries(importForms(specifier))) {
+    const result = lint(source, RICH_TEXT_RULE, undefined, filename);
+    assert.equal(result.failed, true, `${form} of ${specifier} in ${filename}\n${result.output}`);
+    assert.match(result.output, /rich-text-boundary/, form);
+    assert.match(result.output, message, form);
+  }
+}
+
+function expectRichTextAllowed(specifier, filename) {
+  for (const [form, source] of Object.entries(importForms(specifier))) {
+    const result = lint(source, RICH_TEXT_RULE, undefined, filename);
+    assert.equal(result.failed, false, `${form} of ${specifier} in ${filename}\n${result.output}`);
+  }
+}
+
+test("editor engine packages load only inside rich-text/engine", () => {
+  for (const specifier of ["@tiptap/core", "@tiptap/react", "prosemirror-state"]) {
+    expectRichTextRejected(specifier, "packages/app/src/composer/probe.tsx", /rich-text\/engine/);
+    expectRichTextRejected(
+      specifier,
+      "packages/app/src/rich-text/prompt/probe.tsx",
+      /rich-text\/engine/,
+    );
+    expectRichTextAllowed(specifier, "packages/app/src/rich-text/engine/probe.tsx");
+  }
+});
+
+test("rich-text/engine is internal to the rich text module", () => {
+  expectRichTextRejected(
+    "@/rich-text/engine/editor",
+    "packages/app/src/composer/probe.tsx",
+    /internal to the rich text module/,
+  );
+  expectRichTextRejected(
+    "../rich-text/engine",
+    "packages/app/src/composer/probe.tsx",
+    /internal to the rich text module/,
+  );
+  expectRichTextAllowed("../engine/editor", "packages/app/src/rich-text/prompt/probe.tsx");
+  expectRichTextAllowed("@/rich-text/engine/editor", "packages/app/src/rich-text/probe.tsx");
+});
+
+test("code outside rich-text imports only its entry point", () => {
+  expectRichTextRejected(
+    "@/rich-text/prompt/types",
+    "packages/app/src/composer/input/probe.tsx",
+    /entry point/,
+  );
+  expectRichTextRejected(
+    "../../rich-text/prompt/prompt-editor",
+    "packages/app/src/composer/input/probe.tsx",
+    /entry point/,
+  );
+  expectRichTextAllowed("@/rich-text", "packages/app/src/composer/input/probe.tsx");
+  expectRichTextAllowed("../../rich-text", "packages/app/src/composer/input/probe.tsx");
+  expectRichTextAllowed("./prompt/types", "packages/app/src/rich-text/probe.tsx");
+  expectRichTextAllowed("@/rich-texture/thing", "packages/app/src/composer/probe.tsx");
+});
+
+test("repository config enforces rich-text-boundary across packages/app/src", () => {
+  const config = readFileSync(path.join(repoRoot, ".oxlintrc.json"), "utf8").replace(
+    '"./scripts/oxlint/paseo-plugin.mjs"',
+    JSON.stringify(pluginPath),
+  );
+  const rejected = lintWithConfig(
+    'import { Editor } from "@tiptap/core";\nexport { Editor };\n',
+    config,
+    "packages/app/src/composer/probe.tsx",
+  );
+  assert.equal(rejected.failed, true, rejected.output);
+  assert.match(rejected.output, /rich-text-boundary/);
+});
+
+const WINDOW_GEOMETRY_RULE = "paseo/no-raw-window-geometry";
+const SIDE_SAFE_AREA_RULE = "paseo/no-side-safe-area-insets";
+
+for (const source of [
+  'import { useViewportSnapshot } from "@/shell-layout";\nexport function C() { return useViewportSnapshot().verticalBarEdge; }\n',
+  'import { useViewportSnapshot as useVp } from "@/shell-layout";\nexport function C() { const vp = useVp(); return vp.topBand; }\n',
+  'import { useWindowLayout } from "@/window-layout";\nexport function C() { return useWindowLayout()?.verticalBar; }\n',
+  'import { useWindowLayout as useWL } from "@/window-layout";\nexport function C() { const layout = useWL(); return layout?.["topBar"]; }\n',
+  'import { useViewportSnapshot } from "@/shell-layout/viewport-context";\nexport function C() { const { verticalBarEdge } = useViewportSnapshot(); return verticalBarEdge; }\n',
+  'import { useWindowLayout } from "@/window-layout";\nexport function C() { const { topBar } = useWindowLayout()!; return topBar; }\n',
+  'import { useShellLayout } from "@/shell-layout";\nexport function C() { const { viewport } = useShellLayout(); return viewport.verticalBar; }\n',
+  'import { useShellLayout } from "@/shell-layout";\nexport function C() { const { viewport: { topBand } } = useShellLayout(); return topBand; }\n',
+  'import type { WindowLayout } from "@/window-layout";\nexport function f(layout: WindowLayout | null) { return layout?.verticalBar; }\n',
+  'import type { TopBand } from "@/window-layout";\nexport function f(input: { topBand: TopBand | null }) { return input.topBand; }\n',
+  'import type { TopBand } from "@/window-layout";\nexport function f(input: { topBand: TopBand | null }) { const { topBand } = input; return topBand; }\n',
+  'import type * as Layout from "@/window-layout";\nexport function f({ topBar }: Layout.WindowLayout) { return topBar; }\n',
+  'import type { NativeWindowGeometryEvent } from "@/shell-layout";\nexport function f(event: NativeWindowGeometryEvent) { return event.verticalBarEdge; }\n',
+  'import { useViewportSnapshot } from "@/shell-layout";\nexport function C() { return useViewportSnapshot().windowLayout?.topBar; }\n',
+  'import { useViewportSnapshot } from "@/shell-layout";\nexport function C() { const { windowLayout } = useViewportSnapshot(); return windowLayout?.topBar; }\n',
+  'import { useViewportSnapshot } from "@/shell-layout";\nexport function C() { const { windowLayout: { topBar } } = useViewportSnapshot(); return topBar; }\n',
+  'import type { ShellLayout } from "@/shell-layout";\nexport function f({ viewport: { topBand } }: ShellLayout) { return topBand; }\n',
+]) {
+  test(`raw window geometry read is reported outside shell-layout and window-layout: ${source.trim()}`, () => {
+    const result = lint(
+      source,
+      WINDOW_GEOMETRY_RULE,
+      undefined,
+      "packages/app/src/screens/probe.tsx",
+    );
+    assert.equal(result.failed, true, result.output);
+    assert.match(result.output, /no-raw-window-geometry/);
+  });
+}
+
+test("unrelated styles/objects, shell/window owners, and explicit allowlist are allowed by no-raw-window-geometry", () => {
+  const unrelatedStyles =
+    "const styles = { topBar: { height: 44 }, verticalBar: { width: 1 } };\n" +
+    "export const a = styles.topBar;\n" +
+    "export const b = styles.verticalBar;\n" +
+    "export function C({ topBar }: { topBar: boolean }) { return topBar; }\n";
+  const unrelatedResult = lint(
+    unrelatedStyles,
+    WINDOW_GEOMETRY_RULE,
+    undefined,
+    "packages/app/src/screens/probe.tsx",
+  );
+  assert.equal(unrelatedResult.failed, false, unrelatedResult.output);
+
+  const ownerSource =
+    'import { useViewportSnapshot } from "@/shell-layout";\n' +
+    'import { useWindowLayout } from "@/window-layout";\n' +
+    "export function C() {\n" +
+    "  const { verticalBarEdge, verticalBar, topBand } = useViewportSnapshot();\n" +
+    "  return { verticalBarEdge, verticalBar, topBand, topBar: useWindowLayout()?.topBar };\n" +
+    "}\n";
+  for (const filename of [
+    "packages/app/src/shell-layout/probe.ts",
+    "packages/app/src/window-layout/probe.ts",
+  ]) {
+    const result = lint(ownerSource, WINDOW_GEOMETRY_RULE, undefined, filename);
+    assert.equal(result.failed, false, result.output);
+  }
+
+  const allowed = lint(
+    'import type { TopBand } from "@/window-layout";\nexport function f(input: { topBand: TopBand | null }) { return input.topBand; }\n',
+    WINDOW_GEOMETRY_RULE,
+    { allow: ["utils/desktop-window.tsx"] },
+    "packages/app/src/utils/desktop-window.tsx",
+  );
+  assert.equal(allowed.failed, false, allowed.output);
+
+  const unused = lint(
+    "export const width = contentArea.width;",
+    WINDOW_GEOMETRY_RULE,
+    { allow: ["utils/desktop-window.tsx"] },
+    "packages/app/src/utils/desktop-window.tsx",
+  );
+  assert.equal(unused.failed, true, unused.output);
+  assert.match(unused.output, /Remove the unused raw window geometry exception/);
+});
+
+for (const source of [
+  'import { useSafeAreaInsets } from "react-native-safe-area-context";\nexport function C() { const insets = useSafeAreaInsets(); return insets.left; }\n',
+  'import { useSafeAreaInsets } from "react-native-safe-area-context";\nexport function C() { const insets = useSafeAreaInsets(); return insets.right; }\n',
+  'import type { EdgeInsets } from "react-native-safe-area-context";\nexport function f({ left }: EdgeInsets) { return left; }\n',
+  'import type * as SafeArea from "react-native-safe-area-context";\nexport function f(input: unknown) { const { right }: SafeArea.EdgeInsets = input; return right; }\n',
+  'import type { ViewportSnapshot } from "@/shell-layout";\nexport function f({ safeArea: { left } }: ViewportSnapshot) { return left; }\n',
+  'import { useSafeAreaInsets as useInsets } from "react-native-safe-area-context";\nexport function C() { return useInsets().left; }\n',
+  'import { useSafeAreaInsets as useInsets } from "react-native-safe-area-context";\nexport function C() { const { right } = useInsets(); return right; }\n',
+  'import { useSafeAreaInsets } from "react-native-safe-area-context";\nexport function C() { const { left } = useSafeAreaInsets(); return left; }\n',
+  'import { useSafeAreaInsets } from "react-native-safe-area-context";\nexport function C() { const { right: r } = useSafeAreaInsets(); return r; }\n',
+  'import { useSafeAreaInsets } from "react-native-safe-area-context";\nexport function C() { return useSafeAreaInsets().left; }\n',
+  'import { useWindowSafeAreaInsets } from "@/window-layout";\nexport function C() { const insets = useWindowSafeAreaInsets(); return insets.right; }\n',
+  'import { useWindowSafeAreaInsets as useWinInsets } from "@/window-layout";\nexport function C() { return useWinInsets().left; }\n',
+  'import { useViewportSnapshot } from "@/shell-layout/viewport-context";\nexport function C() { const { safeArea } = useViewportSnapshot(); return safeArea.right; }\n',
+  'import { useViewportSnapshot as useVp } from "@/shell-layout";\nexport function C() { const viewport = useVp(); return viewport.safeArea.left; }\n',
+  'import { useViewportSnapshot } from "@/shell-layout/viewport-context";\nexport function C() { const { safeArea: { left } } = useViewportSnapshot(); return left; }\n',
+]) {
+  test(`side safe-area inset read is reported outside shell-layout and window-layout: ${source.trim()}`, () => {
+    const result = lint(
+      source,
+      SIDE_SAFE_AREA_RULE,
+      undefined,
+      "packages/app/src/components/probe.tsx",
+    );
+    assert.equal(result.failed, true, result.output);
+    assert.match(result.output, /no-side-safe-area-insets/);
+  });
+}
+
+test("vertical safe-area insets, unrelated/shadowed hooks, owners, and allowlisted modal/pre-shell files are allowed", () => {
+  const verticalAndUnrelated =
+    'import { useSafeAreaInsets } from "react-native-safe-area-context";\n' +
+    'import { useViewportSnapshot } from "@/shell-layout/viewport-context";\n' +
+    "export function C(rect: { left: number; right: number }, box: { safeArea: { left: number } }) {\n" +
+    "  const insets = useSafeAreaInsets();\n" +
+    "  const { top, bottom } = useSafeAreaInsets();\n" +
+    "  const { safeArea } = useViewportSnapshot();\n" +
+    "  return insets.top + insets.bottom + top + bottom + safeArea.top + safeArea.bottom + rect.left + rect.right + box.safeArea.left;\n" +
+    "}\n" +
+    "export function shadowed(useSafeAreaInsets: () => { left: number }) { return useSafeAreaInsets().left; }\n";
+  const ok = lint(
+    verticalAndUnrelated,
+    SIDE_SAFE_AREA_RULE,
+    undefined,
+    "packages/app/src/components/probe.tsx",
+  );
+  assert.equal(ok.failed, false, ok.output);
+
+  const sideRead =
+    'import { useSafeAreaInsets } from "react-native-safe-area-context";\n' +
+    "export function C() { const insets = useSafeAreaInsets(); return insets.left + insets.right; }\n";
+  for (const filename of [
+    "packages/app/src/shell-layout/probe.tsx",
+    "packages/app/src/window-layout/probe.tsx",
+  ]) {
+    const owner = lint(sideRead, SIDE_SAFE_AREA_RULE, undefined, filename);
+    assert.equal(owner.failed, false, owner.output);
+  }
+
+  const allowed = lint(
+    sideRead,
+    SIDE_SAFE_AREA_RULE,
+    { allow: ["components/root-error-boundary.tsx"] },
+    "packages/app/src/components/root-error-boundary.tsx",
+  );
+  assert.equal(allowed.failed, false, allowed.output);
+
+  const unused = lint(
+    verticalAndUnrelated,
+    SIDE_SAFE_AREA_RULE,
+    { allow: ["components/root-error-boundary.tsx"] },
+    "packages/app/src/components/root-error-boundary.tsx",
+  );
+  assert.equal(unused.failed, true, unused.output);
+  assert.match(unused.output, /Remove the unused side safe-area inset exception/);
+});
+
+for (const [rule, source] of [
+  [
+    SIDE_SAFE_AREA_RULE,
+    'import type { EdgeInsets } from "react-native-safe-area-context";\nexport type Outer = EdgeInsets;\nexport function f() { type EdgeInsets = { left: number }; return (input: EdgeInsets) => input.left; }\n',
+  ],
+  [
+    SIDE_SAFE_AREA_RULE,
+    'import type * as SafeArea from "react-native-safe-area-context";\nexport type Outer = SafeArea.EdgeInsets;\nexport namespace Local { namespace SafeArea { export type EdgeInsets = { left: number }; } export const f = ({ left }: SafeArea.EdgeInsets) => left; }\n',
+  ],
+  [
+    WINDOW_GEOMETRY_RULE,
+    'import type { WindowLayout } from "@/window-layout";\nexport type Outer = WindowLayout;\nexport function f() { interface WindowLayout { topBar: number } return (input: WindowLayout) => input.topBar; }\n',
+  ],
+  [
+    WINDOW_GEOMETRY_RULE,
+    'import type { TopBand } from "@/window-layout";\nexport type Outer = TopBand;\nexport function f<TopBand>({ topBand }: { topBand: TopBand }) { return topBand; }\n',
+  ],
+]) {
+  test(`a local type shadowing a geometry import is allowed: ${source.trim()}`, () => {
+    const result = lint(source, rule, undefined, "packages/app/src/components/probe.tsx");
+    assert.equal(result.failed, false, result.output);
+  });
+}
+
+test("repository config enforces window-geometry and side-safe-area guards outside owners and allowlists", () => {
+  const config = readFileSync(path.join(repoRoot, ".oxlintrc.json"), "utf8").replace(
+    '"./scripts/oxlint/paseo-plugin.mjs"',
+    JSON.stringify(pluginPath),
+  );
+  const badGeometry =
+    'import { useViewportSnapshot } from "@/shell-layout";\nexport function C() { return useViewportSnapshot().verticalBarEdge; }\n';
+  const rejectedGeometry = lintWithConfig(
+    badGeometry,
+    config,
+    "packages/app/src/screens/probe.tsx",
+  );
+  assert.equal(rejectedGeometry.failed, true, rejectedGeometry.output);
+  assert.match(rejectedGeometry.output, /no-raw-window-geometry/);
+
+  const badSideInset =
+    'import { useSafeAreaInsets } from "react-native-safe-area-context";\n' +
+    "export function C() { return useSafeAreaInsets().right; }\n";
+  const rejectedSideInset = lintWithConfig(
+    badSideInset,
+    config,
+    "packages/app/src/components/probe.tsx",
+  );
+  assert.equal(rejectedSideInset.failed, true, rejectedSideInset.output);
+  assert.match(rejectedSideInset.output, /no-side-safe-area-insets/);
+
+  for (const filename of [
+    "packages/app/src/components/root-error-boundary.tsx",
+    "packages/app/src/components/welcome-screen/index.tsx",
+    "packages/app/src/components/attachment-lightbox.tsx",
+    "packages/app/src/shell-layout/probe.tsx",
+    "packages/app/src/window-layout/probe.tsx",
+    "packages/app/src/screens/probe.test.tsx",
+  ]) {
+    const allowed = lintWithConfig(badSideInset, config, filename);
     assert.equal(allowed.failed, false, allowed.output);
   }
 });

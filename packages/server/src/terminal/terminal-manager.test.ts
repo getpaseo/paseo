@@ -655,3 +655,38 @@ it("does not emit workspace contribution event when an idle terminal is removed"
 
   unsubscribe();
 });
+
+it("names a terminal with a trm_ id when the caller gives none", async () => {
+  manager = createTerminalManager();
+
+  const created = await manager.createTerminal({
+    cwd: realpathSync(tmpdir()),
+    workspaceId: "ws-test",
+  });
+
+  expect(created.id).toMatch(/^trm_[0-9a-f]{16}$/);
+});
+
+it("refuses a second terminal under an id in use and leaves the first untouched", async () => {
+  manager = createTerminalManager();
+  const local = manager as ReturnType<typeof createTerminalManager>;
+  const cwd = realpathSync(tmpdir());
+  const options = { id: "terminal-a", cwd, workspaceId: "ws-test" };
+
+  const [first, concurrent] = await Promise.allSettled([
+    local.createTerminal(options),
+    local.createTerminal(options),
+  ]);
+  if (first.status !== "fulfilled") throw first.reason;
+  const token = local.getTerminalActivityToken("terminal-a");
+
+  await expect(local.createTerminal(options)).rejects.toThrow("terminal_id_in_use");
+
+  expect(concurrent).toMatchObject({
+    status: "rejected",
+    reason: { message: "terminal_id_in_use" },
+  });
+  expect(local.getTerminal("terminal-a")).toBe(first.value);
+  expect(local.getTerminalActivityToken("terminal-a")).toBe(token);
+  expect(await local.getTerminals(cwd)).toEqual([first.value]);
+});

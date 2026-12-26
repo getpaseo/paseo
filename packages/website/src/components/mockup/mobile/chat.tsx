@@ -1,73 +1,78 @@
-// Mobile agent chat — the counterpart of the desktop chat pane, drawn at phone
-// width. Maps to the "agent chat" reference screenshot: header, collapsed slash
-// command, muted tool-call rows, an assistant turn, the diff-stat pill, and the
-// composer. Presentational only; colors come from the `--color-mock-*` tokens.
-
 import {
   AudioLines,
   ChevronDown,
   Copy,
-  LoaderCircle,
-  Menu,
+  ChartNoAxesColumn,
+  Circle,
   Mic,
   MoreHorizontal,
   PanelRight,
-  Play,
   Plus,
-  Server,
   Split,
   SquareTerminal,
 } from "lucide-react";
 import type * as React from "react";
 import { useTranslation } from "react-i18next";
+import { HOMEPAGE_PR } from "../homepage-pr";
 import { CodexIcon } from "../icons";
 
+// The conversation is the desktop mockup's: the "Paseo homepage" workspace on devbox.
 const TOOL_ROWS = [
-  "sed -n '321,680p' docs/release.md",
-  '"for p in highlight relay protocol client plu…',
-  "npx eas workflow:view 01a0493d-01cd-77…",
-  "gh release view v0.7.0-beta.2 --json name…",
-  "gh run list --commit 4e60c2880b4c9ebd…",
-  "docker buildx imagetools inspect ghcr.io/g…",
+  "sed -n '1,240p' src/components/hero.tsx",
+  "npm run typecheck",
+  "npm run format:check",
+  "npx playwright test mockups.spec.ts",
+  "git push -u origin homepage",
+  "gh pr create --fill",
 ];
 
 function Header() {
   return (
-    <div className="flex shrink-0 items-center gap-[14px] px-[18px] pt-[6px] pb-[12px]">
-      <Menu size={22} className="shrink-0 text-mock-fg" strokeWidth={1.9} />
+    <div className="flex h-[64px] shrink-0 items-center gap-[8px] px-[12px] text-mock-fg-muted">
+      <svg width="44" height="44" viewBox="0 0 44 44" aria-hidden="true">
+        <path d="M14 17h16M14 22h16M14 27h8" stroke="currentColor" strokeWidth="1.5" />
+      </svg>
       <span className="min-w-0 flex-1">
-        <span className="block text-[18px] font-semibold leading-[21px] text-mock-fg">Paseo</span>
-        <span className="mt-[2px] flex items-center gap-[5px] text-[13px] leading-[16px] text-mock-fg-muted">
-          <span className="shrink-0">paseo ·</span>
-          <Server size={12} className="shrink-0" />
-          <span className="truncate">Mohameds-MacBook-Pro.l…</span>
+        <span className="block text-[15px] font-medium leading-[19px] text-mock-fg">
+          Paseo homepage
         </span>
+        <span className="block text-[13px] leading-[16px]">paseo</span>
       </span>
-      <span className="flex shrink-0 items-center gap-[17px] text-mock-fg-muted">
+      <span className="flex w-[132px] shrink-0 items-center justify-around">
+        <span className="grid size-[16px] place-items-center rounded-[2px] border-[1.5px] text-[10px] leading-none">
+          2
+        </span>
         <MoreHorizontal size={20} />
-        <Play size={19} strokeWidth={1.8} />
-        <PanelRight size={19} strokeWidth={1.8} />
+        <PanelRight size={20} strokeWidth={1.75} />
       </span>
     </div>
   );
 }
 
-function SlashRow() {
+function CommandTurn() {
+  const { t } = useTranslation();
   return (
-    <div className="flex shrink-0 items-center gap-[11px] border-y border-mock-border px-[18px] py-[13px]">
-      <CodexIcon size={19} className="shrink-0 text-mock-fg" />
-      <span className="flex-1 text-[17px] text-mock-fg">/release-beta</span>
-      <ChevronDown size={19} className="shrink-0 text-mock-fg-muted" />
+    <div className="shrink-0 px-[20px] pt-[12px]">
+      <div className="ml-auto w-fit rounded-[16px] rounded-tr-[2px] bg-mock-surface3 px-[16px] py-[12px] text-[16px] leading-[20px]">
+        /create-pr
+      </div>
+      <div className="flex items-center justify-end gap-[12px] py-[10px] text-[13px] text-mock-fg-muted">
+        18:52 <Copy size={14} />
+      </div>
+      <div className="-mx-[12px] flex h-[32px] items-center gap-[10px] rounded-full bg-mock-fg/[0.04] px-[12px] text-[15px]">
+        <ChevronDown size={14} />
+        {t("landing.mockup.app.ranCommands", { count: TOOL_ROWS.length })}
+      </div>
     </div>
   );
 }
 
 function ToolRow({ command }: { command: string }) {
   return (
-    <div className="flex items-center gap-[13px] py-[7px] text-mock-fg-muted">
-      <SquareTerminal size={19} className="shrink-0" strokeWidth={1.7} />
-      <span className="shrink-0 text-[16px]">Shell</span>
-      <span className="min-w-0 flex-1 truncate text-[16px]">{command}</span>
+    <div className="flex items-center gap-[8px] h-[32px] pl-[20px] text-mock-fg-muted">
+      <SquareTerminal size={14} className="shrink-0" strokeWidth={1.7} />
+      <span className="shrink-0 text-[15px]">Shell</span>
+      <span className="min-w-0 flex-1 truncate text-[15px]">{command}</span>
     </div>
   );
 }
@@ -82,7 +87,7 @@ function InlineCode({ children }: { children: React.ReactNode }) {
 
 function Bullet({ children }: { children: React.ReactNode }) {
   return (
-    <div className="flex gap-[12px] text-[16.5px] leading-[24px] text-mock-fg">
+    <div className="flex gap-[4px] text-[16px] leading-[22px] text-mock-fg">
       <span className="text-mock-fg-muted">•</span>
       <span className="min-w-0 flex-1">{children}</span>
     </div>
@@ -90,27 +95,29 @@ function Bullet({ children }: { children: React.ReactNode }) {
 }
 
 function Transcript() {
+  const { t } = useTranslation();
   return (
-    <div className="px-[18px]">
+    <div className="px-[20px]">
       {TOOL_ROWS.map((command) => (
         <ToolRow key={command} command={command} />
       ))}
-      <div className="my-[14px] h-px bg-mock-border" />
-      <p className="text-[16.5px] leading-[24px] text-mock-fg">Still in progress:</p>
-      <div className="mt-[14px] space-y-[7px]">
-        <Bullet>npm tags and release notes are correct</Bullet>
-        <Bullet>
-          Docker beta image is published; <InlineCode>latest</InlineCode> remains unchanged
-        </Bullet>
-        <Bullet>iOS build succeeded; TestFlight distribution/Beta App Review is running</Bullet>
-        <Bullet>Desktop and Android assets are still building</Bullet>
-      </div>
-      <p className="mt-[14px] text-[16.5px] leading-[24px] text-mock-fg">
-        The heartbeat remains active.
+      <div className="h-[18px]" />
+      <p className="text-[16px] leading-[22px] text-mock-fg">PR opened: {HOMEPAGE_PR.title}.</p>
+      <p className="mt-[6px] truncate text-[16px] leading-[22px] text-mock-accent-bright">
+        {HOMEPAGE_PR.url}
       </p>
-      <div className="flex items-center gap-[20px] pt-[16px] text-mock-fg-muted">
-        <Copy size={18} strokeWidth={1.8} />
-        <Split size={18} strokeWidth={1.8} />
+      <div className="mt-[14px] space-y-[7px]">
+        <Bullet>Ships the new hero and mockups</Bullet>
+        <Bullet>
+          Updates tabs and diffs in <InlineCode>mockup/</InlineCode>
+        </Bullet>
+        <Bullet>Formatting, typecheck and lint are clean</Bullet>
+      </div>
+      <div className="flex items-center gap-[16px] pt-[20px] text-mock-fg-muted">
+        <Copy size={14} strokeWidth={1.8} />
+        <Split size={14} strokeWidth={1.8} />
+        <ChartNoAxesColumn size={14} />
+        <span className="text-[13px]">{t("landing.mockup.app.workedFor")}</span>
       </div>
     </div>
   );
@@ -119,28 +126,30 @@ function Transcript() {
 function Composer() {
   const { t } = useTranslation();
   return (
-    <div className="shrink-0 px-[18px] pt-[10px] pb-[30px]">
-      <div className="mb-[16px]">
-        <span className="inline-flex items-center gap-[6px] rounded-full border border-mock-border-accent px-[13px] py-[6px] text-[15px] tabular-nums">
-          <span className="text-mock-success">+2,173</span>
-          <span className="text-mock-danger">-54</span>
+    <div className="shrink-0 px-[16px] pt-[10px] pb-[34px]">
+      <div className="mb-[8px]">
+        <span className="inline-flex items-center gap-[6px] rounded-full border border-mock-border-accent bg-mock-surface1 px-[12px] h-[32px] text-[13px] tabular-nums">
+          <span className="text-mock-success">+{HOMEPAGE_PR.changes.add}</span>
+          <span className="text-mock-danger">-{HOMEPAGE_PR.changes.remove}</span>
         </span>
       </div>
-      <div className="rounded-[22px] border border-mock-border-accent bg-mock-surface1 px-[17px] pt-[15px] pb-[13px]">
-        <span className="block text-[16px] text-mock-fg-xmuted">
+      <div className="rounded-[26px] border border-mock-border-accent bg-mock-surface1 px-[8px] pt-[15px] pb-[8px]">
+        <span className="block px-[8px] text-[16px] text-mock-fg-xmuted">
           {t("landing.mockup.app.mobileComposerPlaceholder")}
         </span>
-        <div className="flex items-center gap-[13px] pt-[26px]">
-          <Plus size={20} className="shrink-0 text-mock-fg-muted" strokeWidth={1.9} />
+        <div className="flex items-center gap-[12px] pl-[4px] pt-[19px]">
+          <Plus size={20} className="shrink-0 text-mock-fg" strokeWidth={1.9} />
           <span className="flex shrink-0 items-center gap-[5px]">
             <CodexIcon size={19} className="shrink-0 text-mock-fg" />
-            <span className="whitespace-nowrap text-[16px] text-mock-fg">GPT-5.6-Sol</span>
-            <span className="whitespace-nowrap text-[16px] text-mock-fg-muted">Medium</span>
+            <span className="whitespace-nowrap text-[15px] text-mock-fg-muted">GPT-5.6-Sol</span>
+            <span className="whitespace-nowrap text-[15px] text-mock-fg-muted">Medium</span>
           </span>
           <span className="flex-1" />
-          <LoaderCircle size={19} className="shrink-0 text-mock-fg-muted" strokeWidth={1.8} />
-          <Mic size={19} className="shrink-0 text-mock-fg-muted" strokeWidth={1.8} />
-          <AudioLines size={19} className="shrink-0 text-mock-fg-muted" strokeWidth={1.8} />
+          <Circle size={19} className="shrink-0 text-mock-surface3" strokeWidth={2.5} />
+          <Mic size={19} className="shrink-0 text-mock-fg" strokeWidth={1.8} />
+          <span className="grid size-[36px] shrink-0 place-items-center rounded-full bg-mock-surface3">
+            <AudioLines size={20} strokeWidth={1.75} />
+          </span>
         </div>
       </div>
     </div>
@@ -151,11 +160,14 @@ export function MobileChat() {
   return (
     <>
       <Header />
-      <SlashRow />
-      <div className="min-h-0 flex-1 overflow-hidden pt-[6px]">
-        <Transcript />
+      <div className="relative flex min-h-0 flex-1 flex-col bg-mock-surface0">
+        <div className="pointer-events-none absolute inset-x-0 top-0 z-10 h-[48px] bg-linear-to-b from-mock-surface1 to-transparent" />
+        <CommandTurn />
+        <div className="min-h-0 flex-1 overflow-hidden pt-[6px]">
+          <Transcript />
+        </div>
+        <Composer />
       </div>
-      <Composer />
     </>
   );
 }

@@ -266,12 +266,31 @@ export function resolveGlyphRailOffset(input: {
   return -inkInset;
 }
 
+// A new document already mounts its own native input. Hydrating the same empty
+// text has no multiline sizing to discard. An explicit clear still resets history.
+export function shouldResetPromptInput(
+  liveText: string,
+  replacement: TextReplacement,
+  native: boolean,
+): boolean {
+  if (replacement.kind === "initial" || replacement.text !== "") return false;
+  return replacement.kind === "replace" || !native || liveText !== "";
+}
+
 export function resolveComposerSurfaceText(
   liveText: string,
   replacement: TextReplacement,
   appliedReplacementKey: string,
 ): string {
   return replacement.key === appliedReplacementKey ? liveText : replacement.text;
+}
+
+/**
+ * The prompt editor's reset key. A loaded draft starts a fresh undo history; a rewrite of the text
+ * the user is editing stays one undo step in it.
+ */
+export function resolvePromptResetKey(currentKey: string, replacement: TextReplacement): string {
+  return replacement.kind === "replace" ? currentKey : replacement.key;
 }
 
 /** A retained caret must fit the text the remounted editor shows. */

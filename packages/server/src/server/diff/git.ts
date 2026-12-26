@@ -5,7 +5,7 @@ import { HighlightSources } from "./sources.js";
 import {
   prepareAllChangesIndex,
   PER_FILE_DIFF_MAX_BYTES,
-  GIT_PATCH_FORMAT_ARGS,
+  buildGitPatchArgs,
   inspectUntrackedFile,
   snapshotComparisonIndex,
   resolveCheckoutDiffBase,
@@ -290,15 +290,7 @@ async function readComparisonList(
       const result =
         file.source.kind === "untracked"
           ? await runGitCommand(
-              [
-                "diff",
-                "--no-index",
-                "--no-textconv",
-                ...GIT_PATCH_FORMAT_ARGS,
-                "--",
-                "/dev/null",
-                file.entry.path,
-              ],
+              buildGitPatchArgs("diff", ["--no-index", "--", "/dev/null", file.entry.path]),
               {
                 ...options,
                 acceptExitCodes: [0, 1],
@@ -479,7 +471,7 @@ function diffArguments(compare: Compare, baseSha: string, headSha: string): stri
   if (compare.base.kind !== "index") revisions.push(baseSha);
   if (compare.head.kind === "rev") revisions.push(headSha);
   if (compare.head.kind === "index") revisions.unshift("--cached");
-  const args = ["diff", ...GIT_PATCH_FORMAT_ARGS, "--no-textconv", "-M", ...revisions];
+  const args = buildGitPatchArgs("diff", ["-M", ...revisions]);
   if (compare.ignoreWhitespace) args.push("-w");
   return args;
 }

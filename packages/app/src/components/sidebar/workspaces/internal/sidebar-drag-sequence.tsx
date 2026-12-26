@@ -13,7 +13,6 @@ export interface SidebarDragSequenceProps<T> {
   containerStyle?: ViewStyle;
   extraData?: unknown;
   parentGestureRef?: MutableRefObject<GestureType | undefined>;
-  dragGestureHostActive?: boolean;
 }
 
 /**
@@ -30,7 +29,6 @@ export function SidebarDragSequence<T>({
   containerStyle,
   extraData,
   parentGestureRef,
-  dragGestureHostActive,
 }: SidebarDragSequenceProps<T>) {
   const handleDragEnd = useCallback(
     (reorderedItems: T[]) => {
@@ -51,7 +49,7 @@ export function SidebarDragSequence<T>({
       useDragHandle
       nestable={platformIsNative}
       simultaneousGestureRef={parentGestureRef}
-      gestureHostPresented={dragGestureHostActive}
+      retainedGestureHost
       containerStyle={containerStyle}
     />
   );

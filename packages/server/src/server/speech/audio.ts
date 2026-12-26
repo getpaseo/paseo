@@ -63,6 +63,22 @@ export function parsePcmRateFromFormat(
   return Number.isFinite(rate) && rate > 0 ? rate : fallback;
 }
 
+export function decodePcm16AudioInput(
+  audioBuffer: Buffer,
+  format: string,
+  defaultSampleRate: number,
+): { sampleRate: number; pcm16: Buffer } {
+  const lower = format.toLowerCase();
+  if (lower.includes("audio/wav")) {
+    return parsePcm16MonoWav(audioBuffer);
+  }
+  if (lower.includes("audio/pcm")) {
+    const sampleRate = parsePcmRateFromFormat(format, defaultSampleRate) ?? defaultSampleRate;
+    return { sampleRate, pcm16: audioBuffer };
+  }
+  throw new Error(`Unsupported audio format: ${format}`);
+}
+
 export function pcm16lePeakAbs(pcm16le: Buffer): number {
   if (pcm16le.length === 0) {
     return 0;

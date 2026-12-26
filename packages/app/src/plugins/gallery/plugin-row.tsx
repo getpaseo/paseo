@@ -1,5 +1,5 @@
 import ChevronRight from "lucide-react-native/icons/chevron-right";
-import { useCallback, useMemo, type ReactNode } from "react";
+import { Fragment, useCallback, useMemo, type ReactNode } from "react";
 import { Image, Text, View, type PressableStateCallbackType } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { createCardRowGeometry } from "@/components/ui/control-geometry";
@@ -38,13 +38,21 @@ export function AuthorAvatar({ url }: { url: string }) {
   return <Image source={source} style={styles.avatar} accessibilityIgnoresInvertColors />;
 }
 
+/** An exception at the end of a meta line, such as "Off on mac-mini". */
+export interface PluginRowNote {
+  text: string;
+  tone: "muted" | "danger";
+}
+
 /** A line of facts, led by the author's picture when the plugin is listed. */
 export function PluginMeta({
   text,
+  notes = [],
   authorAvatar,
   testID,
 }: {
-  text: string;
+  text?: string;
+  notes?: readonly PluginRowNote[];
   authorAvatar?: string;
   testID?: string;
 }) {
@@ -53,6 +61,12 @@ export function PluginMeta({
       {authorAvatar ? <AuthorAvatar url={authorAvatar} /> : null}
       <Text style={styles.metaText} numberOfLines={1}>
         {text}
+        {notes.map((note, index) => (
+          <Fragment key={note.text}>
+            {text || index > 0 ? " · " : null}
+            <Text style={note.tone === "danger" ? styles.noteDanger : undefined}>{note.text}</Text>
+          </Fragment>
+        ))}
       </Text>
     </View>
   );
@@ -66,12 +80,16 @@ export interface PluginRowProps {
   description?: string;
   /** Who made it and which version, or how many installs. */
   meta?: string;
+  /** Where the plugin is not running normally, after the meta line's facts. */
+  notes?: readonly PluginRowNote[];
   /** The listing author's picture, before the meta line. */
   authorAvatar?: string;
   /** Replaces the meta line: what went wrong, in the row the user is looking at. */
   error?: string;
-  /** The row's control: a switch, or the install or update button. The chevron follows it. */
+  /** The row's control: a switch, a host menu, or the install or update button. */
   children?: ReactNode;
+  /** Off where a wide control needs the chevron's room. The row still opens the page. */
+  chevron?: boolean;
   onPress(): void;
   /** Called on hover-in and press-in so detail data can warm before navigation. */
   onPrepareOpen?: () => void;
@@ -89,9 +107,11 @@ export function PluginRow({
   badge,
   description,
   meta,
+  notes,
   authorAvatar,
   error,
   children,
+  chevron = true,
   onPress,
   onPrepareOpen,
   accessibilityLabel,
@@ -128,23 +148,25 @@ export function PluginRow({
               </Text>
             ) : null}
             {error ? (
-              <Text accessibilityRole="alert" style={styles.error} numberOfLines={2}>
+              <Text accessibilityRole="alert" style={styles.error} numberOfLines={4}>
                 {error}
               </Text>
             ) : null}
-            {meta && !error ? (
+            {(meta || notes?.length) && !error ? (
               <View style={styles.meta}>
-                <PluginMeta text={meta} authorAvatar={authorAvatar} />
+                <PluginMeta text={meta} notes={notes} authorAvatar={authorAvatar} />
               </View>
             ) : null}
           </View>
           {children}
-          <View style={styles.chevron}>
-            <ThemedChevron
-              size={ICON_SIZE.sm}
-              uniProps={hovered ? foregroundIconColorMapping : mutedIconColorMapping}
-            />
-          </View>
+          {chevron ? (
+            <View style={styles.chevron}>
+              <ThemedChevron
+                size={ICON_SIZE.sm}
+                uniProps={hovered ? foregroundIconColorMapping : mutedIconColorMapping}
+              />
+            </View>
+          ) : null}
         </>
       )}
     </PressHighlight>
@@ -191,6 +213,7 @@ const styles = StyleSheet.create((theme) => ({
     color: theme.colors.foregroundExtraMuted,
     fontSize: theme.fontSize.sm,
   },
+  noteDanger: { color: theme.colors.statusDanger },
   avatar: {
     width: theme.iconSize.sm,
     height: theme.iconSize.sm,

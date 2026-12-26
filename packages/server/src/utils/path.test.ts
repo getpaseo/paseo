@@ -7,9 +7,12 @@ import {
   areEquivalentPaths,
   createPathContainmentMatcher,
   createPathEquivalenceMatcher,
+  createPathIdentityNormalizer,
+  createPathIdentityResolver,
   getRealpathAwareRelativePath,
   getRealpathAwareRelativePathAsync,
   isPathInsideRoot,
+  type SyncRealpath,
 } from "./path.js";
 
 describe("path equivalence", () => {
@@ -132,6 +135,44 @@ describe("path equivalence", () => {
       }
     },
   );
+});
+
+describe.each([
+  [
+    "createPathIdentityNormalizer",
+    (value: string, realpath: SyncRealpath) => createPathIdentityNormalizer(realpath)(value),
+  ],
+  [
+    "createPathIdentityResolver",
+    (value: string, realpath: SyncRealpath) => createPathIdentityResolver(realpath)(value),
+  ],
+])("%s realpath lookups", (_entryPoint, identify) => {
+  function recordingRealpath(native: (path: string) => string) {
+    const javascriptLookups: string[] = [];
+    const realpath = Object.assign(
+      (path: string) => {
+        javascriptLookups.push(path);
+        return "/javascript";
+      },
+      { native },
+    );
+    return { realpath, javascriptLookups };
+  }
+
+  test("skips the JavaScript resolver when the native one succeeds", () => {
+    const { realpath, javascriptLookups } = recordingRealpath(() => "/native");
+
+    expect(identify(tmpdir(), realpath)).toBe("/native");
+    expect(javascriptLookups).toEqual([]);
+  });
+
+  test("falls back to the JavaScript resolver when the native one fails", () => {
+    const { realpath } = recordingRealpath(() => {
+      throw Object.assign(new Error("unresolvable"), { code: "ENOENT" });
+    });
+
+    expect(identify(tmpdir(), realpath)).toBe("/javascript");
+  });
 });
 
 describe("indexed path containment", () => {

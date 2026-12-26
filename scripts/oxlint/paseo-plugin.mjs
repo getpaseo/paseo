@@ -1,6 +1,8 @@
 // Repo-specific oxlint rules. Each rule is its own name, so its burn-down list in .oxlintrc.json
 // is one override that cannot interact with the `no-restricted-imports` burn-downs.
 
+import path from "node:path";
+
 const PRESS_PRIMITIVE_SOURCES = new Set(["react-native", "react-native-gesture-handler"]);
 const PRESS_PRIMITIVE_NAMES = new Set([
   "Pressable",
@@ -153,9 +155,11 @@ function createApiAllowlistTracker(context, label) {
   };
 }
 
-function createFileAllowlistTracker(context, label) {
-  const relativeFile = getServerRelativePath(context);
-  const isAllowed = new Set(context.options[0]?.allow ?? []).has(relativeFile);
+function createFileAllowlistTracker(context, label, relativeFile = getServerRelativePath(context)) {
+  const isAllowed =
+    relativeFile !== null &&
+    relativeFile !== undefined &&
+    new Set(context.options[0]?.allow ?? []).has(relativeFile);
   let used = false;
   return {
     consume() {
@@ -842,6 +846,525 @@ const noRawSettingsRow = {
   },
 };
 
+// The rich text module hides its editor engine. Engine packages load only inside
+// `rich-text/engine/`, and code outside `rich-text/` imports the module's single entry point.
+const APP_SOURCE_MARKER = "/packages/app/src/";
+const RICH_TEXT_DIR = "rich-text";
+const RICH_TEXT_ENGINE_DIR = "rich-text/engine";
+const ENGINE_PACKAGE_RE = /^(?:@tiptap\/|prosemirror-)/;
+
+export const RICH_TEXT_ENGINE_PACKAGE_MESSAGE =
+  "Editor engine packages load only inside packages/app/src/rich-text/engine/. Use the editor " +
+  'through "@/rich-text".';
+export const RICH_TEXT_ENGINE_IMPORT_MESSAGE =
+  'rich-text/engine/ is internal to the rich text module. Import from "@/rich-text".';
+export const RICH_TEXT_ENTRY_MESSAGE =
+  'Import the rich text module from its entry point, "@/rich-text", not its internal files.';
+
+function isWithin(appPath, dir) {
+  return appPath === dir || appPath.startsWith(`${dir}/`);
+}
+
+/** The file's path relative to packages/app/src, or null outside it. */
+function appSourcePath(filename) {
+  const normalized = filename.replaceAll("\\", "/");
+  const index = normalized.lastIndexOf(APP_SOURCE_MARKER);
+  return index === -1 ? null : normalized.slice(index + APP_SOURCE_MARKER.length);
+}
+
+/** The module a specifier names, relative to packages/app/src, or null for other modules. */
+function resolveAppModule(specifier, importerAppPath) {
+  if (specifier.startsWith("@/")) {
+    return path.posix.normalize(specifier.slice(2));
+  }
+  if (
+    importerAppPath !== null &&
+    (specifier === "." ||
+      specifier.startsWith("./") ||
+      specifier === ".." ||
+      specifier.startsWith("../"))
+  ) {
+    return path.posix.join(path.posix.dirname(importerAppPath), specifier);
+  }
+  return null;
+}
+
+function staticSpecifier(node) {
+  if (!node) return null;
+  if (node.type === "Literal" && typeof node.value === "string") return node.value;
+  if (node.type === "TemplateLiteral" && node.expressions.length === 0) {
+    return node.quasis[0].value.cooked;
+  }
+  return null;
+}
+
+const richTextBoundary = {
+  create(context) {
+    const importerAppPath = appSourcePath(context.filename);
+    const isInsideRichText = importerAppPath !== null && isWithin(importerAppPath, RICH_TEXT_DIR);
+    const isInsideEngine =
+      importerAppPath !== null && isWithin(importerAppPath, RICH_TEXT_ENGINE_DIR);
+
+    function check(sourceNode) {
+      const specifier = staticSpecifier(sourceNode);
+      if (specifier === null) return;
+      if (ENGINE_PACKAGE_RE.test(specifier)) {
+        if (!isInsideEngine) {
+          context.report({ node: sourceNode, message: RICH_TEXT_ENGINE_PACKAGE_MESSAGE });
+        }
+        return;
+      }
+      if (isInsideRichText) return;
+      const target = resolveAppModule(specifier, importerAppPath);
+      if (target === null) return;
+      if (isWithin(target, RICH_TEXT_ENGINE_DIR)) {
+        context.report({ node: sourceNode, message: RICH_TEXT_ENGINE_IMPORT_MESSAGE });
+      } else if (target.startsWith(`${RICH_TEXT_DIR}/`)) {
+        context.report({ node: sourceNode, message: RICH_TEXT_ENTRY_MESSAGE });
+      }
+    }
+
+    return {
+      ImportDeclaration(node) {
+        check(node.source);
+      },
+      ExportNamedDeclaration(node) {
+        check(node.source);
+      },
+      ExportAllDeclaration(node) {
+        check(node.source);
+      },
+      ImportExpression(node) {
+        check(node.source);
+      },
+      TSImportType(node) {
+        check(node.source);
+      },
+      TSExternalModuleReference(node) {
+        check(node.expression);
+      },
+      CallExpression(node) {
+        if (node.callee.type === "Identifier" && node.callee.name === "require") {
+          check(node.arguments[0]);
+        }
+      },
+    };
+  },
+};
+
+const WINDOW_GEOMETRY_OWNERS = ["shell-layout", "window-layout"];
+const SAFE_AREA_CONTEXT_MODULE = "react-native-safe-area-context";
+const RAW_WINDOW_GEOMETRY_PROPS = new Set(["verticalBar", "verticalBarEdge", "topBar", "topBand"]);
+const SIDE_INSET_PROPS = new Set(["left", "right"]);
+const WINDOW_GEOMETRY_CALLS = new Map([
+  ["useWindowLayout", "window-layout"],
+  ["useViewportSnapshot", "shell-layout"],
+  ["readCurrentViewportSnapshot", "shell-layout"],
+]);
+const SHELL_LAYOUT_CALLS = new Set(["useShellLayout"]);
+const WINDOW_GEOMETRY_TYPES = new Map([
+  ["WindowLayout", "window-layout"],
+  ["ViewportSnapshot", "shell-layout"],
+  ["NativeWindowGeometryEvent", "shell-layout"],
+]);
+const WINDOW_GEOMETRY_PROP_TYPES = new Map([
+  ["TopBand", "window-layout"],
+  ["WindowLayoutRect", "window-layout"],
+]);
+const SHELL_LAYOUT_TYPES = new Set(["ShellLayout", "ShellStructuralLayout"]);
+const SAFE_AREA_INSET_TYPES = new Map([["EdgeInsets", SAFE_AREA_CONTEXT_MODULE]]);
+
+export const NO_RAW_WINDOW_GEOMETRY_MESSAGE =
+  "Direct reads of raw window geometry ({{name}}) belong inside @/shell-layout or " +
+  "@/window-layout. Consume ShellLayout, contentArea, or RegionGeometry instead.";
+
+export const NO_SIDE_SAFE_AREA_INSETS_MESSAGE =
+  "Side safe-area insets ({{name}}) are owned by WindowLayoutSurface and " +
+  "ShellLayout.contentArea. Use @/shell-layout (useContentArea) instead of reading left/right " +
+  "insets directly.";
+
+function isWindowGeometryOwner(appPath) {
+  return appPath !== null && WINDOW_GEOMETRY_OWNERS.some((ownerDir) => isWithin(appPath, ownerDir));
+}
+
+function matchesExpectedModule(source, expectedModule, importerAppPath) {
+  if (expectedModule === SAFE_AREA_CONTEXT_MODULE) return source === SAFE_AREA_CONTEXT_MODULE;
+  const resolved = resolveAppModule(source, importerAppPath);
+  return resolved !== null && isWithin(resolved, expectedModule);
+}
+
+/**
+ * The import that `identifier` (or `identifier.member` on a namespace) refers to where it is
+ * written, or null when it names anything else, such as a local binding that shadows an import.
+ */
+function resolveImport(identifier, member, file) {
+  const def = findDefinition(identifier, file.sourceCode);
+  if (def?.type !== "ImportBinding") return null;
+  const { importerAppPath } = file;
+  const source = def.parent.source.value;
+  if (member === null) {
+    if (def.node.type !== "ImportSpecifier") return null;
+    return { source, imported: propertyName(def.node.imported), importerAppPath };
+  }
+  if (def.node.type !== "ImportNamespaceSpecifier") return null;
+  return { source, imported: member, importerAppPath };
+}
+
+function resolveImportedValueBinding(node, file, seen = new Set()) {
+  const expr = unwrapExpression(node);
+  if (!expr || seen.has(expr)) return null;
+  seen.add(expr);
+
+  if (expr.type === "MemberExpression") {
+    const member = staticMemberName(expr);
+    const object = unwrapExpression(expr.object);
+    if (typeof member !== "string" || object?.type !== "Identifier") return null;
+    return resolveImport(object, member, file);
+  }
+
+  if (expr.type !== "Identifier") return null;
+  const def = findDefinition(expr, file.sourceCode);
+  if (
+    def?.type === "Variable" &&
+    def.parent.kind === "const" &&
+    def.node.id.type === "Identifier"
+  ) {
+    return resolveImportedValueBinding(def.node.init, file, seen);
+  }
+  return resolveImport(expr, null, file);
+}
+
+function resolveImportedTypeReference({ typeName }, file) {
+  if (typeName.type === "Identifier") return resolveImport(typeName, null, file);
+  if (typeName.type === "TSQualifiedName" && typeName.left.type === "Identifier") {
+    return resolveImport(typeName.left, typeName.right.name, file);
+  }
+  return null;
+}
+
+function typeMatchesImported(typeNode, file, matcher) {
+  if (!typeNode) return false;
+  if (typeNode.type === "TSTypeAnnotation") {
+    return typeMatchesImported(typeNode.typeAnnotation, file, matcher);
+  }
+  if (typeNode.type === "TSParenthesizedType" || typeNode.type === "TSTypeOperator") {
+    return typeMatchesImported(typeNode.typeAnnotation, file, matcher);
+  }
+  if (typeNode.type === "TSUnionType" || typeNode.type === "TSIntersectionType") {
+    return typeNode.types.some((member) => typeMatchesImported(member, file, matcher));
+  }
+  if (typeNode.type === "TSTypeReference") {
+    const ref = resolveImportedTypeReference(typeNode, file);
+    return ref !== null && matcher(ref);
+  }
+  return false;
+}
+
+function typeHasMatchingProperty(typeNode, propName, file, matcher) {
+  if (!typeNode) return false;
+  if (typeNode.type === "TSTypeAnnotation") {
+    return typeHasMatchingProperty(typeNode.typeAnnotation, propName, file, matcher);
+  }
+  if (typeNode.type === "TSParenthesizedType" || typeNode.type === "TSTypeOperator") {
+    return typeHasMatchingProperty(typeNode.typeAnnotation, propName, file, matcher);
+  }
+  if (typeNode.type === "TSUnionType" || typeNode.type === "TSIntersectionType") {
+    return typeNode.types.some((member) =>
+      typeHasMatchingProperty(member, propName, file, matcher),
+    );
+  }
+  if (typeNode.type === "TSTypeLiteral") {
+    for (const member of typeNode.members) {
+      if (member.type !== "TSPropertySignature" || member.computed) continue;
+      if (propertyName(member.key) !== propName) continue;
+      if (typeMatchesImported(member.typeAnnotation, file, matcher)) return true;
+    }
+  }
+  return false;
+}
+
+function matchesTypeMap(ref, typeMap) {
+  const expectedModule = typeMap.get(ref.imported);
+  return (
+    expectedModule !== undefined &&
+    matchesExpectedModule(ref.source, expectedModule, ref.importerAppPath)
+  );
+}
+
+function matchesShellLayoutType(ref) {
+  return (
+    SHELL_LAYOUT_TYPES.has(ref.imported) &&
+    matchesExpectedModule(ref.source, "shell-layout", ref.importerAppPath)
+  );
+}
+
+function isShellLayoutExpression(node, file, seen = new Set()) {
+  const expr = unwrapExpression(node);
+  if (!expr || seen.has(expr)) return false;
+  seen.add(expr);
+  if (expr.type === "CallExpression") {
+    const binding = resolveImportedValueBinding(expr.callee, file);
+    return (
+      binding !== null &&
+      SHELL_LAYOUT_CALLS.has(binding.imported) &&
+      matchesExpectedModule(binding.source, "shell-layout", file.importerAppPath)
+    );
+  }
+  if (expr.type !== "Identifier") return false;
+  const def = findDefinition(expr, file.sourceCode);
+  if (
+    def?.type === "Parameter" &&
+    typeMatchesImported(def.name.typeAnnotation, file, matchesShellLayoutType)
+  ) {
+    return true;
+  }
+  if (def?.type === "Variable" && def.parent.kind === "const") {
+    if (typeMatchesImported(def.name.typeAnnotation, file, matchesShellLayoutType)) return true;
+    if (def.node.id.type === "Identifier") {
+      return isShellLayoutExpression(def.node.init, file, seen);
+    }
+  }
+  return false;
+}
+
+function isWindowGeometryType(ref) {
+  return matchesTypeMap(ref, WINDOW_GEOMETRY_TYPES);
+}
+
+function isWindowGeometryPropType(ref) {
+  return (
+    matchesTypeMap(ref, WINDOW_GEOMETRY_TYPES) || matchesTypeMap(ref, WINDOW_GEOMETRY_PROP_TYPES)
+  );
+}
+
+function isSafeAreaInsetType(ref) {
+  return matchesTypeMap(ref, SAFE_AREA_INSET_TYPES);
+}
+
+function annotationCarriesRawWindowGeometry(annotation, propName, file) {
+  return (
+    typeMatchesImported(annotation, file, isWindowGeometryType) ||
+    typeHasMatchingProperty(annotation, propName, file, isWindowGeometryPropType)
+  );
+}
+
+function isRawWindowGeometryCall(expr, file) {
+  const binding = resolveImportedValueBinding(expr.callee, file);
+  if (!binding) return false;
+  const expectedModule = WINDOW_GEOMETRY_CALLS.get(binding.imported);
+  return (
+    expectedModule !== undefined &&
+    matchesExpectedModule(binding.source, expectedModule, file.importerAppPath)
+  );
+}
+
+/**
+ * True when reading `key` hands on raw geometry: a shell layout's `viewport` or a snapshot's
+ * `windowLayout`. `object` is what is read from, known by its value, its annotation, or both.
+ */
+function handsOnRawGeometry(key, object, file, seen = new Set()) {
+  if (key === "viewport") {
+    return (
+      isShellLayoutExpression(object.init, file, seen) ||
+      typeMatchesImported(object.annotation, file, matchesShellLayoutType)
+    );
+  }
+  return (
+    key === "windowLayout" &&
+    (isRawWindowGeometryCarrier(object.init, file, key, seen) ||
+      annotationCarriesRawWindowGeometry(object.annotation, key, file))
+  );
+}
+
+function isRawWindowGeometryCarrier(node, file, propName, seen = new Set()) {
+  const expr = unwrapExpression(node);
+  if (!expr || seen.has(expr)) return false;
+  seen.add(expr);
+
+  if (expr.type === "CallExpression") return isRawWindowGeometryCall(expr, file);
+  if (expr.type === "MemberExpression") {
+    return handsOnRawGeometry(staticMemberName(expr), { init: expr.object }, file, seen);
+  }
+  if (expr.type !== "Identifier") return false;
+  const def = findDefinition(expr, file.sourceCode);
+  if (!def) return false;
+
+  if (def.type === "Parameter") {
+    return annotationCarriesRawWindowGeometry(def.name.typeAnnotation, propName, file);
+  }
+  if (def.type !== "Variable" || def.parent.kind !== "const") return false;
+  if (annotationCarriesRawWindowGeometry(def.name.typeAnnotation, propName, file)) return true;
+  if (def.node.id.type === "Identifier") {
+    return isRawWindowGeometryCarrier(def.node.init, file, propName, seen);
+  }
+  if (def.node.id.type !== "ObjectPattern") return false;
+  const key = patternPropertyKeyForBinding(def.node.id, expr.name);
+  const object = { init: def.node.init, annotation: def.node.id.typeAnnotation };
+  return handsOnRawGeometry(key, object, file, seen);
+}
+
+function staticPropertyKey(property) {
+  if (property.computed && property.key.type !== "Literal") return null;
+  return propertyName(property.key);
+}
+
+/** The properties an object pattern reads, with a null name for dynamic computed keys. */
+function patternReads(pattern) {
+  return pattern.properties
+    .filter((property) => property.type === "Property")
+    .map((property) => ({ property, name: staticPropertyKey(property) }));
+}
+
+/**
+ * What an object pattern takes apart: a declarator's value and the pattern's annotation. A
+ * nested pattern also names the `key` it sits under; `key` is undefined for a top-level one.
+ */
+function describePatternSource(pattern) {
+  const target = pattern.parent?.type === "AssignmentPattern" ? pattern.parent : pattern;
+  const property = target.parent;
+  const isNested = property?.type === "Property" && property.value === target;
+  const outer = isNested ? property.parent : pattern;
+  const declarator = outer.parent;
+  const isDeclared = declarator?.type === "VariableDeclarator" && declarator.id === outer;
+  return {
+    key: isNested ? staticPropertyKey(property) : undefined,
+    init: isDeclared ? declarator.init : null,
+    annotation: outer.typeAnnotation,
+  };
+}
+
+const noRawWindowGeometry = {
+  meta: { schema: FILE_ALLOWLIST_SCHEMA },
+  create(context) {
+    const importerAppPath = appSourcePath(context.filename);
+    if (isWindowGeometryOwner(importerAppPath)) return {};
+    const allowlist = createFileAllowlistTracker(context, "raw window geometry", importerAppPath);
+    const file = { sourceCode: context.sourceCode, importerAppPath };
+
+    function report(node, name) {
+      if (allowlist.consume()) return;
+      context.report({
+        node,
+        message: NO_RAW_WINDOW_GEOMETRY_MESSAGE.replace("{{name}}", name),
+      });
+    }
+
+    return {
+      "Program:exit"(node) {
+        allowlist.reportUnused(node);
+      },
+      MemberExpression(node) {
+        const name = staticMemberName(node);
+        if (
+          RAW_WINDOW_GEOMETRY_PROPS.has(name) &&
+          isRawWindowGeometryCarrier(node.object, file, name)
+        ) {
+          report(node.property, name);
+        }
+      },
+      ObjectPattern(pattern) {
+        const source = describePatternSource(pattern);
+        const readsRawGeometry = (name) =>
+          source.key === undefined
+            ? isRawWindowGeometryCarrier(source.init, file, name) ||
+              annotationCarriesRawWindowGeometry(source.annotation, name, file)
+            : handsOnRawGeometry(source.key, source, file);
+        for (const { property, name } of patternReads(pattern)) {
+          if (RAW_WINDOW_GEOMETRY_PROPS.has(name) && readsRawGeometry(name)) report(property, name);
+        }
+      },
+    };
+  },
+};
+
+function isSafeAreaHookCall(expr, file) {
+  if (expr.type !== "CallExpression") return false;
+  const binding = resolveImportedValueBinding(expr.callee, file);
+  if (!binding) return false;
+  return (
+    (binding.imported === "useSafeAreaInsets" &&
+      matchesExpectedModule(binding.source, SAFE_AREA_CONTEXT_MODULE, file.importerAppPath)) ||
+    (binding.imported === "useWindowSafeAreaInsets" &&
+      matchesExpectedModule(binding.source, "window-layout", file.importerAppPath))
+  );
+}
+
+/** True when reading `key` hands on safe-area insets: the `safeArea` of raw window geometry. */
+function handsOnSafeAreaInsets(key, object, file, seen = new Set()) {
+  return (
+    key === "safeArea" &&
+    (isRawWindowGeometryCarrier(object.init, file, key, seen) ||
+      annotationCarriesRawWindowGeometry(object.annotation, key, file))
+  );
+}
+
+function isSafeAreaInsetsExpression(node, file, seen = new Set()) {
+  const expr = unwrapExpression(node);
+  if (!expr || seen.has(expr)) return false;
+  seen.add(expr);
+  if (isSafeAreaHookCall(expr, file)) return true;
+  if (expr.type === "MemberExpression") {
+    return handsOnSafeAreaInsets(staticMemberName(expr), { init: expr.object }, file, seen);
+  }
+  if (expr.type !== "Identifier") return false;
+  const def = findDefinition(expr, file.sourceCode);
+  if (!def) return false;
+  if (def.type === "Parameter") {
+    return typeMatchesImported(def.name.typeAnnotation, file, isSafeAreaInsetType);
+  }
+  if (def.type !== "Variable" || def.parent.kind !== "const") return false;
+  if (typeMatchesImported(def.name.typeAnnotation, file, isSafeAreaInsetType)) return true;
+  if (def.node.id.type === "Identifier") {
+    return isSafeAreaInsetsExpression(def.node.init, file, seen);
+  }
+  if (def.node.id.type !== "ObjectPattern") return false;
+  const key = patternPropertyKeyForBinding(def.node.id, expr.name);
+  const object = { init: def.node.init, annotation: def.node.id.typeAnnotation };
+  return handsOnSafeAreaInsets(key, object, file, seen);
+}
+
+const noSideSafeAreaInsets = {
+  meta: { schema: FILE_ALLOWLIST_SCHEMA },
+  create(context) {
+    const importerAppPath = appSourcePath(context.filename);
+    if (isWindowGeometryOwner(importerAppPath)) return {};
+    const allowlist = createFileAllowlistTracker(context, "side safe-area inset", importerAppPath);
+    const file = { sourceCode: context.sourceCode, importerAppPath };
+
+    function report(node, name) {
+      if (allowlist.consume()) return;
+      context.report({
+        node,
+        message: NO_SIDE_SAFE_AREA_INSETS_MESSAGE.replace("{{name}}", name),
+      });
+    }
+
+    return {
+      "Program:exit"(node) {
+        allowlist.reportUnused(node);
+      },
+      MemberExpression(node) {
+        const name = staticMemberName(node);
+        if (SIDE_INSET_PROPS.has(name) && isSafeAreaInsetsExpression(node.object, file)) {
+          report(node.property, name);
+        }
+      },
+      ObjectPattern(pattern) {
+        const source = describePatternSource(pattern);
+        const readsInsets =
+          source.key === undefined
+            ? isSafeAreaInsetsExpression(source.init, file) ||
+              typeMatchesImported(source.annotation, file, isSafeAreaInsetType)
+            : handsOnSafeAreaInsets(source.key, source, file);
+        if (!readsInsets) return;
+        for (const { property, name } of patternReads(pattern)) {
+          if (SIDE_INSET_PROPS.has(name)) report(property, name);
+        }
+      },
+    };
+  },
+};
+
 export default {
   meta: { name: "paseo" },
   rules: {
@@ -850,7 +1373,10 @@ export default {
     "no-raw-settings-row": noRawSettingsRow,
     "no-raw-temp-fs": noRawTempFs,
     "no-raw-text-input": noRawTextInput,
+    "no-raw-window-geometry": noRawWindowGeometry,
+    "no-side-safe-area-insets": noSideSafeAreaInsets,
     "no-sync-io": noSyncIo,
     "require-poll-timeout": requirePollTimeout,
+    "rich-text-boundary": richTextBoundary,
   },
 };

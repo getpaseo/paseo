@@ -6,7 +6,11 @@ import { render, screen } from "@testing-library/react";
 import { Text } from "react-native";
 import { SafeAreaInsetsContext, useSafeAreaInsets } from "react-native-safe-area-context";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { getCompactSheetKeyboardBehavior, SheetBottomInset } from "./adaptive-modal-sheet";
+import {
+  getCompactSheetKeyboardBehavior,
+  getDialogPresentation,
+  SheetBottomInset,
+} from "./adaptive-modal-sheet";
 
 beforeEach(() => vi.stubGlobal("React", React));
 
@@ -45,5 +49,26 @@ describe("getCompactSheetKeyboardBehavior", () => {
   it("keeps multi-snap sheets and other platforms extending", () => {
     expect(getCompactSheetKeyboardBehavior(["40%", "90%"], "android")).toBe("extend");
     expect(getCompactSheetKeyboardBehavior(["40%"], "ios")).toBe("extend");
+  });
+});
+
+describe("getDialogPresentation", () => {
+  it("shows a bottom sheet on compact screens and a dialog on wide ones, on every host", () => {
+    for (const hasDom of [true, false]) {
+      expect(getDialogPresentation({ isCompact: true, hasDom }).surface).toBe("sheet");
+      expect(getDialogPresentation({ isCompact: false, hasDom }).surface).toBe("dialog");
+    }
+  });
+
+  it("closes a dialog on Back through its owner so the fade runs, and dismisses a bottom sheet in place", () => {
+    expect(getDialogPresentation({ isCompact: false, hasDom: false }).back).toBe("close");
+    expect(getDialogPresentation({ isCompact: true, hasDom: false }).back).toBe("dismiss");
+  });
+
+  it("keeps the app-wide sheet stack as the host wherever there is no DOM to portal into", () => {
+    expect(getDialogPresentation({ isCompact: false, hasDom: false }).host).toBe("stack");
+    expect(getDialogPresentation({ isCompact: true, hasDom: false }).host).toBe("stack");
+    expect(getDialogPresentation({ isCompact: true, hasDom: true }).host).toBe("stack");
+    expect(getDialogPresentation({ isCompact: false, hasDom: true }).host).toBe("portal");
   });
 });

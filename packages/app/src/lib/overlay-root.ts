@@ -30,6 +30,11 @@ export function getOverlayRoot(): HTMLElement {
   return el;
 }
 
+/** Each portal renders its own surface under the shared root. */
+export function getFocusedOverlaySurface(): Element | null {
+  return document.activeElement?.closest("#overlay-root > *") ?? null;
+}
+
 export const OVERLAY_Z = {
   floating: 10,
   modal: 20,

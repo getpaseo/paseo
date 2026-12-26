@@ -58,10 +58,20 @@ async function serveGitHttp({
     },
   });
   const closed = once(child, "close");
-  child.stdin.end(body);
+  let stdinError: Error | undefined;
+  child.stdin.on("error", (error: NodeJS.ErrnoException) => {
+    // Windows reports EOF instead of EPIPE when writing to a closed child stdin pipe.
+    if (error.code !== "EPIPE" && error.code !== "EOF" && error.code !== "ERR_STREAM_DESTROYED") {
+      stdinError = error;
+    }
+  });
+  if (!child.stdin.destroyed) {
+    child.stdin.end(body);
+  }
   const output: Buffer[] = [];
   for await (const chunk of child.stdout) output.push(chunk as Buffer);
   const [code] = await closed;
+  if (stdinError) throw stdinError;
   const data = Buffer.concat(output);
   const end = data.indexOf("\r\n\r\n");
   if (code !== 0 || end < 0) throw new Error("git http-backend failed");
@@ -76,12 +86,21 @@ async function serveGitHttp({
   response.end(data.subarray(end + 4));
 }
 
-function createGitFixtureServer({ root, posts }: { root: string; posts: string[] }) {
-  return createServer((request, response) => {
-    if (
-      request.headers.authorization !==
-      `Basic ${Buffer.from("fixture:fake-secret").toString("base64")}`
-    ) {
+const GIT_FIXTURE_CREDENTIALS = "fixture:fake-secret";
+const GIT_FIXTURE_AUTHORIZATION = `Basic ${Buffer.from(GIT_FIXTURE_CREDENTIALS).toString("base64")}`;
+
+async function withGitFixtureServer(
+  root: string,
+  run: (fixture: {
+    origin: string;
+    authenticatedRemote: (repository: string) => string;
+    authorization: string;
+    posts: string[];
+  }) => Promise<void>,
+): Promise<void> {
+  const posts: string[] = [];
+  const server = createServer((request, response) => {
+    if (request.headers.authorization !== GIT_FIXTURE_AUTHORIZATION) {
       response.writeHead(401, { "WWW-Authenticate": 'Basic realm="fixture"' }).end();
       return;
     }
@@ -89,6 +108,25 @@ function createGitFixtureServer({ root, posts }: { root: string; posts: string[]
     if (request.method === "POST") posts.push(url.pathname);
     void serveGitHttp({ request, response, root }).catch(() => response.writeHead(500).end());
   });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address();
+  if (!address || typeof address === "string") {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    throw new Error("Expected HTTP port");
+  }
+  const origin = `http://127.0.0.1:${address.port}`;
+  try {
+    await run({
+      origin,
+      authenticatedRemote: (repository) =>
+        `http://${GIT_FIXTURE_CREDENTIALS}@127.0.0.1:${address.port}/${repository}`,
+      authorization: GIT_FIXTURE_AUTHORIZATION,
+      posts,
+    });
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
 }
 
 /** Points https://github.com/fixture/repository.git at a local repository for the callback. */
@@ -214,53 +252,63 @@ describe("managed Git plugin sources", () => {
     await runGitCommand(["--git-dir", bare, "config", "uploadpack.allowFilter", "true"], {
       cwd: root,
     });
-    const posts: string[] = [];
-    const server = createGitFixtureServer({ root, posts });
-    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-    const address = server.address();
-    if (!address || typeof address === "string") throw new Error("Expected HTTP port");
     const home = await createTempDir("paseo-plugin-credential-filter-");
     const previous = process.env.GIT_CONFIG_PARAMETERS;
     process.env.GIT_CONFIG_PARAMETERS = [previous, "'credential.helper='"]
       .filter(Boolean)
       .join(" ");
     try {
-      const remote = `http://fixture:fake-secret@127.0.0.1:${address.port}/plugin.git`;
-      const sources = new ManagedPluginSources(home);
-      let candidate = await sources.prepareInstall({ source: remote });
-      candidate = await sources.place("managed-example", candidate);
-      sources.commit("managed-example", candidate.record);
-      expect(await readFile(path.join(candidate.directory, "index.server.ts"), "utf8")).toContain(
-        "export default",
-      );
-      expect(posts.length).toBeGreaterThanOrEqual(2);
-      expect(new Set(posts)).toEqual(new Set(["/plugin.git/git-upload-pack"]));
-      const installFetches = posts.length;
-      const config = await readFile(path.join(candidate.directory, ".git", "config"), "utf8");
-      expect(config).not.toMatch(/fixture:fake-secret/);
-      expect(config).toContain("https://paseo.invalid/plugin.git");
-      expect(config).toContain("partialclonefilter = blob:none");
+      await withGitFixtureServer(root, async ({ authenticatedRemote, posts }) => {
+        const remote = authenticatedRemote("plugin.git");
+        const sources = new ManagedPluginSources(home);
+        let candidate = await sources.prepareInstall({ source: remote });
+        candidate = await sources.place("managed-example", candidate);
+        sources.commit("managed-example", candidate.record);
+        expect(await readFile(path.join(candidate.directory, "index.server.ts"), "utf8")).toContain(
+          "export default",
+        );
+        expect(posts.length).toBeGreaterThanOrEqual(2);
+        expect(new Set(posts)).toEqual(new Set(["/plugin.git/git-upload-pack"]));
+        const installFetches = posts.length;
+        const config = await readFile(path.join(candidate.directory, ".git", "config"), "utf8");
+        expect(config).not.toContain(GIT_FIXTURE_CREDENTIALS);
+        expect(config).toContain("https://paseo.invalid/plugin.git");
+        expect(config).toContain("partialclonefilter = blob:none");
 
-      await writeFile(
-        path.join(repository, "index.server.ts"),
-        "export default () => 'updated';\n",
-      );
-      const revision = await commitAll(repository, "update");
-      await runGitCommand(["push", bare, "main"], { cwd: repository });
-      const preview = await sources.preview("managed-example", candidate.directory);
-      expect(preview.target).toEqual({ kind: "git", commit: revision });
-      const updated = await sources.prepareUpdate(preview.proposal!, candidate.directory);
-      expect(await readFile(path.join(updated.directory, "index.server.ts"), "utf8")).toContain(
-        "updated",
-      );
-      expect(posts.length - installFetches).toBeGreaterThanOrEqual(2);
+        await writeFile(
+          path.join(repository, "index.server.ts"),
+          "export default () => 'updated';\n",
+        );
+        const revision = await commitAll(repository, "update");
+        await runGitCommand(["push", bare, "main"], { cwd: repository });
+        const preview = await sources.preview("managed-example", candidate.directory);
+        expect(preview.target).toEqual({ kind: "git", commit: revision });
+        const updated = await sources.prepareUpdate(preview.proposal!, candidate.directory);
+        expect(await readFile(path.join(updated.directory, "index.server.ts"), "utf8")).toContain(
+          "updated",
+        );
+        expect(posts.length - installFetches).toBeGreaterThanOrEqual(2);
+      });
     } finally {
       if (previous === undefined) delete process.env.GIT_CONFIG_PARAMETERS;
       else process.env.GIT_CONFIG_PARAMETERS = previous;
-      server.closeAllConnections();
-      await new Promise<void>((resolve) => server.close(() => resolve()));
     }
   }, 30_000);
+
+  it("handles early exit from git http-backend without an unhandled EPIPE", async () => {
+    const root = await createTempDir("paseo-plugin-smart-http-missing-");
+    await withGitFixtureServer(root, async ({ origin, authorization }) => {
+      const response = await fetch(`${origin}/missing.git/git-upload-pack`, {
+        method: "POST",
+        headers: {
+          authorization,
+          "content-type": "application/x-git-upload-pack-request",
+        },
+        body: Buffer.alloc(1024 * 1024, "a"),
+      });
+      expect(response.status).toBe(404);
+    });
+  });
 
   it("rejects updating to a reviewed commit after the remote amends it away", async () => {
     const repository = await createRepository();

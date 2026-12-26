@@ -1030,6 +1030,40 @@ describe("OpenCodeAgentClient adapter smoke tests", () => {
     rmSync(cwd, { recursive: true, force: true });
   }, 60_000);
 
+  test("getAvailableModes and listCommands throw on SDK errors while preserving built-ins for drafts and /compact", async () => {
+    const cwd = tmpCwd();
+    const runtime = new TestOpenCodeHarness();
+    const openCodeClient = new TestOpenCodeClient();
+    openCodeClient.appAgentsResponse = { error: new Error("agents endpoint down") };
+    openCodeClient.commandListResponse = { error: new Error("commands endpoint down") };
+    openCodeClient.sessionSummarizeEvents = manualCompactEvents();
+    runtime.enqueueClient(openCodeClient);
+    runtime.enqueueClient(openCodeClient);
+    const client = new OpenCodeAgentClient(logger, undefined, {
+      serverManager: runtime,
+      createClient: runtime.createClient,
+    });
+    const config = buildConfig(cwd);
+    const session = await client.createSession(config);
+    try {
+      await expect(session.getAvailableModes()).rejects.toThrow("Failed to list OpenCode agents");
+      await expect(session.listCommands()).rejects.toThrow("Failed to list OpenCode commands");
+
+      // Draft command menus still keep built-in /compact and /summarize on discovery failure.
+      const draftCommands = await client.listCommands(config);
+      expect(draftCommands.map((cmd) => cmd.name)).toEqual(["compact", "summarize"]);
+
+      // Executing /compact still routes through session.summarize, not promptAsync.
+      const result = await session.run("/compact");
+      expect(result.sessionId).toBe(session.id);
+      expect(openCodeClient.calls.sessionSummarize).toHaveLength(1);
+      expect(openCodeClient.calls.sessionPromptAsync).toHaveLength(0);
+    } finally {
+      await session.close();
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  }, 60_000);
+
   test("custom agents defined in opencode.json appear in available modes", async () => {
     const cwd = tmpCwd();
     const runtime = new TestOpenCodeHarness();

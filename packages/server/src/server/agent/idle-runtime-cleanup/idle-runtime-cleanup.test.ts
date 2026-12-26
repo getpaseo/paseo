@@ -1,4 +1,4 @@
-import { expect, onTestFinished, test } from "vitest";
+import { expect, onTestFinished, test, vi } from "vitest";
 import { createTestLogger } from "../../../test-utils/test-logger.js";
 import { createIdleRuntimeCleanup, type RuntimeCleanupCandidate } from "./index.js";
 
@@ -244,9 +244,15 @@ test("new caller protection during an async provider probe prevents stale collec
 
 test("a provider timeout retains ownership until a fresh probe succeeds without restarting idleness", async () => {
   const s = scenario();
+  vi.useFakeTimers();
+  onTestFinished(() => {
+    vi.useRealTimers();
+  });
   const probe = deferred<boolean>();
   s.runtime.probe = () => probe.promise;
-  const result = await s.sweep(61);
+  const sweep = s.sweep(61);
+  await vi.advanceTimersToNextTimerAsync();
+  const result = await sweep;
   expect(result.collected).toEqual([]);
   expect(result.failures[0]?.error).toEqual(new Error("Runtime safety probe timed out for agent"));
   probe.resolve(true);
@@ -266,7 +272,7 @@ test("a provider timeout retains ownership until a fresh probe succeeds without 
     { agentId: "agent", provider: "test", sessionId: "agent" },
   ]);
   expect(s.runtime.closed).toBe(true);
-}, 15_000);
+});
 
 test("the host opt-out disables explicit sweeps and scheduled ticks", async () => {
   const s = scenario(false);

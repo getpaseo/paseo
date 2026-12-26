@@ -18,10 +18,12 @@ type HoverState = PressableStateCallbackType & { hovered?: boolean };
 export function SettingsAddRow({
   label,
   onPress,
+  disabled,
   testID,
 }: {
   label: string;
   onPress: () => void;
+  disabled?: boolean;
   testID?: string;
 }) {
   const layout = useSettingsRowLayout();
@@ -31,14 +33,16 @@ export function SettingsAddRow({
       styles.row,
       hovered && styles.hovered,
       pressed && styles.pressed,
+      disabled && styles.disabled,
     ],
-    [layout],
+    [disabled, layout],
   );
   return (
     <PressHighlight
       accessibilityRole="button"
       accessibilityLabel={label}
       onPress={onPress}
+      disabled={disabled}
       style={rowStyle}
       highlightStyle={styles.pressed}
       testID={testID}
@@ -57,4 +61,5 @@ const styles = StyleSheet.create((theme) => ({
   label: { color: theme.colors.foregroundMuted },
   hovered: { backgroundColor: theme.colors.surface2 },
   pressed: { backgroundColor: theme.colors.surface3 },
+  disabled: { opacity: theme.opacity[50] },
 }));

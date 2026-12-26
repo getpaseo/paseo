@@ -2,6 +2,7 @@
 # phone-width terminal, and vitest output without the absolute checkout path
 # or the long timing breakdown. Vitest drops its colors when piped, so the
 # wrapper puts its usual green checks and grey timings back.
+unset NO_COLOR
 export FORCE_COLOR=1
 __where() { local top; top=$(git rev-parse --show-toplevel 2>/dev/null); printf '~/paseo%s' "${PWD#"$top"}"; }
 __branch() { git branch --show-current 2>/dev/null; }

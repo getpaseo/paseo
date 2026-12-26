@@ -1,3 +1,4 @@
+import { useOffscreenSubscription } from "@/mobile-panels/offscreen-workspace";
 import { useMemo, useSyncExternalStore } from "react";
 import { useStoreWithEqualityFn } from "zustand/traditional";
 import { useSidebarRowItems } from "@/components/sidebar/display-preferences/model";
@@ -41,7 +42,8 @@ export function useRecentProjectCombos(): readonly RecentProjectComboViewModel[]
     serverIds,
     "workspaceMultiplicity",
   );
-  const mru = useSyncExternalStore(subscribeMru, getMruOrder, getMruOrder);
+  const subscribe = useOffscreenSubscription(subscribeMru);
+  const mru = useSyncExternalStore(subscribe, getMruOrder, getMruOrder);
 
   const selectWorkspaces = useMemo(
     () => createRecentProjectWorkspacesSelector(serverIds),

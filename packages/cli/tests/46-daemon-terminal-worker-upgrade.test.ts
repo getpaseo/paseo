@@ -33,7 +33,8 @@ import {
 } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { createRequire } from "node:module";
+import { dirname, join } from "node:path";
 import { createServer } from "node:net";
 
 if (process.platform === "win32") {
@@ -109,7 +110,8 @@ function createInstallation(name: string, version: string): Installation {
   mkdirSync(cliDir, { recursive: true });
   cpSync(join(repoRoot, "packages/cli/package.json"), join(cliDir, "package.json"));
   cpSync(join(repoRoot, "packages/cli/dist"), join(cliDir, "dist"), { recursive: true });
-  cpSync(join(repoRoot, "packages/server/node_modules/node-pty"), join(modules, "node-pty"), {
+  const serverRequire = createRequire(join(repoRoot, "packages/server/package.json"));
+  cpSync(dirname(serverRequire.resolve("node-pty/package.json")), join(modules, "node-pty"), {
     recursive: true,
   });
 
@@ -382,7 +384,8 @@ const b = createInstallation("B", "0.99.0");
 let restoreA: (() => void) | null = null;
 let passed = false;
 let lastListen = "";
-const competingListener = createServer();
+// A probe of the reused port must not leave an unread socket blocking server.close().
+const competingListener = createServer((socket) => socket.destroy());
 
 try {
   for (const [field, value] of [

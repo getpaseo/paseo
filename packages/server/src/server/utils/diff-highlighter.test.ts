@@ -602,7 +602,10 @@ describe("highlightDiffFromHunks", () => {
 
     const classLine = hunk.lines[1];
     expect(classLine.tokens).toBeDefined();
-    expect(classLine.tokens!.some((t) => t.text === "public" && t.style === "keyword")).toBe(true);
+    const keywords = classLine
+      .tokens!.filter((token) => token.style === "keyword")
+      .flatMap((token) => token.text.split(" "));
+    expect(keywords).toEqual(expect.arrayContaining(["public", "class"]));
 
     const addedLine = hunk.lines.find(
       (line) => line.type === "add" && line.content.includes("version"),
@@ -630,7 +633,9 @@ describe("highlightDiffFromHunks", () => {
 
     const blockLine = hunk.lines.find((line) => line.content.includes("{#if"));
     expect(blockLine?.tokens).toBeDefined();
-    expect(blockLine!.tokens!.some((t) => t.text === "if" && t.style === "keyword")).toBe(true);
+    expect(blockLine!.tokens!.some((t) => t.text.endsWith("if") && t.style === "keyword")).toBe(
+      true,
+    );
     expect(blockLine!.tokens!.some((t) => t.text === "count" && t.style === "variable")).toBe(true);
 
     const markupLine = hunk.lines.find((line) => line.content.includes("<span"));
@@ -887,12 +892,15 @@ it("disconnecting the requesting source stops a parser between highlight steps",
   delivery.attach(source, true);
   const yielded = Promise.withResolvers<void>();
   let result: Awaited<ReturnType<typeof highlightCodeWithBudget>> = [];
+  // Every reading of this clock is a whole time slice later, so the parser yields however fast it is.
+  let time = 0;
   const pending = delivery.request(source, { type: "ping", requestId: "highlight" }, async () => {
     result = await highlightCodeWithBudget(
       "const value = Math.max(42, 7);\n".repeat(3_000),
       "file.ts",
       {
         signal: delivery.requestSignal,
+        now: () => (time += 1000),
         yieldToEventLoop: () => {
           yielded.resolve();
           return setImmediate();

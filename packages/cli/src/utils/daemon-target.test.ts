@@ -6,6 +6,7 @@ import {
   defaultConnectTimeout,
   resolveClientPaseoHome,
   buildDaemonConnectionCommandError,
+  shouldAttachCliDeviceKeyStore,
 } from "./client.js";
 test("explicit selectors win over both environment selectors", () => {
   const env = { PASEO_HOME: "/tmp/a", PASEO_HOST: "unused:12345" };
@@ -101,6 +102,14 @@ test("TLS guidance keeps port 80 from the bare endpoint", () => {
   expect(result.details).toContain("wss://example.test:80/ws");
 });
 
+test("a refused connection points at the endpoint and credentials", () => {
+  const result = buildDaemonConnectionCommandError({
+    target: { kind: "endpoint", host: "example.test:12345" },
+    error: new Error("connect ECONNREFUSED"),
+  });
+  expect(result.details).toContain("Check the selected endpoint and credentials");
+});
+
 test("explicit network targets use the supplied password", () => {
   expect(resolveDaemonPassword("tcp://localhost:6767?password=explicit")).toBe("explicit");
 });
@@ -133,4 +142,20 @@ test("validated URI command hints preserve their transport address without crede
       host: "tcp://localhost:6767?daemonPort=example-secret&ssl=example-secret",
     }),
   ).not.toContain("example-secret");
+});
+
+test("omits CLI deviceKeyStore on owner IPC and password-only commands, keeping it for invites and key auth", () => {
+  expect(shouldAttachCliDeviceKeyStore({ hasOwnerEndpoint: true })).toBe(false);
+  expect(shouldAttachCliDeviceKeyStore({ hasOwnerEndpoint: false, password: "secret" })).toBe(
+    false,
+  );
+  expect(
+    shouldAttachCliDeviceKeyStore({
+      hasOwnerEndpoint: false,
+      password: "secret",
+      invite: "inv_123",
+    }),
+  ).toBe(true);
+  expect(shouldAttachCliDeviceKeyStore({ hasOwnerEndpoint: false, invite: "inv_123" })).toBe(true);
+  expect(shouldAttachCliDeviceKeyStore({ hasOwnerEndpoint: false })).toBe(true);
 });

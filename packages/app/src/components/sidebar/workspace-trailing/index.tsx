@@ -1,5 +1,7 @@
+import { sidebarMetrics } from "@/components/sidebar/sidebar-metrics";
 import { Text } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
+
 import { DiffStat } from "@/components/diff-stat";
 import type { SidebarWorkspaceEntry } from "@/hooks/use-sidebar-workspaces-list";
 import { useAppSettings } from "@/hooks/use-settings";
@@ -48,7 +50,11 @@ export function SidebarWorkspaceTrailingContent({
 }) {
   if (trailing === "diff" && workspace.diffStat) {
     return (
-      <DiffStat additions={workspace.diffStat.additions} deletions={workspace.diffStat.deletions} />
+      <DiffStat
+        additions={workspace.diffStat.additions}
+        deletions={workspace.diffStat.deletions}
+        testID="sidebar-workspace-diff-stat"
+      />
     );
   }
   if (trailing === "timestamp" && workspace.statusEnteredAt) {
@@ -85,18 +91,21 @@ export function WorkspaceTimestamp({
   );
 }
 
-const styles = StyleSheet.create((theme) => ({
-  // A step below the project title it shares the row with. The timestamp is the one thing here
-  // you never came looking for, so it sits at the bottom of the muted ramp rather than tying
-  // with the label naming the group.
-  timestamp: {
-    height: 20,
-    lineHeight: 20,
-    color: theme.colors.foregroundExtraMuted,
-    fontSize: theme.fontSize.sm,
-    fontWeight: theme.fontWeight.normal,
-    flexShrink: 0,
-  },
-  hovered: { color: theme.colors.foregroundSidebarHover },
-  selected: { color: theme.colors.foregroundSidebarSelected },
-}));
+const styles = StyleSheet.create((theme) => {
+  const metrics = sidebarMetrics(theme.fontSize.base);
+  return {
+    // A step below the project title it shares the row with. The timestamp is the one thing here
+    // you never came looking for, so it sits at the bottom of the muted ramp rather than tying
+    // with the label naming the group.
+    timestamp: {
+      height: metrics.titleLine,
+      lineHeight: metrics.titleLine,
+      color: theme.colors.foregroundExtraMuted,
+      fontSize: theme.fontSize.sm,
+      fontWeight: theme.fontWeight.normal,
+      flexShrink: 0,
+    },
+    hovered: { color: theme.colors.foregroundSidebarHover },
+    selected: { color: theme.colors.foregroundSidebarSelected },
+  };
+});

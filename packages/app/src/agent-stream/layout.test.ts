@@ -6,6 +6,7 @@ import { deriveStreamTurnTiming, type TurnTiming } from "@/timeline/turn-time";
 import type { TimelineItemTransform } from "@/plugins/timeline";
 import { projectPluginTimelineItems } from "@/plugins/timeline/projection";
 import type { StreamItem } from "@/types/stream";
+import { SPACING } from "@/styles/theme";
 import {
   orderHeadForStreamRenderStrategy,
   orderTailForStreamRenderStrategy,
@@ -519,6 +520,50 @@ describe("layoutStream", () => {
     expect(findLayoutItem(before, trailing.id).completedFooter?.turnMetrics).toBeUndefined();
     expect(findLayoutItem(after, trailing.id).completedFooter?.turnMetrics).toBe(metrics);
     expect(findLayoutItem(after, next.id)).toBe(findLayoutItem(before, next.id));
+  });
+
+  it.each(["web", "android"] as const)(
+    "keeps plugin-replaced work rows in the tool sequence on %s",
+    (platform) => {
+      const replaceThoughts: TimelineItemTransform = ({ item }) =>
+        item.type === "reasoning"
+          ? [{ type: "plugin", id: "card", pluginId: "test", kind: "card", version: 1, data: {} }]
+          : undefined;
+      const rows = projectPluginTimelineItems(
+        [
+          userMessage("u1", 1),
+          thought("first", 2),
+          toolCall("native", 3),
+          thought("last", 4),
+          assistantMessage("a1", 5),
+        ],
+        replaceThoughts,
+      );
+      const layout = layoutFor({ platform, tail: rows });
+
+      expect(
+        rows.slice(1, 4).map((row) => {
+          const { toolSequence, isLastInToolSequence, gapBelow } = findLayoutItem(layout, row.id);
+          return { toolSequence, isLastInToolSequence, gapBelow };
+        }),
+      ).toEqual([
+        { toolSequence: "first", isLastInToolSequence: false, gapBelow: 0 },
+        { toolSequence: "middle", isLastInToolSequence: false, gapBelow: 0 },
+        { toolSequence: "last", isLastInToolSequence: true, gapBelow: SPACING[1] },
+      ]);
+    },
+  );
+
+  it("breaks the tool sequence at a row a plugin appended", () => {
+    const before = toolCall("before", 1);
+    const after = toolCall("after", 9);
+    const layout = layoutFor({ platform: "web", tail: [before, card, after] });
+
+    expect(findLayoutItem(layout, before.id).toolSequence).toBe("single");
+    expect(findLayoutItem(layout, before.id).gapBelow).toBe(SPACING[4]);
+    expect(findLayoutItem(layout, card.id).toolSequence).toBe("none");
+    expect(findLayoutItem(layout, card.id).gapBelow).toBe(SPACING[4]);
+    expect(findLayoutItem(layout, after.id).toolSequence).toBe("single");
   });
 
   it("keeps bottom and inline footer ownership mutually exclusive", () => {

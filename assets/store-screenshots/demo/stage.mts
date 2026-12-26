@@ -407,12 +407,15 @@ async function main(): Promise<void> {
   const cwd = jitter.workspaceDirectory!;
   await symlink(path.join(repoRoot, "node_modules"), path.join(cwd, "node_modules"));
   execFileSync("node", [path.join(here, "change/apply.mjs"), cwd]);
-  const clientDiff = git(cwd, "diff", "--", "packages/client/src/daemon-client.ts");
+  const clientFile = "packages/client/src/daemon-client-core.ts";
+  const clientDiff = git(cwd, "diff", "--", clientFile);
   const vitest = run(
     cwd,
     "npx vitest run packages/client/src/connection/reconnect-delay.test.ts",
   ).replace(/^ RUN .*\n/m, "");
-  const readExcerpt = run(cwd, "sed -n '7067,7086p' packages/client/src/daemon-client.ts");
+  const lines = git(cwd, "show", `HEAD:${clientFile}`).split("\n");
+  const start = lines.findIndex((line) => line.includes("private armReconnectTimer("));
+  const readExcerpt = lines.slice(start, start + 20);
   await agent({
     provider: "claude",
     workspace: jitter,
@@ -430,7 +433,7 @@ async function main(): Promise<void> {
             type: "search",
             toolName: "grep",
             query: "reconnectAttempt",
-            filePaths: ["packages/client/src/daemon-client.ts"],
+            filePaths: [clientFile],
             numFiles: 1,
             numMatches: 9,
             mode: "files_with_matches",
@@ -441,10 +444,10 @@ async function main(): Promise<void> {
           name: "Read",
           detail: {
             type: "read",
-            filePath: "packages/client/src/daemon-client.ts",
-            offset: 7040,
-            limit: 60,
-            content: readExcerpt,
+            filePath: clientFile,
+            offset: start + 1,
+            limit: readExcerpt.length,
+            content: readExcerpt.join("\n"),
           },
         },
         {
@@ -465,7 +468,7 @@ async function main(): Promise<void> {
           name: "Edit",
           detail: {
             type: "edit",
-            filePath: "packages/client/src/daemon-client.ts",
+            filePath: clientFile,
             unifiedDiff: clientDiff,
           },
         },

@@ -1,0 +1,27 @@
+{
+  "version": "1.1.0",
+  "commit": "58deb5fb92503433c9da25047f9e7932b0ef1a2c",
+  "releaseUrl": "https://release.files.ghostty.org/libghostty-vt/1.1.0",
+  "minisignPublicKey": "RWQlAjJC23149WL2sEpT/l0QKy7hMIFhYdQOFy0Z7z7PbneUgvlsnYcV",
+  "artifacts": {
+    "xcframework": {
+      "file": "ghostty-vt-1.1.0.xcframework.zip",
+      "sha256": "b5f38b438b152a9814ecb17b97b8303e61a56533613034f4486af4395def236a"
+    },
+    "source": {
+      "file": "libghostty-vt-1.1.0.tar.gz",
+      "sha256": "e6bc7f1299b57c74c61fbf8d8a05cc102974d0a848731dae568bb7a362eee570"
+    },
+    "deps": {
+      "file": "libghostty-vt-1.1.0-deps.tar.gz",
+      "sha256": "a4165a3ad16193a0740eb77d1b1379d43cfd90f42d42a89bf74ce21794eb5ac8"
+    }
+  },
+  "zig": {
+    "version": "0.17.0",
+    "x86_64-linux": {
+      "url": "https://ziglang.org/download/0.17.0/zig-x86_64-linux-0.17.0.tar.xz",
+      "sha256": "1cbe9df9f27e6b78d14ccbca43b6703a404ef79ef1c463de901d7f088d4e2026"
+    }
+  }
+}

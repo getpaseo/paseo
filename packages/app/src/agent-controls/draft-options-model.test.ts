@@ -232,4 +232,19 @@ describe("draft options model", () => {
       undefined,
     );
   });
+
+  it("notifies no one when the remembered options have not changed", () => {
+    const model = openDraftOptions({ provider: null });
+    let notifications = 0;
+    model.subscribe(() => {
+      notifications += 1;
+    });
+
+    model.setRemembered({});
+    expect(notifications).toBe(0);
+
+    model.setRemembered({ service_tier: "priority" });
+    model.setRemembered({ service_tier: "priority" });
+    expect(notifications).toBe(1);
+  });
 });

@@ -1,3 +1,4 @@
+import { failedToolDetail } from "../tool-call-mapper-utils.js";
 import { mapCustomMessageToToolCall } from "../custom-message.js";
 import type {
   AgentMetric,
@@ -300,7 +301,7 @@ export class PiHistoryMapper {
           }),
           isError: Boolean(message.isError),
           detail,
-          errorText: extractTextFromToolResult(splitResult) ?? "Tool call failed",
+          errorText: mapping?.error ?? extractTextFromToolResult(splitResult) ?? "Tool call failed",
         }),
       },
       ...imageEvents,
@@ -410,7 +411,7 @@ function toToolResultTimelineItem(input: {
       name: input.name,
       ...(input.mcp ? { mcp: input.mcp } : {}),
       status: "failed",
-      detail: input.detail,
+      detail: failedToolDetail(input.detail, input.errorText),
       error: input.errorText,
     };
   }

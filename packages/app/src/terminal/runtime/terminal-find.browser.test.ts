@@ -1,10 +1,7 @@
 import "@xterm/xterm/css/xterm.css";
 import { afterEach, expect, test } from "vitest";
-import {
-  TerminalEmulatorRuntime,
-  encodeTerminalOutput,
-  type TerminalFindResult,
-} from "./terminal-emulator-runtime";
+import type { TerminalFindResult } from "@/components/terminal-emulator-contract";
+import { TerminalEmulatorRuntime, encodeTerminalOutput } from "./terminal-emulator-runtime";
 
 let runtime: TerminalEmulatorRuntime;
 let root: HTMLDivElement;
