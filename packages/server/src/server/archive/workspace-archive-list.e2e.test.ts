@@ -5,6 +5,7 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { CLIENT_CAPS } from "@getpaseo/protocol/client-capabilities";
 
 import { getFullAccessConfig } from "../daemon-e2e/agent-configs.js";
+import { SqliteWorkspaceRegistry } from "../sqlite-workspace-registry.js";
 import {
   createDaemonTestContext,
   DaemonClient,
@@ -211,7 +212,7 @@ test("a restored workspace leaves the list", async () => {
   const workspace = await createWorkspace("Billing cleanup");
   await archive(workspace.id);
 
-  await ctx.client.restoreWorkspace(workspace.id);
+  expect(await ctx.client.restoreWorkspace(workspace.id)).toBeUndefined();
 
   expect(await listedNames()).toEqual([]);
 });
@@ -299,4 +300,78 @@ test("hidden projectless archives do not consume legacy client pagination limits
   } finally {
     await projectlessClient.close();
   }
+});
+
+test("a restore joining another client's import reports the same failed chat recovery", async () => {
+  const workspace = await createWorkspace("Import recovery");
+  const agentId = await addAgent(workspace, "Archived chat");
+  const stamp = await archive(workspace.id);
+  const second = new DaemonClient({ url: `ws://127.0.0.1:${ctx.daemon.port}/ws` });
+  await second.connect();
+  const release = Promise.withResolvers<void>();
+  const manager = ctx.daemon.daemon.agentManager;
+  const unarchive = vi.spyOn(manager, "unarchiveSnapshot").mockImplementationOnce(async () => {
+    await release.promise;
+    throw new Error("Cannot persist chat");
+  });
+  const publication = vi.spyOn(SqliteWorkspaceRegistry.prototype, "waitForDeferredPublication");
+  const provider = vi
+    .spyOn(manager, "importProviderSession")
+    .mockRejectedValueOnce(new Error("Unavailable import session"));
+  try {
+    const imported = expect(
+      ctx.client.importAgent({
+        provider: "codex",
+        sessionId: "import-during-recovery",
+        cwd: workspace.directory,
+      }),
+    ).rejects.toThrow("Unavailable import session");
+    await vi.waitFor(() => expect(unarchive).toHaveBeenCalledTimes(1), { timeout: 5_000 });
+    const restored = second.restoreWorkspace(workspace.id);
+    await vi.waitFor(() => expect(publication).toHaveBeenCalledWith(workspace.id), {
+      timeout: 5_000,
+    });
+    release.resolve();
+    await Promise.all([expect(restored).resolves.toEqual({ failedAgentCount: 1 }), imported]);
+    expect(unarchive).toHaveBeenCalledTimes(1);
+    expect((await ctx.daemon.daemon.agentStorage.get(agentId))!.archivedAt).toBe(stamp);
+    expect(await listedNames()).toEqual([]);
+  } finally {
+    release.resolve();
+    provider.mockRestore();
+    publication.mockRestore();
+    unarchive.mockRestore();
+    await second.close();
+  }
+});
+
+test.each([0, 1])("reports failed chat restores with %i successful siblings", async (siblings) => {
+  const workspace = await createWorkspace("Recovery");
+  const older = await addAgent(workspace, "Already archived");
+  await ctx.client.archiveAgent(older);
+  const storage = ctx.daemon.daemon.agentStorage;
+  const prior = (await storage.get(older))!.archivedAt!;
+  await vi.waitFor(() => expect(Date.now()).toBeGreaterThan(Date.parse(prior)));
+  const good = siblings ? await addAgent(workspace, "Restorable") : null;
+  const failed = [await addAgent(workspace, "First"), await addAgent(workspace, "Second")];
+  const stamp = await archive(workspace.id);
+  const manager = ctx.daemon.daemon.agentManager;
+  const restore = manager.unarchiveSnapshot.bind(manager);
+  const spy = vi.spyOn(manager, "unarchiveSnapshot").mockImplementation(async (id, updates) => {
+    if (failed.includes(id)) throw new Error("Cannot persist chat");
+    return restore(id, updates);
+  });
+  try {
+    expect(await ctx.client.restoreWorkspace(workspace.id)).toEqual({ failedAgentCount: 2 });
+  } finally {
+    spy.mockRestore();
+  }
+  expect(await listedNames()).toEqual([]);
+  if (good) expect((await storage.get(good))!.archivedAt).toBeFalsy();
+  for (const id of failed) {
+    expect((await storage.get(id))!.archivedAt).toBe(stamp);
+    await ctx.client.unarchiveAgent(id);
+    expect((await storage.get(id))!.archivedAt).toBeFalsy();
+  }
+  expect((await storage.get(older))!.archivedAt).toBe(prior);
 });

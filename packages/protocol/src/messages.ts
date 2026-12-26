@@ -2877,6 +2877,8 @@ export const WorkspaceRecoveryRestoreResponseSchema = z.object({
     requestId: z.string(),
     workspaceId: z.string(),
     accepted: z.boolean(),
+    // A workspace can be active even when some of its chats remain archived.
+    failedAgentCount: z.number().int().positive().optional(),
     error: z.string().nullable(),
   }),
 });

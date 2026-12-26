@@ -616,6 +616,10 @@ export const ko: TranslationResources = {
         branch: "브랜치",
         unarchiveAction: "보관 취소",
         unarchivingAction: "보관 취소 중...",
+        agentRestoreFailed_one:
+          "워크스페이스를 복원했습니다. 에이전트 {{count}}개를 복원하지 못했습니다.",
+        agentRestoreFailed_other:
+          "워크스페이스를 복원했습니다. 에이전트 {{count}}개를 복원하지 못했습니다.",
         unavailableTitle: "워크스페이스를 사용할 수 없습니다",
         checkFailedTitle: "워크스페이스를 확인하지 못했습니다",
       },

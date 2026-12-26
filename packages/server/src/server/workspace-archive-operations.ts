@@ -6,6 +6,7 @@ import { getRelativePathInsideRoot, normalizePathForIdentity } from "../utils/pa
 import {
   type ArchivedWorkspaceResult,
   type ArchiveResult,
+  type WorkspaceAgentRecoveryResult,
   WorkspaceArchiveCanceledError,
 } from "./workspace-archive-service.js";
 
@@ -25,18 +26,20 @@ interface PendingArchive {
 
 export type PendingRecoveryWaitResult = "none" | "settled" | "queued";
 
+type RecoveryPromise = Promise<WorkspaceAgentRecoveryResult | void>;
+
 type LaneEntry =
   | ({ kind: "archiving"; force: boolean } & PendingArchive)
   | {
       kind: "restoring";
       pendingArchive: PendingArchive | null;
-      supersededBy: Promise<void> | null;
-      done: Promise<void>;
+      supersededBy: RecoveryPromise | null;
+      done: RecoveryPromise;
     }
   | {
       kind: "undoing";
       pendingArchive: PendingArchive | null;
-      done: Promise<void>;
+      done: RecoveryPromise;
     };
 
 /**
@@ -117,8 +120,8 @@ export class WorkspaceArchiveOperations {
 
   undo(
     workspaceId: string,
-    restore: (input: WorkspaceArchiveUndoInput) => Promise<void>,
-  ): Promise<void> {
+    restore: (input: WorkspaceArchiveUndoInput) => RecoveryPromise,
+  ): RecoveryPromise {
     const current = this.lanes.get(workspaceId);
     if (current?.kind === "undoing") {
       return current.done;
@@ -141,7 +144,7 @@ export class WorkspaceArchiveOperations {
     entry.done = (async () => {
       const outcome = pendingArchive ? await pendingArchive.done.catch(() => undefined) : undefined;
       entry.pendingArchive = null;
-      await restore({ archivedAt: outcome?.kind === "canceled" ? outcome.archivedAt : undefined });
+      return restore({ archivedAt: outcome?.kind === "canceled" ? outcome.archivedAt : undefined });
     })();
     if (current?.kind === "restoring") {
       current.supersededBy = entry.done;
@@ -155,7 +158,7 @@ export class WorkspaceArchiveOperations {
    * across daemon sessions share one outcome and wait for checkout + validation to settle.
    * When queued behind an in-flight archive, the archive stays cancelable by a subsequent undo.
    */
-  restore(workspaceId: string, run: () => Promise<void>): Promise<void> {
+  restore(workspaceId: string, run: () => RecoveryPromise): RecoveryPromise {
     const current = this.lanes.get(workspaceId);
     if (current?.kind === "undoing" || current?.kind === "restoring") {
       return current.done;
@@ -173,13 +176,12 @@ export class WorkspaceArchiveOperations {
         await settled(pendingArchive.done);
         entry.pendingArchive = null;
         if (entry.supersededBy) {
-          await entry.supersededBy;
-          return;
+          return entry.supersededBy;
         }
       } else {
         await settled(current?.done);
       }
-      await run();
+      return run();
     })();
     this.claim(workspaceId, entry);
     return entry.done;

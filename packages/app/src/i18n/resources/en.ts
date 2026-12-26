@@ -614,6 +614,8 @@ export const en = {
         branch: "Branch",
         unarchiveAction: "Unarchive",
         unarchivingAction: "Unarchiving...",
+        agentRestoreFailed_one: "Workspace restored. {{count}} agent couldn't be restored.",
+        agentRestoreFailed_other: "Workspace restored. {{count}} agents couldn't be restored.",
         unavailableTitle: "Workspace unavailable",
         checkFailedTitle: "Couldn't check workspace",
       },
@@ -4465,6 +4467,7 @@ type ComposerQueuePluralKey = `attachmentCount_${PluralCategory}`;
 type ComposerAttachmentsPluralKey = `kindImage_${PluralCategory}`;
 type ProjectConfirmationPluralKey =
   `${"workspaceCount" | "agentCount" | "runningAgentCount"}_${PluralCategory}`;
+type AgentRestorePluralKey = `agentRestoreFailed_${PluralCategory}`;
 type DeviceCountPluralKey = `deviceCount_${PluralCategory}`;
 type LabelDeletePluralKey = `deleteMessage_${PluralCategory}`;
 type ProjectSuggestionsPluralKey = `addSelected_${PluralCategory}`;
@@ -4491,6 +4494,12 @@ export type TranslationResources = TranslationResourcesBase & {
           Partial<Record<ProjectConfirmationPluralKey, string>>;
       };
     };
+  workspace: TranslationResourcesBase["workspace"] & {
+    route: TranslationResourcesBase["workspace"]["route"] & {
+      recovery: TranslationResourcesBase["workspace"]["route"]["recovery"] &
+        Partial<Record<AgentRestorePluralKey, string>>;
+    };
+  };
   devices: TranslationResourcesBase["devices"] & {
     access: TranslationResourcesBase["devices"]["access"] &
       Partial<Record<DeviceCountPluralKey, string>>;

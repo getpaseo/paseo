@@ -615,6 +615,8 @@ export const zhCN: TranslationResources = {
         branch: "分支",
         unarchiveAction: "取消归档",
         unarchivingAction: "正在取消归档...",
+        agentRestoreFailed_one: "工作区已恢复，{{count}} 个智能体未能恢复。",
+        agentRestoreFailed_other: "工作区已恢复，{{count}} 个智能体未能恢复。",
         unavailableTitle: "工作区不可用",
         checkFailedTitle: "无法检查工作区",
       },

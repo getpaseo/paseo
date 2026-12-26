@@ -621,6 +621,10 @@ export const ja: TranslationResources = {
         branch: "ブランチ",
         unarchiveAction: "アーカイブを解除",
         unarchivingAction: "アーカイブを解除中...",
+        agentRestoreFailed_one:
+          "ワークスペースを復元しました。{{count}} 件のエージェントを復元できませんでした。",
+        agentRestoreFailed_other:
+          "ワークスペースを復元しました。{{count}} 件のエージェントを復元できませんでした。",
         unavailableTitle: "ワークスペースを利用できません",
         checkFailedTitle: "ワークスペースを確認できませんでした",
       },

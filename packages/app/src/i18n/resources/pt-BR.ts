@@ -620,6 +620,10 @@ export const ptBR: TranslationResources = {
         branch: "Branch",
         unarchiveAction: "Desarquivar",
         unarchivingAction: "Desarquivando...",
+        agentRestoreFailed_one:
+          "Workspace restaurado. Não foi possível restaurar {{count}} agente.",
+        agentRestoreFailed_other:
+          "Workspace restaurado. Não foi possível restaurar {{count}} agentes.",
         unavailableTitle: "Workspace indisponível",
         checkFailedTitle: "Não foi possível verificar o workspace",
       },
