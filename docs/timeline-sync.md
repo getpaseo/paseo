@@ -327,12 +327,19 @@ history. Code outside the owner does not distinguish cached and network timeline
 The first resume request is bounded. If it reports more newer history, fetch one latest complete-turn tail
 instead of replaying every missed page. Live gap recovery still pages forward until current.
 
-Persistence keeps the newest complete turns that reach the cache item target. The target is soft, so
-a tail page of whole turns above it is stored whole, with its range. If older items are left out, or
-the window contains a discontiguous retained range, has a live head, or includes presentation data
-the cache cannot encode losslessly, persistence drops the range and keeps a display-only tail. The
-byte budget still evicts entire cache rows. Never slice items while retaining the pre-slice range; that
-falsely certifies discarded source rows. A display-only row paints without granting synchronization
+A stored chat holds at most its newest 200 items and 2 MiB of UTF-8 payload, envelope included, so
+one long chat cannot use up the cache's 32 MiB budget. Both limits are hard: the first stored item
+can be in the middle of a turn. A chat whose newest item does not fit is not stored. Over the total
+budget, the cache evicts a whole host at a time.
+
+The stored `hasOlder` says that history exists before the first stored item, so it is true whenever
+persistence dropped one. It does not depend on the range. A painted chat keeps it across live rows,
+and fetches older history only once synchronized.
+
+If older items are left out, or the window contains a discontiguous retained range, has a live head,
+or includes presentation data the cache cannot encode losslessly, persistence drops the range and
+keeps a display-only tail. Never slice items while retaining the pre-slice range; that falsely
+certifies discarded source rows. A display-only row paints without granting synchronization
 authority, so the owner uses the ordinary bounded `tail` bootstrap.
 
 Live rows received between cache paint and catch-up stay in the separate live head and reconcile with
