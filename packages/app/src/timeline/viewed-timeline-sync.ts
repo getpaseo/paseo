@@ -791,7 +791,8 @@ export function createViewedTimelineOwner(input: {
     applyTimelineResponse(receivedPayload, options) {
       // A read that answers after its chat was released must not bring it back.
       if (!sync.isResident(receivedPayload.agentId)) return "discarded";
-      // The page merges into what the chat shows, so rows that already arrived go first.
+      // A page is judged against the loaded end, so queued rows that follow it go first. A page
+      // starting right after one would otherwise read as a gap and replace the rows shown.
       streamQueue.flushAgent(receivedPayload.agentId);
       if (retirements.servedBefore(receivedPayload)) return "stale";
       retirements.notePage(receivedPayload);
