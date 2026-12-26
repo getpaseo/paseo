@@ -74,13 +74,17 @@ function isLatestTurnOpenInStream(
   isTurnActive: boolean,
   activeTurnId: string | null | undefined,
 ): boolean {
+  // A turn is open only while it runs. Rows left in the stream buffer after the turn
+  // ended (a late chunk or a resumed reply) must not hold the newest turn open until
+  // the chat is reopened.
+  if (!isTurnActive) return false;
   const last = tail.at(-1) ?? null;
   const first = head[0] ?? null;
   const activeTurnIsAnother = Boolean(activeTurnId && last?.turnId && activeTurnId !== last.turnId);
   if (first) {
     return !isTurnBoundary(last, first) && !activeTurnIsAnother;
   }
-  return isTurnActive && (last?.turnId === undefined || activeTurnId === last.turnId);
+  return last?.turnId === undefined || activeTurnId === last.turnId;
 }
 
 function resolveThoughtActivity(input: PresentationInput) {
