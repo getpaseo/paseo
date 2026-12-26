@@ -9,9 +9,8 @@ import {
   type SetAgentArchiveDesiredBatchItem,
   type SetAgentArchiveDesiredOptions,
 } from "./agent-archive-reconciler";
-import { agentHistoryQueryKey, allAgentHistoryQueryRootKey } from "@/hooks/agent-history-query-key";
 import { createHostChannelTransport } from "@getpaseo/client/internal/hosts";
-import type { OwnedSubscription } from "@getpaseo/client";
+import type { OwnedSubscription, SyncPersistence } from "@getpaseo/client";
 import type { HostDirectory } from "@getpaseo/protocol/hosts";
 import {
   createContext,
@@ -133,7 +132,11 @@ import {
 } from "@/composer/provider-switch";
 import { DirectorySync, type RefreshAgentDirectoryResult } from "@/runtime/directory-sync";
 import { createAccountsReplica, type AccountsReplica } from "@/accounts/replica";
-import { ReplicaCache } from "@/runtime/replica-cache";
+import {
+  type CachedSyncEntry,
+  createReplicaSyncPersistence,
+  ReplicaCache,
+} from "@/runtime/replica-cache";
 import type { ReplicaRowStore } from "@/runtime/replica-cache/row-store";
 import { createReplicaRowStore } from "@/runtime/replica-cache/row-store-factory";
 import {
@@ -305,6 +308,8 @@ export interface HostRuntimeControllerDeps {
     runtimeGeneration: number;
     deviceKeys: DeviceKeyStore;
     enrollNewKey?: boolean;
+    /** Live getter for the controller's current serverId, following placeholder reconciliation. */
+    getServerId?: () => string;
   }) => DaemonClient;
   connectToDaemon: (input: {
     host: HostProfile;
@@ -316,6 +321,8 @@ export interface HostRuntimeControllerDeps {
     deviceKeys: DeviceKeyStore;
     /** Ends the sign-in, unless the host has admitted it. */
     signal?: AbortSignal;
+    /** Live getter for the controller's current serverId, following placeholder reconciliation. */
+    getServerId?: () => string;
   }) => Promise<DaemonProbeResult<DaemonClient>>;
   getClientId: () => Promise<string>;
   readInitialConnectionHint?: () => InitialDaemonConnectionHint | null;
@@ -693,6 +700,7 @@ export async function buildRoutedProbeClientConfig(params: {
   serverId: string;
   capabilities?: DaemonClientConfig["capabilities"];
   trace?: DaemonClientConfig["trace"];
+  syncPersistence?: DaemonClientConfig["syncPersistence"];
   getClientId?: () => Promise<string>;
   resolveClientIdentity?: typeof resolveAppClientIdentity;
   probeScopeId?: string;
@@ -712,6 +720,7 @@ export async function buildRoutedProbeClientConfig(params: {
     appVersion: resolveAppVersion() ?? undefined,
     ...(params.capabilities ? { capabilities: params.capabilities } : {}),
     ...(params.trace ? { trace: params.trace } : {}),
+    ...(params.syncPersistence ? { syncPersistence: params.syncPersistence } : {}),
     createPluginClientBundleStore: createHostPluginClientBundleStore,
   };
 }
@@ -796,6 +805,7 @@ export function buildRuntimeClientConfig(input: {
   clientId: string;
   runtimeGeneration: number;
   capabilities?: DaemonClientConfig["capabilities"];
+  syncPersistence?: DaemonClientConfig["syncPersistence"];
   getConnectedOrigin: (serverId: string) => DaemonClient;
   getDeviceKeyStore?: () => DeviceKeyStore;
   /** Sign in with a new key, replacing this device's saved one once the host takes it. */
@@ -811,6 +821,7 @@ export function buildRuntimeClientConfig(input: {
     appVersion: resolveAppVersion() ?? undefined,
     runtimeGeneration,
     ...(input.capabilities ? { capabilities: input.capabilities } : {}),
+    ...(input.syncPersistence ? { syncPersistence: input.syncPersistence } : {}),
     frameCodecs: createAppFrameCodecs(),
     trace: createPerformanceTrace({ host: host.serverId, connection: connection.id }),
     logger: createHostLogger(() => host.serverId),
@@ -834,6 +845,7 @@ export function buildRuntimeClientConfig(input: {
 
 function createDefaultDeps(
   resolveOrigin: (serverId: string) => DaemonClient | null = () => null,
+  createSyncPersistence?: (getServerId: () => string | undefined) => SyncPersistence,
 ): HostRuntimeControllerDeps {
   const browserHostRegistration = getDesktopBrowserHostRegistration();
   const appCapabilities = {
@@ -854,7 +866,15 @@ function createDefaultDeps(
   };
 
   return {
-    createClient: ({ host, connection, clientId, runtimeGeneration, deviceKeys, enrollNewKey }) =>
+    createClient: ({
+      host,
+      connection,
+      clientId,
+      runtimeGeneration,
+      deviceKeys,
+      enrollNewKey,
+      getServerId,
+    }) =>
       new DaemonClient(
         buildRuntimeClientConfig({
           host,
@@ -862,13 +882,17 @@ function createDefaultDeps(
           clientId,
           runtimeGeneration,
           capabilities: appCapabilities,
+          ...(createSyncPersistence
+            ? { syncPersistence: createSyncPersistence(getServerId ?? (() => host.serverId)) }
+            : {}),
           getConnectedOrigin,
           getDeviceKeyStore: () => deviceKeys,
           enrollNewKey,
         }),
       ),
     connectToDaemon: async (input) => {
-      const { host, connection, timeoutMs, invite, enrollNewKey, deviceKeys, signal } = input;
+      const { host, connection, timeoutMs, invite, enrollNewKey, deviceKeys, signal, getServerId } =
+        input;
       const { acceptServerId } = input;
       if (connection.type === "routed") {
         const client = new DaemonClient(
@@ -877,6 +901,9 @@ function createDefaultDeps(
             serverId: host.serverId,
             capabilities: appCapabilities,
             trace: createPerformanceTrace({ host: host.serverId, connection: connection.id }),
+            ...(createSyncPersistence
+              ? { syncPersistence: createSyncPersistence(getServerId ?? (() => host.serverId)) }
+              : {}),
           }),
         );
         try {
@@ -900,6 +927,7 @@ function createDefaultDeps(
           capabilities: appCapabilities,
           trace: createPerformanceTrace({ host: host.serverId, connection: connection.id }),
           createPluginClientBundleStore: createHostPluginClientBundleStore,
+          ...(createSyncPersistence ? { createSyncPersistence } : {}),
         },
         { ...defaultDaemonConnectionDependencies, getDeviceKeyStore: () => deviceKeys },
       );
@@ -1103,6 +1131,7 @@ export class HostRuntimeController {
         runtimeGeneration: this.snapshot.clientGeneration + 1,
         deviceKeys: this.deviceKeys,
         enrollNewKey: true,
+        getServerId: () => this.host.serverId,
       });
       client.setReconnectEnabled(false);
       // Each connection gets its share of the time left, so one that hangs cannot use it all.
@@ -1586,6 +1615,7 @@ export class HostRuntimeController {
                 host: this.host,
                 connection,
                 deviceKeys: this.deviceKeys,
+                getServerId: () => this.host.serverId,
               });
               if (serverId !== this.host.serverId) {
                 if (isPlaceholderServerId(this.host.serverId) && this.onReconcileServerId) {
@@ -2064,6 +2094,7 @@ export class HostRuntimeController {
         clientId,
         runtimeGeneration: nextGeneration,
         deviceKeys: this.deviceKeys,
+        getServerId: () => this.host.serverId,
       });
     client.setReconnectEnabled(true);
 
@@ -2109,6 +2140,7 @@ export class HostRuntimeController {
       clientId,
       runtimeGeneration: nextGeneration,
       deviceKeys: this.deviceKeys,
+      getServerId: () => this.host.serverId,
     });
     replacement.setReconnectEnabled(false);
     try {
@@ -2412,6 +2444,7 @@ export class HostRuntimeStore {
   private lastConnectionStatusByServer = new Map<string, HostRuntimeConnectionStatus>();
   private lastOnlineEpochByServer = new Map<string, number>();
   private connectionStatusStartedAtByServer = new Map<string, number>();
+  private lastSyncAccountByServer = new Map<string, string | null>();
   private directorySyncByServer = new Map<string, DirectorySync>();
   private nextCancellationRequestId = 0;
   private timelineReplicaByServer = new Map<string, TimelineReplica>();
@@ -2432,14 +2465,22 @@ export class HostRuntimeStore {
     deps?: HostRuntimeControllerDeps;
     storage?: HostRuntimeStorage;
     replicaRowStore?: ReplicaRowStore;
+    appVersion?: string;
     revokePushNotifications?: typeof revokePushNotifications;
     onHostTrustReset?: (serverId: string) => void;
     deviceKeys?: AppDeviceKeyStore;
   }) {
     this.deviceKeys = input?.deviceKeys ?? getAppDeviceKeyStore();
-    this.deps = input?.deps ?? createDefaultDeps((serverId) => this.getClient(serverId));
     this.storage = input?.storage ?? AsyncStorage;
-    this.replicaCache = new ReplicaCache(input?.replicaRowStore ?? createReplicaRowStore());
+    this.replicaCache = new ReplicaCache(input?.replicaRowStore ?? createReplicaRowStore(), {
+      appVersion: input?.appVersion ?? resolveAppVersion() ?? "",
+    });
+    this.deps =
+      input?.deps ??
+      createDefaultDeps(
+        (serverId) => this.getClient(serverId),
+        (getServerId) => this.createSyncPersistenceForHost(getServerId),
+      );
     this.accounts = createAccountsReplica(this.replicaCache);
     this.revokePushNotifications = input?.revokePushNotifications ?? revokePushNotifications;
     this.onHostTrustReset =
@@ -2452,10 +2493,6 @@ export class HostRuntimeStore {
         useSessionStore.getState().sessions[serverId]?.serverInfo ??
         this.getClient(serverId)?.getLastServerInfoMessage(),
       refreshDirectory: (serverId) => this.refreshDirectoryForPendingArchives(serverId),
-      onConverged: (serverId) => {
-        void queryClient.invalidateQueries({ queryKey: agentHistoryQueryKey(serverId) });
-        void queryClient.invalidateQueries({ queryKey: allAgentHistoryQueryRootKey() });
-      },
     });
     if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
       const handleBeforeUnload = () => {
@@ -2762,6 +2799,7 @@ export class HostRuntimeStore {
     rekeyMap(this.lastConnectionStatusByServer, oldServerId, newServerId);
     rekeyMap(this.lastOnlineEpochByServer, oldServerId, newServerId);
     rekeyMap(this.connectionStatusStartedAtByServer, oldServerId, newServerId);
+    rekeyMap(this.lastSyncAccountByServer, oldServerId, newServerId);
     this.replicaCache.reconcileServerId(oldServerId, newServerId);
     projectIconCache.reconcileServerId(oldServerId, newServerId);
     this.directorySyncByServer.get(oldServerId)?.dispose();
@@ -3415,6 +3453,7 @@ export class HostRuntimeStore {
       this.lastConnectionStatusByServer.delete(serverId);
       this.lastOnlineEpochByServer.delete(serverId);
       this.connectionStatusStartedAtByServer.delete(serverId);
+      this.lastSyncAccountByServer.delete(serverId);
       this.directorySyncByServer.get(serverId)?.dispose();
       this.directorySyncByServer.delete(serverId);
       this.timelineReplicaByServer.delete(serverId);
@@ -3541,8 +3580,54 @@ export class HostRuntimeStore {
     // disconnected; keep the last known value until the next handshake.
     const serverInfo = snapshot.client.getLastServerInfoMessage();
     if (serverInfo) {
+      const accountId = serverInfo.currentAccount?.id ?? null;
+      const hadPrevious = this.lastSyncAccountByServer.has(serverId);
+      const previousAccountId = this.lastSyncAccountByServer.get(serverId) ?? null;
+      if (!hadPrevious || previousAccountId !== accountId) {
+        this.lastSyncAccountByServer.set(serverId, accountId);
+        // Cache owns removing mismatched disk/pending rows; live registry entries reset
+        // independently at the account boundary so even rows evicted by the byte budget never
+        // outlive their account.
+        void this.replicaCache.reconcileSyncAccount(serverId, accountId);
+        if (hadPrevious) {
+          snapshot.client.resetSyncPartitions();
+        }
+      }
       sessionStore.updateSessionServerInfo(serverId, toDaemonServerInfo(serverInfo));
     }
+  }
+
+  private createSyncPersistenceForHost(getServerId: () => string | undefined): SyncPersistence {
+    return createReplicaSyncPersistence({
+      replicaCache: this.replicaCache,
+      getServerId,
+      getAccountId: () => {
+        const serverId = getServerId();
+        if (!serverId) return null;
+        const serverInfo = this.getClient(serverId)?.getLastServerInfoMessage();
+        if (serverInfo) return serverInfo.currentAccount?.id ?? null;
+        return this.lastSyncAccountByServer.get(serverId) ?? null;
+      },
+    });
+  }
+
+  /** Synchronously reads a cached `"sync"` partition when the row store supports sync reads. */
+  readCachedSyncRowSync(
+    serverId: string,
+    partitionKey: string,
+  ): CachedSyncEntry | null | undefined {
+    if (!this.controllers.has(serverId) && !this.hostRegistryLoaded) {
+      return undefined;
+    }
+    return this.replicaCache.readSyncRowSync(serverId, partitionKey);
+  }
+
+  /** Reads a cached `"sync"` partition asynchronously for pre-handshake cold-start hydration. */
+  async readCachedSyncRow(serverId: string, partitionKey: string): Promise<CachedSyncEntry | null> {
+    if (!this.controllers.has(serverId) && !this.hostRegistryLoaded) {
+      await this.loadRegistry();
+    }
+    return this.replicaCache.readSyncRow(serverId, partitionKey);
   }
 
   private clearHostReplica(serverId: string): void {
@@ -3916,7 +4001,6 @@ export class HostRuntimeStore {
       if (!owner || useSessionStore.getState().sessions[serverId]?.viewedTimelineSync !== owner) {
         return { page, outcome: "discarded" };
       }
-      owner.flushStreamAgent(agentId);
       const outcome = owner.applyTimelineResponse(page, options);
       if (outcome !== "stale") return { page, outcome };
       if (attempt === MAX_STALE_TIMELINE_PAGE_ATTEMPTS) {

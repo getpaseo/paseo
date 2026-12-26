@@ -837,6 +837,8 @@ export const ja: TranslationResources = {
       fileUploaded: "ファイルをアップロードしました",
       pasteFileFailed: "ファイルを貼り付けられませんでした: {{reason}}",
       uploadingFile: "ファイルをアップロード中…",
+      startFailedTitle: "ターミナルを起動できませんでした",
+      directoryUnavailable: "ワークスペースのディレクトリが見つかりません。",
     },
     sheet: {
       openAsTab: "タブで開く",
@@ -969,7 +971,6 @@ export const ja: TranslationResources = {
       toasts: {
         workspacePathUnavailable: "ワークスペースパスはまだ利用できません",
         branchNameUnavailable: "ブランチ名が利用できません",
-        terminalQueued: "ワークスペースを準備中、準備ができたらターミナルを開きます...",
         workspacePathCopiedLabel: "ワークスペースパス",
         branchNameCopiedLabel: "ブランチ名",
       },
@@ -1982,6 +1983,7 @@ export const ja: TranslationResources = {
     chooseModelForCommands: "コマンドを表示するにはモデルを選択してください",
   },
   loadOlderHistory: {
+    action: "以前を読み込む",
     failed: "古い履歴を読み込めませんでした",
   },
   imageAttachmentPicker: {
@@ -2885,6 +2887,7 @@ export const ja: TranslationResources = {
   },
   turnSummary: {
     details: "ターンの詳細を表示",
+    partial: "一部のみ",
     sentBy: "{{name}} から送信",
     showMore: "もっと見る",
     showLess: "折りたたむ",
@@ -3213,6 +3216,7 @@ export const ja: TranslationResources = {
       providers: {
         local: "ローカル",
         openai: "OpenAI",
+        openaiCompatible: "OpenAI 互換",
       },
       voice: "ボイス",
       save: "保存",
@@ -3243,11 +3247,30 @@ export const ja: TranslationResources = {
       openai: {
         apiKey: "API キー",
         apiKeyHint: "ホストに保存され、再表示されません。",
+        apiKeyOptionalHint: "任意。ホストに保存され、再表示されません。",
         keyPlaceholder: "sk-...",
+        optionalKeyPlaceholder: "任意",
         savedKeyPlaceholder: "保存済み",
+        clearKey: "クリア",
+        keepKey: "保持",
+        keyWillBeCleared: "保存すると、保存済みのキーが消去されます。",
+        keyClearedForNewHost: "新しいサーバーに切り替わるため、保存済みのキーが消去されます。",
+        modelSearchPlaceholder: "モデル ID を検索または入力...",
+        voiceSearchPlaceholder: "音声 ID を検索または入力...",
+        customValuePrefix: "使用",
         missingKey: "API キーがありません",
         baseUrl: "ベース URL",
         baseUrlHint: "OpenAI 互換サーバー用です。OpenAI を使う場合は空欄のままにします。",
+        ttsBaseUrlHint: "OpenAI 互換の音声合成サーバーの URL です。",
+        ttsBaseUrlRequiredHint: "必須",
+        ttsBaseUrlRequiredError: "OpenAI 互換サーバーの URL を入力してください。",
+        ttsBaseUrlDiscontinuedError:
+          "OpenAI ホストの音声合成エンドポイントは終了しました。別のサーバー URL を入力してください。",
+        ttsBaseUrlInvalidError: "有効な HTTP または HTTPS のサーバー URL を入力してください。",
+        ttsDiscontinued:
+          "OpenAI は 2027年1月6日に音声合成（Text-to-Speech）を終了しました。ローカルに切り替えるか、OpenAI 互換サーバーの URL を入力してください。",
+        ttsDiscontinuedShort: "2027年1月6日に終了",
+        ttsServerUrlRequiredSummary: "サーバー URL が必要です",
       },
       models: {
         loading: "モデルを読み込み中...",

@@ -585,6 +585,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "auto-launch"
+version = "0.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1a513df962bbe3fc1323218cbf6583dd8c004c63ecbbbaaec35b709f660f1c00"
+dependencies = [
+ "dirs 6.0.0",
+ "os_info",
+ "smappservice-rs",
+ "thiserror 2.0.21",
+ "windows-registry",
+]
+
+[[package]]
 name = "autocfg"
 version = "1.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -663,7 +676,7 @@ checksum = "ac07cdecf99051d9a5238b80f35af32cdeba5b336e55d957b318b50137e18da5"
 [[package]]
 name = "bench_metrics"
 version = "0.1.0"
-source = "git+https://github.com/getpaseo/gpui-fast?rev=0a41a7a6957cd677cf19b3c62a3bce3b77dbdc1f#0a41a7a6957cd677cf19b3c62a3bce3b77dbdc1f"
+source = "git+https://github.com/getpaseo/gpui-fast?rev=923e5be1bb5d15d23c7e731697a3f5a68fa82005#923e5be1bb5d15d23c7e731697a3f5a68fa82005"
 dependencies = [
  "anyhow",
  "criterion",
@@ -1159,7 +1172,7 @@ dependencies = [
 [[package]]
 name = "collections"
 version = "0.1.0"
-source = "git+https://github.com/getpaseo/gpui-fast?rev=0a41a7a6957cd677cf19b3c62a3bce3b77dbdc1f#0a41a7a6957cd677cf19b3c62a3bce3b77dbdc1f"
+source = "git+https://github.com/getpaseo/gpui-fast?rev=923e5be1bb5d15d23c7e731697a3f5a68fa82005#923e5be1bb5d15d23c7e731697a3f5a68fa82005"
 dependencies = [
  "gpui_util",
  "indexmap",
@@ -1699,7 +1712,7 @@ dependencies = [
 [[package]]
 name = "derive_refineable"
 version = "0.1.0"
-source = "git+https://github.com/getpaseo/gpui-fast?rev=0a41a7a6957cd677cf19b3c62a3bce3b77dbdc1f#0a41a7a6957cd677cf19b3c62a3bce3b77dbdc1f"
+source = "git+https://github.com/getpaseo/gpui-fast?rev=923e5be1bb5d15d23c7e731697a3f5a68fa82005#923e5be1bb5d15d23c7e731697a3f5a68fa82005"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -2677,7 +2690,7 @@ dependencies = [
 [[package]]
 name = "gpui"
 version = "0.2.2"
-source = "git+https://github.com/getpaseo/gpui-fast?rev=0a41a7a6957cd677cf19b3c62a3bce3b77dbdc1f#0a41a7a6957cd677cf19b3c62a3bce3b77dbdc1f"
+source = "git+https://github.com/getpaseo/gpui-fast?rev=923e5be1bb5d15d23c7e731697a3f5a68fa82005#923e5be1bb5d15d23c7e731697a3f5a68fa82005"
 dependencies = [
  "accesskit",
  "anyhow",
@@ -2747,7 +2760,7 @@ dependencies = [
 [[package]]
 name = "gpui_apple"
 version = "0.1.0"
-source = "git+https://github.com/getpaseo/gpui-fast?rev=0a41a7a6957cd677cf19b3c62a3bce3b77dbdc1f#0a41a7a6957cd677cf19b3c62a3bce3b77dbdc1f"
+source = "git+https://github.com/getpaseo/gpui-fast?rev=923e5be1bb5d15d23c7e731697a3f5a68fa82005#923e5be1bb5d15d23c7e731697a3f5a68fa82005"
 dependencies = [
  "anyhow",
  "async-task",
@@ -2786,7 +2799,7 @@ dependencies = [
 [[package]]
 name = "gpui_cpu_renderer"
 version = "0.1.0"
-source = "git+https://github.com/getpaseo/gpui-fast?rev=0a41a7a6957cd677cf19b3c62a3bce3b77dbdc1f#0a41a7a6957cd677cf19b3c62a3bce3b77dbdc1f"
+source = "git+https://github.com/getpaseo/gpui-fast?rev=923e5be1bb5d15d23c7e731697a3f5a68fa82005#923e5be1bb5d15d23c7e731697a3f5a68fa82005"
 dependencies = [
  "anyhow",
  "gpui",
@@ -2799,7 +2812,7 @@ dependencies = [
 [[package]]
 name = "gpui_ios"
 version = "0.1.0"
-source = "git+https://github.com/getpaseo/gpui-fast?rev=0a41a7a6957cd677cf19b3c62a3bce3b77dbdc1f#0a41a7a6957cd677cf19b3c62a3bce3b77dbdc1f"
+source = "git+https://github.com/getpaseo/gpui-fast?rev=923e5be1bb5d15d23c7e731697a3f5a68fa82005#923e5be1bb5d15d23c7e731697a3f5a68fa82005"
 dependencies = [
  "anyhow",
  "block2 0.6.2",
@@ -2820,7 +2833,7 @@ dependencies = [
 [[package]]
 name = "gpui_linux"
 version = "0.1.0"
-source = "git+https://github.com/getpaseo/gpui-fast?rev=0a41a7a6957cd677cf19b3c62a3bce3b77dbdc1f#0a41a7a6957cd677cf19b3c62a3bce3b77dbdc1f"
+source = "git+https://github.com/getpaseo/gpui-fast?rev=923e5be1bb5d15d23c7e731697a3f5a68fa82005#923e5be1bb5d15d23c7e731697a3f5a68fa82005"
 dependencies = [
  "accesskit",
  "accesskit_unix",
@@ -2865,7 +2878,7 @@ dependencies = [
 [[package]]
 name = "gpui_macos"
 version = "0.1.0"
-source = "git+https://github.com/getpaseo/gpui-fast?rev=0a41a7a6957cd677cf19b3c62a3bce3b77dbdc1f#0a41a7a6957cd677cf19b3c62a3bce3b77dbdc1f"
+source = "git+https://github.com/getpaseo/gpui-fast?rev=923e5be1bb5d15d23c7e731697a3f5a68fa82005#923e5be1bb5d15d23c7e731697a3f5a68fa82005"
 dependencies = [
  "accesskit",
  "accesskit_macos",
@@ -2904,7 +2917,7 @@ dependencies = [
 [[package]]
 name = "gpui_macros"
 version = "0.1.0"
-source = "git+https://github.com/getpaseo/gpui-fast?rev=0a41a7a6957cd677cf19b3c62a3bce3b77dbdc1f#0a41a7a6957cd677cf19b3c62a3bce3b77dbdc1f"
+source = "git+https://github.com/getpaseo/gpui-fast?rev=923e5be1bb5d15d23c7e731697a3f5a68fa82005#923e5be1bb5d15d23c7e731697a3f5a68fa82005"
 dependencies = [
  "heck 0.5.0",
  "proc-macro2",
@@ -2915,7 +2928,7 @@ dependencies = [
 [[package]]
 name = "gpui_platform"
 version = "0.1.0"
-source = "git+https://github.com/getpaseo/gpui-fast?rev=0a41a7a6957cd677cf19b3c62a3bce3b77dbdc1f#0a41a7a6957cd677cf19b3c62a3bce3b77dbdc1f"
+source = "git+https://github.com/getpaseo/gpui-fast?rev=923e5be1bb5d15d23c7e731697a3f5a68fa82005#923e5be1bb5d15d23c7e731697a3f5a68fa82005"
 dependencies = [
  "anyhow",
  "console_error_panic_hook",
@@ -2934,7 +2947,7 @@ dependencies = [
 [[package]]
 name = "gpui_shared_string"
 version = "0.1.0"
-source = "git+https://github.com/getpaseo/gpui-fast?rev=0a41a7a6957cd677cf19b3c62a3bce3b77dbdc1f#0a41a7a6957cd677cf19b3c62a3bce3b77dbdc1f"
+source = "git+https://github.com/getpaseo/gpui-fast?rev=923e5be1bb5d15d23c7e731697a3f5a68fa82005#923e5be1bb5d15d23c7e731697a3f5a68fa82005"
 dependencies = [
  "schemars",
  "serde",
@@ -2944,7 +2957,7 @@ dependencies = [
 [[package]]
 name = "gpui_util"
 version = "0.1.0"
-source = "git+https://github.com/getpaseo/gpui-fast?rev=0a41a7a6957cd677cf19b3c62a3bce3b77dbdc1f#0a41a7a6957cd677cf19b3c62a3bce3b77dbdc1f"
+source = "git+https://github.com/getpaseo/gpui-fast?rev=923e5be1bb5d15d23c7e731697a3f5a68fa82005#923e5be1bb5d15d23c7e731697a3f5a68fa82005"
 dependencies = [
  "anyhow",
  "log",
@@ -2954,7 +2967,7 @@ dependencies = [
 [[package]]
 name = "gpui_web"
 version = "0.1.0"
-source = "git+https://github.com/getpaseo/gpui-fast?rev=0a41a7a6957cd677cf19b3c62a3bce3b77dbdc1f#0a41a7a6957cd677cf19b3c62a3bce3b77dbdc1f"
+source = "git+https://github.com/getpaseo/gpui-fast?rev=923e5be1bb5d15d23c7e731697a3f5a68fa82005#923e5be1bb5d15d23c7e731697a3f5a68fa82005"
 dependencies = [
  "anyhow",
  "async-channel",
@@ -2983,7 +2996,7 @@ dependencies = [
 [[package]]
 name = "gpui_wgpu"
 version = "0.1.0"
-source = "git+https://github.com/getpaseo/gpui-fast?rev=0a41a7a6957cd677cf19b3c62a3bce3b77dbdc1f#0a41a7a6957cd677cf19b3c62a3bce3b77dbdc1f"
+source = "git+https://github.com/getpaseo/gpui-fast?rev=923e5be1bb5d15d23c7e731697a3f5a68fa82005#923e5be1bb5d15d23c7e731697a3f5a68fa82005"
 dependencies = [
  "anyhow",
  "ash",
@@ -3011,7 +3024,7 @@ dependencies = [
 [[package]]
 name = "gpui_windows"
 version = "0.1.0"
-source = "git+https://github.com/getpaseo/gpui-fast?rev=0a41a7a6957cd677cf19b3c62a3bce3b77dbdc1f#0a41a7a6957cd677cf19b3c62a3bce3b77dbdc1f"
+source = "git+https://github.com/getpaseo/gpui-fast?rev=923e5be1bb5d15d23c7e731697a3f5a68fa82005#923e5be1bb5d15d23c7e731697a3f5a68fa82005"
 dependencies = [
  "accesskit",
  "accesskit_windows",
@@ -3244,7 +3257,7 @@ dependencies = [
 [[package]]
 name = "http_client"
 version = "0.1.0"
-source = "git+https://github.com/getpaseo/gpui-fast?rev=0a41a7a6957cd677cf19b3c62a3bce3b77dbdc1f#0a41a7a6957cd677cf19b3c62a3bce3b77dbdc1f"
+source = "git+https://github.com/getpaseo/gpui-fast?rev=923e5be1bb5d15d23c7e731697a3f5a68fa82005#923e5be1bb5d15d23c7e731697a3f5a68fa82005"
 dependencies = [
  "anyhow",
  "bytes",
@@ -4296,6 +4309,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "650eef8c711430f1a879fdd01d4745a7deea475becfb90269c06775983bbf086"
 
 [[package]]
+name = "nix"
+version = "0.31.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2bc81ce8148d3b4f3274da811f11cdd824ae661ee4ef732cdb229825cf5be7f7"
+dependencies = [
+ "bitflags 2.13.2",
+ "cfg-if",
+ "cfg_aliases",
+ "libc",
+]
+
+[[package]]
 name = "no_std_io2"
 version = "0.9.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4567,8 +4592,8 @@ dependencies = [
  "block2 0.5.1",
  "libc",
  "objc2 0.5.3",
- "objc2-core-data",
- "objc2-core-image",
+ "objc2-core-data 0.2.2",
+ "objc2-core-image 0.2.2",
  "objc2-foundation 0.2.2",
  "objc2-quartz-core 0.2.2",
 ]
@@ -4581,8 +4606,15 @@ checksum = "d49e936b501e5c5bf01fda3a9452ff86dc3ea98ad5f283e1455153142d97518c"
 dependencies = [
  "bitflags 2.13.2",
  "block2 0.6.2",
+ "libc",
  "objc2 0.6.5",
+ "objc2-cloud-kit",
+ "objc2-core-data 0.3.2",
  "objc2-core-foundation",
+ "objc2-core-graphics",
+ "objc2-core-image 0.3.2",
+ "objc2-core-text",
+ "objc2-core-video",
  "objc2-foundation 0.3.2",
  "objc2-quartz-core 0.3.2",
  "objc2-uniform-type-identifiers",
@@ -4601,6 +4633,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "objc2-cloud-kit"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "73ad74d880bb43877038da939b7427bba67e9dd42004a18b809ba7d87cee241c"
+dependencies = [
+ "bitflags 2.13.2",
+ "objc2 0.6.5",
+ "objc2-foundation 0.3.2",
+]
+
+[[package]]
 name = "objc2-core-data"
 version = "0.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4610,6 +4653,17 @@ dependencies = [
  "block2 0.5.1",
  "objc2 0.5.3",
  "objc2-foundation 0.2.2",
+]
+
+[[package]]
+name = "objc2-core-data"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0b402a653efbb5e82ce4df10683b6b28027616a2715e90009947d50b8dd298fa"
+dependencies = [
+ "bitflags 2.13.2",
+ "objc2 0.6.5",
+ "objc2-foundation 0.3.2",
 ]
 
 [[package]]
@@ -4651,6 +4705,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "objc2-core-image"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e5d563b38d2b97209f8e861173de434bd0214cf020e3423a52624cd1d989f006"
+dependencies = [
+ "objc2 0.6.5",
+ "objc2-foundation 0.3.2",
+]
+
+[[package]]
 name = "objc2-core-location"
 version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4667,7 +4731,9 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0cde0dfb48d25d2b4862161a4d5fcc0e3c24367869ad306b0c9ec0073bfed92d"
 dependencies = [
  "bitflags 2.13.2",
+ "objc2 0.6.5",
  "objc2-core-foundation",
+ "objc2-core-graphics",
 ]
 
 [[package]]
@@ -4784,7 +4850,22 @@ version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "709fe137109bd1e8b5a99390f77a7d8b2961dafc1a1c5db8f2e60329ad6d895a"
 dependencies = [
+ "bitflags 2.13.2",
+ "objc2 0.6.5",
  "objc2-core-foundation",
+]
+
+[[package]]
+name = "objc2-service-management"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b213642d6959cc6023ceb1217aa595eaaf09b8094ce95127c103cab611fe65e8"
+dependencies = [
+ "block2 0.6.2",
+ "objc2 0.6.5",
+ "objc2-core-foundation",
+ "objc2-foundation 0.3.2",
+ "objc2-security",
 ]
 
 [[package]]
@@ -4796,9 +4877,16 @@ dependencies = [
  "bitflags 2.13.2",
  "block2 0.6.2",
  "objc2 0.6.5",
+ "objc2-cloud-kit",
+ "objc2-core-data 0.3.2",
  "objc2-core-foundation",
+ "objc2-core-graphics",
+ "objc2-core-image 0.3.2",
+ "objc2-core-location",
+ "objc2-core-text",
  "objc2-foundation 0.3.2",
  "objc2-quartz-core 0.3.2",
+ "objc2-user-notifications",
 ]
 
 [[package]]
@@ -4966,6 +5054,21 @@ checksum = "9aa2b01e1d916879f73a53d01d1d6cee68adbb31d6d9177a8cfce093cced1d50"
 dependencies = [
  "futures-core",
  "pin-project-lite",
+]
+
+[[package]]
+name = "os_info"
+version = "3.15.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9cf20a545b305cf1da722b236b5155c9bb35f1d5ceb28c048bd96ca842f41b5b"
+dependencies = [
+ "android_system_properties",
+ "log",
+ "nix",
+ "objc2 0.6.5",
+ "objc2-foundation 0.3.2",
+ "objc2-ui-kit",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -5903,7 +6006,7 @@ dependencies = [
 [[package]]
 name = "refineable"
 version = "0.1.0"
-source = "git+https://github.com/getpaseo/gpui-fast?rev=0a41a7a6957cd677cf19b3c62a3bce3b77dbdc1f#0a41a7a6957cd677cf19b3c62a3bce3b77dbdc1f"
+source = "git+https://github.com/getpaseo/gpui-fast?rev=923e5be1bb5d15d23c7e731697a3f5a68fa82005#923e5be1bb5d15d23c7e731697a3f5a68fa82005"
 dependencies = [
  "derive_refineable",
 ]
@@ -6034,6 +6137,7 @@ dependencies = [
  "rn-gpui-notifications",
  "rn-gpui-screens",
  "rn-gpui-svg",
+ "rn-gpui-system",
 ]
 
 [[package]]
@@ -6108,6 +6212,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "rn-gpui-output-mute"
+version = "0.1.0"
+dependencies = [
+ "windows 0.62.2",
+]
+
+[[package]]
 name = "rn-gpui-screens"
 version = "0.1.0"
 dependencies = [
@@ -6140,6 +6251,23 @@ dependencies = [
  "log",
  "rn-gpui-module",
  "serde_json",
+]
+
+[[package]]
+name = "rn-gpui-system"
+version = "0.1.0"
+dependencies = [
+ "auto-launch",
+ "block2 0.6.2",
+ "libc",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
+ "rn-gpui-module",
+ "rn-gpui-module-build",
+ "rn-gpui-output-mute",
+ "windows 0.62.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -6359,7 +6487,7 @@ dependencies = [
 [[package]]
 name = "scheduler"
 version = "0.1.0"
-source = "git+https://github.com/getpaseo/gpui-fast?rev=0a41a7a6957cd677cf19b3c62a3bce3b77dbdc1f#0a41a7a6957cd677cf19b3c62a3bce3b77dbdc1f"
+source = "git+https://github.com/getpaseo/gpui-fast?rev=923e5be1bb5d15d23c7e731697a3f5a68fa82005#923e5be1bb5d15d23c7e731697a3f5a68fa82005"
 dependencies = [
  "async-task",
  "backtrace",
@@ -6729,6 +6857,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d0d5d4b1981b8bbbb7aed204cae5726d683d5d6ac7e74ec54122ea28f315e7c8"
 
 [[package]]
+name = "smappservice-rs"
+version = "0.1.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "52703b97a53101cf5d4580e0737aaa634ce1fdcfc123c16b2a9658e358013488"
+dependencies = [
+ "objc2 0.6.5",
+ "objc2-foundation 0.3.2",
+ "objc2-service-management",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "smol"
 version = "2.0.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6850,7 +6990,7 @@ checksum = "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292"
 [[package]]
 name = "sum_tree"
 version = "0.1.0"
-source = "git+https://github.com/getpaseo/gpui-fast?rev=0a41a7a6957cd677cf19b3c62a3bce3b77dbdc1f#0a41a7a6957cd677cf19b3c62a3bce3b77dbdc1f"
+source = "git+https://github.com/getpaseo/gpui-fast?rev=923e5be1bb5d15d23c7e731697a3f5a68fa82005#923e5be1bb5d15d23c7e731697a3f5a68fa82005"
 dependencies = [
  "heapless",
  "rayon",
@@ -9130,7 +9270,7 @@ checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
 [[package]]
 name = "ztracing"
 version = "0.1.0"
-source = "git+https://github.com/getpaseo/gpui-fast?rev=0a41a7a6957cd677cf19b3c62a3bce3b77dbdc1f#0a41a7a6957cd677cf19b3c62a3bce3b77dbdc1f"
+source = "git+https://github.com/getpaseo/gpui-fast?rev=923e5be1bb5d15d23c7e731697a3f5a68fa82005#923e5be1bb5d15d23c7e731697a3f5a68fa82005"
 dependencies = [
  "tracing",
  "ztracing_macro",
@@ -9139,7 +9279,7 @@ dependencies = [
 [[package]]
 name = "ztracing_macro"
 version = "0.1.0"
-source = "git+https://github.com/getpaseo/gpui-fast?rev=0a41a7a6957cd677cf19b3c62a3bce3b77dbdc1f#0a41a7a6957cd677cf19b3c62a3bce3b77dbdc1f"
+source = "git+https://github.com/getpaseo/gpui-fast?rev=923e5be1bb5d15d23c7e731697a3f5a68fa82005#923e5be1bb5d15d23c7e731697a3f5a68fa82005"
 
 [[package]]
 name = "zune-core"

@@ -4,6 +4,7 @@ export {
   useSidebarEntriesMap,
   useSidebarListMeta,
   useSidebarModel,
+  useSidebarModelPortalBridge,
   type SidebarDisplayModel,
   type SidebarEntriesStore,
   type SidebarListMeta,

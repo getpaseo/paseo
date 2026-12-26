@@ -16,6 +16,7 @@ import {
   type EdgeInsets,
 } from "react-native-safe-area-context";
 import { isWeb } from "@/constants/platform";
+import { useIsTouchPrimaryPointer } from "@/hooks/pointer-capabilities";
 import {
   DEFAULT_SIDEBAR_WIDTH,
   usePanelStore,
@@ -206,15 +207,7 @@ function useMemoizedLeadingRegion(solved: LeadingRegionGeometry): LeadingRegionG
 }
 
 function useMemoizedCenterChrome(solved: CenterChromeGeometry): CenterChromeGeometry {
-  const {
-    width,
-    headerVariant,
-    headerHeight,
-    showsTabRail,
-    tabRailWidth,
-    floatingHeader,
-    actionsPlacement,
-  } = solved;
+  const { width, headerVariant, headerHeight, showsTabRail, tabRailWidth, floatingHeader } = solved;
   return useMemo<CenterChromeGeometry>(
     () => ({
       width,
@@ -223,17 +216,8 @@ function useMemoizedCenterChrome(solved: CenterChromeGeometry): CenterChromeGeom
       showsTabRail,
       tabRailWidth,
       floatingHeader,
-      actionsPlacement,
     }),
-    [
-      width,
-      headerVariant,
-      headerHeight,
-      showsTabRail,
-      tabRailWidth,
-      floatingHeader,
-      actionsPlacement,
-    ],
+    [width, headerVariant, headerHeight, showsTabRail, tabRailWidth, floatingHeader],
   );
 }
 
@@ -331,7 +315,15 @@ export function ShellLayoutProvider({
   reconcileOverlayStore = true,
 }: ShellLayoutProviderProps) {
   const viewport = useViewportSnapshot();
-  const solved = useMemo(() => solveShellLayout(viewport, intent), [viewport, intent]);
+  const touchPrimaryPointer = useIsTouchPrimaryPointer();
+  const resolvedIntent = useMemo(
+    () => (intent.touchPrimaryPointer !== undefined ? intent : { ...intent, touchPrimaryPointer }),
+    [intent, touchPrimaryPointer],
+  );
+  const solved = useMemo(
+    () => solveShellLayout(viewport, resolvedIntent),
+    [viewport, resolvedIntent],
+  );
 
   const contentArea = useMemoizedContentArea(solved.contentArea);
   const leading = useMemoizedLeadingRegion(solved.leading);

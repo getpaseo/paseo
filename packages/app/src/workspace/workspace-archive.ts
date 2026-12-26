@@ -1,5 +1,3 @@
-import { queryClient } from "@/data/query-client";
-import { agentHistoryQueryKey, allAgentHistoryQueryRootKey } from "@/hooks/agent-history-query-key";
 import { getHostRuntimeStore } from "@/runtime/host-runtime";
 import {
   getWorkspaceArchiveUndoArchivedAgentIds,
@@ -264,12 +262,6 @@ function restoreOptimisticallyHiddenWorkspace(input: {
   }
 }
 
-/** History fetched before the archive still lists the workspace's agents as active. */
-function invalidateAgentHistory(serverId: string): void {
-  void queryClient.invalidateQueries({ queryKey: agentHistoryQueryKey(serverId) });
-  void queryClient.invalidateQueries({ queryKey: allAgentHistoryQueryRootKey() });
-}
-
 async function archiveWorkspaceOrThrow(input: {
   client: WorkspaceArchiveClient;
   workspaceId: string;
@@ -312,8 +304,6 @@ export function beginOptimisticWorkspaceArchive(input: {
       });
       if (outcome.status === "canceled") {
         restoreOptimisticallyHiddenWorkspace({ serverId: input.workspace.serverId, snapshot });
-      } else {
-        invalidateAgentHistory(input.workspace.serverId);
       }
       return outcome;
     } catch (error) {

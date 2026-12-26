@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useSyncExternalStore } from "react";
+import { useCallback, useMemo } from "react";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { useWorkspaceSwitchDestination } from "@/mobile-panels/switch-cover";
 import { useWorkspacePullRequestDiscovery } from "@/panels/pull-request/discovery";
@@ -39,7 +39,7 @@ export type WorkspaceScreenState = ReturnType<typeof useWorkspaceScreenState>;
 export function useWorkspaceScreenState(isFocused: boolean) {
   const workspace = useWorkspaceRef();
   const { serverId, workspaceId, key: workspaceKey } = workspace;
-  const { commands, pendingCreations } = useWorkspaceScreenModel();
+  const { commands } = useWorkspaceScreenModel();
   const isCompact = useIsCompactFormFactor();
 
   const layoutTabs = useWorkspaceLayoutTabs(workspaceKey);
@@ -76,10 +76,6 @@ export function useWorkspaceScreenState(isFocused: boolean) {
     workspaceScripts: getWorkspaceScripts(descriptor),
     beforeRead: waitBeforeChatReads,
   });
-  const { hasActivePendingTerminalCreate } = useSyncExternalStore(
-    pendingCreations.subscribe,
-    pendingCreations.getSnapshot,
-  );
 
   const { checkoutQuery, isCheckoutStatusLoading } = useWorkspaceCheckoutStatus({
     client,
@@ -136,7 +132,6 @@ export function useWorkspaceScreenState(isFocused: boolean) {
     gate,
     switchDestination: useWorkspaceSwitchDestination(serverId, workspaceId, isFocused),
     terminals,
-    isTerminalCreateActive: hasActivePendingTerminalCreate,
     headerFields,
     hasPullRequest,
     showWorkspaceSetup,

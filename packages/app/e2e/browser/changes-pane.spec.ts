@@ -14,7 +14,11 @@ import {
 import { getServerId } from "../support/helpers/server-id";
 import { connectSeedClient } from "../support/helpers/seed-client";
 import { createTempGitRepo, resolveTempRoot } from "../support/helpers/workspace";
-import { openFileExplorer, openFileFromExplorer } from "../support/helpers/file-explorer";
+import {
+  dragWorkspaceFileToComposer,
+  openFileExplorer,
+  openFileFromExplorer,
+} from "../support/helpers/file-explorer";
 import {
   createAgentTabFromMenu,
   openChangesPanel,
@@ -22,7 +26,7 @@ import {
   scrollDiffToEnd,
   waitForWorkspaceTabsVisible,
 } from "../support/helpers/workspace-tabs";
-import { expectOneVisibleComposer, visibleComposerLocator } from "../support/helpers/composer";
+import { expectOneVisibleComposer } from "../support/helpers/composer";
 
 interface DirtyWorkspace {
   id: string;
@@ -912,10 +916,11 @@ test("changes folder actions and drag-to-chat resolve without doubling prefix in
   const fileDragSource = tree
     .getByTestId(/^diff-tree-file-\d+$/)
     .filter({ hasText: "use-mounted-tab-set.ts" })
-    .locator('[draggable="true"]')
+    .getByTestId(/^diff-tree-file-\d+-header-content$/)
     .first();
-  const composerDropTarget = visibleComposerLocator(page);
-  await fileDragSource.dragTo(composerDropTarget);
+  await dragWorkspaceFileToComposer(page, fileDragSource, {
+    expectedPreview: "use-mounted-tab-set.ts",
+  });
   const attachment = page.getByTestId("composer-workspace-file-attachment-pill");
   await expect(attachment).toContainText("use-mounted-tab-set.ts");
   await expect(attachment).not.toContainText("src/use-mounted-tab-set.ts");

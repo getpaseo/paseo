@@ -144,11 +144,19 @@ export const SpeechTtsConfigSchema = z.discriminatedUnion("provider", [
   z
     .object({
       provider: z.literal("openai"),
-      ...OpenAiConnectionFields,
+      apiKey: OpenAiConnectionFields.apiKey.describe(
+        "Optional API key for custom OpenAI-compatible servers.",
+      ),
+      baseUrl: OpenAiConnectionFields.baseUrl.describe(
+        "Base URL of your OpenAI-compatible text-to-speech server (for example, https://your-server/v1). Must not be api.openai.com.",
+      ),
       model: SpeechModelSchema,
       voice: z.string().trim().min(1).optional(),
     })
-    .strict(),
+    .strict()
+    .describe(
+      "OpenAI-compatible text-to-speech server. OpenAI discontinued hosted /v1/audio/speech on api.openai.com (Jan 6, 2027), so a custom non-OpenAI baseUrl is required here or via OPENAI_TTS_BASE_URL / OPENAI_BASE_URL. Existing configs without baseUrl remain readable but TTS is marked unavailable until updated.",
+    ),
 ]);
 
 const FeatureDictationSchema = z

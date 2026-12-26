@@ -557,7 +557,6 @@ describe("useWorkspaceArchive running-agent confirmations", () => {
                 workspace={TARGET_WORKSPACE_REF}
                 scripts={NOOP_SCRIPTS}
                 showCreateBrowserTab={false}
-                createTerminalDisabled={false}
                 canReopenClosedTab={false}
                 onReopenClosedTab={NOOP}
                 onCreateTerminal={NOOP}

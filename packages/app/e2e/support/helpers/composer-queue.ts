@@ -82,6 +82,14 @@ export async function queueThroughHost(agent: AgentWithOpenTurn, texts: string[]
   }
 }
 
+/** Withdraws every currently queued message directly through the host. */
+export async function withdrawQueuedMessagesOnHost(agent: AgentWithOpenTurn): Promise<void> {
+  const { items } = await agent.client.listAgentQueue(agent.agentId);
+  for (const item of items) {
+    await agent.client.withdrawAgentQueueItem(agent.agentId, item.id);
+  }
+}
+
 /** The composer input and Stop are both fully on screen. */
 export async function expectComposerOnScreen(page: Page): Promise<void> {
   await expect(composerLocator(page)).toBeInViewport({ ratio: 1 });

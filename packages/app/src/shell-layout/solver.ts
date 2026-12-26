@@ -10,6 +10,10 @@ import {
   TOOLBAR_CONTROL_SIZES,
 } from "@/components/ui/control-geometry";
 import {
+  resolveToolbarStyle,
+  resolveWideTopRowClearance,
+} from "@/components/ui/toolbar-chrome-model";
+import {
   BAR_HEIGHT,
   COMPACT_CONTENT_WIDTH,
   compactHeaderInnerHeight,
@@ -18,15 +22,14 @@ import {
 import { MAX_SIDEBAR_WIDTH, MIN_SIDEBAR_WIDTH } from "@/stores/panel-store/state";
 import {
   resolveDesktopDivisionLayout,
-  resolveWorkspaceActionPlacement,
   type DesktopDivisionLayout,
   type WindowLayout,
 } from "@/window-layout/model";
+import { resolveBarUse, type VerticalBarUse } from "@/window-layout/vertical-bar-model";
 import type {
   ActiveShellOverlay,
   CenterChromeGeometry,
   RegionPlacement,
-  ShellActionsPlacement,
   ShellChromeCorners,
   ShellChromeCornersLayout,
   ShellIntent,
@@ -247,13 +250,24 @@ function resolveChromeCorners(input: {
   return { leading, center, trailing, sidebarToggleOwner };
 }
 
+/**
+ * Shared titlebar-height rule used by both `solveShellLayout` and `CompactHeader` so reserved
+ * header height and rendered header height never diverge across bar poses.
+ */
+export function usesCompactHeaderTitlebarHeight(input: {
+  inTopBand: boolean;
+  inDesktopTitlebar: boolean;
+  barUse: VerticalBarUse;
+}): boolean {
+  return input.inTopBand || input.inDesktopTitlebar || input.barUse !== "nothing";
+}
+
 function resolveCenterChrome(input: {
   viewport: ViewportSnapshot;
   intent: ShellIntent;
   canDockSidebars: boolean;
   centerWidth: number;
   centerTopInset: number;
-  actionsPlacement: ShellActionsPlacement;
   obstructions: { topLeft: number; topRight: number };
 }): CenterChromeGeometry {
   const headerVariant =
@@ -265,12 +279,21 @@ function resolveCenterChrome(input: {
     compact: false,
     touchPrimaryPointer: input.intent.touchPrimaryPointer,
   });
-  const wideHeaderInnerHeight = BAR_HEIGHT[wideSizing];
-  const usesCompactTitlebarHeight =
-    input.viewport.topBand !== null ||
-    (input.canDockSidebars && input.intent.hasTopLeftWindowControls && !input.intent.focusMode);
+  const wideToolbarStyle = resolveToolbarStyle(wideSizing === "touch");
+  const barUse = resolveBarUse(
+    { viewport: input.viewport, canDockSidebars: input.canDockSidebars },
+    "center",
+  );
+  const usesCompactTitlebarHeight = usesCompactHeaderTitlebarHeight({
+    inTopBand: input.viewport.topBand !== null,
+    inDesktopTitlebar:
+      input.canDockSidebars && input.intent.hasTopLeftWindowControls && !input.intent.focusMode,
+    barUse,
+  });
 
-  let headerHeight = input.centerTopInset + wideHeaderInnerHeight;
+  let headerHeight = input.canDockSidebars
+    ? resolveWideTopRowClearance(input.centerTopInset, wideToolbarStyle)
+    : input.centerTopInset + BAR_HEIGHT[wideSizing];
   if (headerVariant === "compact" && !usesCompactTitlebarHeight) {
     headerHeight =
       input.centerTopInset +
@@ -290,7 +313,6 @@ function resolveCenterChrome(input: {
     showsTabRail,
     tabRailWidth: Math.max(0, input.centerWidth - centerTabRailObstruction),
     floatingHeader,
-    actionsPlacement: input.actionsPlacement,
   };
 }
 
@@ -402,7 +424,6 @@ export function solveShellLayout(viewport: ViewportSnapshot, intent: ShellIntent
   const contentArea = resolveContentArea(viewport);
   const canDockSidebars = !isPhoneShell(viewport);
   const windowLayout = toWindowLayout(viewport);
-  const actionsPlacement = resolveWorkspaceActionPlacement(windowLayout);
   const { usableWidth, surfaceTopInset, regionHeight } = resolveSurfaceGeometry({
     viewport,
     contentAreaWidth: contentArea.width,
@@ -506,7 +527,6 @@ export function solveShellLayout(viewport: ViewportSnapshot, intent: ShellIntent
     canDockSidebars,
     centerWidth,
     centerTopInset: centerInsets.top,
-    actionsPlacement,
     obstructions,
   });
   const trailingTabRailObstruction = includesCorner(chromeCorners.trailing, "top-right")

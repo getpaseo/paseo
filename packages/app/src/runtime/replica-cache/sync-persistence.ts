@@ -186,7 +186,8 @@ function isCollectionSnapshot(value: unknown): value is SyncCollectionSnapshot<u
   );
 }
 
-function toPersistedSyncState(entry: CachedSyncEntry): PersistedSyncState<unknown> {
+/** Projects a cached `"sync"` entry into `@getpaseo/client`'s persisted hydration envelope. */
+export function toPersistedSyncState(entry: CachedSyncEntry): PersistedSyncState<unknown> {
   return {
     cursor: entry.cursor,
     state: entry.state,

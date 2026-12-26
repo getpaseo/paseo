@@ -2,11 +2,13 @@ import type { ReactNode } from "react";
 import { ViewportProvider } from "@/shell-layout/viewport-provider";
 
 export { useWindowLayout } from "./context";
-export { WindowLayoutActions, WindowLayoutActionsHost } from "./actions";
 export {
+  filterPresentVerticalBarGroups,
   VerticalBarSlot,
   VerticalBarSlotHost,
+  useVerticalBarInwardDirection,
   useVerticalBarOverflow,
+  useVerticalBarUse,
   type VerticalBarSlotProps,
 } from "./vertical-bar-slot";
 export {
@@ -31,11 +33,7 @@ export {
 export { WindowLayoutSurface, WindowLayoutDivisionGap } from "./surface";
 export { useTopBand } from "./context";
 export { WindowSafeArea, useWindowSafeAreaInsets } from "./window-safe-area";
-export {
-  resolveDesktopDivisionLayout,
-  resolveWorkspaceActionPlacement,
-  resolveWorkspaceBarActions,
-} from "./model";
+export { resolveDesktopDivisionLayout } from "./model";
 export type { DesktopDivisionLayout, TopBand, WindowLayout, WindowLayoutRect } from "./model";
 
 export function WindowLayoutProvider({ children }: { children: ReactNode }) {

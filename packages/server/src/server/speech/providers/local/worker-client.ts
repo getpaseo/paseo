@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import type pino from "pino";
 
 import { decodePcm16AudioInput } from "../../audio.js";
+import { LOCAL_STT_AUTO_COMMIT_SECONDS } from "./config.js";
 import type {
   SpeechStreamResult,
   SpeechToTextProvider,
@@ -979,6 +980,8 @@ export class LocalSpeechWorkerClient {
 }
 
 export class WorkerBackedTextToSpeechProvider implements TextToSpeechProvider {
+  public readonly id = "local" as const;
+
   constructor(private readonly client: LocalSpeechWorkerClient) {}
 
   synthesizeSpeech(text: string): Promise<SpeechStreamResult> {
@@ -1018,6 +1021,7 @@ class WorkerBackedTranscriptionSession
   implements StreamingTranscriptionSession
 {
   public requiredSampleRate = DEFAULT_LOCAL_SAMPLE_RATE;
+  public readonly preferredAutoCommitSeconds = LOCAL_STT_AUTO_COMMIT_SECONDS;
   private connectedSessionId: string | null = null;
   private connecting: Promise<void> | null = null;
   private closed = false;

@@ -179,8 +179,11 @@ export function createProviderSettingsWriter({
     await replaceProvidersSnapshotFetch({ client, queryClient, serverId, cwd: null }).catch(
       () => {},
     );
-    // A replaced secret publishes the same settings as before, so nothing else would ask again.
-    if (replaced) askProviderInstallationAgain(queryClient, serverId, providerId);
+    // A replaced or cleared secret leaves the next saved key matching the previous query key,
+    // which holds no secret value. Invalidate before resolving so the next save cannot reuse it.
+    if (replaced || value === null) {
+      await askProviderInstallationAgain(queryClient, serverId, providerId);
+    }
   };
   return {
     saveValue: (key, value) => writeValue({ key, value }),

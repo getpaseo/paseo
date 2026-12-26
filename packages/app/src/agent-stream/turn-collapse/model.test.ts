@@ -54,7 +54,7 @@ function collapse(tail: StreamItem[], options: Partial<CollapseTurnsInput> = {})
     tail,
     isLatestTurnOpen: false,
     expandedHostIds: new Set(),
-    unfoldedHostIds: new Set(),
+    unfoldedCallIds: new Set(),
     getGroupedCalls: () => undefined,
     previousSummaryRowsByHostId: new Map(),
     ...options,
@@ -75,16 +75,16 @@ describe("collapseTurns", () => {
     const result = collapse(items);
     expect(ids(result.tail)).toEqual([
       "prompt",
-      "turn-summary:prompt",
+      "turn-summary:final",
       "math/final/left",
       "math/final/right",
     ]);
-    expect(result.hostIdByFoldedMessageId.get("acknowledgment")).toBe("prompt");
-    expect(result.hostIdByFoldedMessageId.has("final")).toBe(false);
-    const expanded = collapse(items, { expandedHostIds: new Set(["prompt"]) });
+    expect(result.disclosureKeyByFoldedMessageId.get("acknowledgment")).toBe("final");
+    expect(result.disclosureKeyByFoldedMessageId.has("final")).toBe(false);
+    const expanded = collapse(items, { expandedHostIds: new Set(["final"]) });
     expect(ids(expanded.tail)).toEqual([
       "prompt",
-      "turn-summary:prompt",
+      "turn-summary:final",
       "acknowledgment",
       "call",
       "math/final/left",
@@ -95,8 +95,8 @@ describe("collapseTurns", () => {
 
   it("folds intermediate plugin replies even without tool calls", () => {
     const result = collapse([user("prompt"), pluginReply("intermediate"), pluginReply("final")]);
-    expect(ids(result.tail)).toEqual(["prompt", "turn-summary:prompt", "math/final/0"]);
-    expect(result.hostIdByFoldedMessageId.get("intermediate")).toBe("prompt");
+    expect(ids(result.tail)).toEqual(["prompt", "turn-summary:final", "math/final/0"]);
+    expect(result.disclosureKeyByFoldedMessageId.get("intermediate")).toBe("final");
   });
 
   it.each([undefined, thought("card"), shell("card")])(
@@ -124,37 +124,37 @@ describe("collapseTurns", () => {
       [user("u1"), shell("c1"), reply("r1"), user("u2"), shell("c2"), reply("r2")],
       { previousSummaryRowsByHostId: first.summaryRowsByHostId },
     );
-    expect(closed.summaryRowsByHostId.get("u1")).toBe(first.summaryRowsByHostId.get("u1"));
+    expect(closed.summaryRowsByHostId.get("r1")).toBe(first.summaryRowsByHostId.get("r1"));
     const moreWork = collapse(
       [user("u1"), shell("c1"), reply("r1"), user("u2"), shell("c2"), shell("c3"), reply("r2")],
       { previousSummaryRowsByHostId: closed.summaryRowsByHostId },
     );
-    expect(moreWork.summaryRowsByHostId.get("u1")).toBe(closed.summaryRowsByHostId.get("u1"));
-    expect(moreWork.summaryRowsByHostId.get("u2")).not.toBe(closed.summaryRowsByHostId.get("u2"));
+    expect(moreWork.summaryRowsByHostId.get("r1")).toBe(closed.summaryRowsByHostId.get("r1"));
+    expect(moreWork.summaryRowsByHostId.get("r2")).not.toBe(closed.summaryRowsByHostId.get("r2"));
     const opened = collapse(moreWork.tail, {
       previousSummaryRowsByHostId: moreWork.summaryRowsByHostId,
-      expandedHostIds: new Set(["u1"]),
+      expandedHostIds: new Set(["r1"]),
     });
-    expect(opened.summaryRowsByHostId.get("u1")).not.toBe(moreWork.summaryRowsByHostId.get("u1"));
+    expect(opened.summaryRowsByHostId.get("r1")).not.toBe(moreWork.summaryRowsByHostId.get("r1"));
   });
   it("stands at its host's timeline position, taking a new row when that position lands", () => {
     const live = collapse([user("u1"), shell("c1"), reply("r1")]);
-    expect(live.summaryRowsByHostId.get("u1")).not.toHaveProperty("timelineCursor");
+    expect(live.summaryRowsByHostId.get("r1")).not.toHaveProperty("timelineCursor");
     const cursor = { epoch: "epoch-1", seq: 7, anchorSeq: 7 };
     const placed = [{ ...user("u1"), timelineCursor: cursor }, shell("c1"), reply("r1")];
     const canonical = collapse(placed, { previousSummaryRowsByHostId: live.summaryRowsByHostId });
-    expect(canonical.summaryRowsByHostId.get("u1")).not.toBe(live.summaryRowsByHostId.get("u1"));
-    expect(canonical.summaryRowsByHostId.get("u1")?.timelineCursor).toEqual(cursor);
+    expect(canonical.summaryRowsByHostId.get("r1")).not.toBe(live.summaryRowsByHostId.get("r1"));
+    expect(canonical.summaryRowsByHostId.get("r1")?.timelineCursor).toEqual(cursor);
     const again = collapse(placed, { previousSummaryRowsByHostId: canonical.summaryRowsByHostId });
-    expect(again.summaryRowsByHostId.get("u1")).toBe(canonical.summaryRowsByHostId.get("u1"));
+    expect(again.summaryRowsByHostId.get("r1")).toBe(canonical.summaryRowsByHostId.get("r1"));
   });
   it("maps hidden rows to their turn's host only while the turn is closed", () => {
     const result = collapse([user("u1"), shell("c1"), reply("final")]);
-    expect(result.hostIdByHiddenRowId.get("c1")).toBe("u1");
+    expect(result.replacementRowIdByHiddenRowId.get("c1")).toBe("u1");
     const expanded = collapse([user("u1"), shell("c1"), reply("final")], {
-      expandedHostIds: new Set(["u1"]),
+      expandedHostIds: new Set(["final"]),
     });
-    expect(expanded.hostIdByHiddenRowId.size).toBe(0);
+    expect(expanded.replacementRowIdByHiddenRowId.size).toBe(0);
   });
   it("keeps lifecycle events and compaction recognizable beside a semantic action summary", () => {
     const create = shell("create");
@@ -184,8 +184,14 @@ describe("collapseTurns", () => {
       reply("done"),
     ].map((item) => Object.assign(item, { turnId: "same-run" }));
     const result = collapse(items);
-    expect(ids(result.tail)).toEqual(["u1", "turn-summary:u1", "finished", "compaction", "done"]);
-    expect(result.summaryRowsByHostId.get("u1")?.tools).toMatchObject({
+    expect(ids(result.tail)).toEqual([
+      "u1",
+      "turn-summary:turn:same-run",
+      "finished",
+      "compaction",
+      "done",
+    ]);
+    expect(result.summaryRowsByHostId.get("turn:same-run")?.tools).toMatchObject({
       commandCount: 1,
       otherToolCount: 0,
       paseoActions: { "Created agent": 1 },
@@ -218,14 +224,14 @@ describe("collapseTurns", () => {
     ]);
     expect(ids(result.tail)).toEqual([
       "u1",
-      "turn-summary:u1",
+      "turn-summary:done",
       compaction.id,
       "done",
       providerSwitch.id,
       "u2",
       "next",
     ]);
-    expect(result.hostIdByHiddenRowId.has(compaction.id)).toBe(false);
+    expect(result.replacementRowIdByHiddenRowId.has(compaction.id)).toBe(false);
   });
 
   it("folds a finished turn's work into a summary row under its user message and keeps the reply", () => {
@@ -238,27 +244,27 @@ describe("collapseTurns", () => {
       reply("final"),
     ]);
 
-    expect(ids(result.tail)).toEqual(["u1", "turn-summary:u1", "final"]);
+    expect(ids(result.tail)).toEqual(["u1", "turn-summary:final", "final"]);
     expect(result.tail[1]).toEqual({
       kind: "turn_summary",
-      id: "turn-summary:u1",
-      hostId: "u1",
+      id: "turn-summary:final",
+      hostId: "final",
       timestamp: at,
       expanded: false,
       tools: expect.objectContaining({ commandCount: 2 }),
     });
-    expect(result.summaryRowsByHostId.get("u1")).toBe(result.tail[1]);
-    expect(result.hostIdByFoldedMessageId.get("early")).toBe("u1");
+    expect(result.summaryRowsByHostId.get("final")).toBe(result.tail[1]);
+    expect(result.disclosureKeyByFoldedMessageId.get("early")).toBe("final");
   });
 
   it("shows an expanded turn's work as nested rows between the prompt and the reply", () => {
     const result = collapse([user("u1"), thought("t1"), shell("c1"), reply("final")], {
-      expandedHostIds: new Set(["u1"]),
+      expandedHostIds: new Set(["final"]),
     });
 
-    expect(ids(result.tail)).toEqual(["u1", "turn-summary:u1", "t1", "c1", "final"]);
+    expect(ids(result.tail)).toEqual(["u1", "turn-summary:final", "t1", "c1", "final"]);
     expect([...result.nestedItemIds]).toEqual(["t1", "c1"]);
-    expect(result.summaryRowsByHostId.get("u1")?.expanded).toBe(true);
+    expect(result.summaryRowsByHostId.get("final")?.expanded).toBe(true);
   });
 
   it("leaves the latest turn alone while it is still producing output", () => {
@@ -266,8 +272,8 @@ describe("collapseTurns", () => {
 
     const result = collapse(tail, { isLatestTurnOpen: true });
 
-    expect(ids(result.tail)).toEqual(["u1", "turn-summary:u1", "r1", "u2", "c2", "r2"]);
-    expect([...result.summaryRowsByHostId.keys()]).toEqual(["u1"]);
+    expect(ids(result.tail)).toEqual(["u1", "turn-summary:r1", "r1", "u2", "c2", "r2"]);
+    expect([...result.summaryRowsByHostId.keys()]).toEqual(["r1"]);
   });
 
   it("keeps rows after the reply, and turns with no work before the reply, as they are", () => {
@@ -280,8 +286,8 @@ describe("collapseTurns", () => {
       reply("r2"),
     ]);
 
-    expect(ids(result.tail)).toEqual(["u1", "turn-summary:u1", "r1", "after", "u2", "r2"]);
-    expect([...result.summaryRowsByHostId.keys()]).toEqual(["u1"]);
+    expect(ids(result.tail)).toEqual(["u1", "turn-summary:r1", "r1", "after", "u2", "r2"]);
+    expect([...result.summaryRowsByHostId.keys()]).toEqual(["r1"]);
   });
 
   it("does not fold a turn that only thought before its reply", () => {
@@ -293,13 +299,13 @@ describe("collapseTurns", () => {
     expect(result.summaryRowsByHostId.size).toBe(0);
   });
 
-  it("does not fold a turn without a reply or whose prompt is above the loaded history", () => {
+  it("folds a promptless finished turn with work and leaves a turn without a reply unfolded", () => {
     const tail = [shell("c0"), reply("r0"), user("u1"), shell("c1")];
 
     const result = collapse(tail);
 
-    expect(result.tail).toBe(tail);
-    expect(result.summaryRowsByHostId.size).toBe(0);
+    expect(ids(result.tail)).toEqual(["turn-summary:r0", "r0", "u1", "c1"]);
+    expect([...result.summaryRowsByHostId.keys()]).toEqual(["r0"]);
   });
 
   it("keeps a completed response folded when a promptless canonical turn starts", () => {
@@ -308,7 +314,7 @@ describe("collapseTurns", () => {
     );
     const next = { ...shell("heartbeat"), turnId: "second" };
     const result = collapse([...first, next], { isLatestTurnOpen: true });
-    expect(ids(result.tail)).toEqual(["u1", "turn-summary:u1", "r1", "heartbeat"]);
+    expect(ids(result.tail)).toEqual(["u1", "turn-summary:turn:first", "r1", "heartbeat"]);
     expect(result.tail[1]).toMatchObject({ kind: "turn_summary", turnId: "first" });
   });
 
@@ -316,17 +322,23 @@ describe("collapseTurns", () => {
     const tail = [user("prompt"), shell("work"), user("steer"), shell("more"), reply("done")];
     for (const item of tail) item.turnId = "same-turn";
     const result = collapse(tail);
-    expect(ids(result.tail)).toEqual(["prompt", "work", "steer", "turn-summary:steer", "done"]);
-    expect(result.hostIdByFoldedMessageId.has("steer")).toBe(false);
+    expect(ids(result.tail)).toEqual([
+      "prompt",
+      "work",
+      "steer",
+      "turn-summary:turn:same-turn",
+      "done",
+    ]);
+    expect(result.disclosureKeyByFoldedMessageId.has("steer")).toBe(false);
   });
 
   it("reveals every raw call inside an expanded turn", () => {
     const calls = [shell("one"), shell("two")];
     const result = collapse([user("prompt"), calls[0]!, reply("done")], {
-      expandedHostIds: new Set(["prompt"]),
+      expandedHostIds: new Set(["done"]),
       getGroupedCalls: (id) => (id === "one" ? calls : undefined),
     });
-    expect(ids(result.tail)).toEqual(["prompt", "turn-summary:prompt", "one", "two", "done"]);
+    expect(ids(result.tail)).toEqual(["prompt", "turn-summary:done", "one", "two", "done"]);
     expect([...result.nestedItemIds]).toEqual(["one", "two"]);
   });
 
@@ -336,7 +348,7 @@ describe("collapseTurns", () => {
       getGroupedCalls: (itemId) => (itemId === "c1" ? group : undefined),
     });
 
-    expect(result.summaryRowsByHostId.get("u1")?.tools).toMatchObject({ commandCount: 3 });
+    expect(result.summaryRowsByHostId.get("final")?.tools).toMatchObject({ commandCount: 3 });
   });
 
   it("reports the running turn and the calls inside it, and does not fold it", () => {
@@ -349,28 +361,219 @@ describe("collapseTurns", () => {
       },
     );
 
-    expect(result.liveTurn).toEqual({ hostId: "u2", callIds: ["g1", "g2"] });
-    expect(ids(result.tail)).toEqual(["u1", "turn-summary:u1", "r1", "u2", "g1", "g2"]);
+    expect(result.liveTurn).toEqual({ segmentKey: "u2", callIds: ["g1", "g2"] });
+    expect(ids(result.tail)).toEqual(["u1", "turn-summary:r1", "r1", "u2", "g1", "g2"]);
     expect(collapse([user("u1"), shell("c1"), reply("r1")]).liveTurn).toBeNull();
   });
 
-  it("folds the prior visual turn and tracks the steered prompt as the live turn", () => {
-    const tail = [user("u1"), shell("c1"), reply("a1"), user("u2"), shell("c2")];
-    for (const item of tail) item.turnId = "turn-1";
+  it("folds the prior visual turn and tracks the steered prompt as a distinct live segment", () => {
+    const beforeSteer = [user("u1"), shell("c1"), reply("a1")];
+    for (const item of beforeSteer) item.turnId = "turn-1";
+    expect(collapse(beforeSteer, { isLatestTurnOpen: true }).liveTurn).toEqual({
+      segmentKey: "u1",
+      callIds: ["c1"],
+    });
 
-    const result = collapse(tail, { isLatestTurnOpen: true });
+    const afterSteer = [...beforeSteer, user("u2"), shell("c2")];
+    for (const item of afterSteer) item.turnId = "turn-1";
 
-    expect(ids(result.tail)).toEqual(["u1", "turn-summary:u1", "a1", "u2", "c2"]);
-    expect(result.liveTurn).toEqual({ hostId: "u2", callIds: ["c2"] });
+    const result = collapse(afterSteer, { isLatestTurnOpen: true });
+
+    expect(ids(result.tail)).toEqual(["u1", "turn-summary:turn:turn-1:a1", "a1", "u2", "c2"]);
+    expect(result.liveTurn).toEqual({ segmentKey: "u2", callIds: ["c2"] });
     expect(result.nestedItemIds.size).toBe(0);
+
+    // Preserving the earlier visual segment's open call ID keeps segment 1 unfolded across
+    // steering and later prompt arrival, without preventing segment 2 from folding on finish.
+    const keptOpen = collapse(afterSteer, {
+      isLatestTurnOpen: true,
+      unfoldedCallIds: new Set(["c1"]),
+    });
+    expect(ids(keptOpen.tail)).toEqual(["u1", "c1", "a1", "u2", "c2"]);
+    expect(keptOpen.summaryRowsByHostId.size).toBe(0);
+    expect(keptOpen.liveTurn).toEqual({ segmentKey: "u2", callIds: ["c2"] });
+
+    // Starting promptless, steering, then prepending the original prompt keeps segment 1 unfolded
+    // while segment 2 folds normally once the runtime turn finishes.
+    const promptlessSteered = [
+      { ...shell("c1"), turnId: "turn-1" },
+      { ...reply("a1"), turnId: "turn-1" },
+      { ...user("u2"), turnId: "turn-1" },
+      { ...shell("c2"), turnId: "turn-1" },
+      { ...reply("a2"), turnId: "turn-1" },
+    ];
+    const unfoldedByCallId = new Set(["c1"]);
+    const beforePromptLoad = collapse(promptlessSteered, {
+      hasOlderHistory: true,
+      unfoldedCallIds: unfoldedByCallId,
+    });
+    expect(ids(beforePromptLoad.tail)).toEqual([
+      "c1",
+      "a1",
+      "u2",
+      "turn-summary:turn:turn-1",
+      "a2",
+    ]);
+
+    const afterPromptLoad = collapse(
+      [
+        { ...user("u1"), turnId: "turn-1" },
+        { ...shell("c0"), turnId: "turn-1" },
+        ...promptlessSteered,
+      ],
+      { hasOlderHistory: false, unfoldedCallIds: unfoldedByCallId },
+    );
+    expect(ids(afterPromptLoad.tail)).toEqual([
+      "u1",
+      "c0",
+      "c1",
+      "a1",
+      "u2",
+      "turn-summary:turn:turn-1",
+      "a2",
+    ]);
   });
 
-  it("leaves a finished turn as it ran when it is listed as unfolded", () => {
+  it("leaves a finished turn as it ran when one of its calls is listed in unfoldedCallIds", () => {
     const tail = [user("u1"), shell("c1"), reply("r1"), user("u2"), shell("c2"), reply("r2")];
 
-    const result = collapse(tail, { unfoldedHostIds: new Set(["u2"]) });
+    const result = collapse(tail, { unfoldedCallIds: new Set(["c2"]) });
 
-    expect(ids(result.tail)).toEqual(["u1", "turn-summary:u1", "r1", "u2", "c2", "r2"]);
-    expect([...result.summaryRowsByHostId.keys()]).toEqual(["u1"]);
+    expect(ids(result.tail)).toEqual(["u1", "turn-summary:r1", "r1", "u2", "c2", "r2"]);
+    expect([...result.summaryRowsByHostId.keys()]).toEqual(["r1"]);
+  });
+
+  it("folds a finished promptless split turn with a stable ID and marks it partial only when hasOlderHistory is true", () => {
+    const splitTail = [
+      { ...shell("c1"), turnId: "t1" },
+      { ...shell("c2"), turnId: "t1" },
+      { ...reply("r1"), turnId: "t1" },
+    ];
+
+    const partial = collapse(splitTail, { hasOlderHistory: true });
+    expect(ids(partial.tail)).toEqual(["turn-summary:turn:t1", "r1"]);
+    expect(partial.tail[0]).toMatchObject({
+      kind: "turn_summary",
+      id: "turn-summary:turn:t1",
+      hostId: "turn:t1",
+      isPartial: true,
+      expanded: false,
+      tools: expect.objectContaining({ commandCount: 2 }),
+    });
+
+    // Opening the split turn stays open when older rows and the prompt arrive.
+    const expandedSplit = collapse(splitTail, {
+      hasOlderHistory: true,
+      expandedHostIds: new Set(["turn:t1"]),
+    });
+    expect(expandedSplit.tail[0]).toMatchObject({
+      id: "turn-summary:turn:t1",
+      hostId: "turn:t1",
+      expanded: true,
+      isPartial: true,
+    });
+
+    const fullTail = [
+      { ...user("u1"), turnId: "t1" },
+      { ...shell("c0"), turnId: "t1" },
+      ...splitTail,
+    ];
+    const expandedAfterLoad = collapse(fullTail, {
+      hasOlderHistory: true,
+      expandedHostIds: new Set(["turn:t1"]),
+    });
+    expect(ids(expandedAfterLoad.tail)).toEqual([
+      "u1",
+      "turn-summary:turn:t1",
+      "c0",
+      "c1",
+      "c2",
+      "r1",
+    ]);
+    expect(expandedAfterLoad.tail[1]).toMatchObject({
+      id: "turn-summary:turn:t1",
+      hostId: "turn:t1",
+      expanded: true,
+      tools: expect.objectContaining({ commandCount: 3 }),
+    });
+    expect(expandedAfterLoad.tail[1]).not.toHaveProperty("isPartial");
+
+    // Without older history, a promptless turn is not marked partial.
+    const noOlder = collapse(splitTail, { hasOlderHistory: false });
+    expect(noOlder.tail[0]).toMatchObject({ id: "turn-summary:turn:t1" });
+    expect(noOlder.tail[0]).not.toHaveProperty("isPartial");
+  });
+
+  it("keeps disclosure identity stable across older page loads when turnId is absent", () => {
+    const splitTail = [shell("c1"), reply("r1")];
+    const before = collapse(splitTail, {
+      hasOlderHistory: true,
+      expandedHostIds: new Set(["r1"]),
+    });
+    expect(before.tail[0]).toMatchObject({
+      kind: "turn_summary",
+      id: "turn-summary:r1",
+      hostId: "r1",
+      expanded: true,
+      isPartial: true,
+    });
+
+    const after = collapse([user("u1"), shell("c0"), ...splitTail], {
+      hasOlderHistory: false,
+      expandedHostIds: new Set(["r1"]),
+    });
+    expect(ids(after.tail)).toEqual(["u1", "turn-summary:r1", "c0", "c1", "r1"]);
+    expect(after.tail[1]).toMatchObject({
+      kind: "turn_summary",
+      id: "turn-summary:r1",
+      hostId: "r1",
+      expanded: true,
+    });
+    expect(after.tail[1]).not.toHaveProperty("isPartial");
+  });
+
+  it("keeps a promptless turn's first work row inside its summary when an earlier turn prepends", () => {
+    const singleCallBefore = [
+      { ...shell("b1"), turnId: "turn-b" },
+      { ...reply("rb"), turnId: "turn-b" },
+    ];
+    const expandedBefore = collapse(singleCallBefore, {
+      hasOlderHistory: true,
+      expandedHostIds: new Set(["turn:turn-b"]),
+    });
+    expect(ids(expandedBefore.tail)).toEqual(["turn-summary:turn:turn-b", "b1", "rb"]);
+
+    // Prepending an earlier turn's reply changes turnId without a prompt row for turn-b.
+    const singleCallAfter = [{ ...reply("ra"), turnId: "turn-a" }, ...singleCallBefore];
+    const expandedAfter = collapse(singleCallAfter, {
+      hasOlderHistory: true,
+      expandedHostIds: new Set(["turn:turn-b"]),
+    });
+    expect(ids(expandedAfter.tail)).toEqual(["ra", "turn-summary:turn:turn-b", "b1", "rb"]);
+    expect(expandedAfter.tail[1]).toMatchObject({
+      kind: "turn_summary",
+      id: "turn-summary:turn:turn-b",
+      hostId: "turn:turn-b",
+      expanded: true,
+      tools: expect.objectContaining({ commandCount: 1 }),
+    });
+    expect(expandedAfter.tail[1]).not.toHaveProperty("isPartial");
+
+    // Multiple calls after the boundary are all included in the summary count and stay folded.
+    const multiCallAfter = [
+      { ...reply("ra"), turnId: "turn-a" },
+      { ...shell("b1"), turnId: "turn-b" },
+      { ...shell("b2"), turnId: "turn-b" },
+      { ...reply("rb"), turnId: "turn-b" },
+    ];
+    const foldedMulti = collapse(multiCallAfter, { hasOlderHistory: true });
+    expect(ids(foldedMulti.tail)).toEqual(["ra", "turn-summary:turn:turn-b", "rb"]);
+    expect(foldedMulti.tail[1]).toMatchObject({
+      kind: "turn_summary",
+      id: "turn-summary:turn:turn-b",
+      tools: expect.objectContaining({ commandCount: 2 }),
+    });
+    expect(foldedMulti.replacementRowIdByHiddenRowId.get("b1")).toBe("turn-summary:turn:turn-b");
+    expect(foldedMulti.disclosureKeyByFoldedMessageId.get("b1")).toBe("turn:turn-b");
   });
 });

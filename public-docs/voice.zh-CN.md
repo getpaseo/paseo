@@ -97,7 +97,7 @@ Paseo 内置语音支持，既可以在 Composer 中口述输入提示词，也�
       },
       "tts": {
         "provider": "openai",
-        "apiKey": "sk-...",
+        "baseUrl": "https://your-server/v1",
         "model": "tts-1",
         "voice": "alloy"
       }
@@ -113,7 +113,9 @@ Paseo 内置语音支持，既可以在 Composer 中口述输入提示词，也�
 
 除 `provider` 外的字段均可选；省略 `model` 时使用 Provider 的默认模型。OpenAI 的 `model` 和 `voice` 字段接受 OpenAI 兼容服务器的自定义 ID。保存在主机上的 API 密钥在应用中为只写状态。
 
-已保存的内联 `apiKey` 或 `baseUrl` 优先于环境变量。当已保存的 `baseUrl` 指向自定义 OpenAI 兼容服务器（除 `api.openai.com` 外的任何主机）时，Paseo 仅使用该站点保存的 `apiKey`（不会回退到 `OPENAI_STT_API_KEY`、`OPENAI_TTS_API_KEY` 或 `OPENAI_API_KEY`），不发送 `OpenAI-Organization` 和 `OpenAI-Project`，并且允许不配置 API 密钥。若未保存内联 `baseUrl`，语音转文字会检查 `OPENAI_STT_BASE_URL`，文字转语音会检查 `OPENAI_TTS_BASE_URL`，两者最终都会回退到 `OPENAI_BASE_URL`；通过环境变量指定的自定义 URL 可以使用环境变量密钥，也可以无密钥运行。对于 `api.openai.com`，语音转文字会读取 `OPENAI_STT_API_KEY`，文字转语音会读取 `OPENAI_TTS_API_KEY`，两者最终都会回退到 `OPENAI_API_KEY`。
+OpenAI 已于 2027 年 1 月 6 日停用托管的文字转语音服务（`api.openai.com` 上的 `/v1/audio/speech`）。当 `features.voiceMode.tts` 使用 `provider: "openai"` 时，Paseo 要求配置自定义的非 OpenAI `baseUrl`（直接写在站点配置中，或通过 `OPENAI_TTS_BASE_URL` / `OPENAI_BASE_URL` 设置）。未配置自定义 `baseUrl` 的旧 `config.json` 仍可正常加载，但 Paseo 会将文字转语音标记为不可用，直到你切换为 `local` 或设置 OpenAI 兼容服务器 URL。
+
+已保存的内联 `apiKey` 或 `baseUrl` 优先于环境变量。当已保存的 `baseUrl` 指向自定义 OpenAI 兼容服务器（除 `api.openai.com` 外的任何主机）时，Paseo 仅使用该站点保存的 `apiKey`（不会回退到 `OPENAI_STT_API_KEY`、`OPENAI_TTS_API_KEY` 或 `OPENAI_API_KEY`），不发送 `OpenAI-Organization` 和 `OpenAI-Project`，并且允许不配置 API 密钥。若未保存内联 `baseUrl`，语音转文字会检查 `OPENAI_STT_BASE_URL`，文字转语音会检查 `OPENAI_TTS_BASE_URL`，两者最终都会回退到 `OPENAI_BASE_URL`；通过环境变量指定的自定义 URL 可以使用环境变量密钥，也可以无密钥运行。对于 `api.openai.com` 的语音转文字，Paseo 会读取 `OPENAI_STT_API_KEY`，最终回退到 `OPENAI_API_KEY`。
 
 在 `api.openai.com` 上，语音转文字默认使用 `gpt-transcribe`，并会在运行时将即将下线的模型 ID（`whisper-1`、`gpt-4o-transcribe`、`gpt-4o-mini-transcribe` 及带日期的快照）升级为 `gpt-transcribe`，不会修改 `config.json`。在自定义 `baseUrl` 服务器上，Paseo 会原样保留所配置的 `model`（省略时默认为 `whisper-1`）。这些凭据仅用于 Paseo 语音流量。
 
@@ -123,7 +125,7 @@ Paseo 内置语音支持，既可以在 Composer 中口述输入提示词，也�
 
 - 听写 STT：`/v1/audio/transcriptions`
 - 语音模式 STT：`/v1/audio/transcriptions`
-- 语音模式 TTS：`/v1/audio/speech`
+- 语音模式 TTS（需要自定义 OpenAI 兼容 `baseUrl`）：`/v1/audio/speech`
 
 ## 转录提示词 {#transcription-prompt}
 

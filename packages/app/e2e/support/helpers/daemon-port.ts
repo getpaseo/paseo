@@ -25,6 +25,14 @@ export function getE2EDaemonPort(): string {
   return port;
 }
 
+export function getE2EDaemonHome(): string {
+  const home = process.env.E2E_DAEMON_HOME;
+  if (!home) {
+    throw new Error("E2E_DAEMON_HOME is not set (expected from the Playwright worker fixture).");
+  }
+  return home;
+}
+
 export function getE2EMcpRequestInit(): RequestInit {
   const paseoHome = process.env.E2E_PASEO_HOME;
   if (!paseoHome) {

@@ -203,7 +203,7 @@ function ListedProvider({
         summary={readRowSummary(entry, detail.installation)}
         checking={detail.checking}
         menu={rowMenu}
-        enabled={entry.enabled}
+        enabled={detail.enabled}
         busy={detail.toggling || detail.removing}
         selected={selected}
         reorder={reorder}

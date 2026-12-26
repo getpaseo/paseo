@@ -841,6 +841,8 @@ export const ru: TranslationResources = {
       fileUploaded: "Файл загружен",
       pasteFileFailed: "Не удалось вставить файл: {{reason}}",
       uploadingFile: "Загрузка файла…",
+      startFailedTitle: "Не удалось запустить терминал",
+      directoryUnavailable: "Каталог рабочего пространства не найден.",
     },
     sheet: {
       openAsTab: "Открыть во вкладке",
@@ -975,8 +977,6 @@ export const ru: TranslationResources = {
       toasts: {
         workspacePathUnavailable: "Путь к рабочему пространству пока недоступен.",
         branchNameUnavailable: "Имя ветки недоступно",
-        terminalQueued:
-          "Рабочее пространство подготавливается. Терминал откроется, когда оно будет готово...",
         workspacePathCopiedLabel: "Путь к рабочему пространству",
         branchNameCopiedLabel: "Имя ветки",
       },
@@ -2006,6 +2006,7 @@ export const ru: TranslationResources = {
     chooseModelForCommands: "Выберите модель, чтобы увидеть команды",
   },
   loadOlderHistory: {
+    action: "Загрузить ранее",
     failed: "Не удалось загрузить старую историю.",
   },
   imageAttachmentPicker: {
@@ -2914,6 +2915,7 @@ export const ru: TranslationResources = {
   },
   turnSummary: {
     details: "Показать подробности хода",
+    partial: "Частично",
     sentBy: "Отправлено агентом {{name}}",
     showMore: "Показать больше",
     showLess: "Свернуть",
@@ -3282,6 +3284,7 @@ export const ru: TranslationResources = {
       providers: {
         local: "Локально",
         openai: "OpenAI",
+        openaiCompatible: "Совместимый с OpenAI",
       },
       voice: "Голос",
       save: "Сохранить",
@@ -3312,12 +3315,31 @@ export const ru: TranslationResources = {
       openai: {
         apiKey: "API-ключ",
         apiKeyHint: "Хранится на хосте и больше не показывается.",
+        apiKeyOptionalHint: "Необязательно. Хранится на хосте и больше не показывается.",
         keyPlaceholder: "sk-...",
+        optionalKeyPlaceholder: "Необязательно",
         savedKeyPlaceholder: "Сохранён",
+        clearKey: "Очистить",
+        keepKey: "Оставить",
+        keyWillBeCleared: "Сохранённый ключ будет удалён при сохранении.",
+        keyClearedForNewHost: "Сохранённый ключ будет удалён для нового сервера.",
+        modelSearchPlaceholder: "Поиск или ввод ID модели...",
+        voiceSearchPlaceholder: "Поиск или ввод ID голоса...",
+        customValuePrefix: "Использовать",
         missingKey: "Нет API-ключа",
         baseUrl: "Базовый URL",
         baseUrlHint:
           "Для серверов, совместимых с OpenAI. Оставьте пустым, чтобы использовать OpenAI.",
+        ttsBaseUrlHint: "URL вашего сервера синтеза речи, совместимого с OpenAI.",
+        ttsBaseUrlRequiredHint: "Обязательно",
+        ttsBaseUrlRequiredError: "Введите URL сервера, совместимого с OpenAI.",
+        ttsBaseUrlDiscontinuedError:
+          "Облачный эндпоинт синтеза речи OpenAI отключён. Введите URL другого сервера.",
+        ttsBaseUrlInvalidError: "Введите корректный URL сервера HTTP или HTTPS.",
+        ttsDiscontinued:
+          "OpenAI прекратила работу синтеза речи 6 января 2027 года. Переключитесь на локальный режим или введите URL сервера, совместимого с OpenAI.",
+        ttsDiscontinuedShort: "Отключено 6 янв 2027",
+        ttsServerUrlRequiredSummary: "Требуется URL сервера",
       },
       models: {
         loading: "Загрузка моделей...",

@@ -836,6 +836,8 @@ export const ptBR: TranslationResources = {
       fileUploaded: "Arquivo enviado",
       pasteFileFailed: "Falha ao colar o arquivo: {{reason}}",
       uploadingFile: "Enviando arquivo…",
+      startFailedTitle: "Falha ao iniciar o terminal",
+      directoryUnavailable: "Diretório do workspace não encontrado.",
     },
     sheet: {
       openAsTab: "Abrir como aba",
@@ -969,7 +971,6 @@ export const ptBR: TranslationResources = {
       toasts: {
         workspacePathUnavailable: "O caminho do workspace ainda não está disponível",
         branchNameUnavailable: "Nome da branch indisponível",
-        terminalQueued: "Preparando workspace, abrindo terminal quando estiver pronto...",
         workspacePathCopiedLabel: "Caminho do workspace",
         branchNameCopiedLabel: "Nome da branch",
       },
@@ -1996,6 +1997,7 @@ export const ptBR: TranslationResources = {
     chooseModelForCommands: "Selecione um modelo para ver os comandos",
   },
   loadOlderHistory: {
+    action: "Carregar anteriores",
     failed: "Não foi possível carregar o histórico mais antigo",
   },
   imageAttachmentPicker: {
@@ -2898,6 +2900,7 @@ export const ptBR: TranslationResources = {
   },
   turnSummary: {
     details: "Ver detalhes do turno",
+    partial: "Parcial",
     sentBy: "Enviado por {{name}}",
     showMore: "Mostrar mais",
     showLess: "Mostrar menos",
@@ -3227,6 +3230,7 @@ export const ptBR: TranslationResources = {
       providers: {
         local: "Local",
         openai: "OpenAI",
+        openaiCompatible: "Compatível com OpenAI",
       },
       voice: "Voz",
       save: "Salvar",
@@ -3257,11 +3261,30 @@ export const ptBR: TranslationResources = {
       openai: {
         apiKey: "Chave de API",
         apiKeyHint: "Salva no host e nunca mostrada novamente.",
+        apiKeyOptionalHint: "Opcional. Salva no host e nunca mostrada novamente.",
         keyPlaceholder: "sk-...",
+        optionalKeyPlaceholder: "Opcional",
         savedKeyPlaceholder: "Salva",
+        clearKey: "Limpar",
+        keepKey: "Manter",
+        keyWillBeCleared: "A chave salva será limpa ao salvar.",
+        keyClearedForNewHost: "A chave salva será limpa para o novo servidor.",
+        modelSearchPlaceholder: "Buscar ou informar ID do modelo...",
+        voiceSearchPlaceholder: "Buscar ou informar ID da voz...",
+        customValuePrefix: "Usar",
         missingKey: "Chave de API ausente",
         baseUrl: "URL base",
         baseUrlHint: "Para servidores compatíveis com a OpenAI. Deixe vazio para usar a OpenAI.",
+        ttsBaseUrlHint: "URL do seu servidor de texto para fala compatível com a OpenAI.",
+        ttsBaseUrlRequiredHint: "Obrigatória",
+        ttsBaseUrlRequiredError: "Informe a URL de um servidor compatível com a OpenAI.",
+        ttsBaseUrlDiscontinuedError:
+          "O endpoint hospedado de texto para fala da OpenAI foi descontinuado. Informe outra URL de servidor.",
+        ttsBaseUrlInvalidError: "Informe uma URL de servidor HTTP ou HTTPS válida.",
+        ttsDiscontinued:
+          "A OpenAI descontinuou o serviço de texto para fala em 6 de janeiro de 2027. Mude para Local ou informe a URL de um servidor compatível com a OpenAI.",
+        ttsDiscontinuedShort: "Descontinuado em 6 jan 2027",
+        ttsServerUrlRequiredSummary: "URL do servidor obrigatória",
       },
       models: {
         loading: "Carregando modelos...",

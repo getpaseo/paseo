@@ -11,9 +11,7 @@ import { existsSync } from "node:fs";
 import { mkdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { createTestPaseoDaemon } from "../../../packages/server/src/server/test-utils/paseo-daemon.js";
-import { DaemonClient } from "../../../packages/server/src/server/test-utils/daemon-client.js";
-import { type AgentScript, ScriptedAgentClient } from "./scripted-agents.mjs";
+import { startDemoHost } from "./demo-host.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(here, "../../..");
@@ -22,9 +20,6 @@ const codeRoot = path.join(demoRoot, "code");
 const pluginDir = path.join(here, "preview-deploys");
 const port = Number(process.env.DEMO_PORT ?? 7791);
 const minute = 60_000;
-
-const claudeScripts: AgentScript[] = [];
-const codexScripts: AgentScript[] = [];
 
 function git(cwd: string, ...args: string[]): string {
   return execFileSync("git", ["-c", "user.name=Mo", "-c", "user.email=mo@paseo.sh", ...args], {
@@ -65,65 +60,18 @@ async function main(): Promise<void> {
   await prepareRepos();
   const home = path.join(demoRoot, "home");
   await rm(home, { recursive: true, force: true });
-  await mkdir(home, { recursive: true });
 
-  const daemon = await createTestPaseoDaemon({
-    agentClients: {
-      claude: new ScriptedAgentClient("claude", claudeScripts),
-      codex: new ScriptedAgentClient("codex", codexScripts),
-    },
-    listen: "127.0.0.1",
-    listenPort: port,
-    paseoHomeRoot: home,
-    mcpEnabled: false,
-    cleanup: false,
-    pluginsEnabled: true,
-    plugins: {
-      "preview-deploys": { source: "directory", path: pluginDir, enabled: true },
-    },
-  });
-  const client = new DaemonClient({
-    url: `ws://127.0.0.1:${daemon.port}/ws`,
+  const host = await startDemoHost({
+    home,
+    port,
     appVersion: "0.14.0",
+    providers: ["claude", "codex"],
+    plugins: { "preview-deploys": pluginDir },
   });
-  await client.connect();
-  await client.fetchAgents({ subscribe: {} });
-
-  const paseo = await client.addProject(path.join(codeRoot, "paseo"));
-  const dotfiles = await client.addProject(path.join(codeRoot, "dotfiles"));
-  const paseoProjectId = paseo.project!.projectId;
-
-  async function worktree(title: string, branchName: string) {
-    const result = await client.createWorkspace({
-      title,
-      source: {
-        kind: "worktree",
-        projectId: paseoProjectId,
-        action: "branch-off",
-        baseBranch: "main",
-        branchName,
-      },
-    });
-    if (!result.workspace) throw new Error(`No workspace for ${title}: ${JSON.stringify(result)}`);
-    return result.workspace;
-  }
-
-  async function agent(input: {
-    provider: "claude" | "codex";
-    workspace: { id: string; workspaceDirectory?: string | null };
-    cwd: string;
-    title: string;
-    script: AgentScript;
-  }) {
-    (input.provider === "claude" ? claudeScripts : codexScripts).push(input.script);
-    return client.createAgent({
-      provider: input.provider,
-      cwd: input.cwd,
-      workspaceId: input.workspace.id,
-      title: input.title,
-      initialPrompt: input.script.prompt,
-    });
-  }
+  const { client, agent } = host;
+  const paseo = await host.addProject(path.join(codeRoot, "paseo"));
+  const dotfiles = await host.addProject(path.join(codeRoot, "dotfiles"));
+  const worktree = (title: string, branchName: string) => host.worktree(paseo, title, branchName);
 
   const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -132,7 +80,6 @@ async function main(): Promise<void> {
   const releaseAgent = await agent({
     provider: "codex",
     workspace: release,
-    cwd: release.workspaceDirectory!,
     title: "Release v0.14.0-beta.1",
     script: {
       prompt: "Cut 0.14.0-beta.1 from main and draft the release notes.",
@@ -154,20 +101,10 @@ async function main(): Promise<void> {
       ],
     },
   });
-  const dotfilesWorkspace = (
-    await client.createWorkspace({
-      title: "Add a tmux status line",
-      source: {
-        kind: "directory",
-        path: path.join(codeRoot, "dotfiles"),
-        projectId: dotfiles.project!.projectId,
-      },
-    })
-  ).workspace!;
+  const dotfilesWorkspace = await host.checkout(dotfiles, "Add a tmux status line");
   const tmuxAgent = await agent({
     provider: "claude",
     workspace: dotfilesWorkspace,
-    cwd: path.join(codeRoot, "dotfiles"),
     title: "Add a tmux status line",
     script: {
       prompt: "Add a minimal tmux status line with the session name and battery.",
@@ -200,7 +137,6 @@ async function main(): Promise<void> {
   await agent({
     provider: "codex",
     workspace: ipad,
-    cwd: ipad.workspaceDirectory!,
     title: "Keep the composer above the iPad keyboard",
     script: {
       prompt:
@@ -245,7 +181,6 @@ async function main(): Promise<void> {
   await agent({
     provider: "claude",
     workspace: snapshots,
-    cwd: snapshots.workspaceDirectory!,
     title: "Cache provider snapshots on disk",
     script: {
       prompt:
@@ -285,7 +220,6 @@ async function main(): Promise<void> {
   await agent({
     provider: "claude",
     workspace: korean,
-    cwd: korean.workspaceDirectory!,
     title: "Korean translations for Settings",
     script: {
       prompt: "Translate the new Settings strings into Korean and open a PR.",
@@ -329,7 +263,6 @@ async function main(): Promise<void> {
   await agent({
     provider: "codex",
     workspace: terminals,
-    cwd: terminals.workspaceDirectory!,
     title: "Remember the last terminal per workspace",
     script: {
       prompt:
@@ -359,7 +292,6 @@ async function main(): Promise<void> {
   await agent({
     provider: "claude",
     workspace: plugin,
-    cwd: plugin.workspaceDirectory!,
     title: "Build a preview deploys plugin",
     script: {
       prompt: "Build me a plugin that shows our preview deploys right next to the composer.",
@@ -404,7 +336,7 @@ async function main(): Promise<void> {
 
   // Hero: Claude finished a real change in a real worktree.
   const jitter = await worktree("Add jitter to reconnect backoff", "fix/reconnect-jitter");
-  const cwd = jitter.workspaceDirectory!;
+  const cwd = jitter.cwd;
   await symlink(path.join(repoRoot, "node_modules"), path.join(cwd, "node_modules"));
   execFileSync("node", [path.join(here, "change/apply.mjs"), cwd]);
   const clientFile = "packages/client/src/daemon-client-core.ts";
@@ -419,7 +351,6 @@ async function main(): Promise<void> {
   await agent({
     provider: "claude",
     workspace: jitter,
-    cwd,
     title: "Add jitter to reconnect backoff",
     script: {
       prompt:
@@ -534,18 +465,17 @@ async function main(): Promise<void> {
     }
   }
 
-  console.log(`READY port=${daemon.port} home=${daemon.paseoHome}`);
+  console.log(`READY port=${host.port} home=${host.paseoHome}`);
   await writeFile(
     path.join(demoRoot, "state.json"),
     JSON.stringify(
-      { port: daemon.port, home: daemon.paseoHome, hero: { workspaceId: jitter.id, cwd } },
+      { port: host.port, home: host.paseoHome, hero: { workspaceId: jitter.id, cwd } },
       null,
       2,
     ),
   );
   const stop = async () => {
-    await client.close();
-    await daemon.close();
+    await host.stop();
     process.exit(0);
   };
   process.on("SIGTERM", stop);

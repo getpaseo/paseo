@@ -19,8 +19,11 @@ export function resolveTerminalStreamTarget(input: {
   terminalStreamKey: string;
   rendererReadyStreamKey: string | null;
   isWorkspaceFocused: boolean;
+  isCreationPending?: boolean;
 }): string | null {
-  return input.isWorkspaceFocused && input.rendererReadyStreamKey === input.terminalStreamKey
+  return input.isWorkspaceFocused &&
+    !input.isCreationPending &&
+    input.rendererReadyStreamKey === input.terminalStreamKey
     ? input.terminalId
     : null;
 }

@@ -1,10 +1,11 @@
+import { AgentQueueCollection, formatSyncPartitionKey } from "@getpaseo/client";
 import { expect, type Page } from "@playwright/test";
 
 const DATABASE_NAME = "paseo-replica-row-store";
 const STORE_NAME = "rows";
 const SINGLETON_ID = "singleton";
 
-type ReplicaRowKind = "agent" | "workspace" | "project" | "timeline" | "checkpoint";
+type ReplicaRowKind = "agent" | "workspace" | "project" | "timeline" | "checkpoint" | "sync";
 
 interface ReplicaRowRecord {
   serverId: string;
@@ -162,6 +163,35 @@ export async function waitForWorkspaceInReplicaCache(
         return cache?.hosts?.some((host) =>
           host.workspaces.some((workspace) => workspace.id === workspaceId),
         );
+      },
+      { timeout: 15_000 },
+    )
+    .toBe(true);
+}
+
+export async function waitForAgentQueueInReplicaCache(
+  page: Page,
+  agentId: string,
+  expectedText: string,
+): Promise<void> {
+  const partitionKey = formatSyncPartitionKey(AgentQueueCollection, { agentId });
+  await expect
+    .poll(
+      async () => {
+        const rows = await page.evaluate(readRows, {
+          databaseName: DATABASE_NAME,
+          storeName: STORE_NAME,
+        });
+        const row = rows.find((entry) => entry.kind === "sync" && entry.id === partitionKey);
+        if (!row) return false;
+        try {
+          const parsed = JSON.parse(row.payload) as {
+            items?: Array<{ value?: { text?: unknown } }>;
+          };
+          return Boolean(parsed.items?.some((item) => item.value?.text === expectedText));
+        } catch {
+          return false;
+        }
       },
       { timeout: 15_000 },
     )

@@ -5,7 +5,7 @@ import path from "node:path";
 import type { Locator, Page } from "@playwright/test";
 import { buildHostWorkspaceRoute } from "@/utils/host-routes";
 import { expect, test } from "../support/fixtures";
-import { awaitAssistantMessage } from "../support/helpers/agent-stream";
+import { expectNoReplyShown, expectReplyStartsWith } from "../support/helpers/agent-stream";
 import { delayCreatedAgentInitialTailResponse } from "../support/helpers/agent-timeline-gate";
 import {
   closeWorkspaceAgentTab,
@@ -489,9 +489,13 @@ test.describe("Workspace tabs", () => {
         host.__historyOverlayObserver.observe(document.body, { childList: true, subtree: true });
         recordOverlay();
       });
+      // The app subscribes after the agent is created, so the reply's first rows only come with
+      // the held page. The live rows that follow them wait for it.
+      await timelineGate.waitForLiveReplyChunks(10);
+      await expectNoReplyShown(page);
       timelineGate.release();
       await timelineGate.waitForForwardedResponse();
-      await awaitAssistantMessage(page);
+      await expectReplyStartsWith(page, "Cycle 1");
       await expect(page.getByText(prompt, { exact: true }).first()).toBeVisible();
       const overlayObserved = await page.evaluate(() => {
         const host = window as typeof window & {
