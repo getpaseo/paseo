@@ -12,6 +12,8 @@ export {
   useCenterChromeLayout,
   useCenterRegionLayout,
   useContentArea,
+  useContentAreaFrameInsets,
+  useContentAreaPadding,
   useEffectiveOverlay,
   useGetLeadingPresentation,
   useIsLeadingDocked,
@@ -22,6 +24,7 @@ export {
   useShellChromeCorners,
   useShellLayout,
   useTrailingRegionLayout,
+  type ContentAreaFrameInsets,
   type ShellLayoutProviderProps,
 } from "./provider";
 export { CenterSlot, RegionSlot, type CenterSlotProps, type RegionSlotProps } from "./region-slot";
@@ -63,4 +66,6 @@ export {
   isPhoneShell,
   MIN_DESKTOP_CENTER_WIDTH,
   resolveContentArea,
+  resolveContentAreaPadding,
+  type HorizontalPadding,
 } from "./viewport-model";

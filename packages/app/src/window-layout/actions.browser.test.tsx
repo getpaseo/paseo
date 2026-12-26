@@ -1,9 +1,17 @@
 import React, { act, useMemo } from "react";
 import { createRoot } from "react-dom/client";
-import { PortalProvider } from "@gorhom/portal";
+import { Portal, PortalProvider } from "@gorhom/portal";
+import { AppSurfaceStack } from "@/components/app-surface-stack";
+import { useBottomSheetModalInternal } from "@gorhom/bottom-sheet";
 import { CoreRegistriesProvider } from "@/core-actions/testing";
 import { afterEach, expect, it, vi } from "vitest";
-import { Text } from "react-native";
+
+vi.mock("@gorhom/bottom-sheet", async () => {
+  const { createGorhomSheetPassthrough } =
+    await import("@/components/ui/isolated-bottom-sheet-modal/testing/gorhom-passthrough");
+  return createGorhomSheetPassthrough(678);
+});
+import { Dimensions, Pressable, Text } from "react-native";
 import { SafeAreaInsetsContext, useSafeAreaInsets } from "react-native-safe-area-context";
 import { page } from "vitest/browser";
 import {
@@ -30,8 +38,11 @@ const geometry: WindowLayout = {
 const container = document.createElement("div");
 document.body.appendChild(container);
 const root = createRoot(container);
-afterEach(() => {
+afterEach(async () => {
   act(() => root.render(null));
+  if (window.innerWidth !== 1280 || window.innerHeight !== 800) {
+    await page.viewport(1280, 800);
+  }
 });
 
 const statusBarInsets = { top: 24, left: 0, right: 0, bottom: 20 };
@@ -175,4 +186,116 @@ it("preserves circular explorer chrome and closes a portaled menu when actions b
     container.querySelector('[data-testid="workspace-vertical-actions"]')?.getBoundingClientRect()
       .height,
   ).toBe(0);
+});
+
+const FULL_COVER_STYLE = {
+  position: "absolute" as const,
+  top: 0,
+  left: 0,
+  right: 0,
+  bottom: 0,
+  backgroundColor: "rgba(0,0,0,0.45)",
+};
+const COVERED_BAR_GEOMETRY: WindowLayout = {
+  bounds: { x: 0, y: 0, width: 466, height: 678 },
+  verticalBarEdge: "trailing",
+  verticalBar: { x: 396, y: 174, width: 44, height: 470 },
+  divisions: [],
+};
+const BAR_ACTION_STYLE = { width: 44, height: 44 };
+const COVERED_BAR_PRESSES: string[] = [];
+const recordBarPress = () => {
+  COVERED_BAR_PRESSES.push("bar");
+};
+const recordSheetPress = () => {
+  COVERED_BAR_PRESSES.push("sheet");
+};
+
+function SheetCoverProbe({ open, onPress }: { open: boolean; onPress: () => void }) {
+  const { hostName } = useBottomSheetModalInternal();
+  if (!open) return null;
+  return (
+    <Portal name="sheet-cover-probe" hostName={hostName}>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel="Open sheet cover"
+        onPress={onPress}
+        style={FULL_COVER_STYLE}
+      />
+    </Portal>
+  );
+}
+
+const getWindowWidth = () => Dimensions.get("window").width;
+
+function CoveredBarChrome() {
+  return (
+    <WindowLayoutActions active>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel="Bar action"
+        onPress={recordBarPress}
+        style={BAR_ACTION_STYLE}
+      >
+        <Text>Action</Text>
+      </Pressable>
+    </WindowLayoutActions>
+  );
+}
+
+it("routes taps at the vertical bar coordinate to an open compact sheet instead of the covered bar action (#13306)", async () => {
+  await page.viewport(466, 678);
+  await expect.poll(getWindowWidth).toBe(466);
+  COVERED_BAR_PRESSES.length = 0;
+  const previousStyle = container.style.cssText;
+  container.style.cssText =
+    "position:fixed;top:0;left:0;width:466px;height:678px;display:flex;flex-direction:column;";
+
+  try {
+    function renderStack(sheetOpen: boolean) {
+      return act(async () =>
+        root.render(
+          <CoreRegistriesProvider>
+            <PortalProvider>
+              <WindowLayoutContext.Provider value={COVERED_BAR_GEOMETRY}>
+                <AppSurfaceStack compact style={FULL_COVER_STYLE}>
+                  <CoveredBarChrome />
+                  <SheetCoverProbe open={sheetOpen} onPress={recordSheetPress} />
+                </AppSurfaceStack>
+              </WindowLayoutContext.Provider>
+            </PortalProvider>
+          </CoreRegistriesProvider>,
+        ),
+      );
+    }
+
+    await renderStack(true);
+    await expect.poll(() => container.querySelector('[aria-label="Bar action"]')).not.toBeNull();
+    await expect
+      .poll(() => container.querySelector('[aria-label="Open sheet cover"]'))
+      .not.toBeNull();
+
+    const barAction = container.querySelector('[aria-label="Bar action"]') as HTMLElement;
+    const barRect = barAction.getBoundingClientRect();
+    const tapX = barRect.left + barRect.width / 2;
+    const tapY = barRect.top + barRect.height / 2;
+    const sheetCover = container.querySelector('[aria-label="Open sheet cover"]') as HTMLElement;
+
+    expect(document.elementFromPoint(tapX, tapY)).toBe(sheetCover);
+    act(() => {
+      (document.elementFromPoint(tapX, tapY) as HTMLElement).click();
+    });
+    expect(COVERED_BAR_PRESSES).toEqual(["sheet"]);
+
+    COVERED_BAR_PRESSES.length = 0;
+    await renderStack(false);
+    await expect.poll(() => container.querySelector('[aria-label="Open sheet cover"]')).toBeNull();
+    expect(document.elementFromPoint(tapX, tapY)).toBe(barAction);
+    act(() => {
+      (document.elementFromPoint(tapX, tapY) as HTMLElement).click();
+    });
+    expect(COVERED_BAR_PRESSES).toEqual(["bar"]);
+  } finally {
+    container.style.cssText = previousStyle;
+  }
 });

@@ -31,7 +31,8 @@ import Animated, {
   useSharedValue,
 } from "react-native-reanimated";
 import ChevronLeft from "lucide-react-native/icons/chevron-left";
-import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { SafeAreaInsetsContext } from "react-native-safe-area-context";
+import { useContentAreaFrameInsets } from "@/shell-layout";
 import { BottomSafeAreaInset } from "@/components/ui/bottom-safe-area-inset";
 import {
   BottomSheetScope,
@@ -473,9 +474,9 @@ function MenuSheetSurface({
 
     if (fillPage) {
       return (
-        <View style={styles.fillPage} testID={testID ? `${testID}-${fillPage.id}` : undefined}>
+        <MenuSheetFillFrame testID={testID ? `${testID}-${fillPage.id}` : undefined}>
           {fillPage.content}
-        </View>
+        </MenuSheetFillFrame>
       );
     }
 
@@ -569,7 +570,8 @@ function MenuSheetCanvasBody({
     enableDynamicSizing,
   } = useBottomSheetInternal();
   const attachContentDrag = useAttachSheetContentDrag();
-  const safeAreaInsets = useSafeAreaInsets();
+  const { paddingStyle: sideInsetStyle, contentInsets } = useContentAreaFrameInsets();
+  const safeAreaInsets = contentInsets;
   const [scrollCount, setScrollCount] = useState(0);
   const [intrinsicScrollMode, setIntrinsicScrollMode] = useState(false);
   const scrollCountRef = useRef(0);
@@ -867,7 +869,10 @@ function MenuSheetCanvasBody({
     [hasScrollView, maxHeight, scrollFrameAnimatedStyle],
   );
   const useIntrinsicMeasure = !hasScrollView || intrinsicScrollMode;
-  const insetStyle = hasScrollView ? styles.rawSheetFrameFilled : styles.rawSheetFrameAuto;
+  const insetStyle = useMemo(
+    () => [hasScrollView ? styles.rawSheetFrameFilled : styles.rawSheetFrameAuto, sideInsetStyle],
+    [hasScrollView, sideInsetStyle],
+  );
   const bodyContainerStyle = hasScrollView ? styles.rawSheetBodyFilled : styles.rawSheetBodyClipped;
   const staticMeasureStyle = useIntrinsicMeasure
     ? styles.rawStaticMeasure
@@ -877,40 +882,46 @@ function MenuSheetCanvasBody({
   // revealing a ScrollView/FlatList inside an open popover never remounts plugin state.
   const content = (
     <Animated.View style={frameStyle}>
-      <BottomSafeAreaInset
-        dataSet={dataSet}
-        onLayout={handleFrameLayout}
-        style={insetStyle}
-        testID={testID ? `${testID}-content` : undefined}
-      >
-        {headerTitle ? (
-          <View onLayout={handleHeaderLayout}>
-            <MenuSheetHeader title={headerTitle} onBack={onHeaderBack} trailing={headerTrailing} />
-          </View>
-        ) : null}
-        {/* The style changes when a plugin mounts a scroller. Unless the native view stays, that moves
-        a focused field to another parent, and the field loses its focus. */}
-        <View
-          ref={bodyRef}
-          collapsable={false}
-          onLayout={handleBodyLayout}
-          style={bodyContainerStyle}
+      <SafeAreaInsetsContext.Provider value={contentInsets}>
+        <BottomSafeAreaInset
+          dataSet={dataSet}
+          onLayout={handleFrameLayout}
+          style={insetStyle}
+          testID={testID ? `${testID}-content` : undefined}
         >
+          {headerTitle ? (
+            <View onLayout={handleHeaderLayout}>
+              <MenuSheetHeader
+                title={headerTitle}
+                onBack={onHeaderBack}
+                trailing={headerTrailing}
+              />
+            </View>
+          ) : null}
+          {/* The style changes when a plugin mounts a scroller. Unless the native view stays, that moves
+          a focused field to another parent, and the field loses its focus. */}
           <View
-            onLayout={useIntrinsicMeasure ? handleStaticLayout : undefined}
-            style={staticMeasureStyle}
+            ref={bodyRef}
+            collapsable={false}
+            onLayout={handleBodyLayout}
+            style={bodyContainerStyle}
           >
-            <MenuPage
-              depth={depth}
-              raw={useIntrinsicMeasure ? true : "fill"}
-              contentEndRef={contentEndRef}
-              onContentEndLayout={handleContentEndLayout}
+            <View
+              onLayout={useIntrinsicMeasure ? handleStaticLayout : undefined}
+              style={staticMeasureStyle}
             >
-              {children}
-            </MenuPage>
+              <MenuPage
+                depth={depth}
+                raw={useIntrinsicMeasure ? true : "fill"}
+                contentEndRef={contentEndRef}
+                onContentEndLayout={handleContentEndLayout}
+              >
+                {children}
+              </MenuPage>
+            </View>
           </View>
-        </View>
-      </BottomSafeAreaInset>
+        </BottomSafeAreaInset>
+      </SafeAreaInsetsContext.Provider>
     </Animated.View>
   );
 
@@ -926,9 +937,21 @@ function MenuSheetCanvasBody({
   );
 }
 
+function MenuSheetFillFrame({ testID, children }: { testID?: string; children: ReactNode }) {
+  const { paddingStyle, contentInsets } = useContentAreaFrameInsets();
+  const frameStyle = useMemo(() => [styles.fillPage, paddingStyle], [paddingStyle]);
+  return (
+    <View style={frameStyle} testID={testID}>
+      <SafeAreaInsetsContext.Provider value={contentInsets}>
+        {children}
+      </SafeAreaInsetsContext.Provider>
+    </View>
+  );
+}
+
 /**
- * Rendered on the far side of the sheet's portal so it clears the screen's bottom inset, not the
- * one left where the menu was opened: inside a sheet tab, none is.
+ * Rendered on the far side of the sheet's portal so it clears the screen's bottom inset and
+ * horizontal `contentArea`, not the ones left where the menu was opened: inside a sheet tab, none is.
  */
 function MenuSheetScrollView({
   dataSet,
@@ -939,15 +962,17 @@ function MenuSheetScrollView({
   testID?: string;
   children: ReactNode;
 }) {
-  const safeAreaInsets = useSafeAreaInsets();
+  const { padding, contentInsets } = useContentAreaFrameInsets();
   const contentStyle = useMemo(
     () => ({
       paddingBottom: getMenuSheetBottomPadding({
-        safeAreaBottom: safeAreaInsets.bottom,
+        safeAreaBottom: contentInsets.bottom,
         breathingRoom: SPACING[1],
       }),
+      paddingLeft: padding.left,
+      paddingRight: padding.right,
     }),
-    [safeAreaInsets.bottom],
+    [contentInsets.bottom, padding.left, padding.right],
   );
   return (
     <BottomSheetScrollView
@@ -957,7 +982,9 @@ function MenuSheetScrollView({
       showsVerticalScrollIndicator={false}
       testID={testID ? `${testID}-content` : undefined}
     >
-      {children}
+      <SafeAreaInsetsContext.Provider value={contentInsets}>
+        {children}
+      </SafeAreaInsetsContext.Provider>
     </BottomSheetScrollView>
   );
 }
