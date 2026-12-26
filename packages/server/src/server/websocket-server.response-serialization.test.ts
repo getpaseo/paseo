@@ -14,28 +14,21 @@ function toJSON(): never {
 
 let daemon: TestPaseoDaemon;
 let client: DaemonClient;
-let emitFromProvider: (event: AgentStreamEvent) => void;
+let providerSession: { emit: (event: AgentStreamEvent) => void };
 
 beforeEach(async () => {
-  const agentClients = createTestAgentClients();
-  const { codex } = agentClients;
+  const agentClients = createTestAgentClients({
+    onSession: (session) => {
+      providerSession = session;
+    },
+  });
   const unserializableCommand: AgentSlashCommand & { toJSON(): never } = {
     name: "oversized",
     description: "",
     argumentHint: "",
     toJSON,
   };
-  codex.listCommands = async () => [unserializableCommand];
-  const createSession = codex.createSession.bind(codex);
-  codex.createSession = async (config, launchContext) => {
-    const session = await createSession(config, launchContext);
-    const subscribe = session.subscribe.bind(session);
-    session.subscribe = (listener) => {
-      emitFromProvider = listener;
-      return subscribe(listener);
-    };
-    return session;
-  };
+  agentClients.codex.listCommands = async () => [unserializableCommand];
   daemon = await createTestPaseoDaemon({ agentClients });
   client = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws` });
   await client.connect();
@@ -78,14 +71,14 @@ test("sends no rpc_error for an unserializable event that carries a request ID",
     toJSON,
   };
 
-  emitFromProvider({
+  providerSession.emit({
     type: "permission_resolved",
     provider: "codex",
     requestId: "permission-unserializable",
     resolution: unserializableResolution,
   });
   // Frames arrive in order, so anything sent for the first event precedes the second one.
-  emitFromProvider({
+  providerSession.emit({
     type: "permission_resolved",
     provider: "codex",
     requestId: "permission-delivered",
