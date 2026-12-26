@@ -15,6 +15,7 @@ import type {
   AgentTimelineBackend,
   ChildUpdatePlan,
   MaybePromise,
+  PromptTimelineRow,
   RetiredChildSelector,
   TimelineBackendAppendResult,
   TimelineBackendCommitProviderSwitchResult,
@@ -73,7 +74,8 @@ export function openTestTimelineDatabase(file?: string): DaemonDatabase {
  */
 export class DeferredTimelineBackend implements AgentTimelineBackend {
   readonly appends: TimelineEntry[][] = [];
-  readRowsCalls = 0;
+  /** Reads that load every row: `readRows`, and a fetch with `limit: 0`. */
+  fullHistoryReads = 0;
   failNextAppend = false;
   failNextRetire = false;
   failNextStampTurnMetrics = false;
@@ -111,7 +113,7 @@ export class DeferredTimelineBackend implements AgentTimelineBackend {
   isRetired(scope: TimelineScope, entry: TimelineEntry): Promise<boolean> {
     return this.defer(() => this.inner.isRetired(scope, entry));
   }
-  promptRows(scope: TimelineScope): Promise<ProjectedTimelineRow[]> {
+  promptRows(scope: TimelineScope): Promise<PromptTimelineRow[]> {
     return this.defer(() => this.inner.promptRows(scope));
   }
   setRewind(scope: TimelineScope, rewind: TimelineRewindIntent | null): Promise<TimelineHead> {
@@ -196,10 +198,11 @@ export class DeferredTimelineBackend implements AgentTimelineBackend {
     scope: TimelineScope,
     options: AgentTimelineFetchOptions,
   ): Promise<AgentTimelineFetchResult> {
+    if (options.limit === 0) this.fullHistoryReads += 1;
     return this.defer(() => this.inner.fetch(scope, options));
   }
   readRows(scope: TimelineScope): Promise<ProjectedTimelineRow[]> {
-    this.readRowsCalls += 1;
+    this.fullHistoryReads += 1;
     return this.defer(() => this.inner.readRows(scope));
   }
   lastItem(scope: TimelineScope): Promise<AgentTimelineItem | null> {

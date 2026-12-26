@@ -29,7 +29,7 @@ import type {
   TimelineScope,
   TimelineSeed,
 } from "./backend.js";
-import { UnknownTimelineError } from "./backend.js";
+import { toTimelinePrompt, UnknownTimelineError, type PromptTimelineRow } from "./backend.js";
 import { MemoryTimelineBackend } from "./memory-backend.js";
 import { planProviderHistory } from "./provider-history.js";
 
@@ -46,7 +46,7 @@ export type { TimelineRetirement } from "../../timeline-projection.js";
 
 export interface TimelinePrompts {
   head: TimelineHead;
-  rows: ProjectedTimelineRow[];
+  rows: PromptTimelineRow[];
 }
 
 export interface TimelineCommit {
@@ -280,8 +280,7 @@ export class AgentTimeline {
       if (head.rewind) return { kind: "rewind_open" };
       if (head.providerSwitch) return { kind: "provider_switch_open" };
       const plan = planProviderHistory({
-        rows: await this.backendFor(scope).readRows(scope),
-        prompts: await this.prompts(scope),
+        promptRows: await this.backendFor(scope).promptRows(scope),
         provider: entries.map(withProviderMessageId),
         activeSegmentStartSeq: head.activeSegmentStartSeq,
       });
@@ -977,14 +976,4 @@ function sizeKey(scope: TimelineScope): string {
 
 function submittedPromptId(item: AgentTimelineItem): string | null {
   return item.type === "user_message" && item.clientMessageId ? item.clientMessageId : null;
-}
-
-function toTimelinePrompt(row: ProjectedTimelineRow): TimelinePrompt {
-  const item = row.item as Extract<AgentTimelineItem, { type: "user_message" }>;
-  return {
-    seqStart: row.seqStart,
-    messageId: item.messageId,
-    providerMessageId: row.providerMessageId,
-    submitted: item.clientMessageId !== undefined,
-  };
 }

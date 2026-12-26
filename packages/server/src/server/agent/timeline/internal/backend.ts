@@ -99,8 +99,7 @@ export interface TimelineRewindIntent {
   cut?: ConversationRewindCut;
 }
 
-/** An active user prompt: what a rewind addresses. */
-/** What the timeline knows about an active prompt row; see `toTimelinePrompt`. */
+/** What the timeline knows about an active user prompt row; see `toTimelinePrompt`. */
 export interface TimelinePrompt {
   seqStart: number;
   messageId: string | undefined;
@@ -108,6 +107,23 @@ export interface TimelinePrompt {
   providerMessageId: string | undefined;
   /** Submitted by Paseo; the provider knows it only once `providerMessageId` is attached. */
   submitted: boolean;
+}
+
+export type PromptTimelineRow = ProjectedTimelineRow & {
+  item: Extract<AgentTimelineItem, { type: "user_message" }>;
+};
+
+export function isPromptRow(row: ProjectedTimelineRow): row is PromptTimelineRow {
+  return row.item.type === "user_message";
+}
+
+export function toTimelinePrompt(row: PromptTimelineRow): TimelinePrompt {
+  return {
+    seqStart: row.seqStart,
+    messageId: row.item.messageId,
+    providerMessageId: row.providerMessageId,
+    submitted: row.item.clientMessageId !== undefined,
+  };
 }
 
 /** A provider child of an agent: its listing, stored with the child's scope. */
@@ -165,7 +181,7 @@ export interface AgentTimelineBackend {
   /** Whether a new entry would land on retired history (see `TimelineProjection.isRetired`). */
   isRetired(scope: TimelineScope, entry: TimelineEntry): MaybePromise<boolean>;
   /** Active user prompt rows in display order, read without the rest of the history. */
-  promptRows(scope: TimelineScope): MaybePromise<ProjectedTimelineRow[]>;
+  promptRows(scope: TimelineScope): MaybePromise<PromptTimelineRow[]>;
   setRewind(scope: TimelineScope, rewind: TimelineRewindIntent | null): MaybePromise<TimelineHead>;
   setProviderSwitch(
     scope: TimelineScope,

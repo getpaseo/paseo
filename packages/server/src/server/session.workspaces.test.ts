@@ -172,7 +172,7 @@ interface SessionTestAccess {
     ): Promise<unknown>;
     hasStoredHistory(agentId: string): Promise<boolean>;
     reconcileProviderHistory(agentId: string): Promise<unknown>;
-    getTimeline(agentId: string): readonly unknown[];
+    describeTimeline(agentId: string): Promise<{ size: number }>;
     setTitle(agentId: string, title: string): Promise<unknown>;
   };
   workspaceRegistry: {
@@ -5800,7 +5800,7 @@ test("import_agent_request registers a workspace for a never-seen cwd", async ()
   });
   session.agentManager.listAgents = () => [managed];
   session.agentManager.importProviderSession = async () => managed;
-  session.agentManager.getTimeline = () => [];
+  session.agentManager.describeTimeline = async () => ({ size: 0 });
   session.agentManager.setTitle = async () => undefined;
   session.agentStorage.listAll = async () => [];
   session.agentStorage.get = async () => null;
@@ -5922,7 +5922,7 @@ test("import_agent_request seeds and broadcasts the imported session title on an
   });
   session.agentManager.listAgents = () => [managed];
   session.agentManager.importProviderSession = async () => managed;
-  session.agentManager.getTimeline = () => [];
+  session.agentManager.describeTimeline = async () => ({ size: 0 });
   session.agentManager.setTitle = async () => undefined;
   session.agentStorage.listAll = async () => [];
   session.agentStorage.get = async (agentId: string) =>
@@ -5998,7 +5998,7 @@ test("import_agent_request imports into the workspace that opened the import she
       updatedAt: "2026-05-21T00:00:00.000Z",
     });
   };
-  session.agentManager.getTimeline = () => [];
+  session.agentManager.describeTimeline = async () => ({ size: 0 });
   session.agentStorage.listAll = async () => [];
   session.agentStorage.get = async () => null;
   session.agentUpdates.forwardLiveAgent = async () => undefined;
@@ -6946,7 +6946,7 @@ test("refresh_agent_request leaves workspace archival independent when its direc
   session.agentManager.reloadAgentSession = async () => managed;
   session.agentManager.hasStoredHistory = async () => true;
   session.agentManager.reconcileProviderHistory = async () => ({ kind: "unchanged" });
-  session.agentManager.getTimeline = () => [];
+  session.agentManager.describeTimeline = async () => ({ size: 0 });
   session.agentUpdates.forwardLiveAgent = async () => undefined;
 
   const unarchivedWorkspaceIds: string[][] = [];
@@ -7046,7 +7046,7 @@ test("refresh_agent_request leaves workspace archival independent when its direc
   session.agentManager.reloadAgentSession = async () => managed;
   session.agentManager.hasStoredHistory = async () => true;
   session.agentManager.reconcileProviderHistory = async () => ({ kind: "unchanged" });
-  session.agentManager.getTimeline = () => [];
+  session.agentManager.describeTimeline = async () => ({ size: 0 });
   session.agentUpdates.forwardLiveAgent = async () => undefined;
 
   await session.handleMessage({
@@ -7139,7 +7139,7 @@ test("refresh_agent_request does not recreate or unarchive a deleted worktree", 
   session.agentManager.reloadAgentSession = async () => managed;
   session.agentManager.hasStoredHistory = async () => true;
   session.agentManager.reconcileProviderHistory = async () => ({ kind: "unchanged" });
-  session.agentManager.getTimeline = () => [];
+  session.agentManager.describeTimeline = async () => ({ size: 0 });
   session.agentUpdates.forwardLiveAgent = async () => undefined;
 
   const unarchivedWorkspaceIds: string[][] = [];
@@ -7240,7 +7240,7 @@ test("refresh_agent_request does not inspect an archived worktree branch", async
   session.agentManager.reloadAgentSession = async () => managed;
   session.agentManager.hasStoredHistory = async () => true;
   session.agentManager.reconcileProviderHistory = async () => ({ kind: "unchanged" });
-  session.agentManager.getTimeline = () => [];
+  session.agentManager.describeTimeline = async () => ({ size: 0 });
   session.agentUpdates.forwardLiveAgent = async () => undefined;
 
   await session.handleMessage({
@@ -7371,7 +7371,7 @@ test("legacy refresh_agent_request restores a real deleted worktree", async () =
   session.agentManager.reloadAgentSession = async () => managed;
   session.agentManager.hasStoredHistory = async () => true;
   session.agentManager.reconcileProviderHistory = async () => ({ kind: "unchanged" });
-  session.agentManager.getTimeline = () => [];
+  session.agentManager.describeTimeline = async () => ({ size: 0 });
   session.agentUpdates.forwardLiveAgent = async () => undefined;
 
   await session.handleMessage({
