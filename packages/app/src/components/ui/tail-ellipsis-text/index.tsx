@@ -2,6 +2,7 @@ import { createRef, useCallback, useLayoutEffect, useMemo, useRef, useState } fr
 import { Text, View, type StyleProp, type TextStyle } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { readLayoutWidth } from "@/hooks/use-measured-width";
+import { applyOrDeferLayoutUpdate, useLayoutCommitDeferral } from "@/utils/layout-commit-deferral";
 import { resolveTailEllipsis, tailEllipsisCandidates } from "./resolve";
 
 /**
@@ -25,32 +26,42 @@ export function TailEllipsisText({
   const candidateTexts = useMemo(() => candidates.map(() => createRef<Text>()), [candidates]);
   const [fitted, setFitted] = useState({ text, shown: text });
   const showing = fitted.text === text ? fitted.shown : text;
+  const deferral = useLayoutCommitDeferral();
 
-  const fit = useCallback(() => {
-    const boxWidth = readLayoutWidth(box.current);
-    const fullWidth = readLayoutWidth(fullText.current);
-    const candidateWidths = candidateTexts.flatMap((ref) => readLayoutWidth(ref.current) ?? []);
-    // Not laid out, as in a hidden panel: its layout event measures it when it is shown.
-    if (boxWidth === null || fullWidth === null || candidateWidths.length < candidates.length) {
-      return;
-    }
-    const decision = resolveTailEllipsis({
-      candidates,
-      measurements: { boxWidth, fullWidth, candidateWidths },
-    });
-    const shown = decision.kind === "truncated" ? decision.text : text;
-    // Only a change to what is shown is a state update. Setting the same state again is not free:
-    // React keeps the update queued at the urgency of this measurement, and a later render that is
-    // less urgent has to be followed by another one in the same task just to drop it.
-    if (shown !== showing) {
+  const fit = useCallback(
+    (fromLayoutEffect = false): (() => void) | undefined => {
+      const boxWidth = readLayoutWidth(box.current);
+      const fullWidth = readLayoutWidth(fullText.current);
+      const candidateWidths = candidateTexts.flatMap((ref) => readLayoutWidth(ref.current) ?? []);
+      // Not laid out, as in a hidden panel: its layout event measures it when it is shown.
+      if (boxWidth === null || fullWidth === null || candidateWidths.length < candidates.length) {
+        return undefined;
+      }
+      const decision = resolveTailEllipsis({
+        candidates,
+        measurements: { boxWidth, fullWidth, candidateWidths },
+      });
+      const shown = decision.kind === "truncated" ? decision.text : text;
+      // Only a change to what is shown is a state update. Setting the same state again is not free:
+      // React keeps the update queued at the urgency of this measurement, and a later render that is
+      // less urgent has to be followed by another one in the same task just to drop it.
+      if (shown === showing) return undefined;
+      if (fromLayoutEffect) {
+        return applyOrDeferLayoutUpdate(deferral, () => setFitted({ text, shown }));
+      }
       setFitted({ text, shown });
-    }
-  }, [candidates, candidateTexts, text, showing]);
+      return undefined;
+    },
+    [candidates, candidateTexts, deferral, text, showing],
+  );
+  const handleLayout = useCallback(() => {
+    fit(false);
+  }, [fit]);
   // Every commit, because a sibling can give the box more room without changing this text.
-  useLayoutEffect(fit);
+  useLayoutEffect(() => fit(true));
 
   return (
-    <View ref={box} style={styles.box} onLayout={fit}>
+    <View ref={box} style={styles.box} onLayout={handleLayout}>
       {/* Sizes the box: as wide as the text, or as the row allows. */}
       <Text
         style={[style, styles.sizer]}
@@ -76,7 +87,12 @@ export function TailEllipsisText({
         accessibilityElementsHidden
         importantForAccessibility="no-hide-descendants"
       >
-        <Text ref={fullText} style={[style, styles.measured]} numberOfLines={1} onLayout={fit}>
+        <Text
+          ref={fullText}
+          style={[style, styles.measured]}
+          numberOfLines={1}
+          onLayout={handleLayout}
+        >
           {text}
         </Text>
         {candidates.map((candidate, index) => (

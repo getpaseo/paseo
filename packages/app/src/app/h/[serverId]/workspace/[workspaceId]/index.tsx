@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useState } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useState } from "react";
 import { StyleSheet, View } from "react-native";
 import { HostRouteBootstrapBoundary } from "@/components/host-route-bootstrap-boundary";
 import { RetainedPanel } from "@/components/retained-panel";
@@ -8,6 +8,7 @@ import { useDirectoryDemand } from "@/hooks/use-directory-demand";
 import { WorkspaceScreen } from "@/screens/workspace/workspace-screen";
 import { useHostWorkspaceRoute } from "@/screens/workspace/use-host-workspace-route";
 import { useDeckWorkspace } from "@/screens/workspace/use-deck-workspace";
+import { LayoutCommitDeferralProvider } from "@/utils/layout-commit-deferral";
 import {
   areWorkspaceSelectionsEqual,
   getNextWorkspaceDeckExpirationDelay,
@@ -42,10 +43,14 @@ function HostWorkspaceRouteContent() {
   const [deckSlots] = useState(resolveWorkspaceDeckSlots);
   const deckWorkspace = useDeckWorkspace(activeWorkspace);
 
-  return <WorkspaceDeck activeSelection={deckWorkspace} slots={deckSlots} />;
+  return (
+    <LayoutCommitDeferralProvider value={deckWorkspace?.key ?? null}>
+      <WorkspaceDeck activeSelection={deckWorkspace} slots={deckSlots} />
+    </LayoutCommitDeferralProvider>
+  );
 }
 
-function WorkspaceDeck({
+function WorkspaceDeckImpl({
   activeSelection,
   slots,
 }: {
@@ -152,6 +157,8 @@ function WorkspaceDeck({
     </RenderProfile>
   );
 }
+
+const WorkspaceDeck = memo(WorkspaceDeckImpl);
 
 function WorkspaceDeckEntry({
   slotKey,

@@ -19,7 +19,7 @@ import {
   type ToolbarGlyphs,
 } from "@/components/ui/control-geometry";
 import { getAgentControlHintKey, shortModelLabel } from "./utils";
-import { useMeasuredWidth } from "@/hooks/use-measured-width";
+import { useCombinedMeasuredWidthSelection, useMeasuredWidth } from "@/hooks/use-measured-width";
 import { useShortcutKeys } from "@/keyboard";
 import { useKeyboardToggle } from "@/hooks/use-keyboard-toggle";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
@@ -215,8 +215,7 @@ function ModelSheetTrigger({
   const measurerRef = useRef<View>(null);
   const frame = useMeasuredWidth(frameRef);
   const measurer = useMeasuredWidth(measurerRef);
-  const fullWidth = measurer.useSelection((width) => width);
-  const labels = frame.useSelection((availableWidth) =>
+  const labels = useCombinedMeasuredWidthSelection(frame, measurer, (availableWidth, fullWidth) =>
     resolveModelTriggerLabels({
       hasThinking: !iconOnly && thinkingLabel !== null,
       availableWidth,

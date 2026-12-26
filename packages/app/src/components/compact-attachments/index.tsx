@@ -2,7 +2,11 @@ import { useCallback, useMemo, useRef, useState, type ReactNode } from "react";
 import { View, type LayoutChangeEvent } from "react-native";
 import { useTranslation } from "react-i18next";
 import { StyleSheet } from "react-native-unistyles";
-import { useMeasuredWidth, type MeasuredWidthReader } from "@/hooks/use-measured-width";
+import {
+  useCombinedMeasuredWidthSelection,
+  useMeasuredWidth,
+  type MeasuredWidthReader,
+} from "@/hooks/use-measured-width";
 import { AttachmentLightbox, type ImageLightboxSource } from "@/components/attachment-lightbox";
 import type { ComboboxDesktopPlacement } from "@/components/ui/combobox";
 import type { AttachmentMetadata } from "@/attachments/types";
@@ -201,11 +205,13 @@ function SeveralAttachments({
   const { t } = useTranslation();
   const chipsRef = useRef<View>(null);
   const chips = useMeasuredWidth(chipsRef);
-  const chipsWidth = chips.useSelection((width) => width);
   const [isListOpen, setIsListOpen] = useState(false);
-  // Only the answer is state: a resize that does not change it renders nothing.
-  const fits = room.useSelection(
-    (width) => chipsWidth === null || width === null || chipsWidth <= width + FIT_TOLERANCE,
+  // Only the answer is state: a resize or chip-width change that does not flip fit renders nothing.
+  const fits = useCombinedMeasuredWidthSelection(
+    room,
+    chips,
+    (roomWidth, chipsWidth) =>
+      chipsWidth === null || roomWidth === null || chipsWidth <= roomWidth + FIT_TOLERANCE,
   );
   const countLabel = t("composer.queue.attachmentCount", { count: entries.length });
   const kindsLabel = useMemo(

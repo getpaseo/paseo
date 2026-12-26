@@ -13,6 +13,7 @@ import type { ResolvedAuthor } from "@/types/stream";
 import { navigateToAgent } from "@/utils/navigate-to-agent";
 import { isNative } from "@/constants/platform";
 import { useDisclosureHold } from "@/agent-stream/disclosure";
+import { applyOrDeferLayoutUpdate, useLayoutCommitDeferral } from "@/utils/layout-commit-deferral";
 import { useUserMessageExpanded } from "./expansion-context";
 import { USER_MESSAGE_COLLAPSED_HEIGHT, USER_MESSAGE_PREVIEW_HEIGHT } from "./preview-height";
 
@@ -31,18 +32,35 @@ export function MessagePreview({ itemId, children }: { itemId: string; children:
   const { expanded, toggle: toggleExpanded } = useUserMessageExpanded(itemId);
   const bodyRef = useRef<View>(null);
   const [overflowing, setOverflowing] = useState(false);
+  const overflowingRef = useRef(false);
+  const deferral = useLayoutCommitDeferral();
   // A hidden panel lays out at zero height, which says nothing about the message.
-  const applyBodyHeight = useCallback((height: number) => {
-    if (height <= 0) return;
-    setOverflowing(height > USER_MESSAGE_PREVIEW_HEIGHT);
-  }, []);
+  const applyBodyHeight = useCallback(
+    (height: number, fromLayoutEffect = false): (() => void) | undefined => {
+      if (height <= 0) return undefined;
+      const nextOverflowing = height > USER_MESSAGE_PREVIEW_HEIGHT;
+      if (nextOverflowing === overflowingRef.current) return undefined;
+      if (fromLayoutEffect) {
+        return applyOrDeferLayoutUpdate(deferral, () => {
+          overflowingRef.current = nextOverflowing;
+          setOverflowing(nextOverflowing);
+        });
+      }
+      overflowingRef.current = nextOverflowing;
+      setOverflowing(nextOverflowing);
+      return undefined;
+    },
+    [deferral],
+  );
   // Measure in the commit that mounts the body: an update from a layout effect paints with it, so
   // the first frame already shows the fade and the control. `onLayout` only lands after paint.
   useLayoutEffect(() => {
-    applyBodyHeight(bodyRef.current!.getBoundingClientRect().height);
+    return applyBodyHeight(bodyRef.current!.getBoundingClientRect().height, true);
   }, [applyBodyHeight]);
   const measure = useCallback(
-    (event: LayoutChangeEvent) => applyBodyHeight(event.nativeEvent.layout.height),
+    (event: LayoutChangeEvent) => {
+      applyBodyHeight(event.nativeEvent.layout.height, false);
+    },
     [applyBodyHeight],
   );
   const hold = useDisclosureHold();
