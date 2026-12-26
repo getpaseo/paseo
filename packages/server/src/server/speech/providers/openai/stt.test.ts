@@ -121,6 +121,7 @@ describe("OpenAISTT", () => {
           response_format: "json",
           include: ["logprobs"],
         }),
+        expect.anything(),
       );
       const request = transcriptionsCreateMock.mock.calls[0][0];
       expect(request).not.toHaveProperty("language");
@@ -261,5 +262,17 @@ describe("OpenAISTT", () => {
         isFinal: true,
       }),
     );
+  });
+
+  test("bounds each transcription request by the audio length and does not retry it", async () => {
+    stubReadableTranscription({ text: "hello" });
+    const provider = new OpenAISTT({ apiKey: "sk-test" }, pino({ level: "silent" }));
+
+    await runSingleCommit(provider, { pcm16: Buffer.alloc(320_000, 1) });
+
+    expect(transcriptionsCreateMock).toHaveBeenCalledWith(expect.anything(), {
+      timeout: 70_002,
+      maxRetries: 0,
+    });
   });
 });
