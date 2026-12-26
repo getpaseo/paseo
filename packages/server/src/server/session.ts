@@ -6741,6 +6741,7 @@ export class Session {
         throw new Error("Import requires cwd from the selected provider session");
       }
       const { snapshot, timelineSize, createdWorkspace } = await importProviderSession({
+        recovery: this.importRecovery(),
         request: normalized,
         workspaceProvisioning: this.workspaceProvisioning,
         agentManager: this.agentManager,
@@ -9089,11 +9090,22 @@ export class Session {
     }
   }
 
+  private importRecovery() {
+    if (this.authorization.hasScope()) return undefined;
+    return {
+      workspaces: this.workspaceRegistry,
+      projects: this.projectRegistry,
+      storage: this.agentStorage,
+      hasHistory: (id: string) => this.agentManager.hasRecoverableImportHistory(id),
+    };
+  }
+
   private async handleFetchRecentProviderSessions(
     request: Extract<SessionInboundMessage, { type: "fetch_recent_provider_sessions_request" }>,
   ): Promise<void> {
     try {
       const result = await listImportableProviderSessions({
+        recovery: this.importRecovery(),
         request,
         agentManager: this.agentManager,
         agentStorage: this.agentStorage,

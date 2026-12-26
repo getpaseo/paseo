@@ -23235,3 +23235,26 @@ test("error attention first raised by a rename's state update is stored", async 
     attentionReason: "error",
   });
 });
+
+test("rejects stale workspace archives for both live and unloaded agents", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "archive-owner-"));
+  onTestFinished(() => rmSync(workdir, { recursive: true, force: true }));
+  const registry = new AgentStorage(join(workdir, "agents"), logger);
+  const manager = new AgentManager({ clients: { codex: new TestAgentClient() }, registry, logger });
+  const { id } = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+    workspaceId: "current",
+  });
+  const stamp = new Date().toISOString();
+  const stale = { expectedWorkspaceId: "old" };
+  const rejected = manager.archiveAgent(id, stamp, stale);
+  const accepted = manager.archiveAgent(id, stamp, { expectedWorkspaceId: "current" });
+  await expect(rejected).rejects.toThrow(/moved/);
+  await expect(accepted).resolves.toMatchObject({ archivedAt: stamp });
+  await manager.unarchiveSnapshot(id);
+  await manager.closeAgent(id);
+  await expect(manager.archiveSnapshot(id, stamp, stale)).rejects.toThrow(/moved/);
+  expect((await registry.get(id))?.archivedAt).toBeFalsy();
+  expect(
+    (await manager.archiveSnapshot(id, stamp, { expectedWorkspaceId: "current" })).archivedAt,
+  ).toBe(stamp);
+});

@@ -4460,6 +4460,52 @@ describe("Codex app-server provider", () => {
     appServer.assertNoErrors();
   });
 
+  test("a stale import cannot unarchive a Codex thread", async () => {
+    const unarchive = vi.fn();
+    const appServer = createFakeCodexAppServer({
+      "thread/loaded/list": () => ({ data: [] }),
+      "thread/resume": () =>
+        Promise.reject(new Error(archivedThreadErrorMessage("archived-thread-id"))),
+      "thread/unarchive": unarchive,
+    });
+    const provider = createProviderWithFakeAppServer(appServer);
+    await expect(
+      provider.resumeSession(archivedThreadHandle(), undefined, undefined, {
+        preserveNativeArchive: true,
+      }),
+    ).rejects.toThrow(/Restore it in Codex/);
+    expect(unarchive).not.toHaveBeenCalled();
+    appServer.assertNoErrors();
+  });
+
+  test("a stale import guard expires after the first connection", async () => {
+    let attempts = 0;
+    const unarchive = vi.fn(() => ({ thread: { id: "archived-thread-id" } }));
+    const appServer = createFakeCodexAppServer({
+      "thread/loaded/list": () => ({ data: [] }),
+      "thread/resume": () => {
+        if (++attempts === 2)
+          return Promise.reject(new Error(archivedThreadErrorMessage("archived-thread-id")));
+        return { thread: { id: "archived-thread-id" } };
+      },
+      "thread/unarchive": unarchive,
+      "thread/compact/start": () => ({}),
+    });
+    const provider = createProviderWithFakeAppServer(appServer);
+    const session = await provider.resumeSession(archivedThreadHandle(), undefined, undefined, {
+      preserveNativeArchive: true,
+    });
+    try {
+      expect(unarchive).not.toHaveBeenCalled();
+      await session.tryHandleOutOfBand?.("/compact")?.run({ emit: () => {} });
+      expect(unarchive).toHaveBeenCalledTimes(1);
+      expect(attempts).toBe(3);
+    } finally {
+      await session.close();
+    }
+    appServer.assertNoErrors();
+  });
+
   test("resumes a Codex thread without asking for its turns", async () => {
     const appServer = createFakeCodexAppServer();
     const provider = createProviderWithFakeAppServer(appServer);

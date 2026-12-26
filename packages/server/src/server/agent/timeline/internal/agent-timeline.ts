@@ -273,7 +273,7 @@ export class AgentTimeline {
   reconcileProviderHistory(
     scope: TimelineScope,
     entries: readonly TimelineEntry[],
-    options?: { publish?: (commits: TimelineCommit[]) => void },
+    options?: { publish?: (commits: TimelineCommit[]) => void; rejectRewoundPrompts?: boolean },
   ): Promise<TimelineReconcileResult> {
     return this.run(scope, async () => {
       const head = await this.requireHead(scope);
@@ -286,6 +286,26 @@ export class AgentTimeline {
         activeSegmentStartSeq: head.activeSegmentStartSeq,
       });
       if (plan.kind !== "append") return plan;
+      // Abort re-import before attaching a stale provider branch to the recovered agent.
+      if (options?.rejectRewoundPrompts && head.retirementCount > 0) {
+        const retired = await this.backendFor(scope).promptRows(scope, "retired");
+        const ids = new Set(
+          retired
+            .filter((row) => row.seqStart > head.activeSegmentStartSeq)
+            .map(toTimelinePrompt)
+            .map((prompt) => prompt.providerMessageId ?? prompt.messageId),
+        );
+        if (
+          plan.entries.some(
+            ({ item, providerMessageId }) =>
+              item.type === "user_message" && ids.has(providerMessageId ?? item.messageId),
+          )
+        ) {
+          throw new Error(
+            "The provider replayed a rewound prompt. Check the thread in Codex and retry the import.",
+          );
+        }
+      }
       const commits = await this.commit(scope, plan.entries);
       const failure = publishCommitted(options?.publish, commits);
       return failure

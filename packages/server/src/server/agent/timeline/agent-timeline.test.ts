@@ -978,6 +978,34 @@ describe.each(TIMELINE_CONTRACT_BACKENDS)(
       return rows.map((row) => ("text" in row.item ? row.item.text : row.item.type));
     }
 
+    it.each(["a", "b"])(
+      "rejects a replay after rewinding to %s but accepts a fresh ID",
+      async (target) => {
+        const { timeline } = await conversation();
+        await rewind(timeline, target);
+        const before = await timeline.readRows(scope);
+        const prefix = target === "a" ? [] : [prompt("a", "t1")];
+        const fresh = {
+          ...prompt("new-id", "t4"),
+          item: { type: "user_message" as const, text: target, messageId: "new-id" },
+        };
+        const stale = [...prefix, prompt(target, "t2"), fresh];
+        const recovery = { rejectRewoundPrompts: true };
+        await expect(timeline.reconcileProviderHistory(scope, stale, recovery)).rejects.toThrow(
+          /rewound prompt/,
+        );
+        expect(await timeline.readRows(scope)).toEqual(before);
+        expect(
+          await timeline.reconcileProviderHistory(scope, [...prefix, fresh], recovery),
+        ).toMatchObject({
+          kind: "appended",
+        });
+        expect(await timeline.reconcileProviderHistory(scope, [...prefix, fresh])).toEqual({
+          kind: "unchanged",
+        });
+      },
+    );
+
     it("retires the rewound turn from active history and keeps it stored", async () => {
       const { backend, timeline } = await conversation();
       const published: TimelineRetirementCommit[] = [];

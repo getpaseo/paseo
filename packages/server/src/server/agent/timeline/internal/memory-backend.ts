@@ -160,11 +160,13 @@ export class MemoryTimelineBackend implements AgentTimelineBackend {
     return this.requireState(scope).projection.isRetired(entry);
   }
 
-  promptRows(scope: TimelineScope): ProjectedTimelineRow[] {
-    return this.requireState(scope)
-      .projection.getRows()
-      .filter((row) => row.item.type === "user_message")
-      .map(cloneRow);
+  promptRows(
+    scope: TimelineScope,
+    history: "active" | "retired" = "active",
+  ): ProjectedTimelineRow[] {
+    const state = this.requireState(scope);
+    const rows = history === "retired" ? state.retired : state.projection.getRows();
+    return rows.filter((row) => row.item.type === "user_message").map(cloneRow);
   }
 
   setRewind(scope: TimelineScope, rewind: TimelineRewindIntent | null): TimelineHead {
