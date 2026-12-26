@@ -50,6 +50,12 @@ Pass `--host` when the affected daemon is not the CLI's default local daemon.
 
 A `not found` result combined with a **Daemon PATH** missing the binary's directory means your terminal sees that directory but the daemon does not.
 
+### Check sign-in separately
+
+A provider can show as **Ready** (**available** in `paseo provider ls`) and still fail to authenticate when you send a prompt. Claude Code and Codex check whether Paseo can find their executable. Antigravity also checks the reported `agy` version. The diagnostic report can include extra clues. Claude Code's **Auth** row shows the output of its auth status command, and Antigravity's **SSH session** row tells you which sign-in environment it uses.
+
+If a prompt fails with a sign-in error, check the provider CLI on the daemon host with the same user and provider environment. For Claude Code, run `claude auth status`.
+
 ### Fix the path
 
 For a durable fix, add the binary's directory to `PATH` in your login shell configuration and restart Paseo. See [Why the Paseo environment can differ from your terminal](#why-the-paseo-environment-can-differ-from-your-terminal).
