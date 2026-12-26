@@ -136,6 +136,17 @@ const ADD_TO_CHAT_MENU_ICON = (
 const COPY_MENU_ICON = <ThemedCopy size={14} uniProps={foregroundMutedColorMapping} />;
 const OPEN_MENU_ICON = <ThemedExternalLink size={14} uniProps={foregroundMutedColorMapping} />;
 
+function useEntryHeaderPressableStyle() {
+  const surfaceStyles = useSidebarSurfaceStyles();
+  return useCallback(
+    ({ hovered }: { hovered?: boolean }) => [
+      styles.entryHeaderPressable,
+      Boolean(hovered) && surfaceStyles.hover,
+    ],
+    [surfaceStyles.hover],
+  );
+}
+
 function kebabTriggerStyle({
   hovered = false,
 }: PressableStateCallbackType & { hovered?: boolean }) {
@@ -810,13 +821,7 @@ function SingleActivityCard({
   const { t } = useTranslation();
   const { activity } = entry;
   const surfaceStyles = useSidebarSurfaceStyles();
-  const entryHeaderPressableStyle = useCallback(
-    ({ hovered }: { hovered?: boolean }) => [
-      styles.entryHeaderPressable,
-      Boolean(hovered) && surfaceStyles.hover,
-    ],
-    [surfaceStyles.hover],
-  );
+  const entryHeaderPressableStyle = useEntryHeaderPressableStyle();
   const { actionsVisible, handlePointerEnter, handlePointerLeave, setMenuOpen } =
     useRevealOnHover();
   const hasBody = activity.body.trim() !== "";
@@ -939,13 +944,7 @@ function ReviewCard({
 }) {
   const { t } = useTranslation();
   const surfaceStyles = useSidebarSurfaceStyles();
-  const entryHeaderPressableStyle = useCallback(
-    ({ hovered }: { hovered?: boolean }) => [
-      styles.entryHeaderPressable,
-      Boolean(hovered) && surfaceStyles.hover,
-    ],
-    [surfaceStyles.hover],
-  );
+  const entryHeaderPressableStyle = useEntryHeaderPressableStyle();
   const { review, threads } = entry;
   const { actionsVisible, handlePointerEnter, handlePointerLeave, setMenuOpen } =
     useRevealOnHover();

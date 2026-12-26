@@ -2,10 +2,14 @@ import { sidebarMetrics, SIDEBAR_CONTENT_END_INSET } from "@/components/sidebar/
 import { useWorkspaceRowPress } from "../../../../../modules/paseo-press-feedback";
 import { memo, useCallback, useMemo, useState, type ReactNode, type Ref } from "react";
 import { useTranslation } from "react-i18next";
-import { View } from "react-native";
+import { View, type ViewStyle } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 
-import { useSidebarSurface, useSidebarSurfaceStyles } from "@/components/sidebar-surface";
+import {
+  getSidebarBackdropStyle,
+  useSidebarSurface,
+  useSidebarSurfaceStyles,
+} from "@/components/sidebar-surface";
 import { getSidebarRowBackdrop } from "@/components/sidebar/sidebar-row-backdrop";
 import {
   SidebarWorkspaceContextMenu,
@@ -363,11 +367,18 @@ function SidebarWorkspaceRowInner({
           isSelectionMode,
           showArchiveIndicator,
         });
-        const workspaceRowStyle = getSidebarWorkspaceRowStyle({
+        const restingBackdrop = getSidebarRowBackdrop({
+          surface: sidebarSurface,
+          isDragging,
           selected: rowSelected,
           isHovered,
+        });
+        const workspaceRowStyle = getSidebarWorkspaceRowStyle({
           isDragging,
-          surfaceStyles,
+          fillStyle:
+            restingBackdrop === sidebarSurface
+              ? undefined
+              : getSidebarBackdropStyle(restingBackdrop),
         });
         const backdrop = getSidebarRowBackdrop({
           surface: sidebarSurface,
@@ -571,22 +582,13 @@ function SidebarWorkspaceActionSlot({
 }
 
 function getSidebarWorkspaceRowStyle({
-  selected,
-  isHovered,
   isDragging,
-  surfaceStyles,
+  fillStyle,
 }: {
-  selected: boolean;
-  isHovered: boolean;
   isDragging: boolean;
-  surfaceStyles: ReturnType<typeof useSidebarSurfaceStyles>;
+  fillStyle: ViewStyle | undefined;
 }) {
-  return [
-    styles.workspaceRow,
-    isHovered && surfaceStyles.hover,
-    selected && surfaceStyles.selected,
-    isDragging && [styles.workspaceRowDragging, surfaceStyles.selected],
-  ];
+  return [styles.workspaceRow, fillStyle, isDragging && styles.workspaceRowDragging];
 }
 
 const styles = StyleSheet.create((theme) => {

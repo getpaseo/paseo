@@ -24,7 +24,11 @@ import {
   sidebarGroupStyles,
 } from "@/components/sidebar/sidebar-group-header";
 import { sectionActionSlot } from "@/components/sidebar/sidebar-metrics";
-import { useSidebarSurface, useSidebarSurfaceStyles } from "@/components/sidebar-surface";
+import {
+  getSidebarBackdropStyle,
+  useSidebarSurface,
+  useSidebarSurfaceStyles,
+} from "@/components/sidebar-surface";
 import { getSidebarRowBackdrop } from "@/components/sidebar/sidebar-row-backdrop";
 import { SidebarSectionHeader } from "@/components/sidebar/sidebar-section-header";
 import { useLongPressDragInteraction } from "@/components/sidebar/use-long-press-drag-interaction";
@@ -327,15 +331,12 @@ function GroupHeaderWithMenu({
     if (open) setIsHovered(false);
   }, []);
 
-  const rowStyle = useMemo(
-    () => [
-      sidebarGroupStyles.header,
-      styles.groupHeaderWithMenu,
-      isDragging && [styles.groupHeaderDragging, surfaceStyles.selected],
-      isHovered && surfaceStyles.hover,
-    ],
-    [isDragging, isHovered, surfaceStyles],
-  );
+  const restingBackdrop = getSidebarRowBackdrop({
+    surface: sidebarSurface,
+    isDragging,
+    selected: false,
+    isHovered,
+  });
   const backdrop = getSidebarRowBackdrop({
     surface: sidebarSurface,
     isDragging,
@@ -343,6 +344,17 @@ function GroupHeaderWithMenu({
     selected: false,
     isHovered,
   });
+  const fillStyle =
+    restingBackdrop === sidebarSurface ? undefined : getSidebarBackdropStyle(restingBackdrop);
+  const rowStyle = useMemo(
+    () => [
+      sidebarGroupStyles.header,
+      styles.groupHeaderWithMenu,
+      isDragging && styles.groupHeaderDragging,
+      fillStyle,
+    ],
+    [fillStyle, isDragging],
+  );
 
   return (
     <ContextMenu open={contextMenuOpen} onOpenChange={handleContextMenuOpenChange}>
@@ -441,14 +453,12 @@ function PlainGroupHeader({
     if (isHoverPointer(event)) setIsHovered(false);
   }, []);
 
-  const rowStyle = useMemo(
-    () => [
-      sidebarGroupStyles.header,
-      isDragging && [styles.groupHeaderDragging, surfaceStyles.selected],
-      isHovered && surfaceStyles.hover,
-    ],
-    [isDragging, isHovered, surfaceStyles],
-  );
+  const restingBackdrop = getSidebarRowBackdrop({
+    surface: sidebarSurface,
+    isDragging,
+    selected: false,
+    isHovered,
+  });
   const backdrop = getSidebarRowBackdrop({
     surface: sidebarSurface,
     isDragging,
@@ -456,6 +466,12 @@ function PlainGroupHeader({
     selected: false,
     isHovered,
   });
+  const fillStyle =
+    restingBackdrop === sidebarSurface ? undefined : getSidebarBackdropStyle(restingBackdrop);
+  const rowStyle = useMemo(
+    () => [sidebarGroupStyles.header, isDragging && styles.groupHeaderDragging, fillStyle],
+    [fillStyle, isDragging],
+  );
   const hasExplicitLabel = header.label !== header.title;
   const accessibilityState = useMemo(
     () => (hasExplicitLabel ? { expanded: !header.collapsed } : undefined),

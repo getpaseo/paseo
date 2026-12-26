@@ -4,10 +4,11 @@ import type { RegionPlacement } from "@/shell-layout";
 import {
   getSidebarSurfaceBackdrops,
   type SidebarSurface,
+  type SidebarSurfaceBackdrop,
   type SidebarSurfaceBackdrops,
 } from "@/styles/surface-backdrop";
 
-export type { SidebarSurface, SidebarSurfaceBackdrops };
+export type { SidebarSurface, SidebarSurfaceBackdrop, SidebarSurfaceBackdrops };
 
 export function resolveLeadingSidebarSurface(placement: RegionPlacement): SidebarSurface {
   return placement === "overlay" ? "surface0" : "surfaceSidebar";
@@ -49,22 +50,34 @@ export function useSidebarSurfaceBackdrops(): SidebarSurfaceBackdrops {
   return getSidebarSurfaceBackdrops(useSidebarSurface());
 }
 
+const BACKDROP_STYLE_KEYS = {
+  surfaceSidebar: "sidebarBase",
+  surfaceSidebarHover: "sidebarHover",
+  surfaceSidebarSelected: "sidebarSelected",
+  surface0: "surface0Base",
+  surfaceHover: "surface0Hover",
+  surfaceSelected: "surface0Selected",
+} as const;
+
+/**
+ * Returns the Unistyles background style identity matching a specific `SidebarSurfaceBackdrop`
+ * token, so a row's painted fill and its badge cutout always derive from one mapping.
+ */
+export function getSidebarBackdropStyle(backdrop: SidebarSurfaceBackdrop) {
+  if (backdrop === "surface2") return undefined;
+  return styles[BACKDROP_STYLE_KEYS[backdrop]];
+}
+
 /**
  * Returns Unistyles background style identities matching the given `SidebarSurface`.
  * Always called at render time so Unistyles style proxies are never materialized at module scope.
  */
 export function getSidebarSurfaceStyles(surface: SidebarSurface) {
-  if (surface === "surface0") {
-    return {
-      base: styles.surface0Base,
-      hover: styles.surface0Hover,
-      selected: styles.surface0Selected,
-    };
-  }
+  const backdrops = getSidebarSurfaceBackdrops(surface);
   return {
-    base: styles.sidebarBase,
-    hover: styles.sidebarHover,
-    selected: styles.sidebarSelected,
+    base: styles[BACKDROP_STYLE_KEYS[backdrops.base]],
+    hover: styles[BACKDROP_STYLE_KEYS[backdrops.hover]],
+    selected: styles[BACKDROP_STYLE_KEYS[backdrops.selected]],
   };
 }
 

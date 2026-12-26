@@ -7,6 +7,7 @@ import { View } from "react-native";
 import { UnistylesRuntime } from "react-native-unistyles";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CoreRegistriesProvider } from "@/core-actions/testing";
+import { ToastProvider } from "@/contexts/toast-context";
 import { i18n } from "@/i18n/i18next";
 import { MobilePanelsProvider } from "@/mobile-panels/provider";
 import { ExplorerFrame } from "@/screens/workspace/explorer-sidebar/frame";
@@ -20,6 +21,9 @@ import { SidebarSurfaceProvider, useSidebarSurface } from "./sidebar-surface";
 import { PhoneFloatingControls } from "./sidebar/phone/internal/floating-controls";
 import { ProjectStatusIndicator } from "./sidebar/project-leading-visual";
 import { SidebarListScroll, SidebarListTopScrimProvider } from "./sidebar/sidebar-list-scroll";
+import { SidebarModelProvider } from "./sidebar/workspaces";
+import { SidebarHeader } from "./sidebar/workspaces/internal/sidebar-header";
+import type { Header } from "./sidebar/workspaces/internal/types";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -59,6 +63,41 @@ const EMPTY_MORE_PLACE: SidebarPlace<PluginSidebarNavItem<"footer">> = {
   info: undefined,
   entries: [],
 };
+const PLAIN_PROJECT_HEADER: Header = {
+  level: "group",
+  title: "Alpha",
+  label: "Alpha",
+  mark: { kind: "icon", viewKey: "alpha", uri: null, status: "failed" },
+  fold: { kind: "project", viewKey: "alpha" },
+  collapsed: false,
+  chevron: "trailing",
+  displayMenu: false,
+  create: null,
+  menu: null,
+  testID: "sidebar-header-alpha",
+};
+const MENU_PROJECT_HEADER: Header = {
+  ...PLAIN_PROJECT_HEADER,
+  menu: { viewKey: "alpha", hosts: [], projectName: "Alpha" },
+};
+
+function HeaderSurfaceFixture({
+  surface,
+  header,
+  isDragging,
+}: {
+  surface: "surface0" | "surfaceSidebar";
+  header: Header;
+  isDragging: boolean;
+}) {
+  return (
+    <SidebarModelProvider active={false}>
+      <SidebarSurfaceProvider surface={surface}>
+        <SidebarHeader header={header} onToggleFold={NOOP} isDragging={isDragging} />
+      </SidebarSurfaceProvider>
+    </SidebarModelProvider>
+  );
+}
 
 function normalizeColor(value: string): string {
   const probe = document.createElement("div");
@@ -320,6 +359,93 @@ describe.each(THEMES)(
         expect(getComputedStyle(selectedBadge).backgroundColor).toBe(expectedBadgeSelected);
         expect(readGradientStopColor(container, "sidebar-top-scrim")).toBe(expectedBase);
         expect(readGradientStopColor(container, "sidebar-floating-bar-scrim")).toBe(expectedBase);
+      }
+    });
+
+    it("keeps hovered and dragging SidebarHeader fill and badge cutout on the same selected token", () => {
+      setTheme(name);
+      const queryClient = new QueryClient();
+
+      for (const withMenu of [false, true]) {
+        const header = withMenu ? MENU_PROJECT_HEADER : PLAIN_PROJECT_HEADER;
+
+        for (const surface of ["surface0", "surfaceSidebar"] as const) {
+          const expectedHover = normalizeColor(
+            surface === "surface0"
+              ? lightTheme.colors.surfaceHover
+              : lightTheme.colors.surfaceSidebarHover,
+          );
+          const expectedSelected = normalizeColor(
+            surface === "surface0"
+              ? lightTheme.colors.surfaceSelected
+              : lightTheme.colors.surfaceSidebarSelected,
+          );
+
+          const renderHeader = (isDragging: boolean) => (
+            <I18nextProvider i18n={i18n}>
+              <QueryClientProvider client={queryClient}>
+                <CoreRegistriesProvider>
+                  <ToastProvider>
+                    <PortalProvider>
+                      <HeaderSurfaceFixture
+                        surface={surface}
+                        header={header}
+                        isDragging={isDragging}
+                      />
+                    </PortalProvider>
+                  </ToastProvider>
+                </CoreRegistriesProvider>
+              </QueryClientProvider>
+            </I18nextProvider>
+          );
+
+          const container = document.createElement("div");
+          container.style.cssText = "position:relative;width:320px;height:120px";
+          document.body.appendChild(container);
+          const root = createRoot(container);
+          mounted.push({ root, container });
+
+          act(() => {
+            root.render(renderHeader(false));
+          });
+
+          const headerRow = container.querySelector(
+            '[data-testid="sidebar-header-alpha"]',
+          ) as HTMLElement;
+          act(() => {
+            headerRow.dispatchEvent(
+              new PointerEvent("pointerover", {
+                bubbles: true,
+                pointerType: "mouse",
+                isPrimary: true,
+              }),
+            );
+          });
+
+          const badgeWhileHovering = container.querySelector(
+            '[data-testid="project-status-badge"]',
+          ) as HTMLElement;
+          const label = `withMenu=${withMenu} surface=${surface}`;
+          expect(getComputedStyle(headerRow).backgroundColor, label).toBe(expectedHover);
+          expect(getComputedStyle(badgeWhileHovering).backgroundColor, label).toBe(expectedHover);
+
+          act(() => {
+            root.render(renderHeader(true));
+          });
+
+          const headerWhileDragging = container.querySelector(
+            '[data-testid="sidebar-header-alpha"]',
+          ) as HTMLElement;
+          const badgeWhileDragging = container.querySelector(
+            '[data-testid="project-status-badge"]',
+          ) as HTMLElement;
+          expect(getComputedStyle(headerWhileDragging).backgroundColor, label).toBe(
+            expectedSelected,
+          );
+          expect(getComputedStyle(badgeWhileDragging).backgroundColor, label).toBe(
+            expectedSelected,
+          );
+        }
       }
     });
   },
