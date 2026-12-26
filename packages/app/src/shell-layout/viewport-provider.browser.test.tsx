@@ -11,8 +11,11 @@ import {
   HEADER_INNER_HEIGHT_MOBILE,
   useIsCompactFormFactor,
 } from "@/constants/layout";
+import { ensurePanelsRegistered } from "@/panels/register-panels";
 import { AdaptiveWorkspaceChrome } from "@/screens/workspace/adaptive-workspace-chrome";
+import { useWorkspaceLayoutStore, collectAllTabs } from "@/stores/workspace-layout-store";
 import { WindowLayoutSurface } from "@/window-layout";
+import { resolveWorkspaceLayoutMode } from "./layout-mode";
 import { NativeViewportProviderView, type GeometryProbeProps } from "./native-viewport-provider";
 import { ShellLayoutProvider, useShellLayout } from "./provider";
 import { RegionSlot } from "./region-slot";
@@ -23,6 +26,9 @@ vi.stubGlobal("React", React);
 vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
 
 const NOOP = () => {};
+const syncLayoutMode = (canDockSidebars: boolean) => {
+  useWorkspaceLayoutStore.getState().setLayoutMode(resolveWorkspaceLayoutMode({ canDockSidebars }));
+};
 const INITIAL_SAFE_AREA = { top: 20, right: 0, bottom: 10, left: 0 };
 const FALLBACK_SAFE_AREA = { top: 28, right: 0, bottom: 16, left: 0 };
 const SURFACE_STYLE = { flex: 1 } as const;
@@ -337,5 +343,180 @@ describe("NativeViewportProviderView", () => {
     expect(window.getComputedStyle(leadingSlot).overflow).toBe("hidden");
     expect(Math.round(surfaceInnerRect.left - windowRect.left)).toBe(84);
     expect(Math.round(surfaceInnerRect.right - windowRect.left)).toBe(678);
+  });
+
+  it("syncs layoutMode and promotes compact sheets in a single commit on native geometry crossing", async () => {
+    ensurePanelsRegistered();
+    const workspaceKey = "srv:ws-sheet-promote";
+    useWorkspaceLayoutStore.setState({
+      layoutMode: "compact",
+      layoutByWorkspace: {},
+      sheetsByWorkspace: {},
+    });
+    const sheetTabId = useWorkspaceLayoutStore.getState().openTab({
+      workspaceKey,
+      target: { kind: "file", path: "notes.md" },
+      intent: "reveal",
+    });
+    expect(sheetTabId).not.toBeNull();
+    expect(useWorkspaceLayoutStore.getState().sheetsByWorkspace[workspaceKey]).toHaveLength(1);
+
+    const commits: Array<{
+      isCompact: boolean;
+      layoutMode: string;
+      sheetCount: number;
+      hasPromotedTab: boolean;
+    }> = [];
+
+    function Probe() {
+      const isCompact = useIsCompactFormFactor();
+      const layoutMode = useWorkspaceLayoutStore((state) => state.layoutMode);
+      const sheetCount = useWorkspaceLayoutStore(
+        (state) => state.sheetsByWorkspace[workspaceKey]?.length ?? 0,
+      );
+      const layout = useWorkspaceLayoutStore((state) => state.layoutByWorkspace[workspaceKey]);
+      const hasPromotedTab = layout
+        ? collectAllTabs(layout.root).some((tab) => tab.tabId === sheetTabId)
+        : false;
+      commits.push({ isCompact, layoutMode, sheetCount, hasPromotedTab });
+      return <Text testID="layout-mode-probe">{layoutMode}</Text>;
+    }
+
+    await page.viewport(466, 678);
+    await expect.poll(() => Dimensions.get("window").width).toBe(466);
+
+    await act(async () => {
+      root.render(
+        <SafeAreaInsetsContext.Provider value={INITIAL_SAFE_AREA}>
+          <NativeViewportProviderView
+            probeComponent={FakeGeometryProbe}
+            onCanDockSidebarsChange={syncLayoutMode}
+          >
+            <Profiler id="layout-mode-sync" onRender={NOOP}>
+              <Probe />
+            </Profiler>
+          </NativeViewportProviderView>
+        </SafeAreaInsetsContext.Provider>,
+      );
+    });
+
+    await act(async () => {
+      activeGeometryEmitter!({
+        bounds: { x: 0, y: 0, width: 466, height: 678 },
+        safeAreaInsets: { top: 44, right: 0, bottom: 34, left: 0 },
+        verticalBarEdge: "none",
+        verticalBar: null,
+        bottomClearance: null,
+        topBar: null,
+        occlusions: [],
+        divisions: [],
+        fontScale: 1,
+      });
+    });
+
+    commits.length = 0;
+
+    // Widen across 600pt: layoutMode updates and the compact sheet promotes to a tab in ONE commit.
+    await act(async () => {
+      activeGeometryEmitter!({
+        bounds: { x: 0, y: 0, width: 951, height: 669 },
+        safeAreaInsets: { top: 32, right: 0, bottom: 20, left: 0 },
+        verticalBarEdge: "none",
+        verticalBar: null,
+        bottomClearance: null,
+        topBar: null,
+        occlusions: [],
+        divisions: [],
+        fontScale: 1,
+      });
+    });
+
+    const expectedWideMode = resolveWorkspaceLayoutMode({ canDockSidebars: true });
+    expect(commits).toEqual([
+      { isCompact: false, layoutMode: expectedWideMode, sheetCount: 0, hasPromotedTab: true },
+    ]);
+
+    commits.length = 0;
+
+    // Narrow back below 600pt: layoutMode returns to compact in ONE commit.
+    await act(async () => {
+      activeGeometryEmitter!({
+        bounds: { x: 0, y: 0, width: 466, height: 678 },
+        safeAreaInsets: { top: 44, right: 0, bottom: 34, left: 0 },
+        verticalBarEdge: "none",
+        verticalBar: null,
+        bottomClearance: null,
+        topBar: null,
+        occlusions: [],
+        divisions: [],
+        fontScale: 1,
+      });
+    });
+
+    expect(commits).toEqual([
+      { isCompact: true, layoutMode: "compact", sheetCount: 0, hasPromotedTab: true },
+    ]);
+  });
+
+  it("syncs layoutMode and promotes compact sheets in a single commit on web viewport resize", async () => {
+    ensurePanelsRegistered();
+    const workspaceKey = "srv:ws-web-sheet-promote";
+    useWorkspaceLayoutStore.setState({
+      layoutMode: "compact",
+      layoutByWorkspace: {},
+      sheetsByWorkspace: {},
+    });
+    const sheetTabId = useWorkspaceLayoutStore.getState().openTab({
+      workspaceKey,
+      target: { kind: "file", path: "notes.md" },
+      intent: "reveal",
+    });
+    expect(sheetTabId).not.toBeNull();
+
+    const commits: Array<{
+      isCompact: boolean;
+      layoutMode: string;
+      sheetCount: number;
+      hasPromotedTab: boolean;
+    }> = [];
+
+    function Probe() {
+      const isCompact = useIsCompactFormFactor();
+      const layoutMode = useWorkspaceLayoutStore((state) => state.layoutMode);
+      const sheetCount = useWorkspaceLayoutStore(
+        (state) => state.sheetsByWorkspace[workspaceKey]?.length ?? 0,
+      );
+      const layout = useWorkspaceLayoutStore((state) => state.layoutByWorkspace[workspaceKey]);
+      const hasPromotedTab = layout
+        ? collectAllTabs(layout.root).some((tab) => tab.tabId === sheetTabId)
+        : false;
+      commits.push({ isCompact, layoutMode, sheetCount, hasPromotedTab });
+      return <Text testID="web-layout-mode-probe">{layoutMode}</Text>;
+    }
+
+    await page.viewport(466, 678);
+    await expect.poll(() => Dimensions.get("window").width).toBe(466);
+
+    await act(async () => {
+      root.render(
+        <SafeAreaInsetsContext.Provider value={INITIAL_SAFE_AREA}>
+          <ViewportProvider onCanDockSidebarsChange={syncLayoutMode}>
+            <Profiler id="web-layout-mode-sync" onRender={NOOP}>
+              <Probe />
+            </Profiler>
+          </ViewportProvider>
+        </SafeAreaInsetsContext.Provider>,
+      );
+    });
+
+    commits.length = 0;
+
+    await page.viewport(951, 669);
+    const expectedWideMode = resolveWorkspaceLayoutMode({ canDockSidebars: true });
+    await expect.poll(() => commits.length).toBeGreaterThanOrEqual(1);
+    await expect.poll(() => Dimensions.get("window").width).toBe(951);
+    expect(commits).toEqual([
+      { isCompact: false, layoutMode: expectedWideMode, sheetCount: 0, hasPromotedTab: true },
+    ]);
   });
 });

@@ -1,4 +1,12 @@
-import { createContext, useContext, useSyncExternalStore } from "react";
+import {
+  createContext,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { Dimensions } from "react-native";
 import type { ViewportSnapshot } from "./types";
 import {
@@ -81,6 +89,52 @@ export function subscribeFallbackViewport(listener: () => void): () => void {
 
 function noopSubscribe(): () => void {
   return () => {};
+}
+
+export interface WindowDimensionsSnapshot {
+  readonly width: number;
+  readonly height: number;
+  readonly fontScale: number;
+}
+
+function readWindowDimensions(): WindowDimensionsSnapshot {
+  const { width, height, fontScale } = Dimensions.get("window");
+  return { width, height, fontScale: fontScale || 1 };
+}
+
+/**
+ * Tracks `Dimensions.get("window")` and notifies `onChange` synchronously inside the Dimensions
+ * event callback so callers can update external stores in the same React batch before render.
+ */
+export function useSyncedWindowDimensions(
+  onChange?: (next: WindowDimensionsSnapshot) => void,
+): WindowDimensionsSnapshot {
+  const [windowDimensions, setWindowDimensions] =
+    useState<WindowDimensionsSnapshot>(readWindowDimensions);
+  const onChangeRef = useRef(onChange);
+  useLayoutEffect(() => {
+    onChangeRef.current = onChange;
+  }, [onChange]);
+
+  useEffect(() => {
+    const apply = (next: WindowDimensionsSnapshot) => {
+      onChangeRef.current?.(next);
+      setWindowDimensions((current) =>
+        current.width === next.width &&
+        current.height === next.height &&
+        current.fontScale === next.fontScale
+          ? current
+          : next,
+      );
+    };
+    apply(readWindowDimensions());
+    const subscription = Dimensions.addEventListener("change", ({ window }) => {
+      apply({ width: window.width, height: window.height, fontScale: window.fontScale || 1 });
+    });
+    return () => subscription.remove();
+  }, []);
+
+  return windowDimensions;
 }
 
 /**
