@@ -213,21 +213,25 @@ async function submitNewWorkspaceWithoutPrompt(page: import("@playwright/test").
   await createButton.click();
 }
 
-test.describe("New workspace flow", () => {
-  let client: Awaited<ReturnType<typeof connectNewWorkspaceDaemonClient>>;
+interface NewWorkspaceSession {
+  client: Awaited<ReturnType<typeof connectNewWorkspaceDaemonClient>>;
+  localWorkspaceIds: Set<string>;
+  localProjectIds: Set<string>;
+  createdWorktreeDirectories: Set<string>;
+  close(): Promise<void>;
+}
+
+async function openNewWorkspaceSession(): Promise<NewWorkspaceSession> {
+  const client = await connectNewWorkspaceDaemonClient();
   const localWorkspaceIds = new Set<string>();
   const localProjectIds = new Set<string>();
   const createdWorktreeDirectories = new Set<string>();
-  const localGithubFixtures = new Set<LocalGhPrFixture>();
-
-  test.describe.configure({ timeout: 240_000 });
-
-  test.beforeEach(async () => {
-    client = await connectNewWorkspaceDaemonClient();
-  });
-
-  test.afterEach(async () => {
-    if (client) {
+  return {
+    client,
+    localWorkspaceIds,
+    localProjectIds,
+    createdWorktreeDirectories,
+    close: async () => {
       for (const workspaceDirectory of createdWorktreeDirectories) {
         await archiveWorkspaceFromDaemon(client, workspaceDirectory).catch(() => undefined);
       }
@@ -237,11 +241,48 @@ test.describe("New workspace flow", () => {
       for (const projectId of localProjectIds) {
         await client.removeProject(projectId).catch(() => undefined);
       }
+      createdWorktreeDirectories.clear();
+      localWorkspaceIds.clear();
+      localProjectIds.clear();
+      await client.close().catch(() => undefined);
+    },
+  };
+}
+
+const githubWorkspaceTest = isolatedHostTest.extend<{ workspaceSession: NewWorkspaceSession }>({
+  workspaceSession: async ({ isolatedHost }, provide) => {
+    void isolatedHost;
+    const session = await openNewWorkspaceSession();
+    try {
+      await provide(session);
+    } finally {
+      await session.close();
     }
-    createdWorktreeDirectories.clear();
-    localWorkspaceIds.clear();
-    localProjectIds.clear();
-    await client?.close().catch(() => undefined);
+  },
+});
+
+test.describe("New workspace flow", () => {
+  let session: NewWorkspaceSession | null = null;
+  let client: NewWorkspaceSession["client"];
+  let localWorkspaceIds = new Set<string>();
+  let localProjectIds = new Set<string>();
+  let createdWorktreeDirectories = new Set<string>();
+  const localGithubFixtures = new Set<LocalGhPrFixture>();
+
+  test.describe.configure({ timeout: 240_000 });
+
+  test.beforeEach(async () => {
+    session = await openNewWorkspaceSession();
+    client = session.client;
+    localWorkspaceIds = session.localWorkspaceIds;
+    localProjectIds = session.localProjectIds;
+    createdWorktreeDirectories = session.createdWorktreeDirectories;
+  });
+
+  test.afterEach(async () => {
+    const activeSession = session;
+    session = null;
+    await activeSession?.close();
   });
 
   test.afterAll(async () => {
@@ -1123,39 +1164,14 @@ test.describe("New workspace flow", () => {
 
 const githubAuthEnv = resolveGithubDaemonAuthEnv();
 
-isolatedHostTest.describe("New workspace GitHub PR flow", () => {
-  isolatedHostTest.skip(!githubAuthEnv, "Requires GitHub authentication (gh auth login)");
-  isolatedHostTest.describe.configure({ timeout: 240_000 });
-  isolatedHostTest.use({ e2eIsolatedHostEnvironment: githubAuthEnv ?? {} });
+githubWorkspaceTest.describe("New workspace GitHub PR flow", () => {
+  githubWorkspaceTest.skip(!githubAuthEnv, "Requires GitHub authentication (gh auth login)");
+  githubWorkspaceTest.describe.configure({ timeout: 240_000 });
+  githubWorkspaceTest.use({ e2eIsolatedHostEnvironment: githubAuthEnv ?? {} });
 
-  let client: Awaited<ReturnType<typeof connectNewWorkspaceDaemonClient>> | null = null;
-  const localWorkspaceIds = new Set<string>();
-  const createdWorktreeDirectories = new Set<string>();
-
-  isolatedHostTest.beforeEach(async ({ isolatedHost }) => {
-    void isolatedHost;
-    client = await connectNewWorkspaceDaemonClient();
-  });
-
-  isolatedHostTest.afterEach(async () => {
-    const activeClient = client;
-    client = null;
-    if (activeClient) {
-      for (const workspaceDirectory of createdWorktreeDirectories) {
-        await archiveWorkspaceFromDaemon(activeClient, workspaceDirectory).catch(() => undefined);
-      }
-      for (const workspaceId of localWorkspaceIds) {
-        await archiveLocalWorkspaceFromDaemon(activeClient, workspaceId).catch(() => undefined);
-      }
-      await activeClient.close().catch(() => undefined);
-    }
-    createdWorktreeDirectories.clear();
-    localWorkspaceIds.clear();
-  });
-
-  isolatedHostTest(
+  githubWorkspaceTest(
     "selected GitHub PR shows PR context in the trigger and composer",
-    async ({ page }) => {
+    async ({ page, workspaceSession }) => {
       const ghRepo = await createTempGithubRepo({
         category: "new-workspace-pr-ref",
         prs: [{ title: "Review selected start ref", state: "open" }],
@@ -1163,8 +1179,8 @@ isolatedHostTest.describe("New workspace GitHub PR flow", () => {
       const pr = ghRepo.prs[0]!;
 
       try {
-        const openedProject = await openProjectViaDaemon(client!, pr.localPath);
-        localWorkspaceIds.add(openedProject.workspaceId);
+        const openedProject = await openProjectViaDaemon(workspaceSession.client, pr.localPath);
+        workspaceSession.localWorkspaceIds.add(openedProject.workspaceId);
 
         await gotoAppShell(page);
         await waitForSidebarHydration(page);
@@ -1191,9 +1207,9 @@ isolatedHostTest.describe("New workspace GitHub PR flow", () => {
     },
   );
 
-  isolatedHostTest(
+  githubWorkspaceTest(
     "selected GitHub PR creates the worktree from the PR head even when the head branch is not fetched",
-    async ({ page }) => {
+    async ({ page, workspaceSession }) => {
       const ghRepo = await createTempGithubRepo({
         category: "new-workspace-pr-worktree",
         prs: [{ title: "Checkout PR worktree", state: "open" }],
@@ -1202,8 +1218,11 @@ isolatedHostTest.describe("New workspace GitHub PR flow", () => {
       const mainCheckout = await cloneGithubRepoDefaultBranchOnly(ghRepo);
 
       try {
-        const openedProject = await openProjectViaDaemon(client!, mainCheckout.path);
-        localWorkspaceIds.add(openedProject.workspaceId);
+        const openedProject = await openProjectViaDaemon(
+          workspaceSession.client,
+          mainCheckout.path,
+        );
+        workspaceSession.localWorkspaceIds.add(openedProject.workspaceId);
 
         await gotoAppShell(page);
         await waitForSidebarHydration(page);
@@ -1218,11 +1237,11 @@ isolatedHostTest.describe("New workspace GitHub PR flow", () => {
 
         const worktree = await assertNewWorkspaceSidebarAndHeader(page, {
           serverId: getServerId(),
-          client: client!,
+          client: workspaceSession.client,
           previousWorkspaceId: openedProject.workspaceId,
           projectDisplayName: openedProject.projectDisplayName,
         });
-        createdWorktreeDirectories.add(worktree.workspaceDirectory);
+        workspaceSession.createdWorktreeDirectories.add(worktree.workspaceDirectory);
 
         const branchInfo = await readWorktreeBranchInfo({
           worktreePath: worktree.workspaceDirectory,
