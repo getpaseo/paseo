@@ -2734,6 +2734,14 @@ export const ja: TranslationResources = {
       mute: "リアルタイム音声をミュート",
       unmute: "リアルタイム音声のミュートを解除",
       stop: "リアルタイム音声を停止してターンを中断",
+      audioOutput: "音声の出力先",
+    },
+    outputs: {
+      earpiece: "受話口",
+      speaker: "電話のスピーカー",
+      bluetooth: "Bluetooth",
+      wired: "有線ヘッドセット",
+      usb: "USBヘッドセット",
     },
   },
   rewind: {
