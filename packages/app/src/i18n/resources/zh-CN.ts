@@ -1200,6 +1200,7 @@ export const zhCN: TranslationResources = {
         newFile: "新增",
         deletedFile: "已删除",
         modifiedFile: "已修改",
+        renamedFile: "已重命名",
         commits: {
           title: "提交",
           countLabel: "{{count}} 个工作区提交",

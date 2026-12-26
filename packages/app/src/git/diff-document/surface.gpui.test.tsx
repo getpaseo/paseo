@@ -72,6 +72,43 @@ describe("GPUI DiffSurface", () => {
     expect(markup).toMatch(/color:rgba\(255,0,255,1\.00\)[^>]*>return</);
   });
 
+  it("shows a renamed file with its old path and renamed icon", () => {
+    const renamed: ParsedDiffFile = {
+      ...GREETING_FILE,
+      path: "src/new-name.ts",
+      oldPath: "src/old-name.ts",
+    };
+    const markup = renderSurface({ files: [renamed] });
+
+    expect(markup).toContain("← src/old-name.ts");
+    expect(markup).toContain('data-icon="ArrowRightLeft"');
+  });
+
+  it("keeps the destination directory when a renamed file moves across directories", () => {
+    const renamed: ParsedDiffFile = {
+      ...GREETING_FILE,
+      path: "lib/new-name.ts",
+      oldPath: "src/old-name.ts",
+    };
+    const markup = renderSurface({ files: [renamed] });
+
+    expect(markup).toContain("lib ← src/old-name.ts");
+  });
+
+  it("lets the rename old-path label take only the remaining row width", () => {
+    const renamed: ParsedDiffFile = {
+      ...GREETING_FILE,
+      path: "src/new-name.ts",
+      oldPath: "src/old-name.ts",
+    };
+    const markup = renderSurface({ files: [renamed] });
+    const oldPathTag = markup.match(/<[^>]*data-testid="diff-file-0-old-path"[^>]*>/)?.[0] ?? "";
+
+    expect(oldPathTag, `old-path element style was: ${oldPathTag}`).toMatch(
+      /(?:flex|flex-grow):1[; "]/,
+    );
+  });
+
   it("renders every file in the document", () => {
     const other: ParsedDiffFile = {
       ...GREETING_FILE,

@@ -17,6 +17,7 @@ import {
   DIFF_FILE_HEADER_TEXT_GAP,
   allocateDiffHeaderTextWidths,
   diffFileChangeKind,
+  diffFileOldPathLabel,
   directorySuffix,
   fileNameForPath,
   formatDiffCount,
@@ -126,8 +127,9 @@ export function recordNativeHeaderPicture(input: {
 
   const available = Math.max(0, statX - DIFF_FILE_HEADER_LEFT);
   const name = fileNameForPath(input.file.path);
-  const directory = directorySuffix(input.file.path).trimStart();
-  const fitted = fitNativeHeaderText(input.textLayout, name, directory, available);
+  const origin =
+    diffFileOldPathLabel(input.file.file) ?? directorySuffix(input.file.path).trimStart();
+  const fitted = fitNativeHeaderText(input.textLayout, name, origin, available);
   canvas.save();
   canvas.clipRect(
     Skia.XYWHRect(DIFF_FILE_HEADER_LEFT, 0, available, DIFF_FILE_HEADER_CONTENT_HEIGHT),
@@ -228,6 +230,10 @@ function paintNativeChangeIcon(
     canvas.drawLine(x + 12 * scale, y + 8 * scale, x + 12 * scale, y + 16 * scale, stroke);
   } else if (change === "deleted") {
     canvas.drawLine(x + 8 * scale, y + 12 * scale, x + 16 * scale, y + 12 * scale, stroke);
+  } else if (change === "renamed") {
+    canvas.drawLine(x + 7 * scale, y + 12 * scale, x + 17 * scale, y + 12 * scale, stroke);
+    canvas.drawLine(x + 14 * scale, y + 9 * scale, x + 17 * scale, y + 12 * scale, stroke);
+    canvas.drawLine(x + 14 * scale, y + 15 * scale, x + 17 * scale, y + 12 * scale, stroke);
   } else {
     canvas.drawCircle(x + 12 * scale, y + 12 * scale, scale, stroke);
   }

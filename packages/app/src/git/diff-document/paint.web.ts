@@ -15,6 +15,7 @@ import {
   DIFF_FILE_HEADER_TEXT_GAP,
   allocateDiffHeaderTextWidths,
   diffFileChangeKind,
+  diffFileOldPathLabel,
   directorySuffix,
   fileNameForPath,
   formatDiffCount,
@@ -166,8 +167,8 @@ export function paintWebFileHeader(input: {
   const name = fileNameForPath(file.path);
   // React Native Web collapses the leading separator space at the start of the
   // directory Text node. Canvas does not, so paint only the visible glyphs.
-  const directory = directorySuffix(file.path).trimStart();
-  const fitted = fitHeaderText(context, name, directory, available);
+  const origin = diffFileOldPathLabel(file.file) ?? directorySuffix(file.path).trimStart();
+  const fitted = fitHeaderText(context, name, origin, available);
   context.save();
   context.beginPath();
   context.rect(DIFF_FILE_HEADER_LEFT, y, available, DIFF_FILE_HEADER_CONTENT_HEIGHT);
@@ -252,6 +253,12 @@ function paintChangeIcon(
   } else if (change === "deleted") {
     context.moveTo(8, 12);
     context.lineTo(16, 12);
+  } else if (change === "renamed") {
+    context.moveTo(7, 12);
+    context.lineTo(17, 12);
+    context.moveTo(14, 9);
+    context.lineTo(17, 12);
+    context.lineTo(14, 15);
   } else {
     context.moveTo(12, 12);
     context.lineTo(12.01, 12);

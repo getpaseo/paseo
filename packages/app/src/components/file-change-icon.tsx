@@ -1,11 +1,13 @@
 import type { ReactElement } from "react";
 import { withUnistyles } from "react-native-unistyles";
+import ArrowRightLeft from "lucide-react-native/icons/arrow-right-left";
 import SquareDot from "lucide-react-native/icons/square-dot";
 import SquareMinus from "lucide-react-native/icons/square-minus";
 import SquarePlus from "lucide-react-native/icons/square-plus";
 import { useTranslation } from "react-i18next";
 import type { Theme } from "@/styles/theme";
 
+const ThemedArrowRightLeft = withUnistyles(ArrowRightLeft);
 const ThemedSquarePlus = withUnistyles(SquarePlus);
 const ThemedSquareMinus = withUnistyles(SquareMinus);
 const ThemedSquareDot = withUnistyles(SquareDot);
@@ -24,7 +26,7 @@ const ICON_SIZE = 14;
 export function FileChangeIcon({
   change,
 }: {
-  change: "added" | "deleted" | "modified";
+  change: "added" | "deleted" | "renamed" | "modified";
 }): ReactElement {
   const { t } = useTranslation();
 
@@ -44,6 +46,16 @@ export function FileChangeIcon({
         size={ICON_SIZE}
         uniProps={dangerMapping}
         accessibilityLabel={t("workspace.git.diff.deletedFile")}
+      />
+    );
+  }
+
+  if (change === "renamed") {
+    return (
+      <ThemedArrowRightLeft
+        size={ICON_SIZE}
+        uniProps={warningMapping}
+        accessibilityLabel={t("workspace.git.diff.renamedFile")}
       />
     );
   }
