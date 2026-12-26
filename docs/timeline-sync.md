@@ -386,6 +386,12 @@ its completion advances `seqEnd`, followed by a merged assistant message. The ap
 remaining page through the existing stream reducer. It must not append full projected text to a
 live prefix.
 
+Live events carry text deltas. `seqStart` on `agent_stream` names the row an event belongs to, so a
+delta extends that row and no other. When the row starts before the loaded history, the event
+advances the cursor and adds nothing to the chat; the older page that holds the row brings its latest
+state. Daemons that do not send `seqStart` leave the app to infer the row from the message ID, the
+turn and the last item.
+
 The daemon stores a compaction as two rows, `loading` and `completed`, with no shared id, so the two
 can arrive on different pages. The client joins a completion to the nearest earlier start in the same
 turn and the same contiguous loaded range. A start with no completion stays open; an interrupted or
