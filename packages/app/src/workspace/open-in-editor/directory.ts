@@ -9,6 +9,7 @@ import { planWorkspaceOpenTargets } from "@/workspace/open-in-editor/planner";
 interface UseOpenDirectoryInEditorInput {
   serverId: string;
   workspaceDirectory: string;
+  workspaceId: string;
   projectId: string | null;
 }
 
@@ -20,12 +21,13 @@ interface OpenDirectoryInEditorAction {
 export function useOpenDirectoryInEditor({
   serverId,
   workspaceDirectory,
+  workspaceId,
   projectId,
 }: UseOpenDirectoryInEditorInput): OpenDirectoryInEditorAction | null {
   const { t } = useTranslation();
   const toast = useToast();
   const isLocalExecution = useIsLocalDaemon(serverId);
-  const { preferredEditorId } = usePreferredEditor({ serverId, projectId });
+  const { preferredEditorId } = usePreferredEditor({ serverId, workspaceId, projectId });
   const { targets, isAvailable } = useDesktopOpenTargets({ isLocalExecution });
   const editorTargets = useMemo(
     () => targets.filter((target) => target.kind === "editor"),

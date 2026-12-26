@@ -72,6 +72,7 @@ export const WorkspaceHeader = memo(function WorkspaceHeader({
           <>
             <WorkspaceOpenInEditorButton
               serverId={serverId}
+              workspaceId={workspaceId}
               cwd={workspaceDirectory}
               projectId={descriptor?.projectId ?? null}
               activeFile={activeFile}

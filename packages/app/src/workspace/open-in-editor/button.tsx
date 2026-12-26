@@ -35,6 +35,7 @@ import { extraMutedIconColorMapping } from "@/components/ui/icon-button-chrome";
 interface WorkspaceOpenInEditorButtonProps {
   serverId: string;
   cwd: string;
+  workspaceId: string;
   projectId: string | null;
   activeFile?: WorkspaceFileLocation | null;
   hideLabels?: boolean;
@@ -86,6 +87,7 @@ function OpenTargetMenuItem({ target, isPreferred, onSelect }: OpenTargetMenuIte
 export function WorkspaceOpenInEditorButton({
   serverId,
   cwd,
+  workspaceId,
   projectId,
   activeFile,
   hideLabels,
@@ -94,7 +96,11 @@ export function WorkspaceOpenInEditorButton({
   const toast = useToast();
   const isConnected = useHostRuntimeIsConnected(serverId);
   const isLocalDaemon = useIsLocalDaemon(serverId);
-  const { preferredEditorId, updatePreferredEditor } = usePreferredEditor({ serverId, projectId });
+  const { preferredEditorId, updatePreferredEditor } = usePreferredEditor({
+    serverId,
+    workspaceId,
+    projectId,
+  });
   const { targets: desktopOpenTargets, isAvailable: isDesktopOpenAvailable } =
     useDesktopOpenTargets({
       isLocalExecution: isLocalDaemon,

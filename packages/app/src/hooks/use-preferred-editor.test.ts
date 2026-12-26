@@ -39,12 +39,12 @@ describe("project editor preferences", () => {
     await AsyncStorage.setItem("@paseo:preferred-editor", "vscode");
     const queryClient = new QueryClient();
     const projectA = createPreferredEditorPreference({
-      scope: { serverId: "host", projectId: "project-a" },
+      scope: { serverId: "host", projectId: "project-a", workspaceId: "a" },
       queryClient,
       storage: AsyncStorage,
     });
     const projectB = createPreferredEditorPreference({
-      scope: { serverId: "host", projectId: "project-b" },
+      scope: { serverId: "host", projectId: "project-b", workspaceId: "b" },
       queryClient,
       storage: AsyncStorage,
     });
@@ -63,17 +63,17 @@ describe("project editor preferences", () => {
     await AsyncStorage.clear();
     const queryClient = new QueryClient();
     const root = createPreferredEditorPreference({
-      scope: { serverId: "host-a", projectId: "project" },
+      scope: { serverId: "host-a", projectId: "project", workspaceId: "root" },
       queryClient,
       storage: AsyncStorage,
     });
     const worktree = createPreferredEditorPreference({
-      scope: { serverId: "host-a", projectId: "project" },
+      scope: { serverId: "host-a", projectId: "project", workspaceId: "worktree" },
       queryClient,
       storage: AsyncStorage,
     });
     const otherHost = createPreferredEditorPreference({
-      scope: { serverId: "host-b", projectId: "project" },
+      scope: { serverId: "host-b", projectId: "project", workspaceId: "root" },
       queryClient,
       storage: AsyncStorage,
     });
@@ -91,7 +91,7 @@ describe("project editor preferences", () => {
     await AsyncStorage.setItem("@paseo:preferred-editor", "vscode");
     const queryClient = new QueryClient();
     const preference = createPreferredEditorPreference({
-      scope: { serverId: "host", projectId: "project" },
+      scope: { serverId: "host", projectId: "project", workspaceId: "root" },
       queryClient,
       storage: {
         getItem: AsyncStorage.getItem,
@@ -104,6 +104,60 @@ describe("project editor preferences", () => {
     expect(await queryClient.fetchQuery(preference.queryOptions)).toBe("vscode");
     await expect(preference.update("cursor")).rejects.toThrow("Storage is full");
     expect(await queryClient.fetchQuery(preference.queryOptions)).toBe("vscode");
+    queryClient.clear();
+  });
+});
+
+describe("editor preferences without a project", () => {
+  it("isolates cached and persisted choices by host and workspace from existing project keys", async () => {
+    await AsyncStorage.clear();
+    await AsyncStorage.setItem('@paseo:preferred-editor:["host","a"]', "zed");
+    const queryClient = new QueryClient();
+    function workspace(serverId: string, workspaceId: string) {
+      return createPreferredEditorPreference({
+        scope: { serverId, workspaceId, projectId: null },
+        queryClient,
+        storage: AsyncStorage,
+      });
+    }
+    const first = workspace("host", "a");
+    const second = workspace("host", "b");
+    const remote = workspace("remote", "a");
+    const project = createPreferredEditorPreference({
+      scope: { serverId: "host", workspaceId: "root", projectId: "a" },
+      queryClient,
+      storage: AsyncStorage,
+    });
+    expect(await queryClient.fetchQuery(first.queryOptions)).toBeNull();
+    await first.update("vscode");
+    await second.update("cursor");
+    await remote.update("vim");
+    async function checkChoices() {
+      expect(await queryClient.fetchQuery(first.queryOptions)).toBe("vscode");
+      expect(await queryClient.fetchQuery(second.queryOptions)).toBe("cursor");
+      expect(await queryClient.fetchQuery(remote.queryOptions)).toBe("vim");
+      expect(await queryClient.fetchQuery(project.queryOptions)).toBe("zed");
+    }
+    await checkChoices();
+    queryClient.clear();
+    await checkChoices();
+    queryClient.clear();
+  });
+
+  it("uses the global fallback before choosing an editor and after clearing it", async () => {
+    await AsyncStorage.clear();
+    await AsyncStorage.setItem("@paseo:preferred-editor", "zed");
+    const queryClient = new QueryClient();
+    const preference = createPreferredEditorPreference({
+      scope: { serverId: "host", workspaceId: "a", projectId: null },
+      queryClient,
+      storage: AsyncStorage,
+    });
+    expect(await queryClient.fetchQuery(preference.queryOptions)).toBe("zed");
+    await preference.update("cursor");
+    expect(await queryClient.fetchQuery(preference.queryOptions)).toBe("cursor");
+    await preference.update(null);
+    expect(await queryClient.fetchQuery(preference.queryOptions)).toBe("zed");
     queryClient.clear();
   });
 });
