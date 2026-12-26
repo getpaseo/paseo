@@ -3493,6 +3493,12 @@ export const zhCN: TranslationResources = {
         title: "聊天大纲",
         description: "显示用于在提示词之间跳转的大纲",
       },
+      subagentsPill: {
+        label: "子智能体胶囊",
+        description: "在输入框上方显示此智能体的子智能体所用的胶囊。",
+        paseo: "Paseo",
+        unavailable: "所选插件胶囊不可用或已停用。正在显示 Paseo 的胶囊。",
+      },
       sidebar: {
         view: {
           title: "侧边栏视图",

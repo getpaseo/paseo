@@ -7,5 +7,9 @@ export {
   usePluginWorkspaceMenu,
   useWidePluginHeaderButtonsMaxWidth,
 } from "./buttons/view";
-export { PluginComposerPillItems } from "./composer-pill-items";
+export {
+  PluginComposerPillItems,
+  PluginSubagentsPillSlot,
+  SubagentsPillPicker,
+} from "./composer-pill-items";
 export { PluginChatFooterItems, useInsidePluginChatFooter } from "./chat-footer-items";

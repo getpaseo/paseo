@@ -1,10 +1,15 @@
-import type { ComposerPillProps } from "@getpaseo/plugin/client/ui";
+import type {
+  ComposerPillMark,
+  ComposerPillProps,
+  ComposerPillSegment,
+} from "@getpaseo/plugin/client/ui";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Text, View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { Pill, PILL_ICON_SIZE } from "@/components/ui/pill";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { ComposerTrackSegments, type ComposerTrackPillSegment } from "@/composer/tracks";
 import { useToast } from "@/contexts/toast-api-context";
 import type { Theme } from "@/styles/theme";
 import { toErrorMessage } from "@/utils/error-messages";
@@ -24,11 +29,100 @@ function isPromiseLike(value: unknown): value is PromiseLike<unknown> {
   );
 }
 
+const PILL_MARKS: ReadonlySet<string> = new Set<ComposerPillMark>([
+  "running",
+  "waiting",
+  "needs_input",
+  "failed",
+  "attention",
+  "done",
+]);
+
+/**
+ * A plugin's segments as the track's own. Validated at render, so a bad mark throws to the item's
+ * boundary (and a replacing item falls back to Paseo's pill) instead of drawing nothing.
+ */
+export function toTrackSegments(
+  segments: readonly ComposerPillSegment[],
+): ComposerTrackPillSegment[] {
+  if (!Array.isArray(segments)) throw new Error("Composer pill segments must be an array");
+  return segments.map((segment, index) => {
+    const mark = segment?.mark ?? null;
+    if (mark !== null && !PILL_MARKS.has(mark)) {
+      throw new Error(`Composer pill segment ${index} has an unknown mark: ${String(mark)}`);
+    }
+    if (typeof segment.text !== "string") {
+      throw new Error(`Composer pill segment ${index} has no text`);
+    }
+    return { bucket: mark, text: segment.text };
+  });
+}
+
+interface PillContent {
+  parsedIcon: ReturnType<typeof parsePluginIcon> | null;
+  trackSegments: ComposerTrackPillSegment[] | null;
+  /** What a screen reader hears when there's no `title`: the label, else the segments' words. */
+  spokenText: string | undefined;
+}
+
+/**
+ * Icon and label, or Paseo's segments in their place. Parsed at render, not registration, so an
+ * invalid icon or mark throws to the item's boundary.
+ */
+function usePillContent(
+  icon: ComposerPillProps["icon"],
+  label: string,
+  segments: ComposerPillProps["segments"],
+): PillContent {
+  return useMemo(() => {
+    if (!segments) {
+      return {
+        parsedIcon: parsePluginIcon("Composer pill", icon),
+        trackSegments: null,
+        spokenText: label.trim() || undefined,
+      };
+    }
+    const trackSegments = toTrackSegments(segments);
+    return {
+      parsedIcon: null,
+      trackSegments,
+      spokenText: trackSegments.map((segment) => segment.text).join(", ") || undefined,
+    };
+  }, [icon, label, segments]);
+}
+
+function PillGlyph({
+  pending,
+  parsedIcon,
+}: {
+  pending: boolean;
+  parsedIcon: PillContent["parsedIcon"];
+}) {
+  if (pending) return <ThemedLoadingSpinner size={PILL_ICON_SIZE} uniProps={mutedIconMapping} />;
+  if (!parsedIcon) return null;
+  return (
+    <View
+      accessible={false}
+      accessibilityElementsHidden
+      importantForAccessibility="no-hide-descendants"
+    >
+      <ThemedPluginIconView icon={parsedIcon} size={PILL_ICON_SIZE} uniProps={mutedIconMapping} />
+    </View>
+  );
+}
+
 /**
  * A pill above an agent's composer. Matches Paseo's composer pill chrome, pending-promise state,
  * and error toast handling while anchoring any popover opened by `openPopover` to the pressed pill.
  */
-export function ComposerPill({ icon, label, title, disabled = false, onPress }: ComposerPillProps) {
+export function ComposerPill({
+  icon,
+  label,
+  title,
+  segments,
+  disabled = false,
+  onPress,
+}: ComposerPillProps) {
   const frame = useComposerPillItemFrame();
   const toast = useToast();
   const pillRef = useRef<View | null>(null);
@@ -53,10 +147,9 @@ export function ComposerPill({ icon, label, title, disabled = false, onPress }: 
     };
   }, [offerAnchor, releaseAnchor]);
 
-  // Parsed at render, not registration, so an invalid icon throws to the item's boundary.
-  const parsedIcon = useMemo(() => parsePluginIcon("Composer pill", icon), [icon]);
+  const { parsedIcon, trackSegments, spokenText } = usePillContent(icon, label, segments);
   const tooltipText = title?.trim() || undefined;
-  const accessibleLabel = tooltipText ?? (label.trim() || frame?.title || undefined);
+  const accessibleLabel = tooltipText ?? spokenText ?? frame?.title;
   const isDisabled = disabled || pending;
   const isActive = Boolean(frame?.popoverOpen && frame.isAnchoredTo(pillRef.current));
 
@@ -87,23 +180,16 @@ export function ComposerPill({ icon, label, title, disabled = false, onPress }: 
   );
 
   const glyph = useMemo(
-    () =>
-      pending ? (
-        <ThemedLoadingSpinner size={PILL_ICON_SIZE} uniProps={mutedIconMapping} />
-      ) : (
-        <View
-          accessible={false}
-          accessibilityElementsHidden
-          importantForAccessibility="no-hide-descendants"
-        >
-          <ThemedPluginIconView
-            icon={parsedIcon}
-            size={PILL_ICON_SIZE}
-            uniProps={mutedIconMapping}
-          />
-        </View>
-      ),
+    () => <PillGlyph pending={pending} parsedIcon={parsedIcon} />,
     [parsedIcon, pending],
+  );
+  const segmentsTestID = frame?.testID ? `${frame.testID}-segments` : undefined;
+  const trailing = useMemo(
+    () =>
+      trackSegments ? (
+        <ComposerTrackSegments segments={trackSegments} testID={segmentsTestID} active={isActive} />
+      ) : undefined,
+    [isActive, segmentsTestID, trackSegments],
   );
 
   const trigger = (
@@ -118,8 +204,10 @@ export function ComposerPill({ icon, label, title, disabled = false, onPress }: 
       onPress={handlePress}
       raised={isActive}
       icon={glyph}
-      label={label || undefined}
-      style={styles.pill}
+      label={trackSegments ? undefined : label || undefined}
+      trailing={trailing}
+      // Segments are a status line, like Paseo's own track pills, which have no width cap.
+      style={trackSegments ? undefined : styles.pill}
     />
   );
 

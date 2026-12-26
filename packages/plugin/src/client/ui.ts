@@ -236,10 +236,31 @@ export interface WorkspaceRowBadgeProps {
 /** One item on a sidebar workspace row's meta line. Render it from a workspace row badge item's `Component`. */
 export declare const WorkspaceRowBadge: ComponentType<WorkspaceRowBadgeProps>;
 
+/** A status mark Paseo draws in its own pills: the running ring, the waiting ring, or a dot. */
+export type ComposerPillMark =
+  | "running"
+  | "waiting"
+  | "needs_input"
+  | "failed"
+  | "attention"
+  | "done";
+
+/** One part of a pill: a status mark and its words, "2 working". */
+export interface ComposerPillSegment {
+  /** `null` draws the text on its own. */
+  mark: ComposerPillMark | null;
+  text: string;
+}
+
 export interface ComposerPillProps {
-  /** A Lucide icon name, inline SVG, or a component. */
+  /** A Lucide icon name, inline SVG, or a component. Not drawn when `segments` is given. */
   icon: PluginIcon;
   label: string;
+  /**
+   * Paseo's status marks with their text, in place of icon and label, so a pill that replaces a
+   * built-in one (`replaces`) looks like it. Each segment is one mark and its words.
+   */
+  segments?: readonly ComposerPillSegment[];
   /** Accessible label and tooltip. Defaults to `label`. */
   title?: string;
   disabled?: boolean;
