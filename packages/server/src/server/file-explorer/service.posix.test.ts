@@ -1,15 +1,48 @@
 // POSIX-only: symlink fixtures
 /* eslint-disable max-nested-callbacks */
 import { promises as fs } from "node:fs";
-import { chmod, mkdtemp, mkdir, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import {
+  chmod,
+  mkdtemp,
+  mkdir,
+  readFile,
+  realpath,
+  rm,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import { getDownloadableFileInfo, listDirectoryEntries, readExplorerFile } from "./service.js";
+import {
+  getDownloadableFileInfo,
+  getExplorerFileVersion,
+  listDirectoryEntries,
+  readExplorerFile,
+  resolveExplorerFilePath,
+  streamExplorerFile,
+  writeExplorerFile,
+} from "./service.js";
 import { isPlatform } from "../../test-utils/platform.js";
 
 async function createTempDir(prefix: string): Promise<string> {
   return mkdtemp(path.join(os.tmpdir(), prefix));
+}
+
+async function streamExplorerFileText({
+  root,
+  relativePath,
+}: {
+  root: string;
+  relativePath: string;
+}): Promise<string> {
+  let text = "";
+  await streamExplorerFile({ root, relativePath }, async (file) => {
+    for await (const chunk of file.chunks) {
+      text += Buffer.from(chunk).toString("utf-8");
+    }
+  });
+  return text;
 }
 
 describe.skipIf(isPlatform("win32"))("service POSIX-only", () => {
@@ -76,21 +109,47 @@ describe.skipIf(isPlatform("win32"))("service POSIX-only", () => {
     }
   });
 
-  it("rejects symlinked files that resolve outside the workspace", async () => {
+  it("reads files through a symlinked folder that points outside the workspace", async () => {
     const root = await createTempDir("paseo-file-explorer-");
     const outsideRoot = await createTempDir("paseo-file-explorer-outside-");
 
     try {
-      const externalFile = path.join(outsideRoot, "secret.txt");
-      await writeFile(externalFile, "top secret\n", "utf-8");
-      await symlink(externalFile, path.join(root, "secret-link.txt"));
+      const externalDir = path.join(outsideRoot, "assets");
+      await mkdir(externalDir);
+      const externalFile = path.join(externalDir, "image.txt");
+      await writeFile(externalFile, "outside payload\n", "utf-8");
+      await symlink(externalDir, path.join(root, "assets"));
+
+      const file = await readExplorerFile({ root, relativePath: "assets/image.txt" });
+      expect(file.path).toBe("assets/image.txt");
+      expect(file.content).toBe("outside payload\n");
+      await expect(
+        readExplorerFile({ root, relativePath: path.join(root, "assets/image.txt") }),
+      ).resolves.toMatchObject({ path: "assets/image.txt", content: "outside payload\n" });
+      await expect(
+        getExplorerFileVersion({ root, relativePath: "assets/image.txt" }),
+      ).resolves.toMatchObject({ status: "ready", path: "assets/image.txt", kind: "text" });
+      await expect(
+        getDownloadableFileInfo({ root, relativePath: "assets/image.txt" }),
+      ).resolves.toMatchObject({ path: "assets/image.txt", fileName: "image.txt" });
+      expect(await resolveExplorerFilePath({ root, relativePath: "assets/image.txt" })).toBe(
+        await realpath(externalFile),
+      );
+      const streamed = await streamExplorerFileText({ root, relativePath: "assets/image.txt" });
+      expect(streamed).toBe("outside payload\n");
 
       await expect(
-        readExplorerFile({
+        writeExplorerFile({
           root,
-          relativePath: "secret-link.txt",
+          relativePath: "assets/image.txt",
+          content: "changed\n",
+          expectedModifiedAt: file.modifiedAt,
         }),
-      ).rejects.toThrow("Access outside of workspace is not allowed");
+      ).resolves.toEqual({
+        status: "error",
+        error: "Access outside of workspace is not allowed",
+      });
+      expect(await readFile(externalFile, "utf-8")).toBe("outside payload\n");
     } finally {
       await rm(root, { recursive: true, force: true });
       await rm(outsideRoot, { recursive: true, force: true });
