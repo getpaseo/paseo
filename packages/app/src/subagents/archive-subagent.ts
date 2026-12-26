@@ -1,4 +1,4 @@
-import { isAgentBusy } from "@getpaseo/protocol/agent-state-bucket";
+import { countedBackgroundWork } from "@getpaseo/protocol/agent-state-bucket";
 import type { Agent } from "@/stores/session-store";
 import type { ConfirmDialogInput } from "@/utils/confirm-dialog";
 
@@ -6,6 +6,31 @@ export interface ResolveArchiveSubagentDialogInput {
   title: Agent["title"] | null | undefined;
   status: Agent["status"] | null | undefined;
   backgroundWork?: Agent["backgroundWork"];
+  waitingOn?: Agent["waitingOn"];
+}
+
+// Canonical busy for archiving: a running turn, anything it waits on, or counted
+// background work. waitingOn is checked directly (not via the ?? fallback in
+// isAgentBusy) so an explicit waitingOn: 0 does not mask counted background work.
+function isBusyForArchiveDialog(input: ResolveArchiveSubagentDialogInput): boolean {
+  return (
+    input.status === "running" ||
+    (input.waitingOn ?? 0) > 0 ||
+    countedBackgroundWork(input.backgroundWork) > 0
+  );
+}
+
+// The warning the dialog actually shows for a snapshot, strongest first.
+function archiveDialogWarning(
+  input: ResolveArchiveSubagentDialogInput,
+): "running" | "background" | "none" {
+  if (isBusyForArchiveDialog(input)) {
+    return "running";
+  }
+  if (input.backgroundWork?.count) {
+    return "background";
+  }
+  return "none";
 }
 
 function resolveSubagentLabel(title: Agent["title"] | null | undefined): string | null {
@@ -26,7 +51,7 @@ export function resolveArchiveSubagentDialog(
   input: ResolveArchiveSubagentDialogInput,
 ): ConfirmDialogInput {
   const subagentLabel = resolveSubagentLabel(input.title) ?? "this subagent";
-  const isRunning = isAgentBusy(input);
+  const isRunning = isBusyForArchiveDialog(input);
 
   let message = `Remove ${subagentLabel} from the track. The subagent will be archived.`;
   if (isRunning) {
@@ -56,18 +81,41 @@ export interface RequestArchiveSubagentInput {
   subagentId: string;
 }
 
+function dialogInputFor(
+  subagent: ResolveArchiveSubagentDialogInput | undefined,
+): ResolveArchiveSubagentDialogInput {
+  return {
+    title: subagent?.title,
+    status: subagent?.status,
+    backgroundWork: subagent?.backgroundWork,
+    waitingOn: subagent?.waitingOn,
+  };
+}
+
+// Re-ask only when the warning actually shown would change: gaining background
+// work while already running shows the same running warning, so it must not
+// prompt again.
+function dialogWarningKey(subagent: ResolveArchiveSubagentDialogInput | undefined): string {
+  return archiveDialogWarning(dialogInputFor(subagent));
+}
+
 export async function requestArchiveSubagent(
   input: RequestArchiveSubagentInput,
   deps: ArchiveSubagentDeps,
 ): Promise<void> {
-  const subagent = deps.getSubagent(input.subagentId);
-  const confirmed = await deps.confirm(
-    resolveArchiveSubagentDialog({
-      title: subagent?.title,
-      status: subagent?.status,
-      backgroundWork: subagent?.backgroundWork,
-    }),
-  );
+  let presented = deps.getSubagent(input.subagentId);
+  let confirmed = await deps.confirm(resolveArchiveSubagentDialog(dialogInputFor(presented)));
+  // The subagent can start running (or gain background work) while the dialog is open.
+  // Re-read it after each confirmation and re-ask whenever the warning it needs changed,
+  // so archiving never happens on a confirmation given for a weaker warning than presented.
+  while (confirmed) {
+    const latest = deps.getSubagent(input.subagentId);
+    if (dialogWarningKey(latest) === dialogWarningKey(presented)) {
+      break;
+    }
+    presented = latest;
+    confirmed = await deps.confirm(resolveArchiveSubagentDialog(dialogInputFor(presented)));
+  }
   if (!confirmed) {
     return;
   }

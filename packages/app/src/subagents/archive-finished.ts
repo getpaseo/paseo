@@ -155,13 +155,30 @@ export function createArchiveFinishedSubagents(
     }
   };
 
+  let latestRunGeneration = 0;
+
   const archiveFinished = () => {
     if (eligibleRows.length === 0) {
+      // Invalidate any run still in flight: its late outcome must not publish over
+      // the idle state below (e.g. resurrect a failed state with no eligible rows).
+      latestRunGeneration++;
+      // A failed state with nothing eligible has no retryable rows; clear it instead of
+      // leaving a Retry that early-returns forever without changing state.
+      if (state.status.kind === "failed") {
+        failedSignature = null;
+        setState({ eligibleCount: 0, status: { kind: "idle" } });
+      }
       return Promise.resolve(emptyOutcome());
     }
 
     const snapshot = eligibleRows;
+    const generation = ++latestRunGeneration;
     return runArchiveFinished(snapshot, deps).then(({ outcome, retryableFailureIds }) => {
+      // A run superseded by a newer archiveFinished call must not publish its stale
+      // outcome over the newer run's state, whatever order the runs settle in.
+      if (generation !== latestRunGeneration) {
+        return outcome;
+      }
       if (outcome.failures.length > 0) {
         deps.reportError?.(outcome.failures[0].error);
       }
