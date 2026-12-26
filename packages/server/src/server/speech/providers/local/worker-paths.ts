@@ -111,7 +111,7 @@ export class WorkerModelsDirScope {
    */
   loadFromModelDir<T>(modelsDir: string, modelDir: string, load: () => T): T {
     const resolvedModelsDir = this.enterModelsDir(modelsDir);
-    this.chdir(this.pathApi.resolve(resolvedModelsDir, modelDir));
+    this.chdir(modelDir);
     try {
       return load();
     } finally {
