@@ -1,4 +1,4 @@
-import { forwardRef, useMemo, useState, type ReactNode } from "react";
+import { forwardRef, useCallback, useMemo, useState, type ReactNode } from "react";
 import { Text, View, type StyleProp, type ViewStyle } from "react-native";
 import type { LucideIcon } from "lucide-react-native";
 import { StyleSheet } from "react-native-unistyles";
@@ -44,6 +44,8 @@ export const FloatingButton = forwardRef<View, FloatingButtonProps>(function Flo
 ) {
   const isCompact = useIsCompactFormFactor();
   const [pressed, setPressed] = useState(false);
+  const handlePressIn = useCallback(() => setPressed(true), []);
+  const handlePressOut = useCallback(() => setPressed(false), []);
   const accessibilityState = useMemo(() => ({ disabled }), [disabled]);
   const buttonStyle = useMemo(() => [styles.buttonInner, label ? styles.labeled : null], [label]);
   return (
@@ -60,7 +62,8 @@ export const FloatingButton = forwardRef<View, FloatingButtonProps>(function Flo
         accessibilityLabel={accessibilityLabel}
         accessibilityState={accessibilityState}
         disabled={disabled}
-        onHighlightChange={setPressed}
+        onPressIn={handlePressIn}
+        onPressOut={handlePressOut}
         onPress={onPress}
         style={buttonStyle}
         testID={testID}

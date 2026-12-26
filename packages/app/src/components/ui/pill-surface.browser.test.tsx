@@ -1,9 +1,12 @@
+import { fireEvent, waitFor } from "@testing-library/react";
+import X from "lucide-react-native/icons/x";
 import React, { act, forwardRef } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { Text, View } from "react-native";
 import { UnistylesRuntime } from "react-native-unistyles";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { darkPureBlackTheme, darkTheme, lightTheme } from "@/styles/theme";
+import { FloatingButton } from "./floating-action-button";
 import {
   FLOATING_CHROME_BORDER_WIDTH,
   FLOATING_CONTROL_SIZE,
@@ -141,6 +144,36 @@ describe("default PillSurface and PillGroup (non-iOS)", () => {
       getComputedStyle(raised).backgroundColor,
     );
     expect(getComputedStyle(disabled).opacity).toBe("0.5");
+  });
+
+  it("updates a mounted FloatingButton pill surface fill on press-in and restores it on press-out", async () => {
+    const onPress = vi.fn();
+    act(() =>
+      root.render(
+        <FloatingButton
+          icon={X}
+          accessibilityLabel="Close"
+          onPress={onPress}
+          testID="floating-close-btn"
+        />,
+      ),
+    );
+
+    const button = host.querySelector<HTMLElement>('[data-testid="floating-close-btn"]')!;
+    const surface = button.parentElement as HTMLElement;
+    const restingBg = getComputedStyle(surface).backgroundColor;
+
+    fireEvent.mouseDown(button, { button: 0 });
+    await waitFor(() => {
+      expect(getComputedStyle(surface).backgroundColor).not.toBe(restingBg);
+    });
+
+    fireEvent.mouseUp(button, { button: 0 });
+    await waitFor(() => {
+      expect(getComputedStyle(surface).backgroundColor).toBe(restingBg);
+    });
+    fireEvent.click(button);
+    expect(onPress).toHaveBeenCalledTimes(1);
   });
 });
 
