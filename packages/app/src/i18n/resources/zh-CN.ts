@@ -770,6 +770,7 @@ export const zhCN: TranslationResources = {
         reservedName: "此名称为保留名称，请选择其他名称。",
         invalidName: "请输入不超过 80 个字符的名称。",
         notFound: "该配置文件已不存在。",
+        loadFailed: "无法加载浏览器配置文件。",
         saveFailed: "无法保存配置文件，请重试。",
         attachFailed: "无法在其浏览器配置文件中打开此标签页。",
       },

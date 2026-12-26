@@ -776,6 +776,7 @@ export const ja: TranslationResources = {
         reservedName: "この名前は予約されています。別の名前を選んでください。",
         invalidName: "80文字以内の名前を入力してください。",
         notFound: "このプロファイルはもう存在しません。",
+        loadFailed: "ブラウザープロファイルを読み込めませんでした。",
         saveFailed: "プロファイルを保存できませんでした。もう一度お試しください。",
         attachFailed: "このタブを該当のブラウザープロファイルで開けませんでした。",
       },

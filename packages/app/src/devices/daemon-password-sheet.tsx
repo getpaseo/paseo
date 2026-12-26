@@ -359,7 +359,7 @@ function DaemonPasswordForm({
         });
         onClose();
       } catch (error) {
-        model.finishSubmitError(extractRpcError(error, t("errors.unableToSave")));
+        model.finishSubmitError(extractRpcError(error, t("common.errors.unableToSave")));
       }
     },
     [
