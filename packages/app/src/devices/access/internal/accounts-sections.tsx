@@ -13,7 +13,9 @@ import {
   SettingsRow,
   SettingsSection,
 } from "@/components/settings";
+import { useSettingsRowLayout } from "@/components/settings/row-density";
 import { Button } from "@/components/ui/button";
+import { ControlSizeProvider } from "@/components/ui/control-size";
 import { mutedIconColorMapping } from "@/components/ui/icon-color";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { useIsCompactFormFactor } from "@/constants/layout";
@@ -24,16 +26,21 @@ import {
   describeSessionStatus,
 } from "@/devices/device-display";
 import { StatusDot } from "@/devices/status-dot";
+import { useHostRuntimeIsConnected } from "@/runtime/host-runtime";
+import { useSessionStore } from "@/stores/session-store";
 import { ICON_SIZE } from "@/styles/theme";
 import type { InviteTargetAccount } from "./invite-form-model";
 import {
   describeInviteExpiry,
+  describeSignedInAccount,
+  type AccountIdentity,
   type AccountRole,
   type AccountView,
   type DevicePresence,
   type DeviceView,
   type InvitationView,
   type InviteExpiry,
+  type YourAccountView,
 } from "./model";
 import type { AccessActions } from "./use-access-actions";
 
@@ -45,8 +52,7 @@ const ThemedLink = withUnistyles(Link);
 const DOT_ONLINE = <StatusDot tone="online" slotWidth={LEADING_SLOT_WIDTH} />;
 const DOT_OFFLINE = <StatusDot tone="offline" slotWidth={LEADING_SLOT_WIDTH} />;
 const DOT_WARNING = <StatusDot tone="warning" slotWidth={LEADING_SLOT_WIDTH} />;
-// Presence is not known, so the slot keeps the row on its rail without drawing a state.
-const DOT_UNKNOWN = <LeadingSlot />;
+const DOT_UNKNOWN = <StatusDot tone="unknown" slotWidth={LEADING_SLOT_WIDTH} />;
 const DEVICE_DOTS: Record<DevicePresence, ReactNode> = {
   online: DOT_ONLINE,
   offline: DOT_OFFLINE,
@@ -78,10 +84,58 @@ function RoleBadge({ role }: { role: AccountRole }) {
   return <StatusBadge label={roleLabel(role, t)} variant="muted" size="xs" />;
 }
 
-export type AccountsSectionActions = Pick<
-  AccessActions,
-  "revokeDevice" | "revokeAccount" | "revokeInvitation"
->;
+/** The avatar and role badge of an account's row, stable enough to pass as props. */
+function useAccountRowMarks(serverId: string, account: AccountIdentity) {
+  const avatar = useMemo(
+    () => (
+      <HostAccountAvatar
+        serverId={serverId}
+        accountId={account.id}
+        label={account.label}
+        avatarRevision={account.avatarRevision}
+      />
+    ),
+    [account.avatarRevision, account.id, account.label, serverId],
+  );
+  const roleBadge = useMemo(() => <RoleBadge role={account.role} />, [account.role]);
+  return { avatar, roleBadge };
+}
+
+/** Who this device is signed in as on a host, for a page outside Devices. */
+export function SignedInAccountSection({ serverId }: { serverId: string }) {
+  const isConnected = useHostRuntimeIsConnected(serverId);
+  const serverInfo = useSessionStore((state) => state.sessions[serverId]?.serverInfo);
+  const account = describeSignedInAccount({
+    isConnected,
+    currentAccount: serverInfo?.currentAccount,
+    serverPermissions: serverInfo?.permissions,
+  });
+  return account ? <SignedInAccountCard serverId={serverId} account={account} /> : null;
+}
+
+function SignedInAccountCard({
+  serverId,
+  account,
+}: {
+  serverId: string;
+  account: AccountIdentity;
+}) {
+  const { t } = useTranslation();
+  const { avatar, roleBadge } = useAccountRowMarks(serverId, account);
+  return (
+    <SettingsSection title={t("devices.access.yourAccountTitle")}>
+      <SettingsCard testID="host-page-account-card">
+        <SettingsRow label={account.label} leading={avatar} labelAccessory={roleBadge} />
+      </SettingsCard>
+    </SettingsSection>
+  );
+}
+
+export interface AccountsSectionActions extends Pick<AccessActions, "revokeInvitation"> {
+  /** Opens the sheet that confirms it. */
+  requestSignOut(device: DeviceView): void;
+  requestRemoval(account: AccountView): void;
+}
 
 export function YourAccountSection({
   serverId,
@@ -91,7 +145,7 @@ export function YourAccountSection({
   onEditProfile,
 }: {
   serverId: string;
-  account: AccountView;
+  account: YourAccountView;
   nowMs: number;
   actions: AccountsSectionActions;
   onEditProfile: () => void;
@@ -108,6 +162,7 @@ export function YourAccountSection({
           defaultExpanded
           onEditProfile={onEditProfile}
         />
+        {invitationRows(account.pendingInvitations, actions)}
       </SettingsCard>
     </SettingsSection>
   );
@@ -144,19 +199,13 @@ export function SharedAccessSection({
             onAddDevice={onAddDeviceForAccount}
           />
         ))}
-        {invitations.map((invitation) => (
-          <InvitationRow
-            key={invitation.id}
-            invitation={invitation}
-            onRevoke={actions.revokeInvitation}
-          />
-        ))}
+        {invitationRows(invitations, actions)}
       </SettingsCard>
     </SettingsSection>
   );
 }
 
-/** Live sessions admitted without a device credential: local, hub, password or legacy. */
+/** Live sessions no account card stands for: local, hub, password, legacy and service accounts. */
 export function OtherConnectionsSection({
   sessions,
 }: {
@@ -208,19 +257,9 @@ function AccountRow({
   const isCompact = useIsCompactFormFactor();
   const summary = accountSummary(account, t);
   const showAddDevice = onAddDevice !== undefined && account.canAddDevice;
-  const showRevokeAccount = account.canRevokeAccount;
+  const showRemove = account.removal !== null;
+  const { avatar, roleBadge } = useAccountRowMarks(serverId, account);
   // `react-perf/jsx-no-jsx-as-prop` wants an element passed as a prop to be stable.
-  const avatar = useMemo(
-    () => (
-      <HostAccountAvatar
-        serverId={serverId}
-        accountId={account.id}
-        label={account.label}
-        avatarRevision={account.avatarRevision}
-      />
-    ),
-    [account.avatarRevision, account.id, account.label, serverId],
-  );
   const editButton = useMemo(
     () =>
       onEditProfile ? (
@@ -230,7 +269,6 @@ function AccountRow({
       ) : undefined,
     [onEditProfile, t],
   );
-  const roleBadge = useMemo(() => <RoleBadge role={account.role} />, [account.role]);
   return (
     <SettingsCollapsibleRow
       label={account.label}
@@ -247,17 +285,17 @@ function AccountRow({
           key={device.credentialId}
           device={device}
           nowMs={nowMs}
-          onRevoke={actions.revokeDevice}
+          onSignOut={actions.requestSignOut}
         />
       ))}
       {account.devices.length === 0 ? (
         <SettingsRow label={t("devices.access.deviceCountNone")} />
       ) : null}
-      {showAddDevice || showRevokeAccount ? (
+      {showAddDevice || showRemove ? (
         <AccountActionsRow
           account={account}
           onAddDevice={showAddDevice ? onAddDevice : undefined}
-          onRevokeAccess={showRevokeAccount ? actions.revokeAccount : undefined}
+          onRemove={showRemove ? actions.requestRemoval : undefined}
         />
       ) : null}
     </SettingsCollapsibleRow>
@@ -267,16 +305,14 @@ function AccountRow({
 function DeviceRow({
   device,
   nowMs,
-  onRevoke,
+  onSignOut,
 }: {
   device: DeviceView;
   nowMs: number;
-  onRevoke: AccountsSectionActions["revokeDevice"];
+  onSignOut: AccountsSectionActions["requestSignOut"];
 }) {
   const { t } = useTranslation();
-  const handleRevoke = useCallback(() => {
-    void onRevoke(device);
-  }, [device, onRevoke]);
+  const handleSignOut = useCallback(() => onSignOut(device), [device, onSignOut]);
 
   let status: string | null;
   if (device.isThisDevice) {
@@ -295,13 +331,13 @@ function DeviceRow({
     >
       <TrailingGroup>
         {status ? <Text style={styles.status}>{status}</Text> : null}
-        {device.canRevoke ? (
+        {device.signOut ? (
           <Button
             variant="outline"
-            onPress={handleRevoke}
-            testID={`devices-revoke-device-${device.credentialId}`}
+            onPress={handleSignOut}
+            testID={`devices-sign-out-device-${device.credentialId}`}
           >
-            {t("devices.access.revoke")}
+            {t("devices.access.signOut")}
           </Button>
         ) : null}
       </TrailingGroup>
@@ -309,23 +345,27 @@ function DeviceRow({
   );
 }
 
+/**
+ * A row of buttons with no label, so a long name shortens its button on the same line.
+ * `SettingsRow` keeps room for a label and wraps the buttons under it.
+ */
 function AccountActionsRow({
   account,
   onAddDevice,
-  onRevokeAccess,
+  onRemove,
 }: {
   account: AccountView;
   onAddDevice?: (account: InviteTargetAccount) => void;
-  onRevokeAccess?: AccountsSectionActions["revokeAccount"];
+  onRemove?: AccountsSectionActions["requestRemoval"];
 }) {
   const { t } = useTranslation();
+  const layout = useSettingsRowLayout();
+  const rowStyle = useMemo(() => [layout.row, styles.actionsRow], [layout]);
   const handleAddDevice = useCallback(() => onAddDevice?.(account), [account, onAddDevice]);
-  const handleRevokeAccess = useCallback(() => {
-    void onRevokeAccess?.(account);
-  }, [account, onRevokeAccess]);
+  const handleRemove = useCallback(() => onRemove?.(account), [account, onRemove]);
   return (
-    <SettingsRow testID={`devices-account-actions-${account.id}`}>
-      <TrailingGroup>
+    <View style={rowStyle} testID={`devices-account-actions-${account.id}`}>
+      <ControlSizeProvider size={layout.controlSize}>
         {onAddDevice ? (
           <Button
             variant="outline"
@@ -336,18 +376,32 @@ function AccountActionsRow({
             {t("devices.access.addDevice")}
           </Button>
         ) : null}
-        {onRevokeAccess ? (
+        {onRemove ? (
           <Button
             variant="outline"
-            onPress={handleRevokeAccess}
-            testID={`devices-revoke-account-${account.id}`}
+            numberOfLines={1}
+            style={styles.nameButton}
+            textStyle={styles.nameButtonText}
+            onPress={handleRemove}
+            testID={`devices-remove-account-${account.id}`}
           >
-            {t("devices.access.revokeAccess")}
+            {t("devices.access.removeTitle", { name: account.label })}
           </Button>
         ) : null}
-      </TrailingGroup>
-    </SettingsRow>
+      </ControlSizeProvider>
+    </View>
   );
+}
+
+/** A list rather than a component, so the card around it divides each row from the next. */
+function invitationRows(invitations: readonly InvitationView[], actions: AccountsSectionActions) {
+  return invitations.map((invitation) => (
+    <InvitationRow
+      key={invitation.id}
+      invitation={invitation}
+      onRevoke={actions.revokeInvitation}
+    />
+  ));
 }
 
 /** A pending invite offers Revoke only: the link is shown once, when it is created. */
@@ -400,6 +454,18 @@ const styles = StyleSheet.create((theme) => ({
     alignItems: "center",
     justifyContent: "flex-end",
     gap: theme.spacing[3],
+  },
+  actionsRow: {
+    justifyContent: "flex-end",
+    gap: theme.spacing[3],
+  },
+  nameButton: {
+    flexShrink: 1,
+    minWidth: 0,
+  },
+  nameButtonText: {
+    flexShrink: 1,
+    minWidth: 0,
   },
   leadingSlot: {
     width: LEADING_SLOT_WIDTH,

@@ -262,6 +262,24 @@ function createHarness(options?: CoordinatorHarnessOptions) {
   };
 }
 
+/** A coordinator whose passes all wait on reading one focused agent until the test resolves it. */
+function createHeldPassHarness() {
+  const agentRead = createDeferred<WorkspaceTargetRef | null>();
+  const readStarted = createDeferred<void>();
+  let agentReads = 0;
+  const h = createHarness({
+    descriptors: [makeDescriptor("ws-held", resolve("/repo/held-pass"))],
+    focusedAgentIds: ["agent-stored"],
+    resolveStoredAgentTarget: () => {
+      agentReads += 1;
+      readStarted.resolve();
+      return agentRead.promise;
+    },
+  });
+  h.coordinator.touchWorkspace("ws-held");
+  return { ...h, agentRead, readStarted: readStarted.promise, agentReads: () => agentReads };
+}
+
 describe("createWorkspaceObservationCoordinator", () => {
   afterEach(() => {
     vi.useRealTimers();
@@ -758,6 +776,35 @@ describe("createWorkspaceObservationCoordinator", () => {
     );
     expect(h.refreshedCwds).toEqual([okCwd, failCwd, slowCwd]);
     expect(h.emittedOneShotCwds).toEqual([okCwd]);
+  });
+
+  test("immediate reconciles requested during a pass share one follow-up pass", async () => {
+    const h = createHeldPassHarness();
+
+    const pass = h.coordinator.reconcileNow();
+    await h.readStarted;
+    h.coordinator.scheduleReconcile({ immediate: true });
+    h.coordinator.scheduleReconcile({ immediate: true });
+    h.coordinator.scheduleReconcile({ immediate: true });
+    h.agentRead.resolve(null);
+    await pass;
+
+    expect(h.agentReads()).toBe(2);
+  });
+
+  test("dispose during a pass drops the follow-up pass requested meanwhile", async () => {
+    const h = createHeldPassHarness();
+
+    const pass = h.coordinator.reconcileNow();
+    await h.readStarted;
+    h.coordinator.scheduleReconcile({ immediate: true });
+    h.coordinator.dispose();
+    h.agentRead.resolve(null);
+    await pass;
+
+    expect(h.agentReads()).toBe(1);
+    expect(h.registered).toEqual([]);
+    expect(h.warnings).toEqual([]);
   });
 
   test("lets authoritative persisted pin and background flags override stale subscription descriptors", async () => {

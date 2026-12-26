@@ -5,6 +5,7 @@ export const SIDEBAR_FOOTER_ACTIONS = [
   "hosts",
   "schedules",
   "archived",
+  "plugins",
   "help",
   "settings",
 ] as const;
@@ -36,6 +37,7 @@ const KEEP_ORDER: readonly SidebarFooterAction[] = [
   "hosts",
   "schedules",
   "archived",
+  "plugins",
   "usage",
   "help",
 ];
@@ -48,6 +50,23 @@ export interface SidebarFooterLayout<Action extends string = SidebarFooterAction
   inline: Action[];
   /** Actions behind the overflow caret, in row order. Empty when everything fits. */
   overflow: Action[];
+}
+
+/**
+ * Computes the footer icon row's horizontal padding so its first and last glyphs sit on the
+ * sidebar's outer glyph rails regardless of button box size. `rowPadding` is the symmetric
+ * equivalent for `resolveSidebarFooterLayout`.
+ */
+export function resolveSidebarFooterPadding(input: {
+  leadingGlyphStart: number;
+  trailingGlyphCenterInset: number;
+  glyphSize: number;
+  buttonSize: number;
+}): { left: number; right: number; rowPadding: number } {
+  const halfButton = input.buttonSize / 2;
+  const left = input.leadingGlyphStart + input.glyphSize / 2 - halfButton;
+  const right = input.trailingGlyphCenterInset - halfButton;
+  return { left, right, rowPadding: (left + right) / 2 };
 }
 
 function buildRowOrder<PluginAction extends string>(

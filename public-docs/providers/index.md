@@ -16,7 +16,7 @@ A provider is the contract between Paseo and an external agent CLI: how the daem
 
 Paseo connects to coding agents in three ways:
 
-- **Native providers**: Paseo ships structured integrations for 10 agents, including permission mode metadata, session import, and usage reporting where the CLI supports them.
+- **Native providers**: Paseo ships structured integrations for 11 agents, including permission mode metadata, session import, and usage reporting where the CLI supports them.
 - **ACP catalog agents**: Paseo runs any agent that speaks the [Agent Client Protocol](https://agentclientprotocol.com) (ACP) through a generic adapter. The in-app catalog lists 37+ ACP agents that you can add from Settings.
 - **Custom providers and provider plugins**: Configure extra provider entries, alternative API endpoints, custom binaries, or unlisted ACP agents in [Custom providers](/docs/providers/custom), or build and install [provider plugins](/docs/plugins/providers).
 
@@ -34,6 +34,7 @@ Most native providers appear in Paseo automatically after you install and sign i
 | [fx](/docs/providers/fx)                         | `fx` (`fx acp`)             | Add from Settings  | Vercel Labs' coding agent over ACP.                               |
 | [GitHub Copilot](/docs/providers/github-copilot) | `copilot` (`copilot --acp`) | Enabled by default | GitHub's AI pair programmer over ACP.                             |
 | [Hoplite](/docs/providers/hoplite)               | `hoplite` (`hoplite acp`)   | Add from Settings  | Cloud coding agent over ACP.                                      |
+| [Mistral Vibe](/docs/providers/mistral-vibe)     | `vibe-acp`                  | Enabled by default | Mistral's coding agent over ACP.                                  |
 | [Muse Code](/docs/providers/muse-code)           | `muse` (`muse serve`)       | Enabled by default | Meta's terminal coding agent over MSP.                            |
 | [Oh My Pi](/docs/providers/omp)                  | `omp`                       | Off by default     | Multi-provider coding agent. Enable in Settings or `config.json`. |
 | [OpenCode](/docs/providers/opencode)             | `opencode`                  | Enabled by default | Open-source coding assistant.                                     |
@@ -79,7 +80,6 @@ Entries that launch through `npx` or `uvx` need only that tool on your daemon ho
 - [Kiro CLI](https://kiro.dev/docs/cli/acp/), Amazon's coding agent.
 - [MiniMax Code](https://agent.minimax.io), MiniMax's terminal coding agent.
 - [Minion Code](https://github.com/femto/minion-code), Minion-framework coding agent.
-- [Mistral Vibe](https://github.com/mistralai/mistral-vibe), Mistral's open-source CLI assistant.
 - [Nova](https://www.compassap.ai/portfolio/nova.html), Compass AI's software engineer.
 - [Poolside](https://docs.poolside.ai/cli/pool), Poolside's coding agent.
 - [Qoder](https://qoder.com), agentic coding assistant.

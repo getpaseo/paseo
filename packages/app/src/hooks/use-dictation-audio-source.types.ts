@@ -4,9 +4,14 @@ export interface DictationAudioSourceConfig {
   onInterruption?: () => void;
 }
 
+export interface DictationAudioSourceStopOptions {
+  /** Drop any buffered or encoded audio instead of delivering it to `onPcmSegment`. */
+  discard?: boolean;
+}
+
 export interface DictationAudioSource {
   start: () => Promise<void>;
-  stop: () => Promise<void>;
+  stop: (options?: DictationAudioSourceStopOptions) => Promise<void>;
   volume: number;
   isPaused: boolean;
 }

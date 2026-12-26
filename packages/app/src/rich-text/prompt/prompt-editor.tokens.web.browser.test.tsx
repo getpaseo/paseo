@@ -1,13 +1,10 @@
 import { act } from "react";
 import { userEvent } from "vitest/browser";
 import { afterEach, describe, expect, it } from "vitest";
+import { lightTheme } from "@/styles/theme";
+import { createPromptLanguage, formatFileMention } from "../internal/grammar";
 import {
-  createPromptTokenizer,
-  formatFileMention,
-  NO_PROMPT_COMMANDS,
-} from "@/composer/prompt-tokens";
-import type { PromptEditorProps } from "@/rich-text";
-import {
+  APPEARANCE,
   cleanUpMountedEditors,
   commitComposition,
   cancelComposition,
@@ -27,38 +24,35 @@ const UNDO = "{Control>}z{/Control}";
 const REDO = "{Control>}{Shift>}z{/Shift}{/Control}";
 const SELECT_ALL = "{Control>}a{/Control}";
 
-const TOKENIZE = createPromptTokenizer({
+const PROMPT = createPromptLanguage({
   atStart: [
     { name: "compact", kind: "command" },
     { name: "review", kind: "skill" },
   ],
   inline: [{ name: "review", kind: "skill" }],
 });
-const FILES_ONLY = createPromptTokenizer(NO_PROMPT_COMMANDS);
+const FILES_ONLY = createPromptLanguage({ atStart: [], inline: [] });
 
-const renderToken: NonNullable<PromptEditorProps["renderToken"]> = (token, { selected }) => (
-  <span data-pill={token.kind} data-selected={selected ? "" : undefined} title={token.title}>
-    {token.label}
-  </span>
-);
+const PILL = '[data-testid="prompt-token-pill"]';
 
-function mountWithPills(initialText = "", tokenize = TOKENIZE): MountedEditor {
-  return mountEditor({ initialText, tokenize, renderToken, onPaste: (paste) => paste.text });
+function mountWithPills(initialText = "", prompt = PROMPT): MountedEditor {
+  return mountEditor({ initialText, prompt, onPaste: (paste) => paste.text });
+}
+
+function pillElements(mounted: MountedEditor): HTMLElement[] {
+  return Array.from(mounted.editor().querySelectorAll<HTMLElement>(PILL));
 }
 
 /** Each pill as its kind and label, in document order. */
 function pills(mounted: MountedEditor): string[] {
-  return Array.from(
-    mounted.editor().querySelectorAll<HTMLElement>("[data-pill]"),
-    (pill) => `${pill.dataset.pill}:${pill.textContent}`,
-  );
+  return pillElements(mounted).map((pill) => `${pill.dataset.tokenKind}:${pill.textContent}`);
 }
 
+/** A selected pill is outlined. */
 function selectedPills(mounted: MountedEditor): string[] {
-  return Array.from(
-    mounted.editor().querySelectorAll<HTMLElement>("[data-pill][data-selected]"),
-    (pill) => pill.textContent ?? "",
-  );
+  return pillElements(mounted)
+    .filter((pill) => getComputedStyle(pill).outlineStyle === "solid")
+    .map((pill) => pill.textContent ?? "");
 }
 
 /** Pills render a moment after the text that makes them. */
@@ -128,7 +122,7 @@ describe("PromptEditor pills", () => {
     await expectPills(mounted, ["file:a b.md", 'file:say "hi".txt', "file:win\\dir\\file.ts"]);
     expect(mounted.handle().getText()).toBe(draft);
     const titles = Array.from(
-      mounted.editor().querySelectorAll<HTMLElement>("[data-pill]"),
+      mounted.editor().querySelectorAll<HTMLElement>(PILL),
       (pill) => pill.title,
     );
     expect(titles).toEqual(paths);
@@ -451,21 +445,67 @@ describe("PromptEditor pills and undo", () => {
     expect(caret(mounted)).toEqual(at(19));
   });
 
-  it("turns names into pills and back for a new tokenizer, without an undo step", async () => {
+  it("turns names into pills and back for a new prompt language, without an undo step", async () => {
     const mounted = mountWithPills("", FILES_ONLY);
     await focusEditor(mounted);
     await userEvent.keyboard("/review this");
     await expectPills(mounted, []);
 
-    mounted.render({ tokenize: TOKENIZE });
+    mounted.render({ prompt: PROMPT });
     await expectPills(mounted, ["skill:/review"]);
-    mounted.render({ tokenize: FILES_ONLY });
+    mounted.render({ prompt: FILES_ONLY });
     await expectPills(mounted, []);
-    mounted.render({ tokenize: TOKENIZE });
+    mounted.render({ prompt: PROMPT });
     expect(mounted.handle().getText()).toBe("/review this");
 
     await userEvent.keyboard(UNDO);
     await expectText(mounted, "");
     expect(mounted.recorded.changes.at(-1)).toBe("");
+  });
+});
+
+/** `color` as the browser reports a computed color. */
+function computed(color: string): string {
+  const probe = document.body.appendChild(document.createElement("span"));
+  probe.style.color = color;
+  const result = getComputedStyle(probe).color;
+  probe.remove();
+  return result;
+}
+
+// What a pill looks like at rest is held to the shared corpus in the PromptText tests.
+describe("PromptEditor pill appearance", () => {
+  it("fits a pill inside the caller's line height, however small", async () => {
+    const appearance = { ...APPEARANCE, fontSize: 10, lineHeight: 14 };
+    const plain = mountEditor({ initialText: "a\nb\nc", prompt: PROMPT, appearance });
+    const mounted = mountEditor({
+      initialText: '@"docs/a.ts" \nb\nc',
+      prompt: PROMPT,
+      appearance,
+    });
+    await expectPills(mounted, ["file:a.ts"]);
+
+    expect(pillElements(mounted)[0].getBoundingClientRect().height).toBe(12);
+    expect(mounted.editor().getBoundingClientRect().height).toBe(
+      plain.editor().getBoundingClientRect().height,
+    );
+  });
+
+  it("outlines a selected pill without changing its size", async () => {
+    const mounted = mountWithPills('@"docs/a.ts" ');
+    await expectPills(mounted, ["file:a.ts"]);
+    const resting = pillElements(mounted)[0].getBoundingClientRect();
+
+    await focusEditor(mounted);
+    await userEvent.keyboard(SELECT_ALL);
+    await expectSelectedPills(mounted, ["a.ts"]);
+
+    const [pill] = pillElements(mounted);
+    const style = getComputedStyle(pill);
+    expect(style.outlineWidth).toBe("1px");
+    expect(style.outlineOffset).toBe("-1px");
+    expect(style.outlineColor).toBe(computed(lightTheme.colors.borderFocus));
+    expect(pill.getBoundingClientRect().width).toBe(resting.width);
+    expect(pill.getBoundingClientRect().height).toBe(resting.height);
   });
 });

@@ -3,22 +3,25 @@ import type { OpenInSidePanePreferences } from "@/hooks/use-settings";
 import type { WorkspaceDescriptor } from "@/stores/session-store";
 import type { WorkspaceLayoutStore } from "@/stores/workspace-layout-store";
 import type { BulkCloseScope } from "@/workspace-tabs/close";
+import type { WorkspaceTabTarget } from "@/workspace-tabs/model";
 import type {
   ExplorerSidebarCommand,
   ExplorerSidebarQuery,
 } from "@/workspace-tabs/explorer-sidebar";
 import type {
+  OpenPreferredWorkspacePreviewInput,
   OpenPreferredWorkspaceTargetInput,
   OpenWorkspaceTargetInput,
 } from "@/workspace-tabs/open-beside";
 import type { ProviderCommandProviders } from "@/utils/provider-command-templates";
 import type { WorkspaceCommands } from "./commands";
-import type { TerminalCreateQueue } from "./terminal-create-queue";
+import type { PendingCreations } from "./pending-creations";
 
 /** Layout store slice consumed by workspace commands. */
 export type WorkspaceLayoutStoreSnapshot = Pick<
   WorkspaceLayoutStore,
   | "layoutByWorkspace"
+  | "explorerSidebarPaneIdByWorkspace"
   | "focusRestorationByWorkspace"
   | "openTab"
   | "replaceTab"
@@ -34,6 +37,7 @@ export type WorkspaceLayoutStoreSnapshot = Pick<
 
 export interface WorkspaceLayoutStoreApi {
   getState(): WorkspaceLayoutStoreSnapshot;
+  subscribe(listener: () => void): () => void;
 }
 
 /** Tab and pane close/reopen capability supplied by the host environment. */
@@ -53,7 +57,7 @@ export type WorkspaceTabLaunchDestination =
   | { kind: "open"; paneId?: string }
   | { kind: "replace"; tabId: string };
 
-/** A request to create a terminal, from a command to the workspace's terminal queue. */
+/** A command's request to create a terminal and where its tab goes. */
 export interface WorkspaceTerminalCreateRequest {
   profile?: TerminalProfile;
   destination: WorkspaceTabLaunchDestination;
@@ -88,6 +92,14 @@ export interface WorkspaceScriptsTarget {
 export interface WorkspaceTerminalListTarget extends WorkspaceScriptsTarget {
   directory: string | null;
 }
+
+/** The tab a rename addresses: a terminal of the workspace, or an agent of the host. */
+export type WorkspaceRenameSubject = Extract<WorkspaceTabTarget, { kind: "terminal" | "agent" }>;
+
+/** A rename, addressed by host and workspace so it never lands on another workspace's tab. */
+export type WorkspaceRenameTarget = WorkspaceTerminalListTarget & {
+  subject: WorkspaceRenameSubject;
+};
 
 export type WorkspaceExplorerView = "files" | "changes";
 
@@ -136,6 +148,8 @@ export interface WorkspaceHostPort {
     ): Promise<WorkspaceCreatedTerminal | null>;
     /** Adds a created terminal to the cached terminal list of `target.directory` and refreshes it. */
     cacheCreated(input: WorkspaceTerminalTarget & { terminal: WorkspaceCreatedTerminal }): void;
+    /** Stops a terminal. Rejects with an Error whose message is ready to show the user. */
+    kill(input: { serverId: string; terminalId: string }): Promise<void>;
     /** Tells the user how a terminal create is going. */
     notify(notice: WorkspaceTerminalNotice): void;
   };
@@ -159,6 +173,15 @@ export interface WorkspaceHostPort {
     /** Tells the user an operation failed. */
     notifyFailure(message: string): void;
   };
+  renames: {
+    /** The title the subject has now, or "" when the host does not know it. */
+    currentTitle(target: WorkspaceRenameTarget): string;
+    /**
+     * Renames the subject and refreshes the lists that show its title. Rejects with an Error whose
+     * message is ready to show the user.
+     */
+    rename(input: WorkspaceRenameTarget & { title: string }): Promise<void>;
+  };
   browsers: {
     /** Browser tabs exist only where the host embeds a browser. */
     isSupported(): boolean;
@@ -174,6 +197,8 @@ export interface WorkspaceHostPort {
   openTarget: {
     preferred(input: OpenPreferredWorkspaceTargetInput): string | null;
     beside(input: OpenWorkspaceTargetInput): string | null;
+    /** Like `preferred`, reusing the destination pane's unmodified preview tab. */
+    preview(input: OpenPreferredWorkspacePreviewInput): string | null;
   };
 }
 
@@ -194,6 +219,6 @@ export interface WorkspaceCommandContext {
   serverId: string;
   host: WorkspaceHostPort;
   commands: Pick<WorkspaceCommands, "tabs" | "panes">;
-  terminals: Pick<TerminalCreateQueue, "request">;
+  pendingCreations: Pick<PendingCreations, "start" | "get" | "cancel">;
   live(): WorkspaceScreenLive | null;
 }

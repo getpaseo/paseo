@@ -1,4 +1,3 @@
-import type { AgentStreamEvent } from "../agent-sdk-types.js";
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
 import { parentAddressLabels } from "@getpaseo/protocol/agent-labels";
 import { CLIENT_CAPS } from "@getpaseo/protocol/client-capabilities";
@@ -16,12 +15,15 @@ import {
   DaemonConnectionError,
   type FetchAgentsEntry,
   type FetchWorkspacesEntry,
-  type WaitForFinishResult,
 } from "@getpaseo/client/internal/daemon-client";
 import type { DaemonTransportFactory } from "@getpaseo/client/internal/daemon-client-transport-types";
 import type { HostDirectory } from "@getpaseo/protocol/hosts";
 import type { ConnectedHosts } from "../../connected-hosts/index.js";
-import { resolveRequiredProviderModel } from "../mcp-shared.js";
+import {
+  CreateAgentSettingsInputSchema,
+  normalizeSystemPrompt,
+  resolveRequiredProviderModel,
+} from "../mcp-shared.js";
 import {
   selectCompatAgentMcpList,
   selectCompatWorkspaceMcpList,
@@ -46,6 +48,21 @@ import {
   describeSubscribedUpdates,
   TOP_LEVEL_QUEUED_PROMPT_GUIDANCE,
 } from "../agent-messages/guidance.js";
+import type { AgentFrame, ObservedAgent } from "./internal/agent-frame.js";
+import { remoteObservation } from "./internal/remote-observation.js";
+
+export {
+  type AgentFrame,
+  type ObservedAgent,
+  observeAgent,
+  streamEventFrame,
+} from "./internal/agent-frame.js";
+export {
+  isLegacySettledToken,
+  remoteSettledToken,
+  type SettledAgent,
+} from "./internal/legacy-settlement.js";
+export { isRemoteSnapshotActive } from "./internal/remote-observation.js";
 
 export class HostOperationRejectedError extends Error {
   readonly code: unknown;
@@ -91,18 +108,23 @@ export class HostObservationError extends Error {
     this.name = "HostObservationError";
   }
 }
+export interface AgentObservation {
+  /**
+   * The agent when the observation began, or null when it does not exist. Work that is queued but
+   * not started counts as running. Every frame given to the handler is newer.
+   */
+  current: ObservedAgent | null;
+  /** The agent's last message in that turn, or its latest message when no turn is given. */
+  readTurnReply(turnId?: string): Promise<string | null>;
+  release(): Promise<void>;
+}
 export interface HostObservation {
-  wait(agentId: string, signal: AbortSignal): Promise<WaitForFinishResult>;
   observe(
     agentId: string,
-    handler: (
-      snapshot: AgentSnapshotPayload | null,
-      event?: AgentStreamEvent,
-      lastMessage?: string | null,
-    ) => void,
+    handler: (frame: AgentFrame) => void,
     signal: AbortSignal,
     onError: (error: unknown) => void,
-  ): Promise<() => Promise<void>>;
+  ): Promise<AgentObservation>;
 }
 export interface ToolHosts {
   directory(): Promise<HostDirectory>;
@@ -113,13 +135,40 @@ export interface ToolHosts {
   ): Promise<T>;
 }
 
+// A creation normally survives a disconnect until the client reconnects.
+// MCP routes are single-use and replaying a creation could duplicate it.
+class RoutedToolClient extends DaemonClient {
+  private resolveLoss!: (error: DaemonConnectionError) => void;
+  private readonly loss = new Promise<DaemonConnectionError>((resolve) => {
+    this.resolveLoss = resolve;
+  });
+
+  disconnectRoute(message: string) {
+    this.resolveLoss(new DaemonConnectionError(message, "DAEMON_CONNECTION_LOST"));
+  }
+
+  private async untilDisconnected<T>(creation: Promise<T>): Promise<T> {
+    const result = await Promise.race([creation, this.loss]);
+    if (result instanceof DaemonConnectionError) throw result;
+    return result;
+  }
+
+  override createAgent(...args: Parameters<DaemonClient["createAgent"]>) {
+    return this.untilDisconnected(super.createAgent(...args));
+  }
+
+  override createWorkspace(...args: Parameters<DaemonClient["createWorkspace"]>) {
+    return this.untilDisconnected(super.createWorkspace(...args));
+  }
+}
+
 /**
  * Routes MCP tool calls to connected hosts with the caller's authority. The destination then
  * bounds it further by its admission of the link. Agent MCP holds every permission; MCP Server
  * passes the permissions of the caller's credential (or default permissions when auth is off).
  */
 export function createToolHosts(
-  hosts: ConnectedHosts,
+  hosts: Pick<ConnectedHosts, "list" | "openRoute">,
   permissions: readonly DaemonPermission[],
 ): ToolHosts {
   return {
@@ -146,6 +195,7 @@ export function createToolHosts(
               for (const listener of messages) listener(data, typeof data !== "string");
             },
             ended: (code, message) => {
+              client.disconnectRoute(message);
               for (const listener of errors)
                 listener(Object.assign(new Error(message), { code, serverId }));
               for (const listener of closes) listener();
@@ -165,7 +215,18 @@ export function createToolHosts(
         return {
           send: (data) => {
             if (!route) throw new Error("Host route is not open");
-            route.send(data instanceof ArrayBuffer ? new Uint8Array(data) : data);
+            try {
+              route.send(data instanceof ArrayBuffer ? new Uint8Array(data) : data);
+            } catch (error) {
+              if (
+                error instanceof Error &&
+                "code" in error &&
+                (error.code === "DAEMON_CONNECTION_LOST" || error.code === "host_offline")
+              ) {
+                client.disconnectRoute(error.message);
+              }
+              throw error;
+            }
           },
           close: () => {
             closed = true;
@@ -189,7 +250,7 @@ export function createToolHosts(
           },
         };
       };
-      const client = new DaemonClient({
+      const client = new RoutedToolClient({
         url: "ws://host-route/ws",
         clientId: randomUUID(),
         capabilities: { [CLIENT_CAPS.projectlessWorkspaces]: true },
@@ -225,13 +286,7 @@ const remoteCreate = z
     subscribe: z.boolean().optional(),
     background: z.boolean().optional(),
     idempotencyKey: z.string().optional(),
-    settings: z
-      .object({
-        modeId: z.string().optional(),
-        thinkingOptionId: z.string().optional(),
-        features: z.record(z.string(), z.unknown()).optional(),
-      })
-      .optional(),
+    settings: CreateAgentSettingsInputSchema.optional(),
   })
   .strict();
 const result = (structuredContent: unknown): PaseoToolResult => ({
@@ -440,6 +495,7 @@ export function createHostResolver(input: {
                 modeId,
                 thinkingOptionId: parsed.settings?.thinkingOptionId,
                 featureValues: parsed.settings?.features,
+                systemPrompt: normalizeSystemPrompt(parsed.settings?.systemPrompt),
               },
               workspaceId: parsed.workspaceId,
               // Older hosts reject any background with a workspaceId, so a visible create omits it.
@@ -500,12 +556,17 @@ export function createHostResolver(input: {
               ? `${receipt.guidance ?? "Queued for delivery after the current turn ends."} ${subscriptionGuidance}`
               : TOP_LEVEL_QUEUED_PROMPT_GUIDANCE;
             const dispatchedGuidance = input.callerAgentId
-              ? `Dispatch acknowledged. ${subscriptionGuidance}`
-              : "Dispatch acknowledged. Observe completion using get_agent_status/get_agent_activity or SDK/RPC subscriptions and wait APIs.";
+              ? `${receipt.guidance ?? "Dispatch acknowledged."} ${subscriptionGuidance}`
+              : (receipt.guidance ??
+                "Dispatch acknowledged. Observe completion using get_agent_status/get_agent_activity or SDK/RPC subscriptions and wait APIs.");
+            const status =
+              receipt.disposition === "turn_started" || receipt.disposition === "steered"
+                ? "running"
+                : agent.status;
             return result({
               success: true,
               ...receipt,
-              status: agent.status,
+              status,
               subscribed,
               guidance: receipt.deliveryStatus === "queued" ? queuedGuidance : dispatchedGuidance,
             });
@@ -683,154 +744,6 @@ function workspaceSummary(workspace: FetchWorkspacesEntry) {
   };
 }
 
-function remoteSnapshotWaitingOn(snapshot: AgentSnapshotPayload): number {
-  // COMPAT(localWaitingOn): added in v0.22.0, remove after 2027-06-14 once connected-host floor >= v0.22.0.
-  return snapshot.localWaitingOn ?? snapshot.waitingOn ?? 0;
-}
-
-function shouldForwardRemoteUpsert(
-  prev: AgentSnapshotPayload | null,
-  snapshot: AgentSnapshotPayload,
-): boolean {
-  const parentLabelsChanged =
-    prev !== null &&
-    (prev.labels["paseo.parent-agent-id"] !== snapshot.labels["paseo.parent-agent-id"] ||
-      prev.labels["paseo.parent-server-id"] !== snapshot.labels["paseo.parent-server-id"]);
-  return Boolean(
-    snapshot.archivedAt ||
-    parentLabelsChanged ||
-    snapshot.status === "running" ||
-    snapshot.status === "initializing" ||
-    snapshot.status === "error" ||
-    remoteSnapshotWaitingOn(snapshot) > 0 ||
-    snapshot.pendingPermissions.length > 0,
-  );
-}
-
-function remoteObservation(client: DaemonClient): HostObservation {
-  return {
-    async observe(agentId, handler, signal, onError) {
-      const observation = client.observeTimeline([agentId], { signal });
-      const agentsObservation = client.observeAgents({
-        ...(client.supportsBackgroundWorkspaces() ? { includeBackground: true } : {}),
-        signal,
-      });
-      let lastAgentSnapshot: AgentSnapshotPayload | null = null;
-      const refresh = async (event?: AgentStreamEvent) => {
-        let snapshot = (await client.fetchAgent(agentId))?.agent ?? null;
-        let lastMessage: string | null = null;
-        if (
-          snapshot &&
-          !snapshot.archivedAt &&
-          (snapshot.status === "idle" ||
-            snapshot.status === "closed" ||
-            snapshot.status === "error" ||
-            snapshot.pendingPermissions.length > 0)
-        ) {
-          // A new turn may start between the snapshot and the current-response read.
-          // Bound that wait and refresh state instead of attributing the old event to it.
-          const current = await client.waitForFinish(agentId, 100);
-          if (current.status === "timeout") {
-            // Queued delivery can leave a closed/error snapshot visible before the new turn.
-            // A timed-out wait has not established an outcome for that queued work.
-            if (event?.type === "permission_resolved") handler(snapshot, event);
-            return;
-          }
-          if (!current.final && current.error && current.error !== `Agent not found: ${agentId}`)
-            throw new Error(current.error);
-          snapshot = current.final;
-          lastMessage = current.lastMessage;
-        }
-        lastAgentSnapshot = snapshot;
-        handler(snapshot, event, lastMessage);
-      };
-      let updates = Promise.resolve();
-      const unsubscribeAgentUpdates = client.on("agent_update", (message) => {
-        if (message.payload.kind === "remove") {
-          if (message.payload.agentId === agentId) {
-            lastAgentSnapshot = null;
-            updates = updates.then(() => handler(null, undefined, null)).catch(onError);
-          }
-          return;
-        }
-        if (message.payload.kind === "upsert" && message.payload.agent.id === agentId) {
-          const snapshot = message.payload.agent;
-          const prev = lastAgentSnapshot;
-          lastAgentSnapshot = snapshot;
-          if (shouldForwardRemoteUpsert(prev, snapshot)) {
-            updates = updates.then(() => handler(snapshot, undefined, null)).catch(onError);
-            return;
-          }
-          // When an already-idle remote agent's external waits clear (waitingOn > 0 -> 0) without
-          // a new turn, refresh so the subscriber hears the settled state with lastMessage.
-          if (
-            prev &&
-            prev.status === "idle" &&
-            remoteSnapshotWaitingOn(prev) > 0 &&
-            remoteSnapshotWaitingOn(snapshot) === 0
-          ) {
-            updates = updates.then(() => refresh()).catch(onError);
-          }
-        }
-      });
-      const unsubscribe = observation.subscribe({
-        snapshot: () => {},
-        update: (message) => {
-          if (message.type !== "agent_stream" || message.payload.agentId !== agentId) return;
-          const event = message.payload.event;
-          if (
-            event.type === "timeline" &&
-            event.item.type === "tool_call" &&
-            !event.item.agentMessage
-          ) {
-            handler(null, event);
-            return;
-          }
-          if (event.type === "turn_started") {
-            updates = updates.then(() => handler(null, event)).catch(onError);
-            return;
-          }
-          if (
-            event.type === "permission_requested" ||
-            event.type === "permission_resolved" ||
-            event.type === "turn_completed" ||
-            event.type === "turn_canceled" ||
-            event.type === "turn_failed"
-          )
-            updates = updates.then(() => refresh(event)).catch(onError);
-        },
-        error: onError,
-      });
-      try {
-        await Promise.all([observation.ready, agentsObservation.ready.catch(() => undefined)]);
-        await refresh();
-      } catch (error) {
-        unsubscribe();
-        unsubscribeAgentUpdates();
-        await Promise.allSettled([observation.release(), agentsObservation.release()]);
-        throw error;
-      }
-      return async () => {
-        unsubscribe();
-        unsubscribeAgentUpdates();
-        await Promise.allSettled([observation.release(), agentsObservation.release()]);
-      };
-    },
-    wait: (agentId, signal) => {
-      const close = () => void client.close();
-      signal.addEventListener("abort", close, { once: true });
-      return client
-        .waitForFinish(agentId, 0)
-        .then((outcome) => {
-          if (!outcome.final && outcome.error && outcome.error !== `Agent not found: ${agentId}`)
-            throw new Error(outcome.error);
-          return outcome;
-        })
-        .finally(() => signal.removeEventListener("abort", close));
-    },
-  };
-}
-
 /** Shares routed status observation with daemon services independently of MCP execution. */
 export function createHostObservationResolver(input: {
   serverId: string;
@@ -861,7 +774,6 @@ export function createHostObservationResolver(input: {
           (client) => {
             const remote = remoteObservation(client);
             return action({
-              wait: (agentId, lifetime) => remote.wait(agentId, lifetime).catch(fail),
               observe(agentId, handler, lifetime, onError) {
                 async function report(error: unknown): Promise<void> {
                   try {

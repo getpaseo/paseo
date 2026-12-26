@@ -10,7 +10,7 @@ import { useTranslation } from "react-i18next";
 import { Pressable, type PressableStateCallbackType, ScrollView, Text, View } from "react-native";
 import invariant from "tiny-invariant";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
-import { usePaneContext } from "@/panels/pane-context";
+import { usePaneContext, usePaneTarget } from "@/panels/pane-context";
 import { definePanel, type PanelDescriptor } from "@/panels/panel-registry";
 import { workspaceRef, type WorkspaceRef } from "@/workspace/ref";
 import { CODE_SURFACE_DATASET } from "@/styles/code-surface";
@@ -262,7 +262,8 @@ function useExpandedSetupCommands() {
 
 function SetupPanel() {
   const { t } = useTranslation();
-  const { workspace, target } = usePaneContext();
+  const { workspace } = usePaneContext();
+  const target = usePaneTarget();
   invariant(target.kind === "setup", "SetupPanel requires setup target");
 
   const setupWorkspace =

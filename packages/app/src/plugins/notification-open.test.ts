@@ -11,6 +11,7 @@ import {
 } from "./notification-open";
 import type { PluginCatalogStatus } from "./registry";
 import type { InstalledPlugin } from "./types";
+import { emptyPluginContributions } from "./empty-contributions";
 
 class FakePluginRegistry implements PluginNotificationOpenRegistry {
   private plugins: InstalledPlugin[] = [];
@@ -55,6 +56,7 @@ function makeInstalledPlugin(input: {
   handlers?: PluginNotificationOpenHandler[];
 }): InstalledPlugin {
   return {
+    ...emptyPluginContributions(),
     id: input.pluginId,
     serverId: input.serverId,
     lifetime: new AbortController(),
@@ -82,25 +84,6 @@ function makeInstalledPlugin(input: {
       title: id,
       Component: () => null,
     })),
-    settingsScreens: [],
-    sidebarViews: [],
-    sidebarItems: { header: [], footer: [] },
-    legacySidebarItems: [],
-    workspaceRowBadgeItems: [],
-    filePanels: [],
-    composerItems: [],
-    composerPillItems: [],
-    newWorkspaceItems: [],
-    workspacePanels: [],
-    actions: [],
-    keybindings: [],
-    commandCenterItems: [],
-    clientSlashCommands: [],
-    attachmentSources: [],
-    themes: [],
-    timelineTransformers: [],
-    timelineRenderers: [],
-    chatFooterItems: [],
     notificationOpenHandlers: input.handlers ?? [],
   };
 }

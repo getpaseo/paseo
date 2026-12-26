@@ -121,9 +121,10 @@ export function describeGhosttyModule(vt: WebAssembly.Module): GhosttyAbi {
   const instance = new WebAssembly.Instance(vt, {});
   const functions = bindFunctions(instance.exports);
   const memory = instance.exports.memory as WebAssembly.Memory;
-  const bytes = new Uint8Array(memory.buffer);
-  const version = readCString(bytes, functions.ghostty_version() >>> 0);
-  const json = JSON.parse(readCString(bytes, functions.ghostty_type_json() >>> 0)) as {
+  // A call into the library can grow its memory, which detaches earlier views of it.
+  const version = readCString(new Uint8Array(memory.buffer), functions.ghostty_version() >>> 0);
+  const typeJsonPointer = functions.ghostty_type_json() >>> 0;
+  const json = JSON.parse(readCString(new Uint8Array(memory.buffer), typeJsonPointer)) as {
     library_version?: string;
   };
   if (json.library_version !== version) {
@@ -156,12 +157,14 @@ export class GhosttyRuntime {
   private readonly callbackKinds: readonly CallbackName[];
   private pendingCallbackError: unknown;
   private callDepth = 0;
+  private readonly scrollback: GhosttyScrollbackLimits;
 
   constructor(
     compiled: GhosttyCompiledModules,
     handlers: GhosttyCallbackHandlers,
-    private readonly scrollback: GhosttyScrollbackLimits,
+    scrollback: GhosttyScrollbackLimits,
   ) {
+    this.scrollback = scrollback;
     this.abi = compiled.abi;
     const instance = new WebAssembly.Instance(compiled.vt, {});
     this.fn = bindFunctions(instance.exports);

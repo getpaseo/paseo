@@ -73,7 +73,7 @@ paseo daemon pair --relay
 
 Once relay is enabled, run `paseo daemon pair` at any time to print the QR code and pairing link again. Scan the QR code with Paseo on your phone, or select **Paste pairing link** in the phone app.
 
-Treat the pairing link and QR code like a secret. To require additional authentication beyond possession of the pairing link, configure a [daemon password](/docs/server/access-and-permissions#daemon-password) or enable [protected access mode](/docs/server/access-and-permissions#access-modes).
+Treat the pairing link and QR code like a secret. To require additional authentication beyond possession of the pairing link, configure a [daemon password](/docs/server/access-and-permissions#daemon-password) or enable [access control](/docs/server/access-and-permissions#access-control).
 
 ## Tailscale
 

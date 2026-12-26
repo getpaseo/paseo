@@ -14,6 +14,7 @@ import {
   hashDaemonPassword,
   isBearerTokenValidAsync,
   resolveAgentMcpCaller,
+  separateUpgradePassword,
   shouldBypassBearerAuth,
 } from "./auth.js";
 import { resolveSessionAdmission } from "./session-admission-auth.js";
@@ -56,6 +57,21 @@ describe("daemon bearer validator", () => {
     expect(protocol).toBe("paseo.bearer.secret.with.dots");
     expect(extractWsBearerToken(protocol)).toBe("secret.with.dots");
     expect(extractWsBearerToken("paseo.other.secret")).toBeNull();
+  });
+
+  test("separates the password from the rest of an upgrade's headers, wherever it was sent", () => {
+    const host = "daemon.local";
+    const password = "secret";
+    const authorization = "Bearer secret";
+    const protocol = { "sec-websocket-protocol": "paseo.bearer.secret" };
+    const separated = { password, otherHeaders: { host } };
+
+    expect(separateUpgradePassword({ host, authorization })).toEqual(separated);
+    expect(separateUpgradePassword({ host, ...protocol })).toEqual(separated);
+    expect(separateUpgradePassword({ host, authorization, ...protocol })).toEqual(separated);
+
+    const without = { host, authorization: "Basic abc", "sec-websocket-protocol": "chat" };
+    expect(separateUpgradePassword(without)).toEqual({ password: null, otherHeaders: without });
   });
 
   test("bypasses bearer auth for preflight, liveness, and capability-token routes", () => {

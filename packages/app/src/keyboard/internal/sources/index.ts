@@ -1,6 +1,7 @@
 import { AppState } from "react-native";
 import type { KeyboardPolicyInput, KeyboardSourceHandlers } from "./contract";
 import {
+  hardwareKeyboardClaimPolicy,
   setHardwareKeyboardClaimedShortcuts,
   setHardwareKeyboardOverlayKeys,
   subscribeHardwareKeyboard,
@@ -18,6 +19,7 @@ const hardwareKeyboard = createHardwareKeyboardSource({
   },
   setOverlayKeys: setHardwareKeyboardOverlayKeys,
   setClaimedShortcuts: setHardwareKeyboardClaimedShortcuts,
+  claimPolicy: hardwareKeyboardClaimPolicy,
 });
 export function attachKeyboardSources(handlers: KeyboardSourceHandlers): () => void {
   return hardwareKeyboard.attach(handlers);

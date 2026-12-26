@@ -1,33 +1,44 @@
-import { readFile } from "node:fs/promises";
-import path from "node:path";
-import { z } from "zod";
+import type { DaemonDatabase, ReadSql, SchemaModule } from "../../../database/index.js";
 import { storedSecret } from "./fields.js";
-import { writePrivateFileAtomic } from "../../../private-files.js";
 
-const SecretsFileSchema = z.object({
-  version: z.literal(1),
-  instances: z.record(z.string(), z.record(z.string(), z.string())),
-  /** The provider each instance ID was last used with. Its secrets are only ever shown to it. */
-  owners: z.record(z.string(), z.string()).default({}),
-  /** IDs whose directory could not be deleted: whoever claims one next removes it first. */
-  pendingDeletion: z.array(z.string()).optional(),
-});
+const SCHEMA_V1 = `
+CREATE TABLE provider_instances (
+  instance_id TEXT PRIMARY KEY,
+  owner_provider TEXT,
+  owns_directory INTEGER NOT NULL DEFAULT 0 CHECK (owns_directory IN (0, 1)),
+  deletion_pending INTEGER NOT NULL DEFAULT 0 CHECK (deletion_pending IN (0, 1))
+);
 
-type SecretsFile = z.infer<typeof SecretsFileSchema>;
+CREATE TABLE provider_instance_secrets (
+  instance_id TEXT NOT NULL REFERENCES provider_instances(instance_id) ON DELETE CASCADE,
+  secret_key TEXT NOT NULL,
+  secret_value TEXT NOT NULL,
+  PRIMARY KEY (instance_id, secret_key)
+);
+`;
+
+/** The provider instance ownership, managed-directory, pending-deletion, and secrets schema. */
+export const providerInstancesSchema: SchemaModule = {
+  name: "provider_instances",
+  migrations: [{ up: (sql) => sql.exec(SCHEMA_V1) }],
+};
 
 export interface InstanceSecrets {
   get(id: string): Promise<Record<string, string>>;
   /** A string stores a secret, null clears it, and keys left out stay as they are. */
   set(id: string, updates: Readonly<Record<string, string | null>>): Promise<void>;
-  /** Drops the instance's secrets, its recorded owner and any pending deletion. */
+  /** Drops the instance's secrets, its recorded owner, managed-directory flag, and any pending deletion. */
   deleteInstance(id: string): Promise<void>;
   /**
-   * Drops the instance's secrets and owner and records that its directory still has to be
-   * deleted, so whoever claims the ID next removes it first, even after a daemon restart.
+   * Drops the instance's secrets and owner while keeping `owns_directory` and recording that its
+   * directory still has to be deleted, so whoever claims the ID next removes it first, even after
+   * a daemon restart.
    */
   abandon(id: string): Promise<void>;
   /** Whether a failed directory deletion is still waiting to be redone for this ID. */
   hasPendingDeletion(id: string): Promise<boolean>;
+  ownsDirectory(id: string): Promise<boolean>;
+  recordDirectory(id: string): Promise<void>;
   /** The base provider this ID was last used with, or undefined when it never was. */
   owner(id: string): Promise<string | undefined>;
   setOwner(id: string, baseProvider: string): Promise<void>;
@@ -35,112 +46,119 @@ export interface InstanceSecrets {
   secretStatus(id: string, keys: readonly string[]): Promise<Record<string, boolean>>;
 }
 
-/** The saved secrets of one instance; own keys only, so an ID like `constructor` finds nothing. */
-function instanceSecrets(file: SecretsFile, id: string): Record<string, string> {
-  return Object.hasOwn(file.instances, id) ? file.instances[id] : {};
+interface SecretRow {
+  secret_key: string;
+  secret_value: string;
 }
 
-/** The file without the instance's secrets and owner, with the ID pending deletion or not. */
-function withoutInstance(
-  file: SecretsFile,
-  id: string,
-  options: { deletionPending: boolean },
-): SecretsFile {
-  const { [id]: _secrets, ...instances } = file.instances;
-  const { [id]: _owner, ...owners } = file.owners;
-  const others = (file.pendingDeletion ?? []).filter((pendingId) => pendingId !== id);
-  return {
-    ...file,
-    instances,
-    owners,
-    pendingDeletion: options.deletionPending ? [...others, id] : others,
-  };
+interface OwnerRow {
+  owner_provider: string | null;
 }
 
-export function createInstanceSecrets(paseoHome: string): InstanceSecrets {
-  const filePath = path.join(paseoHome, "provider-secrets.json");
-  // Updates read the whole file and write it back, so they run one at a time.
-  let queue: Promise<unknown> = Promise.resolve();
+interface FlagRow {
+  value: number;
+}
 
-  function serialized<T>(task: () => Promise<T>): Promise<T> {
-    const run = queue.then(task, task);
-    queue = run.catch(() => {});
-    return run;
-  }
+function readSecrets(sql: ReadSql, id: string): Record<string, string> {
+  const rows = sql.all<SecretRow>(
+    "SELECT secret_key, secret_value FROM provider_instance_secrets WHERE instance_id = ?",
+    id,
+  );
+  return Object.fromEntries(rows.map((row) => [row.secret_key, row.secret_value]));
+}
 
-  async function read(): Promise<SecretsFile> {
-    let raw: string;
-    try {
-      raw = await readFile(filePath, "utf8");
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") {
-        return { version: 1, instances: {}, owners: {} };
-      }
-      throw error;
-    }
-    // A file we cannot read is never replaced: writing over it would destroy the user's secrets.
-    // The parser's own message can echo a fragment of the file, so it is left out of the error.
-    try {
-      return SecretsFileSchema.parse(JSON.parse(raw));
-    } catch {
-      throw new Error(`Cannot read ${filePath} (provider-secrets): the file is not valid.`);
-    }
-  }
-
-  function write(file: SecretsFile): Promise<void> {
-    const { pendingDeletion, ...rest } = file;
-    const saved = pendingDeletion?.length ? file : rest;
-    return writePrivateFileAtomic(filePath, `${JSON.stringify(saved, null, 2)}\n`);
-  }
-
+export function createInstanceSecrets(database: DaemonDatabase): InstanceSecrets {
   return {
-    get: (id) => serialized(async () => ({ ...instanceSecrets(await read(), id) })),
-    set: (id, updates) =>
-      serialized(async () => {
-        const file = await read();
-        const next = { ...instanceSecrets(file, id) };
-        for (const [key, value] of Object.entries(updates)) {
+    get: async (id) => database.read((sql) => readSecrets(sql, id)),
+    set: async (id, updates) => {
+      const entries = Object.entries(updates);
+      if (entries.length === 0) return;
+      database.write((sql) => {
+        if (entries.some(([, value]) => value !== null)) {
+          sql.run("INSERT OR IGNORE INTO provider_instances (instance_id) VALUES (?)", id);
+        }
+        for (const [key, value] of entries) {
           if (value === null) {
-            delete next[key];
+            sql.run(
+              "DELETE FROM provider_instance_secrets WHERE instance_id = ? AND secret_key = ?",
+              id,
+              key,
+            );
           } else {
-            next[key] = value;
+            sql.run(
+              "INSERT INTO provider_instance_secrets (instance_id, secret_key, secret_value) " +
+                "VALUES (?, ?, ?) " +
+                "ON CONFLICT (instance_id, secret_key) DO UPDATE SET secret_value = excluded.secret_value",
+              id,
+              key,
+              value,
+            );
           }
         }
-        const { [id]: _previous, ...others } = file.instances;
-        await write({
-          ...file,
-          instances: Object.keys(next).length > 0 ? { ...others, [id]: next } : others,
-        });
+      });
+    },
+    deleteInstance: async (id) => {
+      database.write((sql) => {
+        sql.run("DELETE FROM provider_instances WHERE instance_id = ?", id);
+      });
+    },
+    abandon: async (id) => {
+      database.write((sql) => {
+        sql.run(
+          "INSERT INTO provider_instances (instance_id, owner_provider, owns_directory, deletion_pending) " +
+            "VALUES (?, NULL, 0, 1) " +
+            "ON CONFLICT (instance_id) DO UPDATE SET owner_provider = NULL, deletion_pending = 1",
+          id,
+        );
+        sql.run("DELETE FROM provider_instance_secrets WHERE instance_id = ?", id);
+      });
+    },
+    hasPendingDeletion: async (id) =>
+      database.read((sql) => {
+        const row = sql.get<FlagRow>(
+          "SELECT deletion_pending AS value FROM provider_instances WHERE instance_id = ?",
+          id,
+        );
+        return row?.value === 1;
       }),
-    deleteInstance: (id) =>
-      serialized(async () => {
-        const file = await read();
-        const known =
-          Object.hasOwn(file.instances, id) ||
-          Object.hasOwn(file.owners, id) ||
-          file.pendingDeletion?.includes(id);
-        if (!known) return;
-        await write(withoutInstance(file, id, { deletionPending: false }));
+    ownsDirectory: async (id) =>
+      database.read((sql) => {
+        const row = sql.get<FlagRow>(
+          "SELECT owns_directory AS value FROM provider_instances WHERE instance_id = ?",
+          id,
+        );
+        return row?.value === 1;
       }),
-    abandon: (id) =>
-      serialized(async () => {
-        await write(withoutInstance(await read(), id, { deletionPending: true }));
+    recordDirectory: async (id) => {
+      database.write((sql) => {
+        sql.run(
+          "INSERT INTO provider_instances (instance_id, owns_directory) VALUES (?, 1) " +
+            "ON CONFLICT (instance_id) DO UPDATE SET owns_directory = 1",
+          id,
+        );
+      });
+    },
+    owner: async (id) =>
+      database.read((sql) => {
+        const row = sql.get<OwnerRow>(
+          "SELECT owner_provider FROM provider_instances WHERE instance_id = ?",
+          id,
+        );
+        return row?.owner_provider ?? undefined;
       }),
-    hasPendingDeletion: (id) =>
-      serialized(async () => ((await read()).pendingDeletion ?? []).includes(id)),
-    owner: (id) =>
-      serialized(async () => {
-        const { owners } = await read();
-        return Object.hasOwn(owners, id) ? owners[id] : undefined;
-      }),
-    setOwner: (id, baseProvider) =>
-      serialized(async () => {
-        const file = await read();
-        await write({ ...file, owners: { ...file.owners, [id]: baseProvider } });
-      }),
-    secretStatus: (id, keys) =>
-      serialized(async () => {
-        const stored = instanceSecrets(await read(), id);
+    setOwner: async (id, baseProvider) => {
+      database.write((sql) => {
+        sql.run(
+          "INSERT INTO provider_instances (instance_id, owner_provider) VALUES (?, ?) " +
+            "ON CONFLICT (instance_id) DO UPDATE SET owner_provider = excluded.owner_provider",
+          id,
+          baseProvider,
+        );
+      });
+    },
+    secretStatus: async (id, keys) =>
+      database.read((sql) => {
+        const stored = readSecrets(sql, id);
         return Object.fromEntries(
           keys.map((key) => [key, storedSecret(stored, key) !== undefined]),
         );

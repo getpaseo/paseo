@@ -114,6 +114,7 @@ function CodeBlockRenderer({
   styles,
   renderChildren,
   callbacks,
+  endsDocument,
 }: RendererProps) {
   const language = node.attributes?.language;
   const CustomCodeBlock = capabilities.renderers?.codeBlock;
@@ -127,7 +128,11 @@ function CodeBlockRenderer({
           marginBottom: styles.codeBlock.marginBottom,
         }}
       >
-        <CustomCodeBlock code={extractNodeText(node)} language={language ?? ''} />
+        <CustomCodeBlock
+          code={extractNodeText(node)}
+          language={language ?? ''}
+          endsDocument={endsDocument}
+        />
       </div>
     );
   }

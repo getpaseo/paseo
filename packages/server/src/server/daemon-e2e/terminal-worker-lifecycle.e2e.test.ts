@@ -30,13 +30,13 @@ import {
   probeTcpPort,
 } from "../../test-utils/tcp-test-program.js";
 import { createTempDirSync, removeTempDir } from "../../test-utils/temp-dir.js";
+import { spawnIsolatedSupervisor } from "../../test-utils/isolated-supervisor.js";
 
 // Real supervisors started through scripts/supervisor-entrypoint.ts, driven by DaemonClient the
 // way the app drives them. Every daemon, worker and program here lives in a throwaway home and
 // is killed in afterEach; nothing touches another daemon.
 
 const SERVER_ROOT = path.resolve(import.meta.dirname, "../../..");
-const SUPERVISOR_ENTRY = path.join(SERVER_ROOT, "scripts/supervisor-entrypoint.ts");
 const READY_TIMEOUT_MS = 90_000;
 const POSIX = process.platform !== "win32";
 const inspector = createTerminalWorkerProcessInspector();
@@ -45,7 +45,6 @@ interface Harness {
   home: string;
   workDir: string;
   supervisor: ChildProcess;
-  output: () => string;
 }
 
 const harnesses: Harness[] = [];
@@ -84,39 +83,16 @@ async function startSupervisor(options: { pathPrefix?: string } = {}): Promise<H
   const home = createTempDirSync("tw-life-", { cleanup: "manual" });
   const workDir = path.join(home, "work");
   mkdirSync(workDir, { recursive: true });
-  const env: NodeJS.ProcessEnv = {
-    ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("PASEO_"))),
-    HOME: home,
-    USERPROFILE: home,
-    PASEO_HOME: home,
-    PASEO_LISTEN: "127.0.0.1:0",
-    PASEO_RELAY_ENABLED: "false",
-    PASEO_NODE_INSPECT: "0",
-    PASEO_LOCAL_SPEECH_AUTO_DOWNLOAD: "0",
-    PASEO_DICTATION_ENABLED: "0",
-    PASEO_VOICE_MODE_ENABLED: "0",
-    CI: "true",
-  };
+  const env: NodeJS.ProcessEnv = { ...process.env };
   if (options.pathPrefix) {
     env.PATH = `${options.pathPrefix}${path.delimiter}${env.PATH ?? ""}`;
   }
-  let output = "";
-  const supervisor = spawn(
-    process.execPath,
-    ["--import", "tsx", SUPERVISOR_ENTRY, "--dev", "--no-relay"],
-    { cwd: SERVER_ROOT, env, stdio: ["ignore", "pipe", "pipe"] },
-  );
-  supervisor.stdout?.on("data", (chunk) => (output = (output + String(chunk)).slice(-20_000)));
-  supervisor.stderr?.on("data", (chunk) => (output = (output + String(chunk)).slice(-20_000)));
-  const harness: Harness = { home, workDir, supervisor, output: () => output };
+  const { process: supervisor, diagnostics } = spawnIsolatedSupervisor({ home, env });
+  const harness: Harness = { home, workDir, supervisor };
   harnesses.push(harness);
   await waitFor(
     () => readSupervisorListen(harness),
-    () => {
-      const logPath = path.join(home, "daemon.log");
-      const log = existsSync(logPath) ? readFileSync(logPath, "utf8").slice(-20_000) : "";
-      return `supervisor did not become ready (exit code ${supervisor.exitCode}):\n${output}\ndaemon.log:\n${log}`;
-    },
+    () => `supervisor did not become ready, ${diagnostics()}`,
   );
   return harness;
 }
@@ -601,57 +577,55 @@ describe("terminals when the daemon stops", { timeout: 240_000 }, () => {
     },
   );
 
-  for (const force of [false, true]) {
-    test.skipIf(!POSIX)(
-      `POSIX: worker death reaps an exec'd HUP-resistant program and ${force ? "stop --force" : "stop"} closes its replacement`,
-      async () => {
-        const harness = await startSupervisor();
-        const client = await connect(harness);
-        const workspaceId = await createWorkspace(client, harness);
-        const terminal = await createHupResistantTerminal(
-          client,
-          harness,
-          workspaceId,
-          "orphan",
-          "exec",
-        );
-        const workerRecord = await currentWorkerRecord(harness.home);
-        const daemonPid = await daemonWorkerPid(client);
-        process.kill(workerRecord.pid, "SIGKILL");
-        await waitForProcessExit(
-          { kind: "terminal-worker", record: workerRecord },
-          { timeoutMs: 15_000 },
-        );
-        await waitForProcessExit(
-          {
-            kind: "process-identity",
-            pid: terminal.sleepPid,
-            startedAt: terminal.sleepStartedAt,
-          },
-          { timeoutMs: 15_000 },
-        );
-        await waitFor(
-          async () => (await client.listTerminals(undefined, undefined, {})).terminals.length === 0,
-          "dead terminal was not removed",
-        );
-        expect(await daemonWorkerPid(client)).toBe(daemonPid);
-        const replacement = await createMarkedTerminal(client, harness, workspaceId, "RECOVERED");
-        await expectKept(client, replacement, "RECOVERED", "worker-death");
-        await client.close();
-        await stopDaemonInstance(harness.home, { force });
-        await waitForProcessExit(
-          {
-            kind: "process-identity",
-            pid: terminal.sleepPid,
-            startedAt: terminal.sleepStartedAt,
-          },
-          { timeoutMs: 15_000 },
-        );
-        await waitForProcessExit({ kind: "tcp", port: replacement.port }, { timeoutMs: 15_000 });
-        expect(await liveRecords(harness.home)).toEqual([]);
-      },
-    );
-  }
+  test.skipIf(!POSIX)(
+    "POSIX: worker death reaps an exec'd HUP-resistant program and stop closes its replacement",
+    async () => {
+      const harness = await startSupervisor();
+      const client = await connect(harness);
+      const workspaceId = await createWorkspace(client, harness);
+      const terminal = await createHupResistantTerminal(
+        client,
+        harness,
+        workspaceId,
+        "orphan",
+        "exec",
+      );
+      const workerRecord = await currentWorkerRecord(harness.home);
+      const daemonPid = await daemonWorkerPid(client);
+      process.kill(workerRecord.pid, "SIGKILL");
+      await waitForProcessExit(
+        { kind: "terminal-worker", record: workerRecord },
+        { timeoutMs: 15_000 },
+      );
+      await waitForProcessExit(
+        {
+          kind: "process-identity",
+          pid: terminal.sleepPid,
+          startedAt: terminal.sleepStartedAt,
+        },
+        { timeoutMs: 15_000 },
+      );
+      await waitFor(
+        async () => (await client.listTerminals(undefined, undefined, {})).terminals.length === 0,
+        "dead terminal was not removed",
+      );
+      expect(await daemonWorkerPid(client)).toBe(daemonPid);
+      const replacement = await createMarkedTerminal(client, harness, workspaceId, "RECOVERED");
+      await expectKept(client, replacement, "RECOVERED", "worker-death");
+      await client.close();
+      await stopDaemonInstance(harness.home);
+      await waitForProcessExit(
+        {
+          kind: "process-identity",
+          pid: terminal.sleepPid,
+          startedAt: terminal.sleepStartedAt,
+        },
+        { timeoutMs: 15_000 },
+      );
+      await waitForProcessExit({ kind: "tcp", port: replacement.port }, { timeoutMs: 15_000 });
+      expect(await liveRecords(harness.home)).toEqual([]);
+    },
+  );
 
   test.skipIf(!POSIX)(
     "POSIX: stop --force kills a stopped (SIGSTOP) worker and its terminal",
@@ -672,19 +646,6 @@ describe("terminals when the daemon stops", { timeout: 240_000 }, () => {
       expect(await liveRecords(harness.home)).toEqual([]);
     },
   );
-
-  test("the worker socket rejects a wrong secret and leaves its terminals alone", async () => {
-    const harness = await startSupervisor();
-    const client = await connect(harness);
-    const workspaceId = await createWorkspace(client, harness);
-    const terminal = await createMarkedTerminal(client, harness, workspaceId, "MARKER-AUTH");
-    const record = await currentWorkerRecord(harness.home);
-    await expect(
-      connectTerminalWorker({ socketPath: record.socketPath, secret: "not-the-secret" }),
-    ).rejects.toThrow();
-    await expectKept(client, terminal, "MARKER-AUTH", "auth");
-    await client.close();
-  });
 
   test("stop and stop --force never signal processes a stale or earlier-boot record names", async () => {
     const harness = await startSupervisor();

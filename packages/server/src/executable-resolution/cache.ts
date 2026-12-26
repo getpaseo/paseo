@@ -78,14 +78,35 @@ export function invalidateExecutableCache(target?: string): void {
   }
 }
 
+export function readEnvValue(
+  env: ProcessEnvRecord | undefined,
+  key: string,
+  platform: NodeJS.Platform = process.platform,
+): string | undefined {
+  if (!env) {
+    return undefined;
+  }
+  if (env[key] !== undefined) {
+    return env[key];
+  }
+  if (platform !== "win32") {
+    return undefined;
+  }
+  const targetLower = key.toLowerCase();
+  let matched: string | undefined;
+  for (const [candidateKey, value] of Object.entries(env)) {
+    if (candidateKey.toLowerCase() === targetLower && value !== undefined) {
+      matched = value;
+    }
+  }
+  return matched;
+}
+
 function resolveWindowsLocalAppData(env: ProcessEnvRecord | undefined): string {
   if (process.platform !== "win32") {
     return "";
   }
-  if (env?.LOCALAPPDATA !== undefined) {
-    return env.LOCALAPPDATA;
-  }
-  return process.env.LOCALAPPDATA ?? "";
+  return readEnvValue(env, "LOCALAPPDATA") ?? process.env.LOCALAPPDATA ?? "";
 }
 
 export function buildExecutableCacheKey(
@@ -94,8 +115,8 @@ export function buildExecutableCacheKey(
   probe: boolean,
   fallbackDirs: readonly string[] = [],
 ): string {
-  const pathEnv = env?.PATH !== undefined ? env.PATH : (process.env.PATH ?? "");
-  const pathExtEnv = env?.PATHEXT !== undefined ? env.PATHEXT : (process.env.PATHEXT ?? "");
+  const pathEnv = readEnvValue(env, "PATH") ?? process.env.PATH ?? "";
+  const pathExtEnv = readEnvValue(env, "PATHEXT") ?? process.env.PATHEXT ?? "";
   const localAppData = resolveWindowsLocalAppData(env);
   const relativeCwd =
     hasPathSeparator(trimmedName) && !isAbsolute(trimmedName) ? process.cwd() : "";

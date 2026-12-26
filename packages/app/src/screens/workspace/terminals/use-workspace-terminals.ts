@@ -7,7 +7,6 @@ import { workspaceTerminalsPushRoute } from "@/data/push-router";
 import {
   buildTerminalsQueryKey,
   canCreateWorkspaceTerminal,
-  collectKnownTerminalIds,
   collectScriptTerminalIds,
   collectStandaloneTerminalIds,
 } from "@/screens/workspace/terminals/state";
@@ -20,11 +19,25 @@ interface UseWorkspaceTerminalsInput {
   normalizedWorkspaceId: string;
   workspaceDirectory: string | null;
   workspaceScripts: WorkspaceDescriptor["scripts"];
-  /** Terminals that script starts created and the terminal list has not listed yet. */
-  pendingScriptTerminalIds: ReadonlySet<string>;
+  /** The list is read once this resolves. Left out, it is read at once. */
+  beforeRead?: () => Promise<void>;
 }
 
-export function useWorkspaceTerminals(input: UseWorkspaceTerminalsInput) {
+/** What a workspace knows about its terminals. */
+export interface WorkspaceTerminals {
+  canCreateNow: boolean;
+  /** The host has answered, with the list or with a failure. */
+  hasSettled: boolean;
+  /** The list arrived. */
+  isListed: boolean;
+  /** When the list last arrived, in milliseconds since the epoch. Zero until it does. */
+  listedAt: number;
+  liveTerminalIds: string[];
+  /** Listed terminals that no script runs in. */
+  standaloneTerminalIds: string[];
+}
+
+export function useWorkspaceTerminals(input: UseWorkspaceTerminalsInput): WorkspaceTerminals {
   const {
     client,
     isConnected,
@@ -33,7 +46,7 @@ export function useWorkspaceTerminals(input: UseWorkspaceTerminalsInput) {
     normalizedWorkspaceId,
     workspaceDirectory,
     workspaceScripts,
-    pendingScriptTerminalIds,
+    beforeRead,
   } = input;
   const { t } = useTranslation();
   const canCreateNow = useMemo(
@@ -50,7 +63,6 @@ export function useWorkspaceTerminals(input: UseWorkspaceTerminalsInput) {
   const query = useReplicaQuery({
     queryKey,
     enabled: canCreateNow,
-    pushEvent: "terminals_changed",
     meta: workspaceTerminalsPushRoute({
       enabled: canCreateNow,
       serverId: normalizedServerId,
@@ -58,6 +70,7 @@ export function useWorkspaceTerminals(input: UseWorkspaceTerminalsInput) {
       ...(paneWorkspaceId ? { workspaceId: paneWorkspaceId } : {}),
     }),
     queryFn: async () => {
+      await beforeRead?.();
       if (!client || !workspaceDirectory) {
         throw new Error(t("workspace.terminal.hostDisconnected"));
       }
@@ -72,13 +85,9 @@ export function useWorkspaceTerminals(input: UseWorkspaceTerminalsInput) {
   const terminals = useMemo(() => query.data?.terminals ?? [], [query.data]);
   const liveTerminalIds = useMemo(() => terminals.map((terminal) => terminal.id), [terminals]);
 
-  const knownTerminalIds = useMemo(
-    () => collectKnownTerminalIds({ liveTerminalIds, pendingScriptTerminalIds }),
-    [liveTerminalIds, pendingScriptTerminalIds],
-  );
   const scriptTerminalIds = useMemo(
-    () => collectScriptTerminalIds({ pendingScriptTerminalIds, scripts: workspaceScripts }),
-    [pendingScriptTerminalIds, workspaceScripts],
+    () => collectScriptTerminalIds(workspaceScripts),
+    [workspaceScripts],
   );
   const standaloneTerminalIds = useMemo(
     () => collectStandaloneTerminalIds({ terminals, scriptTerminalIds }),
@@ -88,11 +97,9 @@ export function useWorkspaceTerminals(input: UseWorkspaceTerminalsInput) {
   return {
     canCreateNow,
     hasSettled: query.isSuccess || query.isError,
-    knownTerminalIds,
+    isListed: query.isSuccess,
+    listedAt: query.dataUpdatedAt,
     liveTerminalIds,
-    query,
-    queryKey,
     standaloneTerminalIds,
-    terminals,
   };
 }

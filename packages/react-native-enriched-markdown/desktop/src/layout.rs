@@ -1,4 +1,4 @@
-use crate::image_source::{resolve_image_source, ImageSource};
+use crate::image_source::{resolve_image_source, ImageFit, ImageSource};
 use crate::model::{
     argb_or, normalize_font_family, parse_font_weight, text_align_of, AstNode, BlockStyle,
     LinkVariantStyle, MarkdownSnapshot, MarkdownStyle,
@@ -82,6 +82,14 @@ pub enum BulletKind {
     },
 }
 
+/// An inline image inside a paragraph's text: the placeholder characters that
+/// reserve its room, and what stands in for it when the text is copied.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ImageAtom {
+    pub byte_range: Range<usize>,
+    pub label: String,
+}
+
 #[allow(dead_code)]
 #[derive(Clone, Debug)]
 pub struct LaidOutParagraph {
@@ -92,6 +100,7 @@ pub struct LaidOutParagraph {
     pub paragraph: RichParagraph,
     pub plain_text: String,
     pub links: Vec<LinkSpan>,
+    pub image_atoms: Vec<ImageAtom>,
 }
 
 #[allow(dead_code)]
@@ -118,8 +127,40 @@ pub struct LaidOutCodeBlock {
     pub divider_color: u32,
 }
 
+/// Where a code block shows its code, relative to its card.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CodeViewport {
+    pub x: f32,
+    pub y: f32,
+    /// The width on screen.
+    pub width: f32,
+    /// The size the code is shaped at, wider than `width` when it scrolls.
+    pub text_width: f32,
+    pub text_height: f32,
+    pub scrolls: bool,
+}
+
+impl LaidOutCodeBlock {
+    /// Painting and selecting both read this, so the pointer maps to the text
+    /// the reader sees.
+    pub fn viewport(&self) -> CodeViewport {
+        let width = (self.width - self.inset * 2.0).max(1.0);
+        CodeViewport {
+            x: self.inset,
+            y: self.header_height + self.inset,
+            width,
+            text_width: self.content_width.max(width),
+            text_height: self.content_height.max(1.0),
+            scrolls: self.content_width > width + 1.0,
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct LaidOutTableCell {
+    /// The first cell of its row. Cells are stored flat, so copy reads the row
+    /// breaks from here.
+    pub starts_row: bool,
     pub x: f32,
     pub y: f32,
     pub width: f32,
@@ -144,6 +185,20 @@ pub struct LaidOutTable {
     pub border_radius: f32,
     pub cells: Vec<LaidOutTableCell>,
     pub links: Vec<InteractiveLinkRect>,
+}
+
+impl LaidOutTableCell {
+    /// The width and height the cell's text is shaped at.
+    pub fn text_size(&self) -> (f32, f32) {
+        (self.text_width.max(1.0), self.text_height.max(1.0))
+    }
+}
+
+impl LaidOutTable {
+    /// Whether the table is wider than its box and scrolls sideways.
+    pub fn scrolls(&self) -> bool {
+        self.content_width > self.width + 1.0
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -176,6 +231,7 @@ pub enum LaidOutItem {
         url: String,
         alt_text: String,
         border_radius: f32,
+        object_fit: ImageFit,
         source: Option<ImageSource>,
     },
     InlineImage {
@@ -189,6 +245,12 @@ pub enum LaidOutItem {
 
 #[derive(Clone, Debug, Default)]
 pub struct LaidOutDocument {
+    /// Identifies the Markdown this was laid out from, whatever the width, so a
+    /// selection survives a relayout and is dropped when the text changes.
+    pub content_hash: u64,
+    pub selectable: bool,
+    /// ARGB, `0` when the app did not choose one.
+    pub selection_color: u32,
     pub width: f32,
     pub height: f32,
     pub items: Vec<LaidOutItem>,
@@ -770,7 +832,15 @@ impl<'a> LayoutEngine<'a> {
             }
         }
 
-        let label = want_label.then(|| text_with_image_alts(&plain_text, &inline_images));
+        let image_atoms: Vec<ImageAtom> = inline_images
+            .iter()
+            .map(|image| ImageAtom {
+                byte_range: image.byte_range.clone(),
+                label: image_label(&image.alt_text).to_string(),
+            })
+            .collect();
+        let label = want_label
+            .then(|| text_with_image_alts(&plain_text, &image_atoms, 0..plain_text.len()));
         for image in inline_images {
             let rects = rich_text_range_rects(&paragraph, box_w.max(1.0), image.byte_range.clone());
             let Some(&(rx, ry, rw, rh)) = rects.first() else {
@@ -801,6 +871,7 @@ impl<'a> LayoutEngine<'a> {
                     paragraph,
                     plain_text,
                     links,
+                    image_atoms,
                 }));
         }
         (w, h, label)
@@ -1217,6 +1288,7 @@ impl<'a> LayoutEngine<'a> {
                             paragraph: title_para,
                             plain_text: title.to_string(),
                             links: Vec::new(),
+                            image_atoms: Vec::new(),
                         }));
                     inner_max_w = inner_max_w.max(tw);
                     y += th + 4.0;
@@ -1630,7 +1702,7 @@ impl<'a> LayoutEngine<'a> {
                     }
 
                     let mut cur_x = x;
-                    for (cell, cw, tw, th) in measured_cells {
+                    for (col_idx, (cell, cw, tw, th)) in measured_cells.into_iter().enumerate() {
                         let text_w = match cell.align {
                             RichTextAlign::Center | RichTextAlign::Right => {
                                 (cw - pad_x * 2.0).max(tw)
@@ -1654,6 +1726,7 @@ impl<'a> LayoutEngine<'a> {
                             }
                         }
                         laid_cells.push(LaidOutTableCell {
+                            starts_row: col_idx == 0,
                             x: cur_x,
                             y: cur_y,
                             width: cw,
@@ -1716,22 +1789,27 @@ impl<'a> LayoutEngine<'a> {
             "Image" => {
                 let im = &self.style().image;
                 if !is_first {
-                    y += im.margin_top.max(4.0);
+                    y += im.margin_top.max(0.0);
                 }
                 let url = node.attr("url").unwrap_or("").to_string();
                 let source = resolve_image_source(&url);
                 let alt_text = image_alt_text(node);
-                let w = avail_width.unwrap_or(240.0).min(360.0);
-                let mut h = if im.height > 0.0 {
-                    im.height
-                } else if im.aspect_ratio > 0.0 {
+                let w = avail_width.unwrap_or(240.0);
+                // Sizing precedence matches web/native: aspectRatio > maxHeight > height.
+                // aspectRatio ignores maxHeight (matching MarkdownStyle.ts and web styles).
+                let h = if im.aspect_ratio > 0.0 {
                     w / im.aspect_ratio
+                } else if im.max_height > 0.0 {
+                    im.max_height
+                } else if im.height > 0.0 {
+                    im.height
                 } else {
                     180.0
                 };
-                if im.max_height > 0.0 {
-                    h = h.min(im.max_height);
-                }
+                let object_fit = ImageFit::from_resize_mode(
+                    &im.resize_mode,
+                    im.aspect_ratio > 0.0 || im.max_height > 0.0,
+                );
                 self.register_image_press(x, y, w, h, &url, &alt_text);
                 self.doc.items.push(LaidOutItem::Image {
                     x,
@@ -1741,11 +1819,12 @@ impl<'a> LayoutEngine<'a> {
                     url,
                     alt_text,
                     border_radius: im.border_radius,
+                    object_fit,
                     source,
                 });
                 y += h;
                 if keep_bottom_margin {
-                    y += im.margin_bottom.max(4.0);
+                    y += im.margin_bottom.max(0.0);
                 }
                 (w, y)
             }
@@ -1781,6 +1860,9 @@ impl<'a> LayoutEngine<'a> {
     }
 
     fn run(mut self, max_width: Option<f32>) -> LaidOutDocument {
+        self.doc.content_hash = self.snapshot.content_hash;
+        self.doc.selectable = self.snapshot.selectable;
+        self.doc.selection_color = self.snapshot.selection_color;
         let children = self.snapshot.ast.children_slice();
         let (content_w, total_h) = self.layout_children(
             children,
@@ -1805,18 +1887,27 @@ fn collect_node_text(node: &AstNode, out: &mut String) {
     }
 }
 
-/// The paragraph's text as a reader would say it: each inline image's reserved
-/// room is replaced by its alt text, for events that report the text.
-fn text_with_image_alts(plain_text: &str, images: &[InlineImageSpan]) -> String {
-    let mut label = String::with_capacity(plain_text.len());
-    let mut cursor = 0;
+/// A range of a paragraph's text as a reader would say it: each inline image's
+/// reserved room is replaced by its label. Events that report text and copying
+/// both go through here. An image only partly inside `range` is left as it is.
+pub(crate) fn text_with_image_alts(
+    text: &str,
+    images: &[ImageAtom],
+    range: Range<usize>,
+) -> String {
+    let mut out = String::with_capacity(range.len());
+    let mut cursor = range.start;
     for image in images {
-        label.push_str(&plain_text[cursor..image.byte_range.start]);
-        label.push_str(image_label(&image.alt_text));
-        cursor = image.byte_range.end;
+        let room = &image.byte_range;
+        if room.start < cursor || room.end > range.end {
+            continue;
+        }
+        out.push_str(&text[cursor..room.start]);
+        out.push_str(&image.label);
+        cursor = room.end;
     }
-    label.push_str(&plain_text[cursor..]);
-    label
+    out.push_str(&text[cursor..range.end]);
+    out
 }
 
 /// What an image is called where its text stands in for it. The raw alt text
@@ -2418,6 +2509,115 @@ mod tests {
         assert!(
             cell_text.iter().any(|text| text == "badge"),
             "{cell_text:?}"
+        );
+    }
+
+    #[test]
+    fn block_image_fills_available_width_and_honors_aspect_ratio_and_margins() {
+        let wide_snapshot: MarkdownSnapshot = serde_json::from_value(serde_json::json!({
+            "contentHash": 21,
+            "isGFM": true,
+            "enableImagePress": true,
+            "allowTrailingMargin": false,
+            "style": {
+                "image": {
+                    "height": 320,
+                    "borderRadius": 8,
+                    "marginTop": 0,
+                    "marginBottom": 12,
+                    "resizeMode": "contain"
+                }
+            },
+            "ast": {
+                "type": "Document",
+                "children": [
+                    { "type": "Image", "attributes": { "url": "data:image/png;base64,iVBORw0KGgo=", "alt": "Wide" } }
+                ]
+            }
+        }))
+        .expect("wide snapshot");
+        let doc = layout_document(&wide_snapshot, Some(680.0));
+        let LaidOutItem::Image {
+            width,
+            height,
+            y,
+            border_radius,
+            ..
+        } = doc
+            .items
+            .iter()
+            .find(|item| matches!(item, LaidOutItem::Image { .. }))
+            .expect("image item")
+        else {
+            unreachable!()
+        };
+        assert_eq!(*width, 680.0, "block image must span the full column width");
+        assert_eq!(*height, 320.0);
+        assert_eq!(*y, 0.0);
+        assert_eq!(*border_radius, 8.0);
+        assert_eq!(doc.images[0].width, 680.0);
+
+        let aspect_snapshot: MarkdownSnapshot = serde_json::from_value(serde_json::json!({
+            "contentHash": 22,
+            "isGFM": true,
+            "enableImagePress": true,
+            "style": {
+                "paragraph": { "fontSize": 15, "lineHeight": 20, "marginTop": 0, "marginBottom": 0 },
+                "image": {
+                    "height": 320,
+                    "maxHeight": 100,
+                    "aspectRatio": 2.0,
+                    "marginTop": 0,
+                    "marginBottom": 0
+                }
+            },
+            "ast": {
+                "type": "Document",
+                "children": [
+                    { "type": "Paragraph", "children": [{ "type": "Text", "content": "Above" }] },
+                    { "type": "Image", "attributes": { "url": "data:image/png;base64,iVBORw0KGgo=", "alt": "Aspect" } },
+                    { "type": "Paragraph", "children": [{ "type": "Text", "content": "Below" }] }
+                ]
+            }
+        }))
+        .expect("aspect snapshot");
+        let aspect_doc = layout_document(&aspect_snapshot, Some(500.0));
+        let paragraphs: Vec<_> = aspect_doc
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                LaidOutItem::Paragraph(para) => Some(para),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(paragraphs.len(), 2);
+        let LaidOutItem::Image {
+            y: image_y,
+            width,
+            height,
+            ..
+        } = aspect_doc
+            .items
+            .iter()
+            .find(|item| matches!(item, LaidOutItem::Image { .. }))
+            .expect("aspect image item")
+        else {
+            unreachable!()
+        };
+        assert_eq!(*width, 500.0);
+        assert_eq!(
+            *height, 250.0,
+            "aspectRatio must take precedence over height and ignore maxHeight"
+        );
+        assert_eq!(
+            *image_y,
+            paragraphs[0].y + paragraphs[0].height,
+            "zero marginTop must not inject extra spacing above the image"
+        );
+        assert_eq!(
+            paragraphs[1].y,
+            *image_y + *height,
+            "zero marginBottom must not inject extra spacing below the image"
         );
     }
 }

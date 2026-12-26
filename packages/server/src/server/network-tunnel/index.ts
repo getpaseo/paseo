@@ -1,4 +1,5 @@
 import type pino from "pino";
+import { WS_CLOSE_DAEMON_AUTH_FAILED } from "@getpaseo/protocol/websocket-close-codes";
 import type { DaemonPermission } from "../authorization/index.js";
 import {
   NetworkTunnelTicketStore,
@@ -89,7 +90,7 @@ export class NetworkTunnelService {
     this.tickets.revokePrincipal(principalId);
     for (const session of Array.from(this.activeSessions)) {
       if (session.principalId === principalId) {
-        session.close(4401, "Tunnel permission revoked");
+        session.close(WS_CLOSE_DAEMON_AUTH_FAILED, "Tunnel permission revoked");
       }
     }
   }
@@ -98,7 +99,7 @@ export class NetworkTunnelService {
     this.tickets.revokeSession(sessionId);
     for (const session of Array.from(this.activeSessions)) {
       if (session.sessionId === sessionId) {
-        session.close(4401, "Tunnel permission revoked");
+        session.close(WS_CLOSE_DAEMON_AUTH_FAILED, "Tunnel permission revoked");
       }
     }
   }
@@ -138,7 +139,7 @@ export class NetworkTunnelService {
     this.tickets.revokeWhere(matches);
     for (const session of Array.from(this.activeSessions)) {
       if (matches({ sessionId: session.sessionId, admission: session.admission })) {
-        session.close(4401, "Tunnel permission revoked");
+        session.close(WS_CLOSE_DAEMON_AUTH_FAILED, "Tunnel permission revoked");
       }
     }
   }

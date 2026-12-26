@@ -73,11 +73,9 @@ export function CompactHeader({
       styles.root,
       {
         paddingTop: insets.top + (usesTitlebarHeight ? 0 : HEADER_TOP_PADDING_MOBILE),
-        marginLeft: insets.left,
-        marginRight: insets.right,
       },
     ],
-    [usesTitlebarHeight, insets.top, insets.left, insets.right],
+    [usesTitlebarHeight, insets.top],
   );
 
   return (

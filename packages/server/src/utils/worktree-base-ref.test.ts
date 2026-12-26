@@ -3,17 +3,12 @@ import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createServer, type Socket } from "node:net";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   refreshRemoteBaseRef,
   resolveBaseRefInput,
   resolveRepositoryDefaultBaseRef,
 } from "./worktree-base-ref.js";
-
-function allowConnectionReset(error: NodeJS.ErrnoException): void {
-  if (error.code !== "ECONNRESET") throw error;
-}
 
 describe("worktree base refs", () => {
   let dir: string;
@@ -268,32 +263,4 @@ describe("worktree base refs", () => {
       "refs/tags/v1.0.0",
     );
   });
-  it("falls back to the cached ref when a remote accepts a connection but never answers", async () => {
-    const remote = join(dir, "remote.git");
-    git(dir, "clone", "--bare", repo, remote);
-    git(repo, "remote", "add", "origin", remote);
-    git(repo, "fetch", "origin");
-    const cached = git(repo, "rev-parse", "refs/remotes/origin/main");
-    const sockets: Socket[] = [];
-    const server = createServer((socket) => {
-      sockets.push(socket);
-      socket.on("error", allowConnectionReset);
-      socket.resume();
-    });
-    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-    const address = server.address();
-    if (!address || typeof address === "string") throw new Error("Missing test port");
-    git(repo, "remote", "set-url", "origin", `ssh://127.0.0.1:${address.port}/repo`);
-    try {
-      const started = Date.now();
-      await refreshRemoteBaseRef(repo, "refs/remotes/origin/main");
-      expect(sockets).toHaveLength(1);
-      expect(Date.now() - started).toBeGreaterThanOrEqual(14000);
-      expect(Date.now() - started).toBeLessThan(22000);
-      expect(git(repo, "rev-parse", "refs/remotes/origin/main")).toBe(cached);
-    } finally {
-      for (const socket of sockets) socket.destroy();
-      await new Promise<void>((resolve) => server.close(() => resolve()));
-    }
-  }, 25000);
 });

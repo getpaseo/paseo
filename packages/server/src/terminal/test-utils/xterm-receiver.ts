@@ -44,6 +44,40 @@ export async function replayIntoXterm(
   return receiver;
 }
 
+/**
+ * What a client that starts from a reset terminal (visible cursor, its own style) ends up with
+ * after replaying `bytes`: the last DEC mode 25 setting, and each DECSCUSR style the replay sent.
+ */
+export async function replayCursorPresentation(
+  bytes: Uint8Array,
+): Promise<{ visible: boolean; styles: number[] }> {
+  const receiver = new xterm.Terminal({ allowProposedApi: true });
+  let visible = true;
+  const styles: number[] = [];
+  function trackCursorMode(params: (number | number[])[], visibleAfter: boolean): boolean {
+    if (params.includes(25)) {
+      visible = visibleAfter;
+    }
+    return false;
+  }
+  receiver.parser.registerCsiHandler({ prefix: "?", final: "h" }, (params) =>
+    trackCursorMode(params, true),
+  );
+  receiver.parser.registerCsiHandler({ prefix: "?", final: "l" }, (params) =>
+    trackCursorMode(params, false),
+  );
+  receiver.parser.registerCsiHandler({ intermediates: " ", final: "q" }, (params) => {
+    styles.push(Number(params[0]));
+    return false;
+  });
+  try {
+    await writeAndWait(receiver, bytes);
+    return { visible, styles };
+  } finally {
+    receiver.dispose();
+  }
+}
+
 export function readXtermScreen(terminal: xterm.Terminal): XtermScreen {
   const buffer = terminal.buffer.active;
   const rows: TerminalCell[][] = [];

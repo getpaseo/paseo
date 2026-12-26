@@ -59,6 +59,7 @@ const ThemedTriangleAlert = withUnistyles(TriangleAlert);
 const SUMMARY_LINE_HEIGHT = 16;
 const SUMMARY_ROW_GAP = 4;
 const SOURCE_ICON_SIZE = 14;
+const SOURCE_TAG_MAX_WIDTH = 56;
 const NO_SOURCES: readonly PinnedUsageSource[] = [];
 const ENTRY_ICON_SIZE = { touch: "md", pointer: "sm" } as const;
 const errorIconColor = (theme: Theme) => ({ color: theme.colors.statusDanger });
@@ -561,6 +562,15 @@ const PinnedUsageLine = memo(function PinnedUsageLine({
               testID={measuring ? undefined : "sidebar-usage-source"}
             >
               <UsageSourceIcon svg={source.icon} size={SOURCE_ICON_SIZE} />
+              {source.tag ? (
+                <Text
+                  style={styles.sourceTag}
+                  numberOfLines={1}
+                  testID={measuring ? undefined : "sidebar-usage-source-tag"}
+                >
+                  {source.tag}
+                </Text>
+              ) : null}
               {source.hasError ? (
                 <ThemedTriangleAlert
                   size={12}
@@ -722,6 +732,13 @@ const styles = StyleSheet.create((theme) => ({
   },
   sourceGap: {
     marginLeft: theme.spacing[3],
+  },
+  // A long provider name ellipsizes rather than pushing its values off the line.
+  sourceTag: {
+    maxWidth: SOURCE_TAG_MAX_WIDTH,
+    color: theme.colors.foregroundMuted,
+    fontSize: theme.fontSize.sm,
+    lineHeight: SUMMARY_LINE_HEIGHT,
   },
   iconGap: {
     marginLeft: theme.spacing[1.5],

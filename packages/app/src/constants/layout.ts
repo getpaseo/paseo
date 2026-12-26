@@ -1,5 +1,5 @@
 import { bySizing, controlSizingForLayout, TOUCH_TARGET } from "@/components/ui/control-sizing";
-import { isWeb } from "@/constants/platform";
+import { supportsDesktopPaneSplits as presentationSupportsDesktopPaneSplits } from "@/constants/presentation";
 import { useIsCompactViewport } from "@/shell-layout/viewport-context";
 
 export const FOOTER_HEIGHT = 75;
@@ -35,6 +35,12 @@ export const SETTINGS_DESKTOP_DETAIL_MIN_WIDTH = 400;
 export const SETTINGS_DESKTOP_SPLIT_MIN_WIDTH =
   SETTINGS_DESKTOP_SIDEBAR_WIDTH + SETTINGS_DESKTOP_DETAIL_MIN_WIDTH;
 
+// A Settings list stays beside its open item only while the item's page keeps this much room.
+export const SETTINGS_LIST_COLUMN_WIDTH = 320;
+export const SETTINGS_ITEM_COLUMN_MIN_WIDTH = 640;
+export const SETTINGS_LIST_AND_ITEM_MIN_WIDTH =
+  SETTINGS_DESKTOP_SIDEBAR_WIDTH + SETTINGS_LIST_COLUMN_WIDTH + SETTINGS_ITEM_COLUMN_MIN_WIDTH;
+
 // Desktop app constants for macOS traffic light buttons
 // These buttons (close/minimize/maximize) overlay the top-left corner
 export const DESKTOP_TRAFFIC_LIGHT_WIDTH = 78;
@@ -61,9 +67,8 @@ export function useIsCompactFormFactor(): boolean {
   return useIsCompactViewport();
 }
 
-// SplitContainer relies on dnd-kit and DOM-backed accessibility helpers.
-// Keep that capability distinct from desktop-width layout so touch tablets
-// can use the desktop shell without entering web-only code paths.
+// Keep splitting distinct from desktop-width layout: touch tablets use the desktop shell
+// without split panes.
 export function supportsDesktopPaneSplits(): boolean {
-  return isWeb;
+  return presentationSupportsDesktopPaneSplits;
 }

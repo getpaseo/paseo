@@ -97,9 +97,8 @@ function appendAgent(agent: Agent): void {
 }
 
 function deriveVisibilityFromSession(): WorkspaceAgentVisibility {
-  const sessionAgents = useSessionStore.getState().sessions[SERVER_ID]?.agents ?? new Map();
   return deriveWorkspaceAgentVisibility({
-    sessionAgents,
+    session: useSessionStore.getState().sessions[SERVER_ID],
     workspaceId: WORKSPACE_ID,
   });
 }

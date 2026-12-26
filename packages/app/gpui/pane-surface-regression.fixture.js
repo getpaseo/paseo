@@ -6,7 +6,7 @@ import { AppRegistry, View } from "react-native";
 import { Gesture, GestureHandlerRootView } from "react-native-gesture-handler";
 import { StyleSheet, UnistylesRuntime } from "react-native-unistyles";
 import { UnistylesProvider } from "./adapters/unistyles";
-import { SidebarResizeHandle } from "../src/components/sidebar-resize-handle";
+import { ResizeHandle } from "../src/components/resize-handle";
 import { WorkspacePaneSurface } from "../src/components/workspace-pane-surface";
 
 // The dark theme is where the launcher rows and the workspace colour are both `surface1`. Adaptive
@@ -19,14 +19,14 @@ UnistylesRuntime.setTheme("dark");
 // colour behind the pane is the one the single-pane desktop layout paints, and the launcher row
 // has the card colour, so the row only reads as a card against a pane page of another colour.
 function PaneSurfaceRegression() {
-  const resizeGesture = React.useMemo(() => Gesture.Pan(), []);
+  const resizeDrag = React.useMemo(() => ({ gesture: Gesture.Pan() }), []);
   return (
     <GestureHandlerRootView testID="scene" style={styles.root}>
       <View style={styles.workspace}>
         <View testID="sidebar" style={styles.sidebar}>
-          <SidebarResizeHandle
-            edge="right"
-            gesture={resizeGesture}
+          <ResizeHandle
+            placement="right-edge"
+            drag={resizeDrag}
             pressed={false}
             testID="sidebar-resize-handle"
           />

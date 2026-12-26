@@ -35,7 +35,7 @@ export function createWorkspaceLabelManagerModel(
 
 export interface WorkspaceLabelHostSnapshot {
   serverId: string;
-  labels: WorkspaceLabelDefinition[];
+  labels: readonly WorkspaceLabelDefinition[];
   status: "offline" | "online" | "unsupported";
   error: string | null;
 }
@@ -47,7 +47,18 @@ interface WorkspaceLabelState {
 
 export const useWorkspaceLabels = create<WorkspaceLabelState>((set) => ({
   hosts: {},
-  setHost: (host) => set((state) => ({ hosts: { ...state.hosts, [host.serverId]: host } })),
+  setHost: (host) =>
+    set((state) => {
+      const previous = state.hosts[host.serverId];
+      if (
+        previous?.labels === host.labels &&
+        previous.status === host.status &&
+        previous.error === host.error
+      ) {
+        return state;
+      }
+      return { hosts: { ...state.hosts, [host.serverId]: host } };
+    }),
 }));
 
 export interface WorkspaceLabelProjection {
@@ -244,7 +255,7 @@ class WorkspaceLabelsController {
     if (!connection) return;
     try {
       const payload = await connection.client.listWorkspaceLabels({
-        sync: connection.replica.snapshot().cursor,
+        sync: connection.replica.readCursor(),
       });
       if (this.connections.get(serverId) !== connection) return;
       connection.replica.applyList(payload);
@@ -281,7 +292,7 @@ class WorkspaceLabelsController {
     if (this.replicas.get(serverId) !== replica) return;
     useWorkspaceLabels.getState().setHost({
       serverId,
-      labels: replica.snapshot().labels,
+      labels: replica.readLabels(),
       status,
       error,
     });

@@ -254,6 +254,39 @@ export function clearManualHostRefusalOpen(serverId: string): void {
   );
 }
 
+/** Drops what the sheet remembers about hosts that are no longer saved. */
+function retainHostRefusalHosts(serverIds: ReadonlySet<string>): void {
+  useHostRefusalSheetStore.setState((state) => ({
+    manualOpen:
+      state.manualOpen && serverIds.has(state.manualOpen.serverId) ? state.manualOpen : null,
+    submittingServerId:
+      state.submittingServerId && serverIds.has(state.submittingServerId)
+        ? state.submittingServerId
+        : null,
+    failedAction:
+      state.failedAction && serverIds.has(state.failedAction.serverId) ? state.failedAction : null,
+    // A host added again counts its refusal episodes from the start, so an old dismissal must go.
+    dismissedEpisodes: Object.fromEntries(
+      Object.entries(state.dismissedEpisodes).filter(([serverId]) => serverIds.has(serverId)),
+    ),
+  }));
+}
+
+export interface SavedHostList {
+  getHosts(): ReadonlyArray<{ serverId: string }>;
+  subscribeHostList(listener: () => void): () => void;
+}
+
+/**
+ * A host can be removed from several places, so the sheet follows the saved list itself. The
+ * listener runs before React renders the removal, so no frame shows a sheet for a missing host.
+ */
+export function followHostRemovals(hosts: SavedHostList): () => void {
+  return hosts.subscribeHostList(() => {
+    retainHostRefusalHosts(new Set(hosts.getHosts().map((host) => host.serverId)));
+  });
+}
+
 export function resetHostRefusalSheetState(): void {
   nextScopeId = 1;
   useHostRefusalSheetStore.setState(createInitialState());

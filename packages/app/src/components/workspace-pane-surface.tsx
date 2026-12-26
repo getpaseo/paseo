@@ -15,7 +15,7 @@ interface WorkspacePaneSurfaceProps extends ViewProps {
 /**
  * The page a workspace pane's content sits on. Cards in the new-tab launcher, profiles and the
  * archive list are `surface1`, so they only read as raised against this `surface0` page. Every
- * pane layout renders through it: the split container's panes and the single-pane desktop layout.
+ * pane layout renders through it: split panes and the single-pane desktop layout.
  */
 export function WorkspacePaneSurface({
   painted = true,

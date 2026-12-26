@@ -121,13 +121,12 @@ class ScriptedSession implements AgentSession {
     this.activeTurnId = turnId;
     const text = promptText(prompt);
     const script = this.scripts.find((candidate) => text.startsWith(candidate.prompt));
-    setTimeout(() => void this.play(text, script), 50);
+    setTimeout(() => void this.play(script), 50);
     return { turnId };
   }
 
-  private async play(text: string, script: AgentScript | undefined): Promise<void> {
+  private async play(script: AgentScript | undefined): Promise<void> {
     this.emit({ type: "turn_started", provider: this.provider });
-    this.timeline({ type: "user_message", text, messageId: randomUUID() });
     const delay = script?.stepDelayMs ?? 400;
     for (const step of script?.steps ?? [{ kind: "say", text: "Done." } as const]) {
       await new Promise((resolve) => setTimeout(resolve, step.kind === "wait" ? step.ms : delay));

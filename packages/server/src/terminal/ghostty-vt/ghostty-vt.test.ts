@@ -574,6 +574,35 @@ describe("failures", () => {
     expect(plainRows(sibling.terminal)[0]).toBe("sibling");
   });
 
+  it("rebuilds a terminal that trapped during a resize at the new size", () => {
+    let trapNext = false;
+    const trapping: Harness = open(
+      { rows: 4, cols: 16 },
+      {
+        onWritePty: (data) => {
+          if (trapNext) {
+            trapNext = false;
+            throw new WebAssembly.RuntimeError("unreachable");
+          }
+          trapping.replies.push(data);
+        },
+      },
+    );
+    const { terminal } = trapping;
+    // In-band size reports make the resize itself write a reply to the PTY.
+    terminal.write("\x1b[?2048h");
+    trapping.replies.length = 0;
+    trapNext = true;
+
+    terminal.resize(30, 9);
+
+    expect(trapping.recoveries).toHaveLength(1);
+    expect(terminal.getSize()).toEqual({ cols: 30, rows: 9 });
+    expect(plainRows(terminal)).toHaveLength(9);
+    terminal.write("x".repeat(30));
+    expect(plainRows(terminal)[0]).toBe("x".repeat(30));
+  });
+
   it("surfaces an ordinary callback error only after every byte is parsed", () => {
     const harness = open(
       { rows: 3, cols: 20 },

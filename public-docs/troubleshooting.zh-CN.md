@@ -31,7 +31,7 @@ Paseo 启动的是你机器上已安装的 Agent CLI，本身不附带这些 CLI
 
 ### 查看 Paseo 看到的内容 {#inspect-what-paseo-sees}
 
-打开 **设置 → 你的主机 → Providers**，选择该 Provider，然后打开 **诊断报告**。重点检查以下几项：
+打开 **设置 → 你的主机 → Providers**，选择该 Provider，然后在它的 ⋮ 菜单中选择 **诊断报告**。重点检查以下几项：
 
 - **Resolved path**：Paseo 找到二进制文件的位置，或 `not found`。
 - **Daemon PATH**：daemon 搜索的 `PATH`。将它与全新终端中 `echo $PATH` 的输出进行对比。

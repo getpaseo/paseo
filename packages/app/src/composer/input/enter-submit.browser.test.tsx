@@ -42,6 +42,7 @@ const NO_HARDWARE_KEYBOARD: HardwareKeyboardPresenceSource = createHardwareKeybo
 const EMPTY_REPLACEMENT: TextReplacement = {
   kind: "initial",
   key: "initial:0",
+  documentKey: "initial",
   text: "",
 };
 
@@ -83,6 +84,7 @@ function renderComposer(options: {
                   client={null}
                   defaultSendBehavior="interrupt"
                   sendShortcut={options.sendShortcut ?? "enter"}
+                  muteAudioWhileDictating={false}
                   textReplacement={EMPTY_REPLACEMENT}
                 />
               </ComposerKeyboardScopeProvider>

@@ -1,6 +1,11 @@
-import { expect, type Page } from "@playwright/test";
+import { expect, type Locator, type Page } from "@playwright/test";
 import { getServerId } from "./server-id";
 import { projectEquivalenceViewKey } from "./project-view-key";
+import { escapeRegex } from "./regex";
+
+export function workspaceRowTestId(workspaceId: string, serverId = getServerId()): string {
+  return `sidebar-workspace-row-${serverId}:${workspaceId}`;
+}
 
 interface ContextMenuAnchor {
   x: number;
@@ -43,17 +48,12 @@ async function expectContextMenuAtPointer(
 export async function openWorkspaceContextMenu(page: Page, workspaceId: string): Promise<void> {
   const workspaceKey = `${getServerId()}:${workspaceId}`;
   const menuTestID = `sidebar-workspace-context-menu-${workspaceKey}`;
-  const anchor = await openContextMenuAtRowPoint(
-    page,
-    `sidebar-workspace-row-${workspaceKey}`,
-    menuTestID,
-  );
+  const anchor = await openContextMenuAtRowPoint(page, workspaceRowTestId(workspaceId), menuTestID);
   await expectContextMenuAtPointer(page, menuTestID, anchor);
 }
 
 export async function showWorkspaceHoverCard(page: Page, workspaceId: string): Promise<void> {
-  const workspaceKey = `${getServerId()}:${workspaceId}`;
-  await page.getByTestId(`sidebar-workspace-row-${workspaceKey}`).hover();
+  await page.getByTestId(workspaceRowTestId(workspaceId)).hover();
   await expect(page.getByTestId("workspace-hover-card")).toBeVisible();
 }
 
@@ -67,7 +67,7 @@ export async function focusWorkspaceRowWithKeyboard(
   page: Page,
   workspaceId: string,
 ): Promise<void> {
-  const row = page.getByTestId(`sidebar-workspace-row-${getServerId()}:${workspaceId}`);
+  const row = page.getByTestId(workspaceRowTestId(workspaceId));
   await row.focus();
   await page.keyboard.press("Shift+Tab");
   await page.keyboard.press("Tab");
@@ -93,10 +93,34 @@ export async function expectWorkspaceHoverCardOpen(page: Page): Promise<void> {
   }).toPass({ timeout: 10_000 });
 }
 
-export async function expectWorkspaceHoverCardStaysOpen(page: Page): Promise<void> {
-  // Longer than the hover card's close grace period.
-  await page.waitForTimeout(300);
-  await expectWorkspaceHoverCardOpen(page);
+/** Polls a single DOM snapshot so list order assertions retry cleanly without cross-element races. */
+export async function expectDomTestIdOrder(
+  scope: Page | Locator,
+  selector: string,
+  expectedTestIds: readonly string[],
+  options: { subject?: string; timeout?: number; dedupe?: boolean } = {},
+): Promise<void> {
+  const { subject = "rows", timeout = 15_000, dedupe = false } = options;
+  await expect
+    .poll(
+      () =>
+        scope.locator(selector).evaluateAll((elements, shouldDedupe) => {
+          const seen = new Set<string>();
+          const ordered: string[] = [];
+          for (const element of elements) {
+            const testID = element.getAttribute("data-testid");
+            if (!testID) continue;
+            if (shouldDedupe) {
+              if (seen.has(testID)) continue;
+              seen.add(testID);
+            }
+            ordered.push(testID);
+          }
+          return ordered;
+        }, dedupe),
+      { message: `Expected ${subject} in order`, timeout },
+    )
+    .toEqual([...expectedTestIds]);
 }
 
 /** Scans the rows in the given order at about a user's pace, then rests on the last one. */
@@ -106,7 +130,7 @@ export async function sweepPointerAcrossWorkspaceRows(
 ): Promise<void> {
   const centers: Array<{ x: number; y: number }> = [];
   for (const workspaceId of workspaceIds) {
-    const row = page.getByTestId(`sidebar-workspace-row-${getServerId()}:${workspaceId}`);
+    const row = page.getByTestId(workspaceRowTestId(workspaceId));
     await expect(row).toBeVisible({ timeout: 30_000 });
     const bounds = await row.boundingBox();
     if (!bounds) throw new Error(`Could not measure the row of ${workspaceId}`);
@@ -185,9 +209,17 @@ export async function expectProjectContextMenuActions(
 }
 
 export async function selectWorkspaceInSidebar(page: Page, workspaceId: string): Promise<void> {
-  const row = page.getByTestId(`sidebar-workspace-row-${getServerId()}:${workspaceId}`);
+  const row = page.getByTestId(workspaceRowTestId(workspaceId));
   await expect(row).toBeVisible({ timeout: 30_000 });
   await row.click();
+}
+
+export async function openWorkspaceFromSidebar(page: Page, workspaceId: string): Promise<Locator> {
+  await selectWorkspaceInSidebar(page, workspaceId);
+  await expect(page).toHaveURL(new RegExp(`/workspace/${escapeRegex(workspaceId)}(?:[/?]|$)`), {
+    timeout: 30_000,
+  });
+  return page.getByTestId(workspaceRowTestId(workspaceId));
 }
 
 /**
@@ -201,7 +233,7 @@ export async function selectWorkspaceInSidebar(page: Page, workspaceId: string):
  */
 export async function openWorkspaceSidebarKebab(page: Page, workspaceId: string) {
   const serverId = getServerId();
-  const row = page.getByTestId(`sidebar-workspace-row-${serverId}:${workspaceId}`);
+  const row = page.getByTestId(workspaceRowTestId(workspaceId, serverId));
   const kebab = page.getByTestId(`sidebar-workspace-kebab-${serverId}:${workspaceId}`);
   await expect(row).toBeVisible({ timeout: 30_000 });
   await expect(async () => {
@@ -269,9 +301,9 @@ export async function expectWorkspaceAbsentFromSidebar(
   page: Page,
   workspaceId: string,
 ): Promise<void> {
-  await expect(
-    page.getByTestId(`sidebar-workspace-row-${getServerId()}:${workspaceId}`),
-  ).toHaveCount(0, { timeout: 30_000 });
+  await expect(page.getByTestId(workspaceRowTestId(workspaceId))).toHaveCount(0, {
+    timeout: 30_000,
+  });
 }
 
 // The display-preferences menu is one row per decision, and the options sit a page below that

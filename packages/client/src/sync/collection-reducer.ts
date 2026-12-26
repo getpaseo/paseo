@@ -76,5 +76,15 @@ export function createCollectionReducer<TItem, TMeta>(
       ),
     applyDelta: (state, delta) => applyChanges(state, delta),
     applyLive: (state, event) => applyChanges(state, event),
+    toSnapshot: (state) => {
+      const seqById = versions.get(state);
+      return {
+        items: state.items.map((value) => ({
+          seq: seqById?.get(resource.itemId(value)) ?? 0,
+          value,
+        })),
+        meta: state.meta,
+      };
+    },
   };
 }

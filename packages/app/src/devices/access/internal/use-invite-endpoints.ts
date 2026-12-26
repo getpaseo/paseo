@@ -2,11 +2,12 @@ import { useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import type { DirectEndpoint } from "@getpaseo/protocol/invite-links";
 import { useFetchQuery } from "@/data/query";
+import { useAccessStatus } from "@/devices/access/use-access-status";
 import { useRelayPairing, type RelayEnabling } from "@/devices/use-relay-pairing";
 import { useSessionStore } from "@/stores/session-store";
 import { useHostRuntimeClient, useHostRuntimeSnapshot } from "@/runtime/host-runtime";
 import type { InviteEndpoints } from "./invite-form-model";
-import { useAccessStatus } from "./use-daemon-access";
+import { signInRulesOf } from "@getpaseo/protocol/sign-in-status";
 
 /** A TCP listener is `host:port`; anything else (a socket path) has no address to share. */
 const TCP_ADDRESS = /^[^\s/]+:\d+$/;
@@ -40,7 +41,8 @@ function directEndpointsOf(
  * How an invitee can reach this host: its relay offer, its TCP listeners and its tailnet address.
  * Null while the host is still answering. A source that fails is the same as one the host does not
  * have, so its connection is left out of the form rather than shown broken. The answers are read
- * when the form opens and again after a reconnect.
+ * when the form opens and again after a reconnect; the sign-in rules also follow the host while it
+ * is open.
  */
 export function useInviteEndpoints(serverId: string): {
   endpoints: InviteEndpoints | null;
@@ -76,7 +78,10 @@ export function useInviteEndpoints(serverId: string): {
   // The listeners change while the sheet is closed (Tailscale on Devices, a restart), so the
   // answer cached from the last open is never offered: the form waits for this open's read, and a
   // read that failed leaves no addresses rather than the stale ones.
-  const waitingOnStatus = statusQuery.isFetching || accessQuery.isFetching;
+  // The access status is also read again while the form is open, when the host's rules change. The
+  // form keeps what it shows until that answer arrives.
+  const waitingOnAccess = accessQuery.isFetching && !accessQuery.isFetchedAfterMount;
+  const waitingOnStatus = statusQuery.isFetching || waitingOnAccess;
   const relayOffer = offer.status === "ready" ? offer : null;
   const status = statusQuery.isError ? undefined : statusQuery.data;
 
@@ -86,13 +91,7 @@ export function useInviteEndpoints(serverId: string): {
     const tailscaleAddress = tailscale?.state === "on" ? (tailscale.address ?? null) : null;
     const policy = accessQuery.isError ? undefined : accessQuery.data?.policy;
     return {
-      admission: policy
-        ? {
-            protectionOff: policy.mode === "open",
-            relayRequiresAuth: policy.relayRequiresAuth,
-            passwordConfigured,
-          }
-        : null,
+      signInRules: policy ? signInRulesOf(policy, passwordConfigured) : null,
       relayPairingUrl: relayOffer?.relayEnabled && relayOffer.url ? relayOffer.url : null,
       canEnableRelay: canConfigureRelay && relayOffer?.relayEnabled === false,
       directEndpoints: directEndpointsOf(status, tailscaleAddress),

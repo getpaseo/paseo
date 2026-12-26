@@ -3,6 +3,31 @@ import { ViewportProvider } from "@/shell-layout/viewport-provider";
 
 export { useWindowLayout } from "./context";
 export { WindowLayoutActions, WindowLayoutActionsHost } from "./actions";
+export {
+  VerticalBarSlot,
+  VerticalBarSlotHost,
+  useVerticalBarOverflow,
+  type VerticalBarSlotProps,
+} from "./vertical-bar-slot";
+export {
+  fitVerticalBarGroups,
+  measureStackedBarHeight,
+  measureVerticalBarGroupHeight,
+  resolveAvailableBarHeight,
+  resolveBarUse,
+  resolveVerticalBarColumn,
+  type AvailableBarHeightInput,
+  type VerticalBarColumn,
+  type VerticalBarFitResult,
+  type VerticalBarGroupChrome,
+  type VerticalBarGroupSpec,
+  type VerticalBarOverflowTrigger,
+  type VerticalBarRegion,
+  type VerticalBarTriggerItem,
+  type VerticalBarTriggerOverflow,
+  type VerticalBarUse,
+  type VerticalBarUseInput,
+} from "./vertical-bar-model";
 export { WindowLayoutSurface, WindowLayoutDivisionGap } from "./surface";
 export { useTopBand } from "./context";
 export { WindowSafeArea, useWindowSafeAreaInsets } from "./window-safe-area";

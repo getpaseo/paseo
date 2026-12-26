@@ -318,6 +318,8 @@ export const ja: TranslationResources = {
         "現在のクリップボードに画像がありません。キーボードから貼り付けてみてください。",
       pasteImageFailed: "画像を貼り付けられませんでした",
       fileTooLarge: "{{fileName}}が大きすぎます（最大{{size}}）",
+      relayFileTooLarge:
+        "{{fileName}}はリレーのアップロード上限（{{size}}）を超えています。大きいファイルをアップロードするには、直接接続またはTailscaleを使用してください。",
     },
     providerSwitch: {
       switchingNextMessage: "次のメッセージで {{provider}} に切り替えます",
@@ -2055,6 +2057,28 @@ export const ja: TranslationResources = {
     actions: {
       settings: "設定",
     },
+    install: {
+      npm: {
+        install: "コンピューターに Paseo をインストール",
+        start: "起動する",
+        getPairingLink: "リレーを有効にしてペアリングリンクを取得",
+        getQrCode: "リレーを有効にして QR コードを取得",
+      },
+      docker: {
+        run: "パスワードを自分で設定して実行",
+        connect: "そのパスワードで「{{label}}」を使用",
+        guide: "ガイド",
+      },
+      desktop: {
+        label: "デスクトップ",
+        install: "コンピューターにアプリをインストール",
+        download: "ダウンロード",
+        openSettings: "設定を開く",
+        selectHost: "ホストを選択",
+        pairDevice: "「{{label}}」を選択",
+      },
+    },
+    alreadyRunning: "すでに Paseo を実行中ですか？",
   },
   modelSelector: {
     title: "プロバイダーを選択",
@@ -2179,7 +2203,7 @@ export const ja: TranslationResources = {
       role: "ロール",
       roleHint: "オーナーは人を招待してアクセスを管理できます",
       openRouteWarning:
-        "保護がオフです。保護をオンにするまで、このアドレスを知っている人は誰でもオーナーとして接続できます。",
+        "アクセス制御がオフです。アクセス制御を有効にするまで、このアドレスを知っている人は誰でもオーナーとして接続できます。",
       connection: "接続",
       direct: "直接",
       create: "招待を作成",
@@ -2200,26 +2224,42 @@ export const ja: TranslationResources = {
       expiresDays: "1回限り · {{count}}日後に期限切れ",
       expired: "招待の有効期限が切れました",
       createNew: "新しい招待を作成",
+      joined: "{{name}}が参加しました",
+      devicePaired: "デバイスをペアリングしました",
+      noLongerActive: "招待は無効になりました",
       createFailed: "招待を作成できませんでした",
       noLink: "招待の作成中にホストのアドレスが変わりました。もう一度お試しください。",
     },
+    signIn: {
+      notRequired: "サインイン不要",
+      notRequiredHint: "このホストに到達できる人は誰でも接続できます",
+      notRequiredOnDirect: "直接接続ではサインイン不要",
+      notRequiredOnDirectHint: "リレー経由は招待が必要です",
+      inviteRequired: "招待が必要",
+      inviteRequiredHint: "招待した人だけが接続できます",
+      passwordOrInviteRequired: "ホストのパスワードまたは招待が必要",
+      passwordOrInviteRequiredHint: "どちらかを持つ人は誰でも接続できます",
+      afterChange: "変更後",
+      toConnectAgain: "再接続するには",
+    },
     access: {
       title: "アクセス",
-      passwordLabel: "パスワード",
-      passwordNotSetSummary: "未設定",
+      passwordLabel: "ホストのパスワード",
+      passwordOff: "オフ",
       passwordNotSetHint: "ペアリングリンクを知る誰でも接続できます",
-      passwordSetSummary: "設定済み",
+      passwordOn: "オン",
       passwordSetHint: "リモート接続に必須",
-      passwordEnvSummary: "環境変数で設定",
-      passwordEnvHint: "このホストの PASEO_PASSWORD で管理されています",
+      passwordEnvHint: "PASEO_PASSWORD で設定",
       yourAccountTitle: "あなたのアカウント",
       sharedTitle: "共有アクセス",
-      protectionLabel: "保護",
-      protectionHint: "招待されたアカウントだけが接続できます",
-      relayOnlyLabel: "リレー経由は招待のみ",
-      relayOnlyHint: "ダイレクトと Tailscale は開放のままです",
-      protectionHintPassword: "招待されたアカウントとパスワードを知っている人が接続できます",
-      relayOnlyHintPassword: "リレーには招待またはパスワードが必要です",
+      enableLabel: "アクセス制御",
+      enableHint: "デバイスの接続にはサインインが必要です",
+      enableWithPasswordHint: "このホストにほかの人を招待できます",
+      enableLockedHint: "このホストにパスワードが設定されている間は常にオンです",
+      relayUpgradeLabel: "古いリレーリンクは今も招待なしで接続できます。",
+      relayUpgradeAction: "リレー経由は招待を必須にする",
+      relayLatchWarning:
+        "後でアクセス制御をオフにしても、リレー経由の接続には引き続き招待が必要です。",
       roleOwner: "オーナー",
       roleCollaborator: "コラボレーター",
       deviceCountNone: "デバイスなし",
@@ -2227,7 +2267,10 @@ export const ja: TranslationResources = {
       deviceCount_other: "{{count}} 台のデバイス",
       online: "オンライン",
       revoke: "取り消す",
-      revokeAccess: "アクセスを取り消す",
+      signOut: "サインアウト",
+      signOutTitle: "{{name}} をサインアウト",
+      remove: "削除",
+      removeTitle: "{{name}} を削除",
       addDevice: "デバイスを追加",
       inviteExpiresMinutes: "招待は {{count}} 分後に期限切れ",
       inviteExpiresHours: "招待は {{count}} 時間後に期限切れ",
@@ -2235,54 +2278,87 @@ export const ja: TranslationResources = {
       inviteeUnnamed: "招待したアカウント",
       loading: "アクセスを読み込み中...",
       loadError: "アクセスを読み込めませんでした",
-      turnOffProtectionTitle: "保護をオフにしますか？",
-      turnOffProtectionMessage:
-        "リンクまたはネットワークにアクセスできる人は、招待なしで接続できるようになります。",
-      turnOffProtectionConfirm: "オフにする",
-      turnOffProtectionMessagePassword: "パスワードを知っている人は招待なしで接続できます。",
-      turnOffProtectionRelayNote: "リレー経由の招待のみは引き続きオンです。",
       otherConnectionsTitle: "その他の接続",
-      revokeDeviceTitle: "{{name}} を取り消しますか？",
       revokeDeviceMessage: "このデバイスは切断され、アクセスが失われます。",
-      revokeAccountTitle: "{{name}} のアクセスを取り消しますか？",
       revokeAccountMessage: "このアカウントのすべてのデバイスが切断され、アクセスが失われます。",
       revokeInviteTitle: "{{name}} の招待を取り消しますか？",
       revokeInviteMessage: "招待リンクは使えなくなります。",
       revokePasswordNote: "ホストのパスワードを知っている人は引き続き接続できます。",
-      protectionError: "保護を変更できませんでした",
+      changeError: "アクセス制御を変更できませんでした",
+      changeBusy: "別の変更を保存中です。もう一度お試しください。",
+      changeConnectionLost:
+        "接続が切断されました。Paseo は変更が行われたことを確認できませんでした。",
       revokeError: "取り消せませんでした",
     },
-    protection: {
-      title: "保護をオンにする",
-      intro: "招待されたアカウントだけが接続できます。ほかのユーザーは招待があれば再接続できます。",
-      staysConnected: "接続を維持",
-      disconnects: "切断される",
-      confirm: "保護をオンにする",
-      confirming: "オンにしています...",
-      introPassword:
-        "招待されたアカウントとパスワードを知っている人が接続できます。それ以外は招待またはパスワードで再接続できます。",
+    accessControl: {
+      turnOnTitle: "アクセス制御をオンにする",
+      turnOn: "オンにする",
+      turningOn: "オンにしています...",
+      turnOffTitle: "アクセス制御をオフにする",
+      turnOff: "オフにする",
+      turningOff: "オフにしています...",
+      relayTitle: "リレー経由は招待を必須にする",
+      relayConfirm: "招待を必須にする",
+      relayConfirming: "更新しています...",
+      intro: {
+        turnOnSignsIn: "このデバイスは{{name}}としてサインインします。",
+        turnOnSignsInAndClosesRelay:
+          "このデバイスは{{name}}としてサインインします。後でアクセス制御をオフにしても、リレー経由の接続には引き続き招待が必要です。",
+        turnOnSignsInAndClosesRelayBehindPassword:
+          "このデバイスは{{name}}としてサインインします。後でアクセス制御をオフにしてホストのパスワードを削除しても、リレー経由の接続には引き続き招待が必要です。",
+        turnOnStaysSignedIn: "あなたはサインインしたままです。",
+        turnOnStaysSignedInAndClosesRelay:
+          "あなたはサインインしたままです。後でアクセス制御をオフにしても、リレー経由の接続には引き続き招待が必要です。",
+        turnOnStaysSignedInAndClosesRelayBehindPassword:
+          "あなたはサインインしたままです。後でアクセス制御をオフにしてホストのパスワードを削除しても、リレー経由の接続には引き続き招待が必要です。",
+        turnOff: "全員サインインしたままです。",
+        relaySignsIn: "この操作は元に戻せません。このデバイスは{{name}}としてサインインします。",
+        relayStaysSignedIn: "この操作は元に戻せません。あなたはサインインしたままです。",
+      },
+      staysSignedIn: "サインインしたまま",
+      signedInAs: "{{name}}としてサインイン済み",
+      usesHostPassword: "ホストのパスワードを使用中",
+      inviteVersion: "招待を使うには、デバイスに Paseo {{version}} 以降が必要です。",
       clientsLoading: "接続中の端末を確認しています...",
       clientsUnavailable:
         "接続中の端末を確認できませんでした。一部の接続が切断される可能性があります。",
     },
     password: {
-      setTitle: "パスワードを設定",
-      changeTitle: "パスワードを変更",
-      removeTitle: "パスワードを削除",
+      setTitle: "ホストのパスワードを設定",
+      changeTitle: "ホストのパスワードを変更",
+      removeTitle: "ホストのパスワードを削除",
       setAction: "パスワードを設定",
       setting: "設定中...",
-      saveAction: "パスワードを保存",
-      saving: "保存中...",
+      changeAction: "パスワードを変更",
+      changing: "変更中...",
       removeAction: "パスワードを削除",
       removing: "削除中...",
       show: "パスワードを表示",
       hide: "パスワードを隠す",
-      setInfo:
-        "他のリモートデバイスは即座に切断され、このパスワードが必要になります。このデバイスは接続を維持します。",
-      changeInfo:
-        "他のリモートデバイスは即座に切断され、新しいパスワードが必要になります。このデバイスは接続を維持します。",
+      intro: {
+        set: "このパスワードを持つ人は誰でもすべてを操作できます。あなたはサインインしたままです。",
+        setHoldsAccessControl:
+          "このパスワードを持つ人は誰でもすべてを操作できます。パスワードがある間、アクセス制御はオンのままです。あなたはサインインしたままです。",
+        change:
+          "現在のパスワードを使っている全員がサインアウトされます。あなたはサインインしたままです。",
+        changeKeepsSignedInDevices:
+          "独自のアクセス権を持つデバイスは接続を維持します。その他のリモート接続は即座に切断され、新しいパスワードか招待が必要になります。このデバイスは接続を維持します。",
+        removeSignsOut:
+          "パスワードを使っている全員がサインアウトされます。あなたはサインインしたままです。",
+        removeSignsOutAndIn:
+          "パスワードを使っている全員がサインアウトされます。このデバイスは{{name}}としてサインインします。",
+        removeSignsOutRelay:
+          "リレー経由でパスワードを使っている全員がサインアウトされます。あなたはサインインしたままです。",
+        removeSignsOutRelayAndIn:
+          "リレー経由でパスワードを使っている全員がサインアウトされます。このデバイスは{{name}}としてサインインします。",
+        removeKeepsAccessControl:
+          "アクセス制御はオンのままです。新しいデバイスには招待が必要です。",
+        removeKeepsAccessControlAndSignsIn:
+          "アクセス制御はオンのままです。新しいデバイスには招待が必要です。このデバイスは{{name}}としてサインインします。",
+      },
       removeWarning:
         "ペアリングリンクまたはネットワークアクセスを持つ誰でもパスワードなしで接続できるようになります。",
+      disconnected: "サインインするまで切断",
       fields: {
         current: "現在のパスワード",
         new: "新しいパスワード",
@@ -2291,7 +2367,7 @@ export const ja: TranslationResources = {
       },
       errors: {
         currentRequired: "現在のパスワードを入力してください。",
-        currentIncorrect: "現在のパスワードが正しくありません。",
+        currentIncorrect: "ホストのパスワードが正しくありません。",
         tooShort: "8文字以上入力してください。",
         tooLong: "パスワードは72バイト以下にしてください。",
         mismatch: "パスワードが一致しません。",
@@ -2300,11 +2376,11 @@ export const ja: TranslationResources = {
         set: "パスワードを設定しました。",
         setDisconnectedOne: "パスワードを設定しました。他の1台のデバイスを切断しました。",
         setDisconnectedOther: "パスワードを設定しました。他の{{count}}台のデバイスを切断しました。",
-        updated: "パスワードを更新しました。",
-        updatedDisconnectedOne: "パスワードを更新しました。他の1台のデバイスを切断しました。",
-        updatedDisconnectedOther:
-          "パスワードを更新しました。他の{{count}}台のデバイスを切断しました。",
-        removed: "パスワードを削除しました。",
+        changed: "パスワードを変更しました。",
+        changedSignedOutOne: "パスワードを変更しました。他の1件がサインアウトされました。",
+        changedSignedOutOther:
+          "パスワードを変更しました。他の{{count}}件がサインアウトされました。",
+        removed: "ホストのパスワードを削除しました",
       },
     },
     connected: {
@@ -2415,10 +2491,20 @@ export const ja: TranslationResources = {
       description:
         "オーナーがこのホストへのアクセスを削除しました。新しい招待をオーナーに依頼してください。",
     },
-    deviceNotRecognized: {
-      title: "デバイスを認識できません",
+    deviceRevoked: {
+      title: "デバイスのアクセスが取り消されました",
       description:
-        "{{hostName}} はこのデバイスを認識できません。新しい招待をオーナーに依頼してください。",
+        "{{hostName}} はこのデバイスを受け付けなくなりました。新しい招待をオーナーに依頼してください。",
+    },
+    deviceNotVerified: {
+      title: "デバイスを確認できませんでした",
+      description:
+        "{{hostName}} はこのデバイスを確認できませんでした。新しい招待をオーナーに依頼してください。",
+    },
+    inviteUsed: {
+      title: "招待は使用済みです",
+      description:
+        "この招待はすでに使用されたか、キャンセルされています。新しい招待をオーナーに依頼してください。",
     },
     inviteExpired: {
       title: "招待の期限が切れました",
@@ -2446,6 +2532,7 @@ export const ja: TranslationResources = {
       pairLink: "招待リンクを貼り付け",
       scanQr: "QRコードをスキャン",
       checkForUpdates: "アップデートを確認",
+      openSignIn: "サインイン",
     },
     passwordSheet: {
       title: "{{hostName}} のパスワード",
@@ -2457,6 +2544,7 @@ export const ja: TranslationResources = {
     },
   },
   pairing: {
+    unknownHost: "このホスト",
     hostPassword: {
       title: "{{host}} のパスワード",
       label: "ホストのパスワード",
@@ -2470,8 +2558,15 @@ export const ja: TranslationResources = {
       hostLabel: "ホスト",
       fingerprintLabel: "鍵のフィンガープリント",
       relayLabel: "リレー",
+      addressLabel: "アドレス",
       connect: "接続",
       savedHostLabel: "保存済みのホスト",
+      replaceLogin: {
+        title: "ログインを置き換えますか？",
+        description:
+          "このリンクには「{{label}}」への別のログインが含まれています。使用するとこのデバイスに保存されているログインが置き換えられ、現在のアクセス権を失う可能性があります。",
+        replace: "ログインを置き換える",
+      },
       keyChanged: {
         title: "ホストの識別情報が変わりました",
         description:
@@ -2485,6 +2580,9 @@ export const ja: TranslationResources = {
     },
     connectionMethods: {
       title: "接続を追加",
+      manual: {
+        title: "手動で接続",
+      },
       direct: {
         title: "直接接続",
         description: "ローカルネットワークまたはVPN。",
@@ -2597,7 +2695,6 @@ export const ja: TranslationResources = {
       cameraPermissionBody:
         "デーモンからのペアリングQRコードをスキャンするためにカメラへのアクセスを許可してください。",
       grantPermission: "権限を許可",
-      pairing: "ペアリング中...",
       unableToPair: "ホストをペアリングできません",
       errorTitle: "エラー",
     },
@@ -3134,6 +3231,7 @@ export const ja: TranslationResources = {
         title: "音声入力",
         enabled: "音声入力",
         enabledHint: "入力する代わりにメッセージ欄に話しかけます",
+        muteAudio: "音声入力中は音声をミュート",
       },
       voiceMode: {
         title: "ボイスモード",
@@ -3389,7 +3487,7 @@ export const ja: TranslationResources = {
           ghostty: "Ghostty",
           nikus: "Nikus",
           pureBlack: "ピュアブラック",
-          auto: "システム",
+          system: "システム",
         },
       },
       detailLevel: {
@@ -3517,6 +3615,7 @@ export const ja: TranslationResources = {
         moveTabRight: "タブを右に移動",
         moveTabUp: "タブを上に移動",
         moveTabDown: "タブを下に移動",
+        toggleMaximizePane: "ペインの最大化を切り替え",
         closePane: "ペインを閉じる",
         newTerminal: "新しいターミナル",
         searchFiles: "ファイルを検索",
@@ -3789,10 +3888,12 @@ export const ja: TranslationResources = {
       },
       agentProfiles: {
         sectionTitle: "エージェントプロファイル",
+        backToProfiles: "エージェントプロファイルに戻る",
         sectionDescription:
           "素早く選べるエージェント設定を保存します。エージェントが作業を委任するときにも使えます",
         unavailable: "エージェントプロファイルを管理するにはこのホストに接続してください",
         unsupported: "このホストで動作するデーモンはまだエージェントプロファイルに対応していません",
+        notFound: "このプロファイルはもう存在しません",
         emptyState:
           "プロファイルがまだありません。保存したプロバイダーとモデルでエージェントを起動するために追加してください。",
         addProfileTitle: "エージェントプロファイルを追加",
@@ -3838,8 +3939,6 @@ export const ja: TranslationResources = {
         moveToTop: "一番上に移動",
         profileActions: "{{name}} の操作",
         reorderProfile: "{{name}} を並べ替え",
-        previousProfile: "前のプロファイル",
-        nextProfile: "次のプロファイル",
         chooseModelPlaceholder: "モデルを選択",
         searchModelsPlaceholder: "モデルを検索",
         chooseModelSubtitle: "モデルを選択",
@@ -3930,38 +4029,103 @@ export const ja: TranslationResources = {
           errorMessage: "ホストを削除できません",
           localErrorMessage: "localhost接続を削除できません",
         },
+        leave: {
+          title: "ホストから退出",
+          hint: "このデバイスのアクセス権を取り消し、保存された接続を削除します",
+          confirmMessage:
+            "{{name}}から退出しますか？このデバイスのアクセス権が取り消され、保存された接続が削除されます。",
+        },
       },
     },
     providers: {
       title: "プロバイダー",
       addProvider: "プロバイダーを追加",
+      addKind: {
+        registry: "レジストリから",
+        duplicate: "自分のプロバイダーを複製",
+        duplicateHint: "同じ CLI に別の名前と設定を付けます。たとえば 2 つ目のアカウント用です。",
+        customCommand: "カスタムコマンド",
+        customCommandHint: "ACP に対応するエージェント",
+      },
+      customCommand: {
+        namePlaceholder: "マイエージェント",
+        commandHint: "ACP に対応するエージェントを起動します",
+        problems: {
+          unclosedQuote: "引用符を閉じてください",
+          emptyArgument: "空の引用符を削除してください",
+          homePath: "フルパスを使ってください。~ は展開されません",
+          assignment: "NAME=value ではなくプログラムから始めてください",
+        },
+      },
       list: {
-        add: "プロバイダー",
         updatingTo: "{{version}} に更新中...",
       },
       detail: {
         backToProviders: "プロバイダーに戻る",
         notOnHost: "このホストにはこのプロバイダーがありません",
-        enabled: "有効",
         unavailableTitle: "{{name}} は利用できません",
-        troubleshooting: "トラブルシューティング",
-        status: "プロバイダーの状態",
         checked: "{{time}}に確認",
         diagnosticReport: "診断レポート",
         docs: "ドキュメント",
-        dangerZone: "危険な操作",
-        removeHint: "このプロバイダーを config.json から削除します",
       },
       providerDetails: "{{name}}プロバイダーの詳細",
       enableProvider: "{{name}}を有効にする",
+      reorderProvider: "{{name}} を並べ替え",
       unavailable: "プロバイダーを見るにはこのホストに接続してください",
       loading: "読み込み中...",
       addErrorTitle: "プロバイダーを追加できません",
       updateErrorTitle: "プロバイダーを更新できません",
+      instance: {
+        saveField: "{{label}}を保存",
+        clear: "消去",
+        clearField: "{{label}}を消去",
+        notSet: "未設定",
+        settings: "設定",
+        name: "名前",
+        description: "エージェント向けの説明",
+        renameProvider: "プロバイダー名を変更",
+        optional: "任意",
+        namePlaceholder: "例: {{baseLabel}} (仕事用)",
+        defaultMode: "既定",
+        managedMode: "管理対象",
+        customMode: "カスタム",
+        managedHint: "Paseo がこのフォルダーを管理し、プロバイダーの削除時に削除します。",
+        folderPath: "フォルダーのパス",
+        copyField: "{{label}}をコピー",
+        customHint: "Paseo の管理フォルダーの外にあるフォルダーは残ります。",
+        removeDirectory:
+          "プロバイダー、保存済みのキー、Paseo がこのプロバイダー用に管理するフォルダーを削除します。他のフォルダーは残ります。",
+        signInTitle: "ターミナルからサインイン",
+        command: "コマンド",
+        copySignInCommand: "サインインコマンドをコピー",
+        duplicate: "複製",
+        duplicateProvider: "プロバイダーを複製",
+        base: "プロバイダー",
+        create: "作成",
+        advanced: "詳細設定",
+        launchCommand: "起動コマンド",
+        defaultValue: "デフォルト",
+        environment: "環境変数",
+        variables: {
+          add: "変数を追加",
+          edit: "変数を編集",
+          value: "値",
+          nameTaken: "同じ名前の変数がすでにあります",
+          nameHasEquals: "名前に = は使えません",
+          empty: "空",
+          editItem: "編集",
+          removeMessage: "新しいエージェントにはこの変数が渡されません",
+        },
+        needsField: "{{field}} の入力が必要",
+        removeMessageWithoutFolder: "プロバイダーと保存したキーを削除します。元に戻せません。",
+      },
       actions: {
         menu: "{{name}} actions",
-        remove: "Remove provider",
+        checkAgain: "再確認",
         removing: "Removing...",
+        rename: "名前を変更",
+        renameNamed: "{{name}} の名前を変更",
+        editCommand: "コマンドを編集",
       },
       remove: {
         confirmTitle: "Remove {{name}}?",
@@ -4131,6 +4295,9 @@ export const ja: TranslationResources = {
       },
       dangerZone: "危険な操作",
       removeHint: "ディスク上のファイルを削除せずに Paseo からこのプロジェクトを削除します",
+      discardTitle: "変更を破棄しますか？",
+      discardMessage: "このプロジェクトに未保存の変更があります。",
+      discardConfirm: "破棄",
     },
   },
   externalProtocolPrompt: {

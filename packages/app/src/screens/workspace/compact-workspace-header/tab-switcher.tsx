@@ -1,10 +1,11 @@
 import { workspaceTabSwitcherPopoverLayout } from "../workspace-tab-layout";
-import { memo, useCallback, useMemo, useRef, useState, type ReactElement } from "react";
+import { memo, useCallback, useMemo, useRef, type ReactElement } from "react";
 import { Keyboard, Pressable, Text, View } from "react-native";
 import { useTranslation } from "react-i18next";
 import SquarePen from "lucide-react-native/icons/square-pen";
 import SquareTerminal from "lucide-react-native/icons/square-terminal";
 import { StyleSheet } from "react-native-unistyles";
+import { useKeyedState } from "@/hooks/use-keyed-state";
 import { Button } from "@/components/ui/button";
 import { Combobox, type ComboboxOption } from "@/components/ui/combobox";
 import {
@@ -374,7 +375,8 @@ export const MobileWorkspaceTabSwitcher = memo(function MobileWorkspaceTabSwitch
     ],
     [iconStrokeWidth],
   );
-  const [isOpen, setIsOpen] = useState(false);
+  // The switcher stays mounted across workspaces; an open list belongs to the one it listed.
+  const [isOpen, setIsOpen] = useKeyedState(workspace.key, false);
   const anchorRef = useRef<View>(null);
   const tabIndexByKey = useMemo(() => {
     const map = new Map<string, number>();
@@ -387,17 +389,17 @@ export const MobileWorkspaceTabSwitcher = memo(function MobileWorkspaceTabSwitch
   const handleOpenSwitcher = useCallback(() => {
     Keyboard.dismiss();
     setIsOpen(true);
-  }, []);
+  }, [setIsOpen]);
 
   const handleNewAgent = useCallback(() => {
     setIsOpen(false);
     onCreateDraftTab({ paneId });
-  }, [onCreateDraftTab, paneId]);
+  }, [onCreateDraftTab, paneId, setIsOpen]);
 
   const handleNewTerminal = useCallback(() => {
     setIsOpen(false);
     onCreateTerminal({ paneId });
-  }, [onCreateTerminal, paneId]);
+  }, [onCreateTerminal, paneId, setIsOpen]);
 
   const footer = useMemo(
     () => (
@@ -426,7 +428,7 @@ export const MobileWorkspaceTabSwitcher = memo(function MobileWorkspaceTabSwitch
     [createTerminalDisabled, handleNewAgent, handleNewTerminal, t],
   );
 
-  const dismissSwitcher = useCallback(() => setIsOpen(false), []);
+  const dismissSwitcher = useCallback(() => setIsOpen(false), [setIsOpen]);
 
   const renderTabOption = useCallback(
     ({

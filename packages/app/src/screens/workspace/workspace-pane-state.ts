@@ -59,7 +59,10 @@ function normalizeWorkspaceTab(tab: WorkspaceTab): WorkspaceTab | null {
   };
 }
 
-function orderPaneTabs(input: { pane: SplitPane | null; tabs: WorkspaceTab[] }): WorkspaceTab[] {
+function orderPaneTabs(input: {
+  pane: SplitPane | null;
+  tabs: readonly WorkspaceTab[];
+}): readonly WorkspaceTab[] {
   if (!input.pane) {
     return input.tabs;
   }
@@ -79,7 +82,9 @@ function orderPaneTabs(input: { pane: SplitPane | null; tabs: WorkspaceTab[] }):
   return orderedTabs;
 }
 
-function normalizeWorkspacePaneTabs(tabs: WorkspaceTab[]): NormalizeWorkspacePaneTabsResult {
+function normalizeWorkspacePaneTabs(
+  tabs: readonly WorkspaceTab[],
+): NormalizeWorkspacePaneTabsResult {
   const nextTabs: WorkspaceDerivedTab[] = [];
   const openTabIds = new Set<string>();
 
@@ -162,7 +167,7 @@ export function deriveWorkspacePaneState(input: {
   layout?: WorkspaceLayout | null;
   pane?: SplitPane | null;
   paneId?: string | null;
-  tabs: WorkspaceTab[];
+  tabs: readonly WorkspaceTab[];
   focusedTabId?: string | null;
   preferredTarget?: WorkspaceTabTarget | null;
 }): WorkspacePaneState {

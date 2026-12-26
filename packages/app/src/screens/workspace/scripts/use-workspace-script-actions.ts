@@ -72,11 +72,15 @@ export function useWorkspaceScriptActions({
   const supportsTunnels = useSessionStore((store) =>
     supportsWorkspaceScriptTunnels(store.sessions[serverId]),
   );
-  const [tunnelProvidersRequested, setTunnelProvidersRequested] = useState(false);
+  // The header that owns this can be rebound to a workspace on another host, so the request
+  // records which host it was for.
+  const [requestedServerId, setRequestedServerId] = useState<string | null>(null);
+  const tunnelProvidersRequested = requestedServerId === serverId;
 
   const tunnelProvidersQuery = useFetchQuery({
+    // The key differs only by host, so a "list" shape would show another host's providers.
     queryKey: ["tunnel-providers", serverId],
-    dataShape: "list",
+    dataShape: "value",
     queryFn: async () => {
       if (!client) {
         throw new Error(t("common.errors.daemonClientUnavailable"));
@@ -88,7 +92,7 @@ export function useWorkspaceScriptActions({
     staleTimeMs: TUNNEL_PROVIDERS_STALE_MS,
   });
 
-  const tunnelProvidersRequestedRef = useRef(false);
+  const tunnelProvidersRequestedRef = useRef<string | null>(null);
   const tunnelProvidersFetchingRef = useRef(false);
   tunnelProvidersFetchingRef.current = tunnelProvidersQuery.isFetching;
   const tunnelProvidersNeedsRefreshRef = useRef(false);
@@ -100,17 +104,17 @@ export function useWorkspaceScriptActions({
     const load = resolveTunnelProvidersLoad({
       supportsTunnels,
       hasClient: client !== null,
-      requested: tunnelProvidersRequestedRef.current,
+      requested: tunnelProvidersRequestedRef.current === serverId,
       isFetching: tunnelProvidersFetchingRef.current,
       needsRefresh: tunnelProvidersNeedsRefreshRef.current,
     });
     if (load === "request") {
-      tunnelProvidersRequestedRef.current = true;
-      setTunnelProvidersRequested(true);
+      tunnelProvidersRequestedRef.current = serverId;
+      setRequestedServerId(serverId);
     } else if (load === "refetch") {
       void refetchTunnelProviders();
     }
-  }, [client, refetchTunnelProviders, supportsTunnels]);
+  }, [client, refetchTunnelProviders, serverId, supportsTunnels]);
 
   const copyUrl = useCallback(
     (target: WorkspaceScriptLinkTarget) => {

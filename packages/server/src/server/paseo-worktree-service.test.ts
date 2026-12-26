@@ -25,6 +25,7 @@ import { createWorktree, getPaseoWorktreesRoot } from "../utils/worktree.js";
 import { isPlatform } from "../test-utils/platform.js";
 import { areEquivalentPaths, createRealpathAwarePathMatcher } from "../utils/path.js";
 import { deriveProjectKey } from "./project-key.js";
+import { workspaceReadsFromListAll } from "./test-utils/workspace-reads.js";
 
 const cleanupPaths: string[] = [];
 
@@ -1110,6 +1111,7 @@ test("passes untrusted: true to worktree.create.after and workspace.create.after
     headRepositorySshUrl: null,
     headRepositoryUrl: "https://github.com/fork-owner/repo.git",
     isCrossRepository: true,
+    headTrust: { trusted: false, headRepository: "fork-owner/repo" },
     checkoutRefs: [{ remoteName: "origin", remoteRef: `refs/pull/${number}/head` }],
   });
 
@@ -1230,7 +1232,8 @@ function createDeps(options?: {
   };
   const workspaceRegistry: WorkspaceRegistry = {
     initialize: async () => {},
-    existsOnDisk: async () => true,
+    hasPersistedState: async () => true,
+    ...workspaceReadsFromListAll,
     listAll: async () => Array.from(workspaces.values()),
     listActive: async () => Array.from(workspaces.values()).filter((record) => !record.archivedAt),
     get: async (workspaceId) => workspaces.get(workspaceId) ?? null,
@@ -1347,6 +1350,7 @@ function createGitHubServiceStub(): ForgeService {
       headRepositorySshUrl: null,
       headRepositoryUrl: null,
       isCrossRepository: false,
+      headTrust: { trusted: true },
     }),
     getCurrentPullRequestStatus: async () => null,
     createPullRequest: async () => ({

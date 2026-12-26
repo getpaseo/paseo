@@ -2,35 +2,36 @@ use crate::layout::{
     InteractiveCopyRect, InteractiveImageRect, InteractiveLinkRect, InteractiveTaskRect,
     LaidOutDocument, LaidOutItem,
 };
-use gpui::ScrollHandle;
+use gpui::{Pixels, Point, ScrollHandle};
 use react_native_gpui::extensions::input::{
-    ButtonSet, InputContext, InputSpec, MouseEvent, Propagation,
+    ButtonSet, CursorStyle, InputContext, InputSpec, MouseEvent, Propagation,
 };
 use serde_json::json;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::sync::Mutex;
 
-struct TableScrollEntry {
+struct ScrollEntry {
     handle: ScrollHandle,
     generation: u64,
 }
 
 thread_local! {
     static NEXT_SCROLL_GENERATION: Cell<u64> = const { Cell::new(1) };
-    static TABLE_SCROLLS: RefCell<HashMap<(i32, usize), TableScrollEntry>> = RefCell::new(HashMap::new());
+    static SCROLLS: RefCell<HashMap<(i32, usize), ScrollEntry>> = RefCell::new(HashMap::new());
 }
 
-/// Remove a table scroll handle when its mounted GPUI element unmounts, ignoring
-/// stale cleanups if the same `(tag, table_idx)` was re-mounted in a newer generation.
-pub fn release_table_scroll(tag: i32, table_idx: usize, generation: u64) {
-    TABLE_SCROLLS.with(|scrolls| {
+/// Remove a scroll handle of a table or code block when its mounted GPUI element
+/// unmounts, ignoring stale cleanups if the same `(tag, item_idx)` was re-mounted
+/// in a newer generation.
+pub fn release_scroll(tag: i32, item_idx: usize, generation: u64) {
+    SCROLLS.with(|scrolls| {
         let mut map = scrolls.borrow_mut();
         if map
-            .get(&(tag, table_idx))
+            .get(&(tag, item_idx))
             .is_some_and(|entry| entry.generation == generation)
         {
-            map.remove(&(tag, table_idx));
+            map.remove(&(tag, item_idx));
         }
     });
 }
@@ -63,6 +64,21 @@ struct PendingPress {
     start_x: f32,
     start_y: f32,
     target: PressTarget,
+}
+
+/// What a right click on a Markdown view asks for.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ContextMenuAction {
+    /// JavaScript opens the link's menu at these window coordinates.
+    Link {
+        url: String,
+        source_type: String,
+        page_x: f32,
+        page_y: f32,
+    },
+    /// The native Copy and Select All menu.
+    Selection,
+    Bubble,
 }
 
 #[derive(Default)]
@@ -186,18 +202,63 @@ where
     None
 }
 
+fn has_links(doc: &LaidOutDocument) -> bool {
+    !doc.links.is_empty()
+        || doc
+            .items
+            .iter()
+            .any(|item| matches!(item, LaidOutItem::Table(table) if !table.links.is_empty()))
+}
+
 impl InteractionState {
-    pub fn input_spec() -> InputSpec {
+    pub fn input_spec(doc: Option<&LaidOutDocument>) -> InputSpec {
+        let selectable = doc.is_some_and(|doc| doc.selectable);
         InputSpec {
             mouse_buttons: ButtonSet::all(),
+            drag: selectable,
+            context_menu: selectable || doc.is_some_and(has_links),
+            cursor: selectable.then_some(CursorStyle::Text),
             ..Default::default()
         }
     }
 
-    pub fn acquire_table_scroll(&self, tag: i32, table_idx: usize) -> (ScrollHandle, u64) {
-        TABLE_SCROLLS.with(|scrolls| {
+    /// `local` is the pointer in the view's own box, which the links are laid out
+    /// in; `position` is the same pointer in the window, where a menu opens.
+    pub fn context_menu_action(
+        &self,
+        tag: i32,
+        doc: &LaidOutDocument,
+        local: Point<Pixels>,
+        position: Point<Pixels>,
+    ) -> ContextMenuAction {
+        let link = hit_test_link_with_scroll(doc, f32::from(local.x), f32::from(local.y), |item| {
+            self.scroll_x(tag, item)
+        });
+        match link {
+            Some(link) => ContextMenuAction::Link {
+                url: link.url.clone(),
+                source_type: link.source_type.clone(),
+                page_x: f32::from(position.x),
+                page_y: f32::from(position.y),
+            },
+            None if doc.selectable => ContextMenuAction::Selection,
+            None => ContextMenuAction::Bubble,
+        }
+    }
+
+    /// Forgets a press that turned into a drag, so releasing it does not also
+    /// follow the link underneath.
+    pub fn cancel_press(&self, tag: i32) {
+        self.pending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&tag);
+    }
+
+    pub fn acquire_scroll(&self, tag: i32, item_idx: usize) -> (ScrollHandle, u64) {
+        SCROLLS.with(|scrolls| {
             let mut map = scrolls.borrow_mut();
-            if let Some(existing) = map.get(&(tag, table_idx)) {
+            if let Some(existing) = map.get(&(tag, item_idx)) {
                 return (existing.handle.clone(), existing.generation);
             }
             let generation = NEXT_SCROLL_GENERATION.with(|next| {
@@ -207,8 +268,8 @@ impl InteractionState {
             });
             let handle = ScrollHandle::new();
             map.insert(
-                (tag, table_idx),
-                TableScrollEntry {
+                (tag, item_idx),
+                ScrollEntry {
                     handle: handle.clone(),
                     generation,
                 },
@@ -217,11 +278,11 @@ impl InteractionState {
         })
     }
 
-    fn table_scroll_x(&self, tag: i32, table_idx: usize) -> f32 {
-        TABLE_SCROLLS.with(|scrolls| {
+    pub fn scroll_x(&self, tag: i32, item_idx: usize) -> f32 {
+        SCROLLS.with(|scrolls| {
             scrolls
                 .borrow()
-                .get(&(tag, table_idx))
+                .get(&(tag, item_idx))
                 .map(|entry| -f32::from(entry.handle.offset().x))
                 .unwrap_or(0.0)
         })
@@ -238,7 +299,8 @@ impl InteractionState {
         }
         let x = f32::from(event.local.x);
         let y = f32::from(event.local.y);
-        let Some(target) = hit_test_target_with_scroll(doc, x, y, |idx| self.table_scroll_x(tag, idx)) else {
+        let Some(target) = hit_test_target_with_scroll(doc, x, y, |idx| self.scroll_x(tag, idx))
+        else {
             return Propagation::Continue;
         };
         let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
@@ -275,7 +337,7 @@ impl InteractionState {
             return Propagation::Stop;
         }
         let Some(released_target) =
-            hit_test_target_with_scroll(doc, x, y, |idx| self.table_scroll_x(tag, idx))
+            hit_test_target_with_scroll(doc, x, y, |idx| self.scroll_x(tag, idx))
         else {
             return Propagation::Stop;
         };
@@ -317,6 +379,8 @@ impl InteractionState {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::layout::LaidOutTable;
+    use gpui::{point, px};
 
     #[test]
     fn hit_test_matches_link_only_inside_bounds() {
@@ -329,7 +393,7 @@ mod tests {
                 width: 80.0,
                 height: 20.0,
                 url: "https://example.com".to_string(),
-                source_type: "link".to_string(),
+                source_type: "markdown".to_string(),
             }],
             ..Default::default()
         };
@@ -338,7 +402,7 @@ mod tests {
             hit_test_target(&doc, 60.0, 20.0),
             Some(PressTarget::Link {
                 url: "https://example.com".to_string(),
-                source_type: "link".to_string(),
+                source_type: "markdown".to_string(),
             })
         );
         assert_eq!(hit_test_target(&doc, 10.0, 20.0), None);
@@ -347,9 +411,100 @@ mod tests {
 
     #[test]
     fn hit_test_applies_table_scroll_and_clips_to_visible_bounds() {
-        use crate::layout::LaidOutTable;
+        let doc = table_document("https://example.com/cell");
 
-        let doc = LaidOutDocument {
+        // Clipped off the right edge before horizontal scroll (even clicking raw link x is ignored).
+        assert_eq!(
+            hit_test_target_with_scroll(&doc, 150.0, 30.0, |_| 0.0),
+            None
+        );
+        assert_eq!(
+            hit_test_target_with_scroll(&doc, 240.0, 30.0, |_| 0.0),
+            None
+        );
+
+        // Once scrolled right by 100px, raw x=220..280 appears inside visible viewport x=120..180.
+        assert_eq!(
+            hit_test_target_with_scroll(&doc, 150.0, 30.0, |idx| if idx == 0 {
+                100.0
+            } else {
+                0.0
+            }),
+            Some(PressTarget::Link {
+                url: "https://example.com/cell".to_string(),
+                source_type: "markdown".to_string(),
+            })
+        );
+
+        // Even when scrolled, clicks outside the table's visible box do not match.
+        assert_eq!(
+            hit_test_target_with_scroll(&doc, 190.0, 30.0, |idx| if idx == 0 {
+                100.0
+            } else {
+                0.0
+            }),
+            None
+        );
+    }
+
+    fn link(x: f32, y: f32, url: &str) -> InteractiveLinkRect {
+        InteractiveLinkRect {
+            x,
+            y,
+            width: 80.0,
+            height: 20.0,
+            url: url.to_string(),
+            source_type: "markdown".to_string(),
+        }
+    }
+
+    fn linked_document(selectable: bool) -> LaidOutDocument {
+        LaidOutDocument {
+            width: 300.0,
+            height: 100.0,
+            selectable,
+            links: vec![link(40.0, 12.0, "https://example.com")],
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn right_click_on_a_link_asks_javascript_for_its_menu() {
+        let state = InteractionState::default();
+        // The view is nested and scrolled, so the two points are unrelated.
+        let local = point(px(60.0), px(20.0));
+        let position = point(px(400.0), px(101.0));
+
+        for selectable in [true, false] {
+            assert_eq!(
+                state.context_menu_action(1, &linked_document(selectable), local, position),
+                ContextMenuAction::Link {
+                    url: "https://example.com".to_string(),
+                    source_type: "markdown".to_string(),
+                    page_x: 400.0,
+                    page_y: 101.0,
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn right_click_off_a_link_selects_or_bubbles_to_an_ancestor() {
+        let state = InteractionState::default();
+        let local = point(px(10.0), px(60.0));
+        // Over the link in window coordinates, which must not count.
+        let position = point(px(60.0), px(20.0));
+        let action = |selectable| {
+            state.context_menu_action(2, &linked_document(selectable), local, position)
+        };
+
+        assert_eq!(action(true), ContextMenuAction::Selection);
+        assert_eq!(action(false), ContextMenuAction::Bubble);
+    }
+
+    /// A table 160 wide whose only link starts off its right edge.
+    fn table_document(url: &str) -> LaidOutDocument {
+        LaidOutDocument {
             width: 300.0,
             height: 120.0,
             items: vec![LaidOutItem::Table(LaidOutTable {
@@ -362,49 +517,58 @@ mod tests {
                 border_width: 1.0,
                 border_radius: 6.0,
                 cells: Vec::new(),
-                links: vec![InteractiveLinkRect {
-                    x: 220.0,
-                    y: 25.0,
-                    width: 60.0,
-                    height: 18.0,
-                    url: "https://example.com/cell".to_string(),
-                    source_type: "link".to_string(),
-                }],
+                links: vec![link(220.0, 25.0, url)],
             })],
             ..Default::default()
-        };
-
-        // Clipped off the right edge before horizontal scroll (even clicking raw link x is ignored).
-        assert_eq!(hit_test_target_with_scroll(&doc, 150.0, 30.0, |_| 0.0), None);
-        assert_eq!(hit_test_target_with_scroll(&doc, 240.0, 30.0, |_| 0.0), None);
-
-        // Once scrolled right by 100px, raw x=220..280 appears inside visible viewport x=120..180.
-        assert_eq!(
-            hit_test_target_with_scroll(&doc, 150.0, 30.0, |idx| if idx == 0 { 100.0 } else { 0.0 }),
-            Some(PressTarget::Link {
-                url: "https://example.com/cell".to_string(),
-                source_type: "link".to_string(),
-            })
-        );
-
-        // Even when scrolled, clicks outside the table's visible box do not match.
-        assert_eq!(
-            hit_test_target_with_scroll(&doc, 190.0, 30.0, |idx| if idx == 0 { 100.0 } else { 0.0 }),
-            None
-        );
+        }
     }
 
     #[test]
-    fn release_table_scroll_clears_matching_generation_only() {
+    fn right_click_finds_a_link_scrolled_into_view_in_a_table() {
         let state = InteractionState::default();
-        let (_, gen1) = state.acquire_table_scroll(77, 0);
-        let (_, reused_gen) = state.acquire_table_scroll(77, 0);
+        let (scroll, generation) = state.acquire_scroll(4, 0);
+        scroll.set_offset(point(px(-100.0), px(0.0)));
+
+        assert_eq!(
+            state.context_menu_action(
+                4,
+                &table_document("src/app.ts"),
+                point(px(150.0), px(30.0)),
+                point(px(490.0), px(530.0))
+            ),
+            ContextMenuAction::Link {
+                url: "src/app.ts".to_string(),
+                source_type: "markdown".to_string(),
+                page_x: 490.0,
+                page_y: 530.0,
+            }
+        );
+        release_scroll(4, 0, generation);
+    }
+
+    #[test]
+    fn views_with_links_ask_for_context_menus_even_when_not_selectable() {
+        let asks = |doc: &LaidOutDocument| InteractionState::input_spec(Some(doc)).context_menu;
+
+        assert!(asks(&linked_document(false)));
+        assert!(asks(&table_document("src/app.ts")));
+        assert!(!asks(&LaidOutDocument {
+            links: Vec::new(),
+            ..linked_document(false)
+        }));
+    }
+
+    #[test]
+    fn release_scroll_clears_matching_generation_only() {
+        let state = InteractionState::default();
+        let (_, gen1) = state.acquire_scroll(77, 0);
+        let (_, reused_gen) = state.acquire_scroll(77, 0);
         assert_eq!(gen1, reused_gen);
 
-        release_table_scroll(77, 0, gen1.wrapping_add(1));
-        assert!(TABLE_SCROLLS.with(|s| s.borrow().contains_key(&(77, 0))));
+        release_scroll(77, 0, gen1.wrapping_add(1));
+        assert!(SCROLLS.with(|s| s.borrow().contains_key(&(77, 0))));
 
-        release_table_scroll(77, 0, gen1);
-        assert!(!TABLE_SCROLLS.with(|s| s.borrow().contains_key(&(77, 0))));
+        release_scroll(77, 0, gen1);
+        assert!(!SCROLLS.with(|s| s.borrow().contains_key(&(77, 0))));
     }
 }

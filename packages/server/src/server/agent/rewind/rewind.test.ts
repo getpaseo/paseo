@@ -14,7 +14,7 @@ import {
   type AgentSessionConfig,
   type FetchCatalogOptions,
 } from "../agent-sdk-types.js";
-import { AgentStorage } from "../agent-storage.js";
+import { TestAgentStorage as AgentStorage } from "../../test-utils/agent-storage.js";
 import { AgentTimeline } from "../timeline/index.js";
 import { DeferredTimelineBackend } from "../timeline/testing.js";
 import { FakeRewindSession, REWIND_TEST_CAPABILITIES } from "./test-rewind-session.js";
@@ -675,6 +675,39 @@ describe("AgentManager conversation rewind", () => {
         event.type === "provider_subagent" && event.event.type === "remove" ? [event.event] : [],
       ),
     ).toEqual([{ type: "remove", parentAgentId: agentId, subagentId: "child-of-B" }]);
+  });
+
+  test("a provider subagent that the rewound conversation still contains ends as the provider reports during the rewind", async () => {
+    const harness = await createConversationHarness();
+    const { manager, agentId, session } = harness;
+    session.subagentPrompts.add("A").add("B");
+    await harness.prompt("A");
+    await harness.prompt("B");
+    await manager.flush();
+    expect((await manager.listProviderSubagents(agentId)).map((child) => child.status)).toEqual([
+      "running",
+      "running",
+    ]);
+    // The provider replaces its process for the rewind, and the children it ran die with it.
+    session.emitDuringConversationRewind = [
+      {
+        type: "provider_subagent",
+        provider: "claude",
+        event: { type: "upsert", id: "child-of-A", status: "failed" },
+      },
+      {
+        type: "provider_subagent",
+        provider: "claude",
+        event: { type: "upsert", id: "child-of-B", status: "failed" },
+      },
+    ];
+
+    await manager.rewind(agentId, "B", "conversation");
+    await manager.flush();
+
+    expect(
+      (await manager.listProviderSubagents(agentId)).map((child) => [child.id, child.status]),
+    ).toEqual([["child-of-A", "failed"]]);
   });
 
   test("rewinding files leaves the conversation as it is", async () => {

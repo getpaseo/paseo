@@ -36,6 +36,17 @@ export type WorkspaceRouteState =
  */
 export type WorkspaceLoadingSource = "cache" | "connection" | "workspace";
 
+/** The route states that cover the workspace with a gate view. */
+export type GatedWorkspaceRouteState = Exclude<
+  WorkspaceRouteState,
+  { kind: "ready" | "reconnecting" }
+>;
+
+/** The state to cover the workspace with, or null when the workspace can be shown. */
+export function selectGatedRouteState(state: WorkspaceRouteState): GatedWorkspaceRouteState | null {
+  return state.kind === "ready" || state.kind === "reconnecting" ? null : state;
+}
+
 export function resolveWorkspaceRouteState(input: {
   hostName: string;
   connectionStatus: HostRuntimeConnectionStatus;

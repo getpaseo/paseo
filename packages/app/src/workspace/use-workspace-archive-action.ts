@@ -50,7 +50,7 @@ export function useWorkspaceArchiveAction(
   }));
 
   // The archive starts after the host answers and you confirm, by which time the caller that began
-  // it may be gone (a resize swaps it, and on native switching workspaces unmounts it), and you may
+  // it may be gone or moved on (a resize swaps it, and switching workspaces can rebind it), and you may
   // have left workspace routes. So the redirect reads the focused route now, not this render's.
   const redirectAfterArchive = useCallback((archived: WorkspaceArchiveTarget) => {
     redirectIfArchivingActiveWorkspace({

@@ -1,7 +1,8 @@
 import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { Text } from "react-native";
+import { Pressable, Text, View } from "react-native";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { page } from "vitest/browser";
 // The native implementation, which iOS, Android and GPUI resolve. Metro's platform extensions pick
 // it there, so it is imported by file here. Reanimated runs for real on its web implementation.
 // @ts-expect-error TS5097: the explicit extension keeps the web file from shadowing it.
@@ -20,49 +21,55 @@ afterEach(() => {
 });
 
 const SHOWN = { shown: true, animated: true };
+const STAGE_STYLE = { position: "relative" as const, width: 320, height: 240 };
+const OVERLAY_FILL = { position: "absolute" as const, inset: 0 };
 
-function overlay(props: { inert?: boolean; dim?: typeof SHOWN; testID?: string }) {
-  return (
-    <DialogFadeOverlay
-      closing={false}
-      inert={props.inert ?? false}
-      dim={props.dim ?? SHOWN}
-      backdropColor="rgba(0,0,0,0.55)"
-      style={undefined}
-      layerStyle={undefined}
-      testID={props.testID ?? "overlay"}
-    >
-      <Text>Body</Text>
-    </DialogFadeOverlay>
-  );
-}
-
-function mount(element: React.ReactElement) {
+function mountWithUnderneath(inert: boolean, onUnderneathPress: () => void) {
   container = document.createElement("div");
   document.body.appendChild(container);
   root = createRoot(container);
-  act(() => root?.render(element));
+  act(() =>
+    root?.render(
+      <View style={STAGE_STYLE}>
+        <Pressable accessibilityRole="button" onPress={onUnderneathPress}>
+          <Text>Underneath</Text>
+        </Pressable>
+        <DialogFadeOverlay
+          closing={false}
+          inert={inert}
+          dim={SHOWN}
+          backdropColor="rgba(0,0,0,0.55)"
+          style={OVERLAY_FILL}
+          layerStyle={undefined}
+          testID="overlay"
+        >
+          <Text>Body</Text>
+        </DialogFadeOverlay>
+      </View>,
+    ),
+  );
 }
 
 describe("DialogFadeOverlay on native", () => {
-  // Reanimated's web timeline does not advance under the test runner, so the ramp itself is
-  // checked live on a simulator. What a test can pin is the first frame: before this, the
-  // dim mounted fully opaque and the backdrop landed in one frame.
-  it("mounts transparent, so the backdrop and the card fade in together", () => {
-    mount(overlay({}));
+  it("hides the card and lets clicks reach controls underneath when inert", async () => {
+    const onUnderneathPress = vi.fn();
+    mountWithUnderneath(true, onUnderneathPress);
 
-    const backdrop = document.querySelector<HTMLElement>('[data-testid="overlay-backdrop"]')!;
-    const layer = document.querySelector<HTMLElement>('[data-testid="overlay-layer"]')!;
-    expect(Number(getComputedStyle(backdrop).opacity)).toBeLessThan(1);
-    expect(Number(getComputedStyle(layer).opacity)).toBeLessThan(1);
+    await expect.element(page.getByText("Body")).not.toBeVisible();
+    await page.getByRole("button", { name: "Underneath" }).click();
+    expect(onUnderneathPress).toHaveBeenCalledTimes(1);
   });
 
-  it("takes no input and shows no card while it only holds the dim", () => {
-    mount(overlay({ inert: true }));
+  it("shows the card and blocks clicks to controls underneath when active", async () => {
+    const onUnderneathPress = vi.fn();
+    mountWithUnderneath(false, onUnderneathPress);
 
-    const overlayRoot = document.querySelector<HTMLElement>('[data-testid="overlay"]')!;
-    expect(getComputedStyle(overlayRoot).pointerEvents).toBe("none");
-    const layer = document.querySelector<HTMLElement>('[data-testid="overlay-layer"]')!;
-    expect(getComputedStyle(layer).display).toBe("none");
+    await expect.element(page.getByText("Body")).toBeVisible();
+    const overlay = page.getByTestId("overlay").element();
+    const underneath = page.getByRole("button", { name: "Underneath" }).element();
+    const rect = underneath.getBoundingClientRect();
+    const hit = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
+    expect(overlay.contains(hit)).toBe(true);
+    expect(underneath.contains(hit)).toBe(false);
   });
 });

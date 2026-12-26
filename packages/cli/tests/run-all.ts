@@ -130,17 +130,14 @@ const files = await readdir(__dirname);
 const allTestFiles = files.filter((f) => f.match(/^\d{2}-.*\.test\.ts$/)).sort();
 
 // Naive `index % shardTotal` round-robin clusters slow tests by accident
-// because their numeric prefixes (05, 06, 11, 13, 14) align with the stride.
+// because their numeric prefixes align with the stride.
 // Hand off the known long-pole tests round-robin first, then fill the
 // remainder in the reverse direction so shards heavy on slow tests get
 // fewer light tests. Update KNOWN_HEAVY_TESTS from the runner's "Slowest
 // tests" report when timings shift materially.
 const KNOWN_HEAVY_TESTS = new Set([
-  "05-agent-run.test.ts",
-  "06-agent-send.test.ts",
   "11-agent-archive.test.ts",
   "11-agent-wait.test.ts",
-  "13-permit-allow-deny.test.ts",
   "14-worktree.test.ts",
   "45-daemon-terminals-survive.test.ts",
   "46-daemon-terminal-worker-upgrade.test.ts",

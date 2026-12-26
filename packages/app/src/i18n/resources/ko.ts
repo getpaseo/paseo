@@ -315,6 +315,8 @@ export const ko: TranslationResources = {
       noClipboardImage: "현재 클립보드에 이미지가 없습니다. 키보드에서 붙여넣기를 시도해 보세요.",
       pasteImageFailed: "이미지를 붙여넣지 못했습니다.",
       fileTooLarge: "{{fileName}}이(가) 너무 큽니다 (최대 {{size}})",
+      relayFileTooLarge:
+        "{{fileName}}이(가) 릴레이 업로드 제한({{size}})을 초과합니다. 더 큰 파일을 업로드하려면 직접 연결 또는 Tailscale을 사용하세요.",
     },
     providerSwitch: {
       switchingNextMessage: "다음 메시지에서 {{provider}}(으)로 전환합니다",
@@ -2059,6 +2061,28 @@ export const ko: TranslationResources = {
     actions: {
       settings: "설정",
     },
+    install: {
+      npm: {
+        install: "컴퓨터에 Paseo 설치",
+        start: "시작하기",
+        getPairingLink: "릴레이를 켜고 페어링 링크 받기",
+        getQrCode: "릴레이를 켜고 QR 코드 받기",
+      },
+      docker: {
+        run: "직접 정한 비밀번호로 바꾼 뒤 실행",
+        connect: "그 비밀번호로 ‘{{label}}’ 사용",
+        guide: "가이드",
+      },
+      desktop: {
+        label: "데스크톱",
+        install: "컴퓨터에 앱 설치",
+        download: "다운로드",
+        openSettings: "설정 열기",
+        selectHost: "호스트 선택",
+        pairDevice: "‘{{label}}’ 선택",
+      },
+    },
+    alreadyRunning: "이미 Paseo를 실행 중인가요?",
   },
   modelSelector: {
     title: "프로바이더 선택",
@@ -2183,7 +2207,7 @@ export const ko: TranslationResources = {
       role: "역할",
       roleHint: "소유자는 사람을 초대하고 접근을 관리할 수 있습니다",
       openRouteWarning:
-        "보호가 꺼져 있습니다. 보호를 켤 때까지 이 주소를 아는 사람은 누구나 소유자로 연결할 수 있습니다.",
+        "액세스 제어가 꺼져 있습니다. 액세스 제어를 켤 때까지 이 주소를 아는 사람은 누구나 소유자로 연결할 수 있습니다.",
       connection: "연결",
       direct: "직접",
       create: "초대 만들기",
@@ -2204,26 +2228,41 @@ export const ko: TranslationResources = {
       expiresDays: "1회용 · {{count}}일 후 만료",
       expired: "초대가 만료되었습니다",
       createNew: "새 초대 만들기",
+      joined: "{{name}} 님이 참여했습니다",
+      devicePaired: "기기가 페어링되었습니다",
+      noLongerActive: "초대가 더 이상 유효하지 않습니다",
       createFailed: "초대를 만들 수 없습니다",
       noLink: "초대를 만드는 동안 호스트 주소가 변경되었습니다. 다시 시도하세요.",
     },
+    signIn: {
+      notRequired: "로그인 필요 없음",
+      notRequiredHint: "이 호스트에 접근할 수 있는 누구나 연결할 수 있습니다",
+      notRequiredOnDirect: "직접 연결은 로그인 필요 없음",
+      notRequiredOnDirectHint: "릴레이 연결에는 초대가 필요합니다",
+      inviteRequired: "초대 필요",
+      inviteRequiredHint: "초대한 사람만 연결할 수 있습니다",
+      passwordOrInviteRequired: "호스트 비밀번호 또는 초대 필요",
+      passwordOrInviteRequiredHint: "둘 중 하나가 있으면 누구나 연결할 수 있습니다",
+      afterChange: "변경 후",
+      toConnectAgain: "다시 연결하려면",
+    },
     access: {
-      title: "접근",
-      passwordLabel: "비밀번호",
-      passwordNotSetSummary: "설정되지 않음",
+      title: "액세스",
+      passwordLabel: "호스트 비밀번호",
+      passwordOff: "꺼짐",
       passwordNotSetHint: "페어링 링크를 가진 누구나 연결할 수 있습니다",
-      passwordSetSummary: "설정됨",
+      passwordOn: "켜짐",
       passwordSetHint: "원격 연결에 필요",
-      passwordEnvSummary: "환경 변수로 설정됨",
-      passwordEnvHint: "이 호스트의 PASEO_PASSWORD로 제어됩니다",
+      passwordEnvHint: "PASEO_PASSWORD로 설정됨",
       yourAccountTitle: "내 계정",
       sharedTitle: "공유 액세스",
-      protectionLabel: "보호",
-      protectionHint: "초대받은 계정만 연결할 수 있습니다",
-      relayOnlyLabel: "릴레이는 초대로만 연결",
-      relayOnlyHint: "직접 연결과 Tailscale은 계속 열려 있습니다",
-      protectionHintPassword: "초대된 계정과 비밀번호를 아는 사람이 연결할 수 있습니다",
-      relayOnlyHintPassword: "릴레이에는 초대 또는 비밀번호가 필요합니다",
+      enableLabel: "액세스 제어",
+      enableHint: "기기가 연결하려면 로그인해야 합니다",
+      enableWithPasswordHint: "이 호스트에 다른 사람을 초대할 수 있습니다",
+      enableLockedHint: "이 호스트에 비밀번호가 있는 동안에는 항상 켜져 있습니다",
+      relayUpgradeLabel: "이전 릴레이 링크는 아직 초대 없이 연결됩니다.",
+      relayUpgradeAction: "릴레이 연결에 초대 요구",
+      relayLatchWarning: "나중에 액세스 제어를 꺼도 릴레이 연결에는 계속 초대가 필요합니다.",
       roleOwner: "소유자",
       roleCollaborator: "협업자",
       deviceCountNone: "기기 없음",
@@ -2231,7 +2270,10 @@ export const ko: TranslationResources = {
       deviceCount_other: "기기 {{count}}대",
       online: "온라인",
       revoke: "취소",
-      revokeAccess: "액세스 취소",
+      signOut: "로그아웃",
+      signOutTitle: "{{name}} 로그아웃",
+      remove: "제거",
+      removeTitle: "{{name}} 제거",
       addDevice: "기기 추가",
       inviteExpiresMinutes: "초대가 {{count}}분 후 만료됩니다",
       inviteExpiresHours: "초대가 {{count}}시간 후 만료됩니다",
@@ -2239,54 +2281,85 @@ export const ko: TranslationResources = {
       inviteeUnnamed: "초대한 계정",
       loading: "액세스 불러오는 중...",
       loadError: "액세스를 불러올 수 없습니다",
-      turnOffProtectionTitle: "보호를 끌까요?",
-      turnOffProtectionMessage:
-        "링크나 네트워크 접근 권한이 있는 사람은 누구나 초대 없이 연결할 수 있게 됩니다.",
-      turnOffProtectionConfirm: "끄기",
-      turnOffProtectionMessagePassword: "비밀번호를 아는 사람은 초대 없이 연결할 수 있습니다.",
-      turnOffProtectionRelayNote: "릴레이 초대 전용은 계속 켜져 있습니다.",
       otherConnectionsTitle: "기타 연결",
-      revokeDeviceTitle: "{{name}}을(를) 취소할까요?",
       revokeDeviceMessage: "이 기기는 연결이 끊어지고 액세스를 잃습니다.",
-      revokeAccountTitle: "{{name}}의 액세스를 취소할까요?",
       revokeAccountMessage: "이 계정의 모든 기기가 연결이 끊어지고 액세스를 잃습니다.",
       revokeInviteTitle: "{{name}}의 초대를 취소할까요?",
       revokeInviteMessage: "초대 링크가 더 이상 작동하지 않습니다.",
       revokePasswordNote: "호스트 비밀번호를 아는 사람은 계속 연결할 수 있습니다.",
-      protectionError: "보호 설정을 변경할 수 없습니다",
+      changeError: "액세스 제어를 변경할 수 없습니다",
+      changeBusy: "다른 변경 사항을 저장하는 중입니다. 다시 시도하세요.",
+      changeConnectionLost: "연결이 끊겼습니다. Paseo에서 변경이 적용되었는지 확인하지 못했습니다.",
       revokeError: "취소할 수 없습니다",
     },
-    protection: {
-      title: "보호 켜기",
-      intro:
-        "초대받은 계정만 연결할 수 있습니다. 다른 사용자는 초대를 받으면 다시 연결할 수 있습니다.",
-      staysConnected: "연결 유지",
-      disconnects: "연결 끊김",
-      confirm: "보호 켜기",
-      confirming: "켜는 중...",
-      introPassword:
-        "초대된 계정과 비밀번호를 아는 사람이 연결할 수 있습니다. 그 외에는 초대 또는 비밀번호로 다시 연결할 수 있습니다.",
+    accessControl: {
+      turnOnTitle: "액세스 제어 켜기",
+      turnOn: "켜기",
+      turningOn: "켜는 중...",
+      turnOffTitle: "액세스 제어 끄기",
+      turnOff: "끄기",
+      turningOff: "끄는 중...",
+      relayTitle: "릴레이 연결에 초대 요구",
+      relayConfirm: "초대 요구",
+      relayConfirming: "업데이트 중...",
+      intro: {
+        turnOnSignsIn: "이 기기는 {{name}}(으)로 로그인합니다.",
+        turnOnSignsInAndClosesRelay:
+          "이 기기는 {{name}}(으)로 로그인합니다. 나중에 액세스 제어를 꺼도 릴레이 연결에는 계속 초대가 필요합니다.",
+        turnOnSignsInAndClosesRelayBehindPassword:
+          "이 기기는 {{name}}(으)로 로그인합니다. 나중에 액세스 제어를 끄고 호스트 비밀번호를 제거해도 릴레이 연결에는 계속 초대가 필요합니다.",
+        turnOnStaysSignedIn: "나는 로그인 상태를 유지합니다.",
+        turnOnStaysSignedInAndClosesRelay:
+          "나는 로그인 상태를 유지합니다. 나중에 액세스 제어를 꺼도 릴레이 연결에는 계속 초대가 필요합니다.",
+        turnOnStaysSignedInAndClosesRelayBehindPassword:
+          "나는 로그인 상태를 유지합니다. 나중에 액세스 제어를 끄고 호스트 비밀번호를 제거해도 릴레이 연결에는 계속 초대가 필요합니다.",
+        turnOff: "모두 로그인 상태를 유지합니다.",
+        relaySignsIn: "이 작업은 되돌릴 수 없습니다. 이 기기는 {{name}}(으)로 로그인합니다.",
+        relayStaysSignedIn: "이 작업은 되돌릴 수 없습니다. 나는 로그인 상태를 유지합니다.",
+      },
+      staysSignedIn: "로그인 상태 유지",
+      signedInAs: "{{name}}(으)로 로그인됨",
+      usesHostPassword: "호스트 비밀번호 사용 중",
+      inviteVersion: "초대를 사용하려면 기기에 Paseo {{version}} 이상이 필요합니다.",
       clientsLoading: "연결된 기기를 확인하는 중...",
       clientsUnavailable: "연결된 기기를 확인할 수 없습니다. 일부 연결이 끊어질 수 있습니다.",
     },
     password: {
-      setTitle: "비밀번호 설정",
-      changeTitle: "비밀번호 변경",
-      removeTitle: "비밀번호 제거",
+      setTitle: "호스트 비밀번호 설정",
+      changeTitle: "호스트 비밀번호 변경",
+      removeTitle: "호스트 비밀번호 제거",
       setAction: "비밀번호 설정",
       setting: "설정 중...",
-      saveAction: "비밀번호 저장",
-      saving: "저장 중...",
+      changeAction: "비밀번호 변경",
+      changing: "변경 중...",
       removeAction: "비밀번호 제거",
       removing: "제거 중...",
       show: "비밀번호 표시",
       hide: "비밀번호 숨기기",
-      setInfo:
-        "다른 원격 기기는 즉시 연결이 해제되며 이 비밀번호가 필요합니다. 이 기기는 연결이 유지됩니다.",
-      changeInfo:
-        "다른 원격 기기는 즉시 연결이 해제되며 새 비밀번호가 필요합니다. 이 기기는 연결이 유지됩니다.",
+      intro: {
+        set: "이 비밀번호가 있으면 누구나 모든 권한을 갖습니다. 나는 로그인 상태를 유지합니다.",
+        setHoldsAccessControl:
+          "이 비밀번호가 있으면 누구나 모든 권한을 갖습니다. 비밀번호가 있으면 액세스 제어가 계속 켜져 있습니다. 나는 로그인 상태를 유지합니다.",
+        change:
+          "현재 비밀번호를 사용하는 모든 사람이 로그아웃됩니다. 나는 로그인 상태를 유지합니다.",
+        changeKeepsSignedInDevices:
+          "자체 액세스 권한이 있는 기기는 연결이 유지됩니다. 다른 원격 연결은 즉시 해제되며 새 비밀번호나 초대가 필요합니다. 이 기기는 연결이 유지됩니다.",
+        removeSignsOut:
+          "비밀번호를 사용하는 모든 사람이 로그아웃됩니다. 나는 로그인 상태를 유지합니다.",
+        removeSignsOutAndIn:
+          "비밀번호를 사용하는 모든 사람이 로그아웃됩니다. 이 기기는 {{name}}(으)로 로그인합니다.",
+        removeSignsOutRelay:
+          "릴레이를 통해 비밀번호를 사용하는 모든 사람이 로그아웃됩니다. 나는 로그인 상태를 유지합니다.",
+        removeSignsOutRelayAndIn:
+          "릴레이를 통해 비밀번호를 사용하는 모든 사람이 로그아웃됩니다. 이 기기는 {{name}}(으)로 로그인합니다.",
+        removeKeepsAccessControl:
+          "액세스 제어는 계속 켜져 있습니다. 새 기기에는 초대가 필요합니다.",
+        removeKeepsAccessControlAndSignsIn:
+          "액세스 제어는 계속 켜져 있습니다. 새 기기에는 초대가 필요합니다. 이 기기는 {{name}}(으)로 로그인합니다.",
+      },
       removeWarning:
         "페어링 링크나 네트워크 접근 권한이 있는 누구나 비밀번호 없이 연결할 수 있게 됩니다.",
+      disconnected: "로그인할 때까지 연결 끊김",
       fields: {
         current: "현재 비밀번호",
         new: "새 비밀번호",
@@ -2295,7 +2368,7 @@ export const ko: TranslationResources = {
       },
       errors: {
         currentRequired: "현재 비밀번호를 입력하세요.",
-        currentIncorrect: "현재 비밀번호가 올바르지 않습니다.",
+        currentIncorrect: "호스트 비밀번호가 올바르지 않습니다.",
         tooShort: "8자 이상 입력하세요.",
         tooLong: "비밀번호는 72바이트 이하여야 합니다.",
         mismatch: "비밀번호가 일치하지 않습니다.",
@@ -2305,12 +2378,10 @@ export const ko: TranslationResources = {
         setDisconnectedOne: "비밀번호가 설정되었습니다. 다른 기기 1대의 연결을 해제했습니다.",
         setDisconnectedOther:
           "비밀번호가 설정되었습니다. 다른 기기 {{count}}대의 연결을 해제했습니다.",
-        updated: "비밀번호가 업데이트되었습니다.",
-        updatedDisconnectedOne:
-          "비밀번호가 업데이트되었습니다. 다른 기기 1대의 연결을 해제했습니다.",
-        updatedDisconnectedOther:
-          "비밀번호가 업데이트되었습니다. 다른 기기 {{count}}대의 연결을 해제했습니다.",
-        removed: "비밀번호가 제거되었습니다.",
+        changed: "비밀번호가 변경되었습니다.",
+        changedSignedOutOne: "비밀번호가 변경되었습니다. 다른 1건이 로그아웃되었습니다.",
+        changedSignedOutOther: "비밀번호가 변경되었습니다. 다른 {{count}}건이 로그아웃되었습니다.",
+        removed: "호스트 비밀번호가 제거됨",
       },
     },
     connected: {
@@ -2419,10 +2490,19 @@ export const ko: TranslationResources = {
       title: "액세스 취소됨",
       description: "소유자가 이 호스트에 대한 액세스를 제거했습니다. 새 초대를 요청하세요.",
     },
-    deviceNotRecognized: {
-      title: "인식되지 않는 기기",
+    deviceRevoked: {
+      title: "기기 액세스 취소됨",
       description:
-        "{{hostName}}이(가) 이 기기를 인식하지 못합니다. 소유자에게 새 초대를 요청하세요.",
+        "{{hostName}}이(가) 더 이상 이 기기를 허용하지 않습니다. 소유자에게 새 초대를 요청하세요.",
+    },
+    deviceNotVerified: {
+      title: "기기 확인 실패",
+      description:
+        "{{hostName}}이(가) 이 기기를 확인하지 못했습니다. 소유자에게 새 초대를 요청하세요.",
+    },
+    inviteUsed: {
+      title: "이미 사용된 초대",
+      description: "이 초대는 이미 사용되었거나 취소되었습니다. 소유자에게 새 초대를 요청하세요.",
     },
     inviteExpired: {
       title: "초대 만료됨",
@@ -2450,6 +2530,7 @@ export const ko: TranslationResources = {
       pairLink: "초대 링크 붙여넣기",
       scanQr: "QR 코드 스캔",
       checkForUpdates: "업데이트 확인",
+      openSignIn: "로그인",
     },
     passwordSheet: {
       title: "{{hostName}} 비밀번호",
@@ -2461,6 +2542,7 @@ export const ko: TranslationResources = {
     },
   },
   pairing: {
+    unknownHost: "이 호스트",
     hostPassword: {
       title: "{{host}}의 비밀번호",
       label: "호스트 비밀번호",
@@ -2474,8 +2556,15 @@ export const ko: TranslationResources = {
       hostLabel: "호스트",
       fingerprintLabel: "키 지문",
       relayLabel: "릴레이",
+      addressLabel: "주소",
       connect: "연결",
       savedHostLabel: "저장된 호스트",
+      replaceLogin: {
+        title: "로그인을 교체할까요?",
+        description:
+          "이 링크에는 “{{label}}”에 대한 별도의 로그인이 포함되어 있습니다. 사용하면 이 기기에 저장된 로그인이 교체되며 현재 가진 접근 권한을 잃을 수 있습니다.",
+        replace: "로그인 교체",
+      },
       keyChanged: {
         title: "호스트 식별 정보가 변경되었습니다",
         description:
@@ -2489,6 +2578,9 @@ export const ko: TranslationResources = {
     },
     connectionMethods: {
       title: "연결 추가",
+      manual: {
+        title: "수동으로 연결",
+      },
       direct: {
         title: "직접 연결",
         description: "로컬 네트워크 또는 VPN.",
@@ -2599,7 +2691,6 @@ export const ko: TranslationResources = {
       cameraPermissionTitle: "카메라 권한",
       cameraPermissionBody: "데몬에서 페어링 QR 코드를 스캔하려면 카메라 접근을 허용하세요.",
       grantPermission: "권한 허용",
-      pairing: "페어링 중...",
       unableToPair: "호스트를 페어링할 수 없습니다",
       errorTitle: "오류",
     },
@@ -3180,6 +3271,7 @@ export const ko: TranslationResources = {
         title: "받아쓰기",
         enabled: "받아쓰기",
         enabledHint: "입력하는 대신 메시지 상자에 말하세요",
+        muteAudio: "받아쓰기 중 오디오 음소거",
       },
       voiceMode: {
         title: "음성 모드",
@@ -3438,7 +3530,7 @@ export const ko: TranslationResources = {
           ghostty: "Ghostty",
           nikus: "Nikus",
           pureBlack: "순수 검정",
-          auto: "시스템",
+          system: "시스템",
         },
       },
       detailLevel: {
@@ -3564,6 +3656,7 @@ export const ko: TranslationResources = {
         moveTabRight: "탭을 오른쪽으로 이동",
         moveTabUp: "탭을 위로 이동",
         moveTabDown: "탭을 아래로 이동",
+        toggleMaximizePane: "창 최대화 토글",
         closePane: "창 닫기",
         newTerminal: "새 터미널",
         searchFiles: "파일 검색",
@@ -3836,10 +3929,12 @@ export const ko: TranslationResources = {
       },
       agentProfiles: {
         sectionTitle: "에이전트 프로필",
+        backToProfiles: "에이전트 프로필로 돌아가기",
         sectionDescription:
           "빠르게 선택할 수 있고 에이전트가 작업을 위임할 때도 사용할 수 있는 에이전트 설정을 저장합니다",
         unavailable: "에이전트 프로필을 관리하려면 이 호스트에 연결하세요",
         unsupported: "이 호스트에서 실행 중인 데몬은 아직 에이전트 프로필을 지원하지 않습니다",
+        notFound: "이 프로필은 더 이상 존재하지 않습니다",
         emptyState:
           "아직 프로필이 없습니다. 저장된 프로바이더와 모델로 에이전트를 시작하려면 하나 추가하세요.",
         addProfileTitle: "에이전트 프로필 추가",
@@ -3884,8 +3979,6 @@ export const ko: TranslationResources = {
         moveToTop: "맨 위로 이동",
         profileActions: "{{name}} 작업",
         reorderProfile: "{{name}} 순서 변경",
-        previousProfile: "이전 프로필",
-        nextProfile: "다음 프로필",
         chooseModelPlaceholder: "모델 선택",
         searchModelsPlaceholder: "모델 검색",
         chooseModelSubtitle: "모델 선택",
@@ -3976,38 +4069,103 @@ export const ko: TranslationResources = {
           errorMessage: "호스트를 제거할 수 없습니다",
           localErrorMessage: "localhost 연결을 제거할 수 없습니다",
         },
+        leave: {
+          title: "호스트 나가기",
+          hint: "이 기기의 액세스 권한을 취소하고 저장된 연결을 제거합니다",
+          confirmMessage:
+            "{{name}}에서 나갈까요? 이 기기의 액세스 권한이 취소되고 저장된 연결이 삭제됩니다.",
+        },
       },
     },
     providers: {
       title: "프로바이더",
       addProvider: "프로바이더 추가",
+      addKind: {
+        registry: "레지스트리에서",
+        duplicate: "내 프로바이더 복제",
+        duplicateHint: "같은 CLI에 별도의 이름과 설정을 지정합니다. 예: 두 번째 계정.",
+        customCommand: "사용자 지정 명령",
+        customCommandHint: "ACP를 지원하는 모든 에이전트",
+      },
+      customCommand: {
+        namePlaceholder: "내 에이전트",
+        commandHint: "ACP를 지원하는 에이전트를 시작합니다",
+        problems: {
+          unclosedQuote: "따옴표를 닫으세요",
+          emptyArgument: "빈 따옴표를 삭제하세요",
+          homePath: "전체 경로를 사용하세요. ~는 확장되지 않습니다",
+          assignment: "NAME=value가 아닌 프로그램으로 시작하세요",
+        },
+      },
       list: {
-        add: "프로바이더",
         updatingTo: "{{version}}(으)로 업데이트 중...",
       },
       detail: {
         backToProviders: "프로바이더로 돌아가기",
         notOnHost: "이 호스트에 없는 프로바이더입니다",
-        enabled: "사용",
         unavailableTitle: "{{name}}을(를) 사용할 수 없습니다",
-        troubleshooting: "문제 해결",
-        status: "프로바이더 상태",
         checked: "{{time}} 확인됨",
         diagnosticReport: "진단 보고서",
         docs: "문서",
-        dangerZone: "위험 구역",
-        removeHint: "config.json에서 이 프로바이더를 삭제합니다",
       },
       providerDetails: "{{name}} 프로바이더 세부 정보",
       enableProvider: "{{name}} 활성화",
+      reorderProvider: "{{name}} 순서 변경",
       unavailable: "프로바이더를 보려면 이 호스트에 연결하세요",
       loading: "불러오는 중...",
       addErrorTitle: "프로바이더를 추가할 수 없습니다",
       updateErrorTitle: "프로바이더를 업데이트할 수 없습니다",
+      instance: {
+        saveField: "{{label}} 저장",
+        clear: "지우기",
+        clearField: "{{label}} 지우기",
+        notSet: "설정 안 됨",
+        settings: "설정",
+        name: "이름",
+        description: "에이전트용 설명",
+        renameProvider: "제공자 이름 바꾸기",
+        optional: "선택 사항",
+        namePlaceholder: "예: {{baseLabel}} (업무용)",
+        defaultMode: "기본값",
+        managedMode: "관리형",
+        customMode: "사용자 지정",
+        managedHint: "Paseo가 이 폴더를 관리하며 제공자를 삭제할 때 함께 삭제합니다.",
+        folderPath: "폴더 경로",
+        copyField: "{{label}} 복사",
+        customHint: "Paseo 관리 폴더 외부의 폴더는 유지됩니다.",
+        removeDirectory:
+          "제공자와 저장된 키, Paseo가 이 제공자용으로 관리하는 폴더를 삭제합니다. 다른 폴더는 유지됩니다.",
+        signInTitle: "터미널에서 로그인",
+        command: "명령",
+        copySignInCommand: "로그인 명령 복사",
+        duplicate: "복제",
+        duplicateProvider: "제공자 복제",
+        base: "제공자",
+        create: "만들기",
+        advanced: "고급",
+        launchCommand: "실행 명령",
+        defaultValue: "기본값",
+        environment: "환경 변수",
+        variables: {
+          add: "변수 추가",
+          edit: "변수 편집",
+          value: "값",
+          nameTaken: "같은 이름의 변수가 이미 있습니다",
+          nameHasEquals: "이름에는 =를 사용할 수 없습니다",
+          empty: "비어 있음",
+          editItem: "편집",
+          removeMessage: "새 에이전트에는 이 변수가 전달되지 않습니다",
+        },
+        needsField: "{{field}} 입력 필요",
+        removeMessageWithoutFolder: "제공자와 저장된 키를 삭제합니다. 되돌릴 수 없습니다.",
+      },
       actions: {
         menu: "{{name}} 작업",
-        remove: "프로바이더 제거",
+        checkAgain: "다시 확인",
         removing: "제거 중...",
+        rename: "이름 바꾸기",
+        renameNamed: "{{name}} 이름 바꾸기",
+        editCommand: "명령 편집",
       },
       remove: {
         confirmTitle: "{{name}}를 제거하시겠습니까?",
@@ -4177,6 +4335,9 @@ export const ko: TranslationResources = {
       },
       dangerZone: "위험 구역",
       removeHint: "디스크의 파일을 삭제하지 않고 Paseo에서 이 프로젝트를 제거합니다",
+      discardTitle: "변경 사항을 버리시겠습니까?",
+      discardMessage: "이 프로젝트에 저장되지 않은 변경 사항이 있습니다.",
+      discardConfirm: "버리기",
     },
   },
   externalProtocolPrompt: {

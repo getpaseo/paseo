@@ -32,6 +32,19 @@ index ee9e898..1500886 100644
      }
      if (activeOffsetX) {
        gesture = gesture.activeOffsetX(activeOffsetX);
+diff --git a/node_modules/@gorhom/bottom-sheet/lib/commonjs/components/bottomSheetHostingContainer/BottomSheetHostingContainer.js b/node_modules/@gorhom/bottom-sheet/lib/commonjs/components/bottomSheetHostingContainer/BottomSheetHostingContainer.js
+index 350b8cc..aaa5929 100644
+--- a/node_modules/@gorhom/bottom-sheet/lib/commonjs/components/bottomSheetHostingContainer/BottomSheetHostingContainer.js
++++ b/node_modules/@gorhom/bottom-sheet/lib/commonjs/components/bottomSheetHostingContainer/BottomSheetHostingContainer.js
+@@ -28,7 +28,7 @@ function BottomSheetHostingContainerComponent({
+   const containerStyle = (0, _react.useMemo)(() => [style, _reactNative.StyleSheet.absoluteFill, _styles.styles.container, {
+     top: topInset,
+     bottom: bottomInset,
+-    overflow: detached ? 'visible' : 'hidden'
++    overflow: detached ? 'visible' : _reactNative.Platform.OS === 'web' ? 'clip' : 'hidden'
+   }], [style, detached, topInset, bottomInset]);
+   //#endregion
+ 
 diff --git a/node_modules/@gorhom/bottom-sheet/lib/commonjs/components/bottomSheetModal/BottomSheetModal.js b/node_modules/@gorhom/bottom-sheet/lib/commonjs/components/bottomSheetModal/BottomSheetModal.js
 index ee51e76..0bf3883 100644
 --- a/node_modules/@gorhom/bottom-sheet/lib/commonjs/components/bottomSheetModal/BottomSheetModal.js
@@ -147,6 +160,28 @@ index 3d1eafe..bf8e366 100644
      }
      if (activeOffsetX) {
        gesture = gesture.activeOffsetX(activeOffsetX);
+diff --git a/node_modules/@gorhom/bottom-sheet/lib/module/components/bottomSheetHostingContainer/BottomSheetHostingContainer.js b/node_modules/@gorhom/bottom-sheet/lib/module/components/bottomSheetHostingContainer/BottomSheetHostingContainer.js
+index a088ef2..b1a8bdd 100644
+--- a/node_modules/@gorhom/bottom-sheet/lib/module/components/bottomSheetHostingContainer/BottomSheetHostingContainer.js
++++ b/node_modules/@gorhom/bottom-sheet/lib/module/components/bottomSheetHostingContainer/BottomSheetHostingContainer.js
+@@ -1,7 +1,7 @@
+ "use strict";
+ 
+ import React, { memo, useCallback, useMemo, useRef } from 'react';
+-import { Dimensions, StatusBar, StyleSheet, View } from 'react-native';
++import { Dimensions, Platform, StatusBar, StyleSheet, View } from 'react-native';
+ import { print } from '../../utilities';
+ import { styles } from './styles';
+ import { jsx as _jsx } from "react/jsx-runtime";
+@@ -23,7 +23,7 @@ function BottomSheetHostingContainerComponent({
+   const containerStyle = useMemo(() => [style, StyleSheet.absoluteFill, styles.container, {
+     top: topInset,
+     bottom: bottomInset,
+-    overflow: detached ? 'visible' : 'hidden'
++    overflow: detached ? 'visible' : Platform.OS === 'web' ? 'clip' : 'hidden'
+   }], [style, detached, topInset, bottomInset]);
+   //#endregion
+ 
 diff --git a/node_modules/@gorhom/bottom-sheet/lib/module/components/bottomSheetModal/BottomSheetModal.js b/node_modules/@gorhom/bottom-sheet/lib/module/components/bottomSheetModal/BottomSheetModal.js
 index 94fabdb..e1e9526 100644
 --- a/node_modules/@gorhom/bottom-sheet/lib/module/components/bottomSheetModal/BottomSheetModal.js
@@ -291,6 +326,31 @@ index 0223843..4ca56e5 100644
        );
      }
  
+diff --git a/node_modules/@gorhom/bottom-sheet/src/components/bottomSheetHostingContainer/BottomSheetHostingContainer.tsx b/node_modules/@gorhom/bottom-sheet/src/components/bottomSheetHostingContainer/BottomSheetHostingContainer.tsx
+index 879061d..9c1e893 100644
+--- a/node_modules/@gorhom/bottom-sheet/src/components/bottomSheetHostingContainer/BottomSheetHostingContainer.tsx
++++ b/node_modules/@gorhom/bottom-sheet/src/components/bottomSheetHostingContainer/BottomSheetHostingContainer.tsx
+@@ -2,6 +2,7 @@ import React, { memo, useCallback, useMemo, useRef } from 'react';
+ import {
+   Dimensions,
+   type LayoutChangeEvent,
++  Platform,
+   StatusBar,
+   type StyleProp,
+   StyleSheet,
+@@ -35,7 +36,11 @@ function BottomSheetHostingContainerComponent({
+       {
+         top: topInset,
+         bottom: bottomInset,
+-        overflow: detached ? 'visible' : 'hidden',
++        // `overflow: hidden` creates a scroll container on web, letting scrollIntoView/focus shift
++        // an animating or snap-positioned sheet over its backdrop.
++        overflow: detached
++          ? 'visible'
++          : ((Platform.OS === 'web' ? 'clip' : 'hidden') as ViewStyle['overflow']),
+       },
+     ],
+     [style, detached, topInset, bottomInset]
 diff --git a/node_modules/@gorhom/bottom-sheet/src/components/bottomSheetModal/BottomSheetModal.tsx b/node_modules/@gorhom/bottom-sheet/src/components/bottomSheetModal/BottomSheetModal.tsx
 index 2954b3f..980a378 100644
 --- a/node_modules/@gorhom/bottom-sheet/src/components/bottomSheetModal/BottomSheetModal.tsx

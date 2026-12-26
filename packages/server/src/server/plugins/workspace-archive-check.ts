@@ -4,11 +4,12 @@ import type { WorkspaceArchiveWarning } from "@getpaseo/protocol/messages";
 import type { WorkspaceArchiveCheck } from "../workspace-archive/index.js";
 import type { PersistedWorkspaceRecord } from "../workspace-registry.js";
 import { describeHookWorkspace } from "./lifecycle/index.js";
+import type { DaemonCaller } from "../authorization/index.js";
 
 export interface PluginWorkspaceArchiveChecks {
   checkWorkspaceArchive(
     workspace: PluginHookWorkspace,
-    options: { signal: AbortSignal },
+    options: { signal: AbortSignal; caller?: DaemonCaller },
   ): Promise<WorkspaceArchiveWarning[]>;
 }
 
@@ -27,7 +28,10 @@ export function createPluginWorkspaceArchiveCheck(input: {
           if (!record) {
             return [];
           }
-          return input.plugins.checkWorkspaceArchive(describeHookWorkspace(record), { signal });
+          return input.plugins.checkWorkspaceArchive(describeHookWorkspace(record), {
+            signal,
+            caller: target.caller,
+          });
         }),
       );
       return results.flat();

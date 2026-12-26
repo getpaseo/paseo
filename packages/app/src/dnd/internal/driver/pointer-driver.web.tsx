@@ -1,0 +1,150 @@
+import {
+  createContext,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactElement,
+} from "react";
+import { View } from "react-native";
+import { suspendBrowserSurfacePointerEvents } from "@/desktop/browser/resident-webviews";
+import type { DragHandleProps } from "../../types";
+import {
+  createWebPointerController,
+  type PointerDriverHostProps,
+  type WebPointerController,
+  type WebPointerSample,
+} from "./controllers";
+
+const WebHandleContext = createContext<WebPointerController | null>(null);
+let iframeLocks = 0;
+let iframeStyle: HTMLStyleElement | null = null;
+
+function suspendWebSurfaces(): () => void {
+  const releaseBrowser = suspendBrowserSurfacePointerEvents();
+  if (typeof document !== "undefined" && ++iframeLocks === 1 && !iframeStyle) {
+    iframeStyle = document.createElement("style");
+    iframeStyle.textContent = "iframe { pointer-events: none !important; }";
+    document.head.appendChild(iframeStyle);
+  }
+  let done = false;
+  return () => {
+    if (done) return;
+    done = true;
+    releaseBrowser();
+    if (typeof document !== "undefined" && iframeLocks > 0 && --iframeLocks === 0) {
+      iframeStyle?.remove();
+      iframeStyle = null;
+    }
+  };
+}
+
+const toSample = (e: PointerEvent): WebPointerSample => ({
+  pointerId: e.pointerId,
+  pointerType: e.pointerType || "mouse",
+  button: e.button,
+  clientX: e.clientX,
+  clientY: e.clientY,
+});
+const isEl = (v: unknown): v is HTMLElement =>
+  typeof HTMLElement !== "undefined" && v instanceof HTMLElement;
+
+export function PointerDriverHost(props: PointerDriverHostProps): ReactElement {
+  const { source, style, testID, session, children } = props;
+  const ref = useRef<View>(null);
+  const detachRef = useRef<(() => void) | null>(null);
+  const [ctrl] = useState(() => {
+    const c = createWebPointerController(
+      session,
+      {
+        capturePointer: (pid) => {
+          const el = ref.current;
+          if (!isEl(el) || typeof el.setPointerCapture !== "function") return () => {};
+          try {
+            el.setPointerCapture(pid);
+          } catch (err) {
+            if (!(err instanceof DOMException)) throw err;
+            return () => {};
+          }
+          return () => void (el.hasPointerCapture?.(pid) && el.releasePointerCapture(pid));
+        },
+        suspendSurfaces: suspendWebSurfaces,
+        bindTracking: (tracking) => {
+          detachRef.current?.();
+          detachRef.current = null;
+          if (!tracking || typeof window === "undefined") return;
+          const el = ref.current;
+          const onCancel = (e: Event) =>
+            e instanceof PointerEvent && c.onPointerCancel(e.pointerId);
+          const pairs: Array<[EventTarget, string, EventListener]> = [
+            [
+              window,
+              "pointermove",
+              (e) => e instanceof PointerEvent && c.onPointerMove(toSample(e)),
+            ],
+            [window, "pointerup", (e) => e instanceof PointerEvent && c.onPointerUp(toSample(e))],
+            [window, "pointercancel", onCancel],
+            [
+              window,
+              "keydown",
+              (e) => e instanceof KeyboardEvent && c.onKeyDown(e.key) && e.preventDefault(),
+            ],
+            [window, "blur", c.onBlur],
+          ];
+          if (isEl(el)) pairs.push([el, "lostpointercapture", onCancel]);
+          for (const [t, k, fn] of pairs) t.addEventListener(k, fn);
+          detachRef.current = () => pairs.forEach(([t, k, fn]) => t.removeEventListener(k, fn));
+        },
+      },
+      source,
+    );
+    return c;
+  });
+
+  useLayoutEffect(() => ctrl.updateConfig(source), [ctrl, source]);
+  useEffect(() => {
+    const el = ref.current;
+    const onDown = (e: PointerEvent) => ctrl.onPointerDown(toSample(e), false);
+    if (isEl(el)) el.addEventListener("pointerdown", onDown);
+    return () => {
+      if (isEl(el)) el.removeEventListener("pointerdown", onDown);
+      ctrl.dispose();
+    };
+  }, [ctrl]);
+
+  return (
+    <WebHandleContext.Provider value={ctrl}>
+      <View ref={ref} collapsable={false} style={style} testID={testID}>
+        {children}
+      </View>
+    </WebHandleContext.Provider>
+  );
+}
+
+export function PointerDragHandle(props: DragHandleProps): ReactElement {
+  const ctrl = useContext(WebHandleContext);
+  const ref = useRef<View>(null);
+  useEffect(() => {
+    const el = ref.current;
+    if (!ctrl || !isEl(el)) return undefined;
+    const onDown = (e: PointerEvent) => (
+      e.stopPropagation(), ctrl.onPointerDown(toSample(e), true)
+    );
+    el.addEventListener("pointerdown", onDown);
+    return () => el.removeEventListener("pointerdown", onDown);
+  }, [ctrl]);
+  return (
+    <View
+      ref={ref}
+      accessible
+      accessibilityRole="button"
+      accessibilityLabel={props.accessibilityLabel}
+      collapsable={false}
+      style={props.style}
+      testID={props.testID}
+    >
+      {props.children}
+    </View>
+  );
+}

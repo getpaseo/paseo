@@ -1,5 +1,6 @@
 export {
   handleSyncRequest,
+  SyncRefusedError,
   type HandleSyncRequestOptions,
   type SyncBackend,
   type SyncLiveFrame,

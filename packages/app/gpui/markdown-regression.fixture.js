@@ -4,6 +4,21 @@ import { AppRegistry, Pressable, Text, TextInput, View } from "react-native";
 import { EnrichedMarkdownText } from "react-native-enriched-markdown";
 import { MAGENTA_RING_PNG_DATA_URI, RED_PNG_DATA_URI } from "./markdown-image-fixtures";
 
+const SELECTION_MARKDOWN = `## Selection heading
+
+Alpha paragraph with a few words in it.
+
+- Item one
+- Item two
+
+\`\`\`ts
+const answer = 42;
+\`\`\`
+
+| Name | Role |
+| --- | --- |
+| Ada | Maths |`;
+
 const BASE_MARKDOWN = `# Phase 1 Heading
 
 ## Subhead \`code\`
@@ -229,6 +244,7 @@ function MarkdownRegression() {
   const [taskEvent, setTaskEvent] = useState("none");
   const [codeEvent, setCodeEvent] = useState("none");
   const [layoutText, setLayoutText] = useState("{}");
+  const [selectionLink, setSelectionLink] = useState("none");
 
   const handleLinkPress = useCallback((event) => {
     setPressedLink(event?.url ?? "missing");
@@ -460,6 +476,32 @@ function MarkdownRegression() {
         </View>
       </View>
       <MarkdownImages />
+      <View style={{ width: 320, gap: 6, backgroundColor: "#ffffff" }}>
+        <EnrichedMarkdownText
+          testID="selection-md"
+          flavor="github"
+          markdown={SELECTION_MARKDOWN}
+          markdownStyle={MARKDOWN_STYLE}
+          allowTrailingMargin={false}
+        />
+        <EnrichedMarkdownText
+          testID="selection-link-md"
+          flavor="github"
+          markdown="[Selection link](https://example.com/selection)"
+          markdownStyle={MARKDOWN_STYLE}
+          onLinkPress={(event) => setSelectionLink(event?.url ?? "missing")}
+          selectionColor="#ff00ff"
+          allowTrailingMargin={false}
+          style={{ alignSelf: "flex-start" }}
+        />
+        <Text testID="selection-link-event" style={{ fontSize: 11 }}>
+          {selectionLink}
+        </Text>
+        <Text testID="selection-outside" style={{ fontSize: 13 }}>
+          Outside text
+        </Text>
+        <TextInput testID="selection-composer" style={{ fontSize: 13, borderWidth: 1 }} />
+      </View>
     </View>
   );
 }

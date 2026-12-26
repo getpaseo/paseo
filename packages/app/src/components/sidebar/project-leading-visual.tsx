@@ -1,9 +1,11 @@
+import { sidebarMetrics } from "@/components/sidebar/sidebar-metrics";
 import { ActivityIndicator, View, type ViewStyle } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { useTranslation } from "react-i18next";
 import CircleAlert from "lucide-react-native/icons/circle-alert";
 import { archivedMarkStyles, archivedRowRecedes } from "@/components/archived-mark";
 import { projectIconInitial, ProjectIconView } from "@/components/project-icon-view";
+
 import { getStatusBucketLabel } from "@/hooks/sidebar-status-view-model";
 import { densityIconBox, densityIconProps } from "@/styles/density";
 import type { Theme } from "@/styles/theme";
@@ -25,9 +27,6 @@ import type { SidebarSurfaceBackdrop } from "@/styles/surface-backdrop";
 
 // Every surfaced status shares one badge shell, so the badge never changes size or position
 // between states. Only the thing inside it changes.
-// Matches the workspace title's lineHeight (sidebar-workspace-row-content's
-// workspaceBranchText) so the icon centers on the title rather than floating above it.
-const LEADING_SLOT_HEIGHT = 20;
 const STATUS_BADGE_SIZE = 12;
 // How far the badge overhangs the icon's bottom-right corner. Well short of half the badge:
 // centered on the corner it reads as hanging off the icon rather than sitting on it, and the
@@ -137,7 +136,7 @@ export function ProjectStatusIndicator({
           : "project-icon-only")
       }
     >
-      <View style={styles.projectIconBox}>
+      <View style={styles.projectIconBox} testID="sidebar-project-icon-box">
         <View style={archived && archivedRowRecedes(backdrop) && archivedMarkStyles.receded}>
           <ProjectIcon
             iconDataUri={iconDataUri}
@@ -246,6 +245,7 @@ function getStatusDotColorStyle(bucket: ProjectStatusBadgeDotBucket): ViewStyle 
 }
 
 const styles = StyleSheet.create((theme) => {
+  const metrics = sidebarMetrics(theme.fontSize.base);
   // Dot statuses sit *inside* the shell rather than replacing it, so they carry the same ring
   // the alert does. The geometry is shared here and baked into each colored variant so the
   // style prop stays a single stable object; the colors come from the one bucket-to-color map
@@ -262,10 +262,10 @@ const styles = StyleSheet.create((theme) => {
     // The slot is as tall as the title's line box, not as tall as the icon, and centers the
     // icon inside it. Rows lay their leading visual out with alignItems:flex-start, so a slot
     // only as tall as the icon puts it above the title and the kebab — which is why the
-    // workspace status indicator is as tall as `LEADING_SLOT_HEIGHT`.
+    // workspace status indicator is as tall as the title line.
     projectLeadingVisualSlot: {
       width: densityIconBox("md"),
-      height: LEADING_SLOT_HEIGHT,
+      height: metrics.titleLine,
       flexShrink: 0,
       alignItems: "center",
       justifyContent: "center",

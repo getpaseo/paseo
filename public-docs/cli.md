@@ -67,7 +67,7 @@ Workspace-scoped commands such as `paseo script` and `paseo terminal` accept `--
 Identifier matching depends on the resource type:
 
 - **Agents**: match a full UUID, an unambiguous case-insensitive ID prefix, or an exact or partial agent title. Ambiguous prefixes or titles fail without making changes.
-- **Terminals**: match an exact terminal ID, an unambiguous case-insensitive ID prefix, or an exact or partial terminal name.
+- **Terminals**: match an exact terminal ID, an unambiguous case-insensitive ID prefix, or an exact or partial terminal name. For an ID that starts with `trm_`, the prefix may be left out.
 - **Connected hosts (`paseo host`)**: require the exact `registrationId` (such as `hst_...`), never the host label.
 - **Workspaces, projects, schedules, and usage reports**: require the exact ID returned by their `ls` or `create` commands.
 
@@ -180,6 +180,6 @@ Use [`paseo schedule`](/docs/reference/cli#paseo-schedule) to launch a fresh age
 
 ```bash
 paseo schedule create --every 30m --provider codex --cwd ~/dev/my-app "Check CI status and summarize failures"
-paseo access protect
+paseo access enable
 paseo access invite --account Alex --role collaborator --expires 2h
 ```

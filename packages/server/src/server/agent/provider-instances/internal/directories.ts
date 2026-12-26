@@ -1,4 +1,4 @@
-import { rm } from "node:fs/promises";
+import { rm, mkdir, lstat, rmdir } from "node:fs/promises";
 import path from "node:path";
 import { PROVIDER_ID_PATTERN } from "@getpaseo/protocol/provider-config";
 import { ensurePrivateDirectoryAsync } from "../../../private-files.js";
@@ -11,7 +11,7 @@ export interface InstanceDirectories {
    */
   pathFor(id: string): string;
   /** Create the directory (mode 0700) if needed and return its path. */
-  ensure(id: string): Promise<string>;
+  ensure(id: string, options: { recordOwnership?: () => Promise<void> }): Promise<string>;
   /** Delete the directory and everything in it. Succeeds when it is already gone. */
   remove(id: string): Promise<void>;
 }
@@ -29,10 +29,27 @@ export function createInstanceDirectories(paseoHome: string): InstanceDirectorie
 
   return {
     pathFor,
-    async ensure(id) {
+    async ensure(id, { recordOwnership }) {
       const directory = pathFor(id);
       await ensurePrivateDirectoryAsync(path.dirname(directory));
-      await ensurePrivateDirectoryAsync(directory);
+      if (recordOwnership) {
+        await mkdir(directory, { mode: 0o700 });
+        try {
+          await recordOwnership();
+        } catch (error) {
+          // Only undo our exclusive creation, and only while the directory is empty.
+          await rmdir(directory);
+          throw error;
+        }
+      } else {
+        const existing = await lstat(directory).catch((error: NodeJS.ErrnoException) => {
+          if (error.code !== "ENOENT") throw error;
+        });
+        if (existing?.isSymbolicLink()) {
+          throw new Error("Cannot manage a symlinked provider directory.");
+        }
+        await ensurePrivateDirectoryAsync(directory);
+      }
       return directory;
     },
     async remove(id) {

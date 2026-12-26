@@ -24,8 +24,8 @@ import type {
 } from "./types";
 import { useKeyPress, useResetKey } from "./plain-input";
 
-// Plain implementation: the platform text input. It ignores `tokenize` and `renderToken` and
-// cannot measure character offsets. Caret and selection keep the platform's colors.
+// Plain implementation: the platform text input. It ignores `prompt` and cannot measure
+// character offsets. Caret and selection keep the platform's colors.
 
 const LINE_MEASUREMENT_STYLE: TextStyle = {
   position: "absolute",
@@ -42,7 +42,13 @@ function endOf(text: string): PromptSelection {
   return { start: text.length, end: text.length };
 }
 
+// A native input refuses new text while the user is typing into it, and keeps the height of the
+// text it had. Another document therefore gets another input.
 export function PromptEditor(props: PromptEditorProps): ReactElement {
+  return <DocumentEditor key={props.documentKey} {...props} />;
+}
+
+function DocumentEditor(props: PromptEditorProps): ReactElement {
   const {
     ref,
     initialText,
@@ -178,6 +184,8 @@ export function PromptEditor(props: PromptEditorProps): ReactElement {
     <>
       {fullscreen || !onRenderedLinesChange ? null : (
         <Text
+          // A retained node with the same layout emits no new event for the next draft.
+          key={resetKey}
           accessible={false}
           pointerEvents="none"
           style={[textStyle, LINE_MEASUREMENT_STYLE]}

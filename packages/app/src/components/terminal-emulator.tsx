@@ -1,10 +1,3 @@
-"use dom";
-
-import type {
-  TerminalFindHandle,
-  TerminalFindResult,
-} from "../terminal/runtime/terminal-emulator-runtime";
-
 import {
   useCallback,
   useEffect,
@@ -14,41 +7,14 @@ import {
   type CSSProperties,
   type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
-  type Ref,
 } from "react";
-import type { DOMProps } from "expo/dom";
-import { useDOMImperativeHandle, type DOMImperativeFactory } from "expo/dom";
 import "@xterm/xterm/css/xterm.css";
 import type { ITheme } from "@xterm/xterm";
-import type { TerminalInputModeState } from "@getpaseo/protocol/terminal-input-mode";
-import type { PendingTerminalModifiers, TerminalDataInput } from "../utils/terminal-keys";
-import {
-  TerminalEmulatorRuntime,
-  type TerminalOutputData,
-} from "../terminal/runtime/terminal-emulator-runtime";
+import type { TerminalEmulatorHandle, TerminalEmulatorProps } from "./terminal-emulator-contract";
+import { TerminalEmulatorRuntime } from "../terminal/runtime/terminal-emulator-runtime";
 import { encodeTerminalPaste } from "../terminal/runtime/terminal-paste";
-import type { TerminalFile } from "../terminal/file-paste";
-import type { TerminalCharacterWidths } from "../terminal/character-widths";
-import type {
-  TerminalLocalFileLinkSource,
-  TerminalLocalFileLinkTarget,
-} from "../terminal/local-links/terminal-local-link-provider";
-import type { TerminalClipboardWriter } from "../terminal/native-renderer/terminal-selection";
-import type { TerminalRendererReadyChange } from "../utils/terminal-renderer-readiness";
 import { openExternalUrl } from "../utils/open-external-url";
 import { focusWithRetries } from "../utils/web-focus";
-
-export interface TerminalEmulatorHandle {
-  find?: TerminalFindHandle;
-  writeOutput: (data: TerminalOutputData) => void;
-  replay: (event: import("@getpaseo/client").TerminalReplayEvent) => void;
-  paste: (text: string) => void;
-  copySelection: (clipboard: TerminalClipboardWriter) => Promise<string>;
-  clear: () => void;
-  claimSize: () => void;
-  showKeyboard: () => void;
-  blur: () => void;
-}
 
 const HOST_DIV_STYLE: CSSProperties = {
   flex: 1,
@@ -70,86 +36,6 @@ interface TerminalTouchFocus {
   y: number;
 }
 
-function buildXtermThemeKey(theme: ITheme): string {
-  const values: Array<string> = [
-    theme.background,
-    theme.foreground,
-    theme.cursor,
-    theme.cursorAccent,
-    theme.selectionBackground,
-    theme.selectionForeground,
-    theme.black,
-    theme.red,
-    theme.green,
-    theme.yellow,
-    theme.blue,
-    theme.magenta,
-    theme.cyan,
-    theme.white,
-    theme.brightBlack,
-    theme.brightRed,
-    theme.brightGreen,
-    theme.brightYellow,
-    theme.brightBlue,
-    theme.brightMagenta,
-    theme.brightCyan,
-    theme.brightWhite,
-  ].map((value) => (typeof value === "string" ? value : ""));
-
-  return values.join("|");
-}
-
-interface TerminalEmulatorProps {
-  dom?: DOMProps;
-  ref: Ref<TerminalEmulatorHandle>;
-  streamKey: string;
-  supportsTerminalInputModeReplay: boolean;
-  characterWidths: TerminalCharacterWidths;
-  testId?: string;
-  xtermTheme?: ITheme;
-  scrollbackLines: number;
-  fontFamily?: string;
-  fontSize?: number;
-  keyboardInset?: number;
-  isKeyboardVisible?: boolean;
-  swipeGesturesEnabled?: boolean;
-  onSwipeLeft?: () => void;
-  onSwipeRight?: () => void;
-  onFindRequest?: () => void;
-  onFindResult?: (result: TerminalFindResult) => void;
-  onInput?: (input: TerminalDataInput) => Promise<void> | void;
-  onFocus?: () => Promise<void> | void;
-  onResize?: (input: {
-    rows: number;
-    cols: number;
-    shouldClaim: boolean;
-    forceClaim?: boolean;
-  }) => Promise<void> | void;
-  onTerminalKey?: (input: {
-    key: string;
-    ctrl: boolean;
-    shift: boolean;
-    alt: boolean;
-    meta: boolean;
-  }) => Promise<void> | void;
-  onPendingModifiersConsumed?: () => Promise<void> | void;
-  onInputModeChange?: (state: TerminalInputModeState) => Promise<void> | void;
-  onSelectionChange?: (hasSelection: boolean) => void;
-  onResolveLocalFileLink?: (
-    source: TerminalLocalFileLinkSource,
-  ) => Promise<TerminalLocalFileLinkTarget | null> | TerminalLocalFileLinkTarget | null;
-  onOpenLocalFileLink?: (
-    target: TerminalLocalFileLinkTarget,
-    disposition: "main" | "side",
-  ) => Promise<void> | void;
-  onOpenExternalUrl?: (url: string) => Promise<void> | void;
-  onRendererReadyChange?: (change: TerminalRendererReadyChange) => void;
-  onFilePaste?: (file: Promise<TerminalFile | null>) => void;
-  pendingModifiers?: PendingTerminalModifiers;
-  focusRequestToken?: number;
-  resizeRequestToken?: number;
-}
-
 declare global {
   interface Window {}
 }
@@ -158,11 +44,7 @@ export default function TerminalEmulator({
   ref,
   streamKey,
   testId = "terminal-surface",
-  xtermTheme = {
-    background: "#0b0b0b",
-    foreground: "#e6e6e6",
-    cursor: "#e6e6e6",
-  },
+  terminalTheme,
   scrollbackLines,
   characterWidths,
   fontFamily,
@@ -194,7 +76,7 @@ export default function TerminalEmulator({
   const rootRef = useRef<HTMLDivElement | null>(null);
   const hostRef = useRef<HTMLDivElement | null>(null);
   const runtimeRef = useRef<TerminalEmulatorRuntime | null>(null);
-  const mountedThemeRef = useRef<ITheme>(xtermTheme);
+  const mountedThemeRef = useRef<ITheme>(terminalTheme);
   const fontFamilyRef = useRef(fontFamily);
   const fontSizeRef = useRef(fontSize);
   const scrollbackLinesRef = useRef(scrollbackLines);
@@ -203,9 +85,9 @@ export default function TerminalEmulator({
   characterWidthsRef.current = characterWidths;
   fontFamilyRef.current = fontFamily;
   fontSizeRef.current = fontSize;
-  const themeKey = useMemo(() => buildXtermThemeKey(xtermTheme), [xtermTheme]);
-  const xtermThemeRef = useRef(xtermTheme);
-  xtermThemeRef.current = xtermTheme;
+  const themeKey = useMemo(() => Object.values(terminalTheme).join("|"), [terminalTheme]);
+  const terminalThemeRef = useRef(terminalTheme);
+  terminalThemeRef.current = terminalTheme;
   const onRendererReadyChangeRef = useRef(onRendererReadyChange);
   onRendererReadyChangeRef.current = onRendererReadyChange;
   const mountCallbacksRef = useRef({
@@ -237,7 +119,6 @@ export default function TerminalEmulator({
   const pendingModifiersRef = useRef(pendingModifiers);
   pendingModifiersRef.current = pendingModifiers;
 
-  const domBridgeRef = useRef<DOMImperativeFactory | null>(null);
   const pasteText = useCallback((text: string) => {
     if (text.length === 0) {
       return;
@@ -250,48 +131,6 @@ export default function TerminalEmulator({
     );
   }, []);
 
-  useDOMImperativeHandle(
-    domBridgeRef,
-    (): DOMImperativeFactory => ({
-      writeOutput: (...args) => {
-        const data = args[0];
-        if (data instanceof Uint8Array) runtimeRef.current?.write({ data });
-      },
-      replay: (event) => {
-        if (!event || typeof event !== "object" || Array.isArray(event)) return;
-        if (event.type === "end") runtimeRef.current?.replay({ type: "end" });
-        if (event.type === "data" && event.data instanceof Uint8Array)
-          runtimeRef.current?.replay({ type: "data", data: event.data });
-        if (event.type === "begin")
-          runtimeRef.current?.replay({
-            type: "begin",
-            rows: typeof event.rows === "number" ? event.rows : undefined,
-            cols: typeof event.cols === "number" ? event.cols : undefined,
-          });
-      },
-      paste: (...args) => {
-        const text = args[0];
-        if (typeof text === "string" && text.length > 0) {
-          pasteText(text);
-        }
-      },
-      copySelection: async () => "",
-      clear: () => {
-        runtimeRef.current?.clear();
-      },
-      claimSize: () => {
-        runtimeRef.current?.resize({ forceClaim: true, shouldClaim: true });
-      },
-      showKeyboard: () => {
-        runtimeRef.current?.resize({ forceClaim: true, shouldClaim: true });
-        runtimeRef.current?.focus();
-      },
-      blur: () => {
-        runtimeRef.current?.blur();
-      },
-    }),
-    [pasteText],
-  );
   useImperativeHandle(
     ref,
     (): TerminalEmulatorHandle => ({
@@ -300,11 +139,11 @@ export default function TerminalEmulator({
         search: (query, direction) => runtimeRef.current?.find.search(query, direction),
         clear: () => runtimeRef.current?.find.clear(),
       },
-      writeOutput: (data: TerminalOutputData) => {
+      writeOutput: (data) => {
         runtimeRef.current?.write({ data });
       },
       replay: (event) => runtimeRef.current?.replay(event),
-      paste: (text: string) => {
+      paste: (text) => {
         pasteText(text);
       },
       copySelection: async () => "",
@@ -326,7 +165,7 @@ export default function TerminalEmulator({
   );
 
   useEffect(() => {
-    const nextTheme = xtermThemeRef.current;
+    const nextTheme = terminalThemeRef.current;
     mountedThemeRef.current = nextTheme;
     runtimeRef.current?.setTheme({ theme: nextTheme });
   }, [themeKey]);
@@ -625,12 +464,12 @@ export default function TerminalEmulator({
       height: "100%",
       minHeight: 0,
       minWidth: 0,
-      backgroundColor: xtermTheme.background ?? "#0b0b0b",
+      backgroundColor: terminalTheme.background,
       overflow: "hidden",
       overscrollBehavior: "none",
       touchAction: "pan-y",
     }),
-    [xtermTheme.background],
+    [terminalTheme.background],
   );
   return (
     <div

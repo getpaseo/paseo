@@ -630,10 +630,6 @@
               "order": {
                 "type": "number"
               },
-              "instanceDir": {
-                "type": "boolean",
-                "const": true
-              },
               "instanceSettings": {
                 "type": "object",
                 "propertyNames": {

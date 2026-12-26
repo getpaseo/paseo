@@ -140,6 +140,8 @@ if (highlightResolverErr.trim()) {
   logger.warn(highlightResolverErr.trim())
 }
 def codeHighlightActive = new groovy.json.JsonSlurper().parseText(highlightResolverOut).enabled
+// The roles the highlighter returns indices into, for the styles that color them.
+def codeHighlightRoles = new groovy.json.JsonSlurper().parse(new File(projectDir, "../src/codeHighlightRoles.json"))
 
 android {
   namespace "com.swmansion.enriched.markdown"
@@ -153,6 +155,7 @@ android {
     buildConfigField "boolean", "ENABLE_MATH", "${enableMath}"
     buildConfigField "boolean", "ENABLE_VIDEO", "${enableVideo}"
     buildConfigField "boolean", "ENABLE_CODE_HIGHLIGHT", "${codeHighlightActive}"
+    buildConfigField "String[]", "CODE_HIGHLIGHT_ROLES", "{${codeHighlightRoles.collect { '"' + it + '"' }.join(', ')}}"
   }
 
   buildFeatures {

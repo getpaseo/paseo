@@ -43,13 +43,10 @@ describe("timeline sync planning", () => {
     });
   });
 
-  test("an unloaded prompt jump merges a window with half a page newer than the target", () => {
+  test("an unloaded prompt jump merges a window that ends at the target", () => {
     expect(planTimelinePromptJump({ epoch: "epoch-1", seq: 42 })).toEqual({
       direction: "before",
-      cursor: {
-        epoch: "epoch-1",
-        seq: 42 + Math.floor(TIMELINE_FETCH_PAGE_SIZE / 2) + 1,
-      },
+      cursor: { epoch: "epoch-1", seq: 43 },
       limit: TIMELINE_FETCH_PAGE_SIZE,
       projection: "projected",
       wholeTurns: true,

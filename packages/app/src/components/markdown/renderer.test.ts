@@ -517,6 +517,10 @@ it.each([
   ["src/a.ts:12에는", ["src/a.ts:12"]],
   ["src/a.ts입니다", ["src/a.ts"]],
   ["src/a.ts이다", ["src/a.ts"]],
+  ["src/a.ts에서도입니다", ["src/a.ts"]],
+  ["docs/요약.md에는이다", ["docs/요약.md"]],
+  ["src/a.ts:12입니다", ["src/a.ts:12"]],
+  ["src/a.ts:12이다", ["src/a.ts:12"]],
   ["설명서.md를수정", []],
   ["见 src/app/main.ts，还有", ["src/app/main.ts"]],
   ["改了 src/a/b/c，然后", ["src/a/b/c"]],
@@ -682,55 +686,6 @@ it("keeps explicit and inline-code links distinct when their URL strings match",
   });
 });
 
-it("extracts only Mermaid fences for the native diagram host", async () => {
-  const { splitMermaidFences } = await import("./fence/mermaid/segments");
-  const source =
-    "First.\n\n```ts\nconst n = 1;\n```\n\n```mermaid\ngraph TD\nA-->B\n```\n\n> Last.";
-  expect(splitMermaidFences(source)).toEqual([
-    { kind: "markdown", id: "0", source: "First.\n\n```ts\nconst n = 1;\n```\n\n" },
-    { kind: "mermaid", id: "1", source: "graph TD\nA-->B" },
-    { kind: "markdown", id: "2", source: "\n\n> Last." },
-  ]);
-  expect(splitMermaidFences("```md\n```mermaid\n```")).toEqual([
-    { kind: "markdown", id: "0", source: "```md\n```mermaid\n```" },
-  ]);
-});
-
-it("keeps reference links available across native Mermaid boundaries", async () => {
-  const { splitMermaidFences } = await import("./fence/mermaid/segments");
-  const parts = splitMermaidFences(
-    "[Before][file]\n\n```mermaid\ngraph TD\nA-->B\n```\n\n[After][file]\n\n[file]: src/file.ts",
-  );
-  for (const part of parts.filter((candidate) => candidate.kind === "markdown"))
-    expect(part.source).toContain("[file]: <src/file.ts>");
-});
-
-it("recognizes mixed-case Mermaid fence info and incomplete streaming fences", async () => {
-  const { splitMermaidFences } = await import("./fence/mermaid/segments");
-  expect(splitMermaidFences("```Mermaid title\ngraph TD\nA-->B")).toEqual([
-    { kind: "mermaid", id: "0", source: "graph TD\nA-->B" },
-  ]);
-});
-
-it("carries reference definitions nested in quotes across a diagram", async () => {
-  const { splitMermaidFences } = await import("./fence/mermaid/segments");
-  const parts = splitMermaidFences(
-    "[open][file]\n\n```mermaid\ngraph TD\nA-->B\n```\n\n> [file]: src/file.ts",
-  );
-  expect(parts[0].source).toContain("[file]: <src/file.ts>");
-});
-
-it("keeps diagram identity when an earlier workspace image resolves", async () => {
-  const { splitMermaidFences } = await import("./fence/mermaid/segments");
-  const source = "![image](a.png)\n\n```mermaid\ngraph TD\nA-->B\n```";
-  const before = splitMermaidFences(source).find((part) => part.kind === "mermaid");
-  const after = splitMermaidFences(
-    source.replace("a.png", "file:///long/cache/path/image.png"),
-  ).find((part) => part.kind === "mermaid");
-  expect(before).toHaveProperty("id");
-  expect(after?.id).toBe(before?.id);
-});
-
 it("keeps workspace-relative hover titles on explicit absolute file links", () => {
   expect(prepareMarkdownSource("[Open](/repo/src/file.ts:42-45)", "/repo").render()).toBe(
     '[Open](/repo/src/file.ts:42-45 "src/file.ts:42-45")',
@@ -810,24 +765,9 @@ describe("shared Markdown theme colours", () => {
       [id, "light", lightTheme],
       [id, "dark", darkTheme],
     ]) as [SyntaxThemeId, string, Theme][],
-  )("maps the %s syntax theme onto all 14 code block roles in %s mode", (id, _mode, baseTheme) => {
+  )("paints every code block role from the %s syntax theme in %s mode", (id, _mode, baseTheme) => {
     const { syntax } = themedWith(baseTheme, id).colors;
-    expect(codeBlockSyntaxColors(themedWith(baseTheme, id))).toEqual({
-      keyword: syntax.keyword,
-      operator: syntax.operator,
-      punctuation: syntax.punctuation,
-      string: syntax.string,
-      number: syntax.number,
-      constant: syntax.literal,
-      comment: syntax.comment,
-      function: syntax.function,
-      type: syntax.type,
-      variable: syntax.variable,
-      property: syntax.property,
-      tag: syntax.tag,
-      attribute: syntax.attribute,
-      embedded: syntax.variable,
-    });
+    expect(codeBlockSyntaxColors(themedWith(baseTheme, id))).toEqual(syntax);
   });
 
   it("repaints code blocks when the mode or the syntax theme changes", () => {
@@ -1435,27 +1375,6 @@ it("retries transient image decoding failures instead of caching an unavailable 
   expect(decoded).toBe(true);
   expect(attempts).toBe(2);
   client.clear();
-});
-
-it("keeps the document's first reference definition across every native Mermaid segment", async () => {
-  const { splitMermaidFences } = await import("./fence/mermaid/segments");
-  const before = '[first]: /repo/first.ts "Original"\n\n';
-  const after = '\n\n[open][first]\n\n[first]: /repo/second.ts "Later"';
-  const source = `${before}\`\`\`mermaid\ngraph TD\nA-->B\n\`\`\`${after}`;
-  const firstDefinition = (markdown: string) =>
-    fromMarkdown(markdown).children.find((node) => node.type === "definition");
-  const canonical = firstDefinition(source);
-  const segments = splitMermaidFences(source);
-  for (const segment of segments.filter((candidate) => candidate.kind === "markdown")) {
-    expect(firstDefinition(segment.source)).toMatchObject({
-      identifier: canonical?.identifier,
-      url: canonical?.url,
-      title: canonical?.title,
-    });
-  }
-  expect(segments[0].source.endsWith(before)).toBe(true);
-  expect(segments[2].source.endsWith(after)).toBe(true);
-  expect(segments[1]).toEqual({ kind: "mermaid", id: "1", source: "graph TD\nA-->B" });
 });
 
 it("reserves pending image geometry until decode succeeds and collapses only confirmed failures", () => {

@@ -45,7 +45,7 @@ export function parsePluginScreenParams(value: unknown): PluginScreenParams {
 
 /** The screen params in a plugin screen route's search params (`useLocalSearchParams`). */
 export function pluginScreenParamsFromRoute(
-  routeParams: Readonly<Record<string, string | string[] | undefined>>,
+  routeParams: Readonly<Record<string, unknown>>,
 ): PluginScreenParams {
   const params: PluginScreenParams = {};
   for (const [key, value] of Object.entries(routeParams)) {

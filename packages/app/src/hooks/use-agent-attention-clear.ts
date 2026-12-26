@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useState } from "react";
 import { AppState } from "react-native";
-import { DaemonConnectionError, type DaemonClient } from "@getpaseo/client/internal/daemon-client";
+import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { createAgentAttentionController } from "@/utils/agent-attention";
 import { getIsAppActivelyVisible } from "@/utils/app-visibility";
+import { isDaemonConnectionLostError } from "@/utils/daemon-connection-error";
 import { isWeb } from "@/constants/platform";
 import { useStableEvent } from "@/hooks/use-stable-event";
 
@@ -42,7 +43,7 @@ export function useAgentAttentionClear({
   });
   const reportError = useStableEvent((error: unknown) => {
     // The timeline's reconnect status already explains a lost connection.
-    if (error instanceof DaemonConnectionError && error.code === "DAEMON_CONNECTION_LOST") return;
+    if (isDaemonConnectionLostError(error)) return;
     onError(error);
   });
   const controller = useMemo(

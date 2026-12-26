@@ -4,9 +4,14 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, test } from "vitest";
+import { createGitFixture } from "../../test-utils/git-fixture.js";
 import { DaemonClient } from "../test-utils/daemon-client.js";
 import { createTestPaseoDaemon } from "../test-utils/paseo-daemon.js";
 import { readPaseoWorktreeMetadata } from "../../utils/worktree-metadata.js";
+import {
+  createTestWorkspaceRegistry,
+  openTestWorkspaceDatabase,
+} from "../test-utils/workspace-registry.js";
 
 const REPO_ROOT = path.resolve(fileURLToPath(new URL("../../../../..", import.meta.url)));
 const WORKTRUNK_EXAMPLE = path.join(REPO_ROOT, "plugin-examples", "worktrunk");
@@ -28,11 +33,7 @@ function git(cwd: string, args: string[]): string {
 }
 
 async function createRepo(dir: string): Promise<string> {
-  await mkdir(dir, { recursive: true });
-  git(dir, ["init", "-b", "main"]);
-  await writeFile(path.join(dir, "README.md"), "hello\n");
-  git(dir, ["add", "README.md"]);
-  git(dir, ["commit", "-m", "initial"]);
+  await createGitFixture({ dir });
   return realpath(dir);
 }
 
@@ -785,21 +786,23 @@ test("untrusted workspaces pass untrusted=true to worktree manager remove and re
     // Mark the persisted workspace record as originating from an untrusted fork PR and reload daemon.
     await client.close();
     await daemon.close();
-    const workspacesPath = path.join(daemon.paseoHome, "projects", "workspaces.v2.json");
-    const records = JSON.parse(await readFile(workspacesPath, "utf8")) as Array<
-      Record<string, unknown>
-    >;
-    for (const record of records) {
-      if (record.workspaceId === workspaceId) {
-        record.untrustedSource = {
+    const database = openTestWorkspaceDatabase(path.join(daemon.paseoHome, "paseo.db"));
+    try {
+      const workspaces = createTestWorkspaceRegistry({ paseoHome: daemon.paseoHome, database });
+      await workspaces.initialize();
+      const record = await workspaces.get(workspaceId);
+      await workspaces.upsert({
+        ...record!,
+        untrustedSource: {
           kind: "change_request",
           forge: "github",
           number: 42,
           headRepository: "fork-owner/repo",
-        };
-      }
+        },
+      });
+    } finally {
+      database.close();
     }
-    await writeFile(workspacesPath, JSON.stringify(records, null, 2));
 
     daemon = await createTestPaseoDaemon({
       paseoHomeRoot: stateDir,

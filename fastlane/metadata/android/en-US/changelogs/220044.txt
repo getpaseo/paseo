@@ -1,0 +1,4 @@
+Added
+- Added an opt-in Hide notification previews toggle under Settings → Notifications on push-capable iOS and non-F-Droid Android builds so notification payloads sent through Expo, APNs, and FCM omit message text, commands, paths, and plugin details
+
+Full notes: https://paseo.sh/changelog

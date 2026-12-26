@@ -6,9 +6,6 @@ import { useForgeShorthandBridge } from "@/git/forge-shorthand";
 import { useComposerEditingEnvironmentBridge } from "@/composer/editing-session";
 import { RetainedPanelActivity, useRetainedPanelActive } from "@/components/retained-panel";
 import type { ContextBridge } from "@/components/ui/isolated-bottom-sheet-modal";
-import { useDiffDocumentWorkspaceCacheBridge } from "@/git/diff-document/workspace-cache";
-import type { WorkspacePaneContentModel } from "@/screens/workspace/workspace-pane-content";
-import type { WorkspaceTabDescriptor } from "@/screens/workspace/workspace-tabs-types";
 import {
   useWorkspaceRef,
   useWorkspaceScreenModel,
@@ -19,11 +16,6 @@ import {
 /** What a sheet pane needs from the workspace it shows a tab of. */
 export interface SheetPaneHost {
   isWorkspaceFocused: boolean;
-  /** The pane content for a sheet's tab. Closing the tab from inside it runs `closeCurrentTab`. */
-  buildContent: (
-    tab: WorkspaceTabDescriptor,
-    closeCurrentTab: () => void,
-  ) => WorkspacePaneContentModel;
 }
 
 const SheetPaneHostContext = createContext<SheetPaneHost | null>(null);
@@ -59,7 +51,6 @@ export function useSheetPaneBridge(): ContextBridge {
   const model = useWorkspaceScreenModel();
   const host = useSheetPaneHost();
   const editing = useComposerEditingEnvironmentBridge();
-  const cache = useDiffDocumentWorkspaceCacheBridge();
   const files = useAssistantFileLinkEnvironmentBridge();
   const forgeShorthand = useForgeShorthandBridge();
   const active = useRetainedPanelActive();
@@ -67,7 +58,7 @@ export function useSheetPaneBridge(): ContextBridge {
   const route = useContext(NavigationRouteContext);
   return useCallback(
     (children) => {
-      const content = editing(cache(files(forgeShorthand(children))));
+      const content = editing(files(forgeShorthand(children)));
       return (
         <WorkspaceProvider workspace={workspace}>
           <WorkspaceScreenModelProvider model={model}>
@@ -82,6 +73,6 @@ export function useSheetPaneBridge(): ContextBridge {
         </WorkspaceProvider>
       );
     },
-    [workspace, model, host, editing, cache, files, forgeShorthand, active, navigation, route],
+    [workspace, model, host, editing, files, forgeShorthand, active, navigation, route],
   );
 }

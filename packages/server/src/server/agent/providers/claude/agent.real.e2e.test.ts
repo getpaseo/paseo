@@ -247,7 +247,11 @@ describe("ClaudeAgentSession integration", () => {
           pathToClaudeCodeExecutable: claudeBinary,
         },
       },
-      { runtimeSettings: getRealProviderRuntimeSettings("claude") },
+      {
+        runtimeSettings: getRealProviderRuntimeSettings("claude"),
+        launchEnv: undefined,
+        wrap: undefined,
+      },
     );
 
     try {

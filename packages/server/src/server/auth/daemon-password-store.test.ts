@@ -20,11 +20,7 @@ describe("DaemonPasswordStore", () => {
       password: "first-password",
       isLocalCredential: false,
     });
-    expect(setRes).toEqual({
-      passwordConfigured: true,
-      previousConfigured: false,
-      changed: true,
-    });
+    expect(setRes).toEqual({ changed: true, passwordConfigured: true, action: "set" });
     expect(store.getPasswordHash()).toBeTruthy();
     expect(persisted).toHaveLength(1);
     expect(await store.verify("first-password")).toEqual({ ok: true, throttled: false });
@@ -35,11 +31,7 @@ describe("DaemonPasswordStore", () => {
       currentPassword: "first-password",
       isLocalCredential: false,
     });
-    expect(changeRes).toEqual({
-      passwordConfigured: true,
-      previousConfigured: true,
-      changed: true,
-    });
+    expect(changeRes).toEqual({ changed: true, passwordConfigured: true, action: "changed" });
     expect(await store.verify("second-password")).toEqual({ ok: true, throttled: false });
     expect(await store.verify("first-password")).toEqual({ ok: false, throttled: false });
 
@@ -47,14 +39,38 @@ describe("DaemonPasswordStore", () => {
       password: null,
       currentPassword: "second-password",
       isLocalCredential: false,
+      ensureSignInWithoutPassword: () => true,
     });
-    expect(removeRes).toEqual({
-      passwordConfigured: false,
-      previousConfigured: true,
-      changed: true,
-    });
+    expect(removeRes).toEqual({ changed: true, passwordConfigured: false, action: "removed" });
     expect(store.getPasswordHash()).toBeUndefined();
     expect(persisted.at(-1)).toBeNull();
+  });
+
+  test("signs nobody in when the password changes while a removal is waiting", async () => {
+    // A config reload takes no turn, so it can land right after the current password is checked.
+    class ReloadedAfterCheck extends DaemonPasswordStore {
+      override async verify(candidate: string) {
+        const result = await super.verify(candidate);
+        this.reloadFromPersisted(hashDaemonPassword("next-password"));
+        return result;
+      }
+    }
+    const store = new ReloadedAfterCheck({ initialHash: hashDaemonPassword("first-password") });
+    let askedToSignIn = false;
+
+    const removal = store.setPassword({
+      password: null,
+      currentPassword: "first-password",
+      isLocalCredential: false,
+      ensureSignInWithoutPassword: () => {
+        askedToSignIn = true;
+        return true;
+      },
+    });
+
+    await expect(removal).rejects.toMatchObject({ code: "incorrect_password" });
+    expect(askedToSignIn).toBe(false);
+    expect(store.getStatus().configured).toBe(true);
   });
 
   test("validates empty and >72 UTF-8 byte passwords", async () => {
@@ -119,18 +135,18 @@ describe("DaemonPasswordStore", () => {
     // Local credential can recover without knowing current password.
     await expect(
       store.setPassword({ password: "recovered-secret", isLocalCredential: true }),
-    ).resolves.toMatchObject({ passwordConfigured: true, previousConfigured: true, changed: true });
+    ).resolves.toEqual({ changed: true, passwordConfigured: true, action: "changed" });
 
     expect(await store.verify("recovered-secret")).toEqual({ ok: true, throttled: false });
 
     // Local credential can also remove without knowing current password.
     await expect(
-      store.setPassword({ password: null, isLocalCredential: true }),
-    ).resolves.toMatchObject({
-      passwordConfigured: false,
-      previousConfigured: true,
-      changed: true,
-    });
+      store.setPassword({
+        password: null,
+        isLocalCredential: true,
+        ensureSignInWithoutPassword: () => true,
+      }),
+    ).resolves.toEqual({ changed: true, passwordConfigured: false, action: "removed" });
   });
 
   test("applies persisted hash changes live on reloadFromPersisted unless managedByEnv", async () => {

@@ -1,6 +1,7 @@
 import { forwardRef, type ReactNode } from "react";
 import {
   Animated,
+  Platform,
   type ScrollView,
   type ScrollViewProps,
   View,
@@ -21,7 +22,12 @@ import {
 // round trip later. The scroll view subclasses in `modules/paseo-scroll` recognise the pin by its
 // native ID and skip its correction while the user drags, so a line mounting in those frames grows
 // below the rows under the finger.
+// While the stream places its initial rows at the end, the scroll view subclasses in
+// `modules/paseo-scroll` recognise `paseo-initial-end-pin` and pin `scrollY` to `maxScrollY` in the
+// same layout pass where content height updates, skipping the JS `scrollTo` round-trip before
+// reveal. Once `onReady` fires, the anchor swaps its native ID in place to `paseo-end-pin`.
 const END_PIN_NATIVE_ID = "paseo-end-pin";
+const INITIAL_END_PIN_NATIVE_ID = "paseo-initial-end-pin";
 const END_ANCHOR_STYLE: ViewStyle = {
   position: "absolute",
   bottom: 0,
@@ -31,25 +37,58 @@ const END_ANCHOR_STYLE: ViewStyle = {
 };
 const END_ANCHOR_POSITION = { minIndexForVisible: 0 };
 
-interface EndPinnedScrollViewProps extends ScrollViewProps {
-  pinEnd: boolean;
+export type EndPinMode = "off" | "initial" | "following";
+
+/**
+ * How the native scroll view places the initial end-anchored frame:
+ * - `"none"`: JS scrolls to the end after layout (iOS, web).
+ * - `"native"`: the scroll view pins to the end on layout, before LegendList settles (Android).
+ * - `"synchronous"`: the scroll view pins to the end synchronously before Frame 1 paints, so
+ *   cached history can render visible on Commit 1 (GPUI).
+ */
+export type InitialEndPinMode = "none" | "native" | "synchronous";
+
+export interface EndPinnedScrollViewProps extends ScrollViewProps {
+  endPinMode: EndPinMode;
   children?: ReactNode;
 }
 
+export function resolveInitialEndPinMode(os: string): InitialEndPinMode {
+  // On iOS, EnrichedMarkdown triggers an async post-mount height update (`requestHeightUpdate` on
+  // `oldState == nullptr`), so settling on the first `onContentSizeChange` reveals before the
+  // tail row reaches its final height (`5/5` switches jumped by `+140..+470 pt` in live QA).
+  // Keep initial native end-pinning active on Android until iOS markdown reports its final height
+  // on initial layout. `PaseoScrollViewComponentView.mm` remains accurate and ready once enabled.
+  return os === "android" ? "native" : "none";
+}
+
+export function getInitialEndPinMode(): InitialEndPinMode {
+  return resolveInitialEndPinMode(Platform.OS);
+}
+
 export const EndPinnedScrollView = forwardRef<ScrollView, EndPinnedScrollViewProps>(
-  function EndPinnedScrollView({ pinEnd, children, maintainVisibleContentPosition, ...rest }, ref) {
+  function EndPinnedScrollView(
+    { endPinMode, children, maintainVisibleContentPosition, ...rest },
+    ref,
+  ) {
+    let anchorNativeId: string | null = null;
+    if (endPinMode === "following") {
+      anchorNativeId = END_PIN_NATIVE_ID;
+    } else if (endPinMode === "initial") {
+      anchorNativeId = INITIAL_END_PIN_NATIVE_ID;
+    }
     return (
       <Animated.ScrollView
         {...rest}
         ref={ref}
         maintainVisibleContentPosition={
-          pinEnd ? END_ANCHOR_POSITION : maintainVisibleContentPosition
+          endPinMode === "following" ? END_ANCHOR_POSITION : maintainVisibleContentPosition
         }
       >
-        {pinEnd ? (
+        {anchorNativeId ? (
           <View
             collapsable={false}
-            nativeID={END_PIN_NATIVE_ID}
+            nativeID={anchorNativeId}
             pointerEvents="none"
             style={END_ANCHOR_STYLE}
           />

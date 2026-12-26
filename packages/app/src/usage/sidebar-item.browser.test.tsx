@@ -25,6 +25,7 @@ function makeSource(percent: string): PinnedUsageSource {
   return {
     key: "claude:acct",
     icon: null,
+    tag: null,
     hasError: false,
     values: [
       {
@@ -374,6 +375,25 @@ describe("UsageItemButton while its row resizes", () => {
     // not one per step.
     expect(commitsWithinOneLayout).toBeLessThanOrEqual(3);
     expect(commitsAcrossLayouts).toBeLessThanOrEqual(12);
+  });
+
+  it("shortens period labels before it drops them", async () => {
+    const scoped = makeSource("22%");
+    scoped.values[0]!.shortLabel = "weekly Opus";
+    scoped.values[0]!.compactLabel = "wk";
+    const state: UsageSidebarItemState = { kind: "summary", sources: [scoped], complete: true };
+    const { container, resizeTo } = mountResizable(renderItem(state), 260);
+    await settle(container);
+
+    // Where each form stops fitting depends on the font, so narrow the row and record each one.
+    const shown = [summaryText(container)];
+    for (let width = 256; width >= 40; width -= 4) {
+      await resizeTo(width);
+      const text = summaryText(container);
+      if (text !== shown.at(-1)) shown.push(text);
+    }
+
+    expect(shown).toEqual(["22% weekly Opus", "22% wk", "22%"]);
   });
 
   it("lays out new content for the row's width now, not the width it last changed a layout at", async () => {

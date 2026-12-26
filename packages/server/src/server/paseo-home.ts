@@ -12,7 +12,7 @@ function expandHomeDir(input: string): string {
 }
 
 export function resolvePaseoHome(env: NodeJS.ProcessEnv = process.env): string {
-  const raw = env.PASEO_HOME ?? "~/.paseo";
-  const resolved = path.resolve(expandHomeDir(raw));
-  return resolved;
+  // A blank value counts as unset: path.resolve("") is the working directory.
+  const configured = env.PASEO_HOME?.trim() ? env.PASEO_HOME : "~/.paseo";
+  return path.resolve(expandHomeDir(configured));
 }
