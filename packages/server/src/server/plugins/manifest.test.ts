@@ -24,6 +24,40 @@ describe("plugin manifest", () => {
     });
   });
 
+  it("reads bounded serverHeap limits and rejects free-form or out-of-range values", async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), "paseo-plugin-manifest-"));
+    directories.push(directory);
+    const write = (serverHeap: unknown) =>
+      writeFile(
+        path.join(directory, "paseo-plugin.json"),
+        JSON.stringify({ id: "review", serverHeap }),
+      );
+
+    await write({ maxSemiSpaceMb: 8, maxOldSpaceMb: 512 });
+    await expect(readPluginManifest(directory)).resolves.toEqual({
+      id: "review",
+      serverHeap: { maxSemiSpaceMb: 8, maxOldSpaceMb: 512 },
+    });
+    await write({});
+    await expect(readPluginManifest(directory)).resolves.toEqual({ id: "review", serverHeap: {} });
+
+    for (const invalid of [
+      { maxSemiSpaceMb: 0 },
+      { maxSemiSpaceMb: 65 },
+      { maxSemiSpaceMb: 1.5 },
+      { maxSemiSpaceMb: "8" },
+      { maxOldSpaceMb: 63 },
+      { maxOldSpaceMb: 16385 },
+      { maxSemispaceMb: 8 },
+      { execArgv: ["--inspect"] },
+      ["--max-semi-space-size=8"],
+      "--max-semi-space-size=8",
+    ]) {
+      await write(invalid);
+      await expect(readPluginManifest(directory), JSON.stringify(invalid)).rejects.toThrow();
+    }
+  });
+
   it("reads display metadata and ignores future top-level fields", async () => {
     const directory = await mkdtemp(path.join(tmpdir(), "paseo-plugin-manifest-"));
     directories.push(directory);

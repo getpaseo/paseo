@@ -3,6 +3,10 @@
 Local plugins contribute daemon RPCs, native app surfaces, workspace panels, Command Center items,
 keyboard shortcuts, client slash commands, timeline items, notifications, header buttons, composer pills, app themes, composer attachment sources, and settings screens.
 Paseo executes `index.server.ts` in a subprocess and `index.client.tsx` in every connected app.
+The subprocess starts with fixed Node arguments; the only manifest input to them is the numeric,
+bounded `serverHeap` object, mapped flag-by-flag in `resolveServerHeapExecArgv`. Never add a
+free-form `execArgv` or `NODE_OPTIONS` manifest field: `--inspect`, `--require`, or `--import` from a
+manifest would open a debugger port or preload code outside the plugin's own entry.
 
 > **Trust every plugin you add.** `paseo plugin add` and `paseo plugin install` mean “I trust this codebase.” Plugins are unsandboxed: server code and preparation commands run with the daemon user's access on the daemon host, and client contributions run inside Paseo. The repository's dependencies and future updates are part of that trust decision. With `--host`, preparation runs on that remote daemon host.
 
