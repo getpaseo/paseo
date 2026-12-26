@@ -235,6 +235,7 @@ import { withTimeout } from "../utils/promise-timeout.js";
 import { isHostnameAllowed, type HostnamesConfig } from "./hostnames.js";
 import {
   createRequireBearerMiddleware,
+  passwordSourceKeyForHttpRequest,
   resolveAgentMcpCaller,
   type DaemonAuthConfig,
 } from "./auth.js";
@@ -729,6 +730,21 @@ interface PaseoDaemonAssembly {
   releaseProcessLauncher: () => Promise<void>;
 }
 
+function resolveDaemonPasswordStore(
+  auth: DaemonAuthConfig | undefined,
+  daemonConfigStore: DaemonConfigStore,
+): DaemonPasswordStore {
+  return (
+    auth?.passwordStore ??
+    new DaemonPasswordStore({
+      initialHash: auth?.password,
+      managedByEnv: auth?.managedByEnv === true,
+      envSeed: auth?.envSeed,
+      persistHash: (hash) => daemonConfigStore.persistAuthPasswordHash(hash),
+    })
+  );
+}
+
 async function assemblePaseoDaemon({
   config,
   logger,
@@ -983,13 +999,7 @@ async function assemblePaseoDaemon({
   mountWebUi(app, config, logger);
 
   let ownerListener: OwnerListener | null = null;
-  const passwordStore =
-    config.auth?.passwordStore ??
-    new DaemonPasswordStore({
-      initialHash: config.auth?.password,
-      managedByEnv: config.auth?.managedByEnv === true,
-      persistHash: (hash) => daemonConfigStore.persistAuthPasswordHash(hash),
-    });
+  const passwordStore = resolveDaemonPasswordStore(config.auth, daemonConfigStore);
   daemonConfigStore.attachPasswordOwner(passwordStore);
   const accessService = new AccessService({
     database,
@@ -1001,7 +1011,7 @@ async function assemblePaseoDaemon({
   });
   const daemonAuth: DaemonAuthConfig = {
     getPasswordHash: () => passwordStore.getPasswordHash(),
-    verifyPassword: (token) => passwordStore.verify(token),
+    verifyPassword: (token, options) => passwordStore.verify(token, options),
     managedByEnv: passwordStore.getStatus().managedByEnv,
     passwordStore,
     accessService,
@@ -2176,8 +2186,9 @@ async function assemblePaseoDaemon({
         queryCallerAgentId: parseQueryCallerAgentId(req.query.callerAgentId),
         resolveAgentToken: (token) => agentMcpTokens.resolve(token),
         localIpc: isOwnerSocket(req.socket),
+        sourceKey: passwordSourceKeyForHttpRequest(req),
         passwordHash: passwordStore.getPasswordHash(),
-        verifyPassword: (token) => passwordStore.verify(token),
+        verifyPassword: (token, options) => passwordStore.verify(token, options),
         accessService,
       });
       if (caller.kind === "unauthorized") {

@@ -211,7 +211,12 @@ import {
 } from "@getpaseo/protocol/agent-attention-notification";
 import { createGitHubService } from "../services/github-service.js";
 import type { ForgeService } from "../services/forge-service.js";
-import { extractWsBearerToken, separateUpgradePassword, type DaemonAuthConfig } from "./auth.js";
+import {
+  extractWsBearerToken,
+  passwordSourceKeyForIp,
+  separateUpgradePassword,
+  type DaemonAuthConfig,
+} from "./auth.js";
 import {
   DaemonPasswordStore,
   type DaemonPasswordChangeEvent,
@@ -1638,7 +1643,9 @@ export class VoiceAssistantWebSocketServer {
     }
     const versionBefore = this.passwordStore.getVersion();
     const requestMetadata = extractSocketRequestMetadata(request);
-    const verification = await this.passwordStore.verify(token);
+    const verification = await this.passwordStore.verify(token, {
+      sourceKey: passwordSourceKeyForIp(requestMetadata.remoteAddress, "direct"),
+    });
     if (!verification.ok) {
       if (verification.throttled) {
         this.logger.warn(
@@ -3163,16 +3170,21 @@ export class VoiceAssistantWebSocketServer {
     pending: PendingConnection,
     proof?: AccessDeviceProof,
   ): HelloAnswer | Promise<HelloAnswer> {
+    const sourceKey =
+      pending.identity.transport === "relay"
+        ? "relay"
+        : passwordSourceKeyForIp(pending.identity.remoteAddress, "direct");
     const accessService = this.accessService;
     if (!accessService) {
       return pending.admission
         ? { kind: "admitted", admission: pending.admission }
-        : this.resolveLegacySessionHello(message);
+        : this.resolveLegacySessionHello(message, sourceKey);
     }
     const authenticators = this.pluginRuntime?.accessAuthenticators;
     return accessService.resolveHello<SessionAdmission>({
       hello: message,
       transport: pending.identity.transport === "relay" ? "relay" : "direct",
+      sourceKey,
       admittedOnOpen: pending.admission,
       passwordOnOpen: pending.passwordOnOpen,
       signInPlugins: authenticators && {
@@ -3365,12 +3377,15 @@ export class VoiceAssistantWebSocketServer {
     await ws.send(JSON.stringify(challengeFrame));
   }
 
-  private async resolveLegacySessionHello(message: WSHelloMessage): Promise<HelloAnswer> {
+  private async resolveLegacySessionHello(
+    message: WSHelloMessage,
+    sourceKey: string,
+  ): Promise<HelloAnswer> {
     const passwordVersionBefore = this.passwordStore.getVersion();
     const resolved = await resolveSessionAdmission({
       credential: message.auth,
       passwordHash: this.passwordStore.getPasswordHash(),
-      verifyPassword: (candidate) => this.passwordStore.verify(candidate),
+      verifyPassword: (candidate) => this.passwordStore.verify(candidate, { sourceKey }),
     });
     if ("rejection" in resolved) {
       return { kind: "rejected", reason: resolved.rejection };
@@ -4046,6 +4061,7 @@ export class VoiceAssistantWebSocketServer {
       password: input.password,
       currentPassword: input.currentPassword,
       isLocalCredential: connection.authMethod === "local_credential",
+      sourceKey: `session:${connection.session.getSessionId()}`,
       // Where an invitation is mandatory, a caller the password alone admitted has to be signed
       // in first.
       ensureSignInWithoutPassword: () => {
@@ -4127,6 +4143,7 @@ export class VoiceAssistantWebSocketServer {
       new DaemonPasswordStore({
         initialHash: auth?.password,
         managedByEnv: auth?.managedByEnv === true,
+        envSeed: auth?.envSeed,
         persistHash: (hash) => daemonConfigStore.persistAuthPasswordHash(hash),
       })
     );
