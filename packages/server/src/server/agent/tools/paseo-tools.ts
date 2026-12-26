@@ -4174,7 +4174,7 @@ function createToolCatalog(
       },
       outputSchema: {
         agentId: z.string(),
-        updateCount: z.number(),
+        updateCount: z.number().optional(),
         currentModeId: z.string().nullable(),
         content: z.string(),
       },

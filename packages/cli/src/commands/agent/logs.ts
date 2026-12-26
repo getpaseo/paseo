@@ -15,7 +15,6 @@ import {
 } from "../../utils/timeline.js";
 import {
   DEFAULT_TIMELINE_PAGE_LIMIT,
-  iterateAgentTimelinePages,
   type DaemonClient,
 } from "@getpaseo/client/internal/daemon-client";
 import type { AgentTimelineItem } from "@getpaseo/protocol/agent-types";
@@ -81,7 +80,7 @@ export async function fetchAgentTimelineItems(
 }
 
 export async function fetchOneShotTimelineItems(
-  client: Pick<DaemonClient, "fetchAgentTimeline">,
+  client: Pick<DaemonClient, "fetchAgentTimelinePages">,
   agentId: string,
   sinceTimestampMs: number | undefined,
   tailCount: number | undefined,
@@ -93,10 +92,11 @@ export async function fetchOneShotTimelineItems(
       : Math.min(DEFAULT_TIMELINE_PAGE_LIMIT, tailCount);
   const pages: AgentTimelineItem[][] = [];
   let count = 0;
-  for await (const page of iterateAgentTimelinePages(
-    (options) => client.fetchAgentTimeline(agentId, options),
-    { direction: "tail", limit: pageLimit, projection: "projected" },
-  )) {
+  for await (const page of client.fetchAgentTimelinePages(agentId, {
+    direction: "tail",
+    limit: pageLimit,
+    projection: "projected",
+  })) {
     const entries = page.entries.filter(
       (entry) => sinceTimestampMs === undefined || Date.parse(entry.timestamp) >= sinceTimestampMs,
     );

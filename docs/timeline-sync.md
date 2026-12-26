@@ -85,7 +85,7 @@ Heartbeat is used for notification routing. It must not be used as a correctness
 
 Large unbounded timeline responses can exceed relay frame limits, so catch-up uses bounded pages. Bounded does not mean partial.
 
-Page limits are projected-item targets. A tool call lifecycle is one projected item even if it spans many source sequence numbers, and assistant/reasoning chunks are merged before counting. The response carries `seqStart`, `seqEnd`, `sourceSeqRanges`, and `collapsed` so clients can advance sequence cursors without rendering delta rows.
+Page limits are projected-item targets. A tool call lifecycle is one projected item even if it spans many source sequence numbers, and assistant/reasoning chunks are merged before counting. The response carries `seqStart`, `seqEnd`, `sourceSeqRanges`, and `collapsed` so clients can advance sequence cursors without rendering delta rows, plus optional `totalCount` (read in O(1) from stored metadata) so consumers such as remote `get_agent_activity` can report the total active projected count without scanning history.
 
 When live delivery detects a sequence gap, the app fetches `direction: "after"` its end cursor. If
 the daemon responds with `hasNewer: true`, the app immediately fetches the next page from

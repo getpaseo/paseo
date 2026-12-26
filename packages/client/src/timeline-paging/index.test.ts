@@ -165,69 +165,127 @@ describe("iterateAgentTimelinePages", () => {
   );
 
   it.each([
-    ["reset", makePage([2], { reset: true })],
-    ["staleCursor", makePage([2], { staleCursor: true })],
-    ["gap", makePage([2], { gap: true })],
-    ["missing startCursor with hasOlder", makePage([2], { hasOlder: true, startCursor: null })],
+    ["reset", makePage([2], { reset: true }), /Timeline changed while paging history/],
+    ["staleCursor", makePage([2], { staleCursor: true }), /Timeline changed while paging history/],
+    ["gap", makePage([2], { gap: true }), /Timeline changed while paging history/],
+    [
+      "missing startCursor with hasOlder",
+      makePage([2], { hasOlder: true, startCursor: null }),
+      /Invalid timeline cursor/,
+    ],
     [
       "wrong startCursor epoch",
       makePage([2], { hasOlder: true, startCursor: { epoch: "other", seq: 2 } }),
+      /Invalid timeline cursor/,
     ],
     [
       "zero startCursor seq",
       makePage([2], { hasOlder: true, startCursor: { epoch: "epoch-1", seq: 0 } }),
+      /Invalid timeline cursor/,
+    ],
+    [
+      "unsafe startCursor seq",
+      makePage([2], {
+        hasOlder: true,
+        startCursor: { epoch: "epoch-1", seq: Number.MAX_SAFE_INTEGER + 1 },
+      }),
+      /Invalid timeline cursor/,
     ],
     [
       "startCursor past first entry",
       makePage([2], { hasOlder: true, startCursor: { epoch: "epoch-1", seq: 3 } }),
+      /Invalid timeline cursor/,
     ],
-  ])("rejects invalid backward page: %s", async (_label, response) => {
-    await expect(collectPages(iterateAgentTimelinePages(async () => response))).rejects.toThrow();
-  });
+  ])(
+    "rejects invalid backward page without reading further: %s",
+    async (_label, response, pattern) => {
+      let calls = 0;
+      await expect(
+        collectPages(
+          iterateAgentTimelinePages(async () => {
+            calls += 1;
+            return response;
+          }),
+        ),
+      ).rejects.toThrow(pattern);
+      expect(calls).toBe(1);
+    },
+  );
 
-  it("rejects non-monotonic cursors and mid-walk epoch changes in both directions", async () => {
-    for (const second of [
-      makePage([5], { direction: "before", hasOlder: true }),
-      makePage([6], { direction: "before", hasOlder: true }),
-      makePage([3], { direction: "before", epoch: "epoch-2", hasOlder: false }),
-    ]) {
+  it("rejects non-monotonic cursors and mid-walk epoch changes in both directions without reading past the bad page", async () => {
+    for (const [second, pattern] of [
+      [makePage([5], { direction: "before", hasOlder: true }), /Invalid timeline cursor/],
+      [makePage([6], { direction: "before", hasOlder: true }), /Invalid timeline cursor/],
+      [
+        makePage([3], { direction: "before", epoch: "epoch-2", hasOlder: false }),
+        /Timeline epoch changed/,
+      ],
+    ] as const) {
+      let calls = 0;
       const queue = [makePage([5], { direction: "tail", hasOlder: true }), second];
       await expect(
-        collectPages(iterateAgentTimelinePages(async () => queue.shift()!)),
-      ).rejects.toThrow();
+        collectPages(
+          iterateAgentTimelinePages(async () => {
+            calls += 1;
+            return queue.shift()!;
+          }),
+        ),
+      ).rejects.toThrow(pattern);
+      expect(calls).toBe(2);
     }
 
     const start = { epoch: "epoch-1", seq: 2 };
-    for (const responses of [
+    for (const [responses, expectedCalls, pattern] of [
       [
-        makePage([2], {
-          direction: "after",
-          endCursor: { epoch: "epoch-1", seq: 2 },
-          hasNewer: true,
-        }),
+        [
+          makePage([2], {
+            direction: "after",
+            endCursor: { epoch: "epoch-1", seq: 2 },
+            hasNewer: true,
+          }),
+        ],
+        1,
+        /Invalid timeline cursor/,
       ],
       [
-        makePage([1], {
-          direction: "after",
-          endCursor: { epoch: "epoch-1", seq: 1 },
-          hasNewer: true,
-        }),
+        [
+          makePage([1], {
+            direction: "after",
+            endCursor: { epoch: "epoch-1", seq: 1 },
+            hasNewer: true,
+          }),
+        ],
+        1,
+        /Invalid timeline cursor/,
       ],
-      [makePage([3], { direction: "after", endCursor: null, hasNewer: true })],
       [
-        makePage([3], { direction: "after", hasNewer: true }),
-        makePage([4], { direction: "after", epoch: "epoch-2", hasNewer: false }),
+        [makePage([3], { direction: "after", endCursor: null, hasNewer: true })],
+        1,
+        /Invalid timeline cursor/,
       ],
-    ]) {
+      [
+        [
+          makePage([3], { direction: "after", hasNewer: true }),
+          makePage([4], { direction: "after", epoch: "epoch-2", hasNewer: false }),
+        ],
+        2,
+        /Timeline epoch changed/,
+      ],
+    ] as const) {
+      let calls = 0;
       const queue = [...responses];
       await expect(
         collectPages(
-          iterateAgentTimelinePages(async () => queue.shift()!, {
-            direction: "after",
-            cursor: start,
-          }),
+          iterateAgentTimelinePages(
+            async () => {
+              calls += 1;
+              return queue.shift()!;
+            },
+            { direction: "after", cursor: start },
+          ),
         ),
-      ).rejects.toThrow();
+      ).rejects.toThrow(pattern);
+      expect(calls).toBe(expectedCalls);
     }
   });
 
@@ -281,6 +339,52 @@ describe("iterateAgentTimelinePages", () => {
     inFlight.abort();
     await expect(pending).rejects.toMatchObject({ name: "AbortError" });
     expect(seenSignal).toBe(inFlight.signal);
+  });
+
+  it("retries oversized pages from older hosts at half the limit and stops at limit 1", async () => {
+    const requests: FetchAgentTimelineOptions[] = [];
+    const pages = await collectPages(
+      iterateAgentTimelinePages(
+        async (opts) => {
+          requests.push(opts);
+          if (requests.length === 1) return makePage([3], { direction: "tail", hasOlder: true });
+          if (requests.length === 2) throw new Error("Logical message too large");
+          return makePage([1], { direction: "before", hasOlder: false });
+        },
+        { limit: 200 },
+      ),
+    );
+    expect(pageSeqs(pages)).toEqual([[3], [1]]);
+    expect(requests.map((r) => [r.direction, r.limit, r.cursor])).toEqual([
+      ["tail", 200, undefined],
+      ["before", 200, { epoch: "epoch-1", seq: 3 }],
+      ["before", 100, { epoch: "epoch-1", seq: 3 }],
+    ]);
+
+    let limitOneCalls = 0;
+    await expect(
+      collectPages(
+        iterateAgentTimelinePages(
+          async () => {
+            limitOneCalls += 1;
+            throw new Error("Logical message too large");
+          },
+          { limit: 1 },
+        ),
+      ),
+    ).rejects.toThrow(/even at limit 1/);
+    expect(limitOneCalls).toBe(1);
+
+    let otherErrorCalls = 0;
+    await expect(
+      collectPages(
+        iterateAgentTimelinePages(async () => {
+          otherErrorCalls += 1;
+          throw new Error("disconnected");
+        }),
+      ),
+    ).rejects.toThrow("disconnected");
+    expect(otherErrorCalls).toBe(1);
   });
 });
 

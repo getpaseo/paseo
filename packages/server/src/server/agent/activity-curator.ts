@@ -5,7 +5,6 @@ import { legacyAgentNotificationToolCall } from "@getpaseo/protocol/paseo-tool-p
 import { isTimelineTurnTrigger } from "@getpaseo/protocol/timeline-turn";
 import { buildToolCallDisplayModel } from "@getpaseo/protocol/tool-call-display";
 import { projectTimelineRows, type ProjectedTimelineRow } from "./timeline-projection.js";
-import type { FetchAgentTimelinePayload } from "@getpaseo/client/internal/daemon-client";
 import type { TimelineHead, TimelineWalkBackOptions } from "./timeline/index.js";
 
 const DEFAULT_MAX_ITEMS = 0;
@@ -229,7 +228,7 @@ function curateAgentActivityEntries(
 export const DEFAULT_AGENT_ACTIVITY_LIMIT = 200;
 const AGENT_ACTIVITY_WALK_BATCH_SIZE = 200;
 
-function normalizeActivityLimit(limit: number | undefined): number {
+export function normalizeAgentActivityLimit(limit: number | undefined): number {
   return limit !== undefined && Number.isFinite(limit) && Math.floor(limit) > 0
     ? Math.floor(limit)
     : DEFAULT_AGENT_ACTIVITY_LIMIT;
@@ -272,36 +271,31 @@ export function curateAgentActivity(
   return formatActivityEntries(curateAgentActivityEntries(timeline, options));
 }
 
-export async function summarizePagedAgentActivity(input: {
-  pages: (options: {
-    limit: number;
-  }) => AsyncIterable<Pick<FetchAgentTimelinePayload, "entries" | "hasOlder">>;
-  limit?: number;
-}): Promise<{ updateCount: number; content: string }> {
-  const effectiveLimit = normalizeActivityLimit(input.limit);
-  const batchSize = Math.min(effectiveLimit, AGENT_ACTIVITY_WALK_BATCH_SIZE);
-  const collected: AgentTimelineItem[] = [];
-  let hasOlder = false;
-  for await (const page of input.pages({ limit: batchSize })) {
-    for (let index = page.entries.length - 1; index >= 0; index -= 1) {
-      collected.push(page.entries[index]!.item);
-      if (collected.length >= effectiveLimit) {
-        hasOlder = page.hasOlder || index > 0;
-        break;
-      }
-    }
-    if (collected.length >= effectiveLimit) break;
-    hasOlder = page.hasOlder;
+export function formatRecentAgentActivity(input: {
+  items: readonly AgentTimelineItem[];
+  hasOlder: boolean;
+  totalProjected?: number;
+  limit: number;
+}): { updateCount?: number; content: string } {
+  const shownProjected = input.items.length;
+  let exactTotal: number | undefined;
+  if (input.totalProjected !== undefined) {
+    exactTotal = Math.max(input.totalProjected, shownProjected);
+  } else if (!input.hasOlder) {
+    exactTotal = shownProjected;
   }
-  collected.reverse();
   const countHeader = formatActivityCountHeader({
-    shownProjected: collected.length,
-    hasOlder,
-    limit: effectiveLimit,
+    shownProjected,
+    totalProjected: exactTotal,
+    hasOlder: input.hasOlder,
+    limit: input.limit,
   });
-  const body = formatActivityEntries(curateProjectedActivityEntries(collected));
+  const body = formatActivityEntries(curateProjectedActivityEntries(input.items));
   return {
-    updateCount: collected.length,
+    // COMPAT(timelineTotalCount): added in v0.22.5, remove after 2027-06-26 once remote daemons
+    // emit totalCount on fetch_agent_timeline_response. When an older host truncates without
+    // reporting totalCount, omit updateCount instead of reporting the window size as a total.
+    ...(exactTotal !== undefined ? { updateCount: exactTotal } : {}),
     content: `${countHeader}\n\n${body}`,
   };
 }
@@ -311,7 +305,7 @@ export async function summarizeRecentAgentActivity(input: {
   walkBack: (options?: TimelineWalkBackOptions) => AsyncIterable<ProjectedTimelineRow>;
   limit?: number;
 }): Promise<{ updateCount: number; content: string }> {
-  const effectiveLimit = normalizeActivityLimit(input.limit);
+  const effectiveLimit = normalizeAgentActivityLimit(input.limit);
   const collected: ProjectedTimelineRow[] = [];
   const walkOptions: TimelineWalkBackOptions = {
     batchSize: Math.min(effectiveLimit, AGENT_ACTIVITY_WALK_BATCH_SIZE),
@@ -323,18 +317,15 @@ export async function summarizeRecentAgentActivity(input: {
   }
   collected.reverse();
   const totalProjected = Math.max(input.head.size, collected.length);
-  const countHeader = formatActivityCountHeader({
-    shownProjected: collected.length,
-    totalProjected,
+  const formatted = formatRecentAgentActivity({
+    items: collected.map((row) => row.item),
     hasOlder: collected.length < totalProjected,
+    totalProjected,
     limit: effectiveLimit,
   });
-  const body = formatActivityEntries(
-    curateProjectedActivityEntries(collected.map((row) => row.item)),
-  );
   return {
     updateCount: totalProjected,
-    content: `${countHeader}\n\n${body}`,
+    content: formatted.content,
   };
 }
 

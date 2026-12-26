@@ -11043,6 +11043,7 @@ export class Session {
             ? { retirements: fetchedControlTimeline.retirements }
             : {}),
           activeSegmentStartSeq: fetchedControlTimeline.activeSegmentStartSeq,
+          totalCount: fetchedControlTimeline.totalCount,
           entries: entries.map((entry) => {
             const payloadEntry = {
               // A row keeps the provider that wrote it; older rows have none.

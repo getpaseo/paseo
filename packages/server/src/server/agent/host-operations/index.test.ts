@@ -1682,7 +1682,7 @@ for (const kind of ["agent", "workspace"] as const) {
   );
 }
 
-test("remote getActivity defaults to the newest 200 entries and honors explicit limit > 200 via bounded backward batches without limit 0", async () => {
+test("remote getActivity matches local totalCount/header parity and falls back cleanly on older hosts without totalCount", async () => {
   const remoteAgent = makeCompatAgentRecord({ id: "ag_remote_activity" });
   const total = 250;
   const allEntries = Array.from({ length: total }, (_, index) => {
@@ -1698,6 +1698,7 @@ test("remote getActivity defaults to the newest 200 entries and honors explicit 
     };
   });
 
+  let emitTotalCount = true;
   const timelineRequests: Array<Record<string, unknown>> = [];
   const socket = new OlderHostSocket();
   const baseSend = socket.send.bind(socket);
@@ -1747,6 +1748,7 @@ test("remote getActivity defaults to the newest 200 entries and honors explicit 
           endCursor: slice.at(-1) ? { epoch: "epoch-remote", seq: slice.at(-1)!.seqEnd } : null,
           hasOlder: eligible.length > slice.length,
           hasNewer: beforeSeq <= total,
+          ...(emitTotalCount ? { totalCount: total } : {}),
           entries: slice,
           error: null,
         },
@@ -1772,16 +1774,15 @@ test("remote getActivity defaults to the newest 200 entries and honors explicit 
         {} as never,
       ),
     );
-    return res.structuredContent as { agentId: string; updateCount: number; content: string };
+    return res.structuredContent as { agentId: string; updateCount?: number; content: string };
   };
 
+  // Current remote daemon emitting totalCount matches local get_agent_activity parity
   const defaultActivity = await callGetActivity();
   expect(timelineRequests).toEqual([expect.objectContaining({ direction: "tail", limit: 200 })]);
-  expect(defaultActivity.updateCount).toBe(200);
+  expect(defaultActivity.updateCount).toBe(250);
   const defaultLines = defaultActivity.content.split("\n");
-  expect(defaultLines[0]).toBe(
-    "Showing latest 200 activities (limited to 200; older activities exist)",
-  );
+  expect(defaultLines[0]).toBe("Showing 200 of 250 activities (limited to 200)");
   expect(defaultLines.slice(2)).toEqual(
     Array.from({ length: 200 }, (_, offset) => `[User] remote-entry-${offset + 51}`),
   );
@@ -1805,12 +1806,22 @@ test("remote getActivity defaults to the newest 200 entries and honors explicit 
   const trimmedActivity = await callGetActivity(225);
   expect(timelineRequests).toHaveLength(2);
   expect(timelineRequests.every((req) => req.limit !== 0)).toBe(true);
-  expect(trimmedActivity.updateCount).toBe(225);
+  expect(trimmedActivity.updateCount).toBe(250);
   const trimmedLines = trimmedActivity.content.split("\n");
-  expect(trimmedLines[0]).toBe(
-    "Showing latest 225 activities (limited to 225; older activities exist)",
-  );
+  expect(trimmedLines[0]).toBe("Showing 225 of 250 activities (limited to 225)");
   expect(trimmedLines.slice(2)).toEqual(
     Array.from({ length: 225 }, (_, offset) => `[User] remote-entry-${offset + 26}`),
   );
+
+  // Older remote daemon omitting totalCount: omit updateCount when truncated, keep exact total when complete
+  emitTotalCount = false;
+  const legacyTruncated = await callGetActivity();
+  expect(legacyTruncated).not.toHaveProperty("updateCount");
+  expect(legacyTruncated.content.split("\n")[0]).toBe(
+    "Showing latest 200 activities (limited to 200; older activities exist)",
+  );
+
+  const legacyFull = await callGetActivity(250);
+  expect(legacyFull.updateCount).toBe(250);
+  expect(legacyFull.content.split("\n")[0]).toBe("Showing all 250 activities");
 });

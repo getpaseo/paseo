@@ -63,13 +63,15 @@ export interface PaseoAgentTimelineFetchAllResult {
   readonly truncated: boolean;
   /** Number of bounded RPC pages fetched. */
   readonly pageCount: number;
+  /** Total active projected entries in the timeline when reported by the host. */
+  readonly totalCount?: number;
 }
 
 export type FetchAgentTimelinePage = (
   options: FetchAgentTimelineOptions,
 ) => Promise<FetchAgentTimelinePayload>;
 
-function toAbortError(signal: AbortSignal): Error {
+export function toRequestAbortError(signal: AbortSignal): Error {
   if (signal.reason instanceof Error && signal.reason.name === "AbortError") {
     return signal.reason;
   }
@@ -116,7 +118,7 @@ function validateNextCursor(
 }
 
 function throwIfAborted(signal: AbortSignal | undefined): void {
-  if (signal?.aborted) throw toAbortError(signal);
+  if (signal?.aborted) throw toRequestAbortError(signal);
 }
 
 function normalizePagesOptions(options: PaseoAgentTimelinePagesOptions): {
@@ -169,6 +171,45 @@ function buildPageRequest(input: {
   };
 }
 
+// COMPAT(unboundedTimelinePages): added in v0.22.5, remove after 2027-06-26 once the daemon floor
+// bounds every timeline page on the wire. Older hosts can still reject large pages with
+// "Logical message too large", so retry the same cursor at half the row limit down to 1.
+async function fetchPageWithOversizedRetry(input: {
+  fetchPage: FetchAgentTimelinePage;
+  direction: FetchAgentTimelineDirection;
+  cursor: FetchAgentTimelineCursor | undefined;
+  limit: number;
+  isForward: boolean;
+  options: PaseoAgentTimelinePagesOptions;
+}): Promise<{ page: FetchAgentTimelinePayload; nextLimit: number }> {
+  let limit = input.limit;
+  for (;;) {
+    throwIfAborted(input.options.signal);
+    try {
+      const page = await input.fetchPage(
+        buildPageRequest({
+          direction: input.direction,
+          cursor: input.cursor,
+          limit,
+          isForward: input.isForward,
+          options: input.options,
+        }),
+      );
+      return { page, nextLimit: limit };
+    } catch (error) {
+      if (!(error instanceof Error) || error.message !== "Logical message too large") {
+        throw error;
+      }
+      if (limit <= 1) {
+        throw new Error("A timeline page exceeds the transport size limit even at limit 1.", {
+          cause: error,
+        });
+      }
+      limit = Math.max(1, Math.floor(limit / 2));
+    }
+  }
+}
+
 /**
  * Walks bounded timeline pages one RPC at a time (`tail` -> `before`, or `after` forward).
  * Validates monotonic cursors, rejects mid-walk resets or epoch changes, honors `AbortSignal`,
@@ -179,20 +220,26 @@ export async function* iterateAgentTimelinePages(
   options: PaseoAgentTimelinePagesOptions = {},
 ): AsyncGenerator<FetchAgentTimelinePayload, void, undefined> {
   const {
-    limit,
+    limit: initialLimit,
     initialDirection,
     isForward,
     cursor: initialCursor,
   } = normalizePagesOptions(options);
+  let limit = initialLimit;
   let direction = initialDirection;
   let cursor = initialCursor;
   let expectedEpoch = initialCursor?.epoch;
 
   for (;;) {
-    throwIfAborted(options.signal);
-    const page = await fetchPage(
-      buildPageRequest({ direction, cursor, limit, isForward, options }),
-    );
+    const { page, nextLimit } = await fetchPageWithOversizedRetry({
+      fetchPage,
+      direction,
+      cursor,
+      limit,
+      isForward,
+      options,
+    });
+    limit = nextLimit;
     throwIfAborted(options.signal);
     if (page.reset || page.staleCursor || page.gap) {
       throw new Error("Timeline changed while paging history; restart from the beginning.");
@@ -210,14 +257,10 @@ export async function* iterateAgentTimelinePages(
   }
 }
 
-/**
- * Convenience wrapper that walks bounded `pages()` RPCs and buffers entries in chronological order.
- * Never issues `limit: 0`. Prefer `refetch()` or `pages()` on long chats.
- */
-export async function fetchAllAgentTimeline(
-  fetchPage: FetchAgentTimelinePage,
-  options: PaseoAgentTimelineFetchAllOptions = {},
-): Promise<PaseoAgentTimelineFetchAllResult> {
+function resolveFetchAllBounds(options: PaseoAgentTimelineFetchAllOptions): {
+  limit: number;
+  maxEntries: number | undefined;
+} {
   const pageSize =
     options.pageSize === undefined
       ? DEFAULT_TIMELINE_PAGE_LIMIT
@@ -226,7 +269,21 @@ export async function fetchAllAgentTimeline(
     options.maxEntries === undefined
       ? undefined
       : assertPositiveInteger(options.maxEntries, "Timeline fetchAll maxEntries");
-  const limit = maxEntries === undefined ? pageSize : Math.min(pageSize, maxEntries);
+  return {
+    limit: maxEntries === undefined ? pageSize : Math.min(pageSize, maxEntries),
+    maxEntries,
+  };
+}
+
+/**
+ * Convenience wrapper that walks bounded `pages()` RPCs and buffers entries in chronological order.
+ * Never issues `limit: 0`. Prefer `refetch()` or `pages()` on long chats.
+ */
+export async function fetchAllAgentTimeline(
+  fetchPage: FetchAgentTimelinePage,
+  options: PaseoAgentTimelineFetchAllOptions = {},
+): Promise<PaseoAgentTimelineFetchAllResult> {
+  const { limit, maxEntries } = resolveFetchAllBounds(options);
 
   const chunks: FetchAgentTimelinePayload["entries"][] = [];
   let firstPage: FetchAgentTimelinePayload | undefined;
@@ -271,13 +328,9 @@ export async function fetchAllAgentTimeline(
 
   const entries = chunks.toReversed().flat();
   const hasOlder = trimmedOlder || lastPage.hasOlder;
-  const truncated = maxEntries !== undefined && hasOlder;
   const fallbackStartCursor = entries[0]
     ? { epoch: firstPage.epoch, seq: entries[0].seqStart }
     : null;
-  const startCursor = trimmedOlder
-    ? fallbackStartCursor
-    : (lastPage.startCursor ?? fallbackStartCursor);
 
   return {
     agentId: firstPage.agentId,
@@ -286,10 +339,11 @@ export async function fetchAllAgentTimeline(
     projection: firstPage.projection,
     entries,
     window: firstPage.window,
-    startCursor,
+    startCursor: trimmedOlder ? fallbackStartCursor : (lastPage.startCursor ?? fallbackStartCursor),
     endCursor: firstPage.endCursor,
     hasOlder,
-    truncated,
+    truncated: maxEntries !== undefined && hasOlder,
     pageCount,
+    ...(firstPage.totalCount !== undefined ? { totalCount: firstPage.totalCount } : {}),
   };
 }

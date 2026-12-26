@@ -38,6 +38,7 @@ function tailFetchResult(rows: ProjectedTimelineRow[]): AgentTimelineFetchResult
     retirements: [],
     retirementCount: 0,
     activeSegmentStartSeq: 0,
+    totalCount: rows.length,
   };
 }
 

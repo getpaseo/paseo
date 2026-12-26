@@ -90,10 +90,7 @@ describe("buildWaitResult", () => {
       },
     };
 
-    const transcript = await getRecentActivityTranscript(
-      client as unknown as DaemonClient,
-      agentId,
-    );
+    const transcript = await getRecentActivityTranscript(client, agentId);
     expect(transcript).toBe("Done.");
     expect(requests).toEqual([
       expect.objectContaining({
