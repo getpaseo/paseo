@@ -400,11 +400,16 @@ describe("Session heartbeat.live sync & scoping", () => {
   });
 
   test.each([
-    { label: "explicit A+B scope", initialScope: { workspaceIds: [WS_A, WS_B] } as SessionScope },
-    { label: "unrestricted session", initialScope: undefined },
+    {
+      label: "explicit A+B scope",
+      initialScope: { workspaceIds: [WS_A, WS_B] } as SessionScope,
+      cursorResume: false,
+    },
+    { label: "unrestricted snapshot", initialScope: undefined, cursorResume: false },
+    { label: "unrestricted cursor resume", initialScope: undefined, cursorResume: true },
   ])(
     "dynamic applyScope narrowing from $label blocks revoked workspace removals while preserving allowed removals after agent deletion",
-    async ({ initialScope }) => {
+    async ({ initialScope, cursorResume }) => {
       await agentStorage.upsert(makeStoredAgent(AGENT_A, WS_A, path.join(tempDir, "ws-a")));
       await agentStorage.upsert(makeStoredAgent(AGENT_B, WS_B, path.join(tempDir, "ws-b")));
 
@@ -421,16 +426,42 @@ describe("Session heartbeat.live sync & scoping", () => {
         target: { type: "agent", agentId: AGENT_B },
       });
 
+      let cursor: { epoch: string; afterSeq: number } | undefined;
+      if (cursorResume) {
+        const seed = createHarness();
+        await seed.send({ type: "heartbeat.live.sync.request", requestId: "seed", args: {} });
+        const seedResponse = seed.emitted.find(
+          (m): m is HeartbeatResponse =>
+            m.type === "heartbeat.live.sync.response" && m.payload.requestId === "seed",
+        );
+        cursor = {
+          epoch: seedResponse!.payload.sync!.epoch,
+          afterSeq: seedResponse!.payload.sync!.headSeq,
+        };
+        await seed.session.cleanup();
+      }
+
       const { session, send, emitted } = createHarness(initialScope ? { scope: initialScope } : {});
 
-      await send({ type: "heartbeat.live.sync.request", requestId: "r1", args: {}, subscribe: {} });
+      await send({
+        type: "heartbeat.live.sync.request",
+        requestId: "r1",
+        args: {},
+        subscribe: {},
+        ...(cursor ? { sync: cursor } : {}),
+      });
       const first = emitted.find(
         (m): m is HeartbeatResponse =>
           m.type === "heartbeat.live.sync.response" && m.payload.requestId === "r1",
       );
-      expect(first?.payload.snapshot?.items.map((i) => i.value.id).toSorted()).toEqual(
-        [hbA.id, hbB.id].toSorted(),
-      );
+      if (cursorResume) {
+        expect(first?.payload.sync?.mode).toBe("changes");
+        expect(first?.payload.delta).toEqual({ upserts: [], removals: [] });
+      } else {
+        expect(first?.payload.snapshot?.items.map((i) => i.value.id).toSorted()).toEqual(
+          [hbA.id, hbB.id].toSorted(),
+        );
+      }
 
       // Dynamically revoke WS_B while subscription stays active.
       await session.applyScope({ workspaceIds: [WS_A] });

@@ -11493,6 +11493,13 @@ export class Session {
       if (schedule.target.type !== "agent") return undefined;
       return this.scopeResolver.getAgentSync(schedule.target.agentId);
     };
+    const seedVisibleTargets = (items: ReadonlyArray<{ value: ScheduleSummary }>): void => {
+      visibleTargets.clear();
+      for (const entry of items) {
+        const location = trackTarget(entry.value);
+        if (location) visibleTargets.set(entry.value.id, location);
+      }
+    };
     const recordVisible = (schedule: ScheduleSummary): boolean => {
       const location = trackTarget(schedule);
       if (!location || !this.scopeResolver.allowsLocationSync(location)) {
@@ -11535,25 +11542,30 @@ export class Session {
       emitForSource: (message, target) => this.emitForSource(message, target),
       request,
       sourceSocket: source,
-      authorize: () => {
+      authorize: async () => {
         if (!this.authorization.allowsPermission("automation.manage")) {
           throw new SyncRefusedError(
             "forbidden",
             "Session is not authorized for heartbeat.live.sync.request",
           );
         }
+        // Unrestricted cursor-resume subscriptions only receive changes since their cursor; seed
+        // unchanged live items so a later applyScope narrowing still recognizes their removals.
+        if (request.subscribe && request.sync && !this.authorization.hasScope()) {
+          const current = await this.liveHeartbeats.read({});
+          if (current.mode === "snapshot") {
+            seedVisibleTargets(current.snapshot.items);
+          }
+        }
       },
       allow: () => this.authorization.allowsPermission("automation.manage"),
       projectResponse: (result) => {
         if (result.mode === "snapshot") {
-          visibleTargets.clear();
           if (!this.authorization.hasScope()) {
-            for (const entry of result.snapshot.items) {
-              const location = trackTarget(entry.value);
-              if (location) visibleTargets.set(entry.value.id, location);
-            }
+            seedVisibleTargets(result.snapshot.items);
             return result;
           }
+          visibleTargets.clear();
           const items = result.snapshot.items.filter((entry) => recordVisible(entry.value));
           return { ...result, snapshot: { ...result.snapshot, items } };
         }
