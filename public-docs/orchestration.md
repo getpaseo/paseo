@@ -98,7 +98,7 @@ When an agent sends a prompt to a recipient that is currently running a turn (vi
 | `queue`     | Holds the prompt until the current turn finishes.                                                                     |
 | `interrupt` | Stops the running turn and starts a new turn with the prompt. Default for `paseo send` from a human shell.            |
 
-**Warning:** An agent's `steer` can carry earlier agent-queued messages into the running turn. If the turn stops or is interrupted before the recipient reads the steer, the steer and the messages it carried can be lost. Use `queue` or `interrupt` for messages that must arrive.
+**Warning:** If you use `queue`, a later `steer` from an agent can carry your message into the running turn. If the turn stops or is interrupted before the recipient reads the steer, both messages can be lost. Wait for the turn to finish before steering again. For immediate delivery, use `interrupt`.
 
 The response tells the sending agent which behavior occurred. To have the recipient send a separate prompt back, include the sender's agent ID in the message.
 
