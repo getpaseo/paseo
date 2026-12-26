@@ -149,28 +149,39 @@ export function measureViewNode(node: unknown, cb: (r: WindowRect | null) => voi
   cb(null);
 }
 
-function useRegistrySlot<Spec>(
-  id: string,
-  spec: Spec,
-  reg: (s: Spec) => number,
-  upd: (id: string, token: number, s: Spec) => boolean,
-  unreg: (id: string, token: number) => boolean,
-) {
-  const slot = useRef<{ id: string; token: number } | null>(null);
+interface RegistryOps<Spec> {
+  register: (s: Spec) => number;
+  update: (id: string, token: number, s: Spec) => boolean;
+  unregister: (id: string, token: number) => boolean;
+}
+
+function useRegistrySlot<Spec>(id: string, spec: Spec, ops: RegistryOps<Spec> | null) {
+  const slot = useRef<{
+    id: string;
+    token: number;
+    unregister: RegistryOps<Spec>["unregister"];
+  } | null>(null);
   useLayoutEffect(() => {
-    if (slot.current?.id === id) {
-      upd(id, slot.current.token, spec);
+    if (!ops) {
+      if (slot.current) {
+        slot.current.unregister(slot.current.id, slot.current.token);
+        slot.current = null;
+      }
       return;
     }
-    if (slot.current) unreg(slot.current.id, slot.current.token);
-    slot.current = { id, token: reg(spec) };
-  }, [id, reg, spec, unreg, upd]);
+    if (slot.current?.id === id && slot.current.unregister === ops.unregister) {
+      ops.update(id, slot.current.token, spec);
+      return;
+    }
+    if (slot.current) slot.current.unregister(slot.current.id, slot.current.token);
+    slot.current = { id, token: ops.register(spec), unregister: ops.unregister };
+  }, [id, ops, spec]);
   useLayoutEffect(
     () => () => {
-      if (slot.current) unreg(slot.current.id, slot.current.token);
+      if (slot.current) slot.current.unregister(slot.current.id, slot.current.token);
       slot.current = null;
     },
-    [unreg],
+    [],
   );
   return slot;
 }
@@ -284,7 +295,15 @@ export function useDropTargetRegistration<K extends keyof DragPayloadMap>({
     }),
     [accepts, depth, disabled, id, onDrop, onEnter, onLeave, onMove, priority, scrollIds, viewRef],
   );
-  useRegistrySlot(id, spec, session.registerTarget, session.updateTarget, session.unregisterTarget);
+  const targetOps = useMemo<RegistryOps<DropTargetSpec>>(
+    () => ({
+      register: session.registerTarget,
+      update: session.updateTarget,
+      unregister: session.unregisterTarget,
+    }),
+    [session],
+  );
+  useRegistrySlot(id, spec, targetOps);
   return { depth, isOver, canDrop };
 }
 
@@ -388,34 +407,24 @@ export function useDragScrollContainer(
     }),
     [axis, disabled, edgePx, id, maxSpeedPx, parentIds, scrollRef],
   );
-  const slotRef = useRef<{ id: string; token: number } | null>(null);
-  useLayoutEffect(() => {
-    if (!session) {
-      slotRef.current = null;
-      return;
-    }
-    if (slotRef.current?.id === id) {
-      session.updateContainer(id, slotRef.current.token, spec);
-      return;
-    }
-    if (slotRef.current) session.unregisterContainer(slotRef.current.id, slotRef.current.token);
-    slotRef.current = { id, token: session.registerContainer(spec) };
-  }, [id, session, spec]);
-  useLayoutEffect(
-    () => () => {
-      if (session && slotRef.current) {
-        session.unregisterContainer(slotRef.current.id, slotRef.current.token);
-      }
-      slotRef.current = null;
-    },
+  const containerOps = useMemo<RegistryOps<ScrollContainerSpec> | null>(
+    () =>
+      session
+        ? {
+            register: session.registerContainer,
+            update: session.updateContainer,
+            unregister: session.unregisterContainer,
+          }
+        : null,
     [session],
   );
+  const slotRef = useRegistrySlot(id, spec, containerOps);
   const isV = axis === "vertical";
   const report = useCallback(
     (patch: { offset?: number; contentSize?: number; viewportSize?: number }) => {
       if (session && slotRef.current) session.reportContainerScroll(id, slotRef.current.token, patch);
     },
-    [id, session],
+    [id, session, slotRef],
   );
   const reportScrollMetrics = useCallback(
     (metrics: { offset: number; contentSize: number; viewportSize: number }) => {
