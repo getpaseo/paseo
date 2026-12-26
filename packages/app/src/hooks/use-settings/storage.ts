@@ -52,7 +52,8 @@ export type SendBehavior = ActiveTurnBehavior | "queue";
 export type ReleaseChannel = "stable" | "nightly";
 export type ServiceUrlBehavior = "ask" | "in-app" | "external";
 export type WorkspaceTitleSource = "title" | "branch";
-export type PullRequestOpenLocation = "main" | "side" | "explorer";
+const workspaceOpenLocationSchema = z.enum(["main", "side", "explorer"]);
+export type WorkspaceOpenLocation = z.infer<typeof workspaceOpenLocationSchema>;
 /** What a sidebar workspace row shows in the space to the right of its title. */
 export type SidebarWorkspaceTrailing = "diff" | "timestamp" | "none";
 /** How much of an agent's work the chat shows between the user's message and the reply. */
@@ -134,7 +135,8 @@ export interface AppSettings {
   filePanelAssociations: Record<string, string>;
   /** Desktop-only preferences for implicit opens into the ordinary side pane. */
   openInSidePane: OpenInSidePanePreferences;
-  pullRequestOpenLocation: PullRequestOpenLocation;
+  subagentOpenLocation: WorkspaceOpenLocation;
+  pullRequestOpenLocation: WorkspaceOpenLocation;
   notifications: NotificationPreferences;
 }
 
@@ -147,7 +149,6 @@ export interface OpenInSidePanePreferences {
   diffs: boolean;
   chatFiles: boolean;
   diffFiles: boolean;
-  subagents: boolean;
 }
 
 export const DEFAULT_OPEN_IN_SIDE_PANE_PREFERENCES: OpenInSidePanePreferences = {
@@ -155,7 +156,6 @@ export const DEFAULT_OPEN_IN_SIDE_PANE_PREFERENCES: OpenInSidePanePreferences = 
   diffs: false,
   chatFiles: false,
   diffFiles: false,
-  subagents: false,
 };
 
 export interface Settings extends AppSettings {
@@ -193,6 +193,7 @@ export const DEFAULT_CLIENT_SETTINGS: AppSettings = {
   sendShortcut: "enter",
   filePanelAssociations: {},
   openInSidePane: DEFAULT_OPEN_IN_SIDE_PANE_PREFERENCES,
+  subagentOpenLocation: "main",
   pullRequestOpenLocation: "explorer",
   notifications: DEFAULT_NOTIFICATION_PREFERENCES,
 };
@@ -244,6 +245,13 @@ const DEFAULT_STORED_APP_SETTINGS = {
   ...DEFAULT_CLIENT_SETTINGS,
   needsWrite: false,
 } satisfies StoredAppSettingsFallback;
+
+function legacyOpenLocation(
+  onSide: boolean | undefined,
+  fallback: WorkspaceOpenLocation,
+): WorkspaceOpenLocation {
+  return onSide ? "side" : fallback;
+}
 
 const StoredAppSettingsSchema = z
   .looseObject({
@@ -313,7 +321,8 @@ const StoredAppSettingsSchema = z
         changesLinks: z.boolean().optional(),
         chatFiles: z.boolean().catch(false),
         diffFiles: z.boolean().catch(false),
-        subagents: z.boolean().catch(false),
+        // COMPAT(subagentOpenLocation): legacy side-pane toggle, remove after 2027-06-26.
+        subagents: z.boolean().optional().catch(undefined),
         // COMPAT(pullRequestOpenLocation): legacy side-pane toggle, remove after 2027-02-26.
         pullRequests: z.boolean().optional(),
       })
@@ -324,9 +333,11 @@ const StoredAppSettingsSchema = z
       }))
       .catch({
         ...DEFAULT_OPEN_IN_SIDE_PANE_PREFERENCES,
+        subagents: undefined,
         legacyPullRequestsInSidePane: undefined,
       }),
-    pullRequestOpenLocation: z.enum(["main", "side", "explorer"]).optional(),
+    subagentOpenLocation: workspaceOpenLocationSchema.optional(),
+    pullRequestOpenLocation: workspaceOpenLocationSchema.optional(),
     notifications: z
       .unknown()
       .transform((value) => normalizeNotificationPreferences(value))
@@ -338,8 +349,13 @@ const StoredAppSettingsSchema = z
     releaseChannel: z.enum(["stable", "nightly"]).optional().catch(undefined),
   })
   .transform(({ contentMaxWidth, ...stored }) => {
-    const { legacyPullRequestsInSidePane, ...openInSidePane } = stored.openInSidePane;
+    const {
+      subagents: legacySubagentsInSidePane,
+      legacyPullRequestsInSidePane,
+      ...openInSidePane
+    } = stored.openInSidePane;
     const needsWrite =
+      legacySubagentsInSidePane !== undefined ||
       contentMaxWidth !== undefined ||
       (stored.uiBaseFontSize === undefined && stored.uiFontSize !== undefined) ||
       stored.contentFontSize === undefined;
@@ -361,8 +377,15 @@ const StoredAppSettingsSchema = z
       ...stored,
       contentWidth: stored.contentWidth ?? contentMaxWidth ?? "default",
       openInSidePane,
+      subagentOpenLocation:
+        stored.subagentOpenLocation ??
+        legacyOpenLocation(legacySubagentsInSidePane, DEFAULT_CLIENT_SETTINGS.subagentOpenLocation),
       pullRequestOpenLocation:
-        stored.pullRequestOpenLocation ?? (legacyPullRequestsInSidePane ? "side" : "explorer"),
+        stored.pullRequestOpenLocation ??
+        legacyOpenLocation(
+          legacyPullRequestsInSidePane,
+          DEFAULT_CLIENT_SETTINGS.pullRequestOpenLocation,
+        ),
       uiBaseFontSize,
       contentFontSize: stored.contentFontSize ?? uiBaseFontSize,
       sidebarChecksDisplay,

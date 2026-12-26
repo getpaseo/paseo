@@ -1,5 +1,5 @@
 import { revealWorkspaceTab } from "./navigation";
-import type { OpenInSidePanePreferences } from "@/hooks/use-settings";
+import type { OpenInSidePanePreferences, WorkspaceOpenLocation } from "@/hooks/use-settings";
 import {
   collectAllPanes,
   DEFAULT_PANE_ID,
@@ -9,14 +9,12 @@ import {
   findTabMatching,
   selectSheetTab,
   useWorkspaceLayoutStore,
-  type WorkspaceTabPlacement,
 } from "@/stores/workspace-layout-store";
 import { getWorkspacePanelAttributes } from "@/panels/panel-instance-attributes";
 import { workspaceTabTargetsEqual } from "@/workspace-tabs/identity";
 import type { WorkspaceTabTarget } from "@/workspace-tabs/model";
 
 export type OpenInSidePaneSource = keyof OpenInSidePanePreferences;
-export type WorkspaceTargetOpenLocation = "main" | "side";
 
 export interface OpenWorkspaceTargetInput {
   workspaceKey: string;
@@ -30,7 +28,7 @@ export interface OpenPreferredWorkspaceTargetInput extends OpenWorkspaceTargetIn
 }
 
 interface OpenWorkspaceTargetAtLocationInput extends OpenWorkspaceTargetInput {
-  location: WorkspaceTargetOpenLocation;
+  location: WorkspaceOpenLocation;
 }
 
 export interface OpenPreferredWorkspacePreviewInput extends OpenPreferredWorkspaceTargetInput {
@@ -92,25 +90,27 @@ export function openPreferredWorkspaceTarget(
   });
 }
 
-/** Opens an implicit target at the user's preferred main or side location. */
+/** Opens an implicit target at the user's preferred desktop location. */
 export function openWorkspaceTargetAtLocation(
   input: OpenWorkspaceTargetAtLocationInput,
 ): string | null {
   const store = useWorkspaceLayoutStore.getState();
   const layout = store.layoutByWorkspace[input.workspaceKey];
-  const shouldOpenBeside = canOpenBeside() && input.location === "side";
-  const targetAlreadyExists =
-    shouldOpenBeside &&
-    layout &&
-    findTabMatching(layout.root, (tab) => workspaceTabTargetsEqual(tab.target, input.target));
-  let placement: WorkspaceTabPlacement | undefined;
-  if (shouldOpenBeside && !targetAlreadyExists) {
-    const paneId = store.ensureSidePane(input.workspaceKey);
-    placement = paneId ? { mode: "prefer", paneId } : undefined;
-  } else if (!shouldOpenBeside && layout && input.parentTabId) {
+  const location = canOpenBeside() ? input.location : "main";
+  let paneId: string | null | undefined;
+  if (location === "main") {
     // A target opened from a tab belongs in that tab's pane, whichever pane has focus.
-    const parentPane = findPaneContainingTab(layout.root, input.parentTabId);
-    placement = parentPane ? { mode: "prefer", paneId: parentPane.id } : undefined;
+    if (layout && input.parentTabId) {
+      paneId = findPaneContainingTab(layout.root, input.parentTabId)?.id;
+    }
+  } else if (
+    !layout ||
+    !findTabMatching(layout.root, (tab) => workspaceTabTargetsEqual(tab.target, input.target))
+  ) {
+    paneId =
+      location === "explorer"
+        ? store.ensureExplorerSidebar(input.workspaceKey)
+        : store.ensureSidePane(input.workspaceKey);
   }
   return revealWorkspaceTab(
     input.workspaceKey,
@@ -118,7 +118,7 @@ export function openWorkspaceTargetAtLocation(
       workspaceKey: input.workspaceKey,
       target: input.target,
       intent: "reveal",
-      placement,
+      placement: paneId ? { mode: "prefer", paneId } : undefined,
       parentTabId: input.parentTabId ?? undefined,
     }),
   );

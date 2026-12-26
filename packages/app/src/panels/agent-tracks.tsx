@@ -22,11 +22,10 @@ import {
 } from "@/subagents";
 import { ParentAgentPill } from "@/subagents/parent";
 import { SubagentsTrack } from "@/subagents/track";
+import { useOpenSubagent } from "@/subagents/use-open-subagent";
 import { isInOtherWorkspace } from "@/subagents/workspace-meta";
 import type { TodoEntry } from "@/types/stream";
 import { navigateToAgent } from "@/utils/navigate-to-agent";
-import type { WorkspaceTabTarget } from "@/workspace-tabs/model";
-import { openPreferredWorkspaceTarget } from "@/workspace-tabs/open-beside";
 import { openComposerChanges } from "@/workspace-tabs/open-supporting-view";
 
 /**
@@ -81,18 +80,7 @@ export const AgentTracks = memo(function AgentTracks({
   const archiveSubagent = useArchiveSubagent();
   const archiveProviderSubagent = useArchiveProviderSubagent(serverId);
   const detachSubagent = useDetachSubagent();
-  const openSubagentTarget = useCallback(
-    (target: WorkspaceTabTarget) => {
-      openPreferredWorkspaceTarget({
-        workspaceKey: workspace.key,
-        target,
-        source: "subagents",
-        preferences: openInSidePane,
-        parentTabId: tabId,
-      });
-    },
-    [openInSidePane, tabId, workspace.key],
-  );
+  const openSubagentTarget = useOpenSubagent(workspace.key, tabId);
   const handleOpenSubagent = useCallback(
     ({ serverId: targetServerId, agentId: subagentId }: AgentAddress) => {
       const session = useSessionStore.getState().sessions[targetServerId];

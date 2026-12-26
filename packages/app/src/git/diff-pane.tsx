@@ -104,7 +104,7 @@ import { openForgeUrl } from "@/git/open-forge-url";
 import { openWorkspacePullRequest } from "@/workspace-tabs/open-supporting-view";
 import type { WorkspaceRef } from "@/workspace/ref";
 import { useRetainedPanelActive } from "@/components/retained-panel";
-import type { PullRequestOpenLocation } from "@/hooks/use-settings";
+import type { WorkspaceOpenLocation } from "@/hooks/use-settings";
 
 export type { GitActionId, GitAction, GitActions } from "@/git/policy";
 
@@ -1455,7 +1455,7 @@ function useDiffTabNavigation({
   workspaceId?: string | null;
   cwd: string;
   isMobile: boolean;
-  pullRequestOpenLocation: PullRequestOpenLocation;
+  pullRequestOpenLocation: WorkspaceOpenLocation;
 }) {
   const openTab = useWorkspaceLayoutStore((state) => state.openTab);
   const openWorkspaceTab = useCallback(

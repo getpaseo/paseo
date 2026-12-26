@@ -14,11 +14,12 @@ import {
   collectAllPanes,
   collectAllTabs,
   findPaneById,
+  selectIsExplorerSidebarVisible,
   useWorkspaceLayoutStore,
 } from "@/stores/workspace-layout-store";
 import {
   openPreferredWorkspacePreview,
-  openPreferredWorkspaceTarget,
+  openWorkspaceTargetAtLocation,
   openWorkspaceTargetBeside,
 } from "@/workspace-tabs/open-beside";
 import { workspaceRef } from "@/workspace/ref";
@@ -124,19 +125,23 @@ describe("previews under a sheet with unsaved work", () => {
 });
 
 describe("opening beside", () => {
-  const sidePreference = { ...DEFAULT_APP_SETTINGS.openInSidePane, subagents: true };
+  const child = {
+    kind: "provider_subagent",
+    parentAgentId: "parent",
+    subagentId: "child",
+  } as const;
 
-  function openSubagentWithSidePreference(): string | null {
-    useWorkspaceLayoutStore.getState().openTab({
+  function openSubagent(location: "side" | "explorer"): string | null {
+    const parentTabId = useWorkspaceLayoutStore.getState().openTab({
       workspaceKey: WORKSPACE_KEY,
-      target: { kind: "file", path: "src/open.ts" },
+      target: { kind: "agent", agentId: child.parentAgentId },
       intent: "reveal",
     });
-    return openPreferredWorkspaceTarget({
+    return openWorkspaceTargetAtLocation({
       workspaceKey: WORKSPACE_KEY,
-      target: { kind: "file", path: "src/subagent.ts" },
-      source: "subagents",
-      preferences: sidePreference,
+      target: child,
+      parentTabId,
+      location,
     });
   }
 
@@ -145,10 +150,40 @@ describe("opening beside", () => {
     return collectAllPanes(root).find((pane) => pane.tabIds.includes(tabId ?? ""))?.id;
   }
 
+  it("opens a provider subagent in Explorer without creating a side pane", () => {
+    const tabId = openSubagent("explorer");
+    const state = useWorkspaceLayoutStore.getState();
+
+    expect(paneIdHolding(tabId)).toBe("explorer");
+    expect(selectIsExplorerSidebarVisible(state, WORKSPACE_KEY)).toBe(true);
+    expect(state.layoutByWorkspace[WORKSPACE_KEY].focusedPaneId).toBe("main");
+    expect(state.sidePaneIdByWorkspace[WORKSPACE_KEY]).toBeFalsy();
+  });
+
+  it("reveals an existing child where it was placed even after switching to Explorer", () => {
+    const tabId = openSubagent("side");
+    const originalPane = paneIdHolding(tabId);
+
+    expect(openSubagent("explorer")).toBe(tabId);
+    expect(paneIdHolding(tabId)).toBe(originalPane);
+    expect(selectIsExplorerSidebarVisible(useWorkspaceLayoutStore.getState(), WORKSPACE_KEY)).toBe(
+      false,
+    );
+  });
+
+  it("keeps the compact sheet when the desktop preference is Explorer", () => {
+    useWorkspaceLayoutStore.getState().setLayoutMode("compact");
+    const tabId = openSubagent("explorer");
+
+    expect(useWorkspaceLayoutStore.getState().sheetsByWorkspace[WORKSPACE_KEY]?.[0].tab.tabId).toBe(
+      tabId,
+    );
+  });
+
   it("follows the side preference where the workspace renders split panes", () => {
     useWorkspaceLayoutStore.getState().setLayoutMode("split-panes");
 
-    const tabId = openSubagentWithSidePreference();
+    const tabId = openSubagent("side");
 
     const sidePaneId = useWorkspaceLayoutStore.getState().sidePaneIdByWorkspace[WORKSPACE_KEY];
     expect(sidePaneId).toEqual(expect.any(String));
@@ -158,7 +193,7 @@ describe("opening beside", () => {
   it("keeps a single-pane workspace in one pane despite the side preference", () => {
     useWorkspaceLayoutStore.getState().setLayoutMode("single-pane");
 
-    const preferredTabId = openSubagentWithSidePreference();
+    const preferredTabId = openSubagent("side");
     const besideTabId = openWorkspaceTargetBeside({
       workspaceKey: WORKSPACE_KEY,
       target: { kind: "file", path: "src/beside.ts" },

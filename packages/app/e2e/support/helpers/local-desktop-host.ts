@@ -55,6 +55,8 @@ export async function installLocalDesktopHost(
               error: null,
             };
           }
+          if (command === "desktop_daemon_logs") return { logPath: "", contents: "" };
+          if (command === "get_cli_install_status") return { installed: false };
           return null;
         },
         getPendingOpenProject: async () => localHost.launchFolder,

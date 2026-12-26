@@ -9,7 +9,7 @@ import {
   resolveExplorerSidebarPaneId,
   useWorkspaceLayoutStore,
 } from "@/stores/workspace-layout-store";
-import type { OpenInSidePanePreferences, PullRequestOpenLocation } from "@/hooks/use-settings";
+import type { OpenInSidePanePreferences, WorkspaceOpenLocation } from "@/hooks/use-settings";
 import {
   isExplorerSidebarOpen,
   openExplorerSidebarView,
@@ -31,7 +31,7 @@ interface OpenWorkspaceChangesInput extends WorkspaceViewInput {
 }
 
 interface OpenWorkspacePullRequestInput extends WorkspaceViewInput {
-  destination: PullRequestOpenLocation;
+  destination: WorkspaceOpenLocation;
 }
 
 function openExplorerView(input: WorkspaceViewInput, view: ExplorerSidebarView): void {
@@ -87,7 +87,7 @@ export function openWorkspacePullRequest(input: OpenWorkspacePullRequestInput): 
 /** Adds a detected desktop PR once without revealing or selecting its destination. */
 export function autoOpenWorkspacePullRequest(input: {
   workspaceKey: string;
-  destination: PullRequestOpenLocation;
+  destination: WorkspaceOpenLocation;
 }): string | null {
   const workspaceKey = input.workspaceKey;
   const store = useWorkspaceLayoutStore.getState();

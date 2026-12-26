@@ -4,7 +4,7 @@ import { SettingsSection, SettingsCard, SettingsSelect } from "@/components/sett
 import {
   useAppSettings,
   type OpenInSidePanePreferences,
-  type PullRequestOpenLocation,
+  type WorkspaceOpenLocation,
   type ServiceUrlBehavior,
 } from "@/hooks/use-settings";
 
@@ -13,7 +13,6 @@ const SOURCES = [
   "diffs",
   "chatFiles",
   "diffFiles",
-  "subagents",
 ] as const satisfies readonly (keyof OpenInSidePanePreferences)[];
 
 const SERVICE_URL_BEHAVIORS: readonly ServiceUrlBehavior[] = ["ask", "in-app", "external"];
@@ -24,7 +23,7 @@ const SERVICE_URL_LABEL_KEYS: Record<ServiceUrlBehavior, string> = {
   external: "settings.general.serviceUrls.options.external",
 };
 
-type OpenLocationSource = keyof OpenInSidePanePreferences | "pullRequests";
+type OpenLocationSource = keyof OpenInSidePanePreferences | "subagents" | "pullRequests";
 
 function OpenLocationRow({
   source,
@@ -33,9 +32,9 @@ function OpenLocationRow({
   onDestinationChange,
 }: {
   source: OpenLocationSource;
-  destination: PullRequestOpenLocation;
+  destination: WorkspaceOpenLocation;
   allowExplorer?: boolean;
-  onDestinationChange(source: OpenLocationSource, destination: PullRequestOpenLocation): void;
+  onDestinationChange(source: OpenLocationSource, destination: WorkspaceOpenLocation): void;
 }) {
   const { t } = useTranslation();
   const options = useMemo(() => {
@@ -48,7 +47,7 @@ function OpenLocationRow({
     }));
   }, [allowExplorer, t]);
   const change = useCallback(
-    (value: PullRequestOpenLocation) => onDestinationChange(source, value),
+    (value: WorkspaceOpenLocation) => onDestinationChange(source, value),
     [source, onDestinationChange],
   );
   return (
@@ -88,7 +87,11 @@ export function OpenLocationSection() {
   const { t } = useTranslation();
   const { settings, updateSettings } = useAppSettings();
   const handleDestinationChange = useCallback(
-    (source: OpenLocationSource, destination: PullRequestOpenLocation) => {
+    (source: OpenLocationSource, destination: WorkspaceOpenLocation) => {
+      if (source === "subagents") {
+        void updateSettings({ subagentOpenLocation: destination });
+        return;
+      }
       if (source === "pullRequests") {
         void updateSettings({ pullRequestOpenLocation: destination });
         return;
@@ -110,6 +113,12 @@ export function OpenLocationSection() {
             onDestinationChange={handleDestinationChange}
           />
         ))}
+        <OpenLocationRow
+          source="subagents"
+          destination={settings.subagentOpenLocation}
+          allowExplorer
+          onDestinationChange={handleDestinationChange}
+        />
         <OpenLocationRow
           source="pullRequests"
           destination={settings.pullRequestOpenLocation}

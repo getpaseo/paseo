@@ -179,13 +179,14 @@ new target and never yanks an existing tab out of a user-selected pane.
 
 ## Routing preferences
 
-Desktop **Settings → Layout → Open location** has independent Main panel or On the side choices for
-Explorer Files, diffs, chat files, files opened from diffs, and subagents. They default to Main
-panel. Mobile ignores them.
+On desktop, **Settings → Chat & panes → Open location** lets you choose Main panel or On the side
+for Explorer files, diffs, chat files, and files opened from diffs. Each defaults to Main panel.
 
-Pull requests have a three-way open location: Main panel, On the side, or Explorer sidebar. Explorer
-sidebar is the default. Compact layouts always open pull requests in Explorer regardless of this
-desktop preference.
+Subagents and pull requests also offer Explorer sidebar. Subagents default to Main panel, which
+opens a new subagent tab in its parent's pane. Choose Explorer sidebar to keep the parent visible
+without creating a split. Pull requests default to Explorer sidebar.
+
+Compact layouts ignore these preferences. Subagents open in sheets and pull requests open in Explorer.
 
 Panels request an implicit open through the narrow `openPreferredTarget(target, source)` pane
 contract. Entry points outside panels use `openPreferredWorkspaceTarget`. Do not branch on a

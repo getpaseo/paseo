@@ -23,6 +23,7 @@ import type { SheetTab } from "@/stores/workspace-layout-store";
 import { ParentAgentCallout } from "@/subagents/parent";
 import { type SubagentRow, useSubagentsForParent } from "@/subagents/select";
 import { useSubagentSheetTab } from "@/subagents/sheet-tab";
+import { useOpenSubagent } from "@/subagents/use-open-subagent";
 import { SubagentsTrack } from "@/subagents/track";
 import {
   providerSubagentKey,
@@ -213,7 +214,7 @@ function useProviderSubagentTimelineState(input: {
 function ProviderSubagentPanel() {
   const { t } = useTranslation();
   const { workspace, tabId, commands } = usePaneContext();
-  const { openFileInWorkspace, openTab } = commands;
+  const { openFileInWorkspace } = commands;
   const target = usePaneTarget();
   const { serverId, workspaceId } = workspace;
   invariant(target.kind === "provider_subagent", "ProviderSubagentPanel requires provider target");
@@ -256,11 +257,12 @@ function ProviderSubagentPanel() {
     },
     [isCompact, openOutsideDirectory, workspace],
   );
+  const openSubagentTarget = useOpenSubagent(workspace.key, tabId);
   const openProviderChild = useCallback(
     (parentAgentId: string, subagentId: string) => {
-      openTab({ kind: "provider_subagent", parentAgentId, subagentId });
+      openSubagentTarget({ kind: "provider_subagent", parentAgentId, subagentId });
     },
-    [openTab],
+    [openSubagentTarget],
   );
   const historyPagination = useProviderSubagentTimelineState({
     client,

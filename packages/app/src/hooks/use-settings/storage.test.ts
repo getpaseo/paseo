@@ -456,6 +456,22 @@ describe("loadAppSettingsFromStorage", () => {
     expect(result.openInSidePane).not.toHaveProperty("changesLinks");
   });
 
+  it.each([
+    [{}, "main"],
+    [{ openInSidePane: { subagents: false } }, "main"],
+    [{ openInSidePane: { subagents: true } }, "side"],
+    [{ subagentOpenLocation: "explorer", openInSidePane: { subagents: true } }, "explorer"],
+  ] as const)("loads the subagent destination from %j", async (stored, expected) => {
+    const settings = await loadAppSettingsFromStorage(
+      makeDeps({
+        storage: createInMemoryKeyValueStorage({ [APP_SETTINGS_KEY]: JSON.stringify(stored) }),
+      }),
+    );
+
+    expect(settings.subagentOpenLocation).toBe(expected);
+    expect(settings.openInSidePane).not.toHaveProperty("subagents");
+  });
+
   it("defaults PRs to Explorer and preserves the legacy side choice", async () => {
     const defaults = await loadAppSettingsFromStorage(makeDeps());
     const legacySide = await loadAppSettingsFromStorage(

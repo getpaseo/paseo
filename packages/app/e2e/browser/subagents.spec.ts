@@ -2,11 +2,14 @@ import { execFileSync } from "node:child_process";
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import { expect, test, type Page } from "../support/fixtures";
+import { openSettings } from "../support/helpers/app";
 import { expectWorkspaceTabVisible } from "../support/helpers/archive-tab";
 import { runWorkspaceActionFromCommandCenter } from "../support/helpers/command-center-workspace-actions";
 import { expectAgentTabActive, gotoWorkspace } from "../support/helpers/launcher";
+import { installLocalDesktopHost } from "../support/helpers/local-desktop-host";
 import { openAgentRoute, seedMockAgentWorkspace } from "../support/helpers/mock-agent";
 import { seedWorkspace, type SeededWorkspace } from "../support/helpers/seed-client";
+import { clickSettingsBackToWorkspace, openSettingsSection } from "../support/helpers/settings";
 import {
   detachSubagentFromTrack,
   expectSubagentRowGone,
@@ -209,6 +212,43 @@ test.describe("Subagent origin pane", () => {
         await expect(childTab).toHaveCount(0);
         await expect(page.getByTestId(`workspace-tab-agent_${pair.child.id}`)).toHaveCount(1);
       });
+    } finally {
+      await workspace.cleanup();
+    }
+  });
+
+  test("choosing Explorer sidebar opens a subagent there and keeps the parent selected", async ({
+    page,
+  }) => {
+    const workspace = await seedWorkspace({ repoPrefix: "subagent-explorer-" });
+    try {
+      await installLocalDesktopHost(page, workspace.repoPath);
+      const { parent, child, workspaceId } = await seedParentWithSubagent(workspace, {
+        parentTitle: "Parent agent",
+        childTitle: "Research agent",
+      });
+      await openAgentRoute(page, { workspaceId, agentId: parent.id });
+      await openSettings(page);
+      await openSettingsSection(page, "chat");
+      const location = page.getByRole("button", { name: /^Clicking a subagent in an agent chat:/ });
+      await location.click();
+      await page.getByRole("menuitem", { name: "Explorer sidebar", exact: true }).click();
+      await expect(location).toContainText("Explorer sidebar");
+      await clickSettingsBackToWorkspace(page);
+
+      await openSubagentsTrack(page);
+      await page.getByTestId(`subagents-track-row-${child.id}`).click();
+
+      const explorer = page.getByTestId("workspace-explorer-sidebar");
+      await expect(explorer.getByTestId("composer-parent-agent-pill")).toBeVisible();
+      await expect(explorer.getByTestId(`workspace-tab-agent_${child.id}`)).toHaveAttribute(
+        "aria-selected",
+        "true",
+      );
+      await expect(page.getByTestId(`workspace-tab-agent_${parent.id}`)).toHaveAttribute(
+        "aria-selected",
+        "true",
+      );
     } finally {
       await workspace.cleanup();
     }

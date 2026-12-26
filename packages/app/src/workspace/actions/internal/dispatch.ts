@@ -1,5 +1,5 @@
 import type { ActionDeclined, ActionHandler, ActionInvocation } from "@/actions";
-import type { PullRequestOpenLocation } from "@/hooks/use-settings";
+import type { WorkspaceOpenLocation } from "@/hooks/use-settings";
 import type { WorkspacePaneState } from "@/screens/workspace/workspace-pane-state";
 import type { WorkspaceTabDescriptor } from "@/screens/workspace/workspace-tabs-types";
 import { toggleDesktopSidebarsWithCheckoutIntent } from "@/utils/desktop-sidebar-toggle";
@@ -19,7 +19,7 @@ const DECLINED: ActionDeclined = { handled: false };
 export interface WorkspaceActionHost {
   /** The tab that shows now: the top sheet's tab, else the focused pane's active tab. */
   readFocusedTabId(): string | null;
-  openPullRequest(input: { isCompact: boolean; destination: PullRequestOpenLocation }): void;
+  openPullRequest(input: { isCompact: boolean; destination: WorkspaceOpenLocation }): void;
   openTargetBeside(target: WorkspaceTabTarget): void;
   toggleFocusMode(): void;
   sidebars: {
@@ -67,7 +67,7 @@ export interface WorkspaceActionContext {
   isCompact: boolean;
   isGitCheckout: boolean;
   showWorkspaceSetup: boolean;
-  pullRequestOpenLocation: PullRequestOpenLocation;
+  pullRequestOpenLocation: WorkspaceOpenLocation;
 }
 
 type WorkspaceActionHandler = (
