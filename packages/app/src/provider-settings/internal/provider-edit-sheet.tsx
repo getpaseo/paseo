@@ -13,8 +13,8 @@ export interface ProviderEdit<Draft, Change> {
   /** Takes what a field now holds. The reason a save failed stops applying. */
   type: (fields: Partial<Draft>) => void;
   save: (change: Change) => void;
+  /** From Save until the sheet is gone: a write that landed is closing it. */
   saving: boolean;
-  saved: boolean;
   /** The host's reason for refusing the last save. */
   error: string | null;
   close: () => void;
@@ -48,22 +48,22 @@ export function useProviderEdit<Draft extends object, Change>({
     },
     [isError, reset],
   );
+  const saving = isPending || isSuccess;
   const save = useCallback(
     (change: Change) => {
-      if (!isPending) mutate(change);
+      if (!saving) mutate(change);
     },
-    [isPending, mutate],
+    [mutate, saving],
   );
   const close = useCallback(() => {
-    if (!isPending) onClose();
-  }, [isPending, onClose]);
+    if (!saving) onClose();
+  }, [onClose, saving]);
   return {
     opened,
     draft,
     type,
     save,
-    saving: isPending,
-    saved: isSuccess,
+    saving,
     error: error ? toErrorMessage(error) : null,
     close,
   };

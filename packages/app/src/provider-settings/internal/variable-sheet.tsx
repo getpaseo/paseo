@@ -50,7 +50,7 @@ function VariableForm({
     from,
     opened,
     draft,
-    submitted: edit.saving || edit.saved,
+    submitted: edit.saving,
   });
   const changeName = useCallback((name: string) => type({ name }), [type]);
   const changeValue = useCallback((value: string) => type({ value }), [type]);

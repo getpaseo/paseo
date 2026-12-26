@@ -1,5 +1,6 @@
 import type { ProviderConfigField } from "@getpaseo/protocol/provider-config";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { useCallback } from "react";
 import { expect, it, onTestFinished } from "vitest";
 import { page } from "vitest/browser";
 import { MutableDaemonConfigSchema } from "@getpaseo/protocol/messages";
@@ -8,6 +9,7 @@ import { ToastApiProvider } from "@/contexts/toast-api-context";
 import { daemonConfigQueryKey } from "@/data/daemon-config";
 import { useSessionStore } from "@/stores/session-store";
 import { ProviderCommandSheet } from "./provider-command-sheet";
+import { ProviderEditSheet, useProviderEdit } from "./provider-edit-sheet";
 import type { ProviderEntry } from "./provider-config";
 import { ProviderDetail, type ProviderDetailState } from "./provider-detail";
 import { ProviderHeaderRename, ProviderHeaderStatus } from "./provider-header";
@@ -379,6 +381,48 @@ it("keeps the typed command while the sheet closes", async () => {
 
   expect(field.isConnected).toBe(true);
   expect(field.value).toBe("my-agent --acp --verbose");
+});
+
+/** An edit sheet whose write lands and whose owner leaves it on screen, as while it closes. */
+function SavedSheet() {
+  const edit = useProviderEdit({
+    open: () => ({}),
+    write: () => Promise.resolve(),
+    onClose: stay,
+  });
+  const { save: write } = edit;
+  const submit = useCallback(() => write(null), [write]);
+  return (
+    <ProviderEditSheet
+      edit={edit}
+      title="Edit"
+      testID="provider-edit"
+      visible
+      canSave
+      onSave={submit}
+    >
+      {null}
+    </ProviderEditSheet>
+  );
+}
+
+const nextFrame = () => new Promise((resolve) => requestAnimationFrame(resolve));
+
+it("keeps Save and Cancel as they were once the write lands, while the sheet closes", async () => {
+  const queryClient = new QueryClient();
+  renderInHost(
+    <QueryClientProvider client={queryClient}>
+      <SavedSheet />
+    </QueryClientProvider>,
+  );
+
+  await page.getByTestId("provider-edit-save").click();
+  await expect.poll(() => queryClient.isMutating()).toBe(0);
+  await nextFrame();
+  await nextFrame();
+
+  await expect.element(page.getByTestId("provider-edit-save")).toBeDisabled();
+  await expect.element(page.getByTestId("provider-edit-cancel")).toBeDisabled();
 });
 
 it("offers the pencil once the host's config says what a rename would replace", async () => {
