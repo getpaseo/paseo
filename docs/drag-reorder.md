@@ -7,6 +7,10 @@ A list the user can reorder renders through `DraggableList` from `@/components/d
 | Web      | dnd-kit pointer drag. With `useDragHandle`, only the handle starts it, and the handle reorders by keyboard. Without it, the whole row starts it. |
 | Native   | Hold the handle for 180 ms without moving more than 4 px. The list then owns the touch until the finger lifts.                                   |
 
+## Long lists on web
+
+The web list draws its first 24 rows. Each later row is an empty placeholder, sized like the rows drawn so far, until it comes within a screen of its scroll container's visible area. A row stays drawn after that. Every row stays a dnd-kit sortable, so a drag or a keyboard move reaches the whole list. A row that has not scrolled near is not in the DOM, so read the list's data instead of querying rows. This keeps opening the sidebar at hundreds of workspaces to about a screenful of rows.
+
 ## The scroll view must host the drag
 
 On native, the hold calls `drag()`, which calls `useContentDrag().setActive(true)` from `@/components/ui/content-drag` on the nearest scroll view. That scroll view stops scrolling until the drag ends. If no scroll view up the tree hosts content drags, `setActive` does nothing. The page scroll then takes the touch as soon as the finger moves past the touch slop, before the list's own pan activates. The row never moves, and the page scrolls instead.
