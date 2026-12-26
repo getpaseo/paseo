@@ -22,7 +22,6 @@ export interface WorkspaceCompactHeaderProps {
   /** The presented pane's tabs, or `null` above a split, whose panes keep their tab rails. */
   paneTabs: WorkspaceCompactHeaderTabs | null;
   liveTerminalIds: readonly string[];
-  createTerminalDisabled: boolean;
   explorerAction: ReactNode;
   inDesktopTitlebar: boolean;
   showWorkspaceSetup: boolean;
@@ -40,7 +39,6 @@ export const WorkspaceCompactHeader = memo(function WorkspaceCompactHeader({
   fields,
   paneTabs,
   liveTerminalIds,
-  createTerminalDisabled,
   explorerAction,
   inDesktopTitlebar,
   showWorkspaceSetup,
@@ -80,7 +78,6 @@ export const WorkspaceCompactHeader = memo(function WorkspaceCompactHeader({
           activeTabKey={paneTabs.activeTabKey}
           workspace={workspace}
           onSelectSwitcherTab={commands.tabs.reveal}
-          createTerminalDisabled={createTerminalDisabled}
           onCreateDraftTab={commands.create.draft}
           onCreateTerminal={commands.create.terminal}
           onCopyResumeCommand={commands.copy.resumeCommand}
@@ -94,7 +91,7 @@ export const WorkspaceCompactHeader = memo(function WorkspaceCompactHeader({
           onCloseOtherTabs={paneTabs.actions.closeOthers}
         />
       ) : null,
-    [paneTabs, workspace, commands, dialogs, createTerminalDisabled, onReloadAgent],
+    [paneTabs, workspace, commands, dialogs, onReloadAgent],
   );
   const showCreateBrowserTab = commands.create.isBrowserSupported();
   const menu = useMemo(
@@ -106,7 +103,6 @@ export const WorkspaceCompactHeader = memo(function WorkspaceCompactHeader({
         workspace={workspace}
         scripts={scripts}
         showCreateBrowserTab={showCreateBrowserTab}
-        createTerminalDisabled={createTerminalDisabled}
         canReopenClosedTab={canReopenClosedTab}
         onReopenClosedTab={commands.tabs.reopenClosed}
         onCreateTerminal={commands.create.terminal}
@@ -121,7 +117,6 @@ export const WorkspaceCompactHeader = memo(function WorkspaceCompactHeader({
       workspace,
       scripts,
       showCreateBrowserTab,
-      createTerminalDisabled,
       canReopenClosedTab,
       commands,
     ],

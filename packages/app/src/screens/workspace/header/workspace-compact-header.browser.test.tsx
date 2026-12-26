@@ -141,7 +141,6 @@ async function renderHeader({
           fields={FIELDS}
           paneTabs={paneTabs}
           liveTerminalIds={NO_TERMINAL_IDS}
-          createTerminalDisabled={false}
           explorerAction={null}
           inDesktopTitlebar={false}
           showWorkspaceSetup={false}

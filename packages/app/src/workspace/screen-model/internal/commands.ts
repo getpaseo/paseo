@@ -148,6 +148,19 @@ export function createWorkspaceCommands(
     return { layout, paneState };
   }
 
+  const pendingTerminals = {
+    has: (terminalId: string) => pendingCreations.get(terminalId) !== null,
+    cancel: pendingCreations.cancel,
+  };
+
+  function findTabTarget(tabId: string): WorkspaceTabTarget | null {
+    const layout = host.layout.getState().layoutByWorkspace[workspaceKey];
+    if (!layout) {
+      return null;
+    }
+    return collectAllTabs(layout.root).find((tab) => tab.tabId === tabId)?.target ?? null;
+  }
+
   const tabs: WorkspaceTabCommands = {
     open(target, options) {
       return host.layout.getState().openTab({
@@ -221,6 +234,12 @@ export function createWorkspaceCommands(
     },
     async close(tabId) {
       host.onUserAction();
+      const target = findTabTarget(tabId);
+      if (target?.kind === "terminal" && pendingTerminals.has(target.terminalId)) {
+        host.layout.getState().closeTab(workspaceKey, tabId);
+        pendingTerminals.cancel(target.terminalId);
+        return;
+      }
       await host.tabs.closeTab(workspaceKey, tabId);
     },
     async closeOthers(tabId, paneId) {
@@ -232,7 +251,7 @@ export function createWorkspaceCommands(
       if (others.length === 0) {
         return;
       }
-      await host.tabs.closeTabs(workspaceKey, others, "others");
+      await host.tabs.closeTabs(workspaceKey, others, "others", { pendingTerminals });
     },
     async closeToLeft(tabId, paneId) {
       const paneTabIds = resolvePaneTabIds(tabId, paneId);
@@ -243,7 +262,9 @@ export function createWorkspaceCommands(
       if (index <= 0) {
         return;
       }
-      await host.tabs.closeTabs(workspaceKey, paneTabIds.slice(0, index), "left");
+      await host.tabs.closeTabs(workspaceKey, paneTabIds.slice(0, index), "left", {
+        pendingTerminals,
+      });
     },
     async closeToRight(tabId, paneId) {
       const paneTabIds = resolvePaneTabIds(tabId, paneId);
@@ -254,7 +275,9 @@ export function createWorkspaceCommands(
       if (index < 0 || index >= paneTabIds.length - 1) {
         return;
       }
-      await host.tabs.closeTabs(workspaceKey, paneTabIds.slice(index + 1), "right");
+      await host.tabs.closeTabs(workspaceKey, paneTabIds.slice(index + 1), "right", {
+        pendingTerminals,
+      });
     },
     async reopenClosed() {
       await host.tabs.reopenClosedTab(workspaceKey);
@@ -295,7 +318,7 @@ export function createWorkspaceCommands(
       return host.layout.getState().splitPaneEmpty(workspaceKey, input);
     },
     async close(paneId) {
-      await host.tabs.closePane(workspaceKey, paneId);
+      await host.tabs.closePane(workspaceKey, paneId, { pendingTerminals });
     },
     resize(groupId, sizes) {
       host.layout.getState().resizeSplit(workspaceKey, groupId, sizes);

@@ -1,9 +1,11 @@
+import { DaemonConnectionError } from "@getpaseo/client/internal/daemon-client";
 import * as Clipboard from "expo-clipboard";
 import { resolveTerminalProfileLaunch } from "@getpaseo/protocol/terminal-profiles";
 import { getIsElectron } from "@/constants/platform";
 import { createWorkspaceBrowser, getBrowserRecord } from "@/desktop/browser/store";
 import { queryClient } from "@/data/query-client";
 import { i18n } from "@/i18n/i18next";
+import { selectHostFeature } from "@/runtime/host-features";
 import { getHostRuntimeStore } from "@/runtime/host-runtime";
 import {
   buildTerminalsQueryKey,
@@ -13,6 +15,7 @@ import {
 import { useSessionStore } from "@/stores/session-store";
 import { useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
 import { killTerminal } from "@/terminal/kill-terminal";
+import { toErrorMessage } from "@/utils/error-messages";
 import { getActiveTerminalDefaultColors } from "@/utils/terminal-default-colors";
 import {
   closeWorkspacePane,
@@ -121,27 +124,47 @@ const PRODUCTION_SCRIPTS: Omit<WorkspaceHostPort["scripts"], "notifyFailure"> = 
 };
 
 const PRODUCTION_TERMINALS: Omit<WorkspaceHostPort["terminals"], "notify"> = {
-  async create({ serverId, workspaceId, directory, profile }) {
-    const client = requireClient(serverId, "workspace.terminal.hostDisconnected");
+  // COMPAT(terminalCreateWithId): added in v0.23.0, remove after 2027-06-26 once all hosts support it.
+  supportsClientId(serverId) {
+    return selectHostFeature(useSessionStore.getState(), serverId, "terminalCreateWithId");
+  },
+  async create({ serverId, workspaceId, directory, terminalId, profile }) {
+    const client = getHostRuntimeStore().getClient(serverId);
+    if (!client) {
+      return { kind: "connectionLost" };
+    }
     const launch = profile ? resolveTerminalProfileLaunch(profile, "") : undefined;
     const defaultColors = getActiveTerminalDefaultColors();
-    const payload = launch
-      ? await client.createTerminal(directory, launch.name, undefined, {
-          command: launch.command,
-          args: launch.args,
-          workspaceId,
-          defaultColors,
-        })
-      : await client.createTerminal(directory, undefined, undefined, {
-          workspaceId,
-          defaultColors,
-        });
-    // The daemon reports a failed spawn (e.g. a profile command that isn't installed) via
-    // payload.error with a null terminal. Surface it instead of treating the create as a no-op.
-    if (!payload.terminal && payload.error) {
-      throw new Error(payload.error);
+    try {
+      const payload = launch
+        ? await client.createTerminal(directory, launch.name, undefined, {
+            ...(terminalId ? { terminalId } : {}),
+            command: launch.command,
+            args: launch.args,
+            workspaceId,
+            defaultColors,
+          })
+        : await client.createTerminal(directory, undefined, undefined, {
+            ...(terminalId ? { terminalId } : {}),
+            workspaceId,
+            defaultColors,
+          });
+      if (payload.terminal) {
+        return { kind: "created", terminal: payload.terminal };
+      }
+      if (payload.error === "terminal_id_in_use") {
+        return { kind: "inUse" };
+      }
+      if (payload.error) {
+        return { kind: "failed", reason: payload.error };
+      }
+      return { kind: "empty" };
+    } catch (error) {
+      if (error instanceof DaemonConnectionError && error.code === "DAEMON_CONNECTION_LOST") {
+        return { kind: "connectionLost" };
+      }
+      return { kind: "failed", reason: toErrorMessage(error) };
     }
-    return payload.terminal;
   },
   cacheCreated({ serverId, workspaceId, directory, terminal }) {
     const queryKey = buildTerminalsQueryKey(serverId, directory, workspaceId);
@@ -150,6 +173,7 @@ const PRODUCTION_TERMINALS: Omit<WorkspaceHostPort["terminals"], "notify"> = {
     );
     void queryClient.invalidateQueries({ queryKey });
   },
+  refreshTerminals: refreshTerminalList,
   async kill({ serverId, terminalId }) {
     const client = requireClient(serverId, "workspace.terminal.hostDisconnected");
     await killTerminal(client, terminalId);

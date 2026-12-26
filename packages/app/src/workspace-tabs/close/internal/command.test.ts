@@ -1263,4 +1263,28 @@ describe("closed-tab recovery and archive undo toast", () => {
     });
     expect(mainTabIds()).toEqual([keepTab, agentTab]);
   });
+
+  it("cancels pending terminals in bulk close without calling closeItems for them", async () => {
+    const { closeTabs, daemon, dialog } = setup();
+    const keepTab = open({ kind: "file", path: "src/keep.ts" });
+    const pendingTab = open({ kind: "terminal", terminalId: "trm_pending12345678" });
+    const liveTab = open({ kind: "terminal", terminalId: "trm_live87654321" });
+    const cancelled: string[] = [];
+    dialog.answer(true);
+
+    await expect(
+      closeTabs(WORKSPACE_KEY, [pendingTab, liveTab], "others", {
+        pendingTerminals: {
+          has: (id) => id === "trm_pending12345678",
+          cancel: (id) => cancelled.push(id),
+        },
+      }),
+    ).resolves.toBe(true);
+
+    expect(cancelled).toEqual(["trm_pending12345678"]);
+    expect(daemon.requests).toEqual([
+      ["closeItems", { agentIds: [], terminalIds: ["trm_live87654321"] }],
+    ]);
+    expect(mainTabIds()).toEqual([keepTab]);
+  });
 });

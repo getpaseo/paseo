@@ -19,8 +19,11 @@ export function resolveTerminalStreamTarget(input: {
   terminalStreamKey: string;
   rendererReadyStreamKey: string | null;
   isWorkspaceFocused: boolean;
+  isCreationPending?: boolean;
 }): string | null {
-  return input.isWorkspaceFocused && input.rendererReadyStreamKey === input.terminalStreamKey
+  return input.isWorkspaceFocused &&
+    !input.isCreationPending &&
+    input.rendererReadyStreamKey === input.terminalStreamKey
     ? input.terminalId
     : null;
 }
@@ -30,6 +33,7 @@ export function shouldShowTerminalLoadingOverlay(input: {
   isReconnecting: boolean;
   hasStreamError: boolean;
   isAttaching: boolean;
+  isCreationFailed?: boolean;
   rendererReadyStreamKey: string | null;
   terminalStreamKey: string;
 }): boolean {
@@ -37,6 +41,7 @@ export function shouldShowTerminalLoadingOverlay(input: {
     input.isWorkspaceFocused &&
     !input.isReconnecting &&
     !input.hasStreamError &&
+    !input.isCreationFailed &&
     (input.isAttaching || input.rendererReadyStreamKey !== input.terminalStreamKey)
   );
 }

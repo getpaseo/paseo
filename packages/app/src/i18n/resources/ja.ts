@@ -836,6 +836,8 @@ export const ja: TranslationResources = {
       fileUploaded: "ファイルをアップロードしました",
       pasteFileFailed: "ファイルを貼り付けられませんでした: {{reason}}",
       uploadingFile: "ファイルをアップロード中…",
+      startFailedTitle: "ターミナルを起動できませんでした",
+      directoryUnavailable: "ワークスペースのディレクトリが見つかりません。",
     },
     sheet: {
       openAsTab: "タブで開く",
@@ -968,7 +970,6 @@ export const ja: TranslationResources = {
       toasts: {
         workspacePathUnavailable: "ワークスペースパスはまだ利用できません",
         branchNameUnavailable: "ブランチ名が利用できません",
-        terminalQueued: "ワークスペースを準備中、準備ができたらターミナルを開きます...",
         workspacePathCopiedLabel: "ワークスペースパス",
         branchNameCopiedLabel: "ブランチ名",
       },

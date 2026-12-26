@@ -101,6 +101,32 @@ describe("terminal-renderer-readiness", () => {
     ).toBeNull();
   });
 
+  it("does not cover creation failures", () => {
+    expect(
+      shouldShowTerminalLoadingOverlay({
+        isWorkspaceFocused: true,
+        isReconnecting: false,
+        hasStreamError: false,
+        isAttaching: false,
+        isCreationFailed: true,
+        rendererReadyStreamKey: null,
+        terminalStreamKey: "scope:terminal-1",
+      }),
+    ).toBe(false);
+  });
+
+  it("does not attach the stream while creation is still pending", () => {
+    expect(
+      resolveTerminalStreamTarget({
+        terminalId: "terminal-1",
+        terminalStreamKey: "scope:terminal-1",
+        rendererReadyStreamKey: "scope:terminal-1",
+        isWorkspaceFocused: true,
+        isCreationPending: true,
+      }),
+    ).toBeNull();
+  });
+
   it("attaches the stream after the matching renderer is ready", () => {
     expect(
       resolveTerminalStreamTarget({

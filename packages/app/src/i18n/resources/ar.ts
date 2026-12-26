@@ -838,6 +838,8 @@ export const ar: TranslationResources = {
       fileUploaded: "تم رفع الملف",
       pasteFileFailed: "تعذر لصق الملف: {{reason}}",
       uploadingFile: "جارٍ رفع الملف…",
+      startFailedTitle: "تعذّر بدء الوحدة الطرفية",
+      directoryUnavailable: "لم يتم العثور على دليل مساحة العمل.",
     },
     sheet: {
       openAsTab: "فتح كعلامة تبويب",
@@ -972,7 +974,6 @@ export const ar: TranslationResources = {
       toasts: {
         workspacePathUnavailable: "مسار Workspace غير متاح بعد",
         branchNameUnavailable: "اسم الفرع غير متوفر",
-        terminalQueued: "تحضير مساحة العمل، وفتح الوحدة الطرفية عندما تكون جاهزة...",
         workspacePathCopiedLabel: "مسار Workspace",
         branchNameCopiedLabel: "اسم الفرع",
       },

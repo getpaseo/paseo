@@ -831,6 +831,8 @@ export const ko: TranslationResources = {
       fileUploaded: "파일을 업로드했습니다",
       pasteFileFailed: "파일을 붙여넣지 못했습니다: {{reason}}",
       uploadingFile: "파일 업로드 중…",
+      startFailedTitle: "터미널을 시작하지 못했습니다",
+      directoryUnavailable: "워크스페이스 디렉터리를 찾을 수 없습니다.",
     },
     sheet: {
       openAsTab: "탭으로 열기",
@@ -964,7 +966,6 @@ export const ko: TranslationResources = {
       toasts: {
         workspacePathUnavailable: "워크스페이스 경로를 아직 사용할 수 없습니다",
         branchNameUnavailable: "브랜치 이름을 사용할 수 없습니다",
-        terminalQueued: "워크스페이스 준비 중, 준비되면 터미널을 엽니다...",
         workspacePathCopiedLabel: "워크스페이스 경로",
         branchNameCopiedLabel: "브랜치 이름",
       },
