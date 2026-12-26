@@ -2,6 +2,7 @@ import { act, cleanup, render } from "@testing-library/react";
 import { Profiler } from "react";
 import { I18nextProvider } from "react-i18next";
 import { afterEach, describe, expect, it } from "vitest";
+import { microphoneOwners } from "@/audio/microphone-owners";
 import type { OutputMute } from "@/audio/output-mute";
 import { useDictation, type UseDictationResult } from "@/hooks/use-dictation";
 import {
@@ -142,6 +143,55 @@ describe("useDictation", () => {
       );
     });
     expect(outputMute.calls).toEqual(["mute", "restore"]);
+  });
+
+  it("stops a plugin recording on start and gives the microphone back however dictation ends", async () => {
+    const mic = installSyntheticMicrophone();
+    const view = render(
+      <I18nextProvider i18n={i18n}>
+        <DictationProbe targetKey="first" outputMute={createFakeOutputMute()} />
+      </I18nextProvider>,
+    );
+    const pluginCanRecord = () => {
+      const claim = microphoneOwners.claimForPlugin(async () => undefined);
+      claim?.release();
+      return claim !== null;
+    };
+    const startDictation = () =>
+      act(async () => {
+        await latestHandle.current!.startDictation();
+      });
+
+    // 1. Dictation takes the microphone from a running plugin recording; cancel gives it back.
+    let pluginStops = 0;
+    expect(
+      microphoneOwners.claimForPlugin(async () => {
+        pluginStops += 1;
+      }),
+    ).not.toBeNull();
+    await startDictation();
+    expect(pluginStops).toBe(1);
+    expect(pluginCanRecord()).toBe(false);
+    await act(async () => {
+      await latestHandle.current!.cancelDictation();
+    });
+    expect(pluginCanRecord()).toBe(true);
+
+    // 2. The microphone goes away while dictating (e.g. USB unplug).
+    await startDictation();
+    expect(pluginCanRecord()).toBe(false);
+    await act(async () => {
+      mic.endLatestTrack();
+    });
+    expect(pluginCanRecord()).toBe(true);
+
+    // 3. The composer unmounts while dictating.
+    await startDictation();
+    expect(pluginCanRecord()).toBe(false);
+    await act(async () => {
+      view.unmount();
+    });
+    expect(pluginCanRecord()).toBe(true);
   });
 
   it("cancels the active stream without opening a new stream when track ends with buffered PCM", async () => {

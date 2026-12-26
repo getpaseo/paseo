@@ -1,4 +1,5 @@
 import { AudioCaptureStartError, type AudioCaptureStartFailure } from "@/audio";
+import { microphoneOwners, type MicrophoneClaim } from "@/audio/microphone-owners";
 import { resampleToPcm16 } from "@/audio/pcm";
 import { isElectronRuntime } from "@/desktop/host";
 import { AttemptCancelledError } from "@/utils/attempt-guard";
@@ -33,6 +34,9 @@ interface ActiveWebCapture {
   pending: Int16Array;
   recorder: RecorderSession | null;
 }
+
+/** The microphone claim each open stream holds, released when its tracks stop. */
+const streamClaims = new WeakMap<MediaStream, MicrophoneClaim>();
 
 const int16ToUint8 = (pcm: Int16Array) =>
   new Uint8Array(pcm.buffer, pcm.byteOffset, pcm.byteLength);
@@ -71,6 +75,7 @@ function disconnectAudioNodes(
 
 function stopStreamTracks(stream: MediaStream): void {
   for (const track of stream.getTracks()) ignoreErrors(() => track.stop());
+  streamClaims.get(stream)?.release();
 }
 
 async function closeAudioContext(context: AudioContext): Promise<void> {
@@ -80,8 +85,10 @@ async function closeAudioContext(context: AudioContext): Promise<void> {
 }
 
 async function requestMicrophone(): Promise<MediaStream> {
+  // Dictation takes the microphone from a plugin recording before it opens its own stream.
+  const claim = await microphoneOwners.claimForApp();
   try {
-    return await navigator.mediaDevices.getUserMedia({
+    const stream = await navigator.mediaDevices.getUserMedia({
       audio: {
         channelCount: 1,
         noiseSuppression: true,
@@ -89,7 +96,10 @@ async function requestMicrophone(): Promise<MediaStream> {
         autoGainControl: true,
       },
     });
+    streamClaims.set(stream, claim);
+    return stream;
   } catch (error) {
+    claim.release();
     if (error instanceof DOMException && error.name in DOM_START_ERROR_REASONS) {
       throw new AudioCaptureStartError(DOM_START_ERROR_REASONS[error.name], error.message, {
         cause: error,

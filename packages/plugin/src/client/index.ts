@@ -1,4 +1,5 @@
 export type {
+  PluginRecordAudioFailure,
   PluginHostProps,
   PluginHostNavigationActions,
   PluginTab,
