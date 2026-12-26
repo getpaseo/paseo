@@ -152,6 +152,7 @@ import {
   usePanelStore,
   type LeftSidebarPresentation,
 } from "@/stores/panel-store";
+import { flushDeferredPersistence } from "@/storage/deferred-persist";
 import { flushDraftPersistStorage } from "@/stores/draft-store";
 import { getNextThemePreference } from "@/styles/theme";
 import { iconStrokeWidthForLayout } from "@/components/ui/control-geometry";
@@ -974,6 +975,7 @@ export default function RootLayout() {
     const subscription = AppState.addEventListener("change", (nextState) => {
       if (nextState !== "active") {
         void flushDraftPersistStorage();
+        void flushDeferredPersistence();
       }
     });
     return () => subscription.remove();

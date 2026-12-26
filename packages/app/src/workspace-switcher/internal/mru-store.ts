@@ -1,4 +1,8 @@
 import { z } from "zod";
+import {
+  createCoalescedPersistWriter,
+  type DeferredPersistScheduler,
+} from "@/storage/deferred-persist";
 import type { ActiveWorkspaceSelection } from "@/stores/last-workspace-selection";
 
 export const WORKSPACE_MRU_STORAGE_KEY = "paseo:workspace-mru";
@@ -21,9 +25,14 @@ function workspaceSelectionKey(selection: ActiveWorkspaceSelection): string {
   return `${selection.serverId}:${selection.workspaceId}`;
 }
 
-function normalizeEntry(input: unknown): ActiveWorkspaceSelection | null {
-  const result = WorkspaceMruEntrySchema.safeParse(input);
-  return result.success ? result.data : null;
+function normalizeLiveEntry(input: ActiveWorkspaceSelection): ActiveWorkspaceSelection | null {
+  if (typeof input?.serverId !== "string" || typeof input?.workspaceId !== "string") {
+    return null;
+  }
+  const serverId = input.serverId.trim();
+  const workspaceId = input.workspaceId.trim();
+  if (!serverId || !workspaceId) return null;
+  return { serverId, workspaceId };
 }
 
 function dedupeAndCap(
@@ -59,6 +68,7 @@ function parseStoredOrder(
 export interface WorkspaceMruStore {
   getOrder(): readonly ActiveWorkspaceSelection[];
   recordVisit(selection: ActiveWorkspaceSelection): void;
+  flush(): Promise<void>;
   hydrate(): Promise<void>;
   isHydrated(): boolean;
   subscribe(listener: () => void): () => void;
@@ -66,13 +76,17 @@ export interface WorkspaceMruStore {
 
 export function createWorkspaceMruStore(
   storage: WorkspaceMruStorage,
-  options?: { maxEntries?: number },
+  options?: { maxEntries?: number; scheduleWrite?: DeferredPersistScheduler },
 ): WorkspaceMruStore {
   const maxEntries = Math.max(1, options?.maxEntries ?? DEFAULT_MAX_MRU_ENTRIES);
   let order: ActiveWorkspaceSelection[] = [];
   let hydrated = false;
   let hydrationPromise: Promise<void> | null = null;
   const listeners = new Set<() => void>();
+  const writer = createCoalescedPersistWriter<readonly ActiveWorkspaceSelection[]>(
+    (next) => storage.write(JSON.stringify(next)),
+    { schedule: options?.scheduleWrite },
+  );
 
   function notify() {
     for (const listener of listeners) {
@@ -81,11 +95,11 @@ export function createWorkspaceMruStore(
   }
 
   function persist(next: readonly ActiveWorkspaceSelection[]) {
-    void storage.write(JSON.stringify(next)).catch(() => {});
+    writer.schedule(next);
   }
 
   function recordVisit(selection: ActiveWorkspaceSelection) {
-    const normalized = normalizeEntry(selection);
+    const normalized = normalizeLiveEntry(selection);
     if (!normalized) return;
     const head = order[0];
     if (
@@ -110,6 +124,7 @@ export function createWorkspaceMruStore(
           if (order.length > 0) {
             persist(order);
           } else {
+            writer.cancel();
             void storage.clear().catch(() => {});
           }
           return undefined;
@@ -133,6 +148,7 @@ export function createWorkspaceMruStore(
   return {
     getOrder: () => order,
     recordVisit,
+    flush: () => writer.flush(),
     hydrate,
     isHydrated: () => hydrated,
     subscribe: (listener) => {

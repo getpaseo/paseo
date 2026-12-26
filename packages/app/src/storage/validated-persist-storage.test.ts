@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
 import type { StateStorage } from "zustand/middleware";
+import { flushDeferredPersistence, type DeferredPersistScheduler } from "./deferred-persist";
 import { createValidatedPersistStorage } from "./validated-persist-storage";
 
 class MemoryStorage implements StateStorage {
@@ -125,4 +126,120 @@ it("saves the same state again after removal or rehydration clears invalid stora
   await expect(storage.getItem("layout")).resolves.toBeNull();
   await storage.setItem("layout", value);
   expect(backing.getItem("layout")).toBe(JSON.stringify(value));
+});
+
+function createManualScheduler() {
+  const callbacks = new Set<() => void>();
+  const schedule: DeferredPersistScheduler = (run) => {
+    callbacks.add(run);
+    return () => {
+      callbacks.delete(run);
+    };
+  };
+  return {
+    schedule,
+    pendingCount: () => callbacks.size,
+    runAll: () => {
+      for (const callback of Array.from(callbacks)) {
+        callbacks.delete(callback);
+        callback();
+      }
+    },
+  };
+}
+
+describe("deferred coalescing and flush guarantees", () => {
+  it("coalesces rapid writes off the synchronous call stack and flushes the latest value", async () => {
+    let writes = 0;
+    const backing = new MemoryStorage();
+    const countedBacking: StateStorage = {
+      getItem: (name) => backing.getItem(name),
+      setItem: (name, value) => {
+        writes += 1;
+        backing.setItem(name, value);
+      },
+      removeItem: (name) => backing.removeItem(name),
+    };
+    const manual = createManualScheduler();
+    const storage = createValidatedPersistStorage(countedBacking, StateSchema, {
+      scheduleWrite: manual.schedule,
+    });
+
+    const first = storage.setItem("settings", { state: { enabled: false }, version: 1 });
+    const second = storage.setItem("settings", { state: { enabled: true }, version: 1 });
+
+    // Zero synchronous writes on the hot path; one scheduled deferred flush.
+    expect(writes).toBe(0);
+    expect(backing.getItem("settings")).toBeNull();
+    expect(manual.pendingCount()).toBe(1);
+
+    // Read-after-write before flush returns the latest pending in-memory value.
+    await expect(storage.getItem("settings")).resolves.toEqual({
+      state: { enabled: true },
+      version: 1,
+    });
+    expect(writes).toBe(0);
+
+    await storage.flush();
+    await Promise.all([first, second]);
+
+    expect(writes).toBe(1);
+    expect(manual.pendingCount()).toBe(0);
+    expect(backing.getItem("settings")).toBe(
+      JSON.stringify({ state: { enabled: true }, version: 1 }),
+    );
+  });
+
+  it("validates and clears an invalid pending write if getItem runs before flush", async () => {
+    const backing = new MemoryStorage();
+    backing.values.set("settings", JSON.stringify({ state: { count: 1 } }));
+    const manual = createManualScheduler();
+    const storage = createValidatedPersistStorage(
+      backing,
+      z.strictObject({ count: z.number().finite() }),
+      { scheduleWrite: manual.schedule },
+    );
+
+    const pending = storage.setItem("settings", { state: { count: Number.NaN } });
+    await expect(storage.getItem("settings")).resolves.toBeNull();
+    await pending;
+
+    expect(backing.values.has("settings")).toBe(false);
+    expect(manual.pendingCount()).toBe(0);
+  });
+
+  it("cancels a pending write when removeItem is called before flush", async () => {
+    const backing = new MemoryStorage();
+    const manual = createManualScheduler();
+    const storage = createValidatedPersistStorage(backing, StateSchema, {
+      scheduleWrite: manual.schedule,
+    });
+
+    const pending = storage.setItem("settings", { state: { enabled: true }, version: 1 });
+    await storage.removeItem("settings");
+    await pending;
+    manual.runAll();
+    await storage.flush();
+
+    expect(backing.getItem("settings")).toBeNull();
+  });
+
+  it("flushes pending writes across instances via flushDeferredPersistence", async () => {
+    const backing = new MemoryStorage();
+    const manual = createManualScheduler();
+    const storage = createValidatedPersistStorage(backing, StateSchema, {
+      scheduleWrite: manual.schedule,
+    });
+
+    const write = storage.setItem("settings", { state: { enabled: true }, version: 2 });
+    expect(backing.getItem("settings")).toBeNull();
+
+    await flushDeferredPersistence();
+    await write;
+
+    expect(backing.getItem("settings")).toBe(
+      JSON.stringify({ state: { enabled: true }, version: 2 }),
+    );
+    expect(manual.pendingCount()).toBe(0);
+  });
 });

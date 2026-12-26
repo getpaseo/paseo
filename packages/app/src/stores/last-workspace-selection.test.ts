@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
+  flushDeferredPersistence,
+  type DeferredPersistScheduler,
+} from "@/storage/deferred-persist";
+import {
   createLastWorkspaceSelectionStore,
   type ActiveWorkspaceSelection,
   type LastWorkspaceSelectionStorage,
@@ -65,9 +69,43 @@ describe("last workspace selection", () => {
       serverId: "server-new",
       workspaceId: "workspace-new",
     });
+    await store.flush();
     expect(storage.getSavedSelection()).toEqual({
       serverId: "server-new",
       workspaceId: "workspace-new",
     });
+  });
+
+  it("updates in-memory selection synchronously and coalesces rapid disk writes", async () => {
+    let writes = 0;
+    let saved: string | null = null;
+    const storage: LastWorkspaceSelectionStorage = {
+      read: async () => saved,
+      write: async (value) => {
+        writes += 1;
+        saved = value;
+      },
+      clear: async () => {
+        saved = null;
+      },
+    };
+    const callbacks = new Set<() => void>();
+    const scheduleWrite: DeferredPersistScheduler = (run) => {
+      callbacks.add(run);
+      return () => callbacks.delete(run);
+    };
+    const store = createLastWorkspaceSelectionStore(storage, { scheduleWrite });
+
+    store.remember({ serverId: "host-a", workspaceId: "ws-1" });
+    store.remember({ serverId: "host-a", workspaceId: "ws-2" });
+    store.remember({ serverId: " host-b ", workspaceId: " ws-3 " });
+
+    expect(store.getSelection()).toEqual({ serverId: "host-b", workspaceId: "ws-3" });
+    expect(writes).toBe(0);
+
+    await flushDeferredPersistence();
+
+    expect(writes).toBe(1);
+    expect(JSON.parse(saved ?? "null")).toEqual({ serverId: "host-b", workspaceId: "ws-3" });
   });
 });

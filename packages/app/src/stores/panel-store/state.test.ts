@@ -1,7 +1,9 @@
 import { subscribeMobilePanelSelection } from "@/mobile-panels/selection";
+import { flushDeferredPersistence } from "@/storage/deferred-persist";
 import { workspaceRef } from "@/workspace/ref";
 import { beforeEach, describe, expect, it } from "vitest";
-import { selectExpandedPathsForWorkspace, usePanelStore } from ".";
+import type { StateStorage } from "zustand/middleware";
+import { createPanelStore, selectExpandedPathsForWorkspace, usePanelStore } from ".";
 import {
   DEFAULT_TREE_RAIL_WIDTH,
   migratePanelState,
@@ -395,5 +397,54 @@ describe("panel-store expandedPathsByWorkspace", () => {
       ".",
       "legacy-dir",
     ]);
+  });
+});
+
+describe("panel-store persistence", () => {
+  it("skips redundant persistence during mobile workspace switch transitions", async () => {
+    const values = new Map<string, string>();
+    let writes = 0;
+    const storage: StateStorage = {
+      getItem: (name) => values.get(name) ?? null,
+      setItem: (name, value) => {
+        writes += 1;
+        values.set(name, value);
+      },
+      removeItem: (name) => {
+        values.delete(name);
+      },
+    };
+
+    const store = createPanelStore(storage);
+    await store.persist.rehydrate();
+    // Establish initial persisted state once.
+    store.getState().setSidebarWidth(340);
+    await flushDeferredPersistence();
+    expect(writes).toBe(1);
+
+    // Full mobile switch cycle: open sidebar -> closeWorkspaceSidebar -> showMobileAgent -> finishWorkspaceClose.
+    const writesBefore = writes;
+    let notifications = 0;
+    const unsubscribe = store.subscribe(() => {
+      notifications += 1;
+    });
+
+    store.getState().showMobileAgentList();
+    store.getState().closeWorkspaceSidebar();
+    const notificationsBeforeNoop = notifications;
+    store.getState().showMobileAgent();
+    // showMobileAgent is a complete no-op when mobilePanel already targets "agent".
+    expect(notifications).toBe(notificationsBeforeNoop);
+    store.getState().finishWorkspaceClose(store.getState().mobilePanel.revision);
+    unsubscribe();
+
+    await flushDeferredPersistence();
+    expect(writes).toBe(writesBefore);
+
+    // Real persisted preference changes still save cleanly.
+    store.getState().setSidebarWidth(380);
+    await flushDeferredPersistence();
+    expect(writes).toBe(writesBefore + 1);
+    expect(JSON.parse(values.get("panel-state") ?? "{}").state.sidebarWidth).toBe(380);
   });
 });

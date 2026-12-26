@@ -114,7 +114,7 @@ const DRAFT_STORE_STORAGE_KEY = "paseo-drafts";
 
 let gcScheduled = false;
 const draftPersistStorage = createDraftPersistStorage(
-  createValidatedPersistStorage(AsyncStorage, PersistedDraftStoreSchema),
+  createValidatedPersistStorage(AsyncStorage, PersistedDraftStoreSchema, { defer: false }),
 );
 
 export function flushDraftPersistStorage(): Promise<void> {

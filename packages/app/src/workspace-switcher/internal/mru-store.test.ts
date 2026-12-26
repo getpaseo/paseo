@@ -1,4 +1,8 @@
 import { describe, expect, it } from "vitest";
+import {
+  flushDeferredPersistence,
+  type DeferredPersistScheduler,
+} from "@/storage/deferred-persist";
 import type { ActiveWorkspaceSelection } from "@/stores/last-workspace-selection";
 import { createWorkspaceMruStore, type WorkspaceMruStorage } from "./mru-store";
 
@@ -44,9 +48,23 @@ class InMemoryWorkspaceMruStorage implements WorkspaceMruStorage {
 }
 
 describe("workspace MRU store", () => {
-  it("records committed visits with most recent first and deduplicates", () => {
+  it("records committed visits with most recent first, deduplicates, and coalesces disk writes", async () => {
+    let writeCount = 0;
     const storage = new InMemoryWorkspaceMruStorage();
-    const store = createWorkspaceMruStore(storage);
+    const countedStorage: WorkspaceMruStorage = {
+      read: () => storage.read(),
+      write: async (value) => {
+        writeCount += 1;
+        await storage.write(value);
+      },
+      clear: () => storage.clear(),
+    };
+    const callbacks = new Set<() => void>();
+    const scheduleWrite: DeferredPersistScheduler = (run) => {
+      callbacks.add(run);
+      return () => callbacks.delete(run);
+    };
+    const store = createWorkspaceMruStore(countedStorage, { scheduleWrite });
 
     store.recordVisit({ serverId: "host-a", workspaceId: "ws-1" });
     store.recordVisit({ serverId: "host-a", workspaceId: "ws-2" });
@@ -58,6 +76,11 @@ describe("workspace MRU store", () => {
       { serverId: "host-b", workspaceId: "ws-1" },
       { serverId: "host-a", workspaceId: "ws-2" },
     ]);
+    expect(writeCount).toBe(0);
+
+    await flushDeferredPersistence();
+
+    expect(writeCount).toBe(1);
     expect(storage.getSavedEntries()).toEqual([
       { serverId: "host-a", workspaceId: "ws-1" },
       { serverId: "host-b", workspaceId: "ws-1" },
@@ -99,6 +122,7 @@ describe("workspace MRU store", () => {
       { serverId: "host-a", workspaceId: "ws-old-1" },
       { serverId: "host-a", workspaceId: "ws-old-2" },
     ]);
+    await store.flush();
     expect(storage.getSavedEntries()).toEqual([
       { serverId: "host-a", workspaceId: "ws-live" },
       { serverId: "host-a", workspaceId: "ws-old-1" },
@@ -126,6 +150,7 @@ describe("workspace MRU store", () => {
     await hydration;
 
     expect(store.getOrder()).toEqual([{ serverId: "host-a", workspaceId: "ws-live" }]);
+    await store.flush();
     expect(storage.getSavedEntries()).toEqual([{ serverId: "host-a", workspaceId: "ws-live" }]);
   });
 

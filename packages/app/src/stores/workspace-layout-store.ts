@@ -1192,6 +1192,7 @@ const PERSISTED_SLICES = [
 function createPersistedStateProjection() {
   let previous: { source: WorkspaceLayoutStore; state: WorkspaceLayoutPersistedState } | null =
     null;
+  const normalizedLayouts = new WeakMap<WorkspaceLayout, WorkspaceLayout>();
   return (source: WorkspaceLayoutStore): WorkspaceLayoutPersistedState => {
     const last = previous;
     if (last && PERSISTED_SLICES.every((slice) => last.source[slice] === source[slice])) {
@@ -1199,11 +1200,15 @@ function createPersistedStateProjection() {
     }
     const layoutByWorkspace: Record<string, WorkspaceLayout> = {};
     for (const key in source.layoutByWorkspace) {
+      const current = source.layoutByWorkspace[key];
       // Strip ephemeral (commit diff) tabs before persisting so they are
       // dropped on reload rather than restored pointing at a rebased SHA.
-      layoutByWorkspace[key] = stripEphemeralTabsFromLayout(
-        normalizeLayout(source.layoutByWorkspace[key]),
-      );
+      let normalized = normalizedLayouts.get(current);
+      if (!normalized) {
+        normalized = stripEphemeralTabsFromLayout(normalizeLayout(current));
+        normalizedLayouts.set(current, normalized);
+      }
+      layoutByWorkspace[key] = normalized;
     }
     const state: WorkspaceLayoutPersistedState = {
       layoutByWorkspace,

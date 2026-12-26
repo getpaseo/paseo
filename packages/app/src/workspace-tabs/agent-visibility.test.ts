@@ -1,6 +1,7 @@
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { afterEach, describe, expect, it } from "vitest";
 import { createSessionAgentIndex, updateSessionAgentIndex } from "@/stores/session-agent-index";
+import { flushDeferredPersistence } from "@/storage/deferred-persist";
 import { useSessionStore, type Agent } from "@/stores/session-store";
 import { createWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
 import {
@@ -79,6 +80,7 @@ describe("workspace agent visibility", () => {
         pin: true,
       });
     }
+    await flushDeferredPersistence();
     const restored = createWorkspaceLayoutStore(undefined, storage);
     await restored.persist.rehydrate();
     const sessionAgents = new Map([[agent.id, agent]]);

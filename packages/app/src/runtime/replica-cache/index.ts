@@ -33,6 +33,7 @@ import {
 import type { UnsettledTurn } from "@/timeline/turn-liveness";
 import { normalizeAgentSnapshot } from "@/utils/agent-snapshots";
 import { clearLegacyReplicaCache } from "./legacy-cleanup";
+import { parseTimelinePayloadFast } from "./fast-timeline-parse";
 import { createHostMutationTracker } from "./host-mutation-tracker";
 import { replicaPayloadBytes } from "./payload-bytes";
 import {
@@ -1130,6 +1131,12 @@ function parseTimelineRow(row: ReplicaRow, agentId: string): CachedTimeline | nu
   return deserializeTimeline(stored);
 }
 
+function parseRareTimelineItem(rawItem: unknown): StreamItem | null {
+  const parsed = StoredTimelineItemSchema.safeParse(rawItem);
+  if (!parsed.success || !isAnchored(parsed.data.timelineCursor)) return null;
+  return deserializeTimelineItem(parsed.data);
+}
+
 function parseAccountsRow(row: ReplicaRow): readonly AccessAccountSummary[] {
   return parseStoredPayload(StoredAccountsSchema, row.payload).accounts;
 }
@@ -1384,7 +1391,7 @@ export class ReplicaCache {
     return this.readRowSync(
       { serverId, kind: "timeline", id: agentId },
       (row) => (row.kind === "timeline" ? this.parsePendingTimeline(row.value) : undefined),
-      (row) => parseTimelineRow(row, agentId) ?? undefined,
+      (row) => parseTimelinePayloadFast(row.payload, agentId, parseRareTimelineItem),
     );
   }
 
@@ -1492,6 +1499,10 @@ export class ReplicaCache {
     if (this.inFlightBatch?.deletes.has(pendingKey)) return null;
     const inFlight = this.inFlightBatch?.upserts.get(pendingKey);
     if (inFlight) return readPending(inFlight);
+
+    if (this.storedIndexLoaded && !this.storedRows.get(key.serverId)?.has(rowKey(key))) {
+      return null;
+    }
 
     try {
       const rows = this.rowStore.readSync(key.serverId, [key.kind], [key.id]);

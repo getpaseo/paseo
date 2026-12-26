@@ -289,8 +289,10 @@ describe("ReplicaCache readTimelineSync over SQLite", () => {
 
       expect((await overlappingRead)?.items[0]).toMatchObject({ text: "other-dirty" });
 
-      // Definitively absent key returns null synchronously after querying SQLite.
+      // Definitively absent key returns null synchronously without querying SQLite once indexed.
+      const syncBeforeMiss = syncCounter.count();
       expect(cache.readTimelineSync(SERVER_ID, "missing-agent")).toBeNull();
+      expect(syncCounter.count()).toBe(syncBeforeMiss);
     } finally {
       walDriver.dispose();
     }
@@ -538,4 +540,260 @@ describe("ReplicaCache readTimelineSync over SQLite", () => {
       text: "web",
     });
   });
+
+  it("fast-parses all timeline item kinds identically to async readTimeline", async () => {
+    const driver = createNodeSqliteDriver();
+    const writer = openCache(driver);
+    const richTimeline = {
+      agentId: "agent-rich",
+      items: [
+        {
+          kind: "user_message" as const,
+          id: "u1",
+          clientMessageId: "c1",
+          messageId: "m1",
+          text: "hello",
+          author: { accountId: "acc-1", label: "Mo", avatarRevision: null },
+          timestamp: new Date("2026-07-18T08:00:00.000Z"),
+          timelineCursor: { epoch: "e1", seq: 1, anchorSeq: 1 },
+        },
+        {
+          kind: "assistant_message" as const,
+          id: "a1",
+          messageId: "am1",
+          text: "world",
+          turnId: "t1",
+          turnMetrics: [{ label: "tokens", value: "10", tone: "ok" as const }],
+          timestamp: new Date("2026-07-18T08:00:01.000Z"),
+          timelineCursor: { epoch: "e1", seq: 2, anchorSeq: 2 },
+        },
+        {
+          kind: "thought" as const,
+          id: "th1",
+          text: "thinking",
+          status: "ready" as const,
+          timestamp: new Date("2026-07-18T08:00:02.000Z"),
+          timelineCursor: { epoch: "e1", seq: 3, anchorSeq: 3 },
+        },
+        {
+          kind: "tool_call" as const,
+          id: "tc1",
+          timestamp: new Date("2026-07-18T08:00:03.000Z"),
+          timelineCursor: { epoch: "e1", seq: 4, anchorSeq: 4 },
+          payload: {
+            source: "agent" as const,
+            data: {
+              provider: "claude",
+              callId: "call-1",
+              name: "bash",
+              status: "completed" as const,
+              error: null,
+              detail: { type: "shell" as const, command: "ls", output: "ok", exitCode: 0 },
+            },
+          },
+        },
+        {
+          kind: "tool_call" as const,
+          id: "tc2",
+          timestamp: new Date("2026-07-18T08:00:04.000Z"),
+          timelineCursor: { epoch: "e1", seq: 5, anchorSeq: 5 },
+          payload: {
+            source: "agent" as const,
+            data: {
+              provider: "claude",
+              callId: "call-2",
+              name: "read",
+              status: "failed" as const,
+              error: { message: "ENOENT" },
+              detail: { type: "read" as const, filePath: "/missing" },
+            },
+          },
+        },
+        {
+          kind: "todo_list" as const,
+          id: "td1",
+          provider: "claude",
+          items: [{ text: "Ship T13a-1", completed: false, status: "in_progress" as const }],
+          activity: { type: "created" as const, count: 1 },
+          timestamp: new Date("2026-07-18T08:00:05.000Z"),
+          timelineCursor: { epoch: "e1", seq: 6, anchorSeq: 6 },
+        },
+        {
+          kind: "notification" as const,
+          id: "n1",
+          sourceType: "notification" as const,
+          level: "info" as const,
+          message: "done",
+          timestamp: new Date("2026-07-18T08:00:06.000Z"),
+          timelineCursor: { epoch: "e1", seq: 7, anchorSeq: 7 },
+        },
+        {
+          kind: "compaction" as const,
+          id: "cmp1",
+          status: "completed" as const,
+          trigger: "auto" as const,
+          preTokens: 12000,
+          timestamp: new Date("2026-07-18T08:00:07.000Z"),
+          timelineCursor: { epoch: "e1", seq: 8, anchorSeq: 8 },
+        },
+        {
+          kind: "provider_switch" as const,
+          id: "ps1",
+          fromProvider: "claude",
+          toProvider: "codex",
+          fromModel: "sonnet",
+          toModel: "o3",
+          context: { includedItems: 3, truncated: false, charCount: 200, budgetChars: 1000 },
+          timestamp: new Date("2026-07-18T08:00:08.000Z"),
+          timelineCursor: { epoch: "e1", seq: 9, anchorSeq: 9 },
+        },
+        {
+          kind: "plugin" as const,
+          id: "pl1",
+          pluginId: "demo",
+          pluginItemId: "item-1",
+          itemKind: "card",
+          version: 1,
+          data: { ok: true, tags: ["a", 1] },
+          timestamp: new Date("2026-07-18T08:00:09.000Z"),
+          timelineCursor: { epoch: "e1", seq: 10, anchorSeq: 10 },
+        },
+      ],
+      range: { epoch: "e1", startSeq: 1, endSeq: 10 },
+      hasOlder: true,
+      unsettledTurn: { turnId: "t1", startedAt: new Date("2026-07-18T08:00:00.000Z") },
+    };
+    writer.commitTimeline(SERVER_ID, "agent-rich", richTimeline);
+    await writer.flush();
+
+    const reader = openCache(driver);
+    await reader.readDirectory(SERVER_ID);
+
+    const syncResult = reader.readTimelineSync(SERVER_ID, "agent-rich");
+    const asyncResult = await reader.readTimeline(SERVER_ID, "agent-rich");
+    expect(syncResult).toEqual(asyncResult);
+    expect(syncResult).toEqual(richTimeline);
+  });
+
+  it.each([
+    {
+      label: "legacy assistant fragments field",
+      payload: JSON.stringify({
+        agentId: "agent-bad",
+        items: [
+          {
+            kind: "assistant_message",
+            id: "m1",
+            text: "hi",
+            fragments: [],
+            timestamp: "2026-07-18T08:00:00.000Z",
+          },
+        ],
+        range: null,
+        hasOlder: false,
+      }),
+    },
+    {
+      label: "completed tool call with non-null error",
+      payload: JSON.stringify({
+        agentId: "agent-bad",
+        items: [
+          {
+            kind: "tool_call",
+            id: "tc1",
+            provider: "claude",
+            timestamp: "2026-07-18T08:00:00.000Z",
+            item: {
+              type: "tool_call",
+              callId: "c1",
+              name: "bash",
+              status: "completed",
+              error: "unexpected",
+              detail: { type: "shell", command: "ls" },
+            },
+          },
+        ],
+        range: null,
+        hasOlder: false,
+      }),
+    },
+    {
+      label: "failed tool call with null error",
+      payload: JSON.stringify({
+        agentId: "agent-bad",
+        items: [
+          {
+            kind: "tool_call",
+            id: "tc1",
+            provider: "claude",
+            timestamp: "2026-07-18T08:00:00.000Z",
+            item: {
+              type: "tool_call",
+              callId: "c1",
+              name: "bash",
+              status: "failed",
+              error: null,
+              detail: { type: "shell", command: "ls" },
+            },
+          },
+        ],
+        range: null,
+        hasOlder: false,
+      }),
+    },
+    {
+      label: "unknown tool detail type",
+      payload: JSON.stringify({
+        agentId: "agent-bad",
+        items: [
+          {
+            kind: "tool_call",
+            id: "tc1",
+            provider: "claude",
+            timestamp: "2026-07-18T08:00:00.000Z",
+            item: {
+              type: "tool_call",
+              callId: "c1",
+              name: "bash",
+              status: "completed",
+              error: null,
+              detail: { type: "bogus" },
+            },
+          },
+        ],
+        range: null,
+        hasOlder: false,
+      }),
+    },
+    {
+      label: "unknown top-level key",
+      payload: JSON.stringify({
+        agentId: "agent-bad",
+        items: [],
+        range: null,
+        hasOlder: false,
+        extra: true,
+      }),
+    },
+  ])(
+    "falls back to async cleanup on $label instead of returning malformed data",
+    async ({ payload }) => {
+      const driver = createNodeSqliteDriver();
+      const cache = openCache(driver);
+      await cache.readDirectory(SERVER_ID);
+      const connection = await driver.open();
+      await connection.run(
+        "INSERT INTO rows (server_id, kind, id, payload) VALUES (?, 'timeline', ?, ?)",
+        [SERVER_ID, "agent-bad", payload],
+      );
+
+      expect(cache.readTimelineSync(SERVER_ID, "agent-bad")).toBeUndefined();
+      expect(await cache.readTimeline(SERVER_ID, "agent-bad")).toBeUndefined();
+      const remaining = await connection.all<{ id: string }>(
+        "SELECT id FROM rows WHERE server_id = ? AND kind = 'timeline' AND id = ?",
+        [SERVER_ID, "agent-bad"],
+      );
+      expect(remaining).toHaveLength(0);
+    },
+  );
 });

@@ -1,4 +1,8 @@
 import { z } from "zod";
+import {
+  createCoalescedPersistWriter,
+  type DeferredPersistScheduler,
+} from "@/storage/deferred-persist";
 
 export interface ActiveWorkspaceSelection {
   serverId: string;
@@ -18,6 +22,20 @@ const ActiveWorkspaceSelectionSchema: z.ZodType<ActiveWorkspaceSelection> = z.st
   workspaceId: z.string().trim().min(1),
 });
 
+function normalizeLiveWorkspaceSelection(
+  input: ActiveWorkspaceSelection,
+): ActiveWorkspaceSelection | null {
+  if (typeof input?.serverId !== "string" || typeof input?.workspaceId !== "string") {
+    return null;
+  }
+  const serverId = input.serverId.trim();
+  const workspaceId = input.workspaceId.trim();
+  if (!serverId || !workspaceId) {
+    return null;
+  }
+  return { serverId, workspaceId };
+}
+
 function normalizeWorkspaceSelection(input: unknown): ActiveWorkspaceSelection | null {
   const result = ActiveWorkspaceSelectionSchema.safeParse(input);
   return result.success ? result.data : null;
@@ -34,12 +52,20 @@ function parseStoredWorkspaceSelection(stored: string | null): ActiveWorkspaceSe
   }
 }
 
-export function createLastWorkspaceSelectionStore(storage: LastWorkspaceSelectionStorage) {
+export function createLastWorkspaceSelectionStore(
+  storage: LastWorkspaceSelectionStorage,
+  options?: { scheduleWrite?: DeferredPersistScheduler },
+) {
   let selection: ActiveWorkspaceSelection | null = null;
   let hydrated = false;
   let hydrationPromise: Promise<void> | null = null;
   let revision = 0;
   const listeners = new Set<() => void>();
+  const writer = createCoalescedPersistWriter<ActiveWorkspaceSelection>(
+    // workspaceId is opaque; do not parse this persisted selection back into a path.
+    (next) => storage.write(JSON.stringify(next)),
+    { schedule: options?.scheduleWrite },
+  );
 
   function notifyListeners() {
     for (const listener of listeners) {
@@ -48,7 +74,7 @@ export function createLastWorkspaceSelectionStore(storage: LastWorkspaceSelectio
   }
 
   function remember(next: ActiveWorkspaceSelection) {
-    const normalized = normalizeWorkspaceSelection(next);
+    const normalized = normalizeLiveWorkspaceSelection(next);
     if (!normalized) {
       return;
     }
@@ -61,8 +87,7 @@ export function createLastWorkspaceSelectionStore(storage: LastWorkspaceSelectio
     selection = normalized;
     revision += 1;
     notifyListeners();
-    // workspaceId is opaque; do not parse this persisted selection back into a path.
-    void storage.write(JSON.stringify(normalized)).catch(() => {});
+    writer.schedule(normalized);
   }
 
   function hydrate(): Promise<void> {
@@ -76,6 +101,7 @@ export function createLastWorkspaceSelectionStore(storage: LastWorkspaceSelectio
         if (revision === hydrationRevision) {
           selection = parseStoredWorkspaceSelection(stored);
           if (stored !== null && selection === null) {
+            writer.cancel();
             void storage.clear().catch(() => {});
           }
         }
@@ -94,6 +120,7 @@ export function createLastWorkspaceSelectionStore(storage: LastWorkspaceSelectio
   }
 
   return {
+    flush: () => writer.flush(),
     getSelection: () => selection,
     hydrate,
     isHydrated: () => hydrated,

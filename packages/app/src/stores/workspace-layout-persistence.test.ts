@@ -1,6 +1,7 @@
 import { indexedDB, IDBKeyRange } from "fake-indexeddb";
 import { expect, it } from "vitest";
 import type { StateStorage } from "zustand/middleware";
+import { flushDeferredPersistence } from "@/storage/deferred-persist";
 import {
   createWorkspaceLayoutStore,
   collectAllTabs,
@@ -34,6 +35,7 @@ it("skips unchanged reconciliations and immediately saves real layout changes", 
       intent: "reveal",
     });
   openAgent("agent-1");
+  await flushDeferredPersistence();
   const layout = store.getState().layoutByWorkspace[workspaceKey];
   const writesBefore = writes;
   expect(writesBefore).toBe(1);
@@ -47,10 +49,12 @@ it("skips unchanged reconciliations and immediately saves real layout changes", 
       standaloneTerminalIds: [],
     });
   }
+  await flushDeferredPersistence();
   expect(store.getState().layoutByWorkspace[workspaceKey]).toBe(layout);
   expect(writes).toBe(writesBefore);
 
   openAgent("agent-2");
+  await flushDeferredPersistence();
   expect(writes).toBe(writesBefore + 1);
   const restored = createWorkspaceLayoutStore(undefined, storage);
   await restored.persist.rehydrate();
@@ -129,6 +133,7 @@ it("hydrates a saved preview collision and persists the repaired identities", as
   });
   store.getState().focusTab(workspaceKey, "file_b.ts");
   expect(store.getState().layoutByWorkspace[workspaceKey].focusedPaneId).toBe("main");
+  await flushDeferredPersistence();
 
   const reloaded = createWorkspaceLayoutStore(undefined, storage);
   await reloaded.persist.rehydrate();
@@ -156,6 +161,7 @@ it("keeps the saved layout when the shell publishes its layout mode before hydra
     target: { kind: "file", path: "notes.md" },
     intent: "reveal",
   });
+  await flushDeferredPersistence();
 
   // A page load: the shell publishes its mode from the first commit, before the read settles.
   const loaded = createWorkspaceLayoutStore(undefined, storage);
@@ -207,6 +213,7 @@ it("keeps every saved layout when a draft tab's setup carries a nested provider 
     },
     intent: "reveal",
   });
+  await flushDeferredPersistence();
 
   const restored = createWorkspaceLayoutStore(undefined, storage);
   await restored.persist.rehydrate();
@@ -244,6 +251,7 @@ it.each([1, 2])(
     });
     source.getState().unfocusPane(key);
     expect(source.getState().layoutByWorkspace[key].focusedPaneId).toBeNull();
+    await flushDeferredPersistence();
     const persisted = JSON.parse(values.get("workspace-layout-state")!);
     persisted.version = version;
     values.set("workspace-layout-state", JSON.stringify(persisted));
@@ -357,6 +365,7 @@ it("hydrates legacy plugin tabs without params or identityKey and round-trips pa
     },
     intent: "reveal",
   });
+  await flushDeferredPersistence();
 
   const restored = createWorkspaceLayoutStore(undefined, storage);
   await restored.persist.rehydrate();
