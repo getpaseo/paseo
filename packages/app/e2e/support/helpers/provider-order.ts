@@ -6,7 +6,7 @@ import { expect } from "../fixtures";
 import { connectDaemonClient } from "./daemon-client-loader";
 import type { DaemonWebSocketGate } from "./daemon-websocket-gate";
 import { pluginRequirements, withInstalledPreparedPlugins } from "./plugin-fixture";
-import { providerListRow } from "./provider-row-menu";
+import { isDrawn, providerList, providerListRow } from "./provider-row-menu";
 import { providerRows } from "./settings-list-and-item";
 
 /** Reordering providers by dragging their rows in Settings. */
@@ -14,7 +14,7 @@ import { providerRows } from "./settings-list-and-item";
 interface ProviderOrderClient {
   connect(): Promise<void>;
   close(): Promise<void>;
-  getDaemonConfig(): Promise<{ config: { providers?: Record<string, unknown> } }>;
+  getDaemonConfig(): Promise<{ config: { providers?: WrittenOrder } }>;
   patchDaemonConfig(patch: {
     providers?: Record<string, unknown>;
     removeProviders?: string[];
@@ -67,9 +67,9 @@ export async function seedReorderableProviders(
         });
     },
     async restore() {
-      // A patch cannot take a key out of an entry, so an entry that gained `order` is replaced.
+      // A patch cannot take a key out of an entry, so an entry whose `order` changed is replaced.
       const stale = Object.entries(await readEntries())
-        .filter(([id, entry]) => !(id in before) || hasOrder(entry) !== hasOrder(before[id]))
+        .filter(([id, entry]) => !(id in before) || entry.order !== before[id]?.order)
         .map(([id]) => id);
       await client.patchDaemonConfig({ removeProviders: stale });
       await client.patchDaemonConfig({
@@ -82,43 +82,20 @@ export async function seedReorderableProviders(
   };
 }
 
-function hasOrder(entry: unknown): boolean {
-  return typeof entry === "object" && entry !== null && "order" in entry;
-}
-
 export function dragHandle(page: Page, name: string): Locator {
-  return page
-    .getByTestId("provider-list")
-    .filter({ visible: true })
-    .getByRole("button", { name: `Reorder ${name}`, exact: true });
+  return providerList(page).getByRole("button", { name: `Reorder ${name}`, exact: true });
 }
 
 export function dragHandles(page: Page): Locator {
-  return page
-    .getByTestId("provider-list")
-    .filter({ visible: true })
-    .getByRole("button", { name: /^Reorder / });
+  return providerList(page).getByRole("button", { name: /^Reorder / });
 }
 
-// The handle keeps its place in the row while hidden, so only its opacity says whether it shows.
 export async function expectDragHandleShown(page: Page, name: string): Promise<void> {
-  await expect
-    .poll(() =>
-      dragHandle(page, name).evaluate((element) =>
-        element.checkVisibility({ opacityProperty: true }),
-      ),
-    )
-    .toBe(true);
+  await expect.poll(() => isDrawn(dragHandle(page, name))).toBe(true);
 }
 
 export async function expectDragHandleHidden(page: Page, name: string): Promise<void> {
-  await expect
-    .poll(() =>
-      dragHandle(page, name).evaluate((element) =>
-        element.checkVisibility({ opacityProperty: true }),
-      ),
-    )
-    .toBe(false);
+  await expect.poll(() => isDrawn(dragHandle(page, name))).toBe(false);
 }
 
 export async function listedProviderNames(page: Page): Promise<string[]> {
@@ -246,8 +223,8 @@ export async function touchDragProvider(page: Page, name: string, target: string
       touchPoints: y === undefined ? [] : [{ x: from.x, y }],
     });
   await touch("touchStart", from.y);
-  // The list takes hold of a row after a press held still.
-  await page.waitForTimeout(300);
+  // The list takes hold of a row after a press held still; moving sooner cancels the press.
+  await expect(dragHandle(page, name)).toHaveAttribute("aria-pressed", "true");
   for (let step = 1; step <= 20; step += 1) {
     await touch("touchMove", from.y + ((to.y - from.y) * step) / 20);
   }

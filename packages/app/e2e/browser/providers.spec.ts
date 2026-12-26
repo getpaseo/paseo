@@ -1142,8 +1142,10 @@ test.describe("reordering providers by dragging their rows", () => {
     await test.step("shows the new order on drop, before the host answers", async () => {
       gate.holdNextClientRequest("set_daemon_config_request");
       await dragProvider(page, charlie.name, top);
+      await gate.waitForHeldClientRequest();
       await expectListedOrder(page, raised);
       gate.releaseHeldClientRequest();
+      await seeded.expectSavedPlace(charlie.id, raised.indexOf(charlie.name));
       await expectListedOrder(page, raised);
     });
 

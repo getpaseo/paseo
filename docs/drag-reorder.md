@@ -20,6 +20,8 @@ If you put a reorderable list in another scroll view, such as a third-party keyb
 
 Inside a sheet, the `ScrollView` also registers the drag gesture with the sheet, so the sheet's pan-to-close waits for it.
 
+A list with `scrollEnabled={false}` leaves a moving finger to the page until a row is held. Its own pan would otherwise start on a fast movement, and a quick swipe on a row would not scroll the page. A slow swipe still scrolls, so test with a quick one.
+
 ## Where the grip goes
 
 The grip hangs in the row's leading padding, absolutely positioned over the full row height. The row's content keeps the same left rail as rows that cannot be reordered, and the grip does not take a column. On a pointer device the grip shows on hover, focus, or while dragging. On touch and compact layouts it always shows, because there is no hover. A settings list row does all of this when you pass it `handle`.

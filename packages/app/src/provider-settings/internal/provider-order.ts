@@ -7,6 +7,7 @@ import { replaceProvidersSnapshotFetch } from "@/data/providers-snapshot";
 import { useDaemonConfig } from "@/hooks/use-daemon-config";
 import { useHostFeature } from "@/runtime/host-features";
 import { useHostRuntimeClient } from "@/runtime/host-runtime";
+import { arrangeAsDropped } from "./dropped-order";
 
 /**
  * A provider's place in the host's list, which config holds as `order` on its provider entry.
@@ -44,6 +45,8 @@ export function useProviderOrder<Row extends { id: string }>(
   const client = useHostRuntimeClient(serverId);
   const { patchConfig } = useDaemonConfig(serverId);
   const canReorder = useHostFeature(serverId, "providerOrder");
+  // The drop still being saved. It is state of its own because a mutation reports late, and the
+  // list needs the dropped order in the same render as the drop.
   const [dropped, setDropped] = useState<DroppedOrder | null>(null);
 
   const { mutate } = useMutation({
@@ -65,25 +68,24 @@ export function useProviderOrder<Row extends { id: string }>(
       );
     },
     onError: (error) => toast.error(error.message),
+    // An earlier write finishing leaves a later drop's order in place.
+    onSettled: (_data, _error, settled) =>
+      setDropped((shown) => (shown === settled ? null : shown)),
   });
 
   const reorder = useCallback(
     (providerIds: string[]) => {
       const next = { serverId, providerIds };
       setDropped(next);
-      // Only the latest drop's callback runs, so an earlier write never lets go of a later one.
-      mutate(next, { onSettled: () => setDropped(null) });
+      mutate(next);
     },
     [mutate, serverId],
   );
 
-  const arranged = useMemo(() => {
-    if (dropped?.serverId !== serverId) return rows;
-    const place = new Map(dropped.providerIds.map((id, index) => [id, index]));
-    // A provider listed since the drop keeps its place at the end.
-    const placeOf = (row: Row) => place.get(row.id) ?? place.size;
-    return rows.toSorted((left, right) => placeOf(left) - placeOf(right));
-  }, [dropped, rows, serverId]);
+  const arranged = useMemo(
+    () => (dropped?.serverId === serverId ? arrangeAsDropped(rows, dropped.providerIds) : rows),
+    [dropped, rows, serverId],
+  );
 
   return { rows: arranged, canReorder, reorder };
 }

@@ -78,3 +78,24 @@ it("follows its retained host through hide, show and hide without redrawing rows
 
   expect(drawn).toEqual([]);
 });
+
+it("leaves a move to the page until a row is armed, in a list that does not scroll itself", async () => {
+  const pan = vi.spyOn(Gesture, "Pan");
+  await act(() =>
+    root.render(
+      <GestureHandlerRootView>
+        <DraggableList
+          data={ROWS}
+          keyExtractor={keyOfRow}
+          renderItem={renderRow}
+          onDragEnd={ignoreDrop}
+          scrollEnabled={false}
+        />
+      </GestureHandlerRootView>,
+    ),
+  );
+  await act(() => nextFrames());
+
+  // A pan that activates on movement takes a quick flick before the page's scroll view does.
+  expect(pan.mock.results.at(-1)?.value.config.manualActivation).toBe(true);
+});
