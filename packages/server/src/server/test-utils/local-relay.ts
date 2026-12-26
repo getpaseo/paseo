@@ -14,7 +14,7 @@ export interface LocalRelayBridge {
  * A relay on 127.0.0.1 for tests: it pairs each client socket with a daemon data socket and forwards
  * frames without reading them, so a real daemon and a real client run their own relay E2EE over it.
  */
-export async function startLocalRelayBridge(): Promise<LocalRelayBridge> {
+export async function startLocalRelayBridge(listenPort = 0): Promise<LocalRelayBridge> {
   const server = createServer();
   const wss = new WebSocketServer({ server, path: "/ws" });
 
@@ -92,7 +92,7 @@ export async function startLocalRelayBridge(): Promise<LocalRelayBridge> {
 
   await new Promise<void>((resolve, reject) => {
     server.once("error", reject);
-    server.listen(0, "127.0.0.1", () => resolve());
+    server.listen(listenPort, "127.0.0.1", () => resolve());
   });
 
   return {

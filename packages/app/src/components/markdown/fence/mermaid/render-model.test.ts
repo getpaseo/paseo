@@ -160,4 +160,20 @@ describe("Mermaid render model", () => {
     expect(rejected.status).toBe("rejected");
     expect(rejected.visible).toBeNull();
   });
+
+  it("clears the last preview when a rejected source becomes final without changing", () => {
+    const rendered = renderCurrent(createMermaidRenderModel(input()));
+    const unsafe = 'flowchart TD\nA@{ img: "https://example.com/x" }';
+    const rejected = reduceMermaidRenderModel(rendered, {
+      type: "inputChanged",
+      input: input({ source: unsafe, rejected: true }),
+    });
+    const complete = reduceMermaidRenderModel(rejected, {
+      type: "inputChanged",
+      input: input({ source: unsafe, phase: "complete", rejected: true }),
+    });
+
+    expect(complete.status).toBe("rejected");
+    expect(complete.visible).toBeNull();
+  });
 });

@@ -19,6 +19,7 @@ import {
   type InviteFormModel,
   type InviteFormState,
   type InviteRole,
+  type InviteStatus,
   type InviteSubmitError,
   type InviteTargetAccount,
 } from "./invite-form-model";
@@ -44,7 +45,7 @@ export interface PairOrInviteModalProps {
 
 /**
  * Pairs one of the owner's own devices or invites someone else, over a connection the host offers.
- * Step one asks who and how; step two hands over the QR code and link.
+ * Step one asks who and how; step two hands over the QR code and link until the invite ends.
  */
 export function PairOrInviteModal({
   visible,
@@ -96,9 +97,16 @@ function PairOrInviteSheet({
   let footer: React.ReactNode;
   if (sharing) {
     footer = (
-      <Button variant="secondary" onPress={onClose} testID="pair-or-invite-done">
-        {t("devices.invite.done")}
-      </Button>
+      <>
+        <Button variant="secondary" onPress={onClose} testID="pair-or-invite-done">
+          {t("devices.invite.done")}
+        </Button>
+        {state.status !== "live" ? (
+          <Button variant="default" onPress={model.startOver} testID="pair-or-invite-create-new">
+            {t("devices.invite.createNew")}
+          </Button>
+        ) : null}
+      </>
     );
   } else {
     footer = (
@@ -137,7 +145,7 @@ function PairOrInviteSheet({
       testID="pair-or-invite-sheet"
     >
       {state.step === "share" ? (
-        <ShareStep model={model} state={state} />
+        <ShareStep state={state} />
       ) : (
         <FormStep form={form} onSubmit={handleCreate} />
       )}
@@ -366,35 +374,11 @@ function connectionLabel(connection: InviteConnection, t: TFunction): string {
   }
 }
 
-function ShareStep({
-  model,
-  state,
-}: {
-  model: InviteFormModel;
-  state: Extract<InviteFormState, { step: "share" }>;
-}) {
+function ShareStep({ state }: { state: Extract<InviteFormState, { step: "share" }> }) {
   const { t } = useTranslation();
-  const { link, linkKind, expiry, expired, recipient } = state;
-  if (expired) {
-    return (
-      <View style={styles.share}>
-        <Alert
-          size="sm"
-          variant="warning"
-          description={t("devices.invite.expired")}
-          testID="pair-or-invite-expired"
-        >
-          <Button
-            size="sm"
-            variant="outline"
-            onPress={model.startOver}
-            testID="pair-or-invite-create-new"
-          >
-            {t("devices.invite.createNew")}
-          </Button>
-        </Alert>
-      </View>
-    );
+  const { link, linkKind, expiry, status, recipient } = state;
+  if (status !== "live") {
+    return <EndedInvite status={status} recipient={recipient} />;
   }
   let hint: string;
   if (linkKind === "open") {
@@ -415,6 +399,33 @@ function ShareStep({
         {t(EXPIRY_KEYS[expiry.unit], { count: expiry.count })}
       </Text>
     </View>
+  );
+}
+
+/** A spent or dead link is replaced by what happened to it. */
+function EndedInvite({
+  status,
+  recipient,
+}: {
+  status: Exclude<InviteStatus, "live">;
+  recipient: string | null;
+}) {
+  const { t } = useTranslation();
+  let message: string;
+  if (status === "joined") {
+    message = recipient
+      ? t("devices.invite.joined", { name: recipient })
+      : t("devices.invite.devicePaired");
+  } else {
+    message =
+      status === "expired" ? t("devices.invite.expired") : t("devices.invite.noLongerActive");
+  }
+  return (
+    <Alert
+      variant={status === "joined" ? "success" : "warning"}
+      description={message}
+      testID={`pair-or-invite-${status}`}
+    />
   );
 }
 

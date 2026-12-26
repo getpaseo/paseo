@@ -14,6 +14,7 @@ use react_native_gpui::extensions::input::EditCommand;
 use react_native_gpui::extensions::InteractiveComponent;
 
 mod ime;
+mod links;
 mod pointer;
 
 use super::*;
@@ -160,7 +161,7 @@ impl Terminal<'_> {
                 writes.push(data.clone());
                 false
             }
-            Output::Resize { .. } | Output::Selection(_) => true,
+            _ => true,
         });
         writes
     }
@@ -172,7 +173,7 @@ impl Terminal<'_> {
                 resizes.push((*cols, *rows));
                 false
             }
-            Output::Input(_) | Output::Selection(_) => true,
+            _ => true,
         });
         resizes
     }

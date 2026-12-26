@@ -11,10 +11,7 @@ export interface InstanceDirectories {
    */
   pathFor(id: string): string;
   /** Create the directory (mode 0700) if needed and return its path. */
-  ensure(
-    id: string,
-    options: { legacy: boolean; recordOwnership?: () => Promise<void> },
-  ): Promise<string>;
+  ensure(id: string, options: { recordOwnership?: () => Promise<void> }): Promise<string>;
   /** Delete the directory and everything in it. Succeeds when it is already gone. */
   remove(id: string): Promise<void>;
 }
@@ -32,13 +29,10 @@ export function createInstanceDirectories(paseoHome: string): InstanceDirectorie
 
   return {
     pathFor,
-    async ensure(id, { legacy, recordOwnership }) {
+    async ensure(id, { recordOwnership }) {
       const directory = pathFor(id);
       await ensurePrivateDirectoryAsync(path.dirname(directory));
-      if (legacy) {
-        await ensurePrivateDirectoryAsync(directory);
-        await recordOwnership?.();
-      } else if (recordOwnership) {
+      if (recordOwnership) {
         await mkdir(directory, { mode: 0o700 });
         try {
           await recordOwnership();

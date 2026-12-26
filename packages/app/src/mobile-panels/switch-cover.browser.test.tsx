@@ -29,6 +29,8 @@ import {
   SWITCH_SPINNER_DELAY_MS,
   useWorkspaceSwitchControllerForTest,
   useWorkspaceSwitchDestination,
+  useScopedSwitchDestination,
+  type SwitchDestination,
   WorkspaceSwitchDeck,
   WorkspaceSwitchProvider,
   type FirstContent,
@@ -602,4 +604,31 @@ describe("t=0 compact mobile workspace switch cover", () => {
     expect(consumed).toBe(true);
     expect(h.closeSidebar).toHaveBeenCalledTimes(1);
   });
+});
+
+it("ignores delayed measurements from a replaced tab within the same switch", () => {
+  const measurements: unknown[] = [];
+  const parent: SwitchDestination = {
+    id: 1,
+    measure: (signal) => measurements.push(signal),
+    laidOut() {},
+    present() {},
+    relinquish() {},
+  };
+  const handles: SwitchDestination[] = [];
+  function Tab({ tab }: { tab: string }) {
+    const destination = useScopedSwitchDestination(parent, tab);
+    useLayoutEffect(() => {
+      if (destination) handles.push(destination);
+    }, [destination]);
+    return null;
+  }
+  root = createRoot(document.createElement("div"));
+  act(() => root!.render(<Tab tab="a" />));
+  act(() => root!.render(<Tab tab="b" />));
+  handles[0]!.measure?.({ rows: 7 });
+  handles[0]!.measure?.("listReady");
+  handles[1]!.measure?.({ rows: 4 });
+  handles[1]!.measure?.("listReady");
+  expect(measurements).toEqual([{ rows: 4 }, "listReady"]);
 });

@@ -11,6 +11,8 @@ import { toggleForgeAttachmentFromPicker } from "@/composer/actions";
 import { CoreRegistriesProvider } from "@/core-actions/testing";
 import { getForgePresentation } from "@/git/forge";
 import { useForgeSearchQuery, type ForgeSearchClient } from "@/git/use-forge-search-query";
+import { HostRuntimeStoreProvider } from "@/runtime/host-runtime";
+import { fakeHostRuntime } from "@/test/fake-host-runtime";
 import { ComposerGithubPicker } from "./github-picker";
 
 const FORGE_ITEMS: ForgeSearchItem[] = [
@@ -252,12 +254,15 @@ describe("ComposerGithubPicker keyboard activation", () => {
     const queryClient = new QueryClient({
       defaultOptions: { queries: { retry: false } },
     });
+    const runtime = fakeHostRuntime({ "srv-test": { client: controlled.client } });
     const { getByTestId } = render(
-      <QueryClientProvider client={queryClient}>
-        <CoreRegistriesProvider>
-          <QueryBackedPickerHarness client={controlled.client} onToggleItem={recordToggle} />
-        </CoreRegistriesProvider>
-      </QueryClientProvider>,
+      <HostRuntimeStoreProvider store={runtime}>
+        <QueryClientProvider client={queryClient}>
+          <CoreRegistriesProvider>
+            <QueryBackedPickerHarness client={controlled.client} onToggleItem={recordToggle} />
+          </CoreRegistriesProvider>
+        </QueryClientProvider>
+      </HostRuntimeStoreProvider>,
     );
 
     await userEvent.click(getByTestId("open-github-picker"));

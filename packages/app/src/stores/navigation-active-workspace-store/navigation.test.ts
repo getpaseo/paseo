@@ -27,6 +27,7 @@ function createFakeDeps(overrides: Partial<NavigateToWorkspaceDeps> = {}) {
     revealWorkspace: () => {
       revealed.push(null);
     },
+    openFirstVisitTabs: () => {},
     deferOpenTab: (input) => {
       deferredTabs.push(input);
       return null;
@@ -138,6 +139,48 @@ describe("workspace navigation", () => {
     navigateToWorkspace({ serverId: "server-1", workspaceId: "workspace-a" }, deps);
 
     expect(openedTabs).toEqual([]);
+  });
+
+  describe("first visit tabs", () => {
+    const workspace = { id: "workspace-a" } as WorkspaceDescriptor;
+    const input = { serverId: "server-1", workspaceId: workspace.id };
+
+    /** What each navigation did to the workspace's tabs and the route, in order. */
+    function recordSteps(overrides: Partial<NavigateToWorkspaceDeps> = {}) {
+      const steps: string[] = [];
+      const { deps } = createFakeDeps({
+        getSessionWorkspaces: () => new Map([[workspace.id, workspace]]),
+        openFirstVisitTabs: (ref) => steps.push(`open ${ref.key}`),
+        revealWorkspace: () => steps.push("reveal"),
+        navigateToRoute: () => steps.push("route"),
+        ...overrides,
+      });
+      return { deps, steps };
+    }
+
+    it("opens before the route mounts the workspace's screen", () => {
+      const { deps, steps } = recordSteps();
+      navigateToWorkspace(input, deps);
+      expect(steps).toEqual(["reveal", "open server-1:workspace-a", "route"]);
+    });
+
+    it("leaves them to the screen while saved tabs are still loading", () => {
+      const { deps, steps } = recordSteps({ isWorkspaceLayoutHydrated: () => false });
+      navigateToWorkspace(input, deps);
+      expect(steps).toEqual(["reveal", "route"]);
+    });
+
+    it("leaves them to the screen for a workspace the host has not listed", () => {
+      const { deps, steps } = recordSteps({ getSessionWorkspaces: () => new Map() });
+      navigateToWorkspace(input, deps);
+      expect(steps).toEqual(["reveal", "route"]);
+    });
+
+    it("opens only the tab a navigation asks for", () => {
+      const { deps, steps } = recordSteps();
+      navigateToWorkspace({ ...input, target: { kind: "agent", agentId: "root" } }, deps);
+      expect(steps).toEqual(["route"]);
+    });
   });
 
   it("opens an explicitly requested tab", () => {

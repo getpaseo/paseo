@@ -3,6 +3,7 @@ import type { AgentStreamEventPayload } from "@getpaseo/protocol/messages";
 import type { AgentTimelineItem, ToolCallDetail } from "@getpaseo/protocol/agent-types";
 import {
   appendSubmittedUserMessage,
+  createPendingProviderSwitchItem,
   createUserMessage,
   hydrateStreamState,
   type AgentToolCallItem,
@@ -103,6 +104,21 @@ function makeTimelineEntry(
     seqEnd,
     provider: "claude",
     item,
+    timestamp: new Date(1000 + seq).toISOString(),
+  };
+}
+
+function compactionEntry(
+  seq: number,
+  status: "loading" | "completed",
+  turnId?: string,
+): TimelineResponseEntry {
+  return {
+    seqStart: seq,
+    seqEnd: seq,
+    provider: "codex",
+    item: { type: "compaction", status, trigger: "auto" },
+    ...(turnId ? { turnId } : {}),
     timestamp: new Date(1000 + seq).toISOString(),
   };
 }
@@ -332,13 +348,12 @@ describe("detached timeline windows", () => {
       currentTail,
       currentHead: [],
       currentCursor: { epoch: "epoch-1", startSeq: 1, endSeq: 40 },
-      hasAuthoritativeBaseline: true,
-      isDetached: true,
+      history: "catching-up",
     });
 
     expect(result.tail).toBe(currentTail);
     expect(result.changedTail).toBe(false);
-    expect(result.sideEffects).toEqual([]);
+    expect(result.missingAfter).toBeNull();
   });
 });
 
@@ -553,7 +568,7 @@ describe("processTimelineResponse", () => {
     expect(result.cursor).toEqual({ epoch: "epoch-2", startSeq: 1, endSeq: 1 });
   });
 
-  it("replaces destructively when the same epoch rewinds behind the local cursor", () => {
+  it("keeps loaded history when a tail page ends behind the local cursor", () => {
     const result = processTimelineResponse({
       ...baseTimelineInput,
       currentTail: [makeAssistantItem("future history", "future-history")],
@@ -564,12 +579,12 @@ describe("processTimelineResponse", () => {
         window: { minSeq: 1, maxSeq: 10, nextSeq: 11 },
         startCursor: { seq: 1 },
         endCursor: { seq: 10 },
-        entries: [makeTimelineEntry(10, "rewound history")],
+        entries: [makeTimelineEntry(10, "older snapshot")],
       },
     });
 
-    expect(getAssistantTexts(result.tail)).toEqual(["rewound history"]);
-    expect(result.cursor).toEqual({ epoch: "epoch-1", startSeq: 1, endSeq: 10 });
+    expect(getAssistantTexts(result.tail)).toEqual(["future history"]);
+    expect(result.cursorChanged).toBe(false);
   });
 
   it("preserves the canonical end cursor on a projected assistant message", () => {
@@ -848,17 +863,6 @@ describe("processTimelineResponse", () => {
         items: [{ text: "Verify hydration", completed: true }],
       }),
     ]);
-  });
-
-  const compactionEntry = (
-    seq: number,
-    status: "loading" | "completed",
-  ): TimelineResponseEntry => ({
-    seqStart: seq,
-    seqEnd: seq,
-    provider: "codex",
-    item: { type: "compaction", status, trigger: "auto" },
-    timestamp: new Date(1000 + seq).toISOString(),
   });
 
   it.each([
@@ -1636,7 +1640,13 @@ describe("processTimelineResponse", () => {
       },
     });
 
-    expect(getAssistantTexts(result.tail)).toEqual(["new onenew twonew threenew fournew five"]);
+    expect(getAssistantTexts(result.tail)).toEqual([
+      "new one",
+      "new two",
+      "new three",
+      "new four",
+      "new five",
+    ]);
     expect(result.head).toEqual([]);
     expect(result.cursor).toEqual({ epoch: "new-epoch", startSeq: 101, endSeq: 105 });
     expect(result.sideEffects).not.toContainEqual({
@@ -1947,6 +1957,7 @@ describe("processTimelineResponse", () => {
         {
           ...makeAssistantItem("Hel", "answer-1"),
           messageId: "answer-1",
+          timelineCursor: { epoch: "epoch-1", seq: 2, anchorSeq: 2 },
         },
       ],
       currentCursor: { epoch: "epoch-1", startSeq: 1, endSeq: 2 },
@@ -2012,13 +2023,18 @@ describe("processTimelineResponse", () => {
     ).toEqual(["new prompt", "Live response"]);
   });
 
-  it("keeps an active assistant head live when an incremental fetch accepts same-turn assistant text", () => {
+  it("keeps an active assistant head live when an old host sends its next delta in a page", () => {
     const existingCursor: TimelineCursor = {
       epoch: "epoch-1",
       startSeq: 1,
       endSeq: 2,
     };
-    const currentHead = [makeAssistantItem("This is a par")];
+    const currentHead = [
+      {
+        ...makeAssistantItem("This is a par"),
+        timelineCursor: { epoch: "epoch-1", seq: 2, anchorSeq: 2 },
+      },
+    ];
 
     const result = processTimelineResponse({
       ...baseTimelineInput,
@@ -2026,13 +2042,13 @@ describe("processTimelineResponse", () => {
       currentCursor: existingCursor,
       payload: {
         ...baseTimelineInput.payload,
+        projection: "canonical",
         epoch: "epoch-1",
         entries: [makeTimelineEntry(3, "agraph")],
       },
     });
 
-    expect(getAssistantTexts(result.tail)).toEqual([]);
-    expect(getAssistantTexts(result.head)).toEqual(["This is a paragraph"]);
+    expect(getAssistantTexts([...result.tail, ...result.head])).toEqual(["This is a paragraph"]);
     expect(result.cursor).toEqual({
       epoch: "epoch-1",
       startSeq: 1,
@@ -2092,7 +2108,9 @@ describe("processTimelineResponse", () => {
   it("reconciles an identified projection with an overlapping anonymous live prefix", () => {
     const result = processTimelineResponse({
       ...baseTimelineInput,
-      currentHead: [makeAssistantItem("Hel")],
+      currentHead: [
+        { ...makeAssistantItem("Hel"), timelineCursor: { epoch: "epoch-1", seq: 2, anchorSeq: 2 } },
+      ],
       currentCursor: { epoch: "epoch-1", startSeq: 1, endSeq: 2 },
       payload: {
         ...baseTimelineInput.payload,
@@ -3272,7 +3290,9 @@ describe("processTimelineResponse", () => {
       startSeq: 1,
       endSeq: 3,
     };
-    const currentHead = [makeAssistantItem("ABC")];
+    const currentHead = [
+      { ...makeAssistantItem("ABC"), timelineCursor: { epoch: "epoch-1", seq: 3, anchorSeq: 1 } },
+    ];
 
     const result = processTimelineResponse({
       ...baseTimelineInput,
@@ -3546,7 +3566,8 @@ describe("processTimelineResponse", () => {
       endSeq: 100,
       retainedRanges: [{ startSeq: 1, endSeq: 40, hasOlder: false }],
     });
-    expect(result.older).toBe("none");
+    // The rows between the two ranges are still to be loaded.
+    expect(result.older).toBe("available");
     expect(result.sideEffects).not.toContainEqual(expect.objectContaining({ type: "catch_up" }));
   });
 
@@ -3828,7 +3849,7 @@ describe("processTimelineResponse", () => {
     ]);
   });
 
-  it("drops a stale before page anchored before a resume-tail replacement", () => {
+  it("keeps a before page that lands below a resume-tail replacement and leaves the gap loadable", () => {
     const currentTail: StreamItem[] = [
       {
         kind: "user_message",
@@ -3854,14 +3875,16 @@ describe("processTimelineResponse", () => {
         epoch: "epoch-1",
         startCursor: { seq: 1 },
         endCursor: { seq: 39 },
-        entries: [makeTimelineEntry(39, "stale older page", "user_message")],
+        entries: [makeTimelineEntry(39, "older page", "user_message")],
       },
     });
 
-    expect(result.tail).toBe(currentTail);
-    expect(result.cursor).toBe(existingCursor);
-    expect(result.cursorChanged).toBe(false);
-    expect(result.older).toBe("unchanged");
+    expect(getUserTexts(result.tail)).toEqual(["older page", "current-200"]);
+    expect(result.cursor).toEqual({
+      ...existingCursor,
+      retainedRanges: [{ startSeq: 1, endSeq: 39, hasOlder: false }],
+    });
+    expect(result.older).toBe("available");
   });
 
   it("does not reconcile an active submitted user message from a before-page response", () => {
@@ -3938,11 +3961,11 @@ describe("processTimelineResponse", () => {
     expect(result.cursor).toBe(existingCursor);
   });
 
-  it("merges assistant chunks across the older-page prepend boundary", () => {
+  it("joins a reply an old host split across the older-page boundary", () => {
     const currentTail = [
       {
         ...makeAssistantItem("newer chunk", "assistant-newer"),
-        timelineCursor: { epoch: "epoch-1", seq: 3, anchorSeq: 3 },
+        timelineCursor: { epoch: "epoch-1", seq: 5, anchorSeq: 3 },
       },
     ];
     const existingCursor: TimelineCursor = {
@@ -3958,10 +3981,11 @@ describe("processTimelineResponse", () => {
       payload: {
         ...baseTimelineInput.payload,
         direction: "before",
+        projection: "canonical",
         epoch: "epoch-1",
         startCursor: { seq: 1 },
         endCursor: { seq: 2 },
-        entries: [makeTimelineEntry(1, "older chunk ")],
+        entries: [makeTimelineEntry(1, "older "), makeTimelineEntry(2, "chunk ")],
       },
     });
 
@@ -3969,7 +3993,7 @@ describe("processTimelineResponse", () => {
     expect(result.tail[0]).toEqual(
       expect.objectContaining({
         id: "assistant-newer",
-        timelineCursor: { epoch: "epoch-1", seq: 3, anchorSeq: 3 },
+        timelineCursor: { epoch: "epoch-1", seq: 5, anchorSeq: 1 },
       }),
     );
     expect(result.cursor).toEqual({
@@ -3995,6 +4019,7 @@ describe("processTimelineResponse", () => {
             }).item,
           } as AgentStreamEventPayload,
           timestamp: new Date(3000),
+          timelineCursor: { epoch: "epoch-1", seq: 3, anchorSeq: 3 },
         },
       ],
       { source: "canonical" },
@@ -4059,6 +4084,7 @@ describe("processTimelineResponse", () => {
             item: makePluginTimelineEntry(3, "complete").item,
           },
           timestamp: new Date(3000),
+          timelineCursor: { epoch: "epoch-1", seq: 3, anchorSeq: 3 },
         },
       ],
       { source: "canonical" },
@@ -4103,6 +4129,7 @@ describe("processTimelineResponse", () => {
               }).item,
             } as AgentStreamEventPayload,
             timestamp: new Date(3000),
+            timelineCursor: { epoch: "epoch-1", seq: 3, anchorSeq: 3 },
           },
         ],
         { source: "canonical" },
@@ -4157,6 +4184,7 @@ describe("processTimelineResponse", () => {
         {
           event: makeTimelineEvent("current chunk"),
           timestamp: new Date(3000),
+          timelineCursor: { epoch: "epoch-1", seq: 3, anchorSeq: 3 },
         },
         {
           event: {
@@ -4169,6 +4197,7 @@ describe("processTimelineResponse", () => {
             }).item,
           } as AgentStreamEventPayload,
           timestamp: new Date(4000),
+          timelineCursor: { epoch: "epoch-1", seq: 4, anchorSeq: 4 },
         },
       ],
       { source: "canonical" },
@@ -4224,7 +4253,13 @@ describe("processTimelineResponse", () => {
         kind: "assistant_message",
         id: expect.any(String),
         status: null,
-        text: "older chunk current chunk",
+        text: "older chunk ",
+      },
+      {
+        kind: "assistant_message",
+        id: expect.any(String),
+        status: null,
+        text: "current chunk",
       },
       {
         kind: "tool_call",
@@ -4742,7 +4777,8 @@ describe("processAgentStreamEvents", () => {
       startSeq: 1,
       endSeq: 2,
     } satisfies TimelineCursor);
-    expect(result.sideEffects).toEqual([]);
+    expect(result.waiting).toEqual([]);
+    expect(result.missingAfter).toBeNull();
   });
 
   it("keeps matching assistant message ids in the live head", () => {
@@ -5056,8 +5092,9 @@ describe("processAgentStreamEvents", () => {
       },
     });
 
-    expect(getAssistantTexts(initTailHydration.tail)).toEqual([]);
-    expect(getAssistantTexts(initTailHydration.head)).toEqual([seq186Text]);
+    expect(getAssistantTexts([...initTailHydration.tail, ...initTailHydration.head])).toEqual([
+      seq186Text,
+    ]);
 
     const liveSeq187 = processAgentStreamEvent({
       ...baseStreamInput,
@@ -5174,7 +5211,7 @@ describe("createAgentStreamReducerQueue", () => {
           cursorEndSeq: result.cursor?.endSeq ?? null,
         });
       },
-      handleSideEffects: () => {},
+      recoverGap: () => {},
       scheduleFlush: scheduler.schedule,
       cancelFlush: scheduler.cancel,
     });
@@ -5211,7 +5248,7 @@ describe("createAgentStreamReducerQueue", () => {
           `${agentId}:${result.head[0]?.kind === "assistant_message" ? result.head[0].text : ""}`,
         );
       },
-      handleSideEffects: () => {},
+      recoverGap: () => {},
       scheduleFlush: scheduler.schedule,
       cancelFlush: scheduler.cancel,
     });
@@ -5240,7 +5277,7 @@ describe("createAgentStreamReducerQueue", () => {
         currentHead = result.head;
         currentCursor = result.cursor ?? undefined;
       },
-      handleSideEffects: () => {},
+      recoverGap: () => {},
       scheduleFlush: scheduler.schedule,
       cancelFlush: scheduler.cancel,
     });
@@ -5255,6 +5292,7 @@ describe("createAgentStreamReducerQueue", () => {
       currentCursor,
       payload: {
         ...baseTimelineInput.payload,
+        projection: "canonical",
         epoch: "epoch-1",
         entries: [makeTimelineEntry(3, "agraph")],
       },
@@ -5289,7 +5327,7 @@ describe("createAgentStreamReducerQueue", () => {
           `${agentId}:${result.head[0]?.kind === "assistant_message" ? result.head[0].text : ""}`,
         );
       },
-      handleSideEffects: () => {},
+      recoverGap: () => {},
       scheduleFlush: scheduler.schedule,
       cancelFlush: scheduler.cancel,
     });
@@ -5341,13 +5379,12 @@ describe("conversation rewind", () => {
       currentTail: state.tail,
       currentHead: state.head,
       currentCursor: state.cursor,
-      hasAuthoritativeBaseline: true,
     });
     return {
       tail: result.tail,
       head: result.head,
       cursor: result.cursor ?? state.cursor,
-      sideEffects: result.sideEffects,
+      missingAfter: result.missingAfter,
     };
   }
 
@@ -5381,7 +5418,7 @@ describe("conversation rewind", () => {
     expect(rewound.tail[0]).toBe(promptA);
     expect(rewound.tail[1]).toBe(replyA);
     expect(rewound.cursor).toMatchObject({ epoch: "epoch-1", startSeq: 1, endSeq: 7 });
-    expect(rewound.sideEffects).toEqual([]);
+    expect(rewound.missingAfter).toBeNull();
   });
 
   it("ignores a duplicate rewind so C is not retired", () => {
@@ -5486,9 +5523,7 @@ describe("conversation rewind", () => {
     const gapped = live(loaded, [rewindEvent({ seq: 9, retireFromSeq: 3 })]);
 
     expect(conversation(gapped)).toEqual(["A", "reply A", "B", "reply B"]);
-    expect(gapped.sideEffects).toEqual([
-      { type: "catch_up", cursor: { epoch: "epoch-1", endSeq: 4 } },
-    ]);
+    expect(gapped.missingAfter).toEqual({ epoch: "epoch-1", endSeq: 4 });
   });
 
   it("keeps an A row whose late update carries a seq inside B's range", () => {
@@ -5545,21 +5580,20 @@ describe("conversation rewind", () => {
     expect(conversation(rewound)).toEqual(["A", "tool_call"]);
   });
 
-  it("keeps C from the live overlay when the first page brings the retirement C followed", () => {
-    const overlay = processAgentStreamEvents({
+  it("shows C, which arrived live first, after the page with the retirement C followed", () => {
+    const beforeHistory = processAgentStreamEvents({
       events: [rewindEvent(rewindB), ...promptC],
       currentTail: [],
       currentHead: [],
       currentCursor: undefined,
-      hasAuthoritativeBaseline: false,
+      history: "catching-up",
     });
+    expect(conversation(beforeHistory)).toEqual([]);
 
     const initialized = processTimelineResponse({
       ...baseTimelineInput,
       isInitializing: true,
       hasActiveInitDeferred: true,
-      currentTail: overlay.tail,
-      currentHead: overlay.head,
       payload: {
         ...baseTimelineInput.payload,
         direction: "tail",
@@ -5570,8 +5604,15 @@ describe("conversation rewind", () => {
         retirements: [rewindB],
       },
     });
+    const continued = processAgentStreamEvents({
+      events: beforeHistory.waiting,
+      currentTail: initialized.tail,
+      currentHead: initialized.head,
+      currentCursor: initialized.cursor ?? undefined,
+      history: "current",
+    });
 
-    expect(conversation(initialized)).toEqual(["A", "reply A", "C", "reply C"]);
+    expect(conversation(continued)).toEqual(["A", "reply A", "C", "reply C"]);
   });
 });
 
@@ -5978,7 +6019,6 @@ describe("turn metrics", () => {
       currentTail: [],
       currentHead: [],
       currentCursor: { epoch: "epoch-1", startSeq: 0, endSeq: 0 },
-      hasAuthoritativeBaseline: true,
     });
 
     expect(metricsByKind([...result.tail, ...result.head])).toEqual([
@@ -6031,5 +6071,852 @@ describe("turn metrics", () => {
       { kind: "user_message", turnMetrics: undefined },
       { kind: "tool_call", turnMetrics: undefined },
     ]);
+  });
+});
+
+describe("history that loads in parts", () => {
+  interface Loaded {
+    tail: StreamItem[];
+    head: StreamItem[];
+    cursor: TimelineCursor | undefined;
+  }
+
+  const nothingLoaded: Loaded = { tail: [], head: [], cursor: undefined };
+
+  function prompt(seq: number, turnId?: string): TimelineResponseEntry {
+    return {
+      ...makeTimelineEntry(seq, `prompt ${seq}`, "user_message"),
+      ...(turnId ? { turnId } : {}),
+    };
+  }
+
+  function toolCall(seq: number, turnId?: string): TimelineResponseEntry {
+    const detail: ToolCallDetail = { type: "unknown", input: {}, output: null };
+    return makeToolCallTimelineEntry(seq, `call-${seq}`, "completed", detail, turnId);
+  }
+
+  function receivePage(
+    loaded: Loaded,
+    page: "tail" | "before" | "after" | "window",
+    entries: TimelineResponseEntry[],
+  ): Loaded {
+    const startSeq = entries[0]?.seqStart ?? 0;
+    const endSeq = entries.at(-1)?.seqEnd ?? 0;
+    const maxSeq = Math.max(endSeq, loaded.cursor?.endSeq ?? 0);
+    const result = processTimelineResponse({
+      ...baseTimelineInput,
+      currentTail: loaded.tail,
+      currentHead: loaded.head,
+      currentCursor: loaded.cursor,
+      isInitializing: page === "tail",
+      hasActiveInitDeferred: page === "tail",
+      payload: {
+        ...baseTimelineInput.payload,
+        // A prompt jump reads a window around the prompt and merges it into loaded history.
+        direction: page === "window" ? "before" : page,
+        ...(page === "window" ? { mergeWindow: true } : {}),
+        window: { minSeq: 1, maxSeq, nextSeq: maxSeq + 1 },
+        startCursor: { seq: startSeq },
+        endCursor: { seq: endSeq },
+        entries,
+      },
+    });
+    return { tail: result.tail, head: result.head, cursor: result.cursor ?? undefined };
+  }
+
+  function receiveLive(loaded: Loaded, entry: TimelineResponseEntry): Loaded {
+    const result = processAgentStreamEvent({
+      ...baseStreamInput,
+      event: {
+        type: "timeline",
+        provider: "claude",
+        item: entry.item,
+        ...(entry.turnId ? { turnId: entry.turnId } : {}),
+      },
+      seq: entry.seqStart,
+      epoch: "epoch-1",
+      currentTail: loaded.tail,
+      currentHead: loaded.head,
+      currentCursor: loaded.cursor,
+      timestamp: new Date(entry.timestamp),
+    });
+    return { tail: result.tail, head: result.head, cursor: result.cursor ?? loaded.cursor };
+  }
+
+  function compactionRows(loaded: Loaded) {
+    return [...loaded.tail, ...loaded.head].flatMap((item) =>
+      item.kind === "compaction"
+        ? [
+            {
+              status: item.status,
+              anchorSeq: item.timelineCursor?.anchorSeq,
+              seq: item.timelineCursor?.seq,
+            },
+          ]
+        : [],
+    );
+  }
+
+  const splitHistory = [
+    prompt(4, "a"),
+    compactionEntry(5, "loading", "a"),
+    toolCall(6, "a"),
+    toolCall(7, "a"),
+    compactionEntry(8, "completed", "a"),
+  ];
+
+  it.each([6, 7, 8])("pairs a compaction split by a page starting at seq %i", (firstSeq) => {
+    const newest = splitHistory.filter((entry) => entry.seqStart >= firstSeq);
+    const older = splitHistory.filter((entry) => entry.seqStart < firstSeq);
+
+    const loaded = receivePage(receivePage(nothingLoaded, "tail", newest), "before", older);
+
+    expect(compactionRows(loaded)).toEqual([{ status: "completed", anchorSeq: 5, seq: 8 }]);
+  });
+
+  describe.each([
+    ["without message IDs", undefined],
+    ["with one message ID", "message-1"],
+  ])("replies of two turns next to each other, %s", (_name, messageId) => {
+    const reply = (seq: number, text: string, turnId: string): TimelineResponseEntry => ({
+      ...makeTimelineEntry(seq, text),
+      item: { type: "assistant_message", text, ...(messageId ? { messageId } : {}) },
+      turnId,
+    });
+    const first = reply(1, "Done checking", "a");
+    const second = reply(2, "Done", "b");
+    const texts = (loaded: Loaded) => getAssistantTexts([...loaded.tail, ...loaded.head]);
+
+    it("stay apart when the older one loads later", () => {
+      const newest = receivePage(nothingLoaded, "tail", [second]);
+      expect(texts(receivePage(newest, "before", [first]))).toEqual(["Done checking", "Done"]);
+    });
+
+    it("stay apart when the newer one arrives on a page or live", () => {
+      const loaded = receivePage(nothingLoaded, "tail", [first]);
+      expect(texts(receivePage(loaded, "after", [second]))).toEqual(["Done checking", "Done"]);
+      expect(texts(receiveLive(loaded, second))).toEqual(["Done checking", "Done"]);
+    });
+  });
+
+  it("pairs a live completion with a start that loads later", () => {
+    const tail = receivePage(nothingLoaded, "tail", [toolCall(7, "a")]);
+    const completed = receiveLive(tail, compactionEntry(8, "completed", "a"));
+
+    const loaded = receivePage(completed, "before", [
+      compactionEntry(5, "loading", "a"),
+      toolCall(6),
+    ]);
+
+    expect(compactionRows(loaded)).toEqual([{ status: "completed", anchorSeq: 5, seq: 8 }]);
+  });
+
+  it.each([
+    { name: "another turn's id", later: [compactionEntry(3, "completed", "b")] },
+    {
+      name: "a prompt between unlabelled turns",
+      later: [prompt(3), compactionEntry(4, "completed")],
+    },
+  ])("leaves an abandoned start open when a later completion has $name", ({ later }) => {
+    const abandoned = later[0].turnId ? "a" : undefined;
+    const completedSeq = later[later.length - 1].seqStart;
+    const tail = receivePage(nothingLoaded, "tail", [compactionEntry(2, "loading", abandoned)]);
+    const expected = [
+      { status: "loading", anchorSeq: 2, seq: 2 },
+      { status: "completed", anchorSeq: completedSeq, seq: completedSeq },
+    ];
+
+    expect(compactionRows(receivePage(tail, "after", later))).toEqual(expected);
+    expect(compactionRows(later.reduce(receiveLive, tail))).toEqual(expected);
+  });
+
+  it.each(["live", "after"] as const)(
+    "does not give a %s completion to a start across unloaded history",
+    (delivery) => {
+      const tail = receivePage(nothingLoaded, "tail", [toolCall(55, "a")]);
+      const window = receivePage(tail, "window", [
+        prompt(4, "a"),
+        compactionEntry(5, "loading", "a"),
+      ]);
+      const completion = compactionEntry(56, "completed", "a");
+      const completed =
+        delivery === "live"
+          ? receiveLive(window, completion)
+          : receivePage(window, "after", [completion]);
+
+      expect(compactionRows(completed)).toEqual([
+        { status: "loading", anchorSeq: 5, seq: 5 },
+        { status: "completed", anchorSeq: 56, seq: 56 },
+      ]);
+
+      const gap = receivePage(completed, "before", [
+        { ...toolCall(6, "a"), seqEnd: 49 },
+        compactionEntry(50, "loading", "a"),
+        { ...toolCall(51, "a"), seqEnd: 54 },
+      ]);
+      expect(compactionRows(gap)).toEqual([
+        { status: "loading", anchorSeq: 5, seq: 5 },
+        { status: "completed", anchorSeq: 50, seq: 56 },
+      ]);
+    },
+  );
+
+  it("does not close a replaced start across a prompt retained from the live overlay", () => {
+    const overlay = hydrateStreamState(
+      [
+        {
+          event: {
+            type: "timeline",
+            provider: "claude",
+            item: { type: "user_message", text: "next", messageId: "next" },
+          },
+          timestamp: new Date(1003),
+          timelineCursor: { epoch: "epoch-1", seq: 3, anchorSeq: 3 },
+        },
+        {
+          event: {
+            type: "timeline",
+            provider: "claude",
+            item: { type: "compaction", status: "completed" },
+          },
+          timestamp: new Date(1004),
+          timelineCursor: { epoch: "epoch-1", seq: 4, anchorSeq: 4 },
+        },
+      ],
+      { source: "canonical" },
+    );
+
+    const loaded = receivePage({ ...nothingLoaded, head: overlay }, "tail", [
+      compactionEntry(2, "loading"),
+    ]);
+
+    expect(compactionRows(loaded)).toEqual([
+      { status: "loading", anchorSeq: 2, seq: 2 },
+      { status: "completed", anchorSeq: 4, seq: 4 },
+    ]);
+  });
+
+  it("keeps a start and another turn's completion apart across a page boundary", () => {
+    const tail = receivePage(nothingLoaded, "tail", [compactionEntry(5, "completed", "b")]);
+
+    const loaded = receivePage(tail, "before", [compactionEntry(4, "loading", "a")]);
+
+    expect(compactionRows(loaded)).toEqual([
+      { status: "loading", anchorSeq: 4, seq: 4 },
+      { status: "completed", anchorSeq: 5, seq: 5 },
+    ]);
+  });
+
+  it("does not give a replacement's retained live completion to another turn's start", () => {
+    const live = hydrateStreamState([
+      {
+        event: {
+          type: "timeline",
+          provider: "claude",
+          item: { type: "compaction", status: "completed" },
+          turnId: "b",
+        },
+        timestamp: new Date(1004),
+        timelineCursor: { epoch: "epoch-1", seq: 4, anchorSeq: 4 },
+      },
+    ]);
+
+    const loaded = receivePage({ ...nothingLoaded, head: live }, "tail", [
+      compactionEntry(2, "loading", "a"),
+      prompt(3, "b"),
+    ]);
+
+    expect(compactionRows(loaded)).toEqual([
+      { status: "loading", anchorSeq: 2, seq: 2 },
+      { status: "completed", anchorSeq: 4, seq: 4 },
+    ]);
+  });
+
+  it.each(["tail", "after", "before"] as const)(
+    "pairs around a prompt steered into the same turn (%s page)",
+    (page) => {
+      const start = [compactionEntry(2, "loading", "a")];
+      const rest = [prompt(3, "a"), compactionEntry(4, "completed", "a")];
+      let loaded: Loaded;
+      if (page === "tail") loaded = receivePage(nothingLoaded, "tail", [...start, ...rest]);
+      else if (page === "after") {
+        loaded = receivePage(receivePage(nothingLoaded, "tail", start), "after", rest);
+      } else loaded = receivePage(receivePage(nothingLoaded, "tail", rest), "before", start);
+
+      expect(compactionRows(loaded)).toEqual([{ status: "completed", anchorSeq: 2, seq: 4 }]);
+    },
+  );
+
+  it("does not let a paired completion take a second, older start", () => {
+    const tail = receivePage(nothingLoaded, "tail", [compactionEntry(8, "completed", "a")]);
+    const paired = receivePage(tail, "before", [compactionEntry(5, "loading", "a"), toolCall(7)]);
+
+    const loaded = receivePage(paired, "before", [compactionEntry(4, "loading", "a")]);
+
+    expect(compactionRows(loaded)).toEqual([
+      { status: "loading", anchorSeq: 4, seq: 4 },
+      { status: "completed", anchorSeq: 5, seq: 8 },
+    ]);
+  });
+
+  it("does not pair a completion that has no timeline position", () => {
+    const tail = receivePage(nothingLoaded, "tail", [toolCall(7)]);
+    const unpositioned = hydrateStreamState([
+      {
+        event: {
+          type: "timeline",
+          provider: "claude",
+          item: { type: "compaction", status: "completed" },
+        },
+        timestamp: new Date(1008),
+      },
+    ]);
+
+    const loaded = receivePage({ ...tail, tail: [...tail.tail, ...unpositioned] }, "before", [
+      compactionEntry(5, "loading"),
+      toolCall(6),
+    ]);
+
+    expect(compactionRows(loaded)).toEqual([
+      { status: "loading", anchorSeq: 5, seq: 5 },
+      { status: "completed", anchorSeq: undefined, seq: undefined },
+    ]);
+  });
+
+  it("does not add a second row when a window repeats a paired start", () => {
+    const tail = receivePage(nothingLoaded, "tail", [
+      compactionEntry(5, "loading", "a"),
+      toolCall(6, "a"),
+      compactionEntry(8, "completed", "a"),
+    ]);
+
+    const loaded = receivePage(tail, "window", [
+      prompt(3, "a"),
+      compactionEntry(5, "loading", "a"),
+    ]);
+
+    expect(compactionRows(loaded)).toEqual([{ status: "completed", anchorSeq: 5, seq: 8 }]);
+  });
+
+  it("does not pair across history that is still unloaded", () => {
+    const tail = receivePage(nothingLoaded, "tail", [compactionEntry(55, "completed", "a")]);
+    const window = receivePage(tail, "window", [
+      prompt(4, "a"),
+      compactionEntry(5, "loading", "a"),
+    ]);
+
+    expect(compactionRows(window)).toEqual([
+      { status: "loading", anchorSeq: 5, seq: 5 },
+      { status: "completed", anchorSeq: 55, seq: 55 },
+    ]);
+
+    const gap = { ...toolCall(6, "a"), seqEnd: 54 };
+    expect(compactionRows(receivePage(window, "before", [gap]))).toEqual([
+      { status: "completed", anchorSeq: 5, seq: 55 },
+    ]);
+  });
+});
+
+describe("projected page rows", () => {
+  type Payload = ProcessTimelineResponseInput["payload"];
+  type PageDir = "replace" | "after" | "before" | "mergeWindow";
+  const dirs: PageDir[] = ["replace", "after", "before", "mergeWindow"];
+  const pos = (seq: number, anchorSeq = seq) => ({ epoch: "epoch-1", seq, anchorSeq });
+  const range = (startSeq: number, endSeq: number, epoch = "epoch-1") => ({
+    epoch,
+    startSeq,
+    endSeq,
+  });
+  const span = (start: number, end: number) => ({
+    startCursor: { seq: start },
+    endCursor: { seq: end },
+  });
+  const loadedByDir: Record<PageDir, TimelineCursor> = {
+    replace: range(1, 12),
+    after: range(1, 12),
+    before: range(15, 30),
+    mergeWindow: range(1, 30),
+  };
+  const replyRow = (
+    text: string,
+    seq: number,
+    anchorSeq = seq,
+    extra: Partial<Extract<StreamItem, { kind: "assistant_message" }>> = {},
+  ) => ({
+    ...makeAssistantItem(text, extra.id ?? "m"),
+    timelineCursor: pos(seq, anchorSeq),
+    ...extra,
+  });
+  const replyEntry = (seq: number, text: string, seqEnd = seq, messageId?: string) => {
+    const entry = makeTimelineEntry(seq, text, "assistant_message", seqEnd);
+    if (messageId && entry.item.type === "assistant_message") entry.item.messageId = messageId;
+    return entry;
+  };
+  const wireDir = {
+    replace: "tail",
+    after: "after",
+    before: "before",
+    mergeWindow: "before",
+  } as const;
+  const applyPage = (
+    dir: PageDir,
+    tail: StreamItem[],
+    entries: TimelineResponseEntry[],
+    payload?: Partial<Payload>,
+    cursor = loadedByDir[dir],
+    sendingClientMessageIds?: readonly string[],
+  ) =>
+    processTimelineResponse({
+      ...baseTimelineInput,
+      isInitializing: dir === "replace",
+      hasActiveInitDeferred: dir === "replace",
+      currentTail: tail,
+      currentCursor: cursor,
+      ...(sendingClientMessageIds ? { sendingClientMessageIds } : {}),
+      payload: {
+        ...baseTimelineInput.payload,
+        direction: wireDir[dir],
+        ...(dir === "mergeWindow" ? { mergeWindow: true } : {}),
+        ...span(10, 20),
+        window: { minSeq: 1, maxSeq: 30, nextSeq: 31 },
+        entries,
+        ...payload,
+      } as Payload,
+    });
+
+  it.each(dirs)("upserts newer, ignores older, and keeps adjacent replies apart (%s)", (dir) => {
+    const newer = applyPage(dir, [replyRow("Answer", 11, 10)], [replyEntry(10, "Answer 42", 20)]);
+    expect([...newer.tail, ...newer.head]).toEqual([
+      expect.objectContaining({ id: "m", text: "Answer 42", timelineCursor: pos(20, 10) }),
+    ]);
+
+    const older = applyPage(dir, [replyRow("Answer 42", 25, 10)], [replyEntry(10, "Answer", 20)]);
+    expect(getAssistantTexts([...older.tail, ...older.head])).toEqual(["Answer 42"]);
+
+    const adj = applyPage(
+      dir,
+      [replyRow("One.", 10, 10, { id: "first", messageId: "r" })],
+      [
+        replyEntry(10, "One.", 10, "r"),
+        replyEntry(11, "Two.", 14, "r"),
+        replyEntry(15, "Three.", 20),
+      ],
+    );
+    const replies = [...adj.tail, ...adj.head];
+    expect(getAssistantTexts(replies)).toEqual(["One.", "Two.", "Three."]);
+    expect(new Set(replies.map((item) => item.id)).size).toBe(3);
+    expect(replies[0]?.id).toBe("first");
+  });
+
+  it("keeps separate replies apart across older-page and legacy canonical boundaries", () => {
+    const loaded = replyRow("Newer.", 15, 15, { id: "newer" });
+    const proj = applyPage("before", [loaded], [replyEntry(10, "Older.", 14)], {
+      endCursor: { seq: 14 },
+    });
+    expect(getAssistantTexts(proj.tail)).toEqual(["Older.", "Newer."]);
+    expect(proj.tail[1]).toBe(loaded);
+
+    for (const [o, n] of [
+      [{ turnId: "t1" }, { turnId: "t2" }],
+      [{ messageId: "a" }, { messageId: "b" }],
+    ] as const) {
+      const e = replyEntry(14, "Older.", 14, "messageId" in o ? o.messageId : undefined);
+      const leg = applyPage(
+        "before",
+        [replyRow("Newer.", 15, 15, n)],
+        ["turnId" in o ? { ...e, turnId: o.turnId } : e],
+        { projection: "canonical", endCursor: { seq: 14 } },
+      );
+      expect(getAssistantTexts(leg.tail)).toEqual(["Older.", "Newer."]);
+    }
+  });
+
+  it("does not show a row anchored in unloaded history", () => {
+    const tool = makeToolCallTimelineEntry(5, "early", "completed", {
+      type: "read",
+      filePath: "/a",
+    });
+    const res = applyPage(
+      "after",
+      [replyRow("Loaded.", 30)],
+      [{ ...tool, seqEnd: 31 }, replyEntry(32, "New.")],
+      span(31, 32),
+      range(20, 30),
+    );
+    expect(getAssistantTexts(res.tail)).toEqual(["Loaded.", "New."]);
+    expect(res.tail).toHaveLength(2);
+    expect(res.cursor).toMatchObject({ startSeq: 20, endSeq: 32 });
+  });
+
+  it("reconciles a submitted provider switch without matching an older switch", () => {
+    const sw = { fromProvider: "claude", toProvider: "codex" } as const;
+    const pending = createPendingProviderSwitchItem({
+      clientMessageId: "sw",
+      ...sw,
+      timestamp: new Date(1000),
+    });
+    const entry = {
+      ...makeTimelineEntry(13, ""),
+      item: {
+        type: "provider_switch" as const,
+        ...sw,
+        context: { includedItems: 0, truncated: false, charCount: 0, budgetChars: 0 },
+      },
+    };
+    const tail = [pending, makeSubmittedUserMessage("Go on", "sw")];
+    const committed = applyPage("after", tail, [entry]);
+    expect(committed.tail.map((item) => item.id)).toEqual([pending.id, "sw"]);
+    expect(committed.tail[0]?.timelineCursor).toEqual(pos(13));
+    const older = applyPage("mergeWindow", tail, [entry]);
+    expect(older.tail.map((item) => item.id)).toEqual([
+      "provider_switch:epoch-1:13",
+      pending.id,
+      "sw",
+    ]);
+  });
+
+  it("loads the gap between a prompt-jump window and the latest history", () => {
+    const latest = createUserMessage({
+      messageId: "latest",
+      text: "latest",
+      timestamp: new Date(1000),
+      timelineCursor: pos(100),
+    });
+    const jump = applyPage(
+      "mergeWindow",
+      [latest],
+      [makeTimelineEntry(40, "target", "user_message")],
+      span(1, 40),
+      range(80, 100),
+    );
+    expect(jump.older).toBe("available");
+    const between = applyPage(
+      "before",
+      jump.tail,
+      [makeTimelineEntry(60, "between", "user_message")],
+      { ...span(41, 79), hasOlder: true },
+      jump.cursor ?? undefined,
+    );
+    expect(getUserTexts(between.tail)).toEqual(["target", "between", "latest"]);
+    expect(between.cursor).toEqual(range(1, 100));
+    expect(between.older).toBe("none");
+  });
+
+  it("acknowledges an attachment-only prompt on reset replace and drops unmatched empty prompts", () => {
+    const image = {
+      id: "i1",
+      mimeType: "image/png",
+      storageType: "web-indexeddb" as const,
+      storageKey: "i1",
+      createdAt: 1000,
+    };
+    const local = createUserMessage({
+      clientMessageId: "img",
+      text: "",
+      timestamp: new Date(1000),
+      images: [image],
+    });
+    const empty = (seq: number, clientMessageId: string): TimelineResponseEntry => ({
+      ...makeTimelineEntry(seq, "", "user_message"),
+      item: { type: "user_message", text: "", clientMessageId },
+    });
+    const res = applyPage(
+      "replace",
+      [local],
+      [empty(1, "img"), empty(2, "other")],
+      { reset: true, ...span(1, 2) },
+      range(1, 1, "epoch-0"),
+      ["img"],
+    );
+    expect(res.acknowledgedClientMessageIds).toEqual(["img"]);
+    expect(res.tail).toEqual([
+      expect.objectContaining({ id: "img", images: [image], timelineCursor: pos(1) }),
+    ]);
+  });
+
+  it.each([
+    { name: "distinct provider IDs", snapshotMessageId: "msg-a" },
+    { name: "anonymous snapshot and identified live reply", snapshotMessageId: undefined },
+  ])(
+    "keeps a distinct in-flight live reply in head ($name) and clears covered earlier prefix replies",
+    ({ snapshotMessageId }) => {
+      const inFlight = processTimelineResponse({
+        ...baseTimelineInput,
+        isInitializing: true,
+        hasActiveInitDeferred: true,
+        currentTail: [],
+        currentHead: [replyRow("Done again", 11, 11, { id: "live-b", messageId: "msg-b" })],
+        currentCursor: range(1, 9),
+        payload: {
+          ...baseTimelineInput.payload,
+          direction: "tail",
+          startCursor: { seq: 10 },
+          endCursor: { seq: 10 },
+          window: { minSeq: 1, maxSeq: 10, nextSeq: 11 },
+          entries: [replyEntry(10, "Done", 10, snapshotMessageId)],
+        },
+      });
+      expect(getAssistantTexts(inFlight.tail)).toEqual(["Done"]);
+      expect(getAssistantTexts(inFlight.head)).toEqual(["Done again"]);
+      expect(inFlight.head[0]).toMatchObject({
+        id: "live-b",
+        messageId: "msg-b",
+        timelineCursor: pos(11),
+      });
+
+      const covered = processTimelineResponse({
+        ...baseTimelineInput,
+        isInitializing: true,
+        hasActiveInitDeferred: true,
+        currentTail: [],
+        currentHead: [replyRow("Done again", 9, 9, { id: "live-b", messageId: "msg-b" })],
+        currentCursor: range(1, 8),
+        payload: {
+          ...baseTimelineInput.payload,
+          direction: "tail",
+          startCursor: { seq: 9 },
+          endCursor: { seq: 10 },
+          window: { minSeq: 1, maxSeq: 10, nextSeq: 11 },
+          entries: [
+            replyEntry(9, "Done again", 9, "msg-b"),
+            replyEntry(10, "Done", 10, snapshotMessageId),
+          ],
+        },
+      });
+      expect(getAssistantTexts(covered.tail)).toEqual(["Done again", "Done"]);
+      expect(covered.head).toEqual([]);
+    },
+  );
+});
+
+describe("live updates that name their row", () => {
+  const position = (seq: number, anchorSeq = seq) => ({ epoch: "epoch-1", seq, anchorSeq });
+  const liveEvent = (
+    seq: number,
+    seqStart: number | undefined,
+    item: AgentTimelineItem,
+  ): AgentStreamReducerEvent => ({
+    ...makeStreamReducerEvent(
+      { type: "timeline", provider: "claude", turnId: "turn-1", item },
+      seq,
+    ),
+    seqStart,
+  });
+  const text = (type: "assistant_message" | "reasoning", value: string): AgentTimelineItem => ({
+    type,
+    text: value,
+  });
+
+  it.each(["assistant_message", "reasoning"] as const)(
+    "keeps streamed %s chunks in one row around a prompt",
+    (type) => {
+      const result = processAgentStreamEvents({
+        events: [
+          liveEvent(2, 2, text(type, "One ")),
+          liveEvent(3, 2, text(type, "two ")),
+          liveEvent(4, 4, { type: "user_message", text: "And three?", messageId: "steer" }),
+          liveEvent(5, 2, text(type, "three ")),
+          liveEvent(6, 2, text(type, "four.")),
+        ],
+        currentTail: [],
+        currentHead: [],
+        currentCursor: { epoch: "epoch-1", startSeq: 1, endSeq: 1 },
+      });
+
+      const rows = [...result.tail, ...result.head];
+      expect(rows).toEqual([
+        expect.objectContaining({ text: "One two three four.", timelineCursor: position(6, 2) }),
+        expect.objectContaining({ text: "And three?" }),
+      ]);
+    },
+  );
+
+  it.each(["assistant_message", "reasoning"] as const)(
+    "starts a new row when the host splits long %s",
+    (type) => {
+      const result = processAgentStreamEvents({
+        events: [
+          liveEvent(2, 2, text(type, "Part one.")),
+          liveEvent(3, 3, text(type, "Part ")),
+          liveEvent(4, 3, text(type, "two.")),
+        ],
+        currentTail: [],
+        currentHead: [],
+        currentCursor: { epoch: "epoch-1", startSeq: 1, endSeq: 1 },
+      });
+
+      expect([...result.tail, ...result.head]).toEqual([
+        expect.objectContaining({ text: "Part one.", timelineCursor: position(2) }),
+        expect.objectContaining({ text: "Part two.", timelineCursor: position(4, 3) }),
+      ]);
+    },
+  );
+
+  it.each(["assistant_message", "reasoning"] as const)(
+    "keeps %s rows that start with the same text at the same time after the turn ends",
+    (type) => {
+      const timestamp = new Date(1000);
+      const { tail, head } = processAgentStreamEvents({
+        events: [
+          { ...liveEvent(2, 2, text(type, "Checking.")), timestamp },
+          { ...liveEvent(3, 3, text(type, "Checking.")), timestamp },
+          { ...liveEvent(4, 3, text(type, " Again.")), timestamp },
+          makeStreamReducerEvent({ type: "turn_completed", provider: "claude" }, 5),
+        ],
+        currentTail: [],
+        currentHead: [],
+        currentCursor: { epoch: "epoch-1", startSeq: 1, endSeq: 1 },
+      });
+
+      expect(head).toEqual([]);
+      expect(tail).toEqual([
+        expect.objectContaining({ text: "Checking.", timelineCursor: position(2) }),
+        expect.objectContaining({ text: "Checking. Again.", timelineCursor: position(4, 3) }),
+      ]);
+      expect(tail[0]?.id).not.toBe(tail[1]?.id);
+    },
+  );
+
+  it.each([
+    { missing: "seq", seq: undefined, epoch: "epoch-1" },
+    { missing: "epoch", seq: 3, epoch: undefined },
+  ])("infers the row when an event names its start without $missing", ({ seq, epoch }) => {
+    const chunk = (value: string) => ({
+      ...liveEvent(3, 2, text("assistant_message", value)),
+      seq,
+      epoch,
+    });
+    const { tail, head } = processAgentStreamEvents({
+      events: [chunk("One "), chunk("reply.")],
+      currentTail: [],
+      currentHead: [],
+      currentCursor: undefined,
+    });
+
+    expect(getAssistantTexts([...tail, ...head])).toEqual(["One reply."]);
+  });
+
+  it.each(["assistant_message", "reasoning"] as const)(
+    "extends a settled %s row above a prompt the host has not acknowledged",
+    (type) => {
+      const cursor = { epoch: "epoch-1", startSeq: 1, endSeq: 1 };
+      const settled = processAgentStreamEvents({
+        events: [
+          liveEvent(2, 2, text(type, "Checking ")),
+          liveEvent(3, 3, { type: "todo", items: [] }),
+        ],
+        currentTail: [],
+        currentHead: [],
+        currentCursor: cursor,
+      });
+      expect(settled.head).toEqual([]);
+      const submitted = makeSubmittedUserMessage("And the tests?", "pending");
+      const streaming = processAgentStreamEvents({
+        events: [liveEvent(4, 2, text(type, "the ")), liveEvent(5, 2, text(type, "logs."))],
+        currentTail: [...settled.tail, submitted],
+        currentHead: [],
+        currentCursor: settled.cursor ?? undefined,
+      });
+      const completed = processAgentStreamEvents({
+        events: [makeStreamReducerEvent({ type: "turn_completed", provider: "claude" }, 6)],
+        currentTail: streaming.tail,
+        currentHead: streaming.head,
+        currentCursor: streaming.cursor ?? undefined,
+      });
+
+      for (const { tail, head } of [streaming, completed]) {
+        expect([...tail, ...head]).toEqual([
+          expect.objectContaining({ text: "Checking the logs.", timelineCursor: position(5, 2) }),
+          submitted,
+        ]);
+      }
+    },
+  );
+
+  it("updates a row that is shown even though it starts outside the loaded history", () => {
+    const detail = { type: "read" as const, filePath: "/tmp/example.ts" };
+    const running = makeToolCallTimelineEntry(5, "early", "running", detail, "turn-1");
+    const completed = makeToolCallTimelineEntry(5, "early", "completed", detail, "turn-1");
+    const [shown] = hydrateStreamState([
+      {
+        event: {
+          type: "timeline",
+          provider: "claude",
+          turnId: "turn-1",
+          item: running.item,
+        } as AgentStreamEventPayload,
+        timestamp: new Date(1000),
+        timelineCursor: position(19, 5),
+      },
+    ]);
+    const { tail } = processAgentStreamEvents({
+      events: [liveEvent(21, 5, completed.item)],
+      currentTail: [shown!],
+      currentHead: [],
+      currentCursor: { epoch: "epoch-1", startSeq: 20, endSeq: 20 },
+    });
+
+    expect(tail).toMatchObject([
+      { id: shown!.id, kind: "tool_call", payload: { data: { status: "completed" } } },
+    ]);
+  });
+
+  it("resumes the settled row a chunk belongs to", () => {
+    const settled: StreamItem = {
+      kind: "thought",
+      id: "settled",
+      turnId: "turn-1",
+      text: "Checking ",
+      status: "ready",
+      timestamp: new Date(1000),
+      timelineCursor: position(12, 10),
+    };
+    const result = processAgentStreamEvents({
+      events: [liveEvent(15, 10, text("reasoning", "the logs."))],
+      currentTail: [settled],
+      currentHead: [],
+      currentCursor: { epoch: "epoch-1", startSeq: 1, endSeq: 14 },
+    });
+
+    expect(result.tail).toEqual([]);
+    expect(result.head).toEqual([
+      expect.objectContaining({ id: "settled", text: "Checking the logs.", status: "loading" }),
+    ]);
+  });
+
+  it("leaves an update to unloaded history for the page that holds the row", () => {
+    const tail: StreamItem[] = [{ ...makeAssistantItem("Working."), timelineCursor: position(20) }];
+    const detail = { type: "read" as const, filePath: "/tmp/example.ts" };
+    const completed = makeToolCallTimelineEntry(5, "early", "completed", detail, "turn-1");
+    const live = processAgentStreamEvents({
+      events: [liveEvent(21, 5, completed.item)],
+      currentTail: tail,
+      currentHead: [],
+      currentCursor: { epoch: "epoch-1", startSeq: 20, endSeq: 20 },
+    });
+
+    expect(live.tail).toBe(tail);
+    expect(live.head).toEqual([]);
+    expect(live.cursor).toEqual({ epoch: "epoch-1", startSeq: 20, endSeq: 21 });
+    expect(live.missingAfter).toBeNull();
+
+    const older = processTimelineResponse({
+      ...baseTimelineInput,
+      currentTail: live.tail,
+      currentHead: live.head,
+      currentCursor: live.cursor ?? undefined,
+      payload: {
+        ...baseTimelineInput.payload,
+        direction: "before",
+        startCursor: { seq: 1 },
+        endCursor: { seq: 19 },
+        entries: [{ ...completed, seqEnd: 21 }],
+      },
+    });
+    expect(older.tail).toMatchObject([
+      { kind: "tool_call", payload: { data: { status: "completed" } } },
+      { kind: "assistant_message" },
+    ]);
+    expect(older.tail[0]?.timelineCursor).toEqual(position(21, 5));
   });
 });

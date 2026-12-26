@@ -205,9 +205,9 @@ export function createInstanceRuntimeClient(options: InstanceRuntimeClientOption
     },
     get nativeSessionStoreKey() {
       const providerKey = staticClient.nativeSessionStoreKey?.bind(staticClient);
-      const { directory, env } = port;
-      if (!providerKey || !directory) return providerKey;
-      return () => providerKey({ directory, env });
+      if (!providerKey) return undefined;
+      const { directories, env } = port;
+      return () => providerKey({ directories, env });
     },
     checkAvailability,
     async isAvailable(...args: Parameters<AgentClient["isAvailable"]>) {

@@ -1,7 +1,22 @@
+import { Command } from "commander";
 import { describe, expect, it } from "vitest";
-import { buildNoWaitResult } from "./send.js";
+import { buildNoWaitResult, runSendCommand } from "./send.js";
 
 const agentId = "11111111-1111-4111-8111-111111111111";
+
+describe("runSendCommand prompt sources", () => {
+  const daemonTarget = { kind: "endpoint" as const, host: "example.test:12345" };
+
+  it.each([
+    { prompt: "hello", options: { prompt: "again" } },
+    { prompt: "hello", options: { promptFile: "prompt.txt" } },
+    { prompt: undefined, options: { prompt: "hello", promptFile: "prompt.txt" } },
+  ])("rejects more than one: $prompt $options", async ({ prompt, options }) => {
+    await expect(
+      runSendCommand(agentId, prompt, { ...options, daemonTarget }, new Command()),
+    ).rejects.toMatchObject({ code: "CONFLICTING_PROMPT_INPUT" });
+  });
+});
 
 describe("buildNoWaitResult", () => {
   it("reports the behavior the host applied to an agent's message", () => {

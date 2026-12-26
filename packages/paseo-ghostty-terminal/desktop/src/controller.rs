@@ -14,6 +14,7 @@ use react_native_gpui::extensions::InteractiveComponent;
 
 use crate::input::{AppShortcut, Intent, Platform, TerminalInput, INTERRUPT};
 use crate::session::TerminalSession;
+pub use crate::surface::LineLink;
 use crate::surface::{SurfaceEvent, TerminalSurface, TextInput};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -24,6 +25,20 @@ pub enum Output {
     Resize { cols: u16, rows: u16 },
     /// Whether anything is selected, when that changes.
     Selection(bool),
+    /// The pointer is over a line it has not told of before.
+    LinkLine {
+        line: i32,
+        text: String,
+        /// The OSC 8 links in `text`.
+        hyperlinks: Vec<LineLink>,
+    },
+    /// A link was clicked.
+    LinkActivate {
+        line: i32,
+        offset: i32,
+        /// Open it beside what is shown.
+        side: bool,
+    },
 }
 
 pub type Emit = Rc<dyn Fn(Output)>;
@@ -128,6 +143,26 @@ impl Controller {
                 });
                 self.type_bytes(&session, bytes.unwrap_or_default());
             }
+            SurfaceEvent::LinkLine(line) => (self.emit)(Output::LinkLine {
+                line: line.id,
+                text: line.text.clone(),
+                hyperlinks: line.hyperlinks.clone(),
+            }),
+            SurfaceEvent::LinkClick {
+                line,
+                offset,
+                modifiers,
+            } => {
+                let side = self.input.borrow().opens_link(*modifiers);
+                // A press that selected something was not for the link.
+                if let Some(side) = side.filter(|_| session.selected_text().is_none()) {
+                    (self.emit)(Output::LinkActivate {
+                        line: *line,
+                        offset: *offset,
+                        side,
+                    });
+                }
+            }
         }
     }
 
@@ -195,6 +230,13 @@ impl Controller {
             (MenuCommand::Paste, true),
             (MenuCommand::SelectAll, true),
         ])
+    }
+
+    /// The links of hovered line `line`, as pairs of UTF-16 offsets.
+    pub fn set_links(&self, line: i32, spans: &[i32], cx: &mut App) {
+        if let Some(surface) = self.surface() {
+            surface.update(cx, |surface, cx| surface.set_links(line, spans, cx));
+        }
     }
 
     pub fn select_all(&self) {

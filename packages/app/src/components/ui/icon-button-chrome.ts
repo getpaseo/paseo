@@ -10,7 +10,10 @@ import {
   type SizingValue,
 } from "@/components/ui/control-geometry";
 import type { LayoutValue } from "@/components/ui/control-sizing";
-import { FLOATING_CAPSULE_BUTTON_HIT_SLOP } from "@/components/ui/floating-control";
+import {
+  FLOATING_CAPSULE_BUTTON_HIT_SLOP,
+  FLOATING_CAPSULE_VERTICAL_BUTTON_HIT_SLOP,
+} from "@/components/ui/floating-control";
 import { ICON_SIZE } from "@/styles/theme";
 
 export { extraMutedIconColorMapping, mutedIconColorMapping } from "@/components/ui/icon-color";
@@ -49,10 +52,32 @@ interface IconButtonChromeOptions {
   style?: StyleProp<ViewStyle>;
 }
 
-const IconButtonChromeContext = createContext<"default" | "header-island">("default");
+export type IconButtonChromeScope = "default" | "header-island" | "pill";
+export type IconButtonChromeOrientation = "horizontal" | "vertical";
+
+const IconButtonChromeContext = createContext<IconButtonChromeScope>("default");
+const IconButtonChromeOrientationContext = createContext<IconButtonChromeOrientation>("horizontal");
 
 /** A container owns the chrome of its icon actions, including custom menu and badge triggers. */
 export const IconButtonChromeProvider = IconButtonChromeContext.Provider;
+
+/** Reads the enclosing icon-button chrome scope (`"default" | "header-island" | "pill"`). */
+export function useIconButtonChromeScope(): IconButtonChromeScope {
+  return useContext(IconButtonChromeContext);
+}
+
+/** Published by `FloatingCapsule` so nested triggers receive axis-aligned concentric hitSlop. */
+export const IconButtonChromeOrientationProvider = IconButtonChromeOrientationContext.Provider;
+
+/** Resolves an icon button's effective chrome size inside the active container scope. */
+export function resolveIconButtonChromeSize(
+  scope: IconButtonChromeScope,
+  size: IconButtonChromeSize,
+): IconButtonChromeSize {
+  if (scope === "pill") return "floating";
+  if (scope === "header-island") return "large";
+  return size;
+}
 
 /** The same state callback works with Pressable, TooltipTrigger, and DropdownMenuTrigger. */
 export function useIconButtonChromeStyle({
@@ -64,17 +89,19 @@ export function useIconButtonChromeStyle({
   active,
 }: Omit<IconButtonChromeOptions, "state"> & { active?: boolean }) {
   const scope = useContext(IconButtonChromeContext);
+  const resolvedSize = resolveIconButtonChromeSize(scope, size);
+  const resolvedRound = scope === "pill" || scope === "header-island" || round;
   return useCallback(
     (state: IconButtonChromeState) =>
       iconButtonChromeStyle({
-        size: scope === "header-island" ? "large" : size,
+        size: resolvedSize,
         compact,
         disabled,
-        round: scope === "header-island" || round,
+        round: resolvedRound,
         style,
         state: { ...state, active: active || state.active },
       }),
-    [scope, size, compact, disabled, round, style, active],
+    [resolvedSize, resolvedRound, compact, disabled, style, active],
   );
 }
 
@@ -112,7 +139,7 @@ export function iconButtonChromeGlyphSize(size: IconButtonChromeSize, compact = 
 /** The glyph for an icon button, sized by its container's chrome the way its frame is. */
 export function useIconButtonChromeGlyphSize(size: IconButtonChromeSize, compact = false): number {
   const scope = useContext(IconButtonChromeContext);
-  return iconButtonChromeGlyphSize(scope === "header-island" ? "large" : size, compact);
+  return iconButtonChromeGlyphSize(resolveIconButtonChromeSize(scope, size), compact);
 }
 
 /**
@@ -133,9 +160,23 @@ export function smallIconButtonChromeFrameSize(compact = false): number {
 }
 
 /** Extra touch reach for icon buttons whose visual circle is inset inside taller chrome. */
-export function iconButtonChromeHitSlop(size: IconButtonChromeSize): Insets | undefined {
-  if (size === "floating") return FLOATING_CAPSULE_BUTTON_HIT_SLOP;
+export function iconButtonChromeHitSlop(
+  size: IconButtonChromeSize,
+  orientation: IconButtonChromeOrientation = "horizontal",
+): Insets | undefined {
+  if (size === "floating") {
+    return orientation === "vertical"
+      ? FLOATING_CAPSULE_VERTICAL_BUTTON_HIT_SLOP
+      : FLOATING_CAPSULE_BUTTON_HIT_SLOP;
+  }
   return undefined;
+}
+
+/** Reads container pill chrome and capsule orientation to supply matching concentric hitSlop. */
+export function useIconButtonChromeHitSlop(size: IconButtonChromeSize): Insets | undefined {
+  const scope = useContext(IconButtonChromeContext);
+  const orientation = useContext(IconButtonChromeOrientationContext);
+  return iconButtonChromeHitSlop(resolveIconButtonChromeSize(scope, size), orientation);
 }
 
 // Icon buttons sit in header and toolbar rows that clip overflow, so the keyboard focus ring

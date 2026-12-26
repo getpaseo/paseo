@@ -3,8 +3,7 @@ import { Pressable, StyleSheet, type StyleProp, type ViewStyle } from "react-nat
 import { GestureDetector, type GestureType } from "react-native-gesture-handler";
 import Animated, { useAnimatedStyle } from "react-native-reanimated";
 import { isWeb } from "@/constants/platform";
-import { useLeadingRegionLayout } from "@/shell-layout/provider";
-import { useViewportSnapshot } from "@/shell-layout/viewport-context";
+import { useLeadingRegionLayout, useTrailingRegionLayout } from "@/shell-layout";
 import { useWindowChromeCorners, WindowChromeRootRegion } from "@/utils/desktop-window";
 import { usePanelStore, type MobilePanelView } from "@/stores/panel-store";
 import { isMobilePanelOverlayInteractive } from "./model";
@@ -32,7 +31,7 @@ export function MobilePanelOverlay({
 }: MobilePanelOverlayProps) {
   const { motionState, positionDriver } = useMobilePanelsRuntime();
   const { width: leftPanelWidth } = useLeadingRegionLayout();
-  const { width: windowWidth } = useViewportSnapshot();
+  const { width: rightPanelWidth } = useTrailingRegionLayout();
   const showMobileAgent = usePanelStore((state) => state.showMobileAgent);
   const overlayOpen = useIsMobilePanelActive(panel);
   const inheritedCorners = useWindowChromeCorners();
@@ -40,7 +39,7 @@ export function MobilePanelOverlay({
   const isOpen = docked ? dockVisible : overlayOpen;
   const hostId = useId();
   const isLeft = panel === "agent-list";
-  const width = isLeft ? leftPanelWidth : windowWidth;
+  const width = isLeft ? leftPanelWidth : rightPanelWidth;
 
   const motionStyles = usePanelMotionStyles(positionDriver, { isLeft, width, docked });
   const { dockedShared } = motionStyles;
@@ -64,11 +63,6 @@ export function MobilePanelOverlay({
   }, [dockedShared, motionState, panel]);
 
   const fillStyle = docked ? styles.dockedPanel : styles.overlay;
-  const positionedPanelStyle = isLeft ? styles.leftPanel : styles.rightPanel;
-  const visibilityStyle = useMemo(
-    () => [fillStyle, motionStyles.overlay],
-    [fillStyle, motionStyles.overlay],
-  );
   const backdropStyle = useMemo(
     () => [styles.backdrop, motionStyles.backdrop],
     [motionStyles.backdrop],
@@ -76,12 +70,11 @@ export function MobilePanelOverlay({
   const combinedPanelStyle = useMemo(
     () => [
       docked ? styles.dockedPanel : styles.panel,
-      !docked && positionedPanelStyle,
-      !docked && { width },
+      !docked && (isLeft ? { width, left: -width } : { width, right: -width }),
       panelStyle,
       motionStyles.panel,
     ],
-    [docked, motionStyles.panel, panelStyle, positionedPanelStyle, width],
+    [docked, isLeft, motionStyles.panel, panelStyle, width],
   );
 
   return (
@@ -100,25 +93,26 @@ export function MobilePanelOverlay({
           isWeb && webHostAnimatedStyle,
         ]}
       >
-        <Animated.View style={[fillStyle, overlayAnimatedStyle]}>
-          {/* Web's box-none would hand children `auto`, overriding the host's `none`. */}
-          <PanelMotionView pointerEvents={isWeb ? undefined : "box-none"} style={visibilityStyle}>
-            <Pressable
-              accessible={false}
-              accessibilityElementsHidden
-              importantForAccessibility="no-hide-descendants"
-              onPress={showMobileAgent}
-              style={[StyleSheet.absoluteFill, docked && { display: "none" }]}
-              testID={!docked && overlayOpen ? `${panel}-backdrop` : undefined}
-            >
-              <PanelMotionView pointerEvents="none" style={backdropStyle} />
-            </Pressable>
+        {/* Native gates pointer interactivity here from UI-thread motionTarget while offscreen
+            layout (`left: -width` / `right: -width` clipped by `overflow: "hidden"`) hides closed
+            overlays without NativeAnimated opacity. Web hides closed overlays via `display: none`
+            so offscreen DOM controls cannot take focus or pointer events. */}
+        <Animated.View style={[fillStyle, isWeb ? motionStyles.overlay : overlayAnimatedStyle]}>
+          <Pressable
+            accessible={false}
+            accessibilityElementsHidden
+            importantForAccessibility="no-hide-descendants"
+            onPress={showMobileAgent}
+            style={[StyleSheet.absoluteFill, docked && { display: "none" }]}
+            testID={!docked && overlayOpen ? `${panel}-backdrop` : undefined}
+          >
+            <PanelMotionView pointerEvents="none" style={backdropStyle} />
+          </Pressable>
 
-            <PanelMotionView testID={`${panel}-panel`} style={combinedPanelStyle}>
-              <WindowChromeRootRegion corners={docked ? inheritedCorners : "both"}>
-                {children}
-              </WindowChromeRootRegion>
-            </PanelMotionView>
+          <PanelMotionView testID={`${panel}-panel`} style={combinedPanelStyle}>
+            <WindowChromeRootRegion corners={docked ? inheritedCorners : "both"}>
+              {children}
+            </WindowChromeRootRegion>
           </PanelMotionView>
         </Animated.View>
       </Animated.View>
@@ -134,6 +128,7 @@ const styles = StyleSheet.create({
   dockedPanel: { flex: 1, minHeight: 0, overflow: "hidden" },
   overlay: {
     ...StyleSheet.absoluteFill,
+    overflow: "hidden",
     zIndex: 1,
   },
   backdrop: {
@@ -145,11 +140,5 @@ const styles = StyleSheet.create({
     top: 0,
     bottom: 0,
     overflow: "hidden",
-  },
-  leftPanel: {
-    left: 0,
-  },
-  rightPanel: {
-    right: 0,
   },
 });

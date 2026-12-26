@@ -4,9 +4,10 @@ import { useTranslation } from "react-i18next";
 import { Pressable, Text, View } from "react-native";
 import { useFocusEffect } from "expo-router/react-navigation";
 import { StyleSheet } from "react-native-unistyles";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQueryClient, type UseQueryResult } from "@tanstack/react-query";
+import { useHostQuery } from "@/data/host-query";
+import equal from "fast-deep-equal";
 import MoreVertical from "lucide-react-native/icons/ellipsis-vertical";
-import Pencil from "lucide-react-native/icons/pencil";
 import Plus from "lucide-react-native/icons/plus";
 import { ProjectIconView } from "@/components/project-icon-view";
 import type {
@@ -25,6 +26,7 @@ import {
 import { Alert } from "@/components/ui/alert";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { Switch } from "@/components/ui/switch";
+import { TitleEditButton } from "@/components/ui/title-edit-button";
 import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-modal-sheet";
 import { ProjectEditSheet } from "@/components/project-edit-sheet";
 import { Field, FormTextInput } from "@/components/ui/form-field";
@@ -33,6 +35,10 @@ import { SettingsSection } from "@/components/settings/headings/settings-section
 import type { PageTitleParent } from "@/components/page-layout";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { SettingsCard, SettingsDetailHeader, SettingsRow } from "@/components/settings";
+import {
+  useLeaveAfterOwnAction,
+  useSettingsUnsavedChanges,
+} from "@/components/settings/unsaved-changes";
 import { settingsStyles } from "@/styles/settings";
 import { useProjects } from "@/hooks/use-projects";
 import type { ProjectEditFormSnapshot } from "@/projects/edit-form";
@@ -159,11 +165,16 @@ export default function ProjectSettingsScreen({
     [shownTarget],
   );
   const activeDisplayName = shownTarget?.selectedHost.projectName ?? "";
+  const leaveAfterOwnAction = useLeaveAfterOwnAction();
+  const handleRemoved = useCallback(
+    () => leaveAfterOwnAction(onBackToProjects),
+    [leaveAfterOwnAction, onBackToProjects],
+  );
   const { isRemoving, removeProject } = useRemoveProject({
     displayName: activeDisplayName,
     hosts: activeHosts,
     targetKey,
-    onRemoved: onBackToProjects,
+    onRemoved: handleRemoved,
   });
   const handlePressRemove = useCallback(() => {
     const captured = liveTarget;
@@ -276,9 +287,13 @@ function ProjectSettingsBody({
     [selectedHost.serverId, selectedHost.repoRoot],
   );
 
-  const readQuery = useQuery({
+  const readQuery = useHostQuery({
+    serverId: selectedHost.serverId,
     queryKey,
-    queryFn: () => client.readProjectConfig(selectedHost.repoRoot),
+    read: (hostClient) => hostClient.readProjectConfig(selectedHost.repoRoot),
+    dataShape: "value",
+    staleTimeMs: "untilInvalidated",
+    refetchOnMount: false,
     retry: false,
   });
   const refetchProjectConfig = readQuery.refetch;
@@ -336,16 +351,11 @@ function ProjectSettingsBody({
   );
   const editButton = useMemo(
     () => (
-      <Pressable
-        testID="project-edit-button"
-        accessibilityRole="button"
-        accessibilityLabel={t("settings.project.edit.title")}
+      <TitleEditButton
+        label={t("settings.project.edit.title")}
         onPress={openEditSheet}
-        hitSlop={8}
-        style={styles.editButton}
-      >
-        <Pencil size={ICON_SIZE} color={styles.iconColor.color} />
-      </Pressable>
+        testID="project-edit-button"
+      />
     ),
     [openEditSheet, t],
   );
@@ -424,7 +434,7 @@ function ProjectDangerZone({ removing, onRemove }: { removing: boolean; onRemove
 }
 
 interface RenderContentInput {
-  readQuery: ReturnType<typeof useQuery<ReadProjectConfigData>>;
+  readQuery: UseQueryResult<ReadProjectConfigData>;
   loadedConfig: PaseoConfigRaw | null;
   loadedRevision: PaseoConfigRevision | null;
   hasUncommittedWorktreeSetupChanges: boolean;
@@ -585,7 +595,15 @@ function ProjectConfigForm({
   const queryClient = useQueryClient();
   const toast = useToast();
 
-  const [draft, setDraft] = useState<ProjectConfigDraft>(() => configToDraft(baseConfig));
+  // Held, not rebuilt: `configToDraft` gives scripts new ids on every call.
+  const [loadedDraft] = useState<ProjectConfigDraft>(() => configToDraft(baseConfig));
+  const [draft, setDraft] = useState(loadedDraft);
+  useSettingsUnsavedChanges({
+    isDirty: !equal(draft, loadedDraft),
+    title: t("settings.project.discardTitle"),
+    message: t("settings.project.discardMessage"),
+    confirmLabel: t("settings.project.discardConfirm"),
+  });
   const [writeError, setWriteError] = useState<ProjectConfigRpcError | null>(null);
   const [editingScriptId, setEditingScriptId] = useState<string | null>(null);
 
@@ -1206,9 +1224,6 @@ const styles = StyleSheet.create((theme) => ({
   noTargetText: {
     color: theme.colors.foregroundMuted,
     fontSize: theme.fontSize.base,
-  },
-  editButton: {
-    padding: theme.spacing[1],
   },
   titleIconFallbackText: {
     fontSize: theme.fontSize.base,

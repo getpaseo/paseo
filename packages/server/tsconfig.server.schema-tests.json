@@ -6,6 +6,7 @@
   "include": [
     "src/executable-resolution/which.d.ts",
     "src/server/json-utils.test.ts",
+    "src/server/test-utils/timeline-projection.ts",
     "src/server/agent/tools/paseo-tool-serialization.test.ts",
     "src/server/agent/tools/output-schema-conformance.test.ts",
     "src/server/agent/providers/pi/host-tools.test.ts",

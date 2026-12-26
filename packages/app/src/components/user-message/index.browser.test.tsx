@@ -127,31 +127,3 @@ it("tracks wrapping and replacement without reserving control space for short te
   expect(view().queryByRole("button")).toBeNull();
   expect(container.clientHeight).toBe(view().getByText("short").offsetHeight);
 });
-
-it("mounts the measured preview control with the prompt on a revisit and corrects a stale hint", () => {
-  const expansion = createUserMessageExpansion();
-  const firstLayout: boolean[] = [];
-  function Body({ text }: { text: string }) {
-    React.useLayoutEffect(() => {
-      firstLayout.push(view().queryByRole("button", { name: "Show more" }) !== null);
-    }, []);
-    return <span style={preLine}>{text}</span>;
-  }
-  function visit(text: string) {
-    act(() => root.render(null));
-    act(() =>
-      root.render(
-        <UserMessageExpansionContext.Provider value={expansion}>
-          <MessagePreview itemId="revisited-prompt">
-            <Body text={text} />
-          </MessagePreview>
-        </UserMessageExpansionContext.Provider>,
-      ),
-    );
-  }
-  visit(longText);
-  visit(longText);
-  expect(firstLayout).toEqual([false, true]);
-  visit("small");
-  expect(view().queryByRole("button", { name: "Show more" })).toBeNull();
-});

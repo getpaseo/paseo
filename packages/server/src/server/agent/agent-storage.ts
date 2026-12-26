@@ -2,7 +2,7 @@ import { z } from "zod";
 import type { Logger } from "pino";
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
 
-import type { DaemonDatabase } from "../database/index.js";
+import { DatabaseClosedError, type DaemonDatabase } from "../database/index.js";
 import { moveToBackup } from "../file-backup.js";
 import {
   AgentFeatureSchema,
@@ -454,6 +454,17 @@ export class AgentStorage {
   async get(agentId: string): Promise<StoredAgentRecord | null> {
     const table = await this.load();
     return this.read(table, agentId);
+  }
+
+  /** A synchronous read, or undefined when the database is not loaded or has closed. */
+  peekSync(agentId: string): StoredAgentRecord | null | undefined {
+    if (!this.table) return undefined;
+    try {
+      return this.read(this.table, agentId);
+    } catch (error) {
+      if (error instanceof DatabaseClosedError) return undefined;
+      throw error;
+    }
   }
 
   async listByProviderSession(

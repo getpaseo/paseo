@@ -91,14 +91,6 @@ const center = (target: Box): Point => ({
   y: target.top + target.height / 2,
 });
 
-/** Presses where the view is on screen, as a pointer does. */
-async function click(target: Box): Promise<void> {
-  const at = center(target);
-  await driver.request("mouseMove", { ...at });
-  await driver.request("mouseDown", { ...at });
-  await driver.request("mouseUp", { ...at });
-}
-
 /** Drags from one point to another, releasing once the drop preview shows. */
 async function drag(from: Point, to: Point): Promise<void> {
   await driver.request("mouseMove", { ...from });
@@ -131,9 +123,10 @@ async function openTwoTabs(): Promise<string[]> {
     })
     .toBe(true);
   if (!(await has("sidebar-global-new-workspace"))) {
-    await click(await boxOf(withTestID("menu-button")));
+    await driver.clickAt(center(await boxOf(withTestID("menu-button"))));
   }
-  await click(await boxOf((id) => id.startsWith("sidebar-workspace-row-"), 15_000));
+  const row = await boxOf((id) => id.startsWith("sidebar-workspace-row-"), 15_000);
+  await driver.clickAt(center(row));
   await expect.poll(async () => (await panes()).length, { timeout: 15_000 }).toBe(1);
 
   const tabs = async () => (await tabsByPane())[0] ?? [];

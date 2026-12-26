@@ -509,6 +509,117 @@ describe.skipIf(!endpoint || !terminalFixture)("the GPUI terminal pointer", () =
   });
 });
 
+describe.skipIf(!endpoint || !terminalFixture)("the GPUI terminal links", () => {
+  beforeEach(async () => {
+    if (!cell) await measureGrid();
+    await click("theme-dark");
+    await expect.poll(() => themed(DARK)).toBe(true);
+  });
+
+  /** Puts the pointer on a cell of the links terminal. */
+  async function hover(column: number, row: number) {
+    await driver.request("mouseMove", await cellPoint("links", column, row));
+  }
+
+  /** Away from the links terminal, over the blank part of the scene. */
+  async function leave() {
+    await driver.request("mouseMove", await cellPoint("scene", 70, 3));
+  }
+
+  /** Which rows of cells have a line all the way across `columns`, or null mid-theme. */
+  async function underlines(theme: Theme, column: number, row: number, columns: number) {
+    const image = await capture("links");
+    // The blank last row: a frame still in the other theme reads as ink all over.
+    if (!solid(image, cells(12, 3, 8), rgb(theme.background))) return null;
+    return fullRows(image, cells(column, row, columns), theme.background).length > 0;
+  }
+
+  /** The pixels hovering changed, other than on an underline across the link's cells. */
+  function changedBesidesUnderline(
+    before: ElementCapture,
+    after: ElementCapture,
+    link: readonly (readonly [column: number, row: number, columns: number])[],
+    background: number,
+  ) {
+    const underline = link.map(([column, row, columns]) => {
+      const area = cells(column, row, columns);
+      return { area, rows: fullRows(after, area, background) };
+    });
+    const underlined = ({ x, y }: { x: number; y: number }) =>
+      underline.some(({ area, rows }) => x >= area.x0 && x < area.x1 && rows.includes(y - area.y0));
+    const all = { x0: 0, y0: 0, x1: before.width, y1: before.height };
+    return points(all).filter(
+      (at) => !underlined(at) && !near(after, at.x, at.y, pixel(before, at.x, at.y), 0),
+    );
+  }
+
+  test(
+    "underlines the link under the pointer without moving a glyph",
+    { timeout: 30_000 },
+    async () => {
+      // The URL, the OSC 8 link, the file and the wrapped URL, each as its cells.
+      const links = [
+        { at: [10, 0], rows: [[4, 0, 16]] },
+        { at: [2, 1], rows: [[0, 1, 8]] },
+        { at: [14, 1], rows: [[12, 1, 12]] },
+        {
+          at: [3, 3],
+          rows: [
+            [0, 2, 24],
+            [0, 3, 7],
+          ],
+        },
+      ] as const;
+
+      for (const [theme, name] of [
+        [DARK, "dark"],
+        [LIGHT, "light"],
+      ] as const) {
+        await click(`theme-${name}`);
+        await leave();
+        for (const [index, link] of links.entries()) {
+          const [column, row] = link.at;
+          const lines = () =>
+            Promise.all(
+              link.rows.map(([from, at, columns]) => underlines(theme, from, at, columns)),
+            );
+          await expect.poll(lines).toEqual(link.rows.map(() => false));
+          const before = await capture("links");
+
+          await hover(column, row);
+
+          await expect.poll(lines).toEqual(link.rows.map(() => true));
+          const after = await capture("links");
+          expect(changedBesidesUnderline(before, after, link.rows, theme.background)).toEqual([]);
+          await screenshot(`link-${index}-${name}`);
+          await leave();
+          await expect.poll(lines).toEqual(link.rows.map(() => false));
+        }
+      }
+    },
+  );
+
+  test("opens the link that is clicked", async () => {
+    const opened = async () => JSON.parse(await reported("opened")) as string;
+    const clickCell = async (column: number, row: number) => {
+      await hover(column, row);
+      // The click opens what is underlined, so wait for the underline.
+      await expect.poll(() => underlines(DARK, column, row, 1)).toBe(true);
+      const point = await cellPoint("links", column, row);
+      await driver.request("mouseDown", point);
+      await driver.request("mouseUp", point);
+    };
+
+    await leave();
+    await clickCell(10, 0);
+    await expect.poll(opened).toBe("https://paseo.sh;");
+    await clickCell(2, 1);
+    await expect.poll(opened).toBe("https://paseo.sh;https://docs.example;");
+    await clickCell(14, 1);
+    await expect.poll(opened).toBe("https://paseo.sh;https://docs.example;main src/app.ts:3;");
+  });
+});
+
 describe.skipIf(!endpoint || !terminalFixture)("the GPUI terminal find", () => {
   beforeEach(async () => {
     if (!cell) await measureGrid();

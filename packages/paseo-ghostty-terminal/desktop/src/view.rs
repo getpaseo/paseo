@@ -12,8 +12,8 @@ use crate::painter::FontSpec;
 use crate::session::SessionRegistry;
 use crate::surface::TerminalSurface;
 use crate::{
-    shared_registry, OnTerminalInput, OnTerminalResize, OnTerminalSelectionChange,
-    PaseoGhosttyTerminalViewChanged, PaseoGhosttyTerminalViewContext,
+    shared_registry, OnTerminalInput, OnTerminalLinkActivate, OnTerminalLinkLine, OnTerminalResize,
+    OnTerminalSelectionChange, PaseoGhosttyTerminalViewChanged, PaseoGhosttyTerminalViewContext,
     PaseoGhosttyTerminalViewProps, PaseoGhosttyTerminalViewSpec,
 };
 
@@ -123,6 +123,22 @@ impl PaseoGhosttyTerminalViewSpec for TerminalView {
             Output::Selection(has_selection) => {
                 events.terminal_selection_change(OnTerminalSelectionChange { has_selection })
             }
+            Output::LinkLine {
+                line,
+                text,
+                hyperlinks,
+            } => events.terminal_link_line(OnTerminalLinkLine {
+                line,
+                text,
+                hyperlink_spans: hyperlinks
+                    .iter()
+                    .flat_map(|link| [link.start, link.end])
+                    .collect(),
+                hyperlink_uris: hyperlinks.into_iter().map(|link| link.uri).collect(),
+            }),
+            Output::LinkActivate { line, offset, side } => {
+                events.terminal_link_activate(OnTerminalLinkActivate { line, offset, side })
+            }
         });
         let mut view = TerminalView::new(Platform::CURRENT, emit);
         view.apply(props, cx);
@@ -151,6 +167,10 @@ impl PaseoGhosttyTerminalViewSpec for TerminalView {
 
     fn paste(&mut self, text: String, _cx: &mut PaseoGhosttyTerminalViewContext) {
         self.controller.paste(&text);
+    }
+
+    fn set_links(&mut self, line: i32, spans: Vec<i32>, cx: &mut PaseoGhosttyTerminalViewContext) {
+        cx.with_window(|_, app| self.controller.set_links(line, &spans, app));
     }
 
     fn render(

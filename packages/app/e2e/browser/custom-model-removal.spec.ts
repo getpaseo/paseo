@@ -1,13 +1,13 @@
 import { mkdir, rm, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import { expect, test } from "../support/fixtures";
+import { expectProviderStatus } from "../support/helpers/provider-header";
 import { gotoAppShell, openSettings } from "../support/helpers/app";
 import {
   addCustomModel,
   expectCustomModelRetained,
   openCustomModels,
   removeCustomModel,
-  removeListedCustomModel,
 } from "../support/helpers/custom-models";
 import { connectDaemonClient } from "../support/helpers/daemon-client-loader";
 import { getServerId } from "../support/helpers/server-id";
@@ -81,8 +81,8 @@ test("adds and removes a custom model while the provider fails", async ({ page }
     await openSettingsHostSection(page, getServerId(), "providers");
     await openProviderDetail(page, FAILING_PROVIDER.name);
 
-    await test.step("the page leads with the failure and lists no reported models", async () => {
-      await expect(page.getByTestId("provider-error")).toBeVisible({ timeout: 30_000 });
+    await test.step("the header reports the failure and no reported models are listed", async () => {
+      await expectProviderStatus(page, `${FAILING_PROVIDER.name} isn't available`);
       await expect(page.getByText("Custom models", { exact: true })).toBeVisible();
       await expect(page.getByRole("textbox", { name: "Search models" })).toHaveCount(0);
     });
@@ -92,8 +92,8 @@ test("adds and removes a custom model while the provider fails", async ({ page }
       await addCustomModel(page, shortModelId);
     });
     await rm(discoveryGate);
-    await expect(page.getByTestId("provider-error")).toBeVisible({ timeout: 30_000 });
-    await removeListedCustomModel(page, shortModelId);
+    await expectProviderStatus(page, `${FAILING_PROVIDER.name} isn't available`);
+    await removeCustomModel(page, shortModelId);
   } finally {
     await rm(discoveryGate, { force: true });
     await client

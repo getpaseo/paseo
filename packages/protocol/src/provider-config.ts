@@ -81,7 +81,6 @@ export const ProviderConfigFieldSchema = z.discriminatedUnion("type", [
   z.object({
     ...ProviderConfigFieldBase,
     type: z.literal("directory"),
-    defaultLabel: z.string().optional(),
     required: z.boolean().optional(),
   }),
   z.object({
@@ -104,6 +103,20 @@ export const ProviderConfigFieldSchema = z.discriminatedUnion("type", [
     ),
   }),
 ]);
+
+/** Saved values safe to show in provider settings. Defaults are applied separately. */
+export function publicProviderSettings<T>(
+  fields: readonly z.infer<typeof ProviderConfigFieldSchema>[],
+  stored: Readonly<Record<string, T>>,
+): Record<string, T> {
+  const keys = new Set(fields.map((field) => field.key));
+  for (const field of fields) {
+    if (field.type === "secret") keys.delete(field.key);
+  }
+  return Object.fromEntries(
+    Object.entries(stored).filter(([key, value]) => keys.has(key) && value !== undefined),
+  );
+}
 
 /**
  * What each setting stands at: the stored value, else the field's declared default, else absent.
@@ -201,8 +214,6 @@ export const ProviderOverrideSchema = z.object({
   paseoTools: ProviderPaseoToolsPolicySchema.optional(),
   enabled: z.boolean().optional(),
   order: z.number().optional(),
-  /** Give this instance its own directory under the daemon home. */
-  instanceDir: z.literal(true).optional(),
   /** Non-secret values for the fields the base provider declares. Secrets never live here. */
   instanceSettings: z.record(z.string(), JsonWireValueSchema).optional(),
 });

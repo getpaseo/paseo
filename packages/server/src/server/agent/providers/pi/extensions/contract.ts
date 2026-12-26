@@ -12,6 +12,8 @@ import type { PiAgentMessage } from "../rpc-types.js";
 
 export interface PiExtensionToolCall {
   callId: string;
+  /** The call whose timeline row covers this one: itself, unless another tool made it. */
+  rowCallId?: string;
   toolName: string;
   args: unknown;
   status: "running" | "completed" | "failed";
@@ -22,6 +24,8 @@ export interface PiExtensionToolMapping {
   name?: string;
   mcp?: McpToolIdentity;
   detail?: ToolCallDetail;
+  /** What a failed call shows as its error, in place of Pi's raw result. */
+  error?: string;
   timeline?: AgentTimelineItem[];
   subagents?: ProviderSubagentInputEvent[];
   childSessions?: PiChildSessionFile[];

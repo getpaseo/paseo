@@ -17,6 +17,7 @@ import { chromium } from "playwright";
 import { expect } from "@playwright/test";
 import { hideDeveloperToasts } from "../../app/e2e/support/developer-ui.mjs";
 import { startStaticWebServer } from "../../app/e2e/support/static-web-server.mjs";
+import { createIsolatedTestDaemonEnv } from "../../server/src/test-utils/isolated-daemon-env.mjs";
 import { resolveDevElectronArgs } from "../scripts/dev-runner-args.mjs";
 import { runProfileJourney, accountFixture } from "./browser-profiles.electron.mjs";
 import { runAdaptiveThemeRegression } from "./appearance-theme.electron.mjs";
@@ -1752,9 +1753,13 @@ async function main() {
   const runtimeDir = fs.mkdtempSync(path.join(os.tmpdir(), "paseo-desktop-browser-e2e-"));
   fs.mkdirSync(artifactDir, { recursive: true });
   const paseoHome = path.join(runtimeDir, "paseo-home");
+  const daemonHome = path.join(runtimeDir, "daemon-home");
+  const remoteDaemonHome = path.join(runtimeDir, "remote-daemon-home");
   const userData = path.join(runtimeDir, "electron-user-data");
   const workspaceRoot = path.join(runtimeDir, "workspaces");
   fs.mkdirSync(paseoHome, { recursive: true });
+  fs.mkdirSync(daemonHome, { recursive: true });
+  fs.mkdirSync(remoteDaemonHome, { recursive: true });
 
   // The target page binds port 0, so it starts before the ports are reserved.
   const target = await startTargetPage();
@@ -1784,11 +1789,18 @@ async function main() {
       FORCE_COLOR: "0",
       NO_COLOR: "1",
     };
+    const supervisorEntry = path.join(rootDir, "packages/server/scripts/supervisor-entrypoint.ts");
     const daemon = spawnLogged(
       "daemon",
       process.execPath,
-      ["--import", "tsx", path.join(rootDir, "packages/server/scripts/dev-runner.ts")],
-      { cwd: rootDir, env: { ...commonEnv, PASEO_NODE_ENV: "development" } },
+      ["--import", "tsx", supervisorEntry, "--dev"],
+      {
+        cwd: rootDir,
+        env: {
+          ...createIsolatedTestDaemonEnv(commonEnv, daemonHome),
+          PASEO_NODE_ENV: "development",
+        },
+      },
       artifactDir,
     );
     children.push(daemon.child);
@@ -1797,11 +1809,11 @@ async function main() {
     const remoteDaemon = spawnLogged(
       "remote-daemon",
       process.execPath,
-      ["--import", "tsx", path.join(rootDir, "packages/server/scripts/dev-runner.ts")],
+      ["--import", "tsx", supervisorEntry, "--dev"],
       {
         cwd: rootDir,
         env: {
-          ...commonEnv,
+          ...createIsolatedTestDaemonEnv(commonEnv, remoteDaemonHome),
           PASEO_HOME: remoteHome,
           PASEO_LISTEN: `127.0.0.1:${remotePort}`,
           PASEO_SERVER_ID: "plugin-links-remote",

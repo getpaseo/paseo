@@ -7,7 +7,10 @@ import { Shortcut } from "@/components/ui/shortcut";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import type { useShortcutKeys } from "@/keyboard";
 import { density } from "@/styles/density";
-import { SidebarFooterIconHighlight } from "./sidebar-footer-icon-highlight";
+import {
+  SidebarFooterIconHighlight,
+  useSidebarFooterIconChrome,
+} from "./sidebar-footer-icon-highlight";
 
 export function FooterIconButton({
   buttonRef,
@@ -33,13 +36,15 @@ export function FooterIconButton({
   shortcutKeys?: ReturnType<typeof useShortcutKeys>;
   buttonRef?: RefObject<View | null>;
 }) {
+  const chrome = useSidebarFooterIconChrome({ bareStyle: styles.footerIconButton, active });
   const accessibilityState = useMemo(() => ({ selected: active }), [active]);
   return (
     <Tooltip delayDuration={300}>
       <TooltipTrigger asChild>
         <Pressable
           ref={buttonRef}
-          style={styles.footerIconButton}
+          style={chrome.style}
+          hitSlop={chrome.hitSlop}
           testID={testID}
           nativeID={testID}
           collapsable={false}
@@ -52,7 +57,9 @@ export function FooterIconButton({
         >
           {({ hovered, pressed }) => (
             <>
-              <SidebarFooterIconHighlight visible={pressed || Boolean(active)} />
+              {chrome.showBareHighlight ? (
+                <SidebarFooterIconHighlight visible={pressed || Boolean(active)} />
+              ) : null}
               <DensityIcon
                 icon={icon}
                 size="md"

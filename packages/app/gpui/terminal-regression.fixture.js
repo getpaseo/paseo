@@ -1,7 +1,7 @@
 /* oxlint-disable import/no-unassigned-import, react-perf/jsx-no-new-function-as-prop, react-perf/jsx-no-new-object-as-prop -- Minimal terminal native regression scene. */
 import "./bootstrap";
 import "../src/styles/unistyles";
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { I18nextProvider } from "react-i18next";
 import { AppRegistry, Pressable, Text, View } from "react-native";
 import { UnistylesProvider } from "./adapters/unistyles";
@@ -12,7 +12,16 @@ import {
 } from "../../paseo-ghostty-terminal/src";
 import { i18n } from "../src/i18n/i18next";
 import { PaneFind } from "../src/pane-find";
-import { CSI, DARK, FIND_GRID, FIND_OUTPUT, LIGHT, OUTPUT } from "./terminal-regression-scene";
+import TerminalEmulator from "../src/components/terminal-emulator";
+import {
+  CSI,
+  DARK,
+  FIND_GRID,
+  FIND_OUTPUT,
+  LIGHT,
+  LINK_OUTPUT,
+  OUTPUT,
+} from "./terminal-regression-scene";
 
 const FONT = "'JetBrains Mono', Menlo, 'DejaVu Sans Mono', monospace";
 const encoder = new TextEncoder();
@@ -48,7 +57,7 @@ function Button({ testID, onPress }) {
   );
 }
 
-function TerminalRegression() {
+function TerminalRegression({ onTheme }) {
   // What the views report, for the test to read.
   const [hasSelection, setHasSelection] = useState(false);
   const [input, setInput] = useState("");
@@ -147,6 +156,7 @@ function TerminalRegression() {
               NativeGhosttyTerminal.setTheme("cursor", theme);
               NativeGhosttyTerminal.setTheme("ime", theme);
               NativeGhosttyTerminal.setTheme("find", theme);
+              onTheme(theme);
             }}
           />
         ))}
@@ -193,6 +203,56 @@ function TerminalRegression() {
   );
 }
 
+// The scene's colors in the form the app's theme takes.
+function appTheme({ foreground, background, cursor, ansi }) {
+  const hex = (color) => `#${color.toString(16).padStart(6, "0")}`;
+  const names = ["black", "red", "green", "yellow", "blue", "magenta", "cyan", "white"];
+  const bright = names.map((name) => `bright${name[0].toUpperCase()}${name.slice(1)}`);
+  return {
+    ...Object.fromEntries([...names, ...bright].map((name, index) => [name, hex(ansi[index])])),
+    foreground: hex(foreground),
+    background: hex(background),
+    cursor: hex(cursor),
+    cursorAccent: hex(background),
+    selectionBackground: "rgba(128, 128, 128, 0.3)",
+    selectionForeground: hex(foreground),
+  };
+}
+
+// The app's own terminal, in a workspace that has one file.
+function LinkScene({ theme }) {
+  const terminal = useRef(null);
+  const [opened, setOpened] = useState("");
+  const report = (target) => setOpened((all) => `${all}${target};`);
+  return (
+    <View style={{ position: "absolute", top: 240, left: 744, gap: 8 }}>
+      <View testID="links" style={{ width: 206, height: 80 }}>
+        <TerminalEmulator
+          ref={terminal}
+          streamKey="links"
+          supportsTerminalInputModeReplay
+          characterWidths="graphemes"
+          scrollbackLines={100}
+          terminalTheme={appTheme(theme)}
+          fontFamily={FONT}
+          fontSize={14}
+          onRendererReadyChange={({ isReady }) => {
+            if (isReady) terminal.current.writeOutput(encoder.encode(LINK_OUTPUT));
+          }}
+          onResolveLocalFileLink={({ text }) =>
+            text === "src/app.ts:3" ? { raw: text, path: "src/app.ts", lineStart: 3 } : null
+          }
+          onOpenLocalFileLink={({ path, lineStart }, disposition) =>
+            report(`${disposition} ${path}:${lineStart}`)
+          }
+          onOpenExternalUrl={report}
+        />
+      </View>
+      <Text testID="opened">{JSON.stringify(opened)}</Text>
+    </View>
+  );
+}
+
 // The Find widget a searched terminal shows, for the keys its input takes.
 function PaneFindScene() {
   const [open, setOpen] = useState(false);
@@ -216,13 +276,21 @@ function PaneFindScene() {
   );
 }
 
+function Scenes() {
+  const [theme, setTheme] = useState(DARK);
+  return (
+    <View style={{ flex: 1 }}>
+      <TerminalRegression onTheme={setTheme} />
+      <LinkScene theme={theme} />
+      <PaneFindScene />
+    </View>
+  );
+}
+
 AppRegistry.registerComponent("Paseo", () => () => (
   <UnistylesProvider>
     <I18nextProvider i18n={i18n}>
-      <View style={{ flex: 1 }}>
-        <TerminalRegression />
-        <PaneFindScene />
-      </View>
+      <Scenes />
     </I18nextProvider>
   </UnistylesProvider>
 ));

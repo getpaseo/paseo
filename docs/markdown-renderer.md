@@ -14,6 +14,8 @@ The trim after the last block applies only to the nodes that end the document: t
 
 Workspace file links use the shared file-link resolver. The workspace supplies its client, root and open-file action once; chat can supply the agent's more specific context. URLs use the same link press path. Recognized inline-code paths stay tappable. The library callback carries the tapped occurrence’s syntax context. Preserve it when opening files: explicit Markdown links decode URL escapes, while recognized inline-code paths preserve literal percent characters and use suffix lookup. Identical URL strings in different occurrences must stay distinct. Explicit absolute workspace links receive a relative hover title; existing authored titles remain intact. Inside a workspace, forge references such as `#12` and `owner/repo#12` are recognized in prose (not code) and open the workspace forge; the reference pattern comes before path recognition so `group/project#12` is not read as a path. See [forge providers](forge-providers.md#gotchas).
 
+A caller can add its own prose links with the renderer's `matchers` prop. The engine takes one text pattern and reports only the matched text, so Paseo's pattern and the matchers' are joined with Paseo's first, and a press asks whether Paseo's own pattern covers the whole text before offering it to a matcher.
+
 Right-click on web and long press on native open one link menu per rendered part (`components/markdown/link-menu`), not one per link: a menu root cannot sit inside a paragraph without producing invalid markup on web. The native long-press event carries only the URL, with no position and no syntax context. The menu takes the position from the touch that started the press, and treats a URL that is no `](destination)` in the source as recognized text. GPUI desktop also sends `onLinkContextMenu` for a right click on a link, which carries both.
 
 Compose the renderer's capabilities per surface instead of bundling them under one flag:
@@ -65,7 +67,17 @@ On iOS and Android, native views render with RaTeX (`enableMath: true` in `packa
 
 While streaming, `streaming.ts` keeps open `$$`, `\[`, and `math` fences in the unsealed tail so equations never split across blocks. Incomplete inline and display math stays withheld or literal until its closing delimiter arrives.
 
-Mermaid fences use the existing isolated diagram runtime and fullscreen viewer. Web dispatches them through the library’s code-block override. Native has no block-renderer hook, so the renderer extracts only Mermaid fences and places the existing WebView host between library-rendered segments. This is the only block exception; see [native selection limitations](native-text-selection.md) for diagram grouping and leading inline images. Streaming keeps the last valid diagram visible while the next revision renders.
+### Code fence renderers
+
+A fence can be drawn as something other than code. `components/markdown/fence` keeps the renderers by fence language, and Mermaid is the built-in one. A renderer returns an element or declines, and a declined fence stays a normal code block. Plugins add theirs with [`addCodeBlockRenderer`](../public-docs/reference/plugins.md#code-block-renderers); `plugins/code-block-renderers` asks them ahead of the built-in ones.
+
+A surface adds renderers with `createSurfaceCodeFenceRegistry`, which keeps the built-in ones, and provides the result through `CodeFenceRegistryContext`. A registry never changes; provide a new one when the renderers change, so memoized segments are rebuilt.
+
+Web dispatches through the library’s code-block override. Native and GPUI have no block-renderer hook, so the renderer cuts the accepted fences out of the Markdown and places their elements between library-rendered segments. A declined fence is not cut, so text selection and quoting around it stay as they were. This is the only block exception; see [native selection limitations](native-text-selection.md) for grouping and leading inline images.
+
+A renderer is told whether its fence is still streaming. Only an unclosed fence at the end of a streaming reply is. On web the library's override receives `endsDocument` to tell that block apart, because the code alone cannot: two blocks can hold the same text.
+
+Mermaid fences use the isolated diagram runtime and fullscreen viewer. Streaming keeps the last valid diagram visible while the next revision renders.
 
 Code blocks and plain quotes have a copy control in their top trailing corner. Native code blocks use the library's compiled grammars. On native, the code block and quote container views share one control (`HeaderCopyButton` on Android, `ENRMHeaderCopyButton` on iOS). A quote reserves the code block's header band above its body, so the control never covers quote text at any font size. On web, code blocks use `HighlightedCodeBlock` through the library's `renderers.codeBlock` override, and quotes use `WebBlockquote` through `renderers.blockquote`. Both use `BlockCopyButton`. On compact layouts the control is always visible, so web code blocks and quotes reserve a band above their body, as native does. On wide layouts the control usually appears on hover or focus, so they keep a right gutter instead; a band there would leave an empty strip above every block.
 

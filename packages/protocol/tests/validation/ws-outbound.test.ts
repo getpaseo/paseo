@@ -601,3 +601,58 @@ it("validates agent.queue outbound responses and update events via zod-aot", () 
     });
   }
 });
+
+it("validates heartbeat.live outbound responses and update events via zod-aot", () => {
+  const heartbeat = {
+    id: "hb-1",
+    name: "Daily probe",
+    prompt: "Check upstream",
+    cadence: { type: "cron", expression: "0 8 * * *" },
+    target: { type: "agent", agentId: "11111111-1111-4111-8111-111111111111" },
+    status: "active",
+    createdAt: "2026-12-01T00:00:00.000Z",
+    updatedAt: "2026-12-01T00:00:00.000Z",
+    nextRunAt: "2026-12-09T08:00:00.000Z",
+    lastRunAt: null,
+    pausedAt: null,
+    expiresAt: null,
+    maxRuns: null,
+  };
+  for (const message of [
+    {
+      type: "heartbeat.live.sync.response",
+      payload: {
+        requestId: "req-1",
+        subscriptionId: "sub-1",
+        sync: { mode: "snapshot", epoch: "epoch-1", headSeq: 1, reason: "no_cursor" },
+        snapshot: { items: [{ seq: 1, value: heartbeat }], meta: null },
+        error: null,
+      },
+    },
+    {
+      type: "heartbeat.live.sync.response",
+      payload: {
+        requestId: "req-2",
+        error: "Not allowed",
+        errorCode: "forbidden",
+      },
+    },
+    {
+      type: "heartbeat.live.update",
+      payload: {
+        subscriptionId: "sub-1",
+        epoch: "epoch-1",
+        prevSeq: 1,
+        seq: 2,
+        event: { upserts: [], removals: [{ id: "hb-1", seq: 2 }] },
+      },
+    },
+  ]) {
+    const envelope = { type: "session", message };
+    expect(validateWSOutboundMessage(envelope)).toEqual({
+      success: true,
+      data: envelope,
+      skipped: [],
+    });
+  }
+});

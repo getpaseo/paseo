@@ -129,7 +129,7 @@ Cross-platform React Native app that connects to one or more daemons.
 
 - Expo Router navigation (`/h/[serverId]/workspace/[workspaceId]`, `/h/[serverId]/agent/[agentId]`, etc.). The `workspaceId` URL segment is an opaque workspace id, not a directly meaningful filesystem path.
 - `HostRuntimeController` manages saved host connections, reconnection, and per-host runtime state. Direct TCP and relay connections use the ordinary client transport; desktop socket, pipe, and SSH connections cross one Electron-owned transport boundary. SSH only tunnels to an already-running daemon.
-- `runtime/replica-cache` is typed storage behind the directory and timeline owners. It never observes or mutates `SessionStore`.
+- `runtime/replica-cache` is typed storage behind the directory, timeline, and accounts owners. It never observes or mutates `SessionStore`.
 - `runtime/directory-sync` owns directory cache selection and network reconciliation. On demand it paints accepted rows for one host, then passes the persisted per-entity cursor through `project.list`, `fetch_workspaces`, and `fetch_agents`; the daemon returns each entity's latest projection when its sequence is newer, plus tombstones.
 - `workspace-labels` owns one sequenced catalog replica per connected host, the deterministic cross-host projection that surfaces spanning hosts use (the filter page, the manager), and the per-host resolution a workspace row's chips use. Two hosts may give one name different colors, so a row resolves against its own host's catalog and a merged answer would be wrong there. Catalogs never synchronize between hosts; assignment creates a missing definition only on the target host. On the daemon, catalog and assignment rewrites share a journaled commit boundary. Startup recovery completes that commit before workspace or catalog publication.
 - `SessionContext` wraps the daemon client for the active session
@@ -163,6 +163,18 @@ Workspace label definitions use a separate, explicitly subscribed sequence. The 
 fetches and grants live updates for that session. A current cursor receives an empty correlated
 catch-up response when nothing changed; idle sessions and unsubscribed sessions receive no label
 traffic. Workspace assignments stay on the workspace directory sequence.
+
+### App data-reading primitives
+
+All reads in `packages/app/src` go through one of three entry points (raw `useQuery`, `useQueries`, `useInfiniteQuery`, `useSuspenseQuery`, and `QueryObserver` are restricted to `packages/app/src/data/`):
+
+| Entry point                                                                          | Use when                                                                                  | Ownership                                                                                                                                                     |
+| ------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `@/sync` (`useSync`, `useSyncCollection`)                                            | The daemon owns a synced collection or stream                                             | Subscribes while visible, holds last data as `stale` offline, catches up from cursor on reconnect                                                             |
+| `@/data/host-query` (`useHostQuery`, `useHostQueries`, `hostQueryOptions`)           | Reading a host over `DaemonClient` on demand or via push invalidation                     | Resolves client from the host runtime, gates on online status, keeps last answer across disconnects, scopes `dataShape: "list"` placeholders to the same host |
+| `@/data/query` (`useLocalQuery`, `useLocalQueries`, `observeQuery`, `withFreshness`) | Reading device-local state (AsyncStorage, Electron bridge, local decode) or non-host RPCs | Requires explicit `dataShape` and freshness (`staleTimeMs: number \| "untilInvalidated"` or `immutableWhen`)                                                  |
+
+Query keys must name the host and resource, never connection state (`paseo/no-connection-in-query-key`).
 
 ### `packages/cli` — Command-line client
 

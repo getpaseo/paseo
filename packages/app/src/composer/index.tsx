@@ -7,7 +7,7 @@ import type { ComposerTextSource } from "./text-source";
 import { createStore, type StoreApi } from "zustand/vanilla";
 import { useStore } from "zustand";
 import { getHostRuntimeStore } from "@/runtime/host-runtime";
-import type { PromptSelection } from "@/rich-text";
+import { hasPromptCommandCandidate, type PromptSelection } from "@/rich-text";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -15,6 +15,7 @@ import type { PromptReplaceOptions } from "@/rich-text";
 import { buildComposerTargetKey } from "@/composer/target-key";
 import { useCommittedKeyGuard } from "@/hooks/use-committed-key-guard";
 import { parseWorkspaceRef } from "@/workspace/ref";
+import { clearReloadFailure, useReloadFailure } from "@/workspace/use-reload-agent";
 import {
   beginStagedProviderSwitch,
   clearStagedProviderSwitch,
@@ -127,24 +128,14 @@ import { Shortcut } from "@/components/ui/shortcut";
 import { useShortcutKeys } from "@/keyboard";
 import { AutocompletePopover } from "@/components/ui/autocomplete-popover";
 import type { AutocompleteOption } from "@/components/ui/autocomplete";
-import {
-  hasCommandCandidate,
-  useAgentAutocomplete,
-  usePromptTokenizer,
-} from "@/hooks/use-agent-autocomplete";
-import {
-  type PluginClientSlashCommand,
-  usePluginClientSlashCommands,
-} from "@/plugins/client-slash-commands";
+import { useAgentAutocomplete, useComposerPromptLanguage } from "@/hooks/use-agent-autocomplete";
+import type { PluginClientSlashCommand } from "@/plugins/client-slash-commands";
+import { useComposerPluginCommands } from "@/agent-commands";
 import {
   executePluginClientSlashCommand,
   resolvePluginClientSlashCommand,
 } from "@/plugins/client-slash-commands/model";
-import {
-  useHostRuntimeAgentDirectoryStatus,
-  useHostRuntimeClient,
-  useHostRuntimeIsConnected,
-} from "@/runtime/host-runtime";
+import { useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import {
   deleteAttachments,
   persistAttachmentFromBlob,
@@ -212,11 +203,9 @@ import { usePluginAttachmentPicker } from "@/plugins";
 import { useKeyedObject, useKeyedState } from "@/hooks/use-keyed-state";
 import { AfterWorkspaceSwitch } from "@/mobile-panels/switch-cover";
 import { resolveClientSlashCommand, type ClientSlashCommand } from "@/client-slash-commands";
+import type { WorkspaceFileComposerAttachment } from "@/attachments/types";
 import { appendWorkspaceFileAttachment } from "@/attachments/workspace-file";
-import {
-  resolveWorkspaceFileDrop,
-  type WorkspaceFileDragPayload,
-} from "@/attachments/workspace-file-drag";
+import { useWorkspaceFileDrop } from "@/attachments/workspace-file-dnd";
 
 const composerImageAttachmentPersister: Pick<
   AttachmentPersister,
@@ -974,10 +963,18 @@ function ComposerContentImpl({
   // keyed by this, and async work started for an earlier one must not reach the current one.
   const targetKey = buildComposerTargetKey(serverId, agentId);
   const isTargetShown = useCommittedKeyGuard(targetKey);
-  const [sendError, setSendError] = useKeyedState<string | null>(targetKey, null);
+  const [sendError, setKeyedSendError] = useKeyedState<string | null>(targetKey, null);
+  const reloadFailure = useReloadFailure(serverId, agentId);
+  // Whatever the composer reports next, a send starting included, replaces what Reload agent said.
+  const setSendError = useCallback(
+    (message: string | null) => {
+      clearReloadFailure(serverId, agentId);
+      setKeyedSendError(message);
+    },
+    [agentId, serverId, setKeyedSendError],
+  );
   const client = useHostRuntimeClient(serverId);
   const isConnected = useHostRuntimeIsConnected(serverId);
-  const agentDirectoryStatus = useHostRuntimeAgentDirectoryStatus(serverId);
   const toast = useToast();
   const toastErrorRef = useRef(toast.error);
   toastErrorRef.current = toast.error;
@@ -987,8 +984,6 @@ function ComposerContentImpl({
   const agentInterruptKeys = useShortcutKeys("paseo/agent.interrupt");
   const isDictationReady = useIsDictationReady({
     serverId,
-    isConnected,
-    agentDirectoryStatus,
   });
 
   const { settings: appSettings } = useAppSettings();
@@ -1029,8 +1024,9 @@ function ComposerContentImpl({
 
   const handleCancelStagedSwitch = useCallback(() => {
     clearStagedProviderSwitch(serverId, agentId);
-    setSendError(null);
-  }, [agentId, serverId, setSendError]);
+    // Dropping the staged provider is not a new report, so what Reload agent said stays.
+    setKeyedSendError(null);
+  }, [agentId, serverId, setKeyedSendError]);
 
   const handleRetryFailedStartupSettings = useCallback(() => {
     void getHostRuntimeStore().recoverFailedStartupSettings(serverId, agentId, "retry");
@@ -1165,7 +1161,7 @@ function ComposerContentImpl({
     onChangeAttachments: setSelectedAttachments,
     anchorRef: attachButtonRef,
   });
-  const installedPluginClientSlashCommands = usePluginClientSlashCommands({
+  const installedPluginClientSlashCommands = useComposerPluginCommands({
     serverId,
     workspaceId,
     agentId,
@@ -1179,10 +1175,10 @@ function ComposerContentImpl({
   // Re-renders only when the draft gains or loses a `/` that could be a command.
   const draftHasCommandCandidate = useSyncExternalStore(
     textSource.subscribe,
-    () => hasCommandCandidate(textSource.getSnapshot()),
-    () => hasCommandCandidate(textSource.getSnapshot()),
+    () => hasPromptCommandCandidate(textSource.getSnapshot()),
+    () => hasPromptCommandCandidate(textSource.getSnapshot()),
   );
-  const promptTokenizer = usePromptTokenizer({
+  const promptLanguage = useComposerPromptLanguage({
     serverId,
     agentId,
     draft: commandDraft,
@@ -1191,7 +1187,7 @@ function ComposerContentImpl({
     listCommands: !isNative && mode.showAutocomplete && draftHasCommandCandidate,
   });
   // Pills are part of the same affordance as the menu: a prompt sent as written shows none.
-  const tokenize = mode.showAutocomplete ? promptTokenizer : undefined;
+  const prompt = mode.showAutocomplete ? promptLanguage : undefined;
 
   // The input shows whichever target is current. Work asked for an earlier one finds no input, so
   // a failed send putting its text back reaches that target's draft alone.
@@ -1442,18 +1438,11 @@ function ComposerContentImpl({
   );
 
   const handleWorkspaceFileDropped = useCallback(
-    (payload: WorkspaceFileDragPayload) => {
-      if (!workspaceId) {
-        return;
-      }
-      const attachment = resolveWorkspaceFileDrop({ payload, serverId, workspaceId });
-      if (!attachment) {
-        return;
-      }
+    (attachment: WorkspaceFileComposerAttachment) => {
       setSelectedAttachments((current) => appendWorkspaceFileAttachment(current, attachment));
       focusInput();
     },
-    [focusInput, serverId, setSelectedAttachments, workspaceId],
+    [focusInput, setSelectedAttachments],
   );
 
   useEffect(() => {
@@ -2310,25 +2299,32 @@ function ComposerContentImpl({
   // Disable drops while submitting/uploading: the submit path clears and restores attachments,
   // so a drop in that window would be lost or land on a locked draft. `disabled` hides the
   // backdrop and rejects the drop atomically, instead of accepting a drop with no feedback.
+  // A mode without attachments refuses files by any route, not only the button.
+  const isDropDisabled = isSubmitLoadingVisible || !mode.showAttachments;
   useFileDrop(
     {
       onFiles: handleImagesDropped,
       onGenericFiles: handleGenericFilesDropped,
-      onWorkspaceFile: handleWorkspaceFileDropped,
     },
-    // A mode without attachments refuses files by any route, not only the button.
-    { disabled: isSubmitLoadingVisible || !mode.showAttachments },
+    { disabled: isDropDisabled },
   );
+  useWorkspaceFileDrop({
+    serverId,
+    workspaceId,
+    onDrop: handleWorkspaceFileDropped,
+    disabled: isDropDisabled,
+  });
 
   // Focusing the composer on a touch screen raises the on-screen keyboard over the conversation.
   const messageInputAutoFocus = autoFocus && isDesktopWebBreakpoint && hasFinePointer;
   const submitLoadingPressHandler = isAgentRunning ? handleCancelAgent : undefined;
   // The message and its buttons come from one source. A command error is shown first; dismissing
   // it reveals any failed startup settings with their Retry and Dismiss.
-  const commandError = useMemo<ComposerError | null>(
-    () => externalError ?? (sendError ? { message: sendError, dismiss: dismissSendError } : null),
-    [dismissSendError, externalError, sendError],
-  );
+  const commandError = useMemo<ComposerError | null>(() => {
+    if (externalError) return externalError;
+    const message = reloadFailure ?? sendError;
+    return message ? { message, dismiss: dismissSendError } : null;
+  }, [dismissSendError, externalError, reloadFailure, sendError]);
   const displayError = commandError?.message ?? failedStartupSettings?.errorMessage;
   const sendErrorNode = useMemo(
     () =>
@@ -2446,6 +2442,7 @@ function ComposerContentImpl({
         isAgentRunning={isAgentRunning}
         defaultSendBehavior={activeSendBehavior}
         sendShortcut={appSettings.sendShortcut}
+        muteAudioWhileDictating={appSettings.muteAudioWhileDictating}
         onQueue={supportsQueue ? handleQueue : undefined}
         onSubmitLoadingPress={submitLoadingPressHandler}
         onKeyPress={handleCommandKeyPress}
@@ -2457,7 +2454,7 @@ function ComposerContentImpl({
         readOnly={readOnly}
         textReplacement={textReplacement}
         submitLabel={submitLabel}
-        tokenize={tokenize}
+        prompt={prompt}
       />
     </RenderProfile>
   );
@@ -2497,7 +2494,7 @@ function ComposerContentImpl({
           onLayout={handleDockLayout}
         >
           <View style={inputAreaContentStyle}>
-            {!isFullscreen && hasAgent && supportsQueue ? (
+            {!isFullscreen && hasAgent ? (
               <ComposerQueueTrack
                 serverId={serverId}
                 agentId={agentId}

@@ -208,6 +208,7 @@ class TimelineWorld {
   readonly paint = createManualAfterPaintScheduler();
   /** Chats a synchronous cache read proved to have no history. */
   readonly withoutHistory = new Set<string>();
+  hasWaitingEvents = false;
   readonly sync = createViewedTimelineSync({
     afterPaint: this.paint,
     replaceDemandedAgentIds: () => undefined,
@@ -219,6 +220,7 @@ class TimelineWorld {
     },
     onCatchUpOwed: () => undefined,
     onCatchUpSettled: () => undefined,
+    flushStreamAgent: () => this.hasWaitingEvents,
     isArchived: () => false,
     isInUse: () => false,
     hiddenTimelineLimit: Number.POSITIVE_INFINITY,

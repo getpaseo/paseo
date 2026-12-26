@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryObserver } from "@tanstack/react-query";
-import { fetchQueryOptions } from "@/data/query";
+import { hostQueryOptions } from "@/data/host-query";
+import { fakeHostRuntime } from "@/test/fake-host-runtime";
 import {
   accountAvatarQuery,
   fetchAccountAvatar,
@@ -64,19 +65,20 @@ describe("reading an account's image through the query cache", () => {
   function reader(
     client: QueryClient,
     host: ReturnType<typeof createFakeHost>,
-    overrides: Partial<AccountAvatarQueryInput> = {},
+    overrides: Partial<AccountAvatarQueryInput> & { source?: AvatarSource | null } = {},
   ) {
+    const { source = host.source, ...queryOverrides } = overrides;
     const observer = new QueryObserver(
       client,
-      fetchQueryOptions(
+      hostQueryOptions(
         accountAvatarQuery({
-          source: host.source,
           serverId: "host",
           accountId: "alex",
           revision: "custom:1",
           hostHasAccounts: true,
-          ...overrides,
+          ...queryOverrides,
         }),
+        fakeHostRuntime({ host: { client: source, online: source !== null } }),
       ),
     );
     const stop = observer.subscribe(() => {});

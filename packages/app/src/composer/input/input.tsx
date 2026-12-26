@@ -97,12 +97,11 @@ import {
   type PromptEditorAppearance,
   type PromptEditorHandle,
   type PromptKeyEvent,
+  type PromptLanguage,
   type PromptPaste,
   type PromptReplaceOptions,
   type PromptSelection,
-  type PromptTokenizer,
 } from "@/rich-text";
-import { renderPromptToken } from "@/composer/token-pill";
 import { composerLineHeight } from "@/composer/line-height";
 import {
   resolveSendTooltipLabel,
@@ -185,7 +184,7 @@ export interface MessageInputProps {
   onPasteFiles?: (files: File[]) => void;
   onPasteImages?: (files: readonly NativePastedFile[]) => void;
   client: DaemonClient | null;
-  /** Dictation start gate from host runtime (socket connected + directory ready). */
+  /** Whether dictation is allowed by host config (false only when explicitly disabled). */
   isReadyForDictation?: boolean;
   placeholder?: string;
   autoFocus?: boolean;
@@ -208,6 +207,7 @@ export interface MessageInputProps {
    *  lives only in DEFAULT_CLIENT_SETTINGS. */
   defaultSendBehavior: "interrupt" | "steer" | "queue";
   sendShortcut: SendShortcut;
+  muteAudioWhileDictating: boolean;
   /** Callback for queue button when agent is running */
   onQueue?: (payload: MessagePayload) => void;
   /** Optional handler used when submit button is in loading state. */
@@ -230,8 +230,8 @@ export interface MessageInputProps {
   textReplacement: TextReplacement;
   /** Replaces the submit icon with this label, still inside the composer's own toolbar row. */
   submitLabel?: string;
-  /** Reads the files, commands and skills shown as pills. Omit to show the prompt as plain text. */
-  tokenize?: PromptTokenizer;
+  /** What shows as file, command and skill pills. Omit to show the prompt as plain text. */
+  prompt?: PromptLanguage;
 }
 
 export interface MessageInputRef {
@@ -738,7 +738,7 @@ interface ComposerTextSurfaceProps {
   focusHintVisible: boolean;
   focusInputKeys: ShortcutChord | null | undefined;
   focusHintLabel: string;
-  tokenize: PromptTokenizer | undefined;
+  prompt: PromptLanguage | undefined;
 }
 
 /**
@@ -802,8 +802,7 @@ function ComposerTextSurface(props: ComposerTextSurfaceProps): React.ReactElemen
         onFocus={props.onFocus}
         onBlur={props.onBlur}
         onRenderedLinesChange={props.compact ? props.onRenderedLinesChange : undefined}
-        tokenize={props.tokenize}
-        renderToken={props.tokenize ? renderPromptToken : undefined}
+        prompt={props.prompt}
       />
       {shouldShowFocusHint ? (
         <Text
@@ -1114,10 +1113,9 @@ function computeShouldShowDictationOverlay(
 
 function computeIsDictationStartEnabled(
   isReadyForDictation: boolean | undefined,
-  isConnected: boolean,
   disabled: boolean,
 ): boolean {
-  return (isReadyForDictation ?? isConnected) && !disabled;
+  return isReadyForDictation !== false && !disabled;
 }
 
 function resolveMaxInputHeight(windowHeight: number, compact: boolean): number {
@@ -1184,6 +1182,7 @@ interface ResolvedMessageInputProps {
   isAgentRunning: boolean;
   defaultSendBehavior: "interrupt" | "steer" | "queue";
   sendShortcut: SendShortcut;
+  muteAudioWhileDictating: boolean;
   onQueue: ((payload: MessagePayload) => void) | undefined;
   onSubmitLoadingPress: (() => void) | undefined;
   onKeyPressCallback: ((event: ComposerKeyPressEvent) => boolean) | undefined;
@@ -1196,7 +1195,7 @@ interface ResolvedMessageInputProps {
   readOnly: boolean;
   textReplacement: TextReplacement;
   submitLabel: string | undefined;
-  tokenize: PromptTokenizer | undefined;
+  prompt: PromptLanguage | undefined;
 }
 
 function resolveMessageInputProps(props: MessageInputProps): ResolvedMessageInputProps {
@@ -1234,6 +1233,7 @@ function resolveMessageInputProps(props: MessageInputProps): ResolvedMessageInpu
     isAgentRunning: props.isAgentRunning ?? false,
     defaultSendBehavior: props.defaultSendBehavior,
     sendShortcut: props.sendShortcut,
+    muteAudioWhileDictating: props.muteAudioWhileDictating,
     onQueue: props.onQueue,
     onSubmitLoadingPress: props.onSubmitLoadingPress,
     onKeyPressCallback: props.onKeyPress,
@@ -1246,7 +1246,7 @@ function resolveMessageInputProps(props: MessageInputProps): ResolvedMessageInpu
     readOnly: props.readOnly ?? false,
     textReplacement: props.textReplacement,
     submitLabel: props.submitLabel,
-    tokenize: props.tokenize,
+    prompt: props.prompt,
   };
 }
 
@@ -1318,6 +1318,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       isAgentRunning,
       defaultSendBehavior,
       sendShortcut,
+      muteAudioWhileDictating,
       onQueue,
       onSubmitLoadingPress,
       onKeyPressCallback,
@@ -1330,7 +1331,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       readOnly,
       textReplacement,
       submitLabel,
-      tokenize,
+      prompt,
     } = resolveMessageInputProps(props);
     const { isPaneFocused } = useComposerKeyboardScope();
     const mode = resolveComposerInputMode(inputMode);
@@ -1488,8 +1489,17 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       runKeyboardAction: (action) =>
         runMessageInputKeyboardAction(action, {
           focusInput: () => textInputRef.current?.focus(),
-          discardEmptyResult: hasEmptyResult ? discardFailedDictation : null,
+          dictationDecision: awaitsDecision
+            ? {
+                retry: () => {
+                  sendAfterTranscriptRef.current = false;
+                  return retryFailedDictation();
+                },
+                discard: discardFailedDictation,
+              }
+            : null,
           isDictationRecording: isDictationActive,
+          isDictationProcessing: isDictationProcessingActive,
           markTranscriptForSend: () => {
             sendAfterTranscriptRef.current = true;
           },
@@ -1593,21 +1603,15 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
     const canStartDictation = useCallback(
       () =>
         computeCanStartDictation({
-          client,
           isReadyForDictation,
           disabled,
           dictationUnavailableMessage,
         }),
-      [client, disabled, dictationUnavailableMessage, isReadyForDictation],
+      [disabled, dictationUnavailableMessage, isReadyForDictation],
     );
 
-    const canConfirmDictation = useCallback(() => client?.isConnected ?? false, [client]);
     const isConnected = client?.isConnected ?? false;
-    const isDictationStartEnabled = computeIsDictationStartEnabled(
-      isReadyForDictation,
-      isConnected,
-      disabled,
-    );
+    const isDictationStartEnabled = computeIsDictationStartEnabled(isReadyForDictation, disabled);
 
     const voiceTargetKey = buildComposerTargetKey(voiceServerId, voiceAgentId);
     useLayoutEffect(() => {
@@ -1618,6 +1622,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       isRecording: isDictating,
       isRecordingActive: isDictationActive,
       isProcessing: isDictationProcessing,
+      isProcessingActive: isDictationProcessingActive,
       partialTranscript: _dictationPartialTranscript,
       volume: dictationVolume,
       duration: dictationDuration,
@@ -1636,8 +1641,8 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       onTranscript: handleDictationTranscript,
       onError: handleDictationError,
       canStart: canStartDictation,
-      canConfirm: canConfirmDictation,
       enableDuration: true,
+      muteAudioWhileDictating,
     });
 
     const isRealtimeVoiceForCurrentAgent = computeIsRealtimeVoiceForAgent(
@@ -1646,6 +1651,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       voiceAgentId,
     );
     const hasEmptyResult = dictationStatus.kind === "empty";
+    const awaitsDecision = awaitsDictationDecision(dictationStatus);
     const showDictationOverlay = computeShouldShowDictationOverlay(
       isDictating,
       isDictationProcessing,
@@ -2205,7 +2211,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
             fullscreen={isFullscreen}
             compact={isCompact}
             onRenderedLinesChange={setRenderedLines}
-            tokenize={tokenize}
+            prompt={prompt}
             focusHintVisible={
               !isFullscreen &&
               supportsConfigurableComposerSendKeys &&
@@ -2248,7 +2254,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
         hasLiveText,
         value,
         focusInputKeys,
-        tokenize,
+        prompt,
         setRenderedLines,
       ],
     );

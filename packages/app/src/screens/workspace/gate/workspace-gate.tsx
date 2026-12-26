@@ -54,6 +54,7 @@ function SwitchLaidOutProbe({
     [isRouteFocused],
   );
   useLayoutEffect(() => {
+    if (isRouteFocused) destination?.measure?.("committed");
     if (destination && isRouteFocused && hasLaidOutRef.current) {
       destination.laidOut();
     }
@@ -113,7 +114,7 @@ export function WorkspaceGate({
             <View style={styles.gateScreen}>
               <View style={styles.gateRow}>
                 <View style={styles.gateColumn}>
-                  <MenuHeader />
+                  <MenuHeader verticalBarActive={isFocused} />
                   <View style={styles.gateContent}>
                     {renderWorkspaceRouteGate({
                       serverId,

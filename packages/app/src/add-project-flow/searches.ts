@@ -1,5 +1,5 @@
 import { useMemo } from "react";
-import { useFetchQuery } from "@/data/query";
+import { useHostQuery } from "@/data/host-query";
 import { useDebouncedValue } from "@/hooks/use-debounced-value";
 import { useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import type { GithubRepositoryChoice } from "./model";
@@ -22,11 +22,11 @@ export function useDirectorySearch(input: {
   const isConnected = useHostRuntimeIsConnected(hostId ?? "");
   const debouncedQuery = useDebouncedValue(input.query, SEARCH_DEBOUNCE_MS);
   const enabled = Boolean(client && isConnected && input.enabled);
-  const search = useFetchQuery({
+  const search = useHostQuery({
+    serverId: hostId,
     queryKey: ["add-project-flow-directories", hostId, debouncedQuery],
-    queryFn: async () => {
-      if (!client) throw new Error("Host is unavailable");
-      const payload = await client.getDirectorySuggestions({
+    read: async (hostClient) => {
+      const payload = await hostClient.getDirectorySuggestions({
         query: debouncedQuery,
         includeDirectories: true,
         includeFiles: false,
@@ -36,7 +36,7 @@ export function useDirectorySearch(input: {
         payload.entries?.flatMap((entry) => (entry.kind === "directory" ? [entry.path] : [])) ?? [];
       return { hostId, query: debouncedQuery, items, error: payload.error ?? null };
     },
-    enabled,
+    enabled: input.enabled,
     dataShape: "list",
     retry: false,
     staleTimeMs: 15_000,
@@ -68,11 +68,14 @@ export function useGithubRepositorySearch(input: {
   const isConnected = useHostRuntimeIsConnected(hostId ?? "");
   const debouncedQuery = useDebouncedValue(input.query, SEARCH_DEBOUNCE_MS);
   const enabled = Boolean(client && isConnected && input.enabled);
-  const search = useFetchQuery({
+  const search = useHostQuery({
+    serverId: hostId,
     queryKey: ["add-project-flow-github", hostId, debouncedQuery],
-    queryFn: async () => {
-      if (!client) throw new Error("Host is unavailable");
-      const payload = await client.searchGithubRepositories({ query: debouncedQuery, limit: 30 });
+    read: async (hostClient) => {
+      const payload = await hostClient.searchGithubRepositories({
+        query: debouncedQuery,
+        limit: 30,
+      });
       let error: string | null = payload.error ?? null;
       if (!error && payload.available === false) error = "GitHub search is unavailable";
       return {
@@ -82,7 +85,7 @@ export function useGithubRepositorySearch(input: {
         error,
       };
     },
-    enabled,
+    enabled: input.enabled,
     dataShape: "list",
     retry: false,
     staleTimeMs: 15_000,

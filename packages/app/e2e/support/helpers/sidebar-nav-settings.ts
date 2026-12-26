@@ -224,13 +224,14 @@ const FOOTER_ICON_TEST_IDS = [
   "sidebar-hosts-trigger",
   "sidebar-schedules",
   "sidebar-archived",
+  "sidebar-plugins",
   "sidebar-help",
   "sidebar-settings",
 ];
 
 /**
  * One line of icons inside the footer row: Add project, Usage (when the Usage item is off),
- * Hosts, Schedules, Archived, Help, and Settings in order.
+ * Hosts, Schedules, Archived, Plugins, Help, and Settings in order.
  */
 export async function expectFooterIconRow(
   page: Page,

@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import {
   chmodSync,
   existsSync,
@@ -177,6 +178,23 @@ describe("probeExecutable", () => {
         const pid = Number(readFileSync(pidFile, "utf8"));
         expect(() => process.kill(pid, 0)).toThrow(expect.objectContaining({ code: "ESRCH" }));
       }
+    },
+  );
+  test.skipIf(isPlatform("win32"))(
+    "checks the executable on disk when the version probe runs out of descriptors",
+    () => {
+      // Limit only the child so the test cannot exhaust the runner's descriptors.
+      const descriptorLimit = "128";
+      execFileSync("/bin/sh", [
+        "-c",
+        `ulimit -n ${descriptorLimit} && exec "$@"`,
+        "probe",
+        process.execPath,
+        "--import",
+        "tsx",
+        path.join(import.meta.dirname, "test-utils/probe-emfile.ts"),
+        descriptorLimit,
+      ]);
     },
   );
 });

@@ -46,6 +46,46 @@ describe("buildVisibleComboboxOptions", () => {
       { id: "/Users/me/project-a", label: "/Users/me/project-a", kind: "directory" },
     ]);
   });
+
+  it("deduplicates custom values case-sensitively so case-distinct IDs stay selectable", () => {
+    const modelOptions = [
+      { id: "tts-1", label: "tts-1" },
+      { id: "sensevoicesmall", label: "sensevoicesmall" },
+    ];
+
+    const ttsUpper = buildVisibleComboboxOptions({
+      options: modelOptions,
+      searchQuery: "TTS-1",
+      searchable: true,
+      allowCustomValue: true,
+      customValuePrefix: "Use",
+    });
+    expect(ttsUpper[0]).toEqual({
+      id: "TTS-1",
+      label: 'Use "TTS-1"',
+      description: undefined,
+      kind: undefined,
+    });
+    expect(ttsUpper.map((o) => o.id)).toEqual(["TTS-1", "tts-1"]);
+
+    const senseVoice = buildVisibleComboboxOptions({
+      options: modelOptions,
+      searchQuery: "SenseVoiceSmall",
+      searchable: true,
+      allowCustomValue: true,
+      customValuePrefix: "Use",
+    });
+    expect(senseVoice.map((o) => o.id)).toEqual(["SenseVoiceSmall", "sensevoicesmall"]);
+
+    const exact = buildVisibleComboboxOptions({
+      options: modelOptions,
+      searchQuery: "tts-1",
+      searchable: true,
+      allowCustomValue: true,
+      customValuePrefix: "Use",
+    });
+    expect(exact).toEqual([{ id: "tts-1", label: "tts-1" }]);
+  });
 });
 
 describe("filterAndRankComboboxOptions", () => {

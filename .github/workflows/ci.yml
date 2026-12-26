@@ -279,29 +279,8 @@ jobs:
       - name: Run website tests
         run: npx vitest run packages/website/src --bail=1
 
-      # WebKit needs about 180 system packages (125 MB) from the Ubuntu mirror. The mirror
-      # sometimes serves them at under 100 kB/s, which turns a 1-minute step into 25 minutes.
-      # Keep the downloaded .deb files in the Actions cache so apt installs them without the mirror.
-      - name: Restore website browser system packages
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        with:
-          path: ~/website-browser-debs
-          key: website-browser-debs-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
-          restore-keys: website-browser-debs-${{ runner.os }}-
-
       - name: Install website test browsers
-        run: |
-          mkdir -p ~/website-browser-debs
-          shopt -s nullglob
-          cached_debs=(~/website-browser-debs/*.deb)
-          if (( ${#cached_debs[@]} > 0 )); then
-            sudo cp "${cached_debs[@]}" /var/cache/apt/archives/
-          fi
-          npx playwright install --with-deps chromium webkit
-          archive_debs=(/var/cache/apt/archives/*.deb)
-          if (( ${#archive_debs[@]} > 0 )); then
-            cp "${archive_debs[@]}" ~/website-browser-debs/
-          fi
+        run: npx playwright install chromium
 
       - name: Run website E2E tests
         run: npm run test:e2e --workspace=@getpaseo/website
@@ -421,8 +400,30 @@ jobs:
         run: npm run test:unit --workspace=@getpaseo/server -- --shard=1/2
         env: *server_test_env
 
+      # Windows runs every file in `test:integration:files` except those excluded here. Ubuntu runs
+      # all of them. A new file runs on Windows by default. Exclude one only if nothing it tests
+      # differs by OS. See docs/testing.md.
       - name: Run server integration tests
-        run: npm run test:integration --workspace=@getpaseo/server
+        run: >-
+          npm run test:integration:files --workspace=@getpaseo/server --
+          --exclude "src/server/connected-hosts/hosts.e2e.test.ts"
+          --exclude "src/server/plugins/plugin-subscriptions.e2e.test.ts"
+          --exclude "src/server/plugins/closed-provider-session.e2e.test.ts"
+          --exclude "src/server/daemon-e2e/frame-compression.e2e.test.ts"
+          --exclude "src/server/daemon-e2e/mcp-server.e2e.test.ts"
+          --exclude "src/server/daemon-e2e/live-preferences.e2e.test.ts"
+          --exclude "src/server/daemon-e2e/oversized-message.e2e.test.ts"
+          --exclude "src/server/daemon-e2e/creation-status.e2e.test.ts"
+          --exclude "src/server/daemon-e2e/concurrent-agent-refresh.e2e.test.ts"
+          --exclude "src/server/daemon-e2e/agent-archive-overlap.e2e.test.ts"
+          --exclude "src/server/daemon-e2e/persisted-creation-caller.e2e.test.ts"
+          --exclude "src/server/agent/model-catalog.e2e.test.ts"
+        env: *server_test_env
+
+      # From `test:integration:named`, Windows runs only the Git worktree merges and the OpenCode
+      # bridge, which use Windows paths and the Windows OpenCode binary.
+      - name: Run server integration tests selected by name
+        run: npm run test:integration:named:windows --workspace=@getpaseo/server
         env: *server_test_env
 
   # Keep this job scoped to regressions reported on macOS.
@@ -596,6 +597,10 @@ jobs:
 
       - name: Build app dependencies
         run: npm run build:app-deps
+
+      # source.boost.test.ts runs the link patterns through the GPUI regex code and skips without these.
+      - name: Install Boost headers
+        run: sudo apt-get update && sudo apt-get install -y libboost-dev
 
       - name: Run app unit tests
         run: npm run test --workspace=@getpaseo/app
@@ -893,3 +898,40 @@ jobs:
       PASEO_CLI_TEST_SHARD: "3"
       PASEO_CLI_TEST_SHARD_TOTAL: "3"
     steps: *cli_test_steps
+
+  # One stable check name for the jobs behind the checks `main` requires, so a shard
+  # count can change without a ruleset edit. A skipped job passes, as a required
+  # check does, so every job in `needs` must keep `!cancelled()` in its `if`: a
+  # failed upstream job would otherwise skip it. always() here makes a cancelled
+  # run report failure instead of skipping this job.
+  required:
+    name: required
+    needs:
+      - quality
+      - typecheck
+      - app-tests
+      - server-tests-ubuntu
+      - server-tests-windows
+      - server-integration-windows
+      - desktop-tests-ubuntu
+      - desktop-tests-windows
+      - cli-tests-1
+      - cli-tests-2
+      - cli-tests-3
+      - playwright-1
+      - playwright-2
+      - playwright-3
+      - playwright-4
+      - playwright-5
+      - playwright-6
+      - playwright-7
+      - playwright-8
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Fail unless every job passed or was skipped
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          jq -r 'to_entries[] | "\(.value.result)\t\(.key)"' <<< "$NEEDS"
+          jq -e 'all(.[]; .result == "success" or .result == "skipped")' <<< "$NEEDS" > /dev/null

@@ -1,17 +1,12 @@
 import { useMemo } from "react";
-import { useFetchQuery } from "@/data/query";
+import { useShallow } from "zustand/shallow";
+import { useHostQueries } from "@/data/host-query";
+import { useHostRuntimeConnectionStatuses, useHosts } from "@/runtime/host-runtime";
 import {
-  getHostRuntimeStore,
-  useHostRuntimeConnectionStatuses,
-  useHosts,
-} from "@/runtime/host-runtime";
-import {
-  fetchAggregatedSchedules,
-  schedulesQueryBaseKey,
-  type AggregateLoadState,
-  type AggregatedSchedule,
-  type ScheduleHostWarning,
-  type ScheduleHostInput,
+  aggregateSchedules,
+  hostSchedulesQueryKey,
+  readHostSchedules,
+  type AggregatedScheduleList,
 } from "@/schedules/aggregated-schedules";
 
 export type {
@@ -20,17 +15,8 @@ export type {
   ScheduleHostWarning,
 } from "@/schedules/aggregated-schedules";
 
-export function schedulesQueryKey(serverIds: readonly string[]) {
-  return [...schedulesQueryBaseKey, [...serverIds].sort().join("|")] as const;
-}
-
-export interface UseSchedulesResult {
-  loadState: AggregateLoadState<AggregatedSchedule>;
-  hostWarnings: ScheduleHostWarning[];
-  isError: boolean;
-  error: Error | null;
+export interface UseSchedulesResult extends AggregatedScheduleList {
   refetch: () => void;
-  isRefetching: boolean;
 }
 
 /** Every host's schedules, read again each time a screen opens. */
@@ -55,42 +41,44 @@ function useScheduleList(
   hosts: ReturnType<typeof useHosts>,
   freshness: { staleTimeMs: number; refetchOnMount: true | "always" },
 ): UseSchedulesResult {
-  const runtime = getHostRuntimeStore();
-  const hostInputs = useMemo<ScheduleHostInput[]>(
-    () => hosts.map((host) => ({ serverId: host.serverId, serverName: host.label })),
-    [hosts],
+  const serverIds = useMemo(() => hosts.map((host) => host.serverId), [hosts]);
+  const statuses = useHostRuntimeConnectionStatuses(serverIds);
+  const queries = useHostQueries(
+    serverIds.map((serverId) => ({
+      serverId,
+      queryKey: hostSchedulesQueryKey(serverId),
+      read: readHostSchedules,
+      dataShape: "value" as const,
+      retry: 1,
+      ...freshness,
+    })),
   );
-  const serverIds = useMemo(() => hostInputs.map((host) => host.serverId), [hostInputs]);
-  const connectionStatuses = useHostRuntimeConnectionStatuses(serverIds);
-  const connectionStatusKey = useMemo(
-    () => serverIds.map((serverId) => connectionStatuses.get(serverId) ?? "connecting").join("|"),
-    [connectionStatuses, serverIds],
+  // Compared entry by entry, so the merged list keeps its identity until a host's answer changes.
+  const answers = useShallow((values: (typeof queries)[number]["data"][]) => values)(
+    queries.map((query) => query.data),
   );
-
-  const query = useFetchQuery({
-    queryKey: [...schedulesQueryKey(serverIds), connectionStatusKey],
-    queryFn: () => fetchAggregatedSchedules({ hosts: hostInputs, runtime }),
-    dataShape: "list",
-    ...freshness,
-  });
-
-  let loadState: AggregateLoadState<AggregatedSchedule>;
-  if (query.data?.status === "connecting") {
-    loadState = { status: "connecting" };
-  } else if (query.data?.status === "loaded") {
-    loadState = { status: "loaded", data: query.data.data };
-  } else {
-    loadState = { status: "loading" };
-  }
+  const failures = useShallow((values: boolean[]) => values)(queries.map((query) => query.isError));
+  const list = useMemo(
+    () =>
+      aggregateSchedules(
+        hosts.map(({ serverId, label }, index) => ({
+          serverId,
+          serverName: label,
+          connectionStatus: statuses.get(serverId) ?? "connecting",
+          schedules: answers[index],
+          failed: failures[index] === true,
+        })),
+      ),
+    [answers, failures, hosts, statuses],
+  );
 
   return {
-    loadState,
-    hostWarnings: query.data?.status === "loaded" ? query.data.hostWarnings : [],
-    isError: query.isError,
-    error: query.error,
+    ...list,
     refetch: () => {
-      void query.refetch();
+      // `refetch()` asks even a host that is away.
+      for (const [index, query] of queries.entries()) {
+        if (statuses.get(serverIds[index]!) === "online") void query.refetch();
+      }
     },
-    isRefetching: query.isRefetching,
   };
 }

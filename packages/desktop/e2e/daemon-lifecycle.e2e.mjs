@@ -13,17 +13,17 @@ import {
   stopDaemonInstance,
   readDaemonInstance,
 } from "@getpaseo/server/daemon-control";
+import { createIsolatedTestDaemonEnv } from "../../server/src/test-utils/isolated-daemon-env.mjs";
 
 const repo = fileURLToPath(new URL("../../..", import.meta.url));
 const root = await mkdtemp(path.join(tmpdir(), "paseo desktop lifecycle "));
 const home = path.join(root, "daemon");
-const env = Object.fromEntries(
+const baseEnv = Object.fromEntries(
   Object.entries(process.env).filter(
     ([key]) => !key.startsWith("PASEO_") && key !== "ELECTRON_RUN_AS_NODE",
   ),
 );
-env.HOME = root;
-env.USERPROFILE = root;
+const env = createIsolatedTestDaemonEnv(baseEnv, root);
 env.PASEO_HOME = home;
 const server = net.createServer();
 await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -81,7 +81,16 @@ async function closeDesktop() {
 async function command(name, args) {
   console.log(`Desktop command: ${name}${args?.reason ? ` (${args.reason})` : ""}`);
   return desktop.evaluate(
-    async (_, input) => global.lifecycle.createDaemonCommandHandlers()[input.name](input.args),
+    async (_, input) => {
+      const handlers = global.lifecycle.createDaemonCommandHandlers({
+        outputMute: {
+          mute: async () => {},
+          restore: async () => {},
+          restoreAll: async () => {},
+        },
+      });
+      return handlers[input.name](input.args);
+    },
     { name, args },
   );
 }

@@ -1,11 +1,18 @@
 import { ActionScope } from "@/actions";
 import { useOverlayRegistration, type KeyboardInputEvent } from "@/keyboard";
-import { use, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ComponentProps, ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import { Keyboard, Platform, Text, View } from "react-native";
-import type { DimensionValue, StyleProp, TextInputProps, ViewProps, ViewStyle } from "react-native";
+import type {
+  DimensionValue,
+  StyleProp,
+  TextInputProps,
+  TextStyle,
+  ViewProps,
+  ViewStyle,
+} from "react-native";
 import { StyleSheet, useUnistyles, withUnistyles } from "react-native-unistyles";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { getOverlayRoot, OverlayLayerProvider, useGlobalOverlayLayer } from "../lib/overlay-root";
@@ -27,12 +34,13 @@ import {
   useBottomSheetSafeAreaPaddingStyle,
   useIsolatedBottomSheetVisibility,
 } from "@/components/ui/isolated-bottom-sheet-modal";
-import { RetainedPanelActiveContext } from "@/components/retained-panel";
+import { useRetainedPanelActive } from "@/components/retained-panel";
 import { ScrollView } from "@/components/ui/scroll-view";
 import { isWeb } from "@/constants/platform";
 import { BottomSafeAreaInset } from "@/components/ui/bottom-safe-area-inset";
 import { EditingTextInput, type EditingTextInputHandle } from "@/components/ui/text-input";
 import { useDismissibleOverlay } from "@/components/ui/overlay-dismissal";
+import { TITLE_GAP } from "@/components/ui/control-geometry";
 import {
   DialogFadeOverlay,
   useDialogLifetime,
@@ -41,12 +49,13 @@ import {
 import { DismissBackdrop } from "@/components/ui/dismiss-backdrop";
 import {
   IconButtonChromeProvider,
-  iconButtonChromeGlyphSize,
   iconButtonChromeHang,
   mutedIconColorMapping,
+  useIconButtonChromeGlyphSize,
 } from "@/components/ui/icon-button-chrome";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { ToolbarButton } from "@/components/ui/pane-content-toolbar";
+import { ToolbarPill, useToolbarStyle } from "@/components/ui/toolbar-chrome";
 
 // Horizontal indent token shared by the sheet header (title, back arrow,
 // leading icon, search input icon) and any row primitive rendered inside the
@@ -85,6 +94,8 @@ export interface SheetHeaderBack {
 export interface SheetHeader {
   title: string;
   titleTestID?: string;
+  /** A control drawn right after a sheet's title, taking no height of its own. */
+  titleAccessory?: ReactNode;
   subtitle?: ReactNode;
   back?: SheetHeaderBack;
   leading?: ReactNode;
@@ -149,6 +160,15 @@ const styles = StyleSheet.create((theme) => ({
     alignItems: "center",
     justifyContent: "center",
   },
+  titleRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: TITLE_GAP,
+    minWidth: 0,
+  },
+  titleInRow: {
+    flexShrink: 1,
+  },
   // The title takes the room the buttons leave and truncates; the buttons never shrink.
   headerTitleGroup: {
     flex: 1,
@@ -168,6 +188,8 @@ const styles = StyleSheet.create((theme) => ({
     alignItems: "center",
     gap: theme.spacing[2],
     flexShrink: 0,
+  },
+  headerTrailingHang: {
     marginVertical: HEADER_BUTTON_HANG,
     marginRight: HEADER_BUTTON_HANG,
   },
@@ -382,7 +404,7 @@ export function SheetHeaderIconButton({
   testID?: string;
 }) {
   const compact = useIsCompactFormFactor();
-  const glyphSize = iconButtonChromeGlyphSize("large", compact);
+  const glyphSize = useIconButtonChromeGlyphSize("large", compact);
   return (
     <ToolbarButton
       label={label}
@@ -404,37 +426,39 @@ export function SheetHeaderIconButton({
 export function SheetHeaderMenuButton({
   icon,
   label,
+  disabled = false,
   testID,
 }: {
   icon: LucideIcon;
   /** The accessible name, also shown as the desktop tooltip. */
   label: string;
+  disabled?: boolean;
   testID?: string;
 }) {
   const compact = useIsCompactFormFactor();
+  const glyphSize = useIconButtonChromeGlyphSize("large", compact);
   return (
-    <ToolbarButton kind="menu" label={label} compact={compact} testID={testID}>
-      <ThemedHeaderGlyph
-        icon={icon}
-        size={iconButtonChromeGlyphSize("large", compact)}
-        uniProps={mutedIconColorMapping}
-      />
+    <ToolbarButton kind="menu" label={label} compact={compact} disabled={disabled} testID={testID}>
+      <ThemedHeaderGlyph icon={icon} size={glyphSize} uniProps={mutedIconColorMapping} />
     </ToolbarButton>
   );
 }
 
 function SheetHeaderBackButton({ back }: { back: SheetHeaderBack }) {
   const { t } = useTranslation();
-  return (
-    <View style={styles.headerBack}>
+  const toolbarStyle = useToolbarStyle();
+  const button = (
+    <ToolbarPill floating={false} testID="sheet-header-back-pill">
       <SheetHeaderIconButton
         icon={ArrowLeft}
         label={back.accessibilityLabel ?? back.label ?? t("common.actions.back")}
         onPress={back.onPress}
         testID="sheet-header-back"
       />
-    </View>
+    </ToolbarPill>
   );
+  if (toolbarStyle === "pill") return button;
+  return <View style={styles.headerBack}>{button}</View>;
 }
 
 /** A plain-text header subtitle: one muted line under the title that truncates, never the title. */
@@ -443,6 +467,28 @@ export function SheetHeaderSubtitle({ text, testID }: { text: string; testID?: s
     <Text style={styles.subtitle} numberOfLines={1} testID={testID}>
       {text}
     </Text>
+  );
+}
+
+/** The header's title, followed by the control that belongs to it. The title truncates first. */
+function SheetHeaderTitle({ header, style }: { header: SheetHeader; style: StyleProp<TextStyle> }) {
+  const inRowStyle = useMemo(() => [style, styles.titleInRow], [style]);
+  const title = (
+    <Text
+      style={header.titleAccessory ? inRowStyle : style}
+      numberOfLines={1}
+      testID={header.titleTestID}
+    >
+      {header.title}
+    </Text>
+  );
+  if (!header.titleAccessory) return title;
+  return (
+    <View style={styles.titleRow}>
+      {title}
+      {/* It is the title's, so it is not sized as one of the header's buttons. */}
+      <IconButtonChromeProvider value="default">{header.titleAccessory}</IconButtonChromeProvider>
+    </View>
   );
 }
 
@@ -473,6 +519,8 @@ export function SheetHeaderView({
     [search],
   );
 
+  const toolbarStyle = useToolbarStyle();
+
   return (
     <View style={styles.headerContainer} testID={testID}>
       <IconButtonChromeProvider value="header-island">
@@ -480,20 +528,25 @@ export function SheetHeaderView({
           {header.back ? <SheetHeaderBackButton back={header.back} /> : null}
           {header.leading ? <View style={styles.headerLeadingSlot}>{header.leading}</View> : null}
           <View style={styles.headerTitleGroup}>
-            <Text style={titleStyle} numberOfLines={1} testID={header.titleTestID}>
-              {header.title}
-            </Text>
+            <SheetHeaderTitle header={header} style={titleStyle} />
             {header.subtitle}
           </View>
-          <View style={styles.headerTrailing}>
+          <View
+            style={[
+              styles.headerTrailing,
+              !(toolbarStyle === "pill" && showCloseButton) && styles.headerTrailingHang,
+            ]}
+          >
             {header.actions}
             {showCloseButton ? (
-              <SheetHeaderIconButton
-                icon={X}
-                label={t("common.actions.close")}
-                onPress={onClose}
-                testID={closeTestID}
-              />
+              <ToolbarPill floating={false} testID="sheet-header-close-pill">
+                <SheetHeaderIconButton
+                  icon={X}
+                  label={t("common.actions.close")}
+                  onPress={onClose}
+                  testID={closeTestID}
+                />
+              </ToolbarPill>
             ) : null}
           </View>
         </View>
@@ -535,7 +588,11 @@ export function InlineHeaderView({ header }: { header: SheetHeader }) {
             <Text style={styles.inlineTitle} numberOfLines={1} testID={header.titleTestID}>
               {header.title}
             </Text>
-            {header.actions ? <View style={styles.headerTrailing}>{header.actions}</View> : null}
+            {header.actions ? (
+              <View style={[styles.headerTrailing, styles.headerTrailingHang]}>
+                {header.actions}
+              </View>
+            ) : null}
           </View>
         </IconButtonChromeProvider>
       ) : null}
@@ -767,21 +824,21 @@ export function getDialogPresentation({
 }
 
 export function AdaptiveModalSheet(props: AdaptiveModalSheetProps) {
-  const panelActive = isWeb ? use(RetainedPanelActiveContext) : true;
+  // Only a web portal escapes a hidden panel, so only web has a presentation to take down.
+  const panelActive = useRetainedPanelActive({ subscribe: isWeb });
   const isCompact = useIsCompactFormFactor();
   const { visible, onClose, onDismiss } = props;
-  const canRenderPresentation = !isWeb || panelActive;
   const layout = getDialogPresentation({
     isCompact,
     hasDom: isWeb && typeof document !== "undefined",
   });
-  const [mounted, setMounted] = useState(canRenderPresentation && visible);
+  const [mounted, setMounted] = useState(panelActive && visible);
   const dismissalPending = useRef(false);
 
-  if (canRenderPresentation && visible && !mounted) {
+  if (panelActive && visible && !mounted) {
     setMounted(true);
   }
-  if (!canRenderPresentation && mounted) {
+  if (!panelActive && mounted) {
     setMounted(false);
   }
 
@@ -805,7 +862,7 @@ export function AdaptiveModalSheet(props: AdaptiveModalSheetProps) {
   const dialog = useDialogLifetime({
     visible,
     // A dialog that cannot render, in a hidden panel, owns no part of the stack's dim.
-    enabled: layout.surface === "dialog" && canRenderPresentation,
+    enabled: layout.surface === "dialog" && panelActive,
     onFadedOut: handleFadedOut,
   });
 
@@ -817,7 +874,7 @@ export function AdaptiveModalSheet(props: AdaptiveModalSheetProps) {
 
   useLayoutEffect(() => {
     if (visible) dismissalPending.current = true;
-    if (!isWeb || panelActive) return;
+    if (panelActive) return;
 
     // Complete dismissal when the inactive commit removes the portal, including when
     // a close animation was already running. Compact portal cleanup can also report dismissal.
@@ -827,7 +884,7 @@ export function AdaptiveModalSheet(props: AdaptiveModalSheetProps) {
 
   // A web portal escapes its hidden panel. Unmount its presentation in the inactive commit
   // so a chat that freezes on the next commit cannot strand the overlay above another screen.
-  return canRenderPresentation && (mounted || visible || dialog.present) ? (
+  return panelActive && (mounted || visible || dialog.present) ? (
     <AdaptiveModalSheetPresentation
       {...props}
       layout={layout}
@@ -1046,7 +1103,9 @@ function AdaptiveModalSheetPresentation({
       {header || !dismissible ? null : (
         <IconButtonChromeProvider value="header-island">
           <View style={styles.floatingClose}>
-            <SheetHeaderIconButton icon={X} label={t("common.actions.close")} onPress={onClose} />
+            <ToolbarPill floating={false} testID="sheet-header-close-pill">
+              <SheetHeaderIconButton icon={X} label={t("common.actions.close")} onPress={onClose} />
+            </ToolbarPill>
           </View>
         </IconButtonChromeProvider>
       )}

@@ -1,7 +1,7 @@
-import { keepPreviousData, useQuery } from "@tanstack/react-query";
+import { useHostQuery } from "@/data/host-query";
 import { useMemo } from "react";
 import { useTranslation } from "react-i18next";
-import { usePullRequestConnection } from "@/git/pull-request-connection";
+import { useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import type {
   CheckoutPrStatusResponse,
   PullRequestTimelineResponse,
@@ -202,7 +202,8 @@ export function usePrPaneData({
   timelineEnabled = enabled,
 }: UsePrPaneDataOptions): UsePrPaneDataResult {
   const { t } = useTranslation();
-  const { client: daemonClient, isConnected } = usePullRequestConnection(serverId);
+  const daemonClient = useHostRuntimeClient(serverId);
+  const isConnected = useHostRuntimeIsConnected(serverId);
   const checkoutPrStatus = useCheckoutPrStatusQuery({ serverId, cwd, enabled });
   const status = checkoutPrStatus.status;
   const identity = extractPrRepoIdentity(status);
@@ -223,22 +224,18 @@ export function usePrPaneData({
     timelineUnsupported,
   });
 
-  const timelineQuery = useQuery<PullRequestTimeline>({
+  const timelineQuery = useHostQuery<PullRequestTimeline>({
+    serverId,
     queryKey: useMemo(
       () => prPaneTimelineQueryKey({ serverId, cwd, prNumber: identity.prNumber }),
       [serverId, cwd, identity.prNumber],
     ),
-    queryFn: async () => {
-      if (
-        !daemonClient ||
-        identity.prNumber === null ||
-        identity.repoOwner === null ||
-        identity.repoName === null
-      ) {
+    read: async (hostClient) => {
+      if (identity.prNumber === null || identity.repoOwner === null || identity.repoName === null) {
         throw new Error(t("common.errors.daemonClientUnavailable"));
       }
       return fetchPrPaneTimelinePage({
-        client: daemonClient,
+        client: hostClient,
         registry,
         serverId,
         cwd,
@@ -248,13 +245,11 @@ export function usePrPaneData({
       });
     },
     enabled: shouldFetchTimeline,
-    staleTime: Infinity,
+    dataShape: "list",
+    staleTimeMs: "untilInvalidated",
     // Refetch on mount only after explicit invalidation (reconnect, or a pushed PR status
     // change) — see useCheckoutStatusQuery for the rationale.
     refetchOnMount: true,
-    refetchOnReconnect: false,
-    refetchOnWindowFocus: false,
-    placeholderData: keepPreviousData,
     retry: (failureCount, error) => !isUnsupportedTimelineError(error) && failureCount < 3,
   });
 

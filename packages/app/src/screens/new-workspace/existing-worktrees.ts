@@ -1,6 +1,6 @@
 import { useMemo } from "react";
 import type { CheckoutWorktree } from "@getpaseo/protocol/messages";
-import { useFetchQuery } from "@/data/query";
+import { useHostQuery } from "@/data/host-query";
 
 /** An existing worktree, as the Worktree picker lists it. */
 export interface ExistingWorktree {
@@ -10,28 +10,24 @@ export interface ExistingWorktree {
   createdAt: Date | null;
 }
 
-interface WorktreeListClient {
-  listCheckoutWorktrees(cwd: string): Promise<CheckoutWorktree[]>;
-}
-
 const NO_WORKTREES: readonly CheckoutWorktree[] = [];
 
 /** Every git worktree of the project at `cwd`, whoever created it. Empty until it loads. */
 export function useProjectWorktrees(input: {
-  client: WorktreeListClient | null;
   serverId: string;
   cwd: string | null;
   enabled: boolean;
 }): readonly CheckoutWorktree[] {
-  const { client, serverId, cwd, enabled } = input;
-  const query = useFetchQuery({
+  const { serverId, cwd, enabled } = input;
+  const query = useHostQuery({
+    serverId,
     dataShape: "list",
     queryKey: ["checkout-worktrees", serverId, cwd],
-    queryFn: async () => {
-      if (!client || !cwd) throw new Error("Choose a project");
-      return client.listCheckoutWorktrees(cwd);
+    read: async (hostClient) => {
+      if (!cwd) throw new Error("Choose a project");
+      return hostClient.listCheckoutWorktrees(cwd);
     },
-    enabled: enabled && client !== null && cwd !== null,
+    enabled: enabled && cwd !== null,
     staleTimeMs: 15_000,
   });
   return query.data ?? NO_WORKTREES;

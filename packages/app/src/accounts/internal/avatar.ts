@@ -1,7 +1,6 @@
 import type { AccessAccountAvatarGetResponse } from "@getpaseo/client";
-import { useFetchQuery } from "@/data/query";
+import { useHostQuery, type HostQueryInput } from "@/data/host-query";
 import { useHostFeature } from "@/runtime/host-features";
-import { useHostRuntimeClient } from "@/runtime/host-runtime";
 
 /** The part of the host client that serves an account's image. */
 export interface AvatarSource {
@@ -31,8 +30,6 @@ export async function fetchAccountAvatar(
 }
 
 export interface AccountAvatarQueryInput {
-  /** Null while the host is not connected. */
-  source: AvatarSource | null;
   serverId: string;
   accountId: string;
   /** Null when the account has no image of its own. */
@@ -42,20 +39,19 @@ export interface AccountAvatarQueryInput {
 }
 
 /** One request per image, shared by every reader of it. Only an account with an image costs one. */
-export function accountAvatarQuery(input: AccountAvatarQueryInput) {
-  const { source, serverId, accountId, revision } = input;
+export function accountAvatarQuery(
+  input: AccountAvatarQueryInput,
+): HostQueryInput<FetchedAvatar, Error, FetchedAvatar, ReturnType<typeof accountAvatarQueryKey>> {
+  const { serverId, accountId, revision } = input;
   return {
+    serverId,
     queryKey: accountAvatarQueryKey(serverId, accountId, revision ?? ""),
-    queryFn: () => {
-      // Unreachable while `enabled` holds; the query never runs without a source.
-      if (!source) throw new Error("No host client");
-      return fetchAccountAvatar(source, accountId);
-    },
-    enabled: revision !== null && input.hostHasAccounts && source !== null,
-    dataShape: "value" as const,
+    read: (source) => fetchAccountAvatar(source, accountId),
+    enabled: revision !== null && input.hostHasAccounts,
+    dataShape: "value",
     // The host answers with whatever image the account has now. One that moved on since this
     // revision was read belongs to a newer key, so it is not kept for this one.
-    immutableWhen: (avatar: FetchedAvatar) => avatar.uri !== null && avatar.revision === revision,
+    immutableWhen: (avatar) => avatar.uri !== null && avatar.revision === revision,
     retry: 1,
   };
 }
@@ -66,11 +62,10 @@ export function useAccountAvatarUri(
   accountId: string,
   avatarRevision: string | null | undefined,
 ): string | null {
-  const source = useHostRuntimeClient(serverId);
   const hostHasAccounts = useHostFeature(serverId, "daemonAccounts");
   const revision = avatarRevision ?? null;
-  const query = useFetchQuery(
-    accountAvatarQuery({ source, serverId, accountId, revision, hostHasAccounts }),
+  const query = useHostQuery(
+    accountAvatarQuery({ serverId, accountId, revision, hostHasAccounts }),
   );
   return revision === null ? null : (query.data?.uri ?? null);
 }

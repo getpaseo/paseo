@@ -1,5 +1,6 @@
 import type { ActiveWorkspaceSelection } from "@/stores/last-workspace-selection";
 import {
+  isPluginsPathname,
   isSettingsPathname,
   parseHostWorkspaceRouteFromPathname,
   parseServerIdFromPathname,
@@ -26,6 +27,7 @@ export interface RouteLocation {
   readonly isSettingsRoot: boolean;
   readonly isNewWorkspaceRoute: boolean;
   readonly isSchedulesRoute: boolean;
+  readonly isPluginsRoute: boolean;
   readonly atStartupIndex: boolean;
 }
 
@@ -42,6 +44,7 @@ export const EMPTY_ROUTE_LOCATION: RouteLocation = Object.freeze({
   isSettingsRoot: false,
   isNewWorkspaceRoute: false,
   isSchedulesRoute: false,
+  isPluginsRoute: false,
   atStartupIndex: true,
 });
 
@@ -192,6 +195,7 @@ export function deriveRouteLocationFromPathname(
   const isSettingsRoot = pathname === "/settings";
   const isNewWorkspaceRoute = pathname === "/new";
   const isSchedulesRoute = pathname === "/schedules";
+  const isPluginsRoute = isPluginsPathname(pathname);
   const atStartupIndex = pathname === "/" || STARTUP_HOST_INDEX_PATTERN.test(pathname);
 
   return {
@@ -207,6 +211,7 @@ export function deriveRouteLocationFromPathname(
     isSettingsRoot,
     isNewWorkspaceRoute,
     isSchedulesRoute,
+    isPluginsRoute,
     atStartupIndex,
   };
 }

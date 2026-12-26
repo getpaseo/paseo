@@ -2,6 +2,7 @@ import equal from "fast-deep-equal";
 import { create } from "zustand";
 import { subscribeWithSelector } from "zustand/middleware";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
+import type { AccessAccountSummary } from "@getpaseo/protocol/access";
 import type { ViewedTimelineOwner } from "@/timeline/viewed-timeline-sync";
 import type { AgentDirectoryEntry } from "@/types/agent-directory";
 import {
@@ -494,16 +495,18 @@ export interface AgentTimelineRewind {
   seq: number;
 }
 
-export type AgentTimelineState =
-  | { status: "cold" }
-  | { status: "painted"; items: StreamItem[] }
-  | {
-      status: "synced";
-      items: StreamItem[];
-      range: AgentTimelineCursorState | null;
-      older: "available" | "none";
-      newer: "available" | "none";
-    };
+/** What of the daemon's history is loaded. A live row can start `range` before the first page. */
+interface AgentTimelineCoverage {
+  range: AgentTimelineCursorState | null;
+  older: "available" | "none";
+}
+
+export type AgentTimelineState = AgentTimelineCoverage &
+  (
+    | { status: "cold" }
+    | { status: "painted"; items: StreamItem[] }
+    | { status: "synced"; items: StreamItem[]; newer: "available" | "none" }
+  );
 
 /** The agent's cached history has been read, so a cold timeline now waits on the host. */
 export function hasRestoredCachedTimeline(
@@ -540,18 +543,31 @@ export function selectAgentTimelineState(
   session: SessionState | undefined,
   agentId: string,
 ): AgentTimelineState {
-  if (!session) return { status: "cold" };
+  if (!session) return { status: "cold", range: null, older: "none" };
   const items = session.agentStreamTail.get(agentId) ?? [];
+  const coverage: AgentTimelineCoverage = {
+    range: session.agentTimelineCursor.get(agentId) ?? null,
+    older: session.agentTimelineHasOlder.get(agentId) === true ? "available" : "none",
+  };
   if (session.agentAuthoritativeHistoryApplied.get(agentId) === true) {
     return {
       status: "synced",
+      ...coverage,
       items,
-      range: session.agentTimelineCursor.get(agentId) ?? null,
-      older: session.agentTimelineHasOlder.get(agentId) === true ? "available" : "none",
       newer: session.agentTimelineHasNewer.get(agentId) === true ? "available" : "none",
     };
   }
-  return items.length > 0 ? { status: "painted", items } : { status: "cold" };
+  if (items.length === 0) return { status: "cold", ...coverage };
+  return { status: "painted", ...coverage, items };
+}
+
+/** The end a chat that caught up with the daemon reads on from. */
+export function selectSyncedTimelineEnd(
+  session: SessionState | undefined,
+  agentId: string,
+): { epoch: string; endSeq: number } | undefined {
+  const { status, range } = selectAgentTimelineState(session, agentId);
+  return status === "synced" && range ? { epoch: range.epoch, endSeq: range.endSeq } : undefined;
 }
 
 /** Text of the loaded user messages, newest first, with back-to-back repeats collapsed. */
@@ -739,6 +755,8 @@ export interface SessionState {
 
   // Server metadata (from server_info handshake)
   serverInfo: DaemonServerInfo | null;
+  /** The accounts on this host as it last listed them, null while that is not known yet. */
+  accounts: readonly AccessAccountSummary[] | null;
 
   // Hydration status
   hasHydratedAgents: boolean;
@@ -827,6 +845,7 @@ interface SessionStoreActions {
   updateSessionClient: (serverId: string, client: DaemonClient, clientGeneration?: number) => void;
   setViewedTimelineSync: (serverId: string, sync: ViewedTimelineOwner | null) => void;
   updateSessionServerInfo: (serverId: string, info: DaemonServerInfo) => void;
+  setAccounts: (serverId: string, accounts: readonly AccessAccountSummary[]) => void;
 
   // Audio state
   setIsPlayingAudio: (serverId: string, playing: boolean) => void;
@@ -1024,6 +1043,7 @@ function createInitialSessionState(
     clientGeneration,
     viewedTimelineSync: null,
     serverInfo: null,
+    accounts: null,
     hasHydratedAgents: false,
     hasHydratedWorkspaces: false,
     hasWorkspaceDirectorySnapshot: false,
@@ -1288,6 +1308,19 @@ export const useSessionStore = create<SessionStore>()(
               ...prev.sessions,
               [serverId]: { ...session, viewedTimelineSync },
             },
+          };
+        });
+      },
+
+      setAccounts: (serverId, accounts) => {
+        set((prev) => {
+          const session = prev.sessions[serverId];
+          if (!session) {
+            return prev;
+          }
+          return {
+            ...prev,
+            sessions: { ...prev.sessions, [serverId]: { ...session, accounts } },
           };
         });
       },
@@ -1977,6 +2010,9 @@ export const useSessionStore = create<SessionStore>()(
           if (!session) return prev;
           const committed = commitSessionFields(prev, serverId, {
             agentTimelineHasNewer: withEntry(session.agentTimelineHasNewer, agentId, state.newer),
+            agentAuthoritativeHistoryApplied: state.synchronized
+              ? withEntry(session.agentAuthoritativeHistoryApplied, agentId, true)
+              : session.agentAuthoritativeHistoryApplied,
             agentHistorySyncGeneration: withEntry(
               session.agentHistorySyncGeneration,
               agentId,
@@ -2276,8 +2312,7 @@ export const useSessionStore = create<SessionStore>()(
           if (!session || nextEntries.length === 0) {
             return prev;
           }
-          const next = new Map(session.workspaces);
-          let changed = false;
+          let next: Map<string, WorkspaceDescriptor> | undefined;
           // A descriptor arriving is the success signal for a pending restore:
           // clear it at the source so every entry point converges to "ready".
           let nextRestoring: Map<string, WorkspaceRestoreStatus> | null = null;
@@ -2285,17 +2320,15 @@ export const useSessionStore = create<SessionStore>()(
             if (session.restoringWorkspaces.has(workspace.id)) {
               nextRestoring ??= new Map(session.restoringWorkspaces);
               nextRestoring.delete(workspace.id);
-              changed = true;
             }
-            const existing = next.get(workspace.id);
+            const existing = (next ?? session.workspaces).get(workspace.id);
             const nextWorkspace = preserveWorkspaceDescriptorIdentity(workspace, existing);
             if (existing === nextWorkspace) {
               continue;
             }
-            next.set(workspace.id, nextWorkspace);
-            changed = true;
+            (next ??= new Map(session.workspaces)).set(workspace.id, nextWorkspace);
           }
-          if (!changed) {
+          if (!next && !nextRestoring) {
             return prev;
           }
           return {
@@ -2304,7 +2337,7 @@ export const useSessionStore = create<SessionStore>()(
               ...prev.sessions,
               [serverId]: {
                 ...session,
-                workspaces: next,
+                workspaces: next ?? session.workspaces,
                 restoringWorkspaces: nextRestoring ?? session.restoringWorkspaces,
               },
             },

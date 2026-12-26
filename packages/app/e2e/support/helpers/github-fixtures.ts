@@ -1,5 +1,6 @@
 import { execFileSync, execSync } from "node:child_process";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { homedir } from "node:os";
 import path from "node:path";
 
 export function hasGithubAuth(): boolean {
@@ -11,16 +12,38 @@ export function hasGithubAuth(): boolean {
   }
 }
 
-export interface CheckSpec {
-  context: string;
-  state: "success" | "failure" | "pending";
+function resolveGithubConfigDir(): string {
+  const configured = process.env.GH_CONFIG_DIR?.trim();
+  if (configured) return configured;
+
+  const xdgConfigHome = process.env.XDG_CONFIG_HOME?.trim();
+  if (xdgConfigHome) return path.join(xdgConfigHome, "gh");
+
+  if (process.platform === "win32") {
+    const appData = process.env.APPDATA?.trim();
+    if (appData) return path.join(appData, "GitHub CLI");
+  }
+
+  return path.join(homedir(), ".config", "gh");
+}
+
+/**
+ * Probes `gh auth status` once and returns only the GitHub CLI auth env vars an
+ * isolated test daemon needs, or `null` when GitHub CLI auth is unavailable.
+ * Callers use the single result for both skipping and daemon configuration so
+ * collection never runs two separate probes.
+ */
+export function resolveGithubDaemonAuthEnv(): Record<string, string> | null {
+  if (!hasGithubAuth()) return null;
+  const env: Record<string, string> = { GH_CONFIG_DIR: resolveGithubConfigDir() };
+  if (process.env.GH_TOKEN) env.GH_TOKEN = process.env.GH_TOKEN;
+  if (process.env.GITHUB_TOKEN) env.GITHUB_TOKEN = process.env.GITHUB_TOKEN;
+  return env;
 }
 
 export interface PrSpec {
   title: string;
   state: "open" | "merged" | "closed" | "draft";
-  checks?: CheckSpec[];
-  commentCount?: number;
 }
 
 export interface IssueSpec {
@@ -109,28 +132,6 @@ async function seedPr(args: {
 
   const prUrl = gh(createArgs, { cwd: basePath });
   const prNumber = parseInt(prUrl.split("/").pop() ?? "0", 10);
-
-  if (spec.checks && spec.checks.length > 0) {
-    const sha = git(["rev-parse", branch], basePath);
-    for (const check of spec.checks) {
-      gh([
-        "api",
-        `repos/${fullName}/statuses/${sha}`,
-        "--method",
-        "POST",
-        "-f",
-        `state=${check.state}`,
-        "-f",
-        `context=${check.context}`,
-        "-f",
-        `target_url=https://example.com/${encodeURIComponent(check.context)}`,
-      ]);
-    }
-  }
-
-  for (let j = 0; j < (spec.commentCount ?? 0); j++) {
-    gh(["pr", "comment", String(prNumber), "--body", `Test comment ${j + 1}`], { cwd: basePath });
-  }
 
   if (spec.state === "merged") {
     gh(["pr", "merge", String(prNumber), "--merge"], { cwd: basePath });

@@ -5,7 +5,7 @@ import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { Button } from "@/components/ui/button";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { useOverlayFlatListScrollbar } from "@/components/ui/overlay-scrollbar/use-overlay-flat-list-scrollbar";
-import { useFetchQuery } from "@/data/query";
+import { useHostQuery } from "@/data/host-query";
 import { useDebouncedValue } from "@/hooks/use-debounced-value";
 import { useHostRuntimeClient, useHostRuntimeConnectionStatus } from "@/runtime/host-runtime";
 import type { Theme } from "@/styles/theme";
@@ -45,11 +45,11 @@ export function FileFilterResults({
   const canFetch = Boolean(client && connectionStatus === "online");
   const isHostUnavailable = connectionStatus === "offline" || connectionStatus === "error";
   const debouncedQuery = useDebouncedValue(query, SEARCH_DEBOUNCE_MS);
-  const search = useFetchQuery({
+  const search = useHostQuery({
+    serverId,
     queryKey: [FILE_FILTER_QUERY_KEY, serverId, workspaceRoot, debouncedQuery],
-    queryFn: async (): Promise<FileFilterResponse> => {
-      if (!client) throw new Error(t("workspace.terminal.hostDisconnected"));
-      const payload = await client.getDirectorySuggestions({
+    read: async (hostClient): Promise<FileFilterResponse> => {
+      const payload = await hostClient.getDirectorySuggestions({
         cwd: workspaceRoot,
         query: debouncedQuery,
         includeFiles: true,
@@ -59,7 +59,6 @@ export function FileFilterResults({
       if (payload.error) throw new Error(payload.error);
       return { query: debouncedQuery, entries: payload.entries };
     },
-    enabled: canFetch,
     dataShape: "list",
     staleTimeMs: 0,
     retry: false,

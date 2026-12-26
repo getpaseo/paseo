@@ -1004,6 +1004,22 @@ export function useSidebarModelStores(): SidebarModelStores {
   return stores;
 }
 
+/**
+ * Captures the enclosing `SidebarModelProvider` context into an opaque wrapper function so a
+ * portaled trigger (e.g. `VerticalBarSlot`) can re-provide it without exposing backing stores.
+ */
+export function useSidebarModelPortalBridge(): (children: ReactNode) => ReactNode {
+  const stores = useSidebarModelStores();
+  return useCallback(
+    (children: ReactNode) => (
+      <SidebarModelStoresContext.Provider value={stores}>
+        {children}
+      </SidebarModelStoresContext.Provider>
+    ),
+    [stores],
+  );
+}
+
 export function useSidebarModel(): SidebarModel {
   const stores = useSidebarModelStores();
   return useSyncExternalStore(

@@ -84,6 +84,7 @@ function renderComposer(options: {
                   client={null}
                   defaultSendBehavior="interrupt"
                   sendShortcut={options.sendShortcut ?? "enter"}
+                  muteAudioWhileDictating={false}
                   textReplacement={EMPTY_REPLACEMENT}
                 />
               </ComposerKeyboardScopeProvider>

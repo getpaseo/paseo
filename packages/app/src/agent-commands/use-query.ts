@@ -1,12 +1,10 @@
 import { useCallback } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { useFetchQuery } from "@/data/query";
-import { useTranslation } from "react-i18next";
+import { useHostQuery } from "@/data/host-query";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { useRetainedPanelActive } from "@/components/retained-panel";
 import { useSessionStore } from "@/stores/session-store";
 import { useShallow } from "zustand/shallow";
-import { useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import {
   agentCommandsQueryKey,
   agentCommandQueryPolicy,
@@ -38,6 +36,9 @@ export interface AgentCommandsClient {
 }
 
 // COMPAT(dedupeListCommands): added in v0.17.0, remove after 2027-05-20 once daemon floor >= v0.17.0.
+// One list for "none yet", so what depends on the commands does not change on every render.
+const NO_SLASH_COMMANDS: AgentSlashCommand[] = [];
+
 function dedupeSlashCommands(commands: readonly AgentSlashCommand[]): AgentSlashCommand[] {
   const seen = new Set<string>();
   const unique: AgentSlashCommand[] = [];
@@ -75,11 +76,8 @@ export function useAgentCommandsQuery({
   enabled = true,
   draftConfig,
 }: UseAgentCommandsQueryOptions) {
-  const { t } = useTranslation();
   const retainedPanelActive = useRetainedPanelActive();
   const queryEnabled = enabled && retainedPanelActive;
-  const client = useHostRuntimeClient(serverId);
-  const isConnected = useHostRuntimeIsConnected(serverId);
   const { provider, cwd } = useSessionStore(
     useShallow((state) => {
       const agent =
@@ -90,15 +88,11 @@ export function useAgentCommandsQuery({
   );
 
   const queryClient = useQueryClient();
-  const query = useFetchQuery({
+  const query = useHostQuery({
+    serverId,
     queryKey: agentCommandsQueryKey({ serverId, agentId, draftConfig }),
-    queryFn: async () => {
-      if (!client) {
-        throw new Error(t("common.errors.daemonClientUnavailable"));
-      }
-      return fetchAgentCommands({ client, agentId, draftConfig });
-    },
-    enabled: queryEnabled && !!client && isConnected && (!!agentId || !!draftConfig),
+    read: async (hostClient) => fetchAgentCommands({ client: hostClient, agentId, draftConfig }),
+    enabled: queryEnabled && (Boolean(agentId) || Boolean(draftConfig)),
     dataShape: "value",
     meta: {
       agentCommandProvider: draftConfig?.provider ?? provider,
@@ -125,7 +119,7 @@ export function useAgentCommandsQuery({
   }, [agentId, draftConfig, queryClient, serverId]);
 
   return {
-    commands: query.data ?? [],
+    commands: query.data ?? NO_SLASH_COMMANDS,
     isLoading,
     isError: query.isError && query.data === undefined,
     error: query.error,

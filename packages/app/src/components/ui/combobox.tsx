@@ -63,6 +63,7 @@ import {
   IsolatedBottomSheetModal,
   SheetVisibleFrame,
   useIsolatedBottomSheetVisibility,
+  useSheetPresence,
 } from "./isolated-bottom-sheet-modal";
 import {
   InlineHeaderView,
@@ -1169,13 +1170,12 @@ interface MobileBodyProps {
 }
 
 function MobileComboboxBody(props: MobileBodyProps): ReactElement | null {
-  const active = useRetainedPanelActive();
-  if (!active) return null;
+  const { mounted, release } = useSheetPresence(props.isOpen);
   // The visibility tracker must leave the tree with its sheet.
-  return <MobileComboboxSheet {...props} />;
+  return mounted ? <MobileComboboxSheet {...props} onDismissed={release} /> : null;
 }
 
-function MobileComboboxSheet(props: MobileBodyProps): ReactElement {
+function MobileComboboxSheet(props: MobileBodyProps & { onDismissed: () => void }): ReactElement {
   const {
     sheetRef: bottomSheetRef,
     handleSheetChange,
@@ -1183,6 +1183,7 @@ function MobileComboboxSheet(props: MobileBodyProps): ReactElement {
   } = useIsolatedBottomSheetVisibility({
     visible: props.isOpen,
     onClose: props.onClose,
+    onDismissed: props.onDismissed,
   });
   const comboboxTitleStyle = useMemo(
     () => [styles.comboboxTitle, { color: props.titleColor }],

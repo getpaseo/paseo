@@ -33,8 +33,9 @@ export function RenderNode({
 
   // Only the node's own margins are trimmed. Its descendants render with the regular styles, so a
   // quote's paragraphs keep the gaps they have wherever the quote sits in the document.
-  const ownStyle = trailing?.nodes.has(node) ? trailing.style : style;
-  const ownStyles = trailing?.nodes.has(node) ? trailing.styles : styles;
+  const endsDocument = trailing.nodes.has(node);
+  const ownStyle = endsDocument ? trailing.style : style;
+  const ownStyles = endsDocument ? trailing.styles : styles;
   const renderChildren = childNode => childNode.children?.map((child, childIndex) => /*#__PURE__*/_jsx(RenderNode, {
     node: child,
     style: style,
@@ -51,6 +52,7 @@ export function RenderNode({
     styles: ownStyles,
     parentType: parentType,
     index: index,
+    endsDocument: endsDocument,
     callbacks: callbacks,
     capabilities: capabilities,
     renderChildren: renderChildren

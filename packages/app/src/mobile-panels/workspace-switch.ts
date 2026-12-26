@@ -1,3 +1,4 @@
+import type { SwitchDiagnostics } from "@/watchdog";
 import type { MobilePanelSelection } from "@/stores/panel-store";
 import type { ActiveWorkspaceSelection } from "@/stores/last-workspace-selection";
 import type { AfterPaintScheduler } from "@/utils/after-paint-scheduler";
@@ -37,6 +38,7 @@ export interface SwitchPresentation {
 
 export interface SwitchDestination {
   readonly id: number;
+  measure?(signal: "committed" | "listReady" | { rows: number }): void;
   laidOut(): void;
   present(content: FirstContent): void;
   relinquish(): void;
@@ -67,7 +69,7 @@ export interface WorkspaceSwitchController {
   subscribeActivity(listener: () => void): () => void;
   cancel(): void;
   select(selection: MobilePanelSelection): void;
-  begin(next: ActiveWorkspaceSelection, close: () => void): number;
+  begin(next: ActiveWorkspaceSelection, close: () => void, pressMs?: number): number;
   beforeExternalNavigation(): void;
   routeAction(noop: boolean): void;
 }
@@ -85,6 +87,7 @@ const IDLE_PRESENTATION: SwitchPresentation = { covering: false };
 const COVER_PRESENTATION: SwitchPresentation = { covering: true };
 
 export function createWorkspaceSwitch(deps: {
+  diagnostics?: SwitchDiagnostics;
   present(state: SwitchPresentation): void;
   prepare(destination: ActiveWorkspaceSelection): () => void;
   navigate(destination: ActiveWorkspaceSelection): void;
@@ -108,6 +111,7 @@ export function createWorkspaceSwitch(deps: {
   function setActivity(next: boolean): void {
     cancelPendingIdle?.();
     cancelPendingIdle = null;
+    if (!next) deps.diagnostics?.finish();
     if (activity === next) return;
     activity = next;
     for (const listener of activityListeners) {
@@ -119,6 +123,7 @@ export function createWorkspaceSwitch(deps: {
     if (next.covering === presentation.covering) return;
     presentation = next;
     deps.present(next);
+    deps.diagnostics?.cover(next.covering);
   }
 
   function releaseLease(attempt: ActiveSwitch): void {
@@ -161,9 +166,17 @@ export function createWorkspaceSwitch(deps: {
   ): ActiveSwitch {
     const handle: SwitchDestination = {
       id,
+      measure: deps.diagnostics
+        ? (signal) => {
+            if (active?.id !== id) return;
+            if (typeof signal === "string") deps.diagnostics?.[signal](id);
+            else deps.diagnostics?.rows(id, signal.rows);
+          }
+        : undefined,
       laidOut() {
         if (!active || active.id !== id || active.laidOut) return;
         active.laidOut = true;
+        deps.diagnostics?.laidOut();
         releaseLease(active);
         finishIfReady(active);
       },
@@ -232,10 +245,11 @@ export function createWorkspaceSwitch(deps: {
       abandon();
     },
     select,
-    begin(next: ActiveWorkspaceSelection, close: () => void): number {
+    begin(next: ActiveWorkspaceSelection, close: () => void, pressMs?: number): number {
       // Drop the prior attempt without uncovering, so the spinner delay is not restarted.
       if (endAttempt()) emit();
       const id = ++nextId;
+      deps.diagnostics?.begin(id, pressMs);
       applyPresentation(COVER_PRESENTATION);
       try {
         // Close first so mobilePanel records closingWorkspaceSidebar: true before navigate()
@@ -271,6 +285,7 @@ export function createWorkspaceSwitch(deps: {
 }
 
 export interface WorkspaceSwitchCommandDeps {
+  pressClock?: () => number;
   isCompactNative(): boolean;
   getController(): WorkspaceSwitchController | null;
   getFocusedWorkspace(): ActiveWorkspaceSelection | null;
@@ -286,6 +301,7 @@ export function createWorkspaceSwitchCommand(
 ): WorkspaceSwitchCommand {
   return {
     openWorkspace(destination: ActiveWorkspaceSelection) {
+      const pressMs = deps.pressClock?.();
       if (!destination.serverId) return;
       const controller = deps.getController();
       const current = deps.getFocusedWorkspace();
@@ -307,6 +323,7 @@ export function createWorkspaceSwitchCommand(
         controller.begin(
           { serverId: destination.serverId, workspaceId: destination.workspaceId },
           deps.closeWorkspaceSidebar,
+          pressMs,
         );
         return;
       }

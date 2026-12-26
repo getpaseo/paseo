@@ -3,6 +3,7 @@ import { useMemo } from "react";
 import { router, type Href } from "expo-router";
 import { useTranslation } from "react-i18next";
 import ArrowLeftRight from "lucide-react-native/icons/arrow-left-right";
+import Blocks from "lucide-react-native/icons/blocks";
 import CalendarClock from "lucide-react-native/icons/calendar-clock";
 import CircleDashed from "lucide-react-native/icons/circle-dashed";
 import Copy from "lucide-react-native/icons/copy";
@@ -33,6 +34,7 @@ import { clearCommandCenterFocusRestoreElement } from "@/utils/command-center-fo
 import { copyToClipboard } from "@/utils/copy-to-clipboard";
 import {
   buildNewWorkspaceRoute,
+  buildPluginsRoute,
   buildSchedulesRoute,
   buildSettingsRoute,
 } from "@/utils/host-routes";
@@ -46,6 +48,7 @@ const ThemedPlus = withUnistyles(Plus, (theme) => ({ color: theme.colors.foregro
 const ThemedFolderPlus = withUnistyles(FolderPlus, (theme) => ({
   color: theme.colors.foregroundMuted,
 }));
+const ThemedBlocks = withUnistyles(Blocks, (theme) => ({ color: theme.colors.foregroundMuted }));
 const ThemedCalendarClock = withUnistyles(CalendarClock, (theme) => ({
   color: theme.colors.foregroundMuted,
 }));
@@ -84,6 +87,10 @@ function SettingsIcon({ size }: CommandCenterIconProps) {
 
 function SchedulesIcon({ size }: CommandCenterIconProps) {
   return <ThemedCalendarClock size={size} strokeWidth={2.2} />;
+}
+
+function PluginsIcon({ size }: CommandCenterIconProps) {
+  return <ThemedBlocks size={size} strokeWidth={2.2} />;
 }
 
 function KeyboardIcon({ size }: CommandCenterIconProps) {
@@ -251,6 +258,24 @@ export function CommandCenterRootActions() {
           title: t("sidebar.sections.schedules"),
           sectionTitle: t("shell.commandCenter.actions"),
           icon: SchedulesIcon,
+        },
+      },
+      {
+        id: "plugins",
+        group: "actions",
+        groupRank: 0,
+        rank: 5.5,
+        keywords: ["plugins", "extensions", "directory", "install"],
+        visibility: "always",
+        run: () => {
+          clearCommandCenterFocusRestoreElement();
+          router.push(buildPluginsRoute());
+        },
+        presentation: {
+          kind: "action",
+          title: t("sidebar.plugins.title"),
+          sectionTitle: t("shell.commandCenter.actions"),
+          icon: PluginsIcon,
         },
       },
       {

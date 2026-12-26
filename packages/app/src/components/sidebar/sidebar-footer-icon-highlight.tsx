@@ -1,5 +1,28 @@
-import { View } from "react-native";
+import { View, type StyleProp, type ViewStyle } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
+import {
+  useIconButtonChromeHitSlop,
+  useIconButtonChromeScope,
+  useIconButtonChromeStyle,
+} from "@/components/ui/icon-button-chrome";
+
+/** Resolves pill vs bare-icon frame, hit slop, and highlight rendering for sidebar footer controls. */
+export function useSidebarFooterIconChrome({
+  bareStyle,
+  active,
+}: {
+  bareStyle: StyleProp<ViewStyle>;
+  active?: boolean;
+}) {
+  const isPill = useIconButtonChromeScope() === "pill";
+  const pillStyle = useIconButtonChromeStyle({ size: "large", active });
+  const pillHitSlop = useIconButtonChromeHitSlop("large");
+  return {
+    style: isPill ? pillStyle : bareStyle,
+    hitSlop: isPill ? pillHitSlop : undefined,
+    showBareHighlight: !isPill,
+  };
+}
 
 /**
  * The round highlight behind a sidebar footer icon. It is a layer inside the button rather than a

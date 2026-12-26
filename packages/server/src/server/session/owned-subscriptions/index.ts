@@ -21,6 +21,9 @@ interface RequestOwner extends DeliveryOwner {
   scope: object;
   request: SessionInboundMessage;
 }
+function isRequestOwner(owner: DeliveryOwner): owner is RequestOwner {
+  return "request" in owner;
+}
 interface ProjectionOwner {
   scope: object;
   source: object;
@@ -291,6 +294,17 @@ export class SessionDelivery {
     } finally {
       owner.active = false;
     }
+  }
+
+  /** The request an admitted message replies to. Events have none, whatever IDs they carry. */
+  repliedRequest(
+    message: SessionOutboundMessage,
+  ): { requestId: string; requestType: SessionInboundMessage["type"] } | undefined {
+    const owner = this.proofs.get(message);
+    if (!owner || !isRequestOwner(owner)) return undefined;
+    const { request } = owner;
+    if (!("requestId" in request) || !request.requestId) return undefined;
+    return { requestId: request.requestId, requestType: request.type };
   }
 
   authorizeReply(message: SessionOutboundMessage, socket: object): SessionOutboundMessage | null {

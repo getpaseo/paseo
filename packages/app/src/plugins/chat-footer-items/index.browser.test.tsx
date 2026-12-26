@@ -1,4 +1,4 @@
-import React, { act, useCallback, useState, type ReactNode } from "react";
+import React, { act, useCallback, useState, type ComponentProps, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { Pressable, Text, View } from "react-native";
 import { createPaseoApi } from "@getpaseo/client";
@@ -8,7 +8,12 @@ import { PortalProvider } from "@gorhom/portal";
 import { router } from "expo-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
-import { useAgent, type PluginChatFooterItemProps } from "@getpaseo/plugin/client";
+import { z } from "zod";
+import {
+  useAgent,
+  type PluginChatFooterItemProps,
+  type PluginTimelineItemProps,
+} from "@getpaseo/plugin/client";
 import { PluginTranslationRuntime } from "@getpaseo/plugin/client/host";
 import { AgentStreamView } from "@/agent-stream/view";
 import type { ToastApi } from "@/components/toast-host";
@@ -18,11 +23,14 @@ import { CoreRegistriesProvider } from "@/core-actions/testing";
 import { createPaneFocusContextValue, PaneFocusProvider } from "@/panels/pane-context";
 import { useSessionStore } from "@/stores/session-store";
 import { seedSessionWorkspaces } from "@/test/seed-session";
+import { buildHostAgentDetailRoute } from "@/utils/host-routes";
 import { connectedPluginHosts } from "../client-state/connected-hosts";
 import { agent as agentFixture, workspace as workspaceFixture } from "../client-state/fixtures";
+import { Markdown } from "../react-native/markdown";
 import { pluginRegistry } from "../registry";
 import type { InstalledPlugin } from "../types";
 import { PluginChatFooterItems, useInsidePluginChatFooter } from "./index";
+import { emptyPluginContributions } from "../empty-contributions";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -65,6 +73,7 @@ function makePlugin(
   overrides: Partial<InstalledPlugin> = {},
 ): InstalledPlugin {
   return {
+    ...emptyPluginContributions(),
     lifetime: new AbortController(),
     locale: "en",
     i18n: new PluginTranslationRuntime({ getLocale: () => "en", subscribe: () => () => {} }),
@@ -84,27 +93,8 @@ function makePlugin(
       throw new Error("Subscriptions are not used here");
     },
     cleanup: () => undefined,
-    settingsScreens: [],
     surfaces: [{ id: "details", title: "Details", Component: () => null }],
-    sidebarViews: [],
-    sidebarItems: { header: [], footer: [] },
-    legacySidebarItems: [],
-    workspaceRowBadgeItems: [],
-    filePanels: [],
-    composerItems: [],
-    composerPillItems: [],
-    newWorkspaceItems: [],
-    workspacePanels: [],
-    actions: [],
-    keybindings: [],
-    commandCenterItems: [],
-    clientSlashCommands: [],
-    attachmentSources: [],
-    themes: [],
     chatFooterItems,
-    timelineTransformers: [],
-    timelineRenderers: [],
-    notificationOpenHandlers: [],
     ...overrides,
   };
 }
@@ -133,6 +123,18 @@ afterEach(() => {
 const hostWidth600Style = { width: 600 };
 const streamFrame600Style = { width: 600, height: 300 };
 const nestedStreamFrame400Style = { width: 400, height: 150 };
+
+function mountStream(props: ComponentProps<typeof AgentStreamView>) {
+  const focus = createPaneFocusContextValue({ isWorkspaceFocused: true, isPaneFocused: true });
+  return mount(
+    <PaneFocusProvider value={focus}>
+      <View style={streamFrame600Style}>
+        <AgentStreamView {...props} />
+      </View>
+    </PaneFocusProvider>,
+    makeToast(),
+  );
+}
 
 describe("PluginChatFooterItems", () => {
   beforeEach(async () => {
@@ -235,6 +237,37 @@ describe("PluginChatFooterItems", () => {
     );
   });
 
+  it("passes navigation to footer items", () => {
+    const navigateSpy = vi.spyOn(router, "navigate").mockImplementation(() => undefined);
+    setInstalledPlugins([
+      makePlugin("navigating", "host-a", [
+        {
+          id: "open",
+          Component: function OpenFooter({ navigation }: PluginChatFooterItemProps) {
+            const handlePress = useCallback(
+              () => navigation?.openAgent({ agentId: "agent-2" }),
+              [navigation],
+            );
+            return (
+              <Pressable accessibilityRole="button" onPress={handlePress}>
+                <Text>Open agent</Text>
+              </Pressable>
+            );
+          },
+        },
+      ]),
+    ]);
+
+    const container = mount(
+      <PluginChatFooterItems serverId="host-a" agentId="agent-1" />,
+      makeToast(),
+    );
+    const button = container.querySelector('[role="button"]') as HTMLElement;
+    act(() => button.click());
+
+    expect(navigateSpy).toHaveBeenCalledWith(buildHostAgentDetailRoute("host-a", "agent-2"));
+  });
+
   it("isolates a throwing footer item in its own error boundary and resets on agent change", () => {
     vi.spyOn(console, "warn").mockImplementation(() => undefined);
     vi.spyOn(console, "error").mockImplementation(() => undefined);
@@ -331,25 +364,10 @@ describe("PluginChatFooterItems", () => {
       isAuthoritativeHistoryReady: true,
     };
 
-    const focus = createPaneFocusContextValue({ isWorkspaceFocused: true, isPaneFocused: true });
-    const interactiveContainer = mount(
-      <PaneFocusProvider value={focus}>
-        <View style={streamFrame600Style}>
-          <AgentStreamView {...streamProps} />
-        </View>
-      </PaneFocusProvider>,
-      makeToast(),
-    );
+    const interactiveContainer = mountStream(streamProps);
     expect(interactiveContainer.textContent).toContain("stream-footer:agent-1");
 
-    const readOnlyContainer = mount(
-      <PaneFocusProvider value={focus}>
-        <View style={streamFrame600Style}>
-          <AgentStreamView {...streamProps} readOnly />
-        </View>
-      </PaneFocusProvider>,
-      makeToast(),
-    );
+    const readOnlyContainer = mountStream({ ...streamProps, readOnly: true });
     expect(readOnlyContainer.textContent).not.toContain("stream-footer:agent-1");
     expect(readOnlyContainer.querySelector('[data-testid="plugin-chat-footer-items"]')).toBeNull();
 
@@ -369,18 +387,127 @@ describe("PluginChatFooterItems", () => {
       },
     ]);
     setInstalledPlugins([nestedPlugin]);
-    const nestedContainer = mount(
-      <PaneFocusProvider value={focus}>
-        <View style={streamFrame600Style}>
-          <AgentStreamView {...streamProps} />
-        </View>
-      </PaneFocusProvider>,
-      makeToast(),
-    );
+    const nestedContainer = mountStream(streamProps);
     expect(nestedContainer.textContent).toContain("outer:agent-1");
     expect(nestedContainer.textContent).not.toContain("outer:nested-agent");
     expect(
       nestedContainer.querySelectorAll('[data-testid="plugin-chat-footer-items"]'),
     ).toHaveLength(1);
+  });
+});
+
+describe("AgentStreamView plugin timeline rows and chat footers", () => {
+  const streamProps = {
+    agentId: "agent-1",
+    serverId: "host-a",
+    context: {
+      serverId: "host-a",
+      id: "agent-1",
+      status: "idle" as const,
+      cwd: "/repo/paseo",
+    },
+    streamItems: [
+      {
+        kind: "plugin" as const,
+        id: "row-1",
+        pluginId: "workspace-probe",
+        pluginItemId: "row-1",
+        itemKind: "report",
+        version: 1,
+        data: {},
+        timestamp: new Date("2026-01-01T00:00:00.000Z"),
+      },
+    ],
+    pendingPermissions: new Map(),
+    turnPresentation: { isActive: false, isCancelling: false, startedAt: null, turnId: null },
+    isAuthoritativeHistoryReady: true,
+  };
+
+  const workspaceProbe = () =>
+    makePlugin(
+      "workspace-probe",
+      "host-a",
+      [
+        {
+          id: "status",
+          Component({ workspaceId }: PluginChatFooterItemProps) {
+            return <Text>{`footer-workspace:${workspaceId}`}</Text>;
+          },
+        },
+      ],
+      {
+        timelineRenderers: [
+          {
+            kind: "report",
+            version: 1,
+            schema: z.object({}),
+            Component({ workspaceId }: PluginTimelineItemProps) {
+              return <Text>{`row-workspace:${workspaceId}`}</Text>;
+            },
+          },
+        ],
+      },
+    );
+
+  it.each([
+    {
+      source: "the workspace",
+      workspace: { serverId: "host-a", workspaceId: "wks-shell", key: "host-a:wks-shell" },
+      agentWorkspaceId: undefined,
+      expected: "wks-shell",
+    },
+    {
+      source: "the agent record when no workspace is mounted",
+      workspace: undefined,
+      agentWorkspaceId: "wks-agent",
+      expected: "wks-agent",
+    },
+    {
+      source: "neither for an unlinked agent",
+      workspace: undefined,
+      agentWorkspaceId: undefined,
+      expected: "undefined",
+    },
+  ])("takes workspaceId from $source", async ({ workspace, agentWorkspaceId, expected }) => {
+    setInstalledPlugins([workspaceProbe()]);
+
+    const container = mountStream({
+      ...streamProps,
+      workspace,
+      context: { ...streamProps.context, workspaceId: agentWorkspaceId },
+    });
+
+    await vi.waitFor(() => {
+      expect(container.textContent).toContain(`row-workspace:${expected}`);
+      expect(container.textContent).toContain(`footer-workspace:${expected}`);
+    });
+  });
+
+  it("opens a workspace file linked from Markdown in a plugin timeline row", async () => {
+    const onOpenWorkspaceFile = vi.fn();
+    setInstalledPlugins([
+      makePlugin("workspace-probe", "host-a", [], {
+        timelineRenderers: [
+          {
+            kind: "report",
+            version: 1,
+            schema: z.object({}),
+            Component() {
+              return <Markdown>{"[the report](docs/report.md)"}</Markdown>;
+            },
+          },
+        ],
+      }),
+    ]);
+
+    mountStream({ ...streamProps, onOpenWorkspaceFile });
+    await page.getByText("the report", { exact: true }).click();
+
+    await vi.waitFor(() =>
+      expect(onOpenWorkspaceFile).toHaveBeenCalledWith({
+        location: expect.objectContaining({ path: "docs/report.md" }),
+        disposition: expect.any(String),
+      }),
+    );
   });
 });
