@@ -1016,10 +1016,10 @@ describe.runIf(isLinux)("ProcessLauncher crash recovery & fault tolerance", () =
       ).toBe(true);
       expect(warnings.some((w) => w.message.includes("rejected invalid header"))).toBe(true);
     } finally {
-      for (const pid of [decoyPid, disposablePid]) {
-        if (!isProcessGoneOrZombie(pid)) {
+      for (const proc of [decoy, disposable]) {
+        if (proc.exitCode === null && proc.signalCode === null) {
           try {
-            process.kill(pid, "SIGKILL");
+            proc.kill("SIGKILL");
           } catch {
             // Ignore if already exited.
           }
