@@ -61,11 +61,39 @@ function ensurePrng(): void {
   throw new Error("No secure PRNG available for tweetnacl (missing crypto.getRandomValues)");
 }
 
+interface NativeBufferInstance extends Uint8Array {
+  toString(encoding?: "base64"): string;
+}
+
+interface NativeBufferConstructor {
+  from(arrayBuffer: ArrayBufferLike, byteOffset: number, length: number): NativeBufferInstance;
+  from(input: string, encoding: "base64"): NativeBufferInstance;
+}
+
+const NATIVE_BUFFER: NativeBufferConstructor | undefined = (() => {
+  const candidate = (globalThis as { Buffer?: unknown }).Buffer;
+  if (
+    typeof candidate === "function" &&
+    typeof (candidate as { from?: unknown }).from === "function"
+  ) {
+    return candidate as unknown as NativeBufferConstructor;
+  }
+  return undefined;
+})();
+
+const TEXT_ENCODER = new TextEncoder();
+
 function encodeBase64(bytes: Uint8Array): string {
+  if (NATIVE_BUFFER) {
+    return NATIVE_BUFFER.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString("base64");
+  }
   return fromByteArray(bytes);
 }
 
 function decodeBase64(base64: string): Uint8Array {
+  if (NATIVE_BUFFER) {
+    return new Uint8Array(NATIVE_BUFFER.from(base64, "base64"));
+  }
   return toByteArray(base64);
 }
 
@@ -86,10 +114,17 @@ function decodePublicKeyBase64(base64: string): Uint8Array {
 }
 
 function toUint8(data: string | ArrayBuffer): Uint8Array {
-  return typeof data === "string" ? new TextEncoder().encode(data) : new Uint8Array(data);
+  return typeof data === "string" ? TEXT_ENCODER.encode(data) : new Uint8Array(data);
 }
 
 function toArrayBuffer(bytes: Uint8Array): ArrayBuffer {
+  if (
+    bytes.byteOffset === 0 &&
+    bytes.byteLength === bytes.buffer.byteLength &&
+    bytes.buffer instanceof ArrayBuffer
+  ) {
+    return bytes.buffer;
+  }
   const out = new Uint8Array(bytes.byteLength);
   out.set(bytes);
   return out.buffer;
@@ -170,8 +205,8 @@ export function decrypt(sharedKey: SharedKey, data: ArrayBuffer): ArrayBuffer {
     throw new Error("Ciphertext bundle too short");
   }
 
-  const nonce = bytes.slice(0, NONCE_LENGTH);
-  const ciphertext = bytes.slice(NONCE_LENGTH);
+  const nonce = bytes.subarray(0, NONCE_LENGTH);
+  const ciphertext = bytes.subarray(NONCE_LENGTH);
   const opened = nacl.box.open.after(ciphertext, nonce, sharedKey);
   if (!opened) {
     throw new Error("Decryption failed");
