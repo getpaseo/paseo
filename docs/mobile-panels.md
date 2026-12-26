@@ -90,12 +90,13 @@ a ShadowTree commit. What follows from that:
   pointer events, goes on a separate node.
 - Native `Animated` ignores the system Reduce Motion setting, so reduced motion is decided where a
   slide is planned (`getMobilePanelSlideStart`), for both drivers.
-- A docked panel keeps constant interpolations. A view that drops its native-driven style keeps the
-  last value the driver wrote.
-- On iOS, the native overlay container keeps opacity `1` instead of interpolating to `0` at center:
-  `UIGlassEffect` inside a native-driven view mounted at opacity `0` fails to initialize its glass
-  backdrop even after opacity animates back to `1`. Offscreen `translateX` and backdrop opacity
-  already hide closed overlays.
+- Closed overlays rest offscreen in static layout (`left: -width` / `right: -width` inside an
+  `overflow: "hidden"` host), so both closed overlays and docked panels share `translateX = 0` and
+  `backdrop.opacity = 0` at position `0`. The native driver keeps one immutable
+  `Animated.multiply(progress, widthValue)` graph for the lifetime of `MobilePanelOverlay` and
+  never animates overlay container opacity, so `dock <-> overlay` transitions commit atomically in
+  Fabric without out-of-band native writes, dual-graph overwrites, or iOS `UIGlassEffect`
+  cold-launch breakage.
 
 ## Why one position
 
