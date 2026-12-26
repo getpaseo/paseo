@@ -31,6 +31,7 @@ import {
   selectHostPluginsAction,
   selectInstalledTab,
   selectPluginPageHostAction,
+  waitForHostPlugins,
 } from "../support/helpers/plugin-gallery";
 
 // Each install clones a repository on a real daemon, and these flows run several of them.
@@ -191,6 +192,7 @@ test("Browse keeps a host's listings while it is away and opens shared ones on a
     await expect(listing(FORKED_LISTING.id)).toBeVisible();
     await expect(listing(LISTING.id)).toBeVisible();
     workstationConnection.restore();
+    await waitForHostPlugins(page, workstation.label);
   });
 
   await test.step("a listing both have opens from the connected one", async () => {
@@ -202,7 +204,8 @@ test("Browse keeps a host's listings while it is away and opens shared ones on a
 
   await test.step("the first host stands for it again once it returns", async () => {
     laptopConnection.restore();
-    await expect.poll(sharedListingHost, { timeout: 60_000 }).toBe(laptop.serverId);
+    await waitForHostPlugins(page, laptop.label);
+    expect(await sharedListingHost()).toBe(laptop.serverId);
   });
 });
 

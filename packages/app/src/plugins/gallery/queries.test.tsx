@@ -1,16 +1,17 @@
 /**
  * @vitest-environment jsdom
  */
-import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
-import type { PluginListing, PluginListingIndex } from "@getpaseo/protocol/plugin-registry";
+import type {
+  PluginListing,
+  PluginListingDetail,
+  PluginListingIndex,
+} from "@getpaseo/protocol/plugin-registry";
 import { waitFor } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import { useHostRuntimeConnectionStatus } from "@/runtime/host-runtime";
 import { connectReconnectingHost } from "@/test/reconnecting-host";
 import { pluginHost } from "./plugin-hosts.fixtures";
 import { useFreshListings, useMergedPluginDirectory, usePluginListing } from "./queries";
-
-type ListingDetail = Awaited<ReturnType<DaemonClient["getRegistryPlugin"]>>;
 
 const LISTING: PluginListing = {
   id: "acme/notes",
@@ -27,6 +28,9 @@ const LISTING: PluginListing = {
   publishedAt: "2026-10-02T00:00:00.000Z",
 };
 
+/** What the detail read adds to the index entry, so a test can tell the two apart. */
+const DETAIL: PluginListingDetail = { ...LISTING, readme: "# Notes" };
+
 const INDEX: PluginListingIndex = {
   schemaVersion: 1,
   generatedAt: "2026-10-02T00:00:00.000Z",
@@ -42,7 +46,7 @@ async function connectRegistryHost(serverId: string) {
     features: { pluginRegistry: true },
     answers: {
       listPluginRegistry: async () => INDEX,
-      getRegistryPlugin: async () => LISTING as ListingDetail,
+      getRegistryPlugin: async () => DETAIL,
     },
   });
 }
@@ -93,10 +97,7 @@ describe("plugin listings", () => {
 
     await connection.disconnect();
 
-    expect(result.current.page.data?.id).toBe(LISTING.id);
-    expect(result.current.install[0]).toMatchObject({
-      pending: false,
-      listing: { id: LISTING.id },
-    });
+    expect(result.current.page.data).toEqual(DETAIL);
+    expect(result.current.install[0]).toMatchObject({ pending: false, listing: DETAIL });
   });
 });

@@ -1,6 +1,7 @@
-import type { Page, WebSocketRoute } from "@playwright/test";
+import type { Page } from "@playwright/test";
 import type { UsageReportEntry } from "@getpaseo/protocol/messages";
 import { daemonWsRoutePattern, wsRoutePatternForPort } from "./daemon-port";
+import { createDroppableSockets } from "./droppable-sockets";
 import { parseWsJsonFrame } from "./ws-frames";
 
 export interface UsageListRequest {
@@ -12,7 +13,10 @@ export interface UsageListRequest {
 export interface UsageReportsFixture {
   listRequests(): UsageListRequest[];
   waitForListRequests(count: number): Promise<void>;
-  /** Waits until the app holds an active `status.usage_report_changed` subscription. */
+  /**
+   * Waits until the app holds an active `status.usage_report_changed` subscription. After a `drop`,
+   * that is one made since.
+   */
   waitForUsageReportSubscription(): Promise<void>;
   /** Pushes a `status.usage_report_changed` update to every active app subscription. */
   pushReportUpdate(report: UsageReportEntry): void;
@@ -184,11 +188,9 @@ export async function installUsageReportsFixture(
   const listRequests: UsageListRequest[] = [];
   const listCounter = createCounter();
   const usageReportSubscriptions = new Map<string, { send: (payload: string) => void }>();
-  const usageReportSubCounter = createCounter();
+  let usageReportSubCounter = createCounter();
   const inFlightRequests = new Set<string>();
-  const sockets = new Set<WebSocketRoute>();
-  let dropped = false;
-  let blocked = createCounter();
+  const sockets = createDroppableSockets();
   let inFlightPings = 0;
   const settledWaiters = new Set<() => void>();
   const notifyIfSettled = () => {
@@ -217,12 +219,7 @@ export async function installUsageReportsFixture(
   const route =
     options.port === undefined ? daemonWsRoutePattern() : wsRoutePatternForPort(`${options.port}`);
   await page.routeWebSocket(route, (ws) => {
-    if (dropped) {
-      blocked.increment();
-      void ws.close({ code: 1008, reason: "Dropped by reconnect test." });
-      return;
-    }
-    sockets.add(ws);
+    if (!sockets.admit(ws)) return;
     const server = ws.connectToServer();
     const pendingUsageSubRequestIds = new Set<string>();
     const socketSubIds = new Set<string>();
@@ -230,7 +227,7 @@ export async function installUsageReportsFixture(
     let socketPings = 0;
 
     ws.onClose(() => {
-      sockets.delete(ws);
+      sockets.forget(ws);
       for (const id of socketSubIds) usageReportSubscriptions.delete(id);
       socketSubIds.clear();
       for (const id of socketRequestIds) inFlightRequests.delete(id);
@@ -407,19 +404,13 @@ export async function installUsageReportsFixture(
 
   return {
     drop: async () => {
-      dropped = true;
-      blocked = createCounter();
+      // The subscriptions go with their sockets; waiting for one now waits for the next.
       usageReportSubscriptions.clear();
-      const open = [...sockets];
-      sockets.clear();
-      await Promise.all(
-        open.map((ws) => ws.close({ code: 1008, reason: "Dropped by reconnect test." })),
-      );
+      usageReportSubCounter = createCounter();
+      await sockets.drop();
     },
-    waitForBlockedConnection: () => blocked.waitFor(1),
-    restore: () => {
-      dropped = false;
-    },
+    waitForBlockedConnection: sockets.waitForBlockedConnection,
+    restore: sockets.restore,
     listRequests: () => [...listRequests],
     waitForListRequests: (count) => listCounter.waitFor(count),
     waitForUsageReportSubscription: () => usageReportSubCounter.waitFor(1),

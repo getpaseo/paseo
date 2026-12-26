@@ -842,14 +842,10 @@ test.describe("usage modal and settings", () => {
       await expectPinnedUsage(page, ["12% Weekly"]);
 
       usage.restore();
-      // A report the host pushes once it is back moves the row again.
-      await expect(async () => {
-        usage.pushReportUpdate(weeklyReport("beta", 40));
-        await expect(usageItem(page).getByTestId("sidebar-usage-pinned-value")).toHaveText(
-          ["40% Weekly"],
-          { timeout: 1_000 },
-        );
-      }).toPass({ timeout: 60_000 });
+      // Once the app has subscribed again, a report the host pushes moves the row.
+      await usage.waitForUsageReportSubscription();
+      usage.pushReportUpdate(weeklyReport("beta", 40));
+      await expectPinnedUsage(page, ["40% Weekly"]);
     } finally {
       await secondary.close();
     }
