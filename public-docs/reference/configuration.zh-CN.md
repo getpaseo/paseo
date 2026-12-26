@@ -254,6 +254,7 @@ nav: 配置
 | `PASEO_VOICE_LOCAL_TTS_SPEED`               | 覆盖本地 TTS 的 `features.voiceMode.tts.speed`。                                                                                                                            |
 | `PASEO_VOICE_LANGUAGE`                      | 覆盖语音模式 STT 语言。                                                                                                                                                     |
 | `PASEO_LOCAL_MODELS_DIR`                    | 覆盖 `providers.local.modelsDir`。                                                                                                                                          |
+| `PASEO_LOCAL_STT_THREADS`                   | 覆盖本地语音转文字使用的 CPU 线程数（默认：CPU 核心数的一半，介于 2 和 4 之间）。                                                                                           |
 | `STT_MODEL`                                 | 覆盖 OpenAI STT 模型 ID（在 `api.openai.com` 上默认为 `"gpt-transcribe"`，在自定义基础 URL 上默认为 `"whisper-1"`）。                                                       |
 | `STT_CONFIDENCE_THRESHOLD`                  | 覆盖 OpenAI STT 置信度阈值。                                                                                                                                                |
 | `TTS_MODEL`                                 | 覆盖 OpenAI 兼容 TTS 模型 ID（默认 `"tts-1"`）。                                                                                                                            |

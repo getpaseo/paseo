@@ -57,6 +57,7 @@ function createVirtualRuntimeFixture(params: {
   restrictToRoot?: string;
   mkdirSync?: (target: string, options: { recursive: boolean }) => void;
   ensureVadModel?: (modelsDir: string, logger: pino.Logger) => Promise<string>;
+  sttThreads?: number;
 }) {
   let virtualCwd = process.cwd();
   const observedChdirs: string[] = [];
@@ -78,6 +79,7 @@ function createVirtualRuntimeFixture(params: {
     },
     ...(params.mkdirSync ? { mkdirSync: params.mkdirSync } : {}),
     ...(params.ensureVadModel ? { ensureVadModel: params.ensureVadModel } : {}),
+    ...(params.sttThreads ? { sttThreads: params.sttThreads } : {}),
   });
   return { runtime, events, observedChdirs };
 }
@@ -153,6 +155,7 @@ describe("LocalSpeechWorkerRuntime", () => {
       native: fakeNative,
       restrictToRoot: modelsDir,
       ensureVadModel: async (dir) => path.join(dir, "silero-vad", "silero_vad.onnx"),
+      sttThreads: 3,
     });
 
     const config: LocalSpeechWorkerConfig = {
@@ -195,6 +198,7 @@ describe("LocalSpeechWorkerRuntime", () => {
           joiner: "sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8/joiner.int8.onnx",
         },
         tokens: "sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8/tokens.txt",
+        numThreads: 3,
       },
     });
 
