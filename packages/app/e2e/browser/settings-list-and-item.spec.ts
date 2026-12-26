@@ -32,6 +32,7 @@ import { runCommandCenterItem } from "../support/helpers/command-center";
 import { installDaemonWebSocketGate } from "../support/helpers/daemon-websocket-gate";
 import { getServerId } from "../support/helpers/server-id";
 import { chooseProviderAction } from "../support/helpers/provider-header";
+import { chooseRowAction } from "../support/helpers/provider-row-menu";
 import {
   addProviderEntry,
   gotoProviderPage,
@@ -402,6 +403,34 @@ test.describe("removing the open provider", () => {
       await expect(projectRow(page, project.key)).toContainText("Heard on Projects");
       await expectProjectsListAlone(page);
     });
+  });
+});
+
+test.describe("removing the open provider from its row in the list", () => {
+  test("leaves a screen opened over the page alone when the host answers late", async ({
+    page,
+    twoAddedProviders: [first],
+    twoProjects: [project],
+  }) => {
+    const host = await installDaemonWebSocketGate(page);
+    await page.setViewportSize(SPLIT_WINDOW);
+    await openProviders(page);
+    await openProviderDetail(page, first.name);
+
+    host.holdNextServerMessage("set_daemon_config_response");
+    page.once("dialog", (dialog) => void dialog.accept());
+    await chooseRowAction(page, first.name, "Remove");
+    await host.waitForHeldServerMessage("set_daemon_config_response");
+    await runCommandCenterItem(page, "Schedules");
+    await expectAppRoute(page, buildSchedulesRoute());
+
+    host.releaseHeldServerMessage("set_daemon_config_response");
+    await renameProjectElsewhere(project, "Heard on Schedules");
+    await expect(sidebarProjectRow(page, project.key)).toContainText("Heard on Schedules");
+    await expectAppRoute(page, buildSchedulesRoute());
+
+    await page.goBack();
+    await expectProvidersListAlone(page);
   });
 });
 

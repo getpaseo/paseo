@@ -1667,11 +1667,20 @@ function SettingsScreenContent({ view, onContentLayout }: SettingsScreenProps) {
     });
   }, [confirmLeave, isCompactLayout, router, view]);
 
-  // A provider removed from its row may be the one whose page is open beside the list. Stable,
-  // and read when the removal is answered: the user may have opened another page by then.
+  // A provider removed from its row may be the one whose page is open beside the list. Both are
+  // stable, so each reads the view of its own moment: the answer arrives late, and the leave waits
+  // until this screen is in front.
+  const isOpenProvider = useStableEvent(
+    (serverId: string, providerId: string) =>
+      view.kind === "provider" && view.serverId === serverId && view.providerId === providerId,
+  );
+  const leaveAfterOwnAction = useLeaveAfterOwnAction();
+  const leaveRemovedProvider = useStableEvent((serverId: string, providerId: string) => {
+    if (isOpenProvider(serverId, providerId)) handleBackFromDetail();
+  });
   const handleProviderRemoved = useStableEvent((serverId: string, providerId: string) => {
-    if (view.kind !== "provider") return;
-    if (view.serverId === serverId && view.providerId === providerId) handleBackFromDetail();
+    if (!isOpenProvider(serverId, providerId)) return;
+    leaveAfterOwnAction(() => leaveRemovedProvider(serverId, providerId));
   });
 
   // An agent profile removed from its row may be the one open beside the list. Leave without
