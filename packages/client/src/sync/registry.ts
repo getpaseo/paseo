@@ -306,7 +306,7 @@ export class SyncedStoreRegistry {
 
   constructor(options: SyncedStoreRegistryOptions) {
     this.host = options.host;
-    this.persistence = tolerateFailures(
+    this.persistence = guardPersistence(
       options.persistence ?? createMemorySyncPersistence(DEFAULT_CACHE_ENTRIES),
     );
     this.backoff = { ...DEFAULT_BACKOFF, ...options.backoff };
@@ -1127,10 +1127,15 @@ function defaultPage(partition: Partition, view: SyncView | null): SyncPageReque
   return partition.pageSize !== undefined ? { direction: "tail", ...limit } : undefined;
 }
 
-/** A saved copy only makes a start faster, so one that throws or rejects must stop nothing. */
-function tolerateFailures(persistence: SyncPersistence): SyncPersistence {
+/**
+ * A saved copy only makes a start faster, so one that throws or rejects must stop nothing. A copy
+ * that was deleted is not loaded again until a later save replaces it, in case it is still there.
+ */
+function guardPersistence(persistence: SyncPersistence): SyncPersistence {
+  const deletions = new Map<string, symbol>();
   return {
     load(key) {
+      if (deletions.has(key)) return null;
       try {
         const loaded = persistence.load(key);
         return loaded instanceof Promise ? loaded.catch(() => null) : loaded;
@@ -1139,11 +1144,17 @@ function tolerateFailures(persistence: SyncPersistence): SyncPersistence {
       }
     },
     async save(key, value) {
+      const deletion = deletions.get(key);
       try {
         await persistence.save(key, value);
-      } catch {}
+      } catch {
+        return;
+      }
+      // A save from before the deletion holds what was deleted.
+      if (deletions.get(key) === deletion) deletions.delete(key);
     },
     async delete(key) {
+      deletions.set(key, Symbol(key));
       try {
         await persistence.delete(key);
       } catch {}

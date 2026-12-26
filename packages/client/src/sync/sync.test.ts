@@ -407,6 +407,62 @@ describe("agent queue", () => {
     expect(queue.snapshot().data).toBeNull();
   });
 
+  test.each([
+    {
+      name: "cannot be deleted",
+      breakCache: (persistence: SyncPersistence): SyncPersistence => ({
+        ...persistence,
+        delete: () => Promise.reject(new Error("disk full")),
+      }),
+    },
+    {
+      name: "was still being written",
+      // The write from before the refusal lands after it.
+      breakCache: (persistence: SyncPersistence, written: Promise<void>): SyncPersistence => ({
+        ...persistence,
+        save: (key, value) => written.then(() => persistence.save(key, value)),
+      }),
+    },
+  ])("reopens without refused items whose saved copy $name", async ({ breakCache }) => {
+    let refused = false;
+    const source = createQueueSource();
+    source.enqueue("m1", "first");
+    const host = startQueueHost(source, {
+      authorize: () => {
+        if (refused) throw new SyncRefusedError("forbidden", "Not allowed");
+      },
+    });
+    const storage = jsonPersistence();
+    let finishWrites!: () => void;
+    const written = new Promise<void>((resolve) => {
+      finishWrites = resolve;
+    });
+    const client = await connect(host, undefined, {
+      persistence: breakCache(storage.persistence, written),
+    });
+    const queue = watch(client.agentQueue("agent-1"));
+    await queue.ready();
+    refused = true;
+    await playOutAMinute(() => host.connections[0]!.drop());
+    expect(queue.snapshot().status).toBe("error");
+    queue.unsubscribe();
+    finishWrites();
+    await expect.poll(() => storage.rows.size).toBe(1);
+
+    // The cache loads at once, so this is what shows before the host answers.
+    refused = false;
+    const reopened = watch(client.agentQueue("agent-1"));
+    expect(reopened.snapshot()).toMatchObject({ status: "loading", data: null });
+
+    // What the host sends next is good to show again.
+    await reopened.ready();
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    reopened.unsubscribe();
+    const again = watch(client.agentQueue("agent-1"));
+    expect(again.snapshot().status).toBe("stale");
+    expect(again.snapshot().data?.items.map((item) => item.id)).toEqual(["m1"]);
+  });
+
   test("replaces a saved queue it can no longer fold onto with a fresh snapshot", async () => {
     const { host, storage, client } = await openQueue();
     await client.close();
