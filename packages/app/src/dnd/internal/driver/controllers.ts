@@ -56,12 +56,15 @@ export interface WebPointerHost extends TimerHost {
   suspendSurfaces: () => () => void;
   bindTracking: (active: boolean) => void;
 }
+export interface SharedCell<T> {
+  value: T;
+}
 export interface NativeDragHost extends TimerHost {
   triggerHaptic: () => void;
   setContentDragActive: (active: boolean) => void;
-  canDriveOverlayOnUI?: (
-    overlayX?: SharedValue<number> | null,
-    overlayY?: SharedValue<number> | null,
+  canDriveOverlayOnUI: (
+    overlayX?: SharedCell<number> | null,
+    overlayY?: SharedCell<number> | null,
   ) => boolean;
   markArmedOnUI: (
     sessionId: number,
@@ -71,6 +74,11 @@ export interface NativeDragHost extends TimerHost {
     driveOverlay: boolean,
   ) => void;
   disarmOnUI: () => void;
+}
+
+export function exceedsNativeHoldSlop(dx: number, dy: number): boolean {
+  "worklet";
+  return Math.hypot(dx, dy) > NATIVE_HOLD_SLOP_PX;
 }
 
 export function decideNativePanMove(input: {
@@ -83,7 +91,7 @@ export function decideNativePanMove(input: {
   "worklet";
   const { dx, dy, armed, axis, hasSimultaneous } = input;
   if (!armed) {
-    return Math.hypot(dx, dy) > NATIVE_HOLD_SLOP_PX ? "fail" : "wait";
+    return exceedsNativeHoldSlop(dx, dy) ? "fail" : "wait";
   }
   if (hasSimultaneous && axis === "vertical") {
     const absDx = Math.abs(dx);

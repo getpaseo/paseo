@@ -9,13 +9,14 @@ import {
 } from "react";
 import * as Haptics from "expo-haptics";
 import { Gesture, type GestureType, type PanGesture } from "react-native-gesture-handler";
-import { useSharedValue, type SharedValue } from "react-native-reanimated";
+import { useSharedValue } from "react-native-reanimated";
 import { scheduleOnRN } from "react-native-worklets";
 import { useContentDrag } from "@/components/ui/content-drag";
 import { supportsTouchHaptics } from "@/constants/touch-timing";
 import type { DragAxis } from "../../types";
-import type { NativeDragHost } from "./controllers";
+import type { NativeDragHost, SharedCell } from "./controllers";
 import {
+  createNativePanHost,
   stepNativePanEnd,
   stepNativePanFinalize,
   stepNativePanTouchesCancelled,
@@ -23,6 +24,7 @@ import {
   stepNativePanTouchesMove,
   stepNativePanTouchesUp,
   stepNativePanUpdate,
+  type NativePanWorkletState,
 } from "./native-drag-group";
 
 export interface NativePanCallbacks {
@@ -38,8 +40,8 @@ export interface UseNativePanOptions<T extends NativePanCallbacks> {
   axis: DragAxis;
   disabled: boolean;
   simultaneousGestureRef?: RefObject<GestureType | undefined>;
-  overlayX: SharedValue<number> | null;
-  overlayY: SharedValue<number> | null;
+  overlayX: SharedCell<number> | null;
+  overlayY: SharedCell<number> | null;
   createController: (host: NativeDragHost) => T;
 }
 
@@ -58,8 +60,8 @@ export function useNativePan<T extends NativePanCallbacks>({
   }, [setActive]);
 
   const overlayRef = useRef<{
-    x: SharedValue<number> | null;
-    y: SharedValue<number> | null;
+    x: SharedCell<number> | null;
+    y: SharedCell<number> | null;
   }>({ x: overlayX, y: overlayY });
   useLayoutEffect(() => {
     overlayRef.current = { x: overlayX, y: overlayY };
@@ -78,35 +80,48 @@ export function useNativePan<T extends NativePanCallbacks>({
   const startX = useSharedValue(0);
   const startY = useSharedValue(0);
 
-  const [controller] = useState(() =>
-    createController({
-      triggerHaptic: () => {
-        if (supportsTouchHaptics) void Haptics.selectionAsync().catch(() => {});
-      },
-      setContentDragActive: (active) => setActiveRef.current(active),
-      canDriveOverlayOnUI: (x, y) =>
-        Boolean(x && y && overlayRef.current.x === x && overlayRef.current.y === y),
-      markArmedOnUI: (sid, x, y, sourceAxis, driveOverlay) => {
-        armedSid.value = sid;
-        armedAxis.value = sourceAxis;
-        driveOverlayOnUI.value = driveOverlay;
-        startX.value = x;
-        startY.value = y;
-        if (driveOverlay) {
-          const currentOverlay = overlayRef.current;
-          if (currentOverlay.x && currentOverlay.y) {
-            currentOverlay.x.value = x;
-            currentOverlay.y.value = y;
-          }
-        }
-        armed.value = true;
-      },
-      disarmOnUI: () => {
-        armed.value = false;
-        driveOverlayOnUI.value = false;
-        activated.value = false;
-      },
+  const panState = useMemo<NativePanWorkletState>(
+    () => ({
+      inGesture,
+      primaryTouchId,
+      primaryX,
+      primaryY,
+      panSid,
+      armed,
+      armedSid,
+      armedAxis,
+      driveOverlayOnUI,
+      activated,
+      startX,
+      startY,
     }),
+    [
+      activated,
+      armed,
+      armedAxis,
+      armedSid,
+      driveOverlayOnUI,
+      inGesture,
+      panSid,
+      primaryTouchId,
+      primaryX,
+      primaryY,
+      startX,
+      startY,
+    ],
+  );
+
+  const [controller] = useState(() =>
+    createController(
+      createNativePanHost({
+        state: panState,
+        getOverlay: () => overlayRef.current,
+        triggerHaptic: () => {
+          if (supportsTouchHaptics) void Haptics.selectionAsync().catch(() => {});
+        },
+        setContentDragActive: (active) => setActiveRef.current(active),
+      }),
+    ),
   );
 
   const hasSimultaneous = Boolean(simultaneousGestureRef);
@@ -120,48 +135,16 @@ export function useNativePan<T extends NativePanCallbacks>({
       .manualActivation(true)
       .onTouchesDown((e) => {
         "worklet";
-        const started = stepNativePanTouchesDown(
-          {
-            inGesture,
-            primaryTouchId,
-            primaryX,
-            primaryY,
-            panSid,
-            armed,
-            armedSid,
-            armedAxis,
-            driveOverlayOnUI,
-            activated,
-            startX,
-            startY,
-          },
-          e,
-        );
+        const started = stepNativePanTouchesDown(panState, e);
         if (started) scheduleOnRN(beginPanTouch, started.sid, started.x, started.y);
       })
       .onTouchesMove((e, sm) => {
         "worklet";
-        const result = stepNativePanTouchesMove(
-          {
-            inGesture,
-            primaryTouchId,
-            primaryX,
-            primaryY,
-            panSid,
-            armed,
-            armedSid,
-            armedAxis,
-            driveOverlayOnUI,
-            activated,
-            startX,
-            startY,
-          },
-          e,
-          hasSimultaneous,
-        );
+        const result = stepNativePanTouchesMove(panState, e, hasSimultaneous);
         if (result.action === "fail") {
-          if (result.failPendingSid !== null)
+          if (result.failPendingSid !== null) {
             scheduleOnRN(failPendingOnScroll, result.failPendingSid);
+          }
           sm.fail();
         } else if (result.action === "activate") {
           sm.activate();
@@ -169,127 +152,42 @@ export function useNativePan<T extends NativePanCallbacks>({
       })
       .onTouchesUp((e, sm) => {
         "worklet";
-        const action = stepNativePanTouchesUp(
-          {
-            inGesture,
-            primaryTouchId,
-            primaryX,
-            primaryY,
-            panSid,
-            armed,
-            armedSid,
-            armedAxis,
-            driveOverlayOnUI,
-            activated,
-            startX,
-            startY,
-          },
-          e,
-        );
+        const action = stepNativePanTouchesUp(panState, e);
         if (action === "fail") sm.fail();
         else if (action === "end") sm.end();
       })
       .onTouchesCancelled((_e, sm) => {
         "worklet";
-        const action = stepNativePanTouchesCancelled({
-          inGesture,
-          primaryTouchId,
-          primaryX,
-          primaryY,
-          panSid,
-          armed,
-          armedSid,
-          armedAxis,
-          driveOverlayOnUI,
-          activated,
-          startX,
-          startY,
-        });
-        if (action === "fail") sm.fail();
+        if (stepNativePanTouchesCancelled(panState) === "fail") sm.fail();
       })
       .onUpdate(() => {
         "worklet";
-        const updated = stepNativePanUpdate(
-          {
-            inGesture,
-            primaryTouchId,
-            primaryX,
-            primaryY,
-            panSid,
-            armed,
-            armedSid,
-            armedAxis,
-            driveOverlayOnUI,
-            activated,
-            startX,
-            startY,
-          },
-          overlayX,
-          overlayY,
-        );
+        const updated = stepNativePanUpdate(panState, overlayX, overlayY);
         if (updated) scheduleOnRN(move, updated.sid, updated.x, updated.y);
       })
       .onEnd((_e, ok) => {
         "worklet";
-        const ended = stepNativePanEnd({
-          inGesture,
-          primaryTouchId,
-          primaryX,
-          primaryY,
-          panSid,
-          armed,
-          armedSid,
-          armedAxis,
-          driveOverlayOnUI,
-          activated,
-          startX,
-          startY,
-        });
+        const ended = stepNativePanEnd(panState);
         scheduleOnRN(end, ended.sid, ok, ended.x, ended.y);
       })
       .onFinalize(() => {
         "worklet";
-        const sid = stepNativePanFinalize({
-          inGesture,
-          primaryTouchId,
-          primaryX,
-          primaryY,
-          panSid,
-          armed,
-          armedSid,
-          armedAxis,
-          driveOverlayOnUI,
-          activated,
-          startX,
-          startY,
-        });
-        scheduleOnRN(finalize, sid);
+        scheduleOnRN(finalize, stepNativePanFinalize(panState));
       });
     if (simultaneousGestureRef) pan.simultaneousWithExternalGesture(simultaneousGestureRef);
     return pan;
   }, [
-    activated,
-    armed,
-    armedAxis,
-    armedSid,
     beginPanTouch,
     disabled,
-    driveOverlayOnUI,
     end,
     failPendingOnScroll,
     finalize,
     hasSimultaneous,
-    inGesture,
     move,
     overlayX,
     overlayY,
-    panSid,
-    primaryTouchId,
-    primaryX,
-    primaryY,
+    panState,
     simultaneousGestureRef,
-    startX,
-    startY,
   ]);
 
   useEffect(() => {

@@ -12,14 +12,14 @@ import {
 } from "react";
 import { View, type GestureResponderEvent } from "react-native";
 import { GestureDetector } from "react-native-gesture-handler";
-import type { SharedValue } from "react-native-reanimated";
 import type { DragHandleProps } from "../../types";
 import type { PointerDragGroupProps, PointerDriverHostProps } from "./controllers";
 import {
   createNativeDragController,
   createNativeDragGroupController,
   NativeDragGroupContext,
-  type NativeDragGroupContextValue,
+  type NativeDragGroupController,
+  type OverlayPair,
 } from "./native-drag-group";
 import { useNativePan } from "./use-native-pan";
 
@@ -73,52 +73,6 @@ function createTouchProps(handler: HandleTouchHandler) {
   };
 }
 
-function useGroupOverlayBinding() {
-  const [overlay, setOverlay] = useState<{
-    x: SharedValue<number>;
-    y: SharedValue<number>;
-  } | null>(null);
-  const [entries] = useState(
-    () => new Map<SharedValue<number>, Map<SharedValue<number>, number>>(),
-  );
-
-  const pickActiveOverlay = useCallback(() => {
-    for (const [x, byY] of entries) {
-      for (const [y, count] of byY) {
-        if (count > 0) return { x, y };
-      }
-    }
-    return null;
-  }, [entries]);
-
-  const bindOverlay = useCallback(
-    (x: SharedValue<number>, y: SharedValue<number>) => {
-      let byY = entries.get(x);
-      if (!byY) {
-        byY = new Map();
-        entries.set(x, byY);
-      }
-      byY.set(y, (byY.get(y) ?? 0) + 1);
-      setOverlay((prev) => prev ?? { x, y });
-      return () => {
-        const currentByY = entries.get(x);
-        if (!currentByY) return;
-        const nextCount = (currentByY.get(y) ?? 0) - 1;
-        if (nextCount > 0) {
-          currentByY.set(y, nextCount);
-          return;
-        }
-        currentByY.delete(y);
-        if (currentByY.size === 0) entries.delete(x);
-        setOverlay((prev) => (prev && prev.x === x && prev.y === y ? pickActiveOverlay() : prev));
-      };
-    },
-    [entries, pickActiveOverlay],
-  );
-
-  return { overlay, bindOverlay };
-}
-
 const NativeHandleContext = createContext<HandleTouchHandler | null>(null);
 
 export function PointerDragGroup({
@@ -127,7 +81,7 @@ export function PointerDragGroup({
   simultaneousGestureRef,
   children,
 }: PointerDragGroupProps): ReactNode {
-  const { overlay, bindOverlay } = useGroupOverlayBinding();
+  const [overlay, setOverlay] = useState<OverlayPair | null>(null);
 
   const { panGesture, controller } = useNativePan({
     axis,
@@ -135,17 +89,16 @@ export function PointerDragGroup({
     simultaneousGestureRef,
     overlayX: overlay?.x ?? null,
     overlayY: overlay?.y ?? null,
-    createController: (host) => createNativeDragGroupController(host, { disabled }),
+    createController: (host) =>
+      createNativeDragGroupController(host, {
+        disabled,
+        onOverlayChange: setOverlay,
+      }),
   });
 
   useLayoutEffect(() => {
     controller.setDisabled(disabled);
   }, [controller, disabled]);
-
-  const contextValue = useMemo<NativeDragGroupContextValue>(
-    () => ({ controller, bindOverlay }),
-    [bindOverlay, controller],
-  );
 
   const detectorChild =
     isValidElement(children) && children.type !== Fragment ? (
@@ -155,7 +108,7 @@ export function PointerDragGroup({
     );
 
   return (
-    <NativeDragGroupContext.Provider value={contextValue}>
+    <NativeDragGroupContext.Provider value={controller}>
       <GestureDetector gesture={panGesture}>{detectorChild}</GestureDetector>
     </NativeDragGroupContext.Provider>
   );
@@ -169,12 +122,9 @@ function GroupedPointerDriverHost({
   overlayX,
   overlayY,
   children,
-  group,
-}: PointerDriverHostProps & { group: NativeDragGroupContextValue }): ReactElement {
-  const { controller, bindOverlay } = group;
+  controller,
+}: PointerDriverHostProps & { controller: NativeDragGroupController }): ReactElement {
   const [rowToken] = useState(() => controller.allocateRowToken());
-
-  useLayoutEffect(() => bindOverlay(overlayX, overlayY), [bindOverlay, overlayX, overlayY]);
 
   useLayoutEffect(() => {
     controller.upsertRow(rowToken, { source, session, overlayX, overlayY });
@@ -245,8 +195,8 @@ function StandalonePointerDriverHost({
 }
 
 export function PointerDriverHost(props: PointerDriverHostProps): ReactElement {
-  const group = useContext(NativeDragGroupContext);
-  if (group) return <GroupedPointerDriverHost {...props} group={group} />;
+  const controller = useContext(NativeDragGroupContext);
+  if (controller) return <GroupedPointerDriverHost {...props} controller={controller} />;
   return <StandalonePointerDriverHost {...props} />;
 }
 
