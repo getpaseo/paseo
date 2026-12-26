@@ -60,13 +60,12 @@ export function useReconcileWorkspaceTabs(
     isFocused: boolean;
     uiTabs: WorkspaceTab[];
     terminals: WorkspaceTerminals;
-    isTerminalCreateActive: boolean;
     agentVisibility: WorkspaceAgentVisibility;
     agentsHydrated: boolean;
   },
 ): void {
   const { serverId, key } = workspace;
-  const { isFocused, uiTabs, terminals, isTerminalCreateActive } = input;
+  const { isFocused, uiTabs, terminals } = input;
   const { agentVisibility, agentsHydrated } = input;
   const {
     hasSettled,
@@ -75,7 +74,7 @@ export function useReconcileWorkspaceTabs(
     standaloneTerminalIds,
   } = terminals;
   const { pendingCreations } = useWorkspaceScreenModel();
-  const { pendingTerminalIds } = useSyncExternalStore(
+  const { pendingTerminalIds, hasActivePendingTerminalCreate } = useSyncExternalStore(
     pendingCreations.subscribe,
     pendingCreations.getSnapshot,
   );
@@ -109,14 +108,14 @@ export function useReconcileWorkspaceTabs(
         knownTerminalIds: liveTerminalIds,
         standaloneTerminalIds,
         pendingTerminalIds,
-        hasActivePendingTerminalCreate: isTerminalCreateActive,
+        hasActivePendingTerminalCreate,
         hasActivePendingDraftCreate,
       }),
     );
   }, [
     agentsHydrated,
     hasHydratedLayoutStore,
-    isTerminalCreateActive,
+    hasActivePendingTerminalCreate,
     isFocused,
     serverId,
     pendingByDraftId,

@@ -10,8 +10,14 @@ import type {
 import { createObserverSlot } from "./observer-slot";
 import { createSubscribers, type Readable } from "./readable";
 
+type PendingCreationPhase =
+  | { phase: "waiting" }
+  /** `isCancelled`: the host is creating it, and its terminal is stopped instead of shown. */
+  | { phase: "creating"; isCancelled: boolean }
+  | { phase: "failed"; failure: TerminalCreateFailure };
+
 /** A creation this app started that the terminal list does not show yet. */
-export interface PendingCreation {
+export type PendingCreation = {
   /**
    * Names the creation. A script's is the terminal the host started. A requested terminal's is
    * chosen here and the host does not know it: the host names the terminal when it answers.
@@ -19,12 +25,7 @@ export interface PendingCreation {
   terminalId: string;
   /** The launch profile's name, the script's name, or "Terminal". */
   label: string;
-  phase: "waiting" | "creating" | "failed";
-  /** Why it failed; set only in phase "failed". */
-  error: string | null;
-  /** Cancelled while the host was creating it, so its terminal is stopped instead of shown. */
-  isCancelled: boolean;
-}
+} & PendingCreationPhase;
 
 export interface PendingCreationsState {
   /** The ids of every pending creation. Tab reconcile neither closes nor adds their tabs. */
@@ -75,7 +76,7 @@ export interface PendingCreations extends Readable<PendingCreationsState> {
   start(request: TerminalCreationRequest): string | null;
   /** The same object until the creation changes. Null once the terminal is no longer pending. */
   get(terminalId: string): PendingCreation | null;
-  /** Runs a failed creation again. */
+  /** Runs a failed creation again. Does nothing while another one is waiting or being created. */
   retry(terminalId: string): void;
   /**
    * Gives up a creation. One the host has not been asked for is forgotten at once. One the host is
@@ -127,6 +128,11 @@ export function createPendingCreations(
     );
   }
 
+  /** One at a time: while only the host knows the new id, reconcile holds back every new tab. */
+  function canRunRequest(): boolean {
+    return !isDisposed && !hasActiveRequest();
+  }
+
   function publish(): void {
     state = {
       pendingTerminalIds: new Set(entries.keys()),
@@ -135,12 +141,13 @@ export function createPendingCreations(
     subscribers.notify();
   }
 
-  function update(terminalId: string, patch: Partial<PendingCreation>): void {
+  function moveTo(terminalId: string, phase: PendingCreationPhase): void {
     const entry = entries.get(terminalId);
     if (!entry) {
       return;
     }
-    entries.set(terminalId, { ...entry, creation: { ...entry.creation, ...patch } });
+    const { label } = entry.creation;
+    entries.set(terminalId, { ...entry, creation: { terminalId, label, ...phase } });
     publish();
   }
 
@@ -151,7 +158,8 @@ export function createPendingCreations(
   }
 
   function isCancelled(terminalId: string): boolean {
-    return entries.get(terminalId)?.creation.isCancelled ?? false;
+    const creation = entries.get(terminalId)?.creation;
+    return creation?.phase === "creating" && creation.isCancelled;
   }
 
   /** Stays pending until the host answers, so reconcile does not bring the terminal's tab back. */
@@ -170,12 +178,11 @@ export function createPendingCreations(
     if (entry?.source !== "request") {
       return;
     }
-    if (entry.creation.isCancelled) {
+    if (isCancelled(terminalId)) {
       remove(terminalId);
       return;
     }
-    const error = failure.kind === "failed" ? failure.reason : "Workspace directory not found.";
-    update(terminalId, { phase: "failed", error });
+    moveTo(terminalId, { phase: "failed", failure });
     entry.request.onFailed(failure, terminalId);
   }
 
@@ -200,7 +207,7 @@ export function createPendingCreations(
     directory: string,
   ): Promise<void> {
     const target = { serverId, workspaceId, directory };
-    update(terminalId, { phase: "creating" });
+    moveTo(terminalId, { phase: "creating", isCancelled: false });
     try {
       const terminal = await host.terminals.create({
         ...target,
@@ -248,38 +255,33 @@ export function createPendingCreations(
       return release;
     },
     start(request) {
-      // One at a time: while only the host knows the new id, reconcile holds back every new tab.
-      if (isDisposed || hasActiveRequest()) {
+      if (!canRunRequest()) {
         return null;
       }
       const terminalId = crypto.randomUUID();
       const label = request.profile?.name ?? "Terminal";
-      add({
-        source: "request",
-        request,
-        creation: { terminalId, label, phase: "waiting", error: null, isCancelled: false },
-      });
+      add({ source: "request", request, creation: { terminalId, label, phase: "waiting" } });
       run(terminalId);
       return terminalId;
     },
     get: (terminalId) => entries.get(terminalId)?.creation ?? null,
     retry(terminalId) {
-      if (isDisposed || entries.get(terminalId)?.creation.phase !== "failed") {
+      if (!canRunRequest() || entries.get(terminalId)?.creation.phase !== "failed") {
         return;
       }
-      update(terminalId, { phase: "waiting", error: null });
+      moveTo(terminalId, { phase: "waiting" });
       run(terminalId);
     },
     cancel(terminalId) {
       const entry = entries.get(terminalId);
-      if (!entry || entry.creation.isCancelled) {
+      if (!entry || isCancelled(terminalId)) {
         return;
       }
       if (entry.creation.phase !== "creating") {
         remove(terminalId);
         return;
       }
-      update(terminalId, { isCancelled: true });
+      moveTo(terminalId, { phase: "creating", isCancelled: true });
       // A script's terminal already runs. A requested one is stopped once the host answers.
       if (entry.source === "script") {
         void stopCancelled(terminalId, terminalId);
@@ -289,13 +291,13 @@ export function createPendingCreations(
       add({
         source: "script",
         listedAt,
-        creation: { terminalId, label, phase: "creating", error: null, isCancelled: false },
+        creation: { terminalId, label, phase: "creating", isCancelled: false },
       });
     },
     observeTerminalList({ liveIds, listedAt }) {
       const listed = new Set(liveIds);
       for (const [terminalId, entry] of Array.from(entries)) {
-        if (entry.source !== "script" || entry.creation.isCancelled) {
+        if (entry.source !== "script" || isCancelled(terminalId)) {
           continue;
         }
         if (listed.has(terminalId) || listedAt > entry.listedAt) {

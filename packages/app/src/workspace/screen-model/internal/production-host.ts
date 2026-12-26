@@ -12,6 +12,7 @@ import {
 } from "@/screens/workspace/terminals/state";
 import { useSessionStore } from "@/stores/session-store";
 import { useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
+import { killTerminal } from "@/terminal/kill-terminal";
 import { getActiveTerminalDefaultColors } from "@/utils/terminal-default-colors";
 import {
   closeWorkspacePane,
@@ -151,9 +152,7 @@ const PRODUCTION_TERMINALS: Omit<WorkspaceHostPort["terminals"], "notify"> = {
   },
   async kill({ serverId, terminalId }) {
     const client = requireClient(serverId, "workspace.terminal.hostDisconnected");
-    if (!(await client.killTerminal(terminalId)).success) {
-      throw new Error("Unable to close terminal");
-    }
+    await killTerminal(client, terminalId);
   },
 };
 

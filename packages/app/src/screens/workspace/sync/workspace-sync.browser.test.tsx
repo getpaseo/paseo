@@ -88,7 +88,6 @@ function Harness(scenario: Scenario) {
         paneId: workspaceLayout?.focusedPaneId ?? null,
       })}
       terminals={NO_TERMINALS}
-      isTerminalCreateActive={false}
       agentVisibility={agentVisibility}
       agentsHydrated={false}
       branchName={null}

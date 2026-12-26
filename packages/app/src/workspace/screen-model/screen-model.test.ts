@@ -801,8 +801,22 @@ function phases(model: WorkspaceScreenModel) {
   return pendingList(model).map((creation) => creation.phase);
 }
 
-function isCreating(model: WorkspaceScreenModel) {
-  return phases(model).includes("creating");
+/** Answers the requested terminal's create and waits for it to settle. Scripts may stay pending. */
+async function answerTerminalCreate(
+  model: WorkspaceScreenModel,
+  fake: ReturnType<typeof createFakeWorkspaceHost>,
+  outcome: { terminalId: string } | { error: string },
+) {
+  const settled = new Promise<void>((resolve) => {
+    const unsubscribe = model.pendingCreations.subscribe(() => {
+      if (!model.pendingCreations.getSnapshot().hasActivePendingTerminalCreate) {
+        unsubscribe();
+        resolve();
+      }
+    });
+  });
+  fake.answerTerminalCreate(outcome);
+  await settled;
 }
 
 describe("WorkspaceScreenModel create commands", () => {
@@ -1208,18 +1222,8 @@ describe("WorkspaceScreenModel terminals", () => {
     const fake = createFakeWorkspaceHost(layout);
     const model = createWorkspaceScreenModel(ws, fake.host);
     /** The daemon answers the oldest create, and the model has finished with it. */
-    async function finish(outcome: { terminalId: string } | { error: string }) {
-      const finished = new Promise<void>((resolve) => {
-        const unsubscribe = model.pendingCreations.subscribe(() => {
-          if (!isCreating(model)) {
-            unsubscribe();
-            resolve();
-          }
-        });
-      });
-      fake.answerTerminalCreate(outcome);
-      await finished;
-    }
+    const finish = (outcome: { terminalId: string } | { error: string }) =>
+      answerTerminalCreate(model, fake, outcome);
     return { ws, fake, model, finish };
   }
 
@@ -2165,11 +2169,8 @@ describe("WorkspaceScreenModel pending creations", () => {
         });
       });
     }
-    async function answer(outcome: { terminalId: string } | { error: string }) {
-      const done = settled(() => !isCreating(model));
-      fake.answerTerminalCreate(outcome);
-      await done;
-    }
+    const answer = (outcome: { terminalId: string } | { error: string }) =>
+      answerTerminalCreate(model, fake, outcome);
     async function startScript(scriptName: string, terminalId: string) {
       model.scripts.start(scriptName);
       const done = settled(() => pendingIds(model).has(terminalId));
@@ -2189,8 +2190,6 @@ describe("WorkspaceScreenModel pending creations", () => {
       terminalId,
       label: "Terminal",
       phase: "waiting",
-      error: null,
-      isCancelled: false,
     });
     expect(model.pendingCreations.getSnapshot()).toEqual({
       pendingTerminalIds: new Set([terminalId]),
@@ -2225,22 +2224,41 @@ describe("WorkspaceScreenModel pending creations", () => {
 
     expect(model.pendingCreations.get(terminalId)).toMatchObject({
       phase: "failed",
-      error: "spawn zsh ENOENT",
+      failure: { kind: "failed", reason: "spawn zsh ENOENT" },
     });
     expect(failures).toEqual(["failed"]);
     // A failed creation holds back no other terminal and no new request.
     expect(model.pendingCreations.getSnapshot().hasActivePendingTerminalCreate).toBe(false);
 
     model.pendingCreations.retry(terminalId);
-    expect(model.pendingCreations.get(terminalId)).toMatchObject({
+    expect(model.pendingCreations.get(terminalId)).toEqual({
+      terminalId,
+      label: "Terminal",
       phase: "creating",
-      error: null,
+      isCancelled: false,
     });
     await answer({ terminalId: "term-1" });
 
     expect(fake.terminalCreates).toHaveLength(2);
     expect(created).toEqual(["term-1"]);
     expect(pendingIds(model)).toEqual(new Set());
+  });
+
+  it("leaves a failed creation as it is while another one is being created", async () => {
+    const { fake, model, request, answer } = createPendingModel();
+    model.pendingCreations.observe(READY_TO_CREATE);
+    const failed = model.pendingCreations.start(request)!;
+    await answer({ error: "boom" });
+    model.pendingCreations.start(request);
+
+    model.pendingCreations.retry(failed);
+
+    expect(model.pendingCreations.get(failed)?.phase).toBe("failed");
+    expect(fake.terminalCreates).toHaveLength(2);
+
+    await answer({ terminalId: "term-1" });
+    model.pendingCreations.retry(failed);
+    expect(model.pendingCreations.get(failed)?.phase).toBe("creating");
   });
 
   it("retries into waiting when the host cannot take the creation yet", async () => {
@@ -2263,7 +2281,7 @@ describe("WorkspaceScreenModel pending creations", () => {
 
     expect(model.pendingCreations.get(terminalId)).toMatchObject({
       phase: "failed",
-      error: "Workspace directory not found.",
+      failure: { kind: "directoryUnavailable" },
     });
     expect(failures).toEqual(["directoryUnavailable"]);
   });
@@ -2328,13 +2346,25 @@ describe("WorkspaceScreenModel pending creations", () => {
       terminalId: "term-dev",
       label: "dev",
       phase: "creating",
-      error: null,
       isCancelled: false,
     });
     expect(model.pendingCreations.getSnapshot().hasActivePendingTerminalCreate).toBe(false);
 
     model.scripts.observe(observation([], { liveIds: ["term-dev"] }));
     expect(model.pendingCreations.get("term-dev")).toBeNull();
+  });
+
+  it("settles a requested terminal while a script terminal is still pending", async () => {
+    const { model, request, created, answer, startScript } = createPendingModel();
+    model.scripts.observe(observation([]));
+    await startScript("dev", "term-dev");
+    model.pendingCreations.observe(READY_TO_CREATE);
+    model.pendingCreations.start(request);
+
+    await answer({ terminalId: "term-1" });
+
+    expect(created).toEqual(["term-1"]);
+    expect(pendingIds(model)).toEqual(new Set(["term-dev"]));
   });
 
   it("stops a cancelled script terminal the list does not show yet", async () => {
