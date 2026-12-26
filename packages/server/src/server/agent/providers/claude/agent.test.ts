@@ -679,6 +679,18 @@ describe("ClaudeAgentClient binary resolution", () => {
   });
 });
 
+function steeredUserMessageEvent(
+  events: readonly AgentStreamEvent[],
+  clientMessageId: string,
+): AgentStreamEvent | undefined {
+  return events.find(
+    (event) =>
+      event.type === "timeline" &&
+      event.item.type === "user_message" &&
+      event.item.clientMessageId === clientMessageId,
+  );
+}
+
 describe("ClaudeAgentSession features", () => {
   const logger = createTestLogger();
 
@@ -2198,6 +2210,118 @@ describe("ClaudeAgentSession features", () => {
       await Promise.resolve();
       await Promise.resolve();
       expect(rewindReachedLiveInput).toBe(false);
+    } finally {
+      unsubscribe();
+      await session.close();
+    }
+  });
+
+  test("reports steer delivery only once Claude Code announces a message start", async () => {
+    const claude = new FakeClaude();
+    const session = await new ClaudeAgentClient({
+      logger,
+      queryFactory: claude.queryFactory,
+      resolveBinary: async () => "/test/claude/bin",
+    }).createSession({ provider: "claude", cwd: process.cwd() });
+    try {
+      await session.startTurn("first turn");
+      await claude.received("first turn");
+      // A Claude Code that sends no command_lifecycle frame never says the message was read, so
+      // the daemon keeps recording a steer when it is accepted.
+      expect(session.reportsSteerDelivery).not.toBe(true);
+      claude.emit(claude.lifecycle("first turn", "started"));
+      await vi.waitFor(() => expect(session.reportsSteerDelivery).toBe(true));
+    } finally {
+      await session.close();
+    }
+  });
+
+  test("shows a steered message where Claude reads it, not where it was sent", async () => {
+    const claude = new FakeClaude();
+    const session = await new ClaudeAgentClient({
+      logger,
+      queryFactory: claude.queryFactory,
+      resolveBinary: async () => "/test/claude/bin",
+    }).createSession({ provider: "claude", cwd: process.cwd() });
+    const events: AgentStreamEvent[] = [];
+    const unsubscribe = session.subscribe((event) => events.push(event));
+    const timelineTexts = () =>
+      events.flatMap((event) =>
+        event.type === "timeline" &&
+        (event.item.type === "user_message" || event.item.type === "assistant_message")
+          ? [`${event.item.type}:${event.item.text}`]
+          : [],
+      );
+    try {
+      const { turnId } = await session.startTurn("first turn");
+      await claude.received("first turn");
+      await vi.waitFor(() => expect(timelineTexts()).toContain("user_message:first turn"));
+      // Claude Code announces the message it starts, so it also announces the steer.
+      claude.emit(claude.lifecycle("first turn", "started"));
+      await vi.waitFor(() => expect(session.reportsSteerDelivery).toBe(true));
+      const admission = await session.steerActiveTurn?.("check the tests instead", {
+        expectedTurnId: turnId,
+        clientMessageId: "steer-client-id",
+      });
+      await claude.received("check the tests instead");
+      const steerMessageId = claude.uuidOf("check the tests instead");
+      expect(admission).toEqual({ status: "accepted", providerMessageId: steerMessageId });
+      expect(timelineTexts()).not.toContain("user_message:check the tests instead");
+
+      claude.emit({ type: "assistant", message: { content: "Still working on the first step" } });
+      claude.emit(claude.lifecycle("check the tests instead", "started"));
+      claude.emit({ type: "assistant", message: { content: "Answering the steer" } });
+      await vi.waitFor(() =>
+        expect(timelineTexts()).toEqual([
+          "user_message:first turn",
+          "assistant_message:Still working on the first step",
+          "user_message:check the tests instead",
+          "assistant_message:Answering the steer",
+        ]),
+      );
+      expect(
+        events.find(
+          (event) =>
+            event.type === "timeline" &&
+            event.item.type === "user_message" &&
+            event.item.text === "check the tests instead",
+        ),
+      ).toMatchObject({
+        item: { messageId: steerMessageId, clientMessageId: "steer-client-id" },
+      });
+    } finally {
+      unsubscribe();
+      await session.close();
+    }
+  });
+
+  test("shows an image-only steer where Claude reads it", async () => {
+    const claude = new FakeClaude();
+    const session = await new ClaudeAgentClient({
+      logger,
+      queryFactory: claude.queryFactory,
+      resolveBinary: async () => "/test/claude/bin",
+    }).createSession({ provider: "claude", cwd: process.cwd() });
+    const events: AgentStreamEvent[] = [];
+    const unsubscribe = session.subscribe((event) => events.push(event));
+    try {
+      const { turnId } = await session.startTurn("first turn");
+      await claude.received("first turn");
+      claude.emit(claude.lifecycle("first turn", "started"));
+      await vi.waitFor(() => expect(session.reportsSteerDelivery).toBe(true));
+      const admission = await session.steerActiveTurn?.(
+        [{ type: "image", data: "aGVsbG8=", mimeType: "image/png" }],
+        { expectedTurnId: turnId, clientMessageId: "steer-image-only" },
+      );
+      expect(admission).toMatchObject({ status: "accepted" });
+      const steerMessageId = admission?.status === "accepted" ? admission.providerMessageId : "";
+      expect(steerMessageId).toBeTruthy();
+      claude.emit({ type: "command_lifecycle", command_uuid: steerMessageId, state: "started" });
+      await vi.waitFor(() =>
+        expect(steeredUserMessageEvent(events, "steer-image-only")).toMatchObject({
+          item: { text: "", messageId: steerMessageId },
+        }),
+      );
     } finally {
       unsubscribe();
       await session.close();

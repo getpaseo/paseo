@@ -517,6 +517,9 @@ export function wrapSessionProvider(provider: AgentProvider, inner: AgentSession
     get capabilities() {
       return inner.capabilities;
     },
+    get reportsSteerDelivery() {
+      return inner.reportsSteerDelivery;
+    },
     get initialTimeline() {
       return inner.initialTimeline;
     },

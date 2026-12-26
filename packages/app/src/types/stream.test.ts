@@ -3045,6 +3045,76 @@ it("live canonical user_message ack keeps prompt in place past late same-turn ou
   expect(twoPendingFromEmpty.tail.map((item) => item.id)).toEqual(["client-u2", "client-u3"]);
 });
 
+it("moves a prompt the daemon recorded after later work down to its authoritative position", () => {
+  const epoch = "epoch-1";
+  const user1: StreamItem = {
+    kind: "user_message",
+    id: "u1",
+    text: "First prompt",
+    turnId: "turn-1",
+    timelineCursor: { epoch, seq: 1, anchorSeq: 1 },
+    timestamp: new Date("2025-01-01T15:00:00Z"),
+  };
+  const workBefore: StreamItem = {
+    kind: "assistant_message",
+    id: "a-before",
+    messageId: "m1",
+    text: "Working...",
+    turnId: "turn-1",
+    timelineCursor: { epoch, seq: 2, anchorSeq: 2 },
+    timestamp: new Date("2025-01-01T15:00:01Z"),
+  };
+  const optimisticSteer: StreamItem = {
+    kind: "user_message",
+    id: "client-steer",
+    clientMessageId: "client-steer",
+    text: "Check the tests instead",
+    timestamp: new Date("2025-01-01T15:00:02Z"),
+  };
+  const workAfter: StreamItem = {
+    kind: "assistant_message",
+    id: "a-after",
+    messageId: "m1",
+    text: "Running the original step",
+    turnId: "turn-1",
+    timelineCursor: { epoch, seq: 3, anchorSeq: 3 },
+    timestamp: new Date("2025-01-01T15:00:03Z"),
+  };
+
+  // The daemon recorded the steer when the provider read it, after work that followed the send.
+  const reconciled = applyStreamEvent({
+    tail: [user1, workBefore, optimisticSteer, workAfter],
+    head: [],
+    event: {
+      type: "timeline",
+      provider: "claude",
+      turnId: "turn-1",
+      item: {
+        type: "user_message",
+        text: "Check the tests instead",
+        clientMessageId: "client-steer",
+        messageId: "provider-steer",
+      },
+    },
+    timestamp: new Date("2025-01-01T15:00:04Z"),
+    source: "live",
+    timelineCursor: { epoch, seq: 4, anchorSeq: 4 },
+  });
+  expect(reconciled.tail.map((item) => item.id)).toEqual([
+    "u1",
+    "a-before",
+    "a-after",
+    "client-steer",
+  ]);
+  expect(reconciled.tail[3]).toMatchObject({
+    clientMessageId: "client-steer",
+    messageId: "provider-steer",
+    turnId: "turn-1",
+    timelineCursor: { epoch, seq: 4, anchorSeq: 4 },
+  });
+  expect(reconciled.acknowledgedClientMessageIds).toEqual(["client-steer"]);
+});
+
 describe("batched tool-call history hydration", () => {
   function tool(turnId: string, callId: string, status: "running" | "completed") {
     return canonicalToolTimeline({

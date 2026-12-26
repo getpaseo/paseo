@@ -58,7 +58,7 @@ export class ClaudeMainSessionRuns {
   /** Messages Claude has not started. SDK message ids are private to the Claude adapter. */
   private readonly waiting = new Map<string, WaitingMessage>();
   private run: Run | null = null;
-  private announcesMessages = false;
+  private seenMessageStarts = false;
   private settledListeners: Array<() => void> = [];
 
   /** Registers a prompt that is held back until markSent. */
@@ -100,12 +100,20 @@ export class ClaudeMainSessionRuns {
       if (message.sent) this.waiting.delete(messageId);
     }
     this.run = null;
-    this.announcesMessages = false;
+    this.seenMessageStarts = false;
     this.notifyIfSettled();
   }
 
   get isIdle(): boolean {
     return this.run === null && this.waiting.size === 0;
+  }
+
+  /**
+   * Claude Code names the message it starts in a command_lifecycle frame, so a session that has
+   * seen one can say when a steered message reached the model. Older CLIs send none.
+   */
+  get announcesMessages(): boolean {
+    return this.seenMessageStarts;
   }
 
   get hasWaitingSteer(): boolean {
@@ -131,7 +139,7 @@ export class ClaudeMainSessionRuns {
   observe(message: SDKMessage): MainSessionStep {
     const lifecycle = readClaudeCommandLifecycle(message);
     if (lifecycle) {
-      this.announcesMessages = true;
+      this.seenMessageStarts = true;
       const owner = this.observeLifecycle(lifecycle);
       const startsMessage = lifecycle.state === "started";
       // Claude can read a prompt in the middle of a turn of its own, which is then over.
@@ -142,7 +150,7 @@ export class ClaudeMainSessionRuns {
       this.observeIdle();
       return { owner: this.owner, startsMessage: false, autonomousTurn: "ends" };
     }
-    if (!this.announcesMessages && this.claimForNewestPrompt(message)) {
+    if (!this.seenMessageStarts && this.claimForNewestPrompt(message)) {
       const owner = this.owner;
       if (message.type === "result") this.closeRun();
       return { owner, startsMessage: true, autonomousTurn: "ends" };
@@ -247,7 +255,7 @@ export class ClaudeMainSessionRuns {
    * has read a steer.
    */
   private observeIdle(): void {
-    if (!this.announcesMessages) {
+    if (!this.seenMessageStarts) {
       for (const [messageId, message] of this.waiting) {
         if (message.stopped) this.waiting.delete(messageId);
       }
@@ -255,7 +263,7 @@ export class ClaudeMainSessionRuns {
     }
     if (this.run?.promptId === null) this.run = null;
     const hasPrompt = [...this.waiting.values()].some((message) => message.kind === "prompt");
-    if (!this.announcesMessages && !this.run && !hasPrompt) this.waiting.clear();
+    if (!this.seenMessageStarts && !this.run && !hasPrompt) this.waiting.clear();
     this.notifyIfSettled();
   }
 
