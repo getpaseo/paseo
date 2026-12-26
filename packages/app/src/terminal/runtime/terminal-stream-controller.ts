@@ -3,7 +3,6 @@ import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type { SubscribeTerminalRequest } from "@getpaseo/protocol/messages";
 import type { TerminalOutputData } from "@/components/terminal-emulator-contract";
 import { i18n } from "@/i18n/i18next";
-import { messageOf } from "@/utils/message-of";
 
 export type TerminalStreamControllerClient = Pick<
   DaemonClient,
@@ -193,7 +192,7 @@ export class TerminalStreamController {
       terminalId,
       isAttaching: false,
       error:
-        error instanceof Error ? messageOf(error) : i18n.t("workspace.terminal.unableToSubscribe"),
+        error instanceof Error ? error.message : i18n.t("workspace.terminal.unableToSubscribe"),
     });
   }
 
