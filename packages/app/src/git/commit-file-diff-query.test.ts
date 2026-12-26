@@ -1,35 +1,39 @@
 import { QueryClient, QueryObserver } from "@tanstack/react-query";
 import { describe, expect, it } from "vitest";
-import { withFreshness } from "@/data/query";
+import { hostQueryOptions } from "@/data/host-query";
+import type { HostRuntimeStore } from "@/runtime/host-runtime";
 import { commitFileDiffQueryOptions } from "./commit-file-diff-query";
 
 const file = { path: "a.ts", isNew: true, isDeleted: false, additions: 0, deletions: 0, hunks: [] };
+
+function runtimeFor(
+  serverId: string,
+  getCommitFileDiff: () => Promise<{ file: typeof file | null }>,
+): HostRuntimeStore {
+  return {
+    getClient: (id: string) => (id === serverId ? { getCommitFileDiff } : null),
+    getSnapshot: (id: string) =>
+      id === serverId ? { connectionStatus: "online" } : { connectionStatus: "offline" },
+  } as unknown as HostRuntimeStore;
+}
 
 describe("commit file diff fetching", () => {
   it("reuses a cached commit body on remount and fetches on explicit refresh", async () => {
     const queryClient = new QueryClient();
     let calls = 0;
-    const {
-      read,
-      serverId: _serverId,
-      ...input
-    } = commitFileDiffQueryOptions({
-      serverId: "host",
-      cwd: "/repo",
-      sha: "abc",
-      path: "a.ts",
-      enabled: true,
-    });
-    const options = withFreshness({
-      ...input,
-      queryFn: () =>
-        read({
-          async getCommitFileDiff() {
-            calls++;
-            return { file };
-          },
-        }),
-    });
+    const options = hostQueryOptions(
+      commitFileDiffQueryOptions({
+        serverId: "host",
+        cwd: "/repo",
+        sha: "abc",
+        path: "a.ts",
+        enabled: true,
+      }),
+      runtimeFor("host", async () => {
+        calls++;
+        return { file };
+      }),
+    );
     queryClient.setQueryData(
       options.queryKey,
       { file },
@@ -51,26 +55,16 @@ describe("commit file diff fetching", () => {
 
   it("retries a cached null result when reopened", async () => {
     const queryClient = new QueryClient();
-    const {
-      read,
-      serverId: _serverId,
-      ...input
-    } = commitFileDiffQueryOptions({
-      serverId: "host",
-      cwd: "/repo",
-      sha: "abc",
-      path: "a.ts",
-      enabled: true,
-    });
-    const options = withFreshness({
-      ...input,
-      queryFn: () =>
-        read({
-          async getCommitFileDiff() {
-            return { file };
-          },
-        }),
-    });
+    const options = hostQueryOptions(
+      commitFileDiffQueryOptions({
+        serverId: "host",
+        cwd: "/repo",
+        sha: "abc",
+        path: "a.ts",
+        enabled: true,
+      }),
+      runtimeFor("host", async () => ({ file })),
+    );
     queryClient.setQueryData(options.queryKey, { file: null });
     const observer = new QueryObserver(queryClient, options);
     const settled = Promise.withResolvers<void>();

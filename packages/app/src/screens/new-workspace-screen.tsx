@@ -1038,10 +1038,9 @@ export function NewWorkspaceScreen({
   const composerState = chatDraft.composerState;
   const supportsWorktreeList = useHostFeature(selectedServerId, "checkoutWorktreeList");
   const projectWorktrees = useProjectWorktrees({
-    client,
     serverId: selectedServerId,
     cwd: selectedSourceDirectory,
-    enabled: supportsWorktreeList && isConnected,
+    enabled: supportsWorktreeList,
   });
   const { setup, pluginProject, canCreateWorktree, isPending } = usePluginSetup({
     serverId: selectedServerId,

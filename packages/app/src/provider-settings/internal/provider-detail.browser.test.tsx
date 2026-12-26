@@ -581,9 +581,10 @@ type PageClient = NonNullable<ProviderSettingsWriterDeps["client"]>;
 
 /** The part of the runtime store the page reads: the host's client. */
 function storeWith(client: PageClient): HostRuntimeStore {
-  const runtime: { client: PageClient } = { client };
+  const runtime = { client, connectionStatus: "online" };
   return {
     subscribe: () => () => {},
+    getClient: () => client,
     getSnapshot: () => runtime,
   } as unknown as HostRuntimeStore;
 }

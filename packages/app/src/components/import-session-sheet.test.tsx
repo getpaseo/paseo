@@ -11,6 +11,7 @@ import type {
 import type { ProviderSnapshotEntry } from "@getpaseo/protocol/agent-types";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ImportSessionSheet } from "@/components/import-session-sheet";
+import { HostRuntimeStoreProvider, type HostRuntimeStore } from "@/runtime/host-runtime";
 
 const { theme } = vi.hoisted(() => ({
   theme: {
@@ -206,21 +207,40 @@ vi.mock("@/runtime/host-features", () => ({
     mockHostFeatures.current[feature] === true,
 }));
 
-const mockHostRuntime = vi.hoisted(() => ({
-  client: null as unknown,
-  serverId: "server-1",
-}));
+const SheetRuntimeContext = React.createContext<HostRuntimeStore | null>(null);
 
 vi.mock("@/runtime/host-runtime", () => ({
   useHosts: () => [{ serverId: "server-1", label: "workbench" }],
-  useHostRuntimeStore: () => ({
-    getClient: (id: string) => (id === mockHostRuntime.serverId ? mockHostRuntime.client : null),
-    getSnapshot: (id: string) =>
-      id === mockHostRuntime.serverId ? { connectionStatus: "online" } : undefined,
-  }),
-  useHostRuntimeConnectionStatuses: (serverIds: readonly string[]) =>
-    new Map(serverIds.map((id) => [id, id === mockHostRuntime.serverId ? "online" : "offline"])),
+  HostRuntimeStoreProvider: ({
+    store,
+    children,
+  }: {
+    store: HostRuntimeStore;
+    children: ReactNode;
+  }) => React.createElement(SheetRuntimeContext.Provider, { value: store }, children),
+  useHostRuntimeStore: () => {
+    const store = React.useContext(SheetRuntimeContext);
+    if (!store) throw new Error("Missing SheetRuntimeContext");
+    return store;
+  },
+  useHostRuntimeConnectionStatuses: (serverIds: readonly string[]) => {
+    const store = React.useContext(SheetRuntimeContext);
+    return new Map(
+      serverIds.map((id) => [id, store?.getSnapshot(id)?.connectionStatus ?? "offline"]),
+    );
+  },
 }));
+
+function runtimeForClient(
+  client: Pick<DaemonClient, "fetchRecentProviderSessions" | "importAgent">,
+): HostRuntimeStore {
+  return {
+    subscribe: () => () => {},
+    getClient: (id: string) => (id === "server-1" ? client : null),
+    getSnapshot: (id: string) =>
+      id === "server-1" ? { connectionStatus: "online" } : { connectionStatus: "offline" },
+  } as unknown as HostRuntimeStore;
+}
 
 const mockHostProjects = vi.hoisted(() => ({
   current: [] as Array<{ iconWorkingDir: string; projectName: string }>,
@@ -262,8 +282,6 @@ function renderSheet(
   options?: RenderOptions,
 ) {
   applyHostMocks(options);
-  mockHostRuntime.client = client;
-  mockHostRuntime.serverId = "server-1";
 
   const queryClient = new QueryClient({
     defaultOptions: {
@@ -275,18 +293,20 @@ function renderSheet(
   const cwd = options && "cwd" in options ? (options.cwd ?? undefined) : "/repo/paseo";
 
   return render(
-    <QueryClientProvider client={queryClient}>
-      <ImportSessionSheet
-        visible={options?.visible ?? true}
-        client={client}
-        serverId="server-1"
-        cwd={cwd}
-        workspaceId={options?.workspaceId}
-        onClose={options?.onClose ?? vi.fn()}
-        onImportedAgent={options?.onImportedAgent ?? vi.fn()}
-        onImported={options?.onImported}
-      />
-    </QueryClientProvider>,
+    <HostRuntimeStoreProvider store={runtimeForClient(client)}>
+      <QueryClientProvider client={queryClient}>
+        <ImportSessionSheet
+          visible={options?.visible ?? true}
+          client={client}
+          serverId="server-1"
+          cwd={cwd}
+          workspaceId={options?.workspaceId}
+          onClose={options?.onClose ?? vi.fn()}
+          onImportedAgent={options?.onImportedAgent ?? vi.fn()}
+          onImported={options?.onImported}
+        />
+      </QueryClientProvider>
+    </HostRuntimeStoreProvider>,
   );
 }
 
@@ -544,8 +564,7 @@ describe("ImportSessionSheet", () => {
     }));
     const importAgent = vi.fn();
     const client = createRecentSessionsClient(fetchRecentProviderSessions, importAgent);
-    mockHostRuntime.client = client;
-    mockHostRuntime.serverId = "server-1";
+    const runtime = runtimeForClient(client);
     const queryClient = new QueryClient({
       defaultOptions: {
         queries: { retry: false },
@@ -559,16 +578,18 @@ describe("ImportSessionSheet", () => {
 
     function TestSheet({ visible }: { visible: boolean }) {
       return (
-        <QueryClientProvider client={queryClient}>
-          <ImportSessionSheet
-            visible={visible}
-            client={client}
-            serverId="server-1"
-            cwd="/repo/paseo"
-            onClose={vi.fn()}
-            onImportedAgent={vi.fn()}
-          />
-        </QueryClientProvider>
+        <HostRuntimeStoreProvider store={runtime}>
+          <QueryClientProvider client={queryClient}>
+            <ImportSessionSheet
+              visible={visible}
+              client={client}
+              serverId="server-1"
+              cwd="/repo/paseo"
+              onClose={vi.fn()}
+              onImportedAgent={vi.fn()}
+            />
+          </QueryClientProvider>
+        </HostRuntimeStoreProvider>
       );
     }
 
@@ -989,8 +1010,6 @@ describe("ImportSessionSheet", () => {
     }));
     const importAgent = vi.fn();
     const client = createRecentSessionsClient(fetchRecentProviderSessions, importAgent);
-    mockHostRuntime.client = client;
-    mockHostRuntime.serverId = "server-1";
 
     renderSheet(client, {
       cwd: null,

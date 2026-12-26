@@ -79,34 +79,54 @@ export function forgeSearchQueryKey(
   ] as const;
 }
 
-export function buildForgeSearchQueryOptions(input: ForgeSearchQueryInput) {
+export interface ForgeSearchQuerySpec {
+  serverId: string;
+  cwd: string;
+  query: string;
+  kinds?: ForgeSearchKind[];
+  enabled: boolean;
+  supportsForgeSearch?: boolean;
+}
+
+export function buildForgeSearchQuery(input: ForgeSearchQuerySpec) {
   const query = input.query.trim();
   const transport = input.supportsForgeSearch === true ? "forge" : "github";
-
   return {
+    serverId: input.serverId,
     queryKey: forgeSearchQueryKey(input.serverId, input.cwd, query, input.kinds, transport),
-    queryFn: async (): Promise<ForgeSearchPayload> => {
-      if (!input.client) {
-        throw new Error(
-          input.hostDisconnectedMessage ?? i18n.t("workspace.terminal.hostDisconnected"),
-        );
-      }
+    enabled: input.enabled,
+    dataShape: "list" as const,
+    staleTimeMs: FORGE_SEARCH_STALE_TIME,
+    read: async (client: ForgeSearchClient): Promise<ForgeSearchPayload> => {
       const request = input.kinds
         ? { cwd: input.cwd, query, limit: 20, kinds: input.kinds }
         : { cwd: input.cwd, query, limit: 20 };
       // COMPAT(githubSearchRpc): use the legacy GitHub RPC with daemons that
       // predate forge.search.*. Remove after 2027-01-17 once the supported
       // daemon floor is >= v0.2.0.
-      if (transport === "github" && input.client.searchGitHub) {
+      if (transport === "github" && client.searchGitHub) {
         return normalizeLegacyGitHubSearchPayload(
-          await input.client.searchGitHub(toLegacyGitHubSearchRequest(request)),
+          await client.searchGitHub(toLegacyGitHubSearchRequest(request)),
         );
       }
-      return normalizeForgeSearchPayload(await input.client.searchForge(request));
+      return normalizeForgeSearchPayload(await client.searchForge(request));
+    },
+  };
+}
+
+export function buildForgeSearchQueryOptions(input: ForgeSearchQueryInput) {
+  const { read, serverId: _serverId, ...options } = buildForgeSearchQuery(input);
+  return {
+    ...options,
+    queryFn: async (): Promise<ForgeSearchPayload> => {
+      if (!input.client) {
+        throw new Error(
+          input.hostDisconnectedMessage ?? i18n.t("workspace.terminal.hostDisconnected"),
+        );
+      }
+      return read(input.client);
     },
     enabled: input.enabled && Boolean(input.client),
-    dataShape: "list" as const,
-    staleTimeMs: FORGE_SEARCH_STALE_TIME,
   };
 }
 
@@ -163,27 +183,5 @@ function toLegacyGitHubSearchRequest(request: ForgeSearchOptions): LegacyGitHubS
 }
 
 export function useForgeSearchQuery(input: ForgeSearchQueryInput) {
-  const query = input.query.trim();
-  const transport = input.supportsForgeSearch === true ? "forge" : "github";
-  return useHostQuery({
-    serverId: input.serverId,
-    queryKey: forgeSearchQueryKey(input.serverId, input.cwd, query, input.kinds, transport),
-    read: async (hostClient): Promise<ForgeSearchPayload> => {
-      const request = input.kinds
-        ? { cwd: input.cwd, query, limit: 20, kinds: input.kinds }
-        : { cwd: input.cwd, query, limit: 20 };
-      // COMPAT(githubSearchRpc): use the legacy GitHub RPC with daemons that
-      // predate forge.search.*. Remove after 2027-01-17 once the supported
-      // daemon floor is >= v0.2.0.
-      if (transport === "github" && hostClient.searchGitHub) {
-        return normalizeLegacyGitHubSearchPayload(
-          await hostClient.searchGitHub(toLegacyGitHubSearchRequest(request)),
-        );
-      }
-      return normalizeForgeSearchPayload(await hostClient.searchForge(request));
-    },
-    enabled: input.enabled && Boolean(input.client),
-    dataShape: "list",
-    staleTimeMs: FORGE_SEARCH_STALE_TIME,
-  });
+  return useHostQuery(buildForgeSearchQuery(input));
 }
