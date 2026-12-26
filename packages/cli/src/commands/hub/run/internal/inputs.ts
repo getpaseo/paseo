@@ -76,10 +76,7 @@ export function describeInputs(trigger: ManualTrigger): string {
   if (trigger.inputs.length === 0) {
     return `Trigger "${trigger.name}" declares no inputs. Put free text in the prompt.`;
   }
-  const rows = trigger.inputs.map((input) => ({
-    flag: `-i ${input.name}=<${input.choices?.join("|") ?? VALUE_PLACEHOLDERS[input.type]}>`,
-    note: inputNote(input),
-  }));
+  const rows = trigger.inputs.map(describeInputRow);
   const width = Math.max(...rows.map(({ flag }) => flag.length));
   return [
     `Inputs of "${trigger.name}":`,
@@ -92,6 +89,25 @@ const VALUE_PLACEHOLDERS: Record<DeclaredInput["type"], string> = {
   number: "number",
   boolean: "true|false",
 };
+
+function describeInputRow(input: DeclaredInput): { flag: string; note: string } {
+  if (input.choices !== undefined && input.choices.length === 0) {
+    return {
+      flag: input.name,
+      note: nullOnlyChoiceNote(input),
+    };
+  }
+  return {
+    flag: `-i ${input.name}=<${input.choices?.join("|") ?? VALUE_PLACEHOLDERS[input.type]}>`,
+    note: inputNote(input),
+  };
+}
+
+function nullOnlyChoiceNote(input: DeclaredInput): string {
+  if (input.default !== undefined) return "only allows null (omit to use default)";
+  if (input.required === true) return "only allows null (cannot be passed with --input)";
+  return "only allows null (omit this input)";
+}
 
 function inputNote(input: DeclaredInput): string {
   if (input.default !== undefined) return `default ${String(input.default)}`;

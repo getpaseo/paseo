@@ -1,13 +1,37 @@
 import { continuesTimelineTurn, isTimelineTurnTrigger } from "@getpaseo/protocol/timeline-turn";
-import type { StreamItem } from "@/types/stream";
+import { getIncomingAgentMessage, isAgentToolCallItem, type StreamItem } from "@/types/stream";
 
 /**
- * Canonical turn IDs take precedence. Timelines without them retain the legacy
- * trigger boundary rule; missing IDs cannot reconstruct historical batching.
+ * Runtime turn membership shared with daemon pagination and turnMetrics stamping.
+ * Canonical turn IDs take precedence over trigger-shaped rows steered into that run.
+ */
+export function continuesRuntimeTurn(
+  previous: StreamItem | null,
+  next: StreamItem | null,
+): boolean {
+  if (!previous || !next) return false;
+  return continuesTimelineTurn(
+    previous.turnId,
+    next.turnId,
+    isTurnTrigger(next) && !continuesProjectedTrigger(previous, next),
+  );
+}
+
+/**
+ * Visual turn membership: every user prompt starts a new visual turn even when
+ * steered into the same provider runtime turn. Non-user / autonomous turns still
+ * split on runtime turn IDs (or trigger fallback when IDs are absent).
  */
 export function continuesTurn(previous: StreamItem | null, next: StreamItem | null): boolean {
   if (!previous || !next) return false;
-  return continuesTimelineTurn(previous.turnId, next.turnId, isTurnTrigger(next));
+  const source = turnSource(next);
+  if (
+    source.kind === "user_message" ||
+    (next.kind === "plugin" && getIncomingAgentMessage(source))
+  ) {
+    return continuesProjectedTrigger(previous, next);
+  }
+  return continuesRuntimeTurn(previous, next);
 }
 
 /**
@@ -35,11 +59,25 @@ export function belongsToTurn(item: StreamItem, turnId: string | null): boolean 
   return turnId !== null && item.turnId === turnId;
 }
 
-/** Inputs that start a turn when older history has no canonical turn IDs. */
+export function turnSource(item: StreamItem): StreamItem {
+  return item.kind === "plugin" ? (item.source ?? item) : item;
+}
+
 export function isTurnTrigger(item: StreamItem): boolean {
+  const source = turnSource(item);
   return isTimelineTurnTrigger(
-    item.kind === "tool_call" && item.payload.source === "agent"
-      ? { type: item.kind, ...item.payload.data }
-      : { type: item.kind },
+    isAgentToolCallItem(source)
+      ? { type: source.kind, name: source.payload.data.name }
+      : { type: source.kind },
+  );
+}
+
+/** Consecutive replacement rows for one prompt represent a single trigger. */
+export function continuesProjectedTrigger(previous: StreamItem, next: StreamItem): boolean {
+  return (
+    previous.kind === "plugin" &&
+    next.kind === "plugin" &&
+    previous.source === next.source &&
+    isTurnTrigger(next)
   );
 }

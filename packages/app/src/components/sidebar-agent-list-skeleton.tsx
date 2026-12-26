@@ -1,8 +1,12 @@
 import { useMemo } from "react";
-import { Animated, View } from "react-native";
+import { View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { projectIconRadius } from "@/components/project-icon-view";
-import { SkeletonPulse, useSkeletonPulse } from "@/components/ui/skeleton";
+import {
+  SkeletonPulse,
+  type SkeletonPulseHandle,
+  useSkeletonPulse,
+} from "@/components/ui/skeleton";
 
 const PROJECT_ICON_SIZE = 16;
 
@@ -16,14 +20,16 @@ function SkeletonSection({
   pulse,
   sectionOpacity,
   sectionIdx,
+  inset,
 }: {
-  pulse: Animated.Value;
+  pulse: SkeletonPulseHandle;
   sectionOpacity: number;
   sectionIdx: number;
+  inset: boolean;
 }) {
   const sectionStyle = useMemo(
-    () => [styles.section, { opacity: sectionOpacity }],
-    [sectionOpacity],
+    () => [styles.section, inset && styles.sectionInset, { opacity: sectionOpacity }],
+    [inset, sectionOpacity],
   );
   return (
     <View style={sectionStyle}>
@@ -48,8 +54,10 @@ function SkeletonSection({
 
 export function SidebarAgentListSkeleton({
   testID = "sidebar-agent-list-skeleton",
+  inset = true,
 }: {
   testID?: string;
+  inset?: boolean;
 } = {}) {
   const pulse = useSkeletonPulse();
 
@@ -61,6 +69,7 @@ export function SidebarAgentListSkeleton({
           pulse={pulse}
           sectionOpacity={sectionOpacity}
           sectionIdx={sectionIdx}
+          inset={inset}
         />
       ))}
     </View>
@@ -74,8 +83,10 @@ const styles = StyleSheet.create((theme) => ({
     paddingBottom: theme.spacing[4],
   },
   section: {
-    marginHorizontal: theme.spacing[2],
     marginBottom: theme.spacing[2],
+  },
+  sectionInset: {
+    marginHorizontal: theme.spacing[2],
   },
   sectionHeader: {
     flexDirection: "row",

@@ -9,6 +9,15 @@ applyKotlinExpoModulesCorePlugin()
 useCoreDependencies()
 useDefaultAndroidSdkVersions()
 
+def reactNativeArchitectures() {
+  def value = (project.findProperty("reactNativeArchitectures") ?: "")
+    .toString()
+    .split(",")
+    .collect { it.trim() }
+    .findAll { !it.isEmpty() }
+  return value.isEmpty() ? ["armeabi-v7a", "arm64-v8a", "x86", "x86_64"] : value
+}
+
 def skiaPackage = new File(["node", "--print", "require.resolve('@shopify/react-native-skia/package.json')"].execute(null, projectDir).text.trim()).parentFile
 
 android {
@@ -17,6 +26,7 @@ android {
   defaultConfig {
     externalNativeBuild {
       cmake {
+        abiFilters(*reactNativeArchitectures())
         arguments "-DSKIA_PACKAGE=${skiaPackage.absolutePath}"
         cppFlags "-std=c++20 -O2 -fexceptions -frtti"
       }

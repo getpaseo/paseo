@@ -10,6 +10,7 @@ import {
 import {
   Pressable,
   type View,
+  type GestureResponderEvent,
   type PressableProps,
   type PressableStateCallbackType,
   type StyleProp,
@@ -71,8 +72,8 @@ function assignRef<T>(ref: Ref<T> | undefined, value: T | null): void {
 export interface MenuTriggerBinding {
   /** Goes on the pressable the menu anchors to. Also sets `ref`. */
   ref: (node: View | null) => void;
-  /** Opens or closes the menu. Call it from the pressable's press. */
-  onPress: () => void;
+  /** Calls the supplied press handler before toggling the menu. */
+  onPress: NonNullable<PressableProps["onPress"]>;
   /** The menu is open. Report it as `expanded` in the pressable's accessibility state. */
   open: boolean;
   /** Spread on the pressable: the open state for assistive tech on the web. */
@@ -86,9 +87,11 @@ export interface MenuTriggerBinding {
 export function useMenuTrigger({
   ref,
   disabled = false,
+  onPress,
 }: {
   ref?: Ref<View>;
   disabled?: boolean;
+  onPress?: PressableProps["onPress"];
 } = {}): MenuTriggerBinding {
   const ctx = useMenuContext("MenuTrigger");
   const { triggerRef, open, setOpen } = ctx;
@@ -99,20 +102,23 @@ export function useMenuTrigger({
     },
     [triggerRef, ref],
   );
-  const handlePress = useCallback(() => {
-    if (disabled) return;
-    setOpen(!open);
-  }, [disabled, open, setOpen]);
+  const handlePress = useCallback(
+    (event: GestureResponderEvent) => {
+      if (disabled) return;
+      onPress?.(event);
+      setOpen(!open);
+    },
+    [disabled, onPress, open, setOpen],
+  );
   const webProps = useMemo(() => (isWeb ? ({ "aria-expanded": open } as const) : null), [open]);
   return { ref: handleRef, onPress: handlePress, open, webProps };
 }
 
 export const MenuTrigger = forwardRef<View, MenuTriggerProps>(function MenuTrigger(
-  { children, disabled, style, accessibilityState, ...props },
+  { children, disabled, style, accessibilityState, onPress, ...props },
   forwardedRef,
 ): ReactElement {
-  const trigger = useMenuTrigger({ ref: forwardedRef, disabled: Boolean(disabled) });
-
+  const trigger = useMenuTrigger({ ref: forwardedRef, disabled: Boolean(disabled), onPress });
   const pressableStyle = useCallback(
     ({ pressed, hovered = false }: PressableStateCallbackType & { hovered?: boolean }) => {
       if (typeof style === "function") {

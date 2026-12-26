@@ -1405,6 +1405,7 @@ test.skipIf(process.platform !== "linux")(
           args: ["cat-file", "--batch-check=%(objectname)"],
           cwd: join(fixture.cwd, ".git"),
           priority: "background",
+          provenance: "diff-metadata-poll",
         },
       ]);
       await selected.release();

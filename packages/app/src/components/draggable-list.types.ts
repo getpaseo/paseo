@@ -57,6 +57,11 @@ export interface DraggableListProps<T> {
    * passed to `renderItem` (prevents nested lists from fighting).
    */
   useDragHandle?: boolean;
+  /**
+   * Web-only: lifts the dragged row by scaling it up. Turn off for a row that fills a clipping
+   * container, where scaling would shift its edges and cut them off.
+   */
+  scaleActiveRow?: boolean;
   refreshing?: boolean;
   onRefresh?: () => void;
   /** Fill remaining space when content is smaller than container */
@@ -65,8 +70,8 @@ export interface DraggableListProps<T> {
   extraData?: unknown;
   /** Gesture ref for simultaneous handling with parent gestures (e.g., sidebar close) */
   simultaneousGestureRef?: MutableRefObject<GestureType | undefined>;
-  /** Whether the retained native gesture host is currently presented. */
-  gestureHostPresented?: boolean;
+  /** Reattach the native gesture when its retained panel reappears. */
+  retainedGestureHost?: boolean;
   /** Gesture ref(s) that the list should wait for before handling scroll */
   waitFor?: MutableRefObject<GestureType | undefined> | MutableRefObject<GestureType | undefined>[];
   /** Called when a drag gesture begins (before items are reordered) */

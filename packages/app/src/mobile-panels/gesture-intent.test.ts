@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { resolveMobilePanelGestureIntent } from "./gesture-intent";
+import { isTouchInBottomSafeArea, resolveMobilePanelGestureIntent } from "./gesture-intent";
 
 describe("mobile panel gesture intent", () => {
   it("rejects a pending swipe when presentation changes before activation", () => {
@@ -103,5 +103,15 @@ describe("mobile panel gesture intent", () => {
         openEdge: null,
       }),
     ).toBe("activate");
+  });
+
+  it("identifies touches starting inside the bottom safe-area home indicator strip", () => {
+    expect(isTouchInBottomSafeArea({ startY: 840, windowHeight: 874, bottomInset: 34 })).toBe(true);
+    expect(isTouchInBottomSafeArea({ startY: 865, windowHeight: 874, bottomInset: 34 })).toBe(true);
+    expect(isTouchInBottomSafeArea({ startY: 839.5, windowHeight: 874, bottomInset: 34 })).toBe(
+      false,
+    );
+    expect(isTouchInBottomSafeArea({ startY: 870, windowHeight: 874, bottomInset: 0 })).toBe(false);
+    expect(isTouchInBottomSafeArea({ startY: 0, windowHeight: 0, bottomInset: 34 })).toBe(false);
   });
 });

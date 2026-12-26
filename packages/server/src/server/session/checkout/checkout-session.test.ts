@@ -1,6 +1,14 @@
 import { SessionDelivery } from "../owned-subscriptions/index.js";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import {
+  appendFileSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -15,7 +23,11 @@ import {
   type GitMutationService,
 } from "../git-mutation/git-mutation-service.js";
 import { WorkspaceGitServiceImpl } from "../../workspace-git-service.js";
-import { renameCurrentBranch } from "../../../utils/checkout-git.js";
+import {
+  getCheckoutShortstat,
+  getCheckoutSnapshotFacts,
+  renameCurrentBranch,
+} from "../../../utils/checkout-git.js";
 import { createGitHubService } from "../../../services/github-service.js";
 import { ForgeCliMissingError } from "../../../services/forge-cli-command.js";
 import type { ForgeService } from "../../../services/forge-service.js";
@@ -32,6 +44,8 @@ import {
   createNoGitWorkspaceRuntimeSnapshot,
   createNoopWorkspaceGitService,
 } from "../../test-utils/workspace-git-service-stub.js";
+import { createGitFixture } from "../../../test-utils/git-fixture.js";
+import { createTestProjectConfigStore } from "../../../test-utils/project-config-store.js";
 import { createWorktree, deletePaseoWorktree } from "../../../utils/worktree.js";
 import { expandTilde } from "../../../utils/path.js";
 import type { GitMetadataGenerator } from "./git-metadata-generator.js";
@@ -147,6 +161,9 @@ function makeCheckoutSession(options?: {
       hostCalls.renameCurrentBranch.push({ cwd, branch });
       return { previousBranch: null, currentBranch: branch };
     },
+    isWorkspaceObserved: () => true,
+    noteWorkspaceDemand: () => {},
+    retainWorkspaceDemand: () => () => {},
     ...options?.host,
   };
   const gitMutation: GitMutationFake = {
@@ -232,7 +249,7 @@ describe("CheckoutSession", () => {
   describe("status", () => {
     it("emits a checkout status response built from the git snapshot", async () => {
       const { checkout, emitted } = makeCheckoutSession({
-        git: { getSnapshot: async () => createGitSnapshot("/repo", "main") },
+        git: { getGitSnapshot: async () => createGitSnapshot("/repo", "main") },
       });
 
       await checkout.handleStatusRequest({
@@ -257,7 +274,7 @@ describe("CheckoutSession", () => {
     it("emits an error status response when the git snapshot read fails", async () => {
       const { checkout, emitted } = makeCheckoutSession({
         git: {
-          getSnapshot: async () => {
+          getGitSnapshot: async () => {
             throw new Error("boom");
           },
         },
@@ -281,18 +298,64 @@ describe("CheckoutSession", () => {
         },
       ]);
     });
+
+    it("promotes unobserved workspaces and forces a fresh catch-up read on status request", async () => {
+      const demandCalls: Array<{ cwd: string; ensureObserved?: boolean }> = [];
+      const snapshotCalls: Array<{ cwd: string; options: unknown }> = [];
+      let observed = false;
+
+      const { checkout } = makeCheckoutSession({
+        host: {
+          isWorkspaceObserved: () => observed,
+          noteWorkspaceDemand: (cwd, options) => {
+            demandCalls.push({ cwd, ensureObserved: options?.ensureObserved });
+            observed = true;
+          },
+        },
+        git: {
+          getGitSnapshot: async (cwd, options) => {
+            snapshotCalls.push({ cwd, options });
+            return createGitSnapshot(cwd, "caught-up");
+          },
+        },
+      });
+
+      await checkout.handleStatusRequest({
+        type: "checkout_status_request",
+        cwd: "/repo",
+        requestId: "r-cold",
+      });
+      expect(demandCalls).toEqual([{ cwd: "/repo", ensureObserved: true }]);
+      expect(snapshotCalls).toEqual([
+        { cwd: "/repo", options: { force: true, reason: "checkout-status-catchup" } },
+      ]);
+
+      await checkout.handleStatusRequest({
+        type: "checkout_status_request",
+        cwd: "/repo",
+        requestId: "r-warm",
+      });
+      expect(demandCalls).toEqual([
+        { cwd: "/repo", ensureObserved: true },
+        { cwd: "/repo", ensureObserved: false },
+      ]);
+      expect(snapshotCalls).toEqual([
+        { cwd: "/repo", options: { force: true, reason: "checkout-status-catchup" } },
+        { cwd: "/repo", options: undefined },
+      ]);
+    });
   });
 
   describe("validate branch", () => {
-    it("validates an existing local branch", async () => {
+    it.each(["feature", "fix/#123-login"])("validates local branch %s", async (name) => {
       const { checkout, emitted } = makeCheckoutSession({
-        git: { validateBranchRef: async () => ({ kind: "local", name: "feature" }) },
+        git: { validateBranchRef: async () => ({ kind: "local", name: name }) },
       });
 
       await checkout.handleValidateBranchRequest({
         type: "validate_branch_request",
         cwd: "/repo",
-        branchName: "feature",
+        branchName: name,
         requestId: "r3",
       });
 
@@ -301,7 +364,7 @@ describe("CheckoutSession", () => {
           type: "validate_branch_response",
           payload: {
             exists: true,
-            resolvedRef: "feature",
+            resolvedRef: name,
             isRemote: false,
             error: null,
             requestId: "r3",
@@ -336,13 +399,11 @@ describe("CheckoutSession", () => {
       ]);
     });
 
-    it("rejects an unsafe branch ref before touching git", async () => {
-      let validateCalls = 0;
+    it("reports an invalid branch from the Git service", async () => {
       const { checkout, emitted } = makeCheckoutSession({
         git: {
           validateBranchRef: async () => {
-            validateCalls += 1;
-            return { kind: "not-found" };
+            throw new Error("Invalid branch: bad ref!");
           },
         },
       });
@@ -354,7 +415,6 @@ describe("CheckoutSession", () => {
         requestId: "r5",
       });
 
-      expect(validateCalls).toBe(0);
       expect(emitted).toEqual([
         {
           type: "validate_branch_response",
@@ -429,7 +489,15 @@ describe("CheckoutSession", () => {
       });
 
       expect(snapshotCalls).toEqual([
-        { cwd: "/repo", options: { force: true, includeForge: true, reason: "manual-refresh" } },
+        {
+          cwd: "/repo",
+          options: {
+            force: true,
+            includeForge: true,
+            reason: "manual-refresh",
+            afterInFlight: true,
+          },
+        },
       ]);
       expect(refreshedCwds).toEqual(["/repo"]);
       expect(emitted).toEqual([
@@ -467,6 +535,77 @@ describe("CheckoutSession", () => {
       expect(snapshotCalls).toEqual([resolvedCwd]);
       expect(refreshedCwds).toEqual([resolvedCwd]);
     });
+
+    it.each(["getCheckoutSnapshotFacts", "getCheckoutShortstat"] as const)(
+      "reports an edit made after a running refresh finished %s",
+      async (heldRead) => {
+        const fixture = await createGitFixture({ withRemote: true });
+        const repo = fixture.dir;
+
+        const readFinished = Promise.withResolvers<void>();
+        const releaseRead = Promise.withResolvers<void>();
+        async function holdRead<T>(read: typeof heldRead, result: Promise<T>): Promise<T> {
+          const value = await result;
+          if (read === heldRead) {
+            readFinished.resolve();
+            await releaseRead.promise;
+          }
+          return value;
+        }
+        const workspaceGitService = new WorkspaceGitServiceImpl({
+          logger: pino({ level: "silent" }),
+          paseoHome: join(repo, "..", ".paseo"),
+          deps: {
+            getCheckoutSnapshotFacts: (...args) =>
+              holdRead("getCheckoutSnapshotFacts", getCheckoutSnapshotFacts(...args)),
+            getCheckoutShortstat: (...args) =>
+              holdRead("getCheckoutShortstat", getCheckoutShortstat(...args)),
+          },
+        });
+        const refreshRequested = Promise.withResolvers<void>();
+        const { checkout, emitted } = makeCheckoutSession({
+          git: {
+            resolveForge: (cwd) => workspaceGitService.resolveForge(cwd),
+            getSnapshot: (cwd, snapshotOptions) => {
+              const snapshot = workspaceGitService.getSnapshot(cwd, snapshotOptions);
+              refreshRequested.resolve();
+              return snapshot;
+            },
+          },
+        });
+
+        try {
+          const openProject = workspaceGitService.getSnapshot(repo, {
+            force: true,
+            includeForge: true,
+            reason: "open_project",
+          });
+          // Racing each signal with its operation reports an early failure instead of a timeout.
+          await Promise.race([readFinished.promise, openProject]);
+          appendFileSync(join(repo, "README.md"), "one\ntwo\n");
+          const refresh = checkout.handleRefreshRequest({
+            type: "checkout.refresh.request",
+            cwd: repo,
+            requestId: "r-in-flight",
+          });
+          await Promise.race([refreshRequested.promise, refresh]);
+          releaseRead.resolve();
+          await Promise.all([openProject, refresh]);
+
+          expect(emitted).toEqual([
+            {
+              type: "checkout.refresh.response",
+              payload: { cwd: repo, success: true, error: null, requestId: "r-in-flight" },
+            },
+          ]);
+          const snapshot = await workspaceGitService.getSnapshot(repo, { includeForge: false });
+          expect(snapshot.git.diffStat).toEqual({ additions: 2, deletions: 0 });
+        } finally {
+          releaseRead.resolve();
+          await workspaceGitService.dispose();
+        }
+      },
+    );
   });
 
   describe("discard changes", () => {
@@ -842,7 +981,7 @@ describe("CheckoutSession", () => {
   describe("merge preflight", () => {
     it("fails when the target is not a git repository", async () => {
       const { checkout, emitted } = makeCheckoutSession({
-        git: { getSnapshot: async (cwd) => createNoGitWorkspaceRuntimeSnapshot(cwd) },
+        git: { getGitSnapshot: async (cwd) => createNoGitWorkspaceRuntimeSnapshot(cwd) },
       });
 
       await checkout.handleCheckoutMergeRequest({
@@ -867,7 +1006,9 @@ describe("CheckoutSession", () => {
 
     it("fails a clean-required merge when the working tree is dirty", async () => {
       const { checkout, emitted } = makeCheckoutSession({
-        git: { getSnapshot: async () => createGitSnapshot("/repo", "feature", { isDirty: true }) },
+        git: {
+          getGitSnapshot: async () => createGitSnapshot("/repo", "feature", { isDirty: true }),
+        },
       });
 
       await checkout.handleCheckoutMergeRequest({
@@ -1756,7 +1897,12 @@ it("creates a PR from a restored exact base using the host metadata and a forge 
     writeFileSync(join(created.worktreePath, "feature.txt"), "feature\n");
     git(created.worktreePath, "add", ".");
     git(created.worktreePath, "commit", "-m", "feature");
-    await deletePaseoWorktree({ cwd: repo, paseoHome, worktreePath: created.worktreePath });
+    await deletePaseoWorktree({
+      cwd: repo,
+      paseoHome,
+      worktreePath: created.worktreePath,
+      projectConfigStore: createTestProjectConfigStore(),
+    });
     const restored = await createWorktree({
       cwd: repo,
       paseoHome,
@@ -1847,6 +1993,9 @@ it("blocks branch switch, rename, commit, and stash mutations on non-git managed
         emitWorkspaceUpdateForCwd: async () => {},
         handleWorkspaceGitBranchSnapshot: () => {},
         renameCurrentBranch: (cwd, branch) => renameCurrentBranch(cwd, branch, { paseoHome }),
+        isWorkspaceObserved: () => true,
+        noteWorkspaceDemand: () => {},
+        retainWorkspaceDemand: () => () => {},
       },
       gitMutation,
       workspaceGitService,
@@ -1902,4 +2051,125 @@ it("blocks branch switch, rename, commit, and stash mutations on non-git managed
     workspaceGitService.dispose();
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+describe("checkout_status_request vs checkout_pr_status_request forge hydration", () => {
+  it("checkout_status_request skips forge CLI calls while still populating sync-derived forgeWeb, and checkout_pr_status_request hydrates forge", async () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "paseo-checkout-status-forge-")));
+    const git = (cwd: string, ...args: string[]) =>
+      execFileSync("git", args, { cwd, stdio: "pipe" }).toString().trim();
+    git(root, "init", "-b", "main");
+    git(root, "config", "user.email", "test@example.com");
+    git(root, "config", "user.name", "Paseo Test");
+    git(root, "remote", "add", "origin", "https://github.com/acme/repo.git");
+    writeFileSync(join(root, "README.md"), "hello\n");
+    git(root, "add", "-A");
+    git(root, "commit", "-m", "init");
+
+    let forgeCalls = 0;
+    let referenceRepoCalls = 0;
+    const logger = pino({ level: "silent" });
+    const fakeGithub = {
+      ...createGitHubService(),
+      isAuthenticated: async () => true,
+      invalidate: () => {},
+      getReferenceRepository: async () => {
+        referenceRepoCalls += 1;
+        return null;
+      },
+    };
+    const workspaceGitService = new WorkspaceGitServiceImpl({
+      logger,
+      paseoHome: join(root, ".paseo"),
+      deps: {
+        forgeOverrides: { github: fakeGithub },
+        getPullRequestStatus: async () => {
+          forgeCalls += 1;
+          return {
+            status: {
+              number: 42,
+              url: "https://github.com/acme/repo/pull/42",
+              title: "Test PR",
+              state: "open",
+              baseRefName: "main",
+              headRefName: "main",
+              isMerged: false,
+            },
+            authState: "authenticated",
+            featuresEnabled: true,
+            githubFeaturesEnabled: true,
+          };
+        },
+      },
+    });
+    const emitted: SessionOutboundMessage[] = [];
+    try {
+      const checkout = new CheckoutSession({
+        host: {
+          emit: (msg) => emitted.push(msg),
+          emitWorkspaceUpdateForCwd: async () => {},
+          handleWorkspaceGitBranchSnapshot: () => {},
+          renameCurrentBranch: async () => ({ previousBranch: null, currentBranch: "main" }),
+          isWorkspaceObserved: () => true,
+          noteWorkspaceDemand: () => {},
+          retainWorkspaceDemand: () => () => {},
+        },
+        gitMutation: createGitMutationService({ workspaceGitService, logger }),
+        workspaceGitService,
+        github: fakeGithub,
+        checkoutDiffManager: createFakeDiffSubscriber({ cwd: "", files: [], error: null })
+          .subscriber,
+        gitMetadataGenerator: {
+          generateCommitMessage: async () => "",
+          generatePullRequestText: async () => ({ title: "", body: "" }),
+        },
+        paseoHome: join(root, ".paseo"),
+        worktreesRoot: undefined,
+        logger,
+      });
+
+      await checkout.handleStatusRequest({
+        type: "checkout_status_request",
+        cwd: root,
+        requestId: "status-1",
+      });
+
+      expect(forgeCalls).toBe(0);
+      expect(referenceRepoCalls).toBe(0);
+      const statusResponse = emitted.find((m) => m.type === "checkout_status_response");
+      expect(statusResponse).toMatchObject({
+        type: "checkout_status_response",
+        payload: {
+          cwd: root,
+          isGit: true,
+          remoteUrl: "https://github.com/acme/repo.git",
+          forgeWeb: { host: "github.com" },
+          requestId: "status-1",
+        },
+      });
+
+      await checkout.handleCheckoutPrStatusRequest({
+        type: "checkout_pr_status_request",
+        cwd: root,
+        requestId: "pr-1",
+      });
+
+      expect(forgeCalls).toBe(1);
+      const prResponse = emitted.find((m) => m.type === "checkout_pr_status_response");
+      expect(prResponse).toMatchObject({
+        type: "checkout_pr_status_response",
+        payload: {
+          cwd: root,
+          status: {
+            number: 42,
+            url: "https://github.com/acme/repo/pull/42",
+          },
+          requestId: "pr-1",
+        },
+      });
+    } finally {
+      await workspaceGitService.dispose();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
 });

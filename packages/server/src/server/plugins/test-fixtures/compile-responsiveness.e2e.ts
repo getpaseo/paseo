@@ -2,9 +2,8 @@ import { measureMainThreadWork } from "../../../test-utils/main-thread-work.js";
 import assert from "node:assert/strict";
 import { open as openFile, writeFile } from "node:fs/promises";
 import path from "node:path";
-import pino from "pino";
 import { DaemonConfigStore } from "../../daemon-config-store.js";
-import { PluginService } from "../index.js";
+import { createPluginTestServiceForStore } from "./plugin-service-harness.js";
 
 // A fresh process excludes the E2E harness's transform/bootstrap garbage from
 // the compiler measurement. All work and dependencies below are real.
@@ -44,7 +43,7 @@ const store = new DaemonConfigStore(directory, {
     "responsive-build": { source: "directory", path: directory, enabled: false },
   },
 });
-const service = new PluginService(pino({ level: "silent" }), store, "0.4.0");
+const service = createPluginTestServiceForStore({ home: directory, store });
 await service.start();
 try {
   for (const action of [

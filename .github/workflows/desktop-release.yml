@@ -6,6 +6,7 @@ on:
   push:
     tags:
       - "v*"
+      - "!v*-nightly.*"
       - "desktop-v*"
       - "desktop-macos-v*"
       - "desktop-linux-v*"
@@ -358,11 +359,6 @@ jobs:
           build_args=(-- --publish never --linux --x64)
           build_args+=("-c.publish.releaseType=$RELEASE_TYPE")
           build_args+=("-c.publish.channel=$RELEASE_CHANNEL")
-          if [[ "$RELEASE_CHANNEL" == nightly ]]; then
-            # Every Nightly shares one release, so its AppImage needs a versioned name.
-            # The Nightly workflow also publishes an unversioned copy for downloads.
-            build_args+=('-c.appImage.artifactName=Paseo-${version}-${arch}.${ext}')
-          fi
           npm run build:desktop "${build_args[@]}"
 
       - name: Upload packaged smoke diagnostics

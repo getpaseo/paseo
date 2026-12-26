@@ -187,6 +187,64 @@ describe("OMP CLI runtime", () => {
     }
   });
 
+  test.runIf(process.platform !== "win32")(
+    "graceful close signals only the OMP session process and leaves shared descendants alive",
+    async () => {
+      const root = await mkdtemp(path.join(os.tmpdir(), "omp-graceful-close-"));
+      const descendantPidPath = path.join(root, "descendant.pid");
+      const fakeOmp = path.join(root, "fake-omp.mjs");
+      await writeFile(
+        fakeOmp,
+        [
+          'import { spawn } from "node:child_process";',
+          'import { writeFileSync } from "node:fs";',
+          'const descendant = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000);"], { stdio: "ignore" });',
+          `writeFileSync(${JSON.stringify(descendantPidPath)}, String(descendant.pid));`,
+          'process.on("SIGTERM", () => process.exit(0));',
+          'const ready = { type: "ready", protocolVersion: 1, supportedProtocolVersions: [1], maxFrameBytes: 1048576, maxReassembledFrameBytes: 67108864 };',
+          'process.stdout.write(JSON.stringify(ready) + "\\n");',
+          "process.stdin.resume();",
+          "setInterval(() => {}, 1000);",
+          "",
+        ].join("\n"),
+      );
+      const runtime = new OmpCliRuntime({
+        logger: pino({ level: "silent" }),
+        command: [process.execPath, fakeOmp],
+      });
+      let descendantPid: number | null = null;
+      try {
+        const session = await runtime.startSession({ cwd: root });
+        await vi.waitFor(async () => {
+          let raw = "";
+          try {
+            raw = await readFile(descendantPidPath, "utf8");
+          } catch {
+            // The fixture writes the pid once its descendant is running.
+          }
+          const pid = Number.parseInt(raw, 10);
+          expect(Number.isInteger(pid) && pid > 0).toBe(true);
+          descendantPid = pid;
+        });
+        await session.close();
+        // Real OS signals: give a tree-scoped graceful signal time to reach the descendant.
+        const { promise, resolve } = Promise.withResolvers<void>();
+        setTimeout(resolve, 200);
+        await promise;
+        expect(() => process.kill(descendantPid!, 0)).not.toThrow();
+      } finally {
+        if (descendantPid) {
+          try {
+            process.kill(descendantPid, "SIGKILL");
+          } catch {
+            // Ignore cleanup races.
+          }
+        }
+        await rm(root, { recursive: true, force: true });
+      }
+    },
+  );
+
   test("steer waits for OMP's response and surfaces rejection", async () => {
     const child = createOmpChild();
     let pending: Record<string, unknown> | null = null;
@@ -298,6 +356,22 @@ describe("OMP CLI runtime", () => {
       messageCount: 3,
       queuedMessageCount: 1,
     });
+  });
+
+  test("reads persistent thinking from OMP 19.6 session state", async () => {
+    const child = createOmpChild();
+    replyToCommands(child, () => ({
+      model: { provider: "openai-codex", id: "gpt-6.3-astra" },
+      thinkingLevel: "persistent",
+      isStreaming: false,
+      isCompacting: false,
+      sessionId: "session-1",
+      messageCount: 0,
+      queuedMessageCount: 0,
+    }));
+    const session = await createRuntime(child).startSession({ cwd: "/workspace/project" });
+
+    await expect(session.getState()).resolves.toMatchObject({ thinkingLevel: "persistent" });
   });
 
   test("accepts session state without thinkingLevel for non-reasoning models", async () => {
@@ -526,6 +600,28 @@ describe("OMP CLI runtime", () => {
 
     expect(commands.map(withoutRequestId)).toEqual([
       { type: "set_subagent_subscription", level: "events" },
+    ]);
+  });
+
+  test("wraps OMP event filter RPC commands", async () => {
+    const child = createOmpChild();
+    const commands: Record<string, unknown>[] = [];
+    replyToCommands(child, (command) => {
+      commands.push(command);
+      if (command.type === "set_event_filter") return { events: null, messageUpdates: "delta" };
+      return undefined;
+    });
+    const session = await createRuntime(child).startSession({ cwd: "/workspace/project" });
+
+    await expect(
+      session.setEventFilter({ events: null, messageUpdates: "delta" }),
+    ).resolves.toEqual({
+      events: null,
+      messageUpdates: "delta",
+    });
+
+    expect(commands.map(withoutRequestId)).toEqual([
+      { type: "set_event_filter", events: null, messageUpdates: "delta" },
     ]);
   });
 

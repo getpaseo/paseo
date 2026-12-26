@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { mkdir, realpath } from "node:fs/promises";
+import { join } from "node:path";
 import { createPaseoClient } from "@getpaseo/client";
 import { createE2ETestContext } from "./helpers/test-daemon.ts";
 import { waitForTerminalOutput } from "./helpers/terminal.ts";
@@ -106,6 +108,13 @@ try {
   const created = await cli(["terminal", "create", "--workspace", workspaceId, "--name", "Older"]);
   assert.deepEqual(created, { id: created.id, name: "Older", workspaceId, cwd });
   await cli(["terminal", "kill", created.id]);
+
+  const nested = join(ctx.workDir, "nested");
+  await mkdir(nested);
+  const relative = await cli(["terminal", "create", "--cwd", "./nested"]);
+  assert.equal(relative.cwd, await realpath(nested));
+  assert.deepEqual(await cli(["terminal", "ls", "--cwd", "./nested"]), [relative]);
+  await cli(["terminal", "kill", relative.id]);
   console.log("Terminal workspace CLI: ownership, lists, input, capture, kill, and errors passed");
 } finally {
   await sdk.close();

@@ -59,7 +59,7 @@ export default async function paseoPlugin(input, options) {
         }
         return {
           title: definition.title,
-          output: formatToolResult(result),
+          ...formatToolResult(result),
           metadata: { paseoTool: definition.name },
         };
       },
@@ -118,12 +118,22 @@ async function resolveSessionContext(client, request, sessionID, cwd, visited = 
 }
 
 function formatToolResult(result) {
-  if (!Array.isArray(result.content)) return JSON.stringify(result, null, 2);
-  const text = result.content
-    .map((part) => (part?.type === "text" && typeof part.text === "string" ? part.text : null))
-    .filter((part) => part !== null)
-    .join("\n");
-  return text || JSON.stringify(result.structuredContent ?? result.content, null, 2);
+  if (!Array.isArray(result.content)) return { output: JSON.stringify(result, null, 2) };
+  const text = [];
+  const attachments = [];
+  for (const part of result.content) {
+    if (part?.type === "text" && typeof part.text === "string") text.push(part.text);
+    if (part?.type === "image") {
+      attachments.push({
+        type: "file",
+        mime: part.mimeType,
+        url: `data:${part.mimeType};base64,${part.data}`,
+      });
+    }
+  }
+  const output = text.join("\n");
+  if (attachments.length) return { output, attachments };
+  return { output: output || JSON.stringify(result.structuredContent ?? result.content, null, 2) };
 }
 
 function jsonSchemaObjectToZodShape(schema) {

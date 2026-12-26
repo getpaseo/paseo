@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { compactHeaderInnerHeight } from "@/constants/layout";
 import { solveShellLayout } from "./solver";
 import type { ShellIntent, ViewportSnapshot } from "./types";
 import { ZERO_SAFE_AREA_INSETS } from "./viewport-model";
@@ -84,14 +85,8 @@ describe("solveShellLayout", () => {
     expect(landscape.center.chrome.headerVariant).toBe("full");
     expect(landscape.center.chrome.showsTabRail).toBe(true);
     expect(landscape.center.chrome.tabRailWidth).toBe(640);
-    expect(landscape.leading.footerInlineActions).toEqual([
-      "add-project",
-      "hosts",
-      "schedules",
-      "archived",
-      "settings",
-    ]);
-    expect(landscape.leading.footerOverflowActions).toEqual(["usage", "help"]);
+    expect(landscape.leading.footerRowWidth).toBe(319);
+    expect(landscape.leading.footerControlSize).toBe(44);
 
     const portrait = solveShellLayout(makeViewport({ width: 800, height: 1280 }), intent);
     expect(portrait.canDockSidebars).toBe(true);
@@ -173,8 +168,23 @@ describe("solveShellLayout", () => {
       intent,
     );
     expect(folded.canDockSidebars).toBe(false);
-    expect(folded.leading.insets).toEqual({ top: 32, right: 12, bottom: 20, left: 12 });
-    expect(folded.center.insets).toEqual({ top: 32, right: 12, bottom: 20, left: 12 });
+    expect(folded.contentArea).toEqual({ x: 12, width: 456 });
+    expect(folded.leading.width).toBe(456);
+    expect(folded.trailing.width).toBe(456);
+    expect(folded.center.width).toBe(456);
+    // WindowLayoutSurface and overlay RegionSlot consume horizontal insets once at the shell root.
+    expect(folded.leading.insets).toEqual({
+      top: 32,
+      right: 0,
+      bottom: 20,
+      left: 0,
+    });
+    expect(folded.center.insets).toEqual({
+      top: 32,
+      right: 0,
+      bottom: 20,
+      left: 0,
+    });
 
     const unfolded = solveShellLayout(
       makeViewport({
@@ -186,9 +196,24 @@ describe("solveShellLayout", () => {
     );
     expect(unfolded.canDockSidebars).toBe(true);
     // Wide web surface consumes top, left, and right; docked regions do not double-count them.
-    expect(unfolded.leading.insets).toEqual({ top: 0, right: 0, bottom: 20, left: 0 });
-    expect(unfolded.center.insets).toEqual({ top: 0, right: 0, bottom: 20, left: 0 });
-    expect(unfolded.trailing.insets).toEqual({ top: 0, right: 0, bottom: 20, left: 0 });
+    expect(unfolded.leading.insets).toEqual({
+      top: 0,
+      right: 0,
+      bottom: 20,
+      left: 0,
+    });
+    expect(unfolded.center.insets).toEqual({
+      top: 0,
+      right: 0,
+      bottom: 20,
+      left: 0,
+    });
+    expect(unfolded.trailing.insets).toEqual({
+      top: 0,
+      right: 0,
+      bottom: 20,
+      left: 0,
+    });
     expect(unfolded.leading.width + unfolded.center.width + unfolded.trailing.width).toBe(
       1280 - 12 - 12,
     );
@@ -242,7 +267,11 @@ describe("solveShellLayout", () => {
         touchPrimaryPointer: true,
       }),
     );
-    expect(layout.division).toEqual({ sidebarWidth: 465, gap: 21, contentWidth: 381 });
+    expect(layout.division).toEqual({
+      sidebarWidth: 465,
+      gap: 21,
+      contentWidth: 381,
+    });
     expect(layout.leading.placement).toBe("dock");
     expect(layout.leading.width).toBe(465);
     expect(layout.leading.resizable).toBe(false);
@@ -344,36 +373,28 @@ describe("solveShellLayout", () => {
     expect(compactFocused.effectiveOverlay).toBe("leading");
   });
 
-  it("solves footer inline and overflow actions synchronously from leading width and usage flag", () => {
-    // 200pt leading sidebar on touch (44pt controls, 8pt padding each side, 1px right border -> 199pt)
+  it("solves footer row width and control size synchronously from leading width and pointer mode", () => {
+    // 200pt leading sidebar on touch (44pt controls, 1px right border -> 199pt)
     const narrowTouch = solveShellLayout(
       makeViewport({ width: 600, height: 800 }),
       makeIntent({
         leadingPreferredWidth: 200,
         touchPrimaryPointer: true,
-        leadingUsageItemShown: false,
       }),
     );
     expect(narrowTouch.leading.width).toBe(200);
     expect(narrowTouch.leading.footerRowWidth).toBe(199);
-    expect(narrowTouch.leading.footerInlineActions).toEqual(["add-project", "hosts", "settings"]);
-    expect(narrowTouch.leading.footerOverflowActions).toEqual([
-      "usage",
-      "schedules",
-      "archived",
-      "help",
-    ]);
+    expect(narrowTouch.leading.footerControlSize).toBe(44);
 
-    const withoutUsage = solveShellLayout(
+    const pointer = solveShellLayout(
       makeViewport({ width: 600, height: 800 }),
       makeIntent({
         leadingPreferredWidth: 200,
-        touchPrimaryPointer: true,
-        leadingUsageItemShown: true,
+        touchPrimaryPointer: false,
       }),
     );
-    expect(withoutUsage.leading.footerInlineActions).toEqual(["add-project", "hosts", "settings"]);
-    expect(withoutUsage.leading.footerOverflowActions).toEqual(["schedules", "archived", "help"]);
+    expect(pointer.leading.footerRowWidth).toBe(199);
+    expect(pointer.leading.footerControlSize).toBe(28);
   });
 
   it("solves chromeCorners, sidebarToggleOwner, and trailing tabRailWidth with window controls", () => {
@@ -454,5 +475,118 @@ describe("solveShellLayout", () => {
     // Center is 880 - 480 = 400 < 500 -> compact header immediately on Frame 1!
     expect(layout.center.width).toBe(400);
     expect(layout.center.chrome.headerVariant).toBe("compact");
+  });
+
+  it("sizes the compact header from the font scale for every reader of its height", () => {
+    const solve = (fontScale: number) =>
+      solveShellLayout(
+        makeViewport({
+          width: 400,
+          height: 800,
+          fontScale,
+          safeArea: { ...ZERO_SAFE_AREA_INSETS, top: 24 },
+        }),
+        makeIntent({ leadingWantedDocked: false }),
+      ).center.chrome.headerHeight;
+
+    // top inset 24 + top padding 8 + row
+    expect(solve(1)).toBe(24 + 8 + 56);
+    expect(solve(2)).toBe(24 + 8 + 84);
+    expect(solve(0.85)).toBe(solve(1));
+    expect(solve(2)).toBe(24 + 8 + compactHeaderInnerHeight(2));
+  });
+
+  it("solves all four measured iPhone Duo poses with authoritative contentArea and phone shell in folded landscape", () => {
+    const intent = makeIntent({
+      leadingWantedDocked: true,
+      trailingWantedOpen: false,
+      floatingHeaderEligible: true,
+      touchPrimaryPointer: true,
+    });
+
+    // 1. Folded portrait (466×678, trailing system column x: 382..466)
+    const foldedPortrait = solveShellLayout(
+      makeViewport({
+        width: 466,
+        height: 678,
+        safeArea: { top: 26, right: 84, bottom: 26, left: 0 },
+        verticalBarEdge: "trailing",
+        verticalBar: { x: 396, y: 174, width: 44, height: 470 },
+      }),
+      intent,
+    );
+    expect(foldedPortrait.contentArea).toEqual({ x: 0, width: 382 });
+    expect(foldedPortrait.canDockSidebars).toBe(false);
+    expect(foldedPortrait.leading.placement).toBe("overlay");
+    expect(foldedPortrait.leading.width).toBe(382);
+    expect(foldedPortrait.leading.insets).toEqual({ top: 26, right: 0, bottom: 26, left: 0 });
+    expect(foldedPortrait.trailing.placement).toBe("overlay");
+    expect(foldedPortrait.trailing.width).toBe(382);
+    expect(foldedPortrait.trailing.insets).toEqual({ top: 26, right: 0, bottom: 26, left: 0 });
+    expect(foldedPortrait.center.width).toBe(382);
+    expect(foldedPortrait.center.insets).toEqual({ top: 26, right: 0, bottom: 26, left: 0 });
+    expect(foldedPortrait.center.chrome.actionsPlacement).toBe("vertical-bar");
+
+    // 2. Folded landscape (678×466, leading system column x: 0..84 -> contentArea.width 594 < 600 -> phone shell)
+    const foldedLandscape = solveShellLayout(
+      makeViewport({
+        width: 678,
+        height: 466,
+        safeArea: { top: 26, right: 0, bottom: 26, left: 84 },
+        verticalBarEdge: "leading",
+        verticalBar: { x: 26, y: 82, width: 44, height: 350 },
+      }),
+      intent,
+    );
+    expect(foldedLandscape.contentArea).toEqual({ x: 84, width: 594 });
+    expect(foldedLandscape.canDockSidebars).toBe(false);
+    expect(foldedLandscape.leading.placement).toBe("overlay");
+    expect(foldedLandscape.leading.width).toBe(594);
+    expect(foldedLandscape.leading.insets).toEqual({ top: 26, right: 0, bottom: 26, left: 0 });
+    expect(foldedLandscape.trailing.placement).toBe("overlay");
+    expect(foldedLandscape.trailing.width).toBe(594);
+    expect(foldedLandscape.trailing.insets).toEqual({ top: 26, right: 0, bottom: 26, left: 0 });
+    expect(foldedLandscape.center.width).toBe(594);
+    expect(foldedLandscape.center.insets).toEqual({ top: 26, right: 0, bottom: 26, left: 0 });
+    expect(foldedLandscape.center.chrome.actionsPlacement).toBe("vertical-bar");
+
+    // 3. Unfolded landscape (951×669, trailing system column x: 867..951 -> contentArea.width 867 >= 600 -> wide shell)
+    const unfoldedLandscape = solveShellLayout(
+      makeViewport({
+        width: 951,
+        height: 669,
+        safeArea: { top: 26, right: 84, bottom: 26, left: 0 },
+        verticalBarEdge: "trailing",
+        verticalBar: { x: 881, y: 124, width: 44, height: 511 },
+      }),
+      intent,
+    );
+    expect(unfoldedLandscape.contentArea).toEqual({ x: 0, width: 867 });
+    expect(unfoldedLandscape.canDockSidebars).toBe(true);
+    expect(unfoldedLandscape.leading.placement).toBe("dock");
+    expect(unfoldedLandscape.leading.width).toBe(320);
+    expect(unfoldedLandscape.center.width).toBe(547);
+    expect(unfoldedLandscape.center.chrome.headerHeight).toBe(26 + 44);
+    expect(unfoldedLandscape.center.chrome.actionsPlacement).toBe("vertical-bar");
+
+    // 4. Unfolded portrait (669×951, no vertical bar -> contentArea.width 669 >= 600 -> wide shell)
+    const unfoldedPortrait = solveShellLayout(
+      makeViewport({
+        width: 669,
+        height: 951,
+        safeArea: { top: 26, right: 0, bottom: 26, left: 0 },
+        topBand: { top: 26, trailingObstruction: { width: 144, height: 56 } },
+        verticalBarEdge: "none",
+        verticalBar: null,
+        occlusions: [{ x: 525, y: 0, width: 144, height: 82 }],
+      }),
+      intent,
+    );
+    expect(unfoldedPortrait.contentArea).toEqual({ x: 0, width: 669 });
+    expect(unfoldedPortrait.canDockSidebars).toBe(true);
+    expect(unfoldedPortrait.leading.placement).toBe("dock");
+    expect(unfoldedPortrait.leading.width).toBe(269);
+    expect(unfoldedPortrait.center.width).toBe(400);
+    expect(unfoldedPortrait.center.chrome.actionsPlacement).toBe("header");
   });
 });

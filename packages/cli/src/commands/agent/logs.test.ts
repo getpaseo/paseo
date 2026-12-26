@@ -16,6 +16,9 @@ import {
   runFollowMode,
 } from "./logs.js";
 
+// Two in a row still fit inside Vitest's 5 s test timeout, so a stall reports the unmet expectation.
+const FOLLOW_WAIT = { timeout: 2_000 };
+
 function page(seq: number, hasOlder: boolean): FetchAgentTimelinePayload {
   return {
     requestId: "request",
@@ -160,6 +163,43 @@ function collect(items: readonly AgentTimelineItem[], turnId?: string): string {
 }
 
 describe("createFollowTranscriptWriter", () => {
+  it("keeps matching command output after each rejection in saved and followed logs", () => {
+    const rejection = {
+      type: "notification",
+      level: "error",
+      message: "Retry.",
+    } as const;
+    const output = {
+      type: "assistant_message",
+      text: "[System Error] Retry.",
+    } as const;
+    const items = [rejection, output, rejection, output];
+    const pair = "[Error] Retry.\n[System Error] Retry.";
+    expect.soft(formatAgentActivityTranscript(items)).toBe([pair, pair].join("\n"));
+    expect(collect(items)).toBe([pair, pair, ""].join("\n"));
+  });
+
+  it("preserves multiline error notifications between streamed messages", () => {
+    const items: AgentTimelineItem[] = [
+      { type: "assistant_message", text: "Before.", messageId: "msg_1" },
+      {
+        type: "notification",
+        level: "error",
+        message: "First line.\nSecond line.",
+      },
+      { type: "error", message: "Existing error." },
+      { type: "assistant_message", text: "After.", messageId: "msg_2" },
+    ];
+    const transcript = `Before.\n[Error] First line.\nSecond line.\n[Error] Existing error.\nAfter.`;
+
+    expect(formatAgentActivityTranscript(items)).toBe(transcript);
+    expect(collect(items)).toBe(`${transcript}\n`);
+    expect(formatAgentActivityTranscript(items, 3)).toBe(
+      `[Error] First line.\nSecond line.\n[Error] Existing error.\nAfter.`,
+    );
+    expect(formatAgentActivityTranscript(items, 0)).toBe("");
+  });
+
   it("matches one-shot logs when reasoning and assistant text alternate", () => {
     const items: AgentTimelineItem[] = [
       { type: "reasoning", text: "Check " },
@@ -555,7 +595,7 @@ describe("runFollowMode", () => {
 
     await vi.waitFor(() => {
       expect(harness.timelineSubscriptions).toBe(1);
-    });
+    }, FOLLOW_WAIT);
     harness.resolveReady();
     stopController.abort();
 
@@ -581,7 +621,7 @@ describe("runFollowMode", () => {
 
     await vi.waitFor(() => {
       expect(harness.timelineSubscriptions).toBe(1);
-    });
+    }, FOLLOW_WAIT);
     harness.emitConnectionState({ status: "disconnected", reason: "Connection lost" });
 
     let caught: unknown;
@@ -610,7 +650,7 @@ describe("runFollowMode", () => {
 
     await vi.waitFor(() => {
       expect(harness.timelineSubscriptions).toBe(1);
-    });
+    }, FOLLOW_WAIT);
     harness.rejectReady(new DaemonConnectionError("Connection lost", "DAEMON_CONNECTION_LOST"));
 
     let caught: unknown;
@@ -638,11 +678,11 @@ describe("runFollowMode", () => {
 
     await vi.waitFor(() => {
       expect(harness.timelineSubscriptions).toBe(1);
-    });
+    }, FOLLOW_WAIT);
     harness.resolveReady();
     await vi.waitFor(() => {
       expect(logSpy).toHaveBeenCalledWith(expect.stringContaining("Following logs"));
-    });
+    }, FOLLOW_WAIT);
 
     harness.emitConnectionState({
       status: "disconnected",
@@ -710,11 +750,11 @@ describe("runFollowMode", () => {
 
     await vi.waitFor(() => {
       expect(harness.timelineSubscriptions).toBe(1);
-    });
+    }, FOLLOW_WAIT);
     harness.resolveReady();
     await vi.waitFor(() => {
       expect(logSpy).toHaveBeenCalledWith(expect.stringContaining("Following logs"));
-    });
+    }, FOLLOW_WAIT);
 
     stopController.abort();
     await expect(runPromise).resolves.toBeUndefined();

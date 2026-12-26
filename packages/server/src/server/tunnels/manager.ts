@@ -68,10 +68,13 @@ export type TunnelManagerEvent =
   | { type: "exposure.changed"; exposure: TunnelExposure }
   | { type: "providers.changed" };
 
+const UNREQUESTED_CLOSE_MESSAGE = "The tunnel provider closed the tunnel";
+
 interface ActiveExposure {
   snapshot: TunnelExposure;
   handle: TunnelHandle | null;
   closed: boolean;
+  closeRequested: boolean;
   closing: Promise<void> | null;
   lastClosedReason: string | null;
   resolveReady: (exposure: TunnelExposure) => void;
@@ -314,6 +317,7 @@ export class TunnelManager {
       },
       handle: null,
       closed: false,
+      closeRequested: false,
       closing: null,
       lastClosedReason: null,
       resolveReady,
@@ -383,6 +387,7 @@ export class TunnelManager {
       await entry.closing;
       return true;
     }
+    entry.closeRequested = true;
     const closing = (async () => {
       try {
         await entry.handle?.close();
@@ -488,11 +493,21 @@ export class TunnelManager {
     if (entry.closed) return;
     entry.closed = true;
     this.exposures.delete(entry.snapshot.id);
-    const error = options.error ?? entry.snapshot.error;
+    // Only a close the host requested ends cleanly. Any other end, including a provider exiting
+    // without an error, means the tunnel the host asked for is gone, so subscribers see a failure.
+    const failed = !entry.closeRequested;
+    const error =
+      options.error ?? entry.snapshot.error ?? (failed ? UNREQUESTED_CLOSE_MESSAGE : null);
     const detail = options.reason ?? entry.lastClosedReason ?? entry.snapshot.detail;
+    if (failed) {
+      this.logger?.warn(
+        { exposureId: entry.snapshot.id, providerId: entry.snapshot.providerId, error },
+        "Tunnel failed",
+      );
+    }
     entry.snapshot = {
       ...entry.snapshot,
-      state: "closed",
+      state: failed ? "error" : "closed",
       detail,
       error,
       updatedAt: this.now().toISOString(),

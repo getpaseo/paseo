@@ -27,7 +27,10 @@ import type {
   WorktreeScriptResult,
 } from "../../worktree-bootstrap.js";
 import type { WorkspaceRuntimeStore } from "../../workspace-runtime-store/index.js";
+import { createTestProjectConfigStore } from "../../../test-utils/project-config-store.js";
 import { createWorkspaceScriptsService } from "./workspace-scripts-service.js";
+import type { PluginLifecycle } from "../../plugins/lifecycle/index.js";
+import type { DaemonCaller } from "../../authorization/index.js";
 
 const logger = pino({ level: "silent" });
 
@@ -70,6 +73,7 @@ interface BuildOptions {
   runtimeStore?: Pick<WorkspaceRuntimeStore, "get">;
   automationError?: Error;
   getGlobalServicePorts?: () => Promise<PaseoServicePortAllocation | undefined>;
+  lifecycle?: Pick<PluginLifecycle, "before">;
 }
 
 function buildService(options: BuildOptions = {}) {
@@ -89,11 +93,13 @@ function buildService(options: BuildOptions = {}) {
     terminalManager:
       options.terminalManager === undefined ? availableTerminalManager : options.terminalManager,
     tunnelManager: options.tunnelManager ?? null,
+    projectConfigStore: createTestProjectConfigStore(),
     workspaceRegistry: fakeWorkspaceRegistry(workspace),
     workspaceRuntimeStore: options.runtimeStore ?? fakeRuntimeStore(),
     getDaemonTcpHost: () => "127.0.0.1",
     resolveScriptHealth: null,
     getGlobalServicePorts: options.getGlobalServicePorts ?? (async () => undefined),
+    lifecycle: options.lifecycle ?? null,
     logger,
     emit: (message) => emitted.push(message),
     publishStatusUpdate: (message) => published.push(message),
@@ -514,6 +520,25 @@ describe("start", () => {
         error: null,
       },
     });
+  });
+
+  test("hands command.run.before the caller that starts the script", async () => {
+    const hookCallers: Array<DaemonCaller | undefined> = [];
+    const lifecycle: Pick<PluginLifecycle, "before"> = {
+      async before(_name, hookRequest, caller) {
+        hookCallers.push(caller);
+        return hookRequest;
+      },
+    };
+    const caller: DaemonCaller = {
+      account: { id: "acct-1", service: false, label: "Phone", permissions: [], metadata: {} },
+      origin: { sessionId: "session-1", transport: "direct" },
+    };
+    const { service, spawnCalls } = buildService({ lifecycle });
+    await service.start(request, caller);
+    await spawnCalls[0].prepareCommand?.({ command: "/usr/bin/portmake", env: {} });
+
+    expect(hookCallers).toEqual([caller]);
   });
 
   test("reports the launcher error when spawning fails", async () => {

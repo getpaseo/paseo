@@ -16,16 +16,6 @@ export interface AcpProviderCatalogEntry {
 
 const CATALOG_DATA = [
   {
-    id: "agoragentic-acp",
-    title: "Agoragentic",
-    description:
-      "Agent marketplace with 174+ AI capabilities. Browse, invoke, and pay for agent services settled in USDC on Base L2.",
-    version: "1.3.6",
-    iconId: "agoragentic-acp",
-    installLink: "https://agoragentic.com",
-    command: ["npx", "-y", "agoragentic-mcp@1.3.6", "--acp"],
-  },
-  {
     id: "amp-acp",
     title: "Amp",
     description: "ACP wrapper for Amp - the frontier coding agent",
@@ -319,15 +309,6 @@ const CATALOG_DATA = [
     iconId: "minion-code",
     installLink: "https://github.com/femto/minion-code",
     command: ["uvx", "--from", "minion-code==0.1.45", "minion-code", "acp"],
-  },
-  {
-    id: "mistral-vibe",
-    title: "Mistral Vibe",
-    description: "Mistral's open-source coding assistant",
-    version: "2.9.3",
-    iconId: "mistral-vibe",
-    installLink: "https://github.com/mistralai/mistral-vibe",
-    command: ["vibe-acp"],
   },
   {
     id: "nova",

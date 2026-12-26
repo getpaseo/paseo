@@ -1,3 +1,4 @@
+import { i18n } from "@/i18n/i18next";
 import type { ScheduleCadence, ScheduleSummary } from "@getpaseo/protocol/schedule/types";
 import { validateCronExpression } from "@getpaseo/protocol/schedule/cron-expression";
 
@@ -14,14 +15,14 @@ const UNIT_MS: Record<IntervalUnit, number> = {
   days: MS_PER_DAY,
 };
 
-const DAY_NAMES = [
-  "Sunday",
-  "Monday",
-  "Tuesday",
-  "Wednesday",
-  "Thursday",
-  "Friday",
-  "Saturday",
+const DAY_LABEL_KEYS = [
+  "schedules.sunday",
+  "schedules.monday",
+  "schedules.tuesday",
+  "schedules.wednesday",
+  "schedules.thursday",
+  "schedules.friday",
+  "schedules.saturday",
 ] as const;
 
 export function isNewAgentSchedule(schedule: ScheduleSummary): boolean {
@@ -111,19 +112,21 @@ export function describeCron(cadence: CronCadence): string | null {
   const isWildcardDom = dayOfMonth === "*";
 
   if (minute === "*" && hour === "*" && isWildcardMonth && isWildcardDom && dayOfWeek === "*") {
-    return "Every minute";
+    return i18n.t("schedules.minute");
   }
 
   if (!isLiteralMinute || !isWildcardMonth || !isWildcardDom) {
     return null;
   }
 
-  // "Every hour" / "Every hour at :MM"
+  // every hour, or every hour at :MM
   if (hour === "*") {
     if (dayOfWeek !== "*") {
       return null;
     }
-    return minuteNum === 0 ? "Every hour" : `Every hour at :${pad2(minuteNum)}`;
+    return minuteNum === 0
+      ? i18n.t("schedules.hour")
+      : i18n.t("schedules.hourAt", { minute: pad2(minuteNum) });
   }
 
   if (!/^\d+$/.test(hour)) {
@@ -132,22 +135,22 @@ export function describeCron(cadence: CronCadence): string | null {
   const time = `${pad2(Number.parseInt(hour, 10))}:${pad2(minuteNum)}`;
   const timezone = cadence.timezone ?? "UTC";
   const dayLabel = describeCronDay(dayOfWeek);
-  return dayLabel ? `${dayLabel} at ${time} ${timezone}` : null;
+  return dayLabel ? i18n.t("schedules.at", { day: dayLabel, time, timezone }) : null;
 }
 
 function describeCronDay(dayOfWeek: string): string | null {
   if (dayOfWeek === "*") {
-    return "Daily";
+    return i18n.t("schedules.daily");
   }
   if (dayOfWeek === "1-5") {
-    return "Weekdays";
+    return i18n.t("schedules.weekdays");
   }
   if (dayOfWeek === "0,6" || dayOfWeek === "6,0") {
-    return "Weekends";
+    return i18n.t("schedules.weekends");
   }
   if (/^\d$/.test(dayOfWeek)) {
-    const day = DAY_NAMES[Number.parseInt(dayOfWeek, 10)];
-    return day ? `${day}s` : null;
+    const day = DAY_LABEL_KEYS[Number.parseInt(dayOfWeek, 10)];
+    return day ? i18n.t(day) : null;
   }
   return null;
 }

@@ -10,11 +10,12 @@ const fixtureTimestamp = Date.now() + 24 * 60 * 60 * 1000;
 const contributors = JSON.parse(
   readFileSync(new URL("./contributors.fixture.json", import.meta.url), "utf8"),
 );
+// Keys and shapes must match the loaders, or the homepage asks the live GitHub API instead.
 const entries = [
   { key: "github-stars:v1", value: "12.3k" },
   { key: "github-contributors:v1", value: contributors },
   {
-    key: "github-release:v2",
+    key: "github-release:v5",
     value: {
       stable: {
         version: "0.15.0",
@@ -22,7 +23,7 @@ const entries = [
         windowsX64Asset: "Paseo-Setup-0.15.0-x64.exe",
         windowsArm64Asset: "Paseo-Setup-0.15.0-arm64.exe",
       },
-      beta: null,
+      nightly: null,
     },
   },
 ];

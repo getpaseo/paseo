@@ -3,8 +3,6 @@ package com.swmansion.enriched.markdown
 import android.content.Context
 import android.content.res.Configuration
 import android.os.Build
-import android.os.Handler
-import android.os.Looper
 import android.util.Log
 import android.view.View
 import com.facebook.react.bridge.Arguments
@@ -34,31 +32,32 @@ import com.swmansion.enriched.markdown.utils.common.LinkRegexConfig
 import com.swmansion.enriched.markdown.utils.common.StreamingMarkdownFilter
 import com.swmansion.enriched.markdown.utils.common.TableStreamingMode
 import com.swmansion.enriched.markdown.utils.common.isReducedMotionEnabled
+import com.swmansion.enriched.markdown.utils.text.LocalImageAsyncLoader
+import com.swmansion.enriched.markdown.utils.text.LocalImageLoader
 import com.swmansion.enriched.markdown.utils.text.TailFadeInAnimator
 import com.swmansion.enriched.markdown.utils.text.view.ImagePressHost
 import com.swmansion.enriched.markdown.utils.text.view.SelectionMenuConfig
 import com.swmansion.enriched.markdown.utils.text.view.applySelectionColors
 import com.swmansion.enriched.markdown.utils.text.view.emitImagePressEvent
 import java.util.EnumSet
-import java.util.concurrent.ExecutorService
-import java.util.concurrent.Executors
 
-class EnrichedMarkdown(
+class EnrichedMarkdown internal constructor(
   context: Context,
+  private val parser: Parser,
+  private val preparedStore: PreparedSegmentStore,
+  private val localImageLoader: LocalImageAsyncLoader = LocalImageLoader.defaultAsyncLoader,
 ) : ContainerNodeView(context),
   ImagePressHost {
+  constructor(context: Context) : this(context, Parser.shared, PreparedSegmentStore.shared, LocalImageLoader.defaultAsyncLoader)
+
   private enum class DirtyFlag {
     RECREATE_SEGMENTS,
     FORCE_HEIGHT,
   }
 
-  private val parser = Parser.shared
-  private val mainHandler = Handler(Looper.getMainLooper())
-  private val executor: ExecutorService = Executors.newSingleThreadExecutor()
   private val mathContainerClass: Class<*>? by lazy { SegmentViewCreators.mathContainerClass() }
   private val videoContainerClass: Class<*>? by lazy { SegmentViewCreators.videoContainerClass() }
 
-  private var currentRenderId = 0L
   private val dirtyFlags = EnumSet.noneOf(DirtyFlag::class.java)
   var streamingAnimation: Boolean = false
 
@@ -262,6 +261,9 @@ class EnrichedMarkdown(
     segmentViews.filterIsInstance<EnrichedMarkdownInternalText>().forEach {
       it.setIsSelectable(value)
     }
+    segmentViews.filterIsInstance<TableContainerView>().forEach {
+      it.setIsSelectable(value)
+    }
   }
 
   fun setSelectionColor(color: Int?) {
@@ -294,14 +296,23 @@ class EnrichedMarkdown(
     segmentViews.filterIsInstance<EnrichedMarkdownInternalText>().forEach {
       it.applySelectionColors(selectionColor, selectionHandleColor)
     }
+    segmentViews.filterIsInstance<TableContainerView>().forEach {
+      it.setSelectionColors(selectionColor, selectionHandleColor)
+    }
   }
 
   fun setOnLinkPressCallback(callback: (String, String) -> Unit) {
     onLinkPressCallback = callback
+    segmentViews.filterIsInstance<EnrichedMarkdownInternalText>().forEach {
+      it.onLinkPressCallback = callback
+    }
   }
 
   fun setOnLinkLongPressCallback(callback: (String) -> Unit) {
     onLinkLongPressCallback = callback
+    segmentViews.filterIsInstance<EnrichedMarkdownInternalText>().forEach {
+      it.onLinkLongPressCallback = callback
+    }
   }
 
   fun setOnLatexErrorCallback(callback: LatexErrorReporter) {
@@ -339,6 +350,9 @@ class EnrichedMarkdown(
     segmentViews.filterIsInstance<EnrichedMarkdownInternalText>().forEach {
       it.setContextMenuItems(items, ::forwardContextMenuItemPress)
     }
+    segmentViews.filterIsInstance<TableContainerView>().forEach {
+      it.setContextMenuItems(items, ::forwardContextMenuItemPress)
+    }
   }
 
   fun setSelectionMenuConfig(config: SelectionMenuConfig) {
@@ -348,6 +362,9 @@ class EnrichedMarkdown(
     dynamicProps.copyAsMarkdownLabel = config.copyAsMarkdownLabel
     syncChildCopyLabels()
     segmentViews.filterIsInstance<EnrichedMarkdownInternalText>().forEach {
+      it.selectionMenuConfig = config
+    }
+    segmentViews.filterIsInstance<TableContainerView>().forEach {
       it.selectionMenuConfig = config
     }
   }
@@ -398,52 +415,73 @@ class EnrichedMarkdown(
   private fun scheduleRender() {
     val style = markdownStyle ?: return
     val markdown = currentMarkdown.takeIf { it.isNotEmpty() } ?: return
-    val isStreaming = streamingAnimation
-    val tableMode = tableStreamingMode
-    val codeBlockMode = codeBlockStreamingMode
+    val isFirstMount = segmentViews.isEmpty()
 
-    val textLinkRegex = linkRegex
-    val codeLinkRegex = inlineCodeLinkRegex
-    val renderId = ++currentRenderId
+    if (isFirstMount && !streamingAnimation && id != View.NO_ID) {
+      val expectedWidthPx =
+        if (width > 0) {
+          (width - paddingLeft - paddingRight).toFloat()
+        } else {
+          MeasurementStore.contentBoxWidthPx(id) ?: 0f
+        }
+      val preparedKey =
+        PreparedSegmentStore.buildKey(
+          context = context,
+          markdown = markdown,
+          style = style,
+          md4cFlags = md4cFlags,
+          isGFM = isGFM,
+          linkRegex = linkRegex,
+          inlineCodeLinkRegex = inlineCodeLinkRegex,
+          allowFontScaling = allowFontScaling,
+          maxFontSizeMultiplier = maxFontSizeMultiplier,
+        )
+      val preparedSegments = preparedStore.take(id, preparedKey, expectedWidthPx)
+      if (preparedSegments != null) {
+        applyRenderedSegments(preparedSegments, false)
+        return
+      }
+    } else if (isFirstMount && id != View.NO_ID) {
+      preparedStore.markMounted(id)
+    }
 
-    dispatchMarkdownRender(segmentViews.isNotEmpty(), executor) {
-      try {
-        val filtered =
-          if (isStreaming) {
-            StreamingMarkdownFilter.renderableMarkdownForStreaming(markdown, tableMode, codeBlockMode)
-          } else {
-            null
-          }
-        val renderableMarkdown = filtered?.markdown ?: markdown
-        val hasPendingCodeBlock = filtered?.endsInsideOpenCodeFence ?: false
+    try {
+      val filtered =
+        if (streamingAnimation) {
+          StreamingMarkdownFilter.renderableMarkdownForStreaming(markdown, tableStreamingMode, codeBlockStreamingMode)
+        } else {
+          null
+        }
+      val renderableMarkdown = filtered?.markdown ?: markdown
+      val hasPendingCodeBlock = filtered?.endsInsideOpenCodeFence ?: false
 
-        if (renderableMarkdown.isEmpty()) {
-          postToMain(renderId) { applyRenderedSegments(emptyList(), false) }
-          return@dispatchMarkdownRender
+      if (renderableMarkdown.isEmpty()) {
+        applyRenderedSegments(emptyList(), false)
+        return
+      }
+
+      val ast =
+        parser.parseMarkdown(renderableMarkdown, md4cFlags, isGFM, linkRegex, inlineCodeLinkRegex) ?: run {
+          applyRenderedSegments(emptyList(), false)
+          return
         }
 
-        val ast =
-          parser.parseMarkdown(renderableMarkdown, md4cFlags, isGFM, textLinkRegex, codeLinkRegex) ?: run {
-            postToMain(renderId) { applyRenderedSegments(emptyList(), false) }
-            return@dispatchMarkdownRender
-          }
+      val segments = splitASTIntoSegments(ast)
+      val renderedSegments =
+        MarkdownSegmentRenderer.render(
+          segments,
+          style,
+          context,
+          onLinkPressCallback,
+          onLinkLongPressCallback,
+          onLatexError = latexErrorReporter,
+          localImageLoader = localImageLoader,
+        )
 
-        val segments = splitASTIntoSegments(ast)
-        val renderedSegments =
-          MarkdownSegmentRenderer.render(
-            segments,
-            style,
-            context,
-            onLinkPressCallback,
-            onLinkLongPressCallback,
-            onLatexError = latexErrorReporter,
-          )
-
-        postToMain(renderId) { applyRenderedSegments(renderedSegments, hasPendingCodeBlock) }
-      } catch (e: Exception) {
-        Log.e(TAG, "Render failed", e)
-        postToMain(renderId) { applyRenderedSegments(emptyList(), false) }
-      }
+      applyRenderedSegments(renderedSegments, hasPendingCodeBlock)
+    } catch (e: Exception) {
+      Log.e(TAG, "Render failed", e)
+      applyRenderedSegments(emptyList(), false)
     }
   }
 
@@ -477,7 +515,7 @@ class EnrichedMarkdown(
       val heightAfter = computeSegmentsTotalHeight()
 
       if (forceHeight || topologyChanged || heightBefore != heightAfter) {
-        MeasurementStore.invalidate(id)
+        MeasurementStore.invalidate(id, preparedStore)
         requestLayout()
         stateWrapper?.let {
           val state = Arguments.createMap()
@@ -648,19 +686,6 @@ class EnrichedMarkdown(
       .start()
   }
 
-  private fun postToMain(
-    renderId: Long,
-    action: () -> Unit,
-  ) {
-    if (Looper.myLooper() == Looper.getMainLooper()) {
-      if (renderId == currentRenderId) action()
-    } else {
-      mainHandler.post {
-        if (renderId == currentRenderId) action()
-      }
-    }
-  }
-
   override fun onLayout(
     changed: Boolean,
     l: Int,
@@ -676,7 +701,7 @@ class EnrichedMarkdown(
       layoutSegments()
       requestLayout()
     }
-    MeasurementStore.invalidate(id)
+    MeasurementStore.invalidate(id, preparedStore)
     val wrapper = stateWrapper ?: return
     val state = Arguments.createMap()
     state.putInt("forceHeightRecalculationCounter", ++forceHeightRecalculationCounter)
@@ -684,7 +709,9 @@ class EnrichedMarkdown(
   }
 
   fun cleanup() {
-    executor.shutdownNow()
+    if (id != View.NO_ID) {
+      preparedStore.release(id)
+    }
   }
 
   companion object {

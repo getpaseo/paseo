@@ -1,10 +1,5 @@
 import { useCallback } from "react";
-import {
-  useMutation,
-  useQueryClient,
-  type QueryClient,
-  type QueryKey,
-} from "@tanstack/react-query";
+import { useMutation, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import type {
   CreateScheduleOptions,
@@ -12,11 +7,7 @@ import type {
   UpdateScheduleOptions,
 } from "@getpaseo/client/internal/daemon-client";
 import type { ScheduleSummary } from "@getpaseo/protocol/schedule/types";
-import type {
-  AggregatedSchedule,
-  FetchAggregatedSchedulesState,
-} from "@/schedules/aggregated-schedules";
-import { schedulesQueryBaseKey } from "@/schedules/aggregated-schedules";
+import { hostSchedulesQueryKey } from "@/schedules/aggregated-schedules";
 import { useSessionStore } from "@/stores/session-store";
 
 export type CreateScheduleInput = Omit<CreateScheduleOptions, "requestId">;
@@ -38,17 +29,7 @@ export interface UseScheduleMutationsResult {
 }
 
 interface ScheduleListSnapshot {
-  previous: Array<[QueryKey, FetchAggregatedSchedulesState | undefined]>;
-}
-
-export function updateAggregatedSchedulesData(
-  current: FetchAggregatedSchedulesState | undefined,
-  updateSchedules: (schedules: AggregatedSchedule[]) => AggregatedSchedule[],
-): FetchAggregatedSchedulesState | undefined {
-  if (!current || current.status !== "loaded") {
-    return current;
-  }
-  return { ...current, data: updateSchedules(current.data) };
+  previous: ScheduleSummary[] | undefined;
 }
 
 function requireClient(serverId: string, unavailableMessage: string): DaemonClient {
@@ -59,50 +40,37 @@ function requireClient(serverId: string, unavailableMessage: string): DaemonClie
   return client;
 }
 
-function snapshotSchedules(queryClient: QueryClient): ScheduleListSnapshot {
-  return {
-    previous: queryClient.getQueriesData<FetchAggregatedSchedulesState>({
-      queryKey: schedulesQueryBaseKey,
-    }),
+type ScheduleListEdit = (schedules: ScheduleSummary[], id: string) => ScheduleSummary[];
+
+function withStatus(status: ScheduleSummary["status"]): ScheduleListEdit {
+  return (schedules, id) => {
+    const pausedAt = status === "paused" ? new Date().toISOString() : null;
+    return schedules.map((schedule) =>
+      schedule.id === id ? { ...schedule, status, pausedAt } : schedule,
+    );
   };
 }
 
-function restoreSchedules(queryClient: QueryClient, snapshot: ScheduleListSnapshot): void {
-  for (const [queryKey, previous] of snapshot.previous) {
-    queryClient.setQueryData(queryKey, previous);
-  }
-}
+const withoutSchedule: ScheduleListEdit = (schedules, id) =>
+  schedules.filter((schedule) => schedule.id !== id);
 
-function updateSchedulesData(
-  queryClient: QueryClient,
-  updateSchedules: (schedules: AggregatedSchedule[]) => AggregatedSchedule[],
-): void {
-  queryClient.setQueriesData<FetchAggregatedSchedulesState>(
-    { queryKey: schedulesQueryBaseKey },
-    (current) => updateAggregatedSchedulesData(current, updateSchedules),
-  );
-}
-
-function optimisticallySetStatus(
-  queryClient: QueryClient,
-  serverId: string,
-  id: string,
-  status: ScheduleSummary["status"],
-): void {
-  const pausedAt = status === "paused" ? new Date().toISOString() : null;
-  updateSchedulesData(queryClient, (schedules) =>
-    schedules.map((schedule) =>
-      schedule.serverId === serverId && schedule.id === id
-        ? { ...schedule, status, pausedAt }
-        : schedule,
-    ),
-  );
-}
-
-function optimisticallyRemove(queryClient: QueryClient, serverId: string, id: string): void {
-  updateSchedulesData(queryClient, (schedules) =>
-    schedules.filter((schedule) => !(schedule.serverId === serverId && schedule.id === id)),
-  );
+/** Shows a change in one host's list before the host confirms it, and takes it back if refused. */
+function optimisticScheduleEdits(queryClient: QueryClient, serverId: string) {
+  const queryKey = hostSchedulesQueryKey(serverId);
+  return (edit: ScheduleListEdit) => ({
+    onMutate: async (id: string): Promise<ScheduleListSnapshot> => {
+      await queryClient.cancelQueries({ queryKey });
+      const previous = queryClient.getQueryData<ScheduleSummary[]>(queryKey);
+      queryClient.setQueryData<ScheduleSummary[]>(
+        queryKey,
+        (current) => current && edit(current, id),
+      );
+      return { previous };
+    },
+    onError: (_error: Error, _id: string, context: ScheduleListSnapshot | undefined) => {
+      if (context) queryClient.setQueryData(queryKey, context.previous);
+    },
+  });
 }
 
 export function useScheduleMutations({
@@ -114,8 +82,10 @@ export function useScheduleMutations({
   const { t } = useTranslation();
 
   const invalidate = useCallback(() => {
-    void queryClient.invalidateQueries({ queryKey: schedulesQueryBaseKey });
-  }, [queryClient]);
+    void queryClient.invalidateQueries({ queryKey: hostSchedulesQueryKey(serverId) });
+  }, [queryClient, serverId]);
+
+  const optimistically = optimisticScheduleEdits(queryClient, serverId);
 
   const createMutation = useMutation({
     mutationFn: async (input: CreateScheduleInput): Promise<void> => {
@@ -147,17 +117,7 @@ export function useScheduleMutations({
         throw new Error(payload.error);
       }
     },
-    onMutate: async (id): Promise<ScheduleListSnapshot> => {
-      await queryClient.cancelQueries({ queryKey: schedulesQueryBaseKey });
-      const snapshot = snapshotSchedules(queryClient);
-      optimisticallySetStatus(queryClient, serverId, id, "paused");
-      return snapshot;
-    },
-    onError: (_error, _id, context) => {
-      if (context) {
-        restoreSchedules(queryClient, context);
-      }
-    },
+    ...optimistically(withStatus("paused")),
     onSettled: invalidate,
   });
 
@@ -169,17 +129,7 @@ export function useScheduleMutations({
         throw new Error(payload.error);
       }
     },
-    onMutate: async (id): Promise<ScheduleListSnapshot> => {
-      await queryClient.cancelQueries({ queryKey: schedulesQueryBaseKey });
-      const snapshot = snapshotSchedules(queryClient);
-      optimisticallySetStatus(queryClient, serverId, id, "active");
-      return snapshot;
-    },
-    onError: (_error, _id, context) => {
-      if (context) {
-        restoreSchedules(queryClient, context);
-      }
-    },
+    ...optimistically(withStatus("active")),
     onSettled: invalidate,
   });
 
@@ -191,17 +141,7 @@ export function useScheduleMutations({
         throw new Error(payload.error);
       }
     },
-    onMutate: async (id): Promise<ScheduleListSnapshot> => {
-      await queryClient.cancelQueries({ queryKey: schedulesQueryBaseKey });
-      const snapshot = snapshotSchedules(queryClient);
-      optimisticallyRemove(queryClient, serverId, id);
-      return snapshot;
-    },
-    onError: (_error, _id, context) => {
-      if (context) {
-        restoreSchedules(queryClient, context);
-      }
-    },
+    ...optimistically(withoutSchedule),
     onSettled: invalidate,
   });
 

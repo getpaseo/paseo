@@ -483,3 +483,126 @@ describe("plugin.notification open target evolvability", () => {
     expect(validateWSOutboundMessage(malformed).success).toBe(false);
   });
 });
+
+describe("authentication protocol evolvability (Phase 1B)", () => {
+  it("accepts login-only sources and links without credentialType, plus env_override status", () => {
+    const sourcesEnvelope = session({
+      type: "authentication.list_sources.response",
+      payload: {
+        requestId: "req-1",
+        sources: [
+          {
+            id: "login-only",
+            label: "Login only",
+            methods: [{ id: "browser", label: "Browser" }],
+            supportsRevoke: false,
+            status: { status: "connected", via: "env_override", envKey: "VENDOR_API_KEY" },
+          },
+        ],
+      },
+    });
+    const snapshotEnvelope = session({
+      type: "get_providers_snapshot_response",
+      payload: {
+        requestId: "req-2",
+        cwd: "/tmp",
+        generatedAt: "2026-12-15T12:00:00.000Z",
+        entries: [
+          {
+            provider: "custom-login",
+            status: "ready",
+            enabled: true,
+            authentication: { sourceId: "login-only" },
+          },
+        ],
+      },
+    });
+
+    expect(WSOutboundMessageSchema.safeParse(sourcesEnvelope).success).toBe(true);
+    expect(validateWSOutboundMessage(sourcesEnvelope).success).toBe(true);
+    expect(WSOutboundMessageSchema.safeParse(snapshotEnvelope).success).toBe(true);
+    expect(validateWSOutboundMessage(snapshotEnvelope).success).toBe(true);
+  });
+
+  it("accepts copy_command and skips unknown future AuthAction variants without dropping the attempt", () => {
+    const attemptEnvelope = session({
+      type: "authentication.attempt.update",
+      payload: {
+        subscriptionId: "sub-1",
+        attempt: {
+          id: "att-1",
+          sourceId: "login-only",
+          methodId: "browser",
+          state: "waiting",
+          deadline: "2026-12-15T12:00:00.000Z",
+          step: {
+            message: "Follow steps",
+            actions: [
+              { type: "copy_command", command: "paseo auth login foo", label: "Run command" },
+              { type: "future_action", payload: 42 },
+            ],
+          },
+        },
+      },
+    });
+
+    const parsed = validateWSOutboundMessage(attemptEnvelope);
+    expect(parsed.success).toBe(true);
+    if (
+      parsed.success &&
+      parsed.data.type === "session" &&
+      parsed.data.message.type === "authentication.attempt.update"
+    ) {
+      expect(parsed.data.message.payload.attempt.step?.actions).toEqual([
+        { type: "copy_command", command: "paseo auth login foo", label: "Run command" },
+      ]);
+    }
+  });
+
+  it("accepts optional isLocalClient on authentication.start.request", () => {
+    const request = {
+      type: "authentication.start.request",
+      requestId: "req-1",
+      sourceId: "login-only",
+      methodId: "browser",
+      isLocalClient: false,
+    };
+
+    expect(SessionInboundMessageSchema.safeParse(request).success).toBe(true);
+  });
+});
+
+describe("agent_stream seqStart wire field", () => {
+  const streamEvent = (position: Record<string, unknown>) =>
+    session({
+      type: "agent_stream",
+      payload: {
+        agentId: "agent-1",
+        timestamp: "2026-12-26T00:00:00.000Z",
+        event: {
+          type: "timeline",
+          provider: "claude",
+          item: { type: "assistant_message", text: "Hi" },
+        },
+        epoch: "epoch-1",
+        ...position,
+      },
+    });
+
+  it.each([
+    { name: "present", position: { seq: 7, seqStart: 3 } },
+    { name: "absent on older daemons", position: { seq: 7 } },
+  ])("keeps the event unchanged when seqStart is $name", ({ position }) => {
+    const envelope = streamEvent(position);
+
+    expect(WSOutboundMessageSchema.parse(envelope)).toEqual(envelope);
+    expect(validateWSOutboundMessage(envelope)).toMatchObject({ success: true, data: envelope });
+  });
+
+  it("rejects a seqStart that is not a seq", () => {
+    const envelope = streamEvent({ seq: 7, seqStart: -1 });
+
+    expect(WSOutboundMessageSchema.safeParse(envelope).success).toBe(false);
+    expect(validateWSOutboundMessage(envelope).success).toBe(false);
+  });
+});

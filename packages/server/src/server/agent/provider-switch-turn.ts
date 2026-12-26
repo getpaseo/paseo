@@ -1,6 +1,7 @@
-import type { UploadedImage } from "@getpaseo/protocol/agent-types";
+import type { UploadedImage, UserMessageAuthor } from "@getpaseo/protocol/agent-types";
 import type { QueuedProviderSwitch } from "@getpaseo/protocol/messages";
 import type { Logger } from "pino";
+import type { DaemonCaller } from "../authorization/index.js";
 import {
   AgentAlreadyOnProviderError,
   AgentProviderSwitchStartError,
@@ -24,6 +25,10 @@ export interface ProviderSwitchTurn {
   providerSwitch: QueuedProviderSwitch;
   prompt: AgentPromptInput;
   uploadedImages?: readonly UploadedImage[];
+  /** The account behind the prompt, keyed by its message id. */
+  authorsByMessageId?: ReadonlyMap<string, UserMessageAuthor>;
+  /** Initiating caller context for target open and turn-1 hooks. */
+  caller?: DaemonCaller;
   messageId: string;
   /** Cut a running turn for the switch. Otherwise the switch is rejected while one runs. */
   interruptRunning?: boolean;
@@ -31,8 +36,6 @@ export interface ProviderSwitchTurn {
   beforeDispatch?: () => Promise<void>;
   /** Claims the prompt when the target provider admits it. */
   admit?: () => boolean;
-  /** Publish canonical prompt before turn_started and gate start settlement on prompt publication. */
-  publishPromptBeforeTurnStart?: boolean;
 }
 
 /**
@@ -53,6 +56,7 @@ export async function startProviderSwitchTurn(
     prompt: turn.prompt,
     messageId,
     interruptRunning: turn.interruptRunning,
+    caller: turn.caller,
     admitFirstTurn: async (result, switchReservationToken) => {
       try {
         await turn.beforeDispatch?.();
@@ -61,7 +65,8 @@ export async function startProviderSwitchTurn(
           skipPluginReload: true,
           switchReservationToken,
           admit: turn.admit,
-          publishPromptBeforeTurnStart: turn.publishPromptBeforeTurnStart,
+          caller: turn.caller,
+          ...(turn.authorsByMessageId?.size ? { authorsByMessageId: turn.authorsByMessageId } : {}),
           runOptions: {
             clientMessageId: messageId,
             ...(turn.uploadedImages?.length ? { uploadedImages: turn.uploadedImages } : {}),
@@ -86,7 +91,8 @@ type QueuedSwitchDispatch = Pick<
   | "agentId"
   | "prompt"
   | "uploadedImages"
-  | "publishPromptBeforeTurnStart"
+  | "authorsByMessageId"
+  | "caller"
   | "activeTurnBehavior"
   | "clearPendingPermissions"
   | "unarchive"
@@ -116,10 +122,11 @@ export async function runQueuedProviderSwitch(
       providerSwitch,
       prompt: queued.prompt,
       uploadedImages: queued.uploadedImages,
+      authorsByMessageId: queued.authorsByMessageId,
+      caller: queued.caller,
       messageId,
       interruptRunning: !queued.idleOnly,
       admit: queued.admit,
-      publishPromptBeforeTurnStart: queued.publishPromptBeforeTurnStart,
     });
   } catch (error) {
     if (error instanceof AgentAlreadyOnProviderError) {
@@ -142,9 +149,14 @@ async function applySettings(
   agentId: string,
   { model, modeId, thinkingOptionId, providerOptions }: QueuedProviderSwitch,
 ): Promise<void> {
-  if (model) await agentManager.setAgentModel(agentId, model);
-  if (modeId) await agentManager.setAgentMode(agentId, modeId);
-  if (thinkingOptionId) await agentManager.setAgentThinkingOption(agentId, thinkingOptionId);
-  if (providerOptions && Object.keys(providerOptions).length > 0)
-    await agentManager.setAgentOptions(agentId, providerOptions);
+  const patch = {
+    ...(model ? { modelId: model } : {}),
+    ...(modeId ? { modeId } : {}),
+    ...(thinkingOptionId ? { thinkingOptionId } : {}),
+    ...(providerOptions && Object.keys(providerOptions).length > 0
+      ? { options: providerOptions }
+      : {}),
+  };
+  if (Object.keys(patch).length === 0) return;
+  await agentManager.applyAgentConfig(agentId, patch);
 }

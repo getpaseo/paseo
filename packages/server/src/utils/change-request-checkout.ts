@@ -1,4 +1,7 @@
-import type { PullRequestCheckoutRef } from "../services/forge-service.js";
+import type {
+  PullRequestCheckoutRef,
+  PullRequestCheckoutTarget,
+} from "../services/forge-service.js";
 
 // upstream for clones where origin is your fork
 export function buildPullHeadCheckoutRefs(number: number): PullRequestCheckoutRef[] {
@@ -6,6 +9,24 @@ export function buildPullHeadCheckoutRefs(number: number): PullRequestCheckoutRe
     { remoteName: "origin", remoteRef: `refs/pull/${number}/head` },
     { remoteName: "upstream", remoteRef: `refs/pull/${number}/head` },
   ];
+}
+
+/** The `owner/repository` label shown for a change request's head repository. */
+export function describeHeadRepository(
+  target: Pick<
+    PullRequestCheckoutTarget,
+    "headOwnerLogin" | "headRepositoryUrl" | "headRepositorySshUrl"
+  >,
+): string {
+  const url = target.headRepositoryUrl ?? target.headRepositorySshUrl;
+  if (!url) return target.headOwnerLogin?.trim() || "unknown repository";
+  const path = url
+    .replace(/\.git$/, "")
+    .split(/[/:]/)
+    .filter(Boolean);
+  const repository = path.at(-1);
+  const owner = target.headOwnerLogin?.trim() || path.at(-2);
+  return (owner && repository ? `${owner}/${repository}` : repository) ?? "unknown repository";
 }
 
 // forgejo username pattern, covers github logins too

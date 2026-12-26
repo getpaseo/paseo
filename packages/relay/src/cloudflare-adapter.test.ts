@@ -230,6 +230,155 @@ describe("RelayDurableObject control nudge/reset behavior", () => {
   });
 });
 
+describe("RelayDurableObject frame buffering on send failure", () => {
+  const clientAttachment = (connectionId: string) => ({
+    version: "2",
+    role: "client",
+    connectionId,
+    serverId: "srv_test",
+    createdAt: Date.now(),
+  });
+
+  function switchingProtocolsError() {
+    try {
+      void new Response(null, { status: 101 });
+      return null;
+    } catch (error) {
+      if (!(error instanceof RangeError)) throw error;
+      return error;
+    }
+  }
+
+  async function connectServerData(
+    relay: InstanceType<typeof RelayDurableObject>,
+    connectionId: string,
+    failAt?: number,
+  ) {
+    const delivered: string[] = [];
+    await withMockWebSocketPair(async ({ serverWs }) => {
+      serverWs.send.mockImplementation((frame: unknown) => {
+        if (delivered.length + 1 === failAt) throw new Error("send failed");
+        delivered.push(String(frame));
+      });
+      const req = new Request(
+        `https://relay.test/ws?role=server&serverId=srv_test&connectionId=${connectionId}&v=2`,
+        { headers: { Upgrade: "websocket" } },
+      );
+      try {
+        expect((await relay.fetch(req)).status).toBe(101);
+      } catch (error) {
+        // Some runtimes reject 101 after the adapter has attached the socket.
+        if (
+          !(error instanceof RangeError) ||
+          error.message !== switchingProtocolsError()?.message
+        ) {
+          throw error;
+        }
+      }
+      expect(serverWs.deserializeAttachment()).toMatchObject({
+        role: "server",
+        connectionId,
+      });
+      if (failAt) expect(serverWs.close).toHaveBeenCalledWith(1011, "Send failed");
+    });
+    return delivered;
+  }
+
+  function failedSocket() {
+    const socket = createMockSocket();
+    socket.send.mockImplementation(() => {
+      throw new Error("send failed");
+    });
+    return socket;
+  }
+
+  it("re-buffers the failed frame and every frame behind it, in order, when a flush send throws", async () => {
+    const connectionId = "clt_flush_fails";
+    const client = createMockSocket(clientAttachment(connectionId));
+    const { state, setTagSockets } = createMockState();
+    setTagSockets(`server:${connectionId}`, []);
+    setTagSockets("server-control", []);
+
+    const relay = new RelayDurableObject(state as unknown as DurableObjectStateArg);
+    for (const frame of ["f1", "f2", "f3"]) {
+      relay.webSocketMessage(client as unknown as WebSocket, frame);
+    }
+
+    const firstAttempt = await connectServerData(relay, connectionId, 2);
+    expect(firstAttempt).toEqual(["f1"]);
+
+    const secondAttempt = await connectServerData(relay, connectionId);
+    expect(secondAttempt).toEqual(["f2", "f3"]);
+    expect([...firstAttempt, ...secondAttempt]).toEqual(["f1", "f2", "f3"]);
+  });
+
+  it("buffers a client frame whose forward to the server socket throws, and delivers it on reconnect", async () => {
+    const connectionId = "clt_forward_fails";
+    const client = createMockSocket(clientAttachment(connectionId));
+    const deadServer = failedSocket();
+    const { state, setTagSockets } = createMockState();
+    setTagSockets(`server:${connectionId}`, [deadServer]);
+    setTagSockets("server-control", []);
+
+    const relay = new RelayDurableObject(state as unknown as DurableObjectStateArg);
+    relay.webSocketMessage(client as unknown as WebSocket, "forwarded-later");
+
+    setTagSockets(`server:${connectionId}`, []);
+    const delivered = await connectServerData(relay, connectionId);
+    expect(delivered).toEqual(["forwarded-later"]);
+  });
+
+  it("restarts the client handshake when all server sends fail", () => {
+    const connectionId = "clt_restart";
+    const client = createMockSocket(clientAttachment(connectionId));
+    const server = createMockSocket({
+      ...clientAttachment(connectionId),
+      role: "server",
+    });
+    server.send.mockImplementation(() => {
+      throw new Error("send failed");
+    });
+    const { state, setTagSockets } = createMockState();
+    setTagSockets(`server:${connectionId}`, [server]);
+    setTagSockets(`client:${connectionId}`, [client]);
+    const relay = new RelayDurableObject(state as unknown as DurableObjectStateArg);
+    relay.webSocketMessage(client, "f1");
+    expect(server.close).toHaveBeenCalledWith(1011, "Send failed");
+    relay.webSocketClose(server, 1011, "Send failed", false);
+    expect(client.close).toHaveBeenCalledWith(1012, "Server disconnected");
+    relay.webSocketClose(client, 1012, "Server disconnected", false);
+  });
+
+  it("buffers a client frame only when no registered server socket delivers it", async () => {
+    const client = createMockSocket(clientAttachment("clt_multi_partial"));
+    const deadServer = failedSocket();
+    const liveServer = createMockSocket();
+    const { state, setTagSockets } = createMockState();
+    setTagSockets("server-control", []);
+
+    const relay = new RelayDurableObject(state as unknown as DurableObjectStateArg);
+
+    // One of two registered sockets delivers: nothing is buffered, so a reconnect
+    // flush must not redeliver a duplicate.
+    setTagSockets("server:clt_multi_partial", [deadServer, liveServer]);
+    relay.webSocketMessage(client as unknown as WebSocket, "delivered-once");
+    expect(liveServer.send).toHaveBeenCalledWith("delivered-once");
+
+    setTagSockets("server:clt_multi_partial", []);
+    const redelivered = await connectServerData(relay, "clt_multi_partial");
+    expect(redelivered).toEqual([]);
+
+    // No registered socket delivers: the frame is buffered exactly once.
+    const secondDead = failedSocket();
+    setTagSockets("server:clt_multi_partial", [deadServer, secondDead]);
+    relay.webSocketMessage(client as unknown as WebSocket, "buffered-once");
+
+    setTagSockets("server:clt_multi_partial", []);
+    const bufferedDelivery = await connectServerData(relay, "clt_multi_partial");
+    expect(bufferedDelivery).toEqual(["buffered-once"]);
+  });
+});
+
 describe("relay worker endpoint routing", () => {
   it("routes missing v to legacy v1 isolated DO ids", async () => {
     const fetch = vi.fn(
@@ -279,5 +428,91 @@ describe("relay worker endpoint routing", () => {
     await expect(response.text()).resolves.toBe("Invalid v parameter (expected 1 or 2)");
     expect(idFromName).not.toHaveBeenCalled();
     expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("rejects role=server rt-* connections without auth before touching Durable Objects", async () => {
+    const fetch = vi.fn();
+    const get = vi.fn(() => ({ fetch }));
+    const idFromName = vi.fn(() => ({ toString: () => "id" }));
+
+    const routeId = "rt-2nrmx77olntinarpfhkhs7win5pheswrd3tjcup6foc3uqkiz4dq";
+    const response = await relayWorker.fetch(
+      new Request(`https://relay.test/ws?serverId=${routeId}&role=server&v=2`),
+      { RELAY: { idFromName, get } } as unknown as RelayEnvArg,
+    );
+
+    expect(response.status).toBe(403);
+    expect(response.headers.get("x-paseo-relay-error")).toBe("missing_auth");
+    expect(idFromName).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("rejects role=server rt-* connections with malformed auth before touching Durable Objects", async () => {
+    const fetch = vi.fn();
+    const get = vi.fn(() => ({ fetch }));
+    const idFromName = vi.fn(() => ({ toString: () => "id" }));
+
+    const routeId = "rt-2nrmx77olntinarpfhkhs7win5pheswrd3tjcup6foc3uqkiz4dq";
+    const response = await relayWorker.fetch(
+      new Request(`https://relay.test/ws?serverId=${routeId}&role=server&v=2`, {
+        headers: { Authorization: "Bearer preimage.v1.bad" },
+      }),
+      { RELAY: { idFromName, get } } as unknown as RelayEnvArg,
+    );
+
+    expect(response.status).toBe(403);
+    expect(response.headers.get("x-paseo-relay-error")).toBe("invalid_auth");
+    expect(idFromName).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("rejects role=server bad-grammar rt-* routes with route_denied before touching Durable Objects", async () => {
+    const fetch = vi.fn();
+    const get = vi.fn(() => ({ fetch }));
+    const idFromName = vi.fn(() => ({ toString: () => "id" }));
+
+    const response = await relayWorker.fetch(
+      new Request("https://relay.test/ws?serverId=rt-bad&role=server&v=2"),
+      { RELAY: { idFromName, get } } as unknown as RelayEnvArg,
+    );
+
+    expect(response.status).toBe(403);
+    expect(response.headers.get("x-paseo-relay-error")).toBe("route_denied");
+    expect(idFromName).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("admits role=server rt-* connections with matching preimage auth to the DO", async () => {
+    const fetch = vi.fn(async () => new Response("ok"));
+    const get = vi.fn(() => ({ fetch }));
+    const idFromName = vi.fn(() => ({ toString: () => "id" }));
+
+    const routeId = "rt-2nrmx77olntinarpfhkhs7win5pheswrd3tjcup6foc3uqkiz4dq";
+    const response = await relayWorker.fetch(
+      new Request(`https://relay.test/ws?serverId=${routeId}&role=server&v=2`, {
+        headers: { Authorization: `Bearer preimage.v1.${"A".repeat(43)}` },
+      }),
+      { RELAY: { idFromName, get } } as unknown as RelayEnvArg,
+    );
+
+    expect(response.status).toBe(200);
+    expect(idFromName).toHaveBeenCalledWith(`relay-v2:${routeId}`);
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("allows role=client rt-* connections without Authorization header", async () => {
+    const fetch = vi.fn(async () => new Response("ok"));
+    const get = vi.fn(() => ({ fetch }));
+    const idFromName = vi.fn(() => ({ toString: () => "id" }));
+
+    const routeId = "rt-2nrmx77olntinarpfhkhs7win5pheswrd3tjcup6foc3uqkiz4dq";
+    const response = await relayWorker.fetch(
+      new Request(`https://relay.test/ws?serverId=${routeId}&role=client&v=2`),
+      { RELAY: { idFromName, get } } as unknown as RelayEnvArg,
+    );
+
+    expect(response.status).toBe(200);
+    expect(idFromName).toHaveBeenCalledWith(`relay-v2:${routeId}`);
+    expect(fetch).toHaveBeenCalledTimes(1);
   });
 });

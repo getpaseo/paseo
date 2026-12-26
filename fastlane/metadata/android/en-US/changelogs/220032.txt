@@ -1,0 +1,10 @@
+Added
+- Added Claude Opus 5.6 (default, with fast mode) and Claude Sonnet 5.6 to the built-in Claude catalog on Claude Code 2.1.354 or later, marking Opus 5.5 and Sonnet 5.5 as previous releases
+
+Changed
+- Updated @anthropic-ai/claude-agent-sdk from 0.3.326 to 0.3.354
+
+Fixed
+- Fixed custom Claude models with unrecognized minor versions (such as claude-opus-5-6) reverting to the matching major model label in the composer selector after a turn
+
+Full notes: https://paseo.sh/changelog

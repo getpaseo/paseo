@@ -3,7 +3,7 @@ import { useStore } from "zustand";
 import type { ToastApi } from "@/components/toast-host";
 import { useToast } from "@/contexts/toast-api-context";
 import { queryClient } from "@/data/query-client";
-import { getHostRuntimeStore, isHostRuntimeConnected } from "@/runtime/host-runtime";
+import { getHostRuntimeStore } from "@/runtime/host-runtime";
 import { confirmDialog } from "@/utils/confirm-dialog";
 import { showAgentArchivedToast } from "./internal/agent-archived-toast";
 import { createWorkspaceTabClose, type BulkCloseScope } from "./internal/command";
@@ -24,7 +24,12 @@ const workspaceTabClose = createWorkspaceTabClose({
     else console.warn("[workspaceTabClose]", message);
   },
   getClient: (serverId) => getHostRuntimeStore().getClient(serverId),
-  isConnected: (serverId) => isHostRuntimeConnected(getHostRuntimeStore().getSnapshot(serverId)),
+  setAgentArchiveDesired: (serverId, agentId, desired, options) =>
+    getHostRuntimeStore().setAgentArchiveDesired(serverId, agentId, desired, options),
+  setAgentArchiveDesiredBatch: (items, options) =>
+    getHostRuntimeStore().setAgentArchiveDesiredBatch(items, options),
+  isAgentArchiving: (serverId, agentId) =>
+    getHostRuntimeStore().isAgentArchiving(serverId, agentId),
   showAgentArchivedToast: (input) =>
     appToast ? showAgentArchivedToast(appToast, input) : () => {},
   queryClient,
@@ -52,6 +57,12 @@ export function useCanReopenClosedWorkspaceTab(workspaceKey: string | null): boo
   return useStore(workspaceTabClose.closedTabs, (state) =>
     Boolean(workspaceKey && (state[workspaceKey]?.length ?? 0) > 0),
   );
+}
+
+/** Reads whether this workspace has a closed tab synchronously for shortcut dispatch. */
+export function canReopenClosedWorkspaceTabNow(workspaceKey: string | null): boolean {
+  if (!workspaceKey) return false;
+  return (workspaceTabClose.closedTabs.getState()[workspaceKey]?.length ?? 0) > 0;
 }
 
 /** Shows close failures and undo prompts as app toasts. Mounted once, under the app's toast provider. */

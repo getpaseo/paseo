@@ -1,70 +1,38 @@
-import { runGitCommand, type RunGitCommand } from "./run-git-command.js";
+import {
+  isSyntheticPrRemote,
+  readRepoRefsSnapshot,
+  sortGitRemoteNames,
+  type RepoRefsSnapshot,
+} from "../git-metadata/index.js";
 import { buildBackgroundFetchEnvOverlay } from "../server/workspace-git-fetch.js";
+import { runGitCommand, type RunGitCommand } from "./run-git-command.js";
 import { branchNameFromRef } from "./worktree-metadata.js";
 
 const conventional = ["main", "master", "trunk", "develop"];
-interface Snapshot {
-  refs: Set<string>;
-  upstreams: Map<string, string>;
-  heads: Map<string, string>;
-  remotes: string[];
+
+export function isConventionalDefaultBranch(branch: string): boolean {
+  return conventional.includes(branch);
 }
 
 // Longest names first, so `team/company` claims `refs/remotes/team/company/main` before `team`.
 async function readRemotes(cwd: string, git: RunGitCommand): Promise<string[]> {
   const { stdout } = await git(["remote"], { cwd });
-  return stdout
-    .split("\n")
-    .filter(Boolean)
-    .sort((a, b) => b.length - a.length || a.localeCompare(b));
+  return sortGitRemoteNames(stdout.split(/\r?\n/).filter(Boolean));
 }
 
-async function readRefs(cwd: string, git: RunGitCommand): Promise<Snapshot> {
-  const [refsResult, remotes] = await Promise.all([
-    git(
-      [
-        "for-each-ref",
-        "--format=%(refname)%00%(symref)%00%(upstream)%00%(upstream:remoteref)",
-        "refs/heads/",
-        "refs/remotes/",
-      ],
-      { cwd },
-    ),
-    readRemotes(cwd, git),
-  ]);
-  const refs = new Set<string>();
-  const upstreams = new Map<string, string>();
-  const symrefs = new Map<string, string>();
-  for (const line of refsResult.stdout.split("\n")) {
-    if (!line) continue;
-    const [ref, symref, upstream, upstreamSource] = line.split("\0");
-    refs.add(ref);
-    if (symref) symrefs.set(ref, symref);
-    // A branch stands for its upstream only when the remote branch carries the same name. Git
-    // also tracks the start point (`git switch -c feature origin/main`), which says nothing about
-    // which branch the user means.
-    if (upstream && upstreamSource === ref) upstreams.set(ref, upstream);
-  }
-  const heads = new Map<string, string>();
-  for (const [ref, target] of symrefs) {
-    if (!ref.startsWith("refs/remotes/") || !ref.endsWith("/HEAD")) continue;
-    const remote = ref.slice("refs/remotes/".length, -"/HEAD".length);
-    if (isSyntheticPrRemote(remote)) continue;
-    if (target.startsWith("refs/remotes/") && refs.has(target)) {
-      heads.set(remote, target);
-    }
-  }
-  return { refs, upstreams, heads, remotes };
+function readRefs(
+  cwd: string,
+  git: RunGitCommand,
+  knownRemotes?: readonly string[],
+): Promise<RepoRefsSnapshot> {
+  return readRepoRefsSnapshot({ cwd, runGit: git, remotes: knownRemotes });
 }
-function tracked(s: Snapshot, branch: string): string | undefined {
+function tracked(s: RepoRefsSnapshot, branch: string): string | undefined {
   const upstream = s.upstreams.get(`refs/heads/${branch}`);
   return upstream?.startsWith("refs/remotes/") && s.refs.has(upstream) ? upstream : undefined;
 }
-export function isSyntheticPrRemote(remote: string): boolean {
-  return remote.startsWith("paseo-pr-");
-}
 
-function remoteForBranch(s: Snapshot, branch: string): string | undefined {
+function remoteForBranch(s: RepoRefsSnapshot, branch: string): string | undefined {
   const cached = (remote: string) => {
     const ref = `refs/remotes/${remote}/${branch}`;
     return s.refs.has(ref) ? ref : undefined;
@@ -84,18 +52,24 @@ async function currentBranch(cwd: string, git: RunGitCommand): Promise<string | 
   });
   return result.exitCode === 0 ? result.stdout.trim() : null;
 }
-async function defaultRef(cwd: string, s: Snapshot, git: RunGitCommand): Promise<string | null> {
-  const origin = s.heads.get("origin");
+async function defaultRef(
+  cwd: string,
+  s: RepoRefsSnapshot,
+  git: RunGitCommand,
+  knownCurrentBranch?: string | null,
+): Promise<string | null> {
+  const origin = s.remoteHeads.get("origin");
   if (origin) return tracked(s, origin.slice("refs/remotes/origin/".length)) ?? origin;
-  if (s.heads.size === 1) return [...s.heads.values()][0];
-  if (s.heads.size > 1) {
-    const current = await currentBranch(cwd, git);
+  if (s.remoteHeads.size === 1) return [...s.remoteHeads.values()][0];
+  if (s.remoteHeads.size > 1) {
+    const current =
+      knownCurrentBranch !== undefined ? knownCurrentBranch : await currentBranch(cwd, git);
     const preferred = new Set(
       [...conventional, ...(current ? [current] : [])]
         .map((branch) => tracked(s, branch))
         .map(
           (ref) =>
-            [...s.heads.entries()].find(([remote]) =>
+            [...s.remoteHeads.entries()].find(([remote]) =>
               ref?.startsWith(`refs/remotes/${remote}/`),
             )?.[1],
         )
@@ -103,7 +77,8 @@ async function defaultRef(cwd: string, s: Snapshot, git: RunGitCommand): Promise
     );
     if (preferred.size === 1) return [...preferred][0];
     return (
-      s.heads.get("upstream") ?? [...s.heads.entries()].sort(([a], [b]) => a.localeCompare(b))[0][1]
+      s.remoteHeads.get("upstream") ??
+      [...s.remoteHeads.entries()].sort(([a], [b]) => a.localeCompare(b))[0][1]
     );
   }
   for (const branch of conventional) {
@@ -116,7 +91,8 @@ async function defaultRef(cwd: string, s: Snapshot, git: RunGitCommand): Promise
   if (conventionalLocal) selected = `refs/heads/${conventionalLocal}`;
   else if (locals.length === 1) selected = locals[0];
   else {
-    const current = await currentBranch(cwd, git);
+    const current =
+      knownCurrentBranch !== undefined ? knownCurrentBranch : await currentBranch(cwd, git);
     if (current && s.refs.has(`refs/heads/${current}`)) selected = `refs/heads/${current}`;
   }
   return selected ? (tracked(s, selected.slice("refs/heads/".length)) ?? selected) : null;
@@ -152,13 +128,13 @@ export async function resolveBaseRefInput(
   const requested = input.trim();
   if (!requested) throw new Error("Base branch is required");
   if (isInvalidBaseInput(requested)) throw baseNotFound(requested);
+  if (requested.startsWith("refs/tags/")) {
+    if (await isCommit(cwd, requested, git)) return requested;
+    throw baseNotFound(requested);
+  }
   const s = await readRefs(cwd, git);
   if (requested.startsWith("refs/heads/") || requested.startsWith("refs/remotes/")) {
     if (s.refs.has(requested)) return requested;
-    throw baseNotFound(requested);
-  }
-  if (requested.startsWith("refs/tags/")) {
-    if (await isCommit(cwd, requested, git)) return requested;
     throw baseNotFound(requested);
   }
   if (requested.startsWith("refs/")) throw baseNotFound(requested);
@@ -205,7 +181,7 @@ export interface BaseBranch {
 }
 
 // `remotes` is sorted longest first, so `team/company` claims its refs before `team`.
-function branchOfQualifiedRef(remotes: string[], baseRef: string): BaseBranch | null {
+function branchOfQualifiedRef(remotes: readonly string[], baseRef: string): BaseBranch | null {
   if (baseRef.startsWith("refs/heads/")) {
     return { remote: null, branch: baseRef.slice("refs/heads/".length) };
   }
@@ -230,7 +206,7 @@ export async function resolveBaseRefBranch(
 
 // A cached tracking ref whose remote is no longer configured still names its branch after the
 // remote's segment.
-function defaultBranchName(s: Snapshot, defaultBaseRef: string): string {
+function defaultBranchName(s: RepoRefsSnapshot, defaultBaseRef: string): string {
   return (
     branchOfQualifiedRef(s.remotes, defaultBaseRef)?.branch ?? branchNameFromRef(defaultBaseRef)
   );
@@ -240,9 +216,14 @@ function defaultBranchName(s: Snapshot, defaultBaseRef: string): string {
 export async function resolveRepositoryDefaultBranch(
   cwd: string,
   git: RunGitCommand = runGitCommand,
+  options?: {
+    readonly remotes?: readonly string[];
+    readonly refsSnapshot?: RepoRefsSnapshot | null;
+    readonly currentBranch?: string | null;
+  },
 ): Promise<string | null> {
-  const s = await readRefs(cwd, git);
-  const ref = await defaultRef(cwd, s, git);
+  const s = options?.refsSnapshot ?? (await readRefs(cwd, git, options?.remotes));
+  const ref = await defaultRef(cwd, s, git, options?.currentBranch);
   return ref ? defaultBranchName(s, ref) : null;
 }
 
@@ -265,14 +246,142 @@ export interface CheckoutBase {
   baseRef: string | null;
   /** Null for a tag or commit base, and for a tracking ref of a remote that is gone. */
   baseRefBranch: CheckoutBaseBranch | null;
+  /**
+   * Fully qualified branch comparison ref already verified against `refs/heads/` or
+   * `refs/remotes/` in the same `for-each-ref` read, or null when absent or non-branch.
+   */
+  comparisonBaseRef: string | null;
+  /** Commit OID of `comparisonBaseRef` from the same `for-each-ref` read, when available. */
+  comparisonBaseOid: string | null;
+  /**
+   * True when the comparison base is a tag, commit SHA, or unmatched non-branch ref that
+   * still requires `rev-parse` commit verification.
+   */
+  needsCommitBaseVerification: boolean;
+  /** Commit OID of `refs/heads/<currentBranch>` from the same `for-each-ref` read. */
+  currentBranchHeadOid: string | null;
+  /** Raw upstream tracking entry for `refs/heads/<currentBranch>` from the same `for-each-ref` read. */
+  currentBranchUpstream: { ref: string; track: string } | null;
+  /** Whether `refs/remotes/origin/<currentBranch>` existed in the same `for-each-ref` read. */
+  hasOriginForCurrentBranch: boolean;
 }
 
 function isCommitBaseRef(ref: string): boolean {
   return ref.startsWith("refs/tags/") || /^[0-9a-f]{40,64}$/i.test(ref);
 }
 
+export interface SnapshotComparisonBase {
+  comparisonBaseRef: string | null;
+  comparisonBaseOid: string | null;
+  needsCommitBaseVerification: boolean;
+}
+
+/**
+ * With no stored base, the base is the default ref the checkout selected, and callers echo it by
+ * its display name. Resolving that name again can pick another remote, so comparisons and
+ * updates use the selected ref. Merging into the base and opening a PR target the branch name.
+ */
+export function selectComparisonBaseRefInput(
+  resolution: {
+    storedBaseRef: string | null;
+    resolvedBaseRef: string | null;
+    defaultBaseRef: string | null;
+  },
+  baseRef: string,
+): string {
+  return resolution.storedBaseRef === null &&
+    resolution.defaultBaseRef !== null &&
+    baseRef === resolution.resolvedBaseRef
+    ? resolution.defaultBaseRef
+    : baseRef;
+}
+
+function resolvedComparisonBase(s: RepoRefsSnapshot, ref: string): SnapshotComparisonBase {
+  return {
+    comparisonBaseRef: ref,
+    comparisonBaseOid: s.refOids.get(ref) ?? null,
+    needsCommitBaseVerification: false,
+  };
+}
+
+function missingComparisonBase(needsCommitBaseVerification: boolean): SnapshotComparisonBase {
+  return {
+    comparisonBaseRef: null,
+    comparisonBaseOid: null,
+    needsCommitBaseVerification,
+  };
+}
+
+function resolveBareComparisonBaseFromSnapshot(
+  s: RepoRefsSnapshot,
+  exactBase: string,
+): SnapshotComparisonBase {
+  const trimmed = exactBase.trim();
+  const localName = branchNameFromRef(trimmed);
+  if (localName === trimmed) {
+    const trackedRef = tracked(s, localName);
+    if (trackedRef) {
+      return resolvedComparisonBase(s, trackedRef);
+    }
+  }
+  const originRef = `refs/remotes/origin/${localName}`;
+  if (s.refs.has(originRef)) {
+    return resolvedComparisonBase(s, originRef);
+  }
+  const localRef = `refs/heads/${localName}`;
+  if (s.refs.has(localRef)) {
+    return resolvedComparisonBase(s, localRef);
+  }
+
+  const remoteRef = `refs/remotes/${trimmed}`;
+  if (s.refs.has(remoteRef) && s.remotes.some((remote) => trimmed.startsWith(`${remote}/`))) {
+    return resolvedComparisonBase(s, remoteRef);
+  }
+  const singleRemoteRef = remoteForBranch(s, trimmed);
+  if (singleRemoteRef) {
+    return resolvedComparisonBase(s, singleRemoteRef);
+  }
+
+  // Could still be a bare tag name or short commit SHA.
+  return missingComparisonBase(true);
+}
+
+function resolveComparisonBaseFromSnapshot(
+  s: RepoRefsSnapshot,
+  exactBase: string | null,
+): SnapshotComparisonBase {
+  if (!exactBase) {
+    return missingComparisonBase(false);
+  }
+  if (isCommitBaseRef(exactBase)) {
+    return missingComparisonBase(true);
+  }
+  if (exactBase.startsWith("refs/heads/") || exactBase.startsWith("refs/remotes/")) {
+    return s.refs.has(exactBase)
+      ? resolvedComparisonBase(s, exactBase)
+      : missingComparisonBase(false);
+  }
+  if (exactBase.startsWith("refs/")) {
+    return missingComparisonBase(false);
+  }
+  return resolveBareComparisonBaseFromSnapshot(s, exactBase);
+}
+
+/**
+ * Single owner for resolving a branch base ref (qualified or bare) into a verified
+ * fully-qualified comparison ref using `for-each-ref`.
+ */
+export async function resolveBranchComparisonBaseRef(
+  cwd: string,
+  baseRef: string,
+  git: RunGitCommand = runGitCommand,
+): Promise<SnapshotComparisonBase> {
+  const s = await readRefs(cwd, git);
+  return resolveComparisonBaseFromSnapshot(s, baseRef);
+}
+
 function checkoutBaseBranch(
-  s: Snapshot,
+  s: RepoRefsSnapshot,
   baseRef: string,
   checkedOut: string | null,
 ): CheckoutBaseBranch | null {
@@ -295,17 +404,44 @@ function checkoutBaseBranch(
  */
 export async function resolveCheckoutBase(
   cwd: string,
-  checkout: { storedBaseRef: string | null; currentBranch: string | null },
+  checkout: {
+    storedBaseRef: string | null;
+    currentBranch: string | null;
+    remotes?: readonly string[];
+    refsSnapshot?: RepoRefsSnapshot | null;
+  },
   git: RunGitCommand = runGitCommand,
 ): Promise<CheckoutBase> {
-  const s = await readRefs(cwd, git);
-  const defaultBaseRef = await defaultRef(cwd, s, git);
+  const s = checkout.refsSnapshot ?? (await readRefs(cwd, git, checkout.remotes));
+  const defaultBaseRef = await defaultRef(cwd, s, git, checkout.currentBranch);
   const baseRef =
     checkout.storedBaseRef ?? (defaultBaseRef ? defaultBranchName(s, defaultBaseRef) : null);
+  const exactComparisonBase = baseRef
+    ? selectComparisonBaseRefInput(
+        { storedBaseRef: checkout.storedBaseRef, resolvedBaseRef: baseRef, defaultBaseRef },
+        baseRef,
+      )
+    : null;
+  const comparison = resolveComparisonBaseFromSnapshot(s, exactComparisonBase);
+  const currentBranchFullRef = checkout.currentBranch
+    ? `refs/heads/${checkout.currentBranch}`
+    : null;
   return {
     defaultBaseRef,
     baseRef,
     baseRefBranch: baseRef ? checkoutBaseBranch(s, baseRef, checkout.currentBranch) : null,
+    comparisonBaseRef: comparison.comparisonBaseRef,
+    comparisonBaseOid: comparison.comparisonBaseOid,
+    needsCommitBaseVerification: comparison.needsCommitBaseVerification,
+    currentBranchHeadOid: currentBranchFullRef
+      ? (s.refOids.get(currentBranchFullRef) ?? null)
+      : null,
+    currentBranchUpstream: currentBranchFullRef
+      ? (s.branchUpstreams.get(currentBranchFullRef) ?? { ref: "", track: "" })
+      : null,
+    hasOriginForCurrentBranch: checkout.currentBranch
+      ? s.refs.has(`refs/remotes/origin/${checkout.currentBranch}`)
+      : false,
   };
 }
 

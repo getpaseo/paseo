@@ -8,6 +8,7 @@ export default function contribute(server: PluginServerContext) {
     label: "Kimi",
     icon: "icon.svg",
     providers: ["kimi"],
+    locatorEnvKeys: ["KIMI_CODE_HOME"],
     input: inputSchema,
     discover: (scope) => (scope.kind === "global" ? discover() : discoverSession(scope)),
     fetch: fetchUsage,

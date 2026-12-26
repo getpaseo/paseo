@@ -34,6 +34,40 @@ export function refreshAgentInitializationTimeout(input: {
   });
 }
 
+/**
+ * Runs one catch-up page fetch. A chat that is not synced yet counts as initializing until a page
+ * lands, so its first tail replaces what is shown.
+ */
+export async function fetchWithAgentInitialization<T>(input: {
+  serverId: string;
+  agentId: string;
+  direction: "tail" | "after";
+  setAgentInitializing: SetAgentInitializing;
+  fetch: () => Promise<T>;
+}): Promise<T> {
+  const { serverId, agentId, setAgentInitializing } = input;
+  const session = useSessionStore.getState().sessions[serverId];
+  if (selectAgentTimelineState(session, agentId).status === "synced") return input.fetch();
+
+  const key = getInitKey(serverId, agentId);
+  if (!getInitDeferred(key)) {
+    void createInitDeferred(key, input.direction).promise.catch(() => undefined);
+  }
+  refreshAgentInitializationTimeout({ key, agentId, setAgentInitializing });
+  setAgentInitializing(agentId, true);
+  try {
+    const result = await input.fetch();
+    if (getInitDeferred(key)) {
+      refreshAgentInitializationTimeout({ key, agentId, setAgentInitializing });
+    }
+    return result;
+  } catch (error) {
+    setAgentInitializing(agentId, false);
+    rejectInitDeferred(key, error instanceof Error ? error : new Error(String(error)));
+    throw error;
+  }
+}
+
 export interface EnsureAgentIsInitializedInput {
   serverId: string;
   agentId: string;

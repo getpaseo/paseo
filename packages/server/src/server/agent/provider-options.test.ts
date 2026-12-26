@@ -305,4 +305,40 @@ describe("configured provider options", () => {
       true,
     );
   });
+
+  test("derived override setting one options key deep-merges over base provider options", () => {
+    const logger = createTestLogger();
+    const registry = buildProviderRegistry(logger, {
+      providerOverrides: {
+        claude: {
+          options: {
+            allowedTools: ["Read"],
+            sandbox: {
+              enabled: true,
+              network: { allowLocalBinding: false, allowedDomains: ["api.anthropic.com"] },
+            },
+          },
+        },
+        "claude-work": {
+          extends: "claude",
+          label: "Claude Work",
+          options: {
+            sandbox: {
+              failIfUnavailable: true,
+            },
+          },
+        },
+      },
+    });
+
+    const client = registry["claude-work"].createClient(logger);
+    expect(client.effectiveOptions?.({})).toEqual({
+      allowedTools: ["Read"],
+      sandbox: {
+        enabled: true,
+        failIfUnavailable: true,
+        network: { allowLocalBinding: false, allowedDomains: ["api.anthropic.com"] },
+      },
+    });
+  });
 });

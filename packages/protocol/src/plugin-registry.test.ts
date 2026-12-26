@@ -14,6 +14,7 @@ import {
   pluginHealthScore,
   pluginHealthTone,
   pluginLocalizedMedia,
+  pluginLocalizedOverview,
   pluginLocalizedText,
   pluginMediaKind,
   pluginReleasesUrl,
@@ -108,6 +109,60 @@ describe("plugin listing translations", () => {
     expect(PublishedPluginDetailSchema.parse({ ...LEGACY_PLUGIN, readme: "" })).not.toHaveProperty(
       "overviewTranslations",
     );
+  });
+
+  it("resolves overview translations with exact, base-language, and English fallback", () => {
+    const detail = {
+      readme: "# Acme theme",
+      overviewTranslations: {
+        fr: "# Thème Acme",
+        "zh-CN": "# Acme 主题",
+        "en-US": "# Stray English override",
+      },
+    };
+    expect(pluginLocalizedOverview(detail, "zh-CN")).toEqual({
+      overview: "# Acme 主题",
+      localized: true,
+    });
+    expect(pluginLocalizedOverview(detail, "fr-CA")).toEqual({
+      overview: "# Thème Acme",
+      localized: true,
+    });
+    expect(pluginLocalizedOverview(detail, "en-US")).toEqual({
+      overview: "# Acme theme",
+      localized: false,
+    });
+    expect(pluginLocalizedOverview(detail, "ja-JP")).toEqual({
+      overview: "# Acme theme",
+      localized: false,
+    });
+  });
+
+  it("ignores blank overview entries and prototype keys", () => {
+    const detail = {
+      readme: "# Acme theme",
+      overviewTranslations: {
+        fr: "# Thème Acme",
+        "fr-CA": "   \n\t ",
+        ko: "   ",
+      },
+    };
+    expect(pluginLocalizedOverview(detail, "fr-CA")).toEqual({
+      overview: "# Thème Acme",
+      localized: true,
+    });
+    expect(pluginLocalizedOverview(detail, "ko-KR")).toEqual({
+      overview: "# Acme theme",
+      localized: false,
+    });
+    expect(pluginLocalizedOverview(detail, "toString")).toEqual({
+      overview: "# Acme theme",
+      localized: false,
+    });
+    expect(pluginLocalizedOverview(detail, "constructor")).toEqual({
+      overview: "# Acme theme",
+      localized: false,
+    });
   });
 
   it("still requires the English name and description", () => {

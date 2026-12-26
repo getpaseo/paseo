@@ -3,37 +3,17 @@ import type { Logger } from "pino";
 import { z } from "zod";
 import {
   DaemonPermissionSchema,
+  McpServerAuthKindSchema,
   type DaemonPermission,
+  type McpServerAuthKind,
   type McpServerCredential,
 } from "@getpaseo/protocol/messages";
-import type { DaemonDatabase, SchemaModule } from "../../database/index.js";
+import type { DaemonDatabase } from "../../database/index.js";
 
 const TOKEN_PREFIX = "pmcp";
 const MAX_CREDENTIALS = 200;
 // Last-used times are for display; writing one on every request would add a write per tool call.
 const LAST_USED_WRITE_INTERVAL_MS = 60_000;
-
-/**
- * Bearer tokens the owner created. `secret_hash` is the SHA-256 hex of the secret, so reading the
- * table does not reveal a usable token. `permissions_json` is a JSON array of daemon permissions.
- */
-const SCHEMA_V1 = `
-CREATE TABLE mcp_server_credentials (
-  id TEXT PRIMARY KEY,
-  label TEXT NOT NULL,
-  secret_hash TEXT NOT NULL,
-  permissions_json TEXT NOT NULL,
-  created_at TEXT NOT NULL,
-  last_used_at TEXT,
-  expires_at TEXT
-);
-`;
-
-/** The MCP Server's schema in the daemon database. */
-export const mcpServerSchema: SchemaModule = {
-  name: "mcp_server",
-  migrations: [{ up: (sql) => sql.exec(SCHEMA_V1) }],
-};
 
 interface CredentialRow {
   id: string;
@@ -43,9 +23,16 @@ interface CredentialRow {
   created_at: string;
   last_used_at: string | null;
   expires_at: string | null;
+  auth_kind: string;
+  redirect_host: string | null;
 }
 
-const COLUMNS = "id, label, secret_hash, permissions_json, created_at, last_used_at, expires_at";
+const COLUMNS =
+  "id, label, secret_hash, permissions_json, created_at, last_used_at, expires_at, auth_kind, redirect_host";
+
+const StoredIsoTimestampSchema = z.iso
+  .datetime({ offset: true })
+  .refine((value) => Number.isFinite(Date.parse(value)));
 
 const StoredCredentialSchema = z.object({
   id: z.string().regex(/^[a-f0-9]{16}$/),
@@ -54,22 +41,27 @@ const StoredCredentialSchema = z.object({
   permissions: z.array(DaemonPermissionSchema),
   createdAt: z.string(),
   lastUsedAt: z.string().nullable(),
-  expiresAt: z.string().nullable(),
+  expiresAt: StoredIsoTimestampSchema.nullable(),
+  authKind: McpServerAuthKindSchema,
+  redirectHost: z.string().nullable(),
 });
 
 type StoredCredential = z.infer<typeof StoredCredentialSchema>;
 
 export class CredentialLimitError extends Error {
   constructor() {
-    super(`MCP Server keeps at most ${MAX_CREDENTIALS} tokens. Revoke one first.`);
+    super(`MCP Server keeps at most ${MAX_CREDENTIALS} tokens and sign-ins. Revoke one first.`);
     this.name = "CredentialLimitError";
   }
 }
 
 export interface IssueCredentialInput {
   label: string;
+  authKind: McpServerAuthKind;
   permissions: readonly DaemonPermission[];
   expiresAt: string | null;
+  /** Where a signed-in app's browser returned. Null for tokens the owner created. */
+  redirectHost: string | null;
 }
 
 export interface IssuedCredential {
@@ -112,6 +104,8 @@ function readRow(row: CredentialRow): StoredCredential | null {
     createdAt: row.created_at,
     lastUsedAt: row.last_used_at,
     expiresAt: row.expires_at,
+    authKind: row.auth_kind,
+    redirectHost: row.redirect_host,
   });
   return parsed.success ? parsed.data : null;
 }
@@ -130,7 +124,10 @@ function matchesHash(secret: string, secretHash: string): boolean {
   return presented.length === expected.length && timingSafeEqual(presented, expected);
 }
 
-/** Bearer tokens for the MCP Server, stored in the daemon database. Open it with `mcpServerSchema`. */
+/**
+ * Bearer tokens for the MCP Server, stored in the daemon database: those the owner created and
+ * those issued to apps the owner approved. Open the database with `mcpServerSchema`.
+ */
 export class CredentialStore {
   private readonly listeners = new Set<() => void>();
   private readonly lastUsedWrittenAt = new Map<string, number>();
@@ -170,6 +167,8 @@ export class CredentialStore {
       createdAt: this.options.now().toISOString(),
       lastUsedAt: null,
       expiresAt: input.expiresAt,
+      authKind: input.authKind,
+      redirectHost: input.redirectHost,
     };
     this.options.database.write((sql) => {
       const count = sql.get<{ count: number }>(
@@ -177,7 +176,7 @@ export class CredentialStore {
       );
       if ((count?.count ?? 0) >= MAX_CREDENTIALS) throw new CredentialLimitError();
       sql.run(
-        `INSERT INTO mcp_server_credentials (${COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO mcp_server_credentials (${COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         stored.id,
         stored.label,
         stored.secretHash,
@@ -185,14 +184,22 @@ export class CredentialStore {
         stored.createdAt,
         stored.lastUsedAt,
         stored.expiresAt,
+        stored.authKind,
+        stored.redirectHost,
       );
     });
     this.notify();
     return { credential: toCredential(stored), token: `${TOKEN_PREFIX}_${id}_${secret}` };
   }
 
-  /** The credential a bearer token proves, or null. Records the use. */
-  authenticate(token: string): McpServerCredential | null {
+  /**
+   * The credential a bearer token proves, or null. Only kinds in `accepted` count: a token of a
+   * kind the owner turned off proves nothing and its use is not recorded.
+   */
+  authenticate(
+    token: string,
+    accepted: ReadonlySet<McpServerAuthKind>,
+  ): McpServerCredential | null {
     const parsed = parseToken(token);
     if (!parsed) return null;
     const row = this.options.database.read((sql) =>
@@ -203,8 +210,12 @@ export class CredentialStore {
     );
     const stored = row ? this.readStored(row) : null;
     if (!stored || !matchesHash(parsed.secret, stored.secretHash)) return null;
+    if (!accepted.has(stored.authKind)) return null;
     const now = this.options.now();
-    if (stored.expiresAt !== null && Date.parse(stored.expiresAt) <= now.getTime()) return null;
+    if (stored.expiresAt !== null) {
+      const expiresAtMs = Date.parse(stored.expiresAt);
+      if (!Number.isFinite(expiresAtMs) || expiresAtMs <= now.getTime()) return null;
+    }
     this.recordUse(stored.id, now);
     return toCredential({ ...stored, lastUsedAt: now.toISOString() });
   }

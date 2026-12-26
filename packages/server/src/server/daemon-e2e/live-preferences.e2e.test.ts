@@ -1,12 +1,10 @@
 import { describe, test, expect, beforeEach, afterEach } from "vitest";
-import { mkdtempSync, rmSync } from "fs";
-import { tmpdir } from "os";
-import path from "path";
+import { createTempDirSync } from "../../test-utils/temp-dir.js";
 import { createDaemonTestContext, type DaemonTestContext } from "../test-utils/index.js";
 import type { AgentSnapshotPayload, SessionOutboundMessage } from "../messages.js";
 
 function tmpCwd(): string {
-  return mkdtempSync(path.join(tmpdir(), "daemon-e2e-"));
+  return createTempDirSync("daemon-e2e-");
 }
 
 function waitForAgentUpdate(
@@ -91,135 +89,119 @@ afterEach(async () => {
 describe.each(["claude", "codex", "opencode"] as const)("live model switching (%s)", (provider) => {
   test("updates agent model without restarting", async () => {
     const cwd = tmpCwd();
-    try {
-      const modelList = await ctx.client.listProviderModels(provider);
-      if (!modelList.models || modelList.models.length === 0) {
-        throw new Error(`No models returned for provider ${provider}`);
-      }
-      const [modelA, modelB] = pickModelSwitchPair(provider, modelList.models);
-
-      const agent = await ctx.client.createAgent({
-        provider,
-        cwd,
-        title: `Model Switch (${provider})`,
-        model: modelA,
-      });
-
-      const startIndex = messages.length;
-      await ctx.client.setAgentModel(agent.id, modelB);
-
-      const updated = await waitForAgentUpdate(
-        messages,
-        startIndex,
-        (a) => a.id === agent.id && a.model === modelB,
-        { timeoutMs: 20000 },
-      );
-
-      expect(updated.model).toBe(modelB);
-    } finally {
-      rmSync(cwd, { recursive: true, force: true });
+    const modelList = await ctx.client.listProviderModels(provider);
+    if (!modelList.models || modelList.models.length === 0) {
+      throw new Error(`No models returned for provider ${provider}`);
     }
+    const [modelA, modelB] = pickModelSwitchPair(provider, modelList.models);
+
+    const agent = await ctx.client.createAgent({
+      provider,
+      cwd,
+      title: `Model Switch (${provider})`,
+      model: modelA,
+    });
+
+    const startIndex = messages.length;
+    await ctx.client.setAgentModel(agent.id, modelB);
+
+    const updated = await waitForAgentUpdate(
+      messages,
+      startIndex,
+      (a) => a.id === agent.id && a.model === modelB,
+      { timeoutMs: 20000 },
+    );
+
+    expect(updated.model).toBe(modelB);
   }, 180000);
 });
 
 test("live thinking switching works for Claude (default -> non-default)", async () => {
   const cwd = tmpCwd();
-  try {
-    const modelList = await ctx.client.listProviderModels("claude");
-    if (!modelList.models || modelList.models.length === 0) {
-      throw new Error("No Claude models returned");
-    }
-    const { model, thinkingOptionId } = pickThinkingSwitchOption("Claude", modelList.models);
-
-    const agent = await ctx.client.createAgent({
-      provider: "claude",
-      cwd,
-      title: "Claude Thinking Switch",
-      model: model.id,
-    });
-
-    const startIndex = messages.length;
-    await ctx.client.setAgentThinkingOption(agent.id, thinkingOptionId);
-
-    const updated = await waitForAgentUpdate(
-      messages,
-      startIndex,
-      (a) => a.id === agent.id && a.thinkingOptionId === thinkingOptionId,
-      { timeoutMs: 20000 },
-    );
-
-    expect(updated.thinkingOptionId).toBe(thinkingOptionId);
-  } finally {
-    rmSync(cwd, { recursive: true, force: true });
+  const modelList = await ctx.client.listProviderModels("claude");
+  if (!modelList.models || modelList.models.length === 0) {
+    throw new Error("No Claude models returned");
   }
+  const { model, thinkingOptionId } = pickThinkingSwitchOption("Claude", modelList.models);
+
+  const agent = await ctx.client.createAgent({
+    provider: "claude",
+    cwd,
+    title: "Claude Thinking Switch",
+    model: model.id,
+  });
+
+  const startIndex = messages.length;
+  await ctx.client.setAgentThinkingOption(agent.id, thinkingOptionId);
+
+  const updated = await waitForAgentUpdate(
+    messages,
+    startIndex,
+    (a) => a.id === agent.id && a.thinkingOptionId === thinkingOptionId,
+    { timeoutMs: 20000 },
+  );
+
+  expect(updated.thinkingOptionId).toBe(thinkingOptionId);
 }, 120000);
 
 test("live thinking switching works for Codex (default -> non-default)", async () => {
   const cwd = tmpCwd();
-  try {
-    const modelList = await ctx.client.listProviderModels("codex");
-    if (!modelList.models || modelList.models.length === 0) {
-      throw new Error("No Codex models returned");
-    }
-
-    const { model: modelWithOptions, thinkingOptionId } = pickThinkingSwitchOption(
-      "Codex",
-      modelList.models,
-    );
-
-    const agent = await ctx.client.createAgent({
-      provider: "codex",
-      cwd,
-      title: "Codex Thinking Switch",
-      model: modelWithOptions.id,
-    });
-
-    const startIndex = messages.length;
-    await ctx.client.setAgentThinkingOption(agent.id, thinkingOptionId);
-
-    const updated = await waitForAgentUpdate(
-      messages,
-      startIndex,
-      (a) => a.id === agent.id && a.thinkingOptionId === thinkingOptionId,
-      { timeoutMs: 20000 },
-    );
-
-    expect(updated.thinkingOptionId).toBe(thinkingOptionId);
-  } finally {
-    rmSync(cwd, { recursive: true, force: true });
+  const modelList = await ctx.client.listProviderModels("codex");
+  if (!modelList.models || modelList.models.length === 0) {
+    throw new Error("No Codex models returned");
   }
+
+  const { model: modelWithOptions, thinkingOptionId } = pickThinkingSwitchOption(
+    "Codex",
+    modelList.models,
+  );
+
+  const agent = await ctx.client.createAgent({
+    provider: "codex",
+    cwd,
+    title: "Codex Thinking Switch",
+    model: modelWithOptions.id,
+  });
+
+  const startIndex = messages.length;
+  await ctx.client.setAgentThinkingOption(agent.id, thinkingOptionId);
+
+  const updated = await waitForAgentUpdate(
+    messages,
+    startIndex,
+    (a) => a.id === agent.id && a.thinkingOptionId === thinkingOptionId,
+    { timeoutMs: 20000 },
+  );
+
+  expect(updated.thinkingOptionId).toBe(thinkingOptionId);
 }, 120000);
 
 test("live thinking switching works for OpenCode", async () => {
   const cwd = tmpCwd();
-  try {
-    const modelList = await ctx.client.listProviderModels("opencode");
-    if (!modelList.models || modelList.models.length === 0) {
-      throw new Error("No OpenCode models returned");
-    }
-
-    const { model: modelWithThinkingOptions, thinkingOptionId } = pickThinkingSwitchOption(
-      "OpenCode",
-      modelList.models,
-    );
-
-    const agent = await ctx.client.createAgent({
-      provider: "opencode",
-      cwd,
-      title: "OpenCode Preferences Switch",
-      model: modelWithThinkingOptions.id,
-    });
-
-    const startIndex = messages.length;
-    await ctx.client.setAgentThinkingOption(agent.id, thinkingOptionId);
-    const updatedThinking = await waitForAgentUpdate(
-      messages,
-      startIndex,
-      (a) => a.id === agent.id && a.thinkingOptionId === thinkingOptionId,
-      { timeoutMs: 20000 },
-    );
-    expect(updatedThinking.thinkingOptionId).toBe(thinkingOptionId);
-  } finally {
-    rmSync(cwd, { recursive: true, force: true });
+  const modelList = await ctx.client.listProviderModels("opencode");
+  if (!modelList.models || modelList.models.length === 0) {
+    throw new Error("No OpenCode models returned");
   }
+
+  const { model: modelWithThinkingOptions, thinkingOptionId } = pickThinkingSwitchOption(
+    "OpenCode",
+    modelList.models,
+  );
+
+  const agent = await ctx.client.createAgent({
+    provider: "opencode",
+    cwd,
+    title: "OpenCode Preferences Switch",
+    model: modelWithThinkingOptions.id,
+  });
+
+  const startIndex = messages.length;
+  await ctx.client.setAgentThinkingOption(agent.id, thinkingOptionId);
+  const updatedThinking = await waitForAgentUpdate(
+    messages,
+    startIndex,
+    (a) => a.id === agent.id && a.thinkingOptionId === thinkingOptionId,
+    { timeoutMs: 20000 },
+  );
+  expect(updatedThinking.thinkingOptionId).toBe(thinkingOptionId);
 }, 180000);

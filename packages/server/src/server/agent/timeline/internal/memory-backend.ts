@@ -9,6 +9,7 @@ import { TimelineProjection, type ProjectedTimelineRow } from "../../timeline-pr
 import type { ProviderSubagentDescriptor } from "../../provider-subagents/store.js";
 import type {
   AgentTimelineBackend,
+  ChildUpdatePlan,
   TimelineBackendAppendResult,
   TimelineBackendCommitProviderSwitchResult,
   RetiredChildSelector,
@@ -21,7 +22,7 @@ import type {
   TimelineScope,
   TimelineSeed,
 } from "./backend.js";
-import { UnknownTimelineError } from "./backend.js";
+import { isPromptRow, UnknownTimelineError, type PromptTimelineRow } from "./backend.js";
 import { fetchTimelinePage } from "./fetch-page.js";
 import { buildSourceRow } from "./source-row.js";
 
@@ -122,6 +123,20 @@ export class MemoryTimelineBackend implements AgentTimelineBackend {
     this.requireState(scope).descriptor = { ...descriptor };
   }
 
+  updateChildren<T>(
+    agentId: string,
+    update: (children: readonly TimelineChild[]) => ChildUpdatePlan<T>,
+  ): T {
+    const { updates, result } = update(this.children(agentId).filter((child) => !child.retired));
+    for (const entry of updates) {
+      const scope: TimelineScope = { agentId, subagentId: entry.subagentId };
+      const existing = this.states.get(scopeKey(scope));
+      if (!existing || existing.childRetired) continue;
+      existing.descriptor = { ...entry.descriptor };
+    }
+    return result;
+  }
+
   head(scope: TimelineScope): TimelineHead | null {
     const state = this.states.get(scopeKey(scope));
     return state ? this.describe(state) : null;
@@ -145,11 +160,8 @@ export class MemoryTimelineBackend implements AgentTimelineBackend {
     return this.requireState(scope).projection.isRetired(entry);
   }
 
-  promptRows(scope: TimelineScope): ProjectedTimelineRow[] {
-    return this.requireState(scope)
-      .projection.getRows()
-      .filter((row) => row.item.type === "user_message")
-      .map(cloneRow);
+  promptRows(scope: TimelineScope): PromptTimelineRow[] {
+    return this.requireState(scope).projection.getRows().filter(isPromptRow).map(cloneRow);
   }
 
   setRewind(scope: TimelineScope, rewind: TimelineRewindIntent | null): TimelineHead {

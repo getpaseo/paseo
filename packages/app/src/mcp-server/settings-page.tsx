@@ -15,7 +15,7 @@ import { AccessSection } from "./access-section";
 import { ConnectAppSheet } from "./connect-app-sheet";
 import { mcpServerModelFor, useMcpServer } from "./host";
 import type { McpServerModel } from "./model";
-import { NetworkSection, ServerSection } from "./server-section";
+import { ServerSection, UrlsSection } from "./server-section";
 
 /** Settings → MCP Server for one host. */
 export function McpServerSettings({
@@ -59,14 +59,27 @@ export function McpServerSettings({
   return (
     <View>
       <ServerSection model={resolvedModel} status={status} />
-      <NetworkSection serverId={serverId} model={resolvedModel} status={status} />
-      <AccessSection model={resolvedModel} status={status} access={state.access} />
-      <SetupGuidesSection model={resolvedModel} status={status} />
+      <UrlsSection serverId={serverId} model={resolvedModel} status={status} />
+      <AccessSection
+        model={resolvedModel}
+        status={status}
+        signInSupported={state.signIn}
+        access={state.access}
+      />
+      <SetupGuidesSection model={resolvedModel} status={status} signInSupported={state.signIn} />
     </View>
   );
 }
 
-function SetupGuidesSection({ model, status }: { model: McpServerModel; status: McpServerStatus }) {
+function SetupGuidesSection({
+  model,
+  status,
+  signInSupported,
+}: {
+  model: McpServerModel;
+  status: McpServerStatus;
+  signInSupported: boolean;
+}) {
   const { t } = useTranslation();
   const [connecting, setConnecting] = useState(false);
   const openConnect = useCallback(() => setConnecting(true), []);
@@ -79,14 +92,20 @@ function SetupGuidesSection({ model, status }: { model: McpServerModel; status: 
           <SettingsRow hint={t("mcpServer.guides.none")} />
         ) : (
           <SettingsDetailRow
-            label={t("mcpServer.urls.connect")}
-            hint={t("mcpServer.urls.connectHint")}
+            label={t("mcpServer.guides.connect")}
+            hint={t("mcpServer.guides.connectHint")}
             onPress={openConnect}
             testID="mcp-server-connect-app"
           />
         )}
       </SettingsCard>
-      <ConnectAppSheet model={model} status={status} visible={connecting} onClose={closeConnect} />
+      <ConnectAppSheet
+        model={model}
+        status={status}
+        signInSupported={signInSupported}
+        visible={connecting}
+        onClose={closeConnect}
+      />
     </SettingsSection>
   );
 }

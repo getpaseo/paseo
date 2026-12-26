@@ -1,8 +1,7 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, realpathSync, writeFileSync } from "node:fs";
 import { sep } from "node:path";
 import path from "node:path";
-import { tmpdir } from "node:os";
 import { afterEach, beforeEach, expect, test } from "vitest";
 
 import { getFullAccessConfig } from "./daemon-e2e/agent-configs.js";
@@ -13,6 +12,8 @@ import {
 } from "./test-utils/index.js";
 import type { SessionOutboundMessage } from "./messages.js";
 import { getPaseoWorktreesRoot } from "../utils/worktree.js";
+import { createTempDirSync } from "../test-utils/temp-dir.js";
+import { runPaseoCli } from "./test-utils/cli.js";
 
 type AgentUpdateMessage = Extract<SessionOutboundMessage, { type: "agent_update" }>;
 type WorkspaceUpdateMessage = Extract<SessionOutboundMessage, { type: "workspace_update" }>;
@@ -23,7 +24,6 @@ type ScheduleWithRuns = NonNullable<
 >;
 
 let ctx: DaemonTestContext;
-const tempRoots: string[] = [];
 
 beforeEach(async () => {
   ctx = await createDaemonTestContext();
@@ -31,19 +31,182 @@ beforeEach(async () => {
 
 afterEach(async () => {
   await ctx.cleanup();
-  for (const tempRoot of tempRoots.splice(0)) {
-    rmSync(tempRoot, { recursive: true, force: true });
-  }
 });
 
-function makeTempDir(prefix: string): string {
-  const dir = mkdtempSync(path.join(tmpdir(), prefix));
-  tempRoots.push(dir);
-  return dir;
-}
+test.each(["0", "2.5"])(
+  "CLI heartbeat rejects max-runs %j without saving a schedule",
+  async (maxRuns) => {
+    const agent = await ctx.client.createAgent({
+      ...getFullAccessConfig("codex"),
+      cwd: createTempDirSync("heartbeat-cli-"),
+    });
+    const result = await runPaseoCli({
+      daemon: ctx.daemon,
+      agentId: agent.id,
+      args: [
+        "heartbeat",
+        "create",
+        "Check",
+        "--cron",
+        "0 0 1 1 *",
+        "--max-runs",
+        maxRuns,
+        "--json",
+      ],
+    });
+    expect(result.exitCode, result.stdout + result.stderr).toBe(1);
+    expect(JSON.parse(result.stderr).error.code).toBe("HEARTBEAT_CREATE_FAILED");
+    expect(result.stderr).toContain("--max-runs must be a positive integer");
+    expect((await ctx.client.scheduleList()).schedules).toEqual([]);
+  },
+);
+
+test("CLI agent logs rejects fractional tail counts", async () => {
+  const agent = await ctx.client.createAgent({
+    ...getFullAccessConfig("codex"),
+    cwd: createTempDirSync("logs-cli-"),
+  });
+  const result = await runPaseoCli({
+    daemon: ctx.daemon,
+    args: ["agent", "logs", agent.id, "--tail", "2.5"],
+  });
+  expect(result.exitCode, result.stdout + result.stderr).toBe(1);
+  expect(result.stderr).toContain("Invalid --tail");
+});
+
+test.each([
+  "3.0",
+  "1e2",
+  "4503599627370496.5",
+  "1.0000000000000001",
+  "2.5",
+  "2runs",
+  "9007199254740993",
+  "0",
+  "-1",
+  "",
+])("CLI schedule create rejects max-runs %j without saving a schedule", async (maxRuns) => {
+  const cwd = createTempDirSync("schedule-cli-integer-");
+  const result = await runPaseoCli({
+    daemon: ctx.daemon,
+    args: [
+      "schedule",
+      "create",
+      "Integer limit",
+      "--cron",
+      "0 0 1 1 *",
+      "--provider",
+      "claude",
+      "--cwd",
+      cwd,
+      "--max-runs",
+      maxRuns,
+      "--json",
+    ],
+  });
+  expect(result.exitCode, result.stdout + result.stderr).toBe(1);
+  expect(JSON.parse(result.stderr)).toEqual({
+    error: { code: "INVALID_INTEGER", message: "--max-runs must be a positive integer" },
+  });
+  expect((await ctx.client.scheduleList()).schedules).toEqual([]);
+});
+
+test.each(["2.5", "2runs", "4503599627370496.5"])(
+  "CLI schedule update rejects max-runs %j without changing the schedule",
+  async (maxRuns) => {
+    const cwd = createTempDirSync("schedule-cli-update-integer-");
+    const schedule = await createNewAgentSchedule({
+      prompt: "Original prompt",
+      cadence: { type: "cron", expression: "0 0 1 1 *", timezone: "UTC" },
+      target: { type: "new-agent", config: { provider: "claude", cwd } },
+      maxRuns: 3,
+      runOnCreate: false,
+    });
+    const before = await ctx.client.scheduleInspect({ id: schedule.id });
+    const result = await runPaseoCli({
+      daemon: ctx.daemon,
+      args: [
+        "schedule",
+        "update",
+        schedule.id,
+        "--prompt",
+        "Should not apply",
+        "--max-runs",
+        maxRuns,
+        "--json",
+      ],
+    });
+    expect(result.exitCode, result.stdout + result.stderr).toBe(1);
+    expect(JSON.parse(result.stderr)).toEqual({
+      error: { code: "INVALID_INTEGER", message: "--max-runs must be a positive integer" },
+    });
+    const after = await ctx.client.scheduleInspect({ id: schedule.id });
+    expect(after.error).toBeNull();
+    expect(after.schedule).toEqual(before.schedule);
+  },
+);
+
+test.each([
+  { limitArgs: [], maxRuns: null },
+  { limitArgs: ["--max-runs", "3"], maxRuns: 3 },
+])(
+  "CLI schedule create stores max-runs $maxRuns from $limitArgs",
+  async ({ limitArgs, maxRuns }) => {
+    const cwd = createTempDirSync("schedule-cli-valid-integer-");
+    const result = await runPaseoCli({
+      daemon: ctx.daemon,
+      args: [
+        "schedule",
+        "create",
+        "Integer limit",
+        "--cron",
+        "0 0 1 1 *",
+        "--provider",
+        "claude",
+        "--cwd",
+        cwd,
+        ...limitArgs,
+        "--json",
+      ],
+    });
+    expect(result.exitCode, result.stderr).toBe(0);
+    expect((await ctx.client.scheduleList()).schedules).toEqual([
+      expect.objectContaining({ maxRuns, prompt: "Integer limit" }),
+    ]);
+  },
+);
+
+test("CLI schedule update preserves, changes, and clears valid run limits", async () => {
+  const cwd = createTempDirSync("schedule-cli-valid-update-");
+  const schedule = await createNewAgentSchedule({
+    prompt: "Original prompt",
+    cadence: { type: "cron", expression: "0 0 1 1 *", timezone: "UTC" },
+    target: { type: "new-agent", config: { provider: "claude", cwd } },
+    maxRuns: 3,
+    runOnCreate: false,
+  });
+  for (const { args, maxRuns } of [
+    { args: ["--name", "Renamed"], maxRuns: 3 },
+    { args: ["--max-runs", "5"], maxRuns: 5 },
+    { args: ["--no-max-runs"], maxRuns: null },
+  ]) {
+    const result = await runPaseoCli({
+      daemon: ctx.daemon,
+      args: ["schedule", "update", schedule.id, ...args, "--json"],
+    });
+    expect(result.exitCode, result.stderr).toBe(0);
+    expect((await ctx.client.scheduleInspect({ id: schedule.id })).schedule).toMatchObject({
+      maxRuns,
+      name: "Renamed",
+      prompt: schedule.prompt,
+      target: schedule.target,
+      cadence: schedule.cadence,
+    });
+  }
+}, 60_000);
 
 function createGitRepo(): string {
-  const tempRoot = makeTempDir("schedule-run-worktree-");
+  const tempRoot = createTempDirSync("schedule-run-worktree-");
   const repoDir = path.join(tempRoot, "repo");
   execFileSync("git", ["init", "-b", "main", repoDir], { stdio: "pipe" });
   execFileSync("git", ["config", "user.email", "test@getpaseo.local"], {
@@ -60,7 +223,13 @@ function createGitRepo(): string {
     cwd: repoDir,
     stdio: "pipe",
   });
-  return repoDir;
+  // Use Git's canonical root, as worktree creation does, including Windows path aliases.
+  return realpathSync(
+    execFileSync("git", ["rev-parse", "--show-toplevel"], {
+      cwd: repoDir,
+      encoding: "utf8",
+    }).trim(),
+  );
 }
 
 async function createNewAgentSchedule(options: ScheduleCreateOptions): Promise<ScheduleSummary> {
@@ -207,7 +376,7 @@ async function activeAgent(agentId: string) {
 }
 
 test("archiveOnFinish=false local scheduled run emits upserts and remains active", async () => {
-  const cwd = makeTempDir("schedule-run-local-");
+  const cwd = createTempDirSync("schedule-run-local-");
   const schedule = await createNewAgentSchedule({
     prompt: "Say done.",
     cadence: { type: "every", everyMs: 60_000 },
@@ -244,7 +413,7 @@ test("archiveOnFinish=false local scheduled run emits upserts and remains active
 });
 
 test("archiveOnFinish=true scheduled run emits a workspace remove", async () => {
-  const cwd = makeTempDir("schedule-run-archive-");
+  const cwd = createTempDirSync("schedule-run-archive-");
   const schedule = await createNewAgentSchedule({
     prompt: "Say done.",
     cadence: { type: "every", everyMs: 60_000 },
@@ -404,4 +573,51 @@ test("update_schedule patches thinking, archive behavior, and isolation for the 
   expect(agent.cwd).not.toBe(repoDir);
   expect(await activeAgentIds()).toContain(agentId);
   expect(existsSync(agent.cwd)).toBe(true);
+});
+
+test("archiveOnFinish=true leaves a dirty run worktree active and preserves uncommitted files", async () => {
+  const repoDir = createGitRepo();
+  const schedule = await createNewAgentSchedule({
+    prompt: "Say done.",
+    cadence: { type: "every", everyMs: 60_000 },
+    target: {
+      type: "new-agent",
+      config: {
+        ...getFullAccessConfig("codex"),
+        cwd: repoDir,
+        archiveOnFinish: true,
+        isolation: "worktree",
+      },
+    },
+    runOnCreate: false,
+  });
+  await ctx.client.fetchWorkspaces({ subscribe: {} });
+  let dirtyFile: string | null = null;
+  let runWorkspaceId: string | null = null;
+  const unsubscribe = ctx.client.on("workspace_update", (message) => {
+    if (
+      message.type === "workspace_update" &&
+      message.payload.kind === "upsert" &&
+      message.payload.workspace.workspaceKind === "worktree" &&
+      !dirtyFile
+    ) {
+      runWorkspaceId = message.payload.workspace.id;
+      dirtyFile = path.join(message.payload.workspace.workspaceDirectory, "uncommitted-output.txt");
+      writeFileSync(dirtyFile, "keep scheduled work\n");
+    }
+  });
+
+  try {
+    const ran = await runScheduleOnce(schedule.id);
+    const agentId = requireCompletedAgentId(ran);
+    expect(dirtyFile).not.toBeNull();
+    expect(runWorkspaceId).not.toBeNull();
+    expect(existsSync(dirtyFile!)).toBe(true);
+    expect((await ctx.client.fetchWorkspaces()).entries.map((entry) => entry.id)).toContain(
+      runWorkspaceId,
+    );
+    expect(await activeAgentIds()).toContain(agentId);
+  } finally {
+    unsubscribe();
+  }
 });

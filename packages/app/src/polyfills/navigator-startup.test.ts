@@ -4,14 +4,19 @@ import { createContext, runInContext } from "node:vm";
 import ts from "typescript";
 import { expect, it } from "vitest";
 
-it("installs navigator before the app entry loads its other dependencies", () => {
+it("installs navigator, then the renderer workaround, before the app entry loads anything else", () => {
   const entry = ts.createSourceFile(
     "index.ts",
     readFileSync(new URL("../../index.ts", import.meta.url), "utf8"),
     ts.ScriptTarget.Latest,
   );
-  const firstImport = entry.statements.find(ts.isImportDeclaration);
-  expect(firstImport?.moduleSpecifier.getText(entry)).toBe('"./src/polyfills/install-early"');
+  const imports = entry.statements
+    .filter(ts.isImportDeclaration)
+    .map(({ moduleSpecifier }) => (moduleSpecifier as ts.StringLiteral).text);
+  expect(imports.slice(0, 2)).toEqual([
+    "./src/polyfills/install-early",
+    "./src/view-preallocation",
+  ]);
   const early = ts.createSourceFile(
     "install-early.ts",
     readFileSync(new URL("./install-early.ts", import.meta.url), "utf8"),

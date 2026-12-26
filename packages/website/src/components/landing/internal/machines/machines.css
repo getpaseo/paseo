@@ -1,0 +1,64 @@
+/* The line drawing of the machines and the light that runs along their cables. */
+
+.machines {
+  fill: none;
+  stroke: currentColor;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.machines-side,
+.machines-top {
+  stroke-opacity: 0.42;
+  stroke-width: 1.15;
+}
+
+.machines-side {
+  fill: var(--color-drawing-side);
+}
+
+.machines-top {
+  fill: var(--color-drawing-top);
+}
+
+.machines-detail {
+  stroke-opacity: 0.2;
+  stroke-width: 1.1;
+}
+
+.machines-light {
+  fill: currentColor;
+  fill-opacity: 0.85;
+  stroke: none;
+}
+
+.machines-light-off {
+  fill-opacity: 0.25;
+}
+
+.machines-cable {
+  stroke-opacity: 0.15;
+  stroke-width: 1.1;
+}
+
+.machines-pulse {
+  stroke-dasharray: 3 97;
+  stroke-opacity: 0.62;
+  stroke-width: 1.3;
+  animation: machines-pulse 9s linear infinite;
+}
+
+@keyframes machines-pulse {
+  from {
+    stroke-dashoffset: 103;
+  }
+  to {
+    stroke-dashoffset: 3;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .machines-pulse {
+    display: none;
+  }
+}

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { StreamItem, ToolCallItem } from "@/types/stream";
+import type { PluginTimelineStreamItem, StreamItem, ToolCallItem } from "@/types/stream";
 import { collapseTurns, type CollapseTurnsInput } from "./model";
 
 const at = new Date("2026-01-01T00:00:00.000Z");
@@ -12,7 +12,7 @@ function reply(id: string): StreamItem {
   return { kind: "assistant_message", id, text: id, timestamp: at };
 }
 
-function pluginReply(sourceId: string, part = "0"): StreamItem {
+function pluginReply(sourceId: string, part = "0"): PluginTimelineStreamItem {
   return {
     kind: "plugin",
     id: `math/${sourceId}/${part}`,
@@ -192,6 +192,42 @@ describe("collapseTurns", () => {
     });
   });
 
+  it("keeps compaction and provider switches visible when a plugin replaces them", () => {
+    const card = (source: StreamItem): StreamItem => ({ ...pluginReply(source.id), source });
+    const compaction = card({
+      kind: "compaction",
+      id: "compaction",
+      timestamp: at,
+      status: "completed",
+    });
+    const providerSwitch = card({
+      kind: "provider_switch",
+      id: "switch",
+      timestamp: at,
+      fromProvider: "claude",
+      toProvider: "codex",
+    });
+    const result = collapse([
+      user("u1"),
+      shell("bash"),
+      compaction,
+      reply("done"),
+      providerSwitch,
+      user("u2"),
+      reply("next"),
+    ]);
+    expect(ids(result.tail)).toEqual([
+      "u1",
+      "turn-summary:u1",
+      compaction.id,
+      "done",
+      providerSwitch.id,
+      "u2",
+      "next",
+    ]);
+    expect(result.hostIdByHiddenRowId.has(compaction.id)).toBe(false);
+  });
+
   it("folds a finished turn's work into a summary row under its user message and keeps the reply", () => {
     const result = collapse([
       user("u1"),
@@ -276,11 +312,11 @@ describe("collapseTurns", () => {
     expect(result.tail[1]).toMatchObject({ kind: "turn_summary", turnId: "first" });
   });
 
-  it("keeps mid-turn messages visible when work is folded", () => {
+  it("splits steered user messages into separate visual turns when work is folded", () => {
     const tail = [user("prompt"), shell("work"), user("steer"), shell("more"), reply("done")];
     for (const item of tail) item.turnId = "same-turn";
     const result = collapse(tail);
-    expect(ids(result.tail)).toEqual(["prompt", "turn-summary:prompt", "steer", "done"]);
+    expect(ids(result.tail)).toEqual(["prompt", "work", "steer", "turn-summary:steer", "done"]);
     expect(result.hostIdByFoldedMessageId.has("steer")).toBe(false);
   });
 
@@ -318,14 +354,14 @@ describe("collapseTurns", () => {
     expect(collapse([user("u1"), shell("c1"), reply("r1")]).liveTurn).toBeNull();
   });
 
-  it("keeps a steered running turn flat, in order", () => {
-    // A steered message keeps its turn's id, so it is not a turn boundary.
+  it("folds the prior visual turn and tracks the steered prompt as the live turn", () => {
     const tail = [user("u1"), shell("c1"), reply("a1"), user("u2"), shell("c2")];
     for (const item of tail) item.turnId = "turn-1";
 
     const result = collapse(tail, { isLatestTurnOpen: true });
 
-    expect(result.tail).toEqual(tail);
+    expect(ids(result.tail)).toEqual(["u1", "turn-summary:u1", "a1", "u2", "c2"]);
+    expect(result.liveTurn).toEqual({ hostId: "u2", callIds: ["c2"] });
     expect(result.nestedItemIds.size).toBe(0);
   });
 

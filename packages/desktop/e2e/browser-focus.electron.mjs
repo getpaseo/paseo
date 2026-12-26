@@ -1,4 +1,5 @@
 import { expect } from "@playwright/test";
+import { expectComposerText } from "./support/composer.mjs";
 
 const timeoutMs = 90_000;
 
@@ -227,12 +228,9 @@ export async function runBrowserFocusIsolationRegression({
     await expectHostNativeFocus(evaluateMain, "After parked browser_click and browser_drag");
     await typeIntoNativeFocusedWebContents(evaluateMain, "user3");
 
-    await expect
-      .poll(() => otherComposer.inputValue(), {
-        timeout: 5_000,
-        message: "Parked tab automation stole keystrokes from the composer",
-      })
-      .toBe("user1 user2 user3");
+    await expectComposerText(otherComposer, "user1 user2 user3", {
+      message: "Parked tab automation stole keystrokes from the composer",
+    });
     expect(
       await otherComposer.evaluate((el) => el === document.activeElement),
       "Composer lost focus after parked tab automation",
@@ -319,12 +317,9 @@ export async function runBrowserFocusIsolationRegression({
     await expectHostNativeFocus(evaluateMain, "After visible browser_click");
     await typeIntoNativeFocusedWebContents(evaluateMain, "split3");
 
-    await expect
-      .poll(() => splitComposer.inputValue(), {
-        timeout: 5_000,
-        message: "Visible split-pane automation stole keystrokes from the composer",
-      })
-      .toBe("split1 split2 split3");
+    await expectComposerText(splitComposer, "split1 split2 split3", {
+      message: "Visible split-pane automation stole keystrokes from the composer",
+    });
     expect(
       await splitComposer.evaluate((el) => el === document.activeElement),
       "Composer lost focus during visible split-pane automation",
@@ -389,7 +384,7 @@ export async function runBrowserFocusIsolationRegression({
     });
     await call("browser_click", { browserId, ref: clickRefIme });
     await page.keyboard.type(" ok", { delay: 15 });
-    expect(await splitComposer.inputValue()).toBe("split1 split2 split3 ok");
+    await expectComposerText(splitComposer, "split1 split2 split3 ok");
     expect(
       await evalJson(
         call,
@@ -442,7 +437,7 @@ export async function runBrowserFocusIsolationRegression({
         },
       )
       .toBe("human-typed");
-    expect(await splitComposer.inputValue()).toBe("split1 split2 split3 ok");
+    await expectComposerText(splitComposer, "split1 split2 split3 ok");
 
     await splitComposer.click();
     await splitComposer.fill("");

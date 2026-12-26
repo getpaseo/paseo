@@ -60,12 +60,56 @@ describe("openWorkspaceChanges", () => {
     expect(usePanelStore.getState().mobilePanel.target).toBe("file-explorer");
     expect(activeExplorerKind()).toBe("changes_tree");
   });
+
+  it("opens the working diff in the main pane on single-pane desktop layouts", () => {
+    useWorkspaceLayoutStore.getState().setLayoutMode("single-pane");
+    const tabId = openWorkspaceChanges({
+      isCompact: false,
+      opensSupportingViewsInWorkspace: true,
+      workspaceKey: WORKSPACE_KEY,
+      preferences: { ...DEFAULT_APP_SETTINGS.openInSidePane, diffs: true },
+    });
+
+    const state = useWorkspaceLayoutStore.getState();
+    const layout = state.layoutByWorkspace[WORKSPACE_KEY];
+    const mainPane = layout ? findPaneById(layout.root, "main") : null;
+    const explorerPane = layout ? findPaneById(layout.root, "explorer") : null;
+    const openedTab = layout
+      ? collectAllTabs(layout.root).find((tab) => tab.tabId === tabId)
+      : null;
+
+    expect(openedTab?.target.kind).toBe("working_diff");
+    expect(mainPane?.tabIds).toContain(tabId);
+    expect(explorerPane?.tabIds).not.toContain(tabId);
+    expect(state.sidePaneIdByWorkspace[WORKSPACE_KEY]).toBeUndefined();
+  });
+
+  it("keeps Changes in Explorer on wide touch tablets without workspace supporting views", () => {
+    useWorkspaceLayoutStore.getState().setLayoutMode("single-pane");
+    const tabId = openWorkspaceChanges({
+      isCompact: false,
+      opensSupportingViewsInWorkspace: false,
+      workspaceKey: WORKSPACE_KEY,
+      preferences: DEFAULT_APP_SETTINGS.openInSidePane,
+    });
+
+    const state = useWorkspaceLayoutStore.getState();
+    const layout = state.layoutByWorkspace[WORKSPACE_KEY];
+    const explorerPane = layout ? findPaneById(layout.root, "explorer") : null;
+
+    expect(tabId).toBeNull();
+    expect(explorerPane?.hidden).not.toBe(true);
+    expect(activeExplorerKind()).toBe("changes_tree");
+    expect(layout && collectAllTabs(layout.root).map((tab) => tab.target.kind)).not.toContain(
+      "working_diff",
+    );
+  });
 });
 
 describe("openComposerChanges", () => {
   const input = {
     isCompact: false,
-    supportsPaneSplits: true,
+    opensSupportingViewsInWorkspace: true,
     workspaceKey: WORKSPACE_KEY,
     preferences: DEFAULT_APP_SETTINGS.openInSidePane,
   };
@@ -111,6 +155,22 @@ describe("openComposerChanges", () => {
     expect(sideTabKinds).toContain("working_diff");
   });
 
+  it("opens the diff in the main pane on the second press in single-pane desktop mode", () => {
+    useWorkspaceLayoutStore.getState().setLayoutMode("single-pane");
+    openComposerChanges(input);
+    const diffTabId = openComposerChanges(input);
+
+    const state = useWorkspaceLayoutStore.getState();
+    const layout = state.layoutByWorkspace[WORKSPACE_KEY];
+    const mainPane = layout ? findPaneById(layout.root, "main") : null;
+    const diffTab = layout
+      ? collectAllTabs(layout.root).find((tab) => tab.tabId === diffTabId)
+      : null;
+
+    expect(diffTab?.target.kind).toBe("working_diff");
+    expect(mainPane?.tabIds).toContain(diffTabId);
+  });
+
   it("keeps opening the compact Explorer on Changes", () => {
     useWorkspaceLayoutStore.getState().setLayoutMode("compact");
     openComposerChanges({ ...input, isCompact: true });
@@ -124,7 +184,7 @@ describe("openComposerChanges", () => {
 describe("openWorkspacePullRequest", () => {
   const input = {
     isCompact: false,
-    supportsPaneSplits: true,
+    opensSupportingViewsInWorkspace: true,
     workspaceKey: WORKSPACE_KEY,
   };
 

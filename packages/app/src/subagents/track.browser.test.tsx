@@ -8,13 +8,16 @@ import {
   ComposerEditingSessionsProvider,
   WorkspaceComposerEditingSessionsProvider,
 } from "@/composer/editing-session";
-import { PaneProvider, type PaneContextValue } from "@/panels/pane-context";
+import { PaneProvider } from "@/panels/pane-context";
 import { CoreRegistriesProvider } from "@/core-actions/testing";
-import { DiffDocumentWorkspaceCacheProvider } from "@/git/diff-document/workspace-cache";
 import { SheetPaneHostProvider, type SheetPaneHost } from "@/screens/workspace/sheet-pane";
+import { WorkspaceProvider, WorkspaceScreenModelProvider } from "@/workspace/context";
+import { workspaceRef } from "@/workspace/ref";
+import { createTestWorkspaceScreenModel } from "@/workspace/screen-model/testing";
 import { useSessionStore, type Agent, type WorkspaceDescriptor } from "@/stores/session-store";
 import { SubagentsTrack } from "./track";
 import type { SubagentRow } from "./select";
+import { testPane } from "@/test/pane";
 
 // App sources compile against the classic JSX runtime, which expects React on the global.
 beforeEach(() => vi.stubGlobal("React", React));
@@ -23,33 +26,18 @@ const SERVER_ID = "server-1";
 const OTHER_SERVER_ID = "server-2";
 const WORKSPACE_ID = "workspace-here";
 const PROJECT_ID = "project-app";
-// The track builds sheet pages for rows that open in a sheet. These rows open as tabs, so no pane
-// content is ever built.
+const WORKSPACE_REF = workspaceRef(SERVER_ID, WORKSPACE_ID);
+const WORKSPACE_MODEL = createTestWorkspaceScreenModel(WORKSPACE_REF);
 const SHEET_PANE_HOST: SheetPaneHost = {
-  workspaceKey: `${SERVER_ID}:${WORKSPACE_ID}`,
-  serverId: SERVER_ID,
-  workspaceId: WORKSPACE_ID,
   isWorkspaceFocused: true,
-  buildContent: () => {
-    throw new Error("These rows open as tabs");
-  },
 };
 const noop = () => undefined;
 const noSheet = () => null;
-const PANE: PaneContextValue = {
-  serverId: SERVER_ID,
-  workspaceId: WORKSPACE_ID,
-  host: "main",
+const PANE = testPane({
+  workspace: WORKSPACE_REF,
   tabId: "agent_parent",
   target: { kind: "agent", agentId: "parent" },
-  openTab: noop,
-  openPreferredTarget: noop,
-  closeCurrentTab: noop,
-  retargetCurrentTab: noop,
-  setCurrentTabState: noop,
-  openFileInWorkspace: noop,
-  openImportSheet: noop,
-};
+});
 const queryClient = new QueryClient();
 const NO_OP_OPEN_FILE = () => undefined;
 const CREATED_AT = new Date("2026-03-08T10:00:00.000Z");
@@ -176,18 +164,13 @@ function WorkspaceEnvironment({ children }: { children: ReactNode }) {
   return (
     <QueryClientProvider client={queryClient}>
       <ComposerEditingSessionsProvider>
-        <WorkspaceComposerEditingSessionsProvider
-          workspaceKey={SHEET_PANE_HOST.workspaceKey}
-          tabIds={[]}
-        >
-          <DiffDocumentWorkspaceCacheProvider>
-            <AssistantFileLinkResolverProvider
-              workspaceRoot="/work/app"
-              onOpenWorkspaceFile={NO_OP_OPEN_FILE}
-            >
-              {children}
-            </AssistantFileLinkResolverProvider>
-          </DiffDocumentWorkspaceCacheProvider>
+        <WorkspaceComposerEditingSessionsProvider workspaceKey={WORKSPACE_REF.key} tabIds={[]}>
+          <AssistantFileLinkResolverProvider
+            workspaceRoot="/work/app"
+            onOpenWorkspaceFile={NO_OP_OPEN_FILE}
+          >
+            {children}
+          </AssistantFileLinkResolverProvider>
         </WorkspaceComposerEditingSessionsProvider>
       </ComposerEditingSessionsProvider>
     </QueryClientProvider>
@@ -196,15 +179,42 @@ function WorkspaceEnvironment({ children }: { children: ReactNode }) {
 
 function PaneEnvironment({ children }: { children: ReactNode }) {
   return (
-    <SheetPaneHostProvider value={SHEET_PANE_HOST}>
-      <PaneProvider value={PANE}>{children}</PaneProvider>
-    </SheetPaneHostProvider>
+    <WorkspaceProvider workspace={WORKSPACE_REF}>
+      <WorkspaceScreenModelProvider model={WORKSPACE_MODEL}>
+        <SheetPaneHostProvider value={SHEET_PANE_HOST}>
+          <PaneProvider {...PANE}>{children}</PaneProvider>
+        </SheetPaneHostProvider>
+      </WorkspaceScreenModelProvider>
+    </WorkspaceProvider>
   );
+}
+
+function providerRow(
+  id: string,
+  status: Extract<SubagentRow, { kind: "provider" }>["status"] = "completed",
+  title = "Explore",
+): Extract<SubagentRow, { kind: "provider" }> {
+  return {
+    kind: "provider",
+    id,
+    parentAgentId: "parent",
+    provider: "claude",
+    title,
+    description: `Task ${id}`,
+    subtitle: null,
+    status,
+    requiresAttention: status === "failed",
+    createdAt: CREATED_AT,
+  };
 }
 
 function mountTrack(
   rows: SubagentRow[],
-  handlers: { onOpenSubagent?: () => void } = {},
+  handlers: {
+    onOpenSubagent?: () => void;
+    onArchiveProviderSubagent?: (parentAgentId: string, subagentId: string) => void;
+    onArchiveFinished?: () => void;
+  } = {},
 ): HTMLDivElement {
   const container = document.createElement("div");
   document.body.appendChild(container);
@@ -221,6 +231,8 @@ function mountTrack(
             onOpenProviderSubagent={noop}
             sheetTabFor={noSheet}
             onArchiveSubagent={noop}
+            onArchiveProviderSubagent={handlers.onArchiveProviderSubagent}
+            onArchiveFinished={handlers.onArchiveFinished}
           />
         </PaneEnvironment>
       </WorkspaceEnvironment>
@@ -502,5 +514,56 @@ describe("the change request link on a subagent row", () => {
 
     expect(onOpenSubagent).toHaveBeenCalledTimes(1);
     expect(open).not.toHaveBeenCalled();
+  });
+});
+
+describe("provider subagent row hover archive and archive finished popover close", () => {
+  it("renders per-row hover Archive on finished provider rows without confirm or detach, and hides it on running provider rows", () => {
+    const confirmSpy = vi.spyOn(window, "confirm");
+    const onArchiveProviderSubagent = vi.fn();
+    const finished = providerRow("prov-done", "completed");
+    const running = providerRow("prov-run", "running");
+    seed([workspace(WORKSPACE_ID)], []);
+    mountTrack([finished, running], { onArchiveProviderSubagent });
+    openPanel();
+
+    const finishedArchive = byTestId("subagents-track-archive-prov-done");
+    expect(finishedArchive).not.toBeNull();
+    expect(byTestId("subagents-track-detach-prov-done")).toBeNull();
+    expect(byTestId("subagents-track-archive-prov-run")).toBeNull();
+
+    click(finishedArchive as Element);
+
+    expect(onArchiveProviderSubagent).toHaveBeenCalledWith("parent", "prov-done");
+    expect(confirmSpy).not.toHaveBeenCalled();
+  });
+
+  it("closes the popover immediately on Archive finished when zero rows remain, and keeps it open when running rows remain", () => {
+    const onArchiveFinished = vi.fn();
+    const finishedOnly = [providerRow("prov-done", "completed")];
+    seed([workspace(WORKSPACE_ID)], []);
+    mountTrack(finishedOnly, { onArchiveFinished });
+    openPanel();
+    expect(isPanelOpen()).toBe(true);
+
+    click(byTestId("subagents-track-archive-finished") as Element);
+
+    expect(onArchiveFinished).toHaveBeenCalledTimes(1);
+    expect(isPanelOpen()).toBe(false);
+    expect(byTestId("subagents-track-archive-progress")).toBeNull();
+  });
+
+  it("keeps the popover open on Archive finished when running rows remain", () => {
+    const onArchiveFinished = vi.fn();
+    const mixed = [providerRow("prov-done", "completed"), providerRow("prov-run", "running")];
+    seed([workspace(WORKSPACE_ID)], []);
+    mountTrack(mixed, { onArchiveFinished });
+    openPanel();
+    expect(isPanelOpen()).toBe(true);
+
+    click(byTestId("subagents-track-archive-finished") as Element);
+
+    expect(onArchiveFinished).toHaveBeenCalledTimes(1);
+    expect(isPanelOpen()).toBe(true);
   });
 });

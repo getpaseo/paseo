@@ -81,7 +81,16 @@ async function closeDesktop() {
 async function command(name, args) {
   console.log(`Desktop command: ${name}${args?.reason ? ` (${args.reason})` : ""}`);
   return desktop.evaluate(
-    async (_, input) => global.lifecycle.createDaemonCommandHandlers()[input.name](input.args),
+    async (_, input) => {
+      const handlers = global.lifecycle.createDaemonCommandHandlers({
+        outputMute: {
+          mute: async () => {},
+          restore: async () => {},
+          restoreAll: async () => {},
+        },
+      });
+      return handlers[input.name](input.args);
+    },
     { name, args },
   );
 }
@@ -134,6 +143,8 @@ try {
   assert.equal(owned.pid, captured.pid);
   assert.equal(owned.ownedByDesktop, true);
   assert.equal(owned.listen, `127.0.0.1:${port}`);
+  assert.ok(captured.ownerEndpoint);
+  assert.equal(owned.ownerEndpoint, captured.ownerEndpoint);
   assert.equal(
     JSON.parse(await readFile(path.join(home, "config.json"), "utf8")).features.webUi.enabled,
     true,

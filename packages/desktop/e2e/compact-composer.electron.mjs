@@ -1,4 +1,5 @@
 import { expect } from "@playwright/test";
+import { expectComposerText } from "./support/composer.mjs";
 
 const prompt = "Reply with COMPACT_OK only.";
 
@@ -10,9 +11,9 @@ export async function runCompactComposerRegression(page) {
 
   await composer.fill(prompt);
   await composer.press("Shift+Enter");
-  await expect(composer).toHaveValue(`${prompt}\n`);
+  await expectComposerText(composer, `${prompt}\n`);
 
   await composer.press("Enter");
-  await expect(composer).toHaveValue("");
+  await expectComposerText(composer, "");
   await expect(page.getByTestId("user-message").filter({ hasText: prompt })).toBeVisible();
 }

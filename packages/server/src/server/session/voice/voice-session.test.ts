@@ -131,7 +131,9 @@ function isAudioOutput(message: SessionOutboundMessage): boolean {
 }
 
 async function waitForAudioOutput(host: FakeVoiceHost): Promise<void> {
-  await vi.waitFor(() => expect(host.emitted.filter(isAudioOutput)).toHaveLength(1));
+  await vi.waitFor(() =>
+    expect(host.emitted.filter(isAudioOutput).length).toBeGreaterThanOrEqual(1),
+  );
 }
 
 async function settle(): Promise<void> {
@@ -195,9 +197,13 @@ describe("VoiceSession streaming transcription", () => {
     try {
       await waitForAudioOutput(host);
       abortRequested = true;
+      // Voice mode sends the next sentence ahead of the confirmation, so a second segment may
+      // already be out when the abort arrives. Nothing may be emitted after it.
+      const emittedAtAbort = host.emitted.filter(isAudioOutput).length;
       await voiceSession.handleAbort();
       await playback;
-      expect(host.emitted.filter(isAudioOutput)).toHaveLength(1);
+      expect(host.emitted.filter(isAudioOutput)).toHaveLength(emittedAtAbort);
+      expect(emittedAtAbort).toBeLessThanOrEqual(2);
       expect(external.signal.aborted).toBe(false);
     } finally {
       external.abort();
@@ -329,6 +335,113 @@ describe("VoiceSession streaming transcription", () => {
     );
 
     await voiceSession.cleanup();
+  });
+
+  test("plays a speak call made after a turn that ended with an empty transcript", async () => {
+    vi.useFakeTimers();
+    try {
+      const tts: TextToSpeechProvider = {
+        async synthesizeSpeech() {
+          return { stream: Readable.from([Buffer.from("audio")]), format: "pcm;rate=24000" };
+        },
+      };
+      const { voiceSession, detector, sttSession, host, speak } = createVoiceSession(tts);
+      await voiceSession.handleSetVoiceMode(true, VOICE_AGENT_ID);
+      detector.emit("speech_started");
+      await settle();
+      detector.emit("speech_stopped");
+      await settle();
+      sttSession.emitCommitted({ segmentId: "segment-1", previousSegmentId: null });
+      await vi.advanceTimersByTimeAsync(10_000);
+      await settle();
+
+      const playback = speak({ text: "A worker report." });
+      try {
+        await vi.waitFor(() => expect(host.emitted.filter(isAudioOutput)).toHaveLength(1));
+      } finally {
+        await voiceSession.cleanup();
+        await playback.catch(() => {});
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test("holds a speak call that arrives while the user is talking until the turn ends", async () => {
+    const tts: TextToSpeechProvider = {
+      async synthesizeSpeech() {
+        return { stream: Readable.from([Buffer.from("audio")]), format: "pcm;rate=24000" };
+      },
+    };
+    const { voiceSession, detector, sttSession, host, speak } = createVoiceSession(tts);
+    await voiceSession.handleSetVoiceMode(true, VOICE_AGENT_ID);
+    detector.emit("speech_started");
+    await settle();
+
+    const playback = speak({ text: "A worker report." });
+    try {
+      await settle();
+      expect(host.emitted.filter(isAudioOutput)).toHaveLength(0);
+
+      detector.emit("speech_stopped");
+      await settle();
+      sttSession.emitCommitted({ segmentId: "segment-1", previousSegmentId: null });
+      sttSession.emitTranscript({
+        segmentId: "segment-1",
+        transcript: "what did the worker find",
+        isFinal: true,
+        language: "en",
+        avgLogprob: -0.1,
+        isLowConfidence: false,
+      });
+
+      await vi.waitFor(() => expect(host.emitted.filter(isAudioOutput)).toHaveLength(1));
+    } finally {
+      await voiceSession.cleanup();
+      await playback.catch(() => {});
+    }
+  });
+
+  test("drops a held speak call when voice mode is turned off during the user's turn", async () => {
+    const tts: TextToSpeechProvider = {
+      async synthesizeSpeech() {
+        return { stream: Readable.from([Buffer.from("audio")]), format: "pcm;rate=24000" };
+      },
+    };
+    const { voiceSession, detector, host, speak } = createVoiceSession(tts);
+    await voiceSession.handleSetVoiceMode(true, VOICE_AGENT_ID);
+    detector.emit("speech_started");
+    await settle();
+
+    const playback = speak({ text: "A late report." });
+    try {
+      await settle();
+      await voiceSession.handleSetVoiceMode(false, VOICE_AGENT_ID);
+      await playback.catch(() => {});
+      await settle();
+
+      expect(host.emitted.filter(isAudioOutput)).toHaveLength(0);
+    } finally {
+      await voiceSession.cleanup();
+    }
+  });
+
+  test("a held speak call returns when its own signal aborts, without waiting for the turn to end", async () => {
+    const { voiceSession, detector, host, speak } = createVoiceSession();
+    await voiceSession.handleSetVoiceMode(true, VOICE_AGENT_ID);
+    detector.emit("speech_started");
+    await settle();
+
+    const cancel = new AbortController();
+    const playback = speak({ text: "A cancelled report.", signal: cancel.signal });
+    try {
+      await settle();
+      cancel.abort();
+      await playback;
+      expect(host.emitted.filter(isAudioOutput)).toHaveLength(0);
+    } finally {
+      await voiceSession.cleanup();
+    }
   });
 
   test("rejects set_voice_mode and cleans up voice bridge when speak capability check fails", async () => {

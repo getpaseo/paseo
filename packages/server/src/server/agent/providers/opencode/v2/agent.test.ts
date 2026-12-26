@@ -4,7 +4,7 @@ import type { FormInfo, ModelInfo, SessionInfo, SessionMessageInfo } from "@open
 import { describe, expect, test, vi } from "vitest";
 
 import { createTestLogger } from "../../../../../test-utils/test-logger.js";
-import type { AgentStreamEvent } from "../../../agent-sdk-types.js";
+import type { AgentSession, AgentStreamEvent } from "../../../agent-sdk-types.js";
 import { ProviderSubagentStore } from "../../../provider-subagents/store.js";
 import { AgentTimeline } from "../../../timeline/index.js";
 import type { V2RuntimeAcquireOptions } from "./runtime.js";
@@ -30,6 +30,17 @@ function toolCallEvents(events: AgentStreamEvent[], callId: string) {
       event.type === "timeline" && event.item.type === "tool_call" && event.item.callId === callId,
   );
 }
+
+describe("OpenCode v2 session harness", () => {
+  test("a held session read reports the original lookup failure", async () => {
+    const harness = new V2Harness();
+    const error = new Error("session lookup failed");
+    harness.sessionGetError = error;
+    const held = harness.holdNextSessionRead();
+    const read = harness.api.session.get({ sessionID: harness.info.id });
+    await Promise.all([expect(read).rejects.toBe(error), expect(held.started).rejects.toBe(error)]);
+  });
+});
 
 describe("OpenCode v2 session lifecycle", () => {
   test("reopening replaces and removes plugin instructions", async () => {
@@ -298,34 +309,22 @@ describe("OpenCode v2 session lifecycle", () => {
     const session = await client.createSession({ provider: "opencode", cwd: "/tmp/project" });
     const events: AgentStreamEvent[] = [];
     session.subscribe((event) => events.push(event));
-    let readSnapshot!: () => void;
-    let release!: () => void;
-    const reading = new Promise<void>((resolve) => {
-      readSnapshot = resolve;
-    });
-    const blocked = new Promise<void>((resolve) => {
-      release = resolve;
-    });
+    let held: ReturnType<V2Harness["holdNextSessionRead"]> | undefined;
     try {
       await session.startTurn("work");
       await expect.poll(() => harness.prompts).toHaveLength(1);
-      harness.api.session.get = async () => {
-        const snapshot = { ...harness.info };
-        readSnapshot();
-        await blocked;
-        return snapshot;
-      };
+      held = harness.holdNextSessionRead();
       harness.finishExecution();
-      await reading;
+      await held.started;
       const reads = harness.activeReads;
       harness.startExecution();
-      release();
+      held?.release();
       await expect.poll(() => harness.activeReads).toBeGreaterThan(reads);
       expect(terminalEvents(events)).toEqual([]);
       harness.finishExecution();
       await expect.poll(() => terminalEvents(events)).toHaveLength(1);
     } finally {
-      release();
+      held?.release();
       await session.close();
     }
   });
@@ -619,11 +618,6 @@ describe("OpenCode v2 session lifecycle", () => {
   test("Default clears a selected variant from the wire, runtime, and persistence", async () => {
     const harness = new V2Harness();
     harness.info.model = { providerID: "test", id: "model", variant: "medium" };
-    const switches: Parameters<V2Api["session"]["switchModel"]>[0][] = [];
-    harness.api.session.switchModel = async (input) => {
-      switches.push(input);
-      harness.info.model = input.model;
-    };
     const client = new OpenCodeV2AgentClient({
       logger: createTestLogger(),
       runtime: harness.runtime,
@@ -638,7 +632,7 @@ describe("OpenCode v2 session lifecycle", () => {
     session.subscribe((event) => events.push(event));
     try {
       await session.setThinkingOption!("default");
-      expect(switches).toEqual([
+      expect(harness.modelSwitches).toEqual([
         { sessionID: "session", model: { providerID: "test", id: "model" } },
       ]);
       expect((await session.getRuntimeInfo()).thinkingOptionId).toBeNull();
@@ -681,9 +675,6 @@ describe("OpenCode v2 session lifecycle", () => {
       };
       harness.info.model = { providerID: "test", id: "source", variant: selected };
       harness.api.model.list = async () => ({ location: harness.info.location, data: [target] });
-      harness.api.session.switchModel = async ({ model }) => {
-        harness.info.model = model;
-      };
       const client = new OpenCodeV2AgentClient({
         logger: createTestLogger(),
         runtime: harness.runtime,
@@ -711,9 +702,7 @@ describe("OpenCode v2 session lifecycle", () => {
         await expect(session.setModel!("test/missing")).rejects.toThrow(
           "OpenCode model unavailable",
         );
-        harness.api.session.switchModel = async () => {
-          throw new Error("Switch failed");
-        };
+        harness.switchModelError = new Error("Switch failed");
         await expect(session.setModel!("test/target")).rejects.toThrow("Switch failed");
         expect(session.describePersistence().metadata?.thinkingOptionId).toBe(expected);
         expect(harness.info.model).toEqual({
@@ -721,9 +710,7 @@ describe("OpenCode v2 session lifecycle", () => {
           id: "target",
           ...(expected ? { variant: expected } : {}),
         });
-        harness.api.session.switchModel = async ({ model }) => {
-          harness.info.model = model;
-        };
+        harness.switchModelError = null;
         harness.api.model.default = async () => ({ location: harness.info.location, data: target });
         await session.setThinkingOption!("unsupported");
         await session.setModel!(null);
@@ -1103,12 +1090,6 @@ describe("OpenCode v2 session lifecycle", () => {
       nativeHandle: "session",
       metadata: { cwd: "/tmp/project" },
     } as const;
-    harness.api.session.switchAgent = async ({ agent }) => {
-      harness.info.agent = agent;
-    };
-    harness.api.session.switchModel = async ({ model }) => {
-      harness.info.model = model;
-    };
     const session = await client.resumeSession(handle, {
       modeId: "plan",
       model: "synthetic/test",
@@ -1471,12 +1452,16 @@ describe("OpenCode v2 session lifecycle", () => {
       // 2. Missed failed SSE event reads idle.error.message (OpenCode 2.1+).
       await session.startTurn("fail with idle error");
       await expect.poll(() => harness.prompts).toHaveLength(2);
-      harness.finishExecution("failed", false, { message: "provider rejected request" });
+      harness.finishExecution("failed", false, {
+        message: "provider rejected request",
+        status: 401,
+      });
       harness.push({ id: "reconnect-2", created: 20, type: "server.connected", data: {} });
       await expect.poll(() => terminalEvents(events)).toHaveLength(2);
       expect(terminalEvents(events)[1]).toMatchObject({
         type: "turn_failed",
         error: "provider rejected request",
+        code: "401",
       });
 
       // 3. OpenCode 2.0.10-2.0.x without idle.error falls back to latest assistant.error.message.
@@ -1497,6 +1482,7 @@ describe("OpenCode v2 session lifecycle", () => {
       expect(terminalEvents(events)[2]).toMatchObject({
         type: "turn_failed",
         error: "assistant step failed",
+        code: "provider",
       });
     } finally {
       await session.close();
@@ -3480,7 +3466,6 @@ describe("OpenCode v2 usageSession()", () => {
       location: harness.info.location,
       data: { providerID: "openai", id: "gpt-5.4" },
     });
-    harness.api.session.switchModel = async () => ({ ...harness.info });
 
     const client = new OpenCodeV2AgentClient({
       logger: createTestLogger(),
@@ -3578,9 +3563,7 @@ describe("OpenCode v2 usageSession()", () => {
 });
 
 describe("OpenCode v2 rewind", () => {
-  async function rewindCalls(
-    rewind: (session: Awaited<ReturnType<OpenCodeV2AgentClient["createSession"]>>) => Promise<void>,
-  ) {
+  async function rewindCalls(rewind: (session: AgentSession) => Promise<void>) {
     const harness = new V2Harness();
     const calls: string[] = [];
     const stages: unknown[] = [];
@@ -3627,7 +3610,7 @@ describe("OpenCode v2 rewind", () => {
 });
 
 describe("OpenCode v2 slash commands and skill mentions", () => {
-  function createSkillHarness() {
+  function createSkillHarness(commandAgent?: string) {
     const harness = new V2Harness();
     const location = { directory: "/tmp/project" };
     let commandListCalls = 0;
@@ -3661,6 +3644,7 @@ describe("OpenCode v2 slash commands and skill mentions", () => {
     };
     harness.api.session.command = async (input) => {
       sentCommands.push(input);
+      if (commandAgent) harness.info.agent = commandAgent;
       if (harness.autoComplete) harness.finishExecution();
     };
     harness.api.session.compact = async (input) => {
@@ -3851,6 +3835,59 @@ describe("OpenCode v2 slash commands and skill mentions", () => {
     }
   });
 
+  async function expectSwitchToBuild(
+    harness: V2Harness,
+    act: (session: AgentSession) => Promise<void>,
+  ) {
+    harness.info.agent = "plan";
+    const client = new OpenCodeV2AgentClient({
+      logger: createTestLogger(),
+      runtime: harness.runtime,
+    });
+    const session = await client.createSession({
+      provider: "opencode",
+      cwd: "/tmp/project",
+      modeId: "plan",
+    });
+    const events: AgentStreamEvent[] = [];
+    const unsubscribe = session.subscribe((event) => events.push(event));
+    try {
+      await act(session);
+      expect(
+        events.filter((event) => event.type === "mode_changed").map((event) => event.currentModeId),
+      ).toEqual(["build"]);
+      expect(await session.getCurrentMode()).toBe("build");
+      expect(session.describePersistence()?.metadata).toMatchObject({
+        modeId: "build",
+      });
+    } finally {
+      unsubscribe();
+      await session.close();
+    }
+  }
+
+  test("a delayed session read cannot undo a newer mode selection", async () => {
+    const harness = new V2Harness();
+    await expectSwitchToBuild(harness, async (session) => {
+      const held = harness.holdNextSessionRead();
+      const refresh = session.getRuntimeInfo();
+      try {
+        await held.started;
+        await session.setMode!("build");
+        expect((await session.getRuntimeInfo()).modeId).toBe("build");
+      } finally {
+        held.release();
+      }
+      expect((await refresh).modeId).toBe("build");
+    });
+  });
+
+  test("reports the agent a command switches the session to", async () => {
+    await expectSwitchToBuild(createSkillHarness("build").harness, async (session) => {
+      await session.run("/review src/index.ts");
+    });
+  });
+
   test("steers leading and inline skills natively into a running turn", async () => {
     const h = createSkillHarness();
     h.harness.autoComplete = false;
@@ -3966,4 +4003,32 @@ describe("OpenCode v2 slash commands and skill mentions", () => {
       await session.close();
     }
   });
+});
+
+test.each([
+  [{ type: "provider.auth", message: "rejected", status: 401 }, "401"],
+  [{ type: "provider.content-filter", message: "filtered" }, "provider.content-filter"],
+] as const)("keeps the failure code on a live OpenCode turn (%#)", async (error, code) => {
+  const harness = new V2Harness();
+  harness.autoComplete = false;
+  const client = new OpenCodeV2AgentClient({
+    logger: createTestLogger(),
+    runtime: harness.runtime,
+  });
+  const session = await client.createSession({ provider: "opencode", cwd: "/tmp/project" });
+  const events: AgentStreamEvent[] = [];
+  session.subscribe((event) => events.push(event));
+  try {
+    await session.startTurn("test");
+    await expect.poll(() => harness.prompts).toEqual(["test"]);
+    harness.finishExecution("failed", true, error);
+    await expect.poll(() => terminalEvents(events)).toHaveLength(1);
+    expect(terminalEvents(events)[0]).toMatchObject({
+      type: "turn_failed",
+      error: error.message,
+      code,
+    });
+  } finally {
+    await session.close();
+  }
 });

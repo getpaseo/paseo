@@ -233,7 +233,7 @@ test("connected-host links send remote WebSockets through the environment proxy"
   const recorder = await proxy();
   initializeEnvironmentProxy({ HTTPS_PROXY: recorder.url });
   const home = await mkdtemp(path.join(os.tmpdir(), "connected-host-proxy-"));
-  const hosts = new ConnectedHosts(home, { serverId: "self", label: "Self" });
+  const hosts = new ConnectedHosts({ home, self: { serverId: "self", label: "Self" } });
   try {
     await hosts.add(
       { connection: "wss://remote.invalid/ws" },

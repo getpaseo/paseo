@@ -44,18 +44,21 @@ export const ViewportToolbar = React.memo(function ViewportToolbar({
       label: t("message.diagram.zoomIn"),
       onPress: onZoomIn,
       disabled: scale >= maxScale,
+      testID: "zoomable-viewport-zoom-in",
     },
     {
       icon: ZoomOut,
       label: t("message.diagram.zoomOut"),
       onPress: onZoomOut,
       disabled: scale <= minScale,
+      testID: "zoomable-viewport-zoom-out",
     },
     {
       icon: Scan,
       label: t("message.diagram.resetZoom"),
       onPress: onReset,
       disabled: scale === 1,
+      testID: "zoomable-viewport-reset",
     },
     ...actions.map((action) => ({ ...action, disabled: false })),
   ];

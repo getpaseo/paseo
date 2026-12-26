@@ -81,6 +81,17 @@ function resolveHighlights(vendorDir, id, seen = new Set()) {
   return inherited + body;
 }
 
+// A grammar's highlights plus the `appendQueries` its manifest entry names,
+// which are our own files next to the manifest. Appended patterns outrank
+// earlier ones and are not inherited by grammars that build on this one.
+function grammarQuery(vendorDir, id, manifestPath, manifest) {
+  let query = resolveHighlights(vendorDir, id);
+  for (const relative of manifest.grammars?.[id]?.appendQueries ?? []) {
+    query += '\n' + fs.readFileSync(path.join(path.dirname(manifestPath), relative), 'utf8');
+  }
+  return query;
+}
+
 function toCStringLines(text) {
   const lines = text.split('\n');
   return lines
@@ -103,7 +114,7 @@ function main() {
     id,
     ident: identifier(id),
     fn: grammarFunction(id, manifest),
-    query: resolveHighlights(args.vendorDir, id),
+    query: grammarQuery(args.vendorDir, id, args.manifest, manifest),
   }));
 
   const queriesHeader =

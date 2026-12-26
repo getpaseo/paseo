@@ -138,7 +138,23 @@ describe("runHooksCommand", () => {
     expectPostedState(send, "needs-input");
   });
 
-  it.each(["permission_prompt", "elicitation_prompt", "elicitation_response", "auth_success"])(
+  it("maps Claude permission prompt notifications to needs-input", async () => {
+    const send = await runHook(
+      claudeProvider.id,
+      "Notification",
+      inputFrom(claudeNotification("permission_prompt")),
+    );
+
+    expectPostedState(send, "needs-input");
+  });
+
+  it("maps Claude PostToolUse to running so an answered prompt returns to working", async () => {
+    const send = await runHook(claudeProvider.id, "PostToolUse");
+
+    expectPostedState(send, "running");
+  });
+
+  it.each(["elicitation_prompt", "elicitation_response", "auth_success"])(
     "ignores Claude %s notifications",
     async (notificationType) => {
       const send = await runHook(

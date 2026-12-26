@@ -1,10 +1,10 @@
 ---
-title: 构建 Provider 插件
+title: Provider 插件
 description: 直接把编程 Agent 接入 Paseo，或适配一个 ACP Agent。
 nav: Provider 插件
 ---
 
-# 构建 Provider 插件 {#build-a-provider-plugin}
+# Provider 插件 {#provider-plugins}
 
 如果你之前没有构建过 Paseo 插件，请从[插件快速上手](/docs/plugins)开始。
 
@@ -69,6 +69,8 @@ export function createProvider(): ProviderRegistration {
 
 把原生 SDK、进程和流保留在连接的实现内部。在发布之前，把它的输出转换为 `ProviderEvent` 对象。
 
+若要共享登录状态，请注册一个独立的[认证来源](/docs/reference/plugins#authentication-sources)，并在 Provider 上设置可选的 `authentication: { sourceId, credentialType? }` 关联。对于带凭据的来源，请在 Provider 后端为状态检查、目录和会话创建获取凭据；关联到仅登录来源时可省略 `credentialType`。
+
 ## 启动 Provider CLI {#launch-the-provider-cli}
 
 对于进程传输和 CLI 探测，请使用 `@getpaseo/plugin/server` 中的 `spawnProcess` 和 `execCommand`。两者都能处理 Windows 的 `.cmd`/`.bat` 启动器，并为 shell 参数加引号。原生的 Node `spawn` 和 `execFile` 在 Windows 上会拒绝这些启动器。
@@ -91,7 +93,7 @@ const { stdout } = await execCommand(launch.command, [...launch.args, "--version
 
 ### 在启动包装之后运行会话 {#run-sessions-behind-a-launch-wrap}
 
-来自 `agent.open.before` 的[启动包装](./hooks.zh-CN.md#launch-wraps)会作为 `session.open` 的 `config.wrap` 传给你的 Provider。要支持它：
+来自 `agent.open.before` 的[启动包装](/docs/reference/plugins#launch-wraps)会作为 `session.open` 的 `config.wrap` 传给你的 Provider。要支持它：
 
 1. 在注册信息上设置 `launchWrap: true`。Paseo 会在 Provider 快照中发布 `launchWrap: true`，这样插件可以在你的 Provider 连接之前选择它。
 2. 把 `session.launch_wrap` 加入连接支持的能力。Paseo 只把 `config.wrap` 发给协商了该能力的连接，在其他连接上带包装的打开会失败。
@@ -140,6 +142,8 @@ if (input.type === "catalog") {
 
 对于 Agent 不提供的类别，返回空数组。选中的 `model`、`mode` 和 `thinkingOption` 会出现在会话配置中。
 
+每个 `ProviderMode` 也接受可选的 `permissionTier`（`"planning" | "safe" | "moderate" | "dangerous"`，用于 MCP 模式上限检查）和 `isUnattended`（`boolean`，用于无需提示即执行工具的模式）。当模式使用自定义十六进制 `colorTier`，或其显示颜色与安全等级或无人值守警告状态不一致时，请显式设置这两个字段。省略任一字段时，Paseo 会为兼容旧版插件和 daemon 回退到 `colorTier`（命名等级用于上限排序，或 `"dangerous"` 用于紧凑模式选择器的警告）；在十六进制颜色的模式上省略 `permissionTier` 会使其保持未分类。
+
 目录描述的是会话存在之前可用的选项。会话专属的控件之后通过 `session.config` 提供。
 
 ### 停止 Paseo 取消的请求 {#stop-a-request-paseo-cancels}
@@ -184,7 +188,7 @@ if (input.type === "request.cancel") {
 
 `config.toolPolicy` 列出无需询问即可批准的 MCP 工具。Paseo 只把它发给支持 `permission.tool_policy` 的连接。如果你的 Agent 会不经询问就拦截工具，请添加该能力。否则不用添加：Paseo 会自行依据策略回应你的权限请求。为 MCP 工具的权限请求设置 `mcp`，以便策略匹配。
 
-对于持久化的、作用于主机的插件设置，请使用 `server.registerSettings()` 返回的句柄。在目录和会话回调中读取它；当 Provider 在内存中保留配置时，订阅它。`read()` 和 `subscribe()` 的契约见[设置](./reference.md#persisted-values)。
+对于持久化的、作用于主机的插件设置，请使用 `server.registerSettings()` 返回的句柄。在目录和会话回调中读取它；当 Provider 在内存中保留配置时，订阅它。`read()` 和 `subscribe()` 的契约见[设置](/docs/reference/plugins#persisted-values)。
 
 用选中的目录值创建原生会话，然后发布它实际生效的状态：
 
@@ -314,6 +318,8 @@ emit({
 当 `history` 为 `"replay"` 时，请在 `session.ready` 之前发布原生会话已有的 `timeline.item` 快照。使用 `history: "skip"` 可以在不重放旧记录的情况下打开会话。
 
 Paseo 刷新 Agent 的方式是关闭它当前的 Provider 会话，然后用当前的配置和持久化值重新打开。请在 `session.open` 期间重新读取凭据、环境变量、全局配置和 MCP 服务器。没有单独的重新加载操作。
+
+对话回退和组合回退都需要带有持久化能力的核心恢复会话。成功回退后，Paseo 会关闭会话，并用最新的持久化值和 `history: "replay"` 重新打开它。请在 `session.ready` 之前发布保留的原生分支（包括其子会话）。仅文件回退会保留当前会话和对话历史。
 
 当 Paseo 可以从持久化值重新打开会话时，使用 `restoration: "core"`。由 Provider 拥有的子会话使用 `restoration: "parent"`；把它作为另一个带有 `parentSessionId` 的 `session.opened` 事件发出，并在恢复父会话时重新创建它。
 
@@ -546,7 +552,7 @@ Paseo 把版本当作文本。它按原样显示 `version` 和 `versions`，从�
 
 只要 `inspect` 报告 CLI 已安装，就会显示 **更新** 或 **更新说明**。检查只在旁边说明它知道的情况，所以即使无法检查，也要声明 `update`。
 
-Paseo 在设置打开时调用 `inspect`，并把结果保留 30 秒。只要 `inspect` 报告的版本不变，它就把 `checkForUpdates` 的 `current` 或 `available` 结果保留一小时，所以在 Paseo 之外更新的 CLI 会在 `inspect` 的结果过期后重新检查。`inspect` 必须在 20 秒内回答，`checkForUpdates` 必须在 25 秒内回答。`update` 没有期限。当 Paseo 停止等待或 daemon 停止时，`signal` 会中止。每个字段见 [`installation` 参考](/docs/plugins/reference#provider-installation)。
+Paseo 在设置打开时调用 `inspect`，并把结果保留 30 秒。只要 `inspect` 报告的版本不变，它就把 `checkForUpdates` 的 `current` 或 `available` 结果保留一小时，所以在 Paseo 之外更新的 CLI 会在 `inspect` 的结果过期后重新检查。`inspect` 必须在 20 秒内回答，`checkForUpdates` 必须在 25 秒内回答。`update` 没有期限。当 Paseo 停止等待或 daemon 停止时，`signal` 会中止。每个字段见 [`installation` 参考](/docs/reference/plugins#provider-installation)。
 
 ## 帮助用户解决问题 {#help-users-fix-problems}
 
@@ -570,7 +576,7 @@ export function createProvider(): ProviderRegistration {
 }
 ```
 
-**文档** 会打开 `docsUrl`。**诊断报告** 会显示命令、可执行文件的路径和 Paseo 找到的版本，然后是你的 `Profile` 行。请报告 CLI 从环境中读取的内容，例如账号、profile 或正在使用的配置文件。这些内容在 daemon 和用户的终端之间可能不同，用户在应用中也看不到。Paseo 写入的各行以及 `status` 的规则见[故障排查参考](/docs/plugins/reference#provider-troubleshooting)。
+**文档** 会打开 `docsUrl`。**诊断报告** 会显示命令、可执行文件的路径和 Paseo 找到的版本，然后是你的 `Profile` 行。请报告 CLI 从环境中读取的内容，例如账号、profile 或正在使用的配置文件。这些内容在 daemon 和用户的终端之间可能不同，用户在应用中也看不到。Paseo 写入的各行以及 `status` 的规则见[故障排查参考](/docs/reference/plugins#provider-troubleshooting)。
 
 ## 适配 ACP Agent {#adapt-an-acp-agent}
 
@@ -598,7 +604,7 @@ export default function contribute(server: PluginServerContext) {
 使用 `transformers` 处理 ACP 无法描述的厂商差异。
 [goose 模型转换器](https://github.com/getpaseo/paseo/blob/main/plugins/goose-provider/server/models.ts)
 使用 `context.request` 读取 Agent 的模型列表，并使用 `config` 为会话的模型 ID 添加当前 Provider 前缀。
-参见 [ACP 适配器参考](/docs/plugins/reference#providers)。
+参见 [ACP 适配器参考](/docs/reference/plugins#providers)。
 
 用 Zod 校验厂商负载，并让格式错误或无关的值保持不变：
 
@@ -636,9 +642,9 @@ Paseo 根据每个调用的 ACP `kind` 生成标准工具卡片：`execute` 显�
 
 `toolCall` 会在调用的每次更新时运行，参数是到目前为止合并后的调用。按照 ACP 的定义，发送了 `content` 的更新会替换之前的内容。如果 Agent 只在较早的更新中发送某个值，请从 `context.previous` 读取，它是 Paseo 上一次展示的调用。[Hermes 终端转换器](https://github.com/getpaseo/paseo/blob/main/plugins/hermes-provider/server/terminal-command.ts)就是这样保留 Hermes 第一次更新中的命令。
 
-如果 Agent 在会话的流上发送不属于该会话自己的工具调用，例如为请求批准而转发的子 Agent 调用，请设置 `acpOptions.includeToolCall`。Paseo 对每个调用只询问一次这个判断函数，时机是它的第一次更新。被排除的调用仍会显示批准请求，并带有较早更新中的输入，但不会添加时间线行，不会拆分正在流式输出的回复，也不会让轮次保持打开。
+当 Agent 把非工具的时间线概念（例如任务清单）表示为 ACP 工具调用时，使用 `toolCallTimeline`。它会在所有 `toolCall` 重写之后运行，第一个返回非 `undefined` 结果（包括 `{ items: [] }`）的转换器生效。返回包含标准 `ProviderTimelineItem` 的 `{ items }` 来替换工具行，返回 `{ items: [] }` 以抑制中间更新而不输出任何行，或返回 `undefined` 以保留标准工具卡片。[Antigravity 工具转换器](https://github.com/getpaseo/paseo/blob/main/plugins/antigravity-provider/server/tool-calls.ts)就是这样将 `update_steps` 调用映射为 `todo` 项的。
 
-如果 Agent 只为当前选中的模型列出 `thought_level` 选项，请设置 `acpOptions.perModelThinkingOptions`。目录发现会依次选中每个模型，并为它记录 Agent 列出的思考选项。没有 `thought_level` 选项的模型不会显示思考选择器。
+当 ACP Agent 需要在 `session/new` 或 `session/load` 上接收扩展元数据时，使用 `sessionOpen`。该钩子接收系统提示词以及来自 `initialize` 的 Agent 能力 `_meta`。返回 `metadata` 可向会话请求的 `_meta` 添加字段。如果你的插件此前保存了不同的持久化格式，请返回其原生的 `sessionId`。Paseo 会优先使用自己保存的会话 ID，并在打开后写入 ACP 持久化格式。
 
 当 Agent 把失败写成普通回复文本、却仍返回成功的停止原因时，使用 `turnEnd`。它接收 ACP 的 `stopReason` 和 `lastAssistantMessage`，后者是结束这次回复的那条助手消息的文本。如果最后一条消息之后还有工具调用、工具调用更新、思考或计划，`lastAssistantMessage` 不存在。
 
@@ -656,6 +662,18 @@ export const vendorFailures: AcpTransformer = {
 
 返回 `{ state: "failed", error }` 会让这个回合失败而不是完成。`error` 包含 `message`，还可以包含 `code` 和 `diagnostic`。Paseo 会对每一个未被取消的回复调用 `turnEnd`，包括对后续提示词的回复，所以它在一个回合中可能运行多次。如果某条后续提示词失败时后面还有排队的提示词，Paseo 会用通知显示这次失败，继续发送排队的提示词，并由最后一个回复决定回合的结果。[Antigravity 转换器](https://github.com/getpaseo/paseo/blob/main/plugins/antigravity-provider/server/provider.ts)用它处理执行器错误。
 
+`configure` 转换器可以用 `catalog()` 检查 Agent 当前的选项，并把转换后的改动传给 `apply(change)`。以这种方式应用改动会使用共享的 ACP 配置映射，并跳过本次改动的转换器。
+
+如果 Agent 会在 `session/load` 响应之后继续流式发送历史记录，请设置 `acpOptions.loadReplayQuietPeriodMs`。在该时间间隔内没有新的历史更新后，Paseo 会将会话发布为就绪状态。非历史的状态与元数据更新（例如命令、配置、模式、用量和会话信息）不会延长等待。
+
+设置 `acpOptions.autoAcceptMode`，即可提供一个由特定原生模式支持的无人值守模式。适配器会选择无歧义的 ACP `allow_once` 操作，而不在 Paseo 中弹出审批。设置 `default: true` 可将其设为新会话的默认模式。适配器要求会话处于空闲且没有待处理审批，才会切换进入或退出该模式。
+
+如果 Agent 在会话的流上发送不属于该会话自己的工具调用，例如为请求批准而转发的子 Agent 调用，请设置 `acpOptions.includeToolCall`。Paseo 对每个调用只询问一次这个判断函数，时机是它的第一次更新。被排除的调用仍会显示批准请求，并带有较早更新中的输入，但不会添加时间线行，不会拆分正在流式输出的回复，也不会让轮次保持打开。
+
+如果 Agent 只为当前选中的模型列出 `thought_level` 选项，请设置 `acpOptions.perModelThinkingOptions`。目录发现会依次选中每个模型，并为它记录 Agent 列出的思考选项。没有 `thought_level` 选项的模型不会显示思考选择器。
+
+当需要随 ACP 会话一起发布 Provider 子会话（`session.subsession`）或补充时间线更新时，请在 `AcpTransformer` 上实现 `createSessionObserver`。只要任意转换器实现了该钩子，Paseo 就会协商 `session.subsession`，向其传入 Paseo 会话 ID、原生 ACP 会话 ID、启动与 wrap 配置、历史模式（仅在加载了已有原生会话时为 `replay`）以及 `emit`，并在生命周期中调用 `onToolCall`、`onTurnEnd`、`onReady`（在历史重放结束后、`session.ready` 之前等待完成）和 `onClose`。观察者钩子中的错误会被隔离并记录日志，不会影响父会话。
+
 ## 测试与发布 {#test-and-publish}
 
 用真实的 Agent 测试 Provider，而不只是模拟的数据帧：
@@ -669,4 +687,4 @@ export const vendorFailures: AcpTransformer = {
 
 按照[发布插件](/docs/plugins/publishing)通过 npm 或 Git 分发 Provider。把 Agent 兼容性和版本发布保留在插件项目中。
 
-确切的运行时和 SVG 规则见[插件参考](/docs/plugins/reference#providers)。
+确切的运行时和 SVG 规则见[插件 API 参考](/docs/reference/plugins#providers)。

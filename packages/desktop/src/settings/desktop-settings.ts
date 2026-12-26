@@ -2,9 +2,7 @@ import { randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
 
-import { z } from "zod";
-
-import type { AppReleaseChannel } from "../features/auto-updater.js";
+import type { AppReleaseChannel } from "../features/app-update-types.js";
 
 export type DesktopUpdateMode = "automatic" | "notify" | "off";
 
@@ -53,74 +51,98 @@ const DESKTOP_SETTINGS_FILENAME = "desktop-settings.json";
 
 // Beta was retired for Nightly. A stored "beta" falls back to Stable, so former
 // Beta users stay on Stable until they choose Nightly.
-const ReleaseChannelSchema = z.enum(["stable", "nightly"]);
-const UpdateModeSchema = z.enum(["automatic", "notify", "off"]);
+interface StoredDesktopSettings extends DesktopSettings {
+  [key: string]: unknown;
+}
 
-const UpdatesSchema = z
-  .looseObject({
-    mode: UpdateModeSchema.catch(DEFAULT_DESKTOP_SETTINGS.updates.mode),
-  })
-  .catch(() => ({ ...DEFAULT_DESKTOP_SETTINGS.updates }));
-
-const NotificationsSchema = z
-  .looseObject({
-    playSound: z.boolean().catch(DEFAULT_DESKTOP_SETTINGS.notifications.playSound),
-  })
-  .catch(() => ({ ...DEFAULT_DESKTOP_SETTINGS.notifications }));
-
-const DaemonSchema = z
-  .looseObject({
-    manageBuiltInDaemon: z.boolean().catch(DEFAULT_DESKTOP_SETTINGS.daemon.manageBuiltInDaemon),
-    keepRunningAfterQuit: z.boolean().catch(DEFAULT_DESKTOP_SETTINGS.daemon.keepRunningAfterQuit),
-  })
-  .catch(() => ({ ...DEFAULT_DESKTOP_SETTINGS.daemon }));
-
-const DesktopSettingsSchema = z
-  .looseObject({
-    releaseChannel: ReleaseChannelSchema.catch(DEFAULT_DESKTOP_SETTINGS.releaseChannel),
-    updates: UpdatesSchema,
-    notifications: NotificationsSchema,
-    daemon: DaemonSchema,
-  })
-  .catch(() => buildDefaultSettings());
-
-const MigrationsSchema = z
-  .looseObject({
-    legacyRendererSettingsImported: z.boolean().catch(false),
-    daemonStopOnQuitDefaultApplied: z.boolean().catch(false),
-  })
-  .catch(() => ({
-    legacyRendererSettingsImported: false,
-    daemonStopOnQuitDefaultApplied: false,
-  }));
-
-const PersistedDocumentSchema = z
-  .looseObject({
-    version: z.literal(1).catch(1),
-    settings: DesktopSettingsSchema,
-    migrations: MigrationsSchema,
-  })
-  .catch(() => buildDefaultDocument());
-
-type StoredDesktopSettings = z.output<typeof DesktopSettingsSchema>;
-type PersistedDesktopSettingsDocument = z.output<typeof PersistedDocumentSchema>;
+interface PersistedDesktopSettingsDocument {
+  version: 1;
+  settings: StoredDesktopSettings;
+  migrations: {
+    legacyRendererSettingsImported: boolean;
+    daemonStopOnQuitDefaultApplied: boolean;
+    [key: string]: unknown;
+  };
+  [key: string]: unknown;
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 function coerceReleaseChannel(value: unknown): AppReleaseChannel | null {
-  const result = ReleaseChannelSchema.safeParse(value);
-  return result.success ? result.data : null;
+  return value === "stable" || value === "nightly" ? value : null;
 }
 
 function coerceUpdateMode(value: unknown): DesktopUpdateMode | null {
-  const result = UpdateModeSchema.safeParse(value);
-  return result.success ? result.data : null;
+  return value === "automatic" || value === "notify" || value === "off" ? value : null;
 }
 
 function coerceBoolean(value: unknown): boolean | null {
   return typeof value === "boolean" ? value : null;
+}
+
+function parseStoredSettings(raw: unknown): StoredDesktopSettings {
+  if (!isRecord(raw)) return buildDefaultSettings();
+  const rawUpdates = isRecord(raw.updates) ? raw.updates : undefined;
+  const rawNotifications = isRecord(raw.notifications) ? raw.notifications : undefined;
+  const rawDaemon = isRecord(raw.daemon) ? raw.daemon : undefined;
+  const releaseChannel =
+    coerceReleaseChannel(raw.releaseChannel) ?? DEFAULT_DESKTOP_SETTINGS.releaseChannel;
+  const updateMode =
+    (rawUpdates ? coerceUpdateMode(rawUpdates.mode) : null) ??
+    DEFAULT_DESKTOP_SETTINGS.updates.mode;
+  const playSound =
+    (rawNotifications ? coerceBoolean(rawNotifications.playSound) : null) ??
+    DEFAULT_DESKTOP_SETTINGS.notifications.playSound;
+  const manageBuiltInDaemon =
+    (rawDaemon ? coerceBoolean(rawDaemon.manageBuiltInDaemon) : null) ??
+    DEFAULT_DESKTOP_SETTINGS.daemon.manageBuiltInDaemon;
+  const keepRunningAfterQuit =
+    (rawDaemon ? coerceBoolean(rawDaemon.keepRunningAfterQuit) : null) ??
+    DEFAULT_DESKTOP_SETTINGS.daemon.keepRunningAfterQuit;
+
+  return {
+    ...raw,
+    releaseChannel,
+    updates: {
+      ...rawUpdates,
+      mode: updateMode,
+    },
+    notifications: {
+      ...rawNotifications,
+      playSound,
+    },
+    daemon: {
+      ...rawDaemon,
+      manageBuiltInDaemon,
+      keepRunningAfterQuit,
+    },
+  };
+}
+
+function parseMigrations(raw: unknown): PersistedDesktopSettingsDocument["migrations"] {
+  if (!isRecord(raw)) {
+    return {
+      legacyRendererSettingsImported: false,
+      daemonStopOnQuitDefaultApplied: false,
+    };
+  }
+  return {
+    ...raw,
+    legacyRendererSettingsImported: coerceBoolean(raw.legacyRendererSettingsImported) ?? false,
+    daemonStopOnQuitDefaultApplied: coerceBoolean(raw.daemonStopOnQuitDefaultApplied) ?? false,
+  };
+}
+
+function parsePersistedDocument(raw: unknown): PersistedDesktopSettingsDocument {
+  if (!isRecord(raw)) return buildDefaultDocument();
+  return {
+    ...raw,
+    version: 1,
+    settings: parseStoredSettings(raw.settings),
+    migrations: parseMigrations(raw.migrations),
+  };
 }
 
 function isNodeError(error: unknown): error is NodeJS.ErrnoException {
@@ -292,7 +314,7 @@ export function createDesktopSettingsStore({
     let document: PersistedDesktopSettingsDocument;
     try {
       const raw = await readFile(filePath, "utf8");
-      document = PersistedDocumentSchema.parse(JSON.parse(raw));
+      document = parsePersistedDocument(JSON.parse(raw));
     } catch (error) {
       if (!recoverUnreadable && (!isNodeError(error) || error.code !== "ENOENT")) {
         throw error;

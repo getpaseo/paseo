@@ -2,14 +2,17 @@
 
 ## App variants
 
-Controlled by `APP_VARIANT` in `packages/app/app.config.js` (vanilla Expo, no custom Gradle plugin):
+Controlled by `APP_VARIANT` and `PASEO_ANDROID_NIGHTLY` in `packages/app/app.config.js` (vanilla Expo, no custom Gradle plugin):
 
-| Variant       | App name    | Package ID       |
-| ------------- | ----------- | ---------------- |
-| `production`  | Paseo       | `sh.paseo`       |
-| `development` | Paseo Debug | `sh.paseo.debug` |
+| Variant       | App name      | Package ID         | Firebase config secret         |
+| ------------- | ------------- | ------------------ | ------------------------------ |
+| `production`  | Paseo         | `sh.paseo`         | `GOOGLE_SERVICES_FILE_PROD`    |
+| `development` | Paseo Debug   | `sh.paseo.debug`   | `GOOGLE_SERVICES_FILE_DEBUG`   |
+| `nightly`     | Paseo Nightly | `sh.paseo.nightly` | `GOOGLE_SERVICES_FILE_NIGHTLY` |
 
-EAS profiles: `development`, `production`, and `production-apk` in `packages/app/eas.json`.
+Set `PASEO_ANDROID_NIGHTLY=1` (as the `nightly-apk` EAS profile does) for the side-by-side Nightly build.
+
+EAS profiles: `development`, `production`, `production-apk`, and `nightly-apk` in `packages/app/eas.json`.
 
 `development` uses Android `debug`.
 
@@ -23,9 +26,11 @@ The base version code comes from the package version:
 major * 1_000_000 + minor * 1_000 + patch
 ```
 
-Prerelease metadata is ignored, so `0.1.102-beta.1` and `0.1.102` both produce `1102`. The same value is used as the iOS `buildNumber` because `packages/app/eas.json` uses EAS's local app version source. Do not re-enable EAS remote version counters or Android `autoIncrement`; F-Droid and other source-based builders need the native build number to be visible in the repo.
+Prerelease metadata is ignored for Android, so `0.1.102-beta.1` and `0.1.102` both produce `1102`. iOS reserves 1,000 build slots per app version (`versionCode * 1_000 + slot`), where beta `N` uses slot `N` and stable uses slot `999` (for example, `0.2.6-beta.2` uses build `2006002` and stable `0.2.6` uses `2006999`). Do not re-enable EAS remote version counters or Android `autoIncrement`; F-Droid and other source-based builders need the native build number to be visible in the repo.
 
-The formula reserves three digits each for minor and patch. If either reaches `1000`, change the formula before cutting that release.
+The formula reserves three digits each for minor and patch. If either reaches `1000`, change the formula before cutting that release. Minor `999` is reserved for iOS Nightly builds (`0.999.0`).
+
+Nightly mobile builds (`X.Y.Z-nightly.YYYYMMDD.N`, with `1 <= N <= 99`) use `getNightlyNativeBuildNumber`, which produces `YYYYMMDDNN` (for example `2026121501`) for both Android `versionCode` and iOS `CFBundleVersion`. That keeps Nightly builds monotonic across same-day runs without colliding with Stable version codes.
 
 ## Prerequisites (local dev)
 
@@ -118,9 +123,16 @@ npm run dev:ios         # Build/install the iOS development app
 `artifacts/paseo-dogfood-arm64.apk`. Neither command launches or installs on a device. Both enable
 `PASEO_WATCHDOG_BUILD=1`, the production React profiling renderer, and Android's shell-profileable
 flag. These builds keep the production package ID (`sh.paseo`) and release optimizations. Use this APK for
-personal dogfooding. Android system-trace spans require the separate `PASEO_PROFILE_BUILD=1` flag;
+personal dogfooding. Set `PASEO_REACT_PROFILING=0` to ship the standard React renderer and keep the
+rest of the diagnostics; the recording then has no React commit timings. Android system-trace spans
+require the separate `PASEO_PROFILE_BUILD=1` flag;
 watchdog recording does not send duplicate spans to that sink by default. Normal store/release
 workflows leave diagnostics disabled.
+
+Recordings place `android.frame.metrics` on the native `monoMs` clock and JS events on `jsMonoMs`. Each
+`workspace.switch.press` carries one instant on both, so
+`monoMs = jsMonoMs - clockJsMonoMs + clockMonoMs`. Garbage-collection deltas on a frame are
+process-wide and cover everything since the previous logged frame.
 
 The older `android`, `android:development`, and `ios` commands remain aliases for development.
 `android:production` still builds and installs a release through Expo; use `build:apk` when you
@@ -240,26 +252,46 @@ Register this package before React Native's core package through its Expo config
 Android builds use the prebuilt `react-android` library, so patching Java under `node_modules` does
 not change the shipped scroll view. Keep this behavior in the app's compiled native module.
 
-## View preallocation is off
+## View preallocation
 
-`plugins/with-android-disable-view-preallocation.js` forces `disableViewPreallocationAndroid` to
-`true` from `MainApplication.onCreate`. React Native 0.86 preallocates Fabric views before the mount
-batch runs. When a view mounts and is flattened in the next commit, the preallocation drain
-registers its tag with no view behind it, and a later child removal crashes in
+React Native creates Android views ahead of the mount batch, while JavaScript is still rendering. That
+moves view creation out of the frame that shows a screen.
+
+It has a bug. A view is queued for creation, loses its Android view in the next commit, and the queue
+then registers its tag with no view behind it. A later child removal crashes in
 `SurfaceMountingManager.removeViewAt` with "Unable to remove a view from a view that is not a
-ViewGroup" (Play fingerprint `103391ea5a`, [react-native#60018](https://github.com/facebook/react-native/issues/60018)).
-The cost is that view creation moves from the preallocation phase into the mount batch.
+ViewGroup" (Play fingerprint `103391ea5a`,
+[react-native#60018](https://github.com/facebook/react-native/issues/60018)). The queue does not drain
+while the app is paused, so the two commits can be far apart. react-native#60660 is a separate crash
+with the same message, from deletes deferred during a touch. Nothing here covers it.
 
-`DefaultNewArchitectureEntryPoint` installs the Stable flag defaults and has no public way to add
-one more flag. The plugin calls `ReactNativeFeatureFlags.dangerouslyForceOverride` right after
-`loadReactNative(this)` with a provider that delegates to the same Stable defaults and overrides
-only that flag. It runs before the lazy `reactHost` exists and before Fabric reads the flag.
+`src/view-preallocation` makes preallocation safe by keeping plain `View`s out of the queue. A plain
+view is the only component React Native gives an Android view in some states and not in others. React
+Native queues a view when it is created with a reason to have an Android view, and never when it is
+cloned. The module wraps the renderer's `createNode` to create a plain view without props and clone it
+with them. A plain view may gain and lose its Android view at any time; it does not need
+`collapsable={false}` to be safe. It does need it when a text field inside has to keep focus: losing or
+gaining the Android view moves the field to another parent, which blurs it.
 
-Remove the plugin and its `app.config.js` entry when React Native ships the fix
-([react-native#60019](https://github.com/facebook/react-native/pull/60019), 0.86 pick
-[react-native-releases#1547](https://github.com/reactwg/react-native-releases/issues/1547)) and
-Paseo upgrades to it. The same flag does not cover the touch-deferred delete variant
-(react-native#60660).
+`packages/app/index.ts` imports the module right after `install-early`, before anything that loads
+React Native's renderer. The app throws at startup when the renderer does not take the wrapped
+function. `react-native-source.test.ts` reads React Native's own source and catches the known ways an
+upgrade can break this. It does not cover every reason a view can have an Android view. When you
+upgrade React Native, also set a breakpoint on `PreAllocateViewMountItem.execute`, open a few chats,
+and check that `fabricComponentName` is never `RCTView`.
+
+Three things get past it. The tests cover the first two. Check the third yourself:
+
+- View transitions, which create nodes from C++. The flag is off.
+- The React Native flags `useTraitHiddenOnAndroid` and `enableViewCulling`, which take Android views
+  away from every component. Both are off.
+- `display: "contents"` switched on or off on a mounted component that is not a plain `View`, such as a
+  `Text` or an image. Set it for good or not at all.
+
+Delete `src/view-preallocation` and its import when Paseo upgrades to a React Native with
+[react-native#60019](https://github.com/facebook/react-native/pull/60019). To turn preallocation off
+instead, restore `plugins/with-android-disable-view-preallocation.js` and its `app.config.js` entry
+from Git history. That takes a new native build.
 
 ## F-Droid / source-only Android builds
 
@@ -350,7 +382,9 @@ Stable tag pushes like `v0.1.0` trigger:
 
 iOS distributes the same build to external TestFlight testers and App Store review; see [Mobile builds (EAS)](release.md#mobile-builds-eas) for the review paths. Android auto-submits to the Play Store via EAS-managed credentials.
 
-Beta tags like `v0.1.1-beta.1` trigger the GitHub APK workflow and EAS `Release iOS Beta`. They publish a GitHub prerelease APK and distribute iOS through TestFlight without submitting to production stores.
+Nightly builds run via `.github/workflows/nightly.yml`, which dispatches `.github/workflows/android-apk-release.yml` in Nightly mode (`nightly-apk` profile, `sh.paseo.nightly`) and attaches `Paseo-<version>-android.apk` with `SHA256SUMS-<version>-android.txt` to that Nightly's `v<version>` GitHub prerelease.
+
+Beta tags like `v0.1.1-beta.1` trigger the GitHub APK workflow and publish a GitHub prerelease APK without submitting to production stores. Manual `Release iOS Beta` is retired; iOS early builds ship through [Nightly](release.md#nightly).
 
 `android-v*` tags also trigger only the GitHub APK workflow — useful when you want to ship an APK without going through stores. The GitHub APK workflow supports `workflow_dispatch` with an existing `tag` input so you can rebuild without cutting a new tag.
 

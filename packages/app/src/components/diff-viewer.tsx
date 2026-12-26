@@ -6,7 +6,6 @@ import { StyleSheet } from "react-native-unistyles";
 import type { DiffLine } from "@/utils/tool-call-parsers";
 import { diffLinePrefix } from "@/utils/diff-highlight";
 import { syntaxTokenStyleFor } from "@/styles/syntax-token-styles";
-import { inlineUnistylesStyle } from "@/styles/unistyles-inline-style";
 import { getCodeInsets } from "./code-insets";
 import { CODE_SURFACE_DATASET } from "@/styles/code-surface";
 import { isWeb } from "@/constants/platform";
@@ -58,7 +57,7 @@ function DiffLineRow({ line }: { line: DiffLine }) {
       <View style={lineContainerStyle}>
         <Text style={styles.lineText}>
           <Text style={prefixStyle}>{diffLinePrefix(line)}</Text>
-          <DiffTokens tokens={line.tokens} />
+          <DiffTokens tokens={line.tokens} lineType={line.type} />
         </Text>
       </View>
     );
@@ -86,7 +85,13 @@ function DiffLineRow({ line }: { line: DiffLine }) {
   );
 }
 
-function DiffTokens({ tokens }: { tokens: NonNullable<DiffLine["tokens"]> }) {
+function DiffTokens({
+  tokens,
+  lineType,
+}: {
+  tokens: NonNullable<DiffLine["tokens"]>;
+  lineType: DiffLine["type"];
+}) {
   const keyed = React.useMemo(
     () => tokens.map((token, index) => ({ key: `${index}-${token.text}`, token })),
     [tokens],
@@ -94,12 +99,23 @@ function DiffTokens({ tokens }: { tokens: NonNullable<DiffLine["tokens"]> }) {
   return (
     <>
       {keyed.map(({ key, token }) => (
-        <Text key={key} style={token.style ? syntaxTokenStyleFor(token.style) : undefined}>
+        <Text
+          key={key}
+          style={[
+            token.style ? syntaxTokenStyleFor(token.style) : undefined,
+            token.changed && wordHighlightStyle(lineType),
+          ]}
+        >
           {token.text}
         </Text>
       ))}
     </>
   );
+}
+
+function wordHighlightStyle(lineType: DiffLine["type"]) {
+  if (lineType === "add") return styles.addHighlight;
+  if (lineType === "remove") return styles.removeHighlight;
 }
 
 function DiffSegment({
@@ -112,7 +128,7 @@ function DiffSegment({
   const segmentStyle = React.useMemo(
     () => [
       lineType === "add" ? styles.addText : styles.removeText,
-      segment.changed && (lineType === "add" ? styles.addHighlight : styles.removeHighlight),
+      segment.changed && wordHighlightStyle(lineType),
     ],
     [lineType, segment.changed],
   );
@@ -125,24 +141,11 @@ export function DiffViewer({
   fillAvailableHeight = false,
 }: DiffViewerProps) {
   const { t } = useTranslation();
-  const [scrollViewWidth, setScrollViewWidth] = React.useState(0);
   const resolvedEmptyLabel = emptyLabel ?? t("diffViewer.empty");
-  const handleInnerLayout = React.useCallback(
-    (e: { nativeEvent: { layout: { width: number } } }) =>
-      setScrollViewWidth(e.nativeEvent.layout.width),
-    [],
-  );
 
   const outerScrollStyle = React.useMemo(
     () => [styles.verticalScroll, fillAvailableHeight && styles.fillHeight],
     [fillAvailableHeight],
-  );
-  const linesContainerStyle = React.useMemo(
-    () => [
-      styles.linesContainer,
-      scrollViewWidth > 0 && inlineUnistylesStyle({ minWidth: scrollViewWidth }),
-    ],
-    [scrollViewWidth],
   );
   const keyedDiffLines = React.useMemo(
     () => diffLines.map((line, index) => ({ key: `${index}-${line.type}-${line.content}`, line })),
@@ -162,7 +165,7 @@ export function DiffViewer({
   }
 
   const lines = (
-    <View style={linesContainerStyle} dataSet={CODE_SURFACE_DATASET}>
+    <View style={styles.linesContainer} dataSet={CODE_SURFACE_DATASET}>
       {keyedDiffLines.map(({ key, line }) => (
         <DiffLineRow key={key} line={line} />
       ))}
@@ -175,7 +178,6 @@ export function DiffViewer({
       nestedScrollEnabled
       showsHorizontalScrollIndicator
       contentContainerStyle={styles.horizontalContent}
-      onLayout={handleInnerLayout}
     >
       {lines}
     </ScrollView>
@@ -211,17 +213,20 @@ const styles = StyleSheet.create((theme) => {
       flexGrow: 1,
       paddingBottom: insets.extraBottom,
     },
+    // Line backgrounds reach the edge of the viewport by layout alone, however it is resized.
     horizontalContent: {
+      minWidth: "100%",
       flexDirection: "column" as const,
-      paddingRight: insets.extraRight,
     },
     linesContainer: {
+      minWidth: "100%",
       alignSelf: "flex-start",
       padding: insets.padding,
     },
     line: {
       minWidth: "100%",
-      paddingHorizontal: 0,
+      // Room past the end of the longest line. Inside the row, so it costs short rows no gutter.
+      paddingRight: insets.extraRight,
       paddingVertical: theme.spacing[1],
     },
     lineText: {

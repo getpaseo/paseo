@@ -7,10 +7,26 @@ import type {
 } from "@getpaseo/protocol/agent-types";
 import type { PaseoApi } from "@getpaseo/client";
 import type { WorkspaceCreateRequest } from "@getpaseo/protocol/messages";
+import type {
+  PluginAccessAdmitDecision,
+  PluginAccessAdmitRequest,
+  PluginAccessAuthMethod,
+  PluginAccessInvitationRequest,
+  PluginAccessPolicyChangeRequest,
+  PluginAccessPolicyDecision,
+  PluginAccessRequirement,
+  PluginAccessSessionCloseReason,
+  PluginAccount,
+  PluginAgentMessageBeforeRequest,
+  PluginAgentPermissionDecision,
+  PluginCallOrigin,
+} from "./access.js";
 
 export interface PluginHookContext {
-  paseo: PaseoApi;
-  signal: AbortSignal;
+  readonly paseo: PaseoApi;
+  readonly signal: AbortSignal;
+  readonly account: PluginAccount;
+  readonly origin: PluginCallOrigin;
 }
 
 export interface PluginHookWorkspace {
@@ -101,18 +117,74 @@ export interface PluginTerminalCreateRequest {
   wrap?: PluginLaunchWrap;
 }
 
-/** A `paseo.json` worktree setup or teardown command Paseo is about to run. */
+/**
+ * A command Paseo is about to run outside a terminal: a `paseo.json` worktree setup or teardown
+ * command, or the `servicePorts.portScript` that picks a service's port (from `paseo.json` or the
+ * daemon config).
+ */
 export interface PluginCommandRunRequest {
   /** Null when a worktree is archived by path and no workspace record remains. */
   readonly workspaceId: string | null;
   readonly cwd: string;
-  readonly purpose: "setup" | "teardown";
-  /** The command as written in `paseo.json`. Paseo runs it through a shell. */
+  /** `port` is the port script. Later releases can add values, so handle one you do not know. */
+  readonly purpose: "setup" | "teardown" | "port";
+  /**
+   * The command as configured. Paseo runs setup and teardown through a shell, and `portScript` as
+   * an executable without a shell.
+   */
   readonly command: string;
   /** Environment overrides for the command; excludes the daemon's inherited environment. */
   env: Record<string, string>;
-  /** Start the command's shell as `[...wrap, shell, ...shellArgs]`. */
+  /**
+   * Start setup and teardown's shell as `[...wrap, shell, ...shellArgs]`, and `portScript` as
+   * `[...wrap, command, ...args]`.
+   */
   wrap?: PluginLaunchWrap;
+}
+
+/** Something archiving a workspace would destroy or interrupt that Restore cannot bring back. */
+export interface PluginArchiveWarning {
+  /** A complete sentence shown to the user as written. */
+  message: string;
+  /** Your own stable id for this kind of warning. */
+  code?: string;
+}
+
+/** Waiting checks that report warnings instead of changing a request. */
+export interface PluginHookChecks {
+  /**
+   * Runs before a non-forced archive and when a client previews one. Report what archiving would
+   * destroy or interrupt; change nothing. Any warning blocks the archive until the user forces it.
+   */
+  "workspace.archive.before": {
+    payload: { workspace: PluginHookWorkspace };
+    result: { warnings: PluginArchiveWarning[] };
+  };
+  /** Runs after authentication and before a session becomes active. */
+  "access.admit.before": {
+    payload: { request: PluginAccessAdmitRequest };
+    result: PluginAccessAdmitDecision;
+  };
+  /** Blocking gate before changing access control policy or local daemon password. */
+  "access.policy.before": {
+    payload: { request: PluginAccessPolicyChangeRequest };
+    result: PluginAccessPolicyDecision;
+  };
+  /** Blocking gate before creating or redeeming an access invitation. */
+  "access.invitation.before": {
+    payload: { request: PluginAccessInvitationRequest };
+    result: PluginAccessPolicyDecision;
+  };
+  /** Blocking gate before a pending agent permission request is shown to users. */
+  "agent.permission.before": {
+    payload: { agent: PluginHookAgent; request: AgentPermissionRequest };
+    result: PluginAgentPermissionDecision;
+  };
+  /** Coarse turn-level blocking gate before dispatching or queueing a prompt to an agent. */
+  "agent.message.before": {
+    payload: { request: PluginAgentMessageBeforeRequest };
+    result: PluginAccessPolicyDecision;
+  };
 }
 
 export interface PluginHookAgent {
@@ -184,7 +256,6 @@ export interface PluginHookEvents {
      */
     outcome: PluginTurnOutcome;
   };
-  "agent.permission.before": { agent: PluginHookAgent; request: AgentPermissionRequest };
   "agent.permission.after": {
     agent: PluginHookAgent;
     requestId: string;
@@ -195,6 +266,56 @@ export interface PluginHookEvents {
   "agent.close.after": { agent: PluginHookAgent };
   "workspace.create.after": { workspace: PluginHookWorkspace };
   "workspace.archive.after": { workspace: PluginHookWorkspace };
+  "access.admit.after":
+    | {
+        outcome: "admitted";
+        authMethod: PluginAccessAuthMethod;
+        sessionId: string;
+        credentialId: string | null;
+        resumed: boolean;
+      }
+    | {
+        outcome: "rejected";
+        authMethod: PluginAccessAuthMethod;
+        reason: string;
+      };
+  "access.session.close.after": {
+    sessionId: string;
+    reason: PluginAccessSessionCloseReason;
+  };
+  "access.account.change.after":
+    | {
+        action: "created" | "updated";
+        accountId: string;
+        labelChanged: boolean;
+        permissionsChanged: boolean;
+      }
+    | {
+        action: "revoked";
+        accountId: string;
+      }
+    | {
+        action: "credential_revoked";
+        credentialId: string;
+        accountId: string | null;
+      };
+  "access.invitation.change.after": {
+    action: "created" | "redeemed" | "revoked";
+    invitationId: string | null;
+    targetAccountId: string | null;
+  };
+  "access.policy.change.after": {
+    previousMode: "open" | "protected";
+    mode: "open" | "protected";
+    previousRelayRequiresAuth: boolean;
+    relayRequiresAuth: boolean;
+    enrolledCredentialId: string | null;
+  };
+  "access.denied.after": {
+    operation: string;
+    requirement: PluginAccessRequirement;
+    reason: string;
+  };
 }
 
 export interface PluginHookRequests {
@@ -239,7 +360,7 @@ export type PluginHooks = {
   };
 } & { [Name in keyof PluginHookEvents]: { payload: PluginHookEvents[Name] } } & {
   "worktree.create.after": { payload: { worktree: PluginHookWorktree } };
-};
+} & PluginHookChecks;
 
 export type PluginHookPayload<Name extends keyof PluginHooks> = {
   [Key in keyof PluginHooks]: PluginHooks[Key] extends { request: infer Request }
@@ -285,6 +406,7 @@ export interface PluginLifecycleRegistration {
 export const pluginHookRegistry = {
   "workspace.create.before": { waits: true },
   "workspace.create.after": { waits: false },
+  "workspace.archive.before": { waits: true },
   "workspace.archive.after": { waits: false },
   "worktree.create.before": { waits: true },
   "worktree.create.after": { waits: true },
@@ -295,10 +417,20 @@ export const pluginHookRegistry = {
   "agent.archive.after": { waits: false },
   "agent.turn.before": { waits: false },
   "agent.turn.after": { waits: false },
-  "agent.permission.before": { waits: false },
+  "agent.permission.before": { waits: true },
   "agent.permission.after": { waits: false },
+  "agent.message.before": { waits: true },
   "terminal.create.before": { waits: true },
   "command.run.before": { waits: true },
+  "access.admit.before": { waits: true },
+  "access.admit.after": { waits: false },
+  "access.policy.before": { waits: true },
+  "access.invitation.before": { waits: true },
+  "access.session.close.after": { waits: false },
+  "access.account.change.after": { waits: false },
+  "access.invitation.change.after": { waits: false },
+  "access.policy.change.after": { waits: false },
+  "access.denied.after": { waits: false },
 } as const satisfies Record<keyof PluginHooks, { waits: boolean }>;
 
 // COMPAT(pluginHookNames): added in v0.14, remove after 2027-04-30
@@ -318,8 +450,11 @@ const legacyRequests = {
   "agent.create": "agent.create.before",
   "agent.session_open": "agent.open.before",
 } as const;
+type PluginLegacyHookEventMap = PluginHookEvents & {
+  "agent.permission.before": PluginHookChecks["agent.permission.before"]["payload"];
+};
 export type PluginLifecycleEvents = {
-  [Name in keyof typeof legacyEvents]: PluginHookEvents[(typeof legacyEvents)[Name]];
+  [Name in keyof typeof legacyEvents]: PluginLegacyHookEventMap[(typeof legacyEvents)[Name]];
 };
 export type PluginBeforeRequests = {
   [Name in keyof typeof legacyRequests]: PluginHookRequests[(typeof legacyRequests)[Name]];

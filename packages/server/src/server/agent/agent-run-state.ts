@@ -1,6 +1,10 @@
 import { randomUUID } from "node:crypto";
 
-import { getAgentStreamEventTurnId, type AgentStreamEvent } from "./agent-sdk-types.js";
+import {
+  getAgentStreamEventTurnId,
+  type AgentStreamEvent,
+  type TimelineDelivery,
+} from "./agent-sdk-types.js";
 
 export interface ForegroundTurnWaiter {
   turnId: string;
@@ -15,13 +19,20 @@ type ForegroundRunStart =
   | { status: "started"; turnId: string }
   | { status: "failed"; error: string; stale?: true };
 
+export interface SessionEvent {
+  event: AgentStreamEvent;
+  delivery?: TimelineDelivery;
+}
+
 export interface PendingForegroundRun {
   token: string;
   kind: "foreground";
   notificationOnly: boolean;
   /** Source agent IDs when every prompt admitted to this run is an `agent-notification`; null otherwise. */
   notificationOnlySources: Set<string> | null;
-  stagedEvents: AgentStreamEvent[];
+  /** A rewind holds the run as a lock and never starts a turn, so it stages events it never replays. */
+  holdsRewind: boolean;
+  stagedEvents: SessionEvent[];
   start: ForegroundRunStart;
   turnStartedPromise: Promise<void>;
   resolveTurnStarted: () => void;
@@ -56,7 +67,11 @@ export class AgentRunState {
 
   createPendingRun(
     agentId: string,
-    options?: { notificationOnly?: boolean; notificationOnlySources?: Iterable<string> | null },
+    options?: {
+      notificationOnly?: boolean;
+      notificationOnlySources?: Iterable<string> | null;
+      holdsRewind?: boolean;
+    },
   ): PendingForegroundRun {
     let sources: Set<string> | null = null;
     if (options?.notificationOnlySources != null) {
@@ -64,7 +79,11 @@ export class AgentRunState {
     } else if (options?.notificationOnly) {
       sources = new Set<string>();
     }
-    const pendingRun = createPendingForegroundRun(sources !== null, sources);
+    const pendingRun = createPendingForegroundRun({
+      notificationOnly: sources !== null,
+      notificationOnlySources: sources,
+      holdsRewind: options?.holdsRewind ?? false,
+    });
     this.runs.set(agentId, pendingRun);
     return pendingRun;
   }
@@ -425,10 +444,15 @@ export class ForegroundTurnStream {
   }
 }
 
-function createPendingForegroundRun(
-  notificationOnly: boolean,
-  notificationOnlySources: Set<string> | null,
-): PendingForegroundRun {
+function createPendingForegroundRun({
+  notificationOnly,
+  notificationOnlySources,
+  holdsRewind,
+}: {
+  notificationOnly: boolean;
+  notificationOnlySources: Set<string> | null;
+  holdsRewind: boolean;
+}): PendingForegroundRun {
   let resolveTurnStarted!: () => void;
   const turnStartedPromise = new Promise<void>((resolvePromise) => {
     resolveTurnStarted = resolvePromise;
@@ -438,6 +462,7 @@ function createPendingForegroundRun(
     kind: "foreground",
     notificationOnly,
     notificationOnlySources,
+    holdsRewind,
     start: { status: "pending" },
     turnStartedPromise,
     resolveTurnStarted,

@@ -60,13 +60,13 @@ function CommentEditor() {
       <div className="flex h-[34px] shrink-0 items-center rounded-[6px] border border-mock-accent bg-mock-surface1 px-[11px] text-[13px]">
         {body ? (
           <span className="text-mock-fg">
-            {body}
+            <span>{body}</span>
             <Caret className="ml-px" />
           </span>
         ) : (
           <span className="text-mock-fg-muted">
             <Caret className="-mr-px" />
-            {t("landing.mockup.app.reviewCommentPlaceholder")}
+            <span>{t("landing.mockup.app.reviewCommentPlaceholder")}</span>
           </span>
         )}
       </div>
