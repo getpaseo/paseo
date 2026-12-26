@@ -15,7 +15,7 @@ import {
   AgentTurnBusyError,
   AgentTurnChangedError,
 } from "./agent-prompt.js";
-import { TimelineProjection } from "./timeline-projection.js";
+import { TimelineProjection, type ProjectedTimelineRow } from "./timeline-projection.js";
 import { lastAssistantMessageText } from "./assistant-message.js";
 import type { PluginLifecycle } from "../plugins/lifecycle/index.js";
 import { describeHookAgent, publishAgentStream } from "../plugins/lifecycle/index.js";
@@ -92,6 +92,7 @@ import {
   type ProviderSwitchTimelineItem,
   RewindAppliedError,
   RewindNotAppliedError,
+  checkClientAvailability,
 } from "./agent-sdk-types.js";
 import { buildArchivedAgentRecord, type ArchivedStoredAgentRecord } from "./agent-archive.js";
 import type {
@@ -140,6 +141,8 @@ import type {
 } from "./agent-timeline-store-types.js";
 import {
   AgentTimeline,
+  type DeliveryEvidence,
+  type DeliveryKeys,
   type TimelineAppendResult,
   type TimelineCommit,
   type TimelineHead,
@@ -150,6 +153,9 @@ import {
   type TimelineRetirementCommit,
   type TimelineRewindIntent,
   type TimelineScope,
+  type TimelineSearchOptions,
+  type TimelineSearchResult,
+  type TimelineWalkBackOptions,
 } from "./timeline/index.js";
 import {
   AGENT_STREAM_COALESCE_DEFAULT_WINDOW_MS,
@@ -666,6 +672,20 @@ export type ImportablePersistedAgentQueryOptions = Omit<ListImportableSessionsOp
    */
   providerFilter?: Set<string>;
 };
+
+interface ImportAgentSessionInput {
+  provider: AgentProvider;
+  providerHandleId: string;
+  cwd: string;
+  workspaceId: string;
+  assertWorkspaceActive: () => Promise<void>;
+  labels?: Record<string, string>;
+}
+
+interface ProviderImportRegistration {
+  history: readonly TimelineEntry[];
+  assertWorkspaceActive: ImportAgentSessionInput["assertWorkspaceActive"];
+}
 
 export interface ManagedImportableProviderSession extends ImportableProviderSession {
   provider: AgentProvider;
@@ -2494,11 +2514,11 @@ export class AgentManager {
       let result: ProviderAvailability;
       let ttlMs = PROVIDER_AVAILABILITY_TTL_MS;
       try {
-        const available = await client.isAvailable();
+        const checked = await checkClientAvailability(client);
         result = {
           provider,
-          available,
-          error: null,
+          available: checked.status === "available",
+          error: checked.status === "error" ? checked.message : null,
         };
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
@@ -2538,7 +2558,8 @@ export class AgentManager {
     }
     if (!availability.available) {
       throw new Error(
-        `Provider '${provider}' is not available. Please ensure the CLI is installed.`,
+        availability.error ??
+          `Provider '${provider}' is not available. Please ensure the CLI is installed.`,
       );
     }
   }
@@ -2781,6 +2802,23 @@ export class AgentManager {
     return await this.timeline.readRows({ agentId: id });
   }
 
+  /** The agent's timeline head, including its displayed row count, without reading any row. */
+  async describeTimeline(id: string): Promise<TimelineHead> {
+    const head = await this.timeline.describe({
+      agentId: validateAgentId(id, "describeTimeline"),
+    });
+    if (!head) {
+      throw new Error(`Unknown agent '${id}'`);
+    }
+    return head;
+  }
+
+  /** What the agent's history shows of messages sent to it, without reading the rest of it. */
+  async findDeliveryEvidence(id: string, keys: DeliveryKeys): Promise<DeliveryEvidence> {
+    await this.requireHistory(id);
+    return await this.timeline.findDeliveryEvidence({ agentId: id }, keys);
+  }
+
   /** The agent's active prompt rows and timeline head, without its replies or tool output. */
   async getTimelinePrompts(id: string): Promise<TimelinePrompts> {
     await this.requireHistory(id);
@@ -2799,6 +2837,19 @@ export class AgentManager {
   ): Promise<AgentTimelineFetchResult> {
     await this.requireHistory(id);
     return await this.timeline.fetch({ agentId: id }, options);
+  }
+
+  async *walkTimelineBack(
+    id: string,
+    options?: TimelineWalkBackOptions,
+  ): AsyncGenerator<ProjectedTimelineRow, void, undefined> {
+    await this.requireHistory(id);
+    yield* this.timeline.walkBack({ agentId: id }, options);
+  }
+
+  async searchTimeline(id: string, options: TimelineSearchOptions): Promise<TimelineSearchResult> {
+    await this.requireHistory(id);
+    return await this.timeline.search({ agentId: id }, options);
   }
 
   async listProviderSubagents(
@@ -3351,13 +3402,7 @@ export class AgentManager {
     return await this.settleStoredRewind(registered);
   }
 
-  importProviderSession(input: {
-    provider: AgentProvider;
-    providerHandleId: string;
-    cwd: string;
-    workspaceId: string;
-    labels?: Record<string, string>;
-  }): Promise<ManagedAgent> {
+  importProviderSession(input: ImportAgentSessionInput): Promise<ManagedAgent> {
     const resolvedAgentId = validateAgentId(this.idFactory(), "importProviderSession");
     return this.trackAgentRegistrationOperation(
       this.launchAgent(resolvedAgentId, () => this.importAgentSession(input, resolvedAgentId)),
@@ -3365,13 +3410,7 @@ export class AgentManager {
   }
 
   private async importAgentSession(
-    input: {
-      provider: AgentProvider;
-      providerHandleId: string;
-      cwd: string;
-      workspaceId: string;
-      labels?: Record<string, string>;
-    },
+    input: ImportAgentSessionInput,
     resolvedAgentId: string,
   ): Promise<ManagedAgent> {
     this.assertAcceptingAgentRegistrations();
@@ -3389,37 +3428,39 @@ export class AgentManager {
       },
       { resolveDefaultModel: false },
     );
-    this.paseoToolPolicies.set(resolvedAgentId, paseoToolPolicy);
-    const { launchContext, paseoToolsDelivery } = await this.buildLaunchContext(
-      resolvedAgentId,
-      client,
-      storedConfig,
-      paseoToolPolicy,
-      undefined,
-      {
-        reason: "import",
-        purpose: "interactive",
-        workspaceId: input.workspaceId,
-        labels: input.labels ?? {},
-        approveProjectResources: true,
-      },
-    );
-    const providerLaunchConfig = this.resolveProviderLaunchConfig(
-      launchConfig,
-      launchContext,
-      paseoToolsDelivery,
-    );
-    const launchedOptions = this.launchOptionsFor({ client, own: storedConfig.providerOptions });
-    const imported = await client.importSession(
-      {
-        providerHandleId: input.providerHandleId,
-        cwd: input.cwd,
-      },
-      { config: providerLaunchConfig, storedConfig, launchContext },
-    );
-    await this.requireExternalMcpSupport(imported.session, providerLaunchConfig, launchContext);
     let handedToRegistration = false;
+    let unregisteredSession: AgentSession | undefined;
+    this.paseoToolPolicies.set(resolvedAgentId, paseoToolPolicy);
     try {
+      const { launchContext, paseoToolsDelivery } = await this.buildLaunchContext(
+        resolvedAgentId,
+        client,
+        storedConfig,
+        paseoToolPolicy,
+        undefined,
+        {
+          reason: "import",
+          purpose: "interactive",
+          workspaceId: input.workspaceId,
+          labels: input.labels ?? {},
+          approveProjectResources: true,
+        },
+      );
+      const providerLaunchConfig = this.resolveProviderLaunchConfig(
+        launchConfig,
+        launchContext,
+        paseoToolsDelivery,
+      );
+      const launchedOptions = this.launchOptionsFor({ client, own: storedConfig.providerOptions });
+      const imported = await client.importSession(
+        {
+          providerHandleId: input.providerHandleId,
+          cwd: input.cwd,
+        },
+        { config: providerLaunchConfig, storedConfig, launchContext },
+      );
+      await this.requireExternalMcpSupport(imported.session, providerLaunchConfig, launchContext);
+      unregisteredSession = imported.session;
       const runtimeInfo = await imported.session.getRuntimeInfo();
       const importedConfig = await this.normalizeConfig(
         stripInternalPaseoMcpServer({
@@ -3436,7 +3477,10 @@ export class AgentManager {
         launchedOptions,
         labels: input.labels,
         workspaceId: input.workspaceId,
-        providerHistory: importedEntries,
+        providerImport: {
+          history: importedEntries,
+          assertWorkspaceActive: input.assertWorkspaceActive,
+        },
         sessionMetrics: imported.sessionMetrics,
         persistence: imported.persistence,
         initialTitle,
@@ -3452,8 +3496,21 @@ export class AgentManager {
       return agent;
     } finally {
       if (!handedToRegistration) {
-        await this.closeUnregisteredSession(imported.session);
+        await this.discardUnregisteredImport(resolvedAgentId, { importedHistory: false });
+        if (unregisteredSession) await this.closeUnregisteredSession(unregisteredSession);
       }
+    }
+  }
+
+  private async discardUnregisteredImport(
+    agentId: string,
+    options: { importedHistory: boolean },
+  ): Promise<void> {
+    this.paseoToolPolicies.delete(agentId);
+    if (options.importedHistory) {
+      await this.timeline.delete({ agentId }).catch((err) => {
+        this.logger.warn({ err, agentId }, "Failed to clean up aborted import history");
+      });
     }
   }
 
@@ -7960,7 +8017,7 @@ export class AgentManager {
       lastUserMessageAt?: Date | null;
       labels?: Record<string, string>;
       metadata?: AgentMetadata;
-      providerHistory?: readonly TimelineEntry[];
+      providerImport?: ProviderImportRegistration;
       persistence?: AgentPersistenceHandle;
       /**
        * Without history in the timeline, import the provider's own history into it before the
@@ -7995,6 +8052,7 @@ export class AgentManager {
     },
   ): Promise<ManagedAgent> {
     let registered = false;
+    let importedHistory = false;
     try {
       this.assertAcceptingAgentRegistrations();
       const config = this.withOpenedOptions({ config: openedConfig, session });
@@ -8020,6 +8078,8 @@ export class AgentManager {
         options,
       });
 
+      importedHistory = timelineInit.kind === "imported";
+
       const managed = this.buildManagedAgentForRegister({
         resolvedAgentId,
         session,
@@ -8038,6 +8098,11 @@ export class AgentManager {
             : options,
       });
 
+      // Archive enumerates live agents before marking the workspace archived.
+      // Check after history replay, immediately before the agent becomes visible.
+      if (options.providerImport) {
+        await options.providerImport.assertWorkspaceActive();
+      }
       this.assertAcceptingAgentRegistrations();
       this.runtimeCleanupIdentities.set(session, Object.freeze({ openedAt: Date.now() }));
       this.agents.set(resolvedAgentId, managed);
@@ -8081,6 +8146,9 @@ export class AgentManager {
       return { ...managed };
     } catch (error) {
       if (!registered) {
+        if (options.providerImport) {
+          await this.discardUnregisteredImport(agentId, { importedHistory });
+        }
         await this.closeUnregisteredSession(session);
       }
       throw error;
@@ -8187,7 +8255,7 @@ export class AgentManager {
     inMemory: boolean;
     options:
       | {
-          providerHistory?: readonly TimelineEntry[];
+          providerImport?: ProviderImportRegistration;
           persistence?: AgentPersistenceHandle;
           importMissingHistory?: boolean;
           createdAt?: Date;
@@ -8201,8 +8269,8 @@ export class AgentManager {
   > {
     const { agentId, session, now, inMemory, options } = params;
     const scope: TimelineScope = { agentId };
-    if (options?.providerHistory) {
-      const result = await this.timeline.importHistory(scope, options.providerHistory, {
+    if (options?.providerImport) {
+      const result = await this.timeline.importHistory(scope, options.providerImport.history, {
         timestamp: (options.updatedAt ?? options.createdAt ?? now).toISOString(),
         inMemory,
       });
@@ -8639,6 +8707,10 @@ export class AgentManager {
     }
     if (event.type === "usage_observed") {
       for (const listener of this.usageListeners) listener(agent.id, event);
+      return;
+    }
+    if (event.type === "command_finished") {
+      this.refreshWorkspaceAfterCommand(agent.id, event.command);
       return;
     }
     if (event.type === "background_work") {
@@ -9678,18 +9750,20 @@ export class AgentManager {
           if (
             item.type === "tool_call" &&
             item.status === "completed" &&
-            item.detail?.type === "shell" &&
-            commandMayHaveChangedExternalState(item.detail.command)
+            item.detail?.type === "shell"
           ) {
-            const agent = this.agents.get(agentId);
-            if (agent) {
-              this.onWorkspaceStateMayHaveChanged?.({ cwd: agent.cwd });
-            }
+            this.refreshWorkspaceAfterCommand(agentId, item.detail.command);
           }
         },
       },
     );
     this.reportUnpublished(agentId, result);
+  }
+
+  private refreshWorkspaceAfterCommand(agentId: string, command: string): void {
+    if (!commandMayHaveChangedExternalState(command)) return;
+    const agent = this.agents.get(agentId);
+    if (agent) this.onWorkspaceStateMayHaveChanged?.({ cwd: agent.cwd });
   }
 
   private publishTimelineEvent(agentId: string, event: AgentStreamEvent, commit: TimelineCommit) {
@@ -10584,15 +10658,17 @@ export class AgentManager {
     if (availability.available) {
       return client;
     }
-    const unavailableReason = availability.error;
+    // A provider's own reason says what to fix, so nothing is added around it.
+    if (availability.error) {
+      throw new Error(availability.error);
+    }
 
     const availableProviders = (await this.listProviderAvailability())
       .filter((entry) => entry.available)
       .map((entry) => entry.provider);
     const providerList = formatProviderList(availableProviders);
-    const reason = unavailableReason ? ` Reason: ${unavailableReason}.` : "";
     throw new Error(
-      `Provider '${options.provider}' is not available.${reason} Available providers: ${providerList}. Use one of those providers, or install/configure '${options.provider}'.`,
+      `Provider '${options.provider}' is not available. Available providers: ${providerList}. Use one of those providers, or install/configure '${options.provider}'.`,
     );
   }
 
@@ -10681,9 +10757,7 @@ export class AgentManager {
   private async requireHistory(id: string): Promise<void> {
     const normalizedId = validateAgentId(id, "requireHistory");
     if (this.agents.has(normalizedId)) return;
-    if (!(await this.timeline.describe({ agentId: normalizedId }))) {
-      throw new Error(`Unknown agent '${normalizedId}'`);
-    }
+    await this.describeTimeline(normalizedId);
   }
 
   private requireSessionAgent(id: string): ActiveManagedAgent {

@@ -10,6 +10,7 @@ import {
   resolvePluginSurfaceContribution,
   resolvePluginSurfacePlaceholder,
 } from "./surface-contribution";
+import { emptyPluginContributions } from "./empty-contributions";
 
 it("shows loading instead of unavailable while the host catalog is pending", () => {
   expect(
@@ -34,6 +35,7 @@ function installation(
   pluginId = "review",
 ): InstalledPlugin {
   return {
+    ...emptyPluginContributions(),
     id: pluginId,
     serverId,
     clientBundle: serverId,
@@ -47,31 +49,12 @@ function installation(
       throw new Error("Subscriptions are not used here");
     },
     cleanup: () => undefined,
-    settingsScreens: [],
     surfaces: surfaces.map((id) => ({ id, title: id, Component: () => null })),
-    sidebarViews: [],
-    sidebarItems: { header: [], footer: [] },
-    workspaceRowBadgeItems: [],
     legacySidebarItems: sidebarItems.map((item) => ({
       ...item,
       title: item.id,
       icon: "Blocks",
     })),
-    filePanels: [],
-    composerItems: [],
-    composerPillItems: [],
-    newWorkspaceItems: [],
-    workspacePanels: [],
-    actions: [],
-    keybindings: [],
-    commandCenterItems: [],
-    clientSlashCommands: [],
-    attachmentSources: [],
-    themes: [],
-    timelineTransformers: [],
-    timelineRenderers: [],
-    notificationOpenHandlers: [],
-    chatFooterItems: [],
   };
 }
 

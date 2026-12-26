@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   resolveSafeAreaInsets,
   resolveTopBand,
+  resolveWorkspaceActionPlacement,
   type WindowLayout,
   type WindowLayoutRect,
 } from "./model";
@@ -54,6 +55,89 @@ describe("resolveSafeAreaInsets", () => {
       layout({ topBar: { x: 0, y: 59, width: 402, height: 44 } }),
     );
     expect(insets).toBe(systemInsets);
+  });
+
+  it("applies topBar.y (26) on Duo poses where verticalBarEdge !== none and systemTop === 0", () => {
+    const foldedPortrait = layout({
+      bounds: { x: 0, y: 0, width: 466, height: 678 },
+      verticalBarEdge: "trailing",
+      verticalBar: { x: 396, y: 174, width: 44, height: 470 },
+      topBar: { x: 2.33, y: 26, width: 379.67, height: 44 },
+      bottomClearance: 26,
+    });
+    const foldedLandscape = layout({
+      bounds: { x: 0, y: 0, width: 678, height: 466 },
+      verticalBarEdge: "leading",
+      verticalBar: { x: 26, y: 82, width: 44, height: 350 },
+      topBar: { x: 84, y: 26, width: 576.67, height: 44 },
+      bottomClearance: 26,
+    });
+    const unfoldedLandscape = layout({
+      bounds: { x: 0, y: 0, width: 951, height: 669 },
+      verticalBarEdge: "trailing",
+      verticalBar: { x: 881, y: 124, width: 44, height: 511 },
+      topBar: { x: 16, y: 26, width: 851, height: 44 },
+      bottomClearance: 26,
+    });
+
+    expect(
+      resolveSafeAreaInsets({ top: 0, right: 84, bottom: 34, left: 0 }, foldedPortrait),
+    ).toEqual({ top: 26, right: 84, bottom: 26, left: 0 });
+    expect(
+      resolveSafeAreaInsets({ top: 0, right: 0, bottom: 34, left: 84 }, foldedLandscape),
+    ).toEqual({ top: 26, right: 0, bottom: 26, left: 84 });
+    expect(
+      resolveSafeAreaInsets({ top: 0, right: 84, bottom: 34, left: 0 }, unfoldedLandscape),
+    ).toEqual({ top: 26, right: 84, bottom: 26, left: 0 });
+  });
+
+  it("leaves regular iPhones (verticalBarEdge === none) and desktop (null layout) untouched", () => {
+    const regularIphonePortrait = layout({
+      bounds: { x: 0, y: 0, width: 402, height: 874 },
+      verticalBarEdge: "none",
+      verticalBar: null,
+      topBar: { x: 18, y: 62, width: 366, height: 44 },
+    });
+    const regularIphoneLandscape = layout({
+      bounds: { x: 0, y: 0, width: 874, height: 402 },
+      verticalBarEdge: "none",
+      verticalBar: null,
+      topBar: { x: 59, y: 26, width: 756, height: 44 },
+    });
+
+    expect(
+      resolveSafeAreaInsets({ top: 62, right: 0, bottom: 34, left: 0 }, regularIphonePortrait),
+    ).toEqual({ top: 62, right: 0, bottom: 34, left: 0 });
+    expect(
+      resolveSafeAreaInsets({ top: 0, right: 59, bottom: 21, left: 59 }, regularIphoneLandscape),
+    ).toEqual({ top: 0, right: 59, bottom: 21, left: 59 });
+    expect(resolveSafeAreaInsets({ top: 0, right: 0, bottom: 0, left: 0 }, null)).toEqual({
+      top: 0,
+      right: 0,
+      bottom: 0,
+      left: 0,
+    });
+  });
+});
+
+describe("resolveWorkspaceActionPlacement", () => {
+  it("places actions in the vertical bar for both leading and trailing bars with a non-null rect", () => {
+    const leadingBar = layout({
+      verticalBarEdge: "leading",
+      verticalBar: { x: 26, y: 82, width: 44, height: 350 },
+    });
+    const trailingBar = layout({
+      verticalBarEdge: "trailing",
+      verticalBar: { x: 396, y: 174, width: 44, height: 470 },
+    });
+
+    expect(resolveWorkspaceActionPlacement(leadingBar)).toBe("vertical-bar");
+    expect(resolveWorkspaceActionPlacement(trailingBar)).toBe("vertical-bar");
+    expect(resolveWorkspaceActionPlacement({ ...leadingBar, verticalBar: null })).toBe("header");
+    expect(resolveWorkspaceActionPlacement({ ...trailingBar, verticalBarEdge: "none" })).toBe(
+      "header",
+    );
+    expect(resolveWorkspaceActionPlacement(null)).toBe("header");
   });
 });
 

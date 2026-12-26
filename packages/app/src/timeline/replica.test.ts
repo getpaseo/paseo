@@ -495,8 +495,43 @@ describe("viewed timeline persistence", () => {
       .poll(() =>
         selectAgentTimelineState(useSessionStore.getState().sessions[SERVER_ID], AGENT_ID),
       )
-      .toEqual({ status: "painted", items: cachedTimeline().items });
+      .toEqual({ status: "painted", items: cachedTimeline().items, older: "available" });
     owner.dispose();
+  });
+
+  it("keeps older history available in the cache after a live event on a painted chat", async () => {
+    useSessionStore.getState().initializeSession(SERVER_ID, null);
+    const { cache, database } = createSqliteCache();
+    cache.setHosts([SERVER_ID]);
+    cache.commitTimeline(SERVER_ID, AGENT_ID, cachedTimeline());
+    await cache.flush();
+    const owner = createOwner(cache);
+    owner.replaceVisibleAgentIds("test", [AGENT_ID]);
+    await expect
+      .poll(() =>
+        selectAgentTimelineState(useSessionStore.getState().sessions[SERVER_ID], AGENT_ID),
+      )
+      .toMatchObject({ status: "painted", older: "available" });
+
+    owner.applyStreamEvent(AGENT_ID, {
+      event: {
+        type: "timeline",
+        provider: "codex",
+        item: { type: "assistant_message", text: "live", messageId: "live" },
+      } as AgentStreamEventPayload,
+      seq: 5,
+      epoch: "epoch-1",
+      timestamp: new Date("2026-08-26T10:00:01.000Z"),
+    });
+    owner.flushStreamAgent(AGENT_ID);
+    await cache.flush();
+
+    expect(await cache.readTimeline(SERVER_ID, AGENT_ID)).toMatchObject({
+      items: [{ id: "cached" }, { text: "live" }],
+      hasOlder: true,
+    });
+    owner.dispose();
+    database.close();
   });
 
   it("reconciles an overlapping projected message against its cached cursor", async () => {
@@ -587,7 +622,7 @@ describe("viewed timeline persistence", () => {
     });
     first.flushStreamAgent(AGENT_ID);
 
-    expect(pending).toMatchObject({ range: null, hasOlder: false });
+    expect(pending).toMatchObject({ range: null, hasOlder: true });
     expect(pending?.items.map((entry) => entry.id)).toEqual(["cached", expect.any(String)]);
     durable = pending;
     first.dispose();
@@ -658,7 +693,7 @@ describe("viewed timeline persistence", () => {
     expect(replica.readCursor(AGENT_ID)).toEqual({ epoch: "epoch-1", endSeq: 4 });
     expect(
       selectAgentTimelineState(useSessionStore.getState().sessions[SERVER_ID], AGENT_ID),
-    ).toEqual({ status: "painted", items: cachedTimeline().items });
+    ).toEqual({ status: "painted", items: cachedTimeline().items, older: "available" });
     expect(useSessionStore.getState().sessions[SERVER_ID]?.agentStreamHead.get(AGENT_ID)).toEqual([
       item("live", "live", 5),
     ]);

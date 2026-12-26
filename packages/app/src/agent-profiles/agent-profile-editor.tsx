@@ -8,16 +8,16 @@ import { useToast } from "@/contexts/toast-context";
 import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
 import { useCommittedKeyGuard } from "@/hooks/use-committed-key-guard";
 import { useKeyedState } from "@/hooks/use-keyed-state";
-import { confirmDialog } from "@/utils/confirm-dialog";
 import { toErrorMessage } from "@/utils/error-messages";
 import { AgentProfileEditModal } from "./settings/agent-profile-edit-modal";
-import { generateAgentProfileId } from "./internal/profile-id";
 import {
   buildInstantAgentProfile,
   type AgentProfileSeed,
   type AgentProfileValue,
 } from "./internal/profile-form-model";
-import { removeAgentProfileById, useAgentProfiles } from "./internal/use-agent-profiles";
+import { useAgentProfileActions } from "./internal/use-agent-profile-actions";
+import { useAgentProfiles } from "./internal/use-agent-profiles";
+import type { AgentProfileFormSession } from "./internal/use-profile-form-model";
 
 const PROFILE_SAVED_TOAST_DURATION_MS = 6000;
 
@@ -96,9 +96,9 @@ export function useAgentProfileEditor(
   serverId: string | null,
   composerTargetKey: string,
 ): AgentProfileEditorControls {
-  const { t } = useTranslation();
   const toast = useToast();
-  const { profiles, mutateProfiles } = useAgentProfiles(serverId);
+  const { profiles } = useAgentProfiles(serverId);
+  const actions = useAgentProfileActions(serverId);
   const { entries } = useProvidersSnapshot(serverId, { cwd: null });
   const [request, setRequest] = useKeyedState<EditorRequest | null>(composerTargetKey, null);
   const isTargetShown = useCommittedKeyGuard(composerTargetKey);
@@ -115,22 +115,21 @@ export function useAgentProfileEditor(
   const undoCreate = useCallback(
     async (profileId: string): Promise<void> => {
       try {
-        await mutateProfiles((current) => removeAgentProfileById(current, profileId));
+        await actions.remove(profileId);
       } catch (error) {
         toast.error(toErrorMessage(error));
       }
     },
-    [mutateProfiles, toast],
+    [actions, toast],
   );
 
   const quickCreateFromModel = useCallback(
     async (seed: AgentProfileSeed): Promise<AgentProfile | null> => {
       const value = buildInstantAgentProfile({ seed, entries });
-      const created: AgentProfile = { id: generateAgentProfileId(), ...value };
       try {
-        const written = await mutateProfiles((current) => [...current, created]);
-        if (!written || !isTargetShown()) {
-          return written ? created : null;
+        const created: AgentProfile = { id: await actions.save(null, value), ...value };
+        if (!isTargetShown()) {
+          return created;
         }
         dismissSavedToastRef.current?.();
         let dismiss: (() => void) | null = null;
@@ -165,7 +164,7 @@ export function useAgentProfileEditor(
         return null;
       }
     },
-    [entries, isTargetShown, mutateProfiles, setRequest, toast, undoCreate],
+    [actions, entries, isTargetShown, setRequest, toast, undoCreate],
   );
 
   const openCreateFromModel = useCallback(
@@ -191,58 +190,24 @@ export function useAgentProfileEditor(
   const handleSave = useCallback(
     async (value: AgentProfileValue) => {
       const savedRequest = request;
-      const editing = savedRequest?.mode === "edit" ? savedRequest.profile : undefined;
-      const written = await mutateProfiles((current) =>
-        editing
-          ? current.map((entry) => (entry.id === editing.id ? { id: entry.id, ...value } : entry))
-          : [...current, { id: generateAgentProfileId(), ...value }],
-      );
-      if (!written) {
-        return;
-      }
+      await actions.save(savedRequest?.mode === "edit" ? savedRequest.profile.id : null, value);
       setRequest((current) => (current === savedRequest ? null : current));
     },
-    [mutateProfiles, request, setRequest],
+    [actions, request, setRequest],
   );
 
   const handleRemove = useCallback(
-    (profileId: string) => {
-      const profile = profiles?.find((entry) => entry.id === profileId);
-      if (!profile) {
-        return;
-      }
-      const confirmAndRemove = async () => {
-        const confirmed = await confirmDialog({
-          title: t("settings.host.agentProfiles.removeConfirmTitle"),
-          message: t("settings.host.agentProfiles.removeConfirmMessage", { name: profile.name }),
-          confirmLabel: t("settings.host.agentProfiles.remove"),
-          cancelLabel: t("common.actions.cancel"),
-          destructive: true,
-        });
-        if (!confirmed) {
-          return;
-        }
-        try {
-          const updated = await mutateProfiles((current) =>
-            removeAgentProfileById(current, profileId),
-          );
-          if (updated) {
-            setRequest((current) =>
-              current?.mode === "edit" && current.profile.id === profileId ? null : current,
-            );
-          }
-        } catch (error) {
-          const detail = toErrorMessage(error);
-          toast.error(
-            detail
-              ? `${t("common.errors.unableToSave")}: ${detail}`
-              : t("common.errors.unableToSave"),
+    (profile: AgentProfile, remove: AgentProfileFormSession["remove"]) => {
+      const removeThenClose = async () => {
+        if ((await actions.confirmRemove(profile)) && (await remove())) {
+          setRequest((current) =>
+            current?.mode === "edit" && current.profile.id === profile.id ? null : current,
           );
         }
       };
-      void confirmAndRemove();
+      void removeThenClose();
     },
-    [mutateProfiles, profiles, setRequest, t, toast],
+    [actions, setRequest],
   );
 
   const element = useMemo(

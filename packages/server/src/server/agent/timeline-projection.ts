@@ -13,6 +13,13 @@ import type {
 import { timelineItemIdentity } from "@getpaseo/protocol/timeline-identity";
 
 import type { AgentTimelineRow } from "./agent-timeline-store-types.js";
+import {
+  STREAMED_TEXT_TRUNCATED,
+  appendStreamedTextState,
+  extractStreamedText,
+  jsonStringContentBytes,
+  limitAgentTimelineItemContent,
+} from "./agent-timeline-content.js";
 import { continuesAssistantMessage, lastAssistantMessageText } from "./assistant-message.js";
 
 export type TimelineProjectionMode = "canonical" | "projected";
@@ -395,7 +402,12 @@ export function foldTimelineRow(input: {
 }): TimelineRowFold {
   const entry = makeCanonicalEntries([input.row])[0];
   const merged = input.identityRow ? mergeIdentityEntries(input.identityRow, entry) : null;
-  if (merged) return { kind: "identity", row: { ...merged, seq: merged.seqEnd } };
+  if (merged) {
+    return {
+      kind: "identity",
+      row: { ...merged, item: limitAgentTimelineItemContent(merged.item), seq: merged.seqEnd },
+    };
+  }
   const previous = input.lastRow;
   const adjacent = previous
     ? mergeReasoningChunks(mergeAssistantChunks([previous, entry]))
@@ -443,6 +455,9 @@ export class TimelineProjection {
   private readonly retirements: TimelineRetirement[] = [];
   private readonly retiredIdentities = new Set<string>();
   private readonly retiredTurnIds = new Set<string>();
+  // Tracks retained JSON content bytes per chunk (matching SQLite; STREAMED_TEXT_TRUNCATED when
+  // truncated) so streaming is O(1) per chunk and split surrogate pairs truncate identically.
+  private readonly textContentBytes = new Map<number, number>();
   private activeSegmentStartSeq = 0;
 
   constructor(rows: readonly AgentTimelineRow[] = []) {
@@ -467,41 +482,114 @@ export class TimelineProjection {
   private appendProjected(row: AgentTimelineRow): number {
     const identity = timelineItemIdentity(row.item);
     const index = identity === null ? undefined : this.identities.get(identity);
+    const last = this.rows.at(-1);
+    const isTextRow = row.item.type === "assistant_message" || row.item.type === "reasoning";
+    // Pass an empty-text placeholder when folding text rows so already-truncated or large
+    // accumulated text is never re-concatenated before checking the byte budget.
+    const lastForFold =
+      isTextRow &&
+      last &&
+      (last.item.type === "assistant_message" || last.item.type === "reasoning")
+        ? { ...last, item: { ...last.item, text: "" } }
+        : last;
     const fold = foldTimelineRow({
       row,
       identityRow: index === undefined ? undefined : this.rows[index],
-      lastRow: this.rows.at(-1),
+      lastRow: lastForFold,
     });
     if (fold.kind === "identity" && index !== undefined) {
       this.rows[index] = fold.row;
       this.extendSpan(index);
       return index;
     }
-    if (fold.kind === "adjacent") {
-      this.rows[this.rows.length - 1] = fold.row;
+    if (fold.kind === "adjacent" && last) {
+      this.rows[this.rows.length - 1] = this.boundMergedText(
+        last,
+        fold.row,
+        extractStreamedText(row.item),
+      );
       this.extendSpan(this.rows.length - 1);
       return this.rows.length - 1;
     }
     const entry = fold.row;
     const continued = assistantContinuationIndex(this.rows, entry);
     if (continued !== null) {
-      const mergedText = mergeAssistantEntries(this.rows[continued], entry);
-      this.rows[continued] = { ...mergedText, seq: mergedText.seqEnd };
+      const previous = this.rows[continued];
+      const mergedText = mergeAssistantEntries(
+        previous.item.type === "assistant_message"
+          ? { ...previous, item: { ...previous.item, text: "" } }
+          : previous,
+        entry,
+      );
+      this.rows[continued] = this.boundMergedText(
+        previous,
+        { ...mergedText, seq: mergedText.seqEnd },
+        extractStreamedText(entry.item),
+      );
       this.extendSpan(continued);
       return continued;
     }
     if (entry.item.type === "provider_switch") {
       this.resetProviderSegment(entry.seqStart);
     }
+    const boundedEntry = this.boundNewTextRow(entry);
     if (identity !== null) this.identities.set(identity, this.rows.length);
-    this.rows.push(entry);
-    const last = this.spans.at(-1);
-    if (last && last.endSeq >= entry.seqStart) {
-      last.endSeq = Math.max(last.endSeq, entry.seqEnd);
+    this.rows.push(boundedEntry);
+    const lastSpan = this.spans.at(-1);
+    if (lastSpan && lastSpan.endSeq >= boundedEntry.seqStart) {
+      lastSpan.endSeq = Math.max(lastSpan.endSeq, boundedEntry.seqEnd);
     } else {
-      this.spans.push({ start: this.rows.length - 1, endSeq: entry.seqEnd });
+      this.spans.push({ start: this.rows.length - 1, endSeq: boundedEntry.seqEnd });
     }
     return this.rows.length - 1;
+  }
+
+  private boundNewTextRow(entry: ProjectedTimelineRow): ProjectedTimelineRow {
+    if (entry.item.type !== "assistant_message" && entry.item.type !== "reasoning") {
+      return entry;
+    }
+    const state = appendStreamedTextState({
+      item: entry.item,
+      chunk: entry.item.text,
+      previousBytes: 0,
+    });
+    this.textContentBytes.set(entry.seqStart, state.nextBytes);
+    if (!state.truncated) return entry;
+    return {
+      ...entry,
+      item: { ...entry.item, text: `${state.text}${state.marker}` },
+    };
+  }
+
+  private boundMergedText(
+    previous: ProjectedTimelineRow,
+    merged: ProjectedTimelineRow,
+    incomingText: string,
+  ): ProjectedTimelineRow {
+    if (
+      (previous.item.type !== "assistant_message" && previous.item.type !== "reasoning") ||
+      (merged.item.type !== "assistant_message" && merged.item.type !== "reasoning")
+    ) {
+      return merged;
+    }
+    const previousBytes =
+      this.textContentBytes.get(previous.seqStart) ?? jsonStringContentBytes(previous.item.text);
+    const state = appendStreamedTextState({
+      item: merged.item,
+      chunk: incomingText,
+      previousBytes,
+    });
+    this.textContentBytes.set(previous.seqStart, state.nextBytes);
+    if (previousBytes === STREAMED_TEXT_TRUNCATED) {
+      return { ...merged, item: { ...previous.item } };
+    }
+    return {
+      ...merged,
+      item: {
+        ...merged.item,
+        text: `${previous.item.text}${state.text}${state.marker}`,
+      },
+    };
   }
 
   private spanIndex(rowIndex: number): number {
@@ -529,6 +617,22 @@ export class TimelineProjection {
 
   getRows(): ProjectedTimelineRow[] {
     return this.rows.map((row) => ({ ...row }));
+  }
+
+  /**
+   * Active projected rows anchored strictly before `beforeSeq` (or from the newest row when
+   * omitted), newest first, without copying the full history.
+   */
+  rowsBefore(options: { beforeSeq?: number; limit: number }): ProjectedTimelineRow[] {
+    return sliceProjectedRowsBefore(this.rows, options);
+  }
+
+  /**
+   * Active projected rows anchored strictly after `afterSeq` (or from the oldest row when omitted),
+   * oldest first, without copying the full history.
+   */
+  rowsAfter(options: { afterSeq?: number; limit: number }): ProjectedTimelineRow[] {
+    return sliceProjectedRowsAfter(this.rows, options);
   }
 
   /**
@@ -573,6 +677,7 @@ export class TimelineProjection {
       this.rows.filter((row) => row.seqStart > this.activeSegmentStartSeq).map((row) => row.turnId),
     );
     for (const row of retired) {
+      this.textContentBytes.delete(row.seqStart);
       if (row.item.type === "tool_call") {
         const identity = timelineItemIdentity(row.item);
         if (identity !== null) this.retiredIdentities.add(identity);
@@ -602,14 +707,7 @@ export class TimelineProjection {
   }
 
   private firstRowAnchoredAtOrAfter(seq: number): number {
-    let low = 0;
-    let high = this.rows.length;
-    while (low < high) {
-      const middle = (low + high) >>> 1;
-      if (this.rows[middle].seqStart < seq) low = middle + 1;
-      else high = middle;
-    }
-    return low;
+    return firstRowAnchoredAtOrAfter(this.rows, seq);
   }
 
   /**
@@ -788,13 +886,7 @@ export class TimelineProjection {
 
   private selectBefore(input: ProjectedTimelinePageOptions): ProjectedTimelinePageSelection {
     const endSeq = Math.min(input.bounds.maxSeq, (input.cursorSeq ?? input.bounds.maxSeq + 1) - 1);
-    let low = 0;
-    let high = this.rows.length;
-    while (low < high) {
-      const middle = (low + high) >>> 1;
-      if (this.rows[middle].seqStart <= endSeq) low = middle + 1;
-      else high = middle;
-    }
+    let low = firstRowAnchoredAfter(this.rows, endSeq);
     // No active row starts by `endSeq`, as when a rewind retired everything before the cursor.
     if (endSeq >= input.bounds.minSeq && low > 0) {
       const limit = Math.max(0, Math.floor(input.limit ?? 0));
@@ -898,6 +990,75 @@ export class TimelineProjection {
       ? tail
       : null;
   }
+}
+
+export function firstRowAnchoredAtOrAfter(
+  rows: readonly Pick<ProjectedTimelineRow, "seqStart">[],
+  seq: number,
+): number {
+  let low = 0;
+  let high = rows.length;
+  while (low < high) {
+    const middle = (low + high) >>> 1;
+    if (rows[middle].seqStart < seq) low = middle + 1;
+    else high = middle;
+  }
+  return low;
+}
+
+export function firstRowAnchoredAfter(
+  rows: readonly Pick<ProjectedTimelineRow, "seqStart">[],
+  seq: number,
+): number {
+  let low = 0;
+  let high = rows.length;
+  while (low < high) {
+    const middle = (low + high) >>> 1;
+    if (rows[middle].seqStart <= seq) low = middle + 1;
+    else high = middle;
+  }
+  return low;
+}
+
+/**
+ * Slices active projected rows strictly before `beforeSeq` (or from the end when omitted), newest
+ * first, touching only O(log N + limit) entries of `rows`.
+ */
+export function sliceProjectedRowsBefore(
+  rows: readonly ProjectedTimelineRow[],
+  options: { beforeSeq?: number; limit: number },
+): ProjectedTimelineRow[] {
+  const limit = Math.max(0, Math.floor(options.limit));
+  if (limit === 0 || rows.length === 0) return [];
+  const end =
+    options.beforeSeq === undefined
+      ? rows.length
+      : firstRowAnchoredAtOrAfter(rows, options.beforeSeq);
+  const start = Math.max(0, end - limit);
+  const result: ProjectedTimelineRow[] = [];
+  for (let index = end - 1; index >= start; index -= 1) {
+    result.push({ ...rows[index] });
+  }
+  return result;
+}
+
+/**
+ * Slices active projected rows strictly after `afterSeq` (or from the start when omitted), oldest
+ * first, touching only O(log N + limit) entries of `rows`.
+ */
+export function sliceProjectedRowsAfter(
+  rows: readonly ProjectedTimelineRow[],
+  options: { afterSeq?: number; limit: number },
+): ProjectedTimelineRow[] {
+  const limit = Math.max(0, Math.floor(options.limit));
+  if (limit === 0 || rows.length === 0) return [];
+  const start = options.afterSeq === undefined ? 0 : firstRowAnchoredAfter(rows, options.afterSeq);
+  const end = Math.min(rows.length, start + limit);
+  const result: ProjectedTimelineRow[] = [];
+  for (let index = start; index < end; index += 1) {
+    result.push({ ...rows[index] });
+  }
+  return result;
 }
 
 export function projectTimelineRows(input: {

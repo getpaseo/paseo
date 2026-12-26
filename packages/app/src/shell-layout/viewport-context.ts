@@ -4,7 +4,7 @@ import type { ViewportSnapshot } from "./types";
 import {
   areViewportSnapshotsEqual,
   buildViewportSnapshotFromWeb,
-  isCompactViewportWidth,
+  isPhoneShell,
   ZERO_SAFE_AREA_INSETS,
 } from "./viewport-model";
 
@@ -58,7 +58,7 @@ export function readFallbackViewportSnapshot(): ViewportSnapshot {
 }
 
 function getFallbackIsCompact(): boolean {
-  return isCompactViewportWidth(readFallbackViewportSnapshot().width);
+  return isPhoneShell(readFallbackViewportSnapshot());
 }
 
 export function subscribeFallbackViewport(listener: () => void): () => void {

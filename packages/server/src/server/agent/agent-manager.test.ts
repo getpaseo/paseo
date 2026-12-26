@@ -5,7 +5,7 @@ import {
   formatAgentMessage,
   formatSystemNotificationPrompt,
 } from "./agent-messages/index.js";
-import { expect, test, vi, onTestFinished } from "vitest";
+import { describe, expect, test, vi, onTestFinished } from "vitest";
 import { spawn } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -30,7 +30,11 @@ import { interceptDatabase } from "../test-utils/database.js";
 import { AgentMcpTokenRegistry } from "./mcp-token-registry.js";
 import { AgentTimeline, createStoredAgentTimeline } from "./timeline/index.js";
 import { seedCommittedProviderSwitch } from "./test-utils/agent-loading.js";
-import { DeferredTimelineBackend, openTestTimelineDatabase } from "./timeline/testing.js";
+import {
+  DeferredTimelineBackend,
+  openTestTimelineDatabase,
+  TIMELINE_CONTRACT_BACKENDS,
+} from "./timeline/testing.js";
 import { AgentTurnStartCanceledError } from "./agent-sdk-types.js";
 import { ForegroundPromptStart } from "./agent-run-state.js";
 import {
@@ -2758,6 +2762,8 @@ interface FakeCodexEmitterArgs {
   turnMetrics?: AgentMetric[];
   /** A raw replay, for history that is more than timeline items. */
   history?: AgentStreamEvent[];
+  /** Raw events emitted during the turn, for signals that are not timeline items. */
+  turnEvents?: AgentStreamEvent[];
 }
 
 function fakeCodexEmitting(args: FakeCodexEmitterArgs): AgentClient {
@@ -2772,6 +2778,7 @@ function fakeCodexEmitting(args: FakeCodexEmitterArgs): AgentClient {
         for (const item of turnItems) {
           this.pushEvent({ type: "timeline", provider: this.provider, item, turnId });
         }
+        for (const event of args.turnEvents ?? []) this.pushEvent(event);
         this.pushEvent({
           type: "turn_completed",
           provider: this.provider,
@@ -4638,6 +4645,7 @@ test("gates project-resource approval by trusted workspaceId across session boun
     providerHandleId: "imported-untrusted",
     cwd: workdir,
     workspaceId: "untrusted",
+    assertWorkspaceActive: async () => {},
   });
   expect(client.launchContexts[4]?.approveProjectResources).toBeUndefined();
 
@@ -6838,6 +6846,7 @@ test("importProviderSession reports the defaults the session launched with, not 
     providerHandleId: "thread-selected",
     cwd: workdir,
     workspaceId: "ws-imported",
+    assertWorkspaceActive: async () => {},
   });
 
   expect(imported.effectiveOptions).toEqual({ service_tier: "default" });
@@ -6875,6 +6884,7 @@ test("importProviderSession preserves the native model instead of applying the n
     providerHandleId: "native-session",
     cwd: workdir,
     workspaceId: "import-model",
+    assertWorkspaceActive: async () => {},
   });
   await manager.flush();
 
@@ -6983,6 +6993,7 @@ test("importProviderSession imports the selected session without listing and pub
     providerHandleId: "thread-selected",
     cwd: workdir,
     workspaceId: "ws-imported",
+    assertWorkspaceActive: async () => {},
   });
 
   expect(client.listCalls).toBe(0);
@@ -7079,6 +7090,7 @@ test.each([
       providerHandleId: id,
       cwd: workdir,
       workspaceId: "ws-codex-import",
+      assertWorkspaceActive: async () => {},
     });
     try {
       expect((await storage.get(imported.id))?.title).toBe(expected);
@@ -7136,6 +7148,7 @@ test.each([
         providerHandleId: sessionFile,
         cwd: workdir,
         workspaceId: "ws-pi-import-title",
+        assertWorkspaceActive: async () => {},
       });
       agentId = imported.id;
       expect((await storage.get(agentId))?.title).toBe(expectedTitle);
@@ -16502,6 +16515,34 @@ test("onWorkspaceStateMayHaveChanged is called when a completed shell tool call 
   expect(onWorkspaceStateMayHaveChanged).toHaveBeenCalledWith({ cwd: workdir });
 });
 
+test("onWorkspaceStateMayHaveChanged is called for a finished command that has no timeline row", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-external-state-"));
+  const onWorkspaceStateMayHaveChanged = vi.fn();
+  const manager = new AgentManager({
+    clients: {
+      codex: fakeCodexEmitting({
+        turnEvents: [
+          { type: "command_finished", provider: "codex", command: "ls -la" },
+          { type: "command_finished", provider: "codex", command: "gh pr create --fill" },
+        ],
+      }),
+    },
+    registry: new AgentStorage(join(workdir, "agents"), logger),
+    logger,
+    onWorkspaceStateMayHaveChanged,
+  });
+  const snapshot = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+    workspaceId: undefined,
+  });
+
+  await manager.runAgent(snapshot.id, { text: "open it" });
+
+  expect(onWorkspaceStateMayHaveChanged).toHaveBeenCalledTimes(1);
+  expect(onWorkspaceStateMayHaveChanged).toHaveBeenCalledWith({ cwd: workdir });
+  const timeline = await manager.getTimeline(snapshot.id);
+  expect(timeline.filter((item) => item.type === "tool_call")).toEqual([]);
+});
+
 test("onWorkspaceStateMayHaveChanged is not called for non-shell tool calls", async () => {
   const workdir = mkdtempSync(join(tmpdir(), "agent-manager-external-state-"));
   const storagePath = join(workdir, "agents");
@@ -17418,13 +17459,13 @@ test.each([
       text: "A long conversation".repeat(10_000),
     });
     expect(await manager.getTimeline(agent.id)).toHaveLength(1);
-    const readsBeforeDispatch = timelineStore.readRowsCalls;
+    const readsBeforeDispatch = timelineStore.fullHistoryReads;
     const session = client.sessions[0]!;
     session.pushEvent({ type: "turn_started", provider: "codex", turnId: "hook-turn" });
     await expect
       .poll(() => events.filter(({ name }) => name === "agent.turn.before").length)
       .toBe(1);
-    expect(timelineStore.readRowsCalls).toBe(readsBeforeDispatch);
+    expect(timelineStore.fullHistoryReads).toBe(readsBeforeDispatch);
     session.pushEvent(terminalEvent);
     await expect
       .poll(() => events.filter(({ name }) => name === "agent.turn.after"))
@@ -17447,7 +17488,7 @@ test.each([
           },
         },
       ]);
-    expect(timelineStore.readRowsCalls).toBe(readsBeforeDispatch);
+    expect(timelineStore.fullHistoryReads).toBe(readsBeforeDispatch);
   },
 );
 
@@ -17608,8 +17649,68 @@ test("reads the last durable assistant response without loading a stored-only ch
     "Partial work saved before restart",
   );
   expect(manager.getAgent("stored-child")).toBeNull();
-  expect(backend.readRowsCalls).toBe(0);
+  expect(backend.fullHistoryReads).toBe(0);
 });
+
+describe.each(TIMELINE_CONTRACT_BACKENDS)(
+  "stored timeline size over a $name backend",
+  ({ create }) => {
+    test("matches the displayed rows after import, append and rewind without reading them", async () => {
+      const agentId = randomUUID();
+      const scope = { agentId };
+      const backend = new DeferredTimelineBackend(create());
+      const timeline = new AgentTimeline(backend);
+      const manager = new AgentManager({ clients: {}, timeline, logger });
+      const sizes = async () => {
+        const readsBefore = backend.fullHistoryReads;
+        const { size } = await manager.describeTimeline(agentId);
+        expect(backend.fullHistoryReads).toBe(readsBefore);
+        const { rows } = await manager.fetchTimeline(agentId, { direction: "tail", limit: 0 });
+        return { stored: size, displayed: rows.length };
+      };
+      const shell = (status: "running" | "completed"): AgentTimelineItem => ({
+        type: "tool_call",
+        callId: "call-1",
+        name: "shell",
+        status,
+        error: null,
+        detail: { type: "shell", command: "ls" },
+      });
+
+      await timeline.importHistory(scope, [
+        { item: { type: "user_message", text: "one", messageId: "u1" } },
+        { item: { type: "assistant_message", text: "A" } },
+      ]);
+      expect(await sizes()).toEqual({ stored: 2, displayed: 2 });
+
+      // Streamed text and tool updates merge into one row each.
+      await timeline.append(scope, [
+        { item: { type: "user_message", text: "two", messageId: "u2" } },
+        { item: { type: "assistant_message", text: "B" } },
+        { item: { type: "assistant_message", text: " continued" } },
+        { item: shell("running") },
+        { item: shell("completed") },
+      ]);
+      expect(await sizes()).toEqual({ stored: 5, displayed: 5 });
+
+      const intent = await timeline.beginRewind(scope, "u2");
+      await timeline.recordRewindCut(scope, intent.id, { kind: "at_target" });
+      await timeline.completeRewind(scope, intent.id);
+      expect(await sizes()).toEqual({ stored: 2, displayed: 2 });
+    });
+
+    test("rejects an agent that has no history", async () => {
+      const agentId = randomUUID();
+      const manager = new AgentManager({
+        clients: {},
+        timeline: new AgentTimeline(create()),
+        logger,
+      });
+
+      await expect(manager.describeTimeline(agentId)).rejects.toThrow(`Unknown agent '${agentId}'`);
+    });
+  },
+);
 
 function runtimeCleanup(manager: AgentManager) {
   let now = Date.now();
@@ -19498,6 +19599,7 @@ test("importProviderSession keeps the stats the provider reported with its histo
     providerHandleId: "thread-selected",
     cwd: workdir,
     workspaceId: "ws-imported",
+    assertWorkspaceActive: async () => {},
   });
 
   expect(imported.sessionMetrics).toEqual(sessionMetrics);
@@ -19646,6 +19748,7 @@ test("a wrapped open rejects on every path for a provider that does not apply wr
       providerHandleId: "native",
       cwd: workdir,
       workspaceId: "import",
+      assertWorkspaceActive: async () => {},
     }),
   ).rejects.toMatchObject(unsupported);
   await expect(manager.reloadAgentSession(created.id)).rejects.toMatchObject(unsupported);

@@ -1547,6 +1547,7 @@ test("session-open MCP servers are rederived on resume, SDK reload, and provider
       providerHandleId: "imported-session",
       cwd: h.directory,
       workspaceId: "import-workspace",
+      assertWorkspaceActive: async () => {},
       labels: { x: "y" },
     });
     expect(h.launches.at(-1)!.config.mcpServers?.company).toEqual(companyServer);
@@ -1689,6 +1690,7 @@ test("session-open MCP servers fail on unsupported providers and leave saved con
       providerHandleId: "unsupported-import",
       cwd: h.directory,
       workspaceId: "import-workspace",
+      assertWorkspaceActive: async () => {},
     });
     await expect(imported).rejects.toThrow(/does not support MCP servers.*plugin tools-test/);
   } finally {

@@ -240,7 +240,10 @@ describe.runIf(isLinux)("ProcessLauncher crash recovery & fault tolerance", () =
 
   test("retires stalled helper on spawn timeout, rotates next spawn, and kills late-arriving abandoned PID", async () => {
     const latePidFile = path.join(makeTempDir("pl-stall-"), "late.pid");
-    // Slow helper: waits 250ms before actually spawning the command so the 80ms responseTimeout trips first.
+    // The timeout also bounds how long a healthy helper may take to start, which on a loaded
+    // machine is far more than the stall itself needs.
+    const responseTimeoutMs = 2_000;
+    // Slow helper: spawns the command only after the daemon has given up on it.
     const slowHelperScript = `
       const cp = require("node:child_process");
       let socketPath = null;
@@ -266,7 +269,7 @@ describe.runIf(isLinux)("ProcessLauncher crash recovery & fault tolerance", () =
               require("node:fs").writeFileSync(${JSON.stringify(latePidFile)}, String(child.pid));
               try { process.send({ type: "spawned", id: msg.id, pid: child.pid }); } catch {}
             }
-          }, 250);
+          }, ${responseTimeoutMs + 1_000});
         }
       });
     `;
@@ -276,7 +279,7 @@ describe.runIf(isLinux)("ProcessLauncher crash recovery & fault tolerance", () =
     // Part 1: Late-PID reaping on slow helper.
     const slowLauncher = createProcessLauncher({
       mode: "proxy",
-      responseTimeoutMs: 80,
+      responseTimeoutMs,
       helperCommand: {
         executable: process.execPath,
         args: ["-e", slowHelperScript],
@@ -298,8 +301,8 @@ describe.runIf(isLinux)("ProcessLauncher crash recovery & fault tolerance", () =
     });
     expect(stalledError.code).toBe("ETIMEDOUT");
 
-    // Wait for the slow helper to finish its 250ms delay and write the late PID, then confirm daemon SIGKILLed it!
-    await waitUntil(() => fs.existsSync(latePidFile), 3_000, "slow helper to write late PID");
+    // Wait for the slow helper to write the late PID, then confirm daemon SIGKILLed it!
+    await waitUntil(() => fs.existsSync(latePidFile), 10_000, "slow helper to write late PID");
     const latePid = Number(fs.readFileSync(latePidFile, "utf8").trim());
     expect(latePid).toBeGreaterThan(0);
     await waitUntil(
@@ -309,7 +312,7 @@ describe.runIf(isLinux)("ProcessLauncher crash recovery & fault tolerance", () =
     );
 
     // Part 2: SIGSTOP a real helper, verify timeout retires it and next spawn rotates to a fresh helper.
-    const realLauncher = createProcessLauncher({ mode: "proxy", responseTimeoutMs: 120 });
+    const realLauncher = createProcessLauncher({ mode: "proxy", responseTimeoutMs });
     launchers.push(realLauncher);
     await realLauncher.start();
     const pausedHelperPid = realLauncher.helperPid!;

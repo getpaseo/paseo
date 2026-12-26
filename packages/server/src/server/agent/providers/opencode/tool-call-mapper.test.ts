@@ -303,6 +303,41 @@ describe("opencode tool-call mapper", () => {
     });
   });
 
+  // Every OpenCode version calls the tool `websearch`. V2 prints hits as linked headings; v1 passes
+  // through the text of whichever search service it used.
+  it.each([
+    {
+      source: "v2",
+      output:
+        "## [Changelog](https://example.com/changelog)\nPublished: 2026-07-25T00:00:00.000Z\n\nAll releases.\n\n## [8.0.0](https://example.com/compare/v7...v8)\n\nA heading from the page, not a hit.",
+    },
+    {
+      source: "v1 with Exa",
+      output: "Title: Changelog\nURL: https://example.com/changelog\nHighlights:\nAll releases.",
+    },
+    {
+      source: "v1 with Parallel",
+      output: '{"results":[{"url":"https://example.com/changelog","title":"Changelog"}]}',
+    },
+  ])("maps $source websearch calls to a web search with the printed results", ({ output }) => {
+    const item = expectMapped(
+      mapOpencodeToolCall({
+        toolName: "websearch",
+        callId: "opencode-websearch-1",
+        status: "completed",
+        input: { query: "changelog" },
+        output,
+      }),
+    );
+
+    expect(item.detail).toEqual({
+      type: "search",
+      query: "changelog",
+      toolName: "web_search",
+      content: output,
+    });
+  });
+
   it("maps completed write calls with OpenCode success text into canonical detail", () => {
     const item = expectMapped(
       mapOpencodeToolCall({

@@ -1,4 +1,4 @@
-import { expect, type Page } from "@playwright/test";
+import { expect, type Locator, type Page } from "@playwright/test";
 import type { IsolatedHostDaemon } from "./isolated-host-daemon";
 import type { OutdatedDaemon } from "./daemon-update";
 import { DAEMONLESS_DESKTOP_SETTINGS } from "./desktop-settings";
@@ -101,6 +101,25 @@ export async function expandConnectedClientRow(page: Page, title: string | RegEx
 async function openLegacyPairDeviceSheet(page: Page): Promise<void> {
   await page.getByTestId("devices-pair-button").click();
   await expect(page.getByTestId("devices-relay")).toBeVisible();
+}
+
+/** Opens the relay code from `Pair a device`, on a host without accounts. */
+export async function openRelayPairing(page: Page): Promise<void> {
+  await openLegacyPairDeviceSheet(page);
+  await page.getByTestId("devices-relay").click();
+}
+
+/** From the relay code of an open pairing sheet to setting the password its warning asks for. */
+export async function openPasswordStepOfPairing(pairing: Page | Locator): Promise<void> {
+  await pairing.getByTestId("pairing-set-password-button").click();
+}
+
+export async function goBackInSheet(sheet: Locator): Promise<void> {
+  await sheet.getByTestId("sheet-header-back").click();
+}
+
+export async function expectPairingSaysPasswordProtected(pairing: Page | Locator): Promise<void> {
+  await expect(pairing.getByTestId("pairing-password-protected-alert")).toBeVisible();
 }
 
 export async function preparePairingHost(
@@ -614,9 +633,25 @@ export async function chooseSomeoneElseAsCollaborator(page: Page, name: string):
   await page.getByRole("button", { name: "Collaborator", exact: true }).click();
 }
 
+function openRouteWarning(page: Page) {
+  return page.getByTestId("pair-or-invite-open-route");
+}
+
 /** Access control is off on the host, so the address being shared admits anyone as an owner. */
 export async function expectOpenRouteWarning(page: Page): Promise<void> {
-  await expect(page.getByText(/^Access control is off\. Anyone with this address/)).toBeVisible();
+  await expect(openRouteWarning(page)).toContainText(
+    "Access control is off. Anyone with this address",
+  );
+}
+
+export async function expectNoOpenRouteWarning(page: Page): Promise<void> {
+  await expect(openRouteWarning(page)).toHaveCount(0);
+}
+
+/** The form is filled in and can be sent: nothing put it back into loading. */
+export async function expectInviteFormReady(page: Page, name: string): Promise<void> {
+  await expect(page.getByRole("textbox", { name: "Name", exact: true })).toHaveValue(name);
+  await expect(page.getByRole("button", { name: "Create invite", exact: true })).toBeEnabled();
 }
 
 /** A created invite waits under Shared access, by the name it was made for. */

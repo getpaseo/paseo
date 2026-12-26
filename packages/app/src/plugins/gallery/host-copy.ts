@@ -1,7 +1,7 @@
 import { useCallback } from "react";
 import { useTranslation } from "react-i18next";
-import { failuresIn, runOnHost, usePluginRun } from "./operations";
-import type { PluginRun, PluginRunSubjects } from "./operations";
+import { failuresIn, usePluginRun } from "./operations";
+import type { PluginOperationKind, PluginRun, PluginRunSubjects } from "./operations";
 import { describeHostFailures, type PluginAcrossHosts } from "./plugin-hosts";
 import type { PluginGallery } from "./use-plugin-gallery";
 
@@ -17,26 +17,40 @@ export function useWhere() {
   );
 }
 
+const CHANGE_LABELS = {
+  install: "settings.plugins.gallery.actions.installing",
+  update: "settings.plugins.gallery.actions.updating",
+  enable: "settings.plugins.actions.enabling",
+  disable: "settings.plugins.actions.disabling",
+  reload: "settings.plugins.actions.reloading",
+  require: "settings.plugins.required.saving",
+  unrequire: "settings.plugins.required.saving",
+  remove: "settings.plugins.actions.removing",
+} as const satisfies Record<PluginOperationKind, string>;
+
+/** "Updating…": what is happening to a plugin on one host. */
+export function useChangeLabel() {
+  const { t } = useTranslation();
+  return useCallback((change: PluginOperationKind) => t(CHANGE_LABELS[change]), [t]);
+}
+
 /** "Installing 2 of 3" while a plugin is changing on several hosts, "Installing…" on one. */
 export function useProgressLabel() {
   const { t } = useTranslation();
+  const changeLabel = useChangeLabel();
   return useCallback(
     (progress: PluginRun["progress"]): string | undefined => {
       if (!progress) return undefined;
       const { kind, done, total } = progress;
       const step = { step: Math.min(done + 1, total), total };
-      if (kind === "install")
-        return total > 1
-          ? t("settings.plugins.gallery.hosts.installingStep", step)
-          : t("settings.plugins.gallery.actions.installing");
-      if (kind === "update")
-        return total > 1
-          ? t("settings.plugins.gallery.hosts.updatingStep", step)
-          : t("settings.plugins.gallery.actions.updating");
-      if (kind === "remove") return t("settings.plugins.actions.removing");
+      if (kind === "install" && total > 1)
+        return t("settings.plugins.gallery.hosts.installingStep", step);
+      if (kind === "update" && total > 1)
+        return t("settings.plugins.gallery.hosts.updatingStep", step);
+      if (kind === "install" || kind === "update" || kind === "remove") return changeLabel(kind);
       return undefined;
     },
-    [t],
+    [changeLabel, t],
   );
 }
 
@@ -44,22 +58,21 @@ export interface PluginActivity {
   run: PluginRun;
   /** What the plugin's control says while it is being installed, updated or removed. */
   progress?: string;
-  /** Why it could not be installed on the shown hosts that still lack it. */
+  /** Why it could not be installed on the hosts that still lack it. */
   installError?: string;
-  /** Why it could not be updated on the shown hosts that still have an older version. */
+  /** Why it could not be updated on the hosts that still have an older version. */
   updateError?: string;
 }
 
-/** What is happening to a plugin on the shown hosts, in words. */
+/** What is happening to a plugin across the hosts, in words. */
 export function usePluginActivity(
   gallery: PluginGallery,
   subjects: PluginRunSubjects,
   entry: PluginAcrossHosts | undefined,
 ): PluginActivity {
   const progressLabel = useProgressLabel();
-  const everywhere = usePluginRun(subjects);
-  const { hosts, scope, shown } = gallery;
-  const run = scope.kind === "host" ? runOnHost(everywhere, scope.host.serverId) : everywhere;
+  const run = usePluginRun(subjects);
+  const { hosts } = gallery;
   const has = (serverId: string) => entry?.copies.some((copy) => copy.host.serverId === serverId);
   const outdated = (serverId: string) =>
     entry?.outdated.some((copy) => copy.host.serverId === serverId);
@@ -67,7 +80,7 @@ export function usePluginActivity(
     const current = failures.filter(({ serverId }) =>
       hosts.some((host) => host.serverId === serverId),
     );
-    return current.length > 0 ? describeHostFailures(current, shown) : undefined;
+    return current.length > 0 ? describeHostFailures(current, hosts) : undefined;
   };
   return {
     run,

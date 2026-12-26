@@ -31,7 +31,8 @@ const WAITING_WORKFLOWS = {
         title: "Go?",
         choices: [{ id: "go", label: "Go" }],
         timeout: "1m",
-        on: { go: terminal.done(), timeout: terminal.done("woke") },
+        on: { go: terminal.done() },
+        onTimeout: terminal.done("woke"),
       }),
     },
   }),
@@ -42,7 +43,8 @@ const WAITING_WORKFLOWS = {
     steps: {
       work: step.integration("host.wait", {
         timeout: "1m",
-        on: { timeout: terminal.done("woke") },
+        on: { ok: terminal.done() },
+        onTimeout: terminal.done("woke"),
       }),
     },
   }),
@@ -56,7 +58,7 @@ const WAITING_WORKFLOWS = {
         outputKey: "key",
         dispatchIfMissing: true,
         timeout: "1m",
-        on: { timeout: terminal.done("woke") },
+        onTimeout: terminal.done("woke"),
       }),
     },
   }),
@@ -75,7 +77,7 @@ const SUSPENDING_INTEGRATION: WorkflowIntegration = {
   steps: {
     wait: {
       inputSchema: z.object({}),
-      outcomes: ["timeout"],
+      outcomes: ["ok"],
       async execute() {
         return { status: "suspended", waitKey: "key" };
       },

@@ -182,8 +182,24 @@ describe("loadAppSettingsFromStorage", () => {
     expect((await loadAppSettingsFromStorage(deps)).sendBehavior).toBe("interrupt");
   });
 
-  it("defaults theme to auto when storage is empty", async () => {
+  it("starts a new install on System", async () => {
     const deps = makeDeps();
+
+    const result = await loadAppSettingsFromStorage(deps);
+
+    expect(result.theme).toBe("system");
+    expect(JSON.parse(deps.storage.entries.get(APP_SETTINGS_KEY) ?? "null").theme).toBe("system");
+  });
+
+  it.each([
+    ["the older System theme", APP_SETTINGS_KEY, { theme: "auto" }],
+    ["no theme", APP_SETTINGS_KEY, { sendBehavior: "queue" }],
+    ["a theme this version does not know", APP_SETTINGS_KEY, { theme: "retired" }],
+    ["no theme under the legacy key", LEGACY_SETTINGS_KEY, { sendBehavior: "queue" }],
+  ])("keeps an existing install with %s on the older System look", async (_case, key, stored) => {
+    const deps = makeDeps({
+      storage: createInMemoryKeyValueStorage({ [key]: JSON.stringify(stored) }),
+    });
 
     const result = await loadAppSettingsFromStorage(deps);
 

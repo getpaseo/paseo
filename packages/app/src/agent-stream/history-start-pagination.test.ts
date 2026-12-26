@@ -209,6 +209,21 @@ it("keeps cached history visible after synchronization and subsequent pagination
   h.pagination.dispose();
 });
 
+it("shows an underfilled cached chat with older history, and fetches only once synced", () => {
+  const h = harness();
+  // Painted from cache: history is not authoritative, so the model is not ready.
+  h.set({ isReady: false, progressKey: "local:0" });
+  // Both list strategies reveal a cached chat on mount.
+  h.pagination.reveal();
+  h.pagination.update();
+  expect(h.pagination.state).toEqual({ status: "dormant", visible: true });
+  expect(h.requests).toHaveLength(0);
+  h.set({ isReady: true, progressKey: "epoch-1:20:0" });
+  expect(h.requests).toHaveLength(1);
+  expect(h.pagination.state.visible).toBe(true);
+  h.pagination.dispose();
+});
+
 it.each([true, false])(
   "handles native padding when short history has older=%s",
   (hasOlderHistory) => {

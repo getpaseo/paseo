@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import { existsSync } from "node:fs";
 import { afterEach, describe, expect, test } from "vitest";
 import http from "node:http";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
@@ -8,6 +9,7 @@ import type { Command } from "commander";
 import { WebSocketServer } from "ws";
 import { readPersistedConfig } from "@getpaseo/server/configuration";
 import { readDaemonInstance } from "@getpaseo/server/daemon-control";
+import { openOfflineAccess } from "@getpaseo/server/access-offline";
 import { isBearerTokenValidAsync } from "@getpaseo/server/auth";
 import { connectToDaemon } from "../../utils/client.js";
 import {
@@ -15,6 +17,7 @@ import {
   runSetPasswordCommand,
   setDaemonPasswordInConfig,
   type PromptPassword,
+  type LivePasswordClient,
 } from "./set-password.js";
 
 function promptSequence(values: string[]): PromptPassword {
@@ -159,6 +162,8 @@ describe("daemon set-password command", () => {
     expect(removeRes.data.appliedLive).toBe(false);
     expect(removeRes.data.message).not.toMatch(/Restart the daemon/i);
     expect(readPersistedConfig(home).daemon?.auth?.password).toBeUndefined();
+    // Looking for who loses access creates no access state.
+    expect(existsSync(path.join(home, "paseo.db"))).toBe(false);
   });
 
   test("preserves other config fields and replaces the hash already saved", async () => {
@@ -284,6 +289,165 @@ describe("daemon set-password command", () => {
     expect(removeRes.data.action).toBe("password_removed");
     expect(removeRes.data.appliedLive).toBe(true);
     expect(calls).toEqual([{ password: "live-secret" }, { password: null }]);
+  });
+
+  test.each([
+    { disconnected: 0, message: "Daemon password removed." },
+    { disconnected: 1, message: "Daemon password removed.\nDisconnected 1 other remote session." },
+    { disconnected: 3, message: "Daemon password removed.\nDisconnected 3 other remote sessions." },
+  ])(
+    "says how many sessions a removal disconnected: $disconnected",
+    async ({ disconnected, message }) => {
+      const home = await mkdtemp(path.join(tmpdir(), "paseo-cli-pw-removed-"));
+      homes.push(home);
+
+      const result = await runSetPasswordCommand(
+        {
+          home,
+          remove: true,
+          daemonTarget: { kind: "instance", home },
+          connectLiveClient: async () => ({
+            getLastServerInfoMessage: () => ({ features: { daemonPasswordManagement: true } }),
+            setDaemonPassword: async () => ({
+              passwordConfigured: false,
+              disconnectedSessionCount: disconnected,
+            }),
+            close: async () => {},
+          }),
+        },
+        {} as Command,
+      );
+
+      expect(result.data.message).toBe(
+        `${message}\nNo sign-in required: anyone who can reach this host can connect.`,
+      );
+    },
+  );
+
+  const INVITE_ONLY = "Invite required: only people you invite can connect.";
+  const RELAY_INVITE_ONLY =
+    "No sign-in required on direct connections: invite required over the relay.";
+  const ANYONE = "No sign-in required: anyone who can reach this host can connect.";
+
+  /** [access control, invite-only relay, who can connect once the password is gone] */
+  const removals = [
+    { mode: "protected", relayRequiresAuth: true, whoCanConnect: INVITE_ONLY },
+    { mode: "protected", relayRequiresAuth: false, whoCanConnect: INVITE_ONLY },
+    { mode: "open", relayRequiresAuth: true, whoCanConnect: RELAY_INVITE_ONLY },
+    { mode: "open", relayRequiresAuth: false, whoCanConnect: ANYONE },
+  ] as const;
+
+  async function removeFromStoppedHost(home: string): Promise<string> {
+    const result = await runSetPasswordCommand(
+      { home, remove: true, daemonTarget: { kind: "instance", home } },
+      {} as Command,
+    );
+    return result.data.message;
+  }
+
+  async function removeFromRunningHost(
+    client: Pick<LivePasswordClient, "getLastServerInfoMessage" | "getAccessStatus">,
+  ): Promise<string> {
+    const home = await mkdtemp(path.join(tmpdir(), "paseo-cli-pw-running-"));
+    homes.push(home);
+    const result = await runSetPasswordCommand(
+      {
+        home,
+        remove: true,
+        daemonTarget: { kind: "instance", home },
+        connectLiveClient: async () => ({
+          ...client,
+          setDaemonPassword: async () => ({
+            passwordConfigured: false,
+            disconnectedSessionCount: 0,
+          }),
+          close: async () => {},
+        }),
+      },
+      {} as Command,
+    );
+    return result.data.message;
+  }
+
+  const hostWithAccounts = () => ({
+    features: { daemonPasswordManagement: true, daemonAccounts: true },
+  });
+
+  test.each(removals)(
+    "says who can connect after a removal on a stopped host: $mode, relay invites $relayRequiresAuth",
+    async ({ mode, relayRequiresAuth, whoCanConnect }) => {
+      const home = await mkdtemp(path.join(tmpdir(), "paseo-cli-pw-stopped-"));
+      homes.push(home);
+      await setDaemonPasswordInConfig("shared-secret", { home });
+      const access = await openOfflineAccess({ paseoHome: home });
+      access.setPolicy({ mode, ...(relayRequiresAuth ? { relayRequiresAuth } : {}) });
+      access.close();
+
+      expect(await removeFromStoppedHost(home)).toBe(
+        `Password removed from ${path.join(home, "config.json")}\n${whoCanConnect}`,
+      );
+    },
+  );
+
+  test.each(removals)(
+    "says who can connect after a removal on a running host: $mode, relay invites $relayRequiresAuth",
+    async ({ mode, relayRequiresAuth, whoCanConnect }) => {
+      const message = await removeFromRunningHost({
+        getLastServerInfoMessage: hostWithAccounts,
+        getAccessStatus: async () => ({ policy: { mode, relayRequiresAuth } }),
+      });
+
+      expect(message).toBe(`Daemon password removed.\n${whoCanConnect}`);
+    },
+  );
+
+  test("says anyone can connect after a removal on a running host without accounts", async () => {
+    const message = await removeFromRunningHost({
+      getLastServerInfoMessage: () => ({ features: { daemonPasswordManagement: true } }),
+      getAccessStatus: async () => {
+        throw new Error("Unknown request type");
+      },
+    });
+
+    expect(message).toBe(`Daemon password removed.\n${ANYONE}`);
+  });
+
+  test("says who can connect after writing the removal for an older running host", async () => {
+    const message = await removeFromRunningHost({
+      getLastServerInfoMessage: () => ({ features: {} }),
+      getAccessStatus: async () => {
+        throw new Error("Unknown request type");
+      },
+    });
+
+    expect(message).toContain("Restart the daemon for the change to take effect.");
+    expect(message.endsWith(`\n${ANYONE}`)).toBe(true);
+  });
+
+  test("removes the password of a running host that cannot say who can connect", async () => {
+    const message = await removeFromRunningHost({
+      getLastServerInfoMessage: hostWithAccounts,
+      getAccessStatus: async () => {
+        throw new Error("Request timed out");
+      },
+    });
+
+    expect(message).toBe("Daemon password removed.");
+  });
+
+  test("removes the password of a stopped host whose database cannot be read", async () => {
+    const home = await mkdtemp(path.join(tmpdir(), "paseo-cli-pw-damaged-"));
+    homes.push(home);
+    await setDaemonPasswordInConfig("shared-secret", { home });
+    await writeFile(path.join(home, "paseo.db"), "not a database");
+
+    const result = await runSetPasswordCommand(
+      { home, remove: true, daemonTarget: { kind: "instance", home } },
+      {} as Command,
+    );
+
+    expect(result.data.passwordConfigured).toBe(false);
+    expect(readPersistedConfig(home).daemon?.auth?.password).toBeUndefined();
   });
 
   test("persistDaemonPasswordHash removes empty auth object cleanly", async () => {

@@ -1011,14 +1011,8 @@ it("defers layout fit until all replay chunks commit", async () => {
   const mounted = createTerminalHost({ width: 720, height: 360 });
   await settleMountRefits();
   mounted.runtime.replay({ type: "begin", rows: 30, cols: 120 });
-  await new Promise<void>((resolve) =>
-    mounted.runtime.write({
-      data: terminalOutput("first"),
-      suppressInput: true,
-      onCommitted: resolve,
-    }),
-  );
-  expect(getBrowserTerminal().cols).toBe(120);
+  mounted.runtime.replay({ type: "data", data: terminalOutput("first") });
+  await waitFor({ predicate: () => getBrowserTerminal().cols === 120 });
   mounted.root.style.width = "360px";
   mounted.runtime.resize({ shouldClaim: true, forceClaim: true, forceRefresh: true });
   await nextFrame();

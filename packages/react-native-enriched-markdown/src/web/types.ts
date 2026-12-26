@@ -103,6 +103,8 @@ export interface RendererProps {
   parentType?: NodeType;
   /** Position among the parent node's children. */
   index?: number;
+  /** Nothing follows the node in the document. */
+  endsDocument: boolean;
   callbacks: RendererCallbacks;
   capabilities: RenderCapabilities;
   renderChildren: (node: ASTNode) => ReactNode;

@@ -1,7 +1,8 @@
 import { describe, expect, test } from "vitest";
 import { fileURLToPath } from "node:url";
 import { createPiExtensionHost } from "../index.js";
-import { readSubagentFixture, verifySubagentFixture } from "../subagent-fixture-test.js";
+import { readPiCapture } from "../../test-utils/capture-playback.js";
+import { verifySubagentFixture } from "../subagent-fixture-test.js";
 import type { PiAgentMessage } from "../../rpc-types.js";
 import { streamPiHistory } from "../../history-mapper.js";
 
@@ -52,7 +53,7 @@ describe("@tintinweb/pi-subagents adapter", () => {
   });
   test("maps captured foreground lifecycle live and on replay", async () => {
     const events = await verifySubagentFixture(
-      readSubagentFixture(new URL("./fixtures/foreground.json", import.meta.url)),
+      readPiCapture(new URL("./fixtures/foreground.json", import.meta.url)),
     );
     expect(
       events
@@ -73,13 +74,13 @@ describe("@tintinweb/pi-subagents adapter", () => {
     ]);
   });
   test("uses a structured notification to complete a background child", async () => {
-    const source = readSubagentFixture(new URL("./fixtures/background.json", import.meta.url));
+    const source = readPiCapture(new URL("./fixtures/background.json", import.meta.url));
     const file = (
       source.messages.find((message) => message.role === "custom") as {
         details: { outputFile: string };
       }
     ).details.outputFile;
-    const fixture = readSubagentFixture(new URL("./fixtures/background.json", import.meta.url), {
+    const fixture = readPiCapture(new URL("./fixtures/background.json", import.meta.url), {
       from: file,
       to: fileURLToPath(new URL("./fixtures/child-session.jsonl", import.meta.url)),
     });
@@ -93,7 +94,7 @@ describe("@tintinweb/pi-subagents adapter", () => {
   });
   test("completes every background child in a grouped notification", async () => {
     const events = await verifySubagentFixture(
-      readSubagentFixture(new URL("./fixtures/background-group.json", import.meta.url)),
+      readPiCapture(new URL("./fixtures/background-group.json", import.meta.url)),
     );
     const finalStatus = new Map<string, string>();
     for (const { event } of events) {
@@ -290,7 +291,7 @@ describe("@tintinweb/pi-subagents adapter", () => {
   });
   test("completes a turn-limited background child live and on history replay", async () => {
     const path = new URL("./fixtures/background.json", import.meta.url);
-    const source = readSubagentFixture(path);
+    const source = readPiCapture(path);
     const notification = source.messages.find((message) => message.role === "custom");
     const notificationDetails = notification?.details;
     if (
@@ -301,7 +302,7 @@ describe("@tintinweb/pi-subagents adapter", () => {
     ) {
       throw new Error("Background fixture is missing its child output file");
     }
-    const fixture = readSubagentFixture(path, {
+    const fixture = readPiCapture(path, {
       from: notificationDetails.outputFile,
       to: fileURLToPath(new URL("./fixtures/child-session.jsonl", import.meta.url)),
     });

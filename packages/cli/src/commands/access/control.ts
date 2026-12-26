@@ -29,6 +29,11 @@ export interface AccessSnapshot {
 export interface AccessStatus {
   policy: AccessPolicy;
   account: Pick<AccessAccountSummary, "id" | "service" | "label">;
+  /**
+   * Set when the host password and access control do not change each other: on a stopped host,
+   * and by a running daemon that says so. Absent from a daemon that ties them together.
+   */
+  independentHostPassword?: { configured: boolean };
 }
 
 export interface AccessPolicyChange {
@@ -150,7 +155,15 @@ function createOnlineControl(
     getStatus: () =>
       translateErrors(async () => {
         const status = await client.getAccessStatus();
-        return { policy: status.policy, account: status.currentAccount };
+        const serverInfo = client.getLastServerInfoMessage();
+        return {
+          policy: status.policy,
+          account: status.currentAccount,
+          // COMPAT(independentHostPassword): added in v0.23.0, remove gate after 2027-06-25.
+          ...(serverInfo?.features?.independentHostPassword === true
+            ? { independentHostPassword: { configured: serverInfo.passwordConfigured === true } }
+            : {}),
+        };
       }),
     setPolicy: (input) =>
       translateErrors(async () => {
@@ -203,7 +216,11 @@ async function openOfflineControl(home: string): Promise<AccessControl> {
   };
   return {
     offline: true,
-    getStatus: () => run(() => access.getStatus()),
+    getStatus: () =>
+      run(() => {
+        const { policy, account, passwordConfigured } = access.getStatus();
+        return { policy, account, independentHostPassword: { configured: passwordConfigured } };
+      }),
     setPolicy: (input) =>
       run(() => ({ policy: access.setPolicy(input).policy, disconnectedSessionCount: 0 })),
     createInvitation: (input) => run(() => access.createInvitation(input)),

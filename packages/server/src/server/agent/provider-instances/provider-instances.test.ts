@@ -552,6 +552,7 @@ describe("instance port", () => {
     return createInProcessInstancePort({
       id: "claude-work",
       baseProvider: "claude",
+      label: () => "Work",
       hooks: options.hooks ?? makeHooks(),
       override: options.override ?? {},
       storage,
@@ -563,6 +564,7 @@ describe("instance port", () => {
     const port = createInProcessInstancePort({
       id: "work",
       baseProvider: "claude",
+      label: () => "Work",
       storage,
       override: {},
       hooks: {
@@ -588,6 +590,7 @@ describe("instance port", () => {
     const port = createInProcessInstancePort({
       id: "work",
       baseProvider: "claude",
+      label: () => "Work",
       storage,
       override: { instanceSettings: { config: { mode: "custom", path: dir } } },
       hooks: {
@@ -610,6 +613,7 @@ describe("instance port", () => {
       createInProcessInstancePort({
         id: "work",
         baseProvider: "claude",
+        label: () => "Work",
         storage,
         override: { instanceSettings },
         hooks: {
@@ -662,7 +666,7 @@ describe("instance port", () => {
     });
 
     await expect(port.resolveRuntime()).rejects.toThrow(ProviderInstanceConfigurationError);
-    await expect(port.resolveRuntime()).rejects.toThrow(/apiKey/);
+    await expect(port.resolveRuntime()).rejects.toThrow(/API key/);
     expect(resolved).toBe(0);
   });
 
@@ -806,6 +810,7 @@ describe("instance port", () => {
     const port = createInProcessInstancePort({
       id: "claude-work",
       baseProvider: "claude",
+      label: () => "Work",
       override: { instanceSettings: { credentialSource: "api_key" } },
       // Holds the save of the new key after it reached disk, before the port hears it did.
       storage: {
@@ -905,6 +910,7 @@ describe("instance port", () => {
     const port = createInProcessInstancePort({
       id: "proxy",
       baseProvider: "claude",
+      label: () => "Work",
       override: { env: { ANTHROPIC_BASE_URL: "https://proxy" } },
       storage,
     });
@@ -1109,7 +1115,13 @@ describe("removing an instance", () => {
       },
     };
     await storage.forInstance("work", "claude").setSecrets({ apiKey: "old" });
-    const options = { id: "work", baseProvider: "claude", override: {}, storage };
+    const options = {
+      id: "work",
+      baseProvider: "claude",
+      label: () => "Work",
+      override: {},
+      storage,
+    };
     const removed = createInProcessInstancePort({ ...options, hooks });
 
     const removing = removed.cleanup();
@@ -1128,6 +1140,7 @@ describe("removing an instance", () => {
     const options = {
       id: "work",
       baseProvider: "claude",
+      label: () => "Work",
       override: {},
       storage: stuckDirectoryStorage(),
     };
@@ -1206,6 +1219,7 @@ describe("removing an instance", () => {
     const before = createInProcessInstancePort({
       ...options,
       baseProvider: "claude",
+      label: () => "Work",
       hooks: makeSecretHooks(),
     });
     await before.setSecrets({ apiKey: "claude-key" });
@@ -1218,6 +1232,7 @@ describe("removing an instance", () => {
       ...options,
       storage: restarted,
       baseProvider: "codex",
+      label: () => "Work",
       hooks: makeSecretHooks(),
     });
 
@@ -1229,6 +1244,7 @@ describe("removing an instance", () => {
       ...options,
       storage: reopenStorage(),
       baseProvider: "codex",
+      label: () => "Work",
       hooks: makeSecretHooks(),
     });
     expect(await same.describeSettings()).toMatchObject({ secretStatus: { apiKey: true } });
@@ -1251,6 +1267,7 @@ describe("cleaning up an instance after its owner changed", () => {
     const claude = createInProcessInstancePort({
       id: "work",
       baseProvider: "claude",
+      label: () => "Work",
       hooks: makeSecretHooks(),
       override: { instanceSettings: { config: { mode: "managed" } } },
       storage,
@@ -1270,6 +1287,7 @@ describe("cleaning up an instance after its owner changed", () => {
     const codex = createInProcessInstancePort({
       id: "work",
       baseProvider: "codex",
+      label: () => "Work",
       hooks,
       override: { instanceSettings: { config: { mode: "managed" } } },
       storage: restarted,
@@ -1290,6 +1308,7 @@ describe("cleaning up an instance after its owner changed", () => {
     const claude = createInProcessInstancePort({
       id: "work",
       baseProvider: "claude",
+      label: () => "Work",
       hooks,
       override: { instanceSettings: { config: { mode: "managed" } } },
       storage: restarted,
@@ -1323,6 +1342,7 @@ describe("an instance port over a custom hook adapter", () => {
     const port = createInstancePort({
       id: "remote",
       baseProvider: "plugin",
+      label: () => "Remote",
       override: { instanceSettings: { anything: ["goes", 1] } },
       storage,
       adapter,
@@ -1348,6 +1368,7 @@ describe("an instance port over a custom hook adapter", () => {
     const port = createInstancePort({
       id: "remote",
       baseProvider: "plugin",
+      label: () => "Remote",
       override: { instanceSettings: { config: { mode: "managed" } } },
       storage,
       adapter: {
@@ -1457,6 +1478,7 @@ describe("removing an instance while it is in use", () => {
     const port = createInProcessInstancePort({
       id: "work",
       baseProvider: "claude",
+      label: () => "Work",
       hooks: {
         ...makeSecretHooks(),
         prepareInstance: async () => {
@@ -1499,6 +1521,7 @@ describe("removing an instance while it is in use", () => {
       const claude = createInProcessInstancePort({
         id: "work",
         baseProvider: "claude",
+        label: () => "Work",
         hooks:
           pausedHook === "prepareInstance"
             ? { ...makeSecretHooks(), prepareInstance: pauseThenWrite }
@@ -1518,6 +1541,7 @@ describe("removing an instance while it is in use", () => {
       const codex = createInProcessInstancePort({
         id: "work",
         baseProvider: "codex",
+        label: () => "Work",
         hooks: {
           ...makeSecretHooks(),
           prepareInstance: async (ctx) => {
@@ -1550,6 +1574,7 @@ describe("removing an instance while it is in use", () => {
     const port = createInstancePort({
       id: "work",
       baseProvider: "claude",
+      label: () => "Work",
       override: { instanceSettings: { config: { mode: "managed" } } },
       storage,
       adapter: {
@@ -1578,6 +1603,7 @@ describe("removing an instance while it is in use", () => {
     const port = createInProcessInstancePort({
       id: "work",
       baseProvider: "claude",
+      label: () => "Work",
       override: { instanceSettings: { config: { mode: "managed" } } },
       storage,
     });
@@ -1594,6 +1620,7 @@ describe("removing an instance while it is in use", () => {
     const options = {
       id: "work",
       baseProvider: "claude",
+      label: () => "Work",
       hooks: makeSecretHooks(),
       override: { instanceSettings: { config: { mode: "managed" } } },
     };
@@ -1615,6 +1642,7 @@ describe("removing an instance while it is in use", () => {
     const claude = createInProcessInstancePort({
       id: "work",
       baseProvider: "claude",
+      label: () => "Work",
       hooks: makeSecretHooks(),
       override: { instanceSettings: { config: { mode: "managed" } } },
       storage,
@@ -1646,6 +1674,7 @@ describe("removing an instance while it is in use", () => {
     const reader = createInProcessInstancePort({
       id: "work",
       baseProvider: "codex",
+      label: () => "Work",
       hooks: makeSecretHooks(),
       override: { instanceSettings: { config: { mode: "managed" } } },
       storage: restarted,
@@ -1657,6 +1686,7 @@ describe("removing an instance while it is in use", () => {
     const replacement = createInProcessInstancePort({
       id: "work",
       baseProvider: "codex",
+      label: () => "Work",
       hooks: makeSecretHooks(),
       override: { instanceSettings: { config: { mode: "managed" } } },
       storage: restarted,
@@ -1701,6 +1731,7 @@ describe("removing an instance while it is in use", () => {
     const port = createInProcessInstancePort({
       id: "work",
       baseProvider: "claude",
+      label: () => "Work",
       hooks,
       override: {},
       storage,
@@ -1765,6 +1796,7 @@ describe("an instance port over a worker adapter", () => {
     return createWorkerInstancePort({
       id: "remote",
       baseProvider: "plugin",
+      label: () => "Remote",
       override,
       storage,
       metadata: { fields: [...fields], operations: ["context", "resolve", "cleanup"] },
@@ -1776,7 +1808,9 @@ describe("an instance port over a worker adapter", () => {
     const worker = fakeWorker();
     const port = workerPort(worker.call);
 
-    await expect(port.resolveRuntime()).rejects.toThrow(/missing required secrets: apiKey/);
+    await expect(port.resolveRuntime()).rejects.toThrow(
+      "Remote is missing its Key. Add it in the provider's settings.",
+    );
 
     expect(worker.calls.map((call) => call.operation)).not.toContain("resolve");
   });
@@ -1860,6 +1894,7 @@ describe("instance state is claimed on first use", () => {
     const inService = createInProcessInstancePort({
       id: "work",
       baseProvider: "plugin",
+      label: () => "Remote",
       override: { instanceSettings: { config: { mode: "managed" } } },
       storage,
     });
@@ -1869,11 +1904,84 @@ describe("instance state is claimed on first use", () => {
     createInProcessInstancePort({
       id: "work",
       baseProvider: "plugin",
+      label: () => "Remote",
       override: { instanceSettings: { config: { mode: "managed" } } },
       storage,
     });
 
     await expect(inService.resolveRuntime()).resolves.toBeDefined();
+  });
+});
+
+describe("the refusal for an empty required secret", () => {
+  const hooks: ProviderInstanceHooks = {
+    instanceSettings: {
+      schema: z.object({ gateway: z.boolean().default(false) }),
+      fields: [
+        { type: "boolean", key: "gateway", label: "Gateway" },
+        { type: "secret", key: "apiKey", label: "API key", required: true },
+        { type: "secret", key: "orgToken", label: "Organization token", required: true },
+        {
+          type: "secret",
+          key: "gatewayKey",
+          label: "Gateway key",
+          required: true,
+          visibleWhen: { key: "gateway", equals: true },
+        },
+        { type: "secret", key: "proxyToken", label: "Proxy token" },
+      ],
+    },
+  };
+
+  function portNamed(label: () => string, instanceSettings?: { gateway: boolean }) {
+    return createInProcessInstancePort({
+      id: "claude-work",
+      baseProvider: "claude",
+      label,
+      override: instanceSettings ? { instanceSettings } : {},
+      storage,
+      hooks,
+    });
+  }
+
+  async function refusal(port: ReturnType<typeof portNamed>): Promise<string> {
+    const error = await port.resolveRuntime().then(
+      () => undefined,
+      (reason: unknown) => reason,
+    );
+    expect(error).toBeInstanceOf(ProviderInstanceConfigurationError);
+    return (error as Error).message;
+  }
+
+  test("names the provider and the one empty field as the settings page shows them", async () => {
+    const port = portNamed(() => "Claude Work");
+    await port.setSecrets({ orgToken: "o" });
+
+    expect(await refusal(port)).toBe(
+      "Claude Work is missing its API key. Add it in the provider's settings.",
+    );
+  });
+
+  test("lists every empty visible field, and no hidden or optional one", async () => {
+    expect(await refusal(portNamed(() => "Claude Work"))).toBe(
+      "Claude Work is missing its API key and Organization token. Add them in the provider's settings.",
+    );
+    expect(await refusal(portNamed(() => "Claude Work", { gateway: true }))).toBe(
+      "Claude Work is missing its API key, Organization token, and Gateway key. Add them in the provider's settings.",
+    );
+  });
+
+  test("uses the name the provider has when it refuses", async () => {
+    let name = "Claude 2";
+    const port = portNamed(() => name);
+    await port.setSecrets({ orgToken: "o" });
+    await refusal(port);
+
+    name = "Claude Work";
+
+    expect(await refusal(port)).toBe(
+      "Claude Work is missing its API key. Add it in the provider's settings.",
+    );
   });
 });
 
@@ -1949,6 +2057,7 @@ describe("an instance runtime client", () => {
     const port = createInProcessInstancePort({
       id: "work",
       baseProvider: "plugin",
+      label: () => "Remote",
       override: {},
       storage,
       hooks: {
@@ -1987,7 +2096,7 @@ describe("an instance runtime client", () => {
     const { client, launches } = setup();
 
     expect(client.provider).toBe("plugin");
-    await expect(client.createSession(config)).rejects.toThrow(/apiKey/);
+    await expect(client.createSession(config)).rejects.toThrow(/its Key/);
     await expect(client.checkAvailability?.()).resolves.toMatchObject({ status: "error" });
     await expect(client.isAvailable()).resolves.toBe(false);
     expect(launches).toEqual([]);
@@ -2034,7 +2143,7 @@ describe("an instance runtime client", () => {
     expect(installation?.installUrl).toBe("https://example.test/install");
 
     await expect(installation?.inspect?.({ signal: AbortSignal.timeout(1000) })).rejects.toThrow(
-      /apiKey/,
+      /its Key/,
     );
     expect(inspections).toEqual([]);
 
@@ -2152,7 +2261,7 @@ describe("an instance runtime client", () => {
     await port.setSecrets({ apiKey: null });
     release();
 
-    await expect(slow).rejects.toThrow(/apiKey/);
+    await expect(slow).rejects.toThrow(/its Key/);
     expect(launches).toEqual([]);
   });
 });
@@ -2173,6 +2282,7 @@ describe("preparing an instance while its secret changes", () => {
       createInProcessInstancePort({
         id,
         baseProvider: "claude",
+        label: () => "Work",
         override: {},
         storage,
         hooks: {

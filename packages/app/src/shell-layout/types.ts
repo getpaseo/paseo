@@ -1,4 +1,5 @@
 import type { EdgeInsets } from "react-native-safe-area-context";
+import type { ControlSizing } from "@/components/ui/control-geometry";
 import type {
   DesktopDivisionLayout,
   TopBand,
@@ -84,6 +85,7 @@ export interface LeadingRegionGeometry extends RegionGeometry {
   /** Inner width available to the footer icon line after insets and divider border. */
   readonly footerRowWidth: number;
   readonly footerControlSize: number;
+  readonly footerSizing: ControlSizing;
 }
 
 export interface CenterChromeGeometry {
@@ -117,10 +119,17 @@ export interface ShellChromeCornersLayout {
   readonly sidebarToggleOwner: ShellSidebarToggleOwner;
 }
 
+export interface ContentArea {
+  readonly x: number;
+  readonly width: number;
+}
+
 /** Primitive 2 output: everything the shell needs to paint in one single commit. */
 export interface ShellLayout {
   readonly viewport: ViewportSnapshot;
-  /** Viewport constraint (>= 600pt): sidebars can dock beside content. */
+  /** Horizontal band of the window between the horizontal safe-area columns. */
+  readonly contentArea: ContentArea;
+  /** Viewport constraint (`contentArea.width >= 600pt`): sidebars can dock beside content. */
   readonly canDockSidebars: boolean;
   readonly division: DesktopDivisionLayout | null;
   /** Effective overlay target reconciled synchronously against solved region placements. */

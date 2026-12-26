@@ -11,7 +11,8 @@ import {
   type PiTrackedToolCall,
 } from "../../tool-call-mapper.js";
 import { mapPiChildSession } from "../child-session.js";
-import { readSubagentFixture, verifySubagentFixture } from "../subagent-fixture-test.js";
+import { readPiCapture } from "../../test-utils/capture-playback.js";
+import { verifySubagentFixture } from "../subagent-fixture-test.js";
 import pino from "pino";
 import { PiRpcAgentClient } from "../../agent.js";
 import { FakePi } from "../../test-utils/fake-pi.js";
@@ -570,7 +571,7 @@ describe("pi-subagents adapter", () => {
   });
 
   test("maps the captured foreground run and child Pi timeline live and on replay", async () => {
-    const raw = readSubagentFixture(new URL("./fixtures/foreground.json", import.meta.url));
+    const raw = readPiCapture(new URL("./fixtures/foreground.json", import.meta.url));
     const result = raw.events.find(
       (event) =>
         event.type === "tool_execution_end" &&
@@ -585,7 +586,7 @@ describe("pi-subagents adapter", () => {
       throw new Error("Missing captured child session");
     const original = (result.result as { details: { results: Array<{ sessionFile: string }> } })
       .details.results[0].sessionFile;
-    const fixture = readSubagentFixture(new URL("./fixtures/foreground.json", import.meta.url), {
+    const fixture = readPiCapture(new URL("./fixtures/foreground.json", import.meta.url), {
       from: original,
       to: fileURLToPath(new URL("./fixtures/child-session.jsonl", import.meta.url)),
     });
@@ -599,7 +600,7 @@ describe("pi-subagents adapter", () => {
   });
 
   test("settles captured async runs from the completion notice live and on replay", async () => {
-    const fixture = readSubagentFixture(new URL("./fixtures/background.json", import.meta.url));
+    const fixture = readPiCapture(new URL("./fixtures/background.json", import.meta.url));
     const events = await verifySubagentFixture(fixture);
     expect(events.findLast((event) => event.event.type === "upsert")?.event).toEqual(
       expect.objectContaining({ status: "completed" }),
@@ -607,7 +608,7 @@ describe("pi-subagents adapter", () => {
   });
 
   test("maps bg_wait completion to the original async child", async () => {
-    const raw = readSubagentFixture(new URL("./fixtures/wait.json", import.meta.url));
+    const raw = readPiCapture(new URL("./fixtures/wait.json", import.meta.url));
     const wait = raw.events.find(
       (event) => event.type === "tool_execution_end" && event.toolName === "bg_wait",
     );
@@ -618,7 +619,7 @@ describe("pi-subagents adapter", () => {
         details: { completions: Array<{ results: Array<{ sessionFile: string }> }> };
       }
     ).details.completions[0].results[0].sessionFile;
-    const fixture = readSubagentFixture(new URL("./fixtures/wait.json", import.meta.url), {
+    const fixture = readPiCapture(new URL("./fixtures/wait.json", import.meta.url), {
       from: original,
       to: fileURLToPath(new URL("./fixtures/child-session.jsonl", import.meta.url)),
     });
@@ -642,14 +643,14 @@ describe("pi-subagents adapter", () => {
   });
 
   test("does not emit child timeline after session close", async () => {
-    const raw = readSubagentFixture(new URL("./fixtures/foreground.json", import.meta.url));
+    const raw = readPiCapture(new URL("./fixtures/foreground.json", import.meta.url));
     const completion = raw.events.find(
       (event) => event.type === "tool_execution_end" && event.toolName === "subagent",
     );
     if (!completion || completion.type !== "tool_execution_end") throw new Error("No completion");
     const original = (completion.result as { details: { results: Array<{ sessionFile: string }> } })
       .details.results[0].sessionFile;
-    const fixture = readSubagentFixture(new URL("./fixtures/foreground.json", import.meta.url), {
+    const fixture = readPiCapture(new URL("./fixtures/foreground.json", import.meta.url), {
       from: original,
       to: fileURLToPath(new URL("./fixtures/child-session.jsonl", import.meta.url)),
     });

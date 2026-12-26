@@ -59,6 +59,13 @@ export interface DaemonSessionHost {
   }): void;
 }
 
+export interface DaemonPasswordChangeOutcome {
+  passwordConfigured: boolean;
+  disconnectedSessionCount: number;
+  /** The saved sign-in stored for the calling device during the change. */
+  enrolledCredentialId: string | null;
+}
+
 export interface DaemonSessionOptions {
   host: DaemonSessionHost;
   clientId: string;
@@ -83,7 +90,7 @@ export interface DaemonSessionOptions {
   setDaemonPassword?: (input: {
     password: string | null;
     currentPassword?: string;
-  }) => Promise<{ passwordConfigured: boolean; disconnectedSessionCount: number }>;
+  }) => Promise<DaemonPasswordChangeOutcome>;
   logger: pino.Logger;
   getPermissions: () => readonly DaemonPermission[];
   hubRelationships?: HubRelationshipManagement;
@@ -432,6 +439,7 @@ export class DaemonSession {
           requestId: msg.requestId,
           passwordConfigured: result.passwordConfigured,
           disconnectedSessionCount: result.disconnectedSessionCount,
+          enrolledCredentialId: result.enrolledCredentialId,
         },
       });
     } catch (error) {

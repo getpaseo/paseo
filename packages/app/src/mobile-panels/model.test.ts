@@ -309,17 +309,29 @@ describe("mobile panel ownership", () => {
   });
 
   it("derives both transforms and both backdrops from one normalized position", () => {
+    expect(getMobilePanelFrame(0, 400)).toEqual({
+      leftBackdropOpacity: 0,
+      leftTranslateX: 0,
+      rightBackdropOpacity: 0,
+      rightTranslateX: 0,
+    });
     expect(getMobilePanelFrame(0.25, 400)).toEqual({
       leftBackdropOpacity: 0,
-      leftTranslateX: -400,
+      leftTranslateX: 0,
       rightBackdropOpacity: 0.25,
-      rightTranslateX: 300,
+      rightTranslateX: -100,
     });
     expect(getMobilePanelFrame(0.25, 800)).toEqual({
       leftBackdropOpacity: 0,
-      leftTranslateX: -800,
+      leftTranslateX: 0,
       rightBackdropOpacity: 0.25,
-      rightTranslateX: 600,
+      rightTranslateX: -200,
+    });
+    expect(getMobilePanelFrame(-0.5, 400)).toEqual({
+      leftBackdropOpacity: 0.5,
+      leftTranslateX: 200,
+      rightBackdropOpacity: 0,
+      rightTranslateX: 0,
     });
   });
 

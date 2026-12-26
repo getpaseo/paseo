@@ -142,6 +142,12 @@ export interface OpenWorkspaceTabInput {
   state?: JsonValue;
 }
 
+/** Kept until the host confirms the workspace, so archived recovery still knows what was asked for. */
+interface PendingWorkspaceOpen extends OpenWorkspaceTabInput {
+  /** Its tab already opened on the cached workspace. */
+  opened?: true;
+}
+
 export type { WorkspaceLayoutMode };
 
 /** A tab shown in a sheet over the compact workspace instead of in a pane. */
@@ -161,9 +167,13 @@ export interface WorkspaceLayoutStore {
   panelRevisionByWorkspace: Record<string, Record<string, number>>;
   /** Published once by the app shell; callers never pass a form factor to open a tab. */
   layoutMode: WorkspaceLayoutMode;
-  pendingOpenByWorkspace: Record<string, OpenWorkspaceTabInput>;
+  pendingOpenByWorkspace: Record<string, PendingWorkspaceOpen>;
   deferOpenTab: (input: OpenWorkspaceTabInput) => null;
-  consumePendingOpen: (workspaceKey: string) => string | null;
+  /** Opens the queued tab at most once. Returns its id only from the call that opened it. */
+  consumePendingOpen: (
+    workspaceKey: string,
+    input: { workspaceConfirmed: boolean },
+  ) => string | null;
   /**
    * Each workspace's sheet tabs in the order they opened, so the last is the sheet on top. The
    * list never reorders: the stack belongs to the sheet primitive, and moving a sheet would remount
@@ -1266,15 +1276,24 @@ export function createWorkspaceLayoutStore(
           }));
           return null;
         },
-        consumePendingOpen: (workspaceKey) => {
+        consumePendingOpen: (workspaceKey, { workspaceConfirmed }) => {
           const pending = get().pendingOpenByWorkspace[workspaceKey];
           if (!pending) return null;
-          set((state) => {
-            const { [workspaceKey]: _pending, ...pendingOpenByWorkspace } =
-              state.pendingOpenByWorkspace;
-            return { pendingOpenByWorkspace };
-          });
-          return get().openTab(pending);
+          if (workspaceConfirmed) {
+            set((state) => {
+              const { [workspaceKey]: _pending, ...pendingOpenByWorkspace } =
+                state.pendingOpenByWorkspace;
+              return { pendingOpenByWorkspace };
+            });
+          } else if (!pending.opened) {
+            set((state) => ({
+              pendingOpenByWorkspace: {
+                ...state.pendingOpenByWorkspace,
+                [workspaceKey]: { ...pending, opened: true },
+              },
+            }));
+          }
+          return pending.opened ? null : get().openTab(pending);
         },
         layoutMode: resolveInitialWorkspaceLayoutMode(),
         sheetsByWorkspace: {},
@@ -2708,29 +2727,36 @@ interface PendingWorkspaceOpenReadiness {
   workspaceKey: string;
   hasHydratedWorkspaces: boolean;
   workspaceExists: boolean;
-  onOpened: (workspaceKey: string, tabId: string | null) => void;
+  onOpened: (workspaceKey: string, tabId: string) => void;
 }
 
-/** The tab queued to open once this workspace is ready, if any. */
+/** The tab asked for in this workspace, until the host confirms the workspace. */
 export function usePendingWorkspaceOpenTarget(workspaceKey: string): WorkspaceTabTarget | null {
   return useWorkspaceLayoutStore(
     (state) => state.pendingOpenByWorkspace[workspaceKey]?.target ?? null,
   );
 }
 
-/** Opens the queued tab once the workspace and its persisted layout are ready. */
+/**
+ * Opens the queued tab as soon as the workspace, cached or live, and its persisted layout exist.
+ * That is when its tabs become clickable, so opening any later could override the user's choice.
+ */
 export function useConsumePendingWorkspaceOpen({
   workspaceKey,
   hasHydratedWorkspaces,
   workspaceExists,
   onOpened,
 }: PendingWorkspaceOpenReadiness): void {
-  const workspaceReady = hasHydratedWorkspaces && workspaceExists;
   const pending = useWorkspaceLayoutStore((state) => state.pendingOpenByWorkspace[workspaceKey]);
   const layoutHydrated = useWorkspaceLayoutStoreHydrated();
   useLayoutEffect(() => {
-    if (workspaceReady && layoutHydrated && pending) {
-      onOpened(workspaceKey, useWorkspaceLayoutStore.getState().consumePendingOpen(workspaceKey));
+    if (workspaceExists && layoutHydrated && pending) {
+      const tabId = useWorkspaceLayoutStore
+        .getState()
+        .consumePendingOpen(workspaceKey, { workspaceConfirmed: hasHydratedWorkspaces });
+      if (tabId) {
+        onOpened(workspaceKey, tabId);
+      }
     }
-  }, [workspaceKey, workspaceReady, layoutHydrated, pending, onOpened]);
+  }, [workspaceKey, hasHydratedWorkspaces, workspaceExists, layoutHydrated, pending, onOpened]);
 }

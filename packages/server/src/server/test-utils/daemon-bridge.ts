@@ -6,6 +6,8 @@ import { forwardClose } from "./forward-close.js";
 export interface DaemonBridge {
   /** `host:port` a client connects to as if it were the daemon. */
   endpoint: string;
+  /** Cuts every open connection, as a network drop does. */
+  disconnect: () => void;
   close: () => Promise<void>;
 }
 
@@ -62,6 +64,9 @@ export async function startDaemonBridge(
   const { port } = server.address() as AddressInfo;
   return {
     endpoint: `127.0.0.1:${port}`,
+    disconnect: () => {
+      for (const client of wss.clients) client.terminate();
+    },
     close: async () => {
       for (const client of wss.clients) client.terminate();
       await new Promise<void>((resolve) => wss.close(() => resolve()));

@@ -160,8 +160,9 @@ timeline state; the response is compared with the local authoritative range firs
 
 A chat with a cached cursor asks the daemon first. The `agent.timeline.set_subscription.request`
 that attaches the chat carries its `{ epoch, seq }`, and the response answers `current` or `behind`
-per chat. The daemon attaches before it compares, so an entry committed in between arrives live or
-counts as behind. `current` means the agent is loaded, the epoch matches, and the cursor is at the
+per chat. The daemon attaches before it compares, and the client drops messages for a subscription
+until the response names it. A chat the daemon sent anything about before the response therefore
+answers `behind`, even if its cursor matched when it was compared. `current` means the agent is loaded, the epoch matches, and the cursor is at the
 head; it completes catch-up with no fetch. The response carries the agent row for each `current`
 chat, because the timeline fetch is also what refreshes that row and the replica cache stores only
 part of it. `behind`, or no entry, runs the bounded catch-up. The subscribe handler never loads an
@@ -326,12 +327,19 @@ history. Code outside the owner does not distinguish cached and network timeline
 The first resume request is bounded. If it reports more newer history, fetch one latest complete-turn tail
 instead of replaying every missed page. Live gap recovery still pages forward until current.
 
-Persistence keeps the newest complete turns that reach the cache item target. The target is soft, so
-a tail page of whole turns above it is stored whole, with its range. If older items are left out, or
-the window contains a discontiguous retained range, has a live head, or includes presentation data
-the cache cannot encode losslessly, persistence drops the range and keeps a display-only tail. The
-byte budget still evicts entire cache rows. Never slice items while retaining the pre-slice range; that
-falsely certifies discarded source rows. A display-only row paints without granting synchronization
+A stored chat holds at most its newest 200 items and 2 MiB of UTF-8 payload, envelope included, so
+one long chat cannot use up the cache's 32 MiB budget. Both limits are hard: the first stored item
+can be in the middle of a turn. A chat whose newest item does not fit is not stored. Over the total
+budget, the cache evicts a whole host at a time.
+
+The stored `hasOlder` says that history exists before the first stored item, so it is true whenever
+persistence dropped one. It does not depend on the range. A painted chat keeps it across live rows,
+and fetches older history only once synchronized.
+
+If older items are left out, or the window contains a discontiguous retained range, has a live head,
+or includes presentation data the cache cannot encode losslessly, persistence drops the range and
+keeps a display-only tail. Never slice items while retaining the pre-slice range; that falsely
+certifies discarded source rows. A display-only row paints without granting synchronization
 authority, so the owner uses the ordinary bounded `tail` bootstrap.
 
 Live rows received between cache paint and catch-up stay in the separate live head and reconcile with
@@ -377,6 +385,17 @@ its completion advances `seqEnd`, followed by a merged assistant message. The ap
 `sourceSeqRanges` to replace overlapping assistant and reasoning projections before applying the
 remaining page through the existing stream reducer. It must not append full projected text to a
 live prefix.
+
+Live events carry text deltas. `seqStart` on `agent_stream` names the row an event belongs to, so a
+delta extends that row and no other. When the row starts before the loaded history, the event
+advances the cursor and adds nothing to the chat; the older page that holds the row brings its latest
+state. Daemons that do not send `seqStart` leave the app to infer the row from the message ID, the
+turn and the last item.
+
+The daemon stores a compaction as two rows, `loading` and `completed`, with no shared id, so the two
+can arrive on different pages. The client joins a completion to the nearest earlier start in the same
+turn and the same contiguous loaded range. A start with no completion stays open; an interrupted or
+failed attempt never gets one.
 
 Every path that sends a message to an agent — composer send, dictation accept-and-send, queued
 send-now, and the host runtime's automatic queue drain — goes through

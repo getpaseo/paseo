@@ -390,6 +390,7 @@ function fakeDictationDaemon() {
           listener({ type: "dictation_stream_ack", payload: { dictationId, ackSeq: seq } });
         }
       });
+      return Promise.resolve();
     },
     finishDictationStream: (dictationId) => {
       finishing.push(dictationId);

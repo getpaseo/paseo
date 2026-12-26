@@ -20,6 +20,7 @@ import { pluginRegistry } from "../registry";
 import { pluginWorkspaceLayoutSource } from "../workspace-layout";
 import { pluginPanelRegistration } from "./panel";
 import { testPane } from "@/test/pane";
+import { catalogFixture } from "@/plugins/catalog-fixture";
 
 const SERVER_ID = "server-panel-test";
 const WORKSPACE_ID = "workspace-panel-test";
@@ -99,11 +100,11 @@ function installPluginWithBundle(bundleCode: string) {
   pluginRegistry.installCatalog(
     SERVER_ID,
     [
-      {
+      catalogFixture({
         id: "test-plugin",
         requirements: { paseo: ">=0.8.0" },
         clientBundle: bundleCode,
-      },
+      }),
     ],
     { client: fakeDaemon, audio: { play: async () => 0 } },
   );

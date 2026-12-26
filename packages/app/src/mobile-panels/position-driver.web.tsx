@@ -49,6 +49,7 @@ export function usePanelPositionDriver(
         },
       },
       onArrive,
+      initialPosition,
     ),
   }));
   return driver;

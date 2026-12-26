@@ -1,3 +1,4 @@
+import { openFirstVisitTabs } from "@/workspace-tabs/first-visit";
 import { revealWorkspaceTab } from "@/workspace-tabs/navigation";
 import { usePanelStore } from "@/stores/panel-store";
 import AsyncStorage from "@react-native-async-storage/async-storage";
@@ -76,6 +77,7 @@ function navigateDeps(): NavigateToWorkspaceDeps {
       if (surface === "sidebar") panels.showMobileAgentList();
       else panels.showMobileAgent();
     },
+    openFirstVisitTabs,
     getSessionWorkspaces: (serverId) => useSessionStore.getState().sessions[serverId]?.workspaces,
     isWorkspaceLayoutHydrated: () => useWorkspaceLayoutStore.persist.hasHydrated(),
     deferOpenTab: (input) => useWorkspaceLayoutStore.getState().deferOpenTab(input),

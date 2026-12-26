@@ -27,6 +27,7 @@ import { openAgentRoute, seedMockAgentWorkspace } from "../support/helpers/mock-
 import { approveClientPluginsInUi } from "../support/helpers/plugin-execution-approval";
 import { copyPluginExample } from "../support/helpers/plugin-fixture";
 import { userScrollsTimelineToHistoryStart } from "../support/helpers/timeline-pagination";
+import { rewindConversationAt } from "../support/helpers/rewind-flow";
 
 const DIRECT_PROVIDER = {
   id: "direct-example",
@@ -166,12 +167,6 @@ async function stageDirectProviderCompact(page: Page): Promise<void> {
   await page.getByRole("button", { name: "Close", exact: true }).last().click();
   await expect(page.getByTestId("agent-controls-model")).toHaveCount(0, { timeout: 30_000 });
   await expect(page.getByTestId("staged-provider-switch-banner")).toBeVisible({ timeout: 30_000 });
-}
-
-async function rewindConversation(page: Page, userMessage: Locator, prompt: string): Promise<void> {
-  await userMessage.getByText(prompt, { exact: true }).hover();
-  await userMessage.getByRole("button", { name: "Rewind to this message", exact: true }).click();
-  await page.getByRole("menuitem", { name: "Rewind conversation", exact: true }).click();
 }
 
 test.describe.serial("Provider switching in chat", () => {
@@ -350,7 +345,10 @@ test.describe.serial("Provider switching in chat", () => {
 
         // Post-switch prompt on Mock CAN rewind without retiring earlier segments or markers.
         await backToMockMessage.scrollIntoViewIfNeeded();
-        await rewindConversation(page, backToMockMessage, backToMockPrompt);
+        await rewindConversationAt(
+          backToMockMessage,
+          backToMockMessage.getByText(backToMockPrompt, { exact: true }),
+        );
         await expect(
           page.getByTestId("user-message").filter({ hasText: backToMockPrompt }),
         ).toHaveCount(0, { timeout: 30_000 });

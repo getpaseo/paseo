@@ -15,11 +15,13 @@ import { buildPluginCommandCenterContributions } from "../command-center/contrib
 import { publishPluginLocation } from "../location";
 import type { InstalledPlugin } from "../types";
 import { pluginComposersSource } from "./source";
+import { emptyPluginContributions } from "../empty-contributions";
 
 const serverId = "host-1";
 
 function plugin(): InstalledPlugin {
   return {
+    ...emptyPluginContributions(),
     id: "review",
     serverId,
     clientBundle: "bundle",
@@ -39,21 +41,6 @@ function plugin(): InstalledPlugin {
       throw new Error("Subscriptions are not used here");
     },
     cleanup: () => {},
-    settingsScreens: [],
-    surfaces: [],
-    sidebarItems: { header: [], footer: [] },
-    legacySidebarItems: [],
-    sidebarViews: [],
-    filePanels: [],
-    composerItems: [],
-    composerPillItems: [],
-    newWorkspaceItems: [],
-    workspaceRowBadgeItems: [],
-    workspacePanels: [],
-    actions: [],
-    keybindings: [],
-    commandCenterItems: [],
-    clientSlashCommands: [],
     attachmentSources: [
       {
         id: "issues",
@@ -68,11 +55,6 @@ function plugin(): InstalledPlugin {
         }),
       },
     ],
-    themes: [],
-    timelineTransformers: [],
-    timelineRenderers: [],
-    notificationOpenHandlers: [],
-    chatFooterItems: [],
   };
 }
 

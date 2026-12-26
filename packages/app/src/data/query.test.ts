@@ -8,7 +8,6 @@ function setup() {
   let fetches = 0;
   const options = replicaQueryOptions({
     queryKey,
-    pushEvent: "value_update",
     queryFn: async () => {
       fetches++;
       return `fetch-${fetches}`;

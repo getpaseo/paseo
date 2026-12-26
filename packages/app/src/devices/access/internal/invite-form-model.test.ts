@@ -23,7 +23,7 @@ const LAN = { hostPort: "192.168.1.20:6767", useTls: false };
 const TAILNET = { hostPort: "100.101.102.103:6767", useTls: false };
 
 const RELAY_ONLY: InviteEndpoints = {
-  admission: null,
+  signInRules: null,
   relayPairingUrl: OFFER_URL,
   canEnableRelay: false,
   directEndpoints: [],
@@ -245,14 +245,14 @@ describe("what the creating and share steps describe", () => {
 });
 
 describe("a collaborator link over a route that is open", () => {
-  const OPEN = { protectionOff: true, relayRequiresAuth: false, passwordConfigured: false };
+  const OPEN = { hostPassword: false, accessControl: false, relayInviteOnly: false };
 
   function warned(
-    admission: InviteEndpoints["admission"],
+    signInRules: InviteEndpoints["signInRules"],
     connection: "relay" | "direct" | "tailscale",
     role: "collaborator" | "owner" = "collaborator",
   ): boolean {
-    const { model } = openForm({ endpoints: { ...EVERYTHING, admission } });
+    const { model } = openForm({ endpoints: { ...EVERYTHING, signInRules } });
     model.setAudience("other");
     model.setRole(role);
     model.setConnection(connection);
@@ -267,23 +267,23 @@ describe("a collaborator link over a route that is open", () => {
   );
 
   it.each([
-    ["access control is on", { ...OPEN, protectionOff: false }, "direct"],
-    ["a password is set", { ...OPEN, passwordConfigured: true }, "direct"],
-    ["the relay asks for an invite, over relay", { ...OPEN, relayRequiresAuth: true }, "relay"],
+    ["access control is on", { ...OPEN, accessControl: true, relayInviteOnly: true }, "direct"],
+    ["a password is set", { ...OPEN, hostPassword: true }, "direct"],
+    ["the relay asks for an invite, over relay", { ...OPEN, relayInviteOnly: true }, "relay"],
     ["the host did not say", null, "direct"],
-  ] as const)("does not warn when %s", (_case, admission, connection) => {
-    expect(warned(admission, connection)).toBe(false);
+  ] as const)("does not warn when %s", (_case, signInRules, connection) => {
+    expect(warned(signInRules, connection)).toBe(false);
   });
 
   it("still warns over Direct when only the relay asks for an invite", () => {
-    expect(warned({ ...OPEN, relayRequiresAuth: true }, "direct")).toBe(true);
+    expect(warned({ ...OPEN, relayInviteOnly: true }, "direct")).toBe(true);
   });
 
   it("warns when a device is added to an existing Collaborator account, not an Owner one", () => {
     const addDeviceTo = (role: "collaborator" | "owner") => {
       const { model } = openForm({
         targetAccount: { id: "acct_alex", label: "Alex", role },
-        endpoints: { ...EVERYTHING, admission: OPEN },
+        endpoints: { ...EVERYTHING, signInRules: OPEN },
       });
       return model.getState().openRouteWarning;
     };
@@ -293,7 +293,7 @@ describe("a collaborator link over a route that is open", () => {
 
   it("does not warn for an owner, or for My device", () => {
     expect(warned(OPEN, "direct", "owner")).toBe(false);
-    const { model } = openForm({ endpoints: { ...EVERYTHING, admission: OPEN } });
+    const { model } = openForm({ endpoints: { ...EVERYTHING, signInRules: OPEN } });
     expect(model.getState().openRouteWarning).toBe(false);
   });
 });
