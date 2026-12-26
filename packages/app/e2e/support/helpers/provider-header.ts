@@ -41,7 +41,9 @@ export async function expectProviderStatus(page: Page, status: string): Promise<
 
 /** Opens the host's whole error from the status line. */
 export async function openProviderError(page: Page): Promise<void> {
-  await page.getByTestId("provider-status").click();
+  const status = page.getByTestId("provider-status");
+  await expect(status).toHaveRole("button", { timeout: 30_000 });
+  await status.click();
   await expect(page.getByTestId("provider-error")).toBeVisible();
 }
 
