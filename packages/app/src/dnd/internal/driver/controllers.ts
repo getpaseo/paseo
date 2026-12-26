@@ -54,7 +54,7 @@ export interface NativeDragHost extends TimerHost {
   disarmOnUI: () => void;
 }
 
-function makeTimer(h: TimerHost) {
+export function makeTimer(h: TimerHost) {
   let id: TimerHandle | null = null;
   const clear = h.clearTimer ?? ((t: TimerHandle) => clearTimeout(t));
   const set = h.setTimer ?? ((cb: () => void, ms: number) => setTimeout(cb, ms));

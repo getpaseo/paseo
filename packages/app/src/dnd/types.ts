@@ -1,4 +1,4 @@
-import type { ReactNode, RefObject } from "react";
+import type { ReactElement, ReactNode, RefObject } from "react";
 import type {
   LayoutChangeEvent,
   NativeScrollEvent,
@@ -115,4 +115,33 @@ export interface DragScrollContainerBinding {
     scrollEventThrottle: number;
   };
   ScrollScope: (props: { children: ReactNode }) => ReactNode;
+}
+
+export type SortableFeedback = "displace" | "indicator";
+
+export interface SortableListRenderItemInfo<T> {
+  item: T;
+  index: number;
+  isDragging: boolean;
+}
+
+export interface SortableListProps<T> {
+  data: readonly T[];
+  keyExtractor: (item: T, index: number) => string;
+  renderItem: (info: SortableListRenderItemInfo<T>) => ReactElement;
+  onReorder: (nextData: T[], movedKey: string, fromIndex: number, toIndex: number) => void;
+  axis?: ScrollAxis;
+  handleOnly?: boolean;
+  /** "displace" shifts siblings smoothly (vertical lists); "indicator" draws a slot line + ghost (tab strip). */
+  feedback?: SortableFeedback;
+  /** Optional shared group ID to allow dragging across sibling lists (e.g. tabs across panes). */
+  groupId?: string;
+  disabled?: boolean;
+  /** Optional parent gesture ref for mobile drawer/sheet arbitration (no-op on desktop/web). */
+  simultaneousGestureRef?: RefObject<GestureType | undefined>;
+  renderPreview?: (item: T) => ReactNode;
+  renderInsertionIndicator?: (index: number) => ReactElement | null;
+  style?: StyleProp<ViewStyle>;
+  itemStyle?: StyleProp<ViewStyle>;
+  testID?: string;
 }

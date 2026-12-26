@@ -61,6 +61,27 @@ export interface OverlaySnapshot {
   renderPreview: () => ReactNode;
 }
 
+export type ActiveDragEvent =
+  | {
+      type: "move";
+      sourceId: string;
+      payload: DragPayload;
+      pointer: DragPointer;
+      hoveredTargetId: string | null;
+    }
+  | {
+      type: "drop";
+      sourceId: string;
+      payload: DragPayload;
+      pointer: DragPointer;
+      droppedTargetId: string | null;
+    }
+  | {
+      type: "cancel";
+      sourceId: string;
+      payload: DragPayload;
+    };
+
 type Ref = { id: string; token: number } | null;
 interface ScrollMetrics {
   offset: number;
@@ -161,8 +182,10 @@ export function createDragSession(options?: {
   const inFlight = new Set<string>();
   const stateSubs = new Set<() => void>();
   const overlaySubs = new Set<() => void>();
+  const activeEventSubs = new Set<(event: ActiveDragEvent) => void>();
 
   const emit = (s: Set<() => void>) => s.forEach((fn) => fn());
+  const emitActiveEvent = (event: ActiveDragEvent) => activeEventSubs.forEach((fn) => fn(event));
   const sub = (s: Set<() => void>, fn: () => void) => (s.add(fn), () => void s.delete(fn));
   const byTok = <T extends { token: number }>(m: Map<string, T>, id: string, tok: number) => {
     const e = m.get(id);
@@ -236,6 +259,17 @@ export function createDragSession(options?: {
       if (containers.get(id)?.spec.parentScrollContainerIds.includes(cid)) snapC.set(id, mv(r));
   }
 
+  function emitActiveMove() {
+    if (!active) return;
+    emitActiveEvent({
+      type: "move",
+      sourceId: active.sourceId,
+      payload: active.payload,
+      pointer: active.pointer,
+      hoveredTargetId: active.hovered?.id ?? null,
+    });
+  }
+
   function evalHit(dispatchMove: boolean) {
     if (!active) return;
     const { payload, pointer, hovered: prev } = active;
@@ -247,7 +281,10 @@ export function createDragSession(options?: {
       emit(stateSubs);
     }
     const entry = active && hit ? getMatched(hit) : null;
-    if (!active || !hit || !entry) return;
+    if (!active || !hit || !entry) {
+      if (dispatchMove) emitActiveMove();
+      return;
+    }
     const ctx = mkCtx(payload, pointer, hit.rect);
     active.hovered = { id: hit.id, token: hit.token };
     if (!same) {
@@ -256,6 +293,7 @@ export function createDragSession(options?: {
     }
     if (active && sameRef(active.hovered, hit) && (dispatchMove || !same))
       entry.handlers.onMove?.(ctx);
+    if (dispatchMove) emitActiveMove();
   }
 
   function runAutoScroll(apply: boolean): boolean {
@@ -345,6 +383,7 @@ export function createDragSession(options?: {
     finishIdle();
     end.onRevoke?.();
     prevLeave?.();
+    emitActiveEvent({ type: "cancel", sourceId: end.sourceId, payload: end.payload });
     end.notifyEnd?.(false);
   }
 
@@ -353,11 +392,16 @@ export function createDragSession(options?: {
     isDraggingSource: (id: string) => active?.sourceId === id,
     isTargetOver: (id: string) => active?.hovered?.id === id,
     canTargetDrop: (id: string) => Boolean(active && matched.has(id)),
+    getTargetRect: (id: string) => snapT.get(id) ?? null,
+    getActivePointer: () => active?.pointer ?? null,
     getOverlaySnapshot: () => active?.overlay ?? null,
     setOverlayPointerListener: (fn: ((x: number, y: number) => void) | null) =>
       void (onOverlayMove = fn),
     subscribeState: (fn: () => void) => sub(stateSubs, fn),
     subscribeOverlay: (fn: () => void) => sub(overlaySubs, fn),
+    subscribeActiveEvents: (fn: (event: ActiveDragEvent) => void) => (
+      activeEventSubs.add(fn), () => void activeEventSubs.delete(fn)
+    ),
     registerTarget: (spec: DropTargetSpec) => {
       const e = { token: ++nextToken, spec };
       targets.set(spec.id, e);
@@ -505,6 +549,13 @@ export function createDragSession(options?: {
       if (prevLeave && !same) prevLeave();
       if (dropHandlers && hit) dropHandlers.onDrop(mkCtx(end.payload, end.pointer, hit.rect));
       if (prevLeave && same) prevLeave();
+      emitActiveEvent({
+        type: "drop",
+        sourceId: end.sourceId,
+        payload: end.payload,
+        pointer: end.pointer,
+        droppedTargetId: dropHandlers && hit ? hit.id : null,
+      });
       end.notifyEnd?.(dropHandlers !== null);
       return dropHandlers !== null;
     },

@@ -60,7 +60,7 @@ const previewStyle = RNStyleSheet.create({
   root: { position: "absolute", top: 0, left: 0, pointerEvents: "none" },
 }).root;
 
-function useDragRuntime(): DragRuntimeValue {
+export function useDragRuntime(): DragRuntimeValue {
   const runtime = useContext(DragRuntimeContext);
   if (!runtime) throw new Error("DnD components must be rendered inside <DragProvider>.");
   return runtime;
@@ -119,7 +119,7 @@ export function DragProvider({ children }: { children: ReactNode }): ReactElemen
   );
 }
 
-function measureViewNode(node: unknown, cb: (r: WindowRect | null) => void): void {
+export function measureViewNode(node: unknown, cb: (r: WindowRect | null) => void): void {
   const list: unknown[] = [node];
   if (typeof node === "object" && node !== null) {
     for (const k of ["getScrollableNode", "getNativeScrollRef"] as const) {

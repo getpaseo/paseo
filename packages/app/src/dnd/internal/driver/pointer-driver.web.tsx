@@ -6,10 +6,12 @@ import {
   useRef,
   useState,
   type ReactElement,
+  type RefObject,
 } from "react";
 import { View } from "react-native";
 import { suspendBrowserSurfacePointerEvents } from "@/desktop/browser/resident-webviews";
 import type { DragHandleProps } from "../../types";
+import { SortableKeyboardHandleContext, type SortableKeyboardBinding } from "../keyboard-reorder";
 import {
   createWebPointerController,
   type PointerDriverHostProps,
@@ -18,6 +20,7 @@ import {
 } from "./controllers";
 
 const WebHandleContext = createContext<WebPointerController | null>(null);
+const SELECTED_STATE = { selected: true } as const;
 let iframeLocks = 0;
 let iframeStyle: HTMLStyleElement | null = null;
 
@@ -50,8 +53,49 @@ const toSample = (e: PointerEvent): WebPointerSample => ({
 const isEl = (v: unknown): v is HTMLElement =>
   typeof HTMLElement !== "undefined" && v instanceof HTMLElement;
 
+function useSortableKeyboardDom(
+  ref: RefObject<View | null>,
+  kb: SortableKeyboardBinding | null,
+  enabled: boolean,
+) {
+  const kbRef = useRef(kb);
+  kbRef.current = kb;
+  const focusable = Boolean(enabled && kb && !kb.disabled);
+  useLayoutEffect(() => {
+    if (!focusable || !kb?.shouldRestoreFocus) return;
+    const el = ref.current;
+    if (isEl(el)) {
+      el.focus();
+      kb.onFocusRestored();
+    }
+  }, [focusable, kb, ref]);
+  useEffect(() => {
+    const el = ref.current;
+    if (!enabled || !isEl(el)) return undefined;
+    const onKeyDown = (e: KeyboardEvent) => {
+      const cur = kbRef.current;
+      if (cur && !cur.disabled && cur.onKeyDown(e.key)) {
+        e.preventDefault();
+        e.stopPropagation();
+      }
+    };
+    const onBlur = () => kbRef.current?.onBlur();
+    el.addEventListener("keydown", onKeyDown);
+    el.addEventListener("blur", onBlur);
+    return () => {
+      el.removeEventListener("keydown", onKeyDown);
+      el.removeEventListener("blur", onBlur);
+    };
+  }, [enabled, ref]);
+  return {
+    tabIndex: focusable ? (0 as const) : undefined,
+    accessibilityState: focusable && kb?.active ? SELECTED_STATE : undefined,
+  };
+}
+
 export function PointerDriverHost(props: PointerDriverHostProps): ReactElement {
   const { source, style, testID, session, children } = props;
+  const kb = useContext(SortableKeyboardHandleContext);
   const ref = useRef<View>(null);
   const detachRef = useRef<(() => void) | null>(null);
   const [ctrl] = useState(() => {
@@ -103,6 +147,7 @@ export function PointerDriverHost(props: PointerDriverHostProps): ReactElement {
   });
 
   useLayoutEffect(() => ctrl.updateConfig(source), [ctrl, source]);
+  const kbProps = useSortableKeyboardDom(ref, kb, !source.handleOnly);
   useEffect(() => {
     const el = ref.current;
     const onDown = (e: PointerEvent) => ctrl.onPointerDown(toSample(e), false);
@@ -115,7 +160,7 @@ export function PointerDriverHost(props: PointerDriverHostProps): ReactElement {
 
   return (
     <WebHandleContext.Provider value={ctrl}>
-      <View ref={ref} collapsable={false} style={style} testID={testID}>
+      <View ref={ref} collapsable={false} {...kbProps} style={style} testID={testID}>
         {children}
       </View>
     </WebHandleContext.Provider>
@@ -124,7 +169,9 @@ export function PointerDriverHost(props: PointerDriverHostProps): ReactElement {
 
 export function PointerDragHandle(props: DragHandleProps): ReactElement {
   const ctrl = useContext(WebHandleContext);
+  const kb = useContext(SortableKeyboardHandleContext);
   const ref = useRef<View>(null);
+  const kbProps = useSortableKeyboardDom(ref, kb, true);
   useEffect(() => {
     const el = ref.current;
     if (!ctrl || !isEl(el)) return undefined;
@@ -141,6 +188,7 @@ export function PointerDragHandle(props: DragHandleProps): ReactElement {
       accessibilityRole="button"
       accessibilityLabel={props.accessibilityLabel}
       collapsable={false}
+      {...kbProps}
       style={props.style}
       testID={props.testID}
     >
