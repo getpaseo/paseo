@@ -1,5 +1,5 @@
 import { workspaceTabSwitcherPopoverLayout } from "../workspace-tab-layout";
-import { memo, useCallback, useMemo, useRef, type ReactElement } from "react";
+import { memo, useCallback, useMemo, useRef, type ReactElement, type RefObject } from "react";
 import { Keyboard, Pressable, Text, View } from "react-native";
 import { useTranslation } from "react-i18next";
 import SquarePen from "lucide-react-native/icons/square-pen";
@@ -9,7 +9,8 @@ import { useKeyedState } from "@/hooks/use-keyed-state";
 import { Button } from "@/components/ui/button";
 import { Combobox, type ComboboxOption } from "@/components/ui/combobox";
 import {
-  iconButtonChromeGlyphSize,
+  useIconButtonChromeGlyphSize,
+  useIconButtonChromeHitSlop,
   useIconButtonChromeStyle,
 } from "@/components/ui/icon-button-chrome";
 import { iconLineWidth, useIconStrokeWidth } from "@/components/ui/icon-stroke";
@@ -150,7 +151,55 @@ interface MobileWorkspaceTabSwitcherProps {
   onCloseTabsAbove: (tabId: string) => Promise<void> | void;
   onCloseTabsBelow: (tabId: string) => Promise<void> | void;
   onCloseOtherTabs: (tabId: string) => Promise<void> | void;
+  /** Controlled open state when the trigger can overflow into a More menu. */
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
+  /** External anchor ref paired with `MobileWorkspaceTabSwitcherTrigger`. */
+  anchorRef?: RefObject<View | null>;
+  /** Omit the trigger button when the caller mounts `MobileWorkspaceTabSwitcherTrigger` in a slot. */
+  hideTrigger?: boolean;
 }
+
+export const MobileWorkspaceTabSwitcherTrigger = memo(function MobileWorkspaceTabSwitcherTrigger({
+  tabCount,
+  onOpen,
+  anchorRef,
+}: {
+  tabCount: number;
+  onOpen: () => void;
+  anchorRef?: RefObject<View | null>;
+}) {
+  const { t } = useTranslation();
+  const triggerStyle = useIconButtonChromeStyle({ size: "large" });
+  const chromeHitSlop = useIconButtonChromeHitSlop("large");
+  const glyphSize = useIconButtonChromeGlyphSize("large");
+  // The badge stands in for a header glyph, so it outlines at the line those glyphs draw.
+  const iconStrokeWidth = useIconStrokeWidth();
+  const badgeStyle = useMemo(
+    () => [styles.tabCountBadge, { borderWidth: iconLineWidth(glyphSize, iconStrokeWidth) }],
+    [glyphSize, iconStrokeWidth],
+  );
+  const handlePress = useCallback(() => {
+    Keyboard.dismiss();
+    onOpen();
+  }, [onOpen]);
+
+  return (
+    <Pressable
+      ref={anchorRef}
+      testID="workspace-tab-switcher-trigger"
+      accessibilityRole="button"
+      accessibilityLabel={t("workspace.tabs.switcher.trigger", { count: tabCount })}
+      hitSlop={chromeHitSlop ?? TAB_SWITCHER_TRIGGER_HIT_SLOP}
+      style={triggerStyle}
+      onPress={handlePress}
+    >
+      <View style={badgeStyle}>
+        <Text style={styles.tabCountText}>{tabCount}</Text>
+      </View>
+    </Pressable>
+  );
+});
 
 function MobileWorkspaceTabOptionRow({
   presentation,
@@ -336,6 +385,10 @@ export const MobileWorkspaceTabSwitcher = memo(function MobileWorkspaceTabSwitch
   onCloseTabsAbove,
   onCloseTabsBelow,
   onCloseOtherTabs,
+  open: controlledOpen,
+  onOpenChange: controlledOnOpenChange,
+  anchorRef: externalAnchorRef,
+  hideTrigger = false,
 }: MobileWorkspaceTabSwitcherProps) {
   const { t } = useTranslation();
   const tabFallbackLabels = useMemo(
@@ -365,19 +418,12 @@ export const MobileWorkspaceTabSwitcher = memo(function MobileWorkspaceTabSwitch
   );
 
   const tabByKey = useMemo(() => new Map(tabs.map((tab) => [tab.key, tab])), [tabs]);
-  const triggerStyle = useIconButtonChromeStyle({ size: "large" });
-  // The badge stands in for a header glyph, so it outlines at the line those glyphs draw.
-  const iconStrokeWidth = useIconStrokeWidth();
-  const badgeStyle = useMemo(
-    () => [
-      styles.tabCountBadge,
-      { borderWidth: iconLineWidth(iconButtonChromeGlyphSize("large"), iconStrokeWidth) },
-    ],
-    [iconStrokeWidth],
-  );
   // The switcher stays mounted across workspaces; an open list belongs to the one it listed.
-  const [isOpen, setIsOpen] = useKeyedState(workspace.key, false);
-  const anchorRef = useRef<View>(null);
+  const [uncontrolledOpen, setUncontrolledOpen] = useKeyedState(workspace.key, false);
+  const isOpen = controlledOpen ?? uncontrolledOpen;
+  const setIsOpen = controlledOnOpenChange ?? setUncontrolledOpen;
+  const internalAnchorRef = useRef<View>(null);
+  const anchorRef = externalAnchorRef ?? internalAnchorRef;
   const tabIndexByKey = useMemo(() => {
     const map = new Map<string, number>();
     tabs.forEach((tab, index) => {
@@ -387,7 +433,6 @@ export const MobileWorkspaceTabSwitcher = memo(function MobileWorkspaceTabSwitch
   }, [tabs]);
 
   const handleOpenSwitcher = useCallback(() => {
-    Keyboard.dismiss();
     setIsOpen(true);
   }, [setIsOpen]);
 
@@ -492,19 +537,13 @@ export const MobileWorkspaceTabSwitcher = memo(function MobileWorkspaceTabSwitch
 
   return (
     <>
-      <Pressable
-        ref={anchorRef}
-        testID="workspace-tab-switcher-trigger"
-        accessibilityRole="button"
-        accessibilityLabel={t("workspace.tabs.switcher.trigger", { count: tabs.length })}
-        hitSlop={TAB_SWITCHER_TRIGGER_HIT_SLOP}
-        style={triggerStyle}
-        onPress={handleOpenSwitcher}
-      >
-        <View style={badgeStyle}>
-          <Text style={styles.tabCountText}>{tabs.length}</Text>
-        </View>
-      </Pressable>
+      {hideTrigger ? null : (
+        <MobileWorkspaceTabSwitcherTrigger
+          tabCount={tabs.length}
+          onOpen={handleOpenSwitcher}
+          anchorRef={anchorRef}
+        />
+      )}
 
       <Combobox
         {...workspaceTabSwitcherPopoverLayout}

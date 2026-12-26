@@ -12,17 +12,29 @@ import {
   type ToolbarStyle,
 } from "@/components/ui/toolbar-chrome";
 import { RawKeyboardTranslateView, useRawKeyboardHeightState } from "@/keyboard/shift";
+import { useIsCompactViewport } from "@/shell-layout/viewport-context";
 import { useWindowLayout } from "./context";
 import {
   fitVerticalBarGroups,
   resolveAvailableBarHeight,
+  resolveBarUse,
   resolveVerticalBarColumn,
   type VerticalBarGroupSpec,
   type VerticalBarOverflowTrigger,
+  type VerticalBarRegion,
+  type VerticalBarUse,
 } from "./vertical-bar-model";
 
 const VERTICAL_BAR_HOST = "vertical-bar-slot";
 const EMPTY_OVERFLOW: readonly VerticalBarOverflowTrigger<ReactNode>[] = [];
+
+/** Resolves vertical bar ownership for a shell region without leaking raw window geometry. */
+export function useVerticalBarUse(region: VerticalBarRegion = "center"): VerticalBarUse {
+  const layout = useWindowLayout();
+  const isCompact = useIsCompactViewport();
+  if (!layout) return "nothing";
+  return resolveBarUse({ viewport: layout, canDockSidebars: !isCompact }, region);
+}
 
 const VerticalBarOverflowContext =
   createContext<readonly VerticalBarOverflowTrigger<ReactNode>[]>(EMPTY_OVERFLOW);

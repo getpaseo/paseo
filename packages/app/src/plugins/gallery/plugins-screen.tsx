@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { ScrollView, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -9,6 +9,7 @@ import { preloadMarkdownParser } from "@/components/markdown/parser-ready";
 import { SearchField } from "@/components/ui/search-field";
 import { SegmentedControl } from "@/components/ui/segmented-control";
 import { useIsCompactFormFactor } from "@/constants/layout";
+import type { VerticalBarGroupSpec } from "@/window-layout";
 import { BrowseTab } from "./browse-tab";
 import { HostFailedAlert, HostsUnavailable } from "./host-states";
 import { InstallPluginSheet } from "./install-sheet";
@@ -28,14 +29,29 @@ type GalleryTab = "installed" | "browse";
  */
 export function PluginsScreen() {
   const { t } = useTranslation();
+  const compact = useIsCompactFormFactor();
   const gallery = usePluginGallery();
   useEffect(() => {
     preloadMarkdownParser();
   }, []);
   const menu = useMemo(() => <PluginGalleryMenu gallery={gallery} />, [gallery]);
+  const barGroups = useMemo<readonly VerticalBarGroupSpec<ReactNode>[]>(
+    () => [
+      {
+        id: "plugins-actions",
+        chrome: "capsule",
+        triggers: [{ id: "plugins-menu", overflow: "never", node: menu }],
+      },
+    ],
+    [menu],
+  );
   return (
     <View style={styles.container}>
-      <MenuHeader title={t("sidebar.plugins.title")} rightContent={menu} />
+      <MenuHeader
+        title={t("sidebar.plugins.title")}
+        rightContent={compact ? undefined : menu}
+        barGroups={compact ? barGroups : undefined}
+      />
       <PluginsScreenBody gallery={gallery} />
     </View>
   );

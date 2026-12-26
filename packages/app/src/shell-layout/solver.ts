@@ -18,7 +18,6 @@ import {
 import { MAX_SIDEBAR_WIDTH, MIN_SIDEBAR_WIDTH } from "@/stores/panel-store/state";
 import {
   resolveDesktopDivisionLayout,
-  resolveWorkspaceActionPlacement,
   type DesktopDivisionLayout,
   type WindowLayout,
 } from "@/window-layout/model";
@@ -26,7 +25,6 @@ import type {
   ActiveShellOverlay,
   CenterChromeGeometry,
   RegionPlacement,
-  ShellActionsPlacement,
   ShellChromeCorners,
   ShellChromeCornersLayout,
   ShellIntent,
@@ -253,7 +251,6 @@ function resolveCenterChrome(input: {
   canDockSidebars: boolean;
   centerWidth: number;
   centerTopInset: number;
-  actionsPlacement: ShellActionsPlacement;
   obstructions: { topLeft: number; topRight: number };
 }): CenterChromeGeometry {
   const headerVariant =
@@ -266,8 +263,13 @@ function resolveCenterChrome(input: {
     touchPrimaryPointer: input.intent.touchPrimaryPointer,
   });
   const wideHeaderInnerHeight = BAR_HEIGHT[wideSizing];
+  const hasPhoneVerticalBar =
+    !input.canDockSidebars &&
+    input.viewport.verticalBarEdge !== "none" &&
+    input.viewport.verticalBar !== null;
   const usesCompactTitlebarHeight =
     input.viewport.topBand !== null ||
+    hasPhoneVerticalBar ||
     (input.canDockSidebars && input.intent.hasTopLeftWindowControls && !input.intent.focusMode);
 
   let headerHeight = input.centerTopInset + wideHeaderInnerHeight;
@@ -290,7 +292,6 @@ function resolveCenterChrome(input: {
     showsTabRail,
     tabRailWidth: Math.max(0, input.centerWidth - centerTabRailObstruction),
     floatingHeader,
-    actionsPlacement: input.actionsPlacement,
   };
 }
 
@@ -402,7 +403,6 @@ export function solveShellLayout(viewport: ViewportSnapshot, intent: ShellIntent
   const contentArea = resolveContentArea(viewport);
   const canDockSidebars = !isPhoneShell(viewport);
   const windowLayout = toWindowLayout(viewport);
-  const actionsPlacement = resolveWorkspaceActionPlacement(windowLayout);
   const { usableWidth, surfaceTopInset, regionHeight } = resolveSurfaceGeometry({
     viewport,
     contentAreaWidth: contentArea.width,
@@ -506,7 +506,6 @@ export function solveShellLayout(viewport: ViewportSnapshot, intent: ShellIntent
     canDockSidebars,
     centerWidth,
     centerTopInset: centerInsets.top,
-    actionsPlacement,
     obstructions,
   });
   const trailingTabRailObstruction = includesCorner(chromeCorners.trailing, "top-right")

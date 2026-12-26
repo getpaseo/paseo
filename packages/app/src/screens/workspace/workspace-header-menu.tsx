@@ -1,5 +1,5 @@
 import type { WorkspaceCompactHeaderActions } from "./adaptive-workspace-chrome";
-import React, { useCallback, useMemo, type ReactElement } from "react";
+import React, { Fragment, useCallback, useMemo, type ReactElement } from "react";
 import { View } from "react-native";
 import { useRouter, type Href } from "expo-router";
 import { useTranslation } from "react-i18next";
@@ -22,10 +22,11 @@ import {
 } from "@/components/ui/dropdown-menu";
 import {
   extraMutedIconColorMapping,
-  iconButtonChromeGlyphSize,
-  iconButtonChromeStyle,
+  useIconButtonChromeGlyphSize,
+  useIconButtonChromeHitSlop,
   useIconButtonChromeStyle,
 } from "@/components/ui/icon-button-chrome";
+import { useVerticalBarOverflow } from "@/window-layout";
 import { useArchivedAgentsMenu } from "@/archived-agents";
 import { Shortcut } from "@/components/ui/shortcut";
 import { TerminalProfileIcon } from "@/components/terminal-profile-icon";
@@ -63,12 +64,8 @@ const MENU_REOPEN_CLOSED_ICON = <ThemedRotateCcw size={16} uniProps={mutedColorM
 const MENU_ARCHIVE_ICON = <ThemedArchive size={16} uniProps={mutedColorMapping} />;
 const MENU_SETTINGS_ICON = <ThemedSettings size={16} uniProps={mutedColorMapping} />;
 function WorkspaceHeaderMenuTriggerIcon() {
-  return (
-    <ThemedEllipsis
-      size={iconButtonChromeGlyphSize("large")}
-      uniProps={extraMutedIconColorMapping}
-    />
-  );
+  const glyphSize = useIconButtonChromeGlyphSize("large");
+  return <ThemedEllipsis size={glyphSize} uniProps={extraMutedIconColorMapping} />;
 }
 
 /** The ⋯ with a dot on it, for when something inside the menu needs looking at. */
@@ -168,18 +165,6 @@ function WorkspaceHeaderWorkspaceActionItems({
   );
 }
 
-function workspaceHeaderMenuButtonStyle({
-  hovered,
-  pressed,
-  open,
-}: {
-  hovered: boolean;
-  pressed: boolean;
-  open: boolean;
-}) {
-  return iconButtonChromeStyle({ size: "large", state: { hovered, pressed, open } });
-}
-
 /**
  * Wide layouts make tabs from the tab strip's `+` menu, so this one carries workspace actions only.
  */
@@ -192,12 +177,17 @@ export function WorkspaceHeaderMenuDesktop({
   ...workspaceActions
 }: WorkspaceHeaderMenuDesktopProps) {
   const { t } = useTranslation();
+  const [isOpen, setIsOpen] = useKeyedState(workspace.key, false);
+  const triggerStyle = useIconButtonChromeStyle({ size: "large" });
+  const chromeHitSlop = useIconButtonChromeHitSlop("large");
+  const overflowTriggers = useVerticalBarOverflow();
   const archivedAgents = useArchivedAgentsMenu(workspace);
   return (
-    <DropdownMenu>
+    <DropdownMenu open={isOpen} onOpenChange={setIsOpen}>
       <DropdownMenuTrigger
         testID="workspace-header-menu-trigger"
-        style={workspaceHeaderMenuButtonStyle}
+        style={triggerStyle}
+        hitSlop={chromeHitSlop}
         accessibilityRole="button"
         accessibilityLabel={t("workspace.header.actions.workspaceActions")}
       >
@@ -209,6 +199,14 @@ export function WorkspaceHeaderMenuDesktop({
         testID="workspace-header-menu"
         pages={archivedAgents.pages}
       >
+        {overflowTriggers.length > 0 ? (
+          <>
+            {overflowTriggers.map((trigger) => (
+              <Fragment key={trigger.id}>{trigger.overflowMenuItem}</Fragment>
+            ))}
+            <DropdownMenuSeparator />
+          </>
+        ) : null}
         <WorkspaceHeaderWorkspaceActionItems
           {...workspaceActions}
           archivedAgentsTrigger={archivedAgents.trigger}
@@ -298,6 +296,8 @@ export function WorkspaceHeaderMenuMobile({
   const { t } = useTranslation();
   const router = useRouter();
   const triggerStyle = useIconButtonChromeStyle({ size: "large" });
+  const chromeHitSlop = useIconButtonChromeHitSlop("large");
+  const overflowTriggers = useVerticalBarOverflow();
   const { config } = useDaemonConfig(serverId);
   const profiles = useMemo(
     () => resolveTerminalProfiles(config?.terminalProfiles),
@@ -343,7 +343,7 @@ export function WorkspaceHeaderMenuMobile({
       <DropdownMenuTrigger
         testID="workspace-header-menu-trigger"
         style={triggerStyle}
-        hitSlop={COMPACT_HEADER_BUTTON_HIT_SLOP}
+        hitSlop={chromeHitSlop ?? COMPACT_HEADER_BUTTON_HIT_SLOP}
         accessibilityRole="button"
         accessibilityLabel={
           scriptsMenu.needsAttention
@@ -364,6 +364,14 @@ export function WorkspaceHeaderMenuMobile({
         pages={pages}
         sheetTitle={t("workspace.header.actions.workspaceActions")}
       >
+        {overflowTriggers.length > 0 ? (
+          <>
+            {overflowTriggers.map((trigger) => (
+              <Fragment key={trigger.id}>{trigger.overflowMenuItem}</Fragment>
+            ))}
+            <DropdownMenuSeparator />
+          </>
+        ) : null}
         {onExitFocusMode ? (
           <DropdownMenuItem onSelect={onExitFocusMode}>
             {t("workspace.tabs.actions.exitFocusMode")}

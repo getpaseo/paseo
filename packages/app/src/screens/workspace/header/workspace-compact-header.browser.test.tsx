@@ -1,18 +1,27 @@
 import { PortalProvider } from "@gorhom/portal";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import React, { act, type ReactNode } from "react";
-import { Dimensions } from "react-native";
+import React, { act, useMemo, type ReactNode } from "react";
+import { Dimensions, Text } from "react-native";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
+import { FloatingHeaderLayout } from "@/components/floating-header";
+import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
+import { ToolbarButton } from "@/components/ui/pane-content-toolbar";
 import { ToastProvider } from "@/contexts/toast-context";
 import { createCoreRegistries } from "@/core-actions";
 import { CoreRegistriesProvider } from "@/core-actions/testing";
+import {
+  createNativePointerCapabilitiesSource,
+  PointerCapabilitiesProvider,
+} from "@/hooks/pointer-capabilities";
 import { i18n } from "@/i18n/i18next";
+import { KeyboardRawHeightProvider, type KeyboardRawHeightState } from "@/keyboard/shift";
 import { ensurePanelsRegistered } from "@/panels/register-panels";
 import type { WorkspaceCompactHeaderTabs } from "@/screens/workspace/adaptive-workspace-chrome";
+import { WorkspaceCenterHeader } from "@/screens/workspace/shell/workspace-center";
 import { usePanelStore } from "@/stores/panel-store";
-import { WindowLayoutActionsHost, type WindowLayout } from "@/window-layout";
+import { VerticalBarSlotHost, type WindowLayout } from "@/window-layout";
 import { WindowLayoutContext } from "@/window-layout/context";
 import { WorkspaceProvider, WorkspaceScreenModelProvider } from "@/workspace/context";
 import { workspaceRef, type WorkspaceRef } from "@/workspace/ref";
@@ -88,8 +97,10 @@ afterEach(async () => {
   usePanelStore.setState(initialPanel, true);
 });
 
-/** Mirrors the app: the window action host sits above the workspace providers. */
-function App({
+const TOUCH_SOURCE = createNativePointerCapabilitiesSource();
+const CLOSED_KB: KeyboardRawHeightState = { target: 0, reserved: 0 };
+
+function WindowHost({
   layout,
   workspace,
   children,
@@ -99,16 +110,39 @@ function App({
   children: ReactNode;
 }) {
   return (
+    <PortalProvider>
+      <WindowLayoutContext.Provider value={layout}>
+        <VerticalBarSlotHost />
+        <Workspace workspace={workspace}>{children}</Workspace>
+      </WindowLayoutContext.Provider>
+    </PortalProvider>
+  );
+}
+
+/** Mirrors the app: the window action host sits above the workspace providers. */
+function App({
+  layout,
+  workspace,
+  keyboard = CLOSED_KB,
+  children,
+}: {
+  layout: WindowLayout;
+  workspace: WorkspaceRef;
+  keyboard?: KeyboardRawHeightState;
+  children: ReactNode;
+}) {
+  return (
     <QueryClientProvider client={queryClient}>
       <CoreRegistriesProvider registries={core}>
-        <ToastProvider>
-          <PortalProvider>
-            <WindowLayoutContext.Provider value={layout}>
-              <WindowLayoutActionsHost />
-              <Workspace workspace={workspace}>{children}</Workspace>
-            </WindowLayoutContext.Provider>
-          </PortalProvider>
-        </ToastProvider>
+        <PointerCapabilitiesProvider value={TOUCH_SOURCE}>
+          <KeyboardRawHeightProvider value={keyboard}>
+            <ToastProvider>
+              <WindowHost layout={layout} workspace={workspace}>
+                {children}
+              </WindowHost>
+            </ToastProvider>
+          </KeyboardRawHeightProvider>
+        </PointerCapabilitiesProvider>
       </CoreRegistriesProvider>
     </QueryClientProvider>
   );
@@ -128,13 +162,16 @@ async function renderHeader({
   isFocused = true,
   headerVariant = "compact" as "compact" | "full",
   paneTabs = null as WorkspaceCompactHeaderTabs | null,
+  explorerAction = null as ReactNode,
+  explorerOverflowItem = null as ReactNode,
   layout = PHONE_WINDOW,
+  keyboard = CLOSED_KB,
   workspace = WORKSPACE,
 } = {}) {
   ensurePanelsRegistered();
   await act(async () =>
     root.render(
-      <App layout={layout} workspace={workspace}>
+      <App layout={layout} workspace={workspace} keyboard={keyboard}>
         <WorkspaceCompactHeader
           headerVariant={headerVariant}
           isFocused={isFocused}
@@ -142,7 +179,8 @@ async function renderHeader({
           paneTabs={paneTabs}
           liveTerminalIds={NO_TERMINAL_IDS}
           createTerminalDisabled={false}
-          explorerAction={null}
+          explorerAction={explorerAction}
+          explorerOverflowItem={explorerOverflowItem}
           inDesktopTitlebar={false}
           showWorkspaceSetup={false}
           onOpenSetupTab={noop}
@@ -159,12 +197,149 @@ async function showPanel(command: PanelCommand) {
   await act(async () => usePanelStore.getState()[command]());
 }
 
-it("draws the tab switcher in the window bar, outside the workspace providers", async () => {
-  await showPanel("showMobileAgent");
-  await renderHeader({ paneTabs: PANE_TABS });
+const EXPLORER_TRIGGER = (
+  <ToolbarButton label="Explorer" onPress={noop} testID="workspace-explorer-toggle">
+    <Text>E</Text>
+  </ToolbarButton>
+);
+const WIDE_MAIN_HEADER = <Text testID="wide-main">W</Text>;
 
-  const bar = page.getByTestId("workspace-vertical-actions");
+function bottomTriggerOrder() {
+  const bottom = container.querySelector('[data-testid="vertical-bar-bottom-groups"]')!;
+  return Array.from(
+    bottom.querySelectorAll(
+      '[data-testid="workspace-tab-switcher-trigger"], [data-testid="workspace-explorer-toggle"], [data-testid="workspace-header-menu-trigger"]',
+    ),
+  ).map((el) => el.getAttribute("data-testid"));
+}
+
+it("draws the tab switcher in the vertical bar slot with ⋯ last, outside the workspace providers", async () => {
+  await showPanel("showMobileAgent");
+  await renderHeader({ paneTabs: PANE_TABS, explorerAction: EXPLORER_TRIGGER });
+
+  const bar = page.getByTestId("vertical-bar-slot");
   await expect.element(bar.getByTestId("workspace-tab-switcher-trigger")).toBeVisible();
+  await expect.element(bar.getByTestId("vertical-bar-navigation")).toBeVisible();
+  expect(bottomTriggerOrder()).toEqual([
+    "workspace-tab-switcher-trigger",
+    "workspace-explorer-toggle",
+    "workspace-header-menu-trigger",
+  ]);
+});
+
+it("mounts unfolded landscape actions capsule at bottom without navigation and with desktop ⋯ last", async () => {
+  await setViewport(WIDE);
+  await showPanel("showMobileAgent");
+  await renderHeader({
+    headerVariant: "full",
+    paneTabs: PANE_TABS,
+    explorerAction: EXPLORER_TRIGGER,
+    layout: WIDE_WINDOW,
+  });
+
+  expect(container.querySelector('[data-testid="vertical-bar-navigation"]')).toBeNull();
+  expect(bottomTriggerOrder()).toEqual([
+    "workspace-explorer-toggle",
+    "workspace-header-menu-trigger",
+  ]);
+});
+
+it("moves overflowed triggers into the workspace More menu when vertical bar height is tight", async () => {
+  await setViewport(WIDE);
+  await showPanel("showMobileAgent");
+  const tightWideBar: WindowLayout = {
+    bounds: { x: 0, y: 0, ...WIDE },
+    verticalBarEdge: "trailing",
+    verticalBar: { x: 1200, y: 124, width: 44, height: 400 },
+    divisions: [],
+  };
+  await renderHeader({
+    headerVariant: "full",
+    paneTabs: PANE_TABS,
+    layout: tightWideBar,
+    keyboard: { target: 600, reserved: 600 },
+    explorerAction: EXPLORER_TRIGGER,
+    explorerOverflowItem: (
+      <DropdownMenuItem testID="workspace-bar-overflow-explorer" onSelect={noop}>
+        Open Explorer
+      </DropdownMenuItem>
+    ),
+  });
+
+  expect(container.querySelector('[data-testid="workspace-explorer-toggle"]')).toBeNull();
+  await act(async () => page.getByTestId("workspace-header-menu-trigger").click());
+  await expect.element(page.getByTestId("workspace-bar-overflow-explorer")).toBeVisible();
+});
+
+function StableHeaderHarness({
+  compact,
+  headerVariant,
+}: {
+  compact: boolean;
+  headerVariant: "compact" | "full";
+}) {
+  const compactHeader = useMemo(
+    () => (
+      <WorkspaceCompactHeader
+        headerVariant={headerVariant}
+        isFocused
+        fields={FIELDS}
+        paneTabs={PANE_TABS}
+        liveTerminalIds={NO_TERMINAL_IDS}
+        createTerminalDisabled={false}
+        explorerAction={null}
+        inDesktopTitlebar={false}
+        showWorkspaceSetup={false}
+        onOpenSetupTab={noop}
+        onReloadAgent={noop}
+      />
+    ),
+    [headerVariant],
+  );
+  const header = useMemo(
+    () => (
+      <WorkspaceCenterHeader
+        hideCompactHeader={false}
+        compactHeader={compactHeader}
+        mainHeader={headerVariant === "full" ? WIDE_MAIN_HEADER : null}
+        tabs={null}
+      />
+    ),
+    [compactHeader, headerVariant],
+  );
+  return (
+    <FloatingHeaderLayout floating={compact} headerHeight={70} header={header}>
+      {() => <Text>Body</Text>}
+    </FloatingHeaderLayout>
+  );
+}
+
+it("keeps one stable WorkspaceCompactHeader root and preserves tab-switcher state across compact <-> wide flips", async () => {
+  ensurePanelsRegistered();
+  await showPanel("showMobileAgent");
+  await setViewport(WIDE);
+  const renderStable = (compact: boolean, headerVariant: "compact" | "full") =>
+    act(async () =>
+      root.render(
+        <App layout={WIDE_WINDOW} workspace={WORKSPACE}>
+          <StableHeaderHarness compact={compact} headerVariant={headerVariant} />
+        </App>,
+      ),
+    );
+
+  await renderStable(true, "compact");
+  await act(async () =>
+    (page.getByTestId("workspace-tab-switcher-trigger").element() as HTMLElement).click(),
+  );
+  const newAgent = page.getByTestId("workspace-tab-switcher-new-agent");
+  await expect.element(newAgent).toBeInTheDocument();
+
+  await renderStable(false, "full");
+  await expect.element(page.getByTestId("wide-main")).toBeVisible();
+  await expect.element(newAgent).toBeInTheDocument();
+
+  await renderStable(true, "compact");
+  await expect.element(newAgent).toBeInTheDocument();
 });
 
 it("updates window actions on panel changes without rendering the header", async () => {

@@ -39,6 +39,8 @@ import {
 import {
   iconButtonChromeHang,
   useIconButtonChromeGlyphSize,
+  useIconButtonChromeHitSlop,
+  useIconButtonChromeScope,
   useIconButtonChromeStyle,
 } from "@/components/ui/icon-button-chrome";
 import { foregroundIconColorMapping, mutedIconColorMapping } from "@/components/ui/icon-color";
@@ -115,12 +117,20 @@ const TRIGGER_HANG = iconButtonChromeHang("small");
 /** The ⋯ that opens a menu. */
 export function MenuTrigger({ label, testID }: { label: string; testID: string }) {
   const compact = useIsCompactFormFactor();
-  const style = useIconButtonChromeStyle({ size: "small", compact, style: styles.trigger });
+  const scope = useIconButtonChromeScope();
+  const inPill = scope === "pill";
+  const style = useIconButtonChromeStyle({
+    size: "small",
+    compact,
+    style: inPill ? undefined : styles.trigger,
+  });
   const glyphSize = useIconButtonChromeGlyphSize("small", compact);
+  const hitSlop = useIconButtonChromeHitSlop("small");
   return (
     <DropdownMenuTrigger
       accessibilityRole="button"
       accessibilityLabel={label}
+      hitSlop={hitSlop}
       style={style}
       testID={testID}
     >

@@ -14,7 +14,7 @@ import { Alert as InlineAlert } from "@/components/ui/alert";
 import { HeaderToggleButton } from "@/components/headers/header-toggle-button";
 import { Button } from "@/components/ui/button";
 import { Field, FormTextInput } from "@/components/ui/form-field";
-import { iconButtonChromeGlyphSize } from "@/components/ui/icon-button-chrome";
+import { useIconButtonChromeGlyphSize } from "@/components/ui/icon-button-chrome";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { getIsElectron, isWeb } from "@/constants/platform";
 import { useToast } from "@/contexts/toast-context";
@@ -117,10 +117,17 @@ export function HostRefusalSheetHost() {
   );
 }
 
+/** Returns true when `serverId` currently has an active runtime hello rejection notice. */
+export function useHasHostRefusal(serverId: string): boolean {
+  const rejection = useHostRuntimeHelloRejection(serverId);
+  return Boolean(serverId && rejection);
+}
+
 /** Compact warning icon button in workspace headers that reopens `HostRefusalSheet`. */
 export function HostRefusalHeaderButton({ serverId }: { serverId: string }) {
   const { t } = useTranslation();
   const rejection = useHostRuntimeHelloRejection(serverId);
+  const glyphSize = useIconButtonChromeGlyphSize("large");
   const hosts = useHosts();
   const hostName = useMemo(
     () => hosts.find((entry) => entry.serverId === serverId)?.label?.trim() || serverId,
@@ -151,7 +158,7 @@ export function HostRefusalHeaderButton({ serverId }: { serverId: string }) {
       accessibilityLabel={presentation.shortStatus}
       testID="workspace-refusal-header-button"
     >
-      <ThemedAlertTriangle size={iconButtonChromeGlyphSize("large")} />
+      <ThemedAlertTriangle size={glyphSize} />
     </HeaderToggleButton>
   );
 }

@@ -1,13 +1,19 @@
-import { memo, useCallback, useMemo, type ReactNode } from "react";
-import { useIsCompactFormFactor } from "@/constants/layout";
-import { HostRefusalHeaderButton } from "@/hosts/host-refusal-sheet";
+import { memo, useCallback, useMemo, useRef, type ReactNode } from "react";
+import { useTranslation } from "react-i18next";
+import { View } from "react-native";
+import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
+import { HostRefusalHeaderButton, useHasHostRefusal } from "@/hosts/host-refusal-sheet";
+import { useKeyedState } from "@/hooks/use-keyed-state";
 import type { WorkspaceCompactHeaderTabs } from "@/screens/workspace/adaptive-workspace-chrome";
 import {
   CompactWorkspaceHeader,
   MobileWorkspaceTabSwitcher,
-  WorkspaceWindowActions,
+  MobileWorkspaceTabSwitcherTrigger,
 } from "@/screens/workspace/compact-workspace-header";
-import { WorkspaceHeaderMenuMobile } from "@/screens/workspace/workspace-header-menu";
+import {
+  WorkspaceHeaderMenuDesktop,
+  WorkspaceHeaderMenuMobile,
+} from "@/screens/workspace/workspace-header-menu";
 import { usePanelStore } from "@/stores/panel-store";
 import { useWorkspaceRef, useWorkspaceScreenModel } from "@/workspace/context";
 import { useCanReopenClosedWorkspaceTab } from "@/workspace-tabs/close";
@@ -15,7 +21,7 @@ import type { WorkspaceHeaderFields } from "./header-fields";
 import { useHeaderMenuActions, useHeaderProjectRow, useHeaderScripts } from "./use-header-bindings";
 
 export interface WorkspaceCompactHeaderProps {
-  /** `"full"` draws only the window actions, for layouts showing the full header. */
+  /** `"full"` mounts only the unfolded-landscape vertical bar actions, for layouts showing the full header. */
   headerVariant: "compact" | "full";
   isFocused: boolean;
   fields: WorkspaceHeaderFields;
@@ -24,6 +30,7 @@ export interface WorkspaceCompactHeaderProps {
   liveTerminalIds: readonly string[];
   createTerminalDisabled: boolean;
   explorerAction: ReactNode;
+  explorerOverflowItem?: ReactNode;
   inDesktopTitlebar: boolean;
   showWorkspaceSetup: boolean;
   onOpenSetupTab: () => void;
@@ -31,7 +38,7 @@ export interface WorkspaceCompactHeaderProps {
 }
 
 /**
- * The compact header of the enclosing workspace. Its action slots can render in the window bar,
+ * The compact header of the enclosing workspace. Its action slots can render in `VerticalBarSlot`,
  * through a portal that drops the workspace providers: pass them everything they need.
  */
 export const WorkspaceCompactHeader = memo(function WorkspaceCompactHeader({
@@ -42,17 +49,22 @@ export const WorkspaceCompactHeader = memo(function WorkspaceCompactHeader({
   liveTerminalIds,
   createTerminalDisabled,
   explorerAction,
+  explorerOverflowItem = null,
   inDesktopTitlebar,
   showWorkspaceSetup,
   onOpenSetupTab,
   onReloadAgent,
 }: WorkspaceCompactHeaderProps) {
+  const { t } = useTranslation();
   const workspace = useWorkspaceRef();
   const { serverId } = workspace;
   const { commands, dialogs } = useWorkspaceScreenModel();
-  const isCompact = useIsCompactFormFactor();
   const isFocusModeEnabled = usePanelStore((state) => state.desktop.focusModeEnabled);
   const toggleFocusMode = usePanelStore((state) => state.toggleFocusMode);
+  const hasHostRefusal = useHasHostRefusal(serverId);
+  const [tabSwitcherOpen, setTabSwitcherOpen] = useKeyedState(workspace.key, false);
+  const tabSwitcherAnchorRef = useRef<View>(null);
+  const openTabSwitcher = useCallback(() => setTabSwitcherOpen(true), [setTabSwitcherOpen]);
   const menuActions = useHeaderMenuActions({
     currentBranchName: fields.currentBranchName,
     showWorkspaceSetup,
@@ -60,44 +72,34 @@ export const WorkspaceCompactHeader = memo(function WorkspaceCompactHeader({
   });
   const canReopenClosedTab = useCanReopenClosedWorkspaceTab(workspace.key);
   const scripts = useHeaderScripts(liveTerminalIds);
-  const renderWindowActions = useCallback(
-    (actions: ReactNode) => (
-      <WorkspaceWindowActions isFocused={isFocused} isCompact={isCompact}>
-        {actions}
-      </WorkspaceWindowActions>
-    ),
-    [isFocused, isCompact],
-  );
 
   const subtitle = useHeaderProjectRow(fields);
-  const hostNotice = useMemo(() => <HostRefusalHeaderButton serverId={serverId} />, [serverId]);
-  const tabSwitcher = useMemo(
+  const hostNotice = useMemo(
+    () => (hasHostRefusal ? <HostRefusalHeaderButton serverId={serverId} /> : null),
+    [hasHostRefusal, serverId],
+  );
+  const tabSwitcherTrigger = useMemo(
     () =>
       paneTabs ? (
-        <MobileWorkspaceTabSwitcher
-          paneId={paneTabs.actions.pane?.id}
-          tabs={paneTabs.tabs}
-          activeTabKey={paneTabs.activeTabKey}
-          workspace={workspace}
-          onSelectSwitcherTab={commands.tabs.reveal}
-          createTerminalDisabled={createTerminalDisabled}
-          onCreateDraftTab={commands.create.draft}
-          onCreateTerminal={commands.create.terminal}
-          onCopyResumeCommand={commands.copy.resumeCommand}
-          onCopyAgentId={commands.copy.agentId}
-          onCopyTerminalId={commands.copy.terminalId}
-          onReloadAgent={onReloadAgent}
-          onRenameTab={dialogs.openRenameTab}
-          onCloseTab={commands.tabs.close}
-          onCloseTabsAbove={paneTabs.actions.closeAbove}
-          onCloseTabsBelow={paneTabs.actions.closeBelow}
-          onCloseOtherTabs={paneTabs.actions.closeOthers}
+        <MobileWorkspaceTabSwitcherTrigger
+          tabCount={paneTabs.tabs.length}
+          onOpen={openTabSwitcher}
+          anchorRef={tabSwitcherAnchorRef}
         />
       ) : null,
-    [paneTabs, workspace, commands, dialogs, createTerminalDisabled, onReloadAgent],
+    [openTabSwitcher, paneTabs],
+  );
+  const tabSwitcherOverflowItem = useMemo(
+    () =>
+      paneTabs ? (
+        <DropdownMenuItem testID="workspace-bar-overflow-tabs" onSelect={openTabSwitcher}>
+          {t("workspace.tabs.switcher.title")}
+        </DropdownMenuItem>
+      ) : null,
+    [openTabSwitcher, paneTabs, t],
   );
   const showCreateBrowserTab = commands.create.isBrowserSupported();
-  const menu = useMemo(
+  const mobileMenu = useMemo(
     () => (
       <WorkspaceHeaderMenuMobile
         {...menuActions}
@@ -126,19 +128,53 @@ export const WorkspaceCompactHeader = memo(function WorkspaceCompactHeader({
       commands,
     ],
   );
+  const desktopMenu = useMemo(
+    () => <WorkspaceHeaderMenuDesktop workspace={workspace} {...menuActions} />,
+    [menuActions, workspace],
+  );
 
   return (
-    <CompactWorkspaceHeader
-      headerVariant={headerVariant}
-      isLoading={fields.isLoading}
-      title={fields.title}
-      subtitle={subtitle}
-      inDesktopTitlebar={inDesktopTitlebar}
-      hostNotice={hostNotice}
-      tabSwitcher={tabSwitcher}
-      menu={menu}
-      explorerAction={explorerAction}
-      renderWindowActions={renderWindowActions}
-    />
+    <>
+      <CompactWorkspaceHeader
+        headerVariant={headerVariant}
+        isFocused={isFocused}
+        isLoading={fields.isLoading}
+        title={fields.title}
+        subtitle={subtitle}
+        inDesktopTitlebar={inDesktopTitlebar}
+        hostNotice={hostNotice}
+        tabSwitcherTrigger={tabSwitcherTrigger}
+        tabSwitcherOverflowItem={tabSwitcherOverflowItem}
+        mobileMenu={mobileMenu}
+        desktopMenu={desktopMenu}
+        explorerAction={explorerAction}
+        explorerOverflowItem={explorerOverflowItem}
+      />
+      {paneTabs ? (
+        <MobileWorkspaceTabSwitcher
+          paneId={paneTabs.actions.pane?.id}
+          tabs={paneTabs.tabs}
+          activeTabKey={paneTabs.activeTabKey}
+          workspace={workspace}
+          onSelectSwitcherTab={commands.tabs.reveal}
+          createTerminalDisabled={createTerminalDisabled}
+          onCreateDraftTab={commands.create.draft}
+          onCreateTerminal={commands.create.terminal}
+          onCopyResumeCommand={commands.copy.resumeCommand}
+          onCopyAgentId={commands.copy.agentId}
+          onCopyTerminalId={commands.copy.terminalId}
+          onReloadAgent={onReloadAgent}
+          onRenameTab={dialogs.openRenameTab}
+          onCloseTab={commands.tabs.close}
+          onCloseTabsAbove={paneTabs.actions.closeAbove}
+          onCloseTabsBelow={paneTabs.actions.closeBelow}
+          onCloseOtherTabs={paneTabs.actions.closeOthers}
+          open={tabSwitcherOpen}
+          onOpenChange={setTabSwitcherOpen}
+          anchorRef={tabSwitcherAnchorRef}
+          hideTrigger
+        />
+      ) : null}
+    </>
   );
 });

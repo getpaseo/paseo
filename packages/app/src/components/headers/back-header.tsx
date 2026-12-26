@@ -8,10 +8,13 @@ import { ScreenHeader } from "./screen-header";
 import { ScreenTitle } from "./screen-title";
 import { CompactHeader } from "./compact-header";
 import { useIsCompactFormFactor } from "@/constants/layout";
+import type { VerticalBarGroupSpec } from "@/window-layout";
 
 interface BackHeaderProps {
   title?: string;
   rightContent?: ReactNode;
+  barGroups?: readonly VerticalBarGroupSpec<ReactNode>[];
+  verticalBarActive?: boolean;
   onBack?: () => void;
 }
 
@@ -19,10 +22,25 @@ function goBack(): void {
   router.back();
 }
 
-export function BackHeader({ title, rightContent, onBack }: BackHeaderProps) {
+export function BackHeader({
+  title,
+  rightContent,
+  barGroups,
+  verticalBarActive,
+  onBack,
+}: BackHeaderProps) {
   const isCompact = useIsCompactFormFactor();
   if (isCompact) {
-    return <CompactHeader navigation="back" title={title} onBack={onBack} actions={rightContent} />;
+    return (
+      <CompactHeader
+        navigation="back"
+        title={title}
+        onBack={onBack}
+        actions={rightContent}
+        barGroups={barGroups}
+        verticalBarActive={verticalBarActive}
+      />
+    );
   }
   return <DesktopBackHeader title={title} rightContent={rightContent} onBack={onBack} />;
 }
