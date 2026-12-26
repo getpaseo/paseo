@@ -72,6 +72,17 @@ Paseo 中的 Agent 可以操作 Paseo 桌面应用里的真实浏览器标签页
 - **限于工作区的文件上传**：文件上传只能引用 Agent 所属工作区内的文件。
 - **共享 Paseo 浏览器配置**：标签页共享你在 Paseo 中使用的浏览器配置文件，包括 cookie 和登录状态。这让需要登录的页面测试成为可能，也是该功能必须按主机显式开启的原因。
 
+## Desktop 原生 DevTools API {#native-desktop-devtools-api}
+
+浏览器插件可以检查 `paseoDesktop.browser.nativeBridgeVersion`（目前为 `1`），
+并使用 `sendNativeCommand`、`readNativeEvents` 和 `captureNativeFrame`。
+请求需指定浏览器标签页和工作区。Desktop 会确认标签页属于调用方的窗口和工作区。
+要新建、关闭或移动标签页，请使用常规的浏览器标签页 API。
+
+请先启用相应的 CDP 域，再读取事件，并定期清空事件缓冲区。缓冲区会报告丢弃的事件数。
+当另一条命令正在等待 JavaScript 时，你仍可检查或恢复已暂停的执行。
+投屏没有新画面时，静态截图会刷新未发生变化的标签页。
+
 ## 何时使用 Paseo 浏览器 {#when-to-use-the-paseo-browser}
 
 以下场景适合使用 Paseo 内置浏览器：

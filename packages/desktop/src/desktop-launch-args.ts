@@ -4,6 +4,7 @@ const ELECTRON_ARG_PREFIXES = [
   "--force-device-scale-factor=",
   "--inspect=",
   "--ozone-platform=",
+  "--ozone-platform-hint=",
   "--remote-debugging-address=",
   "--remote-debugging-port=",
 ];
@@ -33,4 +34,31 @@ export function getDesktopLaunchArgs(input: { argv: string[]; isDefaultApp: bool
   const terminator = args.indexOf("--");
   const end = terminator === -1 ? args.length : terminator;
   return [...args.slice(0, end).filter((arg) => !isElectronSwitch(arg)), ...args.slice(end)];
+}
+
+// The Linux launcher puts a terminator before the CLI command. Keep its entire payload.
+export function getDesktopCliArgs(input: { argv: string[]; isDefaultApp: boolean }): string[] {
+  const args = getRawLaunchArgs(input);
+  let index = 0;
+  for (; index < args.length; index++) {
+    const arg = args[index]!;
+    if (arg === "--") return args.slice(index + 1);
+    if (arg === "--ozone-platform" || arg === "--ozone-platform-hint") {
+      const value = args[index + 1];
+      if (value && !value.startsWith("-")) index++;
+      continue;
+    }
+    if (!isElectronSwitch(arg)) break;
+  }
+  // Without the launcher terminator, keep stripping Electron-injected switches for
+  // older wrappers. Agent send's required --prompt value can itself look like one.
+  const cliArgs: string[] = [];
+  for (; index < args.length; index++) {
+    const arg = args[index]!;
+    if (arg === "--") return [...cliArgs, ...args.slice(index)];
+    if (isElectronSwitch(arg)) continue;
+    cliArgs.push(arg);
+    if (arg === "--prompt" && index + 1 < args.length) cliArgs.push(args[++index]!);
+  }
+  return cliArgs;
 }
