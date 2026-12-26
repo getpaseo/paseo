@@ -92,6 +92,10 @@ a ShadowTree commit. What follows from that:
   slide is planned (`getMobilePanelSlideStart`), for both drivers.
 - A docked panel keeps constant interpolations. A view that drops its native-driven style keeps the
   last value the driver wrote.
+- On iOS, the native overlay container keeps opacity `1` instead of interpolating to `0` at center:
+  `UIGlassEffect` inside a native-driven view mounted at opacity `0` fails to initialize its glass
+  backdrop even after opacity animates back to `1`. Offscreen `translateX` and backdrop opacity
+  already hide closed overlays.
 
 ## Why one position
 
