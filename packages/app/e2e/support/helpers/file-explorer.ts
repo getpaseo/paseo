@@ -1,6 +1,7 @@
 import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { expect, type Download, type Page } from "@playwright/test";
+import { expect, type Download, type Locator, type Page } from "@playwright/test";
+import { visibleComposerLocator } from "./composer";
 import type { WithWorkspace } from "./with-workspace";
 import { openFilesPanel } from "./workspace-tabs";
 
@@ -110,4 +111,66 @@ export async function downloadFileFromPreview(page: Page): Promise<Download> {
   const downloaded = page.waitForEvent("download");
   await button.click();
   return downloaded;
+}
+
+export async function dragWorkspaceFileToComposer(
+  page: Page,
+  source: Locator,
+  options?: { cancelWithEscape?: boolean; expectedPreview?: string },
+): Promise<void> {
+  const composer = visibleComposerLocator(page);
+  await expect(source).toBeVisible({ timeout: 30_000 });
+  await expect(composer).toBeVisible({ timeout: 30_000 });
+
+  const sourceBox = await source.boundingBox();
+  const targetBox = await composer.boundingBox();
+  if (!sourceBox || !targetBox) {
+    throw new Error("Workspace file drag requires visible source and composer target");
+  }
+
+  const startX = sourceBox.x + sourceBox.width / 2;
+  const startY = sourceBox.y + sourceBox.height / 2;
+  const endX = targetBox.x + targetBox.width / 2;
+  const endY = targetBox.y + targetBox.height / 2;
+
+  await page.mouse.move(startX, startY);
+  await page.mouse.down();
+  await page.mouse.move(startX - 12, startY);
+  if (options?.expectedPreview) {
+    await expect(page.getByTestId("workspace-file-drag-preview")).toContainText(
+      options.expectedPreview,
+    );
+  }
+  await page.mouse.move(endX, endY, { steps: 12 });
+
+  if (options?.cancelWithEscape) {
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("workspace-file-drag-preview")).toHaveCount(0);
+    await page.mouse.up();
+    return;
+  }
+
+  await page.mouse.up();
+  await expect(page.getByTestId("workspace-file-drag-preview")).toHaveCount(0);
+}
+
+export async function expectWorkspaceFileDraggable(
+  page: Page,
+  source: Locator,
+  expectedPreview: string,
+): Promise<void> {
+  await expect(source).toBeVisible({ timeout: 30_000 });
+  const box = await source.boundingBox();
+  if (!box) {
+    throw new Error("Workspace file drag source has no bounding box");
+  }
+  const startX = box.x + box.width / 2;
+  const startY = box.y + box.height / 2;
+  await page.mouse.move(startX, startY);
+  await page.mouse.down();
+  await page.mouse.move(startX - 12, startY);
+  await expect(page.getByTestId("workspace-file-drag-preview")).toContainText(expectedPreview);
+  await page.keyboard.press("Escape");
+  await expect(page.getByTestId("workspace-file-drag-preview")).toHaveCount(0);
+  await page.mouse.up();
 }

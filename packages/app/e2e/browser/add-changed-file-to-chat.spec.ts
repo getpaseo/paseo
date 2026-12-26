@@ -9,6 +9,7 @@ import {
 } from "../support/helpers/composer";
 import { expectAgentIdle } from "../support/helpers/agent-stream";
 import {
+  dragWorkspaceFileToComposer,
   fileExplorerEntry,
   fileExplorerTree,
   openFileExplorer,
@@ -112,47 +113,6 @@ test("keeps a file added from Changes when an earlier send fails", async ({ page
   }
 });
 
-async function dragElementToComposer(
-  page: Page,
-  source: Locator,
-  options?: { cancelWithEscape?: boolean; expectedPreview?: string },
-): Promise<void> {
-  const composer = visibleComposerLocator(page);
-  await expect(source).toBeVisible({ timeout: 30_000 });
-  await expect(composer).toBeVisible({ timeout: 30_000 });
-
-  const sourceBox = await source.boundingBox();
-  const targetBox = await composer.boundingBox();
-  if (!sourceBox || !targetBox) {
-    throw new Error("Workspace file drag requires visible source and composer target");
-  }
-
-  const startX = sourceBox.x + sourceBox.width / 2;
-  const startY = sourceBox.y + sourceBox.height / 2;
-  const endX = targetBox.x + targetBox.width / 2;
-  const endY = targetBox.y + targetBox.height / 2;
-
-  await page.mouse.move(startX, startY);
-  await page.mouse.down();
-  await page.mouse.move(startX - 12, startY);
-  if (options?.expectedPreview) {
-    await expect(page.getByTestId("workspace-file-drag-preview")).toContainText(
-      options.expectedPreview,
-    );
-  }
-  await page.mouse.move(endX, endY, { steps: 12 });
-
-  if (options?.cancelWithEscape) {
-    await page.keyboard.press("Escape");
-    await expect(page.getByTestId("workspace-file-drag-preview")).toHaveCount(0);
-    await page.mouse.up();
-    return;
-  }
-
-  await page.mouse.up();
-  await expect(page.getByTestId("workspace-file-drag-preview")).toHaveCount(0);
-}
-
 async function scrollExplorerUntilVisible(page: Page, fileName: string): Promise<Locator> {
   const tree = fileExplorerTree(page);
   const entry = fileExplorerEntry(page, fileName);
@@ -224,7 +184,7 @@ test("drags workspace files from Explorer, scrolled Explorer, and Diff headers i
 
     await test.step("dragging a file from File Explorer attaches it without opening a file tab", async () => {
       await openFileExplorer(page);
-      await dragElementToComposer(page, fileExplorerEntry(page, "alpha-top.ts"), {
+      await dragWorkspaceFileToComposer(page, fileExplorerEntry(page, "alpha-top.ts"), {
         expectedPreview: "alpha-top.ts",
       });
 
@@ -233,7 +193,7 @@ test("drags workspace files from Explorer, scrolled Explorer, and Diff headers i
     });
 
     await test.step("pressing Escape mid-drag cancels cleanly without attaching", async () => {
-      await dragElementToComposer(page, fileExplorerEntry(page, "item-01.ts"), {
+      await dragWorkspaceFileToComposer(page, fileExplorerEntry(page, "item-01.ts"), {
         expectedPreview: "item-01.ts",
         cancelWithEscape: true,
       });
@@ -243,7 +203,7 @@ test("drags workspace files from Explorer, scrolled Explorer, and Diff headers i
 
     await test.step("dragging a file from a scrolled File Explorer attaches it", async () => {
       const scrolledEntry = await scrollExplorerUntilVisible(page, "item-38.ts");
-      await dragElementToComposer(page, scrolledEntry, {
+      await dragWorkspaceFileToComposer(page, scrolledEntry, {
         expectedPreview: "item-38.ts",
       });
 
@@ -258,7 +218,7 @@ test("drags workspace files from Explorer, scrolled Explorer, and Diff headers i
         .filter({ hasText: "diff-header.ts" })
         .first();
       await expect(changedTreeRow).toBeVisible({ timeout: 30_000 });
-      await dragElementToComposer(page, changedTreeRow, {
+      await dragWorkspaceFileToComposer(page, changedTreeRow, {
         expectedPreview: "diff-header.ts",
       });
 
@@ -286,7 +246,7 @@ test("drags workspace files from Explorer, scrolled Explorer, and Diff headers i
         )
         .first();
       await expect(diffHeader).toBeVisible({ timeout: 30_000 });
-      await dragElementToComposer(page, diffHeader, {
+      await dragWorkspaceFileToComposer(page, diffHeader, {
         expectedPreview: "diff-doc-header.ts",
       });
 
