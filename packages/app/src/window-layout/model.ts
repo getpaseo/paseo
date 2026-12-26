@@ -51,7 +51,7 @@ export function resolveTopBand(systemTop: number, layout: WindowLayout | null): 
 }
 
 /** True when the system reports a usable vertical bar rectangle on either horizontal edge. */
-export function hasUsableVerticalBar(
+function hasUsableVerticalBar(
   layout: Pick<WindowLayout, "verticalBarEdge" | "verticalBar"> | null | undefined,
 ): boolean {
   return layout != null && layout.verticalBarEdge !== "none" && layout.verticalBar !== null;
@@ -64,7 +64,7 @@ export function hasUsableVerticalBar(
  *   landscape, unfolded landscape Duo), use `topBar.y` so top controls clear display corner arcs.
  * - Otherwise preserve `systemTop` (regular iPhones, iPads, desktop).
  */
-export function resolveSafeAreaTop(systemTop: number, layout: WindowLayout | null): number {
+function resolveSafeAreaTop(systemTop: number, layout: WindowLayout | null): number {
   const bar = layout?.topBar;
   if (!layout || !bar) return systemTop;
   const topBand = resolveTopBand(systemTop, layout);

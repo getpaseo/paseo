@@ -1,8 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  hasUsableVerticalBar,
   resolveSafeAreaInsets,
-  resolveSafeAreaTop,
   resolveTopBand,
   resolveWorkspaceActionPlacement,
   type WindowLayout,
@@ -82,15 +80,15 @@ describe("resolveSafeAreaInsets", () => {
       bottomClearance: 26,
     });
 
-    expect(resolveSafeAreaTop(0, foldedPortrait)).toBe(26);
-    expect(resolveSafeAreaTop(0, foldedLandscape)).toBe(26);
-    expect(resolveSafeAreaTop(0, unfoldedLandscape)).toBe(26);
     expect(
       resolveSafeAreaInsets({ top: 0, right: 84, bottom: 34, left: 0 }, foldedPortrait),
     ).toEqual({ top: 26, right: 84, bottom: 26, left: 0 });
     expect(
       resolveSafeAreaInsets({ top: 0, right: 0, bottom: 34, left: 84 }, foldedLandscape),
     ).toEqual({ top: 26, right: 0, bottom: 26, left: 84 });
+    expect(
+      resolveSafeAreaInsets({ top: 0, right: 84, bottom: 34, left: 0 }, unfoldedLandscape),
+    ).toEqual({ top: 26, right: 84, bottom: 26, left: 0 });
   });
 
   it("leaves regular iPhones (verticalBarEdge === none) and desktop (null layout) untouched", () => {
@@ -107,17 +105,18 @@ describe("resolveSafeAreaInsets", () => {
       topBar: { x: 59, y: 26, width: 756, height: 44 },
     });
 
-    expect(resolveSafeAreaTop(62, regularIphonePortrait)).toBe(62);
-    expect(resolveSafeAreaTop(0, regularIphoneLandscape)).toBe(0);
-    expect(resolveSafeAreaTop(0, null)).toBe(0);
-    expect(
-      resolveSafeAreaInsets({ top: 62, right: 0, bottom: 34, left: 0 }, regularIphonePortrait),
-    ).toEqual({ top: 62, right: 0, bottom: 34, left: 0 });
+    const portraitInsets = { top: 62, right: 0, bottom: 34, left: 0 };
+    const landscapeInsets = { top: 0, right: 59, bottom: 21, left: 59 };
+    const desktopInsets = { top: 0, right: 0, bottom: 0, left: 0 };
+
+    expect(resolveSafeAreaInsets(portraitInsets, regularIphonePortrait)).toBe(portraitInsets);
+    expect(resolveSafeAreaInsets(landscapeInsets, regularIphoneLandscape)).toBe(landscapeInsets);
+    expect(resolveSafeAreaInsets(desktopInsets, null)).toBe(desktopInsets);
   });
 });
 
-describe("hasUsableVerticalBar and resolveWorkspaceActionPlacement", () => {
-  it("recognizes both leading and trailing vertical bars with a non-null rect", () => {
+describe("resolveWorkspaceActionPlacement", () => {
+  it("places actions in the vertical bar for both leading and trailing bars with a non-null rect", () => {
     const leadingBar = layout({
       verticalBarEdge: "leading",
       verticalBar: { x: 26, y: 82, width: 44, height: 350 },
@@ -127,15 +126,13 @@ describe("hasUsableVerticalBar and resolveWorkspaceActionPlacement", () => {
       verticalBar: { x: 396, y: 174, width: 44, height: 470 },
     });
 
-    expect(hasUsableVerticalBar(leadingBar)).toBe(true);
-    expect(hasUsableVerticalBar(trailingBar)).toBe(true);
-    expect(hasUsableVerticalBar({ ...leadingBar, verticalBar: null })).toBe(false);
-    expect(hasUsableVerticalBar({ ...trailingBar, verticalBarEdge: "none" })).toBe(false);
-    expect(hasUsableVerticalBar(null)).toBe(false);
-
     expect(resolveWorkspaceActionPlacement(leadingBar)).toBe("vertical-bar");
     expect(resolveWorkspaceActionPlacement(trailingBar)).toBe("vertical-bar");
     expect(resolveWorkspaceActionPlacement({ ...leadingBar, verticalBar: null })).toBe("header");
+    expect(resolveWorkspaceActionPlacement({ ...trailingBar, verticalBarEdge: "none" })).toBe(
+      "header",
+    );
+    expect(resolveWorkspaceActionPlacement(null)).toBe("header");
   });
 });
 

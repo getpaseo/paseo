@@ -43,34 +43,36 @@ describe("isCompactViewportWidth", () => {
 });
 
 describe("resolveContentArea and isPhoneShell", () => {
-  it("resolves horizontal contentArea and enters phone shell on folded landscape Duo (678 - 84 = 594 < 600)", () => {
-    const foldedPortrait = {
-      width: 466,
-      safeArea: { top: 26, right: 84, bottom: 26, left: 0 },
-    };
-    expect(resolveContentArea(foldedPortrait)).toEqual({ x: 0, width: 382 });
-    expect(isPhoneShell(foldedPortrait)).toBe(true);
+  it("subtracts horizontal safe areas, clamps negative widths to 0, and applies the 600pt threshold to usable width", () => {
+    // 600pt with zero side insets stays wide; subtracting side insets below 600pt enters phone shell.
+    expect(
+      resolveContentArea({ width: 600, safeArea: { top: 0, right: 0, bottom: 0, left: 0 } }),
+    ).toEqual({ x: 0, width: 600 });
+    expect(isPhoneShell({ width: 600, safeArea: { top: 0, right: 0, bottom: 0, left: 0 } })).toBe(
+      false,
+    );
 
-    const foldedLandscape = {
-      width: 678,
-      safeArea: { top: 26, right: 0, bottom: 26, left: 84 },
-    };
-    expect(resolveContentArea(foldedLandscape)).toEqual({ x: 84, width: 594 });
-    expect(isPhoneShell(foldedLandscape)).toBe(true);
+    expect(
+      resolveContentArea({ width: 683, safeArea: { top: 0, right: 0, bottom: 0, left: 84 } }),
+    ).toEqual({ x: 84, width: 599 });
+    expect(isPhoneShell({ width: 683, safeArea: { top: 0, right: 0, bottom: 0, left: 84 } })).toBe(
+      true,
+    );
 
-    const unfoldedLandscape = {
-      width: 951,
-      safeArea: { top: 26, right: 84, bottom: 26, left: 0 },
-    };
-    expect(resolveContentArea(unfoldedLandscape)).toEqual({ x: 0, width: 867 });
-    expect(isPhoneShell(unfoldedLandscape)).toBe(false);
+    expect(
+      resolveContentArea({ width: 684, safeArea: { top: 0, right: 0, bottom: 0, left: 84 } }),
+    ).toEqual({ x: 84, width: 600 });
+    expect(isPhoneShell({ width: 684, safeArea: { top: 0, right: 0, bottom: 0, left: 84 } })).toBe(
+      false,
+    );
 
-    const unfoldedPortrait = {
-      width: 669,
-      safeArea: { top: 26, right: 0, bottom: 26, left: 0 },
-    };
-    expect(resolveContentArea(unfoldedPortrait)).toEqual({ x: 0, width: 669 });
-    expect(isPhoneShell(unfoldedPortrait)).toBe(false);
+    // Clamps to zero when side insets exceed total width.
+    expect(
+      resolveContentArea({ width: 100, safeArea: { top: 0, right: 80, bottom: 0, left: 80 } }),
+    ).toEqual({ x: 80, width: 0 });
+    expect(isPhoneShell({ width: 100, safeArea: { top: 0, right: 80, bottom: 0, left: 80 } })).toBe(
+      true,
+    );
   });
 });
 

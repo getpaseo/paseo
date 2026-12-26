@@ -3,7 +3,7 @@ import { Pressable, StyleSheet, type StyleProp, type ViewStyle } from "react-nat
 import { GestureDetector, type GestureType } from "react-native-gesture-handler";
 import Animated, { useAnimatedStyle } from "react-native-reanimated";
 import { isWeb } from "@/constants/platform";
-import { useLeadingRegionLayout, useTrailingRegionLayout } from "@/shell-layout/provider";
+import { useLeadingRegionLayout, useTrailingRegionLayout } from "@/shell-layout";
 import { useWindowChromeCorners, WindowChromeRootRegion } from "@/utils/desktop-window";
 import { usePanelStore, type MobilePanelView } from "@/stores/panel-store";
 import { isMobilePanelOverlayInteractive } from "./model";

@@ -28,11 +28,11 @@ import { TitlebarDragSurface } from "@/components/desktop/titlebar-drag-surface"
 import { WindowSidebarMenuToggle } from "@/components/headers/sidebar-menu-toggle";
 import { resolveDesktopSidebarWidth } from "@/components/desktop-sidebar-layout";
 import {
+  ResizableDockFrame,
   useContentArea,
   useLeadingRegionLayout,
   useSetLeadingResizeActive,
-} from "@/shell-layout/provider";
-import { ResizableDockFrame } from "@/shell-layout/resizable-dock-frame";
+} from "@/shell-layout";
 import {
   leadingLineGap,
   SIDEBAR_CONTENT_END_INSET,

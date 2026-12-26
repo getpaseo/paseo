@@ -26,6 +26,8 @@ const NOOP = () => {};
 const INITIAL_SAFE_AREA = { top: 20, right: 0, bottom: 10, left: 0 };
 const FALLBACK_SAFE_AREA = { top: 28, right: 0, bottom: 16, left: 0 };
 const SURFACE_STYLE = { flex: 1 } as const;
+const DUO_LANDSCAPE_ROOT_STYLE = { width: 678, height: 466, flexDirection: "row" } as const;
+const DUO_INNER_STYLE = { flex: 1 } as const;
 const COMPACT_HEADER = <Text testID="vp-header-compact">compact</Text>;
 const FULL_HEADER = <Text testID="vp-header-full">full</Text>;
 const DIVISION_INTENT: ShellIntent = {
@@ -270,17 +272,19 @@ describe("NativeViewportProviderView", () => {
       const isCompact = useIsCompactFormFactor();
       const layout = useShellLayout();
       return (
-        <WindowLayoutSurface compact={isCompact} style={SURFACE_STYLE}>
-          <RegionSlot geometry={layout.leading} testID="duo-leading-slot">
-            <View testID="duo-leading-child" />
-          </RegionSlot>
-          <View testID="duo-surface-inner">
-            <Text testID="duo-compact-flag">{String(isCompact)}</Text>
-            <Text testID="duo-can-dock">{String(layout.canDockSidebars)}</Text>
-            <Text testID="duo-content-area">{JSON.stringify(layout.contentArea)}</Text>
-            <Text testID="duo-safe-top">{String(layout.viewport.safeArea.top)}</Text>
-          </View>
-        </WindowLayoutSurface>
+        <View testID="duo-window-root" style={DUO_LANDSCAPE_ROOT_STYLE}>
+          <WindowLayoutSurface compact={isCompact} style={DUO_INNER_STYLE}>
+            <RegionSlot geometry={layout.leading} testID="duo-leading-slot">
+              <View testID="duo-leading-child" style={DUO_INNER_STYLE} />
+            </RegionSlot>
+            <View testID="duo-surface-inner" style={DUO_INNER_STYLE}>
+              <Text testID="duo-compact-flag">{String(isCompact)}</Text>
+              <Text testID="duo-can-dock">{String(layout.canDockSidebars)}</Text>
+              <Text testID="duo-content-area">{JSON.stringify(layout.contentArea)}</Text>
+              <Text testID="duo-safe-top">{String(layout.viewport.safeArea.top)}</Text>
+            </View>
+          </WindowLayoutSurface>
+        </View>
       );
     }
 
@@ -317,15 +321,21 @@ describe("NativeViewportProviderView", () => {
     );
     expect(container.querySelector('[data-testid="duo-safe-top"]')?.textContent).toBe("26");
 
+    const windowRect = container
+      .querySelector<HTMLElement>('[data-testid="duo-window-root"]')!
+      .getBoundingClientRect();
     const leadingSlot = container.querySelector<HTMLElement>('[data-testid="duo-leading-slot"]')!;
-    const slotStyle = window.getComputedStyle(leadingSlot);
-    expect(slotStyle.left).toBe("84px");
-    expect(slotStyle.width).toBe("594px");
-    expect(slotStyle.overflow).toBe("hidden");
+    const leadingSlotRect = leadingSlot.getBoundingClientRect();
+    const surfaceInnerRect = container
+      .querySelector<HTMLElement>('[data-testid="duo-surface-inner"]')!
+      .getBoundingClientRect();
 
-    const surface = container.querySelector<HTMLElement>(
-      '[data-testid="duo-surface-inner"]',
-    )!.parentElement!;
-    expect(window.getComputedStyle(surface).paddingLeft).toBe("84px");
+    // Verify rendered screen coordinates (relative to the 678pt window root) so any double-inset
+    // from an ancestor fails immediately.
+    expect(Math.round(leadingSlotRect.left - windowRect.left)).toBe(84);
+    expect(Math.round(leadingSlotRect.right - windowRect.left)).toBe(678);
+    expect(window.getComputedStyle(leadingSlot).overflow).toBe("hidden");
+    expect(Math.round(surfaceInnerRect.left - windowRect.left)).toBe(84);
+    expect(Math.round(surfaceInnerRect.right - windowRect.left)).toBe(678);
   });
 });

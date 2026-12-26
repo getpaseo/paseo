@@ -674,3 +674,105 @@ it("fails open-gesture touch-downs inside the iOS bottom home-indicator safe are
     usePanelStore.setState(initial, true);
   }
 });
+
+const COMPACT_TRAILING_INTENT: ShellIntent = {
+  ...COMPACT_INTENT,
+  activeOverlay: "trailing",
+};
+
+const FOLDED_DUO_VIEWPORT: ViewportSnapshot = {
+  width: 466,
+  height: 678,
+  safeArea: { top: 26, right: 84, bottom: 26, left: 0 },
+  topBand: null,
+  divisions: [],
+  verticalBarEdge: "trailing",
+  verticalBar: { x: 396, y: 174, width: 44, height: 470 },
+  occlusions: [],
+  fontScale: 1,
+  windowLayout: null,
+};
+
+it("scales Explorer open and close swipe travel and release threshold by trailing panel width on folded Duo", async () => {
+  const initial = usePanelStore.getState();
+  const host = document.createElement("div");
+  document.body.appendChild(host);
+  const root = createRoot(host);
+  const touchCapabilities = createNativePointerCapabilitiesSource();
+  let openRight: PanGesture | null = null;
+  let closeRight: PanGesture | null = null;
+  let readPosition: (() => number) | null = null;
+
+  function ExplorerGestureProbe() {
+    const runtime = useMobilePanelsRuntime();
+    readPosition = runtime.readPosition;
+    openRight = useOpenFileExplorerGesture({
+      enabled: true,
+      onOpen: () => usePanelStore.getState().showMobileFileExplorer(),
+    });
+    closeRight = useCloseFileExplorerGesture(true).gesture;
+    return null;
+  }
+
+  function renderProbe(intent: ShellIntent) {
+    return act(async () => {
+      root.render(
+        <PointerCapabilitiesProvider value={touchCapabilities}>
+          <ViewportContext.Provider value={FOLDED_DUO_VIEWPORT}>
+            <ShellLayoutProvider intent={intent} reconcileOverlayStore={false}>
+              <MobilePanelsProvider>
+                <ExplorerGestureProbe />
+              </MobilePanelsProvider>
+            </ShellLayoutProvider>
+          </ViewportContext.Provider>
+        </PointerCapabilitiesProvider>,
+      );
+    });
+  }
+
+  function panEvent(translationX: number, velocityX = 0) {
+    return {
+      translationX,
+      velocityX,
+    } as unknown as GestureUpdateEvent<PanGestureHandlerEventPayload> &
+      GestureStateChangeEvent<PanGestureHandlerEventPayload>;
+  }
+
+  try {
+    // 1. Folded portrait: windowWidth is 466pt, trailing panel width is 382pt.
+    // A slow 140pt swipe crosses 1/3 of 382pt (127.3pt) even though 140 < 466/3 (155.3pt).
+    usePanelStore.setState({ mobilePanel: { target: "agent", revision: 0 } });
+    await renderProbe(COMPACT_INTENT);
+
+    await act(async () => {
+      openRight!.handlers.onStart?.(panEvent(0));
+      openRight!.handlers.onUpdate?.(panEvent(-140));
+    });
+    expect(readPosition!()).toBeCloseTo(140 / 382, 5);
+
+    await act(async () => {
+      openRight!.handlers.onEnd?.(panEvent(-140, 0), true);
+    });
+    await expect.poll(() => usePanelStore.getState().mobilePanel.target).toBe("file-explorer");
+
+    // 2. Closing from file-explorer: a slow +140pt drag crosses 1/3 of 382pt and commits back to agent.
+    usePanelStore.setState({ mobilePanel: { target: "file-explorer", revision: 2 } });
+    await renderProbe(COMPACT_TRAILING_INTENT);
+    await expect.poll(() => readPosition!()).toBe(1);
+
+    await act(async () => {
+      closeRight!.handlers.onStart?.(panEvent(0));
+      closeRight!.handlers.onUpdate?.(panEvent(140));
+    });
+    expect(readPosition!()).toBeCloseTo(1 - 140 / 382, 5);
+
+    await act(async () => {
+      closeRight!.handlers.onEnd?.(panEvent(140, 0), true);
+    });
+    await expect.poll(() => usePanelStore.getState().mobilePanel.target).toBe("agent");
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+    usePanelStore.setState(initial, true);
+  }
+});

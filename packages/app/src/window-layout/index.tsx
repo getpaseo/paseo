@@ -7,9 +7,7 @@ export { WindowLayoutSurface, WindowLayoutDivisionGap } from "./surface";
 export { useTopBand } from "./context";
 export { WindowSafeArea, useWindowSafeAreaInsets } from "./window-safe-area";
 export {
-  hasUsableVerticalBar,
   resolveDesktopDivisionLayout,
-  resolveSafeAreaTop,
   resolveWorkspaceActionPlacement,
   resolveWorkspaceBarActions,
 } from "./model";

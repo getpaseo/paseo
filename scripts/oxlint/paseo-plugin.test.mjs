@@ -672,16 +672,18 @@ const WINDOW_GEOMETRY_RULE = "paseo/no-raw-window-geometry";
 const SIDE_SAFE_AREA_RULE = "paseo/no-side-safe-area-insets";
 
 for (const source of [
-  "export const edge = viewport.verticalBarEdge;",
-  "export const bar = layout?.verticalBar;",
-  "export const top = layout.topBar;",
-  "export const band = snapshot.topBand;",
-  'export const bar = layout["verticalBar"];',
-  "const { verticalBarEdge } = useViewportSnapshot(); export { verticalBarEdge };",
-  "const { verticalBar } = layout; export { verticalBar };",
-  "const { topBar, topBand } = layout; export { topBar, topBand };",
+  'import { useViewportSnapshot } from "@/shell-layout";\nexport function C() { return useViewportSnapshot().verticalBarEdge; }\n',
+  'import { useViewportSnapshot as useVp } from "@/shell-layout";\nexport function C() { const vp = useVp(); return vp.topBand; }\n',
+  'import { useWindowLayout } from "@/window-layout";\nexport function C() { return useWindowLayout()?.verticalBar; }\n',
+  'import { useWindowLayout as useWL } from "@/window-layout";\nexport function C() { const layout = useWL(); return layout?.["topBar"]; }\n',
+  'import { useViewportSnapshot } from "@/shell-layout/viewport-context";\nexport function C() { const { verticalBarEdge } = useViewportSnapshot(); return verticalBarEdge; }\n',
+  'import { useWindowLayout } from "@/window-layout";\nexport function C() { const { topBar } = useWindowLayout()!; return topBar; }\n',
+  'import { useShellLayout } from "@/shell-layout";\nexport function C() { const { viewport } = useShellLayout(); return viewport.verticalBar; }\n',
+  'import { useShellLayout } from "@/shell-layout";\nexport function C() { const { viewport: { topBand } } = useShellLayout(); return topBand; }\n',
+  'import type { WindowLayout } from "@/window-layout";\nexport function f(layout: WindowLayout | null) { return layout?.verticalBar; }\n',
+  'import type { TopBand } from "@/window-layout";\nexport function f(input: { topBand: TopBand | null }) { return input.topBand; }\n',
 ]) {
-  test(`raw window geometry read is reported outside shell-layout and window-layout: ${source}`, () => {
+  test(`raw window geometry read is reported outside shell-layout and window-layout: ${source.trim()}`, () => {
     const result = lint(
       source,
       WINDOW_GEOMETRY_RULE,
@@ -693,21 +695,37 @@ for (const source of [
   });
 }
 
-test("window geometry reads are allowed inside shell-layout and window-layout and via explicit allowlist", () => {
-  const source =
-    "const { verticalBarEdge, verticalBar, topBand } = viewport;\n" +
-    "export const a = layout?.topBar;\n" +
-    "export { verticalBarEdge, verticalBar, topBand };\n";
+test("unrelated styles/objects, shell/window owners, and explicit allowlist are allowed by no-raw-window-geometry", () => {
+  const unrelatedStyles =
+    "const styles = { topBar: { height: 44 }, verticalBar: { width: 1 } };\n" +
+    "export const a = styles.topBar;\n" +
+    "export const b = styles.verticalBar;\n" +
+    "export function C({ topBar }: { topBar: boolean }) { return topBar; }\n";
+  const unrelatedResult = lint(
+    unrelatedStyles,
+    WINDOW_GEOMETRY_RULE,
+    undefined,
+    "packages/app/src/screens/probe.tsx",
+  );
+  assert.equal(unrelatedResult.failed, false, unrelatedResult.output);
+
+  const ownerSource =
+    'import { useViewportSnapshot } from "@/shell-layout";\n' +
+    'import { useWindowLayout } from "@/window-layout";\n' +
+    "export function C() {\n" +
+    "  const { verticalBarEdge, verticalBar, topBand } = useViewportSnapshot();\n" +
+    "  return { verticalBarEdge, verticalBar, topBand, topBar: useWindowLayout()?.topBar };\n" +
+    "}\n";
   for (const filename of [
     "packages/app/src/shell-layout/probe.ts",
     "packages/app/src/window-layout/probe.ts",
   ]) {
-    const result = lint(source, WINDOW_GEOMETRY_RULE, undefined, filename);
+    const result = lint(ownerSource, WINDOW_GEOMETRY_RULE, undefined, filename);
     assert.equal(result.failed, false, result.output);
   }
 
   const allowed = lint(
-    "export const band = input.topBand;",
+    'import type { TopBand } from "@/window-layout";\nexport function f(input: { topBand: TopBand | null }) { return input.topBand; }\n',
     WINDOW_GEOMETRY_RULE,
     { allow: ["utils/desktop-window.tsx"] },
     "packages/app/src/utils/desktop-window.tsx",
@@ -727,12 +745,15 @@ test("window geometry reads are allowed inside shell-layout and window-layout an
 for (const source of [
   'import { useSafeAreaInsets } from "react-native-safe-area-context";\nexport function C() { const insets = useSafeAreaInsets(); return insets.left; }\n',
   'import { useSafeAreaInsets } from "react-native-safe-area-context";\nexport function C() { const insets = useSafeAreaInsets(); return insets.right; }\n',
+  'import { useSafeAreaInsets as useInsets } from "react-native-safe-area-context";\nexport function C() { return useInsets().left; }\n',
+  'import { useSafeAreaInsets as useInsets } from "react-native-safe-area-context";\nexport function C() { const { right } = useInsets(); return right; }\n',
   'import { useSafeAreaInsets } from "react-native-safe-area-context";\nexport function C() { const { left } = useSafeAreaInsets(); return left; }\n',
   'import { useSafeAreaInsets } from "react-native-safe-area-context";\nexport function C() { const { right: r } = useSafeAreaInsets(); return r; }\n',
   'import { useSafeAreaInsets } from "react-native-safe-area-context";\nexport function C() { return useSafeAreaInsets().left; }\n',
   'import { useWindowSafeAreaInsets } from "@/window-layout";\nexport function C() { const insets = useWindowSafeAreaInsets(); return insets.right; }\n',
+  'import { useWindowSafeAreaInsets as useWinInsets } from "@/window-layout";\nexport function C() { return useWinInsets().left; }\n',
   'import { useViewportSnapshot } from "@/shell-layout/viewport-context";\nexport function C() { const { safeArea } = useViewportSnapshot(); return safeArea.right; }\n',
-  'import { useViewportSnapshot } from "@/shell-layout/viewport-context";\nexport function C() { const viewport = useViewportSnapshot(); return viewport.safeArea.left; }\n',
+  'import { useViewportSnapshot as useVp } from "@/shell-layout";\nexport function C() { const viewport = useVp(); return viewport.safeArea.left; }\n',
   'import { useViewportSnapshot } from "@/shell-layout/viewport-context";\nexport function C() { const { safeArea: { left } } = useViewportSnapshot(); return left; }\n',
 ]) {
   test(`side safe-area inset read is reported outside shell-layout and window-layout: ${source.trim()}`, () => {
@@ -747,18 +768,19 @@ for (const source of [
   });
 }
 
-test("vertical safe-area insets, non-safe-area left/right, owners, and allowlisted modal/pre-shell files are allowed", () => {
-  const verticalOnly =
+test("vertical safe-area insets, unrelated/shadowed hooks, owners, and allowlisted modal/pre-shell files are allowed", () => {
+  const verticalAndUnrelated =
     'import { useSafeAreaInsets } from "react-native-safe-area-context";\n' +
     'import { useViewportSnapshot } from "@/shell-layout/viewport-context";\n' +
-    "export function C(rect: { left: number; right: number }) {\n" +
+    "export function C(rect: { left: number; right: number }, box: { safeArea: { left: number } }) {\n" +
     "  const insets = useSafeAreaInsets();\n" +
     "  const { top, bottom } = useSafeAreaInsets();\n" +
     "  const { safeArea } = useViewportSnapshot();\n" +
-    "  return insets.top + insets.bottom + top + bottom + safeArea.top + safeArea.bottom + rect.left + rect.right;\n" +
-    "}\n";
+    "  return insets.top + insets.bottom + top + bottom + safeArea.top + safeArea.bottom + rect.left + rect.right + box.safeArea.left;\n" +
+    "}\n" +
+    "export function shadowed(useSafeAreaInsets: () => { left: number }) { return useSafeAreaInsets().left; }\n";
   const ok = lint(
-    verticalOnly,
+    verticalAndUnrelated,
     SIDE_SAFE_AREA_RULE,
     undefined,
     "packages/app/src/components/probe.tsx",
@@ -785,7 +807,7 @@ test("vertical safe-area insets, non-safe-area left/right, owners, and allowlist
   assert.equal(allowed.failed, false, allowed.output);
 
   const unused = lint(
-    verticalOnly,
+    verticalAndUnrelated,
     SIDE_SAFE_AREA_RULE,
     { allow: ["components/root-error-boundary.tsx"] },
     "packages/app/src/components/root-error-boundary.tsx",
@@ -799,7 +821,8 @@ test("repository config enforces window-geometry and side-safe-area guards outsi
     '"./scripts/oxlint/paseo-plugin.mjs"',
     JSON.stringify(pluginPath),
   );
-  const badGeometry = "export const edge = viewport.verticalBarEdge;\n";
+  const badGeometry =
+    'import { useViewportSnapshot } from "@/shell-layout";\nexport function C() { return useViewportSnapshot().verticalBarEdge; }\n';
   const rejectedGeometry = lintWithConfig(
     badGeometry,
     config,

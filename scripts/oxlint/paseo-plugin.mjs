@@ -155,9 +155,11 @@ function createApiAllowlistTracker(context, label) {
   };
 }
 
-function createFileAllowlistTracker(context, label) {
-  const relativeFile = getServerRelativePath(context);
-  const isAllowed = new Set(context.options[0]?.allow ?? []).has(relativeFile);
+function createFileAllowlistTracker(context, label, relativeFile = getServerRelativePath(context)) {
+  const isAllowed =
+    relativeFile !== null &&
+    relativeFile !== undefined &&
+    new Set(context.options[0]?.allow ?? []).has(relativeFile);
   let used = false;
   return {
     consume() {
@@ -951,9 +953,26 @@ const richTextBoundary = {
 };
 
 const WINDOW_GEOMETRY_OWNERS = ["shell-layout", "window-layout"];
+const SAFE_AREA_CONTEXT_MODULE = "react-native-safe-area-context";
 const RAW_WINDOW_GEOMETRY_PROPS = new Set(["verticalBar", "verticalBarEdge", "topBar", "topBand"]);
 const SIDE_INSET_PROPS = new Set(["left", "right"]);
-const SAFE_AREA_HOOKS = new Set(["useSafeAreaInsets", "useWindowSafeAreaInsets"]);
+const WINDOW_GEOMETRY_CALLS = new Map([
+  ["useWindowLayout", "window-layout"],
+  ["useViewportSnapshot", "shell-layout"],
+  ["readCurrentViewportSnapshot", "shell-layout"],
+]);
+const SHELL_LAYOUT_CALLS = new Set(["useShellLayout"]);
+const WINDOW_GEOMETRY_TYPES = new Map([
+  ["WindowLayout", "window-layout"],
+  ["ViewportSnapshot", "shell-layout"],
+  ["NativeWindowGeometryEvent", "window-layout"],
+]);
+const WINDOW_GEOMETRY_PROP_TYPES = new Map([
+  ["TopBand", "window-layout"],
+  ["WindowLayoutRect", "window-layout"],
+]);
+const SHELL_LAYOUT_TYPES = new Set(["ShellLayout", "ShellStructuralLayout"]);
+const SAFE_AREA_INSET_TYPES = new Map([["EdgeInsets", SAFE_AREA_CONTEXT_MODULE]]);
 
 export const NO_RAW_WINDOW_GEOMETRY_MESSAGE =
   "Direct reads of raw window geometry ({{name}}) belong inside @/shell-layout or " +
@@ -968,26 +987,251 @@ function isWindowGeometryOwner(appPath) {
   return appPath !== null && WINDOW_GEOMETRY_OWNERS.some((ownerDir) => isWithin(appPath, ownerDir));
 }
 
-function createAppFileAllowlistTracker(context, label) {
-  const relativeFile = appSourcePath(context.filename);
-  const isAllowed =
-    relativeFile !== null && new Set(context.options[0]?.allow ?? []).has(relativeFile);
-  let used = false;
-  return {
-    consume() {
-      if (!isAllowed) return false;
-      used = true;
-      return true;
-    },
-    reportUnused(node) {
-      if (isAllowed && !used) {
-        context.report({
-          node,
-          message: `Remove the unused ${label} exception for ${relativeFile}.`,
+function matchesExpectedModule(source, expectedModule, importerAppPath) {
+  if (expectedModule === SAFE_AREA_CONTEXT_MODULE) return source === SAFE_AREA_CONTEXT_MODULE;
+  const resolved = resolveAppModule(source, importerAppPath);
+  return resolved !== null && isWithin(resolved, expectedModule);
+}
+
+function collectImportedBindings(program, importerAppPath) {
+  const named = new Map();
+  const namespaces = new Map();
+  for (const statement of program.body) {
+    if (statement.type !== "ImportDeclaration") continue;
+    const source = statement.source.value;
+    if (typeof source !== "string") continue;
+    for (const specifier of statement.specifiers) {
+      if (specifier.type === "ImportSpecifier") {
+        named.set(specifier.local.name, {
+          source,
+          imported: propertyName(specifier.imported),
+          importerAppPath,
         });
+      } else if (specifier.type === "ImportNamespaceSpecifier") {
+        namespaces.set(specifier.local.name, { source, importerAppPath });
       }
-    },
-  };
+    }
+  }
+  return { named, namespaces };
+}
+
+function resolveImportedValueBinding(node, sourceCode, importerAppPath, seen = new Set()) {
+  const expr = unwrapExpression(node);
+  if (!expr || seen.has(expr)) return null;
+  seen.add(expr);
+
+  if (expr.type === "MemberExpression") {
+    const member = staticMemberName(expr);
+    if (typeof member !== "string") return null;
+    const obj = unwrapExpression(expr.object);
+    if (obj?.type !== "Identifier") return null;
+    const def = findDefinition(obj, sourceCode);
+    if (def?.type === "ImportBinding" && def.node.type === "ImportNamespaceSpecifier") {
+      return { source: def.parent.source.value, imported: member, importerAppPath };
+    }
+    return null;
+  }
+
+  if (expr.type !== "Identifier") return null;
+  const def = findDefinition(expr, sourceCode);
+  if (def?.type === "ImportBinding" && def.node.type === "ImportSpecifier") {
+    return {
+      source: def.parent.source.value,
+      imported: propertyName(def.node.imported),
+      importerAppPath,
+    };
+  }
+  if (
+    def?.type === "Variable" &&
+    def.parent.kind === "const" &&
+    def.node.id.type === "Identifier"
+  ) {
+    return resolveImportedValueBinding(def.node.init, sourceCode, importerAppPath, seen);
+  }
+  return null;
+}
+
+function resolveImportedTypeReference(typeNode, imports) {
+  if (!typeNode || typeNode.type !== "TSTypeReference") return null;
+  const { typeName } = typeNode;
+  if (typeName.type === "Identifier") {
+    return imports.named.get(typeName.name) ?? null;
+  }
+  if (
+    typeName.type === "TSQualifiedName" &&
+    typeName.left.type === "Identifier" &&
+    typeName.right.type === "Identifier"
+  ) {
+    const ns = imports.namespaces.get(typeName.left.name);
+    if (!ns) return null;
+    return {
+      source: ns.source,
+      imported: typeName.right.name,
+      importerAppPath: ns.importerAppPath,
+    };
+  }
+  return null;
+}
+
+function typeMatchesImported(typeNode, imports, matcher) {
+  if (!typeNode) return false;
+  if (typeNode.type === "TSTypeAnnotation") {
+    return typeMatchesImported(typeNode.typeAnnotation, imports, matcher);
+  }
+  if (typeNode.type === "TSParenthesizedType" || typeNode.type === "TSTypeOperator") {
+    return typeMatchesImported(typeNode.typeAnnotation, imports, matcher);
+  }
+  if (typeNode.type === "TSUnionType" || typeNode.type === "TSIntersectionType") {
+    return typeNode.types.some((member) => typeMatchesImported(member, imports, matcher));
+  }
+  if (typeNode.type === "TSTypeReference") {
+    const ref = resolveImportedTypeReference(typeNode, imports);
+    return ref !== null && matcher(ref);
+  }
+  return false;
+}
+
+function typeHasMatchingProperty(typeNode, propName, imports, matcher) {
+  if (!typeNode) return false;
+  if (typeNode.type === "TSTypeAnnotation") {
+    return typeHasMatchingProperty(typeNode.typeAnnotation, propName, imports, matcher);
+  }
+  if (typeNode.type === "TSParenthesizedType" || typeNode.type === "TSTypeOperator") {
+    return typeHasMatchingProperty(typeNode.typeAnnotation, propName, imports, matcher);
+  }
+  if (typeNode.type === "TSUnionType" || typeNode.type === "TSIntersectionType") {
+    return typeNode.types.some((member) =>
+      typeHasMatchingProperty(member, propName, imports, matcher),
+    );
+  }
+  if (typeNode.type === "TSTypeLiteral") {
+    for (const member of typeNode.members) {
+      if (member.type !== "TSPropertySignature" || member.computed) continue;
+      if (propertyName(member.key) !== propName) continue;
+      if (typeMatchesImported(member.typeAnnotation, imports, matcher)) return true;
+    }
+  }
+  return false;
+}
+
+function matchesTypeMap(ref, typeMap) {
+  const expectedModule = typeMap.get(ref.imported);
+  return (
+    expectedModule !== undefined &&
+    matchesExpectedModule(ref.source, expectedModule, ref.importerAppPath)
+  );
+}
+
+function matchesShellLayoutType(ref) {
+  return (
+    SHELL_LAYOUT_TYPES.has(ref.imported) &&
+    matchesExpectedModule(ref.source, "shell-layout", ref.importerAppPath)
+  );
+}
+
+function isShellLayoutExpression(node, sourceCode, importerAppPath, imports, seen = new Set()) {
+  const expr = unwrapExpression(node);
+  if (!expr || seen.has(expr)) return false;
+  seen.add(expr);
+  if (expr.type === "CallExpression") {
+    const binding = resolveImportedValueBinding(expr.callee, sourceCode, importerAppPath);
+    return (
+      binding !== null &&
+      SHELL_LAYOUT_CALLS.has(binding.imported) &&
+      matchesExpectedModule(binding.source, "shell-layout", importerAppPath)
+    );
+  }
+  if (expr.type !== "Identifier") return false;
+  const def = findDefinition(expr, sourceCode);
+  if (
+    def?.type === "Parameter" &&
+    typeMatchesImported(def.name.typeAnnotation, imports, matchesShellLayoutType)
+  ) {
+    return true;
+  }
+  if (def?.type === "Variable" && def.parent.kind === "const") {
+    if (typeMatchesImported(def.name.typeAnnotation, imports, matchesShellLayoutType)) return true;
+    if (def.node.id.type === "Identifier") {
+      return isShellLayoutExpression(def.node.init, sourceCode, importerAppPath, imports, seen);
+    }
+  }
+  return false;
+}
+
+function isWindowGeometryType(ref) {
+  return matchesTypeMap(ref, WINDOW_GEOMETRY_TYPES);
+}
+
+function isWindowGeometryPropType(ref) {
+  return (
+    matchesTypeMap(ref, WINDOW_GEOMETRY_TYPES) || matchesTypeMap(ref, WINDOW_GEOMETRY_PROP_TYPES)
+  );
+}
+
+function annotationCarriesRawWindowGeometry(annotation, propName, imports) {
+  if (!annotation) return false;
+  if (typeMatchesImported(annotation, imports, isWindowGeometryType)) return true;
+  return Boolean(
+    propName && typeHasMatchingProperty(annotation, propName, imports, isWindowGeometryPropType),
+  );
+}
+
+function isRawWindowGeometryCall(expr, sourceCode, importerAppPath) {
+  const binding = resolveImportedValueBinding(expr.callee, sourceCode, importerAppPath);
+  if (!binding) return false;
+  const expectedModule = WINDOW_GEOMETRY_CALLS.get(binding.imported);
+  return (
+    expectedModule !== undefined &&
+    matchesExpectedModule(binding.source, expectedModule, importerAppPath)
+  );
+}
+
+function isRawWindowGeometryCarrier(
+  node,
+  sourceCode,
+  importerAppPath,
+  imports,
+  propName,
+  seen = new Set(),
+) {
+  const expr = unwrapExpression(node);
+  if (!expr || seen.has(expr)) return false;
+  seen.add(expr);
+
+  if (expr.type === "CallExpression") {
+    return isRawWindowGeometryCall(expr, sourceCode, importerAppPath);
+  }
+  if (
+    expr.type === "MemberExpression" &&
+    staticMemberName(expr) === "viewport" &&
+    isShellLayoutExpression(expr.object, sourceCode, importerAppPath, imports, seen)
+  ) {
+    return true;
+  }
+  if (expr.type !== "Identifier") return false;
+  const def = findDefinition(expr, sourceCode);
+  if (!def) return false;
+
+  if (def.type === "Parameter") {
+    return annotationCarriesRawWindowGeometry(def.name.typeAnnotation, propName, imports);
+  }
+  if (def.type !== "Variable" || def.parent.kind !== "const") return false;
+  if (annotationCarriesRawWindowGeometry(def.name.typeAnnotation, propName, imports)) return true;
+  if (def.node.id.type === "Identifier") {
+    return isRawWindowGeometryCarrier(
+      def.node.init,
+      sourceCode,
+      importerAppPath,
+      imports,
+      propName,
+      seen,
+    );
+  }
+  return (
+    def.node.id.type === "ObjectPattern" &&
+    patternPropertyKeyForBinding(def.node.id, expr.name) === "viewport" &&
+    isShellLayoutExpression(def.node.init, sourceCode, importerAppPath, imports, seen)
+  );
 }
 
 const noRawWindowGeometry = {
@@ -995,7 +1239,8 @@ const noRawWindowGeometry = {
   create(context) {
     const importerAppPath = appSourcePath(context.filename);
     if (isWindowGeometryOwner(importerAppPath)) return {};
-    const allowlist = createAppFileAllowlistTracker(context, "raw window geometry");
+    const allowlist = createFileAllowlistTracker(context, "raw window geometry", importerAppPath);
+    let imports = { named: new Map(), namespaces: new Map() };
 
     function report(node, name) {
       if (allowlist.consume()) return;
@@ -1005,52 +1250,143 @@ const noRawWindowGeometry = {
       });
     }
 
+    function checkObjectPatternForRawGeometry(pattern) {
+      for (const property of pattern.properties) {
+        if (property.type !== "Property") continue;
+        if (property.computed && property.key.type !== "Literal") continue;
+        const name = propertyName(property.key);
+        if (typeof name === "string" && RAW_WINDOW_GEOMETRY_PROPS.has(name)) {
+          report(property, name);
+        }
+      }
+    }
+
+    function checkTypedObjectPattern(pattern) {
+      const annotation = pattern.typeAnnotation;
+      if (!annotation) return;
+      const isLayoutType = (ref) => matchesTypeMap(ref, WINDOW_GEOMETRY_TYPES);
+      if (typeMatchesImported(annotation, imports, isLayoutType)) {
+        checkObjectPatternForRawGeometry(pattern);
+        return;
+      }
+      const isPropType = (ref) =>
+        matchesTypeMap(ref, WINDOW_GEOMETRY_TYPES) ||
+        matchesTypeMap(ref, WINDOW_GEOMETRY_PROP_TYPES);
+      for (const property of pattern.properties) {
+        if (property.type !== "Property") continue;
+        if (property.computed && property.key.type !== "Literal") continue;
+        const name = propertyName(property.key);
+        if (
+          typeof name === "string" &&
+          RAW_WINDOW_GEOMETRY_PROPS.has(name) &&
+          typeHasMatchingProperty(annotation, name, imports, isPropType)
+        ) {
+          report(property, name);
+        }
+      }
+    }
+
     return {
+      Program(node) {
+        imports = collectImportedBindings(node, importerAppPath);
+      },
       "Program:exit"(node) {
         allowlist.reportUnused(node);
       },
       MemberExpression(node) {
         const name = staticMemberName(node);
-        if (typeof name === "string" && RAW_WINDOW_GEOMETRY_PROPS.has(name)) {
+        if (
+          typeof name === "string" &&
+          RAW_WINDOW_GEOMETRY_PROPS.has(name) &&
+          isRawWindowGeometryCarrier(
+            node.object,
+            context.sourceCode,
+            importerAppPath,
+            imports,
+            name,
+          )
+        ) {
           report(node.property, name);
         }
       },
-      ObjectPattern(node) {
-        for (const property of node.properties) {
-          if (property.type !== "Property") continue;
-          if (property.computed && property.key.type !== "Literal") continue;
-          const name = propertyName(property.key);
-          if (typeof name === "string" && RAW_WINDOW_GEOMETRY_PROPS.has(name)) {
-            report(property, name);
-          }
+      VariableDeclarator(node) {
+        if (node.id.type !== "ObjectPattern") return;
+        if (
+          isRawWindowGeometryCarrier(node.init, context.sourceCode, importerAppPath, imports, null)
+        ) {
+          checkObjectPatternForRawGeometry(node.id);
+          return;
         }
+        if (isShellLayoutExpression(node.init, context.sourceCode, importerAppPath, imports)) {
+          for (const property of node.id.properties) {
+            if (property.type !== "Property") continue;
+            if (property.computed && property.key.type !== "Literal") continue;
+            if (propertyName(property.key) !== "viewport") continue;
+            const nested = unwrapObjectPattern(property.value);
+            if (nested) checkObjectPatternForRawGeometry(nested);
+          }
+          return;
+        }
+        checkTypedObjectPattern(node.id);
+      },
+      ObjectPattern(node) {
+        if (node.parent?.type === "VariableDeclarator" && node.parent.id === node) return;
+        checkTypedObjectPattern(node);
       },
     };
   },
 };
 
-function isSafeAreaInsetsExpression(node, sourceCode, seen = new Set()) {
+function isSafeAreaHookCall(expr, sourceCode, importerAppPath) {
+  if (expr.type !== "CallExpression") return false;
+  const binding = resolveImportedValueBinding(expr.callee, sourceCode, importerAppPath);
+  if (!binding) return false;
+  return (
+    (binding.imported === "useSafeAreaInsets" &&
+      matchesExpectedModule(binding.source, SAFE_AREA_CONTEXT_MODULE, importerAppPath)) ||
+    (binding.imported === "useWindowSafeAreaInsets" &&
+      matchesExpectedModule(binding.source, "window-layout", importerAppPath))
+  );
+}
+
+function isSafeAreaInsetsExpression(node, sourceCode, importerAppPath, imports, seen = new Set()) {
   const expr = unwrapExpression(node);
   if (!expr || seen.has(expr)) return false;
   seen.add(expr);
+  if (isSafeAreaHookCall(expr, sourceCode, importerAppPath)) {
+    return true;
+  }
   if (
-    expr.type === "CallExpression" &&
-    expr.callee.type === "Identifier" &&
-    SAFE_AREA_HOOKS.has(expr.callee.name)
+    expr.type === "MemberExpression" &&
+    staticMemberName(expr) === "safeArea" &&
+    isRawWindowGeometryCarrier(expr.object, sourceCode, importerAppPath, imports, "safeArea", seen)
   ) {
     return true;
   }
-  if (expr.type === "MemberExpression" && staticMemberName(expr) === "safeArea") {
-    return true;
-  }
   if (expr.type !== "Identifier") return false;
-  const definition = findDefinition(expr, sourceCode);
-  if (definition?.type !== "Variable" || definition.parent.kind !== "const") return false;
-  if (definition.node.id.type === "Identifier") {
-    return isSafeAreaInsetsExpression(definition.node.init, sourceCode, seen);
+  const def = findDefinition(expr, sourceCode);
+  if (!def) return false;
+  const isInsetType = (ref) => matchesTypeMap(ref, SAFE_AREA_INSET_TYPES);
+  if (def.type === "Parameter") {
+    return typeMatchesImported(def.name.typeAnnotation, imports, isInsetType);
   }
-  if (definition.node.id.type === "ObjectPattern") {
-    return patternPropertyKeyForBinding(definition.node.id, expr.name) === "safeArea";
+  if (def.type !== "Variable" || def.parent.kind !== "const") return false;
+  if (typeMatchesImported(def.name.typeAnnotation, imports, isInsetType)) return true;
+  if (def.node.id.type === "Identifier") {
+    return isSafeAreaInsetsExpression(def.node.init, sourceCode, importerAppPath, imports, seen);
+  }
+  if (def.node.id.type === "ObjectPattern") {
+    return (
+      patternPropertyKeyForBinding(def.node.id, expr.name) === "safeArea" &&
+      isRawWindowGeometryCarrier(
+        def.node.init,
+        sourceCode,
+        importerAppPath,
+        imports,
+        "safeArea",
+        seen,
+      )
+    );
   }
   return false;
 }
@@ -1067,7 +1403,8 @@ const noSideSafeAreaInsets = {
   create(context) {
     const importerAppPath = appSourcePath(context.filename);
     if (isWindowGeometryOwner(importerAppPath)) return {};
-    const allowlist = createAppFileAllowlistTracker(context, "side safe-area inset");
+    const allowlist = createFileAllowlistTracker(context, "side safe-area inset", importerAppPath);
+    let imports = { named: new Map(), namespaces: new Map() };
 
     function report(node, name) {
       if (allowlist.consume()) return;
@@ -1089,6 +1426,9 @@ const noSideSafeAreaInsets = {
     }
 
     return {
+      Program(node) {
+        imports = collectImportedBindings(node, importerAppPath);
+      },
       "Program:exit"(node) {
         allowlist.reportUnused(node);
       },
@@ -1097,23 +1437,33 @@ const noSideSafeAreaInsets = {
         if (
           typeof name === "string" &&
           SIDE_INSET_PROPS.has(name) &&
-          isSafeAreaInsetsExpression(node.object, context.sourceCode)
+          isSafeAreaInsetsExpression(node.object, context.sourceCode, importerAppPath, imports)
         ) {
           report(node.property, name);
         }
       },
       VariableDeclarator(node) {
         if (node.id.type !== "ObjectPattern") return;
-        if (isSafeAreaInsetsExpression(node.init, context.sourceCode)) {
+        if (isSafeAreaInsetsExpression(node.init, context.sourceCode, importerAppPath, imports)) {
           checkObjectPatternForSideInsets(node.id);
           return;
         }
-        for (const property of node.id.properties) {
-          if (property.type !== "Property") continue;
-          if (property.computed && property.key.type !== "Literal") continue;
-          if (propertyName(property.key) !== "safeArea") continue;
-          const nested = unwrapObjectPattern(property.value);
-          if (nested) checkObjectPatternForSideInsets(nested);
+        if (
+          isRawWindowGeometryCarrier(
+            node.init,
+            context.sourceCode,
+            importerAppPath,
+            imports,
+            "safeArea",
+          )
+        ) {
+          for (const property of node.id.properties) {
+            if (property.type !== "Property") continue;
+            if (property.computed && property.key.type !== "Literal") continue;
+            if (propertyName(property.key) !== "safeArea") continue;
+            const nested = unwrapObjectPattern(property.value);
+            if (nested) checkObjectPatternForSideInsets(nested);
+          }
         }
       },
     };
