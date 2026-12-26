@@ -1,7 +1,8 @@
 import { subscribeMobilePanelSelection } from "@/mobile-panels/selection";
 import { workspaceRef } from "@/workspace/ref";
 import { beforeEach, describe, expect, it } from "vitest";
-import { selectExpandedPathsForWorkspace, usePanelStore } from ".";
+import type { StateStorage } from "zustand/middleware";
+import { createPanelStore, selectExpandedPathsForWorkspace, usePanelStore } from ".";
 import {
   DEFAULT_TREE_RAIL_WIDTH,
   migratePanelState,
@@ -395,5 +396,107 @@ describe("panel-store expandedPathsByWorkspace", () => {
       ".",
       "legacy-dir",
     ]);
+  });
+});
+
+function createCountingStorage() {
+  const values = new Map<string, string>();
+  let writes = 0;
+  const storage: StateStorage = {
+    getItem: (name) => values.get(name) ?? null,
+    setItem: (name, value) => {
+      writes += 1;
+      values.set(name, value);
+    },
+    removeItem: (name) => {
+      values.delete(name);
+    },
+  };
+  return {
+    storage,
+    get writes() {
+      return writes;
+    },
+  };
+}
+
+describe("panel-store persistence", () => {
+  it("skips storage writes during mobile workspace-switch panel transitions when persisted preferences are unchanged", async () => {
+    const backing = createCountingStorage();
+    const store = createPanelStore(backing.storage);
+    await store.persist.rehydrate();
+
+    // Open the sidebar before switching (establishes the baseline accepted snapshot).
+    store.getState().showMobileAgentList();
+    const writesBeforeSwitch = backing.writes;
+    expect(writesBeforeSwitch).toBe(1);
+
+    // First workspace switch: closeWorkspaceSidebar -> showMobileAgent -> finishWorkspaceClose.
+    store.getState().closeWorkspaceSidebar();
+    const firstRevision = store.getState().mobilePanel.revision;
+    expect(store.getState().mobilePanel.closingWorkspaceSidebar).toBe(true);
+    store.getState().showMobileAgent();
+    store.getState().finishWorkspaceClose(firstRevision);
+    expect(store.getState().mobilePanel).toEqual({ target: "agent", revision: firstRevision });
+
+    expect(backing.writes).toBe(writesBeforeSwitch);
+
+    // Second full cycle (re-open sidebar and switch again) also produces zero writes.
+    store.getState().showMobileAgentList();
+    store.getState().closeWorkspaceSidebar();
+    const secondRevision = store.getState().mobilePanel.revision;
+    store.getState().showMobileAgent();
+    store.getState().finishWorkspaceClose(secondRevision);
+
+    expect(backing.writes).toBe(writesBeforeSwitch);
+  });
+
+  it("persists real panel preference changes immediately and rehydrates them cleanly", async () => {
+    const backing = createCountingStorage();
+    const store = createPanelStore(backing.storage);
+    await store.persist.rehydrate();
+
+    const workspace = workspaceRef("persist-host", "persist-ws");
+    const assertWrite = (mutate: () => void) => {
+      const before = backing.writes;
+      mutate();
+      expect(backing.writes).toBe(before + 1);
+    };
+
+    assertWrite(() => store.getState().toggleFocusMode());
+    assertWrite(() => store.getState().toggleDesktopAgentList());
+    assertWrite(() => store.getState().setExpandedPathsForWorkspace(workspace, [".", "src"]));
+    assertWrite(() =>
+      store.getState().setDiffCollapsedFoldersForWorkspace(workspace.key, ["src/generated"]),
+    );
+    assertWrite(() =>
+      store.getState().setCollapsedFilePathsForWorkspace(workspace.key, ["src/large.ts"]),
+    );
+    assertWrite(() => store.getState().setSidebarWidth(420));
+    assertWrite(() => store.getState().setExplorerSortOption("modified"));
+    assertWrite(() => store.getState().toggleExplorerShowHiddenFiles());
+    assertWrite(() => store.getState().setTreeRailWidth(310));
+    assertWrite(() => store.getState().toggleFileTreeVisible());
+
+    // Repeating an unchanged persisted preference skips storage writes.
+    const writesAfterMutations = backing.writes;
+    store.getState().setSidebarWidth(420);
+    store.getState().setExplorerSortOption("modified");
+    expect(backing.writes).toBe(writesAfterMutations);
+
+    const reloaded = createPanelStore(backing.storage);
+    await reloaded.persist.rehydrate();
+
+    expect(reloaded.getState()).toMatchObject({
+      desktop: store.getState().desktop,
+      expandedPathsByWorkspace: { [workspace.key]: [".", "src"] },
+      diffCollapsedFoldersByWorkspace: { [workspace.key]: ["src/generated"] },
+      collapsedFilePathsByWorkspace: { [workspace.key]: ["src/large.ts"] },
+      sidebarWidth: 420,
+      explorerSortOption: "modified",
+      explorerShowHiddenFiles: false,
+      treeRailWidth: 310,
+      fileTreeVisible: false,
+    });
   });
 });
