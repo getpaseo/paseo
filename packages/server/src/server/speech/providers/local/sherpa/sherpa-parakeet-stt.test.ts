@@ -4,6 +4,7 @@ import pino from "pino";
 import { SherpaOnnxParakeetSTT } from "./sherpa-parakeet-stt.js";
 import type { SherpaParakeetSttConfig } from "./sherpa-parakeet-stt.js";
 import type { TranscriptionResult } from "../../../speech-provider.js";
+import type { SherpaOfflineRecognizerEngine } from "./sherpa-offline-recognizer.js";
 
 function createDeferred<T>() {
   let resolve!: (value: T | PromiseLike<T>) => void;
@@ -89,5 +90,43 @@ describe("SherpaOnnxParakeetSTT session", () => {
         isFinal: true,
       }),
     ]);
+  });
+
+  it("declares a 15-second preferred auto-commit window", () => {
+    const provider = new TestSherpaOnnxParakeetStt();
+    const session = provider.createSession({
+      logger: pino({ level: "silent" }),
+      language: "en",
+    });
+
+    expect(session.preferredAutoCommitSeconds).toBe(15);
+  });
+
+  it("applies shared peak-gain normalization once in transcribeAudio", async () => {
+    let capturedSamples: Float32Array | null = null;
+    const engine = {
+      sampleRate: 16000,
+      createStream: () => ({ free: () => {} }),
+      acceptWaveform: (_stream: unknown, _rate: number, samples: Float32Array) => {
+        capturedSamples = samples;
+      },
+      recognizer: {
+        decode: () => {},
+        getResult: () => ({ text: "quiet hello" }),
+      },
+    } as unknown as SherpaOfflineRecognizerEngine;
+
+    const provider = new SherpaOnnxParakeetSTT({ engine }, pino({ level: "silent" }));
+    const quiet = Int16Array.from([600, -300, 0]);
+    const result = await provider.transcribeAudio(
+      Buffer.from(quiet.buffer, quiet.byteOffset, quiet.byteLength),
+      "audio/pcm;rate=16000",
+    );
+
+    expect(result.text).toBe("quiet hello");
+    expect(capturedSamples).not.toBeNull();
+    expect(capturedSamples![0]).toBeCloseTo(0.6, 3);
+    expect(capturedSamples![1]).toBeCloseTo(-0.3, 3);
+    expect(capturedSamples![2]).toBe(0);
   });
 });

@@ -8,8 +8,16 @@ import type {
   TranscriptionResult,
 } from "../../../speech-provider.js";
 import { Pcm16MonoResampler } from "../../../../agent/pcm16-resampler.js";
-import { decodePcm16AudioInput, pcm16lePeakAbs, pcm16leToFloat32 } from "../../../audio.js";
+import {
+  DEFAULT_SILENCE_PEAK_THRESHOLD,
+  computePeakGain,
+  decodePcm16AudioInput,
+  pcm16lePeakAbs,
+  pcm16leToFloat32,
+} from "../../../audio.js";
 import { SherpaOfflineRecognizerEngine } from "./sherpa-offline-recognizer.js";
+
+const SHERPA_AUTO_COMMIT_SECONDS = 15;
 
 export interface SherpaParakeetSttConfig {
   engine: SherpaOfflineRecognizerEngine;
@@ -24,7 +32,7 @@ export class SherpaOnnxParakeetSTT implements SpeechToTextProvider {
 
   constructor(config: SherpaParakeetSttConfig, logger: pino.Logger) {
     this.engine = config.engine;
-    this.silencePeakThreshold = config.silencePeakThreshold ?? 300;
+    this.silencePeakThreshold = config.silencePeakThreshold ?? DEFAULT_SILENCE_PEAK_THRESHOLD;
     this.logger = logger.child({ module: "speech", provider: "local", component: "parakeet-stt" });
   }
 
@@ -43,6 +51,7 @@ export class SherpaOnnxParakeetSTT implements SpeechToTextProvider {
 
     return {
       requiredSampleRate,
+      preferredAutoCommitSeconds: SHERPA_AUTO_COMMIT_SECONDS,
       async connect() {
         connected = true;
       },
@@ -143,12 +152,9 @@ export class SherpaOnnxParakeetSTT implements SpeechToTextProvider {
       inputRate = this.engine.sampleRate;
     }
 
-    const peakForModel = pcm16lePeakAbs(pcmForModel);
-    const peakFloat = peakForModel / 32768.0;
-    const targetPeak = 0.6;
-    const maxGain = 50;
-    const gain =
-      peakFloat > 0 && peakFloat < targetPeak ? Math.min(maxGain, targetPeak / peakFloat) : 1;
+    const gain = computePeakGain(pcmForModel, {
+      silencePeakThreshold: this.silencePeakThreshold,
+    });
 
     const stream = this.engine.createStream();
     try {

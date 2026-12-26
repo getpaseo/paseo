@@ -1013,11 +1013,14 @@ export class WorkerBackedTurnDetectionProvider implements TurnDetectionProvider 
   }
 }
 
+const LOCAL_STT_AUTO_COMMIT_SECONDS = 15;
+
 class WorkerBackedTranscriptionSession
   extends EventEmitter
   implements StreamingTranscriptionSession
 {
   public requiredSampleRate = DEFAULT_LOCAL_SAMPLE_RATE;
+  public readonly preferredAutoCommitSeconds = LOCAL_STT_AUTO_COMMIT_SECONDS;
   private connectedSessionId: string | null = null;
   private connecting: Promise<void> | null = null;
   private closed = false;

@@ -32,9 +32,29 @@ function stubReadableTranscription(reply: unknown) {
   });
 }
 
+function makePcm16(samples: number[]): Buffer {
+  const int16 = Int16Array.from(samples);
+  return Buffer.from(int16.buffer, int16.byteOffset, int16.byteLength);
+}
+
+function captureUploadedWav(reply: unknown): Buffer[] {
+  const uploaded: Buffer[] = [];
+  transcriptionsCreateMock.mockImplementation(async (request: { file: NodeJS.ReadableStream }) => {
+    const chunks: Buffer[] = [];
+    await new Promise<void>((resolve, reject) => {
+      request.file.on("data", (chunk: Buffer) => chunks.push(Buffer.from(chunk)));
+      request.file.once("error", reject);
+      request.file.once("end", resolve);
+    });
+    uploaded.push(Buffer.concat(chunks));
+    return reply;
+  });
+  return uploaded;
+}
+
 async function runSingleCommit(
   provider: OpenAISTT,
-  options: { language?: string; prompt?: string } = {},
+  options: { language?: string; prompt?: string; pcm16?: Buffer } = {},
 ) {
   const session = provider.createSession({
     logger: pino({ level: "silent" }),
@@ -60,7 +80,7 @@ async function runSingleCommit(
   });
 
   await session.connect();
-  session.appendPcm16(Buffer.from([0, 0, 0, 0]));
+  session.appendPcm16(options.pcm16 ?? Buffer.from([0, 0, 0, 0]));
   session.commit();
   return event;
 }
@@ -119,4 +139,43 @@ describe("OpenAISTT", () => {
       }
     },
   );
+
+  test("declares 16 kHz sample rate and 600s batch auto-commit window", () => {
+    const provider = new OpenAISTT({ apiKey: "sk-test" }, pino({ level: "silent" }));
+    const session = provider.createSession({ logger: pino({ level: "silent" }) });
+
+    expect(session.requiredSampleRate).toBe(16000);
+    expect(session.preferredAutoCommitSeconds).toBe(600);
+  });
+
+  test("peak-gain normalizes quiet speech before WAV upload and keeps 16 kHz WAV header", async () => {
+    const uploaded = captureUploadedWav({ text: "quiet hello" });
+    const provider = new OpenAISTT({ apiKey: "sk-test" }, pino({ level: "silent" }));
+
+    await runSingleCommit(provider, { pcm16: makePcm16([600, -300, 0]) });
+
+    expect(uploaded).toHaveLength(1);
+    const wav = uploaded[0]!;
+    expect(wav.toString("ascii", 0, 4)).toBe("RIFF");
+    expect(wav.readUInt32LE(24)).toBe(16000);
+    const pcm = wav.subarray(44, 44 + wav.readUInt32LE(40));
+    const samples = Array.from(new Int16Array(pcm.buffer, pcm.byteOffset, pcm.byteLength / 2));
+    expect(samples[0]).toBeGreaterThanOrEqual(19660);
+    expect(samples[0]).toBeLessThanOrEqual(19662);
+    expect(samples[1]).toBeLessThan(-9800);
+    expect(samples[2]).toBe(0);
+  });
+
+  test("does not amplify below-threshold noise before WAV upload", async () => {
+    const uploaded = captureUploadedWav({ text: "" });
+    const provider = new OpenAISTT({ apiKey: "sk-test" }, pino({ level: "silent" }));
+
+    await runSingleCommit(provider, { pcm16: makePcm16([1, 2, -100]) });
+
+    expect(uploaded).toHaveLength(1);
+    const wav = uploaded[0]!;
+    const pcm = wav.subarray(44, 44 + wav.readUInt32LE(40));
+    const samples = Array.from(new Int16Array(pcm.buffer, pcm.byteOffset, pcm.byteLength / 2));
+    expect(samples).toEqual([1, 2, -100]);
+  });
 });

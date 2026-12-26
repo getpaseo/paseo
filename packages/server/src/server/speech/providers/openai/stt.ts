@@ -7,6 +7,7 @@ import { join } from "path";
 import { tmpdir } from "os";
 import { v4 } from "uuid";
 import { inferAudioExtension } from "../../../agent/audio-utils.js";
+import { normalizePcm16lePeakGain } from "../../audio.js";
 import type {
   LogprobToken,
   SpeechToTextProvider,
@@ -90,6 +91,10 @@ function isLogprobTokenArray(value: unknown): value is LogprobToken[] {
   return Array.isArray(value) && value.every((entry) => isLogprobToken(entry));
 }
 
+const OPENAI_STT_SAMPLE_RATE = 16000;
+// 10 min at 16 kHz mono PCM16 is ~19.2 MB (+44 B WAV header), safely under OpenAI's 25 MB limit.
+const OPENAI_STT_AUTO_COMMIT_SECONDS = 600;
+
 export class OpenAISTT implements SpeechToTextProvider {
   private readonly openaiClient: OpenAI;
   private readonly config: STTConfig;
@@ -113,7 +118,7 @@ export class OpenAISTT implements SpeechToTextProvider {
   }): StreamingTranscriptionSession {
     const emitter = new EventEmitter();
     const logger = params.logger.child({ provider: "openai", component: "stt-session" });
-    const requiredSampleRate = 24000;
+    const requiredSampleRate = OPENAI_STT_SAMPLE_RATE;
 
     let connected = false;
     let segmentId = v4();
@@ -150,6 +155,7 @@ export class OpenAISTT implements SpeechToTextProvider {
 
     return {
       requiredSampleRate,
+      preferredAutoCommitSeconds: OPENAI_STT_AUTO_COMMIT_SECONDS,
       async connect() {
         connected = true;
       },
@@ -187,7 +193,8 @@ export class OpenAISTT implements SpeechToTextProvider {
               return;
             }
 
-            const wav = convertPCMToWavBuffer(committedPcm16);
+            const normalizedPcm16 = normalizePcm16lePeakGain(committedPcm16);
+            const wav = convertPCMToWavBuffer(normalizedPcm16);
             const result = await transcribeAudio(
               wav,
               "audio/wav",

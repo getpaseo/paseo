@@ -25,6 +25,7 @@ class FakeRealtimeSession extends EventEmitter implements StreamingTranscription
   clearCalls = 0;
   closed = false;
   requiredSampleRate = 24000;
+  preferredAutoCommitSeconds?: number;
 
   async connect(): Promise<void> {
     this.connected = true;
@@ -142,6 +143,252 @@ describe("DictationStreamManager (finish buffer-too-small tolerance)", () => {
     expect(error).toBeUndefined();
     expect((final?.payload as { text?: string } | undefined)?.text).toBe("hello world");
     expect(session.closed).toBe(true);
+  });
+
+  it("treats OpenAI too-short error on a committed trailing segment as benign and returns prior transcript", async () => {
+    const session = new FakeRealtimeSession();
+    session.requiredSampleRate = 16000;
+    const emitted: DictationStreamOutboundMessage[] = [];
+    const manager = new DictationStreamManager({
+      logger: pino({ level: "silent" }),
+      emit: (msg) => emitted.push(msg),
+      sessionId: "s1",
+      stt: new FakeSttProvider(session),
+      autoCommitSeconds: 15,
+    });
+
+    await manager.handleStart("d-short-tail", "audio/pcm;rate=16000;bits=16");
+    await manager.handleChunk({
+      dictationId: "d-short-tail",
+      seq: 0,
+      audioBase64: buildPcmBase64(2000, 16000 * 15),
+      format: "audio/pcm;rate=16000;bits=16",
+    });
+    expect(session.commitCalls).toBe(1);
+    session.emitCommitted("seg-1");
+    session.emitTranscript("seg-1", "hello world", true);
+
+    // 50ms tail after the 15s boundary
+    await manager.handleChunk({
+      dictationId: "d-short-tail",
+      seq: 1,
+      audioBase64: buildPcmBase64(2000, 800),
+      format: "audio/pcm;rate=16000;bits=16",
+    });
+    await manager.handleFinish("d-short-tail", 1);
+    expect(session.commitCalls).toBe(2);
+
+    // OpenAISTT emits committed synchronously before the HTTP upload fails with 400
+    session.emitCommitted("seg-2");
+    session.emitError(
+      "STT transcription failed: 400 Audio file is too short. Minimum audio length is 0.1 seconds.",
+    );
+    await tick();
+
+    expect(errorsFrom(emitted)).toEqual([]);
+    expect(finalsFrom(emitted)).toEqual(["hello world"]);
+    expect(session.closed).toBe(true);
+  });
+
+  it("treats OpenAI minimum audio length error when committed was not emitted yet", async () => {
+    const session = new FakeRealtimeSession();
+    session.requiredSampleRate = 16000;
+    const emitted: DictationStreamOutboundMessage[] = [];
+    const manager = new DictationStreamManager({
+      logger: pino({ level: "silent" }),
+      emit: (msg) => emitted.push(msg),
+      sessionId: "s1",
+      stt: new FakeSttProvider(session),
+      autoCommitSeconds: 0,
+    });
+
+    await manager.handleStart("d-min-len", "audio/pcm;rate=16000;bits=16");
+    await manager.handleChunk({
+      dictationId: "d-min-len",
+      seq: 0,
+      audioBase64: buildPcmBase64(2000, 800),
+      format: "audio/pcm;rate=16000;bits=16",
+    });
+    await manager.handleFinish("d-min-len", 0);
+    session.emitError("Audio length does not meet minimum audio length");
+    await tick();
+
+    expect(errorsFrom(emitted)).toEqual([]);
+    expect(finalsFrom(emitted)).toEqual([""]);
+    expect(session.closed).toBe(true);
+  });
+});
+
+describe("DictationStreamManager (provider-preferred auto-commit window)", () => {
+  const originalAutoCommitEnv = process.env.PASEO_DICTATION_AUTO_COMMIT_SECONDS;
+  const originalDebugEnv = process.env.PASEO_DICTATION_DEBUG;
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    delete process.env.PASEO_DICTATION_AUTO_COMMIT_SECONDS;
+    process.env.PASEO_DICTATION_DEBUG = "false";
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    if (originalAutoCommitEnv === undefined) {
+      delete process.env.PASEO_DICTATION_AUTO_COMMIT_SECONDS;
+    } else {
+      process.env.PASEO_DICTATION_AUTO_COMMIT_SECONDS = originalAutoCommitEnv;
+    }
+    if (originalDebugEnv === undefined) {
+      delete process.env.PASEO_DICTATION_DEBUG;
+    } else {
+      process.env.PASEO_DICTATION_DEBUG = originalDebugEnv;
+    }
+  });
+
+  it("does not slice a 45s recording at 15s when the provider prefers a 600s batch window", async () => {
+    const session = new FakeRealtimeSession();
+    session.requiredSampleRate = 16000;
+    session.preferredAutoCommitSeconds = 600;
+    const emitted: DictationStreamOutboundMessage[] = [];
+    const manager = new DictationStreamManager({
+      logger: pino({ level: "silent" }),
+      emit: (msg) => emitted.push(msg),
+      sessionId: "s-batch",
+      stt: new FakeSttProvider(session),
+    });
+
+    await manager.handleStart("d-batch-45s", "audio/pcm;rate=16000;bits=16");
+    for (let seq = 0; seq < 9; seq += 1) {
+      await manager.handleChunk({
+        dictationId: "d-batch-45s",
+        seq,
+        audioBase64: buildPcmBase64(2000, 16000 * 5),
+        format: "audio/pcm;rate=16000;bits=16",
+      });
+    }
+    expect(session.commitCalls).toBe(0);
+
+    await manager.handleFinish("d-batch-45s", 8);
+    expect(session.commitCalls).toBe(1);
+
+    session.emitCommitted("seg-1");
+    session.emitTranscript("seg-1", "full forty five second transcript", true);
+    await tick();
+
+    expect(errorsFrom(emitted)).toEqual([]);
+    expect(finalsFrom(emitted)).toEqual(["full forty five second transcript"]);
+  });
+
+  it("still auto-commits at 15s for a provider preferring 15s", async () => {
+    const session = new FakeRealtimeSession();
+    session.requiredSampleRate = 16000;
+    session.preferredAutoCommitSeconds = 15;
+    const manager = new DictationStreamManager({
+      logger: pino({ level: "silent" }),
+      emit: () => {},
+      sessionId: "s-local",
+      stt: new FakeSttProvider(session),
+    });
+
+    await manager.handleStart("d-local-45s", "audio/pcm;rate=16000;bits=16");
+    for (let seq = 0; seq < 9; seq += 1) {
+      await manager.handleChunk({
+        dictationId: "d-local-45s",
+        seq,
+        audioBase64: buildPcmBase64(2000, 16000 * 5),
+        format: "audio/pcm;rate=16000;bits=16",
+      });
+    }
+
+    expect(session.commitCalls).toBe(3);
+    manager.cleanupAll();
+  });
+
+  it("lets PASEO_DICTATION_AUTO_COMMIT_SECONDS override the provider window", async () => {
+    process.env.PASEO_DICTATION_AUTO_COMMIT_SECONDS = "15";
+    const session = new FakeRealtimeSession();
+    session.requiredSampleRate = 16000;
+    session.preferredAutoCommitSeconds = 600;
+    const manager = new DictationStreamManager({
+      logger: pino({ level: "silent" }),
+      emit: () => {},
+      sessionId: "s-env-override",
+      stt: new FakeSttProvider(session),
+    });
+
+    await manager.handleStart("d-env-override", "audio/pcm;rate=16000;bits=16");
+    await manager.handleChunk({
+      dictationId: "d-env-override",
+      seq: 0,
+      audioBase64: buildPcmBase64(2000, 16000 * 15),
+      format: "audio/pcm;rate=16000;bits=16",
+    });
+
+    expect(session.commitCalls).toBe(1);
+    manager.cleanupAll();
+  });
+
+  it("lets PASEO_DICTATION_AUTO_COMMIT_SECONDS=0 disable auto-commit even when provider sets 15s", async () => {
+    process.env.PASEO_DICTATION_AUTO_COMMIT_SECONDS = "0";
+    const session = new FakeRealtimeSession();
+    session.requiredSampleRate = 16000;
+    session.preferredAutoCommitSeconds = 15;
+    const manager = new DictationStreamManager({
+      logger: pino({ level: "silent" }),
+      emit: () => {},
+      sessionId: "s-env-zero",
+      stt: new FakeSttProvider(session),
+    });
+
+    await manager.handleStart("d-env-zero", "audio/pcm;rate=16000;bits=16");
+    await manager.handleChunk({
+      dictationId: "d-env-zero",
+      seq: 0,
+      audioBase64: buildPcmBase64(2000, 16000 * 20),
+      format: "audio/pcm;rate=16000;bits=16",
+    });
+
+    expect(session.commitCalls).toBe(0);
+    manager.cleanupAll();
+  });
+
+  it("scales finish timeout and inactivity watchdog for a large single batch commit", async () => {
+    const session = new FakeRealtimeSession();
+    session.requiredSampleRate = 16000;
+    session.preferredAutoCommitSeconds = 600;
+    const emitted: DictationStreamOutboundMessage[] = [];
+    const manager = new DictationStreamManager({
+      logger: pino({ level: "silent" }),
+      emit: (msg) => emitted.push(msg),
+      sessionId: "s-batch-timeout",
+      stt: new FakeSttProvider(session),
+    });
+
+    await manager.handleStart("d-batch-120s", "audio/pcm;rate=16000;bits=16");
+    await manager.handleChunk({
+      dictationId: "d-batch-120s",
+      seq: 0,
+      audioBase64: buildPcmBase64(2000, 16000 * 120),
+      format: "audio/pcm;rate=16000;bits=16",
+    });
+
+    await manager.handleFinish("d-batch-120s", 0);
+    const finishAccepted = emitted.find((msg) => msg.type === "dictation_stream_finish_accepted");
+    const timeoutMs =
+      finishAccepted?.type === "dictation_stream_finish_accepted"
+        ? finishAccepted.payload.timeoutMs
+        : 0;
+    // 10_000 base + 15_000 (1 segment) + 120 * 1_500 (audio duration) = 205_000ms (> 90s idle default)
+    expect(timeoutMs).toBeGreaterThanOrEqual(205_000);
+
+    // Must NOT time out at 90s while the single HTTP upload is still in flight
+    await vi.advanceTimersByTimeAsync(150_000);
+    expect(errorsFrom(emitted)).toEqual([]);
+
+    session.emitCommitted("seg-1");
+    session.emitTranscript("seg-1", "two minute dictation", true);
+    await tick();
+
+    expect(errorsFrom(emitted)).toEqual([]);
+    expect(finalsFrom(emitted)).toEqual(["two minute dictation"]);
   });
 });
 
@@ -506,7 +753,8 @@ describe("DictationStreamManager (provider-agnostic provider)", () => {
 
     const finishAccepted = emitted.find((msg) => msg.type === "dictation_stream_finish_accepted");
     expect(finishAccepted).toBeDefined();
-    expect((finishAccepted?.payload as { timeoutMs?: number } | undefined)?.timeoutMs).toBe(20_000);
+    // 5000 base + 15000 (1 pending committed segment) + 1500 (0.1s rounded up to 1s)
+    expect((finishAccepted?.payload as { timeoutMs?: number } | undefined)?.timeoutMs).toBe(21_500);
   });
 
   it("drops dangling uncommitted non-final transcripts when finishing after silence tail clear", async () => {
