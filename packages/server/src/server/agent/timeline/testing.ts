@@ -38,6 +38,8 @@ import { SqliteTimelineBackend, timelineSchema } from "./internal/sqlite-backend
  * Testing entry point of the timeline module. Production code imports `./index.js`.
  */
 
+export { selectTimelinePage } from "./internal/page-selector.js";
+
 /** A backend tests can also ask for the rows rewinds retired, which stay stored. */
 export interface InspectableTimelineBackend extends AgentTimelineBackend {
   retiredRows(scope: TimelineScope): ProjectedTimelineRow[];

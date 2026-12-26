@@ -322,7 +322,6 @@ function openOfflineTimelines() {
       afterPaint: createManualAfterPaintScheduler(),
       canCheckFreshness: () => false,
       observe: unused,
-      readCursor: () => undefined,
       fetchPage: unused,
       fetchLatestTail: unused,
       reportError: unused,
