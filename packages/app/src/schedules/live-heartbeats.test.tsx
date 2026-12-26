@@ -21,7 +21,7 @@ import { REPLICA_ROW_STORE_SCHEMA_VERSION } from "@/runtime/replica-cache/row-st
 import { createIndexedDbReplicaRowStore } from "@/runtime/replica-cache/row-store.web";
 import { subscriptionFixture } from "@/runtime/subscription-fixture";
 import { toDaemonServerInfo, useSessionStore } from "@/stores/session-store";
-import type { HostRuntimeSyncSource } from "@/sync";
+import { hostRuntimeSyncHost, type HostRuntimeSyncSource } from "@/sync";
 import { connectReconnectingHost } from "@/test/reconnecting-host";
 import {
   connectDaemonClient,
@@ -33,7 +33,12 @@ import {
   type SyncTestRoute,
 } from "@/test/sync-host";
 import { summarizeAgentHeartbeats } from "./agent-heartbeats";
-import { liveHeartbeatsStoreOf, LiveHeartbeatsHost, useAgentHeartbeats } from "./live-heartbeats";
+import {
+  createLiveHeartbeatsStore,
+  liveHeartbeatsStoreOf,
+  LiveHeartbeatsHost,
+  useAgentHeartbeats,
+} from "./live-heartbeats";
 
 const AGENT_A = "11111111-1111-4111-8111-111111111111";
 const AGENT_B = "22222222-2222-4222-8222-222222222222";
@@ -205,7 +210,7 @@ describe("LiveHeartbeatCollection app integration", () => {
     await cache.flush();
 
     // Fresh cache & runtime source with NO client connected (pre-handshake),
-    // routed through production `liveHeartbeatsStoreOf` -> `hostRuntimeSyncHost`.
+    // routed through production `hostRuntimeSyncHost` -> `createLiveHeartbeatsStore`.
     const coldCache = new ReplicaCache(rowStore, {
       appVersion: "0.23.0",
       clearLegacyCache: async () => undefined,
@@ -217,7 +222,7 @@ describe("LiveHeartbeatCollection app integration", () => {
       readCachedSyncRowSync: (id, partitionKey) => coldCache.readSyncRowSync(id, partitionKey),
       readCachedSyncRow: (id, partitionKey) => coldCache.readSyncRow(id, partitionKey),
     };
-    const store = liveHeartbeatsStoreOf(serverId, runtimeSource);
+    const store = createLiveHeartbeatsStore(hostRuntimeSyncHost(serverId, runtimeSource));
 
     const release = store.subscribe(() => {});
     cleanups.push(release);

@@ -48,26 +48,24 @@ export function createLiveHeartbeatsStore(connection: HostSyncConnection): LiveH
 }
 
 type LiveHeartbeatsRuntime = HostRuntimeSyncSource &
-  Partial<Pick<HostRuntimeStore, "getHosts" | "subscribeHostList">>;
+  Pick<HostRuntimeStore, "getHosts" | "subscribeHostList">;
 
 const storesByRuntime = new WeakMap<LiveHeartbeatsRuntime, Map<string, LiveHeartbeatsStore>>();
 
 function ensureRuntimeStores(runtime: LiveHeartbeatsRuntime): Map<string, LiveHeartbeatsStore> {
   let stores = storesByRuntime.get(runtime);
   if (!stores) {
-    stores = new Map();
-    storesByRuntime.set(runtime, stores);
-    if (runtime.subscribeHostList && runtime.getHosts) {
-      const getHosts = () => runtime.getHosts!();
-      let knownHosts = new Set(getHosts().map((host) => host.serverId));
-      runtime.subscribeHostList(() => {
-        const nextHosts = new Set(getHosts().map((host) => host.serverId));
-        for (const serverId of knownHosts) {
-          if (!nextHosts.has(serverId)) stores!.delete(serverId);
-        }
-        knownHosts = nextHosts;
-      });
-    }
+    const map = new Map<string, LiveHeartbeatsStore>();
+    stores = map;
+    storesByRuntime.set(runtime, map);
+    let knownHosts = new Set(runtime.getHosts().map((host) => host.serverId));
+    runtime.subscribeHostList(() => {
+      const nextHosts = new Set(runtime.getHosts().map((host) => host.serverId));
+      for (const serverId of knownHosts) {
+        if (!nextHosts.has(serverId)) map.delete(serverId);
+      }
+      knownHosts = nextHosts;
+    });
   }
   return stores;
 }
