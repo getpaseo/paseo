@@ -6463,6 +6463,43 @@ describe("live updates that name their row", () => {
     expect(getAssistantTexts([...tail, ...head])).toEqual(["One reply."]);
   });
 
+  it.each(["assistant_message", "reasoning"] as const)(
+    "extends a settled %s row above a prompt the host has not acknowledged",
+    (type) => {
+      const cursor = { epoch: "epoch-1", startSeq: 1, endSeq: 1 };
+      const settled = processAgentStreamEvents({
+        events: [
+          liveEvent(2, 2, text(type, "Checking ")),
+          liveEvent(3, 3, { type: "todo", items: [] }),
+        ],
+        currentTail: [],
+        currentHead: [],
+        currentCursor: cursor,
+      });
+      expect(settled.head).toEqual([]);
+      const submitted = makeSubmittedUserMessage("And the tests?", "pending");
+      const streaming = processAgentStreamEvents({
+        events: [liveEvent(4, 2, text(type, "the ")), liveEvent(5, 2, text(type, "logs."))],
+        currentTail: [...settled.tail, submitted],
+        currentHead: [],
+        currentCursor: settled.cursor ?? undefined,
+      });
+      const completed = processAgentStreamEvents({
+        events: [makeStreamReducerEvent({ type: "turn_completed", provider: "claude" }, 6)],
+        currentTail: streaming.tail,
+        currentHead: streaming.head,
+        currentCursor: streaming.cursor ?? undefined,
+      });
+
+      for (const { tail, head } of [streaming, completed]) {
+        expect([...tail, ...head]).toEqual([
+          expect.objectContaining({ text: "Checking the logs.", timelineCursor: position(5, 2) }),
+          submitted,
+        ]);
+      }
+    },
+  );
+
   it("updates a row that is shown even though it starts outside the loaded history", () => {
     const detail = { type: "read" as const, filePath: "/tmp/example.ts" };
     const running = makeToolCallTimelineEntry(5, "early", "running", detail, "turn-1");

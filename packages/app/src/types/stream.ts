@@ -2415,8 +2415,9 @@ function getTailResumeIndex(params: {
   const { incomingKind, event, nextHead, tail, options } = params;
   if (nextHead.length !== 0 || event.type !== "timeline") return -1;
   if (incomingKind === "thought") {
-    // Without positions nothing says whether the settled thought is the one still streaming.
-    if (!tail.at(-1)?.timelineCursor || !options.timelineCursor) return -1;
+    // To infer the row, both need a position: nothing else says that a settled thought goes on.
+    const canInfer = tail.at(-1)?.timelineCursor && options.timelineCursor;
+    if (!options.anchored && !canInfer) return -1;
     return findExtendableThoughtIndex(tail, event.turnId, options);
   }
   if (incomingKind !== "assistant_message") return -1;
