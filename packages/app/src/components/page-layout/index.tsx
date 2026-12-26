@@ -99,6 +99,7 @@ export function PageLayout({
         // Leave room for field borders and padding around the focused native input.
         {...(Platform.OS === "android" ? { bottomOffset: SPACING[4] } : {})}
         style={styles.scroll}
+        keyboardShouldPersistTaps="handled"
         contentContainerStyle={scrollContentStyle}
         testID={testID}
       >
