@@ -5,23 +5,12 @@ import {
 } from "../../window/document-lifetime.js";
 import {
   createSystemOutputMutePlatform,
-  type CommandOptions,
-  type CommandResult,
-  type CommandRunner,
   type OutputMuteLogger,
   type OutputMutePlatform,
   type OutputMuteRestore,
 } from "./adapters.js";
 
-export {
-  createSystemOutputMutePlatform,
-  type CommandOptions,
-  type CommandResult,
-  type CommandRunner,
-  type OutputMuteLogger,
-  type OutputMutePlatform,
-  type OutputMuteRestore,
-};
+export type { OutputMuteLogger, OutputMutePlatform, OutputMuteRestore };
 
 export interface OutputMuteController {
   mute(windowId: number): Promise<void>;
@@ -106,6 +95,19 @@ export function createOutputMuteController({
       });
     },
   };
+}
+
+export function createSystemOutputMuteController({
+  platform,
+  warn = defaultWarn,
+}: {
+  platform: NodeJS.Platform;
+  warn?: OutputMuteLogger;
+}): OutputMuteController {
+  return createOutputMuteController({
+    platform: createSystemOutputMutePlatform({ platform, warn }),
+    warn,
+  });
 }
 
 export function registerOutputMuteWindow(

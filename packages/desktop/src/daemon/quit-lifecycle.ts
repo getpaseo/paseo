@@ -103,17 +103,18 @@ export function createQuitLifecycle({
 }: {
   app: BeforeQuitApp;
   closeTransportSessions: () => void;
-  restoreOutputMute?: () => Promise<void>;
+  restoreOutputMute: () => Promise<void>;
   stopDesktopManagedDaemonIfNeeded: () => Promise<boolean>;
   installAppUpdateOnQuit: (signal: AbortSignal) => Promise<boolean>;
   createUpdateDeadlineSignal: () => AbortSignal;
   onStopError: (error: unknown) => void;
   onUpdateError: (error: unknown) => void;
 }): QuitLifecycle {
-  // The first quit waits for daemon shutdown and update revalidation. A validated
-  // update re-fires app.quit(); otherwise app.exit(0) bypasses Electron's macOS
+  // The first quit waits for output restoration, daemon shutdown, and update revalidation.
+  // A validated update re-fires app.quit(); otherwise app.exit(0) bypasses Electron's macOS
   // window-all-closed handler, which would veto that second quit.
   let quitting = false;
+  let awaitingUpdateHandoff = false;
   let quittingForUpdate = false;
   const updateQuit = createDeferredUpdateQuit();
 
@@ -121,6 +122,11 @@ export function createQuitLifecycle({
     closeTransportSessions();
     if (quittingForUpdate) return;
     if (quitting) {
+      if (!awaitingUpdateHandoff) {
+        // Keep repeated quits blocked until output restoration and daemon shutdown finish.
+        event.preventDefault();
+        return;
+      }
       // MacUpdater's no-relaunch path calls app.quit() without emitting
       // before-quit-for-update. A second quit is equivalent handoff evidence.
       updateQuit.resolve();
@@ -130,7 +136,7 @@ export function createQuitLifecycle({
     event.preventDefault();
 
     void (async () => {
-      await restoreOutputMute?.();
+      await restoreOutputMute();
 
       try {
         await stopDesktopManagedDaemonIfNeeded();
@@ -138,6 +144,7 @@ export function createQuitLifecycle({
         onStopError(error);
       }
 
+      awaitingUpdateHandoff = true;
       const signal = createUpdateDeadlineSignal();
       const updateInstallation = installAppUpdateOnQuit(signal).catch((error) => {
         onUpdateError(error);
@@ -165,7 +172,7 @@ export function createQuitLifecycle({
     handleBeforeQuit,
     handleBeforeQuitForUpdate() {
       quittingForUpdate = true;
-      void restoreOutputMute?.();
+      void restoreOutputMute();
       updateQuit.resolve();
     },
   };

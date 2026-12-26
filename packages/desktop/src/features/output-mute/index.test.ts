@@ -1,13 +1,15 @@
 import { EventEmitter } from "node:events";
 import { describe, expect, it } from "vitest";
 import {
-  createOutputMuteCommandHandlers,
-  createOutputMuteController,
   createSystemOutputMutePlatform,
-  registerOutputMuteWindow,
   type CommandOptions,
   type CommandResult,
   type CommandRunner,
+} from "./adapters";
+import {
+  createOutputMuteCommandHandlers,
+  createOutputMuteController,
+  registerOutputMuteWindow,
   type OutputMutePlatform,
   type OutputMuteRestore,
 } from "./index";
@@ -102,6 +104,56 @@ const WPCTL_HEADSET_INSPECT = [
   "id 47, type PipeWire:Interface:Node",
   '    node.name = "bluez_output.AA_BB_CC_DD_EE_FF.1"',
 ].join("\n");
+
+interface LinuxAudioState {
+  wpctl?: {
+    inspectOutputs?: CommandResult[];
+    volumeOutput?: string;
+    setMuteResult?: CommandResult;
+  };
+  pactl?: {
+    defaultSink: string;
+    sinkMuteOutput: string;
+    setSinkMuteResult?: CommandResult;
+  };
+}
+
+function createLinuxAudioFake(state: LinuxAudioState) {
+  let inspectIndex = 0;
+  return createFakeRunner((command, args) => {
+    if (command === "wpctl") {
+      if (!state.wpctl) {
+        return { ok: false, stdout: "", stderr: "not found" };
+      }
+      if (args[0] === "inspect") {
+        const outputs = state.wpctl.inspectOutputs ?? [
+          { ok: true, stdout: WPCTL_SPEAKERS_INSPECT, stderr: "" },
+        ];
+        const result = outputs[Math.min(inspectIndex, outputs.length - 1)]!;
+        inspectIndex += 1;
+        return result;
+      }
+      if (args[0] === "get-volume") {
+        return { ok: true, stdout: state.wpctl.volumeOutput ?? "Volume: 0.45\n", stderr: "" };
+      }
+      if (args[0] === "set-mute") {
+        return state.wpctl.setMuteResult ?? { ok: true, stdout: "", stderr: "" };
+      }
+    }
+    if (command === "pactl" && state.pactl) {
+      if (args[0] === "get-default-sink") {
+        return { ok: true, stdout: state.pactl.defaultSink, stderr: "" };
+      }
+      if (args[0] === "get-sink-mute") {
+        return { ok: true, stdout: state.pactl.sinkMuteOutput, stderr: "" };
+      }
+      if (args[0] === "set-sink-mute") {
+        return state.pactl.setSinkMuteResult ?? { ok: true, stdout: "", stderr: "" };
+      }
+    }
+    throw new Error(`Unexpected OS command: ${command} ${args.join(" ")}`);
+  });
+}
 
 describe("createOutputMuteController", () => {
   it("mutes on first window claim and runs the bound restore callback on last release", async () => {
@@ -385,15 +437,7 @@ describe("createSystemOutputMutePlatform", () => {
 
   it("Linux wpctl verifies node.name before unmuting the pinned numeric ID", async () => {
     const { warnings, warn } = createWarnRecorder();
-    const runner = createFakeRunner((command, args) => {
-      if (command === "wpctl" && args[0] === "inspect") {
-        return { ok: true, stdout: WPCTL_SPEAKERS_INSPECT, stderr: "" };
-      }
-      if (command === "wpctl" && args[0] === "get-volume") {
-        return { ok: true, stdout: "Volume: 0.45\n", stderr: "" };
-      }
-      return { ok: true, stdout: "", stderr: "" };
-    });
+    const runner = createLinuxAudioFake({ wpctl: {} });
     const platform = createSystemOutputMutePlatform({
       platform: "linux",
       runCommand: runner.run,
@@ -418,20 +462,13 @@ describe("createSystemOutputMutePlatform", () => {
 
   it("Linux wpctl skips unmute and warns once when node.name changed (reused PipeWire ID)", async () => {
     const { warnings, warn } = createWarnRecorder();
-    let inspectCount = 0;
-    const runner = createFakeRunner((command, args) => {
-      if (command === "wpctl" && args[0] === "inspect") {
-        inspectCount += 1;
-        return {
-          ok: true,
-          stdout: inspectCount === 1 ? WPCTL_SPEAKERS_INSPECT : WPCTL_HEADSET_INSPECT,
-          stderr: "",
-        };
-      }
-      if (command === "wpctl" && args[0] === "get-volume") {
-        return { ok: true, stdout: "Volume: 0.45\n", stderr: "" };
-      }
-      return { ok: true, stdout: "", stderr: "" };
+    const runner = createLinuxAudioFake({
+      wpctl: {
+        inspectOutputs: [
+          { ok: true, stdout: WPCTL_SPEAKERS_INSPECT, stderr: "" },
+          { ok: true, stdout: WPCTL_HEADSET_INSPECT, stderr: "" },
+        ],
+      },
     });
     const platform = createSystemOutputMutePlatform({
       platform: "linux",
@@ -455,19 +492,13 @@ describe("createSystemOutputMutePlatform", () => {
 
   it("Linux wpctl skips unmute and warns once when re-inspect fails", async () => {
     const { warnings, warn } = createWarnRecorder();
-    let inspectCount = 0;
-    const runner = createFakeRunner((command, args) => {
-      if (command === "wpctl" && args[0] === "inspect") {
-        inspectCount += 1;
-        if (inspectCount === 1) {
-          return { ok: true, stdout: WPCTL_SPEAKERS_INSPECT, stderr: "" };
-        }
-        return { ok: false, stdout: "", stderr: "Object 47 not found" };
-      }
-      if (command === "wpctl" && args[0] === "get-volume") {
-        return { ok: true, stdout: "Volume: 0.45\n", stderr: "" };
-      }
-      return { ok: true, stdout: "", stderr: "" };
+    const runner = createLinuxAudioFake({
+      wpctl: {
+        inspectOutputs: [
+          { ok: true, stdout: WPCTL_SPEAKERS_INSPECT, stderr: "" },
+          { ok: false, stdout: "", stderr: "Object 47 not found" },
+        ],
+      },
     });
     const platform = createSystemOutputMutePlatform({
       platform: "linux",
@@ -484,18 +515,17 @@ describe("createSystemOutputMutePlatform", () => {
   });
 
   it("Linux wpctl preserves an already-muted sink", async () => {
-    const runner = createFakeRunner((command, args) => {
-      if (command === "wpctl" && args[0] === "inspect") {
-        return {
-          ok: true,
-          stdout: 'id 47, type PipeWire:Interface:Node\n  * node.name = "sink.default"\n',
-          stderr: "",
-        };
-      }
-      if (command === "wpctl" && args[0] === "get-volume") {
-        return { ok: true, stdout: "Volume: 0.45 [MUTED]\n", stderr: "" };
-      }
-      return { ok: true, stdout: "", stderr: "" };
+    const runner = createLinuxAudioFake({
+      wpctl: {
+        inspectOutputs: [
+          {
+            ok: true,
+            stdout: 'id 47, type PipeWire:Interface:Node\n  * node.name = "sink.default"\n',
+            stderr: "",
+          },
+        ],
+        volumeOutput: "Volume: 0.45 [MUTED]\n",
+      },
     });
     const platform = createSystemOutputMutePlatform({ platform: "linux", runCommand: runner.run });
 
@@ -508,17 +538,11 @@ describe("createSystemOutputMutePlatform", () => {
 
   it("Linux falls back to pactl with LC_ALL=C, anchored Mute parsing, and pinned sink name", async () => {
     const { warnings, warn } = createWarnRecorder();
-    const runner = createFakeRunner((command, args) => {
-      if (command === "wpctl") {
-        return { ok: false, stdout: "", stderr: "not found" };
-      }
-      if (command === "pactl" && args[0] === "get-default-sink") {
-        return { ok: true, stdout: "alsa_output.usb-DAC\n", stderr: "" };
-      }
-      if (command === "pactl" && args[0] === "get-sink-mute") {
-        return { ok: true, stdout: "Other Mute: yes\nMute: no\n", stderr: "" };
-      }
-      return { ok: true, stdout: "", stderr: "" };
+    const runner = createLinuxAudioFake({
+      pactl: {
+        defaultSink: "alsa_output.usb-DAC\n",
+        sinkMuteOutput: "Other Mute: yes\nMute: no\n",
+      },
     });
     const platform = createSystemOutputMutePlatform({
       platform: "linux",
@@ -544,17 +568,11 @@ describe("createSystemOutputMutePlatform", () => {
   });
 
   it("Linux pactl rejects non-anchored Mute substrings", async () => {
-    const runner = createFakeRunner((command, args) => {
-      if (command === "wpctl") {
-        return { ok: false, stdout: "", stderr: "not found" };
-      }
-      if (command === "pactl" && args[0] === "get-default-sink") {
-        return { ok: true, stdout: "alsa_output.usb-DAC\n", stderr: "" };
-      }
-      if (command === "pactl" && args[0] === "get-sink-mute") {
-        return { ok: true, stdout: "Other Mute: no\n", stderr: "" };
-      }
-      return { ok: true, stdout: "", stderr: "" };
+    const runner = createLinuxAudioFake({
+      pactl: {
+        defaultSink: "alsa_output.usb-DAC\n",
+        sinkMuteOutput: "Other Mute: no\n",
+      },
     });
     const platform = createSystemOutputMutePlatform({ platform: "linux", runCommand: runner.run });
 
@@ -563,17 +581,14 @@ describe("createSystemOutputMutePlatform", () => {
   });
 
   it("Linux falls back to pactl when wpctl inspect omits node.name", async () => {
-    const runner = createFakeRunner((command, args) => {
-      if (command === "wpctl" && args[0] === "inspect") {
-        return { ok: true, stdout: "id 47, type PipeWire:Interface:Node\n", stderr: "" };
-      }
-      if (command === "pactl" && args[0] === "get-default-sink") {
-        return { ok: true, stdout: "alsa_output.usb-DAC\n", stderr: "" };
-      }
-      if (command === "pactl" && args[0] === "get-sink-mute") {
-        return { ok: true, stdout: "Mute: no\n", stderr: "" };
-      }
-      return { ok: true, stdout: "", stderr: "" };
+    const runner = createLinuxAudioFake({
+      wpctl: {
+        inspectOutputs: [{ ok: true, stdout: "id 47, type PipeWire:Interface:Node\n", stderr: "" }],
+      },
+      pactl: {
+        defaultSink: "alsa_output.usb-DAC\n",
+        sinkMuteOutput: "Mute: no\n",
+      },
     });
     const platform = createSystemOutputMutePlatform({ platform: "linux", runCommand: runner.run });
 

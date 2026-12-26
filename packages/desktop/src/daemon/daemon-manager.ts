@@ -497,16 +497,14 @@ async function resolveRequestedReleaseChannel(
 // IPC registration
 // ---------------------------------------------------------------------------
 
-export function createDaemonCommandHandlers(options?: {
+export function createDaemonCommandHandlers(options: {
   attachments?: DesktopAttachmentManager;
-  outputMute?: OutputMuteController;
+  outputMute: OutputMuteController;
 }): Record<string, DesktopCommandHandler> {
-  const attachments = options?.attachments ?? createDesktopAttachmentManager();
+  const attachments = options.attachments ?? createDesktopAttachmentManager();
   return {
     ...createDesktopSettingsCommandHandlers({ settingsStore: getDesktopSettingsStore() }),
-    ...(options?.outputMute
-      ? createOutputMuteCommandHandlers({ controller: options.outputMute })
-      : {}),
+    ...createOutputMuteCommandHandlers({ controller: options.outputMute }),
     desktop_get_runtime_info: () => ({
       appVersion: resolveDesktopAppVersion(),
       runningUnderARM64Translation: isRunningUnderARM64Translation(),
@@ -576,7 +574,7 @@ export function createDaemonCommandHandlers(options?: {
       return downloadAndInstallUpdate(
         { currentVersion, releaseChannel: await resolveRequestedReleaseChannel(args) },
         async () => {
-          await options?.outputMute?.restoreAll();
+          await options.outputMute.restoreAll();
           await stopDesktopDaemon("app_update");
         },
       );

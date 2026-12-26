@@ -35,8 +35,7 @@ import { createDesktopAttachmentManager } from "./features/attachments.js";
 import { parsePassthroughCliArgsFromArgv, runPassthroughCli } from "./daemon/cli/passthrough.js";
 import { closeAllTransportSessions, registerTransportWindow } from "./daemon/local-transport.js";
 import {
-  createOutputMuteController,
-  createSystemOutputMutePlatform,
+  createSystemOutputMuteController,
   registerOutputMuteWindow,
 } from "./features/output-mute/index.js";
 import {
@@ -149,12 +148,9 @@ const UPDATE_QUIT_DEADLINE_MS = 5_000;
 const pendingBrowserWindowOpenRequests = new PendingBrowserWindowOpenRequests();
 const internalNavigationInbox = new InternalNavigationInbox<PaseoInternalLinkTarget>();
 const desktopAttachments = createDesktopAttachmentManager();
-const warnOutputMute = (message: string, details?: unknown): void => {
-  log.warn(message, details);
-};
-const outputMute = createOutputMuteController({
-  platform: createSystemOutputMutePlatform({ platform: process.platform, warn: warnOutputMute }),
-  warn: warnOutputMute,
+const outputMute = createSystemOutputMuteController({
+  platform: process.platform,
+  warn: (message, details) => log.warn(message, details),
 });
 
 // A second-instance launch can arrive before the packaged protocol handler,
