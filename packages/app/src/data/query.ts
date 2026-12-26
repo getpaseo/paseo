@@ -1,5 +1,6 @@
 import {
   keepPreviousData,
+  QueryObserver,
   skipToken,
   useQueries,
   useQuery,
@@ -195,4 +196,17 @@ export function fetchQueryOptions<
   input: FetchQueryInput<TQueryFnData, TError, TData, TQueryKey>,
 ): UseQueryOptions<TQueryFnData, TError, TData, TQueryKey> {
   return withFreshness(input);
+}
+
+/**
+ * Keeps a replica query observed outside React, until the returned function is called. Observing it
+ * again after it was invalidated or failed while nothing did reads it again.
+ */
+export function observeReplicaQuery<TData>(
+  input: ReplicaQueriesInput<TData>,
+  queryClient: QueryClient,
+  onChange: () => void,
+): () => void {
+  const options = { ...replicaQueryOptions(input), refetchOnMount: true };
+  return new QueryObserver(queryClient, options).subscribe(onChange);
 }

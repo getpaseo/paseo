@@ -9,7 +9,6 @@ import {
   type SetAgentArchiveDesiredBatchItem,
   type SetAgentArchiveDesiredOptions,
 } from "./agent-archive-reconciler";
-import { agentHistoryQueryKey, allAgentHistoryQueryRootKey } from "@/hooks/agent-history-query-key";
 import { createHostChannelTransport } from "@getpaseo/client/internal/hosts";
 import type { OwnedSubscription } from "@getpaseo/client";
 import type { HostDirectory } from "@getpaseo/protocol/hosts";
@@ -2452,10 +2451,6 @@ export class HostRuntimeStore {
         useSessionStore.getState().sessions[serverId]?.serverInfo ??
         this.getClient(serverId)?.getLastServerInfoMessage(),
       refreshDirectory: (serverId) => this.refreshDirectoryForPendingArchives(serverId),
-      onConverged: (serverId) => {
-        void queryClient.invalidateQueries({ queryKey: agentHistoryQueryKey(serverId) });
-        void queryClient.invalidateQueries({ queryKey: allAgentHistoryQueryRootKey() });
-      },
     });
     if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
       const handleBeforeUnload = () => {

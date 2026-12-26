@@ -113,9 +113,14 @@ export function hostsHaveSettled(hosts: readonly PluginHost[]): boolean {
   );
 }
 
-/** The hosts to read directories through. Reading one takes the right to manage the host. */
+/**
+ * The hosts whose directories make up the gallery's, connected ones first. Reading one takes the
+ * right to manage the host. A host that is away stays, with what was read from it before.
+ */
 export function directoryHosts(hosts: readonly PluginHost[]): PluginHost[] {
-  return manageableHosts(readyHosts(hosts)).filter((host) => host.installs.listings);
+  const readers = manageableHosts(hosts).filter((host) => host.installs.listings);
+  const away = readers.filter((host) => host.state === "offline" || host.state === "connecting");
+  return [...readyHosts(readers), ...away];
 }
 
 /** One host's copy of a plugin. Known while the host reconnects. */

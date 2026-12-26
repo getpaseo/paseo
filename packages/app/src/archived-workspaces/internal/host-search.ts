@@ -1,5 +1,5 @@
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
-import { fetchAgentHistoryPage, type AgentHistoryClient } from "@/hooks/use-agent-history";
+import { fetchAgentHistoryPage, type AgentHistoryClient } from "./agent-history-page";
 import { getHostRuntimeStore } from "@/runtime/host-runtime";
 import { hostSupportsFeature } from "@/runtime/host-features";
 import { useSessionStore } from "@/stores/session-store";

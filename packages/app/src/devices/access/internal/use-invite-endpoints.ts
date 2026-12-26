@@ -1,11 +1,9 @@
 import { useMemo } from "react";
-import { useTranslation } from "react-i18next";
 import type { DirectEndpoint } from "@getpaseo/protocol/invite-links";
-import { useFetchQuery } from "@/data/query";
+import { useHostQuery } from "@/data/host-query";
 import { useAccessStatus } from "@/devices/access/use-access-status";
 import { useRelayPairing, type RelayEnabling } from "@/devices/use-relay-pairing";
 import { useSessionStore } from "@/stores/session-store";
-import { useHostRuntimeClient, useHostRuntimeSnapshot } from "@/runtime/host-runtime";
 import type { InviteEndpoints } from "./invite-form-model";
 import { signInRulesOf } from "@getpaseo/protocol/sign-in-status";
 
@@ -41,8 +39,8 @@ function directEndpointsOf(
  * How an invitee can reach this host: its relay offer, its TCP listeners and its tailnet address.
  * Null while the host is still answering. A source that fails is the same as one the host does not
  * have, so its connection is left out of the form rather than shown broken. The answers are read
- * when the form opens and again after a reconnect; the sign-in rules also follow the host while it
- * is open.
+ * when the form opens and again after a reconnect, and the form keeps what it shows meanwhile; the
+ * sign-in rules also follow the host while it is open.
  */
 export function useInviteEndpoints(serverId: string): {
   endpoints: InviteEndpoints | null;
@@ -50,23 +48,15 @@ export function useInviteEndpoints(serverId: string): {
   currentAccountId: string | null;
   enableRelay: RelayEnabling;
 } {
-  const { t } = useTranslation();
-  const client = useHostRuntimeClient(serverId);
-  const runtime = useHostRuntimeSnapshot(serverId);
-  const isConnected = runtime?.connectionStatus === "online";
-  const epoch = runtime?.connectionEpoch ?? 0;
   const passwordConfigured = useSessionStore(
     (state) => state.sessions[serverId]?.serverInfo?.passwordConfigured === true,
   );
   const { canConfigureRelay, offer, enableRelay } = useRelayPairing(serverId);
 
-  const statusQuery = useFetchQuery({
-    queryKey: ["invite-endpoints-status", serverId, epoch],
-    queryFn: async () => {
-      if (!client) throw new Error(t("workspace.terminal.hostDisconnected"));
-      return client.getDaemonStatus({ includeProviders: false });
-    },
-    enabled: Boolean(client && isConnected),
+  const statusQuery = useHostQuery({
+    serverId,
+    queryKey: ["invite-endpoints-status", serverId],
+    read: (client) => client.getDaemonStatus({ includeProviders: false }),
     dataShape: "value",
     staleTimeMs: 0,
     retry: 1,
@@ -78,10 +68,11 @@ export function useInviteEndpoints(serverId: string): {
   // The listeners change while the sheet is closed (Tailscale on Devices, a restart), so the
   // answer cached from the last open is never offered: the form waits for this open's read, and a
   // read that failed leaves no addresses rather than the stale ones.
-  // The access status is also read again while the form is open, when the host's rules change. The
-  // form keeps what it shows until that answer arrives.
-  const waitingOnAccess = accessQuery.isFetching && !accessQuery.isFetchedAfterMount;
-  const waitingOnStatus = statusQuery.isFetching || waitingOnAccess;
+  // Both are also read again while the form is open (a reconnect, a change of the host's rules).
+  // The form keeps what it shows until that answer arrives.
+  const waitingOnStatus =
+    (statusQuery.isFetching && !statusQuery.isFetchedAfterMount) ||
+    (accessQuery.isFetching && !accessQuery.isFetchedAfterMount);
   const relayOffer = offer.status === "ready" ? offer : null;
   const status = statusQuery.isError ? undefined : statusQuery.data;
 
@@ -108,8 +99,9 @@ export function useInviteEndpoints(serverId: string): {
     waitingOnStatus,
   ]);
 
-  const currentAccountId =
-    isConnected && !accessQuery.isError ? (accessQuery.data?.currentAccount?.id ?? null) : null;
+  const currentAccountId = accessQuery.isError
+    ? null
+    : (accessQuery.data?.currentAccount?.id ?? null);
 
   return { endpoints, currentAccountId, enableRelay };
 }
