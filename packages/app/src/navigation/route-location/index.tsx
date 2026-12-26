@@ -32,6 +32,18 @@ import {
   type RouteLocation,
 } from "./internal/derive-route-location";
 import {
+  applyPendingSameHostWorkspace,
+  cancelPendingSameHostWorkspace,
+  consumePendingSameHostWorkspace,
+  findFocusedHostStack,
+  findFocusedHostWorkspaceRoute,
+  getPendingSameHostWorkspace,
+  HOST_WORKSPACE_ROUTE_NAME,
+  ROOT_HOST_ROUTE_NAME,
+  setPendingSameHostWorkspace,
+  type PendingSameHostWorkspace,
+} from "./internal/pending-same-host";
+import {
   createMemoryRouteLocationStore,
   createNavigationRouteLocationStore,
   EMPTY_ROUTE_LOCATION_STORE,
@@ -41,17 +53,27 @@ import {
 } from "./internal/store";
 
 export {
+  applyPendingSameHostWorkspace,
+  cancelPendingSameHostWorkspace,
+  consumePendingSameHostWorkspace,
   createMemoryRouteLocationStore,
   deriveRouteLocationFromPathname,
   deriveRouteLocationFromRootState,
   EMPTY_ROUTE_LOCATION,
+  findFocusedHostStack,
+  findFocusedHostWorkspaceRoute,
   getFocusedRouteFromNavigationState,
+  getPendingSameHostWorkspace,
+  HOST_WORKSPACE_ROUTE_NAME,
   isNavigationStateLike,
+  ROOT_HOST_ROUTE_NAME,
+  setPendingSameHostWorkspace,
 };
 export type {
   MemoryRouteLocationStore,
   NavigationRouteLike,
   NavigationStateLike,
+  PendingSameHostWorkspace,
   RouteLocation,
   RouteLocationStore,
 };

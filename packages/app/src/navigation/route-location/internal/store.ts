@@ -1,15 +1,28 @@
+import type { WorkspaceRef } from "@/workspace/ref";
 import {
   deriveRouteLocationFromPathname,
   deriveRouteLocationFromRootState,
   EMPTY_ROUTE_LOCATION,
   type RouteLocation,
 } from "./derive-route-location";
+import {
+  applyPendingSameHostWorkspace,
+  consumePendingSameHostWorkspace,
+  getPendingSameHostWorkspace,
+  resolveNavigationContainerKey,
+  subscribePendingSameHostWorkspace,
+} from "./pending-same-host";
 
 export interface RouteLocationStore {
   /** Cached snapshot for `useSyncExternalStore` (referentially stable between updates). */
   getSnapshot(): RouteLocation;
   /** Synchronous live read for event callbacks (reads directly from navigation state when live). */
   getCurrentLocation(): RouteLocation;
+  /**
+   * Non-subscribing read of an optimistic Case-1 same-host workspace override whose deferred
+   * `REPLACE_PARAMS` has not yet committed in React Navigation, or `null` when RN is in sync.
+   */
+  getPendingSameHostWorkspace(): WorkspaceRef | null;
   subscribe(listener: () => void): () => void;
 }
 
@@ -110,6 +123,7 @@ function readRawNavigationState(source: NavigationStateSource | null | undefined
 export const EMPTY_ROUTE_LOCATION_STORE: RouteLocationStore = {
   getSnapshot: () => EMPTY_ROUTE_LOCATION,
   getCurrentLocation: () => EMPTY_ROUTE_LOCATION,
+  getPendingSameHostWorkspace: () => null,
   subscribe: () => () => {},
 };
 
@@ -120,17 +134,22 @@ export interface ConnectedRouteLocationStore extends RouteLocationStore {
 export function createNavigationRouteLocationStore(
   source: NavigationStateSource | null | undefined,
 ): ConnectedRouteLocationStore {
-  let snapshot = stabilizeRouteLocation(
-    EMPTY_ROUTE_LOCATION,
-    deriveRouteLocationFromRootState(readRawNavigationState(source)),
-  );
+  function deriveFromSource(): RouteLocation {
+    const rawState = readRawNavigationState(source);
+    const base = deriveRouteLocationFromRootState(rawState);
+    const pending = getPendingSameHostWorkspace(source);
+    const { location, stale } = applyPendingSameHostWorkspace(rawState, base, pending);
+    if (stale) {
+      consumePendingSameHostWorkspace(source);
+    }
+    return location;
+  }
+
+  let snapshot = stabilizeRouteLocation(EMPTY_ROUTE_LOCATION, deriveFromSource());
   const listeners = new Set<() => void>();
 
   function sync(): void {
-    const next = stabilizeRouteLocation(
-      snapshot,
-      deriveRouteLocationFromRootState(readRawNavigationState(source)),
-    );
+    const next = stabilizeRouteLocation(snapshot, deriveFromSource());
     if (next === snapshot) {
       return;
     }
@@ -145,10 +164,13 @@ export function createNavigationRouteLocationStore(
       return snapshot;
     },
     getCurrentLocation() {
-      return stabilizeRouteLocation(
-        snapshot,
-        deriveRouteLocationFromRootState(readRawNavigationState(source)),
-      );
+      return stabilizeRouteLocation(snapshot, deriveFromSource());
+    },
+    getPendingSameHostWorkspace() {
+      const pending = getPendingSameHostWorkspace(source);
+      if (!pending) return null;
+      const current = stabilizeRouteLocation(snapshot, deriveFromSource());
+      return getPendingSameHostWorkspace(source) ? current.activeWorkspaceRef : null;
     },
     subscribe(listener) {
       listeners.add(listener);
@@ -158,12 +180,27 @@ export function createNavigationRouteLocationStore(
     },
     connect() {
       if (!source) return () => {};
+      let boundContainer = resolveNavigationContainerKey(source);
+      let unsubscribePending = subscribePendingSameHostWorkspace(source, sync);
+      const rebindPendingIfNeeded = () => {
+        const nextContainer = resolveNavigationContainerKey(source);
+        if (nextContainer !== boundContainer) {
+          unsubscribePending();
+          boundContainer = nextContainer;
+          unsubscribePending = subscribePendingSameHostWorkspace(source, sync);
+        }
+      };
+      const handleReady = () => {
+        rebindPendingIfNeeded();
+        sync();
+      };
       const unsubscribeState = source.addListener("state", sync);
-      const unsubscribeReady = source.addListener("ready", sync);
+      const unsubscribeReady = source.addListener("ready", handleReady);
       sync();
       return () => {
         unsubscribeState();
         unsubscribeReady();
+        unsubscribePending();
       };
     },
   };
@@ -196,6 +233,7 @@ export function createMemoryRouteLocationStore(
   return {
     getSnapshot: () => snapshot,
     getCurrentLocation: () => snapshot,
+    getPendingSameHostWorkspace: () => null,
     subscribe(listener) {
       listeners.add(listener);
       return () => {

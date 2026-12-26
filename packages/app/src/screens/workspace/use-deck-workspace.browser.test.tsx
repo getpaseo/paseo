@@ -40,6 +40,7 @@ import {
   createMemoryRouteLocationStore,
   RouteLocationProvider,
   useDeferredActiveWorkspaceSelection,
+  type RouteLocationStore,
 } from "@/navigation/route-location";
 import type { ProviderSelectorProvider } from "@/provider-selection/provider-selection";
 import { useDeckWorkspace } from "@/screens/workspace/use-deck-workspace";
@@ -140,6 +141,24 @@ const WS_A = workspaceRef("srv", "ws-a");
 const WS_A_CLONE: WorkspaceRef = { ...WS_A };
 const WS_B = workspaceRef("srv", "ws-b");
 const WS_C = workspaceRef("srv", "ws-c");
+
+function createOptimisticRouteStore(initialPathname: string) {
+  let pendingWorkspace: WorkspaceRef | null = null;
+  const baseStore = createMemoryRouteLocationStore(initialPathname);
+  const store: RouteLocationStore = {
+    getSnapshot: () => baseStore.getSnapshot(),
+    getCurrentLocation: () => baseStore.getCurrentLocation(),
+    getPendingSameHostWorkspace: () => pendingWorkspace,
+    subscribe: (listener) => baseStore.subscribe(listener),
+  };
+  return {
+    store,
+    setPending: (next: WorkspaceRef | null) => {
+      pendingWorkspace = next;
+    },
+    setPathname: (pathname: string) => baseStore.setPathname(pathname),
+  };
+}
 const LABEL_ROW_STYLE = { width: 90, flexDirection: "row" as const };
 const LABEL_TEXT_STYLE = { fontSize: 16, fontFamily: "monospace" };
 const FRAME_STYLE = { width: 120 };
@@ -917,6 +936,53 @@ describe("useDeckWorkspace", () => {
     });
 
     expect(observedRefs.at(-1)).toBe(WS_A_CLONE);
+  });
+
+  it("holds an optimistic same-host switch without flipping back when routeWorkspace prop stays stale before deferred REPLACE_PARAMS commits", async () => {
+    const renderedDeckIds: (string | null)[] = [];
+    const optimistic = createOptimisticRouteStore("/h/srv/workspace/ws-a");
+
+    function Harness({ routeWorkspace }: { routeWorkspace: WorkspaceRef | null }) {
+      const deckWorkspace = useDeckWorkspace(routeWorkspace);
+      renderedDeckIds.push(deckWorkspace?.workspaceId ?? null);
+      return null;
+    }
+
+    flushSync(() => {
+      root.render(
+        <RouteLocationProvider store={optimistic.store}>
+          <Harness routeWorkspace={WS_A} />
+        </RouteLocationProvider>,
+      );
+    });
+    expect(renderedDeckIds).toEqual(["ws-a"]);
+
+    // Case-1 optimistic switch advances routeStore to ws-b while the prop passed to
+    // useDeckWorkspace remains ws-a until deferred REPLACE_PARAMS commits (including when
+    // React Compiler memoizes useHostWorkspaceRoute on unchanged params).
+    optimistic.setPending(WS_B);
+    optimistic.setPathname("/h/srv/workspace/ws-b");
+
+    await flushScheduler();
+    await flushScheduler();
+
+    // Must land on ws-b once and never bounce back to ws-a.
+    expect(renderedDeckIds).toEqual(["ws-a", "ws-b"]);
+
+    // When deferred REPLACE_PARAMS commits and clears the pending override, passing the
+    // matching ws-b ref keeps the deck stable with no revert.
+    optimistic.setPending(null);
+    flushSync(() => {
+      root.render(
+        <RouteLocationProvider store={optimistic.store}>
+          <Harness routeWorkspace={optimistic.store.getSnapshot().activeWorkspaceRef} />
+        </RouteLocationProvider>,
+      );
+    });
+    await flushScheduler();
+
+    expect(renderedDeckIds.at(-1)).toBe("ws-b");
+    expect(renderedDeckIds.filter((id) => id === "ws-a")).toHaveLength(1);
   });
 });
 
