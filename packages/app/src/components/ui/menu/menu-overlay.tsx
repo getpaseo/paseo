@@ -18,7 +18,6 @@ import { useTranslation } from "react-i18next";
 import {
   Platform,
   Pressable,
-  useWindowDimensions,
   View,
   type PointerEvent,
   type StyleProp,
@@ -121,8 +120,9 @@ export function useAnchoredPosition({
    */
   flipHorizontal?: boolean;
 }) {
-  const { width: screenWidth, height: screenHeight } = useWindowDimensions();
   const viewport = useViewportSnapshot();
+  const screenWidth = viewport.width;
+  const screenHeight = viewport.height;
   const resolvedContentArea = resolveContentArea(viewport);
   const contentAreaX = resolvedContentArea.x;
   const contentAreaWidth = resolvedContentArea.width;

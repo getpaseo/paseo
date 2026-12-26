@@ -124,5 +124,53 @@ describe("MenuSheetSurface content-area clamping on folded Duo", () => {
         right: 0,
       });
     });
+
+    it(`preserves zeroed bottom and side insets inside MenuSheetCanvasBody (scrollable=false) on ${pose.name}`, async () => {
+      await page.viewport(pose.width, pose.height);
+      await expect.poll(getWindowWidth).toBe(pose.width);
+
+      container = document.createElement("div");
+      container.style.cssText = `width:${pose.width}px;height:${pose.height}px;display:flex;flex-direction:column;position:relative;`;
+      document.body.appendChild(container);
+      root = createRoot(container);
+
+      act(() => {
+        root!.render(
+          <MenuSheetTestProviders insets={pose.insets}>
+            <MenuRoot compactMode="sheet" open>
+              <MenuTrigger testID="duo-open-raw-sheet" accessibilityLabel="Open raw sheet">
+                <Text>Open</Text>
+              </MenuTrigger>
+              <MenuSurface scrollable={false} sheetTitle="Actions" testID="duo-raw-sheet-menu">
+                <Text testID="duo-raw-sheet-item">Custom canvas body</Text>
+                <ChildInsetsProbe />
+              </MenuSurface>
+            </MenuRoot>
+          </MenuSheetTestProviders>,
+        );
+      });
+
+      await expect
+        .poll(() => {
+          const el = document.querySelector('[data-testid="duo-raw-sheet-item"]');
+          return el instanceof HTMLElement && el.getBoundingClientRect().width > 0;
+        })
+        .toBe(true);
+
+      const item = document.querySelector('[data-testid="duo-raw-sheet-item"]') as HTMLElement;
+      const rect = item.getBoundingClientRect();
+      expect(rect.left).toBeGreaterThanOrEqual(pose.contentArea.x);
+      expect(rect.right).toBeLessThanOrEqual(pose.contentArea.x + pose.contentArea.width);
+
+      const childInsets = JSON.parse(
+        document.querySelector('[data-testid="menu-sheet-child-insets"]')?.textContent ?? "null",
+      );
+      expect(childInsets).toEqual({
+        top: pose.insets.top,
+        bottom: 0,
+        left: 0,
+        right: 0,
+      });
+    });
   }
 });

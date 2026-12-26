@@ -1,7 +1,7 @@
 import React, { act, useMemo } from "react";
 import { createRoot } from "react-dom/client";
 import { Portal, PortalProvider } from "@gorhom/portal";
-import { SheetHostScope } from "@/components/ui/isolated-bottom-sheet-modal";
+import { AppSurfaceStack } from "@/components/app-surface-stack";
 import { useBottomSheetModalInternal } from "@gorhom/bottom-sheet";
 import { CoreRegistriesProvider } from "@/core-actions/testing";
 import { afterEach, expect, it, vi } from "vitest";
@@ -228,21 +228,18 @@ function SheetCoverProbe({ open, onPress }: { open: boolean; onPress: () => void
 
 const getWindowWidth = () => Dimensions.get("window").width;
 
-function CoveredBarSurface() {
+function CoveredBarChrome() {
   return (
-    <div style={FULL_COVER_STYLE}>
-      <WindowLayoutActionsHost />
-      <WindowLayoutActions active>
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="Bar action"
-          onPress={recordBarPress}
-          style={BAR_ACTION_STYLE}
-        >
-          <Text>Action</Text>
-        </Pressable>
-      </WindowLayoutActions>
-    </div>
+    <WindowLayoutActions active>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel="Bar action"
+        onPress={recordBarPress}
+        style={BAR_ACTION_STYLE}
+      >
+        <Text>Action</Text>
+      </Pressable>
+    </WindowLayoutActions>
   );
 }
 
@@ -261,10 +258,10 @@ it("routes taps at the vertical bar coordinate to an open compact sheet instead 
           <CoreRegistriesProvider>
             <PortalProvider>
               <WindowLayoutContext.Provider value={COVERED_BAR_GEOMETRY}>
-                <SheetHostScope enabled>
-                  <CoveredBarSurface />
+                <AppSurfaceStack compact style={FULL_COVER_STYLE}>
+                  <CoveredBarChrome />
                   <SheetCoverProbe open={sheetOpen} onPress={recordSheetPress} />
-                </SheetHostScope>
+                </AppSurfaceStack>
               </WindowLayoutContext.Provider>
             </PortalProvider>
           </CoreRegistriesProvider>,

@@ -882,13 +882,13 @@ function MenuSheetCanvasBody({
   // revealing a ScrollView/FlatList inside an open popover never remounts plugin state.
   const content = (
     <Animated.View style={frameStyle}>
-      <BottomSafeAreaInset
-        dataSet={dataSet}
-        onLayout={handleFrameLayout}
-        style={insetStyle}
-        testID={testID ? `${testID}-content` : undefined}
-      >
-        <SafeAreaInsetsContext.Provider value={contentInsets}>
+      <SafeAreaInsetsContext.Provider value={contentInsets}>
+        <BottomSafeAreaInset
+          dataSet={dataSet}
+          onLayout={handleFrameLayout}
+          style={insetStyle}
+          testID={testID ? `${testID}-content` : undefined}
+        >
           {headerTitle ? (
             <View onLayout={handleHeaderLayout}>
               <MenuSheetHeader
@@ -920,8 +920,8 @@ function MenuSheetCanvasBody({
               </MenuPage>
             </View>
           </View>
-        </SafeAreaInsetsContext.Provider>
-      </BottomSafeAreaInset>
+        </BottomSafeAreaInset>
+      </SafeAreaInsetsContext.Provider>
     </Animated.View>
   );
 
