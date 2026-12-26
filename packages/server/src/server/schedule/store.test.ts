@@ -903,4 +903,114 @@ describe("ScheduleStore", () => {
       expect(await scopedStore.get(validId)).toBeNull();
     },
   );
+
+  test("listLiveAgentHeartbeats returns only active and paused agent summaries without runs, ordered by createdAt then id", async () => {
+    const agentId = "11111111-1111-4111-8111-111111111111";
+    const active = await store.create({
+      name: "Active hb",
+      prompt: "Check active",
+      cadence: { type: "every", everyMs: 60_000 },
+      target: { type: "agent", agentId },
+      status: "active",
+      createdAt: "2026-01-01T00:00:00.000Z",
+      updatedAt: "2026-01-01T00:00:00.000Z",
+      nextRunAt: "2026-01-01T00:01:00.000Z",
+      lastRunAt: null,
+      pausedAt: null,
+      expiresAt: null,
+      maxRuns: null,
+      runs: [
+        {
+          id: "run-1",
+          scheduledFor: "2026-01-01T00:00:00.000Z",
+          startedAt: "2026-01-01T00:00:00.000Z",
+          endedAt: "2026-01-01T00:00:05.000Z",
+          status: "succeeded",
+          agentId,
+          output: "ok",
+          error: null,
+        },
+      ],
+    });
+    const paused = await store.create({
+      name: "Paused hb",
+      prompt: "Check paused",
+      cadence: { type: "every", everyMs: 60_000 },
+      target: { type: "agent", agentId },
+      status: "paused",
+      createdAt: "2026-01-01T00:01:00.000Z",
+      updatedAt: "2026-01-01T00:01:00.000Z",
+      nextRunAt: null,
+      lastRunAt: null,
+      pausedAt: "2026-01-01T00:01:00.000Z",
+      expiresAt: null,
+      maxRuns: null,
+      runs: [],
+    });
+    await store.create({
+      name: "Completed hb",
+      prompt: "Done",
+      cadence: { type: "every", everyMs: 60_000 },
+      target: { type: "agent", agentId },
+      status: "completed",
+      createdAt: "2026-01-01T00:02:00.000Z",
+      updatedAt: "2026-01-01T00:02:00.000Z",
+      nextRunAt: null,
+      lastRunAt: "2026-01-01T00:02:00.000Z",
+      pausedAt: null,
+      expiresAt: null,
+      maxRuns: 1,
+      runs: [],
+    });
+    await store.create({
+      name: "New-agent schedule",
+      prompt: "Spawn",
+      cadence: { type: "every", everyMs: 60_000 },
+      target: { type: "new-agent", config: { provider: "claude", cwd: tempDir } },
+      status: "active",
+      createdAt: "2026-01-01T00:03:00.000Z",
+      updatedAt: "2026-01-01T00:03:00.000Z",
+      nextRunAt: "2026-01-01T00:04:00.000Z",
+      lastRunAt: null,
+      pausedAt: null,
+      expiresAt: null,
+      maxRuns: null,
+      runs: [],
+    });
+
+    const summaries = await store.listLiveAgentHeartbeats();
+    expect(summaries.map((item) => item.id)).toEqual([active.id, paused.id]);
+    expect(summaries[0]).not.toHaveProperty("runs");
+  });
+
+  test("supports multiple onChange listeners with independent unsubscribe", async () => {
+    const eventsA: string[] = [];
+    const eventsB: string[] = [];
+    const unsubA = store.onChange((schedule, change) => eventsA.push(`${change}:${schedule.id}`));
+    const unsubB = store.onChange((schedule, change) => eventsB.push(`${change}:${schedule.id}`));
+
+    const created = await store.create({
+      name: "Multi listener",
+      prompt: "Ping",
+      cadence: { type: "every", everyMs: 60_000 },
+      target: { type: "agent", agentId: "11111111-1111-4111-8111-111111111111" },
+      status: "active",
+      createdAt: "2026-01-01T00:00:00.000Z",
+      updatedAt: "2026-01-01T00:00:00.000Z",
+      nextRunAt: "2026-01-01T00:01:00.000Z",
+      lastRunAt: null,
+      pausedAt: null,
+      expiresAt: null,
+      maxRuns: null,
+      runs: [],
+    });
+    expect(eventsA).toEqual([`write:${created.id}`]);
+    expect(eventsB).toEqual([`write:${created.id}`]);
+
+    unsubA();
+    await store.delete(created.id);
+    expect(eventsA).toEqual([`write:${created.id}`]);
+    expect(eventsB).toEqual([`write:${created.id}`, `delete:${created.id}`]);
+    unsubB();
+  });
 });

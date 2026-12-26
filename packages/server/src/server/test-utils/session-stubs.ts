@@ -106,8 +106,14 @@ export function asPushNotifications(
   return createStub<SessionOptions["pushNotifications"]>(stub);
 }
 
-export function asScheduleService(): SessionOptions["scheduleService"] {
-  return createStub<SessionOptions["scheduleService"]>({});
+export function asScheduleService(
+  stub: Partial<SessionOptions["scheduleService"]> = {},
+): SessionOptions["scheduleService"] {
+  return createStub<SessionOptions["scheduleService"]>({
+    listLiveAgentHeartbeats: async () => [],
+    onChange: () => () => {},
+    ...stub,
+  });
 }
 
 export function asCheckoutDiffManager(stub: {

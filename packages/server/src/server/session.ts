@@ -88,6 +88,7 @@ import {
   AgentQueueCollection,
   ArchivedAgentHead,
   ArchivedWorkspaceHead,
+  LiveHeartbeatCollection,
   serializeAgentStreamEvent,
   type AgentSnapshotPayload,
   type AgentAttachment,
@@ -318,7 +319,12 @@ import {
   type WorkspaceArchive,
   type WorkspaceArchiveFactory,
 } from "./workspace-archive/index.js";
+import type { ScheduleSummary } from "@getpaseo/protocol/schedule/types";
 import { createArchiveHeads, listArchivedWorkspaces, type ArchiveHeads } from "./archive/index.js";
+import {
+  createLiveHeartbeatsBackend,
+  type LiveHeartbeatsBackend,
+} from "./schedule/live-heartbeats.js";
 import { renameCurrentBranch as renameCurrentBranchDefault } from "../utils/checkout-git.js";
 import { isValidCheckoutDirectoryName } from "../utils/checkout-directory-name.js";
 import {
@@ -396,6 +402,7 @@ import { WorkspaceSetupRuntime } from "./workspace-setup-runtime.js";
 import {
   SessionAuthorization,
   type DaemonPermission,
+  type ScopedLocationTarget,
   type SessionScope,
   type WorkspaceScopeTarget,
 } from "./authorization/index.js";
@@ -695,6 +702,8 @@ export interface SessionOptions {
   agentQueue?: AgentQueueBackend;
   /** The daemon's archive heads, shared by every session. A session without them builds its own. */
   archiveHeads?: ArchiveHeads;
+  /** The daemon's live heartbeats collection, shared by every session. */
+  liveHeartbeats?: LiveHeartbeatsBackend;
   /** The daemon's file observer, owned by bootstrap and shared by every session. */
   workspaceFileObserver: FileObserver;
   /** The daemon's project config store, owned by bootstrap and shared by every session. */
@@ -1165,6 +1174,8 @@ export class Session {
   private readonly ownsAgentQueue: boolean;
   private readonly archiveHeads: ArchiveHeads;
   private readonly ownsArchiveHeads: boolean;
+  private readonly liveHeartbeats: LiveHeartbeatsBackend;
+  private readonly ownsLiveHeartbeats: boolean;
   private readonly workspaceFileObserver: FileObserver;
   private readonly projectConfigStore: ProjectConfigStore;
   private readonly createAgentLifecycleDispatch: CreateAgentLifecycleDispatch;
@@ -1278,6 +1289,8 @@ export class Session {
         onError: (error, resource) =>
           this.sessionLogger.error({ err: error, resource }, "Failed to emit archive head update"),
       });
+    this.ownsLiveHeartbeats = !options.liveHeartbeats;
+    this.liveHeartbeats = this.resolveLiveHeartbeats(options);
     this.creationService = options.creationService;
     this.worktreesRoot = worktreesRoot;
     const canAccessDaemonState = () =>
@@ -1535,6 +1548,7 @@ export class Session {
       host: { emit: (msg) => this.emit(msg) },
       scheduleService,
       logger: this.sessionLogger,
+      flushLiveHeartbeats: () => this.liveHeartbeats.flush({}),
     });
     this.providerCatalogSession = new ProviderCatalogSession({
       host: {
@@ -3373,6 +3387,13 @@ export class Session {
           this.sessionLogger.error({ err: error }, "Failed to release revoked browser hosting"),
         );
     }
+    if (!this.authorization.allowsPermission("automation.manage")) {
+      void this.delivery
+        .releaseFamily(LiveHeartbeatCollection.prefix)
+        .catch((error) =>
+          this.sessionLogger.error({ err: error }, "Failed to release revoked live heartbeats"),
+        );
+    }
     // Binary plugin events skip outbound permission checks, so revocation ends disallowed streams.
     void this.delivery
       .releaseDisallowed({
@@ -3446,7 +3467,9 @@ export class Session {
         this.workspaceRegistry.peekNearDirectories(directories)?.map(toScopeTarget),
       getAgentSync: (agentId) => {
         const live = this.agentManager.getAgent(agentId);
-        return live ? { workspaceId: live.workspaceId, cwd: live.cwd } : undefined;
+        if (live) return { workspaceId: live.workspaceId, cwd: live.cwd };
+        const stored = this.agentStorage.peekSync?.(agentId);
+        return stored ? { workspaceId: stored.workspaceId, cwd: stored.cwd } : undefined;
       },
       getAgent: async (agentId) => {
         const live = this.agentManager.getAgent(agentId);
@@ -4321,6 +4344,8 @@ export class Session {
         return this.handleArchivedAgentHeadSyncRequest(msg, source);
       case "workspace.archive.sync.request":
         return this.handleArchivedWorkspaceHeadSyncRequest(msg, source);
+      case "heartbeat.live.sync.request":
+        return this.handleLiveHeartbeatsSyncRequest(msg, source);
       case "agent.queue.withdraw.request":
         return this.handleAgentQueueWithdrawRequest(msg);
       case "agent.queue.promote.request":
@@ -11463,6 +11488,77 @@ export class Session {
     });
   }
 
+  private resolveLiveHeartbeats(options: SessionOptions): LiveHeartbeatsBackend {
+    if (options.liveHeartbeats) return options.liveHeartbeats;
+    return createLiveHeartbeatsBackend({
+      scheduleService: options.scheduleService,
+      onError: (error) =>
+        this.sessionLogger.error({ err: error }, "Failed to emit live heartbeats update"),
+    });
+  }
+
+  private handleLiveHeartbeatsSyncRequest(
+    msg: Extract<SessionInboundMessage, { type: "heartbeat.live.sync.request" }>,
+    source?: object,
+  ): Promise<void> {
+    const visibleTargets = new Map<string, ScopedLocationTarget>();
+    const recordVisible = (schedule: ScheduleSummary): boolean => {
+      if (schedule.target.type !== "agent") return false;
+      const location = this.scopeResolver.getAgentSync(schedule.target.agentId);
+      if (!location || !this.scopeResolver.allowsLocationSync(location)) {
+        visibleTargets.delete(schedule.id);
+        return false;
+      }
+      visibleTargets.set(schedule.id, location);
+      return true;
+    };
+    const allowsRemoval = (scheduleId: string): boolean => {
+      const location = visibleTargets.get(scheduleId);
+      visibleTargets.delete(scheduleId);
+      return location !== undefined && this.scopeResolver.allowsLocationSync(location);
+    };
+    // Scoped sessions always sync from a small filtered snapshot so cursor catch-up never drops
+    // removals for deleted agents or leaks foreign tombstones, and visibleTargets starts accurate.
+    const request = this.authorization.hasScope() ? { ...msg, sync: undefined } : msg;
+    return handleSyncRequest({
+      resource: LiveHeartbeatCollection,
+      backend: this.liveHeartbeats,
+      delivery: this.delivery,
+      emitForSource: (message, target) => this.emitForSource(message, target),
+      request,
+      sourceSocket: source,
+      authorize: () => {
+        if (!this.authorization.allowsPermission("automation.manage")) {
+          throw new SyncRefusedError(
+            "forbidden",
+            "Session is not authorized for heartbeat.live.sync.request",
+          );
+        }
+      },
+      allow: () => this.authorization.allowsPermission("automation.manage"),
+      projectResponse: (result) => {
+        if (!this.authorization.hasScope()) return result;
+        if (result.mode === "snapshot") {
+          visibleTargets.clear();
+          const items = result.snapshot.items.filter((entry) => recordVisible(entry.value));
+          return { ...result, snapshot: { ...result.snapshot, items } };
+        }
+        const upserts = result.delta.upserts.filter((entry) => recordVisible(entry.value));
+        const removals = result.delta.removals.filter((entry) => allowsRemoval(entry.id));
+        return { ...result, delta: { ...result.delta, upserts, removals } };
+      },
+      projectLive: (delta) => {
+        if (!this.authorization.hasScope()) return delta;
+        const upserts = delta.upserts.filter((entry) => recordVisible(entry.value));
+        const removals = delta.removals.filter((entry) => allowsRemoval(entry.id));
+        if (upserts.length === 0 && removals.length === 0 && delta.meta === undefined) {
+          return null;
+        }
+        return { ...delta, upserts, removals };
+      },
+    });
+  }
+
   private async handleAgentQueueWithdrawRequest(
     msg: Extract<SessionInboundMessage, { type: "agent.queue.withdraw.request" }>,
   ): Promise<void> {
@@ -12784,6 +12880,9 @@ export class Session {
     }
     if (this.ownsArchiveHeads) {
       this.archiveHeads.close();
+    }
+    if (this.ownsLiveHeartbeats) {
+      this.liveHeartbeats.close();
     }
     this.unsubscribeProjectMutations?.();
     this.unsubscribeProjectMutations = null;
