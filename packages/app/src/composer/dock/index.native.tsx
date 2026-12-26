@@ -14,6 +14,8 @@ import {
   useMemo,
   useRef,
   useState,
+  type ComponentProps,
+  type ComponentType,
   type ReactNode,
 } from "react";
 import { View, type LayoutChangeEvent, type ViewProps, StyleSheet } from "react-native";
@@ -230,6 +232,7 @@ interface ComposerDockProps {
    * surface stops translating. The screen that owns the chrome hides it.
    */
   fullscreen?: boolean;
+  TranslateView?: ComponentType<ComponentProps<typeof KeyboardTranslateView>>;
 }
 
 function resolveDockStyles(input: {
@@ -292,6 +295,7 @@ export function ComposerDock({
   children: [content, composer, overlay],
   centered = false,
   fullscreen = false,
+  TranslateView = KeyboardTranslateView,
 }: ComposerDockProps) {
   const insets = useSafeAreaInsets();
   const contentMaxWidth = resolveContentMaxWidth(useAppSettings().settings);
@@ -342,7 +346,7 @@ export function ComposerDock({
         style={layout.frame}
         onLayout={centered ? centeredClearance.measureForm : undefined}
       >
-        <KeyboardTranslateView
+        <TranslateView
           style={layout.contentTranslate}
           enabled={keyboard.content.enabled}
           bottomClearance={keyboard.content.bottomClearance}
@@ -361,9 +365,9 @@ export function ComposerDock({
               {content}
             </View>
           </View>
-        </KeyboardTranslateView>
+        </TranslateView>
         {conversationReservation.spacer}
-        <KeyboardTranslateView
+        <TranslateView
           style={layout.composerTranslate}
           enabled={keyboard.composer.enabled}
           bottomClearance={keyboard.composer.bottomClearance}
@@ -375,7 +379,7 @@ export function ComposerDock({
           >
             <View style={layout.composerSurface}>{composer}</View>
           </ComposerViewportContent>
-        </KeyboardTranslateView>
+        </TranslateView>
       </ComposerViewportContent>
       {overlay}
     </ComposerViewport>

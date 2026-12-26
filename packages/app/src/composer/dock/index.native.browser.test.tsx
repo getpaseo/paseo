@@ -1,11 +1,20 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import React, { act, Profiler, type ProfilerOnRenderCallback } from "react";
+import React, {
+  act,
+  createContext,
+  Profiler,
+  useContext,
+  useMemo,
+  type ComponentProps,
+  type ComponentType,
+  type ProfilerOnRenderCallback,
+} from "react";
 import { StyleSheet, View } from "react-native";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { APP_SETTINGS_QUERY_KEY } from "@/hooks/use-settings/storage";
 import { DEFAULT_APP_SETTINGS } from "@/hooks/use-settings";
-import { KeyboardShiftProvider } from "@/keyboard/shift";
+import { KeyboardShiftProvider, type KeyboardTranslateView } from "@/keyboard/shift";
 import { layoutDelivery } from "@/test/resize";
 import {
   assertDraftPreservedAcrossCenteredTransitions,
@@ -27,6 +36,34 @@ const updates: string[] = [];
 const recordUpdates: ProfilerOnRenderCallback = (_id, phase) => {
   if (phase !== "mount") updates.push(phase);
 };
+
+const TestKeyboardShiftContext = createContext(0);
+
+/** Test adapter mirroring native KeyboardTranslateView lift from its passed props. */
+function TestKeyboardTranslateView({
+  children,
+  enabled = true,
+  bottomClearance = 0,
+  keyboardGap = 0,
+  style,
+  ...props
+}: ComponentProps<typeof KeyboardTranslateView>) {
+  const shift = useContext(TestKeyboardShiftContext);
+  const lift = enabled ? Math.max(0, shift - bottomClearance) + Math.min(keyboardGap, shift) : 0;
+  const translatedStyle = useMemo(
+    () => (lift > 0 ? { transform: [{ translateY: -lift }] } : undefined),
+    [lift],
+  );
+  const combinedStyle = useMemo(
+    () => (translatedStyle ? [style, translatedStyle] : style),
+    [style, translatedStyle],
+  );
+  return (
+    <View {...props} style={combinedStyle}>
+      {children}
+    </View>
+  );
+}
 
 describe("ComposerDock on native", () => {
   let host: HTMLDivElement;
@@ -73,18 +110,29 @@ describe("ComposerDock on native", () => {
     );
   }
 
-  function renderCustomDock(options: DockRenderOptions) {
+  function renderCustomDock(
+    options: DockRenderOptions & {
+      keyboardShift?: number;
+      TranslateView?: ComponentType<ComponentProps<typeof KeyboardTranslateView>>;
+    },
+  ) {
     act(() =>
       root.render(
         <QueryClientProvider client={queryClient}>
           <KeyboardShiftProvider>
-            <View style={options.frameStyle}>
-              <ComposerDock centered={options.centered} fullscreen={options.fullscreen}>
-                {options.content}
-                {options.composer}
-                {options.overlay}
-              </ComposerDock>
-            </View>
+            <TestKeyboardShiftContext.Provider value={options.keyboardShift ?? 0}>
+              <View style={options.frameStyle}>
+                <ComposerDock
+                  centered={options.centered}
+                  fullscreen={options.fullscreen}
+                  TranslateView={options.TranslateView}
+                >
+                  {options.content}
+                  {options.composer}
+                  {options.overlay}
+                </ComposerDock>
+              </View>
+            </TestKeyboardShiftContext.Provider>
           </KeyboardShiftProvider>
         </QueryClientProvider>,
       ),
@@ -205,52 +253,95 @@ describe("ComposerDock on native", () => {
     expect(getProbeCounts("setup-probe")).toEqual({ mounts: 1, unmounts: 0 });
   });
 
-  it("keeps dock overlays stationary outside translated content and composer views", async () => {
-    const modes: ReadonlyArray<{ centered: boolean; fullscreen: boolean }> = [
-      { centered: true, fullscreen: false },
-      { centered: false, fullscreen: false },
-      { centered: true, fullscreen: true },
-      { centered: false, fullscreen: true },
+  it("keeps dock overlays stationary while enabled translation surfaces move", async () => {
+    const modes: ReadonlyArray<{
+      centered: boolean;
+      fullscreen: boolean;
+      expectContentMoves: boolean;
+      expectComposerMoves: boolean;
+    }> = [
+      { centered: true, fullscreen: false, expectContentMoves: true, expectComposerMoves: true },
+      { centered: false, fullscreen: false, expectContentMoves: true, expectComposerMoves: true },
+      { centered: true, fullscreen: true, expectContentMoves: false, expectComposerMoves: false },
+      { centered: false, fullscreen: true, expectContentMoves: true, expectComposerMoves: false },
     ];
 
+    const content = <View testID="content-slot" style={COMPOSER_STYLES.short} />;
+    const composer = <View testID="composer-slot" style={COMPOSER_STYLES.short} />;
+    const overlay = <View testID="overlay-slot" style={StyleSheet.absoluteFill} />;
+
     for (const mode of modes) {
+      const frameStyle = mode.centered ? WIDE_FRAME_STYLE : COMPACT_FRAME_STYLE;
       renderCustomDock({
         centered: mode.centered,
         fullscreen: mode.fullscreen,
-        frameStyle: mode.centered ? WIDE_FRAME_STYLE : COMPACT_FRAME_STYLE,
-        content: <View testID="content-slot" style={COMPOSER_STYLES.short} />,
-        composer: <View testID="composer-slot" style={COMPOSER_STYLES.short} />,
-        overlay: <View testID="overlay-slot" style={StyleSheet.absoluteFill} />,
+        frameStyle,
+        content,
+        composer,
+        overlay,
+        keyboardShift: 0,
+        TranslateView: TestKeyboardTranslateView,
       });
       await settleLayout();
 
-      const viewport = host.querySelector<HTMLElement>('[data-testid="composer-viewport"]')!;
-      const overlay = host.querySelector<HTMLElement>('[data-testid="overlay-slot"]')!;
-      const content = host.querySelector<HTMLElement>('[data-testid="content-slot"]')!;
-      const composer = host.querySelector<HTMLElement>('[data-testid="composer-slot"]')!;
+      const overlayBefore = host
+        .querySelector('[data-testid="overlay-slot"]')!
+        .getBoundingClientRect();
+      const contentBefore = host
+        .querySelector('[data-testid="content-slot"]')!
+        .getBoundingClientRect();
+      const composerBefore = host
+        .querySelector('[data-testid="composer-slot"]')!
+        .getBoundingClientRect();
 
-      // Overlay must mount directly under the stationary viewport, never inside the translated frame.
-      expect(overlay.parentElement).toBe(viewport);
+      // Open keyboard past centered clearance so both centered and inline enabled slots lift.
+      renderCustomDock({
+        centered: mode.centered,
+        fullscreen: mode.fullscreen,
+        frameStyle,
+        content,
+        composer,
+        overlay,
+        keyboardShift: 360,
+        TranslateView: TestKeyboardTranslateView,
+      });
+      await settleLayout();
 
-      const overlayRectBefore = overlay.getBoundingClientRect();
-      const frame = viewport.firstElementChild as HTMLElement;
-      expect(frame).not.toBe(overlay);
-      expect(frame.contains(content)).toBe(true);
-      expect(frame.contains(composer)).toBe(true);
-      expect(frame.contains(overlay)).toBe(false);
+      const overlayAfter = host
+        .querySelector('[data-testid="overlay-slot"]')!
+        .getBoundingClientRect();
+      const contentAfter = host
+        .querySelector('[data-testid="content-slot"]')!
+        .getBoundingClientRect();
+      const composerAfter = host
+        .querySelector('[data-testid="composer-slot"]')!
+        .getBoundingClientRect();
 
-      // Simulating keyboard translation on content and composer wrappers must leave the overlay fixed.
-      const composerBefore = composer.getBoundingClientRect();
-      frame.style.transform = "translateY(-180px)";
-      const overlayRectAfter = overlay.getBoundingClientRect();
-      const composerAfter = composer.getBoundingClientRect();
+      if (mode.expectContentMoves) {
+        expect(contentAfter.top).toBeLessThan(contentBefore.top - 50);
+      } else {
+        expect(contentAfter.top).toBeCloseTo(contentBefore.top, 1);
+      }
 
-      expect(composerAfter.top).toBeCloseTo(composerBefore.top - 180, 1);
-      expect(overlayRectAfter.top).toBeCloseTo(overlayRectBefore.top, 1);
-      expect(overlayRectAfter.left).toBeCloseTo(overlayRectBefore.left, 1);
-      expect(overlayRectAfter.width).toBeCloseTo(overlayRectBefore.width, 1);
-      expect(overlayRectAfter.height).toBeCloseTo(overlayRectBefore.height, 1);
-      frame.style.transform = "";
+      if (mode.expectComposerMoves) {
+        expect(composerAfter.top).toBeLessThan(composerBefore.top - 50);
+      } else {
+        expect(composerAfter.top).toBeCloseTo(composerBefore.top, 1);
+      }
+
+      // In centered mode both surfaces must lift together by the exact same offset.
+      if (mode.centered && !mode.fullscreen) {
+        expect(contentBefore.top - contentAfter.top).toBeCloseTo(
+          composerBefore.top - composerAfter.top,
+          1,
+        );
+      }
+
+      // Overlay must stay completely stationary in every mode.
+      expect(overlayAfter.top).toBeCloseTo(overlayBefore.top, 1);
+      expect(overlayAfter.left).toBeCloseTo(overlayBefore.left, 1);
+      expect(overlayAfter.width).toBeCloseTo(overlayBefore.width, 1);
+      expect(overlayAfter.height).toBeCloseTo(overlayBefore.height, 1);
     }
   });
 });
