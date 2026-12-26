@@ -3,13 +3,14 @@
 import { render } from "@testing-library/react";
 import { createRef, forwardRef, useLayoutEffect } from "react";
 import { Animated, type ScrollView, View } from "react-native";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { EndPinnedScrollView, type EndPinMode, resolveInitialEndPinMode } from "./native-end-pin";
 import {
   createGpuiEndPinnedScrollView,
   getInitialEndPinMode as getGpuiInitialEndPinMode,
   type GpuiAnimatedScrollViewProps,
 } from "./native-end-pin.gpui";
+import { schedulePostCommitTask } from "./post-commit-task";
 
 const MVCP = { minIndexForVisible: 0 };
 
@@ -23,6 +24,28 @@ function createSpyScrollView(onCommit: (props: GpuiAnimatedScrollViewProps) => v
       return <Animated.ScrollView {...scrollProps} ref={forwardedRef} />;
     },
   );
+}
+
+interface FakeScheduledTask {
+  priority: number;
+  callback: () => unknown;
+  cancelled: boolean;
+}
+
+function installFakeRuntimeScheduler() {
+  const tasks: FakeScheduledTask[] = [];
+  (globalThis as { nativeRuntimeScheduler?: unknown }).nativeRuntimeScheduler = {
+    unstable_ImmediatePriority: 1,
+    unstable_scheduleCallback: (priority: number, callback: () => unknown) => {
+      const task: FakeScheduledTask = { priority, callback, cancelled: false };
+      tasks.push(task);
+      return task;
+    },
+    unstable_cancelCallback: (task: FakeScheduledTask) => {
+      task.cancelled = true;
+    },
+  };
+  return tasks;
 }
 
 describe("native-end-pin (default)", () => {
@@ -48,6 +71,95 @@ describe("native-end-pin (default)", () => {
     rerender(<EndPinnedScrollView endPinMode="off">{child}</EndPinnedScrollView>);
     expect(container.querySelector("#paseo-initial-end-pin")).toBeNull();
     expect(container.querySelector("#paseo-end-pin")).toBeNull();
+  });
+});
+
+describe("post-commit committed content size reporting", () => {
+  const originalRuntimeScheduler = (globalThis as { nativeRuntimeScheduler?: unknown })
+    .nativeRuntimeScheduler;
+
+  afterEach(() => {
+    vi.useRealTimers();
+    if (originalRuntimeScheduler === undefined) {
+      delete (globalThis as { nativeRuntimeScheduler?: unknown }).nativeRuntimeScheduler;
+    } else {
+      (globalThis as { nativeRuntimeScheduler?: unknown }).nativeRuntimeScheduler =
+        originalRuntimeScheduler;
+    }
+  });
+
+  it("uses nativeRuntimeScheduler at ImmediatePriority and cancels cleanly", () => {
+    const scheduled = installFakeRuntimeScheduler();
+
+    const ran: string[] = [];
+    const cancelFirst = schedulePostCommitTask(() => ran.push("first"));
+    const cancelSecond = schedulePostCommitTask(() => ran.push("second"));
+    expect(scheduled).toHaveLength(2);
+    expect(scheduled[0]!.priority).toBe(1);
+    expect(scheduled[1]!.priority).toBe(1);
+
+    cancelFirst();
+    expect(scheduled[0]!.cancelled).toBe(true);
+    expect(scheduled[1]!.cancelled).toBe(false);
+
+    scheduled[1]!.callback();
+    expect(ran).toEqual(["second"]);
+    cancelSecond();
+  });
+
+  it("reports committed inner content size in initial mode only and cancels on unmount", () => {
+    const queued = installFakeRuntimeScheduler();
+
+    const onContentSizeChange = vi.fn();
+    const ref = createRef<ScrollView>();
+    const { rerender, unmount } = render(
+      <EndPinnedScrollView ref={ref} endPinMode="initial" onContentSizeChange={onContentSizeChange}>
+        <View testID="row" />
+      </EndPinnedScrollView>,
+    );
+
+    expect(queued).toHaveLength(1);
+    const inner = (
+      ref.current as unknown as { getInnerViewRef?: () => HTMLElement | null } | null
+    )?.getInnerViewRef?.();
+    expect(inner).not.toBeNull();
+    vi.spyOn(inner!, "getBoundingClientRect").mockReturnValue({
+      width: 390,
+      height: 640,
+      top: 0,
+      left: 0,
+      bottom: 640,
+      right: 390,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    });
+
+    queued[0]!.callback();
+    expect(onContentSizeChange).toHaveBeenCalledTimes(1);
+    expect(onContentSizeChange).toHaveBeenCalledWith(390, 640);
+
+    // Switching to following does not schedule another post-commit read.
+    rerender(
+      <EndPinnedScrollView
+        ref={ref}
+        endPinMode="following"
+        onContentSizeChange={onContentSizeChange}
+      >
+        <View testID="row" />
+      </EndPinnedScrollView>,
+    );
+    expect(queued).toHaveLength(1);
+
+    // Re-entering initial schedules a task that cancels cleanly on unmount.
+    rerender(
+      <EndPinnedScrollView ref={ref} endPinMode="initial" onContentSizeChange={onContentSizeChange}>
+        <View testID="row" />
+      </EndPinnedScrollView>,
+    );
+    expect(queued).toHaveLength(2);
+    unmount();
+    expect(queued[1]!.cancelled).toBe(true);
   });
 });
 
