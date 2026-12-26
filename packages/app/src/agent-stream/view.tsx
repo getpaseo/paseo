@@ -361,13 +361,27 @@ function useTurnCollapseControl(input: {
         if (unfoldedTurnHostIds.size > 0) setUnfoldedTurnHostIds(new Set());
         return;
       }
-      if (trackedLiveTurn?.segmentKey !== nextLiveTurn?.segmentKey) {
-        if (
-          trackedLiveTurn &&
-          !unfoldedTurnHostIds.has(trackedLiveTurn.segmentKey) &&
-          input.toolCallExpansion.hasOpenDisclosure(trackedLiveTurn.callIds)
-        ) {
-          setUnfoldedTurnHostIds(new Set(unfoldedTurnHostIds).add(trackedLiveTurn.segmentKey));
+      if (trackedLiveTurn === null && nextLiveTurn === null) return;
+      const sameRunningSegment =
+        trackedLiveTurn !== null &&
+        nextLiveTurn !== null &&
+        (trackedLiveTurn.segmentKey === nextLiveTurn.segmentKey ||
+          (trackedLiveTurn.callIds.length > 0 &&
+            nextLiveTurn.callIds.includes(trackedLiveTurn.callIds[0]!)));
+      if (!sameRunningSegment) {
+        if (trackedLiveTurn && input.toolCallExpansion.hasOpenDisclosure(trackedLiveTurn.callIds)) {
+          // Record the ended segment's own tool call IDs so it stays unfolded across both
+          // steering (same runtime turnId) and later older-page prompt arrival, without leaking
+          // onto a steered follow-up segment that inherits `turn:<turnId>`.
+          const next = new Set(unfoldedTurnHostIds);
+          let changed = false;
+          for (const callId of trackedLiveTurn.callIds) {
+            if (!next.has(callId)) {
+              next.add(callId);
+              changed = true;
+            }
+          }
+          if (changed) setUnfoldedTurnHostIds(next);
         }
         setTrackedLiveTurn(nextLiveTurn);
         return;
@@ -375,7 +389,8 @@ function useTurnCollapseControl(input: {
       if (
         trackedLiveTurn &&
         nextLiveTurn &&
-        trackedLiveTurn.callIds.length !== nextLiveTurn.callIds.length
+        (trackedLiveTurn.segmentKey !== nextLiveTurn.segmentKey ||
+          trackedLiveTurn.callIds.length !== nextLiveTurn.callIds.length)
       ) {
         setTrackedLiveTurn(nextLiveTurn);
       }

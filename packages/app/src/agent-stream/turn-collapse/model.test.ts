@@ -383,15 +383,55 @@ describe("collapseTurns", () => {
     expect(result.liveTurn).toEqual({ segmentKey: "u2", callIds: ["c2"] });
     expect(result.nestedItemIds.size).toBe(0);
 
-    // Preserving the earlier visual segment's open disclosure via its segmentKey keeps segment 1
-    // unfolded even though both segments share runtime turnId "turn-1".
+    // Preserving the earlier visual segment's open call ID keeps segment 1 unfolded across
+    // steering and later prompt arrival, without preventing segment 2 from folding on finish.
     const keptOpen = collapse(afterSteer, {
       isLatestTurnOpen: true,
-      unfoldedHostIds: new Set(["u1"]),
+      unfoldedHostIds: new Set(["c1"]),
     });
     expect(ids(keptOpen.tail)).toEqual(["u1", "c1", "a1", "u2", "c2"]);
     expect(keptOpen.summaryRowsByHostId.size).toBe(0);
     expect(keptOpen.liveTurn).toEqual({ segmentKey: "u2", callIds: ["c2"] });
+
+    // Starting promptless, steering, then prepending the original prompt keeps segment 1 unfolded
+    // while segment 2 folds normally once the runtime turn finishes.
+    const promptlessSteered = [
+      { ...shell("c1"), turnId: "turn-1" },
+      { ...reply("a1"), turnId: "turn-1" },
+      { ...user("u2"), turnId: "turn-1" },
+      { ...shell("c2"), turnId: "turn-1" },
+      { ...reply("a2"), turnId: "turn-1" },
+    ];
+    const unfoldedByCallId = new Set(["c1"]);
+    const beforePromptLoad = collapse(promptlessSteered, {
+      hasOlderHistory: true,
+      unfoldedHostIds: unfoldedByCallId,
+    });
+    expect(ids(beforePromptLoad.tail)).toEqual([
+      "c1",
+      "a1",
+      "u2",
+      "turn-summary:turn:turn-1",
+      "a2",
+    ]);
+
+    const afterPromptLoad = collapse(
+      [
+        { ...user("u1"), turnId: "turn-1" },
+        { ...shell("c0"), turnId: "turn-1" },
+        ...promptlessSteered,
+      ],
+      { hasOlderHistory: false, unfoldedHostIds: unfoldedByCallId },
+    );
+    expect(ids(afterPromptLoad.tail)).toEqual([
+      "u1",
+      "c0",
+      "c1",
+      "a1",
+      "u2",
+      "turn-summary:turn:turn-1",
+      "a2",
+    ]);
   });
 
   it("leaves a finished turn as it ran when it is listed as unfolded", () => {

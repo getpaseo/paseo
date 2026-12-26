@@ -201,14 +201,16 @@ function resolveLiveSegmentKey(input: {
 }
 
 function isTurnUnfolded(
-  unfoldedHostIds: ReadonlySet<string>,
+  unfoldedIds: ReadonlySet<string>,
   turnKey: string,
-  liveSegmentKey: string | undefined,
+  summaryHost: StreamItem | undefined,
+  folded: readonly StreamItem[],
+  getGroupedCalls: CollapseTurnsInput["getGroupedCalls"],
 ): boolean {
-  return (
-    unfoldedHostIds.has(turnKey) ||
-    (liveSegmentKey !== undefined && unfoldedHostIds.has(liveSegmentKey))
-  );
+  if (unfoldedIds.size === 0) return false;
+  if (unfoldedIds.has(turnKey)) return true;
+  if (summaryHost !== undefined && unfoldedIds.has(summaryHost.id)) return true;
+  return collectCallIds(folded, getGroupedCalls).some((id) => unfoldedIds.has(id));
 }
 
 function resolveLiveTurnInfo(input: {
@@ -319,15 +321,10 @@ export function collapseTurns(input: CollapseTurnsInput): TurnCollapse {
       replyId: getStreamItemMessageId(reply),
       nextItem: tail[runEnd],
     });
-    const liveSegmentKey = resolveLiveSegmentKey({
-      summaryHost,
-      turnId,
-      firstItemId: tail[runStart]?.id,
-    });
     const folded = tail.slice(runStart, replyIndex);
     const tools = summarizeTurn(folded, input.getGroupedCalls);
     if (
-      isTurnUnfolded(input.unfoldedHostIds, turnKey, liveSegmentKey) ||
+      isTurnUnfolded(input.unfoldedHostIds, turnKey, summaryHost, folded, input.getGroupedCalls) ||
       !hasFoldableWork(tools, folded)
     ) {
       output.push(...tail.slice(runStart, runEnd));

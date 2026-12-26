@@ -680,15 +680,21 @@ export async function expectTimelineViewportAnchoredAfterPrepend(
   expect(Math.abs(contentGrowth - scrollAdjustment)).toBeLessThanOrEqual(2);
 }
 
+export interface PartialLoadedTurn {
+  prompt: string;
+  summaryRowId: string;
+}
+
 /**
  * Item-based pages from older hosts split turns, so the oldest loaded turn starts
- * mid-turn: its prompt is above loaded history. Returns that prompt.
+ * mid-turn: its prompt is above loaded history. Returns that prompt and its leading
+ * summary row's stable `data-history-row-id`.
  */
 export async function expectOldestLoadedTurnPartial(
   page: Page,
   prompts: readonly string[],
-): Promise<string> {
-  const timeline = page.locator('[data-testid="agent-chat-scroll"]:visible').first();
+): Promise<PartialLoadedTurn> {
+  const timeline = visibleTimeline(page);
   const oldestLoadedPrompt = await timeline
     .getByTestId("user-message")
     .first()
@@ -699,46 +705,41 @@ export async function expectOldestLoadedTurnPartial(
   await expect(oldestRow.getByTestId("user-message"), "rows above the oldest prompt").toHaveCount(
     0,
   );
-  const partialPrompt = prompts[loadedIndex - 1]!;
-  await expectTimelinePromptNotMounted(page, partialPrompt);
-  return partialPrompt;
+  await expect(oldestRow.getByTestId("turn-summary")).toBeVisible();
+  const summaryRowId = await oldestRow.getAttribute("data-history-row-id");
+  expect(summaryRowId, "leading partial turn exposes a stable history row id").toBeTruthy();
+  const prompt = prompts[loadedIndex - 1]!;
+  await expectTimelinePromptNotMounted(page, prompt);
+  return { prompt, summaryRowId: summaryRowId! };
 }
 
-/** The reader stays with the turn they were reading once an older page completes its folded summary. */
-export async function expectFoldedTurnAtReadingPosition(page: Page, prompt: string): Promise<void> {
+/** The reader stays with the exact folded summary row once an older page completes it. */
+export async function expectFoldedTurnAtReadingPosition(
+  page: Page,
+  partialTurn: PartialLoadedTurn,
+): Promise<void> {
   const timeline = visibleTimeline(page);
-  const promptRow = timeline.getByTestId("user-message").filter({ hasText: prompt });
+  const promptRow = timeline.getByTestId("user-message").filter({ hasText: partialTurn.prompt });
+  const summaryRow = timeline.locator(
+    `[data-history-row-id=${JSON.stringify(partialTurn.summaryRowId)}]`,
+  );
   await expect(promptRow).toBeVisible({ timeout: 15_000 });
-  const summaries = timeline.getByTestId("turn-summary");
-  const prompts = timeline.getByTestId("user-message");
+  await expect(summaryRow.getByTestId("turn-summary")).toBeVisible({ timeout: 15_000 });
+  await expect(summaryRow.getByTestId("turn-summary-partial")).toHaveCount(0);
   await expect
     .poll(
       async () => {
-        const [timelineBox, promptBox] = await Promise.all([
+        const [timelineBox, summaryBox] = await Promise.all([
           timeline.boundingBox(),
-          promptRow.boundingBox(),
+          summaryRow.boundingBox(),
         ]);
-        if (!timelineBox || !promptBox) return false;
-        const promptBottom = promptBox.y + promptBox.height;
-        const promptBoxes = await prompts.evaluateAll((elements) =>
-          elements.map((element) => element.getBoundingClientRect().top),
-        );
-        const nextPromptTop =
-          promptBoxes.find((top) => top > promptBottom - 2) ?? Number.POSITIVE_INFINITY;
-        const summaryTops = await summaries.evaluateAll((elements) =>
-          elements.map((element) => element.getBoundingClientRect().top),
-        );
-        // The completed turn's summary stays anchored in the upper half of the viewport directly
-        // beneath its newly prepended prompt (which may sit partially above the top edge when the
-        // partial summary was already pinned near the top of the scroll container).
-        const summaryTop = summaryTops.find(
-          (top) => top >= promptBottom - 2 && top < nextPromptTop,
-        );
-        if (summaryTop === undefined) return false;
-        const summaryOffset = summaryTop - timelineBox.y;
+        if (!timelineBox || !summaryBox) return false;
+        const summaryOffset = summaryBox.y - timelineBox.y;
         return summaryOffset >= 0 && summaryOffset <= timelineBox.height / 2;
       },
-      { message: "folded turn summary stays anchored in the upper half of the viewport" },
+      {
+        message: "completed turn summary keeps its row identity in the upper half of the viewport",
+      },
     )
     .toBe(true);
 }
