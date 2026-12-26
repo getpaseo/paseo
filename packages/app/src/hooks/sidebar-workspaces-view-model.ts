@@ -491,16 +491,18 @@ export function shouldShowSidebarHostLabels(input: {
   projects: readonly { hosts: readonly { serverId: string }[] }[];
   unownedWorkspaces: readonly { serverId: string }[];
 }): boolean {
-  const serverIds = new Set<string>();
+  let firstServerId: string | undefined;
   for (const project of input.projects) {
     for (const host of project.hosts) {
-      serverIds.add(host.serverId);
+      firstServerId ??= host.serverId;
+      if (host.serverId !== firstServerId) return true;
     }
   }
   for (const workspace of input.unownedWorkspaces) {
-    serverIds.add(workspace.serverId);
+    firstServerId ??= workspace.serverId;
+    if (workspace.serverId !== firstServerId) return true;
   }
-  return serverIds.size >= 2;
+  return false;
 }
 
 export function applyStoredOrdering<T>(input: {
