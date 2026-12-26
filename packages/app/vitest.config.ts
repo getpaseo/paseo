@@ -309,6 +309,9 @@ export default defineConfig({
       // Dynamically imported by the excluded react-native-enriched-markdown package;
       // pre-optimizing avoids mid-suite Vite re-optimization invalidating browser imports.
       "katex",
+      // Dynamically imported by the Fabric list-ready browser test to mirror React Native's
+      // nativeRuntimeScheduler priority ordering ahead of passive effects.
+      "scheduler",
     ],
     exclude: [
       // Native only, and faked by the one test that loads the native text input. Bundling it fails
