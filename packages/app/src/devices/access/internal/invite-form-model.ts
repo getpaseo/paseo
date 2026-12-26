@@ -35,6 +35,11 @@ export const MAX_NAME_LENGTH = 128;
 const CONNECTION_ORDER: readonly InviteConnection[] = ["relay", "direct", "tailscale"];
 
 export interface InviteEndpoints {
+  /**
+   * False while the host is away, or has come back and not yet answered again. The form still
+   * shows its earlier answers and makes no invite from them.
+   */
+  current: boolean;
   /** What a device without an invite needs. Null when the host would not say; no warning is shown then. */
   signInRules: SignInRules | null;
   /** The relay pairing URL, when relay is on. */
@@ -345,7 +350,12 @@ export function openInviteForm(seed: InviteFormSeed, deps: InviteFormDeps): Invi
         connection,
         recipientRole(targetAccount, asksWho, role) === "collaborator",
       ),
-      canSubmit: phase.step === "form" && !loading && connection !== null && !relayIsOff,
+      canSubmit:
+        phase.step === "form" &&
+        !loading &&
+        current.endpoints?.current === true &&
+        connection !== null &&
+        !relayIsOff,
     };
   }
 

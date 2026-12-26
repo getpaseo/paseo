@@ -1,7 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { timelineItemIdentity } from "@getpaseo/protocol/timeline-identity";
 import {
-  continuesTimelineTurn,
   findTimelineTurnFooter,
   continuesMetricTurn,
   isTimelineTurnTrigger,
@@ -20,12 +19,8 @@ import type {
 import { continuesAssistantMessage, readLastAssistantMessage } from "../../assistant-message.js";
 import {
   TimelineProjection,
-  coalesceTimelineRetirements,
   foldTimelineRow,
   mergeAssistantEntries,
-  selectProjectedEntriesAfter,
-  type ProjectedTimelinePageOptions,
-  type ProjectedTimelinePageSelection,
   type ProjectedTimelineRow,
   type TimelineRetirement,
   type TimelineSeqRange,
@@ -51,6 +46,7 @@ import type {
 } from "./backend.js";
 import { isPromptRow, UnknownTimelineError, type PromptTimelineRow } from "./backend.js";
 import { fetchTimelinePage } from "./fetch-page.js";
+import type { TimelinePageRowShape, TimelinePageSource } from "./page-selector.js";
 import { buildSourceRow } from "./source-row.js";
 
 /**
@@ -608,7 +604,7 @@ export class SqliteTimelineBackend implements AgentTimelineBackend {
           activeSegmentStartSeq: record.active_segment_start_seq,
         },
         options,
-        selectPage: (page) => new StoredPageSelection(sql, record).select(page),
+        source: createSqlitePageSource(sql, record),
       });
     });
   }
@@ -1315,14 +1311,6 @@ function addRetiredKey(sql: WriteSql, scopeId: number, kind: string, key: string
   );
 }
 
-function continuesShape(previous: RowShape, next: RowShape): boolean {
-  return continuesTimelineTurn(
-    previous.turn_id ?? undefined,
-    next.turn_id ?? undefined,
-    next.turn_trigger === 1,
-  );
-}
-
 function turnFooterSeq(
   sql: ReadSql,
   scopeId: number,
@@ -1377,295 +1365,126 @@ function* rowsEndingAt(sql: ReadSql, scopeId: number, last: number) {
   }
 }
 
+interface PageShapeRecord {
+  seq_start: number;
+  turn_id: string | null;
+  turn_trigger: number;
+}
+
+const PAGE_SHAPE_COLUMNS = "seq_start, turn_id, turn_trigger";
+
+function toPageRowShape(record: PageShapeRecord): TimelinePageRowShape {
+  return {
+    seqStart: record.seq_start,
+    turnId: record.turn_id ?? undefined,
+    turnTrigger: record.turn_trigger === 1,
+  };
+}
+
 /**
- * Page selection over the stored projection. It mirrors `TimelineProjection.selectPage` with
- * row anchors in place of row indexes, and reads only the rows the page returns plus the bounded
- * walks the page rules need.
+ * Lightweight index-walk adapter over the SQLite timeline tables for the shared page selector.
+ * Scans only shape columns (`seq_start`, `turn_id`, `turn_trigger`) and source ranges during
+ * selection, hydrating full row payloads and streamed text chunks only for selected rows.
  */
-class StoredPageSelection {
-  private readonly scopeId: number;
-
-  constructor(
-    private readonly sql: ReadSql,
-    private readonly record: ScopeRecord,
-  ) {
-    this.scopeId = record.id;
-  }
-
-  select(input: ProjectedTimelinePageOptions): ProjectedTimelinePageSelection {
-    const hasRows = this.record.active_count > 0;
-    if (!hasRows && lastSourceRange(this.sql, this.scopeId)) {
-      // Every row is retired. Forward pages still advance; a tail covers the whole window.
-      if (input.direction === "after") return this.selectAfter(input);
-      if (input.direction === "tail") {
-        return {
-          entries: [],
-          startSeq: input.bounds.minSeq,
-          endSeq: input.bounds.maxSeq,
-          hasOlder: false,
-          hasNewer: false,
-          retirements: this.retirementsInSpan(input.bounds.minSeq, input.bounds.maxSeq),
+function createSqlitePageSource(sql: ReadSql, record: ScopeRecord): TimelinePageSource {
+  const scopeId = record.id;
+  return {
+    hasActiveRows: record.active_count > 0,
+    hasSourceRanges: () => lastSourceRange(sql, scopeId) !== undefined,
+    firstActiveSeqStart: () =>
+      sql.get<{ seq_start: number }>(
+        `SELECT seq_start FROM timeline_rows WHERE ${ACTIVE} ORDER BY seq_start LIMIT 1`,
+        scopeId,
+      )!.seq_start,
+    nthActiveSeqStartFromEnd: (n: number, atOrBefore = Number.MAX_SAFE_INTEGER) =>
+      sql.get<{ seq_start: number }>(
+        `SELECT seq_start FROM timeline_rows WHERE ${ACTIVE} AND seq_start <= ? ` +
+          "ORDER BY seq_start DESC LIMIT 1 OFFSET ?",
+        scopeId,
+        atOrBefore,
+        n - 1,
+      )?.seq_start,
+    spanStartAtOrBefore: (seqStart: number) =>
+      sql.get<{ seq_start: number }>(
+        `SELECT seq_start FROM timeline_rows WHERE ${ACTIVE} AND span_start = 1 ` +
+          "AND seq_start <= ? ORDER BY seq_start DESC LIMIT 1",
+        scopeId,
+        seqStart,
+      )!.seq_start,
+    *shapesAtOrBefore(atOrBefore: number) {
+      for (const row of sql.iterate<PageShapeRecord>(
+        `SELECT ${PAGE_SHAPE_COLUMNS} FROM timeline_rows WHERE ${ACTIVE} AND seq_start <= ? ` +
+          "ORDER BY seq_start DESC",
+        scopeId,
+        atOrBefore,
+      )) {
+        yield toPageRowShape(row);
+      }
+    },
+    *shapesAfter(afterSeq: number) {
+      for (const row of sql.iterate<PageShapeRecord>(
+        `SELECT ${PAGE_SHAPE_COLUMNS} FROM timeline_rows WHERE ${ACTIVE} AND seq_start > ? ` +
+          "ORDER BY seq_start",
+        scopeId,
+        afterSeq,
+      )) {
+        yield toPageRowShape(row);
+      }
+    },
+    *sourceRangesFrom(startSeq: number) {
+      // Ranges are disjoint and ordered: start from the one that may contain `startSeq`.
+      const first =
+        sql.get<{ start_seq: number }>(
+          "SELECT start_seq FROM timeline_source_ranges WHERE scope_id = ? AND start_seq <= ? " +
+            "ORDER BY start_seq DESC LIMIT 1",
+          scopeId,
+          startSeq,
+        )?.start_seq ?? Number.MIN_SAFE_INTEGER;
+      for (const range of sql.iterate<SourceRangeRecord>(
+        "SELECT start_seq, end_seq, row_seq_start FROM timeline_source_ranges " +
+          "WHERE scope_id = ? AND start_seq >= ? ORDER BY start_seq",
+        scopeId,
+        first,
+      )) {
+        if (range.end_seq < startSeq) continue;
+        yield {
+          startSeq: range.start_seq,
+          endSeq: range.end_seq,
+          rowSeqStart: range.row_seq_start,
         };
       }
-    }
-    if (!hasRows) {
-      const cursor =
-        input.cursorSeq ??
-        (input.direction === "before" ? input.bounds.maxSeq + 1 : input.bounds.minSeq - 1);
-      return {
-        entries: [],
-        startSeq: null,
-        endSeq: null,
-        hasOlder:
-          input.direction === "after"
-            ? cursor >= input.bounds.minSeq
-            : input.direction === "before" && cursor > input.bounds.minSeq,
-        hasNewer:
-          input.direction === "after"
-            ? cursor < input.bounds.maxSeq
-            : input.direction === "before" && cursor <= input.bounds.maxSeq,
-        retirements: [],
-      };
-    }
-    switch (input.direction) {
-      case "tail":
-        return this.selectTail(input);
-      case "after":
-        return this.selectAfter(input);
-      case "before":
-        return this.selectBefore(input);
-    }
-  }
-
-  private selectTail(input: ProjectedTimelinePageOptions): ProjectedTimelinePageSelection {
-    const limit = Math.max(0, Math.floor(input.limit ?? 0));
-    const requested = (limit > 0 && this.nthActiveFromEnd(limit)) || this.firstActive();
-    const covered = this.spanStartAtOrBefore(requested);
-    const start = input.wholeTurns ? this.wholeTurnWindowStart(covered) : covered;
-    return {
-      entries: readActiveRows(this.sql, this.scopeId, { fromSeq: start }),
-      startSeq: start,
-      endSeq: input.bounds.maxSeq,
-      hasOlder: this.hasActiveAnchorIn(Number.MIN_SAFE_INTEGER, start),
-      hasNewer: false,
-      retirements: this.retirementsInSpan(start, input.bounds.maxSeq),
-    };
-  }
-
-  private selectAfter(input: ProjectedTimelinePageOptions): ProjectedTimelinePageSelection {
-    const startSeq = Math.max(
-      input.bounds.minSeq,
-      (input.cursorSeq ?? input.bounds.minSeq - 1) + 1,
-    );
-    const limit = Math.max(0, Math.floor(input.limit ?? 0));
-    const anchors = new Set<number>();
-    const covered: TimelineSeqRange[] = [];
-    const retirements: TimelineRetirement[] = [];
-    // Ranges are disjoint and ordered: start from the one that may contain `startSeq`.
-    const first =
-      this.sql.get<{ start_seq: number }>(
-        "SELECT start_seq FROM timeline_source_ranges WHERE scope_id = ? AND start_seq <= ? " +
-          "ORDER BY start_seq DESC LIMIT 1",
-        this.scopeId,
-        startSeq,
-      )?.start_seq ?? Number.MIN_SAFE_INTEGER;
-    for (const range of this.sql.iterate<SourceRangeRecord>(
-      "SELECT start_seq, end_seq, row_seq_start FROM timeline_source_ranges " +
-        "WHERE scope_id = ? AND start_seq >= ? ORDER BY start_seq",
-      this.scopeId,
-      first,
-    )) {
-      if (range.end_seq < startSeq) continue;
-      if (range.start_seq > input.bounds.maxSeq) break;
-      if (range.row_seq_start !== null) {
-        anchors.add(range.row_seq_start);
-      } else {
-        covered.push({ startSeq: Math.max(range.start_seq, startSeq), endSeq: range.end_seq });
-        const retirement = this.sql.get<RetirementRecord>(
-          "SELECT seq, retire_from_seq FROM timeline_retirements WHERE scope_id = ? AND seq = ?",
-          this.scopeId,
-          range.start_seq,
-        );
-        if (retirement) {
-          retirements.push({ seq: retirement.seq, retireFromSeq: retirement.retire_from_seq });
-        }
-      }
-      // Each retirement counts toward the limit, so a page stays bounded however many it crosses.
-      if (limit > 0 && anchors.size + retirements.length >= limit) break;
-    }
-    const entries = [...anchors]
-      .sort((left, right) => left - right)
-      .map((anchor) => readRow(this.sql, this.scopeId, anchor));
-    const selected = selectProjectedEntriesAfter({
-      entries,
-      covered,
-      startSeq,
-      maxSeq: input.bounds.maxSeq,
-      limit,
-    });
-    const endSeq = selected.endSeq;
-    return {
-      entries: selected.entries.map((entry) => entry as ProjectedTimelineRow),
-      startSeq: endSeq === null ? null : startSeq,
-      endSeq,
-      hasOlder: startSeq > input.bounds.minSeq,
-      hasNewer: endSeq !== null && endSeq < input.bounds.maxSeq,
-      retirements:
-        endSeq === null
-          ? []
-          : this.coalesce(retirements.filter((retirement) => retirement.seq <= endSeq)),
-    };
-  }
-
-  private selectBefore(input: ProjectedTimelinePageOptions): ProjectedTimelinePageSelection {
-    const endSeq = Math.min(input.bounds.maxSeq, (input.cursorSeq ?? input.bounds.maxSeq + 1) - 1);
-    const lastInPage = this.sql.get<RowShape>(
-      `SELECT ${SHAPE_COLUMNS} FROM timeline_rows WHERE ${ACTIVE} AND seq_start <= ? ` +
-        "ORDER BY seq_start DESC LIMIT 1",
-      this.scopeId,
-      endSeq,
-    );
-    // No active row starts by `endSeq`, as when a rewind retired everything before the cursor.
-    if (endSeq < input.bounds.minSeq || !lastInPage) {
-      return {
-        entries: [],
-        startSeq: null,
-        endSeq: null,
-        hasOlder: false,
-        hasNewer: true,
-        retirements: [],
-      };
-    }
-    const limit = Math.max(0, Math.floor(input.limit ?? 0));
-    const requested = (limit > 0 && this.nthActiveFromEnd(limit, endSeq)) || this.firstActive();
-    const start = input.wholeTurns ? this.wholeTurnWindowStart(requested) : requested;
-    // The first active row after the page; undefined when the page reaches the end.
-    let after = this.sql.get<RowShape>(
-      `SELECT ${SHAPE_COLUMNS} FROM timeline_rows WHERE ${ACTIVE} AND seq_start > ? ` +
-        "ORDER BY seq_start LIMIT 1",
-      this.scopeId,
-      endSeq,
-    );
-    if (input.wholeTurns && after) {
-      // Choose the window before extending the right edge, so a prompt jump cannot lose its
-      // target when the next turn is arbitrarily large.
-      let previous = lastInPage;
-      after = undefined;
-      for (const row of this.sql.iterate<RowShape>(
-        `SELECT ${SHAPE_COLUMNS} FROM timeline_rows WHERE ${ACTIVE} AND seq_start > ? ` +
-          "ORDER BY seq_start",
-        this.scopeId,
-        endSeq,
-      )) {
-        if (!continuesShape(previous, row)) {
-          after = row;
-          break;
-        }
-        previous = row;
-      }
-    }
-    let selectedEnd = endSeq;
-    if (input.wholeTurns) {
-      selectedEnd = after ? after.seq_start - 1 : input.bounds.maxSeq;
-    }
-    return {
-      entries: readActiveRows(this.sql, this.scopeId, {
-        fromSeq: start,
-        beforeSeq: after?.seq_start,
-      }),
-      startSeq: start,
-      endSeq: selectedEnd,
-      hasOlder: this.hasActiveAnchorIn(Number.MIN_SAFE_INTEGER, start),
-      hasNewer: selectedEnd < input.bounds.maxSeq,
-      retirements: this.retirementsInSpan(start, selectedEnd),
-    };
-  }
-
-  /** Extends a window start back to whole turns and whole coverage spans. */
-  private wholeTurnWindowStart(requested: number): number {
-    let start = requested;
-    for (;;) {
-      let next = this.shape(start);
-      for (const row of this.sql.iterate<RowShape>(
-        `SELECT ${SHAPE_COLUMNS} FROM timeline_rows WHERE ${ACTIVE} AND seq_start < ? ` +
-          "ORDER BY seq_start DESC",
-        this.scopeId,
-        start,
-      )) {
-        if (!continuesShape(row, next)) break;
-        start = row.seq_start;
-        next = row;
-      }
-      // Source coverage can pull in an earlier tool and therefore its entire run.
-      const covered = this.spanStartAtOrBefore(start);
-      if (covered === start) return start;
-      start = covered;
-    }
-  }
-
-  private shape(seqStart: number): RowShape {
-    return this.sql.get<RowShape>(
-      `SELECT ${SHAPE_COLUMNS} FROM timeline_rows WHERE scope_id = ? AND seq_start = ?`,
-      this.scopeId,
-      seqStart,
-    )!;
-  }
-
-  private firstActive(): number {
-    return this.sql.get<{ seq_start: number }>(
-      `SELECT seq_start FROM timeline_rows WHERE ${ACTIVE} ORDER BY seq_start LIMIT 1`,
-      this.scopeId,
-    )!.seq_start;
-  }
-
-  /** The anchor of the `n`th active row from the end, among rows anchored at or before `atOrBefore`. */
-  private nthActiveFromEnd(n: number, atOrBefore = Number.MAX_SAFE_INTEGER): number | undefined {
-    return this.sql.get<{ seq_start: number }>(
-      `SELECT seq_start FROM timeline_rows WHERE ${ACTIVE} AND seq_start <= ? ` +
-        "ORDER BY seq_start DESC LIMIT 1 OFFSET ?",
-      this.scopeId,
-      atOrBefore,
-      n - 1,
-    )?.seq_start;
-  }
-
-  private spanStartAtOrBefore(seqStart: number): number {
-    return this.sql.get<{ seq_start: number }>(
-      `SELECT seq_start FROM timeline_rows WHERE ${ACTIVE} AND span_start = 1 ` +
-        "AND seq_start <= ? ORDER BY seq_start DESC LIMIT 1",
-      this.scopeId,
-      seqStart,
-    )!.seq_start;
-  }
-
-  private hasActiveAnchorIn(startSeq: number, endSeq: number): boolean {
-    return (
-      this.sql.get(
+    },
+    hasActiveAnchorIn: (startSeq: number, endSeq: number) =>
+      sql.get(
         `SELECT 1 FROM timeline_rows WHERE ${ACTIVE} AND seq_start >= ? AND seq_start < ? LIMIT 1`,
-        this.scopeId,
+        scopeId,
         startSeq,
         endSeq,
-      ) !== undefined
-    );
-  }
-
-  private retirementsInSpan(startSeq: number, endSeq: number): TimelineRetirement[] {
-    return this.coalesce(
-      this.sql
+      ) !== undefined,
+    retirementAt: (seq: number) => {
+      const retirement = sql.get<RetirementRecord>(
+        "SELECT seq, retire_from_seq FROM timeline_retirements WHERE scope_id = ? AND seq = ?",
+        scopeId,
+        seq,
+      );
+      return retirement
+        ? { seq: retirement.seq, retireFromSeq: retirement.retire_from_seq }
+        : undefined;
+    },
+    retirementsInRange: (startSeq: number, endSeq: number) =>
+      sql
         .all<RetirementRecord>(
           "SELECT seq, retire_from_seq FROM timeline_retirements " +
             "WHERE scope_id = ? AND seq >= ? AND seq <= ? ORDER BY seq",
-          this.scopeId,
+          scopeId,
           startSeq,
           endSeq,
         )
-        .map((record) => ({ seq: record.seq, retireFromSeq: record.retire_from_seq })),
-    );
-  }
-
-  private coalesce(retirements: readonly TimelineRetirement[]): TimelineRetirement[] {
-    return coalesceTimelineRetirements(retirements, (startSeq, endSeq) =>
-      this.hasActiveAnchorIn(startSeq, endSeq),
-    );
-  }
+        .map((retirement) => ({
+          seq: retirement.seq,
+          retireFromSeq: retirement.retire_from_seq,
+        })),
+    readActiveRows: (range) => readActiveRows(sql, scopeId, range),
+    readRowAt: (seqStart) => readRow(sql, scopeId, seqStart),
+  };
 }

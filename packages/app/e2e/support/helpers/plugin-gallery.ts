@@ -160,6 +160,20 @@ async function openGalleryMenu(page: Page): Promise<void> {
   await expect(page.getByRole("menuitem").first()).toBeVisible();
 }
 
+/**
+ * Waits for a host to be connected with its plugins listed. The page menu offers to turn a host's
+ * plugins on or off only then, which no other part of Browse shows.
+ */
+export async function waitForHostPlugins(page: Page, host: string): Promise<void> {
+  await openGalleryMenu(page);
+  const item = page.getByRole("menuitem", {
+    name: new RegExp(`^(Disable|Enable) plugins on ${host}$`),
+  });
+  await expect(item).toBeVisible({ timeout: 60_000 });
+  await page.keyboard.press("Escape");
+  await expect(item).toHaveCount(0);
+}
+
 export async function expectGalleryMenuWithoutSourceInstall(page: Page): Promise<void> {
   await openGalleryMenu(page);
   await expect(page.getByRole("menuitem", { name: "Disable plugins", exact: true })).toBeVisible();

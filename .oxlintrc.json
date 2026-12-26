@@ -1042,8 +1042,14 @@
               },
               {
                 "name": "@tanstack/react-query",
-                "importNames": ["useQuery", "useInfiniteQuery", "useQueries"],
-                "message": "App reads must go through useReplicaQuery/useFetchQuery from @/data/query. Grandfathered files may only leave the override burn-down list."
+                "importNames": [
+                  "useQuery",
+                  "useInfiniteQuery",
+                  "useQueries",
+                  "useSuspenseQuery",
+                  "QueryObserver"
+                ],
+                "message": "App reads must go through the hooks in @/data/query, or @/data/host-query for a host. Grandfathered files may only leave the override burn-down list."
               },
               {
                 "name": "react-native-unistyles",
@@ -1106,7 +1112,6 @@
         "packages/app/src/hooks/use-archive-agent.ts",
         "packages/app/src/hooks/use-agent-autocomplete.ts",
         "packages/app/src/hooks/use-agent-commands-query.ts",
-        "packages/app/src/hooks/use-agent-history.ts",
         "packages/app/src/hooks/use-branch-switcher.ts",
         "packages/app/src/hooks/use-changes-preferences/index.ts",
         "packages/app/src/hooks/use-draft-agent-features.ts",
@@ -1233,8 +1238,14 @@
               },
               {
                 "name": "@tanstack/react-query",
-                "importNames": ["useQuery", "useInfiniteQuery", "useQueries"],
-                "message": "App reads must go through useReplicaQuery/useFetchQuery from @/data/query. Grandfathered files may only leave the override burn-down list."
+                "importNames": [
+                  "useQuery",
+                  "useInfiniteQuery",
+                  "useQueries",
+                  "useSuspenseQuery",
+                  "QueryObserver"
+                ],
+                "message": "App reads must go through the hooks in @/data/query, or @/data/host-query for a host. Grandfathered files may only leave the override burn-down list."
               }
             ]
           }
@@ -1310,6 +1321,7 @@
     {
       "files": ["packages/app/src/**/*.{ts,tsx}"],
       "rules": {
+        "paseo/no-connection-in-query-key": "error",
         "paseo/no-raw-pressable": "error",
         "paseo/no-raw-settings-row": "error",
         "paseo/no-raw-text-input": "error",

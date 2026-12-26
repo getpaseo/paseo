@@ -1,11 +1,7 @@
 /**
- * Who can connect to a host, and who this connection signed in as. Keyed by connection too: a
- * reconnect can sign in as another account.
+ * Who can connect to a host, and who this connection signed in as. A reconnect can sign in as
+ * another account, so the query is stale at once and is read again when the host comes back.
  */
-export function accessStatusQueryKey(serverId: string, connectionEpoch: number) {
-  return [...accessStatusQueryRoot(serverId), connectionEpoch] as const;
-}
-
-export function accessStatusQueryRoot(serverId: string) {
+export function accessStatusQueryKey(serverId: string) {
   return ["access-status", serverId] as const;
 }

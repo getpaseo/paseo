@@ -206,15 +206,7 @@ function useMemoizedLeadingRegion(solved: LeadingRegionGeometry): LeadingRegionG
 }
 
 function useMemoizedCenterChrome(solved: CenterChromeGeometry): CenterChromeGeometry {
-  const {
-    width,
-    headerVariant,
-    headerHeight,
-    showsTabRail,
-    tabRailWidth,
-    floatingHeader,
-    actionsPlacement,
-  } = solved;
+  const { width, headerVariant, headerHeight, showsTabRail, tabRailWidth, floatingHeader } = solved;
   return useMemo<CenterChromeGeometry>(
     () => ({
       width,
@@ -223,17 +215,8 @@ function useMemoizedCenterChrome(solved: CenterChromeGeometry): CenterChromeGeom
       showsTabRail,
       tabRailWidth,
       floatingHeader,
-      actionsPlacement,
     }),
-    [
-      width,
-      headerVariant,
-      headerHeight,
-      showsTabRail,
-      tabRailWidth,
-      floatingHeader,
-      actionsPlacement,
-    ],
+    [width, headerVariant, headerHeight, showsTabRail, tabRailWidth, floatingHeader],
   );
 }
 

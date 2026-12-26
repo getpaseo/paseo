@@ -15,6 +15,7 @@ import type { PromptReplaceOptions } from "@/rich-text";
 import { buildComposerTargetKey } from "@/composer/target-key";
 import { useCommittedKeyGuard } from "@/hooks/use-committed-key-guard";
 import { parseWorkspaceRef } from "@/workspace/ref";
+import { clearReloadFailure, useReloadFailure } from "@/workspace/use-reload-agent";
 import {
   beginStagedProviderSwitch,
   clearStagedProviderSwitch,
@@ -968,7 +969,16 @@ function ComposerContentImpl({
   // keyed by this, and async work started for an earlier one must not reach the current one.
   const targetKey = buildComposerTargetKey(serverId, agentId);
   const isTargetShown = useCommittedKeyGuard(targetKey);
-  const [sendError, setSendError] = useKeyedState<string | null>(targetKey, null);
+  const [sendError, setKeyedSendError] = useKeyedState<string | null>(targetKey, null);
+  const reloadFailure = useReloadFailure(serverId, agentId);
+  // Whatever the composer reports next, a send starting included, replaces what Reload agent said.
+  const setSendError = useCallback(
+    (message: string | null) => {
+      clearReloadFailure(serverId, agentId);
+      setKeyedSendError(message);
+    },
+    [agentId, serverId, setKeyedSendError],
+  );
   const client = useHostRuntimeClient(serverId);
   const isConnected = useHostRuntimeIsConnected(serverId);
   const agentDirectoryStatus = useHostRuntimeAgentDirectoryStatus(serverId);
@@ -1023,8 +1033,9 @@ function ComposerContentImpl({
 
   const handleCancelStagedSwitch = useCallback(() => {
     clearStagedProviderSwitch(serverId, agentId);
-    setSendError(null);
-  }, [agentId, serverId, setSendError]);
+    // Dropping the staged provider is not a new report, so what Reload agent said stays.
+    setKeyedSendError(null);
+  }, [agentId, serverId, setKeyedSendError]);
 
   const handleRetryFailedStartupSettings = useCallback(() => {
     void getHostRuntimeStore().recoverFailedStartupSettings(serverId, agentId, "retry");
@@ -2319,10 +2330,11 @@ function ComposerContentImpl({
   const submitLoadingPressHandler = isAgentRunning ? handleCancelAgent : undefined;
   // The message and its buttons come from one source. A command error is shown first; dismissing
   // it reveals any failed startup settings with their Retry and Dismiss.
-  const commandError = useMemo<ComposerError | null>(
-    () => externalError ?? (sendError ? { message: sendError, dismiss: dismissSendError } : null),
-    [dismissSendError, externalError, sendError],
-  );
+  const commandError = useMemo<ComposerError | null>(() => {
+    if (externalError) return externalError;
+    const message = reloadFailure ?? sendError;
+    return message ? { message, dismiss: dismissSendError } : null;
+  }, [dismissSendError, externalError, reloadFailure, sendError]);
   const displayError = commandError?.message ?? failedStartupSettings?.errorMessage;
   const sendErrorNode = useMemo(
     () =>
@@ -2492,7 +2504,7 @@ function ComposerContentImpl({
           onLayout={handleDockLayout}
         >
           <View style={inputAreaContentStyle}>
-            {!isFullscreen && hasAgent && supportsQueue ? (
+            {!isFullscreen && hasAgent ? (
               <ComposerQueueTrack
                 serverId={serverId}
                 agentId={agentId}

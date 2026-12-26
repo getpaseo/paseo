@@ -1705,4 +1705,56 @@ describe("Suite E: Workspace Tools", () => {
       await daemon.close();
     }
   }, 30_000);
+
+  test("get_agent_activity defaults to the newest 200 entries locally and honors explicit limit 250", async () => {
+    const daemon = await createTestPaseoDaemon({
+      agentClients: createTestAgentClients(),
+    });
+    const client = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws` });
+    let mcp: McpClient | undefined;
+    try {
+      await client.connect();
+      const caller = await client.createAgent({
+        provider: "claude",
+        cwd: daemon.paseoHome,
+        title: "Activity caller",
+        modeId: "bypassPermissions",
+      });
+      for (let index = 1; index <= 250; index += 1) {
+        await daemon.daemon.agentManager.appendTimelineItem(caller.id, {
+          type: "user_message",
+          text: `entry-${index}`,
+        });
+      }
+      mcp = await createMcpClient(
+        buildExpectedAgentMcpUrl({ host: "127.0.0.1", port: daemon.port, agentId: caller.id }),
+        ownerRequest(daemon.ownerEndpoint!),
+      );
+
+      const defaultActivity = await callToolStructured(mcp, "get_agent_activity", {
+        agentId: caller.id,
+      });
+      expect(defaultActivity.updateCount).toBe(250);
+      const defaultLines = str(defaultActivity.content).split("\n");
+      expect(defaultLines[0]).toBe("Showing 200 of 250 activities (limited to 200)");
+      expect(defaultLines.slice(2)).toEqual(
+        Array.from({ length: 200 }, (_, offset) => `[User] entry-${offset + 51}`),
+      );
+
+      const fullActivity = await callToolStructured(mcp, "get_agent_activity", {
+        agentId: caller.id,
+        limit: 250,
+      });
+      expect(fullActivity.updateCount).toBe(250);
+      const fullLines = str(fullActivity.content).split("\n");
+      expect(fullLines[0]).toBe("Showing all 250 activities");
+      expect(fullLines.slice(2)).toEqual(
+        Array.from({ length: 250 }, (_, offset) => `[User] entry-${offset + 1}`),
+      );
+    } finally {
+      await mcp?.close();
+      await client.close();
+      await daemon.close();
+    }
+  }, 30_000);
 });

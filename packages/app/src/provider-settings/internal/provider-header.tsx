@@ -107,7 +107,7 @@ export function ProviderHeaderActions({
         </SettingsRowMenu>
       )}
       <Switch
-        value={entry.enabled}
+        value={detail.enabled}
         onValueChange={detail.setEnabled}
         disabled={detail.toggling || detail.removing}
         accessibilityLabel={t("settings.providers.enableProvider", { name: detail.label })}

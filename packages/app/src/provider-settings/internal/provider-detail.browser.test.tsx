@@ -61,6 +61,7 @@ function found(entry: ProviderEntry): ProviderDetailState {
     canRemove: () => false,
     removing: false,
     remove: stay,
+    enabled: entry.enabled,
     toggling: false,
     setEnabled: stay,
     installation: installedState,

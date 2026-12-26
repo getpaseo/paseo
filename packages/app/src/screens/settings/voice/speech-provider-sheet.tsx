@@ -23,6 +23,7 @@ import {
   SettingsRow,
   SettingsSelect,
 } from "@/components/settings";
+import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { controlHeightForLayout } from "@/components/ui/control-geometry";
 import { useContainedControlSize } from "@/components/ui/control-size";
@@ -175,10 +176,13 @@ function ProviderRow({ state, model }: FormProps) {
     () =>
       SPEECH_PROVIDERS.map((provider) => ({
         value: provider,
-        label: t(`settings.voice.providers.${provider}`),
+        label:
+          provider === "openai" && state.kind === "tts"
+            ? t("settings.voice.providers.openaiCompatible")
+            : t(`settings.voice.providers.${provider}`),
         disabled: source.readOnly,
       })),
-    [source.readOnly, t],
+    [source.readOnly, state.kind, t],
   );
   return (
     <SettingsRow label={t("settings.voice.provider")} hint={setByHint(t, source)}>
@@ -210,8 +214,24 @@ function LanguageField({ state, model }: FormProps) {
 // OpenAI
 // ---------------------------------------------------------------------------
 
+function apiKeyPlaceholder(t: TFunction, state: SpeechProviderFormState): string {
+  if (state.hasSavedApiKey) return t("settings.voice.openai.savedKeyPlaceholder");
+  if (state.kind === "tts") return t("settings.voice.openai.optionalKeyPlaceholder");
+  return t("settings.voice.openai.keyPlaceholder");
+}
+
+function ttsBaseUrlErrorMessage(t: TFunction, state: SpeechProviderFormState): string | undefined {
+  if (!state.showBaseUrlError) return undefined;
+  if (state.baseUrlError === "required") return t("settings.voice.openai.ttsBaseUrlRequiredError");
+  if (state.baseUrlError === "discontinued") {
+    return t("settings.voice.openai.ttsBaseUrlDiscontinuedError");
+  }
+  return t("settings.voice.openai.ttsBaseUrlInvalidError");
+}
+
 function OpenAiFields({ state, model }: FormProps) {
   const { t } = useTranslation();
+  const isTts = state.kind === "tts";
   const modelOptions = useMemo(
     () => buildOpenAiModelOptions(state.kind, state.openAiModel),
     [state.kind, state.openAiModel],
@@ -221,65 +241,82 @@ function OpenAiFields({ state, model }: FormProps) {
     () => (
       <SettingsInfoTip
         title={t("settings.voice.openai.apiKey")}
-        info={t("settings.voice.openai.apiKeyHint")}
+        info={
+          isTts
+            ? t("settings.voice.openai.apiKeyOptionalHint")
+            : t("settings.voice.openai.apiKeyHint")
+        }
       />
     ),
-    [t],
+    [isTts, t],
   );
   const baseUrlInfo = useMemo(
     () => (
       <SettingsInfoTip
         title={t("settings.voice.openai.baseUrl")}
-        info={t("settings.voice.openai.baseUrlHint")}
-      />
-    ),
-    [t],
-  );
-
-  return (
-    <SettingsCard>
-      <SettingsInput
-        label={t("settings.voice.openai.apiKey")}
-        labelAccessory={apiKeyInfo}
-        hint={setByHint(t, state.fields.apiKey)}
-        initialValue={state.apiKey}
-        onChangeText={model.setApiKey}
-        secureTextEntry
-        placeholder={
-          state.hasSavedApiKey
-            ? t("settings.voice.openai.savedKeyPlaceholder")
-            : t("settings.voice.openai.keyPlaceholder")
+        info={
+          isTts ? t("settings.voice.openai.ttsBaseUrlHint") : t("settings.voice.openai.baseUrlHint")
         }
       />
-      <SettingsInput
-        label={t("settings.voice.openai.baseUrl")}
-        labelAccessory={baseUrlInfo}
-        hint={setByHint(t, state.fields.baseUrl)}
-        initialValue={state.baseUrl}
-        onChangeText={model.setBaseUrl}
-        placeholder="https://api.openai.com/v1"
-      />
-      <SettingsSelect
-        label={t("settings.voice.model")}
-        hint={setByHint(t, state.fields.model)}
-        value={state.openAiModel}
-        options={modelOptions}
-        onValueChange={model.setOpenAiModel}
-        disabled={state.fields.model.readOnly}
-      />
-      {state.kind === "stt" ? (
-        <LanguageField state={state} model={model} />
-      ) : (
-        <SettingsSelect
-          label={t("settings.voice.voice")}
-          hint={setByHint(t, state.fields.voice)}
-          value={state.voice}
-          options={voiceOptions}
-          onValueChange={model.setVoice}
-          disabled={state.fields.voice.readOnly}
+    ),
+    [isTts, t],
+  );
+  const baseUrlError = ttsBaseUrlErrorMessage(t, state);
+  const baseUrlHint =
+    setByHint(t, state.fields.baseUrl) ??
+    (isTts && !baseUrlError ? t("settings.voice.openai.ttsBaseUrlRequiredHint") : undefined);
+
+  return (
+    <View style={styles.openAiSection}>
+      {state.isDiscontinuedTts ? (
+        <Alert
+          size="md"
+          variant="warning"
+          title={t("settings.voice.openai.ttsDiscontinued")}
+          testID="voice-tts-discontinued-banner"
         />
-      )}
-    </SettingsCard>
+      ) : null}
+      <SettingsCard>
+        <SettingsInput
+          label={t("settings.voice.openai.apiKey")}
+          labelAccessory={apiKeyInfo}
+          hint={setByHint(t, state.fields.apiKey)}
+          initialValue={state.apiKey}
+          onChangeText={model.setApiKey}
+          secureTextEntry
+          placeholder={apiKeyPlaceholder(t, state)}
+        />
+        <SettingsInput
+          label={t("settings.voice.openai.baseUrl")}
+          labelAccessory={baseUrlInfo}
+          hint={baseUrlHint}
+          error={baseUrlError}
+          initialValue={state.baseUrl}
+          onChangeText={model.setBaseUrl}
+          placeholder={isTts ? "https://your-server/v1" : "https://api.openai.com/v1"}
+        />
+        <SettingsSelect
+          label={t("settings.voice.model")}
+          hint={setByHint(t, state.fields.model)}
+          value={state.openAiModel}
+          options={modelOptions}
+          onValueChange={model.setOpenAiModel}
+          disabled={state.fields.model.readOnly}
+        />
+        {state.kind === "stt" ? (
+          <LanguageField state={state} model={model} />
+        ) : (
+          <SettingsSelect
+            label={t("settings.voice.voice")}
+            hint={setByHint(t, state.fields.voice)}
+            value={state.voice}
+            options={voiceOptions}
+            onValueChange={model.setVoice}
+            disabled={state.fields.voice.readOnly}
+          />
+        )}
+      </SettingsCard>
+    </View>
   );
 }
 
@@ -542,6 +579,9 @@ function TrailingControls({ children }: { children: ReactNode }) {
 }
 
 const styles = StyleSheet.create((theme) => ({
+  openAiSection: {
+    gap: theme.spacing[3],
+  },
   footer: {
     flex: 1,
     flexDirection: "row",

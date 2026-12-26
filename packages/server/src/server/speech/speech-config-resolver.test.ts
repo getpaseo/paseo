@@ -128,7 +128,7 @@ describe("resolveSpeechConfig", () => {
       voice: "pt",
     });
     expect(result.openai?.stt?.apiKey).toBe("persisted-key");
-    expect(result.openai?.tts?.apiKey).toBe("env-key");
+    expect(result.openai?.tts).toBeUndefined();
     expect(result.openai?.stt?.model).toBe("gpt-transcribe");
   });
 

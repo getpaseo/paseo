@@ -141,7 +141,7 @@ describe("isUsageHostPending", () => {
       isUsageHostPending({
         pickedServerId: null,
         activeServerId: null,
-        hosts: [hosts[0]!, connecting],
+        hosts: [hosts[1]!, connecting],
       }),
     ).toBe(true);
   });
@@ -180,12 +180,23 @@ describe("resolveUsageHostId", () => {
     expect(choose(null, "old")).toBe("a");
   });
 
+  it("keeps a disconnected host that reports usage while no connected host does", () => {
+    const away = hosts.map((host) => ({ ...host, isConnected: false }));
+    expect(resolveUsageHostId({ pickedServerId: "b", activeServerId: "a", hosts: away })).toBe("b");
+    expect(resolveUsageHostId({ pickedServerId: null, activeServerId: "a", hosts: away })).toBe(
+      "a",
+    );
+    expect(resolveUsageHostId({ pickedServerId: null, activeServerId: null, hosts: away })).toBe(
+      "offline",
+    );
+  });
+
   it("has no host when none reports usage", () => {
     expect(
       resolveUsageHostId({
         pickedServerId: "old",
         activeServerId: "old",
-        hosts: hosts.slice(0, 2),
+        hosts: [hosts[1]!],
       }),
     ).toBeNull();
   });

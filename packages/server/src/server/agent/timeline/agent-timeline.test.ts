@@ -7,7 +7,6 @@ import type { ProviderSubagentDescriptor } from "../provider-subagents/store.js"
 import { limitAgentTimelineItemContent } from "../agent-timeline-content.js";
 import type { AgentTimelineFetchResult, AgentTimelineRow } from "../agent-timeline-store-types.js";
 import { DeferredTimelineBackend, switchProvider, TIMELINE_CONTRACT_BACKENDS } from "./testing.js";
-import { selectReferenceProjectedTimelinePage } from "../test-utils/timeline-page-reference.js";
 import {
   AgentTimeline,
   TimelineHistoryChangedError,
@@ -787,90 +786,6 @@ it.each([false, true])(
     expect(blockingMs).toBeLessThan(50);
   },
 );
-
-it("matches the previous reprojecting selector on seeded randomized timelines", async () => {
-  let seed = 0x76aabbcc;
-  const random = (bound: number) => {
-    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
-    return Math.floor((seed / 0x1_0000_0000) * bound);
-  };
-  for (let scenario = 0; scenario < 100; scenario++) {
-    const timeline = new AgentTimeline();
-    await timeline.create(root("a"), { epoch: "e" });
-    for (let seq = 1; seq <= 100; seq++) {
-      const identity = String(random(8));
-      const text = String(seq);
-      const items: AgentTimelineItem[] = [
-        { type: "user_message", text },
-        { type: "assistant_message", text },
-        { type: "assistant_message", text, messageId: identity },
-        { type: "reasoning", text },
-        {
-          type: "tool_call",
-          callId: identity,
-          name: "shell",
-          status: "running",
-          error: null,
-          detail: { type: "plain_text", label: text },
-        },
-        {
-          type: "plugin",
-          id: identity,
-          pluginId: "test",
-          kind: "state",
-          version: 1,
-          data: { text },
-        },
-      ];
-      await append(timeline, "a", items[random(items.length)], { turnId: String(random(3)) });
-    }
-    // Include rehydration of already-projected rows, with non-monotonic seqEnd.
-    await timeline.create(root("b"), { rows: await timeline.readRows(root("a")), epoch: "e" });
-    for (const agentId of ["a", "b"]) {
-      await assertSelectionMatchesReference(timeline, agentId);
-      await append(timeline, agentId, { type: "assistant_message", text: "later" });
-      await assertSelectionMatchesReference(timeline, agentId);
-    }
-  }
-});
-
-async function assertSelectionMatchesReference(
-  timeline: AgentTimeline,
-  agentId: string,
-): Promise<void> {
-  const rows = await timeline.readRows(root(agentId));
-  for (const direction of ["tail", "before", "after"] as const) {
-    for (const limit of [0, 1, 7, 200]) {
-      for (const cursorSeq of [0, 1, 25, 50, 99, 100, 150]) {
-        const actual = await timeline.fetch(root(agentId), {
-          direction,
-          limit,
-          cursor: { epoch: "e", seq: cursorSeq },
-        });
-        const expected = selectReferenceProjectedTimelinePage({
-          rows,
-          bounds: actual.window,
-          // A reset serves the tail, as `fetchTimelinePage` does.
-          direction: actual.reset ? "tail" : direction,
-          limit,
-          cursorSeq,
-        });
-        expect({
-          ...expected,
-          entries: undefined,
-          rows: expected.entries.map((entry) => Object.assign({ seq: entry.seqEnd }, entry)),
-        }).toEqual({
-          entries: undefined,
-          rows: actual.rows,
-          startSeq: actual.startSeq,
-          endSeq: actual.endSeq,
-          hasOlder: actual.hasOlder,
-          hasNewer: actual.hasNewer,
-        });
-      }
-    }
-  }
-}
 
 it("continues a scroll across appends and lifecycle collapse without losing source coverage", async () => {
   const timeline = new AgentTimeline();

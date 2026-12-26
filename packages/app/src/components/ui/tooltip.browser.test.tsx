@@ -216,3 +216,38 @@ it("keeps a tooltip closed after disabling and re-enabling it under the pointer"
   renderTooltip(true, recordChange);
   await expect.element(tooltip).not.toBeInTheDocument();
 });
+
+it("keeps keyboard focus on a disabled-on-mobile tooltip trigger across 600px resizes", async () => {
+  await page.viewport(1000, 700);
+  act(() => {
+    root.render(
+      <>
+        <button type="button">Before link</button>
+        <Tooltip enabledOnDesktop enabledOnMobile={false}>
+          <TooltipTrigger asChild>
+            <a href="#details">Open details</a>
+          </TooltipTrigger>
+          <TooltipContent>
+            <Text>Details tooltip</Text>
+          </TooltipContent>
+        </Tooltip>
+      </>,
+    );
+  });
+
+  const link = page.getByRole("link", { name: "Open details" });
+  const initialElement = link.element();
+  await page.getByRole("button", { name: "Before link" }).click();
+  await userEvent.keyboard("{Tab}");
+  await expect.element(link).toHaveFocus();
+
+  await page.viewport(480, 700);
+  await expect.poll(() => window.innerWidth).toBe(480);
+  expect(link.element()).toBe(initialElement);
+  await expect.element(link).toHaveFocus();
+
+  await page.viewport(1000, 700);
+  await expect.poll(() => window.innerWidth).toBe(1000);
+  expect(link.element()).toBe(initialElement);
+  await expect.element(link).toHaveFocus();
+});

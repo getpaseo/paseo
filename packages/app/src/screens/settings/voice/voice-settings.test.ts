@@ -71,19 +71,109 @@ describe("voice settings", () => {
     });
   });
 
-  it("flags an OpenAI site with no saved key and no env key", () => {
+  it("flags an OpenAI STT site with no saved key and no env key", () => {
     const summary = (envOverrides: Record<string, string>) =>
       summarizeSpeechSite({
-        siteId: "voiceMode.tts",
+        siteId: "voiceMode.stt",
         site: { provider: "openai", hasApiKey: false },
         envOverrides,
         localModels: catalog,
       });
-    expect(summary({})).toEqual({ kind: "openai", model: "tts-1", missingKey: true });
-    expect(summary({ "features.voiceMode.tts.apiKey": "OPENAI_API_KEY" })).toEqual({
+    expect(summary({})).toEqual({
+      kind: "openai",
+      model: "whisper-1",
+      missingKey: true,
+      discontinuedTts: false,
+    });
+    expect(summary({ "features.voiceMode.stt.apiKey": "OPENAI_API_KEY" })).toEqual({
+      kind: "openai",
+      model: "whisper-1",
+      missingKey: false,
+      discontinuedTts: false,
+    });
+  });
+
+  it("flags legacy official OpenAI TTS as discontinued and accepts keyless custom or env base URLs", () => {
+    const summarizeTts = (
+      site: {
+        provider: "openai";
+        hasApiKey: boolean;
+        baseUrl?: string;
+        hasCustomBaseUrl?: boolean;
+        model?: string;
+      },
+      envOverrides: Record<string, string> = {},
+    ) =>
+      summarizeSpeechSite({
+        siteId: "voiceMode.tts",
+        site,
+        envOverrides,
+        localModels: catalog,
+      });
+
+    expect(summarizeTts({ provider: "openai", hasApiKey: true })).toEqual({
       kind: "openai",
       model: "tts-1",
       missingKey: false,
+      discontinuedTts: true,
+    });
+    expect(
+      summarizeTts({
+        provider: "openai",
+        hasApiKey: true,
+        baseUrl: "https://api.openai.com/v1",
+      }),
+    ).toEqual({
+      kind: "openai",
+      model: "tts-1",
+      missingKey: false,
+      discontinuedTts: true,
+    });
+    expect(
+      summarizeTts({
+        provider: "openai",
+        hasApiKey: false,
+        baseUrl: "not-a-url",
+      }),
+    ).toEqual({
+      kind: "openai",
+      model: "tts-1",
+      missingKey: false,
+      discontinuedTts: true,
+    });
+    expect(
+      summarizeTts(
+        { provider: "openai", hasApiKey: false, hasCustomBaseUrl: false },
+        { "features.voiceMode.tts.baseUrl": "OPENAI_TTS_BASE_URL" },
+      ),
+    ).toEqual({
+      kind: "openai",
+      model: "tts-1",
+      missingKey: false,
+      discontinuedTts: true,
+    });
+    expect(
+      summarizeTts(
+        { provider: "openai", hasApiKey: false, hasCustomBaseUrl: true },
+        { "features.voiceMode.tts.baseUrl": "OPENAI_TTS_BASE_URL" },
+      ),
+    ).toEqual({
+      kind: "openai",
+      model: "tts-1",
+      missingKey: false,
+      discontinuedTts: false,
+    });
+    expect(
+      summarizeTts({
+        provider: "openai",
+        hasApiKey: false,
+        baseUrl: "http://127.0.0.1:8880/v1",
+      }),
+    ).toEqual({
+      kind: "openai",
+      model: "tts-1",
+      missingKey: false,
+      discontinuedTts: false,
     });
   });
 

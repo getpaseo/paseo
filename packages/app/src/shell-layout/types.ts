@@ -42,7 +42,6 @@ export type ShellSidebarToggleOwner = "none" | "window" | "content";
 export type RegionPlacement = "dock" | "overlay" | "hidden";
 export type ActiveShellOverlay = "none" | "leading" | "trailing";
 export type ShellHeaderVariant = "compact" | "full";
-export type ShellActionsPlacement = "header" | "vertical-bar";
 
 /** Unified user and route intent — single input to the synchronous constraint solver. */
 export interface ShellIntent {
@@ -95,7 +94,6 @@ export interface CenterChromeGeometry {
   readonly showsTabRail: boolean;
   readonly tabRailWidth: number;
   readonly floatingHeader: boolean;
-  readonly actionsPlacement: ShellActionsPlacement;
 }
 
 export interface CenterRegionGeometry extends RegionGeometry {

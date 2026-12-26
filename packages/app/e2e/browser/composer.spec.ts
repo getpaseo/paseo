@@ -128,6 +128,8 @@ import {
   waitForTimelineGeometryToSettle,
 } from "../support/helpers/timeline-pagination";
 import {
+  refuseNextReload,
+  reloadAgentFromTabMenu,
   ensureExplorerSidebar,
   ensureWorkspaceAgentPaneVisible,
 } from "../support/helpers/workspace-tabs";
@@ -1004,6 +1006,36 @@ test.describe("Composer whitespace, fullscreen, and viewport", () => {
       await sendComposerWithButton(page);
       await expectComposerText(page, "");
       await expect(composerError(page)).toHaveCount(0);
+    } finally {
+      await agent.cleanup();
+    }
+  });
+
+  test("a refused Reload agent keeps saying why after its toast has gone", async ({ page }) => {
+    const refusal = "Provider needs an API key before it can start";
+    const agent = await seedMockAgentWorkspace({
+      repoPrefix: "composer-reload-error-",
+      title: "Reload error",
+    });
+    const gate = await installDaemonWebSocketGate(page);
+    const toast = page.getByTestId("app-toast-message");
+    try {
+      await openAgentRoute(page, agent);
+      await expectComposerVisible(page);
+
+      await test.step("the reason stays on the agent", async () => {
+        refuseNextReload(gate, refusal);
+        await reloadAgentFromTabMenu(page, agent.agentId);
+        await expect(toast).toContainText(refusal);
+        await expect(toast).toHaveCount(0, { timeout: 20_000 });
+        await expect(composerError(page)).toContainText(refusal);
+      });
+
+      await test.step("a Reload that works clears it", async () => {
+        await reloadAgentFromTabMenu(page, agent.agentId);
+        await expect(toast).toContainText("Reloaded agent");
+        await expect(composerError(page)).toHaveCount(0);
+      });
     } finally {
       await agent.cleanup();
     }
