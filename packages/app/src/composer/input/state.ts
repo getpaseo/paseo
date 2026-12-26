@@ -1,5 +1,4 @@
 import type { SendShortcut } from "@/hooks/use-settings";
-import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type { ActiveTurnBehavior } from "@getpaseo/protocol/messages";
 import type { MessagePayload, TextReplacement } from "@/composer/types";
 
@@ -107,10 +106,16 @@ export type MessageInputKeyboardActionKind =
   | "model-toggle"
   | "effort-cycle";
 
+interface DictationDecisionKeyboardActions {
+  retry: () => void | Promise<void>;
+  discard: () => void;
+}
+
 interface MessageInputKeyboardActions {
-  discardEmptyResult: (() => void) | null;
+  dictationDecision: DictationDecisionKeyboardActions | null;
   focusInput: () => void;
   isDictationRecording: () => boolean;
+  isDictationProcessing?: () => boolean;
   markTranscriptForSend: () => void;
   confirmDictation: () => void | Promise<void>;
   cancelDictation: () => void | Promise<void>;
@@ -121,16 +126,12 @@ interface MessageInputKeyboardActions {
 }
 
 export function computeCanStartDictation(input: {
-  client: DaemonClient | null;
   isReadyForDictation: boolean | undefined;
   disabled: boolean;
   dictationUnavailableMessage: string | null | undefined;
 }): boolean {
-  const socketConnected = input.client?.isConnected ?? false;
-  const readyForDictation = input.isReadyForDictation ?? socketConnected;
-  return (
-    socketConnected && readyForDictation && !input.disabled && !input.dictationUnavailableMessage
-  );
+  const readyForDictation = input.isReadyForDictation ?? true;
+  return readyForDictation && !input.disabled && !input.dictationUnavailableMessage;
 }
 
 export function runDefaultSendAction(ctx: SendActionContext): void {
@@ -194,9 +195,16 @@ export function runMessageInputKeyboardAction(
   action: MessageInputKeyboardActionKind,
   actions: MessageInputKeyboardActions,
 ): boolean {
-  if (actions.discardEmptyResult) {
+  if (actions.dictationDecision) {
     if (action === "dictation-confirm") return false;
-    if (action === "dictation-cancel") actions.discardEmptyResult();
+    if (action === "dictation-cancel") {
+      actions.dictationDecision.discard();
+      return true;
+    }
+    if (action === "dictation-toggle") {
+      void actions.dictationDecision.retry();
+      return true;
+    }
     return true;
   }
   if (action === "focus") {
@@ -222,7 +230,7 @@ export function runMessageInputKeyboardAction(
     return true;
   }
   if (action === "dictation-cancel") {
-    if (actions.isDictationRecording()) {
+    if (actions.isDictationRecording() || actions.isDictationProcessing?.()) {
       void actions.cancelDictation();
       return true;
     }

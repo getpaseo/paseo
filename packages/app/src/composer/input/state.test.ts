@@ -21,15 +21,14 @@ import {
   stopRealtimeVoice,
 } from "./state";
 
-const connected = { isConnected: true } as never;
-const disconnected = { isConnected: false } as never;
-
 function createDictationKeyboard({
   startsRecording,
-  emptyResult = false,
+  decision = false,
+  processing = false,
 }: {
   startsRecording: boolean;
-  emptyResult?: boolean;
+  decision?: boolean;
+  processing?: boolean;
 }) {
   let isRecording = false;
   const actions: string[] = [];
@@ -38,13 +37,19 @@ function createDictationKeyboard({
     actions,
     press: (action: MessageInputKeyboardActionKind) =>
       runMessageInputKeyboardAction(action, {
-        discardEmptyResult: emptyResult
-          ? () => {
-              actions.push("discard");
+        dictationDecision: decision
+          ? {
+              retry: () => {
+                actions.push("retry");
+              },
+              discard: () => {
+                actions.push("discard");
+              },
             }
           : null,
         focusInput: () => undefined,
         isDictationRecording: () => isRecording,
+        isDictationProcessing: () => processing,
         markTranscriptForSend: () => actions.push("send transcript"),
         startDictation: () => {
           actions.push("start");
@@ -54,7 +59,10 @@ function createDictationKeyboard({
           actions.push("confirm");
           isRecording = false;
         },
-        cancelDictation: () => undefined,
+        cancelDictation: () => {
+          actions.push("cancel");
+          isRecording = false;
+        },
         toggleRealtimeVoice: () => {
           actions.push("voice");
         },
@@ -81,55 +89,38 @@ describe("composer surface presentation", () => {
 });
 
 describe("computeCanStartDictation", () => {
-  it("returns false when socket is disconnected", () => {
+  it("allows starting dictation when offline and host has not disabled it", () => {
     expect(
       computeCanStartDictation({
-        client: disconnected,
         isReadyForDictation: true,
         disabled: false,
         dictationUnavailableMessage: null,
       }),
-    ).toBe(false);
-  });
+    ).toBe(true);
 
-  it("returns false when isReadyForDictation is explicitly false", () => {
     expect(
       computeCanStartDictation({
-        client: connected,
+        isReadyForDictation: undefined,
+        disabled: false,
+        dictationUnavailableMessage: null,
+      }),
+    ).toBe(true);
+  });
+
+  it("returns false when host config explicitly disables dictation", () => {
+    expect(
+      computeCanStartDictation({
         isReadyForDictation: false,
         disabled: false,
         dictationUnavailableMessage: null,
       }),
     ).toBe(false);
-  });
 
-  it("returns true when connected and ready", () => {
     expect(
       computeCanStartDictation({
-        client: connected,
         isReadyForDictation: true,
         disabled: false,
-        dictationUnavailableMessage: null,
-      }),
-    ).toBe(true);
-  });
-
-  it("falls back to socket connected state when isReadyForDictation is undefined", () => {
-    expect(
-      computeCanStartDictation({
-        client: connected,
-        isReadyForDictation: undefined,
-        disabled: false,
-        dictationUnavailableMessage: null,
-      }),
-    ).toBe(true);
-
-    expect(
-      computeCanStartDictation({
-        client: disconnected,
-        isReadyForDictation: undefined,
-        disabled: false,
-        dictationUnavailableMessage: null,
+        dictationUnavailableMessage: "Dictation is disabled on this host.",
       }),
     ).toBe(false);
   });
@@ -137,31 +128,8 @@ describe("computeCanStartDictation", () => {
   it("returns false when the input is disabled", () => {
     expect(
       computeCanStartDictation({
-        client: connected,
         isReadyForDictation: true,
         disabled: true,
-        dictationUnavailableMessage: null,
-      }),
-    ).toBe(false);
-  });
-
-  it("returns false when a dictation unavailable message is present", () => {
-    expect(
-      computeCanStartDictation({
-        client: connected,
-        isReadyForDictation: true,
-        disabled: false,
-        dictationUnavailableMessage: "Microphone unavailable",
-      }),
-    ).toBe(false);
-  });
-
-  it("returns false when client is null", () => {
-    expect(
-      computeCanStartDictation({
-        client: null,
-        isReadyForDictation: true,
-        disabled: false,
         dictationUnavailableMessage: null,
       }),
     ).toBe(false);
@@ -169,14 +137,23 @@ describe("computeCanStartDictation", () => {
 });
 
 describe("dictation keyboard behavior", () => {
-  it("keeps voice and recording shortcuts from replacing an empty result", () => {
-    const keyboard = createDictationKeyboard({ startsRecording: true, emptyResult: true });
+  it("retries buffered audio on dictation-toggle and discards on cancel when failed or empty", () => {
+    const keyboard = createDictationKeyboard({ startsRecording: true, decision: true });
     expect(keyboard.press("voice-toggle")).toBe(true);
-    expect(keyboard.press("dictation-toggle")).toBe(true);
     expect(keyboard.press("dictation-confirm")).toBe(false);
     expect(keyboard.actions).toEqual([]);
+
+    expect(keyboard.press("dictation-toggle")).toBe(true);
+    expect(keyboard.actions).toEqual(["retry"]);
+
     expect(keyboard.press("dictation-cancel")).toBe(true);
-    expect(keyboard.actions).toEqual(["discard"]);
+    expect(keyboard.actions).toEqual(["retry", "discard"]);
+  });
+
+  it("cancels dictation on Escape while processing or waiting for connection", () => {
+    const keyboard = createDictationKeyboard({ startsRecording: true, processing: true });
+    expect(keyboard.press("dictation-cancel")).toBe(true);
+    expect(keyboard.actions).toEqual(["cancel"]);
   });
 
   it("starts dictation again after the previous dictation finishes", () => {

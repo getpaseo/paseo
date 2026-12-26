@@ -1112,10 +1112,9 @@ function computeShouldShowDictationOverlay(
 
 function computeIsDictationStartEnabled(
   isReadyForDictation: boolean | undefined,
-  isConnected: boolean,
   disabled: boolean,
 ): boolean {
-  return (isReadyForDictation ?? isConnected) && !disabled;
+  return (isReadyForDictation ?? true) && !disabled;
 }
 
 function resolveMaxInputHeight(windowHeight: number, compact: boolean): number {
@@ -1486,8 +1485,14 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       runKeyboardAction: (action) =>
         runMessageInputKeyboardAction(action, {
           focusInput: () => textInputRef.current?.focus(),
-          discardEmptyResult: hasEmptyResult ? discardFailedDictation : null,
+          dictationDecision: awaitsDictationDecision(dictationStatus)
+            ? {
+                retry: handleRetryFailedRecording,
+                discard: handleDiscardFailedRecording,
+              }
+            : null,
           isDictationRecording: isDictationActive,
+          isDictationProcessing: () => isDictationProcessing,
           markTranscriptForSend: () => {
             sendAfterTranscriptRef.current = true;
           },
@@ -1591,21 +1596,15 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
     const canStartDictation = useCallback(
       () =>
         computeCanStartDictation({
-          client,
           isReadyForDictation,
           disabled,
           dictationUnavailableMessage,
         }),
-      [client, disabled, dictationUnavailableMessage, isReadyForDictation],
+      [disabled, dictationUnavailableMessage, isReadyForDictation],
     );
 
-    const canConfirmDictation = useCallback(() => client?.isConnected ?? false, [client]);
     const isConnected = client?.isConnected ?? false;
-    const isDictationStartEnabled = computeIsDictationStartEnabled(
-      isReadyForDictation,
-      isConnected,
-      disabled,
-    );
+    const isDictationStartEnabled = computeIsDictationStartEnabled(isReadyForDictation, disabled);
 
     const voiceTargetKey = buildComposerTargetKey(voiceServerId, voiceAgentId);
     useLayoutEffect(() => {
@@ -1634,7 +1633,6 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       onTranscript: handleDictationTranscript,
       onError: handleDictationError,
       canStart: canStartDictation,
-      canConfirm: canConfirmDictation,
       enableDuration: true,
     });
 
@@ -1742,6 +1740,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
     }, [confirmDictation]);
 
     const handleRetryFailedRecording = useCallback(() => {
+      sendAfterTranscriptRef.current = false;
       void retryFailedDictation();
     }, [retryFailedDictation]);
 

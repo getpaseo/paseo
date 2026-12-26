@@ -1,44 +1,28 @@
 import { useCallback } from "react";
 
-import type { HostRuntimeAgentDirectoryStatus } from "@/runtime/host-runtime";
+import type { DaemonServerInfo } from "@/stores/session-store";
 import { useSessionStore } from "@/stores/session-store";
 import { getVoiceReadinessState } from "@/utils/server-info-capabilities";
 
-function isLegacyDictationReady(agentDirectoryStatus: HostRuntimeAgentDirectoryStatus): boolean {
-  return (
-    agentDirectoryStatus === "ready" ||
-    agentDirectoryStatus === "revalidating" ||
-    agentDirectoryStatus === "error_after_ready"
-  );
+/**
+ * Dictation capture runs locally, so offline or not-yet-known host state does not block Start.
+ * Only an explicit host capability disabling dictation blocks it.
+ */
+export function isDictationReadyForServerInfo(
+  serverInfo: DaemonServerInfo | null | undefined,
+): boolean {
+  const dictation = getVoiceReadinessState({
+    serverInfo,
+    mode: "dictation",
+  });
+  return dictation?.enabled !== false;
 }
 
-export function useIsDictationReady({
-  serverId,
-  isConnected,
-  agentDirectoryStatus,
-}: {
-  serverId: string;
-  isConnected: boolean;
-  agentDirectoryStatus: HostRuntimeAgentDirectoryStatus;
-}): boolean {
-  const dictationCapabilityEnabled = useSessionStore(
+export function useIsDictationReady({ serverId }: { serverId: string }): boolean {
+  return useSessionStore(
     useCallback(
-      (state) => {
-        const serverInfo = state.sessions[serverId]?.serverInfo ?? null;
-        return (
-          getVoiceReadinessState({
-            serverInfo,
-            mode: "dictation",
-          })?.enabled ?? null
-        );
-      },
+      (state) => isDictationReadyForServerInfo(state.sessions[serverId]?.serverInfo),
       [serverId],
     ),
   );
-
-  if (!isConnected) {
-    return false;
-  }
-
-  return dictationCapabilityEnabled ?? isLegacyDictationReady(agentDirectoryStatus);
 }

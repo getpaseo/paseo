@@ -1,4 +1,11 @@
 import type { AudioCaptureStartFailure } from "@/audio";
+import type {
+  DictationAudioSourceCallbacks,
+  DictationAudioSourceController,
+  RecordingPhase,
+  TransportState,
+  TransportTimerScheduler,
+} from "@/dictation";
 import type { DictationResult } from "@/dictation/result";
 import { i18n } from "@/i18n/i18next";
 
@@ -22,6 +29,10 @@ export interface UseDictationOptions {
   canStart?: () => boolean;
   canConfirm?: () => boolean;
   enableDuration?: boolean;
+  createAudioSource?: (callbacks: DictationAudioSourceCallbacks) => DictationAudioSourceController;
+  startTimeoutMs?: number;
+  scheduleTimer?: TransportTimerScheduler;
+  random?: () => number;
 }
 
 export interface UseDictationResult {
@@ -35,6 +46,9 @@ export interface UseDictationResult {
   startError: AudioCaptureStartFailure | null;
   clearStartError: () => void;
   status: DictationStatus;
+  recordingPhase: RecordingPhase;
+  transportState: TransportState;
+  hasBufferedAudio: boolean;
   startDictation: () => Promise<void>;
   cancelDictation: () => Promise<void>;
   confirmDictation: () => Promise<void>;
