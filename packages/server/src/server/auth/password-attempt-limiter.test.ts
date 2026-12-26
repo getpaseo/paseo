@@ -1,9 +1,5 @@
 import { describe, expect, test } from "vitest";
-import {
-  normalizePasswordSourceIp,
-  PasswordAttemptLimiter,
-  passwordSourceKeyForIp,
-} from "./password-attempt-limiter.js";
+import { PasswordAttemptLimiter, passwordSourceKeyForIp } from "./password-attempt-limiter.js";
 
 function createFakeClock(initialMs = 1_000) {
   let currentMs = initialMs;
@@ -237,12 +233,16 @@ describe("PasswordAttemptLimiter", () => {
     const clock = createFakeClock(10_000);
     let releaseSleep!: () => void;
     let sleepStarted!: () => void;
-    const sleepEntered = new Promise<void>((resolve) => {
-      sleepStarted = resolve;
-    });
-    const sleepGate = new Promise<void>((resolve) => {
-      releaseSleep = resolve;
-    });
+    let sleepGate!: Promise<void>;
+    const armSleepGate = () => {
+      const entered = new Promise<void>((resolve) => {
+        sleepStarted = resolve;
+      });
+      sleepGate = new Promise<void>((resolve) => {
+        releaseSleep = resolve;
+      });
+      return entered;
+    };
 
     const limiter = new PasswordAttemptLimiter({
       now: clock.now,
@@ -258,8 +258,9 @@ describe("PasswordAttemptLimiter", () => {
       await limiter.run(async () => false, { sourceKey: "ip:198.51.100.9" });
     }
 
+    const firstSleepEntered = armSleepGate();
     const firstWaiter = limiter.run(async () => false, { sourceKey: "ip:198.51.100.9" });
-    await sleepEntered;
+    await firstSleepEntered;
 
     // Concurrent retries against the same cooling bucket fail fast without advancing backoff.
     let verifyCalls = 0;
@@ -278,32 +279,13 @@ describe("PasswordAttemptLimiter", () => {
     releaseSleep();
     expect(await firstWaiter).toEqual({ ok: false, throttled: false });
 
-    // Next sequential retry sees 1000ms (not stacked by the 5 rejected concurrent retries).
+    // Next sequential retry on the SAME limiter sees 1000ms (not stacked by the 5 rejected retries).
     clock.delays.length = 0;
-    let releaseSecondSleep!: () => void;
-    const secondWait = new Promise<void>((resolve) => {
-      sleepStarted = resolve;
-    });
-    const secondGate = new Promise<void>((resolve) => {
-      releaseSecondSleep = resolve;
-    });
-    const limiter2 = new PasswordAttemptLimiter({
-      now: clock.now,
-      sleep: async (ms) => {
-        clock.delays.push(ms);
-        sleepStarted();
-        await secondGate;
-        clock.advance(ms);
-      },
-    });
-    for (let i = 0; i < 4; i++) {
-      await limiter2.run(async () => false, { sourceKey: "ip:198.51.100.9" });
-    }
-    clock.delays.length = 0;
-    const secondWaiter = limiter2.run(async () => false, { sourceKey: "ip:198.51.100.9" });
-    await secondWait;
-    expect(clock.delays).toEqual([500]);
-    releaseSecondSleep();
+    const secondSleepEntered = armSleepGate();
+    const secondWaiter = limiter.run(async () => false, { sourceKey: "ip:198.51.100.9" });
+    await secondSleepEntered;
+    expect(clock.delays).toEqual([1000]);
+    releaseSleep();
     expect(await secondWaiter).toEqual({ ok: false, throttled: false });
   });
 
@@ -319,24 +301,42 @@ describe("PasswordAttemptLimiter", () => {
 
     const gates: Array<() => void> = [];
     let verifyCalls = 0;
+    let notifyEntry: (() => void) | undefined;
+    const waitForEntries = (count: number) =>
+      new Promise<void>((resolve) => {
+        const check = () => {
+          if (verifyCalls >= count) {
+            notifyEntry = undefined;
+            resolve();
+          }
+        };
+        notifyEntry = check;
+        check();
+      });
+
     const gatedFail = async () => {
       verifyCalls += 1;
+      notifyEntry?.();
       await new Promise<void>((resolve) => {
         gates.push(resolve);
       });
       return false;
     };
+
     const attempts = Array.from({ length: 10 }, () =>
       limiter.run(gatedFail, { sourceKey: "ip:198.51.100.42" }),
     );
 
-    await Promise.resolve();
-    while (gates.length > 0) {
-      const release = gates.shift()!;
-      release();
-      await Promise.resolve();
-      await Promise.resolve();
-    }
+    // Explicitly synchronize on each verifier entry rather than guessing microtask ticks.
+    await waitForEntries(2);
+    gates.shift()!();
+    await waitForEntries(3);
+    gates.shift()!();
+    await waitForEntries(4);
+    gates.shift()!();
+    await waitForEntries(5);
+    gates.shift()!();
+    gates.shift()!();
 
     const results = await Promise.all(attempts);
     // With maxConcurrent=2 and freeFailures=3, attempt 5 enters slot 2 before attempt 4 fails and
@@ -381,12 +381,12 @@ describe("PasswordAttemptLimiter", () => {
     expect(clock.delays).toEqual([]);
   });
 
-  test("normalizes IPv4-mapped IPv6 addresses to a consistent source key", () => {
-    expect(normalizePasswordSourceIp("::ffff:127.0.0.1")).toBe("127.0.0.1");
-    expect(normalizePasswordSourceIp("::FFFF:192.168.1.5")).toBe("192.168.1.5");
-    expect(normalizePasswordSourceIp("  ::1  ")).toBe("::1");
-    expect(normalizePasswordSourceIp("")).toBeUndefined();
+  test("normalizes peer addresses via shared IP normalization for source keys", () => {
     expect(passwordSourceKeyForIp("::ffff:127.0.0.1", "direct")).toBe("ip:127.0.0.1");
+    expect(passwordSourceKeyForIp("::FFFF:192.168.1.5", "direct")).toBe("ip:192.168.1.5");
+    expect(passwordSourceKeyForIp(" [2001:DB8::1%eth0] ", "direct")).toBe("ip:2001:db8::1");
+    expect(passwordSourceKeyForIp("not-an-ip", "direct")).toBe("direct");
+    expect(passwordSourceKeyForIp("::ffff:not-ipv4", "direct")).toBe("direct");
     expect(passwordSourceKeyForIp(undefined, "direct")).toBe("direct");
   });
 });

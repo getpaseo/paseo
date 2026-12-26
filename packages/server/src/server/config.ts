@@ -21,7 +21,6 @@ import type {
 } from "./agent/provider-launch-config.js";
 import { ProviderOverrideSchema } from "./agent/provider-launch-config.js";
 import { AgentProviderSchema } from "@getpaseo/protocol/provider-manifest";
-import { hashDaemonPassword } from "./auth.js";
 import { DaemonPasswordStore } from "./auth/daemon-password-store.js";
 import { resolveSpeechConfig } from "./speech/speech-config-resolver.js";
 import { readSpeechSettings } from "./speech/speech-settings.js";
@@ -538,15 +537,11 @@ function resolveAuthConfig(
 ): PaseoDaemonConfig["auth"] {
   const envPassword = parsePasswordEnv(env.PASEO_PASSWORD);
   if (envPassword) {
-    const passwordHash = hashDaemonPassword(envPassword);
+    const passwordStore = DaemonPasswordStore.fromEnvironmentPassword(envPassword);
     return {
-      password: passwordHash,
+      password: passwordStore.getPasswordHash(),
       managedByEnv: true,
-      passwordStore: new DaemonPasswordStore({
-        initialHash: passwordHash,
-        initialPlaintext: envPassword,
-        managedByEnv: true,
-      }),
+      passwordStore,
     };
   }
   return persisted.daemon?.auth?.password

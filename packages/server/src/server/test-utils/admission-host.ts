@@ -12,6 +12,7 @@ import {
   type PasswordAttemptLimiterOptions,
 } from "../auth/password-attempt-limiter.js";
 import { loadConfig } from "../config.js";
+import type { PaseoDaemonConfig } from "../bootstrap.js";
 import { loadOrCreateDaemonKeyPair } from "../daemon-keypair.js";
 import { loadPersistedConfig, savePersistedConfig } from "../persisted-config.js";
 import {
@@ -187,8 +188,12 @@ export function createAdmissionHosts() {
     homeRoot: string,
     auth: DaemonAuthConfig | undefined,
     plugins?: HostPlugins,
+    options?: {
+      mcpEnabled?: boolean;
+      trustedProxies?: PaseoDaemonConfig["trustedProxies"];
+    },
   ): Promise<RunningHost> {
-    const host = await startHost(homeRoot, auth, plugins);
+    const host = await startHost(homeRoot, auth, plugins, options);
     running.add(host);
     return host;
   }
@@ -232,8 +237,13 @@ export function createAdmissionHosts() {
     async startEmpty(setup: {
       auth?: DaemonAuthConfig;
       plugins?: HostPlugins;
+      mcpEnabled?: boolean;
+      trustedProxies?: PaseoDaemonConfig["trustedProxies"];
     }): Promise<RunningHost> {
-      return boot(await createHome(), setup.auth, setup.plugins);
+      return boot(await createHome(), setup.auth, setup.plugins, {
+        mcpEnabled: setup.mcpEnabled,
+        trustedProxies: setup.trustedProxies,
+      });
     },
     /** A host over a fresh copy of the home seeded with `stored`. */
     start(stored: StoredAccess, password: PasswordSource): Promise<SeededHost> {
@@ -271,8 +281,12 @@ async function startHost(
   homeRoot: string,
   auth: DaemonAuthConfig | undefined,
   plugins: HostPlugins | undefined,
+  options?: {
+    mcpEnabled?: boolean;
+    trustedProxies?: PaseoDaemonConfig["trustedProxies"];
+  },
 ): Promise<RunningHost> {
-  const relay = await startLocalRelayBridge();
+  let relay: Awaited<ReturnType<typeof startLocalRelayBridge>> | undefined;
   let daemon: TestPaseoDaemon | undefined;
   let address: DaemonAddress;
   const clients: Array<{ close(): unknown }> = [];
@@ -286,10 +300,11 @@ async function startHost(
   async function stop(): Promise<void> {
     await Promise.all(clients.map((client) => client.close()));
     await daemon?.close();
-    await relay.close();
+    await relay?.close();
   }
 
   try {
+    relay = await startLocalRelayBridge();
     const workDir = path.join(homeRoot, "work");
     await mkdir(workDir, { recursive: true });
     daemon = await createTestPaseoDaemon({
@@ -298,6 +313,8 @@ async function startHost(
       // The home outlives the daemon so it can be restarted; `dispose` removes it.
       cleanup: false,
       auth,
+      ...(options?.mcpEnabled !== undefined ? { mcpEnabled: options.mcpEnabled } : {}),
+      ...(options?.trustedProxies !== undefined ? { trustedProxies: options.trustedProxies } : {}),
       relayEnabled: true,
       relayEndpoint: `127.0.0.1:${relay.port}`,
       relayUseTls: false,

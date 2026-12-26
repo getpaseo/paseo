@@ -1,6 +1,10 @@
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { compare } from "bcryptjs";
-import { DAEMON_PASSWORD_MAX_UTF8_BYTES, hashDaemonPasswordAsync } from "../auth.js";
+import {
+  DAEMON_PASSWORD_MAX_UTF8_BYTES,
+  hashDaemonPassword,
+  hashDaemonPasswordAsync,
+} from "../auth.js";
 import {
   PasswordAttemptLimiter,
   type PasswordAttemptRunOptions,
@@ -39,8 +43,6 @@ export interface DaemonPasswordChangeEvent {
 
 export interface DaemonPasswordStoreOptions {
   initialHash?: string;
-  /** Optional RAM-only plaintext matching `initialHash` (for `PASEO_PASSWORD` boot warmup). */
-  initialPlaintext?: string;
   managedByEnv?: boolean;
   limiter?: PasswordAttemptLimiter;
   persistHash?: (hash: string | null) => Promise<void>;
@@ -68,6 +70,11 @@ export type SetDaemonPasswordResult =
 
 type ChangeListener = (event: DaemonPasswordChangeEvent) => void;
 
+interface PendingColdCompare {
+  version: number;
+  promise: Promise<boolean>;
+}
+
 const VERIFIED_HMAC_KEY_BYTES = 32;
 
 function normalizeHash(hash: string | undefined): string | undefined {
@@ -81,6 +88,8 @@ export class DaemonPasswordStore {
   private version = 0;
   private hmacKey: Buffer = randomBytes(VERIFIED_HMAC_KEY_BYTES);
   private verifiedDigest: Buffer | null = null;
+  // Bounded by the limiter's concurrency cap: entries live only while comparePassword runs.
+  private readonly inFlightColdCompares = new Map<string, PendingColdCompare>();
   private readonly managedByEnv: boolean;
   private readonly limiter: PasswordAttemptLimiter;
   private readonly persistHash: ((hash: string | null) => Promise<void>) | undefined;
@@ -97,9 +106,23 @@ export class DaemonPasswordStore {
     this.hashPassword = options.hashPassword ?? hashDaemonPasswordAsync;
     this.comparePassword =
       options.comparePassword ?? ((candidate, hash) => compare(candidate, hash));
-    if (this.passwordHash && options.initialPlaintext !== undefined) {
-      this.recordVerifiedPassword(options.initialPlaintext);
-    }
+  }
+
+  /**
+   * Constructs an env-managed store from a single `PASEO_PASSWORD` secret, deriving both the
+   * bcrypt hash and the RAM-only fast-path digest from that one source of truth.
+   */
+  static fromEnvironmentPassword(
+    password: string,
+    options: Omit<DaemonPasswordStoreOptions, "initialHash" | "managedByEnv"> = {},
+  ): DaemonPasswordStore {
+    const store = new DaemonPasswordStore({
+      ...options,
+      initialHash: hashDaemonPassword(password),
+      managedByEnv: true,
+    });
+    store.recordVerifiedPassword(password);
+    return store;
   }
 
   getPasswordHash(): string | undefined {
@@ -125,25 +148,76 @@ export class DaemonPasswordStore {
     if (!currentHash) {
       return { ok: true, throttled: false };
     }
-    if (this.matchesVerifiedDigest(candidate)) {
+
+    const versionBefore = this.version;
+    const withinMaxBytes = Buffer.byteLength(candidate, "utf8") <= DAEMON_PASSWORD_MAX_UTF8_BYTES;
+    const candidateDigest = withinMaxBytes ? this.digestPassword(candidate) : undefined;
+
+    if (
+      candidateDigest &&
+      this.verifiedDigest !== null &&
+      timingSafeEqual(candidateDigest, this.verifiedDigest)
+    ) {
       return { ok: true, throttled: false };
     }
-    const versionBefore = this.version;
+
+    // On a cold host, coalesce identical candidates onto an already-running comparison for the
+    // same password version so a restart reconnect burst does not overflow the limiter queue.
+    const coldKey =
+      this.verifiedDigest === null && candidateDigest ? candidateDigest.toString("hex") : undefined;
+    if (coldKey !== undefined) {
+      const pending = this.inFlightColdCompares.get(coldKey);
+      if (pending && pending.version === versionBefore) {
+        const matched = await pending.promise;
+        return { ok: matched && this.version === versionBefore, throttled: false };
+      }
+    }
+
     const result = await this.limiter.run(
-      () => this.comparePassword(candidate, currentHash),
+      () => this.runTrackedCompare(candidate, currentHash, versionBefore, coldKey),
       options,
     );
     if (result.ok) {
       if (this.version !== versionBefore) {
         return { ok: false, throttled: false };
       }
-      this.recordVerifiedPassword(candidate);
+      if (withinMaxBytes) {
+        this.recordVerifiedPassword(candidate);
+      }
     }
     return result;
   }
 
-  setPassword(input: SetDaemonPasswordInput): Promise<SetDaemonPasswordResult> {
-    const operation = this.mutationQueue.then(() => this.applySetPassword(input));
+  async setPassword(input: SetDaemonPasswordInput): Promise<SetDaemonPasswordResult> {
+    this.validateSetPasswordInput(input);
+
+    // Run current-password verification outside `mutationQueue` so one session's backoff
+    // never blocks other owners from changing or removing the password.
+    let verifiedVersion: number | undefined;
+    if (!input.isLocalCredential) {
+      const versionBeforeVerify = this.version;
+      if (this.passwordHash) {
+        if (!input.currentPassword) {
+          throw new DaemonPasswordError(
+            "current_password_required",
+            "Current password is required",
+          );
+        }
+        const verified = await this.verify(
+          input.currentPassword,
+          input.sourceKey ? { sourceKey: input.sourceKey } : undefined,
+        );
+        if (!verified.ok) {
+          if (verified.throttled) {
+            throw new DaemonPasswordError("too_many_attempts", "Too many password attempts");
+          }
+          throw new DaemonPasswordError("incorrect_password", "Current password is incorrect");
+        }
+      }
+      verifiedVersion = versionBeforeVerify;
+    }
+
+    const operation = this.mutationQueue.then(() => this.commitSetPassword(input, verifiedVersion));
     this.mutationQueue = operation.catch(() => undefined);
     return operation;
   }
@@ -171,10 +245,7 @@ export class DaemonPasswordStore {
       };
     }
 
-    this.passwordHash = normalized;
-    this.version += 1;
-    this.clearVerifiedPassword();
-    this.limiter.reset();
+    this.commitPasswordHash(normalized);
     const configured = Boolean(normalized);
     let action: DaemonPasswordChangeEvent["action"];
     if (!configured) {
@@ -195,7 +266,7 @@ export class DaemonPasswordStore {
     };
   }
 
-  private async applySetPassword(input: SetDaemonPasswordInput): Promise<SetDaemonPasswordResult> {
+  private validateSetPasswordInput(input: SetDaemonPasswordInput): void {
     if (this.managedByEnv) {
       throw new DaemonPasswordError(
         "managed_by_env",
@@ -215,34 +286,25 @@ export class DaemonPasswordStore {
         );
       }
     }
+  }
+
+  private async commitSetPassword(
+    input: SetDaemonPasswordInput,
+    verifiedVersion: number | undefined,
+  ): Promise<SetDaemonPasswordResult> {
+    if (verifiedVersion !== undefined && this.version !== verifiedVersion) {
+      throw new DaemonPasswordError(
+        "incorrect_password",
+        "Daemon password changed while request was in progress",
+      );
+    }
 
     const versionBefore = this.version;
     const previousConfigured = Boolean(this.passwordHash);
-    if (previousConfigured && !input.isLocalCredential) {
-      if (!input.currentPassword) {
-        throw new DaemonPasswordError("current_password_required", "Current password is required");
-      }
-      const verified = await this.verify(
-        input.currentPassword,
-        input.sourceKey ? { sourceKey: input.sourceKey } : undefined,
-      );
-      if (!verified.ok) {
-        if (verified.throttled) {
-          throw new DaemonPasswordError("too_many_attempts", "Too many password attempts");
-        }
-        throw new DaemonPasswordError("incorrect_password", "Current password is incorrect");
-      }
-    }
 
     if (input.password === null) {
       if (!previousConfigured) {
         return { changed: false, passwordConfigured: false };
-      }
-      if (this.version !== versionBefore) {
-        throw new DaemonPasswordError(
-          "incorrect_password",
-          "Daemon password changed while request was in progress",
-        );
       }
       if (!input.ensureSignInWithoutPassword?.()) {
         throw new DaemonPasswordError(
@@ -251,10 +313,7 @@ export class DaemonPasswordStore {
         );
       }
       await this.persistHash?.(null);
-      this.passwordHash = undefined;
-      this.version += 1;
-      this.clearVerifiedPassword();
-      this.limiter.reset();
+      this.commitPasswordHash(undefined);
       this.notify({
         action: "removed",
         configured: false,
@@ -272,14 +331,47 @@ export class DaemonPasswordStore {
       );
     }
     await this.persistHash?.(nextHash);
-    this.passwordHash = nextHash;
-    this.version += 1;
-    this.clearVerifiedPassword();
-    this.recordVerifiedPassword(input.password);
-    this.limiter.reset();
+    this.commitPasswordHash(nextHash, input.password);
     const action = previousConfigured ? "changed" : "set";
     this.notify({ action, configured: true, previousConfigured, source: "mutation" });
     return { changed: true, passwordConfigured: true, action };
+  }
+
+  private async runTrackedCompare(
+    candidate: string,
+    currentHash: string,
+    versionBefore: number,
+    coldKey: string | undefined,
+  ): Promise<boolean> {
+    if (coldKey !== undefined && this.verifiedDigest === null && this.version === versionBefore) {
+      const comparePromise = this.comparePassword(candidate, currentHash);
+      this.inFlightColdCompares.set(coldKey, { version: versionBefore, promise: comparePromise });
+      try {
+        return await comparePromise;
+      } finally {
+        const entry = this.inFlightColdCompares.get(coldKey);
+        if (entry?.promise === comparePromise) {
+          this.inFlightColdCompares.delete(coldKey);
+        }
+      }
+    }
+    return this.comparePassword(candidate, currentHash);
+  }
+
+  /**
+   * Single state transition for every password change, removal, or reload so version bump,
+   * cache/key invalidation, optional warming, and limiter reset can never drift out of sync.
+   */
+  private commitPasswordHash(nextHash: string | undefined, verifiedPlaintext?: string): void {
+    this.passwordHash = nextHash;
+    this.version += 1;
+    this.verifiedDigest = null;
+    this.inFlightColdCompares.clear();
+    this.hmacKey = randomBytes(VERIFIED_HMAC_KEY_BYTES);
+    if (nextHash !== undefined && verifiedPlaintext !== undefined) {
+      this.recordVerifiedPassword(verifiedPlaintext);
+    }
+    this.limiter.reset();
   }
 
   private digestPassword(candidate: string): Buffer {
@@ -290,22 +382,6 @@ export class DaemonPasswordStore {
     if (Buffer.byteLength(candidate, "utf8") <= DAEMON_PASSWORD_MAX_UTF8_BYTES) {
       this.verifiedDigest = this.digestPassword(candidate);
     }
-  }
-
-  private matchesVerifiedDigest(candidate: string): boolean {
-    if (this.verifiedDigest === null) {
-      return false;
-    }
-    if (Buffer.byteLength(candidate, "utf8") > DAEMON_PASSWORD_MAX_UTF8_BYTES) {
-      return false;
-    }
-    const digest = this.digestPassword(candidate);
-    return timingSafeEqual(digest, this.verifiedDigest);
-  }
-
-  private clearVerifiedPassword(): void {
-    this.verifiedDigest = null;
-    this.hmacKey = randomBytes(VERIFIED_HMAC_KEY_BYTES);
   }
 
   private notify(event: DaemonPasswordChangeEvent): void {

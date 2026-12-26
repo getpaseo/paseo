@@ -1,3 +1,5 @@
+import { normalizeObservedRemoteIp } from "../connected-clients.js";
+
 export interface PasswordAttemptLimiterOptions {
   maxConcurrent?: number;
   maxQueued?: number;
@@ -42,20 +44,9 @@ function defaultSleep(ms: number): Promise<void> {
   });
 }
 
-export function normalizePasswordSourceIp(address: string | undefined): string | undefined {
-  if (!address) return undefined;
-  const trimmed = address.trim().toLowerCase();
-  if (trimmed.length === 0) return undefined;
-  if (trimmed.startsWith("::ffff:")) {
-    const mapped = trimmed.slice("::ffff:".length);
-    return mapped.length > 0 ? mapped : undefined;
-  }
-  return trimmed;
-}
-
 export function passwordSourceKeyForIp(address: string | undefined, fallback: string): string {
-  const normalized = normalizePasswordSourceIp(address);
-  return normalized ? `ip:${normalized}` : fallback;
+  const normalized = normalizeObservedRemoteIp(address);
+  return normalized ? `ip:${normalized.toLowerCase()}` : fallback;
 }
 
 export function passwordSourceKeyForHttpRequest(req: {
@@ -130,9 +121,17 @@ export class PasswordAttemptLimiter {
         await this.sleep(heldBucket.nextSlotAt - current);
       }
 
-      const acquired = await this.acquireSlot();
-      if (!acquired) {
-        return { ok: false, throttled: true };
+      // Acquire immediately without an extra microtask yield when a slot is free so
+      // callers that coalesce in-flight comparisons can register synchronously.
+      if (this.inFlight < this.maxConcurrent) {
+        this.inFlight += 1;
+      } else {
+        if (this.queue.length >= this.maxQueued) {
+          return { ok: false, throttled: true };
+        }
+        await new Promise<void>((resolve) => {
+          this.queue.push(resolve);
+        });
       }
 
       try {
@@ -163,20 +162,6 @@ export class PasswordAttemptLimiter {
         heldBucket.inProgress = false;
       }
     }
-  }
-
-  private async acquireSlot(): Promise<boolean> {
-    if (this.inFlight < this.maxConcurrent) {
-      this.inFlight += 1;
-      return true;
-    }
-    if (this.queue.length >= this.maxQueued) {
-      return false;
-    }
-    await new Promise<void>((resolve) => {
-      this.queue.push(resolve);
-    });
-    return true;
   }
 
   private releaseSlot(): void {
