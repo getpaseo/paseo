@@ -28,6 +28,7 @@ import { TitlebarDragSurface } from "@/components/desktop/titlebar-drag-surface"
 import { WindowSidebarMenuToggle } from "@/components/headers/sidebar-menu-toggle";
 import { resolveDesktopSidebarWidth } from "@/components/desktop-sidebar-layout";
 import {
+  DOCK_DIVIDER_WIDTH,
   ResizableDockFrame,
   useContentArea,
   useLeadingRegionLayout,
@@ -977,7 +978,7 @@ const styles = StyleSheet.create((theme) => ({
   // The dock frame draws its line over this edge. This gives the line its own point, so content
   // keeps the same inset from the line as from the left edge.
   sidebarSurfaceUnderDivider: {
-    borderRightWidth: theme.borderWidth[1],
+    borderRightWidth: DOCK_DIVIDER_WIDTH,
     borderRightColor: "transparent",
   },
   sidebarDragArea: {

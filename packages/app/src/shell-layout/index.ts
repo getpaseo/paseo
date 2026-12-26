@@ -26,7 +26,7 @@ export {
 } from "./provider";
 export { CenterSlot, RegionSlot, type CenterSlotProps, type RegionSlotProps } from "./region-slot";
 export { ResizableDockFrame, type ResizableDockFrameProps } from "./resizable-dock-frame";
-export { solveShellLayout } from "./solver";
+export { DOCK_DIVIDER_WIDTH, solveShellLayout } from "./solver";
 export type {
   ActiveShellOverlay,
   CenterChromeGeometry,

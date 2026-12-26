@@ -2592,6 +2592,29 @@ export class HostRuntimeStore {
     this.emitHostList();
   }
 
+  /**
+   * Marks the host registry loaded for tests, optionally replacing the registered hosts, and
+   * returns a cleanup that restores the prior state.
+   */
+  seedLoadedHostsForTests(hosts?: HostProfile[]): () => void {
+    const previousHosts = this.hosts;
+    const previousLoaded = this.hostRegistryLoaded;
+    this.hostRegistryLoaded = true;
+    if (hosts !== undefined) {
+      this.setHostsAndSync(hosts);
+    } else {
+      this.emitHostList();
+    }
+    return () => {
+      this.hostRegistryLoaded = previousLoaded;
+      if (hosts !== undefined) {
+        this.setHostsAndSync(previousHosts);
+      } else {
+        this.emitHostList();
+      }
+    };
+  }
+
   private async bootstrapDefaultLocalhost(): Promise<void> {
     const connection = connectionFromListen(LOCALHOST_FALLBACK_ENDPOINT);
     if (!connection || registryHasConnection(this.hosts, connection)) {

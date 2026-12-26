@@ -14,13 +14,10 @@ import { SafeAreaInsetsContext } from "react-native-safe-area-context";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { FloatingHeaderLayout } from "@/components/floating-header";
-import { LeftSidebar, SidebarFooter } from "@/components/left-sidebar";
+import { SidebarFooter } from "@/components/left-sidebar";
 import { EditingTextInput } from "@/components/ui/text-input";
-import { SidebarModelProvider } from "@/components/sidebar/workspaces";
-import { SidebarCalloutProvider } from "@/contexts/sidebar-callout-context";
 import { ToastProvider } from "@/contexts/toast-context";
 import { CoreActionsProvider } from "@/core-actions";
-import { AddHostProvider } from "@/hosts/add-host";
 import {
   filePanelChoiceListenerCount,
   registerMarkdownTabWithTwoChoices,
@@ -51,7 +48,8 @@ import {
 } from "./provider";
 import { useWorkspaceRowPress } from "../../modules/paseo-press-feedback";
 import { CenterSlot, RegionSlot } from "./region-slot";
-import type { ShellIntent } from "./types";
+import { LeadingShellFixture } from "./testing";
+import type { ShellIntent, ShellStructuralLayout } from "./types";
 import { ZERO_SAFE_AREA_INSETS } from "./viewport-model";
 import { ViewportProvider } from "./viewport-provider";
 
@@ -1069,26 +1067,11 @@ function overlayForPanelTarget(mobilePanelTarget: MobilePanelView): ShellIntent[
   return "none";
 }
 
-function LeadingShellProviders({
-  queryClient,
-  children,
-}: {
-  queryClient: QueryClient;
-  children: ReactNode;
-}) {
-  return (
-    <GestureHandlerRootView style={SHELL_BODY_STYLE}>
-      <AddHostProvider>
-        <SidebarCalloutProvider>
-          <TabRailProviders queryClient={queryClient}>
-            <ViewportProvider>
-              <WindowChromeProvider>{children}</WindowChromeProvider>
-            </ViewportProvider>
-          </TabRailProviders>
-        </SidebarCalloutProvider>
-      </AddHostProvider>
-    </GestureHandlerRootView>
-  );
+function renderPersistentLeadingSiblings(layout: ShellStructuralLayout) {
+  return {
+    before: <Text testID="leading-placement">{layout.leading.placement}</Text>,
+    after: <View style={SHELL_BODY_STYLE} testID="shell-center-placeholder" />,
+  };
 }
 
 function PersistentLeadingShell({
@@ -1109,28 +1092,13 @@ function PersistentLeadingShell({
     [mobilePanelTarget, trailingOpen],
   );
   return (
-    <LeadingShellProviders queryClient={queryClient}>
-      <ShellLayoutProvider intent={intent}>
-        <MobilePanelsProvider>
-          <PersistentLeadingRegion />
-        </MobilePanelsProvider>
-      </ShellLayoutProvider>
-    </LeadingShellProviders>
-  );
-}
-
-function PersistentLeadingRegion() {
-  const layout = useShellLayout();
-  return (
-    <View style={SHELL_ROW_STYLE}>
-      <Text testID="leading-placement">{layout.leading.placement}</Text>
-      <RegionSlot geometry={layout.leading} testID="leading-region-slot">
-        <SidebarModelProvider active keyboardNavigationActive={false}>
-          <LeftSidebar active />
-        </SidebarModelProvider>
-      </RegionSlot>
-      <View style={SHELL_BODY_STYLE} testID="shell-center-placeholder" />
-    </View>
+    <LeadingShellFixture
+      queryClient={queryClient}
+      intent={intent}
+      rootStyle={SHELL_BODY_STYLE}
+      rowStyle={SHELL_ROW_STYLE}
+      renderSiblings={renderPersistentLeadingSiblings}
+    />
   );
 }
 
@@ -1198,12 +1166,7 @@ describe("Phase 3 persistent RegionSlot, LeftSidebar, WorkspaceCenterColumn, and
   it("keeps real LeftSidebar mounted in RegionSlot without unmounting across 480 <-> 800 <-> 1280px", async () => {
     const initialPanelState = usePanelStore.getState();
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    const hostRuntime = getHostRuntimeStore() as unknown as {
-      hostRegistryLoaded: boolean;
-      markHostRegistryLoaded: () => void;
-    };
-    const previousRegistryLoaded = hostRuntime.hostRegistryLoaded;
-    hostRuntime.markHostRegistryLoaded();
+    const restoreHosts = getHostRuntimeStore().seedLoadedHostsForTests();
 
     try {
       await setBrowserViewport(1280, 800);
@@ -1269,7 +1232,7 @@ describe("Phase 3 persistent RegionSlot, LeftSidebar, WorkspaceCenterColumn, and
         listScroll,
       );
     } finally {
-      hostRuntime.hostRegistryLoaded = previousRegistryLoaded;
+      restoreHosts();
       usePanelStore.setState(initialPanelState, true);
     }
   });
