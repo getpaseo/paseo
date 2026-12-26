@@ -3644,6 +3644,7 @@ class OpenCodeAgentSession implements AgentSession {
   >();
   private readonly pendingPermissionDirectories = new Map<string, string>();
   private readonly pendingPermissionOwners = new Map<string, string>();
+  private readonly replyingPermissions = new Set<string>();
   private childHydrationPromise: Promise<void> | null = null;
   private childHydrationCompleted = false;
   private readonly unrelatedSessionIds = new Set<string>();
@@ -3954,12 +3955,16 @@ class OpenCodeAgentSession implements AgentSession {
     }
   }
 
+  private isOwnPendingQuestion(requestId: string, sessionId = this.sessionId): boolean {
+    return (
+      this.pendingPermissions.get(requestId)?.kind === "question" &&
+      this.pendingPermissionOwners.get(requestId) === sessionId
+    );
+  }
+
   private hasPendingQuestionForSession(sessionId = this.sessionId): boolean {
-    for (const [requestId, request] of this.pendingPermissions) {
-      if (
-        request.kind === "question" &&
-        this.pendingPermissionOwners.get(requestId) === sessionId
-      ) {
+    for (const requestId of this.pendingPermissions.keys()) {
+      if (this.isOwnPendingQuestion(requestId, sessionId)) {
         return true;
       }
     }
@@ -3997,12 +4002,7 @@ class OpenCodeAgentSession implements AgentSession {
   private async clearPendingPermissionsForSteer(): Promise<void> {
     const requestIds = Array.from(this.pendingPermissions.keys());
     for (const requestId of requestIds) {
-      const pending = this.pendingPermissions.get(requestId);
-      if (!pending) continue;
-      if (
-        pending.kind === "question" &&
-        this.pendingPermissionOwners.get(requestId) === this.sessionId
-      ) {
+      if (!this.pendingPermissions.has(requestId) || this.isOwnPendingQuestion(requestId)) {
         continue;
       }
       await this.respondToPermission(requestId, {
@@ -4829,6 +4829,7 @@ class OpenCodeAgentSession implements AgentSession {
           if (
             pendingDirectory !== directory ||
             liveIds.has(id) ||
+            this.replyingPermissions.has(id) ||
             (kind === "question") !== (pending?.kind === "question")
           ) {
             continue;
@@ -4880,7 +4881,7 @@ class OpenCodeAgentSession implements AgentSession {
       turnId = this.startAutonomousTurn();
     }
     if (!turnId) {
-      this.emitBackgroundPermissionRequests(foregroundEvents);
+      this.emitBackgroundPermissionEvents(foregroundEvents);
       this.traceOpenCode("provider.opencode.event.skip", {
         n: eventCount,
         reason: "no_active_turn",
@@ -4938,9 +4939,9 @@ class OpenCodeAgentSession implements AgentSession {
     return true;
   }
 
-  private emitBackgroundPermissionRequests(events: readonly AgentStreamEvent[]): void {
+  private emitBackgroundPermissionEvents(events: readonly AgentStreamEvent[]): void {
     for (const event of events) {
-      if (event.type === "permission_requested") {
+      if (event.type === "permission_requested" || event.type === "permission_resolved") {
         this.notifySubscribers(event, null);
       }
     }
@@ -5300,41 +5301,46 @@ class OpenCodeAgentSession implements AgentSession {
     }
 
     const directory = this.pendingPermissionDirectories.get(requestId) ?? this.config.cwd;
-    if (pending.kind === "question") {
-      if (response.behavior === "deny") {
-        await this.client.question.reject({
-          requestID: requestId,
-          directory,
-        });
-      } else {
-        const answersRecord = readOpenCodeRecord(response.updatedInput?.answers);
-        const questions = Array.isArray(pending.input?.questions) ? pending.input.questions : [];
-        const answers = questions.map((item) => {
-          const header = readNonEmptyString(readOpenCodeRecord(item)?.header);
-          const rawAnswer = header ? readNonEmptyString(answersRecord?.[header]) : null;
-          if (!rawAnswer) {
-            return [];
-          }
-          return rawAnswer
-            .split(",")
-            .map((entry) => entry.trim())
-            .filter((entry) => entry.length > 0);
-        });
+    this.replyingPermissions.add(requestId);
+    try {
+      if (pending.kind === "question") {
+        if (response.behavior === "deny") {
+          await this.client.question.reject({
+            requestID: requestId,
+            directory,
+          });
+        } else {
+          const answersRecord = readOpenCodeRecord(response.updatedInput?.answers);
+          const questions = Array.isArray(pending.input?.questions) ? pending.input.questions : [];
+          const answers = questions.map((item) => {
+            const header = readNonEmptyString(readOpenCodeRecord(item)?.header);
+            const rawAnswer = header ? readNonEmptyString(answersRecord?.[header]) : null;
+            if (!rawAnswer) {
+              return [];
+            }
+            return rawAnswer
+              .split(",")
+              .map((entry) => entry.trim())
+              .filter((entry) => entry.length > 0);
+          });
 
-        await this.client.question.reply({
+          await this.client.question.reply({
+            requestID: requestId,
+            directory,
+            answers,
+          });
+        }
+      } else {
+        const reply = resolveOpenCodePermissionReply(response);
+        await this.client.permission.reply({
           requestID: requestId,
           directory,
-          answers,
+          reply,
+          message: response.behavior === "deny" ? response.message : undefined,
         });
       }
-    } else {
-      const reply = resolveOpenCodePermissionReply(response);
-      await this.client.permission.reply({
-        requestID: requestId,
-        directory,
-        reply,
-        message: response.behavior === "deny" ? response.message : undefined,
-      });
+    } finally {
+      this.replyingPermissions.delete(requestId);
     }
 
     const resolved = this.resolvePendingPermission(requestId, response);
@@ -5769,6 +5775,9 @@ class OpenCodeAgentSession implements AgentSession {
       event.type !== "permission.replied"
     ) {
       return null;
+    }
+    if (this.replyingPermissions.has(event.properties.requestID)) {
+      return [];
     }
     const behavior =
       event.type === "question.rejected" ||

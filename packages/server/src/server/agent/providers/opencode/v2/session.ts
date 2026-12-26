@@ -202,8 +202,7 @@ export class OpenCodeV2Session implements AgentSession {
         ),
       clearPermissions: async () => {
         for (const request of this.permissions.list()) {
-          if (request.kind === "question" && this.permissions.isOwnedBy(request.id, info.id))
-            continue;
+          if (this.permissions.isQuestionOwnedBy(request.id, info.id)) continue;
           await this.permissions.respondToPermission(request.id, {
             behavior: "deny",
             message:

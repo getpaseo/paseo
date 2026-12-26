@@ -2818,6 +2818,120 @@ describe("OpenCode adapter startTurn error handling", () => {
     await session.close();
   });
 
+  test("forwards background child question rejection while the parent is idle", async () => {
+    const { parent: session, openCode } = await createParentSession("ses_idle_child_q");
+    const events: AgentStreamEvent[] = [];
+    session.subscribe((event) => events.push(event));
+    openCode.emitEvent({
+      type: "session.created",
+      properties: {
+        info: {
+          id: "ses_child_q",
+          parentID: "ses_idle_child_q",
+          directory: "/workspace/repo",
+          title: "Helper",
+        },
+      },
+    });
+    openCode.emitEvent({
+      type: "question.asked",
+      properties: {
+        id: "child-question-bg",
+        sessionID: "ses_child_q",
+        questions: [{ question: "Proceed?", header: "Confirm", options: [] }],
+      },
+    });
+    await vi.waitFor(() => expect(session.getPendingPermissions()).toHaveLength(1));
+
+    openCode.emitEvent({
+      type: "question.rejected",
+      properties: {
+        sessionID: "ses_child_q",
+        requestID: "child-question-bg",
+      },
+    });
+    await vi.waitFor(() => expect(session.getPendingPermissions()).toHaveLength(0));
+    expect(events).toContainEqual(
+      expect.objectContaining({
+        type: "permission_resolved",
+        requestId: "child-question-bg",
+        resolution: { behavior: "deny" },
+      }),
+    );
+    await session.close();
+  });
+
+  test.each(["before-http-resolves", "after-http-resolves"] as const)(
+    "preserves submitted answers in one permission_resolved event when question.replied arrives %s",
+    async (order) => {
+      const { parent: session, openCode } = await createParentSession(`ses_q_reply_${order}`);
+      openCode.sessionPromptAsyncEvents = [];
+      const events: AgentStreamEvent[] = [];
+      session.subscribe((event) => events.push(event));
+      await session.startTurn("ask");
+      openCode.emitEvent({
+        type: "question.asked",
+        properties: {
+          id: `question-reply-${order}`,
+          sessionID: `ses_q_reply_${order}`,
+          questions: [{ question: "Which color?", header: "Color", options: [] }],
+        },
+      });
+      await vi.waitFor(() => expect(session.getPendingPermissions()).toHaveLength(1));
+
+      let finishReply!: () => void;
+      const replyDone = new Promise<void>((resolve) => {
+        finishReply = resolve;
+      });
+      if (order === "before-http-resolves") {
+        openCode.questionReplyImplementation = async () => {
+          openCode.emitEvent({
+            type: "question.replied",
+            properties: {
+              sessionID: `ses_q_reply_${order}`,
+              requestID: `question-reply-${order}`,
+              answers: [["Blue"]],
+            },
+          });
+          await replyDone;
+          return {};
+        };
+      }
+
+      const responding = session.respondToPermission(`question-reply-${order}`, {
+        behavior: "allow",
+        updatedInput: { answers: { Color: "Blue" } },
+      });
+      if (order === "before-http-resolves") {
+        await vi.waitFor(() => expect(session.getPendingPermissions()).toHaveLength(1));
+        finishReply();
+      }
+      await responding;
+      if (order === "after-http-resolves") {
+        openCode.emitEvent({
+          type: "question.replied",
+          properties: {
+            sessionID: `ses_q_reply_${order}`,
+            requestID: `question-reply-${order}`,
+            answers: [["Blue"]],
+          },
+        });
+      }
+
+      const resolutions = events.filter(
+        (event) =>
+          event.type === "permission_resolved" && event.requestId === `question-reply-${order}`,
+      );
+      expect(resolutions).toHaveLength(1);
+      expect(resolutions[0]).toMatchObject({
+        type: "permission_resolved",
+        requestId: `question-reply-${order}`,
+        resolution: { behavior: "allow", updatedInput: { answers: { Color: "Blue" } } },
+      });
+      await session.close();
+    },
+  );
+
   test("keeps multiple native steers correlated in admission order", async () => {
     const { parent: session, openCode } = await createParentSession("ses_native_steer_fifo");
     openCode.sessionPromptAsyncEvents = [];

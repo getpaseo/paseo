@@ -57,9 +57,12 @@ export class SessionPermissions {
     }
     return false;
   }
+  isQuestionOwnedBy(requestId: string, sessionID: string): boolean {
+    return this.pending.get(requestId)?.kind === "question" && this.isOwnedBy(requestId, sessionID);
+  }
   hasPendingQuestionForSession(sessionID: string): boolean {
-    for (const [requestId, request] of this.pending) {
-      if (request.kind === "question" && this.isOwnedBy(requestId, sessionID)) return true;
+    for (const requestId of this.pending.keys()) {
+      if (this.isQuestionOwnedBy(requestId, sessionID)) return true;
     }
     return false;
   }

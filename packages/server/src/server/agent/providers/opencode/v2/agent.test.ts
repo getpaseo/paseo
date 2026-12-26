@@ -421,7 +421,20 @@ describe("OpenCode v2 session lifecycle", () => {
     }
   });
 
-  test("refuses a steer that would dismiss an open question", async () => {
+  test.each([
+    {
+      name: "refuses a steer that would dismiss an open question",
+      clearPendingPermissions: true,
+      expectedStatus: "unavailable" as const,
+      expectedPromptCount: 1,
+    },
+    {
+      name: "allows a non-clearing steer over an open question",
+      clearPendingPermissions: false,
+      expectedStatus: "accepted" as const,
+      expectedPromptCount: 2,
+    },
+  ])("$name", async ({ clearPendingPermissions, expectedStatus, expectedPromptCount }) => {
     const harness = new V2Harness();
     harness.autoComplete = false;
     let form: FormInfo | null = null;
@@ -451,53 +464,11 @@ describe("OpenCode v2 session lifecycle", () => {
       await expect(
         session.steerActiveTurn!("actually, blue", {
           expectedTurnId: turnId,
-          clearPendingPermissions: true,
+          clearPendingPermissions,
         }),
-      ).resolves.toEqual({ status: "unavailable" });
+      ).resolves.toEqual({ status: expectedStatus });
 
-      expect(harness.prompts).toHaveLength(1);
-      expect(cancels).toBe(0);
-      expect(session.getPendingPermissions()).toHaveLength(1);
-    } finally {
-      await session.close();
-    }
-  });
-
-  test("allows a non-clearing steer over an open question", async () => {
-    const harness = new V2Harness();
-    harness.autoComplete = false;
-    let form: FormInfo | null = null;
-    let cancels = 0;
-    harness.api.session.form.list = async () => (form ? [form] : []);
-    harness.api.session.form.cancel = async () => {
-      cancels += 1;
-      form = null;
-    };
-    const client = new OpenCodeV2AgentClient({
-      logger: createTestLogger(),
-      runtime: harness.runtime,
-    });
-    const session = await client.createSession({ provider: "opencode", cwd: "/tmp/project" });
-    try {
-      const { turnId } = await session.startTurn("ask me something");
-      await expect.poll(() => harness.prompts).toHaveLength(1);
-      form = {
-        id: "question",
-        sessionID: "session",
-        title: "Color",
-        fields: [{ key: "color", type: "string", options: [{ label: "Red", value: "red" }] }],
-      };
-      harness.push({ id: "form", created: 2, type: "form.created", data: { form } });
-      await expect.poll(() => session.getPendingPermissions()).toHaveLength(1);
-
-      await expect(
-        session.steerActiveTurn!("peer status note", {
-          expectedTurnId: turnId,
-          clearPendingPermissions: false,
-        }),
-      ).resolves.toEqual({ status: "accepted" });
-
-      expect(harness.prompts).toHaveLength(2);
+      expect(harness.prompts).toHaveLength(expectedPromptCount);
       expect(cancels).toBe(0);
       expect(session.getPendingPermissions()).toHaveLength(1);
     } finally {
