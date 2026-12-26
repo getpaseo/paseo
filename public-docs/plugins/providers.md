@@ -1,12 +1,12 @@
 ---
-title: Build a provider plugin
-description: Add a coding agent to Paseo directly or adapt an ACP agent.
+title: Provider plugins
+description: Connect a coding agent to Paseo directly or adapt an ACP agent.
 nav: Provider plugins
-order: 46
-category: Guides
+order: 51
+category: Extend
 ---
 
-# Build a provider plugin
+# Provider plugins
 
 Start with the [plugin quickstart](/docs/plugins) if you have not built a Paseo plugin before.
 
@@ -73,6 +73,11 @@ The connection has three operations:
 Keep the native SDK, process, and stream inside the connection implementation. Convert its output
 to `ProviderEvent` objects before publishing it.
 
+For shared login, register an independent [authentication source](/docs/reference/plugins#authentication-sources)
+and set the provider's optional `authentication: { sourceId, credentialType? }` linkage. Acquire
+credentials in the provider backend for status, catalogs, and session creation, or omit
+`credentialType` when linking to a login-only authentication source.
+
 ## Launch the provider CLI
 
 Use `spawnProcess` and `execCommand` from `@getpaseo/plugin/server` for process transports
@@ -101,7 +106,7 @@ const { stdout } = await execCommand(launch.command, [...launch.args, "--version
 
 ### Run sessions behind a launch wrap
 
-A [launch wrap](./hooks.md#launch-wraps) from `agent.open.before` reaches your provider as
+A [launch wrap](/docs/reference/plugins#launch-wraps) from `agent.open.before` reaches your provider as
 `session.open`'s `config.wrap`. To support it:
 
 1. Set `launchWrap: true` on the registration. Paseo publishes `launchWrap: true` in the provider
@@ -222,7 +227,7 @@ itself. Set `mcp` on a permission request for an MCP tool so the policy can matc
 
 For persisted host-scoped plugin settings, use the handle returned by `server.registerSettings()`.
 Read it in catalog and session callbacks, and subscribe when the provider keeps in-memory
-configuration. See [settings](./reference.md#persisted-values) for the `read()` and `subscribe()`
+configuration. See [settings](/docs/reference/plugins#persisted-values) for the `read()` and `subscribe()`
 contract.
 
 Create the native session with the selected catalog values, then publish its effective state:
@@ -673,7 +678,7 @@ Paseo calls `inspect` when the settings open and keeps the answer for 30 seconds
 `current` or `available` answer from `checkForUpdates` for an hour while `inspect` reports the same
 version, so a CLI updated outside Paseo is checked again once the inspection expires. `inspect` must answer within 20 seconds and `checkForUpdates` within 25.
 `update` has no deadline. `signal` aborts when Paseo stops waiting or the daemon stops.
-See the [`installation` reference](/docs/plugins/reference#provider-installation) for every field.
+See the [`installation` reference](/docs/reference/plugins#provider-installation) for every field.
 
 ## Help users fix problems
 
@@ -703,7 +708,7 @@ export function createProvider(): ProviderRegistration {
 the version that Paseo found, then your `Profile` row. Report what the CLI reads from its
 environment, such as the account, the profile, or the configuration file in use. Those differ
 between the daemon and the user's terminal, and the user cannot see them from the app.
-See the [troubleshooting reference](/docs/plugins/reference#provider-troubleshooting) for the rows
+See the [troubleshooting reference](/docs/reference/plugins#provider-troubleshooting) for the rows
 that Paseo writes and for the rules of `status`.
 
 ## Adapt an ACP agent
@@ -733,7 +738,7 @@ timeline conversion. Do not copy that machinery into the plugin.
 Use `transformers` for vendor differences ACP cannot describe. The
 [goose model transformer](https://github.com/getpaseo/paseo/blob/main/plugins/goose-provider/server/models.ts)
 uses `context.request` to read the agent's model inventory and `config` to prefix session model IDs
-with the active provider. See the [ACP adapter reference](/docs/plugins/reference#providers).
+with the active provider. See the [ACP adapter reference](/docs/reference/plugins#providers).
 
 Validate vendor payloads with
 Zod and leave malformed or unrelated values unchanged:
@@ -863,8 +868,8 @@ Test the provider against the real agent, not only mocked frames:
 5. render every custom timeline item on desktop and mobile-width layouts;
 6. reload and remove the plugin while a session is active and confirm the session terminates.
 
-Follow [Publish a plugin](/docs/plugins/publishing) to distribute the provider through npm or Git.
+Follow [Publishing plugins](/docs/plugins/publishing) to distribute the provider through npm or Git.
 Keep agent compatibility and releases in the plugin project.
 
-See the [plugin reference](/docs/plugins/reference#providers) for the exact runtime and SVG
+See the [Plugin API reference](/docs/reference/plugins#providers) for the exact runtime and SVG
 rules.

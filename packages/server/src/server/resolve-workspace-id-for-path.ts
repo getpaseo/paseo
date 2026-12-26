@@ -1,7 +1,7 @@
 import { homedir } from "node:os";
 import { resolve, sep } from "node:path";
 
-import type { PersistedWorkspaceRecord } from "./workspace-registry.js";
+import type { PersistedWorkspaceRecord, WorkspaceRegistry } from "./workspace-registry.js";
 
 // external path→workspace adapter, not ownership.
 //
@@ -46,4 +46,17 @@ export function resolveWorkspaceIdForPath(
   }
 
   return bestMatch?.workspaceId ?? null;
+}
+
+/** The same resolution, reading only the records that can decide it. */
+export async function findWorkspaceIdForPath(
+  registry: Pick<WorkspaceRegistry, "listActive" | "listByDirectories">,
+  cwd: string,
+): Promise<string | null> {
+  // Archived workspaces only count on an exact match; any active one can enclose the path.
+  const [active, atDirectory] = await Promise.all([
+    registry.listActive(),
+    registry.listByDirectories([resolve(cwd)]),
+  ]);
+  return resolveWorkspaceIdForPath(cwd, [...active, ...atDirectory]);
 }

@@ -65,6 +65,8 @@ export class FakePi implements PiRuntime {
   private readonly command: [string, ...string[]];
   private readonly queuedCommands: PiRpcSlashCommand[][] = [];
   private readonly queuedSessionSetups: Array<(session: FakePiSession) => void> = [];
+  private sessionSetup: ((session: FakePiSession, input: PiStartSessionInput) => void) | null =
+    null;
   private readonly removedModels = new Set<string>();
 
   constructor(command: [string, ...string[]] = ["pi"]) {
@@ -83,6 +85,7 @@ export class FakePi implements PiRuntime {
     const session = new FakePiSession(launch, this.removedModels);
     session.commands = this.queuedCommands.shift() ?? [];
     this.queuedSessionSetups.shift()?.(session);
+    this.sessionSetup?.(session, input);
     const missingSessionCwd = launch.noSession ? null : readMissingSessionCwd(launch.session);
     if (missingSessionCwd !== null) {
       session.getStateError = new Error(
@@ -99,6 +102,10 @@ export class FakePi implements PiRuntime {
 
   queueSessionSetup(setup: (session: FakePiSession) => void): void {
     this.queuedSessionSetups.push(setup);
+  }
+
+  setSessionSetup(setup: (session: FakePiSession, input: PiStartSessionInput) => void): void {
+    this.sessionSetup = setup;
   }
 
   // Pi refuses to launch with, or switch to, a model it no longer knows.
@@ -160,6 +167,7 @@ export class FakePiSession implements PiRuntimeSession {
   historyUserEntries: FakePiUserEntry[] = [];
   abortRequested = false;
   closeCalls = 0;
+  closeOutcome: "unfinished" | "completed" | "stopped" = "unfinished";
   readonly canceledExtensionUiRequests: string[] = [];
   readonly extensionUiResponses: Array<{
     id: string;
@@ -444,6 +452,15 @@ export class FakePiSession implements PiRuntimeSession {
 
   async close(): Promise<void> {
     this.closeCalls += 1;
+    if (this.closeOutcome === "completed") this.finishTurn();
+    if (this.activeHeldPrompt) {
+      await this.failHeldPrompt(new Error("Pi RPC session is closed"));
+    }
+    this.emit({
+      type: "process_exit",
+      error: "Pi RPC process exited with code 0 and signal null",
+      stopTimedOut: this.closeOutcome === "stopped",
+    });
   }
 
   emit(event: PiRuntimeEvent): void {

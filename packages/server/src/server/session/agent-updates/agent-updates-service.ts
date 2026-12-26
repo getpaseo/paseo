@@ -21,9 +21,14 @@ type AgentUpdatesFilter = NonNullable<
   Extract<SessionInboundMessage, { type: "fetch_agents_request" }>["filter"]
 >;
 
+interface CanonicalActiveAgent {
+  agent: AgentSnapshotPayload;
+  project: ProjectPlacementPayload | null;
+}
+
 type PendingAgentUpdate =
   | { kind: "upsert"; agent: AgentSnapshotPayload; project: ProjectPlacementPayload | null }
-  | { kind: "remove"; agentId: string };
+  | { kind: "remove"; agentId: string; canonical: CanonicalActiveAgent | null };
 
 interface AgentUpdatesSubscriptionState {
   subscriptionId: string;
@@ -229,7 +234,7 @@ export function matchesAgentUpdatesFilter(input: {
   return true;
 }
 
-function agentUpdateTargetId(update: AgentUpdatePayload): string {
+function agentUpdateTargetId(update: PendingAgentUpdate): string {
   return update.kind === "remove" ? update.agentId : update.agent.id;
 }
 
@@ -269,7 +274,17 @@ export function createAgentUpdatesService(deps: AgentUpdatesServiceDeps): AgentU
       if (!sub.includedAgentIds.has(update.agentId)) return;
       sub.includedAgentIds.delete(update.agentId);
     }
-    const payload = sequence(sub, update, null, null, update.agentId);
+    const wireUpdate: Extract<AgentUpdatePayload, { kind: "remove" }> = {
+      kind: "remove",
+      agentId: update.agentId,
+    };
+    const payload = sequence(
+      sub,
+      wireUpdate,
+      update.canonical?.agent ?? null,
+      update.canonical?.project ?? null,
+      update.agentId,
+    );
     sub.emit({ type: "agent_update", payload });
   }
 
@@ -392,6 +407,10 @@ export function createAgentUpdatesService(deps: AgentUpdatesServiceDeps): AgentU
     const observers = [...subscriptions.values()];
     if (observers.length === 0) return;
     const resolved = await resolvePlacement(payload.workspaceId);
+    const canonical: CanonicalActiveAgent | null =
+      resolved !== null && !payload.archivedAt && !payload.internal
+        ? { agent: payload, project: resolved.project }
+        : null;
     for (const sub of observers) {
       const matches =
         resolved !== null &&
@@ -406,7 +425,7 @@ export function createAgentUpdatesService(deps: AgentUpdatesServiceDeps): AgentU
         sub,
         matches
           ? { kind: "upsert", agent: payload, project: resolved.project }
-          : { kind: "remove", agentId: payload.id },
+          : { kind: "remove", agentId: payload.id, canonical },
       );
     }
   }
@@ -501,7 +520,7 @@ export function createAgentUpdatesService(deps: AgentUpdatesServiceDeps): AgentU
   function removeAgent(agentId: string): Promise<void> {
     return enqueueAgentUpdate(agentId, () => {
       for (const sub of subscriptions.values()) {
-        bufferOrEmit(sub, { kind: "remove", agentId });
+        bufferOrEmit(sub, { kind: "remove", agentId, canonical: null });
       }
     });
   }

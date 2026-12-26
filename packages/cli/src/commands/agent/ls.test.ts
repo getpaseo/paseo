@@ -185,14 +185,19 @@ describe("runLsCommand", () => {
     expect(result.data.map((item) => item.name)).toEqual(["agent 3", "agent 2", "agent 1"]);
   });
 
-  it("marks background agents in a BACKGROUND column only for inclusive listings", async () => {
+  it("marks background and archived agents only for inclusive listings", async () => {
     const client = createPagingClient();
     const fetchAgents: typeof client.fetchAgents = async (options) => {
       const page = await client.fetchAgents(options);
       return {
         ...page,
         entries: page.entries.map(({ agent }) => ({
-          agent: agent.title === "agent 2" ? { ...agent, background: true } : agent,
+          agent: {
+            ...agent,
+            status: agent.title === "agent 1" ? "idle" : agent.status,
+            background: agent.title === "agent 2",
+            archivedAt: agent.title === "agent 1" ? "2026-10-10T00:00:00.000Z" : null,
+          },
         })),
       };
     };
@@ -200,10 +205,17 @@ describe("runLsCommand", () => {
 
     const inclusive = await listAgents({ daemonTarget, all: true, global: true }, connect);
     const rows = render(inclusive, { noColor: true }).split("\n");
-    expect(rows[0]).toMatch(/BACKGROUND\s*$/);
-    expect(rows.slice(1).map((row) => row.trim().split(/\s+/).at(-1))).toEqual(["-", "yes", "-"]);
+    expect(rows[0]).toMatch(/BACKGROUND\s+ARCHIVED\s*$/);
+    expect(rows.slice(1).map((row) => row.trim().split(/\s+/).slice(-2))).toEqual([
+      ["-", "yes"],
+      ["-", "-"],
+      ["yes", "-"],
+    ]);
+
+    const background = await listAgents({ daemonTarget, background: true, global: true }, connect);
+    expect(render(background, { noColor: true })).toMatch(/BACKGROUND\s+ARCHIVED/);
 
     const ordinary = await listAgents({ daemonTarget, global: true }, connect);
-    expect(render(ordinary, { noColor: true })).not.toContain("BACKGROUND");
+    expect(render(ordinary, { noColor: true })).not.toMatch(/BACKGROUND|ARCHIVED/);
   });
 });

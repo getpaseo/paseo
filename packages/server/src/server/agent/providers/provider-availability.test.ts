@@ -6,7 +6,7 @@ import { afterEach, describe, expect, test } from "vitest";
 import { createTestLogger } from "../../../test-utils/test-logger.js";
 import type { AgentProvider } from "../agent-sdk-types.js";
 import { AgentManager } from "../agent-manager.js";
-import { AgentStorage } from "../agent-storage.js";
+import { TestAgentStorage as AgentStorage } from "../../test-utils/agent-storage.js";
 
 import { ClaudeAgentClient } from "./claude/agent.js";
 import { CodexAppServerAgentClient, findDefaultCodexBinary } from "./codex-app-server-agent.js";

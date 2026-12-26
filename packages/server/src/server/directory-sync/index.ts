@@ -100,6 +100,9 @@ export class DirectorySyncService {
     update: ProjectUpdate["payload"],
     includeSequence: boolean,
   ): ProjectUpdate["payload"] {
+    if (!includeSequence) {
+      return update;
+    }
     if (update.kind === "upsert") {
       this.projects.replace(update.project);
     } else {
@@ -116,6 +119,9 @@ export class DirectorySyncService {
     includeSequence: boolean,
     includeBackground: BackgroundVisibility = false,
   ): T & Partial<DirectoryVersion> {
+    if (!includeSequence) {
+      return payload;
+    }
     if (value) {
       this.workspaces.replace(value);
     } else {
@@ -136,6 +142,9 @@ export class DirectorySyncService {
     includeSequence: boolean,
     includeBackground: BackgroundVisibility = false,
   ): T & Partial<DirectoryVersion> {
+    if (!includeSequence) {
+      return payload;
+    }
     if (value) {
       this.agents.replace(value);
     } else {

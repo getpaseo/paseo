@@ -1,6 +1,7 @@
+import type { QueryClient } from "@tanstack/react-query";
 import { useMemo } from "react";
 import type { PluginListItem } from "@getpaseo/protocol/messages";
-import { useFetchQueries, useFetchQuery } from "@/data/query";
+import { useFetchQueries, useFetchQuery, type FetchQueriesInput } from "@/data/query";
 import { useHostFeature, useHostFeatureMap } from "@/runtime/host-features";
 import {
   getHostRuntimeStore,
@@ -13,7 +14,20 @@ export function pluginListQueryKey(serverId: string) {
   return ["plugins", serverId] as const;
 }
 
-/** A host's configured plugins, as listed on Settings → Plugins. One cache entry per host. */
+export function pluginUpdatesQueryKey(serverId: string) {
+  return ["plugin-updates", serverId] as const;
+}
+
+/**
+ * Refetches what a host's plugins look like after another client or the CLI changed one. Updates
+ * go too: their proposals name the revision each plugin had when checked.
+ */
+export function invalidateHostPlugins(queryClient: QueryClient, serverId: string) {
+  void queryClient.invalidateQueries({ queryKey: pluginListQueryKey(serverId) });
+  void queryClient.invalidateQueries({ queryKey: pluginUpdatesQueryKey(serverId) });
+}
+
+/** A host's configured plugins, as listed on the Plugins screen. One cache entry per host. */
 export function usePluginList(serverId: string, options: { enabled?: boolean } = {}) {
   const client = useHostRuntimeClient(serverId);
   const connected = useHostRuntimeIsConnected(serverId);
@@ -45,27 +59,33 @@ export function usePluginDisplayName(
   return plugin ? pluginDisplayName(plugin) : target.pluginId;
 }
 
+/** One host's plugin list as an entry for `useFetchQueries`, for reading several hosts at once. */
+export function pluginListQueryInput(
+  serverId: string,
+  enabled: boolean,
+): FetchQueriesInput<PluginListItem[]> {
+  return {
+    queryKey: pluginListQueryKey(serverId),
+    queryFn: async () => {
+      const client = getHostRuntimeStore().getClient(serverId);
+      if (!client) throw new Error("Plugin host is offline");
+      return client.listPlugins();
+    },
+    enabled,
+    dataShape: "list",
+    staleTimeMs: 1_000,
+  };
+}
+
 /** Configured plugins across all connected hosts advertising `pluginManagement`, including server-only plugins. */
 export function useConfiguredPluginsAcrossHosts(): readonly Pick<PluginListItem, "id" | "name">[] {
   const hosts = useHosts();
   const serverIds = useMemo(() => hosts.map((host) => host.serverId), [hosts]);
   const featureMap = useHostFeatureMap(serverIds, "pluginManagement");
   const queries = useFetchQueries(
-    hosts.map((host) => {
-      const serverId = host.serverId;
-      const client = getHostRuntimeStore().getClient(serverId);
-      const supported = featureMap.get(serverId) === true;
-      return {
-        queryKey: pluginListQueryKey(serverId),
-        queryFn: async () => {
-          const currentClient = getHostRuntimeStore().getClient(serverId);
-          if (!currentClient) throw new Error("Plugin host is offline");
-          return currentClient.listPlugins();
-        },
-        enabled: Boolean(client?.isConnected && supported),
-        dataShape: "list" as const,
-        staleTimeMs: 1_000,
-      };
+    hosts.map(({ serverId }) => {
+      const connected = getHostRuntimeStore().getClient(serverId)?.isConnected === true;
+      return pluginListQueryInput(serverId, connected && featureMap.get(serverId) === true);
     }),
   );
   return useMemo(

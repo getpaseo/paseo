@@ -20,7 +20,7 @@ data class Md4cFlags(
   }
 }
 
-class Parser {
+open class Parser {
   companion object {
     init {
       try {
@@ -50,7 +50,7 @@ class Parser {
     val shared: Parser = Parser()
   }
 
-  fun parseMarkdown(
+  open fun parseMarkdown(
     markdown: String,
     flags: Md4cFlags = Md4cFlags.DEFAULT,
     isGFM: Boolean = true,

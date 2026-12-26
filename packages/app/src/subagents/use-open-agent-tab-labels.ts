@@ -2,13 +2,11 @@ import { DaemonConnectionError, type DaemonClient } from "@getpaseo/client/inter
 import { getOpenAgentTabLabel } from "@getpaseo/protocol/agent-labels";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useShallow } from "zustand/shallow";
-import { useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import { useSessionStore, type Agent } from "@/stores/session-store";
 import {
   createDesiredStateReconciler,
   type DesiredStateReconciler,
 } from "@/sync/desired-state-reconciler";
-import { getOrCreateClientId } from "@/utils/client-id";
 import { normalizeWorkspaceOpaqueId } from "@/utils/workspace-identity";
 import type { WorkspaceTab } from "@/workspace-tabs/model";
 import { isSameWorkspaceSubagent, selectOpenTabAgents } from "./open-tab-labels";
@@ -53,17 +51,24 @@ export function createOpenAgentTabLabelReconciler(
 }
 
 export function useOpenAgentTabLabels(input: {
-  client: DaemonClient | null;
+  client: Pick<DaemonClient, "updateAgent"> | null;
   serverId: string;
   workspaceId?: string | null;
   tabs: WorkspaceTab[];
+  closingTabIds: ReadonlySet<string>;
   enabled: boolean;
+  isConnected: boolean;
+  getClientId: () => Promise<string>;
 }): void {
-  const isConnected = useHostRuntimeIsConnected(input.serverId);
   const [label, setLabel] = useState<string | null>(null);
+  // The close command clears the label before it removes the tab from the layout.
+  const tabs = useMemo(
+    () => input.tabs.filter((tab) => !input.closingTabIds.has(tab.tabId)),
+    [input.tabs, input.closingTabIds],
+  );
   const openAgentIds = useMemo(
-    () => input.tabs.flatMap((tab) => (tab.target.kind === "agent" ? [tab.target.agentId] : [])),
-    [input.tabs],
+    () => tabs.flatMap((tab) => (tab.target.kind === "agent" ? [tab.target.agentId] : [])),
+    [tabs],
   );
   // Only the agents with open tabs can need a label. Subscribing to the whole agent map would
   // re-render the workspace screen on every update to any agent on the host.
@@ -75,8 +80,8 @@ export function useOpenAgentTabLabels(input: {
 
   const clientRef = useRef(input.client);
   clientRef.current = input.client;
-  const isConnectedRef = useRef(isConnected);
-  isConnectedRef.current = isConnected;
+  const isConnectedRef = useRef(input.isConnected);
+  isConnectedRef.current = input.isConnected;
   const serverIdRef = useRef(input.serverId);
   serverIdRef.current = input.serverId;
   const trackedSubagentIdsRef = useRef(new Set<string>());
@@ -86,10 +91,11 @@ export function useOpenAgentTabLabels(input: {
   } | null>(null);
 
   useEffect(() => {
+    const getClientId = input.getClientId;
     let cancelled = false;
     void (async () => {
       try {
-        const clientId = await getOrCreateClientId();
+        const clientId = await getClientId();
         if (!cancelled) {
           setLabel(getOpenAgentTabLabel(clientId));
         }
@@ -100,7 +106,7 @@ export function useOpenAgentTabLabels(input: {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [input.getClientId]);
 
   useEffect(() => {
     if (!label) {
@@ -186,7 +192,7 @@ export function useOpenAgentTabLabels(input: {
       }
     }
 
-    if (input.client && isConnected) {
+    if (input.client && input.isConnected) {
       reconciler.flush();
     }
   }, [
@@ -194,7 +200,7 @@ export function useOpenAgentTabLabels(input: {
     input.enabled,
     input.serverId,
     input.workspaceId,
-    isConnected,
+    input.isConnected,
     label,
     openAgentIds,
     openAgents,

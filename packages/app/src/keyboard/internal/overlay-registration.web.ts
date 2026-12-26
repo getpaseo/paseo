@@ -1,6 +1,6 @@
 import { useCallback, useLayoutEffect, useRef } from "react";
 import { overlays, type OverlayEntry, type KeyboardInputEvent } from "./overlays";
-import type { OverlayRegistration } from "./overlay-contract";
+import type { ResolvedOverlayRegistration } from "./overlay-contract";
 type WebOverlayKeyHandler = (event: KeyboardInputEvent) => boolean;
 
 /** A DOM element, or a component handle that knows how to focus itself (such as a text input). */
@@ -180,11 +180,32 @@ function recordFocusTrapAttempt(entry: WebOverlayEntry): void {
   }, 0);
 }
 
-function enforceFocusWithinOverlay(entry: WebOverlayEntry, scope: HTMLElement): void {
+/**
+ * Puts focus back on the tab stop that lost it, or else where the overlay opens it. Only a tab
+ * stop goes back: the dialog card takes focus from a click on its text, and returning focus to it
+ * would undo every Shift+Tab out of it.
+ */
+function focusWithinScope(
+  entry: WebOverlayEntry,
+  scope: HTMLElement,
+  lostFrom: EventTarget | null,
+): void {
+  if (lostFrom instanceof HTMLElement && getTabStops(scope).includes(lostFrom)) {
+    lostFrom.focus();
+    if (document.activeElement === lostFrom) return;
+  }
+  if (entry.initialFocus === "container") scope.focus();
+  else focusFirstElement(scope);
+}
+
+function enforceFocusWithinOverlay(
+  entry: WebOverlayEntry,
+  scope: HTMLElement,
+  lostFrom: EventTarget | null = null,
+): void {
   isEnforcingWebOverlayFocus = true;
   try {
-    if (entry.initialFocus === "container") scope.focus();
-    else focusFirstElement(scope);
+    focusWithinScope(entry, scope, lostFrom);
   } finally {
     isEnforcingWebOverlayFocus = false;
   }
@@ -213,6 +234,7 @@ function handleWebOverlayFocus(event: FocusEvent): void {
   }
   if (shouldYieldWebOverlayFocus(top, event.target) || webOverlayFocusCheckQueued) return;
 
+  const lostFrom = event.relatedTarget;
   // React can autofocus a child before its parent scope ref attaches. Defer
   // enforcement until the commit finishes so a newly mounted higher overlay
   // can register without the previous scope stealing the requested focus.
@@ -230,7 +252,7 @@ function handleWebOverlayFocus(event: FocusEvent): void {
       }
       if (shouldYieldWebOverlayFocus(currentTop, document.activeElement)) return;
       recordFocusTrapAttempt(currentTop);
-      enforceFocusWithinOverlay(currentTop, currentScope);
+      enforceFocusWithinOverlay(currentTop, currentScope, lostFrom);
     } finally {
       webOverlayFocusCheckQueued = false;
     }
@@ -295,6 +317,7 @@ function detachWebOverlayListeners(): void {
 
 function addWebOverlay(entry: WebOverlayEntry): (options?: RemoveWebOverlayOptions) => void {
   const registration: OverlayEntry = {
+    manageFocus: entry.manageFocus,
     getLayer: entry.getLayer,
     getKeys: entry.getKeys,
     onKeyDown: (event) => dispatchOverlayEntry(entry, event),
@@ -374,10 +397,10 @@ export function useOverlayKeys({
   layer,
   keys,
   onKeyDown,
-  manageFocus = true,
+  manageFocus,
   initialFocus = "first-control",
   restoreFocusRef: preferredRestoreFocusRef,
-}: OverlayRegistration) {
+}: ResolvedOverlayRegistration) {
   const scopeRef = useRef<HTMLElement | null>(null);
   const keysRef = useRef(keys);
   keysRef.current = keys;

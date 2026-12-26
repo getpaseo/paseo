@@ -60,6 +60,8 @@ export class FakeRewindSession implements AgentSession {
   readonly subagentPrompts = new Set<string>();
   /** Provider child events the provider's history replays after its conversation. */
   historySubagentEvents: AgentStreamEvent[] = [];
+  /** Events the provider emits while it swaps its conversation, as Claude does when it retires its process. */
+  emitDuringConversationRewind: AgentStreamEvent[] = [];
   private promptCount = 0;
 
   private subscribers = new Set<(event: AgentStreamEvent) => void>();
@@ -190,6 +192,7 @@ export class FakeRewindSession implements AgentSession {
 
   async revertConversation(input: { messageId: string }): Promise<ConversationRewindResult> {
     this.recordedRewinds.push({ mode: "conversation", messageId: input.messageId });
+    for (const event of this.emitDuringConversationRewind) this.emit(event);
     return this.applyRewind(input.messageId);
   }
 

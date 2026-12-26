@@ -1,89 +1,105 @@
-import { useCallback, useMemo, type ReactElement } from "react";
-import {
-  DndContext,
-  closestCenter,
-  KeyboardSensor,
-  PointerSensor,
-  type Modifier,
-  useSensor,
-  useSensors,
-} from "@dnd-kit/core";
-import {
-  SortableContext,
-  sortableKeyboardCoordinates,
-  horizontalListSortingStrategy,
-  useSortable,
-} from "@dnd-kit/sortable";
-import { CSS } from "@dnd-kit/utilities";
+import { useDragHandleProps } from "./use-drag-handle.web";
+import { useCallback, useId, useLayoutEffect, useMemo, useRef, type ReactElement } from "react";
+import { useDraggable, useDroppable } from "@dnd-kit/core";
+import { useCombinedRefs } from "@dnd-kit/utilities";
 import type { DraggableRenderItemInfo } from "./draggable-list.types";
-import { useDragReorderState } from "./drag-reorder";
+import type {
+  SortableInlineItemBounds,
+  SortableInlineItemStyle,
+  SortableInlineListProps,
+} from "./sortable-inline-list.types";
 
-const restrictToHorizontalAxis: Modifier = ({ transform }) => ({
-  ...transform,
-  y: 0,
-});
-
-const DND_MODIFIERS: Modifier[] = [restrictToHorizontalAxis];
-
-function computeDragOpacity(hasExternalContext: boolean, isDragging: boolean): number {
-  if (!isDragging) return 1;
-  return hasExternalContext ? 0.3 : 0.9;
-}
+export type { SortableInlineItemStyle } from "./sortable-inline-list.types";
 
 function SortableItem<T>({
   id,
+  ids,
+  containerId,
   item,
   index,
   renderItem,
   activeId,
-  useDragHandle,
-  disabled,
   itemData,
   externalDndContext,
+  itemStyle,
+  onItemLayout,
 }: {
   id: string;
+  ids: string[];
+  containerId: string;
   item: T;
   index: number;
   renderItem: (info: DraggableRenderItemInfo<T>) => ReactElement;
   activeId: string | null;
-  useDragHandle: boolean;
-  disabled: boolean;
   itemData?: Record<string, unknown>;
   externalDndContext: boolean;
+  itemStyle?: SortableInlineItemStyle;
+  onItemLayout?: (id: string, bounds: SortableInlineItemBounds) => void;
 }): ReactElement {
-  const {
-    attributes,
-    listeners,
-    setNodeRef,
-    setActivatorNodeRef,
-    transform,
-    transition,
-    isDragging,
-  } = useSortable({ id, disabled, data: itemData });
+  const data = useMemo(
+    () => ({ sortable: { containerId, index, items: ids }, ...itemData }),
+    [containerId, index, ids, itemData],
+  );
+  const draggable = useDraggable({
+    id,
+    data,
+    disabled: !externalDndContext,
+    attributes: { roleDescription: "sortable" },
+  });
+  const droppable = useDroppable({
+    id,
+    data,
+    disabled: !externalDndContext,
+    resizeObserverConfig: { updateMeasurementsFor: ids },
+  });
+
+  const nodeRef = useCombinedRefs(draggable.setNodeRef, droppable.setNodeRef);
+  const elementRef = useRef<HTMLDivElement | null>(null);
+  const attachRef = useCallback(
+    (node: HTMLDivElement | null) => {
+      elementRef.current = node;
+      nodeRef(node);
+    },
+    [nodeRef],
+  );
+
+  // Re-measure when `index` changes so equal-width reorders still report updated `x`.
+  useLayoutEffect(() => {
+    if (!onItemLayout) return;
+    const node = elementRef.current;
+    const parent = node?.parentElement;
+    if (!node || !parent) return;
+    const report = () => {
+      const nodeRect = node.getBoundingClientRect();
+      const parentRect = parent.getBoundingClientRect();
+      onItemLayout(id, {
+        x: nodeRect.left - (parentRect.left + parent.clientLeft) + parent.scrollLeft,
+        width: nodeRect.width,
+      });
+    };
+    report();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(report);
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [id, index, onItemLayout]);
 
   const drag = useCallback(() => {
     // dnd-kit handles drag initiation via listeners
     // This is a no-op but matches the mobile API
   }, []);
 
-  // External DnD contexts render their own insertion affordance, so keep the
-  // tab row static and let the DragOverlay carry the moving chip.
-  const baseTransform = externalDndContext
-    ? undefined
-    : CSS.Transform.toString(
-        transform && isDragging ? { ...transform, scaleX: 1, scaleY: 1 } : transform,
-      );
-  const scaleTransform = !externalDndContext && isDragging ? "scale(1.01)" : "";
-  const combinedTransform = [baseTransform, scaleTransform].filter(Boolean).join(" ");
-
+  // The drag scope draws the insertion marker and the moving chip, so the row stays put.
   const style = useMemo(
     () => ({
-      transform: combinedTransform || undefined,
-      transition,
-      opacity: computeDragOpacity(Boolean(externalDndContext), isDragging),
-      zIndex: isDragging ? 1000 : 1,
+      display: "flex" as const,
+      flexDirection: "row" as const,
+      flexGrow: 0,
+      ...itemStyle,
+      opacity: draggable.isDragging ? 0.3 : 1,
+      zIndex: draggable.isDragging ? 1000 : 1,
     }),
-    [combinedTransform, transition, externalDndContext, isDragging],
+    [draggable.isDragging, itemStyle],
   );
 
   const info: DraggableRenderItemInfo<T> = {
@@ -91,21 +107,11 @@ function SortableItem<T>({
     index,
     drag,
     isActive: activeId === id,
-    dragHandleProps: useDragHandle
-      ? {
-          attributes: attributes as unknown as Record<string, unknown>,
-          listeners: listeners as unknown as Record<string, unknown>,
-          setActivatorNodeRef: setActivatorNodeRef as unknown as (node: unknown) => void,
-        }
-      : undefined,
+    dragHandleProps: useDragHandleProps(true, draggable),
   };
 
-  const wrapperProps = useDragHandle
-    ? { ref: setNodeRef }
-    : { ref: setNodeRef, ...attributes, ...listeners };
-
   return (
-    <div {...wrapperProps} style={style}>
+    <div ref={attachRef} style={style}>
       {renderItem(info)}
     </div>
   );
@@ -115,93 +121,35 @@ export function SortableInlineList<T>({
   data,
   keyExtractor,
   renderItem,
-  onDragEnd,
-  useDragHandle = false,
-  disabled = false,
-  activationDistance = 8,
-  onDragBegin,
   externalDndContext = false,
-  activeId: externalActiveId = null,
+  activeId = null,
   getItemData,
-}: {
-  data: T[];
-  keyExtractor: (item: T, index: number) => string;
-  renderItem: (info: DraggableRenderItemInfo<T>) => ReactElement;
-  onDragEnd?: (data: T[], movedKey: string) => void;
-  useDragHandle?: boolean;
-  disabled?: boolean;
-  activationDistance?: number;
-  onDragBegin?: () => void;
-  externalDndContext?: boolean;
-  activeId?: string | null;
-  getItemData?: (item: T, index: number) => Record<string, unknown>;
-}): ReactElement {
-  const {
-    activeId: internalActiveId,
-    items: managedItems,
-    handlers,
-  } = useDragReorderState({
-    data,
-    keyExtractor,
-    onDragEnd,
-    onDragBegin,
-    disabled,
-  });
-  const items = externalDndContext ? data : managedItems;
-  const activeId = externalDndContext ? externalActiveId : internalActiveId;
-
-  const sensors = useSensors(
-    useSensor(PointerSensor, {
-      activationConstraint: {
-        distance: activationDistance,
-      },
-    }),
-    useSensor(KeyboardSensor, {
-      coordinateGetter: sortableKeyboardCoordinates,
-    }),
-  );
-
+  itemStyle,
+  onItemLayout,
+}: SortableInlineListProps<T>) {
   const ids = useMemo(
-    () => items.map((item, index) => keyExtractor(item, index)),
-    [items, keyExtractor],
+    () => data.map((item, index) => keyExtractor(item, index)),
+    [data, keyExtractor],
   );
 
-  const renderedItems = (
-    <SortableContext items={ids} strategy={horizontalListSortingStrategy}>
-      {items.map((item, index) => {
-        const id = keyExtractor(item, index);
-        return (
-          <SortableItem
-            key={id}
-            id={id}
-            item={item}
-            index={index}
-            renderItem={renderItem}
-            activeId={activeId}
-            useDragHandle={useDragHandle}
-            disabled={disabled}
-            itemData={getItemData?.(item, index)}
-            externalDndContext={externalDndContext}
-          />
-        );
-      })}
-    </SortableContext>
-  );
-
-  if (externalDndContext) {
-    return renderedItems;
-  }
-
-  return (
-    <DndContext
-      sensors={sensors}
-      collisionDetection={closestCenter}
-      modifiers={DND_MODIFIERS}
-      onDragStart={handlers.onDragStart}
-      onDragCancel={handlers.onDragCancel}
-      onDragEnd={handlers.onDragEnd}
-    >
-      {renderedItems}
-    </DndContext>
-  );
+  const containerId = useId();
+  return data.map((item, index) => {
+    const id = ids[index]!;
+    return (
+      <SortableItem
+        key={id}
+        id={id}
+        ids={ids}
+        containerId={containerId}
+        item={item}
+        index={index}
+        renderItem={renderItem}
+        activeId={activeId}
+        itemData={getItemData?.(item, index)}
+        externalDndContext={externalDndContext}
+        itemStyle={itemStyle}
+        onItemLayout={onItemLayout}
+      />
+    );
+  });
 }

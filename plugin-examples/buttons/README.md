@@ -25,8 +25,8 @@ The example contributes one header button at a time. Additional actions live und
 
 The client entry owns the active example. [client/examples.tsx](client/examples.tsx) contains the
 descriptors, updates, and React content. Return `.remove()` cleanup when the example moves or stops.
-See the [button reference](../../public-docs/plugins/reference.md#button-descriptor) and
-[composer migration](../../public-docs/plugins/migration.md#composer-pills).
+See the [button reference](../../public-docs/reference/plugins.md#button-descriptor) and
+[composer pills](../../public-docs/reference/plugins.md#composer-pills).
 
 From the repository root, `npm run typecheck --workspace=@getpaseo/plugin` checks this example
 against the SDK. Existing plugin projects must update `@getpaseo/plugin` before running their own
@@ -36,7 +36,7 @@ The browser regression installs this exact directory in an isolated daemon and e
 layouts, updates, and cleanup:
 
 ```sh
-npm run test:e2e --workspace=@getpaseo/app -- e2e/browser/plugin-button-example.spec.ts
+npm run test:e2e --workspace=@getpaseo/app -- e2e/browser/plugin-composer-and-chat.spec.ts -g "button author example"
 ```
 
 The captures use Chromium at desktop and phone widths; native iOS and Android were not exercised.

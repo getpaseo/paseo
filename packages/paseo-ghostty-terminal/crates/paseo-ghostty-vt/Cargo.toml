@@ -1,0 +1,16 @@
+[package]
+name = "paseo-ghostty-vt"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Safe Rust terminal engine over the official libghostty-vt"
+
+[dependencies]
+percent-encoding = "2"
+
+[build-dependencies]
+bindgen = "0.72"
+syn = { version = "2", features = ["full"] }
+
+[dev-dependencies]
+serde_json = "1"

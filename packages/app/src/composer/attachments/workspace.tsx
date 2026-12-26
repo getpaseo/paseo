@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import type {
   ComposerAttachment,
@@ -18,8 +18,11 @@ import {
   removeWorkspaceAttachmentsMatching,
 } from "./workspace-cleanup";
 import { useClearReviewDraft } from "@/review/store";
+import { useKeyedState } from "@/hooks/use-keyed-state";
 
 interface WorkspaceAttachmentBindingInput {
+  /** What the suppression choices belong to; they reset when it changes. */
+  scopeKey: string;
   normalAttachments: UserComposerAttachment[];
   workspaceAttachments: readonly WorkspaceComposerAttachment[];
   onOpenWorkspaceAttachment?: (attachment: WorkspaceComposerAttachment) => void;
@@ -90,12 +93,13 @@ function getPillTestID(attachment: WorkspaceComposerAttachment): string {
 }
 
 function useWorkspaceAttachmentBinding({
+  scopeKey,
   normalAttachments,
   workspaceAttachments,
   onOpenWorkspaceAttachment,
 }: WorkspaceAttachmentBindingInput): ComposerWorkspaceAttachmentBinding {
   const clearReviewDraft = useClearReviewDraft();
-  const [suppressedKeys, setSuppressedKeys] = useState<readonly string[]>([]);
+  const [suppressedKeys, setSuppressedKeys] = useKeyedState<readonly string[]>(scopeKey, []);
   const workspaceAttachmentKeys = useMemo(
     () => workspaceAttachments.map(getAttachmentKey),
     [workspaceAttachments],
@@ -123,7 +127,7 @@ function useWorkspaceAttachmentBinding({
       );
       return next.length === current.length ? current : next;
     });
-  }, [workspaceAttachmentKeys]);
+  }, [setSuppressedKeys, workspaceAttachmentKeys]);
 
   const buildOutgoingAttachments = useCallback(
     (attachments: UserComposerAttachment[]): ComposerAttachment[] =>
@@ -133,10 +137,13 @@ function useWorkspaceAttachmentBinding({
     [activeWorkspaceAttachments],
   );
 
-  const suppressWorkspaceAttachment = useCallback((attachment: WorkspaceComposerAttachment) => {
-    const key = getAttachmentKey(attachment);
-    setSuppressedKeys((current) => (current.includes(key) ? current : [...current, key]));
-  }, []);
+  const suppressWorkspaceAttachment = useCallback(
+    (attachment: WorkspaceComposerAttachment) => {
+      const key = getAttachmentKey(attachment);
+      setSuppressedKeys((current) => (current.includes(key) ? current : [...current, key]));
+    },
+    [setSuppressedKeys],
+  );
 
   const clearSentAttachments = useCallback(
     (attachments: readonly ComposerAttachment[]) => {
@@ -184,17 +191,20 @@ function useWorkspaceAttachmentBinding({
 
   const resetSuppression = useCallback(() => {
     setSuppressedKeys([]);
-  }, []);
+  }, [setSuppressedKeys]);
 
-  const beginSubmit = useCallback((attachments: readonly ComposerAttachment[]) => {
-    const keys = attachments.filter(isWorkspaceAttachment).map(getAttachmentKey);
-    if (keys.length === 0) return;
-    setSuppressedKeys((current) => {
-      const next = new Set(current);
-      for (const key of keys) next.add(key);
-      return next.size === current.length ? current : Array.from(next);
-    });
-  }, []);
+  const beginSubmit = useCallback(
+    (attachments: readonly ComposerAttachment[]) => {
+      const keys = attachments.filter(isWorkspaceAttachment).map(getAttachmentKey);
+      if (keys.length === 0) return;
+      setSuppressedKeys((current) => {
+        const next = new Set(current);
+        for (const key of keys) next.add(key);
+        return next.size === current.length ? current : Array.from(next);
+      });
+    },
+    [setSuppressedKeys],
+  );
 
   const completeSubmit = useCallback(
     ({ result, outgoingAttachments }: CompleteSubmitInput) => {

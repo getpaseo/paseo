@@ -1,3 +1,10 @@
+import {
+  sidebarMetrics,
+  SIDEBAR_CONTENT_END_INSET,
+  SIDEBAR_TRAILING_CONTROL_GAP,
+  TRAILING_GLYPH_INSET,
+  trailingRailMargin,
+} from "@/components/sidebar/sidebar-metrics";
 import { useCallback } from "react";
 import { Text, View, type GestureResponderEvent } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
@@ -10,13 +17,7 @@ import { bySizing, iconSizeFor, TOUCH_TARGET } from "@/components/ui/control-geo
 import { DensityIcon } from "@/components/ui/density-icon";
 import { PressHighlight } from "@/components/ui/press-highlight";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import {
-  SIDEBAR_CONTENT_END_INSET,
-  SIDEBAR_GROUP_HEADER_HEIGHT,
-  SIDEBAR_TRAILING_CONTROL_GAP,
-  TRAILING_GLYPH_INSET,
-  trailingRailMargin,
-} from "@/components/sidebar/sidebar-metrics";
+
 import { isWeb } from "@/constants/platform";
 import { densityIconBox } from "@/styles/density";
 import type { Theme } from "@/styles/theme";
@@ -31,59 +32,62 @@ const foregroundMutedColorMapping = (theme: Theme) => ({ color: theme.colors.for
  * A group header starts on the same left edge as the rows under it and is told apart by being
  * shorter and by its muted, heavier name, not by an indent.
  */
-export const sidebarGroupStyles = StyleSheet.create((theme) => ({
-  // Every group block ends with the same space, open or folded, so the gap between two groups,
-  // and between the last group and the next section's rule, is this plus a row's own 2pt: 16.
-  block: {
-    paddingBottom: theme.spacing[3.5],
-  },
-  header: {
-    minHeight: SIDEBAR_GROUP_HEADER_HEIGHT,
-    paddingLeft: theme.spacing[2],
-    paddingRight: SIDEBAR_CONTENT_END_INSET,
-    marginBottom: theme.spacing[0.5],
-    borderRadius: theme.borderRadius.lg,
-    flexDirection: "row",
-    alignItems: "center",
-    gap: theme.spacing[2],
-    userSelect: "none",
-  },
-  headerHovered: {
-    backgroundColor: theme.colors.surfaceSidebarHover,
-  },
-  headerPressed: {
-    backgroundColor: theme.colors.surfaceSidebarSelected,
-  },
-  // Between the row title's 14 and the section title's 12; there is no token at 13. The section
-  // titles' muted colour, never brighter than a row title: the rows are what the list is for.
-  name: {
-    color: theme.colors.foregroundMuted,
-    fontSize: 13,
-    lineHeight: 16,
-    fontWeight: theme.fontWeight.medium,
-    minWidth: 0,
-    flexShrink: 1,
-  },
-  // Pushed past the name to the right edge, centred on the trailing glyph rail.
-  chevron: {
-    width: densityIconBox("sm"),
-    alignItems: "center",
-    marginLeft: "auto",
-    marginRight: trailingRailMargin(iconSizeFor("sm")),
-  },
-  // The '+' and the chevron on the header's right edge.
-  trailingActions: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: SIDEBAR_TRAILING_CONTROL_GAP,
-    flexShrink: 0,
-  },
-  // Optical: nudge the inline chevron down 1pt so its ink midline aligns with the title's x-height.
-  inlineChevron: {
-    flexShrink: 0,
-    transform: [{ translateY: 1 }],
-  },
-}));
+export const sidebarGroupStyles = StyleSheet.create((theme) => {
+  const metrics = sidebarMetrics(theme.fontSize.base);
+  return {
+    // Every group block ends with the same space, open or folded, so the gap between two groups,
+    // and between the last group and the next section's rule, is this plus a row's own gap.
+    block: {
+      paddingBottom: metrics.groupPadding,
+    },
+    header: {
+      minHeight: metrics.groupHeight,
+      paddingLeft: theme.spacing[2],
+      paddingRight: SIDEBAR_CONTENT_END_INSET,
+      marginBottom: metrics.itemGap,
+      borderRadius: theme.borderRadius.lg,
+      flexDirection: "row",
+      alignItems: "center",
+      gap: theme.spacing[2],
+      userSelect: "none",
+    },
+    headerHovered: {
+      backgroundColor: theme.colors.surfaceSidebarHover,
+    },
+    headerPressed: {
+      backgroundColor: theme.colors.surfaceSidebarSelected,
+    },
+    // Between the row title's 14 and the section title's 12; there is no token at 13. The section
+    // titles' muted colour, never brighter than a row title: the rows are what the list is for.
+    name: {
+      color: theme.colors.foregroundMuted,
+      fontSize: metrics.groupFontSize,
+      lineHeight: metrics.textLine,
+      fontWeight: theme.fontWeight.medium,
+      minWidth: 0,
+      flexShrink: 1,
+    },
+    // Pushed past the name to the right edge, centred on the trailing glyph rail.
+    chevron: {
+      width: densityIconBox("sm"),
+      alignItems: "center",
+      marginLeft: "auto",
+      marginRight: trailingRailMargin(iconSizeFor("sm")),
+    },
+    // The '+' and the chevron on the header's right edge.
+    trailingActions: {
+      flexDirection: "row",
+      alignItems: "center",
+      gap: SIDEBAR_TRAILING_CONTROL_GAP,
+      flexShrink: 0,
+    },
+    // Optical: nudge the inline chevron down 1pt so its ink midline aligns with the title's x-height.
+    inlineChevron: {
+      flexShrink: 0,
+      transform: [{ translateY: 1 }],
+    },
+  };
+});
 
 /**
  * The fold state inline after a section or group title: passive chrome behind the muted title.

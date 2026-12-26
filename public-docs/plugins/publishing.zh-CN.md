@@ -1,10 +1,10 @@
 ---
 title: 发布插件
-description: 准备、发布 Paseo 插件，并把它提交到经过审查的注册表。
+description: 准备、发布 Paseo 插件，并提交到经过审查的注册表。
 nav: 发布
 ---
 
-# 发布插件 {#publish-a-plugin}
+# 发布插件 {#publishing-plugins}
 
 从一个可用的[插件项目](/docs/plugins)开始。准备好它的展示页，把它发布到 npm 或推送到 GitHub，然后提交到注册表。获得批准后，用户可以用 `paseo plugin add owner/slug` 安装经过审查的版本。
 
@@ -94,7 +94,7 @@ nav: 发布
 | 字段    | 展示行为                                                                                                                       |
 | ------- | ------------------------------------------------------------------------------------------------------------------------------ |
 | `name`  | 可选的显示名称；默认是把插件 ID 转换成易读形式。                                                                               |
-| `icon`  | 可选的、相对于包的 PNG 路径。Provider 注册图标有单独的 [SVG 约定](/docs/plugins/reference#providers)。                         |
+| `icon`  | 可选的、相对于包的 PNG 路径。Provider 注册图标有单独的 [SVG 约定](/docs/reference/plugins#providers)。                         |
 | `media` | 相对于包的路径或公开的 HTTPS URL。图片：PNG、JPG、JPEG、WebP 或 GIF。视频：MP4 或 WebM。第一张图片是卡片缩略图；视频作为补充。 |
 
 公开的媒体 URL 需要带有受支持的文件扩展名（不区分大小写），并且必须以对应的图片或视频内容类型返回 HTTP 200。SVG 和没有扩展名的附件 URL 不能作为注册表媒体。
@@ -221,7 +221,7 @@ paseo plugin add git:acme/paseo-review
 paseo plugin add git:acme/monorepo:plugins/review
 ```
 
-使用 `--ref` 为首次安装选择分支、标签或提交。只要 daemon 有访问权限，直接安装也支持私有仓库和其他 Git 托管平台；见[插件来源](/docs/plugins/reference#plugin-sources)。注册表提交接受公开的 GitHub 来源和公开的 npm 包。
+使用 `--ref` 为首次安装选择分支、标签或提交。只要 daemon 有访问权限，直接安装也支持私有仓库和其他 Git 托管平台；见[插件来源](/docs/reference/plugins#plugin-sources)。注册表提交接受公开的 GitHub 来源和公开的 npm 包。
 
 ## 插件注册表 {#plugin-registry}
 
@@ -241,7 +241,7 @@ paseo plugin add git:acme/monorepo:plugins/review
 paseo plugin add owner/slug
 ```
 
-npm 发布会自动收到更新 PR。Git 更新需要手动提交所需的修订。已有的注册表安装使用被批准的固定版本；直接通过 npm/Git 安装的插件遵循[来源参考](/docs/plugins/reference#plugin-sources)中各自的更新规则。
+npm 发布会自动收到更新 PR。Git 更新需要手动提交所需的修订。已有的注册表安装使用被批准的固定版本；直接通过 npm/Git 安装的插件遵循[来源参考](/docs/reference/plugins#plugin-sources)中各自的更新规则。
 
 ## 带构建步骤的插件 {#plugins-with-a-build-step}
 

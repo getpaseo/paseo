@@ -16,6 +16,8 @@ import {
   type WorkspaceDescriptor,
 } from "@/stores/session-store";
 import type { HostProfile } from "@/types/host-connection";
+import { createSwitchDriver } from "@/test/workspace-switch";
+import { workspaceRef } from "@/workspace/ref";
 import { recordWorkspaceVisit } from "@/workspace-switcher/mru";
 import { FloatingPlusLauncher } from "./floating-plus-launcher";
 
@@ -125,7 +127,12 @@ afterAll(async () => {
   }
 });
 
-function mountLauncher(props?: { onTapNewWorkspace?: () => void; onBeforeNavigate?: () => void }) {
+function mountLauncher(props?: {
+  wrapper?: React.ComponentType<React.PropsWithChildren>;
+  onTapNewWorkspace?: () => void;
+  onBeforeNavigate?: () => void;
+}) {
+  const Wrapper = props?.wrapper ?? React.Fragment;
   const onTapNewWorkspace = props?.onTapNewWorkspace ?? vi.fn();
   const onBeforeNavigate = props?.onBeforeNavigate ?? vi.fn();
   const container = document.createElement("div");
@@ -141,12 +148,14 @@ function mountLauncher(props?: { onTapNewWorkspace?: () => void; onBeforeNavigat
         <I18nextProvider i18n={i18n}>
           <QueryClientProvider client={queryClient}>
             <CoreRegistriesProvider>
-              <FloatingPlusLauncher
-                bottomSafeArea={0}
-                accessibilityLabel="New workspace"
-                onTapNewWorkspace={onTapNewWorkspace}
-                onBeforeNavigate={onBeforeNavigate}
-              />
+              <Wrapper>
+                <FloatingPlusLauncher
+                  bottomSafeArea={0}
+                  accessibilityLabel="New workspace"
+                  onTapNewWorkspace={onTapNewWorkspace}
+                  onBeforeNavigate={onBeforeNavigate}
+                />
+              </Wrapper>
             </CoreRegistriesProvider>
           </QueryClientProvider>
         </I18nextProvider>
@@ -195,6 +204,65 @@ describe("FloatingPlusLauncher", () => {
     fireEvent.keyDown(plusButton!, { key: " " });
     fireEvent.click(plusButton!, { detail: 0 });
     expect(onTapNewWorkspace).toHaveBeenCalledTimes(4);
+  });
+
+  it("keeps recent project pills idle until reveal, then replaces the oldest project", async () => {
+    const serverId = "srv-dev";
+    const session = useSessionStore.getState();
+    session.initializeSession(serverId, null, 0);
+    const projects = ["alpha", "beta", "gamma", "delta"].map((name) =>
+      makeProjectDescriptor({
+        projectId: name,
+        projectDisplayName: name,
+        projectRootPath: "/dev/" + name,
+      }),
+    );
+    session.setProjects(serverId, projects);
+    session.setWorkspaces(
+      serverId,
+      new Map(
+        projects.map((project) => [
+          project.projectId,
+          makeWorkspaceDescriptor({ ...project, id: project.projectId, activityAt: new Date(0) }),
+        ]),
+      ),
+    );
+    // The launcher sorts its three most recent projects alphabetically.
+    for (const workspaceId of ["delta", "gamma", "beta"]) {
+      recordWorkspaceVisit({ serverId, workspaceId });
+    }
+    const driver = createSwitchDriver(workspaceRef(serverId, "alpha"));
+    const countCommit = vi.fn();
+    const { container } = mountLauncher({
+      wrapper: ({ children }) => (
+        <driver.Provider>
+          <React.Profiler id="launcher" onRender={countCommit}>
+            {children}
+          </React.Profiler>
+        </driver.Provider>
+      ),
+    });
+    const pills = () =>
+      Array.from(container.querySelectorAll('[data-testid^="floating-pill-srv-"]'), (pill) =>
+        pill.getAttribute("data-testid"),
+      );
+    const before = [
+      "floating-pill-srv-dev:beta",
+      "floating-pill-srv-dev:delta",
+      "floating-pill-srv-dev:gamma",
+    ];
+    expect(pills()).toEqual(before);
+    await driver.begin();
+    countCommit.mockClear();
+    act(() => recordWorkspaceVisit({ serverId, workspaceId: "alpha" }));
+    expect(countCommit).not.toHaveBeenCalled();
+    expect(pills()).toEqual(before);
+    await driver.reveal();
+    expect(pills()).toEqual([
+      "floating-pill-srv-dev:alpha",
+      "floating-pill-srv-dev:beta",
+      "floating-pill-srv-dev:gamma",
+    ]);
   });
 
   it("pre-mounts up to 3 alphabetically sorted pills with single-letter icons and multi-host badges even when all 3 live on one host", () => {

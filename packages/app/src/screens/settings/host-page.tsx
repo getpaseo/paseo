@@ -19,7 +19,7 @@ import {
   getTerminalProfileIcon,
   DEFAULT_TERMINAL_PROFILES,
 } from "@getpaseo/protocol/terminal-profiles";
-import { AgentProfilesPage, type AgentProfilesBeforeLeaveGuard } from "@/agent-profiles";
+import { AgentProfilesPage } from "@/agent-profiles";
 import { AgentSkillsSection } from "@/agent-skills";
 import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-modal-sheet";
 import { PageLayout } from "@/components/page-layout";
@@ -48,8 +48,7 @@ import {
   useHostRuntimeSnapshot,
   useHosts,
 } from "@/runtime/host-runtime";
-import { ProviderList } from "@/provider-settings";
-import { openProviderSettings } from "@/navigation/settings-navigation";
+import { ProviderList, type AddProvider } from "@/provider-settings";
 import { HostUsageSection } from "@/usage";
 import { MetadataGenerationPage } from "@/screens/settings/metadata-generation-page";
 import { useSessionStore } from "@/stores/session-store";
@@ -316,11 +315,9 @@ export function HostToolsPage({ serverId }: { serverId: string }) {
 export function HostAgentProfilesPage({
   serverId,
   onBack,
-  onRegisterBeforeLeave,
 }: {
   serverId: string;
   onBack?: () => void;
-  onRegisterBeforeLeave?: (guard: AgentProfilesBeforeLeaveGuard | null) => void;
 }) {
   const { t } = useTranslation();
   const host = useHostProfile(serverId);
@@ -337,13 +334,7 @@ export function HostAgentProfilesPage({
     );
   }
 
-  return (
-    <AgentProfilesPage
-      serverId={serverId}
-      onBack={onBack}
-      onRegisterBeforeLeave={onRegisterBeforeLeave}
-    />
-  );
+  return <AgentProfilesPage serverId={serverId} onBack={onBack} />;
 }
 
 export function HostWorkspacesPage({ serverId }: { serverId: string }) {
@@ -374,12 +365,20 @@ export function HostWorkspacesPage({ serverId }: { serverId: string }) {
   );
 }
 
-export function HostProvidersPage({ serverId }: { serverId: string }) {
+export function HostProvidersPage({
+  serverId,
+  addProvider,
+  selectedProviderId,
+  onOpenProvider,
+  onProviderRemoved,
+}: {
+  serverId: string;
+  addProvider: AddProvider;
+  selectedProviderId: string | null;
+  onOpenProvider: (providerId: string) => void;
+  onProviderRemoved: (serverId: string, providerId: string) => void;
+}) {
   const host = useHostProfile(serverId);
-  const openProvider = useCallback(
-    (providerId: string) => openProviderSettings(serverId, providerId),
-    [serverId],
-  );
 
   if (!host) {
     return <HostNotFound />;
@@ -387,7 +386,13 @@ export function HostProvidersPage({ serverId }: { serverId: string }) {
 
   return (
     <View>
-      <ProviderList serverId={serverId} onOpenProvider={openProvider} />
+      <ProviderList
+        serverId={serverId}
+        addProvider={addProvider}
+        selectedProviderId={selectedProviderId}
+        onOpenProvider={onOpenProvider}
+        onRemoved={onProviderRemoved}
+      />
     </View>
   );
 }
@@ -794,6 +799,7 @@ function UpdateDaemonCard({ host }: { host: HostProfile }) {
 }
 
 function AutoArchiveMergedWorkspacesCard({ serverId }: { serverId: string }) {
+  const { t } = useTranslation();
   const isConnected = useHostRuntimeIsConnected(serverId);
   const { config, patchConfig } = useDaemonConfig(serverId);
 
@@ -815,13 +821,13 @@ function AutoArchiveMergedWorkspacesCard({ serverId }: { serverId: string }) {
   return (
     <SettingsCard testID="host-page-auto-archive-merged-workspaces-card">
       <SettingsRow
-        label="Archive merged PR workspaces"
-        hint="Automatically archive clean Paseo workspaces after their pull request is merged"
+        label={t("settings.host.workspaces.archiveAfterMerge.label")}
+        hint={t("settings.host.workspaces.archiveAfterMerge.description")}
       >
         <Switch
           value={config?.autoArchiveAfterMerge === true}
           onValueChange={handleValueChange}
-          accessibilityLabel="Archive merged PR workspaces"
+          accessibilityLabel={t("settings.host.workspaces.archiveAfterMerge.label")}
           testID="host-page-auto-archive-merged-workspaces-switch"
         />
       </SettingsRow>
@@ -830,6 +836,7 @@ function AutoArchiveMergedWorkspacesCard({ serverId }: { serverId: string }) {
 }
 
 function EnableTerminalAgentHooksCard({ serverId }: { serverId: string }) {
+  const { t } = useTranslation();
   const isConnected = useHostRuntimeIsConnected(serverId);
   const { config, patchConfig } = useDaemonConfig(serverId);
 
@@ -851,13 +858,13 @@ function EnableTerminalAgentHooksCard({ serverId }: { serverId: string }) {
   return (
     <SettingsCard testID="host-page-terminal-agent-hooks-card">
       <SettingsRow
-        label="Enable terminal agent hooks"
-        hint="Get notifications and status from terminal agents. This installs hooks in your agent config files."
+        label={t("settings.host.terminalAgents.hooks.label")}
+        hint={t("settings.host.terminalAgents.hooks.description")}
       >
         <Switch
           value={config?.enableTerminalAgentHooks === true}
           onValueChange={handleValueChange}
-          accessibilityLabel="Enable terminal agent hooks"
+          accessibilityLabel={t("settings.host.terminalAgents.hooks.label")}
           testID="host-page-terminal-agent-hooks-switch"
         />
       </SettingsRow>
@@ -1310,6 +1317,7 @@ function TerminalProfilesSection({ serverId }: { serverId: string }) {
 }
 
 export function HostTerminalsPage({ serverId }: { serverId: string }) {
+  const { t } = useTranslation();
   const host = useHostProfile(serverId);
 
   if (!host) {
@@ -1318,7 +1326,7 @@ export function HostTerminalsPage({ serverId }: { serverId: string }) {
 
   return (
     <View>
-      <SettingsSection title="Terminal agents">
+      <SettingsSection title={t("settings.host.terminalAgents.title")}>
         <EnableTerminalAgentHooksCard serverId={serverId} />
       </SettingsSection>
       <TerminalProfilesSection serverId={serverId} />

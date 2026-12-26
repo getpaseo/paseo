@@ -1,16 +1,13 @@
 import { fork } from "node:child_process";
 import { once } from "node:events";
-import { mkdir, mkdtemp, rm } from "node:fs/promises";
-import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { WebSocket } from "ws";
 import { expect, test } from "vitest";
+import { createTempDir } from "../../test-utils/temp-dir.js";
 import { withTimeout } from "../../utils/promise-timeout.js";
 
 async function withDaemon(run: (listen: string, shutdown: () => Promise<void>) => Promise<void>) {
-  const artifacts = fileURLToPath(new URL("../../../../../.artifacts/", import.meta.url));
-  await mkdir(artifacts, { recursive: true });
-  const home = await mkdtemp(path.join(artifacts, "paseo-shutdown-"));
+  const home = await createTempDir("paseo-shutdown-");
   const worker = fork(fileURLToPath(new URL("../daemon-worker.ts", import.meta.url)), [], {
     execArgv: ["--import", "tsx"],
     silent: true,
@@ -46,7 +43,6 @@ async function withDaemon(run: (listen: string, shutdown: () => Promise<void>) =
     clearInterval(heartbeat);
     if (worker.exitCode === null && worker.signalCode === null) worker.kill("SIGKILL");
     await exited;
-    await rm(home, { recursive: true, force: true });
   }
 
   async function waitForReady() {

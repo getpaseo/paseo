@@ -1,17 +1,21 @@
 import type { Logger } from "pino";
 import { createHash, randomUUID } from "node:crypto";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { join } from "node:path";
-import { z } from "zod";
-import {
-  CreationSnapshotSchema,
-  type AgentSnapshotPayload,
-  type CreationSnapshot,
-  type WorkspaceDescriptorPayload,
+import type {
+  AgentSnapshotPayload,
+  CreationSnapshot,
+  WorkspaceDescriptorPayload,
 } from "@getpaseo/protocol/messages";
-import { writeFileAtomic } from "../atomic-file.js";
+import type { DaemonDatabase } from "../database/index.js";
+import type { LegacyAgentCreation } from "../message-receipts/index.js";
+import { ReceiptLifecycle } from "../receipt-lifecycle.js";
 import { toWireError } from "../wire-error.js";
 import { generateWorkspaceId } from "../workspace-registry-model.js";
+import { importLegacyCreations } from "./legacy-import.js";
+import { CreationReceiptsTable, type CreationReceipt } from "./receipts-table.js";
+
+export { creationStoreSchema } from "./receipts-table.js";
+
+const PRUNE_BATCH_SIZE = 2000;
 
 type Observer = (snapshot: CreationSnapshot) => void;
 export interface CreatedAgent {
@@ -40,75 +44,63 @@ export type CreationInput = CreationRequest &
     | { kind: "workspace" }
     | { kind: "agent"; readAgent: (id: string) => Promise<AgentSnapshotPayload | null> }
   );
-const RecordSchema = z.object({
-  fingerprint: z.string(),
-  snapshot: CreationSnapshotSchema,
-  inFlight: z.enum(["workspace", "agent", "prompt"]).nullable(),
-});
-type Record = z.infer<typeof RecordSchema>;
+export interface CreationServiceOptions {
+  database: DaemonDatabase;
+  /** The JSON receipts of daemons from before `paseo.db`, imported once. */
+  legacyDirectory: string;
+  logger: Logger;
+  /** Looks up an agent created before creation had its own store. */
+  findLegacyAgentCreation: (idempotencyKey: string) => Promise<LegacyAgentCreation | null>;
+  validateCompleted?: (snapshot: CreationSnapshot) => Promise<void>;
+}
+
+/** What admitting a request found: an outcome already recorded, or a run to wait for. */
+type Admission =
+  | { kind: "settled"; snapshot: CreationSnapshot }
+  | { kind: "running"; completion: Promise<CreationSnapshot> };
 
 /** Owns creation across socket lifetimes. Resource owners perform work; this module commits its milestones. */
 export class CreationService {
   private admission: Promise<unknown> = Promise.resolve();
   private readonly active = new Map<string, Promise<CreationSnapshot>>();
-  private readonly receiptOperations = new Map<string, Promise<void>>();
   private readonly observers = new Map<string, Set<Observer>>();
-  constructor(
-    private readonly directory: string,
-    private readonly logger: Logger,
-    private readonly validateCompleted: (
-      snapshot: CreationSnapshot,
-    ) => Promise<void> = async () => {},
-    private readonly legacyDirectory?: string,
-  ) {}
+  private readonly table: CreationReceiptsTable;
+  private readonly lifecycle: ReceiptLifecycle;
+  private readonly logger: Logger;
+  private readonly validateCompleted: (snapshot: CreationSnapshot) => Promise<void>;
+  private readonly findLegacyAgentCreation: CreationServiceOptions["findLegacyAgentCreation"];
+
+  constructor(options: CreationServiceOptions) {
+    const { database, legacyDirectory, logger } = options;
+    const table = new CreationReceiptsTable(database);
+    this.table = table;
+    this.logger = logger;
+    this.findLegacyAgentCreation = options.findLegacyAgentCreation;
+    this.validateCompleted = options.validateCompleted ?? (async () => {});
+    this.lifecycle = new ReceiptLifecycle({
+      meta: table,
+      legacyDirectory,
+      logger,
+      pruneBatchSize: PRUNE_BATCH_SIZE,
+      prune: (beforeMs, limit) => table.pruneExpired(beforeMs, limit),
+      importLegacy: (cutoffMs, signal) =>
+        importLegacyCreations({ directory: legacyDirectory, table, cutoffMs, signal, logger }),
+    });
+  }
+
+  /** Imports older receipts now instead of on the first creation. */
+  initialize(): Promise<void> {
+    return this.lifecycle.ready();
+  }
+
+  /** Stops pruning. Call before closing the database. */
+  close(): void {
+    this.lifecycle.close();
+  }
 
   async create(input: CreationInput, observer?: Observer): Promise<CreationSnapshot> {
     const identity = identityFor(input.kind, input.key);
-    const admitted = this.admission.then(async () => {
-      await mkdir(this.directory, { recursive: true });
-      const fingerprint = digest(input.request);
-      let record = await this.read(identity);
-      if (!record) record = await this.readLegacyAgent(input, fingerprint);
-      if (record && record.fingerprint !== fingerprint)
-        throw new Error(`${input.kind}_request_key_conflict`);
-      const running = this.active.get(identity);
-      if (running && record) return { completion: running, snapshot: record.snapshot };
-      if (record && !running) await this.adoptSavedAgent(identity, record, input);
-      if (record?.snapshot.phase === "completed") await this.validateCompleted(record.snapshot);
-      if (record?.snapshot.phase === "completed" || record?.snapshot.outcomeUnknown) {
-        return { completion: Promise.resolve(record.snapshot), snapshot: record.snapshot };
-      }
-      if (record?.inFlight) {
-        await this.publish(identity, record, {
-          phase: "failed",
-          error: `${input.kind}_request_outcome_unknown`,
-          failedStage: record.inFlight,
-          outcomeUnknown: true,
-        });
-        return { completion: Promise.resolve(record.snapshot), snapshot: record.snapshot };
-      }
-      if (!record) {
-        record = initialRecord(input, fingerprint);
-        // Persist identity before claiming resources. A failed admission can only retry these IDs.
-        await this.write(identity, record);
-      }
-      await this.claimResources(identity, record.snapshot, input);
-      if (record.snapshot.phase === "failed") {
-        await this.publish(identity, record, {
-          phase: record.snapshot.workspace ? "workspace_ready" : "accepted",
-          error: null,
-          errorCode: undefined,
-          failedStage: undefined,
-          outcomeUnknown: undefined,
-        });
-      }
-      const snapshot = record.snapshot;
-      // Defer the runner until admission has installed the initiating observer.
-      const completion = Promise.resolve().then(() => this.run(identity, record, input));
-      this.active.set(identity, completion);
-      void completion.finally(() => this.active.delete(identity)).catch(() => undefined);
-      return { completion, snapshot };
-    });
+    const admitted = this.admission.then(() => this.admit(identity, input, observer));
     this.admission = admitted.then(
       () => undefined,
       () => undefined,
@@ -116,12 +108,65 @@ export class CreationService {
     // Install before admission starts, so even a fast local provision cannot outrun observation.
     const unsubscribe = observer ? this.observe(identity, observer) : () => {};
     try {
-      const { completion, snapshot } = await admitted;
+      const admission = await admitted;
+      if (admission.kind === "running") return await admission.completion;
+      const { snapshot } = admission;
+      if (snapshot.phase === "completed") await this.validateCompleted(snapshot);
       if (observer) this.notify(observer, snapshot);
-      return await completion;
+      return snapshot;
     } finally {
       unsubscribe();
     }
+  }
+
+  /** Runs one at a time, so two requests cannot claim the same resource. */
+  private async admit(
+    identity: string,
+    input: CreationInput,
+    observer: Observer | undefined,
+  ): Promise<Admission> {
+    await this.lifecycle.ready();
+    const fingerprint = digest(input.request);
+    let record =
+      this.table.get(identity) ?? (await this.readLegacyAgent(identity, input, fingerprint));
+    if (record && record.fingerprint !== fingerprint)
+      throw new Error(`${input.kind}_request_key_conflict`);
+    const running = this.active.get(identity);
+    if (running && record) {
+      if (observer) this.notify(observer, record.snapshot);
+      return { kind: "running", completion: running };
+    }
+    if (record) await this.adoptSavedAgent(identity, record, input);
+    if (record?.snapshot.phase === "completed" || record?.snapshot.outcomeUnknown) {
+      return { kind: "settled", snapshot: record.snapshot };
+    }
+    if (record?.inFlight) {
+      this.publish(identity, record, {
+        phase: "failed",
+        error: `${input.kind}_request_outcome_unknown`,
+        failedStage: record.inFlight,
+        outcomeUnknown: true,
+      });
+      return { kind: "settled", snapshot: record.snapshot };
+    }
+    record ??= initialRecord(input, fingerprint);
+    await this.claimResources(identity, record, input);
+    if (record.snapshot.phase === "failed") {
+      this.publish(identity, record, {
+        phase: record.snapshot.workspace ? "workspace_ready" : "accepted",
+        error: null,
+        errorCode: undefined,
+        failedStage: undefined,
+        outcomeUnknown: undefined,
+      });
+    }
+    // Notify before the runner exists, so its milestones can only follow this snapshot.
+    if (observer) this.notify(observer, record.snapshot);
+    const admitted = record;
+    const completion = Promise.resolve().then(() => this.run(identity, admitted, input));
+    this.active.set(identity, completion);
+    void completion.finally(() => this.active.delete(identity)).catch(() => undefined);
+    return { kind: "running", completion };
   }
 
   async subscribe(
@@ -133,9 +178,10 @@ export class CreationService {
     const unsubscribe = this.observe(identity, observer);
     try {
       await this.admission;
-      const record = await this.read(identity);
+      await this.lifecycle.ready();
+      const record = this.table.get(identity);
       if (record?.inFlight && !this.active.has(identity)) {
-        await this.publish(identity, record, {
+        this.publish(identity, record, {
           phase: "failed",
           failedStage: record.inFlight,
           outcomeUnknown: true,
@@ -152,18 +198,18 @@ export class CreationService {
 
   private async run(
     identity: string,
-    record: Record,
+    record: CreationReceipt,
     input: CreationInput,
   ): Promise<CreationSnapshot> {
     try {
       if (input.provision && !record.snapshot.workspace) {
         record.inFlight = "workspace";
-        await this.write(identity, record);
+        this.table.save(identity, record);
         const { workspace, setupSkippedReason } = await input.provision(
           record.snapshot.workspaceId!,
         );
         record.inFlight = null;
-        await this.publish(identity, record, {
+        this.publish(identity, record, {
           phase: "workspace_ready",
           workspace,
           workspaceId: workspace.id,
@@ -172,13 +218,13 @@ export class CreationService {
       }
       if (input.hasAgent && input.createAgent && !record.snapshot.agent) {
         record.inFlight = "agent";
-        await this.write(identity, record);
+        this.table.save(identity, record);
         const { agent, initialPromptStarted } = await input.createAgent(
           record.snapshot.agentId!,
           record.snapshot.workspace,
           async (readyAgent) => {
             record.inFlight = input.hasPrompt ? "prompt" : null;
-            await this.publish(identity, record, {
+            this.publish(identity, record, {
               phase: "agent_ready",
               agent: readyAgent,
               workspaceId: readyAgent.workspaceId ?? record.snapshot.workspaceId,
@@ -187,11 +233,11 @@ export class CreationService {
         );
         record.inFlight = null;
         if (initialPromptStarted)
-          await this.publish(identity, record, { phase: "prompt_started", agent });
+          this.publish(identity, record, { phase: "prompt_started", agent });
         else record.snapshot = { ...record.snapshot, agent };
       }
       record.inFlight = null;
-      await this.publish(identity, record, { phase: "completed" });
+      this.publish(identity, record, { phase: "completed" });
     } catch (error) {
       const stage = record.inFlight ?? "agent";
       const resourceId =
@@ -205,7 +251,7 @@ export class CreationService {
       // A failed provider startup with no registered resource can retry under the same ID.
       // A partially provisioned resource or an attempted prompt needs reconciliation.
       if (!unknown) record.inFlight = null;
-      await this.publish(identity, record, {
+      this.publish(identity, record, {
         phase: "failed",
         error: message,
         errorCode: code,
@@ -222,7 +268,7 @@ export class CreationService {
    */
   private async adoptSavedAgent(
     identity: string,
-    record: Record,
+    record: CreationReceipt,
     input: CreationInput,
   ): Promise<void> {
     const stoppedAtAgent =
@@ -232,7 +278,7 @@ export class CreationService {
     const agent = await input.readAgent(record.snapshot.agentId!);
     if (!agent) return;
     record.inFlight = null;
-    await this.publish(identity, record, {
+    this.publish(identity, record, {
       phase: "completed",
       agent,
       workspaceId: agent.workspaceId ?? record.snapshot.workspaceId,
@@ -245,19 +291,14 @@ export class CreationService {
 
   // COMPAT(agentRequestReceipts): added in v0.8.0, remove after 2027-03-11 once old creation receipts can expire.
   // Import the previous receipt format; it is never a second execution path.
-  private async readLegacyAgent(input: CreationInput, fingerprint: string): Promise<Record | null> {
-    if (input.kind !== "agent" || !this.legacyDirectory) return null;
-    const text = await readOptional(
-      join(this.legacyDirectory, `${digest(["create", input.key])}.json`),
-    );
-    if (text === null) return null;
-    const receipt = z
-      .object({
-        fingerprint: z.string(),
-        state: z.enum(["pending", "completed"]),
-        agentId: z.string(),
-      })
-      .parse(JSON.parse(text));
+  private async readLegacyAgent(
+    identity: string,
+    input: CreationInput,
+    fingerprint: string,
+  ): Promise<CreationReceipt | null> {
+    if (input.kind !== "agent") return null;
+    const receipt = await this.findLegacyAgentCreation(input.key);
+    if (!receipt) return null;
     if (receipt.fingerprint !== digest({ type: "create_agent_request", ...input.request }))
       throw new Error("agent_request_key_conflict");
     const agent = await input.readAgent(receipt.agentId);
@@ -272,34 +313,30 @@ export class CreationService {
       error: agent ? null : "agent_request_outcome_unknown",
       ...(agent ? {} : { failedStage: "agent", outcomeUnknown: true }),
     };
-    await this.write(identityFor(input.kind, input.key), record);
+    this.table.save(identity, record);
     return record;
   }
 
+  /** Stores the receipt and claims the IDs it names, all or nothing. */
   private async claimResources(
     identity: string,
-    snapshot: CreationSnapshot,
+    record: CreationReceipt,
     input: CreationInput,
   ): Promise<void> {
-    if (input.kind === "workspace" && snapshot.workspaceId)
-      await this.claim(identity, "workspace", snapshot.workspaceId, input.exists);
-    if (snapshot.agentId) await this.claim(identity, "agent", snapshot.agentId, input.exists);
-  }
-
-  private async claim(
-    identity: string,
-    kind: "workspace" | "agent",
-    id: string,
-    exists: CreationInput["exists"],
-  ): Promise<void> {
-    const file = join(this.directory, `${digest([kind, id])}.claim`);
-    const owner = await readOptional(file);
-    if (owner !== null) {
-      if (owner !== identity) throw new Error(`${kind}_id_conflict`);
-      return;
+    const { workspaceId, agentId } = record.snapshot;
+    const resources: ["workspace" | "agent", string][] = [];
+    if (input.kind === "workspace" && workspaceId) resources.push(["workspace", workspaceId]);
+    if (agentId) resources.push(["agent", agentId]);
+    const unclaimed: string[] = [];
+    for (const [kind, id] of resources) {
+      const claimHash = digest([kind, id]);
+      const owner = this.table.claimOwner(claimHash);
+      if (owner === identity) continue;
+      // A live resource stays protected after the receipt that claimed it was pruned.
+      if (owner !== null || (await input.exists(kind, id))) throw new Error(`${kind}_id_conflict`);
+      unclaimed.push(claimHash);
     }
-    if (await exists(kind, id)) throw new Error(`${kind}_id_conflict`);
-    await writeFile(file, identity, { flag: "wx", mode: 0o600 });
+    this.table.save(identity, record, unclaimed);
   }
   private observe(identity: string, observer: Observer): () => void {
     const observers = this.observers.get(identity) ?? new Set<Observer>();
@@ -325,46 +362,18 @@ export class CreationService {
       );
     }
   }
-  private async publish(
+  private publish(
     identity: string,
-    record: Record,
+    record: CreationReceipt,
     update: Partial<CreationSnapshot>,
-  ): Promise<void> {
+  ): void {
     record.snapshot = { ...record.snapshot, ...update, revision: record.snapshot.revision + 1 };
-    await this.write(identity, record);
+    this.table.save(identity, record);
     for (const observer of this.observers.get(identity) ?? [])
       this.notify(observer, record.snapshot);
   }
-  private write(identity: string, record: Record): Promise<void> {
-    // Serialize now: the runner mutates the record after queueing this write.
-    const contents = JSON.stringify(record, null, 2);
-    return this.accessReceipt(identity, () =>
-      writeFileAtomic(join(this.directory, `${identity}.json`), contents),
-    );
-  }
-  private read(identity: string): Promise<Record | null> {
-    return this.accessReceipt(identity, async () => {
-      const text = await readOptional(join(this.directory, `${identity}.json`));
-      return text === null ? null : RecordSchema.parse(JSON.parse(text));
-    });
-  }
-  private accessReceipt<T>(identity: string, access: () => Promise<T>): Promise<T> {
-    // Admission and the runner progress independently. Keep this owner from
-    // holding a receipt read open while atomically replacing the same file.
-    const previous = this.receiptOperations.get(identity) ?? Promise.resolve();
-    const result = previous.then(access);
-    const settled = result.then(
-      () => undefined,
-      () => undefined,
-    );
-    this.receiptOperations.set(identity, settled);
-    void settled.finally(() => {
-      if (this.receiptOperations.get(identity) === settled) this.receiptOperations.delete(identity);
-    });
-    return result;
-  }
 }
-function initialRecord(input: CreationInput, fingerprint: string): Record {
+function initialRecord(input: CreationInput, fingerprint: string): CreationReceipt {
   return {
     fingerprint,
     inFlight: null,
@@ -392,12 +401,4 @@ function digest(input: unknown): string {
       }),
     )
     .digest("hex");
-}
-async function readOptional(file: string): Promise<string | null> {
-  try {
-    return await readFile(file, "utf8");
-  } catch (error) {
-    if (error instanceof Error && "code" in error && error.code === "ENOENT") return null;
-    throw error;
-  }
 }

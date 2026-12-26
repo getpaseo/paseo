@@ -131,7 +131,9 @@ function isAudioOutput(message: SessionOutboundMessage): boolean {
 }
 
 async function waitForAudioOutput(host: FakeVoiceHost): Promise<void> {
-  await vi.waitFor(() => expect(host.emitted.filter(isAudioOutput)).toHaveLength(1));
+  await vi.waitFor(() =>
+    expect(host.emitted.filter(isAudioOutput).length).toBeGreaterThanOrEqual(1),
+  );
 }
 
 async function settle(): Promise<void> {
@@ -195,9 +197,13 @@ describe("VoiceSession streaming transcription", () => {
     try {
       await waitForAudioOutput(host);
       abortRequested = true;
+      // Voice mode sends the next sentence ahead of the confirmation, so a second segment may
+      // already be out when the abort arrives. Nothing may be emitted after it.
+      const emittedAtAbort = host.emitted.filter(isAudioOutput).length;
       await voiceSession.handleAbort();
       await playback;
-      expect(host.emitted.filter(isAudioOutput)).toHaveLength(1);
+      expect(host.emitted.filter(isAudioOutput)).toHaveLength(emittedAtAbort);
+      expect(emittedAtAbort).toBeLessThanOrEqual(2);
       expect(external.signal.aborted).toBe(false);
     } finally {
       external.abort();

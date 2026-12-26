@@ -1,5 +1,7 @@
-import { useEffect, useLayoutEffect, useRef, type RefObject } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import type { ScrollView } from "react-native";
+import { getRevealScrollDelta } from "@/components/ui/scroll-reveal";
+import type { WorkspaceTabsScrollHandle } from "./workspace-tabs-scroll";
 import {
   resolveWorkspaceTabsScrollElement,
   resolveWorkspaceTabsWheelScroll,
@@ -9,7 +11,8 @@ import {
 export function useWorkspaceTabsScroll(
   enabled: boolean,
   activeTabKey: string | null,
-): RefObject<ScrollView | null> {
+  _itemKeys: readonly string[],
+): WorkspaceTabsScrollHandle {
   const scrollRef = useRef<ScrollView>(null);
 
   useLayoutEffect(() => {
@@ -29,10 +32,14 @@ export function useWorkspaceTabsScroll(
     const left = strip.getBoundingClientRect().left + strip.clientLeft;
     const right = left + strip.clientWidth;
     const tabBounds = tab.getBoundingClientRect();
-    if (tabBounds.left < left) {
-      strip.scrollLeft += tabBounds.left - left;
-    } else if (tabBounds.right > right) {
-      strip.scrollLeft += tabBounds.right - right;
+    const delta = getRevealScrollDelta({
+      itemStart: tabBounds.left,
+      itemEnd: tabBounds.right,
+      viewportStart: left,
+      viewportEnd: right,
+    });
+    if (delta !== null) {
+      strip.scrollLeft += delta;
     }
   }, [enabled, activeTabKey]);
 
@@ -67,5 +74,5 @@ export function useWorkspaceTabsScroll(
     return () => node.removeEventListener("wheel", handleWheel);
   }, [enabled]);
 
-  return scrollRef;
+  return useMemo(() => ({ ref: scrollRef }), []);
 }

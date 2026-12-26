@@ -42,6 +42,24 @@ describe("gallery funding branding", () => {
     expect(galleryFundingButtonLabel({ url: "https://ifdian.net/a/xrsec" }, enT)).toBe("Sponsor");
   });
 
+  it("names each platform the way that platform asks to be supported", () => {
+    const labels = [...KNOWN_PLUGIN_FUNDING_PLATFORMS].map((platform) => [
+      platform,
+      galleryFundingButtonLabel({ platform, url: "https://example.com" }, enT),
+    ]);
+
+    expect(Object.fromEntries(labels)).toEqual({
+      github: "Sponsor on GitHub",
+      kofi: "Support on Ko-fi",
+      buymeacoffee: "Buy Me a Coffee",
+      opencollective: "Sponsor on Open Collective",
+      patreon: "Support on Patreon",
+      polar: "Sponsor on Polar",
+      liberapay: "Donate on Liberapay",
+      paypal: "Donate via PayPal",
+    });
+  });
+
   it("clears WCAG non-text contrast for brand icons on built-in light and dark Paseo card surfaces", () => {
     const builtInThemes = [
       { name: "light", theme: lightTheme },

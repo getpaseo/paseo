@@ -62,8 +62,8 @@ export interface AgentProfileDrawerProps {
   onStepNext?: () => void;
   onClose: () => void;
   onSave: (value: AgentProfileValue) => Promise<void>;
-  onDuplicate?: (profileId: string) => void;
-  onRemove?: (profileId: string) => void;
+  onDuplicate?: (duplicate: AgentProfileFormSession["duplicate"]) => void;
+  onRemove?: (profile: AgentProfile, remove: AgentProfileFormSession["remove"]) => void;
 }
 
 /**
@@ -251,11 +251,13 @@ function DrawerHeader({
 
 function DrawerFooter({
   canSubmit,
+  isSaving,
   isSubmitting,
   onClose,
   onSave,
 }: {
   canSubmit: boolean;
+  isSaving: boolean;
   isSubmitting: boolean;
   onClose: () => void;
   onSave: () => void;
@@ -275,7 +277,7 @@ function DrawerFooter({
         variant="default"
         onPress={onSave}
         disabled={!canSubmit}
-        loading={isSubmitting}
+        loading={isSaving}
         testID="agent-profile-save-button"
       >
         {t("settings.host.agentProfiles.save")}
@@ -299,7 +301,7 @@ function AgentProfileDrawerContent({
   onRemove,
 }: AgentProfileDrawerProps & { session: AgentProfileFormSession }): ReactElement {
   const { t } = useTranslation();
-  const { model, state, save } = session;
+  const { model, state, save, duplicate, remove } = session;
   const drawerLayer = useOverlayLayer("floating");
 
   const handleOverlayKeyDown = useCallback(
@@ -338,15 +340,15 @@ function AgentProfileDrawerContent({
 
   const handleDuplicate = useCallback(() => {
     if (profile && onDuplicate) {
-      onDuplicate(profile.id);
+      onDuplicate(duplicate);
     }
-  }, [onDuplicate, profile]);
+  }, [duplicate, onDuplicate, profile]);
 
   const handleRemove = useCallback(() => {
     if (profile && onRemove) {
-      onRemove(profile.id);
+      onRemove(profile, remove);
     }
-  }, [onRemove, profile]);
+  }, [onRemove, profile, remove]);
 
   const handleBackdropPress = useCallback(() => {
     if (!state.isSubmitting) {
@@ -400,6 +402,7 @@ function AgentProfileDrawerContent({
 
           <DrawerFooter
             canSubmit={state.canSubmit}
+            isSaving={state.pendingWrite === "save"}
             isSubmitting={state.isSubmitting}
             onClose={onClose}
             onSave={handleSavePress}

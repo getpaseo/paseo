@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { AgentStreamEventPayload } from "@getpaseo/protocol/messages";
 import type { AgentTimelineItem, ToolCallDetail } from "@getpaseo/protocol/agent-types";
 import {
+  appendSubmittedUserMessage,
   createUserMessage,
   hydrateStreamState,
   type AgentToolCallItem,
@@ -102,6 +103,21 @@ function makeTimelineEntry(
     seqEnd,
     provider: "claude",
     item,
+    timestamp: new Date(1000 + seq).toISOString(),
+  };
+}
+
+function compactionEntry(
+  seq: number,
+  status: "loading" | "completed",
+  turnId?: string,
+): TimelineResponseEntry {
+  return {
+    seqStart: seq,
+    seqEnd: seq,
+    provider: "codex",
+    item: { type: "compaction", status, trigger: "auto" },
+    ...(turnId ? { turnId } : {}),
     timestamp: new Date(1000 + seq).toISOString(),
   };
 }
@@ -849,25 +865,68 @@ describe("processTimelineResponse", () => {
     ]);
   });
 
-  it("keeps one completed compaction when bootstrap contains its loading state", () => {
-    const liveCompaction = hydrateStreamState(
-      [
-        {
-          event: {
-            type: "timeline",
-            provider: "codex",
-            item: { type: "compaction", status: "completed", trigger: "auto", preTokens: 1200 },
-          } as AgentStreamEventPayload,
-          timestamp: new Date(2000),
-          timelineCursor: { epoch: "epoch-1", seq: 2, anchorSeq: 2 },
+  it.each([
+    { starts: [1], expectedAnchor: 1 },
+    { starts: [1, 2], expectedAnchor: 2 },
+  ])(
+    "merges a retained compaction into anchor $expectedAnchor for starts $starts",
+    ({ starts, expectedAnchor }) => {
+      const minSeq = Math.min(...starts);
+      const maxSeq = Math.max(...starts);
+      const nextSeq = maxSeq + 1;
+      const liveCompaction = hydrateStreamState(
+        [
+          {
+            event: {
+              type: "timeline",
+              provider: "codex",
+              item: { type: "compaction", status: "completed", trigger: "auto", preTokens: 1200 },
+            } as AgentStreamEventPayload,
+            timestamp: new Date(1000 + nextSeq),
+            timelineCursor: { epoch: "epoch-1", seq: nextSeq, anchorSeq: nextSeq },
+          },
+        ],
+        { source: "canonical" },
+      );
+      const result = processTimelineResponse({
+        ...baseTimelineInput,
+        currentHead: liveCompaction,
+        isInitializing: true,
+        hasActiveInitDeferred: true,
+        payload: {
+          ...baseTimelineInput.payload,
+          direction: "tail",
+          reset: false,
+          epoch: "epoch-1",
+          window: { minSeq, maxSeq, nextSeq },
+          startCursor: { seq: minSeq },
+          endCursor: { seq: maxSeq },
+          entries: starts.map((seq) => compactionEntry(seq, "loading")),
         },
-      ],
-      { source: "canonical" },
-    );
+      });
 
+      expect([...result.tail, ...result.head].filter((item) => item.kind === "compaction")).toEqual(
+        [
+          ...starts.slice(0, -1).map((seq) =>
+            expect.objectContaining({
+              status: "loading",
+              timelineCursor: { epoch: "epoch-1", seq, anchorSeq: seq },
+            }),
+          ),
+          expect.objectContaining({
+            timelineCursor: { epoch: "epoch-1", seq: nextSeq, anchorSeq: expectedAnchor },
+            status: "completed",
+            trigger: "auto",
+            preTokens: 1200,
+          }),
+        ],
+      );
+    },
+  );
+
+  it("closes the newest loading compaction when older attempts were left open", () => {
     const result = processTimelineResponse({
       ...baseTimelineInput,
-      currentHead: liveCompaction,
       isInitializing: true,
       hasActiveInitDeferred: true,
       payload: {
@@ -875,27 +934,38 @@ describe("processTimelineResponse", () => {
         direction: "tail",
         reset: false,
         epoch: "epoch-1",
+        window: { minSeq: 1, maxSeq: 11, nextSeq: 12 },
         startCursor: { seq: 1 },
-        endCursor: { seq: 1 },
+        endCursor: { seq: 11 },
         entries: [
-          {
-            seqStart: 1,
-            seqEnd: 1,
-            provider: "codex",
-            item: { type: "compaction", status: "loading", trigger: "auto" },
-            timestamp: new Date(1000).toISOString(),
-          },
+          compactionEntry(1, "loading"),
+          compactionEntry(2, "loading"),
+          compactionEntry(3, "loading"),
+          makeTimelineEntry(4, "keep working", "user_message"),
+          compactionEntry(5, "loading"),
+          ...[6, 7, 8, 9, 10].map((seq) =>
+            makeToolCallTimelineEntry(seq, `call-${seq}`, "completed", {
+              type: "unknown",
+              input: {},
+              output: null,
+            }),
+          ),
+          compactionEntry(11, "completed"),
         ],
       },
     });
 
-    expect([...result.tail, ...result.head].filter((item) => item.kind === "compaction")).toEqual([
-      expect.objectContaining({
-        timelineCursor: { epoch: "epoch-1", seq: 2, anchorSeq: 1 },
-        status: "completed",
-        trigger: "auto",
-        preTokens: 1200,
-      }),
+    expect(
+      [...result.tail, ...result.head]
+        .filter(
+          (item): item is Extract<StreamItem, { kind: "compaction" }> => item.kind === "compaction",
+        )
+        .map((item) => ({ status: item.status, cursor: item.timelineCursor })),
+    ).toEqual([
+      { status: "loading", cursor: { epoch: "epoch-1", seq: 1, anchorSeq: 1 } },
+      { status: "loading", cursor: { epoch: "epoch-1", seq: 2, anchorSeq: 2 } },
+      { status: "loading", cursor: { epoch: "epoch-1", seq: 3, anchorSeq: 3 } },
+      { status: "completed", cursor: { epoch: "epoch-1", seq: 11, anchorSeq: 5 } },
     ]);
   });
 
@@ -2098,6 +2168,500 @@ describe("processTimelineResponse", () => {
     ]);
   });
 
+  it("keeps live reasoning contiguous across a carriage return chunk", () => {
+    const live = processAgentStreamEvents({
+      events: ["Think", "\r", "\nmore"].map((chunk, i) =>
+        makeStreamReducerEvent(makeTimelineEvent(chunk, "reasoning"), i + 1),
+      ),
+      currentTail: [],
+      currentHead: [],
+      currentCursor: undefined,
+    });
+    expect([...live.tail, ...live.head]).toMatchObject([
+      { kind: "thought", text: "Think\nmore", timelineCursor: { anchorSeq: 1, seq: 3 } },
+    ]);
+  });
+
+  function splitPendingThought() {
+    const first = processAgentStreamEvents({
+      events: [makeStreamReducerEvent(makeTimelineEvent("Think", "reasoning"), 1)],
+      currentTail: [],
+      currentHead: [],
+      currentCursor: undefined,
+    });
+    const pending = appendSubmittedUserMessage({
+      ...first,
+      message: makeSubmittedUserMessage("next", "pending"),
+    });
+    return processAgentStreamEvents({
+      events: [makeStreamReducerEvent(makeTimelineEvent("ing", "reasoning"), 2)],
+      currentTail: pending.tail,
+      currentHead: pending.head,
+      currentCursor: first.cursor ?? undefined,
+    });
+  }
+
+  it.each([
+    { direction: "after", mergeWindow: false, start: 3, end: 3, text: "Thinking." },
+    { direction: "before", mergeWindow: true, start: 1, end: 3, text: "Thinking." },
+    { direction: "before", mergeWindow: true, start: 1, end: 2, text: "Thinking" },
+  ] as const)(
+    "reconciles a thought above an unacknowledged prompt ($direction to $end)",
+    ({ direction, mergeWindow, start, end, text }) => {
+      const live = splitPendingThought();
+      const result = processTimelineResponse({
+        ...baseTimelineInput,
+        currentTail: live.tail,
+        currentHead: live.head,
+        currentCursor: live.cursor ?? undefined,
+        sendingClientMessageIds: ["pending"],
+        payload: {
+          ...baseTimelineInput.payload,
+          epoch: "epoch-1",
+          direction,
+          mergeWindow,
+          startCursor: { seq: start },
+          endCursor: { seq: end },
+          entries: [makeTimelineEntry(1, text, "reasoning", end)],
+        },
+      });
+      expect([...result.tail, ...result.head]).toMatchObject([
+        { kind: "thought", text, timelineCursor: { anchorSeq: 1, seq: end } },
+        { kind: "user_message", text: "next" },
+      ]);
+    },
+  );
+
+  function recoverThought(turnId: string | undefined, openTurnId: string | null | undefined) {
+    const partial = processTimelineResponse({
+      ...baseTimelineInput,
+      payload: {
+        ...baseTimelineInput.payload,
+        reset: true,
+        window: { minSeq: 1, maxSeq: 1, nextSeq: 2 },
+        startCursor: { seq: 1 },
+        endCursor: { seq: 1 },
+        entries: [{ ...makeTimelineEntry(1, "Think", "reasoning"), turnId }],
+      },
+    });
+    return processTimelineResponse({
+      openTurnId,
+      ...baseTimelineInput,
+      currentTail: partial.tail,
+      currentHead: partial.head,
+      currentCursor: partial.cursor ?? undefined,
+      payload: {
+        ...baseTimelineInput.payload,
+        window: { minSeq: 1, maxSeq: 2, nextSeq: 3 },
+        startCursor: { seq: 2 },
+        endCursor: { seq: 2 },
+        entries: [{ ...makeTimelineEntry(1, "Thinking", "reasoning", 2), turnId }],
+      },
+    });
+  }
+
+  it.each([
+    { name: "reset", reset: true },
+    { name: "forward", reset: false },
+  ])("resumes the open thought on a $name page", ({ reset }) => {
+    const result = processTimelineResponse({
+      ...baseTimelineInput,
+      openTurnId: "active",
+      currentCursor: { epoch: "epoch-1", startSeq: 1, endSeq: 1 },
+      payload: {
+        ...baseTimelineInput.payload,
+        reset,
+        window: { minSeq: 1, maxSeq: 2, nextSeq: 3 },
+        startCursor: { seq: 2 },
+        endCursor: { seq: 2 },
+        entries: [{ ...makeTimelineEntry(2, "Thinking", "reasoning"), turnId: "active" }],
+      },
+    });
+    expect(result.head).toMatchObject([{ kind: "thought", status: "loading", text: "Thinking" }]);
+  });
+
+  it("keeps a recovered thought once when jumping back to the same snapshot", () => {
+    const previous = recoverThought("active", "active");
+    const result = processTimelineResponse({
+      ...baseTimelineInput,
+      openTurnId: "active",
+      currentTail: previous.tail,
+      currentHead: previous.head,
+      currentCursor: previous.cursor ?? undefined,
+      payload: {
+        ...baseTimelineInput.payload,
+        direction: "before",
+        mergeWindow: true,
+        window: { minSeq: 1, maxSeq: 2, nextSeq: 3 },
+        startCursor: { seq: 1 },
+        endCursor: { seq: 2 },
+        entries: [{ ...makeTimelineEntry(1, "Thinking", "reasoning", 2), turnId: "active" }],
+      },
+    });
+    expect(result.tail).toEqual([]);
+    expect(result.head).toEqual(previous.head);
+  });
+
+  it("orders a recovered thought before a later tool in a prompt jump", () => {
+    const previous = recoverThought("active", "active");
+    const result = processTimelineResponse({
+      ...baseTimelineInput,
+      openTurnId: "active",
+      currentTail: previous.tail,
+      currentHead: previous.head,
+      currentCursor: previous.cursor ?? undefined,
+      payload: {
+        ...baseTimelineInput.payload,
+        direction: "before",
+        mergeWindow: true,
+        window: { minSeq: 1, maxSeq: 3, nextSeq: 4 },
+        startCursor: { seq: 1 },
+        endCursor: { seq: 3 },
+        entries: [
+          { ...makeTimelineEntry(1, "Thinking", "reasoning", 2), turnId: "active" },
+          makeToolCallTimelineEntry(
+            3,
+            "read",
+            "running",
+            { type: "read", filePath: "a" },
+            "active",
+          ),
+        ],
+      },
+    });
+    expect(result.tail).toMatchObject([
+      { kind: "thought", status: "ready" },
+      { kind: "tool_call" },
+    ]);
+    expect(result.head).toEqual([]);
+  });
+
+  function replayThought(
+    previous: ReturnType<typeof processAgentStreamEvents>,
+    direction: "after" | "before",
+  ) {
+    return processTimelineResponse({
+      ...baseTimelineInput,
+      openTurnId: "active",
+      currentTail: previous.tail,
+      currentHead: previous.head,
+      currentCursor: previous.cursor ?? undefined,
+      payload: {
+        ...baseTimelineInput.payload,
+        direction,
+        mergeWindow: direction === "before",
+        window: { minSeq: 1, maxSeq: 2, nextSeq: 3 },
+        startCursor: { seq: 1 },
+        endCursor: { seq: 2 },
+        entries: [{ ...makeTimelineEntry(1, "Thinking", "reasoning", 2), turnId: "active" }],
+      },
+    });
+  }
+
+  it("ignores a late reasoning page after a hidden todo", () => {
+    const recovered = recoverThought("active", "active");
+    const previous = processAgentStreamEvents({
+      events: [
+        makeStreamReducerEvent(
+          {
+            type: "timeline",
+            provider: "claude",
+            turnId: "active",
+            item: { type: "todo", items: [] },
+          },
+          3,
+        ),
+      ],
+      currentTail: recovered.tail,
+      currentHead: recovered.head,
+      currentCursor: recovered.cursor ?? undefined,
+    });
+    const result = replayThought(previous, "after");
+    expect(result.head).toEqual([]);
+    expect(result.tail).toMatchObject([{ kind: "thought", status: "ready" }]);
+  });
+
+  const liveThought = recoverThought("active", "active");
+  it.each([
+    { name: "live head", currentTail: liveThought.tail, currentHead: liveThought.head },
+    {
+      name: "restored history",
+      currentTail: [...liveThought.tail, ...liveThought.head],
+      currentHead: [],
+    },
+  ])(
+    "preserves live reasoning across a reset at the same position ($name)",
+    ({ currentTail, currentHead }) => {
+      const result = processTimelineResponse({
+        ...baseTimelineInput,
+        openTurnId: "active",
+        currentTail,
+        currentHead,
+        currentCursor: liveThought.cursor ?? undefined,
+        payload: {
+          ...baseTimelineInput.payload,
+          reset: true,
+          direction: "tail",
+          window: { minSeq: 1, maxSeq: 2, nextSeq: 3 },
+          startCursor: { seq: 1 },
+          endCursor: { seq: 2 },
+          entries: [{ ...makeTimelineEntry(1, "Thinking", "reasoning", 2), turnId: "active" }],
+        },
+      });
+      expect(result.head).toMatchObject([
+        { kind: "thought", status: "loading", text: "Thinking", timelineCursor: { seq: 2 } },
+      ]);
+      expect(result.tail).toEqual([]);
+    },
+  );
+
+  it("resumes untagged reasoning only for a confirmed open legacy turn", () => {
+    expect(recoverThought(undefined, null).head).toMatchObject([
+      { kind: "thought", status: "loading" },
+    ]);
+    expect(recoverThought(undefined, undefined).head).toEqual([]);
+  });
+
+  it("keeps recovered reasoning settled after a permission decision", () => {
+    const recovered = recoverThought("active", "active");
+    const result = processAgentStreamEvents({
+      events: [
+        {
+          event: {
+            type: "permission_resolved",
+            provider: "claude",
+            requestId: "permission",
+            resolution: { behavior: "allow" },
+          },
+          timestamp: new Date(1003),
+          epoch: undefined,
+          seq: undefined,
+        },
+      ],
+      currentTail: recovered.tail,
+      currentHead: recovered.head,
+      currentCursor: recovered.cursor ?? undefined,
+    });
+    expect(result.head).toEqual([]);
+    expect(replayThought(result, "before").head).toEqual([]);
+    expect(result.tail).toMatchObject([{ kind: "thought", status: "ready" }]);
+  });
+
+  it("does not resume reasoning before a hidden todo on the same page", () => {
+    const previous = recoverThought("active", undefined);
+    const result = processTimelineResponse({
+      ...baseTimelineInput,
+      openTurnId: "active",
+      currentTail: previous.tail,
+      currentHead: previous.head,
+      currentCursor: previous.cursor ?? undefined,
+      payload: {
+        ...baseTimelineInput.payload,
+        window: { minSeq: 1, maxSeq: 4, nextSeq: 5 },
+        startCursor: { seq: 3 },
+        endCursor: { seq: 4 },
+        entries: [
+          { ...makeTimelineEntry(1, "Thinking.", "reasoning", 3), turnId: "active" },
+          { ...makeTimelineEntry(4, ""), turnId: "active", item: { type: "todo", items: [] } },
+        ],
+      },
+    });
+    expect(result.head).toEqual([]);
+    expect(result.tail).toMatchObject([{ kind: "thought", text: "Thinking.", status: "ready" }]);
+  });
+
+  it("flushes resumed reasoning before compaction", () => {
+    const recovered = recoverThought("active", undefined);
+    const result = processAgentStreamEvents({
+      events: [
+        makeStreamReducerEvent(
+          {
+            type: "timeline",
+            provider: "claude",
+            turnId: "active",
+            item: { type: "reasoning", text: " more" },
+          },
+          3,
+        ),
+        makeStreamReducerEvent(
+          {
+            type: "timeline",
+            provider: "claude",
+            turnId: "active",
+            item: { type: "compaction", status: "loading", trigger: "auto" },
+          },
+          4,
+        ),
+      ],
+      currentTail: recovered.tail,
+      currentHead: recovered.head,
+      currentCursor: recovered.cursor ?? undefined,
+    });
+    expect(result.tail).toMatchObject([
+      { kind: "thought", status: "ready", timelineCursor: { seq: 3 } },
+      { kind: "compaction", timelineCursor: { seq: 4 } },
+    ]);
+    expect(result.head).toEqual([]);
+  });
+
+  it("resumes a hydrated thought when catch-up extends the open turn", () => {
+    const result = recoverThought("active", "active");
+    expect(result.head).toMatchObject([
+      { kind: "thought", text: "Thinking", status: "loading", timelineCursor: { seq: 2 } },
+    ]);
+    const continued = processAgentStreamEvents({
+      events: [
+        makeStreamReducerEvent(
+          {
+            type: "timeline",
+            provider: "claude",
+            turnId: "active",
+            item: { type: "reasoning", text: " more" },
+          },
+          3,
+        ),
+      ],
+      currentTail: result.tail,
+      currentHead: result.head,
+      currentCursor: result.cursor ?? undefined,
+    });
+    expect(continued.tail).toEqual([]);
+    expect(continued.head).toMatchObject([
+      {
+        kind: "thought",
+        text: "Thinking more",
+        status: "loading",
+        timelineCursor: { anchorSeq: 1, seq: 3 },
+      },
+    ]);
+    const reply = processAgentStreamEvents({
+      events: [
+        makeStreamReducerEvent(
+          {
+            type: "timeline",
+            provider: "claude",
+            turnId: "active",
+            item: { type: "assistant_message", text: "answer" },
+          },
+          4,
+        ),
+      ],
+      currentTail: continued.tail,
+      currentHead: continued.head,
+      currentCursor: continued.cursor ?? undefined,
+    });
+    expect(reply.tail).toMatchObject([{ kind: "thought", text: "Thinking more", status: "ready" }]);
+    expect(reply.head).toMatchObject([{ kind: "assistant_message", text: "answer" }]);
+  });
+
+  it("keeps completed reasoning ready when the final chunk arrives in catch-up", () => {
+    const live = splitPendingThought();
+    const completed = processAgentStreamEvents({
+      events: [
+        {
+          event: { type: "turn_completed", provider: "claude" },
+          seq: undefined,
+          epoch: undefined,
+          timestamp: new Date(1004),
+        },
+      ],
+      currentTail: live.tail,
+      currentHead: live.head,
+      currentCursor: live.cursor ?? undefined,
+    });
+    const result = processTimelineResponse({
+      ...baseTimelineInput,
+      currentTail: completed.tail,
+      currentHead: completed.head,
+      currentCursor: completed.cursor ?? undefined,
+      sendingClientMessageIds: ["pending"],
+      payload: {
+        ...baseTimelineInput.payload,
+        epoch: "epoch-1",
+        startCursor: { seq: 3 },
+        endCursor: { seq: 3 },
+        entries: [
+          {
+            ...makeTimelineEntry(1, "Thinking.", "reasoning", 3),
+            turnMetrics: [{ label: "Steps", value: "1" }],
+          },
+        ],
+      },
+    });
+    expect(result.tail[0]).toMatchObject({
+      kind: "thought",
+      text: "Thinking.",
+      status: "ready",
+      timelineCursor: { seq: 3 },
+    });
+  });
+
+  it("preserves earlier reasoning across an invisible todo during catch-up", () => {
+    const first = processTimelineResponse({
+      ...baseTimelineInput,
+      payload: {
+        ...baseTimelineInput.payload,
+        epoch: "epoch-1",
+        reset: true,
+        startCursor: { seq: 1 },
+        endCursor: { seq: 3 },
+        entries: [
+          makeTimelineEntry(1, "A", "reasoning"),
+          { ...makeTimelineEntry(2, ""), item: { type: "todo", items: [] } },
+          makeTimelineEntry(3, "B", "reasoning"),
+        ],
+      },
+    });
+    const result = processTimelineResponse({
+      ...baseTimelineInput,
+      currentTail: first.tail,
+      currentHead: first.head,
+      currentCursor: first.cursor ?? undefined,
+      payload: {
+        ...baseTimelineInput.payload,
+        epoch: "epoch-1",
+        startCursor: { seq: 4 },
+        endCursor: { seq: 4 },
+        entries: [makeTimelineEntry(3, "BC", "reasoning", 4)],
+      },
+    });
+    expect([...result.tail, ...result.head]).toMatchObject([
+      { kind: "thought", text: "A", timelineCursor: { anchorSeq: 1, seq: 1 } },
+      { kind: "thought", text: "BC", timelineCursor: { anchorSeq: 3, seq: 4 } },
+    ]);
+  });
+
+  it("keeps the previous thought's Fork position when a matching prefix contains CRLF", () => {
+    const live = processAgentStreamEvents({
+      events: [
+        makeStreamReducerEvent(makeTimelineEvent("Think", "reasoning"), 1),
+        makeStreamReducerEvent(makeTimelineEvent("next", "user_message"), 2),
+        makeStreamReducerEvent(makeTimelineEvent("Think\r\nnow", "reasoning"), 3),
+      ],
+      currentTail: [],
+      currentHead: [],
+      currentCursor: undefined,
+    });
+    const result = processTimelineResponse({
+      ...baseTimelineInput,
+      currentTail: live.tail,
+      currentHead: live.head,
+      currentCursor: live.cursor ?? undefined,
+      payload: {
+        ...baseTimelineInput.payload,
+        epoch: "epoch-1",
+        startCursor: { seq: 4 },
+        endCursor: { seq: 4 },
+        entries: [makeTimelineEntry(3, "Think\r\nnow.", "reasoning", 4)],
+      },
+    });
+    const thoughts = [...result.tail, ...result.head].filter((item) => item.kind === "thought");
+    expect(thoughts.map((item) => [item.text, item.timelineCursor?.seq])).toEqual([
+      ["Think", 1],
+      ["Think\nnow.", 4],
+    ]);
+  });
+
   it("does not replay a reasoning prefix when catch-up completes an earlier tool call", () => {
     const live = processAgentStreamEvents({
       events: [
@@ -2133,6 +2697,7 @@ describe("processTimelineResponse", () => {
           },
           {
             ...makeTimelineEntry(2, "Thinking", "reasoning", 3),
+            turnMetrics: [{ label: "Steps", value: "1" }],
             sourceSeqRanges: [{ startSeq: 2, endSeq: 3 }],
           },
         ],
@@ -2141,7 +2706,11 @@ describe("processTimelineResponse", () => {
 
     const thoughts = [...result.tail, ...result.head].filter((item) => item.kind === "thought");
     expect(thoughts).toHaveLength(1);
-    expect(thoughts[0]?.text).toBe("Thinking");
+    expect(thoughts[0]).toMatchObject({
+      text: "Thinking",
+      timelineCursor: { epoch: "epoch-1", anchorSeq: 2, seq: 3 },
+      turnMetrics: [{ label: "Steps", value: "1" }],
+    });
   });
 
   it("does not move a submitted prompt when catch-up history arrives", () => {
@@ -3175,10 +3744,17 @@ describe("processTimelineResponse", () => {
             ],
             collapsed: ["tool_lifecycle"],
           },
+          makeTimelineEntry(2, "Next prompt", "user_message"),
+          makeTimelineEntry(3, "Next reply"),
         ],
       },
     });
 
+    expect(result.tail.map((item) => item.kind)).toEqual([
+      "tool_call",
+      "user_message",
+      "assistant_message",
+    ]);
     expect(
       getAgentToolCalls(result.tail).map((item) => ({
         callId: item.payload.data.callId,
@@ -5091,7 +5667,7 @@ describe("turn metrics", () => {
       { kind: "assistant_message", turnMetrics: [{ label: "Model", value: "first" }] },
       { kind: "user_message", turnMetrics: undefined },
       { kind: "tool_call", turnMetrics: undefined },
-      { kind: "thought", turnMetrics: undefined },
+      { kind: "thought", turnMetrics: metrics },
     ]);
   });
 
@@ -5112,6 +5688,134 @@ describe("turn metrics", () => {
     expect(metricsByKind(after.tail)).toEqual([
       { kind: "user_message", turnMetrics: undefined },
       { kind: "assistant_message", turnMetrics: undefined },
+    ]);
+  });
+
+  it("keeps an untagged card from forwarding metrics to a different runtime turn", () => {
+    const events = [
+      inTurn(makeTimelineEvent("first", "reasoning"), "one"),
+      {
+        type: "timeline",
+        provider: "claude",
+        item: makePluginTimelineEntry(2, "complete").item,
+      } as const,
+      inTurn(makeAssistantTimelineEvent("next"), "two"),
+      turnCompleted("one"),
+    ];
+    const live = liveTurn(events);
+    expect(live.tail.map((item) => item.turnMetrics)).toEqual([undefined, metrics, undefined]);
+  });
+
+  it("retains metrics when the closing plugin card updates", () => {
+    const card = (status: string): AgentStreamEventPayload => ({
+      type: "timeline",
+      provider: "claude",
+      item: makePluginTimelineEntry(1, status).item,
+    });
+    const result = liveTurn([card("running"), turnCompleted(), card("complete")]);
+    expect(result.tail).toMatchObject([
+      { kind: "plugin", data: { status: "complete" }, turnMetrics: metrics },
+    ]);
+  });
+
+  it("does not copy metrics to a card reused in a new runtime turn", () => {
+    const card = (turnId: string): AgentStreamEventPayload => ({
+      type: "timeline",
+      turnId,
+      provider: "claude",
+      item: makePluginTimelineEntry(1, "complete").item,
+    });
+    const result = liveTurn([card("one"), turnCompleted("one"), card("two")]);
+    expect(result.tail[0]?.turnMetrics).toBeUndefined();
+  });
+
+  function todoRow(seq: number, text: string, turnId?: string): TimelineResponseEntry {
+    return {
+      ...makeTimelineEntry(seq, ""),
+      turnId,
+      item: { type: "todo", items: [{ id: "0", text, completed: false }] },
+    };
+  }
+
+  it("keeps late todo metrics off a different turn's reply", () => {
+    const result = processTimelineResponse({
+      ...baseTimelineInput,
+      payload: {
+        ...baseTimelineInput.payload,
+        reset: true,
+        startCursor: { seq: 1 },
+        endCursor: { seq: 5 },
+        entries: [
+          todoRow(1, "check", "A"),
+          { ...makeTimelineEntry(2, "first", "reasoning"), turnId: "A" },
+          { ...makeTimelineEntry(3, "next", "user_message"), turnId: "B" },
+          { ...makeTimelineEntry(4, "reply"), turnId: "B" },
+          { ...todoRow(5, "check", "A"), turnMetrics: metrics },
+        ],
+      },
+    });
+    expect(result.tail.filter((item) => item.turnMetrics)).toMatchObject([
+      { kind: "thought", text: "first", turnMetrics: metrics },
+    ]);
+  });
+
+  it.each([
+    {
+      name: "same",
+      rows: [
+        makeTimelineEntry(1, "A", "user_message"),
+        todoRow(2, "check"),
+        makeTimelineEntry(3, "final", "reasoning"),
+        todoRow(4, "check"),
+      ],
+    },
+    {
+      name: "untagged",
+      rows: [
+        makeTimelineEntry(1, "A", "user_message"),
+        todoRow(2, "check"),
+        makeTimelineEntry(3, "first", "reasoning"),
+        makeTimelineEntry(4, "B", "user_message"),
+        makeTimelineEntry(5, "final", "reasoning"),
+        todoRow(6, "deploy"),
+      ],
+    },
+    {
+      name: "tagged",
+      rows: [
+        { ...makeTimelineEntry(1, "A", "user_message"), turnId: "first" },
+        todoRow(2, "check", "first"),
+        { ...makeTimelineEntry(3, "first", "reasoning"), turnId: "first" },
+        { ...makeTimelineEntry(4, "B", "user_message"), turnId: "second" },
+        { ...makeTimelineEntry(5, "final", "reasoning"), turnId: "second" },
+        todoRow(6, "deploy", "second"),
+      ],
+    },
+  ])("restores metrics when a todo updates an earlier row ($name)", ({ rows }) => {
+    const second = rows.at(-1)?.turnId;
+    const events = rows.map(
+      ({ item, turnId, provider }): AgentStreamEventPayload => ({
+        type: "timeline",
+        provider,
+        item,
+        turnId,
+      }),
+    );
+    const live = liveTurn([...events, turnCompleted(second)]);
+    rows[rows.length - 1].turnMetrics = metrics;
+    const result = processTimelineResponse({
+      ...baseTimelineInput,
+      payload: {
+        ...baseTimelineInput.payload,
+        reset: true,
+        startCursor: { seq: 1 },
+        endCursor: { seq: rows.length },
+        entries: rows,
+      },
+    });
+    expect(metricsByKind(result.tail)).toEqual(metricsByKind(live.tail));
+    expect(result.tail.filter((item) => item.turnMetrics)).toMatchObject([
+      { kind: "thought", text: "final", turnMetrics: metrics },
     ]);
   });
 
@@ -5330,6 +6034,324 @@ describe("turn metrics", () => {
       { kind: "assistant_message", turnMetrics: metrics },
       { kind: "user_message", turnMetrics: undefined },
       { kind: "tool_call", turnMetrics: undefined },
+    ]);
+  });
+});
+
+describe("compaction pairing", () => {
+  interface Loaded {
+    tail: StreamItem[];
+    head: StreamItem[];
+    cursor: TimelineCursor | undefined;
+  }
+
+  const nothingLoaded: Loaded = { tail: [], head: [], cursor: undefined };
+
+  function prompt(seq: number, turnId?: string): TimelineResponseEntry {
+    return {
+      ...makeTimelineEntry(seq, `prompt ${seq}`, "user_message"),
+      ...(turnId ? { turnId } : {}),
+    };
+  }
+
+  function toolCall(seq: number, turnId?: string): TimelineResponseEntry {
+    const detail: ToolCallDetail = { type: "unknown", input: {}, output: null };
+    return makeToolCallTimelineEntry(seq, `call-${seq}`, "completed", detail, turnId);
+  }
+
+  function receivePage(
+    loaded: Loaded,
+    page: "tail" | "before" | "after" | "window",
+    entries: TimelineResponseEntry[],
+  ): Loaded {
+    const startSeq = entries[0]?.seqStart ?? 0;
+    const endSeq = entries.at(-1)?.seqEnd ?? 0;
+    const maxSeq = Math.max(endSeq, loaded.cursor?.endSeq ?? 0);
+    const result = processTimelineResponse({
+      ...baseTimelineInput,
+      currentTail: loaded.tail,
+      currentHead: loaded.head,
+      currentCursor: loaded.cursor,
+      isInitializing: page === "tail",
+      hasActiveInitDeferred: page === "tail",
+      payload: {
+        ...baseTimelineInput.payload,
+        // A prompt jump reads a window around the prompt and merges it into loaded history.
+        direction: page === "window" ? "before" : page,
+        ...(page === "window" ? { mergeWindow: true } : {}),
+        window: { minSeq: 1, maxSeq, nextSeq: maxSeq + 1 },
+        startCursor: { seq: startSeq },
+        endCursor: { seq: endSeq },
+        entries,
+      },
+    });
+    return { tail: result.tail, head: result.head, cursor: result.cursor ?? undefined };
+  }
+
+  function receiveLive(loaded: Loaded, entry: TimelineResponseEntry): Loaded {
+    const result = processAgentStreamEvent({
+      ...baseStreamInput,
+      event: {
+        type: "timeline",
+        provider: "claude",
+        item: entry.item,
+        ...(entry.turnId ? { turnId: entry.turnId } : {}),
+      },
+      seq: entry.seqStart,
+      epoch: "epoch-1",
+      currentTail: loaded.tail,
+      currentHead: loaded.head,
+      currentCursor: loaded.cursor,
+      timestamp: new Date(entry.timestamp),
+    });
+    return { tail: result.tail, head: result.head, cursor: result.cursor ?? loaded.cursor };
+  }
+
+  function compactionRows(loaded: Loaded) {
+    return [...loaded.tail, ...loaded.head].flatMap((item) =>
+      item.kind === "compaction"
+        ? [
+            {
+              status: item.status,
+              anchorSeq: item.timelineCursor?.anchorSeq,
+              seq: item.timelineCursor?.seq,
+            },
+          ]
+        : [],
+    );
+  }
+
+  const splitHistory = [
+    prompt(4, "a"),
+    compactionEntry(5, "loading", "a"),
+    toolCall(6, "a"),
+    toolCall(7, "a"),
+    compactionEntry(8, "completed", "a"),
+  ];
+
+  it.each([6, 7, 8])("pairs a compaction split by a page starting at seq %i", (firstSeq) => {
+    const newest = splitHistory.filter((entry) => entry.seqStart >= firstSeq);
+    const older = splitHistory.filter((entry) => entry.seqStart < firstSeq);
+
+    const loaded = receivePage(receivePage(nothingLoaded, "tail", newest), "before", older);
+
+    expect(compactionRows(loaded)).toEqual([{ status: "completed", anchorSeq: 5, seq: 8 }]);
+  });
+
+  it("pairs a live completion with a start that loads later", () => {
+    const tail = receivePage(nothingLoaded, "tail", [toolCall(7, "a")]);
+    const completed = receiveLive(tail, compactionEntry(8, "completed", "a"));
+
+    const loaded = receivePage(completed, "before", [
+      compactionEntry(5, "loading", "a"),
+      toolCall(6),
+    ]);
+
+    expect(compactionRows(loaded)).toEqual([{ status: "completed", anchorSeq: 5, seq: 8 }]);
+  });
+
+  it.each([
+    { name: "another turn's id", later: [compactionEntry(3, "completed", "b")] },
+    {
+      name: "a prompt between unlabelled turns",
+      later: [prompt(3), compactionEntry(4, "completed")],
+    },
+  ])("leaves an abandoned start open when a later completion has $name", ({ later }) => {
+    const abandoned = later[0].turnId ? "a" : undefined;
+    const completedSeq = later[later.length - 1].seqStart;
+    const tail = receivePage(nothingLoaded, "tail", [compactionEntry(2, "loading", abandoned)]);
+    const expected = [
+      { status: "loading", anchorSeq: 2, seq: 2 },
+      { status: "completed", anchorSeq: completedSeq, seq: completedSeq },
+    ];
+
+    expect(compactionRows(receivePage(tail, "after", later))).toEqual(expected);
+    expect(compactionRows(later.reduce(receiveLive, tail))).toEqual(expected);
+  });
+
+  it.each(["live", "after"] as const)(
+    "does not give a %s completion to a start across unloaded history",
+    (delivery) => {
+      const tail = receivePage(nothingLoaded, "tail", [toolCall(55, "a")]);
+      const window = receivePage(tail, "window", [
+        prompt(4, "a"),
+        compactionEntry(5, "loading", "a"),
+      ]);
+      const completion = compactionEntry(56, "completed", "a");
+      const completed =
+        delivery === "live"
+          ? receiveLive(window, completion)
+          : receivePage(window, "after", [completion]);
+
+      expect(compactionRows(completed)).toEqual([
+        { status: "loading", anchorSeq: 5, seq: 5 },
+        { status: "completed", anchorSeq: 56, seq: 56 },
+      ]);
+
+      const gap = receivePage(completed, "before", [
+        { ...toolCall(6, "a"), seqEnd: 49 },
+        compactionEntry(50, "loading", "a"),
+        { ...toolCall(51, "a"), seqEnd: 54 },
+      ]);
+      expect(compactionRows(gap)).toEqual([
+        { status: "loading", anchorSeq: 5, seq: 5 },
+        { status: "completed", anchorSeq: 50, seq: 56 },
+      ]);
+    },
+  );
+
+  it("does not close a replaced start across a prompt retained from the live overlay", () => {
+    const overlay = hydrateStreamState(
+      [
+        {
+          event: {
+            type: "timeline",
+            provider: "claude",
+            item: { type: "user_message", text: "next", messageId: "next" },
+          },
+          timestamp: new Date(1003),
+          timelineCursor: { epoch: "epoch-1", seq: 3, anchorSeq: 3 },
+        },
+        {
+          event: {
+            type: "timeline",
+            provider: "claude",
+            item: { type: "compaction", status: "completed" },
+          },
+          timestamp: new Date(1004),
+          timelineCursor: { epoch: "epoch-1", seq: 4, anchorSeq: 4 },
+        },
+      ],
+      { source: "canonical" },
+    );
+
+    const loaded = receivePage({ ...nothingLoaded, head: overlay }, "tail", [
+      compactionEntry(2, "loading"),
+    ]);
+
+    expect(compactionRows(loaded)).toEqual([
+      { status: "loading", anchorSeq: 2, seq: 2 },
+      { status: "completed", anchorSeq: 4, seq: 4 },
+    ]);
+  });
+
+  it("keeps a start and another turn's completion apart across a page boundary", () => {
+    const tail = receivePage(nothingLoaded, "tail", [compactionEntry(5, "completed", "b")]);
+
+    const loaded = receivePage(tail, "before", [compactionEntry(4, "loading", "a")]);
+
+    expect(compactionRows(loaded)).toEqual([
+      { status: "loading", anchorSeq: 4, seq: 4 },
+      { status: "completed", anchorSeq: 5, seq: 5 },
+    ]);
+  });
+
+  it("does not give a replacement's retained live completion to another turn's start", () => {
+    const live = hydrateStreamState([
+      {
+        event: {
+          type: "timeline",
+          provider: "claude",
+          item: { type: "compaction", status: "completed" },
+          turnId: "b",
+        },
+        timestamp: new Date(1004),
+        timelineCursor: { epoch: "epoch-1", seq: 4, anchorSeq: 4 },
+      },
+    ]);
+
+    const loaded = receivePage({ ...nothingLoaded, head: live }, "tail", [
+      compactionEntry(2, "loading", "a"),
+      prompt(3, "b"),
+    ]);
+
+    expect(compactionRows(loaded)).toEqual([
+      { status: "loading", anchorSeq: 2, seq: 2 },
+      { status: "completed", anchorSeq: 4, seq: 4 },
+    ]);
+  });
+
+  it.each(["tail", "after", "before"] as const)(
+    "pairs around a prompt steered into the same turn (%s page)",
+    (page) => {
+      const start = [compactionEntry(2, "loading", "a")];
+      const rest = [prompt(3, "a"), compactionEntry(4, "completed", "a")];
+      let loaded: Loaded;
+      if (page === "tail") loaded = receivePage(nothingLoaded, "tail", [...start, ...rest]);
+      else if (page === "after") {
+        loaded = receivePage(receivePage(nothingLoaded, "tail", start), "after", rest);
+      } else loaded = receivePage(receivePage(nothingLoaded, "tail", rest), "before", start);
+
+      expect(compactionRows(loaded)).toEqual([{ status: "completed", anchorSeq: 2, seq: 4 }]);
+    },
+  );
+
+  it("does not let a paired completion take a second, older start", () => {
+    const tail = receivePage(nothingLoaded, "tail", [compactionEntry(8, "completed", "a")]);
+    const paired = receivePage(tail, "before", [compactionEntry(5, "loading", "a"), toolCall(7)]);
+
+    const loaded = receivePage(paired, "before", [compactionEntry(4, "loading", "a")]);
+
+    expect(compactionRows(loaded)).toEqual([
+      { status: "loading", anchorSeq: 4, seq: 4 },
+      { status: "completed", anchorSeq: 5, seq: 8 },
+    ]);
+  });
+
+  it("does not pair a completion that has no timeline position", () => {
+    const tail = receivePage(nothingLoaded, "tail", [toolCall(7)]);
+    const unpositioned = hydrateStreamState([
+      {
+        event: {
+          type: "timeline",
+          provider: "claude",
+          item: { type: "compaction", status: "completed" },
+        },
+        timestamp: new Date(1008),
+      },
+    ]);
+
+    const loaded = receivePage({ ...tail, tail: [...tail.tail, ...unpositioned] }, "before", [
+      compactionEntry(5, "loading"),
+      toolCall(6),
+    ]);
+
+    expect(compactionRows(loaded)).toEqual([
+      { status: "loading", anchorSeq: 5, seq: 5 },
+      { status: "completed", anchorSeq: undefined, seq: undefined },
+    ]);
+  });
+
+  it("does not add a second row when a window repeats a paired start", () => {
+    const tail = receivePage(nothingLoaded, "tail", [
+      compactionEntry(5, "loading", "a"),
+      toolCall(6, "a"),
+      compactionEntry(8, "completed", "a"),
+    ]);
+
+    const loaded = receivePage(tail, "window", [
+      prompt(3, "a"),
+      compactionEntry(5, "loading", "a"),
+    ]);
+
+    expect(compactionRows(loaded)).toEqual([{ status: "completed", anchorSeq: 5, seq: 8 }]);
+  });
+
+  it("does not pair across history that is still unloaded", () => {
+    const tail = receivePage(nothingLoaded, "tail", [compactionEntry(55, "completed", "a")]);
+    const window = receivePage(tail, "window", [
+      prompt(4, "a"),
+      compactionEntry(5, "loading", "a"),
+    ]);
+
+    expect(compactionRows(window)).toEqual([
+      { status: "loading", anchorSeq: 5, seq: 5 },
+      { status: "completed", anchorSeq: 55, seq: 55 },
+    ]);
+
+    const gap = { ...toolCall(6, "a"), seqEnd: 54 };
+    expect(compactionRows(receivePage(window, "before", [gap]))).toEqual([
+      { status: "completed", anchorSeq: 5, seq: 55 },
     ]);
   });
 });

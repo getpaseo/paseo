@@ -41,6 +41,8 @@ export interface HandleSyncRequestOptions<TArgs, TSnapshot, TDelta, TLive, TPage
   sourceSocket: object | undefined;
   /** Throws when this session may not read `args`; the message becomes the response error. */
   authorize: (args: TArgs) => void | Promise<void>;
+  /** Live authorization predicate checked for delivery and subscription revocation. */
+  allow?: (args: TArgs) => boolean;
   /** Hides what this session may not see from a read result. Sequences stay unchanged. */
   projectResponse?: (
     result: SyncReadResult<TSnapshot, TDelta>,
@@ -83,6 +85,7 @@ export async function handleSyncRequest<TArgs, TSnapshot, TDelta, TLive, TPage>(
       request.subscribe.subscriptionId,
       () => detach?.(),
       `${resource.prefix}:${resource.key(request.args)}`,
+      options.allow ? { allow: () => options.allow!(request.args) } : undefined,
     );
     const relay = createLiveRelay(owner, resource.updateType, options.projectLive);
     detach = backend.subscribe(request.args, relay.receive);

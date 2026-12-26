@@ -5,6 +5,7 @@ on:
     tags:
       - "v*"
       - "!v*-beta.*"
+      - "!v*-nightly.*"
       - "app-v*"
       - "!app-v*-beta.*"
   workflow_dispatch:

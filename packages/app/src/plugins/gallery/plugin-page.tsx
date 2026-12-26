@@ -1,11 +1,10 @@
-import { useQueryClient } from "@tanstack/react-query";
 import { router } from "expo-router";
 import Download from "lucide-react-native/icons/download";
-import { useCallback, useMemo, useState } from "react";
+import { Fragment, useCallback, useMemo, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { Image, ScrollView, Text, View, useWindowDimensions } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
-import type { PluginListItem, PluginUpdatePreview } from "@getpaseo/protocol/messages";
+import type { PluginListItem } from "@getpaseo/protocol/messages";
 import {
   pluginAuthorCount,
   pluginRevisions,
@@ -17,7 +16,7 @@ import { AttachmentLightbox, type ImageLightboxSource } from "@/components/attac
 import { useMarkdownParserReady } from "@/components/markdown/parser-ready";
 import { MarkdownRenderer } from "@/components/markdown/renderer";
 import { PAGE_LAYOUT_WIDE_MAX_WIDTH } from "@/components/page-layout";
-import { SettingsBackLink, SettingsCard, SettingsSection } from "@/components/settings";
+import { SettingsCard, SettingsSection } from "@/components/settings";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { foregroundIconColorMapping } from "@/components/ui/icon-color";
@@ -25,33 +24,26 @@ import { PressHighlight } from "@/components/ui/press-highlight";
 import { SegmentedControl, type SegmentedControlOption } from "@/components/ui/segmented-control";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { Switch } from "@/components/ui/switch";
-import {
-  SETTINGS_DESKTOP_DETAIL_MIN_WIDTH,
-  SETTINGS_DESKTOP_SIDEBAR_WIDTH,
-  useIsCompactFormFactor,
-} from "@/constants/layout";
+import { useIsCompactFormFactor } from "@/constants/layout";
 import { useToast } from "@/contexts/toast-api-context";
 import { useContainerWidthBelow } from "@/hooks/use-container-width";
 import { pluginExecutionApprovals, usePluginExecutionDecision } from "@/plugins/execution-approval";
 import { pluginDisplayName } from "@/plugins/plugin-list";
-import {
-  useInstalledPlugin,
-  usePluginCatalogStatus,
-  usePluginEvaluationError,
-} from "@/plugins/registry";
-import { PluginSettingsContent } from "@/plugins/settings";
+import { usePluginCatalogStatus } from "@/plugins/registry";
 import { useHostFeature } from "@/runtime/host-features";
-import { useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
+import { usePanelStore } from "@/stores/panel-store";
 import { SPACING } from "@/styles/theme";
-import { usePluginActions, type PluginAction } from "./actions";
+import type { PluginDirectory } from "./directory";
 import { pluginErrorText } from "./error-text";
+import { usePluginActivity, type PluginActivity } from "./host-copy";
+import { HostOfflineAlert } from "./host-states";
+import { PluginHostsCard } from "./hosts-card";
 import { ListingInstallControl } from "./install-control";
-import { InstallPluginSheet, type InstallTarget } from "./install-sheet";
+import { InstallPluginSheet } from "./install-sheet";
+import { installedPluginChoice, listingInstallChoice, type InstallTarget } from "./install-target";
 import {
   categoryLabel,
   formatInstallCount,
-  installedByListing,
-  installedListingId,
   listingAuthor,
   listingAuthorAvatar,
   listingImages,
@@ -59,154 +51,156 @@ import {
   listingText,
 } from "./listing";
 import { PluginActionsMenu } from "./menus";
-import { updatePlugins, usePluginOperation, type PluginOperation } from "./operations";
+import type { PluginChange } from "./operations";
+import {
+  PluginPageSettingsCards,
+  usePluginPageSettings,
+  type PluginPageSettings,
+  type PluginPageSubject,
+} from "./page-settings";
+import {
+  describeHostFailures,
+  findPlugin,
+  hostIsLoading,
+  hostsHaveSettled,
+  type HostCopy,
+  type PluginAcrossHosts,
+  type PluginHost,
+} from "./plugin-hosts";
 import { AuthorAvatar, PluginTile } from "./plugin-row";
 import { PluginScorecardTab, ScorecardGlanceCard } from "./plugin-scorecard";
 import { AuthorCard, DetailsCard } from "./plugin-sidebar";
 import { PluginUpdatesTab } from "./plugin-updates";
 import { PluginsOffAlert } from "./plugins-off-alert";
-import {
-  useLivePluginList,
-  usePluginDirectory,
-  usePluginListing,
-  usePluginUpdates,
-} from "./queries";
+import { useMergedPluginDirectory, usePluginListing } from "./queries";
 import { RelatedPluginsSection } from "./related-plugins";
 import { buildPluginListingRoute } from "./routes";
 import { OverviewSkeleton, OverviewSkeletonBody, PluginPageSkeleton } from "./skeletons";
+import type { PluginGallery } from "./use-plugin-gallery";
 
 const ThemedDownload = withUnistyles(Download);
 const PLUGIN_PAGE_STACKED_WIDTH = 700;
 
-/** Matches PageLayout width="wide" inside SettingsScreen so the first frame picks the final layout. */
-function estimatePluginPageWidth({
-  windowWidth,
-  compact,
-}: {
-  windowWidth: number;
-  compact: boolean;
-}): number {
-  const paneWidth = compact
-    ? windowWidth
-    : Math.max(SETTINGS_DESKTOP_DETAIL_MIN_WIDTH, windowWidth - SETTINGS_DESKTOP_SIDEBAR_WIDTH);
+/** Matches PageLayout width="wide" beside the sidebar so the first frame picks the final layout. */
+function usePluginPageWidth(): number {
+  const compact = useIsCompactFormFactor();
+  const { width: windowWidth } = useWindowDimensions();
+  const sidebarWidth = usePanelStore((state) =>
+    state.desktop.agentListOpen ? state.sidebarWidth : 0,
+  );
+  const paneWidth = compact ? windowWidth : windowWidth - sidebarWidth;
   return Math.min(PAGE_LAYOUT_WIDE_MAX_WIDTH, paneWidth) - SPACING[4] * 2;
 }
 
-/** Which plugin the page is for: one installed on the host, or one listed in the directory. */
-export type PluginPageSubject =
-  | { kind: "installed"; pluginId: string; screenId?: string }
-  | { kind: "listing"; listingId: string };
-
 type PluginPageTab = "settings" | "overview" | "scorecard" | "updates" | "details";
 
-function useResolvedPlugin(serverId: string, subject: PluginPageSubject) {
-  const plugins = useLivePluginList(serverId);
-  const plugin = useMemo(() => {
-    const list = plugins.data ?? [];
-    if (subject.kind === "installed") return list.find((item) => item.id === subject.pluginId);
-    return installedByListing(list).get(subject.listingId);
-  }, [plugins.data, subject]);
-  const listingId =
-    subject.kind === "listing" ? subject.listingId : plugin && installedListingId(plugin);
-  const detail = usePluginListing(serverId, listingId);
-  const directory = usePluginDirectory(serverId);
-  const listing =
-    detail.data ?? directory.query.data?.plugins.find((entry) => entry.id === listingId);
-  const listingLoading = detail.isLoading && !listing;
+/** Where the plugin is installed, and its listing. */
+function useResolvedPlugin(gallery: PluginGallery, subject: PluginPageSubject) {
+  const { hosts } = gallery;
+  const entry = useMemo(() => findPlugin(gallery, subject), [gallery, subject]);
+  // The route may name a host that was removed.
+  const routeHost = hosts.find((host) => host.serverId === subject.serverId);
+  // Two directories can list different plugins by one ID, so the host in the route answers first.
+  const directory = useMergedPluginDirectory(
+    routeHost ? [routeHost, ...hosts.filter((host) => host !== routeHost)] : hosts,
+  );
+  const listingId = subject.kind === "listing" ? subject.listingId : entry?.listingId;
+  const source = listingId ? directory.readerOf(listingId) : undefined;
+  const reader = source?.serverId;
+  const detail = usePluginListing(reader ?? "", listingId);
+  const listing = detail.data ?? source?.listing;
+  const detailLoading = detail.isLoading || (!reader && directory.pending);
+  const hostLoading =
+    subject.kind === "installed" && routeHost ? hostIsLoading(routeHost) : !hostsHaveSettled(hosts);
   return {
-    plugin,
+    routeHost,
+    entry,
+    reader,
     listingId,
     listing,
-    detail,
-    directory: directory.query.data,
-    loading: plugins.isLoading || (subject.kind === "listing" && listingLoading),
+    detail: detail.data,
+    detailLoading,
+    detailError: detail.error,
+    directory,
+    reviewPolicyUrl: source?.registry?.reviewPolicyUrl,
+    loading: (hostLoading && !entry) || (subject.kind === "listing" && detailLoading && !listing),
   };
 }
 
-function UpdateButton({ serverId, plugin }: { serverId: string; plugin: PluginListItem }) {
+function UpdateButton({
+  gallery,
+  copy,
+  activity,
+}: {
+  gallery: PluginGallery;
+  copy: HostCopy;
+  activity: PluginActivity;
+}) {
   const { t } = useTranslation();
-  const toast = useToast();
-  const queryClient = useQueryClient();
-  const client = useHostRuntimeClient(serverId);
-  const updates = usePluginUpdates(serverId);
-  const operation = usePluginOperation(serverId, plugin.id);
-  const preview = updates.data?.find((candidate) => candidate.id === plugin.id);
-  const update = useCallback(() => {
-    if (!client || !preview?.proposal) return;
-    void updatePlugins({
-      client,
-      queryClient,
-      serverId,
-      proposals: [preview.proposal],
-      onUpdated: ([updated]) =>
-        toast.show(
-          t("settings.plugins.gallery.update.updated", { name: pluginDisplayName(updated!) }),
-          { variant: "success" },
-        ),
-    });
-  }, [client, preview, queryClient, serverId, t, toast]);
-  if (!preview) return null;
-  const running = operation?.status === "running";
+  const { commands } = gallery;
+  const update = useCallback(() => commands.update([copy]), [commands, copy]);
+  if (!copy.update) return null;
+  const updating = activity.run.progress?.kind === "update";
   let label = t("settings.plugins.gallery.actions.update");
-  if (running) label = t("settings.plugins.gallery.actions.updating");
-  else if (operation?.status === "failed") label = t("settings.plugins.gallery.actions.retry");
+  if (updating) label = t("settings.plugins.gallery.actions.updating");
+  else if (activity.updateError) label = t("settings.plugins.gallery.actions.retry");
   return (
-    <Button variant="outline" onPress={update} loading={running} testID="plugin-update">
+    <Button variant="outline" onPress={update} loading={updating} testID="plugin-update">
       {label}
     </Button>
   );
 }
 
 function InstalledControls({
-  serverId,
-  plugin,
+  gallery,
+  copy,
+  activity,
   listing,
   onRemoved,
-  includeMenu = true,
 }: {
-  serverId: string;
-  plugin: PluginListItem;
+  gallery: PluginGallery;
+  copy: HostCopy;
+  activity: PluginActivity;
   listing?: PluginListing;
   onRemoved(): void;
-  includeMenu?: boolean;
 }) {
   const { t } = useTranslation();
-  const actions = usePluginActions(serverId);
+  const { commands } = gallery;
+  const { host, plugin } = copy;
   const name = pluginDisplayName(plugin);
-  const pendingAction =
-    actions.pending?.pluginId === plugin.id ? actions.pending.action : undefined;
+  const pendingAction = activity.run.progress?.kind;
+  const change = useCallback(
+    (action: PluginChange) => commands.change(action, [copy]),
+    [commands, copy],
+  );
   const toggle = useCallback(
-    (enabled: boolean) => void actions.run(enabled ? "enable" : "disable", plugin),
-    [actions, plugin],
+    (enabled: boolean) => change(enabled ? "enable" : "disable"),
+    [change],
   );
-  const act = useCallback(
-    async (action: PluginAction) => {
-      if ((await actions.run(action, plugin)) && action === "remove") onRemoved();
-    },
-    [actions, onRemoved, plugin],
-  );
-  const onAction = useCallback((action: PluginAction) => void act(action), [act]);
+  const remove = useCallback(async () => {
+    if (await commands.remove([copy])) onRemoved();
+  }, [commands, copy, onRemoved]);
   return (
     <View style={styles.controls}>
-      <UpdateButton serverId={serverId} plugin={plugin} />
+      <UpdateButton gallery={gallery} copy={copy} activity={activity} />
       <Switch
         value={plugin.enabled}
         onValueChange={toggle}
-        disabled={pendingAction !== undefined}
+        disabled={pendingAction !== undefined || host.state !== "ready" || !host.canManage}
         accessibilityLabel={`${name}: ${t(
           plugin.enabled ? "settings.plugins.actions.disable" : "settings.plugins.actions.enable",
         )}`}
       />
-      {includeMenu ? (
-        <PluginActionsMenu
-          serverId={serverId}
-          plugin={plugin}
-          listing={listing}
-          repositoryUrl={listing?.repository.url}
-          pendingAction={pendingAction}
-          onAction={onAction}
-        />
-      ) : null}
+      <PluginActionsMenu
+        serverId={host.serverId}
+        plugin={plugin}
+        canManage={host.canManage}
+        listing={listing}
+        repositoryUrl={listing?.repository.url}
+        pendingAction={pendingAction}
+        onChange={change}
+        onRemove={remove}
+      />
     </View>
   );
 }
@@ -256,125 +250,119 @@ interface PluginPageModel {
   authorName?: string;
   authorAvatar?: string;
   installs?: number;
-  error?: string;
-  updateError?: string;
+  /** Whether each badge holds on every host that has it. */
+  required: boolean;
+  failed: boolean;
+  /** Why it does not run, and why the last install or update failed. */
+  errors: readonly string[];
   overview?: string;
 }
 
 function usePluginPageModel({
-  serverId,
+  gallery,
   subject,
-  plugin,
+  entry,
   listing,
   detail,
-  installOperation,
+  activity,
 }: {
-  serverId: string;
+  gallery: PluginGallery;
   subject: PluginPageSubject;
-  plugin?: PluginListItem;
+  entry?: PluginAcrossHosts;
   listing?: PluginListing;
   detail?: PluginListingDetail;
-  installOperation: PluginOperation | undefined;
+  activity: PluginActivity;
 }): PluginPageModel {
   const { i18n } = useTranslation();
-  const pluginId = plugin?.id ?? "";
-  const evaluationError = usePluginEvaluationError(serverId, pluginId);
-  const pluginOperation = usePluginOperation(serverId, pluginId);
-  const updates = usePluginUpdates(serverId);
+  const copies = entry?.copies ?? [];
   const text = listing ? listingText(listing, i18n.language) : undefined;
+  const failures = copies.flatMap(({ host, error }) =>
+    error ? [{ serverId: host.serverId, error }] : [],
+  );
+  const failure = describeHostFailures(failures, gallery.hosts);
   return {
-    name: plugin ? pluginDisplayName(plugin) : (text?.name ?? subjectId(subject)),
-    description: text?.description ?? plugin?.description,
+    name: entry ? pluginDisplayName(entry.plugin) : (text?.name ?? subjectId(subject)),
+    description: text?.description ?? entry?.plugin.description,
     authorName: listing ? listingAuthor(listing) : undefined,
     authorAvatar: listing ? listingAuthorAvatar(listing) : undefined,
     installs: listing?.installs,
-    error: plugin ? (evaluationError ?? plugin.error) : failedError(installOperation),
-    updateError: failedUpdateError(pluginOperation, updates.data, pluginId),
+    required: copies.length > 0 && copies.every((copy) => copy.plugin.required),
+    failed: copies.length > 0 && copies.every((copy) => copy.error !== undefined),
+    errors: [failure, activity.installError, activity.updateError].flatMap((item) => item || []),
     overview: detail && listingOverview(detail, i18n.language),
   };
-}
-
-function usePluginPageSettings(
-  serverId: string,
-  subject: PluginPageSubject,
-  plugin: PluginListItem | undefined,
-) {
-  const pluginId = subject.kind === "installed" ? subject.pluginId : (plugin?.id ?? "");
-  const installedPlugin = useInstalledPlugin(serverId, pluginId);
-  const requestedScreen = subject.kind === "installed" ? subject.screenId : undefined;
-  const screenId = requestedScreen ?? installedPlugin?.settingsScreens[0]?.id;
-  return (plugin || installedPlugin) && screenId ? { pluginId, screenId } : undefined;
 }
 
 function subjectId(subject: PluginPageSubject): string {
   return subject.kind === "listing" ? subject.listingId : subject.pluginId;
 }
 
-function failedError(operation: PluginOperation | undefined): string | undefined {
-  return operation?.status === "failed" ? operation.error : undefined;
-}
-
-function failedUpdateError(
-  operation: PluginOperation | undefined,
-  updates: PluginUpdatePreview[] | undefined,
-  pluginId: string,
-): string | undefined {
-  if (operation?.kind !== "update" || !updates?.some((preview) => preview.id === pluginId))
-    return undefined;
-  return failedError(operation);
-}
-
-function HeaderActionRow({
-  serverId,
-  plugin,
+/**
+ * The page's own controls. With several hosts, those of an installed plugin are on each host's row,
+ * and only the plugin's links are left.
+ */
+function PageControls({
+  gallery,
+  entry,
+  activity,
   listing,
   displayName,
-  installOperation,
   onInstall,
   onRemoved,
 }: {
-  serverId: string;
-  plugin?: PluginListItem;
+  gallery: PluginGallery;
+  entry?: PluginAcrossHosts;
+  activity: PluginActivity;
   listing?: PluginListing;
   displayName: string;
-  installOperation: PluginOperation | undefined;
-  onInstall(listing: PluginListing): void;
+  onInstall(hosts?: readonly PluginHost[]): void;
   onRemoved(): void;
 }) {
-  if (plugin) {
+  const install = useCallback(() => onInstall(), [onInstall]);
+  if (entry && gallery.hosts.length === 1)
     return (
       <InstalledControls
-        serverId={serverId}
-        plugin={plugin}
+        gallery={gallery}
+        copy={entry.copies[0]!}
+        activity={activity}
         listing={listing}
         onRemoved={onRemoved}
       />
     );
-  }
   if (!listing) return null;
+  const links = (
+    <PluginActionsMenu serverId="" canManage={false} listing={listing} displayName={displayName} />
+  );
+  if (entry) return links;
   return (
     <View style={styles.installRow}>
-      <ListingInstallControl
-        listing={listing}
-        operation={installOperation}
-        onInstall={onInstall}
-        primary
-      />
-      <PluginActionsMenu serverId={serverId} listing={listing} displayName={displayName} />
+      <ListingInstallControl gallery={gallery} listing={listing} onInstall={install} primary />
+      {links}
     </View>
+  );
+}
+
+function PageBadges({ model }: { model: PluginPageModel }) {
+  const { t } = useTranslation();
+  return (
+    <>
+      {model.required ? (
+        <StatusBadge label={t("settings.plugins.status.required")} variant="muted" size="xs" />
+      ) : null}
+      {model.failed ? (
+        <StatusBadge label={t("settings.plugins.status.failed")} variant="error" size="xs" />
+      ) : null}
+    </>
   );
 }
 
 function PluginIdentityHeader({
   listing,
-  plugin,
   model,
 }: {
   listing: PluginListing;
-  plugin?: PluginListItem;
   model: PluginPageModel;
 }) {
-  const { t } = useTranslation();
   return (
     <View style={styles.identityHeader}>
       <PluginTile name={model.name} icon={listing.icon} size="lg" />
@@ -383,12 +371,7 @@ function PluginIdentityHeader({
           <Text style={styles.name} numberOfLines={2} testID="plugin-page-name">
             {model.name}
           </Text>
-          {plugin?.required ? (
-            <StatusBadge label={t("settings.plugins.status.required")} variant="muted" size="xs" />
-          ) : null}
-          {plugin && model.error ? (
-            <StatusBadge label={t("settings.plugins.status.failed")} variant="error" size="xs" />
-          ) : null}
+          <PageBadges model={model} />
         </View>
         <View style={styles.authorStatRow}>
           {model.authorAvatar ? <AuthorAvatar url={model.authorAvatar} /> : null}
@@ -414,7 +397,6 @@ function PluginIdentityHeader({
 
 function PluginTabPanel({
   activeTab,
-  serverId,
   plugin,
   listing,
   detail,
@@ -428,7 +410,6 @@ function PluginTabPanel({
   authorPluginCount,
 }: {
   activeTab: PluginPageTab;
-  serverId: string;
   plugin?: PluginListItem;
   listing: PluginListing;
   detail?: PluginListingDetail;
@@ -437,15 +418,15 @@ function PluginTabPanel({
   overviewLoading: boolean;
   markdownReady: boolean;
   model: PluginPageModel;
-  settings?: { pluginId: string; screenId: string };
+  settings: ReactNode;
   categoryLabels: readonly string[];
   authorPluginCount: number;
 }) {
   const { t } = useTranslation();
-  if (activeTab === "settings" && settings) {
-    return <PluginSettingsContent serverId={serverId} {...settings} />;
-  }
-  if (activeTab === "scorecard") {
+  if (activeTab === "settings") return settings;
+  if (activeTab === "scorecard" || activeTab === "updates") {
+    // Until the listing's host is known, neither is what it supports.
+    if (overviewLoading && !detail) return <OverviewSkeleton />;
     if (!scorecardsSupported) {
       return (
         <Alert
@@ -455,23 +436,10 @@ function PluginTabPanel({
         />
       );
     }
-    if (overviewLoading && !detail) return <OverviewSkeleton />;
+    if (activeTab === "updates") return <PluginUpdatesTab listing={listing} detail={detail} />;
     return (
       <PluginScorecardTab listing={listing} detail={detail} reviewPolicyUrl={reviewPolicyUrl} />
     );
-  }
-  if (activeTab === "updates") {
-    if (!scorecardsSupported) {
-      return (
-        <Alert
-          size="sm"
-          variant="info"
-          title={t("settings.plugins.gallery.page.updateHostRequired")}
-        />
-      );
-    }
-    if (overviewLoading && !detail) return <OverviewSkeleton />;
-    return <PluginUpdatesTab listing={listing} detail={detail} />;
   }
   if (activeTab === "details") {
     return (
@@ -510,11 +478,14 @@ function PluginTabPanel({
 }
 
 function PluginClientBlockedAlert({
-  serverId,
-  plugin,
+  copy: {
+    host: { serverId, label },
+    plugin,
+  },
+  named,
 }: {
-  serverId: string;
-  plugin: PluginListItem;
+  copy: HostCopy;
+  named: boolean;
 }) {
   const { t } = useTranslation();
   const toast = useToast();
@@ -527,12 +498,13 @@ function PluginClientBlockedAlert({
     );
   }, [plugin, serverId, t, toast]);
   if (!plugin.enabled || decision !== "declined") return null;
+  const title = t("settings.plugins.clientExecution.blockedTitle");
   return (
     <View style={styles.block}>
       <Alert
         size="sm"
         variant="warning"
-        title={t("settings.plugins.clientExecution.blockedTitle")}
+        title={named ? `${label}: ${title}` : title}
         description={t("settings.plugins.clientExecution.blockedDescription")}
         testID="plugin-client-blocked-alert"
       >
@@ -544,31 +516,76 @@ function PluginClientBlockedAlert({
   );
 }
 
-function UnlistedPluginView({
-  compact,
-  onBack,
-  serverId,
-  plugin,
+/** What stops the plugin from working, and why the last install or update failed. */
+function PluginPageAlerts({
+  gallery,
+  entry,
   model,
-  settings,
-  onRemoved,
 }: {
-  compact: boolean;
-  onBack(): void;
-  serverId: string;
-  plugin?: PluginListItem;
+  gallery: PluginGallery;
+  entry?: PluginAcrossHosts;
   model: PluginPageModel;
-  settings?: { pluginId: string; screenId: string };
-  onRemoved(): void;
+}) {
+  const copies = entry?.copies ?? [];
+  const offline = copies.find((copy) => copy.host.state === "offline");
+  return (
+    <>
+      {offline ? (
+        <View style={styles.block}>
+          <HostOfflineAlert host={offline.host} />
+        </View>
+      ) : null}
+      {copies.map((copy) => (
+        <Fragment key={copy.host.serverId}>
+          <PluginsOffAlert host={copy.host} />
+          <PluginClientBlockedAlert copy={copy} named={gallery.hosts.length > 1} />
+        </Fragment>
+      ))}
+      {model.description ? <Text style={styles.description}>{model.description}</Text> : null}
+      {model.errors.map((error) => (
+        <View key={error} style={styles.block}>
+          <Alert size="sm" variant="error" title={error} />
+        </View>
+      ))}
+    </>
+  );
+}
+
+/** Under a plugin's name when no directory describes it: its ID, or the hosts whose disk it is on. */
+function UnlistedSubline({ entry, multiHost }: { entry: PluginAcrossHosts; multiHost: boolean }) {
+  const { t } = useTranslation();
+  const { id, plugin, source, copies } = entry;
+  const local = multiHost && !source;
+  if (!local && (!plugin.name || plugin.name === id)) return null;
+  const where = copies.map((copy) => copy.host.label).join(", ");
+  return (
+    <Text style={styles.subline} numberOfLines={1}>
+      {local ? `${t("settings.plugins.gallery.hosts.local")} · ${where}` : id}
+    </Text>
+  );
+}
+
+function UnlistedPluginView({
+  stacked,
+  entry,
+  model,
+  controls,
+  alerts,
+  hostsCard,
+  settings,
+}: {
+  stacked: boolean;
+  entry?: PluginAcrossHosts;
+  model: PluginPageModel;
+  controls: ReactNode;
+  alerts: ReactNode;
+  hostsCard: ReactNode;
+  settings: ReactNode;
 }) {
   const { t } = useTranslation();
-  return (
-    <View>
-      {compact ? null : (
-        <View style={styles.back}>
-          <SettingsBackLink label={t("settings.plugins.screens.backToPlugins")} onPress={onBack} />
-        </View>
-      )}
+  const details = <DetailsCard plugin={entry?.plugin} />;
+  const header = (
+    <>
       <View style={styles.localHeader}>
         <PluginTile name={model.name} size="lg" />
         <View style={styles.identity}>
@@ -576,43 +593,45 @@ function UnlistedPluginView({
             <Text style={styles.name} numberOfLines={1} testID="plugin-page-name">
               {model.name}
             </Text>
-            {plugin?.required ? (
-              <StatusBadge
-                label={t("settings.plugins.status.required")}
-                variant="muted"
-                size="xs"
-              />
-            ) : null}
-            {plugin && model.error ? (
-              <StatusBadge label={t("settings.plugins.status.failed")} variant="error" size="xs" />
-            ) : null}
+            <PageBadges model={model} />
           </View>
-          {plugin && plugin.name && plugin.name !== plugin.id ? (
-            <Text style={styles.subline} numberOfLines={1}>
-              {plugin.id}
-            </Text>
-          ) : null}
+          {entry ? <UnlistedSubline entry={entry} multiHost={Boolean(hostsCard)} /> : null}
         </View>
-        {plugin ? (
-          <InstalledControls serverId={serverId} plugin={plugin} onRemoved={onRemoved} />
-        ) : null}
+        {controls}
       </View>
-      {plugin ? <PluginsOffAlert serverId={serverId} /> : null}
-      {plugin ? <PluginClientBlockedAlert serverId={serverId} plugin={plugin} /> : null}
-      {model.description ? <Text style={styles.description}>{model.description}</Text> : null}
-      {model.error ? (
-        <View style={styles.block}>
-          <Alert size="sm" variant="error" title={model.error} />
+      {alerts}
+    </>
+  );
+  if (hostsCard && settings && !stacked)
+    return (
+      <View>
+        {header}
+        <View style={styles.twoCol}>
+          <View style={styles.main}>{settings}</View>
+          <View style={styles.sidebar}>
+            {hostsCard}
+            {details}
+          </View>
         </View>
-      ) : null}
-      {model.updateError ? (
-        <View style={styles.block}>
-          <Alert size="sm" variant="error" title={model.updateError} />
+      </View>
+    );
+  if (hostsCard)
+    return (
+      <View>
+        {header}
+        <View style={styles.stack}>
+          {hostsCard}
+          {settings}
+          {details}
         </View>
-      ) : null}
-      {settings ? <PluginSettingsContent serverId={serverId} {...settings} /> : null}
+      </View>
+    );
+  return (
+    <View>
+      {header}
+      {settings}
       <SettingsSection title={t("settings.plugins.gallery.sections.details")}>
-        <DetailsCard plugin={plugin} />
+        {details}
       </SettingsSection>
     </View>
   );
@@ -622,13 +641,13 @@ function usePluginPageTabs({
   listing,
   detail,
   detailLoading,
-  settings,
+  hasSettings,
   stacked,
 }: {
   listing?: PluginListing;
   detail?: PluginListingDetail;
   detailLoading: boolean;
-  settings?: { pluginId: string; screenId: string };
+  hasSettings: boolean;
   stacked: boolean;
 }) {
   const { t } = useTranslation();
@@ -636,7 +655,7 @@ function usePluginPageTabs({
   return useMemo<SegmentedControlOption<PluginPageTab>[]>(() => {
     if (!listing) return [];
     const options: SegmentedControlOption<PluginPageTab>[] = [];
-    if (settings) {
+    if (hasSettings) {
       options.push({
         value: "settings",
         label: t("settings.plugins.gallery.page.tabs.settings"),
@@ -671,49 +690,48 @@ function usePluginPageTabs({
       });
     }
     return options;
-  }, [detailLoading, listing, revisionCount, settings, stacked, t]);
+  }, [detailLoading, hasSettings, listing, revisionCount, stacked, t]);
 }
 
 function ListedPluginLayout({
   stacked,
-  serverId,
-  plugin,
   listing,
+  plugin,
   detail,
   reviewPolicyUrl,
   scorecardsSupported,
   overviewLoading,
   markdownReady,
   model,
+  controls,
+  alerts,
+  hostsCard,
   settings,
   tabs,
   activeTab,
   onTabChange,
   onOpenScorecard,
-  installOperation,
-  onInstall,
-  onRemoved,
   categoryLabels,
   authorPluginCount,
 }: {
   stacked: boolean;
-  serverId: string;
-  plugin?: PluginListItem;
   listing: PluginListing;
+  /** The only host's copy. Several hosts can differ, so their rows have the versions. */
+  plugin?: PluginListItem;
   detail?: PluginListingDetail;
   reviewPolicyUrl?: string;
   scorecardsSupported: boolean;
   overviewLoading: boolean;
   markdownReady: boolean;
   model: PluginPageModel;
-  settings?: { pluginId: string; screenId: string };
+  controls: ReactNode;
+  alerts: ReactNode;
+  hostsCard: ReactNode;
+  settings: ReactNode;
   tabs: SegmentedControlOption<PluginPageTab>[];
   activeTab: PluginPageTab;
   onTabChange(tab: PluginPageTab): void;
   onOpenScorecard(): void;
-  installOperation: PluginOperation | undefined;
-  onInstall(listing: PluginListing): void;
-  onRemoved(): void;
   categoryLabels: readonly string[];
   authorPluginCount: number;
 }) {
@@ -722,31 +740,11 @@ function ListedPluginLayout({
     <>
       <View style={styles.heroHeader}>
         <View style={styles.heroIdentity}>
-          <PluginIdentityHeader listing={listing} plugin={plugin} model={model} />
+          <PluginIdentityHeader listing={listing} model={model} />
         </View>
-        <HeaderActionRow
-          serverId={serverId}
-          plugin={plugin}
-          listing={listing}
-          displayName={model.name}
-          installOperation={installOperation}
-          onInstall={onInstall}
-          onRemoved={onRemoved}
-        />
+        {controls}
       </View>
-      {plugin ? <PluginsOffAlert serverId={serverId} /> : null}
-      {plugin ? <PluginClientBlockedAlert serverId={serverId} plugin={plugin} /> : null}
-      {model.description ? <Text style={styles.description}>{model.description}</Text> : null}
-      {model.error ? (
-        <View style={styles.block}>
-          <Alert size="sm" variant="error" title={model.error} />
-        </View>
-      ) : null}
-      {model.updateError ? (
-        <View style={styles.block}>
-          <Alert size="sm" variant="error" title={model.updateError} />
-        </View>
-      ) : null}
+      {alerts}
       <MediaStrip urls={listingImages(listing, i18n.language)} />
     </>
   );
@@ -754,7 +752,6 @@ function ListedPluginLayout({
   const panel = (
     <PluginTabPanel
       activeTab={activeTab}
-      serverId={serverId}
       plugin={plugin}
       listing={listing}
       detail={detail}
@@ -773,7 +770,8 @@ function ListedPluginLayout({
     return (
       <View>
         {hero}
-        <View style={styles.compactStack}>
+        <View style={styles.stack}>
+          {hostsCard}
           <ScorecardGlanceCard
             listing={listing}
             detail={detail}
@@ -816,6 +814,7 @@ function ListedPluginLayout({
         </View>
 
         <View style={styles.sidebar}>
+          {hostsCard}
           <ScorecardGlanceCard
             listing={listing}
             detail={detail}
@@ -835,31 +834,9 @@ function ListedPluginLayout({
   );
 }
 
-function PageBackLink({ compact, onBack }: { compact: boolean; onBack(): void }) {
-  const { t } = useTranslation();
-  if (compact) return null;
-  return (
-    <View style={styles.back}>
-      <SettingsBackLink label={t("settings.plugins.screens.backToPlugins")} onPress={onBack} />
-    </View>
-  );
-}
-
-function isWaitingForSettings(
-  subject: PluginPageSubject,
-  plugin: PluginListItem | undefined,
-  settings: { pluginId: string; screenId: string } | undefined,
-  connected: boolean,
-  catalogStatus: string,
-): boolean {
-  return (
-    subject.kind === "installed" && !plugin && !settings && connected && catalogStatus === "loading"
-  );
-}
-
 function useListingDirectoryFacts(
   listing: PluginListing | undefined,
-  directory: ReturnType<typeof usePluginDirectory>["query"]["data"],
+  directory: PluginDirectory | undefined,
 ) {
   const relatedPlugins = useMemo(
     () => (listing && directory ? selectRelatedPlugins(directory.plugins, listing, 6) : []),
@@ -877,163 +854,205 @@ function useListingDirectoryFacts(
   return { relatedPlugins, authorPluginCount, categoryLabels };
 }
 
-/**
- * A plugin's page: identity, install or enable controls, settings, overview, scorecard, updates,
- * details, author, and related plugins. Adapts between two-column wide desktop and single-column
- * compact layouts.
- */
-export function PluginPage({
-  serverId,
-  subject,
-  onBack,
-}: {
-  serverId: string;
+/** The tab chosen on the page, or the one it opens on. */
+function usePluginPageTab(tabs: readonly { value: PluginPageTab }[], opensOnSettings: boolean) {
+  const [chosenTab, setChosenTab] = useState<PluginPageTab | null>(null);
+  const chosen = tabs.find((option) => option.value === chosenTab)?.value;
+  return { activeTab: chosen ?? (opensOnSettings ? "settings" : "overview"), setChosenTab };
+}
+
+function PluginNotFound({ host, error }: { host: PluginHost | undefined; error: unknown }) {
+  const { t } = useTranslation();
+  if (host?.state === "offline") return <HostOfflineAlert host={host} />;
+  return (
+    <Alert
+      size="sm"
+      variant="warning"
+      title={t("settings.plugins.gallery.missing")}
+      description={error ? pluginErrorText(error) : undefined}
+    />
+  );
+}
+
+interface PluginPageProps {
+  gallery: PluginGallery;
   subject: PluginPageSubject;
   onBack(): void;
-}) {
-  const { t } = useTranslation();
-  const compact = useIsCompactFormFactor();
-  const { width: windowWidth } = useWindowDimensions();
-  const { plugin, listingId, listing, detail, directory, loading } = useResolvedPlugin(
-    serverId,
-    subject,
-  );
-  const markdownReady = useMarkdownParserReady({ enabled: Boolean(listing) });
-  const settings = usePluginPageSettings(serverId, subject, plugin);
-  // COMPAT(pluginRegistryScorecards): added in v0.18.2, remove gate after 2027-06-01.
-  const scorecardsSupported = useHostFeature(serverId, "pluginRegistryScorecards");
-  const catalogStatus = usePluginCatalogStatus(serverId);
-  const connected = useHostRuntimeIsConnected(serverId);
-  const installOperation = usePluginOperation(serverId, listingId);
-  const model = usePluginPageModel({
-    serverId,
-    subject,
-    plugin,
-    listing,
-    detail: detail.data,
-    installOperation,
-  });
+}
+
+type ResolvedPlugin = ReturnType<typeof useResolvedPlugin>;
+
+/** The confirmation that opens before the plugin is installed on more hosts. */
+function usePluginPageInstall({ entry, listing, detail, reader }: ResolvedPlugin) {
+  const { i18n } = useTranslation();
   const [installTarget, setInstallTarget] = useState<InstallTarget | null>(null);
-  const [chosenTab, setChosenTab] = useState<PluginPageTab | null>(null);
+  const closeInstall = useCallback(() => setInstallTarget(null), []);
+  const install = useCallback(
+    (hosts?: readonly PluginHost[]) => {
+      const plugin = listing
+        ? listingInstallChoice({ serverId: reader, listing, detail }, i18n.language)
+        : entry && installedPluginChoice(entry, { serverId: reader, listing }, i18n.language);
+      const serverIds = hosts?.map((host) => host.serverId);
+      if (plugin) setInstallTarget({ kind: "plugin", plugin, serverIds });
+    },
+    [detail, entry, i18n.language, listing, reader],
+  );
+  return { installTarget, install, closeInstall };
+}
+
+/** Once the last host's copy is gone, an installed plugin's page has nothing left to show. */
+function useLeaveOnRemoved(
+  subject: PluginPageSubject,
+  { entry, listingId, reader }: ResolvedPlugin,
+  onBack: () => void,
+) {
+  const elsewhere = (entry?.copies.length ?? 0) > 1;
+  return useCallback(() => {
+    if (subject.kind !== "installed" || elsewhere) return;
+    if (listingId) router.replace(buildPluginListingRoute(listingId, reader));
+    else onBack();
+  }, [elsewhere, listingId, onBack, reader, subject.kind]);
+}
+
+/** The app's own list of plugins is still loading, and it may have settings for this page. */
+function useIsWaitingForSettings(
+  subject: PluginPageSubject,
+  routeHost: PluginHost | undefined,
+  hasContent: boolean,
+): boolean {
+  const catalogStatus = usePluginCatalogStatus(routeHost?.serverId);
+  if (subject.kind === "listing" || hasContent || !routeHost) return false;
+  return routeHost.state !== "offline" && catalogStatus === "loading";
+}
+
+/**
+ * A plugin's page: identity, hosts, settings, overview, scorecard, updates, details, author, and
+ * related plugins. Adapts between two-column wide desktop and single-column compact layouts. With
+ * several configured hosts, each has a row with its controls and a card with its settings.
+ */
+export function PluginPage(props: PluginPageProps) {
+  const { gallery, subject } = props;
+  const resolved = useResolvedPlugin(gallery, subject);
+  const { routeHost, entry, listing } = resolved;
+  const settings = usePluginPageSettings(gallery.hosts, subject, entry);
+  const hasContent = Boolean(entry || settings);
+  const waitingForSettings = useIsWaitingForSettings(subject, routeHost, hasContent);
+  if (resolved.loading || waitingForSettings) return <PluginPageSkeleton />;
+  if (!hasContent && !listing)
+    return <PluginNotFound host={routeHost} error={resolved.detailError} />;
+  return <PluginPageContent {...props} resolved={resolved} settings={settings} />;
+}
+
+function PluginPageContent({
+  gallery,
+  subject,
+  onBack,
+  resolved,
+  settings,
+}: PluginPageProps & { resolved: ResolvedPlugin; settings: PluginPageSettings | undefined }) {
+  const compact = useIsCompactFormFactor();
+  const { entry, reader, listingId, listing, detail, detailLoading } = resolved;
+  const directory = resolved.directory.index;
+  const multiHost = gallery.hosts.length > 1;
+  const markdownReady = useMarkdownParserReady({ enabled: Boolean(listing) });
+  // COMPAT(pluginRegistryScorecards): added in v0.18.2, remove gate after 2027-06-01.
+  const scorecardsSupported = useHostFeature(reader ?? "", "pluginRegistryScorecards");
+  const activity = usePluginActivity(gallery, { listingId, pluginId: entry?.id }, entry);
+  const model = usePluginPageModel({ gallery, subject, entry, listing, detail, activity });
+  const { installTarget, install, closeInstall } = usePluginPageInstall(resolved);
   const narrow = useContainerWidthBelow(PLUGIN_PAGE_STACKED_WIDTH, {
-    initialIsBelow: estimatePluginPageWidth({ windowWidth, compact }) < PLUGIN_PAGE_STACKED_WIDTH,
+    initialIsBelow: usePluginPageWidth() < PLUGIN_PAGE_STACKED_WIDTH,
   });
   const stacked = compact || narrow.isBelow;
-  const detailPending = detail.isLoading && !detail.data;
-  const install = useCallback(
-    (target: PluginListing) =>
-      setInstallTarget({ kind: "listing", listing: target, detail: detail.data }),
-    [detail.data],
-  );
-  const closeInstall = useCallback(() => setInstallTarget(null), []);
-  const onRemoved = useCallback(() => {
-    if (subject.kind !== "installed") return;
-    if (listingId) router.replace(buildPluginListingRoute(serverId, listingId));
-    else onBack();
-  }, [listingId, onBack, serverId, subject.kind]);
-  const openScorecard = useCallback(() => setChosenTab("scorecard"), []);
-
-  const { relatedPlugins, authorPluginCount, categoryLabels } = useListingDirectoryFacts(
-    listing,
-    directory,
-  );
+  const detailPending = detailLoading && !detail;
+  const onRemoved = useLeaveOnRemoved(subject, resolved, onBack);
+  const facts = useListingDirectoryFacts(listing, directory);
   const tabs = usePluginPageTabs({
     listing,
-    detail: detail.data,
+    detail,
     detailLoading: detailPending,
-    settings,
+    hasSettings: settings !== undefined,
     stacked,
   });
-  const defaultTab: PluginPageTab =
-    subject.kind === "installed" && settings ? "settings" : "overview";
-  const activeTab: PluginPageTab =
-    chosenTab && tabs.some((option) => option.value === chosenTab) ? chosenTab : defaultTab;
-
-  const waitingForSettings = isWaitingForSettings(
-    subject,
-    plugin,
-    settings,
-    connected,
-    catalogStatus,
+  const { activeTab, setChosenTab } = usePluginPageTab(
+    tabs,
+    subject.kind === "installed" && settings !== undefined,
   );
-  if (loading || waitingForSettings) {
-    return (
-      <View>
-        <PageBackLink compact={compact} onBack={onBack} />
-        <PluginPageSkeleton />
-      </View>
-    );
-  }
-  if (!plugin && !listing && !settings) {
-    return (
-      <Alert
-        size="sm"
-        variant="warning"
-        title={t("settings.plugins.gallery.missing")}
-        description={detail.error ? pluginErrorText(detail.error) : undefined}
-      />
-    );
-  }
-  if (!listing) {
-    return (
-      <UnlistedPluginView
-        compact={compact}
-        onBack={onBack}
-        serverId={serverId}
-        plugin={plugin}
-        model={model}
-        settings={settings}
-        onRemoved={onRemoved}
-      />
-    );
-  }
+  const openScorecard = useCallback(() => setChosenTab("scorecard"), [setChosenTab]);
 
-  return (
-    <View onLayout={narrow.onLayout}>
-      <PageBackLink compact={compact} onBack={onBack} />
-      <ListedPluginLayout
-        stacked={stacked}
-        serverId={serverId}
-        plugin={plugin}
+  const parts = {
+    stacked,
+    model,
+    controls: (
+      <PageControls
+        gallery={gallery}
+        entry={entry}
+        activity={activity}
         listing={listing}
-        detail={detail.data}
-        reviewPolicyUrl={directory?.registry.reviewPolicyUrl}
-        scorecardsSupported={scorecardsSupported}
-        overviewLoading={detail.isLoading}
-        markdownReady={markdownReady}
-        model={model}
-        settings={settings}
-        tabs={tabs}
-        activeTab={activeTab}
-        onTabChange={setChosenTab}
-        onOpenScorecard={openScorecard}
-        installOperation={installOperation}
+        displayName={model.name}
         onInstall={install}
         onRemoved={onRemoved}
-        categoryLabels={categoryLabels}
-        authorPluginCount={authorPluginCount}
       />
+    ),
+    alerts: <PluginPageAlerts gallery={gallery} entry={entry} model={model} />,
+    // A plugin built into the app is on no host's list, and cannot be installed from one.
+    hostsCard:
+      multiHost && (entry || listing) ? (
+        <PluginHostsCard
+          gallery={gallery}
+          entry={entry}
+          listingId={listingId}
+          run={activity.run}
+          onInstall={install}
+          onRemoved={onRemoved}
+        />
+      ) : null,
+    settings: settings ? (
+      <PluginPageSettingsCards settings={settings} named={multiHost} titled={!listing} />
+    ) : null,
+  };
+  return (
+    <View onLayout={narrow.onLayout}>
+      {listing ? (
+        <ListedPluginLayout
+          {...parts}
+          listing={listing}
+          plugin={multiHost ? undefined : entry?.plugin}
+          detail={detail}
+          reviewPolicyUrl={resolved.reviewPolicyUrl}
+          scorecardsSupported={scorecardsSupported}
+          overviewLoading={detailLoading}
+          markdownReady={markdownReady}
+          tabs={tabs}
+          activeTab={activeTab}
+          onTabChange={setChosenTab}
+          onOpenScorecard={openScorecard}
+          categoryLabels={facts.categoryLabels}
+          authorPluginCount={facts.authorPluginCount}
+        />
+      ) : (
+        <UnlistedPluginView {...parts} entry={entry} />
+      )}
 
-      {!detailPending && markdownReady ? (
-        <RelatedPluginsSection serverId={serverId} plugins={relatedPlugins} />
+      {listing && !detailPending && markdownReady ? (
+        <RelatedPluginsSection plugins={facts.relatedPlugins} directory={resolved.directory} />
       ) : null}
 
       {installTarget ? (
-        <InstallPluginSheet serverId={serverId} target={installTarget} onClose={closeInstall} />
+        <InstallPluginSheet gallery={gallery} target={installTarget} onClose={closeInstall} />
       ) : null}
     </View>
   );
 }
 
 const styles = StyleSheet.create((theme) => ({
-  back: { marginBottom: theme.spacing[4] },
   twoCol: {
     flexDirection: "row",
     alignItems: "flex-start",
     gap: theme.spacing[6],
   },
   sidebar: {
-    width: 284,
+    width: 304,
     flexShrink: 0,
     gap: theme.spacing[4],
   },
@@ -1041,7 +1060,7 @@ const styles = StyleSheet.create((theme) => ({
     flex: 1,
     minWidth: 0,
   },
-  compactStack: {
+  stack: {
     gap: theme.spacing[4],
   },
   heroHeader: {

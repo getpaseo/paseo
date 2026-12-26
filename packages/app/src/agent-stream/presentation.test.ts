@@ -979,6 +979,111 @@ it("keeps the previous turn folded while a sent prompt waits for its turn to ope
   expect(result.tail.map((item) => item.id)).toEqual(["prompt", "turn-summary:prompt", "reply"]);
 });
 
+it.each([
+  { name: "idle", isTurnActive: false, activeTurnId: null },
+  { name: "another turn", isTurnActive: true, activeTurnId: "new" },
+])("seals a grouped thought on a directory update to $name", ({ isTurnActive, activeTurnId }) => {
+  const metrics = [{ label: "Steps", value: "1" }];
+  const call = {
+    ...toolCall("read", "read"),
+    turnId: "old",
+    timelineCursor: { epoch: "e", anchorSeq: 1, seq: 1 },
+  };
+  const thought: StreamItem = {
+    kind: "thought",
+    id: "after",
+    turnId: "old",
+    text: "done",
+    status: "loading",
+    timestamp: new Date(9000),
+    timelineCursor: { epoch: "e", anchorSeq: 2, seq: 2 },
+    turnMetrics: metrics,
+  };
+  const present = createStreamPresentation();
+  const open = {
+    ...presentationOptions,
+    tail: [call],
+    head: [thought],
+    transform: undefined,
+    activeTurnId: "old",
+  };
+  present(open);
+  const closed = present({ ...open, isTurnActive, activeTurnId });
+  expect(closed.tail).toMatchObject([
+    {
+      id: call.id,
+      status: "ready",
+      timestamp: thought.timestamp,
+      timelineCursor: { anchorSeq: 1, seq: 2 },
+      turnMetrics: metrics,
+    },
+  ]);
+  expect(closed.head).toEqual([]);
+});
+
+it("settles a recovered thought on approval or idle without a new timeline row", () => {
+  const present = createStreamPresentation();
+  const head: StreamItem[] = [
+    {
+      kind: "thought",
+      id: "thought",
+      text: "Thinking",
+      status: "loading",
+      timestamp: new Date(1),
+      turnId: "active",
+      timelineCursor: { epoch: "e", anchorSeq: 1, seq: 2 },
+    },
+  ];
+  const open = {
+    ...presentationOptions,
+    display: "full" as const,
+    transform: undefined,
+    tail: [],
+    head,
+    activeTurnId: "active",
+  };
+  expect(present(open).head).toMatchObject([{ status: "loading" }]);
+  expect(present({ ...open, hasPendingPermission: true }).head).toMatchObject([
+    { status: "ready" },
+  ]);
+  expect(present(open).head).toMatchObject([{ status: "loading" }]);
+  expect(present({ ...open, isTurnActive: false, activeTurnId: null }).head).toMatchObject([
+    { status: "ready" },
+  ]);
+  const transform = installedTransform(installProbe("reasoning"));
+  expect(pluginData(present({ ...open, transform }).head)).toEqual([
+    { text: "Thinking", phase: "streaming" },
+  ]);
+  expect(pluginData(present({ ...open, transform, isTurnActive: false }).head)).toEqual([
+    { text: "Thinking", phase: "complete" },
+  ]);
+  const cached = { ...open, transform, tail: head, head: [] };
+  expect(pluginData(present(cached).tail)).toEqual([{ text: "Thinking", phase: "streaming" }]);
+  expect(pluginData(present({ ...cached, isTurnActive: false }).tail)).toEqual([
+    { text: "Thinking", phase: "complete" },
+  ]);
+  const followUp: StreamItem = {
+    kind: "user_message",
+    id: "next",
+    text: "next",
+    timestamp: new Date(2),
+  };
+  const submitted = present({ ...cached, activeTurnId: null, tail: [...head, followUp] });
+  expect(pluginData(submitted.tail)).toEqual([{ text: "Thinking", phase: "complete" }]);
+  expect(head).toMatchObject([{ status: "loading" }]);
+  const settled: StreamItem[] = [
+    {
+      kind: "thought",
+      id: "past",
+      text: "done",
+      timestamp: new Date(1),
+      status: "ready",
+      turnId: "active",
+    },
+  ];
+  expect(present({ ...open, tail: settled, head: [] }).tail).toMatchObject([{ status: "ready" }]);
+});
+
 it("groups reasoning with tools unless Expand thinking is enabled, including setting changes", () => {
   const present = createStreamPresentation();
   const timestamp = new Date();

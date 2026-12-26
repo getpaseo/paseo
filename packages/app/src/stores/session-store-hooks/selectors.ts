@@ -287,6 +287,12 @@ export function composeWorkspaceStructure(input: {
     getKey: (project) => project.viewKey,
   });
 
+  if (!input.workspaceOrderByProject) {
+    return orderedProjects === input.structure.projects
+      ? input.structure
+      : { projects: orderedProjects, unownedWorkspaceKeys: input.structure.unownedWorkspaceKeys };
+  }
+
   return {
     // Keep the shared automatic projection immutable when applying a sidebar preference.
     // eslint-disable-next-line oxc/no-map-spread

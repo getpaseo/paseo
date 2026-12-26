@@ -253,14 +253,15 @@ describe("buildAgentStreamRenderModel", () => {
     });
   });
 
-  it("does not create completed timing for adjacent user messages", () => {
-    const tail = [userMessage("u1", 1), userMessage("u2", 4)];
-
+  it.each([
+    { name: "history", tail: [userMessage("u1", 1), userMessage("u2", 4)], head: [] },
+    { name: "live head", tail: [userMessage("u1", 1)], head: [userMessage("u2", 4)] },
+  ])("does not create completed timing for adjacent user messages ($name)", ({ tail, head }) => {
     const model = buildAgentStreamRenderModel({
       isTurnActive: false,
       activeTurnStartedAt: null,
       tail,
-      head: [],
+      head,
       platform: "web",
       isMobileBreakpoint: false,
     });

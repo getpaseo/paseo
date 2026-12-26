@@ -328,7 +328,7 @@ export class DirectorySync {
     this.releaseScriptStatusEvents();
     this.fullDemandSources.clear();
     this.routeDemandIds.clear();
-    workspaceLabels.disconnect(this.serverId);
+    workspaceLabels.removeHost(this.serverId);
   }
 
   private releaseSubscriptions(): void {

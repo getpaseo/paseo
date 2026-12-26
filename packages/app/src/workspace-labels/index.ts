@@ -35,7 +35,7 @@ export function createWorkspaceLabelManagerModel(
 
 export interface WorkspaceLabelHostSnapshot {
   serverId: string;
-  labels: WorkspaceLabelDefinition[];
+  labels: readonly WorkspaceLabelDefinition[];
   status: "offline" | "online" | "unsupported";
   error: string | null;
 }
@@ -47,27 +47,24 @@ interface WorkspaceLabelState {
 
 export const useWorkspaceLabels = create<WorkspaceLabelState>((set) => ({
   hosts: {},
-  setHost: (host) => set((state) => ({ hosts: { ...state.hosts, [host.serverId]: host } })),
+  setHost: (host) =>
+    set((state) => {
+      const previous = state.hosts[host.serverId];
+      if (
+        previous?.labels === host.labels &&
+        previous.status === host.status &&
+        previous.error === host.error
+      ) {
+        return state;
+      }
+      return { hosts: { ...state.hosts, [host.serverId]: host } };
+    }),
 }));
 
 export interface WorkspaceLabelProjection {
   hosts: readonly WorkspaceLabelHostSnapshot[];
   labels: readonly WorkspaceLabelDefinition[];
   targetHost: WorkspaceLabelHostSnapshot | undefined;
-}
-
-/**
- * A connected host with a failed catalog request can still accept label mutations, but its
- * replica is not evidence that a persisted filter names a deleted label. Reconciliation is
- * destructive, so wait until every connected catalog has loaded successfully.
- */
-export function hasAuthoritativeWorkspaceLabelCatalog(
-  hosts: readonly WorkspaceLabelHostSnapshot[],
-): boolean {
-  return (
-    hosts.some((host) => host.status === "online") &&
-    !hosts.some((host) => host.status === "online" && host.error !== null)
-  );
 }
 
 export function projectWorkspaceLabels(
@@ -167,6 +164,7 @@ class WorkspaceLabelsController {
       return;
     }
     this.disconnect(input.serverId);
+    if (!input.supportsWorkspaceLabels) this.replicas.delete(input.serverId);
     const replica = this.replicas.get(input.serverId) ?? new HostWorkspaceLabelReplica();
     this.replicas.set(input.serverId, replica);
     if (!input.supportsWorkspaceLabels) {
@@ -215,6 +213,17 @@ class WorkspaceLabelsController {
     if (replica) this.publish(serverId, replica, "offline", null);
   }
 
+  removeHost(serverId: string): void {
+    this.replicas.delete(serverId);
+    this.disconnect(serverId);
+    useWorkspaceLabels.setState((state) => {
+      if (!state.hosts[serverId]) return state;
+      const hosts = { ...state.hosts };
+      delete hosts[serverId];
+      return { hosts };
+    });
+  }
+
   async setAssignment(input: {
     serverId: string;
     workspaceId: string;
@@ -246,7 +255,7 @@ class WorkspaceLabelsController {
     if (!connection) return;
     try {
       const payload = await connection.client.listWorkspaceLabels({
-        sync: connection.replica.snapshot().cursor,
+        sync: connection.replica.readCursor(),
       });
       if (this.connections.get(serverId) !== connection) return;
       connection.replica.applyList(payload);
@@ -280,9 +289,10 @@ class WorkspaceLabelsController {
     status: WorkspaceLabelHostSnapshot["status"],
     error: string | null,
   ): void {
+    if (this.replicas.get(serverId) !== replica) return;
     useWorkspaceLabels.getState().setHost({
       serverId,
-      labels: replica.snapshot().labels,
+      labels: replica.readLabels(),
       status,
       error,
     });

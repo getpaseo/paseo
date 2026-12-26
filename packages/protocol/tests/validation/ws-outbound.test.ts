@@ -1,10 +1,10 @@
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 import { createJiti } from "jiti";
 import type { z } from "zod";
 import { describe, expect, it } from "vitest";
+import { compileValidationAot, loadZodAotCompiler } from "../../scripts/compile-validation-aot.mjs";
 import { PluginRpcInvokeResponseSchema, WSOutboundMessageSchema } from "../../src/messages.js";
 import { validateWSOutboundMessage } from "../../src/validation/ws-outbound.js";
 
@@ -17,7 +17,6 @@ const generatedWSOutboundPath = resolve(
   protocolRoot,
   "src/generated/validation/ws-outbound.aot.ts",
 );
-const require = createRequire(import.meta.url);
 
 async function compileInlineSchema(sourceSchema: string): Promise<GeneratedSchema> {
   const scratchRoot = resolve(protocolRoot, "codegen/generated");
@@ -39,20 +38,9 @@ async function compileInlineSchema(sourceSchema: string): Promise<GeneratedSchem
       ].join("\n"),
     );
 
-    const zodAotEntry = require.resolve("zod-aot");
-    const zodAotRoot = resolve(dirname(zodAotEntry), "..");
-    const [{ discoverSchemas }, { compileSchemas }, { generateCompiledFileContent }] =
-      await Promise.all([
-        import(pathToFileURL(resolve(zodAotRoot, "dist/discovery.js")).href),
-        import(pathToFileURL(resolve(zodAotRoot, "dist/core/pipeline.js")).href),
-        import(pathToFileURL(resolve(zodAotRoot, "dist/cli/emitter.js")).href),
-      ]);
-
+    const { discoverSchemas } = await loadZodAotCompiler();
     const schemas = await discoverSchemas(sourcePath, { cacheBust: true });
-    const compiled = compileSchemas(schemas, { mode: "inline" });
-    const content = generateCompiledFileContent(compiled, "./schema.source.js", {
-      zodCompat: false,
-    });
+    const content = await compileValidationAot(schemas, "./schema.source.js");
     await writeFile(outputPath, content);
 
     const jiti = createJiti(import.meta.url, { moduleCache: false });

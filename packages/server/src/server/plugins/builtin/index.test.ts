@@ -3,12 +3,20 @@ import { mkdtemp, mkdir, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { afterEach, expect, test } from "vitest";
-import { compilePlugin } from "../compiler.js";
+import pino from "pino";
+import { afterEach, expect, onTestFinished, test } from "vitest";
+import { compileDirectoryPlugin, compilePlugin } from "../compiler.js";
 import { readPluginManifest } from "../manifest.js";
+import { PluginRuntime } from "../runtime.js";
+import { createTestSessionHost } from "../test-fixtures/test-session-host.js";
 import { DaemonClient } from "../../test-utils/daemon-client.js";
 import { createTestPaseoDaemon } from "../../test-utils/paseo-daemon.js";
-import { BuiltinPluginLoader, builtinPlugins, resolveBuiltinPluginsRoot } from "./index.js";
+import {
+  BuiltinPluginLoader,
+  builtinPlugins,
+  prebuildBuiltinPlugin,
+  resolveBuiltinPluginsRoot,
+} from "./index.js";
 
 const roots: string[] = [];
 afterEach(async () => {
@@ -34,6 +42,168 @@ async function fixture(root: string, id: string, client = false): Promise<string
   }
   return directory;
 }
+
+const CONTRIBUTING_SERVER_SOURCE = `
+import { z } from "zod";
+export default function contribute(server) {
+  server.registerProvider({
+    id: "fixture-provider",
+    label: "Fixture Provider",
+    icon: "icon.svg",
+    async connect() { throw new Error("unused"); },
+  });
+  server.registerUsageSource({
+    id: "fixture-usage",
+    label: "Fixture Usage",
+    icon: "icon.svg",
+    input: z.object({}),
+    async discover() { return []; },
+    async fetch() { throw new Error("unused"); },
+  });
+  server.registerTunnelProvider({
+    id: "fixture-tunnel",
+    label: "Fixture Tunnel",
+    async status() { return { status: "available" }; },
+    async open() {},
+  });
+  return () => {};
+}`;
+
+async function prebuiltFixture(client = false): Promise<{ id: string; directory: string }> {
+  const root = await mkdtemp(path.join(os.tmpdir(), "paseo-builtin-prebuilt-"));
+  roots.push(root);
+  return { id: "prebuilt", directory: await fixture(root, "prebuilt", client) };
+}
+
+async function contributingFixture(): Promise<{ id: string; directory: string }> {
+  const plugin = await prebuiltFixture(true);
+  const { directory } = plugin;
+  await writeFile(path.join(directory, "index.server.ts"), CONTRIBUTING_SERVER_SOURCE);
+  await writeFile(
+    path.join(directory, "icon.svg"),
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M0 0h24v24H0z"/></svg>',
+  );
+  return plugin;
+}
+
+/** A runtime that counts how often a built-in is handed to the compiler. */
+function countingRuntime(plugin: { directory: string }) {
+  const compiled: string[] = [];
+  const runtime = new PluginRuntime(pino({ level: "silent" }), "0.9.2", {
+    dataDirectory: path.join(path.dirname(plugin.directory), "data"),
+    compileBuiltinSource: (directory, version, builtinId) => {
+      compiled.push(directory);
+      return compileDirectoryPlugin(directory, version, builtinId);
+    },
+    sessionHost: createTestSessionHost("0.9.2"),
+  });
+  onTestFinished(() => runtime.stopAll());
+  return { runtime, compiled };
+}
+
+async function startAndDescribe(plugin: { id: string; directory: string }) {
+  const { runtime, compiled } = countingRuntime(plugin);
+  await runtime.startBuiltinPlugin(plugin);
+  return {
+    compiled,
+    contributions: {
+      catalog: runtime.catalog(),
+      providers: runtime.getProviderRegistrations(plugin.id),
+      usageSources: runtime.getUsageSourceRegistrations(plugin.id),
+      tunnelProviders: runtime.getTunnelProviderRegistrations(plugin.id),
+    },
+  };
+}
+
+test("a prebuilt built-in contributes what its source does without reaching the compiler", async () => {
+  const plugin = await contributingFixture();
+  const fromSource = await startAndDescribe(plugin);
+
+  await prebuildBuiltinPlugin(plugin, "0.9.2");
+  const prebuilt = await startAndDescribe(plugin);
+
+  expect(fromSource.compiled).toEqual([plugin.directory]);
+  expect(prebuilt.compiled).toEqual([]);
+  expect(prebuilt.contributions).toEqual(fromSource.contributions);
+  expect(prebuilt.contributions.catalog[0]?.clientBundle).toContain("builtin-client-marker");
+  expect(prebuilt.contributions.providers.map(({ id }) => id)).toEqual(["fixture-provider"]);
+  expect(prebuilt.contributions.usageSources.map(({ id }) => id)).toEqual(["fixture-usage"]);
+  expect(prebuilt.contributions.tunnelProviders.map(({ id }) => id)).toEqual(["fixture-tunnel"]);
+});
+
+test.each([
+  { name: "truncated", contents: '{"serverBundle":', error: /Invalid prebuilt plugin bundle/ },
+  { name: "misshapen", contents: "{}", error: /Invalid prebuilt plugin bundle/ },
+  {
+    name: "unrunnable",
+    contents: JSON.stringify({ serverBundle: "(function(", clientBundle: null }),
+    error: SyntaxError,
+  },
+])("a $name prebuilt bundle fails instead of compiling the source", async (prebuilt) => {
+  const plugin = await prebuiltFixture();
+  await writeFile(path.join(plugin.directory, "paseo-plugin.bundles.json"), prebuilt.contents);
+  const { runtime, compiled } = countingRuntime(plugin);
+
+  await expect(runtime.startBuiltinPlugin(plugin)).rejects.toThrow(prebuilt.error);
+  expect(compiled).toEqual([]);
+  expect(runtime.catalog()).toEqual([]);
+});
+
+test.each([
+  {
+    name: "an unsatisfied requirement",
+    manifest: { id: "prebuilt", requirements: { paseo: ">=99.0.0" } },
+    error: /99\.0\.0/,
+  },
+  {
+    name: "another plugin's ID",
+    manifest: { id: "other", requirements: { paseo: ">=0.9.2" } },
+    error: /Built-in plugin prebuilt has manifest ID other/,
+  },
+])("a prebuilt built-in with $name is rejected like a compiled one", async (invalid) => {
+  const plugin = await prebuiltFixture();
+  await prebuildBuiltinPlugin(plugin, "0.9.2");
+  await writeFile(
+    path.join(plugin.directory, "paseo-plugin.json"),
+    JSON.stringify(invalid.manifest),
+  );
+  const { runtime, compiled } = countingRuntime(plugin);
+
+  await expect(runtime.startBuiltinPlugin(plugin)).rejects.toThrow(invalid.error);
+  expect(compiled).toEqual([]);
+});
+
+test("a built-in without a server entry fails the build as it fails to start", async () => {
+  const plugin = await prebuiltFixture(true);
+  await rm(path.join(plugin.directory, "index.server.ts"));
+  const { runtime } = countingRuntime(plugin);
+  const needsServerEntry = /Built-in plugin prebuilt needs a server entry/;
+
+  await expect(prebuildBuiltinPlugin(plugin, "0.9.2")).rejects.toThrow(needsServerEntry);
+  await expect(runtime.startBuiltinPlugin(plugin)).rejects.toThrow(needsServerEntry);
+});
+
+test("starts every built-in at once and hands out publish turns in list order", async () => {
+  const ids = ["first", "second", "third"];
+  const gates = new Map(ids.map((id) => [id, Promise.withResolvers<void>()]));
+  const begun: string[] = [];
+  const published: string[] = [];
+  const loading = new BuiltinPluginLoader("/builtin", ids).load(async ({ id }, publishTurn) => {
+    begun.push(id);
+    await gates.get(id)!.promise;
+    await publishTurn;
+    published.push(id);
+  });
+
+  expect(begun).toEqual(ids);
+  gates.get("third")!.resolve();
+  gates.get("second")!.resolve();
+  await new Promise((resolve) => setImmediate(resolve));
+  expect(published).toEqual([]);
+  gates.get("first")!.resolve();
+  await loading;
+  expect(published).toEqual(ids);
+});
 
 test("listed built-ins resolve to matching manifests and compile", async () => {
   const root = resolveBuiltinPluginsRoot();

@@ -8,6 +8,7 @@ import {
 } from "@/desktop/host";
 import {
   ensureResidentBrowserWebview as ensureResidentBrowserWebviewDefault,
+  waitForGuestViewport,
   removeResidentBrowserWebview,
   resizeResidentBrowserWebview,
 } from "@/desktop/browser/resident-webviews";
@@ -182,7 +183,9 @@ async function handleBrowserAutomationRequest(params: {
   if (request.command.command === "resize") {
     client.sendBrowserAutomationExecuteResponse({
       type: "browser.automation.execute.response",
-      payload: resizeBrowserTabForRequest({ request, serverId }),
+      payload: await resizeBrowserTabForRequest({ request, serverId }).catch((error) =>
+        normalizeThrownBridgeError(request.requestId, error),
+      ),
     });
     return;
   }
@@ -285,10 +288,10 @@ async function forwardAutomationRequest(params: {
   }
 }
 
-function resizeBrowserTabForRequest(params: {
+async function resizeBrowserTabForRequest(params: {
   request: BrowserAutomationExecuteRequest;
   serverId?: string;
-}): BrowserAutomationResponsePayload {
+}): Promise<BrowserAutomationResponsePayload> {
   const { request, serverId } = params;
   const command = request.command as Extract<
     BrowserAutomationExecuteRequest["command"],
@@ -335,6 +338,14 @@ function resizeBrowserTabForRequest(params: {
   useBrowserStore
     .getState()
     .setBrowserViewport(browserId, createFixedBrowserViewport(dimensions.width, dimensions.height));
+
+  if (!(await waitForGuestViewport(browserId, dimensions))) {
+    return browserAutomationFailure({
+      requestId: request.requestId,
+      code: "browser_timeout",
+      message: "The browser page did not reach the requested viewport size.",
+    });
+  }
 
   return {
     requestId: request.requestId,

@@ -8,5 +8,12 @@
     "titleBar": "hidden",
     "menuBar": false
   },
-  "bundle": { "macos": { "minimumSystemVersion": "15.0" } }
+  "bundle": {
+    "macos": {
+      "minimumSystemVersion": "15.0",
+      "infoPlist": {
+        "NSMicrophoneUsageDescription": "Paseo uses the microphone to dictate prompts and voice commands."
+      }
+    }
+  }
 }

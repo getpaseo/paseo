@@ -1,7 +1,7 @@
 import type { PluginTab } from "@getpaseo/plugin/client";
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { useStableEvent } from "@/hooks/use-stable-event";
-import { usePaneContext } from "@/panels/pane-context";
+import { usePaneContext, usePaneTabState } from "@/panels/pane-context";
 import type { WorkspaceRef } from "@/workspace/ref";
 
 export interface PanelInstanceIdentity {
@@ -174,8 +174,9 @@ export function getComponentMountKey(component: object): number {
  * identity, so a plugin can destructure them and list them as effect dependencies.
  */
 export function usePanelTab(options?: { suspendPendingSave?: () => () => void }): PluginTab {
-  const { tabId, state, setCurrentTabState } = usePaneContext();
-  const setState = useStableEvent(setCurrentTabState);
+  const { tabId, commands } = usePaneContext();
+  const state = usePaneTabState();
+  const setState = useStableEvent(commands.setCurrentTabState);
   const [modified, setModified] = useState(false);
   const [title, setTitleState] = useState<string | undefined>(undefined);
   const setTitle = useCallback((nextTitle: string | null) => {

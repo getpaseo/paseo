@@ -44,6 +44,11 @@ export function getMobilePanelAnchor(panel: MobilePanelView): number {
   return 0;
 }
 
+function isAtMobilePanelAnchor(position: number, panel: MobilePanelView): boolean {
+  "worklet";
+  return Math.abs(position - getMobilePanelAnchor(panel)) <= ANCHOR_EPSILON;
+}
+
 function getEffectiveRevision(state: MobilePanelMotionState): number {
   "worklet";
   const lastPending = state.pendingCommits[state.pendingCommits.length - 1];
@@ -92,7 +97,7 @@ function settleMobilePanelAtPosition(
 ): MobilePanelTransition {
   "worklet";
   const isCanonicalMotion = state.target === state.motionTarget;
-  const isAtTarget = Math.abs(position - getMobilePanelAnchor(state.target)) <= ANCHOR_EPSILON;
+  const isAtTarget = isAtMobilePanelAnchor(position, state.target);
   if (
     state.gesture ||
     state.pendingCommits.length > 0 ||
@@ -340,14 +345,25 @@ export function isMobilePanelActive(
   return state.settledTarget === panel;
 }
 
+/** Where a slide to `target` starts. Starting on the anchor makes it a snap. */
+export function getMobilePanelSlideStart(input: {
+  position: number;
+  target: MobilePanelView;
+  reducedMotion: boolean;
+}): number {
+  "worklet";
+  if (input.reducedMotion || isAtMobilePanelAnchor(input.position, input.target)) {
+    return getMobilePanelAnchor(input.target);
+  }
+  return input.position;
+}
+
 export function isMobilePanelOverlayInteractive(
   state: MobilePanelMotionState,
   panel: Exclude<MobilePanelView, "agent">,
-  position: number,
 ): boolean {
   "worklet";
-  const isVisible = panel === "agent-list" ? position < 0 : position > 0;
-  return isVisible && state.motionTarget === panel;
+  return state.motionTarget === panel;
 }
 
 export function getMobilePanelGesturePosition(input: {

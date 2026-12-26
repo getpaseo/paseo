@@ -5,6 +5,7 @@ import {
   createSqliteReplicaRowStore,
   type ReplicaSqliteConnection,
   type ReplicaSqliteDriver,
+  type ReplicaSqliteTransaction,
   type SqliteValue,
 } from "./row-store-sqlite";
 
@@ -25,23 +26,61 @@ function bind(params: readonly SqliteValue[]): SqliteValue[] {
   return [...params];
 }
 
-function createConnection(database: SQLiteDatabase): ReplicaSqliteConnection {
+function createTransaction(database: SQLiteDatabase): ReplicaSqliteTransaction {
   return {
     exec: (sql) => database.execAsync(sql),
     run: async (sql, params = []) => {
       await database.runAsync(sql, bind(params));
     },
     all: (sql, params = []) => database.getAllAsync(sql, bind(params)),
+  };
+}
+
+async function openWalReader(writer: SQLiteDatabase): Promise<SQLiteDatabase | undefined> {
+  let reader: SQLiteDatabase | undefined;
+  try {
+    const result = await writer.getFirstAsync<{ journal_mode: string }>(
+      "PRAGMA journal_mode = WAL",
+    );
+    if (result?.journal_mode.toLowerCase() !== "wal") return undefined;
+    reader = await openDatabaseAsync(DATABASE_NAME, { useNewConnection: true });
+    await reader.execAsync("PRAGMA query_only = ON");
+    return reader;
+  } catch {
+    await reader?.closeAsync().catch(() => undefined);
+    return undefined;
+  }
+}
+
+function createConnection(
+  database: SQLiteDatabase,
+  reader?: SQLiteDatabase,
+): ReplicaSqliteConnection {
+  const syncSource = reader ?? database;
+  return {
+    ...createTransaction(database),
+    allSync: (sql, params = []) => syncSource.getAllSync(sql, bind(params)),
+    supportsConcurrentReads: reader !== undefined,
     transaction: (operation) =>
       database.withExclusiveTransactionAsync(async (transaction) => {
-        await operation(createConnection(transaction));
+        await operation(createTransaction(transaction));
       }),
+    close: async () => {
+      const results = await Promise.allSettled([
+        ...(reader ? [reader.closeAsync()] : []),
+        database.closeAsync(),
+      ]);
+      const rejected = results.find((result) => result.status === "rejected");
+      if (rejected) throw rejected.reason;
+    },
   };
 }
 
 const expoSqliteDriver: ReplicaSqliteDriver = {
   async open() {
-    return createConnection(await openDatabaseAsync(DATABASE_NAME));
+    const writer = await openDatabaseAsync(DATABASE_NAME);
+    const reader = await openWalReader(writer);
+    return createConnection(writer, reader);
   },
 };
 

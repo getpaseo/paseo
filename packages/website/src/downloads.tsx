@@ -13,7 +13,22 @@ export interface ReleaseAssetInfo {
   windowsArm64Asset: string | null;
 }
 
-export function downloadUrls(release: ReleaseAssetInfo) {
+const LATEST_RELEASE_URL = "https://github.com/getpaseo/paseo/releases/latest";
+
+/** With no known release every file is GitHub's latest release page, where the visitor picks it. */
+export function downloadUrls(release: ReleaseAssetInfo | null) {
+  if (!release) {
+    return {
+      macAppleSilicon: LATEST_RELEASE_URL,
+      macIntel: LATEST_RELEASE_URL,
+      linuxAppImage: LATEST_RELEASE_URL,
+      linuxDeb: LATEST_RELEASE_URL,
+      linuxRpm: LATEST_RELEASE_URL,
+      windowsExeX64: LATEST_RELEASE_URL,
+      windowsExeArm64: null,
+      androidApk: LATEST_RELEASE_URL,
+    };
+  }
   const { version, linuxAppImageAsset, windowsX64Asset, windowsArm64Asset } = release;
   const base = releaseBase(version);
   return {
@@ -44,8 +59,12 @@ export function parseReleaseAssetUrl(value: unknown): string | null {
   return url.href;
 }
 
-/** Download buttons link here; the thanks page starts the download itself. */
+/**
+ * Download buttons link here; the thanks page starts the download itself. A link
+ * that is not a release file has nothing to start, so it stays as it is.
+ */
 export function thanksPageHref(fileUrl: string, locale: Locale): string {
+  if (parseReleaseAssetUrl(fileUrl) === null) return fileUrl;
   return localizePath(`/download/thanks?${new URLSearchParams({ file: fileUrl })}`, locale);
 }
 
@@ -61,7 +80,7 @@ export interface PrimaryDownload {
 }
 
 export function getDesktopDownload(
-  release: ReleaseAssetInfo,
+  release: ReleaseAssetInfo | null,
   platform: DesktopPlatform,
   locale: Locale,
 ): PrimaryDownload {

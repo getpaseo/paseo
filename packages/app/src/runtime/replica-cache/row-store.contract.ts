@@ -8,7 +8,14 @@ export interface ReplicaRowStoreHarness {
 
 export type CreateReplicaRowStoreHarness = () => Promise<ReplicaRowStoreHarness>;
 
-const ALL_KINDS: ReplicaRow["kind"][] = ["agent", "checkpoint", "project", "timeline", "workspace"];
+const ALL_KINDS: ReplicaRow["kind"][] = [
+  "accounts",
+  "agent",
+  "checkpoint",
+  "project",
+  "timeline",
+  "workspace",
+];
 
 interface ReplicaHostRows {
   serverId: string;
@@ -53,6 +60,7 @@ export function runReplicaRowStoreContract(
           row("server-b", "checkpoint", "singleton", '{"cursor":2}'),
           row("server-a", "agent", "agent-1", '{"status":"running"}'),
           row("server-a", "timeline", "singleton", "not parsed by the row store"),
+          row("server-a", "accounts", "singleton", '{"accounts":[]}'),
         ],
         deletes: [],
       });
@@ -61,6 +69,7 @@ export function runReplicaRowStoreContract(
         {
           serverId: "server-a",
           rows: [
+            row("server-a", "accounts", "singleton", '{"accounts":[]}'),
             row("server-a", "agent", "agent-1", '{"status":"running"}'),
             row("server-a", "timeline", "singleton", "not parsed by the row store"),
           ],

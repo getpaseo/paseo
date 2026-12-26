@@ -1,22 +1,13 @@
-import type { ReactNode, RefObject } from "react";
-import { useCallback, useMemo, useRef } from "react";
+import type { RefObject } from "react";
+import { useMemo } from "react";
 import { View } from "react-native";
-import type { StyleProp, ViewStyle } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
-import { useSharedValue } from "react-native-reanimated";
 import { isWeb } from "@/constants/platform";
-import { FileDropContext, type FileDropContextValue } from "./context";
+import { FileDropContext } from "./context";
 import { FileDropBackdrop } from "./file-drop-backdrop";
 import { useDropListeners } from "./use-drop-listeners";
-import type { FileDropSink } from "./types";
-
-interface FileDropZoneProps {
-  children: ReactNode;
-  /** When true, no drops are accepted and the backdrop stays hidden. */
-  disabled?: boolean;
-  /** Styles the drop area (defaults to filling its parent). The backdrop fills this area. */
-  style?: StyleProp<ViewStyle>;
-}
+import { useFileDropZoneController } from "./use-file-drop-zone-controller";
+import type { FileDropZoneProps } from "./types";
 
 /**
  * Defines a drag-and-drop area and renders its dim backdrop. Files are consumed by any
@@ -24,39 +15,15 @@ interface FileDropZoneProps {
  * decoupled, so a consumer's layout can never collapse the backdrop.
  */
 export function FileDropZone({ children, disabled = false, style }: FileDropZoneProps) {
-  const isDragging = useSharedValue(false);
-  const suppressed = useSharedValue(false);
-  const hasSink = useSharedValue(false);
-  const activeGetSink = useRef<(() => FileDropSink | null) | null>(null);
+  const { isDragging, getEligibleSink, ctx } = useFileDropZoneController({ disabled });
 
-  const registerSink = useCallback(
-    (getSink: () => FileDropSink | null) => {
-      activeGetSink.current = getSink;
-      hasSink.value = true;
-      return () => {
-        if (activeGetSink.current === getSink) {
-          activeGetSink.current = null;
-          hasSink.value = false;
-        }
-      };
-    },
-    [hasSink],
-  );
-
-  const getSink = useCallback(() => activeGetSink.current?.() ?? null, []);
-
-  const ctx = useMemo<FileDropContextValue>(
-    () => ({ isDragging, suppressed, hasSink, registerSink }),
-    [isDragging, suppressed, hasSink, registerSink],
-  );
-
-  const containerRef = useDropListeners({ isDragging, suppressed, hasSink, getSink, disabled });
+  const containerRef = useDropListeners({ isDragging, getEligibleSink, disabled });
 
   const targetStyle = useMemo(() => [styles.target, style], [style]);
 
-  // On native there is no web drag-and-drop, so skip the listeners and the backdrop — but still
-  // render the styled layout View (callers use FileDropZone as their container) and provide
-  // context so useFileDrop no-ops safely.
+  // On mobile native there is no web drag-and-drop, so skip the listeners and the backdrop —
+  // but still render the styled layout View (callers use FileDropZone as their container) and
+  // provide context so useFileDrop no-ops safely. GPUI desktop resolves `file-drop-zone.gpui.tsx`.
   if (!isWeb) {
     return (
       <FileDropContext.Provider value={ctx}>

@@ -6,38 +6,39 @@ import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { useToast } from "@/contexts/toast-api-context";
 import { useDaemonConfig } from "@/hooks/use-daemon-config";
-import { useHostLabel } from "./install-sheet";
 import { pluginErrorText } from "./error-text";
+import type { PluginHost } from "./plugin-hosts";
 
 /** Says that installed plugins are not running on this host, with the switch that runs them. */
-export function PluginsOffAlert({ serverId }: { serverId: string }) {
+export function PluginsOffAlert({ host }: { host: PluginHost }) {
   const { t } = useTranslation();
   const toast = useToast();
-  const hostLabel = useHostLabel(serverId);
-  const { config, patchConfig } = useDaemonConfig(serverId);
-  const [turningOn, setTurningOn] = useState(false);
-  const turnOn = useCallback(async () => {
-    setTurningOn(true);
+  const { patchConfig } = useDaemonConfig(host.serverId);
+  const [enabling, setEnabling] = useState(false);
+  const enable = useCallback(async () => {
+    setEnabling(true);
     try {
       await patchConfig({ pluginsEnabled: true });
     } catch (error) {
       toast.error(pluginErrorText(error));
     } finally {
-      setTurningOn(false);
+      setEnabling(false);
     }
   }, [patchConfig, toast]);
-  if (!config || config.pluginsEnabled === true) return null;
+  if (host.state !== "ready" || host.pluginsEnabled !== false) return null;
   return (
     <View style={styles.block}>
       <Alert
         size="sm"
         variant="warning"
-        title={t("settings.plugins.gallery.off.title", { host: hostLabel })}
+        title={t("settings.plugins.gallery.disabled.title", { host: host.label })}
         testID="plugins-off"
       >
-        <Button variant="outline" onPress={turnOn} loading={turningOn}>
-          {t("settings.plugins.gallery.actions.turnOn")}
-        </Button>
+        {host.canManage ? (
+          <Button variant="outline" onPress={enable} loading={enabling}>
+            {t("settings.plugins.actions.enable")}
+          </Button>
+        ) : null}
       </Alert>
     </View>
   );

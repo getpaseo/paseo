@@ -1,3 +1,5 @@
+import type { TFunction } from "i18next";
+import type { PluginExecutionDecision } from "../execution-approval";
 import type { PluginPanelParamsSchema, PluginPanelTargetParams } from "@getpaseo/plugin/client";
 import { z } from "zod";
 import type { EvaluatedPluginWorkspacePanelContribution, InstalledPlugin } from "../types";
@@ -15,6 +17,31 @@ export function resolvePluginWorkspacePanel(
       (panel) => panel.id === target.panelId && panel.context === target.context,
     ) ?? null
   );
+}
+
+export function resolvePluginPanelPresentation(
+  plugin: InstalledPlugin | null,
+  target: PluginWorkspaceTabTarget,
+  decision: PluginExecutionDecision | null,
+  t: TFunction,
+) {
+  if (decision === "declined") {
+    return {
+      label: t("settings.plugins.clientExecution.blockedTitle"),
+      tooltip: t("settings.plugins.clientExecution.surfaceBlocked"),
+      panel: null,
+    };
+  }
+  const panel = resolvePluginWorkspacePanel(plugin, target);
+  if (!plugin || !panel) {
+    return {
+      label: "Plugin unavailable",
+      tooltip: "This plugin panel is unavailable",
+      panel: null,
+    };
+  }
+  const label = plugin.i18n.resolve(panel.title, plugin.locale);
+  return { label, tooltip: label, panel };
 }
 
 export type ParsedPluginPanelParams =

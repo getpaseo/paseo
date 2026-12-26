@@ -44,11 +44,8 @@ export async function readScrollMetrics(page: Page): Promise<ScrollMetrics> {
     const candidates = [root, ...Array.from(root.querySelectorAll("*"))]
       .filter((element): element is HTMLElement => element instanceof HTMLElement)
       .filter((element) => {
-        const tagName = element.tagName.toLowerCase();
-        const isEditable =
-          tagName === "textarea" ||
-          tagName === "input" ||
-          element.getAttribute("contenteditable") === "true";
+        // Text fields scroll their own text, never the chat.
+        const isEditable = element.matches(":read-write");
         return !isEditable && element.scrollHeight - element.clientHeight > 1;
       });
     const scrollElement =

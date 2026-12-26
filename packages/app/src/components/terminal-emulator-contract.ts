@@ -1,20 +1,83 @@
-import type {
-  TerminalFindHandle,
-  TerminalFindResult,
-} from "../terminal/runtime/terminal-emulator-runtime";
+/**
+ * What every terminal emulator implements: raw terminal bytes in, user intent out.
+ * Keep this free of any emulator library's types so a new target can implement it alone.
+ */
 import type { Ref } from "react";
-import type { ITheme } from "@xterm/xterm";
 import type { TerminalInputModeState } from "@getpaseo/protocol/terminal-input-mode";
-import type { TerminalOutputData } from "../terminal/runtime/terminal-emulator-runtime";
-import type {
-  TerminalLocalFileLinkSource,
-  TerminalLocalFileLinkTarget,
-} from "../terminal/local-links/terminal-local-link-provider";
-import type { TerminalClipboardWriter } from "../terminal/native-renderer/terminal-selection";
+import type { InlinePathTarget } from "@/assistant-file-links";
 import type { TerminalFile } from "../terminal/file-paste";
 import type { TerminalCharacterWidths } from "../terminal/character-widths";
 import type { PendingTerminalModifiers, TerminalDataInput } from "../utils/terminal-keys";
 import type { TerminalRendererReadyChange } from "../utils/terminal-renderer-readiness";
+
+export type TerminalOutputData = Uint8Array;
+
+/** Colors are CSS color strings. */
+export interface TerminalTheme {
+  background: string;
+  foreground: string;
+  cursor: string;
+  cursorAccent: string;
+  selectionBackground: string;
+  selectionForeground: string;
+  black: string;
+  red: string;
+  green: string;
+  yellow: string;
+  blue: string;
+  magenta: string;
+  cyan: string;
+  white: string;
+  brightBlack: string;
+  brightRed: string;
+  brightGreen: string;
+  brightYellow: string;
+  brightBlue: string;
+  brightMagenta: string;
+  brightCyan: string;
+  brightWhite: string;
+}
+
+export interface TerminalFindHandle {
+  setWidgetSize(size: { width: number; height: number }): void;
+  search(query: string, direction?: "next" | "previous"): void;
+  clear(): void;
+}
+
+export interface TerminalFindResult {
+  resultIndex: number;
+  resultCount: number;
+  limited: boolean;
+  placement: "top" | "bottom";
+}
+
+export interface TerminalClipboardWriter {
+  writeText: (text: string) => Promise<void>;
+}
+
+export interface TerminalResizeEvent {
+  rows: number;
+  cols: number;
+  shouldClaim: boolean;
+  forceClaim?: boolean;
+}
+
+export interface TerminalKeyEvent {
+  key: string;
+  ctrl: boolean;
+  shift: boolean;
+  alt: boolean;
+  meta: boolean;
+}
+
+export interface TerminalLocalFileLinkSource {
+  text: string;
+  path: string;
+  lineStart?: number;
+  lineEnd?: number;
+}
+
+export type TerminalLocalFileLinkTarget = InlinePathTarget;
 
 export interface TerminalEmulatorHandle {
   find?: TerminalFindHandle;
@@ -29,13 +92,12 @@ export interface TerminalEmulatorHandle {
 }
 
 export interface TerminalEmulatorProps {
-  dom?: unknown;
   ref: Ref<TerminalEmulatorHandle>;
   streamKey: string;
   supportsTerminalInputModeReplay: boolean;
   characterWidths: TerminalCharacterWidths;
   testId?: string;
-  xtermTheme?: ITheme;
+  terminalTheme: TerminalTheme;
   scrollbackLines: number;
   fontFamily?: string;
   fontSize?: number;
@@ -48,19 +110,8 @@ export interface TerminalEmulatorProps {
   onFindResult?: (result: TerminalFindResult) => void;
   onInput?: (input: TerminalDataInput) => Promise<void> | void;
   onFocus?: () => Promise<void> | void;
-  onResize?: (input: {
-    rows: number;
-    cols: number;
-    shouldClaim: boolean;
-    forceClaim?: boolean;
-  }) => Promise<void> | void;
-  onTerminalKey?: (input: {
-    key: string;
-    ctrl: boolean;
-    shift: boolean;
-    alt: boolean;
-    meta: boolean;
-  }) => Promise<void> | void;
+  onResize?: (input: TerminalResizeEvent) => Promise<void> | void;
+  onTerminalKey?: (input: TerminalKeyEvent) => Promise<void> | void;
   onPendingModifiersConsumed?: () => Promise<void> | void;
   onInputModeChange?: (state: TerminalInputModeState) => Promise<void> | void;
   onSelectionChange?: (hasSelection: boolean) => void;

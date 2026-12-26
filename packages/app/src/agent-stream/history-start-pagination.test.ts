@@ -2,6 +2,7 @@ import { nativeHistoryStartGeometry } from "./native-history-start-geometry";
 import { describe, expect, it, vi } from "vitest";
 import {
   createHistoryStartPagination,
+  isHistoryStartVisible,
   isNativeHistoryVisible,
   type HistoryStartPaginationInput,
 } from "./history-start-pagination";
@@ -567,4 +568,15 @@ it("fails a completed settle after the progress timeout when no settle scheduler
     pagination.dispose();
     vi.useRealTimers();
   }
+});
+
+it("reveals history immediately when revealInitialHistory flips true before pagination latches", () => {
+  expect(isHistoryStartVisible(false, false)).toBe(false);
+  expect(isHistoryStartVisible(false, true)).toBe(true);
+  expect(isHistoryStartVisible(true, false)).toBe(true);
+
+  expect(isNativeHistoryVisible(false, false, true)).toBe(false);
+  expect(isNativeHistoryVisible(true, false, false)).toBe(false);
+  expect(isNativeHistoryVisible(true, false, true)).toBe(true);
+  expect(isNativeHistoryVisible(true, true, false)).toBe(true);
 });

@@ -1,8 +1,12 @@
 import { useMemo } from "react";
-import { Animated, View } from "react-native";
+import { View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { projectIconRadius } from "@/components/project-icon-view";
-import { SkeletonPulse, useSkeletonPulse } from "@/components/ui/skeleton";
+import {
+  SkeletonPulse,
+  type SkeletonPulseHandle,
+  useSkeletonPulse,
+} from "@/components/ui/skeleton";
 
 const PROJECT_ICON_SIZE = 16;
 
@@ -18,7 +22,7 @@ function SkeletonSection({
   sectionIdx,
   inset,
 }: {
-  pulse: Animated.Value;
+  pulse: SkeletonPulseHandle;
   sectionOpacity: number;
   sectionIdx: number;
   inset: boolean;

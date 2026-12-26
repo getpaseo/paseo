@@ -1,9 +1,7 @@
-import { mkdtempSync } from "node:fs";
-import { tmpdir } from "node:os";
-import path from "node:path";
 import pino from "pino";
 import { describe, expect, test, vi } from "vitest";
 
+import { createTempDirSync } from "../../test-utils/temp-dir.js";
 import { ClaudeAgentClient } from "../agent/providers/claude/agent.js";
 import { DaemonClient } from "../test-utils/daemon-client.js";
 import { createTestPaseoDaemon } from "../test-utils/paseo-daemon.js";
@@ -134,7 +132,7 @@ function createControlledClaudeQueryFactory(resultGate: Promise<void>) {
 describe("daemon E2E (claude live usage)", () => {
   test("publishes renderable active context usage through agent_update", async () => {
     const logger = pino({ level: "silent" });
-    const cwd = mkdtempSync(path.join(tmpdir(), "paseo-claude-live-usage-"));
+    const cwd = createTempDirSync("paseo-claude-live-usage-");
     const resultGate = deferred();
     const daemon = await createTestPaseoDaemon({
       agentClients: {

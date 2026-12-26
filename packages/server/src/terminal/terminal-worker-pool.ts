@@ -221,7 +221,7 @@ export function createTerminalWorkerPool(
       return routed(id).replayTerminal(id, replayOptions, sink);
     },
 
-    setTerminalTitle(id, title) {
+    async setTerminalTitle(id, title) {
       return ownerOf(id)?.setTerminalTitle(id, title) ?? false;
     },
 

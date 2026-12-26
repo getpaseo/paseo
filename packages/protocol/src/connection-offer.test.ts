@@ -111,6 +111,35 @@ describe("connection offer", () => {
     expect(ConnectionOfferSchema.parse(decodeOfferFragmentPayload(encoded))).toEqual(v3);
   });
 
+  it("encodes and parses v: 2 and v: 3 offers with optional invite", () => {
+    const v2WithInvite = ConnectionOfferV2Schema.parse({
+      v: 2,
+      serverId: "srv_123",
+      daemonPublicKeyB64: "pubkey",
+      relay: { endpoint: "relay.paseo.sh:443", useTls: true },
+      invite: "inv_token_v2",
+    });
+    expect(v2WithInvite.invite).toBe("inv_token_v2");
+    const encodedV2 = encodeConnectionOffer(v2WithInvite);
+    expect(parseConnectionOfferFromUrl(`https://app.paseo.sh/#offer=${encodedV2}`)).toEqual(
+      v2WithInvite,
+    );
+
+    const v3WithInvite = ConnectionOfferV3Schema.parse({
+      v: 3,
+      serverId: "srv_123",
+      daemonPublicKeyB64: "pubkey",
+      relay: { endpoint: "relay.paseo.sh:443", useTls: true, routeId: VALID_ROUTE_ID },
+      minimumSecurityMode: "protected",
+      invite: "inv_token_v3",
+    });
+    expect(v3WithInvite.invite).toBe("inv_token_v3");
+    const encodedV3 = encodeConnectionOffer(v3WithInvite);
+    expect(parseConnectionOfferFromUrl(`https://app.paseo.sh/#offer=${encodedV3}`)).toEqual(
+      v3WithInvite,
+    );
+  });
+
   it.each(["", "srv_not_a_route", "rt-bad", `rt-${"A".repeat(52)}`, `rt-${"a".repeat(51)}`])(
     "rejects invalid v: 3 routeId %j",
     (badRouteId) => {

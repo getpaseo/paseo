@@ -85,14 +85,8 @@ describe("solveShellLayout", () => {
     expect(landscape.center.chrome.headerVariant).toBe("full");
     expect(landscape.center.chrome.showsTabRail).toBe(true);
     expect(landscape.center.chrome.tabRailWidth).toBe(640);
-    expect(landscape.leading.footerInlineActions).toEqual([
-      "add-project",
-      "hosts",
-      "schedules",
-      "archived",
-      "settings",
-    ]);
-    expect(landscape.leading.footerOverflowActions).toEqual(["usage", "help"]);
+    expect(landscape.leading.footerRowWidth).toBe(319);
+    expect(landscape.leading.footerControlSize).toBe(44);
 
     const portrait = solveShellLayout(makeViewport({ width: 800, height: 1280 }), intent);
     expect(portrait.canDockSidebars).toBe(true);
@@ -374,36 +368,28 @@ describe("solveShellLayout", () => {
     expect(compactFocused.effectiveOverlay).toBe("leading");
   });
 
-  it("solves footer inline and overflow actions synchronously from leading width and usage flag", () => {
-    // 200pt leading sidebar on touch (44pt controls, 8pt padding each side, 1px right border -> 199pt)
+  it("solves footer row width and control size synchronously from leading width and pointer mode", () => {
+    // 200pt leading sidebar on touch (44pt controls, 1px right border -> 199pt)
     const narrowTouch = solveShellLayout(
       makeViewport({ width: 600, height: 800 }),
       makeIntent({
         leadingPreferredWidth: 200,
         touchPrimaryPointer: true,
-        leadingUsageItemShown: false,
       }),
     );
     expect(narrowTouch.leading.width).toBe(200);
     expect(narrowTouch.leading.footerRowWidth).toBe(199);
-    expect(narrowTouch.leading.footerInlineActions).toEqual(["add-project", "hosts", "settings"]);
-    expect(narrowTouch.leading.footerOverflowActions).toEqual([
-      "usage",
-      "schedules",
-      "archived",
-      "help",
-    ]);
+    expect(narrowTouch.leading.footerControlSize).toBe(44);
 
-    const withoutUsage = solveShellLayout(
+    const pointer = solveShellLayout(
       makeViewport({ width: 600, height: 800 }),
       makeIntent({
         leadingPreferredWidth: 200,
-        touchPrimaryPointer: true,
-        leadingUsageItemShown: true,
+        touchPrimaryPointer: false,
       }),
     );
-    expect(withoutUsage.leading.footerInlineActions).toEqual(["add-project", "hosts", "settings"]);
-    expect(withoutUsage.leading.footerOverflowActions).toEqual(["schedules", "archived", "help"]);
+    expect(pointer.leading.footerRowWidth).toBe(199);
+    expect(pointer.leading.footerControlSize).toBe(28);
   });
 
   it("solves chromeCorners, sidebarToggleOwner, and trailing tabRailWidth with window controls", () => {

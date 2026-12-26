@@ -703,15 +703,17 @@ describe("openAgentProfileForm", () => {
     });
   });
 
-  it("blocks submission while a save is in flight", () => {
+  it("admits one write at a time and blocks submission while it runs", () => {
     const model = openWithCatalog({ mode: "create" });
     model.setName("UI work");
     selectClaude(model);
 
-    model.setSubmitting(true);
+    expect(model.startWrite("remove")).toBe(true);
+    expect(model.startWrite("save")).toBe(false);
+    expect(model.getState().pendingWrite).toBe("remove");
     expect(model.getState().canSubmit).toBe(false);
 
-    model.setSubmitting(false);
+    model.finishWrite(null);
     expect(model.getState().canSubmit).toBe(true);
   });
 

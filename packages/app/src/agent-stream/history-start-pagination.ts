@@ -165,6 +165,17 @@ export function createHistoryStartPagination(input: {
   };
 }
 
-export function isNativeHistoryVisible(placed: boolean, paginationVisible: boolean): boolean {
-  return placed && paginationVisible;
+export function isHistoryStartVisible(
+  paginationVisible: boolean,
+  revealInitialHistory = false,
+): boolean {
+  return paginationVisible || revealInitialHistory;
+}
+
+export function isNativeHistoryVisible(
+  placed: boolean,
+  paginationVisible: boolean,
+  revealInitialHistory = false,
+): boolean {
+  return placed && isHistoryStartVisible(paginationVisible, revealInitialHistory);
 }

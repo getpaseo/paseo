@@ -10,7 +10,8 @@ import {
   computeNightlyVersion,
   getNightlyBuildInfo,
   getReleaseInfoFromSourceTag,
-  NIGHTLY_RELEASE_TAG,
+  isNightlyReleaseTag,
+  nightlyReleaseTag,
   parseReleaseVersion,
 } from "./release-version-utils.mjs";
 
@@ -143,12 +144,19 @@ test("refuses to treat a nightly tag as a release source", () => {
 });
 
 test("emits nightly build info in the same shape as tagged release info", () => {
-  assert.doesNotMatch(NIGHTLY_RELEASE_TAG, /^v/);
-  const info = getNightlyBuildInfo("0.21.4-nightly.20261216.1");
+  const version = "0.21.4-nightly.20261216.1";
+  const tag = nightlyReleaseTag(version);
+  assert.equal(tag, `v${version}`);
+  assert.equal(isNightlyReleaseTag(tag), true);
+  assert.equal(isNightlyReleaseTag(version), false);
+  assert.equal(isNightlyReleaseTag("v0.21.4"), false);
+  assert.equal(isNightlyReleaseTag("v0.21.4-beta.1"), false);
+
+  const info = getNightlyBuildInfo(version);
   assert.deepEqual(info, {
-    sourceTag: NIGHTLY_RELEASE_TAG,
-    releaseTag: NIGHTLY_RELEASE_TAG,
-    version: "0.21.4-nightly.20261216.1",
+    sourceTag: tag,
+    releaseTag: tag,
+    version,
     baseVersion: "0.21.4",
     prerelease: "nightly.20261216.1",
     isPrerelease: true,
@@ -252,6 +260,8 @@ const ignoredPackageDirs = new Set([
 
 const pinnedReleaseTarballUrl =
   /^https:\/\/github\.com\/[^/]+\/[^/]+\/releases\/download\/[^/#?\s]+\/[^/#?\s]+\.tgz$/;
+const approvedZodAotTarballUrl =
+  "https://github.com/getpaseo/zod-aot/releases/download/v0.21.9-paseo.1/zod-aot-0.21.9-paseo.1.tgz";
 
 function findPackageManifests(dir, results = []) {
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
@@ -267,6 +277,7 @@ function findPackageManifests(dir, results = []) {
 
 function isAllowedDependencySpec({
   relativePath,
+  section,
   manifest,
   name,
   version,
@@ -295,6 +306,16 @@ function isAllowedDependencySpec({
 
   // packages/app/gpui consumes exact immutable release tarballs for react-native-gpui/reanimated forks.
   if (relativePath === "packages/app/gpui/package.json" && pinnedReleaseTarballUrl.test(version)) {
+    return true;
+  }
+
+  // Temporary fork pin for zod-aot devDependency until upstream PRs #330-#332 ship.
+  if (
+    relativePath === "packages/protocol/package.json" &&
+    section === "devDependencies" &&
+    name === "zod-aot" &&
+    version === approvedZodAotTarballUrl
+  ) {
     return true;
   }
 
@@ -357,6 +378,7 @@ test("all root, workspace, and package dependencies use exact pinned versions", 
         if (
           !isAllowedDependencySpec({
             relativePath,
+            section,
             manifest,
             name,
             version,

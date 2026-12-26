@@ -61,6 +61,7 @@ import {
   CHECK_TRAIT_MANUAL,
   CHECK_TRAIT_WARNING,
 } from "@getpaseo/protocol/check-traits";
+import { describeHeadRepository } from "../utils/change-request-checkout.js";
 import { GITLAB_ACTIVE_PIPELINE_STATUS_SET } from "@getpaseo/protocol/gitlab-pipeline";
 import { createGitLabChangeRequestSource } from "./gitlab-change-requests.js";
 import { isGitLabStatusFacts, type GitLabStatusFacts } from "./gitlab-facts.js";
@@ -189,7 +190,7 @@ const GitLabMergeRequestSchema = z
     description: z.string().nullable().optional(),
     labels: z.array(z.string()).optional(),
     updated_at: z.string().optional(),
-    references: z.object({ full: z.string().optional() }).passthrough().optional(),
+    references: z.object({ full: z.string().optional() }).passthrough().nullable().optional(),
     head_pipeline: GitLabPipelineSchema.nullable().optional(),
   })
   .passthrough();
@@ -1340,6 +1341,12 @@ export function createGitLabService(options: CreateGitLabServiceOptions = {}): F
       input: GetPullRequestOptions,
     ): Promise<PullRequestCheckoutTarget> {
       const mr = await viewMergeRequest(input.cwd, String(input.number));
+      const headRepository = {
+        headOwnerLogin: null,
+        headRepositorySshUrl: null,
+        headRepositoryUrl: null,
+      };
+      const isCrossRepository = isCrossRepositoryMergeRequest(mr);
       return {
         number: mr.iid,
         baseRefName: mr.target_branch,
@@ -1348,11 +1355,12 @@ export function createGitLabService(options: CreateGitLabServiceOptions = {}): F
           { remoteName: "origin", remoteRef: `refs/merge-requests/${mr.iid}/head` },
           { remoteName: "origin", remoteRef: `refs/heads/${mr.source_branch}` },
         ],
-        headOwnerLogin: null,
-        headRepositorySshUrl: null,
-        headRepositoryUrl: null,
-        isCrossRepository: isCrossRepositoryMergeRequest(mr),
+        ...headRepository,
+        isCrossRepository,
         headRefKind: "branch",
+        headTrust: isCrossRepository
+          ? { trusted: false, headRepository: describeHeadRepository(headRepository) }
+          : { trusted: true },
       };
     },
 

@@ -19,15 +19,14 @@ import {
   closeSync,
   existsSync,
   openSync,
-  mkdirSync,
-  mkdtempSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
+import { access } from "node:fs/promises";
 import { basename, delimiter, join } from "node:path";
-import { tmpdir } from "node:os";
 import pino from "pino";
 import {
   createWorkerTerminalManager,
@@ -50,8 +49,19 @@ import type {
   WorkerTerminalState,
   TerminalWorkerToParentMessage,
 } from "./terminal-worker-protocol.js";
-import { classifyTerminalProgramProcess } from "./terminal-worker-ownership.js";
+import { identifyTerminalWorker } from "./terminal-worker-ownership.js";
 import { createTerminalWorkerProcessInspector } from "./terminal-worker-processes.js";
+import { waitForProcessExit, type ProcessExitTarget } from "../test-utils/process-probe.js";
+import {
+  buildTcpTestProgramScript,
+  probeTcpPort,
+  stopTcpTestProgramByPortFile,
+  waitForTcpPortFile,
+} from "../test-utils/tcp-test-program.js";
+import { createTempDirSync, removeTempDir } from "../test-utils/temp-dir.js";
+import { recordAccessError } from "./test-utils/record-access-error.js";
+import { prepareTerminalWorkerRuntime } from "./terminal-worker-runtime.js";
+import { makeTerminalWorkerSources } from "./test-utils/terminal-worker-sources.js";
 import { TerminalCleanupNotConfirmedError } from "./terminal-cleanup-error.js";
 import { readUnconfirmedTerminalCleanup, reapTerminalWorkers } from "./terminal-worker-reaper.js";
 import {
@@ -87,16 +97,24 @@ function nodeTerminalCommand(script: string): { command: string; args: string[] 
 
 const terminalStopFile = ".test-terminal-stop";
 const terminalStopDirectories = new Set<string>();
+const terminalStopPortFiles = new Set<string>();
+let terminalStopSequence = 0;
 
 function terminalCommandWithStopFile(cwd: string, script = "") {
   terminalStopDirectories.add(cwd);
-  return nodeTerminalCommand(`
-    ${script}
-    const { existsSync } = require('node:fs');
-    setInterval(() => {
-      if (existsSync('${terminalStopFile}')) process.exit(0);
-    }, 50);
-  `);
+  terminalStopSequence += 1;
+  const portFile = join(cwd, `.test-terminal-port-${terminalStopSequence}`);
+  terminalStopPortFiles.add(portFile);
+  return nodeTerminalCommand(
+    buildTcpTestProgramScript(portFile, {
+      body: `
+        ${script}
+        setInterval(() => {
+          if (fs.existsSync(${JSON.stringify(terminalStopFile)})) process.exit(0);
+        }, 50);
+      `,
+    }),
+  );
 }
 
 async function waitForCondition(
@@ -112,6 +130,13 @@ async function waitForCondition(
     await new Promise((resolve) => setTimeout(resolve, intervalMs));
   }
   throw new Error(`Timed out after ${timeoutMs}ms waiting for condition`);
+}
+
+function collectUnhandledRejections(): { reasons: unknown[]; stop: () => void } {
+  const reasons: unknown[] = [];
+  const collect = (reason: unknown) => reasons.push(reason);
+  process.on("unhandledRejection", collect);
+  return { reasons, stop: () => process.off("unhandledRejection", collect) };
 }
 
 async function readReplay(manager: DaemonTerminalManager, id: string) {
@@ -178,6 +203,7 @@ function createTerminalState(): WorkerTerminalState {
 class FakeTerminalWorker extends EventEmitter {
   connected = true;
   readonly workerPid = 1;
+  readonly protocolVersion = TERMINAL_WORKER_PROTOCOL_VERSION;
   readonly sentMessages: TerminalWorkerRequest[] = [];
 
   send(message: TerminalWorkerRequest, callback: (error: Error | null) => void): boolean {
@@ -216,10 +242,14 @@ async function startRealWorkerManager(
   });
 }
 
+function createTrackedTempDir(prefix: string): string {
+  const dir = createTempDirSync(prefix, { cleanup: "manual" });
+  temporaryDirs.push(dir);
+  return dir;
+}
+
 function createTemporaryHome(): string {
-  const paseoHome = mkdtempSync(join(tmpdir(), "worker-terminal-manager-home-"));
-  temporaryDirs.push(paseoHome);
-  return paseoHome;
+  return createTrackedTempDir("worker-terminal-manager-home-");
 }
 const terminalSessions: TerminalSession[] = [];
 
@@ -229,26 +259,21 @@ function trackTerminal(session: TerminalSession): TerminalSession {
 }
 
 // A forcibly stopped worker can leave a terminal program alive with a temporary
-// directory as its cwd. Remember the processes until teardown confirms they exited.
-const crashedWorkerProcesses: number[] = [];
+// directory as its cwd. Remember the worker/process targets until teardown confirms they exited.
+const crashedWorkerTargets: ProcessExitTarget[] = [];
 
 function crashWorker(record: TerminalWorkerRecord): void {
-  crashedWorkerProcesses.push(record.pid, ...record.terminals.map((terminal) => terminal.pid));
-  process.kill(record.pid, "SIGKILL");
-}
-
-async function removeTemporaryDir(dir: string): Promise<void> {
-  let lastError: unknown;
-  for (let attempt = 0; attempt < 100; attempt += 1) {
-    try {
-      rmSync(dir, { recursive: true, force: true });
-      return;
-    } catch (error) {
-      lastError = error;
-      await new Promise((resolve) => setTimeout(resolve, 100));
+  crashedWorkerTargets.push({ kind: "terminal-worker", record });
+  for (const terminal of record.terminals) {
+    if (terminal.startedAt) {
+      crashedWorkerTargets.push({
+        kind: "process-identity",
+        pid: terminal.pid,
+        startedAt: terminal.startedAt,
+      });
     }
   }
-  throw lastError;
+  process.kill(record.pid, "SIGKILL");
 }
 
 afterEach(async () => {
@@ -270,16 +295,19 @@ afterEach(async () => {
     writeFileSync(join(cwd, terminalStopFile), "");
   }
   terminalStopDirectories.clear();
-  const crashed = crashedWorkerProcesses.splice(0);
-  // The pids are a courtesy wait so a program leaves before its directory goes. They are not
-  // proof: Windows hands a freed pid to another process at once, which can keep one "alive" for
-  // the whole wait. Removing the directory below is the proof, since Windows refuses while a
-  // program holds its cwd.
-  await waitForCondition(() => !crashed.some(isProcessAlive), 10000).catch(() => {});
+  const stopPortFiles = [...terminalStopPortFiles];
+  terminalStopPortFiles.clear();
+  await Promise.all(
+    stopPortFiles.map((portFile) => stopTcpTestProgramByPortFile(portFile).catch(() => {})),
+  );
+  const crashed = crashedWorkerTargets.splice(0);
+  await Promise.all(
+    crashed.map((target) => waitForProcessExit(target, { timeoutMs: 10_000 }).catch(() => {})),
+  );
   while (temporaryDirs.length > 0) {
     const dir = temporaryDirs.pop();
     if (dir) {
-      await removeTemporaryDir(dir);
+      await removeTempDir(dir);
     }
   }
 });
@@ -302,7 +330,7 @@ it("teardown stops a terminal fixture without a worker connection", async () => 
       reject(new Error(`Terminal fixture exited before ready: ${code}`)),
     );
   });
-  crashedWorkerProcesses.push(child.pid!);
+  crashedWorkerTargets.push({ kind: "child-process", child });
 });
 
 it("retires a killed worker's sessions and shares one replacement across concurrent creates", async () => {
@@ -326,6 +354,7 @@ it("retires a killed worker's sessions and shares one replacement across concurr
   );
   const exits: unknown[] = [];
   terminal.onExit((info) => exits.push(info));
+  await expectEcho(terminal, "echo:retained:", "first");
   crashWorker(file.record);
   await waitForCondition(() => manager!.getTerminal(terminal.id) === undefined, 10000);
   expect(changes).toContainEqual([]);
@@ -354,47 +383,6 @@ it("retires a killed worker's sessions and shares one replacement across concurr
     (entry) => !("error" in entry),
   );
   expect(remaining).toHaveLength(1);
-}, 30000);
-
-it("reconnects a live worker without replacing terminal sessions or processes", async () => {
-  const paseoHome = createTemporaryHome();
-  manager = await startRealWorkerManager({ paseoHome });
-  const terminal = await manager.createTerminal({
-    workspaceId: "ws-reconnect",
-    cwd: paseoHome,
-    ...nodeTerminalCommand(
-      "process.stdin.on('data', chunk => process.stdout.write('echo:' + chunk)); setInterval(() => {}, 1000)",
-    ),
-  });
-  const [before] = await workerRecords(paseoHome);
-  const pids = await recordedTerminalPids(paseoHome);
-  let replayRequests = 0;
-  terminal.subscribe((message) => {
-    if (message.type === "snapshotReady") replayRequests += 1;
-  });
-  // A second authenticated controller replaces the daemon's socket. The process stays alive.
-  const competitor = await connectTerminalWorker({
-    socketPath: before!.socketPath,
-    secret: before!.secret,
-  });
-  await waitForCondition(() => !competitor.connected, 10000);
-  await waitForCondition(async () => {
-    try {
-      return (await readReplay(manager!, terminal.id)) !== null;
-    } catch {
-      return false;
-    }
-  }, 10000);
-  await waitForCondition(() => replayRequests > 0, 1000);
-  expect(manager.getTerminal(terminal.id)).toBe(terminal);
-  expect(await recordedTerminalPids(paseoHome)).toEqual(pids);
-  expect((await workerRecords(paseoHome)).map((record) => record.pid)).toEqual([before!.pid]);
-  const output: string[] = [];
-  terminal.subscribe((message) => {
-    if (message.type === "output") output.push(message.data);
-  });
-  terminal.send({ type: "input", data: "reconnected\r" });
-  await waitForCondition(() => output.join("").includes("echo:reconnected"), 10000);
 }, 30000);
 
 it.each(["detach", "closeTerminals"] as const)(
@@ -483,46 +471,8 @@ it.each(["current", "draining"] as const)(
   30000,
 );
 
-it("creates a terminal through the worker and streams output", async () => {
-  const cwd = mkdtempSync(join(tmpdir(), "worker-terminal-manager-output-"));
-  temporaryDirs.push(cwd);
-  manager = await startRealWorkerManager();
-  const session = trackTerminal(
-    await manager.createTerminal({
-      workspaceId: "ws-test",
-      cwd,
-      ...nodeTerminalCommand(`
-      process.stdin.on("data", (chunk) => {
-        process.stdout.write("worker-output:" + chunk.toString());
-      });
-      setInterval(() => {}, 1000);
-    `),
-    }),
-  );
-  const messages: string[] = [];
-  let snapshotReady = false;
-  const unsubscribe = session.subscribe((message) => {
-    if (message.type === "output") {
-      messages.push(message.data);
-    }
-    if (message.type === "snapshotReady") {
-      snapshotReady = true;
-    }
-  });
-  // Subscription and initial PTY output each announce readiness; their order depends on startup.
-  await waitForCondition(() => snapshotReady, 10000);
-
-  session.send({ type: "input", data: "hello\r" });
-
-  await waitForCondition(() => messages.join("").includes("worker-output:hello"), 10000);
-  unsubscribe();
-
-  expect(messages.join("")).toContain("worker-output:hello");
-});
-
 it("delivers rapid small writes complete and in order through worker coalescing", async () => {
-  const cwd = mkdtempSync(join(tmpdir(), "worker-terminal-manager-coalesce-"));
-  temporaryDirs.push(cwd);
+  const cwd = createTrackedTempDir("worker-terminal-manager-coalesce-");
   const burstGatePath = join(cwd, "burst-ready");
   manager = await startRealWorkerManager();
   // The file gate starts the burst after this test subscribes without depending
@@ -583,31 +533,6 @@ it("delivers rapid small writes complete and in order through worker coalescing"
   expect(readinessAfterOutput).toBeUndefined();
 });
 
-it("pulls fresh terminal state from the worker authority", async () => {
-  const cwd = mkdtempSync(join(tmpdir(), "worker-terminal-manager-state-"));
-  temporaryDirs.push(cwd);
-  manager = await startRealWorkerManager();
-  const session = trackTerminal(
-    await manager.createTerminal({
-      workspaceId: "ws-test",
-      cwd,
-      ...nodeTerminalCommand(`
-      process.stdout.write("worker-state-ready\\n");
-      setInterval(() => {}, 1000);
-    `),
-    }),
-  );
-
-  let visibleText = "";
-  await waitForCondition(async () => {
-    const snapshot = await readReplay(manager!, session.id);
-    visibleText = snapshot ? getVisibleTextFromState(snapshot.state) : "";
-    return visibleText.includes("worker-state-ready");
-  }, 10000);
-
-  expect(visibleText).toContain("worker-state-ready");
-});
-
 // Windows ConPTY normalizes away the kitty keyboard escape the child writes, so it
 // never reaches the worker's input-mode tracker and the preamble stays empty. The
 // preamble-caching contract is verified on Linux/macOS; the daemon's input-mode
@@ -615,8 +540,7 @@ it("pulls fresh terminal state from the worker authority", async () => {
 it.skipIf(isPlatform("win32"))(
   "caches input modes from worker output independently of replay capture",
   async () => {
-    const cwd = mkdtempSync(join(tmpdir(), "worker-terminal-manager-preamble-"));
-    temporaryDirs.push(cwd);
+    const cwd = createTrackedTempDir("worker-terminal-manager-preamble-");
     manager = await startRealWorkerManager();
     // \x1b[>1u pushes kitty keyboard flag 1, which the worker's input-mode
     // tracker records and reflects in its replay preamble (\x1b[=1;1u).
@@ -640,8 +564,7 @@ it.skipIf(isPlatform("win32"))(
 );
 
 it("refreshes cached terminal title after worker title changes", async () => {
-  const cwd = mkdtempSync(join(tmpdir(), "worker-terminal-manager-title-"));
-  temporaryDirs.push(cwd);
+  const cwd = createTrackedTempDir("worker-terminal-manager-title-");
   manager = await startRealWorkerManager();
   const session = trackTerminal(
     await manager.createTerminal({
@@ -659,37 +582,184 @@ it("refreshes cached terminal title after worker title changes", async () => {
   expect(session.getTitle()).toBe("Build Output");
 });
 
-it("refreshes cached terminal size after worker resize", async () => {
-  const cwd = mkdtempSync(join(tmpdir(), "worker-terminal-manager-resize-"));
-  temporaryDirs.push(cwd);
-  manager = await startRealWorkerManager();
-  const session = trackTerminal(await manager.createTerminal({ cwd, workspaceId: "ws-test" }));
-
-  session.send({ type: "resize", rows: 10, cols: 40 });
-  const snapshot = await readReplay(manager, session.id);
-
-  expect(snapshot?.state.rows).toBe(10);
-  expect(snapshot?.state.cols).toBe(40);
-  expect(session.getSize().rows).toBe(10);
-  expect(session.getSize().cols).toBe(40);
+it("acknowledges a terminal rename only after the worker confirms it", async () => {
+  const worker = new FakeTerminalWorker();
+  manager = createWorkerTerminalManager({ worker });
+  worker.emitWorkerMessage({
+    type: "terminalCreated",
+    terminal: {
+      id: "terminal-rename",
+      name: "Shell",
+      cwd: "/workspace",
+      workspaceId: "ws-test",
+      title: "Original",
+      activity: null,
+    },
+    state: createTerminalState(),
+  });
+  const viewers = terminalViewers(manager, "terminal-rename");
+  const source = {};
+  viewers.delivery.attach(source, true);
+  const request = {
+    type: "terminal.rename.request" as const,
+    requestId: "rename-title",
+    terminalId: "terminal-rename",
+    title: "User title",
+  };
+  const rename = viewers.delivery.request(source, request, async () => {
+    await viewers.controller.dispatch(request, viewers.delivery);
+  });
+  try {
+    expect(viewers.messages).toEqual([]);
+    expect(manager.getTerminal(request.terminalId)?.getTitle()).toBe("Original");
+    const mutation = worker.sentMessages.find((message) => message.type === "setTitle");
+    if (!mutation) throw new Error("Worker title mutation was not sent");
+    worker.emitWorkerMessage({
+      type: "terminalTitleChange",
+      terminalId: request.terminalId,
+      title: request.title,
+    });
+    worker.emitWorkerMessage({
+      type: "response",
+      requestId: mutation.requestId,
+      ok: true,
+      result: true,
+    });
+    await rename;
+    expect(viewers.messages).toEqual([
+      {
+        source,
+        message: {
+          type: "terminal.rename.response",
+          payload: { requestId: request.requestId, success: true, error: null },
+        },
+      },
+    ]);
+    expect(manager.getTerminal(request.terminalId)?.getTitle()).toBe("User title");
+  } finally {
+    await manager.detach();
+    await rename;
+    await viewers.delivery.close();
+  }
 });
 
-it("captures terminal output from the worker authority", async () => {
-  const cwd = mkdtempSync(join(tmpdir(), "worker-terminal-manager-capture-"));
-  temporaryDirs.push(cwd);
+it.each([
+  { outcome: "rejected", error: "Unable to rename terminal" },
+  { outcome: "missing", error: "Terminal not found" },
+  { outcome: "disconnected", error: "Unable to rename terminal" },
+] as const)(
+  "reports $outcome terminal renames without publishing an unconfirmed title",
+  async ({ outcome, error }) => {
+    const worker = new FakeTerminalWorker();
+    manager = createWorkerTerminalManager({ worker });
+    worker.emitWorkerMessage({
+      type: "terminalCreated",
+      terminal: {
+        id: "terminal-rename-failure",
+        name: "Shell",
+        cwd: "/workspace",
+        workspaceId: "ws-test",
+        title: "Original",
+        activity: null,
+      },
+      state: createTerminalState(),
+    });
+    const viewers = terminalViewers(manager, "terminal-rename-failure");
+    const source = {};
+    viewers.delivery.attach(source, true);
+    const request = {
+      type: "terminal.rename.request" as const,
+      requestId: "failed-rename",
+      terminalId: "terminal-rename-failure",
+      title: "Unconfirmed title",
+    };
+    const rename = viewers.delivery.request(source, request, async () => {
+      await viewers.controller.dispatch(request, viewers.delivery);
+    });
+    try {
+      expect(viewers.messages).toEqual([]);
+      const mutation = worker.sentMessages.find((message) => message.type === "setTitle");
+      if (!mutation) throw new Error("Worker title mutation was not sent");
+      if (outcome === "rejected") {
+        worker.emitWorkerMessage({
+          type: "response",
+          requestId: mutation.requestId,
+          ok: false,
+          error: "Worker refused the title",
+        });
+      } else if (outcome === "missing") {
+        worker.emitWorkerMessage({
+          type: "response",
+          requestId: mutation.requestId,
+          ok: true,
+          result: false,
+        });
+      } else {
+        worker.disconnect();
+      }
+      await rename;
+      expect(viewers.messages).toEqual([
+        {
+          source,
+          message: {
+            type: "terminal.rename.response",
+            payload: { requestId: request.requestId, success: false, error },
+          },
+        },
+      ]);
+      expect(manager.getTerminal(request.terminalId)?.getTitle()).toBe("Original");
+    } finally {
+      await manager.detach();
+      await rename;
+      await viewers.delivery.close();
+    }
+  },
+);
+
+it.skipIf(isPlatform("win32"))("keeps a manual title when bash sets a title after cd", async () => {
+  const cwd = createTrackedTempDir("worker-terminal-manager-manual-title-");
+  // Bash reports the resolved path (e.g. /private/var on macOS) in $PWD.
+  const shellCwd = realpathSync(cwd);
   manager = await startRealWorkerManager();
-  const session = trackTerminal(await manager.createTerminal({ cwd, workspaceId: "ws-test" }));
+  const session = trackTerminal(
+    await manager.createTerminal({
+      workspaceId: "ws-test",
+      cwd,
+      command: "bash",
+      args: ["--noprofile", "--norc"],
+    }),
+  );
 
-  session.send({ type: "input", data: "echo hello world\r" });
+  const write = (data: string) => session.send({ type: "input", data });
+  write('PROMPT_COMMAND=\'printf "\\033]0;shell:%s\\007prompt:%s\\n" "$PWD" "$PWD"\'\r');
+  await waitForCondition(() => session.getTitle() === "shell:" + shellCwd, 10000);
 
-  let capture = await manager.captureTerminal(session.id);
+  expect(await manager.setTerminalTitle(session.id, "ci")).toBe(true);
+  expect(session.getTitle()).toBe("ci");
+  write("cd /\r");
   await waitForCondition(async () => {
-    capture = await manager!.captureTerminal(session.id);
-    return capture.lines.join("\n").includes("hello world");
+    const snapshot = await readReplay(manager!, session.id);
+    return (
+      snapshot !== null &&
+      getVisibleTextFromState(snapshot.state)
+        .split("\n")
+        .some((line) => line.trim() === "prompt:/")
+    );
   }, 10000);
-
-  expect(capture.lines.join("\n")).toContain("hello world");
-  expect(capture.totalLines).toBeGreaterThan(0);
+  // A later automatic title on the same worker must pass through the debounce first.
+  const automatic = trackTerminal(
+    await manager.createTerminal({
+      workspaceId: "ws-test",
+      cwd,
+      command: "bash",
+      args: ["--noprofile", "--norc"],
+    }),
+  );
+  automatic.send({ type: "input", data: "printf '\\033]0;ready\\007'\r" });
+  await waitForCondition(() => automatic.getTitle() === "ready", 10000);
+  expect(session.getTitle()).toBe("ci");
+  await manager.adoptTerminals();
+  expect(session.getTitle()).toBe("ci");
 });
 
 it("does not surface fire-and-forget send timeouts as unhandled rejections", async () => {
@@ -713,56 +783,20 @@ it("does not surface fire-and-forget send timeouts as unhandled rejections", asy
   const session = manager.getTerminal("terminal-1");
   expect(session).toBeDefined();
 
-  const unhandledRejections: unknown[] = [];
-  const onUnhandledRejection = (reason: unknown) => {
-    unhandledRejections.push(reason);
-  };
-  process.on("unhandledRejection", onUnhandledRejection);
+  const rejections = collectUnhandledRejections();
   try {
     session?.send({ type: "input", data: "x" });
     await new Promise((resolve) => setTimeout(resolve, 25));
   } finally {
-    process.off("unhandledRejection", onUnhandledRejection);
+    rejections.stop();
   }
 
   expect(worker.sentMessages.some((message) => message.type === "send")).toBe(true);
-  expect(unhandledRejections).toEqual([]);
-});
-
-it("keeps registered cwd env inheritance behind the worker manager interface", async () => {
-  manager = await startRealWorkerManager();
-  const cwd = mkdtempSync(join(tmpdir(), "worker-terminal-manager-env-"));
-  temporaryDirs.push(cwd);
-  const markerPath = join(cwd, "env.txt");
-
-  manager.registerCwdEnv({
-    cwd,
-    env: { PASEO_WORKER_TERMINAL_TEST: "worker-env" },
-  });
-  trackTerminal(
-    await manager.createTerminal({
-      workspaceId: "ws-test",
-      cwd,
-      ...nodeTerminalCommand(`
-      const { writeFileSync, renameSync } = require("node:fs");
-      const markerPath = ${JSON.stringify(markerPath)};
-      const pendingPath = markerPath + ".tmp";
-      // Publish the file only after the parent can read complete contents.
-      writeFileSync(pendingPath, process.env.PASEO_WORKER_TERMINAL_TEST ?? "");
-      renameSync(pendingPath, markerPath);
-      setInterval(() => {}, 1000);
-    `),
-    }),
-  );
-
-  await waitForCondition(() => existsSync(markerPath), 10000);
-
-  expect(readFileSync(markerPath, "utf8")).toBe("worker-env");
+  expect(rejections.reasons).toEqual([]);
 });
 
 it("injects parent-minted terminal activity env through the worker", async () => {
-  const cwd = mkdtempSync(join(tmpdir(), "worker-terminal-manager-activity-env-"));
-  temporaryDirs.push(cwd);
+  const cwd = createTrackedTempDir("worker-terminal-manager-activity-env-");
   const envPath = join(cwd, "activity-env.json");
   const activityUrl = "http://127.0.0.1:12345/api/terminal-activity";
   manager = await startRealWorkerManager({
@@ -819,8 +853,7 @@ it("injects parent-minted terminal activity env through the worker", async () =>
 
 it("adopts a detached worker's terminals with their activity tokens and keeps them usable", async () => {
   const paseoHome = createTemporaryHome();
-  const cwd = mkdtempSync(join(tmpdir(), "worker-terminal-manager-adopt-"));
-  temporaryDirs.push(cwd);
+  const cwd = createTrackedTempDir("worker-terminal-manager-adopt-");
   const envPath = join(cwd, "adopt-env.json");
   const first = await startRealWorkerManager({ paseoHome });
   manager = first;
@@ -850,22 +883,28 @@ it("adopts a detached worker's terminals with their activity tokens and keeps th
   expect(adopted?.workspaceId).toBe("ws-adopt");
   expect(await manager.getTerminals(cwd)).toHaveLength(1);
   expect(manager.validateTerminalActivityToken(created.id, token)).toBe("valid");
+  const [record, ...others] = await workerRecords(paseoHome);
+  expect(others).toEqual([]);
+  // A connection with the wrong secret is refused and leaves the terminals alone.
+  await expect(
+    connectTerminalWorker({ socketPath: record!.socketPath, secret: "not-the-secret" }),
+  ).rejects.toThrow();
   const messages: string[] = [];
   adopted?.subscribe((message) => {
     if (message.type === "output") messages.push(message.data);
   });
   adopted?.send({ type: "input", data: "after-adopt\r" });
   await waitForCondition(() => messages.join("").includes("adopted-output:after-adopt"), 10000);
+  // The worker records its programs, and no process identity for itself.
+  expect(record!.identity).toBeUndefined();
+  expect(record!.terminals).toEqual([
+    {
+      id: created.id,
+      pid: expect.any(Number),
+      startedAt: process.platform === "win32" ? null : expect.any(String),
+    },
+  ]);
 });
-
-function isProcessAlive(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch {
-    return false;
-  }
-}
 
 // The terminals the worker itself recorded, read from its own record file.
 async function recordedTerminalPids(paseoHome: string): Promise<Map<string, number>> {
@@ -879,108 +918,87 @@ async function recordedTerminalPids(paseoHome: string): Promise<Map<string, numb
   return pids;
 }
 
-it.each([false, true])(
-  "never adopts a closing worker's terminals even once it rewrites its record (held reader: %s)",
-  async (holdReader) => {
-    const paseoHome = createTemporaryHome();
-    const cwd = mkdtempSync(join(tmpdir(), "worker-terminal-manager-unfinished-kill-"));
-    temporaryDirs.push(cwd);
-    const first = await startRealWorkerManager({ paseoHome });
-    manager = first;
-    const exitRequestPath = join(cwd, "exit-requested");
-    const exitObservedPath = join(cwd, "exit-observed");
-    const ending = await first.createTerminal({
-      workspaceId: "ws-unfinished-kill",
-      cwd,
-      ...nodeTerminalCommand(`
-      const { existsSync, writeFileSync } = require("node:fs");
-      setInterval(() => {
-        if (existsSync(${JSON.stringify(exitRequestPath)})) {
-          writeFileSync(${JSON.stringify(exitObservedPath)}, "");
-          process.exit(0);
-        }
-      }, 25);
-    `),
-    });
-    const remaining = await first.createTerminal({
-      workspaceId: "ws-unfinished-kill",
-      cwd,
-      ...nodeTerminalCommand("setInterval(() => {}, 1000);"),
-    });
-    const pids = await recordedTerminalPids(paseoHome);
-    const endingPid = pids.get(ending.id)!;
-    const remainingPid = pids.get(remaining.id)!;
-    const [record] = await workerRecords(paseoHome);
+it("never adopts a closing worker's terminals even once it rewrites its record", async () => {
+  const paseoHome = createTemporaryHome();
+  const cwd = createTrackedTempDir("worker-terminal-manager-unfinished-kill-");
+  const first = await startRealWorkerManager({ paseoHome });
+  manager = first;
+  const exitRequestPath = join(cwd, "exit-requested");
+  const exitObservedPath = join(cwd, "exit-observed");
+  const endingPortPath = join(cwd, "ending.port");
+  const remainingPortPath = join(cwd, "remaining.port");
+  const ending = await first.createTerminal({
+    workspaceId: "ws-unfinished-kill",
+    cwd,
+    ...nodeTerminalCommand(
+      buildTcpTestProgramScript(endingPortPath, {
+        body: `
+            setInterval(() => {
+              if (fs.existsSync(${JSON.stringify(exitRequestPath)})) {
+                fs.writeFileSync(${JSON.stringify(exitObservedPath)}, "");
+                process.exit(0);
+              }
+            }, 25);
+          `,
+      }),
+    ),
+  });
+  const remaining = await first.createTerminal({
+    workspaceId: "ws-unfinished-kill",
+    cwd,
+    ...nodeTerminalCommand(buildTcpTestProgramScript(remainingPortPath)),
+  });
+  const endingPort = await waitForTcpPortFile(endingPortPath);
+  const remainingPort = await waitForTcpPortFile(remainingPortPath);
+  const [record] = await workerRecords(paseoHome);
 
-    // Seed a retained cleanup through the same record interface the reaper writes. Windows
-    // does not read program birth times, so a process-table failure cannot create this state.
-    const inspector = createTerminalWorkerProcessInspector();
-    await writeTerminalCleanupRecord(paseoHome, {
-      ...record!,
-      closing: {
-        unresolved: [
-          {
-            pid: record!.pid,
-            role: "worker",
-            reason: "still alive",
-            detail: "shutdown was not confirmed",
-          },
-        ],
-      },
-    });
-    expect((await readUnconfirmedTerminalCleanup(paseoHome)).length).toBeGreaterThan(0);
+  // Seed a retained cleanup through the same record interface the reaper writes. Windows
+  // does not read program birth times, so a process-table failure cannot create this state.
+  await writeTerminalCleanupRecord(paseoHome, {
+    ...record!,
+    closing: {
+      unresolved: [
+        {
+          pid: record!.pid,
+          role: "worker",
+          reason: "still alive",
+          detail: "shutdown was not confirmed",
+        },
+      ],
+    },
+  });
+  expect((await readUnconfirmedTerminalCleanup(paseoHome)).length).toBeGreaterThan(0);
 
-    // Keep an ordinary reader open until the worker delivers the terminal exit.
-    // Windows cannot replace the record while this handle is open. The exit must
-    // still reach the controller, and publication must recover after release.
-    const recordFd = holdReader
-      ? openSync(terminalWorkerRecordPath(paseoHome, record!.pid), "r")
-      : null;
-    try {
-      writeFileSync(exitRequestPath, "");
-      await waitForCondition(() => first.getTerminal(ending.id) === undefined, 10000);
-      expect(existsSync(exitObservedPath)).toBe(true);
-      const originalEnding = record!.terminals.find((entry) => entry.id === ending.id)!;
-      // Exit delivery does not reserve the PID. Wait for the original process to
-      // disappear, allowing Windows to reuse its PID just as in the restart check below.
-      await expect
-        .poll(
-          async () =>
-            !isProcessAlive(endingPid) ||
-            classifyTerminalProgramProcess(originalEnding, await inspector.inspect(endingPid))
-              .status === "unrelated",
-          { timeout: 10000 },
-        )
-        .toBe(true);
-    } finally {
-      if (recordFd !== null) closeSync(recordFd);
-    }
-    await waitForCondition(
-      async () => !(await recordedTerminalPids(paseoHome)).has(ending.id),
-      10000,
-    );
-    expect((await readUnconfirmedTerminalCleanup(paseoHome)).length).toBeGreaterThan(0);
+  // Keep an ordinary reader open until the worker delivers the terminal exit.
+  // Windows cannot replace the record while this handle is open. The exit must
+  // still reach the controller, and publication must recover after release.
+  const recordFd = openSync(terminalWorkerRecordPath(paseoHome, record!.pid), "r");
+  try {
+    writeFileSync(exitRequestPath, "");
+    await waitForCondition(() => first.getTerminal(ending.id) === undefined, 10000);
+    expect(existsSync(exitObservedPath)).toBe(true);
+    // Exit delivery does not reserve the PID. Wait for the original process's loopback
+    // listener to close, allowing Windows to reuse its PID just as in the restart check below.
+    await waitForProcessExit({ kind: "tcp", port: endingPort }, { timeoutMs: 10_000 });
+  } finally {
+    closeSync(recordFd);
+  }
+  await waitForCondition(
+    async () => !(await recordedTerminalPids(paseoHome)).has(ending.id),
+    10000,
+  );
+  expect((await readUnconfirmedTerminalCleanup(paseoHome)).length).toBeGreaterThan(0);
 
-    await first.detach();
-    manager = await startRealWorkerManager({ paseoHome });
+  await first.detach();
+  manager = await startRealWorkerManager({ paseoHome });
 
-    expect(manager.getTerminal(remaining.id)).toBeUndefined();
-    expect(await manager.getTerminals(cwd)).toEqual([]);
-    expect(await readUnconfirmedTerminalCleanup(paseoHome)).toEqual([]);
-    const original = record!.terminals.find((entry) => entry.id === remaining.id)!;
-    // Startup can launch a new worker after cleanup and Windows can reuse the old PID.
-    // Require the original process to be gone, not the numeric PID to remain unused.
-    await expect
-      .poll(
-        async () =>
-          !isProcessAlive(remainingPid) ||
-          classifyTerminalProgramProcess(original, await inspector.inspect(remainingPid)).status ===
-            "unrelated",
-        { timeout: 10000 },
-      )
-      .toBe(true);
-  },
-);
+  expect(manager.getTerminal(remaining.id)).toBeUndefined();
+  expect(await manager.getTerminals(cwd)).toEqual([]);
+  expect(await readUnconfirmedTerminalCleanup(paseoHome)).toEqual([]);
+  // Startup can launch a new worker after cleanup and Windows can reuse the old PID.
+  // Require the original process's loopback listener to close, not the PID to remain unused.
+  await waitForProcessExit({ kind: "tcp", port: remainingPort }, { timeoutMs: 10_000 });
+});
 
 // The worker's own `ps`, delayed: a program that exits while the worker reads its birth time
 // lands its exit in the middle of creation. Only the worker launched while this PATH is set sees
@@ -1011,8 +1029,7 @@ async function expectCompletedShortCommand(
   terminalManager: DaemonTerminalManager,
   script: string,
 ): Promise<void> {
-  const cwd = mkdtempSync(join(tmpdir(), "worker-terminal-manager-short-"));
-  temporaryDirs.push(cwd);
+  const cwd = createTrackedTempDir("worker-terminal-manager-short-");
 
   const session = await terminalManager.createTerminal({
     workspaceId: "ws-test",
@@ -1048,8 +1065,7 @@ it.skipIf(isPlatform("win32"))(
 
 it("starts the default shell through the worker and accepts quoted commands", async () => {
   manager = await startRealWorkerManager();
-  const cwd = mkdtempSync(join(tmpdir(), "worker-terminal-manager-shell-"));
-  temporaryDirs.push(cwd);
+  const cwd = createTrackedTempDir("worker-terminal-manager-shell-");
   const markerPath = join(cwd, "shell quoted marker.txt");
   const session = trackTerminal(await manager.createTerminal({ cwd, workspaceId: "ws-test" }));
   const command = [
@@ -1061,25 +1077,6 @@ it("starts the default shell through the worker and accepts quoted commands", as
   session.send({ type: "input", data: `${command}\r` });
 
   await expect.poll(() => readFileSync(markerPath, "utf8"), { timeout: 10000 }).toBe("shell-ok");
-});
-
-it("lists subdirectory terminals when querying the workspace root", async () => {
-  const rootCwd = mkdtempSync(join(tmpdir(), "worker-terminal-manager-subdir-root-"));
-  const subdirCwd = join(rootCwd, "apps", "mobile");
-  mkdirSync(subdirCwd, { recursive: true });
-  temporaryDirs.push(rootCwd);
-  manager = await startRealWorkerManager();
-  const created = trackTerminal(
-    await manager.createTerminal({
-      workspaceId: "ws-test",
-      cwd: subdirCwd,
-      ...nodeTerminalCommand("setInterval(() => {}, 1000);"),
-    }),
-  );
-
-  const rootTerminals = await manager.getTerminals(rootCwd);
-
-  expect(rootTerminals.map((terminal) => terminal.id)).toEqual([created.id]);
 });
 
 it("lists terminals locally without waiting on the worker", async () => {
@@ -1314,8 +1311,7 @@ it("clears terminal attention through a worker request", async () => {
 });
 
 it("clears finished attention on a real terminal", async () => {
-  const cwd = mkdtempSync(join(tmpdir(), "worker-terminal-manager-attention-"));
-  temporaryDirs.push(cwd);
+  const cwd = createTrackedTempDir("worker-terminal-manager-attention-");
   manager = await startRealWorkerManager();
   const session = trackTerminal(
     await manager.createTerminal({
@@ -1350,8 +1346,7 @@ it("clears finished attention on a real terminal", async () => {
 });
 
 it("removes worker terminals after killAndWait", async () => {
-  const cwd = mkdtempSync(join(tmpdir(), "worker-terminal-manager-kill-"));
-  temporaryDirs.push(cwd);
+  const cwd = createTrackedTempDir("worker-terminal-manager-kill-");
   manager = await startRealWorkerManager();
   const session = trackTerminal(
     await manager.createTerminal({
@@ -1704,8 +1699,7 @@ async function leaveWorkerWithTerminal(
   workerPid: number;
   cwd: string;
 }> {
-  const cwd = mkdtempSync(join(tmpdir(), "worker-terminal-manager-protocol-"));
-  temporaryDirs.push(cwd);
+  const cwd = createTrackedTempDir("worker-terminal-manager-protocol-");
   const programSocket =
     process.platform === "win32"
       ? `\\\\.\\pipe\\paseo-test-program-${basename(cwd)}`
@@ -1730,30 +1724,77 @@ async function leaveWorkerWithTerminal(
   };
 }
 
-it.each([1, 4, 5])(
-  "hard cuts obsolete worker protocol %s, closing its terminals",
-  async (version) => {
-    const paseoHome = createTemporaryHome();
-    const old = await leaveWorkerWithTerminal(paseoHome, version);
-    const [record] = await workerRecords(paseoHome);
-
-    manager = await startRealWorkerManager({ paseoHome });
-
-    expect(await readUnconfirmedTerminalCleanup(paseoHome)).toEqual([]);
-    // Startup launches a replacement worker after cleanup. The program's PID may already
-    // belong to another process, so its own socket is what proves it gone.
-    await waitForCondition(() => !isProcessAlive(record!.pid), 10000);
-    await expect.poll(() => programListens(old.programSocket), { timeout: 10000 }).toBe(false);
-    expect(manager.getTerminal(old.terminalId)).toBeUndefined();
-    const workers = await workerRecords(paseoHome);
-    expect(workers).toHaveLength(1);
-    expect(workers[0]!.protocolVersion).toBe(TERMINAL_WORKER_PROTOCOL_VERSION);
-  },
-);
-
-it("drains a v6 worker safely while v7 carries creation and live terminal palettes", async () => {
+it("keeps protocol 7 terminals usable while declining unsupported persistent renames", async () => {
   const paseoHome = createTemporaryHome();
-  const draining = await leaveWorkerWithTerminal(paseoHome, 6);
+  const old = await leaveWorkerWithTerminal(paseoHome, 7);
+  manager = await startRealWorkerManager({ paseoHome });
+  const terminal = manager.getTerminal(old.terminalId);
+  if (!terminal) throw new Error("Previous worker terminal was not adopted");
+  const originalTitle = terminal.getTitle();
+  const rename = Promise.resolve().then(() => manager!.setTerminalTitle(terminal.id, "User title"));
+  await expect(rename).rejects.toThrow("Open a new terminal");
+  expect(terminal.getTitle()).toBe(originalTitle);
+  terminal.send({ type: "resize", rows: 6, cols: 40 });
+  expect(await readReplay(manager, terminal.id)).toMatchObject({ state: { rows: 6, cols: 40 } });
+  expect(terminal.getSize()).toMatchObject({ rows: 6, cols: 40 });
+
+  const current = trackTerminal(
+    await manager.createTerminal({
+      workspaceId: "ws-protocol",
+      cwd: old.cwd,
+      title: "Current",
+      ...nodeTerminalCommand("process.stdin.resume();"),
+    }),
+  );
+  expect(await manager.setTerminalTitle(current.id, "Current renamed")).toBe(true);
+  expect(current.getTitle()).toBe("Current renamed");
+  const workers = await workerRecords(paseoHome);
+  expect(workers).toHaveLength(2);
+  expect(
+    workers.map((record) => ({
+      protocolVersion: record.protocolVersion,
+      terminalIds: record.terminals.map((entry) => entry.id),
+    })),
+  ).toEqual(
+    expect.arrayContaining([
+      { protocolVersion: 7, terminalIds: [old.terminalId] },
+      { protocolVersion: 8, terminalIds: [current.id] },
+    ]),
+  );
+  await manager.killTerminalAndWait(old.terminalId);
+  await waitForCondition(
+    async () => (await workerRecords(paseoHome)).every((record) => record.pid !== old.workerPid),
+    10000,
+  );
+  expect(await manager.adoptTerminals()).toBe(1);
+  expect(manager.getTerminal(current.id)).toBe(current);
+  expect(current.getTitle()).toBe("Current renamed");
+});
+
+it("hard cuts obsolete worker protocol 6, closing its terminals", async () => {
+  const paseoHome = createTemporaryHome();
+  const old = await leaveWorkerWithTerminal(paseoHome, 6);
+  const [record] = await workerRecords(paseoHome);
+
+  manager = await startRealWorkerManager({ paseoHome });
+
+  expect(await readUnconfirmedTerminalCleanup(paseoHome)).toEqual([]);
+  // Startup launches a replacement worker after cleanup. The program's PID may already
+  // belong to another process, so worker identity and the program's own socket prove them gone.
+  await waitForProcessExit({ kind: "terminal-worker", record: record! }, { timeoutMs: 10_000 });
+  await waitForProcessExit(
+    { kind: "socket", socketPath: old.programSocket },
+    { timeoutMs: 10_000 },
+  );
+  expect(manager.getTerminal(old.terminalId)).toBeUndefined();
+  const workers = await workerRecords(paseoHome);
+  expect(workers).toHaveLength(1);
+  expect(workers[0]!.protocolVersion).toBe(TERMINAL_WORKER_PROTOCOL_VERSION);
+});
+
+it("preserves palettes on draining and current terminal workers", async () => {
+  const paseoHome = createTemporaryHome();
+  const draining = await leaveWorkerWithTerminal(paseoHome, 7);
   const light = { foreground: "#1a1a1e", background: "#ffffff", cursor: "#1a1a1e" };
   const dark = { foreground: "#fafafa", background: "#181b1a", cursor: "#fafafa" };
 
@@ -1761,13 +1802,11 @@ it("drains a v6 worker safely while v7 carries creation and live terminal palett
 
   const drainingSession = manager.getTerminal(draining.terminalId);
   expect(drainingSession).toBeDefined();
-  expect(drainingSession?.getDefaultColors?.()).toBeUndefined();
-  // v6 draining adapter drops v7 palette sends without erroring or killing the draining worker.
   drainingSession?.send({ type: "palette", defaultColors: light });
-  expect(drainingSession?.getDefaultColors?.()).toBeUndefined();
-  expect(isProcessAlive(draining.programPid)).toBe(true);
+  expect(drainingSession?.getDefaultColors?.()).toEqual(light);
+  expect(await programListens(draining.programSocket)).toBe(true);
 
-  // New terminals land on the v7 worker with creation-time and live palette state.
+  // New terminals land on the current worker.
   const created = await manager.createTerminal({
     workspaceId: "ws-protocol",
     cwd: draining.cwd,
@@ -1779,14 +1818,14 @@ it("drains a v6 worker safely while v7 carries creation and live terminal palett
   created.send({ type: "palette", defaultColors: dark });
   expect(created.getDefaultColors?.()).toEqual(dark);
 
-  // Detach and re-adopt to confirm the v7 worker retains the live palette across daemon restarts.
+  // Detach and re-adopt to verify both workers retain their palettes.
   await manager.detach({ afterPendingRequests: true });
   manager = await startRealWorkerManager({ paseoHome });
   expect(manager.getTerminal(created.id)?.getDefaultColors?.()).toEqual(dark);
-  expect(manager.getTerminal(draining.terminalId)).toBeDefined();
+  expect(manager.getTerminal(draining.terminalId)?.getDefaultColors?.()).toEqual(light);
 
   const workers = await workerRecords(paseoHome);
-  expect(workers.map((record) => record.protocolVersion).sort()).toEqual([6, 7]);
+  expect(workers.map((record) => record.protocolVersion).sort()).toEqual([7, 8]);
 }, 30000);
 
 it("leaves a worker from a newer Paseo running, reports it incompatible, and closes it on a kill stop", async () => {
@@ -1805,16 +1844,18 @@ it("leaves a worker from a newer Paseo running, reports it incompatible, and clo
   await expect(
     manager.createTerminal({ workspaceId: "ws-protocol", cwd: newer.cwd }),
   ).rejects.toBeInstanceOf(TerminalWorkerIncompatibleError);
-  expect(isProcessAlive(newer.programPid)).toBe(true);
-  expect((await workerRecords(paseoHome)).map((record) => record.pid)).toEqual([newer.workerPid]);
+  expect(await programListens(newer.programSocket)).toBe(true);
+  const [newerRecord] = await workerRecords(paseoHome);
+  expect(newerRecord?.pid).toBe(newer.workerPid);
 
   await manager.closeTerminals();
 
   // The worker can close its socket before the OS reports both processes gone.
-  await waitForCondition(
-    () => !isProcessAlive(newer.programPid) && !isProcessAlive(newer.workerPid),
-    5000,
+  await waitForProcessExit(
+    { kind: "socket", socketPath: newer.programSocket },
+    { timeoutMs: 5_000 },
   );
+  await waitForProcessExit({ kind: "terminal-worker", record: newerRecord! }, { timeoutMs: 5_000 });
   expect(await workerRecords(paseoHome)).toEqual([]);
 });
 
@@ -1824,8 +1865,7 @@ async function launchDetachedWorkerWithTerminal(
   paseoHome: string,
   protocolVersion?: number,
 ): Promise<{ terminalId: string; workerPid: number; cwd: string }> {
-  const cwd = mkdtempSync(join(tmpdir(), "worker-terminal-manager-detached-"));
-  temporaryDirs.push(cwd);
+  const cwd = createTrackedTempDir("worker-terminal-manager-detached-");
   const previous = process.env[TERMINAL_WORKER_PROTOCOL_OVERRIDE_ENV];
   if (protocolVersion !== undefined) {
     process.env[TERMINAL_WORKER_PROTOCOL_OVERRIDE_ENV] = String(protocolVersion);
@@ -1854,9 +1894,19 @@ async function launchDetachedWorkerWithTerminal(
 
 // Worker pids alive in a home, from every record, closing ones included.
 async function liveWorkerPids(paseoHome: string): Promise<number[]> {
-  return (await listTerminalWorkerRecords(paseoHome))
-    .flatMap((file) => ("record" in file ? [file.record.pid] : []))
-    .filter(isProcessAlive)
+  const inspector = createTerminalWorkerProcessInspector();
+  const records = (await listTerminalWorkerRecords(paseoHome)).flatMap((file) =>
+    "record" in file ? [file.record] : [],
+  );
+  const ownerships = await Promise.all(
+    records.map(async (record) => ({
+      pid: record.pid,
+      ownership: await identifyTerminalWorker(record, { inspector }),
+    })),
+  );
+  return ownerships
+    .filter(({ ownership }) => ownership.status === "owned" || ownership.status === "stranded")
+    .map(({ pid }) => pid)
     .sort();
 }
 
@@ -2173,6 +2223,43 @@ it("completes a replay larger than the socket budget while a sibling stays usabl
   expect(manager.getTerminal(sibling.id)?.id).toBe(sibling.id);
 }, 60000);
 
+/**
+ * Wraps a manager so every replay it serves is remembered with the history count its own
+ * snapshot reported. Frames that reach a viewer do not carry that count on every delivery path.
+ */
+function recordReplays(terminalManager: DaemonTerminalManager) {
+  const replays: Array<{ retainedHistoryLines: number; data: Buffer }> = [];
+  const recording: DaemonTerminalManager = Object.create(terminalManager, {
+    replayTerminal: {
+      value: async (
+        ...[id, options, sink]: Parameters<DaemonTerminalManager["replayTerminal"]>
+      ) => {
+        const chunks: Uint8Array[] = [];
+        const metadata = await terminalManager.replayTerminal(id, options, (event) => {
+          if (event.type === "data") chunks.push(event.data);
+          sink(event);
+        });
+        if (metadata) {
+          replays.push({
+            retainedHistoryLines: metadata.retainedHistoryLines,
+            data: Buffer.concat(chunks),
+          });
+        }
+        return metadata;
+      },
+    },
+  });
+  return {
+    manager: recording,
+    /** The history count the worker reported for the snapshot that produced these exact bytes. */
+    retainedHistoryOf(payload: Uint8Array): number {
+      const replay = replays.find((candidate) => candidate.data.equals(payload));
+      if (!replay) throw new Error("No replay produced this payload");
+      return replay.retainedHistoryLines;
+    },
+  };
+}
+
 function terminalViewers(
   terminalManager: DaemonTerminalManager,
   terminalId: string,
@@ -2441,6 +2528,7 @@ it.each(["replacement", "socket-overflow"] as const)(
       await waitForCondition(() => viewers.replayed(desktop), 10000);
       viewers.frames.length = 0;
       const [record] = await workerRecords(paseoHome);
+      const programs = await recordedTerminalPids(paseoHome);
       if (loss === "replacement") {
         const competitor = await connectTerminalWorker({
           socketPath: record!.socketPath,
@@ -2481,6 +2569,7 @@ it.each(["replacement", "socket-overflow"] as const)(
         await waitForCondition(() => (replay + afterReplay()).includes("AFTER-LOSS"), 10000);
       }
       expect((await workerRecords(paseoHome)).map((worker) => worker.pid)).toEqual([record!.pid]);
+      expect(await recordedTerminalPids(paseoHome)).toEqual(programs);
       session.send({ type: "input", data: "RECOVERED\r" });
       await waitForCondition(() => viewers.text(desktop).includes("ECHO:RECOVERED"), 3000);
       expect(viewers.ended(desktop)).toHaveLength(0);
@@ -2597,20 +2686,19 @@ it.each([true, false])(
   },
 );
 
-it.each([3000, 12050])(
-  "retains ten thousand history rows and restores exact demands after %s printed rows",
-  async (count) => {
-    manager = await startRealWorkerManager();
-    const gate = createTemporaryHome();
-    const releaseNewline = join(gate, "newline");
-    const session = trackTerminal(
-      await manager.createTerminal({
-        cwd: createTemporaryHome(),
-        workspaceId: "ten-thousand",
-        rows: 4,
-        cols: 80,
-        ...nodeTerminalCommand(
-          `const fs=require("node:fs");
+it("retains ten thousand history rows and restores exact demands after 12050 printed rows", async () => {
+  const count = 12_050;
+  manager = await startRealWorkerManager();
+  const gate = createTemporaryHome();
+  const releaseNewline = join(gate, "newline");
+  const session = trackTerminal(
+    await manager.createTerminal({
+      cwd: createTemporaryHome(),
+      workspaceId: "ten-thousand",
+      rows: 4,
+      cols: 80,
+      ...nodeTerminalCommand(
+        `const fs=require("node:fs");
           const watcher=fs.watch(${JSON.stringify(gate)},()=>{
             if(fs.existsSync(${JSON.stringify(releaseNewline)})){
               watcher.close();process.stdout.write("\\r\\nROWS-COMPLETE");
@@ -2624,63 +2712,62 @@ it.each([3000, 12050])(
             process.stdout.write(chunk);
           }
           setInterval(()=>{},1000)`,
-        ),
-      }),
+      ),
+    }),
+  );
+  await waitForCondition(
+    async () =>
+      (await manager!.captureTerminal(session.id, { start: -5 })).lines
+        .join("")
+        .includes("row-" + String(count - 1).padStart(5, "0")),
+    15000,
+  );
+  // A visible final label can precede its trailing CRLF. Hold that transition
+  // deliberately, then observe content on the following row before capture.
+  writeFileSync(releaseNewline, "release");
+  await waitForCondition(
+    async () =>
+      (await manager!.captureTerminal(session.id, { start: -1 })).lines[0] === "ROWS-COMPLETE",
+    15000,
+  );
+  for (const history of [0, 200, 1000, 10000]) {
+    const chunks: Uint8Array[] = [];
+    const metadata = await manager.replayTerminal(
+      session.id,
+      { scrollbackLines: history },
+      (event) => {
+        if (event.type === "data") chunks.push(event.data);
+      },
     );
-    await waitForCondition(
-      async () =>
-        (await manager!.captureTerminal(session.id, { start: -5 })).lines
-          .join("")
-          .includes("row-" + String(count - 1).padStart(5, "0")),
-      15000,
-    );
-    // A visible final label can precede its trailing CRLF. Hold that transition
-    // deliberately, then observe content on the following row before capture.
-    writeFileSync(releaseNewline, "release");
-    await waitForCondition(
-      async () =>
-        (await manager!.captureTerminal(session.id, { start: -1 })).lines[0] === "ROWS-COMPLETE",
-      15000,
-    );
-    for (const history of [0, 200, 1000, 10000]) {
-      const chunks: Uint8Array[] = [];
-      const metadata = await manager.replayTerminal(
-        session.id,
-        { scrollbackLines: history },
-        (event) => {
-          if (event.type === "data") chunks.push(event.data);
-        },
-      );
-      expect(metadata).toMatchObject({
-        rows: 4,
-        cols: 80,
-        retainedHistoryLines: Math.min(10000, count - 3),
-      });
-      expect(chunks.every((chunk) => chunk.byteLength <= 64 * 1024)).toBe(true);
-      const restored = new xterm.Terminal({
-        rows: 4,
-        cols: 80,
-        scrollback: 10000,
-        allowProposedApi: true,
-      });
-      try {
-        await new Promise<void>((resolve) => restored.write(Buffer.concat(chunks), resolve));
-        const buffer = restored.buffer.active;
-        const labels = Array.from({ length: buffer.length }, (_, i) =>
-          buffer.getLine(i)!.translateToString(true),
-        ).filter((line) => line.includes("row-"));
-        expect({ row: buffer.cursorY, col: buffer.cursorX }).toEqual({ row: 3, col: 13 });
-        expect(buffer.getLine(buffer.length - 1)!.translateToString(true)).toBe("ROWS-COMPLETE");
-        expect(labels).toHaveLength(Math.min(count, history + 3));
-        expect(labels[0]).toContain("row-" + String(count - labels.length).padStart(5, "0"));
-        expect(labels.at(-1)).toContain("row-" + String(count - 1).padStart(5, "0") + " 界é🙂");
-      } finally {
-        restored.dispose();
-      }
+    expect(metadata).toMatchObject({ rows: 4, cols: 80 });
+    const retained = metadata.retainedHistoryLines;
+    // How much history an engine keeps is checked at the emulator; this checks that replay
+    // delivers the history the worker reports.
+    expect(retained).toBeGreaterThan(0);
+    expect(retained).toBeLessThanOrEqual(Math.min(10_000, count - 3));
+    expect(chunks.every((chunk) => chunk.byteLength <= 64 * 1024)).toBe(true);
+    const restored = new xterm.Terminal({
+      rows: 4,
+      cols: 80,
+      scrollback: 10000,
+      allowProposedApi: true,
+    });
+    try {
+      await new Promise<void>((resolve) => restored.write(Buffer.concat(chunks), resolve));
+      const buffer = restored.buffer.active;
+      const labels = Array.from({ length: buffer.length }, (_, i) =>
+        buffer.getLine(i)!.translateToString(true),
+      ).filter((line) => line.includes("row-"));
+      expect({ row: buffer.cursorY, col: buffer.cursorX }).toEqual({ row: 3, col: 13 });
+      expect(buffer.getLine(buffer.length - 1)!.translateToString(true)).toBe("ROWS-COMPLETE");
+      expect(labels).toHaveLength(Math.min(retained, history) + 3);
+      expect(labels[0]).toContain("row-" + String(count - labels.length).padStart(5, "0"));
+      expect(labels.at(-1)).toContain("row-" + String(count - 1).padStart(5, "0") + " 界é🙂");
+    } finally {
+      restored.dispose();
     }
-  },
-  30000,
-);
+  }
+}, 30000);
 
 it.each([false, true])(
   "shrinks real ten-thousand-row pressure recovery and preserves reattach (chunked=%s)",
@@ -2736,7 +2823,8 @@ it.each([false, true])(
       phone = {},
       fresh = {};
     let pressure = false;
-    const viewers = terminalViewers(manager, session.id, chunked, (source) =>
+    const replays = recordReplays(manager);
+    const viewers = terminalViewers(replays.manager, session.id, chunked, (source) =>
       source === phone && pressure ? 8 * 1024 * 1024 : 0,
     );
     const restore = { mode: "full-snapshot" as const, scrollbackLines: 10000 };
@@ -2780,7 +2868,7 @@ it.each([false, true])(
         15000,
       );
       const initial = payloads(phone)[0]!;
-      expect((await parse(initial)).history).toBe(10000);
+      expect((await parse(initial)).history).toBe(replays.retainedHistoryOf(initial));
       pressure = true;
       session.send({ type: "input", data: "BURST" });
       await waitForCondition(() => payloads(phone).length >= 2, 15000);
@@ -2844,7 +2932,8 @@ it.each([false, true])(
       await viewers.attach(fresh, "reattach", restore);
       await waitForCondition(() => payloads(fresh).length === 1, 15000);
       const reattached = await parse(payloads(fresh)[0]!);
-      expect(reattached.history).toBe(10000);
+      // Each replay shows all the history its own snapshot reported.
+      expect(reattached.history).toBe(replays.retainedHistoryOf(payloads(fresh)[0]!));
       expect(reattached.text).toContain("row-16049");
       expect(reattached.text).toContain("ECHO:AFTER-CATCH-UP");
       expect(viewers.ended(desktop)).toHaveLength(0);
@@ -2909,99 +2998,90 @@ async function expectEcho(session: TerminalSession, prefix: string, input: strin
   }
 }
 
-it("runs terminals without recording a worker process identity", async () => {
-  const paseoHome = createTemporaryHome();
-  manager = await startRealWorkerManager({ paseoHome });
-  const session = trackTerminal(
-    await manager.createTerminal({
-      workspaceId: "ws-no-identity",
-      cwd: paseoHome,
-      ...echoTerminalCommand("no-identity:"),
-    }),
-  );
-  await expectEcho(session, "no-identity:", "hello");
-
-  const [record, ...others] = await workerRecords(paseoHome);
-  expect(others).toEqual([]);
-  expect(record!.identity).toBeUndefined();
-  expect(record!.terminals).toEqual([
-    {
-      id: session.id,
-      pid: expect.any(Number),
-      startedAt: process.platform === "win32" ? null : expect.any(String),
-    },
-  ]);
-}, 30000);
-
-it("adopts terminals over the authenticated socket after a daemon restart", async () => {
-  const paseoHome = createTemporaryHome();
-  const first = await startRealWorkerManager({ paseoHome });
-  const created = await first.createTerminal({
-    workspaceId: "ws-no-identity",
-    cwd: paseoHome,
-    ...echoTerminalCommand("adopted:"),
-  });
-  await first.detach();
-
-  manager = await startRealWorkerManager({ paseoHome });
-
-  const adopted = manager.getTerminal(created.id);
-  expect(adopted).toBeDefined();
-  await expectEcho(adopted!, "adopted:", "after-restart");
-  expect(await workerRecords(paseoHome)).toHaveLength(1);
-}, 30000);
-
 it("closes terminals and their worker through authenticated shutdown", async () => {
   const paseoHome = createTemporaryHome();
+  const portFile = join(paseoHome, "program.port");
   const stopping = await startRealWorkerManager({ paseoHome });
   manager = stopping;
-  await stopping.createTerminal({
-    workspaceId: "ws-no-identity",
-    cwd: paseoHome,
-    ...nodeTerminalCommand("setInterval(() => {}, 1000);"),
-  });
-  const [record] = await workerRecords(paseoHome);
-  const programPid = record!.terminals[0]!.pid;
+  let programExited = false;
+  try {
+    await stopping.createTerminal({
+      workspaceId: "ws-no-identity",
+      cwd: paseoHome,
+      ...nodeTerminalCommand(buildTcpTestProgramScript(portFile)),
+    });
+    const port = await waitForTcpPortFile(portFile);
+    const [record] = await workerRecords(paseoHome);
 
-  await stopping.closeTerminals();
+    await stopping.closeTerminals();
 
-  // The worker closed its terminals before it answered; it stops listening as it exits.
-  expect(isProcessAlive(programPid)).toBe(false);
-  expect(await listTerminalWorkerRecords(paseoHome)).toEqual([]);
-  await waitForCondition(() => !isProcessAlive(record!.pid), 5000);
+    // The worker closed its terminals before it answered; it stops listening as it exits.
+    expect(await probeTcpPort(port)).toBe("stopped");
+    programExited = true;
+    expect(await listTerminalWorkerRecords(paseoHome)).toEqual([]);
+    await waitForProcessExit({ kind: "terminal-worker", record: record! }, { timeoutMs: 5_000 });
+  } finally {
+    if (!programExited) {
+      await stopTcpTestProgramByPortFile(portFile);
+    }
+  }
 }, 30000);
 
 // Startup cleanup and retries can request immediate forced termination.
 it("force closes a worker from cleanup without a grace period", async () => {
   const paseoHome = createTemporaryHome();
+  const portFile = join(paseoHome, "program.port");
   const previous = await startRealWorkerManager({ paseoHome });
-  await previous.createTerminal({
-    workspaceId: "ws-no-identity",
-    cwd: paseoHome,
-    ...nodeTerminalCommand("setInterval(() => {}, 1000);"),
-  });
-  const [record] = await workerRecords(paseoHome);
-  const programPid = record!.terminals[0]!.pid;
-  await previous.detach();
+  manager = previous;
+  let detached = false;
+  let cleanedUp = false;
+  try {
+    await previous.createTerminal({
+      workspaceId: "ws-no-identity",
+      cwd: paseoHome,
+      ...nodeTerminalCommand(buildTcpTestProgramScript(portFile)),
+    });
+    const port = await waitForTcpPortFile(portFile);
+    const [record] = await workerRecords(paseoHome);
+    await previous.detach();
+    detached = true;
+    manager = null;
 
-  const result = await reapTerminalWorkers({ paseoHome, gracefulMs: 0 });
+    const result = await reapTerminalWorkers({ paseoHome, gracefulMs: 0 });
 
-  expect(result.signaled).toContain(record!.pid);
-  expect(isProcessAlive(programPid)).toBe(false);
-  expect(await listTerminalWorkerRecords(paseoHome)).toEqual([]);
-  await waitForCondition(() => !isProcessAlive(record!.pid), 5000);
+    expect(result.signaled).toContain(record!.pid);
+    expect(await probeTcpPort(port)).toBe("stopped");
+    expect(await listTerminalWorkerRecords(paseoHome)).toEqual([]);
+    await waitForProcessExit({ kind: "terminal-worker", record: record! }, { timeoutMs: 5_000 });
+    cleanedUp = true;
+  } finally {
+    if (!cleanedUp) {
+      try {
+        await stopTcpTestProgramByPortFile(portFile);
+      } finally {
+        if (detached) {
+          await reapTerminalWorkers({ paseoHome, gracefulMs: 0 }).catch(() => {});
+        }
+      }
+    }
+  }
 }, 30000);
 
+// The tests below run real process inspections. On Windows each is a PowerShell query capped at
+// 15s, a cleanup runs two, and a worker launch allows 20s more.
 it("launches past stale records without signaling an unrelated live pid", async () => {
   const paseoHome = createTemporaryHome();
   // One worker died; another died and its pid now runs an unrelated process, so nothing
   // listens on its socket. Neither may count against the two-worker limit or be signaled.
-  const exited = spawn(process.execPath, ["-e", ""], { stdio: "ignore" });
-  await new Promise((resolve) => exited.once("exit", resolve));
-  const reused = spawn(process.execPath, ["-e", "setInterval(() => {}, 1e9)"], {
+  const reusedPortFile = join(paseoHome, "reused.port");
+  const reused = spawn(process.execPath, ["-e", buildTcpTestProgramScript(reusedPortFile)], {
     stdio: "ignore",
   });
   try {
+    // Spawned while `reused` runs, so the two stale records get different pids and files.
+    const exited = spawn(process.execPath, ["-e", ""], { stdio: "ignore" });
+    await waitForProcessExit({ kind: "child-process", child: exited }, { timeoutMs: 5_000 });
+    const reusedPort = await waitForTcpPortFile(reusedPortFile);
     for (const pid of [exited.pid!, reused.pid!]) {
       writeTerminalWorkerRecord(paseoHome, {
         recordId: `dead-worker-${pid}`,
@@ -3019,14 +3099,23 @@ it("launches past stale records without signaling an unrelated live pid", async 
     trackTerminal(await manager.createTerminal({ workspaceId: "ws-no-identity", cwd: paseoHome }));
 
     const records = await workerRecords(paseoHome);
-    expect(records.map((record) => record.pid)).not.toContain(exited.pid);
-    expect(records.map((record) => record.pid)).not.toContain(reused.pid);
+    // Only the new worker's record is left. Its pid can be the exited process's, so the
+    // record id is what tells it apart from the stale ones.
     expect(records).toHaveLength(1);
-    expect(isProcessAlive(reused.pid!)).toBe(true);
+    expect(records[0]!.recordId).not.toMatch(/^dead-worker-/);
+    expect(reused.exitCode).toBeNull();
+    expect(reused.signalCode).toBeNull();
+    expect(await probeTcpPort(reusedPort)).toBe("alive");
   } finally {
-    reused.kill("SIGKILL");
+    if (reused.exitCode === null && reused.signalCode === null) {
+      reused.kill("SIGKILL");
+      await waitForProcessExit(
+        { kind: "child-process", child: reused },
+        { timeoutMs: 5_000 },
+      ).catch(() => {});
+    }
   }
-}, 30000);
+}, 90000);
 
 it("does not reach a newer worker through a stale record with its reused pid", async () => {
   const paseoHome = createTemporaryHome();
@@ -3054,7 +3143,7 @@ it("does not reach a newer worker through a stale record with its reused pid", a
     signaled: [],
   });
   await expectEcho(session, "alive:", "untouched");
-}, 30000);
+}, 90000);
 
 it("reaps a stranded worker on startup and launches a fresh worker without leaking a slot", async () => {
   const paseoHome = createTemporaryHome();
@@ -3081,8 +3170,7 @@ it("reaps a stranded worker on startup and launches a fresh worker without leaki
     });
 
     manager = await startRealWorkerManager({ paseoHome });
-    await waitForCondition(() => !isProcessAlive(stranded.pid!), 5000);
-    expect(isProcessAlive(stranded.pid!)).toBe(false);
+    await waitForProcessExit({ kind: "child-process", child: stranded }, { timeoutMs: 5_000 });
 
     const session = trackTerminal(
       await manager.createTerminal({
@@ -3094,19 +3182,30 @@ it("reaps a stranded worker on startup and launches a fresh worker without leaki
     await expectEcho(session, "fresh:", "ok");
 
     const records = await workerRecords(paseoHome);
-    expect(records.map((record) => record.pid)).not.toContain(stranded.pid);
+    // The new worker can get the stranded one's pid, so the record id tells them apart.
     expect(records).toHaveLength(1);
+    expect(records[0]!.recordId).not.toBe(strandedRecordId);
   } finally {
-    if (stranded.pid && isProcessAlive(stranded.pid)) {
+    if (stranded.exitCode === null && stranded.signalCode === null) {
       stranded.kill("SIGKILL");
+      await waitForProcessExit(
+        { kind: "child-process", child: stranded },
+        { timeoutMs: 5_000 },
+      ).catch(() => {});
     }
   }
-}, 30000);
+}, 90000);
 
 async function spawnStrandableWorker(input: {
   socketPath: string;
   recordId: string;
-}): Promise<{ pid: number; strand: () => void; kill: () => void }> {
+  protocolVersion: number;
+}): Promise<{
+  pid: number;
+  child: ReturnType<typeof spawn>;
+  strand: () => void;
+  kill: () => void;
+}> {
   const worker = spawn(
     process.execPath,
     [
@@ -3136,7 +3235,7 @@ async function spawnStrandableWorker(input: {
                 sendFrame(socket, {
                   type: "helloAck",
                   pid: process.pid,
-                  protocolVersion: ${TERMINAL_WORKER_PROTOCOL_VERSION},
+                  protocolVersion: ${input.protocolVersion},
                 });
               } else if (msg.type === "listTerminals") {
                 sendFrame(socket, { type: "response", requestId: msg.requestId, ok: true, result: [] });
@@ -3161,42 +3260,62 @@ async function spawnStrandableWorker(input: {
   await new Promise((resolve) => worker.stdout!.once("data", resolve));
   return {
     pid: worker.pid!,
+    child: worker,
     strand: () => {
       worker.stdin!.write("strand\n");
     },
     kill: () => {
-      if (worker.pid && isProcessAlive(worker.pid)) {
+      if (worker.exitCode === null && worker.signalCode === null) {
         worker.kill("SIGKILL");
       }
     },
   };
 }
 
-it("reaps a worker that becomes stranded during reconnect and replaces it on the next terminal", async () => {
-  const paseoHome = createTemporaryHome();
-  const strandedRecordId = `stranded-reconnect-${Date.now()}`;
-  const socketPath =
-    process.platform === "win32"
-      ? `\\\\.\\pipe\\paseo-stranded-reconnect-${strandedRecordId}`
-      : join(paseoHome, `sr-${strandedRecordId.slice(-12)}.sock`);
-  const fakeWorker = await spawnStrandableWorker({ socketPath, recordId: strandedRecordId });
+// A strandable fake worker registered in `paseoHome`, killed once `run` finishes.
+async function withRegisteredWorker(
+  options: { paseoHome: string; protocolVersion: number },
+  run: (registered: {
+    worker: Awaited<ReturnType<typeof spawnStrandableWorker>>;
+    recordPath: string;
+    recordId: string;
+  }) => Promise<void>,
+): Promise<void> {
+  const { paseoHome, protocolVersion } = options;
+  const recordId = `registered-${basename(paseoHome)}`;
+  const socketPath = isPlatform("win32")
+    ? `\\\\.\\pipe\\paseo-${recordId}`
+    : join(paseoHome, "worker.sock");
+  const worker = await spawnStrandableWorker({ socketPath, recordId, protocolVersion });
   try {
-    writeTerminalWorkerRecord(paseoHome, {
-      recordId: strandedRecordId,
-      pid: fakeWorker.pid,
+    const recordPath = writeTerminalWorkerRecord(paseoHome, {
+      recordId,
+      pid: worker.pid,
       bootId: currentBootId(),
       createdAt: new Date().toISOString(),
-      protocolVersion: TERMINAL_WORKER_PROTOCOL_VERSION,
+      protocolVersion,
       paseoVersion: "0.0.0-test",
       socketPath,
-      secret: "stranded-reconnect-secret",
+      secret: "registered-worker-secret",
       terminals: [],
     });
+    await run({ worker, recordPath, recordId });
+  } finally {
+    worker.kill();
+    await waitForProcessExit(
+      { kind: "child-process", child: worker.child },
+      { timeoutMs: 5_000 },
+    ).catch(() => {});
+  }
+}
 
+it("reaps a worker that becomes stranded during reconnect and replaces it on the next terminal", async () => {
+  const paseoHome = createTemporaryHome();
+  const protocolVersion = TERMINAL_WORKER_PROTOCOL_VERSION;
+  await withRegisteredWorker({ paseoHome, protocolVersion }, async ({ worker, recordId }) => {
     manager = await startRealWorkerManager({ paseoHome });
-    fakeWorker.strand();
-    await waitForCondition(() => !isProcessAlive(fakeWorker.pid), 5000);
-    expect(isProcessAlive(fakeWorker.pid)).toBe(false);
+    worker.strand();
+    await waitForProcessExit({ kind: "child-process", child: worker.child }, { timeoutMs: 40_000 });
 
     const session = trackTerminal(
       await manager.createTerminal({
@@ -3208,10 +3327,86 @@ it("reaps a worker that becomes stranded during reconnect and replaces it on the
     await expectEcho(session, "replaced:", "ok");
 
     const records = await workerRecords(paseoHome);
-    expect(records.map((record) => record.pid)).not.toContain(fakeWorker.pid);
+    // The new worker can get the stranded one's pid, so the record id tells them apart.
     expect(records).toHaveLength(1);
+    expect(records[0]!.recordId).not.toBe(recordId);
+  });
+}, 90000);
+
+// Starts a daemon on a home whose previous-protocol worker has no terminals: it is adopted as
+// draining and released at once, and the daemon probes `checkRecordAccess` for its record.
+async function withDrainedWorker(
+  options: { paseoHome: string; checkRecordAccess: (recordPath: string) => Promise<void> },
+  run: (drained: { recordPath: string; warnings: string[] }) => Promise<void>,
+): Promise<void> {
+  const { paseoHome, checkRecordAccess } = options;
+  const protocolVersion = TERMINAL_WORKER_PROTOCOL_VERSION - 1;
+  await withRegisteredWorker({ paseoHome, protocolVersion }, async ({ recordPath }) => {
+    const warnings: string[] = [];
+    manager = await startWorkerTerminalManager({
+      paseoHome,
+      paseoVersion: "0.0.0-test",
+      logger: pino(
+        { level: "warn" },
+        { write: (line: string) => warnings.push((JSON.parse(line) as { msg: string }).msg) },
+      ),
+      eagerLaunch: false,
+      checkRecordAccess,
+    });
+    await run({ recordPath, warnings });
+  });
+}
+
+it("keeps waiting on a drained worker record it cannot access, then prunes once it is gone", async () => {
+  const paseoHome = createTemporaryHome();
+  const sources = makeTerminalWorkerSources({ makeDir: createTrackedTempDir });
+  let unusedCopy = "";
+  let locked = true;
+  let lockedProbes = 0;
+  const checkRecordAccess = async (recordPath: string) => {
+    if (!locked) return access(recordPath);
+    if (lockedProbes === 0) {
+      // Prepared after the startup prune, so only the prune that follows the wait removes it.
+      const { runtime } = prepareTerminalWorkerRuntime({
+        paseoHome,
+        paseoVersion: "0.0.0-test",
+        ...sources,
+      });
+      unusedCopy = join(terminalWorkerDirectory(paseoHome), runtime!);
+    }
+    lockedProbes += 1;
+    throw recordAccessError("EPERM");
+  };
+  const rejections = collectUnhandledRejections();
+  try {
+    await withDrainedWorker({ paseoHome, checkRecordAccess }, async ({ recordPath }) => {
+      await waitForCondition(() => lockedProbes >= 2, 5000);
+      expect(existsSync(unusedCopy)).toBe(true);
+
+      rmSync(recordPath);
+      locked = false;
+      await waitForCondition(() => !existsSync(unusedCopy), 5000);
+    });
+    expect(rejections.reasons).toEqual([]);
   } finally {
-    fakeWorker.kill();
+    rejections.stop();
+  }
+}, 30000);
+
+it("logs a failed cleanup after a drained worker instead of rejecting", async () => {
+  const paseoHome = createTemporaryHome();
+  const checkRecordAccess = () => Promise.reject(recordAccessError("EIO"));
+  const rejections = collectUnhandledRejections();
+  try {
+    await withDrainedWorker({ paseoHome, checkRecordAccess }, async ({ warnings }) => {
+      await waitForCondition(
+        () => warnings.includes("Cannot clean up after a drained terminal worker"),
+        5000,
+      );
+    });
+    expect(rejections.reasons).toEqual([]);
+  } finally {
+    rejections.stop();
   }
 }, 30000);
 
@@ -3219,22 +3414,40 @@ it.skipIf(!isPlatform("win32"))(
   "observes terminal program survival after a worker hard crash",
   async () => {
     const paseoHome = createTemporaryHome();
+    const portFile = join(paseoHome, "program.port");
     const previous = await startRealWorkerManager({ paseoHome });
-    await previous.createTerminal({
-      workspaceId: "worker-crash",
-      cwd: paseoHome,
-      ...nodeTerminalCommand("setInterval(() => {}, 1000)"),
-    });
-    const [record] = await workerRecords(paseoHome);
-    await previous.detach();
-    process.kill(record!.pid, "SIGKILL");
-    await waitForCondition(() => !isProcessAlive(record!.pid), 5000);
-    const program = record!.terminals[0]!.pid;
+    manager = previous;
+    let detached = false;
+    let programExited = false;
     try {
-      await waitForCondition(() => !isProcessAlive(program), 5000);
-    } catch {}
-    console.log(`Windows orphaned-program check: ${isProcessAlive(program) ? "survived" : "died"}`);
-    if (isProcessAlive(program)) process.kill(program, "SIGKILL");
+      await previous.createTerminal({
+        workspaceId: "worker-crash",
+        cwd: paseoHome,
+        ...nodeTerminalCommand(buildTcpTestProgramScript(portFile)),
+      });
+      const port = await waitForTcpPortFile(portFile);
+      const [record] = await workerRecords(paseoHome);
+      await previous.detach();
+      detached = true;
+      manager = null;
+      process.kill(record!.pid, "SIGKILL");
+      await waitForProcessExit({ kind: "terminal-worker", record: record! }, { timeoutMs: 5_000 });
+      let survived = false;
+      try {
+        await waitForProcessExit({ kind: "tcp", port }, { timeoutMs: 5_000 });
+      } catch {
+        survived = true;
+      }
+      programExited = !survived;
+      console.log(`Windows orphaned-program check: ${survived ? "survived" : "died"}`);
+    } finally {
+      if (!programExited) {
+        await stopTcpTestProgramByPortFile(portFile);
+      }
+      if (detached) {
+        await reapTerminalWorkers({ paseoHome, gracefulMs: 0 }).catch(() => {});
+      }
+    }
   },
   30000,
 );

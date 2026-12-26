@@ -31,6 +31,7 @@ import { buildPluginCommandCenterContributions } from "../command-center/contrib
 import { pluginExecutionApprovals } from "../execution-approval";
 import { pluginRegistry } from "../registry";
 import { pluginWorkspaceLayoutSource } from "./index";
+import { catalogFixture } from "@/plugins/catalog-fixture";
 
 const SERVER_ID = "server-layout";
 const WORKSPACE_ID = "workspace-1";
@@ -90,7 +91,7 @@ function createFakeDaemon() {
 
 /** A plugin as the daemon catalog delivers it, registering panels the way an author does. */
 function bundle(id: string, register: string) {
-  return {
+  return catalogFixture({
     id,
     requirements: { paseo: ">=0.8.0" },
     clientBundle: `(function(require) { return { default: function(plugin) {
@@ -98,7 +99,7 @@ function bundle(id: string, register: string) {
       ${register}
       return function() {};
     } }; })`,
-  };
+  });
 }
 
 function workspacePanel(id: string, locations?: readonly string[]): string {
@@ -249,10 +250,34 @@ let leaveScreen = () => {};
 
 /** The app's navigation, showing a workspace of a host, or a screen that is not a workspace. */
 function showScreen(workspaceId: string | null, serverId = SERVER_ID): void {
-  const route = workspaceId
-    ? { name: "workspace/[workspaceId]/index", params: { serverId, workspaceId } }
-    : { name: "settings/[section]", params: {} };
-  const container = { isReady: () => true, getCurrentRoute: () => route };
+  const rootState = workspaceId
+    ? {
+        index: 0,
+        routes: [
+          {
+            name: "h/[serverId]",
+            params: { serverId },
+            state: {
+              index: 0,
+              routes: [
+                {
+                  name: "workspace/[workspaceId]/index",
+                  params: { serverId, workspaceId },
+                },
+              ],
+            },
+          },
+        ],
+      }
+    : {
+        index: 0,
+        routes: [{ name: "settings/[section]", params: {} }],
+      };
+  const container = {
+    isReady: () => true,
+    getRootState: () => rootState,
+    getState: () => rootState,
+  };
   leaveScreen();
   leaveScreen = registerWorkspaceRouteNavigationRef({
     current: container,
@@ -340,6 +365,17 @@ describe("reading the layout", () => {
 
     layout.open(file("src/a.ts"));
     expect(layout.get()).not.toBe(before);
+  });
+
+  it("notifies an approved observer when another plugin is blocked without registry changes", () => {
+    const layout = handle();
+    const { tabId } = layout.open({ panelId: "other/board" });
+    expect(tab(layout, tabId).title).toBe("board");
+    const titles: string[] = [];
+    const unsubscribe = layout.subscribe(() => titles.push(tab(layout, tabId).title));
+    pluginExecutionApprovals.setDecision(SERVER_ID, "other", "declined");
+    unsubscribe();
+    expect(titles).toEqual(["Blocked on this device"]);
   });
 
   it("reports changes to subscribers, including titles and unsaved work", () => {

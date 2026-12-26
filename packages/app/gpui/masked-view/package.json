@@ -1,0 +1,12 @@
+{
+  "name": "@paseo/gpui-masked-view",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Local GPUI host component registration for RNCMaskedView (maskChildren: true)",
+  "main": "src/RNCMaskedViewNativeComponent.ts",
+  "codegenConfig": {
+    "name": "RNGpuiMaskedViewSpec",
+    "type": "components",
+    "jsSrcsDir": "src"
+  }
+}

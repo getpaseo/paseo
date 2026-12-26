@@ -10,7 +10,49 @@ import android.util.Base64
 import android.util.Log
 import java.io.FileNotFoundException
 import java.io.InputStream
+import java.util.concurrent.Executor
 import java.util.concurrent.Executors
+
+internal class LocalImageAsyncLoader(
+  private val decodeExecutor: Executor,
+  private val mainHandler: Handler = Handler(Looper.getMainLooper()),
+) {
+  private val inFlight = HashMap<String, MutableList<(Bitmap?) -> Unit>>()
+
+  fun loadAsync(
+    context: Context,
+    source: String,
+    maxDimension: Int? = null,
+    callback: (Bitmap?) -> Unit,
+  ) {
+    ImageCache.getOriginal(source)?.let { cached ->
+      callback(cached)
+      return
+    }
+
+    val requestKey = if (maxDimension == null) source else "$source#max=$maxDimension"
+    synchronized(inFlight) {
+      val existing = inFlight[requestKey]
+      if (existing != null) {
+        existing.add(callback)
+        return
+      }
+      inFlight[requestKey] = mutableListOf(callback)
+    }
+
+    val appContext = context.applicationContext ?: context
+    decodeExecutor.execute {
+      val bitmap = LocalImageLoader.load(appContext, source, maxDimension)
+      if (bitmap != null && maxDimension == null) {
+        ImageCache.putOriginal(source, bitmap)
+      }
+      val callbacks = synchronized(inFlight) { inFlight.remove(requestKey) } ?: return@execute
+      mainHandler.post {
+        callbacks.forEach { it(bitmap) }
+      }
+    }
+  }
+}
 
 /**
  * Loads markdown images from non-network sources (issue #377).
@@ -39,9 +81,7 @@ object LocalImageLoader {
   private const val RES_PATH_PREFIX = "/android_res/"
   private const val BASE64_MARKER = "base64,"
 
-  private val mainHandler = Handler(Looper.getMainLooper())
-  private val decodeExecutor = Executors.newFixedThreadPool(2)
-  private val inFlight = HashMap<String, MutableList<(Bitmap?) -> Unit>>()
+  internal val defaultAsyncLoader = LocalImageAsyncLoader(Executors.newFixedThreadPool(2))
 
   /**
    * Decodes local image bounds only (`inJustDecodeBounds = true`) without allocating pixel memory.
@@ -82,32 +122,7 @@ object LocalImageLoader {
     maxDimension: Int? = null,
     callback: (Bitmap?) -> Unit,
   ) {
-    ImageCache.getOriginal(source)?.let { cached ->
-      callback(cached)
-      return
-    }
-
-    val requestKey = if (maxDimension == null) source else "$source#max=$maxDimension"
-    synchronized(inFlight) {
-      val existing = inFlight[requestKey]
-      if (existing != null) {
-        existing.add(callback)
-        return
-      }
-      inFlight[requestKey] = mutableListOf(callback)
-    }
-
-    val appContext = context.applicationContext ?: context
-    decodeExecutor.execute {
-      val bitmap = load(appContext, source, maxDimension)
-      if (bitmap != null && maxDimension == null) {
-        ImageCache.putOriginal(source, bitmap)
-      }
-      val callbacks = synchronized(inFlight) { inFlight.remove(requestKey) } ?: return@execute
-      mainHandler.post {
-        callbacks.forEach { it(bitmap) }
-      }
-    }
+    defaultAsyncLoader.loadAsync(context, source, maxDimension, callback)
   }
 
   fun load(

@@ -1,5 +1,5 @@
 import type { WorkspaceRef } from "@/workspace/ref";
-import type { WorkspaceHostPort } from "./commands";
+import type { WorkspaceHostPort } from "./host";
 import { createWorkspaceScreenModel, type WorkspaceScreenModel } from "./model";
 
 export interface WorkspaceScreenModels {

@@ -46,6 +46,73 @@ export function getDocsHighlighter(): Promise<HighlighterCore> {
   return docsHighlighter;
 }
 
+interface HastNode {
+  type: string;
+  tagName?: string;
+  properties?: Record<string, unknown>;
+  children?: HastNode[];
+  value?: string;
+}
+
+function hasClass(node: HastNode, name: string): boolean {
+  const value = node.properties?.className;
+  if (Array.isArray(value)) return value.includes(name);
+  if (typeof value === "string") return value.split(/\s+/).includes(name);
+  return false;
+}
+
+function visitHast(node: HastNode, visitor: (node: HastNode) => void): void {
+  visitor(node);
+  for (const child of node.children ?? []) visitHast(child, visitor);
+}
+
+/**
+ * Adds a copyable `#` anchor link inside every collapsible reference `<summary>`
+ * so readers can deep-link to an individual CLI command or MCP tool.
+ */
+function rehypeRefEntryAnchors(anchorLabel: string) {
+  return (tree: HastNode) => {
+    visitHast(tree, (node) => {
+      if (node.type !== "element" || node.tagName !== "details") return;
+      if (!hasClass(node, "docs-ref-entry")) return;
+      const id = typeof node.properties?.id === "string" ? node.properties.id : undefined;
+      if (!id) return;
+
+      const summary = node.children?.find(
+        (child) => child.type === "element" && child.tagName === "summary",
+      );
+      if (!summary) return;
+
+      const titleChildren = summary.children ?? [];
+      summary.children = [
+        {
+          type: "element",
+          tagName: "span",
+          properties: { className: ["docs-ref-title"] },
+          children: titleChildren,
+        },
+        {
+          type: "element",
+          tagName: "a",
+          properties: {
+            className: ["docs-ref-anchor"],
+            href: `#${id}`,
+            ariaLabel: anchorLabel,
+          },
+          children: [
+            {
+              type: "element",
+              tagName: "span",
+              properties: { className: ["docs-ref-anchor-icon"], ariaHidden: "true" },
+              children: [{ type: "text", value: "#" }],
+            },
+          ],
+        },
+      ];
+    });
+  };
+}
+
 /** Rehype plugins for docs, with the heading anchor's accessible name in the page language. */
 export function docsRehypePlugins(anchorLabel: string): PluggableList {
   return [
@@ -63,5 +130,6 @@ export function docsRehypePlugins(anchorLabel: string): PluggableList {
         },
       },
     ],
+    [rehypeRefEntryAnchors, anchorLabel],
   ];
 }

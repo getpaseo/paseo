@@ -12,13 +12,30 @@ const bin = path.resolve("node_modules", ".bin");
 const packageName = "react-native-draggable-flatlist";
 const patchFile = `${packageName}+4.0.3.patch`;
 
+// The generated files a spec edit changes: component props and the TurboModule bindings.
+const markdownCodegen = {
+  ios: [
+    "ReactCodegen/EnrichedMarkdownTextSpec/Props.h",
+    "ReactCodegen/EnrichedMarkdownTextSpec/EnrichedMarkdownTextSpec.h",
+    "ReactCodegen/EnrichedMarkdownTextSpec/EnrichedMarkdownTextSpec-generated.mm",
+    "ReactCodegen/EnrichedMarkdownTextSpecJSI.h",
+  ],
+  android: [
+    "jni/react/renderer/components/EnrichedMarkdownTextSpec/Props.h",
+    "jni/react/renderer/components/EnrichedMarkdownTextSpec/EnrichedMarkdownTextSpecJSI.h",
+    "jni/EnrichedMarkdownTextSpec.h",
+    "jni/EnrichedMarkdownTextSpec-generated.cpp",
+    "java/com/facebook/fbreact/specs/NativeCodeHighlighterSpec.java",
+  ],
+};
+
 for (const platform of ["ios", "android"]) {
-  test(`vendored Markdown ships ${platform} props generated from its native specs`, () => {
+  test(`vendored Markdown ships ${platform} bindings generated from its native specs`, () => {
     const packageDir = path.resolve("packages/react-native-enriched-markdown");
     const output = mkdtempSync(path.join(tmpdir(), `markdown-${platform}-codegen-`));
     try {
       // includesGeneratedCode makes native builds use the shipped headers instead of
-      // regenerating them from the TypeScript specs, so a spec edit must regenerate them.
+      // regenerating from the TypeScript specs, so a spec edit must regenerate the shipped files.
       const result = spawnSync(
         process.execPath,
         [
@@ -35,14 +52,13 @@ for (const platform of ["ios", "android"]) {
         { encoding: "utf8" },
       );
       assert.equal(result.status, 0, result.stdout + result.stderr);
-      const header =
-        platform === "ios"
-          ? "ReactCodegen/EnrichedMarkdownTextSpec/Props.h"
-          : "jni/react/renderer/components/EnrichedMarkdownTextSpec/Props.h";
-      assert.equal(
-        readFileSync(path.join(packageDir, platform, "generated", header), "utf8"),
-        readFileSync(path.join(output, header), "utf8"),
-      );
+      for (const file of markdownCodegen[platform]) {
+        assert.equal(
+          readFileSync(path.join(packageDir, platform, "generated", file), "utf8"),
+          readFileSync(path.join(output, file), "utf8"),
+          file,
+        );
+      }
     } finally {
       rmSync(output, { recursive: true, force: true });
     }
@@ -569,4 +585,10 @@ test("patched react-native-gesture-handler Android root view passes mouse button
   );
   const extensions = readFileSync(path.resolve(gestureHandlerDir, "react/Extensions.kt"), "utf8");
   assert.match(extensions, /fun MotionEvent\.isButtonAction\(\)[\s\S]*?ACTION_BUTTON_PRESS/);
+});
+
+test("patched node-pty sets ConPTY worker connection timeout to 30 seconds", () => {
+  const serverRequire = createRequire(path.resolve("packages/server/package.json"));
+  const ptyAgent = readFileSync(serverRequire.resolve("node-pty/lib/windowsPtyAgent.js"), "utf8");
+  assert.match(ptyAgent, /\bCONNECTION_TIMEOUT\s*=\s*30000\b/);
 });

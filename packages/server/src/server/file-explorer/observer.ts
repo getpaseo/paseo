@@ -21,6 +21,10 @@ export interface FileObserverDependencies {
     delayMs: number,
   ): ReturnType<typeof setInterval>;
   clearInterval(handle: ReturnType<typeof setInterval>): void;
+  getFileVersion?(input: { cwd: string; path: string }): Promise<FileVersion>;
+  readDirectoryIdentity?(
+    directory: string,
+  ): Promise<Exclude<DirectoryIdentity, { status: "unknown" }>>;
 }
 
 type DirectoryIdentity =
@@ -40,6 +44,7 @@ interface ObservedFile {
     { cwd: string; path: string; fingerprint: string }
   >;
   watcher: FileWatch | null;
+  watcherToken: symbol | null;
   debounce: ReturnType<typeof setTimeout> | null;
   fallback: ReturnType<typeof setInterval> | null;
 }
@@ -69,6 +74,8 @@ const nodeDependencies: FileObserverDependencies = {
   clearInterval,
 };
 
+const FALLBACK_POLL_MS = 5_000;
+
 export class FileObserver {
   private readonly dependencies: FileObserverDependencies;
   private readonly observed = new Map<string, ObservedFile>();
@@ -82,11 +89,23 @@ export class FileObserver {
     listener: (version: FileVersion) => void,
   ): Promise<{ initial: FileVersion; unsubscribe: () => void }> {
     const target = await resolveExplorerFilePath({ root: input.cwd, relativePath: input.path });
-    let observed = this.observed.get(target);
-    let captureIdentity: Promise<void> | null = null;
-    if (!observed) {
+    let initial: FileVersion;
+    let observed: ObservedFile;
+
+    for (;;) {
+      const current = this.observed.get(target);
+      if (current) {
+        const snapshot = await this.getFileVersion(input);
+        if (this.observed.get(target) === current) {
+          initial = snapshot;
+          observed = current;
+          break;
+        }
+        continue;
+      }
+
       const directory = path.dirname(target);
-      observed = {
+      const created: ObservedFile = {
         cwd: input.cwd,
         path: input.path,
         directory,
@@ -95,25 +114,27 @@ export class FileObserver {
         basename: path.basename(target),
         listeners: new Map(),
         watcher: null,
+        watcherToken: null,
         debounce: null,
         fallback: null,
       };
-      this.observed.set(target, observed);
-      this.startWatching(target, directory, observed);
-      captureIdentity = this.captureInitialDirectoryIdentity({
+      this.observed.set(target, created);
+      this.startWatching(target, directory, created);
+      const captureIdentity = this.captureInitialDirectoryIdentity({
         target,
         directory,
-        observed,
-        initialWatcher: observed.watcher,
+        observed: created,
+        initialWatcher: created.watcher,
       });
+      const snapshot = await this.getFileVersion(input);
+      await captureIdentity;
+      if (this.observed.get(target) === created) {
+        initial = snapshot;
+        observed = created;
+        break;
+      }
     }
-    const [initial] = await Promise.all([
-      getExplorerFileVersion({
-        root: input.cwd,
-        relativePath: input.path,
-      }),
-      captureIdentity,
-    ]);
+
     observed.listeners.set(listener, {
       cwd: initial.cwd,
       path: initial.path,
@@ -126,8 +147,8 @@ export class FileObserver {
       unsubscribe: () => {
         if (!active) return;
         active = false;
-        observed?.listeners.delete(listener);
-        if (observed && observed.listeners.size === 0) {
+        observed.listeners.delete(listener);
+        if (observed.listeners.size === 0 && this.observed.get(target) === observed) {
           this.stopWatching(observed);
           this.observed.delete(target);
         }
@@ -149,7 +170,7 @@ export class FileObserver {
     initialWatcher: FileWatch | null;
   }): Promise<void> {
     const { target, directory, observed, initialWatcher } = options;
-    const identity = await readDirectoryIdentity(directory);
+    const identity = await this.readIdentity(directory);
     if (
       this.observed.get(target) === observed &&
       observed.watcher === initialWatcher &&
@@ -160,10 +181,13 @@ export class FileObserver {
   }
 
   private startWatching(target: string, directory: string, observed: ObservedFile): void {
+    const token = Symbol("file-watch");
+    observed.watcherToken = token;
     try {
-      observed.watcher = this.dependencies.watchDirectory(
+      const watcher = this.dependencies.watchDirectory(
         directory,
         (filename) => {
+          if (this.observed.get(target) !== observed || observed.watcherToken !== token) return;
           if (filename === null || filename === observed.basename) {
             this.scheduleRestat(target, observed);
           }
@@ -171,10 +195,17 @@ export class FileObserver {
             void this.handleDirectoryRenameCandidate({ target, observed });
           }
         },
-        () => this.useFallback(target, observed),
+        () => this.handleWatcherError(target, observed, token),
       );
+      if (observed.watcherToken === token) {
+        observed.watcher = watcher;
+      } else {
+        watcher.close();
+      }
     } catch {
-      this.useFallback(target, observed);
+      if (observed.watcherToken === token) {
+        this.enterFallback(target, observed);
+      }
     }
   }
 
@@ -185,7 +216,7 @@ export class FileObserver {
     const { target, observed } = options;
     const watcher = observed.watcher;
     if (!watcher || this.observed.get(target) !== observed) return;
-    const nextIdentity = await readDirectoryIdentity(observed.directory);
+    const nextIdentity = await this.readIdentity(observed.directory);
     if (this.observed.get(target) !== observed || observed.watcher !== watcher) return;
     if (nextIdentity.status === "present") {
       if (
@@ -195,22 +226,39 @@ export class FileObserver {
         return;
       }
       observed.directoryIdentity = nextIdentity;
-      observed.watcher.close();
-      observed.watcher = null;
+      this.closeWatcher(observed);
       this.startWatching(target, observed.directory, observed);
       this.scheduleRestat(target, observed);
       return;
     }
     observed.directoryIdentity = nextIdentity;
-    this.useFallback(target, observed);
+    this.enterFallback(target, observed);
     this.scheduleRestat(target, observed);
   }
 
-  private useFallback(target: string, observed: ObservedFile): void {
-    observed.watcher?.close();
-    observed.watcher = null;
+  private handleWatcherError(target: string, observed: ObservedFile, token: symbol): void {
+    if (this.observed.get(target) !== observed || observed.watcherToken !== token) return;
+    this.enterFallback(target, observed);
+  }
+
+  private enterFallback(target: string, observed: ObservedFile): void {
+    if (this.observed.get(target) !== observed) return;
+    this.closeWatcher(observed);
     if (observed.fallback) return;
-    observed.fallback = this.dependencies.setInterval(() => this.restate(target, observed), 5_000);
+    // The identity is re-read on every tick, so a watcher that failed on an
+    // existing directory is retried at the fallback cadence instead of staying
+    // on polling forever.
+    observed.fallback = this.dependencies.setInterval(
+      () => this.restate(target, observed),
+      FALLBACK_POLL_MS,
+    );
+  }
+
+  private closeWatcher(observed: ObservedFile): void {
+    const watcher = observed.watcher;
+    observed.watcher = null;
+    observed.watcherToken = null;
+    watcher?.close();
   }
 
   private scheduleRestat(target: string, observed: ObservedFile): void {
@@ -225,29 +273,19 @@ export class FileObserver {
 
   private async restate(target: string, observed: ObservedFile): Promise<void> {
     if (this.observed.get(target) !== observed) return;
-    if (
-      observed.fallback !== null &&
-      observed.watcher === null &&
-      observed.directoryIdentity.status === "absent"
-    ) {
-      const nextIdentity = await readDirectoryIdentity(observed.directory);
+    if (observed.fallback !== null && observed.watcher === null) {
+      const nextIdentity = await this.readIdentity(observed.directory);
       if (this.observed.get(target) !== observed) return;
-      if (
-        nextIdentity.status === "present" &&
-        observed.fallback !== null &&
-        observed.watcher === null &&
-        observed.directoryIdentity.status === "absent"
-      ) {
-        this.dependencies.clearInterval(observed.fallback);
-        observed.fallback = null;
+      if (observed.fallback !== null && observed.watcher === null) {
         observed.directoryIdentity = nextIdentity;
-        this.startWatching(target, observed.directory, observed);
+        if (nextIdentity.status === "present") {
+          this.dependencies.clearInterval(observed.fallback);
+          observed.fallback = null;
+          this.startWatching(target, observed.directory, observed);
+        }
       }
     }
-    const version = await getExplorerFileVersion({
-      root: observed.cwd,
-      relativePath: observed.path,
-    });
+    const version = await this.getFileVersion({ cwd: observed.cwd, path: observed.path });
     const nextFingerprint = fingerprint(version);
     for (const [listener, subscription] of observed.listeners) {
       if (nextFingerprint === subscription.fingerprint) continue;
@@ -257,12 +295,24 @@ export class FileObserver {
   }
 
   private stopWatching(observed: ObservedFile): void {
-    observed.watcher?.close();
+    this.closeWatcher(observed);
     if (observed.debounce) this.dependencies.clearTimeout(observed.debounce);
     if (observed.fallback) this.dependencies.clearInterval(observed.fallback);
-    observed.watcher = null;
     observed.debounce = null;
     observed.fallback = null;
+  }
+
+  private getFileVersion(input: { cwd: string; path: string }): Promise<FileVersion> {
+    return (
+      this.dependencies.getFileVersion?.(input) ??
+      getExplorerFileVersion({ root: input.cwd, relativePath: input.path })
+    );
+  }
+
+  private readIdentity(
+    directory: string,
+  ): Promise<Exclude<DirectoryIdentity, { status: "unknown" }>> {
+    return this.dependencies.readDirectoryIdentity?.(directory) ?? readDirectoryIdentity(directory);
   }
 }
 

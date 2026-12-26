@@ -30,6 +30,14 @@ export interface ComposerRetainedEditor {
  */
 export class ComposerEditingSession {
   private fullscreen = false;
+  private trayOccupied = false;
+  setAttachmentTrayOccupied(occupied: boolean) {
+    this.trayOccupied = occupied;
+  }
+  hasAttachments() {
+    return this.trayOccupied;
+  }
+
   private editor: {
     getText(): string;
     replaceText(text: string, selection: ComposerSelection): void;

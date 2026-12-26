@@ -1,0 +1,45 @@
+import type { StepIR, TransitionTargetIR } from "../ir.js";
+
+/** The route `on` gives an outcome: its own, else the catch-all. */
+export function outcomeRoute(on: StepIR["on"], outcome: string): TransitionTargetIR | undefined {
+  // Own keys only, so an outcome may be called `constructor`.
+  if (Object.hasOwn(on, outcome)) {
+    return on[outcome];
+  }
+  return Object.hasOwn(on, "*") ? on["*"] : undefined;
+}
+
+/** Only a gate, integration or wait_workflow step can time out. */
+export function timeoutRoute(step: StepIR): TransitionTargetIR | undefined {
+  return "onTimeout" in step ? step.onTimeout : undefined;
+}
+
+export function untimedStepRefusal(kind: "agent" | "sleep", field: string): string {
+  const step = kind === "agent" ? "an agent step" : "a sleep step";
+  return `${step} cannot time out; ${field} is for gate, integration and wait_workflow steps`;
+}
+
+export interface StepRoute {
+  /** Where the route sits in the step, named as a workflow file names it. */
+  readonly path: string;
+  readonly target: TransitionTargetIR;
+}
+
+/** Every place a run can go from a step: its outcomes' routes and its engine results' routes. */
+export function routesOf(step: StepIR): readonly StepRoute[] {
+  const routes: StepRoute[] = Object.entries(step.on).map(([outcome, target]) => ({
+    path: `on.${outcome}`,
+    target,
+  }));
+  const engineRoutes = [
+    { path: "on_timeout", target: timeoutRoute(step) },
+    { path: "on_skipped", target: step.onSkipped },
+    { path: "on_max_loops_exceeded", target: step.onMaxLoopsExceeded },
+  ];
+  for (const { path, target } of engineRoutes) {
+    if (target !== undefined) {
+      routes.push({ path, target });
+    }
+  }
+  return routes;
+}

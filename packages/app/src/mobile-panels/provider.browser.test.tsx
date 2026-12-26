@@ -75,6 +75,12 @@ function toPage(x: number, y: number): { x: number; y: number } {
   return { x: x * scale, y: y * scale };
 }
 
+/** How much of a mounted drawer is on screen, as rendered. */
+function visiblePanelWidth(host: HTMLElement, panel: "agent-list" | "file-explorer"): number {
+  const rect = host.querySelector(`[data-testid="${panel}-panel"]`)!.getBoundingClientRect();
+  return Math.max(0, Math.min(rect.right, window.innerWidth) - Math.max(rect.left, 0));
+}
+
 async function swipeTouch(
   fromX: number,
   toX: number,
@@ -375,18 +381,33 @@ it("recovers when an active gesture finalizes without onEnd so subsequent swipes
           <MobilePanelOverlay panel="agent-list" presentation="overlay" closeGesture={closeLeft}>
             <View style={SIDEBAR_CONTENT_STYLE} testID="sidebar-pane" />
           </MobilePanelOverlay>
+          <MobilePanelOverlay
+            panel="file-explorer"
+            presentation="overlay"
+            closeGesture={closeRight}
+          >
+            <View style={SIDEBAR_CONTENT_STYLE} testID="explorer-pane" />
+          </MobilePanelOverlay>
         </View>
       </GestureDetector>
     );
   }
 
-  function simulateFinalizeWithoutEnd(gesture: PanGesture, translationX: number) {
+  async function dragThenFinalizeWithoutEnd(
+    gesture: PanGesture,
+    translationX: number,
+    drawer: { panel: "agent-list" | "file-explorer"; dragged: number; rest: number },
+  ) {
     const startEvent = {} as GestureStateChangeEvent<PanGestureHandlerEventPayload>;
     const updateEvent = { translationX } as GestureUpdateEvent<PanGestureHandlerEventPayload>;
     gesture.handlers.onStart?.(startEvent);
     gesture.handlers.onUpdate?.(updateEvent);
+    const visible = () => visiblePanelWidth(host, drawer.panel);
+    await expect.poll(visible).toBeCloseTo(drawer.dragged, 0);
     // Intentionally skip onEnd to reproduce RNGH iOS touchesCancelled emitting oldState: UNDETERMINED.
     gesture.handlers.onFinalize?.(startEvent, false);
+    expect(runtime!.motionState.value.gesture).toBeNull();
+    await expect.poll(visible).toBe(drawer.rest);
   }
 
   try {
@@ -411,9 +432,7 @@ it("recovers when an active gesture finalizes without onEnd so subsequent swipes
     });
 
     // 1. Open-left pan cancelled without onEnd returns cleanly to 0 and unlocks future swipes.
-    simulateFinalizeWithoutEnd(openLeft!, 60);
-    expect(runtime!.motionState.value.gesture).toBeNull();
-    await expect.poll(() => Math.abs(runtime!.position.value)).toBeLessThan(0.002);
+    await dragThenFinalizeWithoutEnd(openLeft!, 60, { panel: "agent-list", dragged: 60, rest: 0 });
 
     const opened = waitForPanelTarget("agent-list");
     await swipeTouch(10, 220, 300);
@@ -421,9 +440,11 @@ it("recovers when an active gesture finalizes without onEnd so subsequent swipes
     await expect.poll(() => latestSettled.target).toBe("agent-list");
 
     // 2. Close-left pan cancelled without onEnd returns cleanly to -1 and unlocks future swipes.
-    simulateFinalizeWithoutEnd(closeLeft!, -60);
-    expect(runtime!.motionState.value.gesture).toBeNull();
-    await expect.poll(() => Math.abs(runtime!.position.value - -1)).toBeLessThan(0.002);
+    await dragThenFinalizeWithoutEnd(closeLeft!, -60, {
+      panel: "agent-list",
+      dragged: 330,
+      rest: 390,
+    });
 
     const closed = waitForPanelTarget("agent");
     await swipeTouch(220, 20, 300);
@@ -431,9 +452,11 @@ it("recovers when an active gesture finalizes without onEnd so subsequent swipes
     await expect.poll(() => latestSettled.target).toBe("agent");
 
     // 3. Open-right pan cancelled without onEnd returns cleanly to 0.
-    simulateFinalizeWithoutEnd(openRight!, -60);
-    expect(runtime!.motionState.value.gesture).toBeNull();
-    await expect.poll(() => Math.abs(runtime!.position.value)).toBeLessThan(0.002);
+    await dragThenFinalizeWithoutEnd(openRight!, -60, {
+      panel: "file-explorer",
+      dragged: 60,
+      rest: 0,
+    });
 
     // 4. Close-right pan cancelled without onEnd returns cleanly to 1.
     await act(async () => {
@@ -446,9 +469,11 @@ it("recovers when an active gesture finalizes without onEnd so subsequent swipes
       }));
     });
     await expect.poll(() => latestSettled.target).toBe("file-explorer");
-    simulateFinalizeWithoutEnd(closeRight!, 60);
-    expect(runtime!.motionState.value.gesture).toBeNull();
-    await expect.poll(() => Math.abs(runtime!.position.value - 1)).toBeLessThan(0.002);
+    await dragThenFinalizeWithoutEnd(closeRight!, 60, {
+      panel: "file-explorer",
+      dragged: 330,
+      rest: 390,
+    });
   } finally {
     await cdp().send("Emulation.setTouchEmulationEnabled", { enabled: false });
     await act(async () => root.unmount());
@@ -526,19 +551,26 @@ it("snaps an active mid-drag gesture back to its canonical anchor when AppState 
       type: "touchStart",
       touchPoints: [toPage(10, 300)],
     });
-    for (let i = 1; i <= 6; i += 1) {
-      await session.send("Input.dispatchTouchEvent", {
+    const moveFinger = (x: number) =>
+      session.send("Input.dispatchTouchEvent", {
         type: "touchMove",
-        touchPoints: [toPage(10 + i * 10, 300)],
+        touchPoints: [toPage(x, 300)],
       });
+    // This move hands the touch to the pan, which counts the drag from here.
+    await moveFinger(40);
+    for (let x = 50; x <= 100; x += 10) {
+      await moveFinger(x);
     }
     await expect.poll(() => runtime!.motionState.value.gesture).not.toBeNull();
-    expect(runtime!.position.value).toBeLessThan(-0.05);
+    // 60px of drag puts 60px of the drawer on screen.
+    const panelRect = () =>
+      host.querySelector('[data-testid="agent-list-panel"]')!.getBoundingClientRect();
+    await expect.poll(() => panelRect().right).toBeCloseTo(60, 0);
 
     // Leave the app mid-drag without delivering touchEnd/onEnd/onFinalize.
     setDocumentVisibility("hidden");
     await expect.poll(() => runtime!.motionState.value.gesture).toBeNull();
-    expect(runtime!.position.value).toBe(0);
+    await expect.poll(() => panelRect().right).toBe(0);
 
     // Release the orphaned touch and return to the app; subsequent swipes must still work.
     await session.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
@@ -548,6 +580,7 @@ it("snaps an active mid-drag gesture back to its canonical anchor when AppState 
     await swipeTouch(10, 220, 300);
     await opened;
     await expect.poll(() => latestSettled.target).toBe("agent-list");
+    expect(panelRect().right).toBe(390);
   } finally {
     if (originalVisibilityDescriptor) {
       Object.defineProperty(document, "visibilityState", originalVisibilityDescriptor);

@@ -202,6 +202,8 @@ export function searchPlugins(plugins: Plugin[], term: string, locale: Locale): 
     .sort((a, b) => a.rank.field - b.rank.field || a.rank.tier - b.rank.tier)
     .map(({ plugin }) => plugin);
 }
+/** How many featured plugins the landing pages show. */
+export const SHOWCASE_SIZE = 4;
 /** The featured IDs that name a listed plugin, in the registry's order, each once. */
 export function featuredPlugins(plugins: Plugin[], featured: string[]): Plugin[] {
   const byId = new Map(plugins.map((plugin) => [plugin.id, plugin]));

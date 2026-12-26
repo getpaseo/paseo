@@ -44,6 +44,10 @@ import {
   createDesktopSettingsCommandHandlers,
   type DesktopCommandHandler,
 } from "../settings/desktop-settings-commands.js";
+import {
+  createOutputMuteCommandHandlers,
+  type OutputMuteController,
+} from "../features/output-mute/index.js";
 import type { DesktopSettings } from "../settings/desktop-settings.js";
 import { getDesktopSettingsStore } from "../settings/desktop-settings-electron.js";
 import { isRunningUnderARM64Translation } from "../system/arm64-translation.js";
@@ -687,15 +691,17 @@ async function resolveRequestedReleaseChannel(
 // IPC registration
 // ---------------------------------------------------------------------------
 
-export function createDaemonCommandHandlers(options?: {
+export function createDaemonCommandHandlers(options: {
   attachments?: DesktopAttachmentManager;
   daemonRuntime?: DesktopDaemonRuntime;
   updater?: DesktopAppUpdater;
+  outputMute: OutputMuteController;
 }): Record<string, DesktopCommandHandler> {
-  const attachments = options?.attachments ?? createDesktopAttachmentManager();
-  const daemonRuntime = options?.daemonRuntime ?? defaultDaemonRuntime;
+  const attachments = options.attachments ?? createDesktopAttachmentManager();
+  const daemonRuntime = options.daemonRuntime ?? defaultDaemonRuntime;
   return {
     ...createDesktopSettingsCommandHandlers({ settingsStore: getDesktopSettingsStore() }),
+    ...createOutputMuteCommandHandlers({ controller: options.outputMute }),
     desktop_get_runtime_info: () => ({
       appVersion: daemonRuntime.resolveAppVersion(),
       runningUnderARM64Translation: isRunningUnderARM64Translation(),
@@ -771,6 +777,7 @@ export function createDaemonCommandHandlers(options?: {
           releaseChannel: await resolveRequestedReleaseChannel(args, daemonRuntime),
         },
         async () => {
+          await options.outputMute.restoreAll();
           try {
             const selection = await selectDesktopDaemonStop("app_update", undefined, daemonRuntime);
             if (!selection) return;
@@ -805,7 +812,10 @@ export function createDaemonCommandHandlers(options?: {
   };
 }
 
-export function registerDaemonManager(options?: { attachments?: DesktopAttachmentManager }): void {
+export function registerDaemonManager(options: {
+  attachments?: DesktopAttachmentManager;
+  outputMute: OutputMuteController;
+}): void {
   const handlers = createDaemonCommandHandlers(options);
 
   ipcMain.handle("paseo:invoke", async (event, command: string, args?: Record<string, unknown>) => {
