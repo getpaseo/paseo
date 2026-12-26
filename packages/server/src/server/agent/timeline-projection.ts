@@ -1027,8 +1027,8 @@ export function selectTimelineWindowByProjectedLimit(input: {
 
 /**
  * Apply a projected-count limit to a flat AgentTimelineItem[] without seq metadata.
- * Used by callers that only have items in hand (e.g. MCP tools reading
- * `agentManager.getTimeline`). Index position is treated as canonical seq.
+ * Used by callers that only have items in hand (e.g. remote `get_agent_activity` reading
+ * projected entries). Index position is treated as canonical seq.
  */
 export interface ProjectedItemSelection {
   items: AgentTimelineItem[];

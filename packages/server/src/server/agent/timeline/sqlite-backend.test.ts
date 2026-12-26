@@ -21,7 +21,12 @@ import {
   SqliteTimelineBackend,
 } from "./internal/sqlite-backend.js";
 import { nextTestDatabasePath } from "../../test-utils/test-database-path.js";
-import { DeferredTimelineBackend, openTestTimelineDatabase } from "./testing.js";
+import {
+  DeferredTimelineBackend,
+  openTestTimelineDatabase,
+  readAllBackendRows,
+  readAllTimelineRows,
+} from "./testing.js";
 import {
   AgentTimeline,
   TimelineClosedError,
@@ -230,7 +235,7 @@ describe("SQLite timeline backend against the memory backend", () => {
       }
       expectSameHistory(memory, sqlite, scenarioScope);
       // Seeding from projected rows, as an import does, keeps both in step too.
-      const rows = memory.readRows(scenarioScope);
+      const rows = readAllBackendRows(memory, scenarioScope);
       for (const backend of backends) backend.create(seededScope, { rows, epoch: "e" });
       expectSameHistory(memory, sqlite, seededScope);
       // Every 5th scenario also exercises an all-retired tail on both backends.
@@ -250,7 +255,7 @@ function expectSameHistory(
   target: TimelineScope = scope,
 ): void {
   expect(sqlite.head(target)).toEqual(memory.head(target));
-  expect(sqlite.readRows(target)).toEqual(memory.readRows(target));
+  expect(readAllBackendRows(sqlite, target)).toEqual(readAllBackendRows(memory, target));
   expect(sqlite.retiredRows(target)).toEqual(memory.retiredRows(target));
   expect(sqlite.promptRows(target)).toEqual(memory.promptRows(target));
   expect(sqlite.lastItem(target)).toEqual(memory.lastItem(target));
@@ -326,7 +331,7 @@ describe("SQLite timeline durability", () => {
     await timeline.recordChildEntries(child, [entry({ type: "assistant_message", text: "kid" })]);
     const intent = await timeline.beginRewind(scope, "m1");
     await timeline.recordRewindCut(scope, intent.id, { kind: "at_target" });
-    const rowsBefore = await timeline.readRows(scope);
+    const rowsBefore = await readAllTimelineRows(timeline, scope);
     const headBefore = await timeline.describe(scope);
     await timeline.close();
     database.close();
@@ -335,7 +340,7 @@ describe("SQLite timeline durability", () => {
     timeline = new AgentTimeline(new SqliteTimelineBackend(database));
     expect(await timeline.describe(scope)).toEqual(headBefore);
     expect(headBefore?.rewind).toMatchObject({ id: intent.id, cut: { kind: "at_target" } });
-    const rowsAfter = await timeline.readRows(scope);
+    const rowsAfter = await readAllTimelineRows(timeline, scope);
     expect(rowsAfter).toEqual(rowsBefore);
     expect(rowsAfter.map((row) => row.turnId)).toEqual(["t1", "t1", "t1", "t2", "t2"]);
     expect(rowsAfter[0].providerMessageId).toBe("p1");
@@ -349,7 +354,7 @@ describe("SQLite timeline durability", () => {
     expect(await timeline.listChildren("agent")).toEqual([
       { subagentId: "child", descriptor: descriptor("child", "spawn"), retired: false },
     ]);
-    expect((await timeline.readRows(child)).map((row) => row.item)).toEqual([
+    expect((await readAllTimelineRows(timeline, child)).map((row) => row.item)).toEqual([
       { type: "assistant_message", text: "kid" },
     ]);
 
@@ -362,7 +367,7 @@ describe("SQLite timeline durability", () => {
     database = openTestTimelineDatabase(file);
     const backend = new SqliteTimelineBackend(database);
     timeline = new AgentTimeline(backend);
-    expect(await timeline.readRows(scope)).toEqual([]);
+    expect(await readAllTimelineRows(timeline, scope)).toEqual([]);
     expect(backend.retiredRows(scope)).toEqual(rowsBefore);
     expect(await timeline.describe(scope)).toMatchObject({ retirementCount: 1, rewind: null });
     expect(await timeline.listChildren("agent")).toMatchObject([
@@ -433,7 +438,7 @@ describe("SQLite timeline durability", () => {
     database.close();
 
     database = openTestTimelineDatabase(file);
-    const rows = new SqliteTimelineBackend(database).readRows(scope);
+    const rows = readAllBackendRows(new SqliteTimelineBackend(database), scope);
     expect(rows.map((row) => row.item)).toMatchObject([
       { text: "a" },
       { text: "b" },
@@ -614,7 +619,7 @@ describe("SQLite timeline reads", () => {
     writer.close();
 
     const reopened = new SqliteTimelineBackend(openTestTimelineDatabase(file));
-    expect(reopened.readRows(scope).map((row) => row.item)).toEqual([
+    expect(readAllBackendRows(reopened, scope).map((row) => row.item)).toEqual([
       { type: "assistant_message", text: chunks.join("") },
     ]);
   });
@@ -727,7 +732,7 @@ describe("timeline write byte bounds", () => {
         providerPromptText: hugePrompt,
       });
 
-      const rows = await timeline.readRows(scope);
+      const rows = await readAllTimelineRows(timeline, scope);
       expect(rows).toHaveLength(2);
       for (const row of rows) {
         expect(
@@ -775,8 +780,8 @@ describe("timeline write byte bounds", () => {
       expect(stored.contentBytes).toBeLessThanOrEqual(256 * 1024);
       expect(stored.count).toBeLessThan(1_000);
 
-      const sqliteRows = sqlite.readRows(scope);
-      const memoryRows = memory.readRows(scope);
+      const sqliteRows = readAllBackendRows(sqlite, scope);
+      const memoryRows = readAllBackendRows(memory, scope);
       expect(sqliteRows).toEqual(memoryRows);
       expect(sqliteRows).toHaveLength(1);
       expect(sqliteRows[0]!.seqEnd).toBe(totalChunks);
@@ -823,8 +828,8 @@ describe("timeline write byte bounds", () => {
       expect(row.contentBytes).toBeLessThanOrEqual(256 * 1024);
     }
 
-    const sqliteRows = sqlite.readRows(scope);
-    const memoryRows = memory.readRows(scope);
+    const sqliteRows = readAllBackendRows(sqlite, scope);
+    const memoryRows = readAllBackendRows(memory, scope);
     expect(sqliteRows).toEqual(memoryRows);
     const assistant = sqliteRows.find((row) => row.item.type === "assistant_message");
     const reasoning = sqliteRows.find((row) => row.item.type === "reasoning");
@@ -869,7 +874,7 @@ describe("timeline write byte bounds", () => {
         entry({ type: "assistant_message", text: "Next" }),
       ]);
       expect(reconciled.kind).toBe("appended");
-      const rows = await timeline.readRows(scope);
+      const rows = await readAllTimelineRows(timeline, scope);
       expect(rows.at(-1)?.item).toEqual({ type: "assistant_message", text: "Next" });
       await timeline.close();
     }
@@ -904,7 +909,7 @@ describe("timeline write byte bounds", () => {
           metadata: { second: "b".repeat(40_000) },
         }),
       ]);
-      const rows = await timeline.readRows(scope);
+      const rows = await readAllTimelineRows(timeline, scope);
       expect(rows).toHaveLength(1);
       const item = rows[0]!.item;
       expect(Buffer.byteLength(JSON.stringify(item), "utf8")).toBeLessThanOrEqual(64 * 1024);
@@ -942,8 +947,8 @@ describe("timeline write byte bounds", () => {
       await timeline.close();
     }
 
-    const sqliteRows = sqlite.readRows(scope);
-    const memoryRows = memory.readRows(scope);
+    const sqliteRows = readAllBackendRows(sqlite, scope);
+    const memoryRows = readAllBackendRows(memory, scope);
     expect(sqliteRows).toEqual(memoryRows);
     expect(
       sqliteRows[0]!.item.type === "assistant_message" &&
@@ -967,8 +972,8 @@ describe("timeline write byte bounds", () => {
       await timeline.close();
     }
 
-    const sqliteRows = sqlite.readRows(scope);
-    const memoryRows = memory.readRows(scope);
+    const sqliteRows = readAllBackendRows(sqlite, scope);
+    const memoryRows = readAllBackendRows(memory, scope);
     expect(sqliteRows).toEqual(memoryRows);
     expect(sqliteRows[0]!.item.type).toBe("assistant_message");
     if (sqliteRows[0]!.item.type === "assistant_message") {
@@ -1046,11 +1051,11 @@ describe("timeline write byte bounds", () => {
       await timeline.close();
     }
 
-    expect(sqlite.readRows(scope)[0]!.item).toEqual({
+    expect(readAllBackendRows(sqlite, scope)[0]!.item).toEqual({
       type: "assistant_message",
       text: "hello …[truncated] world",
     });
-    expect(memory.readRows(scope)[0]!.item).toEqual({
+    expect(readAllBackendRows(memory, scope)[0]!.item).toEqual({
       type: "assistant_message",
       text: "hello …[truncated] world",
     });
@@ -1179,7 +1184,7 @@ describe("timeline write byte bounds", () => {
         ]);
       }
 
-      const allAnchors = backend.readRows(scope).map((row) => row.seqStart);
+      const allAnchors = readAllBackendRows(backend, scope).map((row) => row.seqStart);
       for (const wholeTurns of [false, true]) {
         for (const limit of [1, 2, 3, 5]) {
           // Start from a mid-turn partial tail (limit 1, wholeTurns: false) so the first before
