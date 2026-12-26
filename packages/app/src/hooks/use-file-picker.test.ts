@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
+import type { SelectedFile } from "@/attachments/selected-file";
 import { FileUploadTooLargeError, RELAY_UPLOAD_MAX_BYTES } from "@/attachments/upload-limit";
-import { type PickedFileAccess, selectedFileFromPickerAsset } from "./use-file-picker";
+import {
+  firstPickedFile,
+  type PickedFileAccess,
+  selectedFileFromPickerAsset,
+} from "./use-file-picker";
 
 const LIMIT = RELAY_UPLOAD_MAX_BYTES;
 
@@ -72,5 +77,23 @@ describe("native document picker files", () => {
     await expect(pick({ size: LIMIT + 1, files }).readBytes(null)).resolves.toEqual(
       new Uint8Array([1, 2, 3]),
     );
+  });
+});
+
+describe("firstPickedFile", () => {
+  const file = (fileName: string): SelectedFile => ({
+    fileName,
+    mimeType: "text/plain",
+    readBytes: async () => new Uint8Array([0x61]),
+  });
+
+  it("returns the first picked file", () => {
+    const first = file("prompt.md");
+    expect(firstPickedFile([first, file("other.md")])).toBe(first);
+  });
+
+  it("returns null when the picker is cancelled or returns nothing", () => {
+    expect(firstPickedFile(null)).toBeNull();
+    expect(firstPickedFile([])).toBeNull();
   });
 });
