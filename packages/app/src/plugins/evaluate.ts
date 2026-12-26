@@ -14,6 +14,7 @@ import * as ReactNative from "react-native";
 import * as ReactQuery from "@tanstack/react-query";
 import * as Zod from "zod";
 import { type PluginCleanup } from "@getpaseo/plugin";
+import type { AgentTimelineItem } from "@getpaseo/protocol/agent-types";
 import {
   type PluginClientContext,
   type PluginAgentPanelContribution,
@@ -55,19 +56,29 @@ import {
   defaultSidebarViewSelectionStore,
   type SidebarViewSelectionStore,
 } from "./sidebar-view/selection";
+import { emptyPluginContributions } from "./empty-contributions";
 
 const CONTRIBUTION_ID = /^[a-z][a-z0-9-]*$/;
 const PANEL_LOCATIONS = ["workspace", "explorer"] as const;
-const TIMELINE_ITEM_TYPES = new Set([
-  "user_message",
-  "assistant_message",
-  "reasoning",
-  "tool_call",
-  "todo",
-  "notification",
-  "error",
-  "compaction",
-]);
+// Exhaustive so that a new item type does not compile until it is marked here.
+const TRANSFORMABLE_ITEM_TYPES: Record<AgentTimelineItem["type"], boolean> = {
+  user_message: true,
+  assistant_message: true,
+  reasoning: true,
+  tool_call: true,
+  todo: true,
+  notification: true,
+  error: true,
+  compaction: true,
+  provider_switch: true,
+  // Transformers emit plugin rows, so they never receive them.
+  plugin: false,
+};
+const TIMELINE_ITEM_TYPES = new Set(
+  Object.entries(TRANSFORMABLE_ITEM_TYPES).flatMap(([type, transformable]) =>
+    transformable ? [type] : [],
+  ),
+);
 
 function normalizePanelLocations(
   panelId: string,
@@ -117,6 +128,22 @@ function isComponentType(value: unknown): boolean {
     typeof value === "function" ||
     (typeof value === "object" && value !== null && "$$typeof" in value)
   );
+}
+
+function isFenceLanguageName(name: unknown): name is string {
+  return typeof name === "string" && name.trim() !== "";
+}
+
+/** A copy of a code block renderer's fence languages. The fence registry decides what they match. */
+function requireFenceLanguages(rendererId: string, languages: unknown): string[] {
+  // `Array.from` also visits the holes of a sparse array.
+  const names: unknown[] = Array.isArray(languages) ? Array.from(languages) : [];
+  if (names.length === 0 || !names.every(isFenceLanguageName)) {
+    throw new Error(
+      `Code block renderer ${rendererId} needs languages: a non-empty array of fence language names`,
+    );
+  }
+  return names;
 }
 
 function normalizePluginText(text: import("@getpaseo/plugin/client").PluginText) {
@@ -193,29 +220,7 @@ export function runPluginClientBundle(
   onChange: () => void = () => undefined,
 ): EvaluatedPlugin {
   const id = installation.pluginId;
-  const collector: Omit<EvaluatedPlugin, "id" | "cleanup"> = {
-    surfaces: [],
-    settingsScreens: [],
-    sidebarViews: [],
-    sidebarItems: { header: [], footer: [] },
-    legacySidebarItems: [],
-    workspaceRowBadgeItems: [],
-    filePanels: [],
-    composerItems: [],
-    composerPillItems: [],
-    newWorkspaceItems: [],
-    workspacePanels: [],
-    actions: [],
-    keybindings: [],
-    commandCenterItems: [],
-    clientSlashCommands: [],
-    attachmentSources: [],
-    themes: [],
-    chatFooterItems: [],
-    timelineTransformers: [],
-    timelineRenderers: [],
-    notificationOpenHandlers: [],
-  };
+  const collector: Omit<EvaluatedPlugin, "id" | "cleanup"> = emptyPluginContributions();
   const surfaceIds = new Set<string>();
   const sidebarViewIds = new Set<string>();
   const settingsScreenIds = new Set<string>();
@@ -316,7 +321,7 @@ export function runPluginClientBundle(
   const notifyChange = () => {
     if (setupComplete) onChange();
   };
-  function register<T>(items: T[], item: T, release: () => void): PluginCleanup {
+  function register<T>(items: T[], item: T, release?: () => void): PluginCleanup {
     items.push(item);
     notifyChange();
     let active = true;
@@ -325,7 +330,7 @@ export function runPluginClientBundle(
       active = false;
       const index = items.indexOf(item);
       if (index !== -1) items.splice(index, 1);
-      release();
+      release?.();
       removals.delete(remove);
       notifyChange();
     };
@@ -908,6 +913,19 @@ export function runPluginClientBundle(
         () => chatFooterItemIds.delete(normalizedId),
       );
     },
+    addCodeBlockRenderer(contribution) {
+      const normalizedId = requireId(contribution.id, "code block renderer id");
+      if (collector.codeBlockRenderers.some((renderer) => renderer.id === normalizedId))
+        throw new Error(`Duplicate code block renderer: ${normalizedId}`);
+      const languages = requireFenceLanguages(normalizedId, contribution.languages);
+      if (typeof contribution.render !== "function")
+        throw new Error(`Code block renderer ${normalizedId} has no render function`);
+      return register(collector.codeBlockRenderers, {
+        id: normalizedId,
+        languages,
+        render: contribution.render,
+      });
+    },
     addTimelineTransformer(contribution: PluginTimelineTransformerContribution) {
       const normalizedId = requireId(contribution.id, "timeline transformer id");
       if (timelineTransformerIds.has(normalizedId)) {
@@ -1063,6 +1081,7 @@ export function runPluginClientBundle(
     attachmentSources: collector.attachmentSources,
     themes: collector.themes,
     chatFooterItems: collector.chatFooterItems,
+    codeBlockRenderers: collector.codeBlockRenderers,
     timelineTransformers: collector.timelineTransformers,
     timelineRenderers: collector.timelineRenderers,
     notificationOpenHandlers: collector.notificationOpenHandlers,

@@ -26,25 +26,32 @@ interface Neighbor {
   isOutside: boolean;
 }
 
-interface Neighbors {
+/** Set when a match is emitted to be read on its own, with no text around it. */
+interface Alone {
+  /** True when nothing in the pattern consumes text before this point. */
+  atStart: boolean;
+  /** True when nothing in the pattern consumes text after this point. */
+  atEnd: boolean;
+}
+
+interface Surroundings {
   before: Neighbor;
   after: Neighbor;
+  alone: Alone | null;
 }
 
 const OUTSIDE: Neighbor = { set: NO_CHARS, isOutside: true };
+const IN_TEXT: Surroundings = { before: OUTSIDE, after: OUTSIDE, alone: null };
+const ON_ITS_OWN: Surroundings = { ...IN_TEXT, alone: { atStart: true, atEnd: true } };
 
 // Unescaped, these mean themselves in all four engines. Every other ASCII punctuation character is
 // written as \xHH, which no engine reads as syntax, inside a class or out.
 const PLAIN_PUNCTUATION = new Set(' !"#%&,-:;=@~');
 
 const WORD = formatSet(WORD_CHARS);
-const AFTER_WORD = `(?<=${WORD})`;
-const NOT_AFTER_WORD = `(?<!${WORD})`;
-const BEFORE_WORD = `(?=${WORD})`;
-const NOT_BEFORE_WORD = `(?!${WORD})`;
 
 export function emitAlternative(alternative: Sequence): PortableAlternative {
-  const parts = emitItems(alternative, { before: OUTSIDE, after: OUTSIDE });
+  const parts = emitItems(alternative, IN_TEXT);
   let guardLength = 0;
   while (guardLength < parts.length && parts[guardLength].startsWith("(?<")) {
     guardLength += 1;
@@ -56,35 +63,76 @@ export function emitAlternative(alternative: Sequence): PortableAlternative {
   };
 }
 
-function emitItems(sequence: Sequence, outside: Neighbors): string[] {
+/**
+ * One alternative as it reads against a match alone, between `^` and `$`. A lookaround that reads
+ * outside the match is taken to hold, since that text is not there to check.
+ */
+export function emitWholeMatch(alternative: Sequence): string {
+  return emitItems(alternative, ON_ITS_OWN).join("");
+}
+
+function emitItems(sequence: Sequence, outside: Surroundings): string[] {
   return sequence.map((item, index) => {
-    const before = neighbor(edgeOf(sequence.slice(0, index), "last"), outside.before);
-    const after = neighbor(edgeOf(sequence.slice(index + 1), "first"), outside.after);
-    return emitItem(item, { before, after });
+    const preceding = sequence.slice(0, index);
+    const following = sequence.slice(index + 1);
+    return emitItem(item, {
+      before: neighbor(edgeOf(preceding, "last"), outside.before),
+      after: neighbor(edgeOf(following, "first"), outside.after),
+      alone: outside.alone && {
+        atStart: outside.alone.atStart && preceding.every(isAssertion),
+        atEnd: outside.alone.atEnd && following.every(isAssertion),
+      },
+    });
   });
 }
 
-function emitItem(item: Item, neighbors: Neighbors): string {
+function isAssertion(item: Item): boolean {
+  return item.kind === "look" || item.kind === "word-boundary";
+}
+
+function emitItem(item: Item, surroundings: Surroundings): string {
   if (item.kind === "chars") {
     return formatSet(item.set) + formatRepeat(item.min, item.max);
   }
   if (item.kind === "look") {
-    // A set never emits a literal ")", "*", "+" or "{", so a lookbehind cannot trip the native
-    // wrapper's variable-width check, which reads up to the first ")".
-    return `(?${item.behind ? "<" : ""}${item.negated ? "!" : "="}${formatSet(item.set)})`;
+    return emitLook(item, formatSet(item.set), surroundings.alone);
   }
   if (item.kind === "word-boundary") {
-    return emitWordBoundary(item.negated, neighbors);
+    return emitWordBoundary(item.negated, surroundings);
   }
-  return emitGroup(item, neighbors);
+  return emitGroup(item, surroundings);
 }
 
-function emitGroup(group: Group, neighbors: Neighbors): string {
+function emitLook(
+  { behind, negated }: { behind: boolean; negated: boolean },
+  set: string,
+  alone: Alone | null,
+): string {
+  // A set never emits a literal ")", "*", "+" or "{", so a lookbehind cannot trip the native
+  // wrapper's variable-width check, which reads up to the first ")".
+  const look = `(?${behind ? "<" : ""}${negated ? "!" : "="}${set})`;
+  if (!alone) {
+    return look;
+  }
+  if (behind ? alone.atStart : alone.atEnd) {
+    return "";
+  }
+  // Elsewhere it may read the match or past it, such as after an optional part. A negative one
+  // already holds where there is no text. Boost takes no "^" inside a lookbehind.
+  if (negated) {
+    return look;
+  }
+  return behind ? `(?:^|${look})` : `(?:${look}|$)`;
+}
+
+function emitGroup(group: Group, surroundings: Surroundings): string {
   // In a repeated group the last character of one round sits before the first of the next.
   const repeats = group.max > 1;
-  const inside: Neighbors = {
-    before: repeats ? widened(neighbors.before, edgeOfGroup(group, "last")) : neighbors.before,
-    after: repeats ? widened(neighbors.after, edgeOfGroup(group, "first")) : neighbors.after,
+  const { before, after, alone } = surroundings;
+  const inside: Surroundings = {
+    before: repeats ? widened(before, edgeOfGroup(group, "last")) : before,
+    after: repeats ? widened(after, edgeOfGroup(group, "first")) : after,
+    alone: alone && repeats ? { atStart: false, atEnd: false } : alone,
   };
   const alternatives = group.alternatives.map((alternative) =>
     emitItems(alternative, inside).join(""),
@@ -97,18 +145,22 @@ function emitGroup(group: Group, neighbors: Neighbors): string {
  * word characters reads the same everywhere. One side is usually known from the pattern, which
  * leaves one check on the other side.
  */
-function emitWordBoundary(negated: boolean, { before, after }: Neighbors): string {
+function emitWordBoundary(negated: boolean, { before, after, alone }: Surroundings): string {
+  const afterWord = emitLook({ behind: true, negated: false }, WORD, alone);
+  const notAfterWord = emitLook({ behind: true, negated: true }, WORD, alone);
+  const beforeWord = emitLook({ behind: false, negated: false }, WORD, alone);
+  const notBeforeWord = emitLook({ behind: false, negated: true }, WORD, alone);
   if (isAlwaysWord(before)) {
-    return negated ? BEFORE_WORD : NOT_BEFORE_WORD;
+    return negated ? beforeWord : notBeforeWord;
   }
   if (isNeverWord(before)) {
-    return negated ? NOT_BEFORE_WORD : BEFORE_WORD;
+    return negated ? notBeforeWord : beforeWord;
   }
   if (isAlwaysWord(after)) {
-    return negated ? AFTER_WORD : NOT_AFTER_WORD;
+    return negated ? afterWord : notAfterWord;
   }
   if (isNeverWord(after)) {
-    return negated ? NOT_AFTER_WORD : AFTER_WORD;
+    return negated ? notAfterWord : afterWord;
   }
   if (before.isOutside) {
     // Both sides unknown where an attempt begins means two lookbehinds at every character of the
@@ -118,9 +170,9 @@ function emitWordBoundary(negated: boolean, { before, after }: Neighbors): strin
     );
   }
   if (negated) {
-    return `(?:${AFTER_WORD}${BEFORE_WORD}|${NOT_AFTER_WORD}${NOT_BEFORE_WORD})`;
+    return `(?:${afterWord}${beforeWord}|${notAfterWord}${notBeforeWord})`;
   }
-  return `(?:${AFTER_WORD}${NOT_BEFORE_WORD}|${NOT_AFTER_WORD}${BEFORE_WORD})`;
+  return `(?:${afterWord}${notBeforeWord}|${notAfterWord}${beforeWord})`;
 }
 
 function isAlwaysWord(side: Neighbor): boolean {

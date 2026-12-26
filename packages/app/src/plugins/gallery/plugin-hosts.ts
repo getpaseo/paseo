@@ -87,23 +87,6 @@ export interface PluginAcrossHosts {
   outdated: readonly HostCopy[];
 }
 
-/** What the screen shows: every host together, or one. */
-export type PluginScope = { kind: "all" } | { kind: "host"; host: PluginHost };
-
-const ALL: PluginScope = { kind: "all" };
-
-/**
- * The chosen host while it is still configured, or every host. One configured host is always shown
- * on its own, so nothing about hosts appears.
- */
-export function resolvePluginScope(
-  hosts: readonly PluginHost[],
-  chosen: string | null,
-): PluginScope {
-  const host = hosts.length === 1 ? hosts[0] : hosts.find((item) => item.serverId === chosen);
-  return host ? { kind: "host", host } : ALL;
-}
-
 export function connectedHosts(hosts: readonly PluginHost[]): PluginHost[] {
   return hosts.filter((host) => host.state !== "offline" && host.state !== "connecting");
 }
@@ -128,18 +111,6 @@ export function hostsHaveSettled(hosts: readonly PluginHost[]): boolean {
     hosts.some((host) => host.state === "ready") ||
     hosts.every((host) => host.state !== "connecting")
   );
-}
-
-/**
- * The host to read the directory through. A host can point at its own registry, so the shown host
- * answers for itself; otherwise the first one that can. Reading it takes the right to manage.
- */
-export function directoryHost(
-  hosts: readonly PluginHost[],
-  scope: PluginScope,
-): PluginHost | undefined {
-  const ready = manageableHosts(readyHosts(scope.kind === "host" ? [scope.host, ...hosts] : hosts));
-  return ready.find((host) => host.installs.listings) ?? ready[0];
 }
 
 /** The hosts to read directories through. Reading one takes the right to manage the host. */
@@ -270,37 +241,25 @@ export function installHostState(
 }
 
 /**
- * The hosts an install starts with: the shown one, or every host that lacks the plugin. When it
- * failed on a shown host this is a retry, which starts with only the hosts that failed. Those can
- * all be offline by then, and it starts with none: the others were left out the first time.
+ * The hosts an install starts with: every host that lacks the plugin. After a failure this is a
+ * retry, which starts with only the hosts that failed. Those can all be offline by then, and it
+ * starts with none: the others were left out the first time.
  */
 export function defaultInstallHosts({
   hosts,
-  scope,
   installable,
   entry,
   failedOn = [],
 }: {
   hosts: readonly PluginHost[];
-  scope: PluginScope;
   installable: InstallablePlugin;
   entry: PluginAcrossHosts | undefined;
   failedOn?: readonly string[];
 }): string[] {
-  const shown = (scope.kind === "host" ? [scope.host] : hosts).map((host) => host.serverId);
-  const wanted = shown.some((serverId) => failedOn.includes(serverId)) ? failedOn : shown;
-  return hosts
+  const failed = hosts.filter(({ serverId }) => failedOn.includes(serverId));
+  return (failed.length > 0 ? failed : hosts)
     .filter((host) => installHostState(host, installable, entry) === "available")
-    .map((host) => host.serverId)
-    .filter((serverId) => wanted.includes(serverId));
-}
-
-/** Plugins the host lacks and could install from where another host got them. */
-export function pluginsOnOtherHosts(
-  plugins: readonly PluginAcrossHosts[],
-  host: PluginHost,
-): PluginAcrossHosts[] {
-  return plugins.filter((entry) => installHostState(host, entry, entry) === "available");
+    .map((host) => host.serverId);
 }
 
 /** The hosts where a plugin is not running normally, to name on its row. */

@@ -1,6 +1,6 @@
 ---
 name: paseo-plugin
-description: Build and manage trusted Paseo plugins. Use when the user asks to create, edit, install, reload, enable, disable, remove, publish, or troubleshoot a Paseo plugin, or to add a plugin contribution such as a screen, sidebar item, sidebar view, workspace row badge, workspace, agent, or file panel, Command Center item, slash command, header button, composer pill, composer control, attachment source, New workspace field, settings screen, theme, timeline item, lifecycle hook, system prompt instructions, agent tools, MCP servers, agent provider, usage source, worktree manager, plugin RPC or subscription, or Paseo SDK calls from plugin code.
+description: Build and manage trusted Paseo plugins. Use when the user asks to create, edit, install, reload, enable, disable, remove, publish, or troubleshoot a Paseo plugin, or to add a plugin contribution such as a screen, sidebar item, sidebar view, workspace row badge, workspace, agent, or file panel, Command Center item, slash command, header button, composer pill, composer control, attachment source, New workspace field, settings screen, theme, timeline item, code block renderer, lifecycle hook, system prompt instructions, agent tools, MCP servers, agent provider, usage source, worktree manager, plugin RPC or subscription, or Paseo SDK calls from plugin code.
 ---
 
 # Paseo plugins
@@ -59,6 +59,7 @@ Register these on `client` in `index.client.tsx`. Each returns a remover. `addHe
 | `addSettingsScreen`                             | A settings tab for the plugin under Settings > Plugins                                                                       | Reference > Settings screens                 | `settings`                          |
 | `addTheme`                                      | A light or dark palette under Settings > Appearance                                                                          | Reference > Contribute a theme               | `catppuccin`                        |
 | `addChatFooterItem`                             | Scrolling per-agent cards at the bottom of interactive chats, before turn status and approvals                               | Reference > Chat footer items                | `chat-footer-items`                 |
+| `addCodeBlockRenderer`                          | Drawing fenced code blocks of named languages in chat and other Markdown, such as a table or a chart                         | Reference > Code block renderers             | `code-block-renderers`              |
 | `addTimelineTransformer`, `addTimelineRenderer` | Replacing, splitting, or hiding a built-in timeline item, also while it streams                                              | Reference > Timeline items                   | `inline-thinking`, `timeline-items` |
 
 Examples live in [`plugin-examples/`](https://github.com/getpaseo/paseo/tree/main/plugin-examples).
@@ -177,7 +178,7 @@ Client code runs on desktop, in browsers, and on iOS and Android. A component th
 - Use React Native primitives: `View`, `Text`, `Pressable`, `ScrollView`, and `TextInput`.
 - Do not use HTML elements, `className`, CSS strings, `onClick`, or DOM globals.
 - Do not add `"DOM"` to `tsconfig.json` or write `/// <reference lib="dom" />`. Put DOM code only in `client/web.ts`, gate each export on `Platform.OS === "web"`, and give native a fallback or a no-op.
-- Take every color from `theme.colors` and scale typography from `theme.fontSize` (`sm`, `base`, `lg`, `xl`, `"2xl"`, `"3xl"`, `"4xl"`, `content`, `code`) with numeric fallbacks such as `theme.fontSize?.base ?? 14` for older apps. Text without a color is black and cannot be read in dark themes. Use `foreground` for text, `foregroundMuted` for labels, and `surface0` for the root view.
+- Take every color from `theme.colors` and scale typography from `theme.fontSize` (`sm`, `base`, `lg`, `xl`, `"2xl"`, `"3xl"`, `"4xl"`, `content`, `code`) with numeric fallbacks such as `theme.fontSize?.base ?? 14` for older apps. Text without a color is black and cannot be read in dark themes. Use `foreground` for text, `foregroundMuted` for labels, and `surface0` for the root view. To pick a light or dark asset, read `theme.appearance`; older apps pass none.
 - Use `layout.compact` for padding and stacking. It is true on phones and narrow windows.
 - Set `icon` fields to a [Lucide](https://lucide.dev/icons/) name, an inline `{ svg }`, or a component. Use `<ProviderIcon />` and `<ProjectIcon />` from `@getpaseo/plugin/client/ui` for host provider or project icons. Do not import `lucide-react-native` or `react-native-svg`.
 
@@ -190,10 +191,12 @@ rg -n "document\.|window\.|localStorage|navigator\.|<(div|span|p|a|button|input|
 Read and change data through the API that owns it:
 
 - Read cached workspace and agent state with `useWorkspace(id, selector)` and `useAgent(id, selector)`. Select only the fields you render. Do not add an RPC to find the active workspace or agent.
+- Agent snapshots also carry `lastUsage` (`null` until reported), `sessionMetrics`, and `pendingPermissions`, with their types exported from `@getpaseo/plugin`. Older apps omit all three, so read them with `?.` unless `requirements.app` excludes those apps.
 - Use `usePaseo()` for normal Paseo operations on projects, workspaces, agents, terminals, providers, and daemon configuration. It is the plugin's one client for the selected host. Do not create another client, and release the subscriptions that you open.
 - To wake or message an agent without interrupting an active turn, call `paseo.agents.ref(agentId).send(message, { activeTurnBehavior: "queue" })`. Without `activeTurnBehavior`, non-agent callers such as plugins default to `"interrupt"`. Older hosts without non-agent queue support reject `{ activeTurnBehavior: "queue" }` even when the agent is idle.
 - Use a plugin RPC only for work that Paseo does not do: vendor APIs, credentials, local files, and shell commands.
 - To show an agent's conversation inside plugin UI, render `<AgentChat agentId={id} />` from `/client/ui`. Do not redraw the timeline from fetched timeline items. Pass `composer={{ controls: "none" }}` for a plain message box or `composer={false}` for no composer. Check `typeof AgentChat === "function"` and fall back to `navigation.openAgent` in older apps. See Reference > Agent chat.
+- Render Markdown with `<Markdown>` from `/client/ui`. Outside a workspace (screens, settings, sidebar items), pass `workspace={id}` or a `WorkspaceRef` so relative file links, images, and `#12` resolve. Older apps ignore `workspace`, so set `requirements.app` when the plugin depends on those links. See Reference > Markdown.
 - Use TanStack Query for request state, caching, and mutations.
 
 ### Add a workspace panel
@@ -344,7 +347,7 @@ export default function contribute(client: PluginClientContext) {
 }
 ```
 
-Call `openPopover(Content)` from an item to open a popover instead of a screen. Popovers give your component a raw bounded canvas with no host scroll wrapper or outer padding (`minWidth: 280`, `maxWidth: 420`, `maxHeight: 440` on wide layouts; a bottom sheet capped at 80% height with host bottom safe-area clearance on compact layouts). Supply your own padding, and wrap scrollable bodies in `<ScrollView>` or `<FlatList>` from `@getpaseo/plugin/client/ui` (for example `<View style={{ flex: 1, minHeight: 0 }}><Header /><ScrollView style={{ flex: 1 }}>...</ScrollView><Footer /></View>`) so one layout works identically in desktop popovers and mobile bottom sheets. Screens (`PluginScreenProps`) also receive `openScreen({ screenId, params })` to navigate to another screen of the same plugin (check `typeof openScreen === "function"` or set `requirements.app` from Reference if older apps may run the plugin). Paseo owns the route, the header, the host picker, and the error boundary of a screen.
+Call `openPopover(Content)` from an item to open a popover instead of a screen. Popovers give your component a raw bounded canvas with no host scroll wrapper or outer padding (`minWidth: 280`, `maxWidth: 420`, `maxHeight: 440` on wide layouts; a bottom sheet capped at 80% height with host bottom safe-area clearance on compact layouts). Supply your own padding, and wrap scrollable bodies in `<ScrollView>` or `<FlatList>` from `@getpaseo/plugin/client/ui` (for example `<View style={{ flex: 1, minHeight: 0 }}><Header /><ScrollView style={{ flex: 1 }}>...</ScrollView><Footer /></View>`) so one layout works identically in desktop popovers and mobile bottom sheets. Screens (`PluginScreenProps`) also receive `openScreen({ screenId, params })` to navigate to another screen of the same plugin (check `typeof openScreen === "function"` or set `requirements.app` from Reference if older apps may run the plugin). Screens, panels, settings screens, sidebar items, composer pill items, chat footer items, timeline items, and popovers (including header button popovers) receive an optional `navigation` with `openAgent`, `openWorkspace`, and `openBrowser` (Electron only); hide the action when it is absent. Paseo owns the route, the header, the host picker, and the error boundary of a screen.
 
 ### Add a composer control
 
@@ -426,6 +429,8 @@ export default function contribute(client: PluginClientContext) {
 ### Add a chat footer item
 
 `addChatFooterItem` mounts a component at the bottom of each interactive scrolling chat on the plugin's host, before Paseo's turn status row and permission cards. It hands your component a raw bounded canvas at the chat column width with no imposed horizontal padding or card chrome. Return `null` when there is nothing to show.
+
+Footer items and timeline renderers receive the agent's `workspaceId`; timeline renderers also receive `openScreen({ screenId, params? })`. Both are optional: `workspaceId` is undefined when the agent has no workspace here, and older apps pass neither, so check before using them.
 
 ```tsx
 // index.client.tsx

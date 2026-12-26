@@ -38,8 +38,7 @@ const installedState: ProviderDetailState["installation"] = {
   },
   updates: { status: "hidden" },
   action: undefined,
-  refresh: stay,
-  refreshing: false,
+  refresh: async () => {},
 };
 
 function found(entry: ProviderEntry): ProviderDetailState {

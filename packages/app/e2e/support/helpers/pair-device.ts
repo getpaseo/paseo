@@ -1,4 +1,4 @@
-import { expect, type Page } from "@playwright/test";
+import { expect, type Locator, type Page } from "@playwright/test";
 import type { IsolatedHostDaemon } from "./isolated-host-daemon";
 import type { OutdatedDaemon } from "./daemon-update";
 import { DAEMONLESS_DESKTOP_SETTINGS } from "./desktop-settings";
@@ -101,6 +101,25 @@ export async function expandConnectedClientRow(page: Page, title: string | RegEx
 async function openLegacyPairDeviceSheet(page: Page): Promise<void> {
   await page.getByTestId("devices-pair-button").click();
   await expect(page.getByTestId("devices-relay")).toBeVisible();
+}
+
+/** Opens the relay code from `Pair a device`, on a host without accounts. */
+export async function openRelayPairing(page: Page): Promise<void> {
+  await openLegacyPairDeviceSheet(page);
+  await page.getByTestId("devices-relay").click();
+}
+
+/** From the relay code of an open pairing sheet to setting the password its warning asks for. */
+export async function openPasswordStepOfPairing(pairing: Page | Locator): Promise<void> {
+  await pairing.getByTestId("pairing-set-password-button").click();
+}
+
+export async function goBackInSheet(sheet: Locator): Promise<void> {
+  await sheet.getByTestId("sheet-header-back").click();
+}
+
+export async function expectPairingSaysPasswordProtected(pairing: Page | Locator): Promise<void> {
+  await expect(pairing.getByTestId("pairing-password-protected-alert")).toBeVisible();
 }
 
 export async function preparePairingHost(

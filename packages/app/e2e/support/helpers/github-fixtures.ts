@@ -11,16 +11,9 @@ export function hasGithubAuth(): boolean {
   }
 }
 
-export interface CheckSpec {
-  context: string;
-  state: "success" | "failure" | "pending";
-}
-
 export interface PrSpec {
   title: string;
   state: "open" | "merged" | "closed" | "draft";
-  checks?: CheckSpec[];
-  commentCount?: number;
 }
 
 export interface IssueSpec {
@@ -109,28 +102,6 @@ async function seedPr(args: {
 
   const prUrl = gh(createArgs, { cwd: basePath });
   const prNumber = parseInt(prUrl.split("/").pop() ?? "0", 10);
-
-  if (spec.checks && spec.checks.length > 0) {
-    const sha = git(["rev-parse", branch], basePath);
-    for (const check of spec.checks) {
-      gh([
-        "api",
-        `repos/${fullName}/statuses/${sha}`,
-        "--method",
-        "POST",
-        "-f",
-        `state=${check.state}`,
-        "-f",
-        `context=${check.context}`,
-        "-f",
-        `target_url=https://example.com/${encodeURIComponent(check.context)}`,
-      ]);
-    }
-  }
-
-  for (let j = 0; j < (spec.commentCount ?? 0); j++) {
-    gh(["pr", "comment", String(prNumber), "--body", `Test comment ${j + 1}`], { cwd: basePath });
-  }
 
   if (spec.state === "merged") {
     gh(["pr", "merge", String(prNumber), "--merge"], { cwd: basePath });

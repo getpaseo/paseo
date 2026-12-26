@@ -2,12 +2,12 @@ import { useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import type { DirectEndpoint } from "@getpaseo/protocol/invite-links";
 import { useFetchQuery } from "@/data/query";
+import { useAccessStatus } from "@/devices/access/use-access-status";
 import { useRelayPairing, type RelayEnabling } from "@/devices/use-relay-pairing";
 import { useSessionStore } from "@/stores/session-store";
 import { useHostRuntimeClient, useHostRuntimeSnapshot } from "@/runtime/host-runtime";
 import type { InviteEndpoints } from "./invite-form-model";
 import { signInRulesOf } from "@getpaseo/protocol/sign-in-status";
-import { useAccessStatus } from "./use-daemon-access";
 
 /** A TCP listener is `host:port`; anything else (a socket path) has no address to share. */
 const TCP_ADDRESS = /^[^\s/]+:\d+$/;

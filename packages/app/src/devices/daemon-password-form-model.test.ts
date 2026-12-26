@@ -6,16 +6,24 @@ import {
   openDaemonPasswordForm,
   shouldSyncHostProfilePassword,
 } from "./daemon-password-form-model";
+import type { PasswordHost } from "./host-password-effects";
+
+const REMOTE: PasswordHost = {
+  isLocalCredential: false,
+  clients: { status: "ready", sessions: [] },
+  accounts: null,
+};
+const ON_HOST_MACHINE: PasswordHost = { ...REMOTE, isLocalCredential: true };
 
 describe("daemon password form model", () => {
   test("set mode validates min 8 chars, max 72 UTF-8 bytes, and confirmation match", () => {
     const form = openDaemonPasswordForm({
       mode: "set",
-      isLocalCredential: false,
+      host: REMOTE,
     });
     expect(form.getState()).toMatchObject({
       step: "set",
-      isLocalCredential: false,
+      needsCurrentPassword: false,
       submitting: false,
     });
 
@@ -49,8 +57,7 @@ describe("daemon password form model", () => {
       payload: { password: exact72 },
     });
     expect(form.getState().submitting).toBe(true);
-    form.finishSubmitSuccess();
-    expect(form.getState().submitting).toBe(false);
+    form.finishSubmitError({ message: "Network timeout" });
 
     // Exact 8 chars succeeds.
     const exact8 = "a".repeat(DAEMON_PASSWORD_MIN_CHARS);
@@ -65,7 +72,7 @@ describe("daemon password form model", () => {
   test("change mode requires current password on remote sessions and maps server incorrect_password to field error", () => {
     const form = openDaemonPasswordForm({
       mode: "change",
-      isLocalCredential: false,
+      host: REMOTE,
     });
 
     form.setNewPassword("new-secret-123");
@@ -98,7 +105,7 @@ describe("daemon password form model", () => {
   test("change mode omits currentPassword on local-credential sessions", () => {
     const form = openDaemonPasswordForm({
       mode: "change",
-      isLocalCredential: true,
+      host: ON_HOST_MACHINE,
     });
 
     form.setNewPassword("recovered-secret");
@@ -112,7 +119,7 @@ describe("daemon password form model", () => {
   test("remote remove step seeds currentPassword from change step and submits password=null", () => {
     const form = openDaemonPasswordForm({
       mode: "change",
-      isLocalCredential: false,
+      host: REMOTE,
     });
     form.setCurrentPassword("my-current-pw");
     form.enterRemoveStep();
@@ -132,6 +139,42 @@ describe("daemon password form model", () => {
 
     form.backToChangeStep();
     expect(form.getState().step).toBe("change");
+  });
+
+  test("says what the submitted change does until the host answers, whatever the host sends meanwhile", () => {
+    const relayOpen: PasswordHost = {
+      ...REMOTE,
+      accounts: {
+        independentHostPassword: false,
+        policy: { mode: "open", relayRequiresAuth: false },
+        accountLabel: "Mo",
+        currentCredentialId: null,
+      },
+    };
+    const relayClosed: PasswordHost = {
+      ...relayOpen,
+      accounts: {
+        independentHostPassword: false,
+        policy: { mode: "protected", relayRequiresAuth: true },
+        accountLabel: "Mo",
+        currentCredentialId: "cred",
+      },
+    };
+    const form = openDaemonPasswordForm({ mode: "set", host: REMOTE });
+    form.applyHost(relayOpen);
+    expect(form.getState().effects.warning).toBe("relay_stays_invite_only");
+
+    form.setNewPassword("new-secret-123");
+    form.setConfirmPassword("new-secret-123");
+    expect(form.beginSubmit().valid).toBe(true);
+    form.applyHost(relayClosed);
+    expect(form.getState()).toMatchObject({
+      submitting: true,
+      effects: { warning: "relay_stays_invite_only" },
+    });
+
+    form.finishSubmitError({ message: "Network timeout" });
+    expect(form.getState()).toMatchObject({ submitting: false, effects: { warning: null } });
   });
 
   test("shouldSyncHostProfilePassword skips persisting password on local-only profiles when using localCredentialAuth", () => {

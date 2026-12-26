@@ -575,7 +575,14 @@ export default function contribute(server: PluginServerContext) {
 const HOST_PASSWORD = "correct-password";
 const JUNK = "junk-password";
 
-type GatedHost = "password" | "access control on, no password" | "open";
+const GATED_HOSTS = {
+  password: { password: true, accessControl: false },
+  "password and access control on": { password: true, accessControl: true },
+  "access control on, no password": { password: false, accessControl: true },
+  open: { password: false, accessControl: false },
+} as const;
+
+type GatedHost = keyof typeof GATED_HOSTS;
 
 const gatedHosts = createAdmissionHosts();
 afterEach(() => gatedHosts.stopAll());
@@ -586,13 +593,14 @@ async function startGatedHost(
   kind: GatedHost,
   { auth, counted } = createCountingPassword(HOST_PASSWORD),
 ) {
+  const settings = GATED_HOSTS[kind];
   const pluginDir = await writePlugin("gate", SWITCHABLE_AUTHENTICATOR);
   const host = await gatedHosts.startEmpty({
-    auth: kind === "password" ? auth : undefined,
+    auth: settings.password ? auth : undefined,
     plugins: { daemonVersion: VERSION, directories: { gate: pluginDir } },
   });
   const owner = await host.operator();
-  if (kind === "access control on, no password") {
+  if (settings.accessControl) {
     await owner.setAccessPolicy({ mode: "protected" });
   }
 
@@ -815,7 +823,7 @@ test.each([
 ])(
   "asks the authenticator when the host password $change before the device has signed",
   async ({ nextPassword, checks }) => {
-    const host = await startGatedHost("password");
+    const host = await startGatedHost("password and access control on");
     const accountsBefore = await host.accountLabels();
     const results = [];
     // "another account" goes last: it is the one answer that stores an account.

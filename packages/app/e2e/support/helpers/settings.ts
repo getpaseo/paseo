@@ -1,4 +1,4 @@
-import { expect, type Page } from "@playwright/test";
+import { expect, type Locator, type Page } from "@playwright/test";
 import { buildCreateAgentPreferences, buildSeededHost, TEST_HOST_LABEL } from "./daemon-registry";
 import { getServerId } from "./server-id";
 import { expectAppRoute } from "./route-assertions";
@@ -645,8 +645,49 @@ export async function expectHostProvidersCard(page: Page, serverId: string): Pro
   await expect(page.getByTestId("host-page-providers-card")).toBeVisible();
 }
 
-export async function openAddProvider(page: Page): Promise<void> {
-  await page.getByTestId("provider-list-add").click();
+/** Where Add provider is pressed: the page's header, or the row under the list. Setup has only the row. */
+export type AddProviderEntry = "header" | "list";
+
+export type ProviderKind =
+  | "From the registry"
+  | "Duplicate one of your providers"
+  | "Custom command";
+
+const ADD_PROVIDER_ENTRY_TEST_ID: Record<AddProviderEntry, string> = {
+  header: "provider-list-add",
+  list: "provider-list-add-row",
+};
+
+/** The Add provider control on screen. */
+export function addProviderEntry(page: Page, entry: AddProviderEntry): Locator {
+  // The list screen stays mounted under an open provider, so only one of the two is on screen.
+  return page.getByTestId(ADD_PROVIDER_ENTRY_TEST_ID[entry]).filter({ visible: true });
+}
+
+/** Presses Add provider, which first asks what to add. */
+export async function openAddProvider(page: Page, entry: AddProviderEntry): Promise<void> {
+  await addProviderEntry(page, entry).click();
+  await expect(page.getByRole("button", { name: "From the registry", exact: true })).toBeVisible();
+}
+
+export async function chooseProviderKind(page: Page, kind: ProviderKind): Promise<void> {
+  await page.getByRole("button", { name: kind, exact: true }).click();
+}
+
+/** Back from a kind's own step to the question of what to add. */
+export async function backToProviderKinds(page: Page): Promise<void> {
+  await page.getByTestId("add-provider-sheet").getByRole("button", { name: "Back" }).click();
+  await expect(page.getByRole("button", { name: "From the registry", exact: true })).toBeVisible();
+}
+
+export async function closeAddProvider(page: Page): Promise<void> {
+  await page.keyboard.press("Escape");
+  await expect(page.getByTestId("add-provider-sheet")).toHaveCount(0);
+}
+
+export async function openProviderRegistry(page: Page, entry: AddProviderEntry): Promise<void> {
+  await openAddProvider(page, entry);
+  await chooseProviderKind(page, "From the registry");
   await expect(page.getByRole("textbox", { name: "Search providers" })).toBeVisible();
 }
 
@@ -697,8 +738,12 @@ export async function expectProviderPageLoaded(page: Page, providerName: string)
   await expect(page.getByTestId("provider-detail-title")).toHaveText(providerName, {
     timeout: 30_000,
   });
+  // Scoped to the page: the list beside it has a row menu of the same name.
   await expect(
-    page.getByRole("button", { name: `${providerName} actions`, exact: true }),
+    page
+      .getByTestId("provider-detail-page")
+      .filter({ visible: true })
+      .getByRole("button", { name: `${providerName} actions`, exact: true }),
   ).toBeVisible({ timeout: 30_000 });
 }
 
@@ -731,9 +776,13 @@ export async function expectInstallOpensGuide(page: Page, guideUrl: string): Pro
   await opened.close();
 }
 
+/** Closes the page beside its list, or goes back to the list the page replaced. */
 export async function leaveProviderDetail(page: Page): Promise<void> {
-  await page.getByTestId("provider-detail-back").click();
-  await expect(page.getByTestId("provider-list")).toBeVisible();
+  // The list is already on screen beside an open page, so wait for the page to go. Screens retained
+  // under this one stay in the document.
+  await page.getByTestId("provider-detail-back").filter({ visible: true }).click();
+  await expect(page.getByTestId("provider-detail-page").filter({ visible: true })).toHaveCount(0);
+  await expect(page.getByTestId("provider-list").filter({ visible: true })).toBeVisible();
 }
 
 export async function expectHostNoDaemonLifecycleRow(page: Page): Promise<void> {

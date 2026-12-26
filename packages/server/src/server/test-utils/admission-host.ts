@@ -129,6 +129,7 @@ export interface SeededHome {
     /** Revoked Teammate devices. Signing one in again restores it, so no two tests share one. */
     revoked: Record<Route, DeviceKey>;
     revokedForPasswordSignIn: Record<Route, DeviceKey>;
+    revokedForKeptPassword: Record<Route, DeviceKey>;
   };
   teammate: SignedIn;
   /** One unused collaborator invitation per route, because redeeming consumes it. */
@@ -419,6 +420,7 @@ async function seedDevices(host: RunningHost, stored: StoredAccess): Promise<See
 
   const revoked = await revokedDevices();
   const revokedForPasswordSignIn = await revokedDevices();
+  const revokedForKeptPassword = await revokedDevices();
   const unusedInvitations = async () => ({
     socket: await unusedInvitation(),
     direct: await unusedInvitation(),
@@ -432,7 +434,13 @@ async function seedDevices(host: RunningHost, stored: StoredAccess): Promise<See
   }
   return {
     homeRoot: host.homeRoot,
-    devices: { owner: owner.key, teammate: teammate.key, revoked, revokedForPasswordSignIn },
+    devices: {
+      owner: owner.key,
+      teammate: teammate.key,
+      revoked,
+      revokedForPasswordSignIn,
+      revokedForKeptPassword,
+    },
     teammate: { accountId: teammate.accountId, credentialId: teammate.credentialId },
     invitations,
     invitationsBesideWrongPassword,

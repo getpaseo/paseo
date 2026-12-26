@@ -1,21 +1,19 @@
-import Plus from "lucide-react-native/icons/plus";
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import { View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
-import { useProviderInstallation } from "@/components/provider-installation";
-import { SettingsAddRow, SettingsCard, SettingsSection } from "@/components/settings";
-import { Button } from "@/components/ui/button";
+import { SettingsAddRow, SettingsCard } from "@/components/settings";
 import { SkeletonPulse, useSkeletonPulse } from "@/components/ui/skeleton";
 import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
-import { useHostFeature } from "@/runtime/host-features";
-import { useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import { createCardRowGeometry } from "@/components/ui/control-geometry";
+import { settingsStyles } from "@/styles/settings";
 import { buildProviderDefinitions } from "@/utils/provider-definitions";
+import { useCanAddProvider, type AddProvider } from "./add-provider-action";
 import { AddProviderSheet } from "./add-provider-sheet";
-import { InstanceSheet } from "./instance-sheet";
-import { useProviderConfigActions, type ProviderEntry } from "./provider-config";
+import type { ProviderEntry } from "./provider-config";
+import { useProviderDetail } from "./provider-detail";
 import { ProviderGlyph } from "./provider-glyph";
+import { useProviderMenu } from "./provider-menu";
 import { ProviderNotice } from "./provider-notice";
 import { ProviderRow } from "./provider-row";
 import { readRowSummary } from "./row-summary";
@@ -23,53 +21,42 @@ import type { ProviderSheetFrame } from "./sheet-frame";
 
 export interface ProviderListProps {
   serverId: string;
+  /** Opens the Add provider sheet, which the list draws. */
+  addProvider: AddProvider;
   /** Opens a provider's detail wherever the host shows it: a Settings page or a sheet. */
   onOpenProvider: (providerId: string) => void;
+  /** A provider was removed from its row; close whatever still shows it. */
+  onRemoved?: (serverId: string, providerId: string) => void;
+  /** The provider whose page is open beside the list. */
+  selectedProviderId?: string | null;
   /** Where the sheets the list opens sit. Defaults to a sheet over the current screen. */
   sheetFrame?: ProviderSheetFrame;
 }
 
 /** The host's providers, each saying how it is, and the way to add one. */
-export function ProviderList({ serverId, onOpenProvider, sheetFrame }: ProviderListProps) {
+export function ProviderList({
+  serverId,
+  addProvider,
+  onOpenProvider,
+  onRemoved,
+  selectedProviderId,
+  sheetFrame,
+}: ProviderListProps) {
   const { t } = useTranslation();
-  const isConnected = useHostRuntimeIsConnected(serverId) && serverId.length > 0;
-  const { entries, isLoading } = useProvidersSnapshot(serverId);
-  const { setEnabled, togglingProviderId } = useProviderConfigActions(serverId);
-  const definitions = useMemo(() => buildProviderDefinitions(entries), [entries]);
-  const instances = useHostFeature(serverId, "providerInstances");
-  const [duplicating, setDuplicating] = useState(false);
-  const openDuplicate = useCallback(() => setDuplicating(true), []);
-  const closeDuplicate = useCallback(() => setDuplicating(false), []);
-  const [adding, setAdding] = useState(false);
-  const openAdd = useCallback(() => setAdding(true), []);
-  const closeAdd = useCallback(() => setAdding(false), []);
+  const canAdd = useCanAddProvider(serverId);
+  const { close: closeAddProvider } = addProvider;
   const handleAdded = useCallback(
     (providerId: string) => {
-      setAdding(false);
-      setDuplicating(false);
+      closeAddProvider();
       onOpenProvider(providerId);
     },
-    [onOpenProvider],
+    [closeAddProvider, onOpenProvider],
   );
-
-  const addButton = useMemo(
-    () =>
-      isConnected ? (
-        <Button
-          variant="ghost"
-          leftIcon={Plus}
-          onPress={openAdd}
-          accessibilityLabel={t("settings.providers.addProvider")}
-          testID="provider-list-add"
-        >
-          {t("settings.providers.list.add")}
-        </Button>
-      ) : null,
-    [isConnected, openAdd, t],
-  );
+  const { entries, isLoading } = useProvidersSnapshot(serverId);
+  const definitions = useMemo(() => buildProviderDefinitions(entries), [entries]);
 
   let body: React.ReactNode;
-  if (!isConnected) {
+  if (!canAdd) {
     body = <ProviderNotice message={t("settings.providers.unavailable")} />;
   } else if (isLoading) {
     body = <ProviderRowsSkeleton />;
@@ -81,56 +68,38 @@ export function ProviderList({ serverId, onOpenProvider, sheetFrame }: ProviderL
           if (!entry) return null;
           return (
             <ListedProvider
-              key={definition.id}
+              // The host is part of the key, so nothing read on one host shows on another.
+              key={`${serverId}:${definition.id}`}
               serverId={serverId}
               entry={entry}
               label={definition.label}
-              toggling={togglingProviderId === definition.id}
+              selected={selectedProviderId === definition.id}
               onOpen={onOpenProvider}
-              onToggle={setEnabled}
+              onRemoved={onRemoved}
             />
           );
         })}
         <SettingsAddRow
           label={t("settings.providers.addProvider")}
-          onPress={openAdd}
+          onPress={addProvider.open}
           testID="provider-list-add-row"
         />
-        {instances ? (
-          <SettingsAddRow
-            label={t("settings.providers.instance.duplicateProvider")}
-            onPress={openDuplicate}
-            testID="provider-list-duplicate-row"
-          />
-        ) : null}
       </SettingsCard>
     );
   }
 
   return (
     <>
-      <SettingsSection
-        title={t("settings.providers.title")}
-        trailing={addButton}
-        testID="host-page-providers-card"
-      >
+      <View style={settingsStyles.section} testID="host-page-providers-card">
         {body}
-      </SettingsSection>
-      {isConnected ? (
+      </View>
+      {canAdd ? (
         <AddProviderSheet
           serverId={serverId}
-          visible={adding}
-          onClose={closeAdd}
+          visible={addProvider.opened}
+          opening={addProvider.opening}
+          onClose={closeAddProvider}
           onAdded={handleAdded}
-          frame={sheetFrame}
-        />
-      ) : null}
-      {isConnected && instances ? (
-        <InstanceSheet
-          serverId={serverId}
-          visible={duplicating}
-          onClose={closeDuplicate}
-          onCreated={handleAdded}
           frame={sheetFrame}
         />
       ) : null}
@@ -138,42 +107,71 @@ export function ProviderList({ serverId, onOpenProvider, sheetFrame }: ProviderL
   );
 }
 
-/** A row reads its provider's installation itself; the detail shares the same requests. */
+/** A row reads its provider itself, as its page does; both share the same requests. */
 function ListedProvider({
   serverId,
   entry,
   label,
-  toggling,
+  selected,
   onOpen,
-  onToggle,
+  onRemoved,
 }: {
   serverId: string;
   entry: ProviderEntry;
   label: string;
-  toggling: boolean;
+  selected: boolean;
   onOpen: (provider: string) => void;
-  onToggle: (provider: string, enabled: boolean) => void;
+  onRemoved: ProviderListProps["onRemoved"];
 }) {
-  const installation = useProviderInstallation({
+  const handleRemoved = useCallback(
+    () => onRemoved?.(serverId, entry.provider),
+    [entry.provider, onRemoved, serverId],
+  );
+  const detail = useProviderDetail({
     serverId,
     provider: entry.provider,
-    visible: true,
+    onRemoved: handleRemoved,
   });
+  const { menu, overlays } = useProviderMenu({
+    serverId,
+    detail,
+    entry,
+    onOpenProvider: onOpen,
+  });
+  const { removing } = detail;
+  // A detail opened on a provider being removed would outlive the removal that closes it.
+  const handleOpen = useCallback(
+    (provider: string) => {
+      if (!removing) onOpen(provider);
+    },
+    [onOpen, removing],
+  );
   const icon = useMemo(
     () => <ProviderGlyph serverId={serverId} provider={entry.provider} />,
     [entry.provider, serverId],
   );
+  const rowMenu = useMemo(
+    () => ({ ...menu, testID: `provider-row-menu-${entry.provider}` }),
+    [entry.provider, menu],
+  );
   return (
-    <ProviderRow
-      provider={entry.provider}
-      label={label}
-      icon={icon}
-      summary={readRowSummary(entry, installation)}
-      enabled={entry.enabled}
-      toggling={toggling}
-      onOpen={onOpen}
-      onToggle={onToggle}
-    />
+    <>
+      <ProviderRow
+        provider={entry.provider}
+        label={label}
+        icon={icon}
+        summary={readRowSummary(entry, detail.installation)}
+        checking={detail.checking}
+        menu={rowMenu}
+        enabled={entry.enabled}
+        busy={detail.toggling || detail.removing}
+        selected={selected}
+        onOpen={handleOpen}
+        onToggle={detail.setEnabled}
+      />
+      {/* Outside the row: a press or the pointer in a sheet is not one on the row. */}
+      {overlays}
+    </>
   );
 }
 

@@ -53,7 +53,7 @@ import { pluginErrorText } from "./error-text";
 import { InstallPluginSheet } from "./install-sheet";
 import { InstalledPluginItems, UninstallItem, useInstalledActions } from "./installed-actions";
 import type { PluginChange, PluginOperationKind } from "./operations";
-import { manageableHosts, readyHosts } from "./plugin-hosts";
+import { manageableHosts, readyHosts, type PluginHost } from "./plugin-hosts";
 import type { PluginGallery } from "./use-plugin-gallery";
 
 const SUBMIT_PLUGIN_URL =
@@ -134,56 +134,67 @@ export function MenuTrigger({ label, testID }: { label: string; testID: string }
   );
 }
 
-/** The screen's occasional actions: install from a source, turn plugins off, submit a plugin. */
-export function PluginGalleryMenu({ gallery }: { gallery: PluginGallery }) {
+/** Turns every plugin on one host off or on. */
+function HostPluginsItem({ host, named }: { host: PluginHost; named: boolean }) {
   const { t } = useTranslation();
   const toast = useToast();
-  const { scope, shown } = gallery;
-  const sourceInstallSupported = manageableHosts(readyHosts(shown)).some(
-    (host) => host.installs.sources,
-  );
-  // Turning every plugin off is a decision about one host.
-  const host = scope.kind === "host" ? scope.host : null;
-  const { config, patchConfig } = useDaemonConfig(host?.serverId ?? null);
-  const [installing, setInstalling] = useState(false);
-  const pluginsOn = config?.pluginsEnabled === true;
-  const openInstall = useCallback(() => setInstalling(true), []);
-  const closeInstall = useCallback(() => setInstalling(false), []);
+  const { patchConfig } = useDaemonConfig(host.serverId);
+  const { label, pluginsEnabled } = host;
   const toggle = useCallback(async () => {
+    const [title, titleOnHost] = pluginsEnabled
+      ? (["feedback.globalDisabled", "gallery.hosts.pluginsDisabled"] as const)
+      : (["feedback.globalEnabled", "gallery.hosts.pluginsEnabled"] as const);
     try {
-      await patchConfig({ pluginsEnabled: !pluginsOn });
-      toast.show(
-        pluginsOn
-          ? t("settings.plugins.feedback.globalDisabled")
-          : t("settings.plugins.feedback.globalEnabled"),
-        { variant: "success" },
-      );
+      await patchConfig({ pluginsEnabled: !pluginsEnabled });
+      const message = named
+        ? t(`settings.plugins.${titleOnHost}`, { host: label })
+        : t(`settings.plugins.${title}`);
+      toast.show(message, { variant: "success" });
     } catch (error) {
       toast.error(pluginErrorText(error));
     }
-  }, [patchConfig, pluginsOn, t, toast]);
+  }, [label, named, patchConfig, pluginsEnabled, t, toast]);
+  const action = pluginsEnabled ? "disableAll" : "enableAll";
+  return (
+    <DropdownMenuItem
+      leading={powerIcon}
+      onSelect={toggle}
+      disabled={pluginsEnabled === undefined}
+      testID={`plugin-gallery-power-${host.serverId}`}
+    >
+      {named
+        ? t(`settings.plugins.gallery.hosts.${action}`, { host: label })
+        : t(`settings.plugins.gallery.actions.${action}`)}
+    </DropdownMenuItem>
+  );
+}
+
+/** The screen's occasional actions: install from a source, submit a plugin, turn a host's off. */
+export function PluginGalleryMenu({ gallery }: { gallery: PluginGallery }) {
+  const { t } = useTranslation();
+  const manageable = manageableHosts(readyHosts(gallery.hosts));
+  const named = gallery.hosts.length > 1;
+  const [installing, setInstalling] = useState(false);
+  const openInstall = useCallback(() => setInstalling(true), []);
+  const closeInstall = useCallback(() => setInstalling(false), []);
   const submit = useCallback(() => void openExternalUrl(SUBMIT_PLUGIN_URL), []);
   const label = t("settings.plugins.gallery.menu");
   return (
     <>
       <DropdownMenu>
         <MenuTrigger label={label} testID="plugin-gallery-menu" />
-        <DropdownMenuContent align="end" width={220} sheetTitle={label}>
-          {sourceInstallSupported ? (
+        <DropdownMenuContent align="end" width={named ? 340 : 220} sheetTitle={label}>
+          {manageable.some((host) => host.installs.sources) ? (
             <DropdownMenuItem leading={installIcon} onSelect={openInstall}>
               {t("settings.plugins.gallery.actions.installFromSource")}
-            </DropdownMenuItem>
-          ) : null}
-          {host?.canManage ? (
-            <DropdownMenuItem leading={powerIcon} onSelect={toggle} disabled={!config}>
-              {pluginsOn
-                ? t("settings.plugins.gallery.actions.disableAll")
-                : t("settings.plugins.gallery.actions.enableAll")}
             </DropdownMenuItem>
           ) : null}
           <DropdownMenuItem leading={linkIcon} onSelect={submit}>
             {t("settings.plugins.gallery.actions.submit")}
           </DropdownMenuItem>
+          {manageable.map((host) => (
+            <HostPluginsItem key={host.serverId} host={host} named={named} />
+          ))}
         </DropdownMenuContent>
       </DropdownMenu>
       {installing ? (

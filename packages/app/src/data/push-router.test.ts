@@ -19,6 +19,7 @@ import {
   mountServerDataPushRouter,
   workspaceTerminalsPushRoute,
 } from "@/data/push-router";
+import { releasable } from "@/test/releasable";
 
 type ProvidersSnapshotUpdateMessage = Extract<
   SessionOutboundMessage,
@@ -110,6 +111,10 @@ function createFakeClient(config: { rejectCheckoutDiffSubscribe?: boolean } = {}
   ): OwnedSubscription<T> {
     const observers = new Set<SubscriptionObserver<T>>();
     let active = true;
+    let settleClosed!: () => void;
+    const closed = new Promise<void>((resolve) => {
+      settleClosed = resolve;
+    });
     const cleanups = types.map((type) =>
       on(type, (message) => {
         if (!matches(message)) return;
@@ -123,6 +128,7 @@ function createFakeClient(config: { rejectCheckoutDiffSubscribe?: boolean } = {}
     return {
       subscriptionId: snapshot.subscriptionId,
       ready: Promise.resolve(snapshot),
+      closed,
       subscribe: (observer) => {
         observers.add(observer);
         observer.snapshot(snapshot);
@@ -136,6 +142,7 @@ function createFakeClient(config: { rejectCheckoutDiffSubscribe?: boolean } = {}
         cleanups.forEach((cleanup) => cleanup());
         observers.clear();
         released();
+        settleClosed();
       },
     };
   }
@@ -249,7 +256,7 @@ function createDiffStreamClient() {
     subscriptionId: "none",
     ready: Promise.resolve(undefined as never),
     subscribe: () => () => {},
-    release: async () => {},
+    ...releasable(),
   };
   const client: RouterClient = {
     async getProvidersSnapshot() {
@@ -274,9 +281,9 @@ function createDiffStreamClient() {
           observers.add(observer);
           return () => observers.delete(observer);
         },
-        release: async () => {
+        ...releasable(() => {
           released = true;
-        },
+        }),
       };
     },
   };

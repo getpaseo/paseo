@@ -1,17 +1,20 @@
 import ChevronRight from "lucide-react-native/icons/chevron-right";
-import { useCallback, useMemo, useState, type ReactNode } from "react";
-import { View, type AccessibilityState } from "react-native";
+import { useCallback, useMemo, useState, type ReactNode, type Ref } from "react";
+import { View, type AccessibilityState, type ViewProps } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { AppearanceText as Text } from "@/appearance/text";
 import { ControlSizeProvider } from "@/components/ui/control-size";
 import { ExternalLinkLabel } from "@/components/ui/external-link";
 import { mutedIconColorMapping } from "@/components/ui/icon-color";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
+import { isDrawnWithin } from "@/components/ui/pointer-target";
 import { PressRow } from "@/components/ui/press-row";
 import { SkeletonPulse, useSkeletonPulse } from "@/components/ui/skeleton";
 import { ICON_SIZE, type Theme } from "@/styles/theme";
 import { useSettingsRowLayout, type SettingsRowLayout } from "./row-density";
+import { useRowHeaderMenu, type SettingsRowHeaderMenu } from "./row-header-menu";
 import { SettingsRowTitle } from "./row-label";
+import { SettingsSelectionMark } from "./selection-mark";
 
 const ThemedChevron = withUnistyles(ChevronRight);
 const ThemedLoadingSpinner = withUnistyles(LoadingSpinner);
@@ -40,12 +43,20 @@ export interface SettingsRowHeaderProps {
   trailing?: ReactNode;
   onPress: () => void;
   disabled?: boolean;
+  /** What the row leads to is open beside the list the row is in. */
+  selected?: boolean;
+  /** Cuts the label and hint to a line each instead of wrapping them. */
+  oneLine?: boolean;
+  /** The row's container. */
+  ref?: Ref<View>;
   /** Turns the chevron down, for a row whose children are revealed in place. */
   expanded?: boolean;
   /** The row leaves the app, such as to a docs page: the summary and an outward arrow are drawn as an external link in place of the chevron. */
   external?: boolean;
   /** A control acting on the row's subject in place, such as a switch, before the chevron. */
   control?: ReactNode;
+  /** Further actions on the row's subject, before the control; see `useRowHeaderMenu`. */
+  menu?: SettingsRowHeaderMenu;
   /** Names the row for assistive tech when the label alone does not say where it leads. */
   accessibilityLabel?: string;
   accessibilityState?: AccessibilityState;
@@ -78,9 +89,13 @@ export function SettingsRowHeader({
   trailing,
   onPress,
   disabled,
+  selected = false,
+  oneLine = false,
+  ref,
   expanded = false,
   external = false,
   control,
+  menu,
   accessibilityLabel,
   accessibilityState,
   webAccessibilityProps,
@@ -90,17 +105,28 @@ export function SettingsRowHeader({
   const [pointerOver, setPointerOver] = useState(false);
   const handlePointerEnter = useCallback(() => setPointerOver(true), []);
   const handlePointerLeave = useCallback(() => setPointerOver(false), []);
+  // Leaving for the row's own open menu is not a leave to React; see `isDrawnWithin`.
+  const handlePointerMove = useCallback<NonNullable<ViewProps["onPointerMove"]>>(
+    (event) => setPointerOver(isDrawnWithin(event.currentTarget, event.target)),
+    [],
+  );
   const hovered = pointerOver && !disabled;
-  const rowStyle = useMemo(() => [layout.row, hovered && styles.hovered], [hovered, layout]);
+  const rowMenu = useRowHeaderMenu(menu, pointerOver);
+  const rowStyle = useMemo(
+    () => [layout.row, hovered && styles.hovered, selected && styles.selected],
+    [hovered, layout, selected],
+  );
+  const selection = useRowSelection(selected, accessibilityState);
   const chevronStyle = useMemo(
     () => [styles.chevron, expanded && styles.chevronExpanded],
     [expanded],
   );
-  // A hint can be a sentence, so a hinted row gives the room to the label column and caps the
-  // summary. A label alone keeps its one-line width and the summary truncates in what is left.
-  const hinted = Boolean(hint || hintStatus);
+  // A hint can be a sentence, and a one-line label has to be cut somewhere, so those rows give the
+  // room to the label column and cap the summary. A label alone otherwise keeps its one-line width
+  // and the summary truncates in what is left.
+  const labelTakesRoom = Boolean(hint || hintStatus) || oneLine;
   const showsChevron = !external && !disabled;
-  const contentStyle = hinted ? styles.contentRow : styles.labelContent;
+  const contentStyle = labelTakesRoom ? styles.contentRow : styles.labelContent;
   const controlSlot = useMemo(
     () =>
       control ? (
@@ -112,20 +138,31 @@ export function SettingsRowHeader({
   );
   return (
     <PressRow
+      ref={ref}
       {...webAccessibilityProps}
+      {...selection.webProps}
+      decoration={selection.mark}
       style={rowStyle}
       onPointerEnter={handlePointerEnter}
       onPointerLeave={handlePointerLeave}
+      onPointerMove={handlePointerMove}
+      onFocusWithin={rowMenu.onFocus}
+      onBlurWithin={rowMenu.onBlur}
       testID={testID}
       accessibilityRole={external ? "link" : "button"}
       accessibilityLabel={accessibilityLabel ?? (summary ? `${label}, ${summary}` : label)}
-      accessibilityState={accessibilityState}
+      accessibilityState={selection.accessibilityState}
       disabled={disabled}
       onPress={onPress}
       pressTargetStyle={styles.pressTarget}
       highlightStyle={styles.pressed}
       contentStyle={contentStyle}
-      actions={controlSlot}
+      actions={
+        <>
+          {rowMenu.button}
+          {controlSlot}
+        </>
+      }
       trailing={
         <>
           {trailing ? (
@@ -151,7 +188,7 @@ export function SettingsRowHeader({
           ) : null}
         </>
       }
-      trailingStyle={hinted ? styles.hintedTrailingRow : styles.trailingRow}
+      trailingStyle={labelTakesRoom ? styles.hintedTrailingRow : styles.trailingRow}
     >
       {leading ? (
         <View style={styles.leading} {...HIDDEN_FROM_ASSISTIVE_TECH}>
@@ -160,14 +197,33 @@ export function SettingsRowHeader({
       ) : null}
       <View style={styles.labelColumn}>
         <View {...HIDDEN_FROM_ASSISTIVE_TECH}>
-          <SettingsRowTitle label={label} accessory={labelAccessory} />
+          <SettingsRowTitle
+            label={label}
+            accessory={labelAccessory}
+            numberOfLines={oneLine ? 1 : undefined}
+          />
         </View>
-        {hintStatus ? (
-          <RowHintLine hint={hint} status={hintStatus} hintStyle={layout.hint} />
-        ) : null}
-        {hint && !hintStatus ? <Text style={layout.hint}>{hint}</Text> : null}
+        <RowHint hint={hint} status={hintStatus} style={layout.hint} oneLine={oneLine} />
       </View>
     </PressRow>
+  );
+}
+
+// React Native Web does not derive this from `accessibilityState.selected` on a button.
+const CURRENT_ROW = { "aria-current": "true" } as const;
+
+/** How a row says it is the selected one, to the eye and to assistive tech. */
+function useRowSelection(selected: boolean, accessibilityState: AccessibilityState | undefined) {
+  return useMemo(
+    () =>
+      selected
+        ? {
+            webProps: CURRENT_ROW,
+            accessibilityState: { ...accessibilityState, selected },
+            mark: <SettingsSelectionMark />,
+          }
+        : { webProps: null, accessibilityState, mark: null },
+    [accessibilityState, selected],
   );
 }
 
@@ -211,6 +267,27 @@ function RowTrailing({
         </Text>
       ) : null}
     </View>
+  );
+}
+
+/** The line under the label. A hint with a status is always one line. */
+function RowHint({
+  hint,
+  status,
+  style,
+  oneLine,
+}: {
+  hint: string | undefined;
+  status: SettingsRowHintStatus | undefined;
+  style: SettingsRowLayout["hint"];
+  oneLine: boolean;
+}) {
+  if (status) return <RowHintLine hint={hint} status={status} hintStyle={style} />;
+  if (!hint) return null;
+  return (
+    <Text style={style} numberOfLines={oneLine ? 1 : undefined}>
+      {hint}
+    </Text>
   );
 }
 
@@ -383,6 +460,9 @@ const styles = StyleSheet.create((theme) => ({
     marginRight: theme.spacing[2],
   },
   hovered: {
+    backgroundColor: theme.colors.surface2,
+  },
+  selected: {
     backgroundColor: theme.colors.surface2,
   },
   pressed: {

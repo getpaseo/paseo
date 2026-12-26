@@ -1,9 +1,16 @@
 import { useCallback, useMemo, useRef, useState } from "react";
-import { useQueryClient } from "@tanstack/react-query";
+import {
+  useMutation,
+  useMutationState,
+  useQueryClient,
+  type QueryClient,
+} from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { Alert } from "react-native";
-import type { MutableDaemonConfigPatch } from "@getpaseo/protocol/messages";
+import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { useToast } from "@/contexts/toast-api-context";
+import { readDaemonConfig } from "@/data/daemon-config";
+import { fetchProvidersSnapshot } from "@/data/providers-snapshot";
 import { useDaemonConfig } from "@/hooks/use-daemon-config";
 import {
   buildAcpProviderConfigPatch,
@@ -15,66 +22,107 @@ import { selectHostFeature, useHostFeature } from "@/runtime/host-features";
 import { useHostRuntimeClient } from "@/runtime/host-runtime";
 import { useSessionStore } from "@/stores/session-store";
 import { confirmDialog } from "@/utils/confirm-dialog";
-import {
-  createInstanceId,
-  newInstanceConfig,
-  readRemovalMessage,
-  type NewInstance,
-} from "./instance";
+import { createCustomCommandId, newCustomCommandConfig } from "./custom-command";
+import type { AddCustomCommand } from "./custom-command-form-model";
+import type { AddInstance } from "./instance-form-model";
+import { createInstanceId, newInstanceConfig, readRemovalMessage } from "./instance";
 import { createProviderSettingsWriter, type ProviderSettingsWriter } from "./instance-settings";
+import { useRemoveFromHost } from "./provider-removal";
 
 export type ProviderEntry = NonNullable<ReturnType<typeof useProvidersSnapshot>["entries"]>[number];
 
+type NumberedProviderConfig =
+  | ReturnType<typeof newInstanceConfig>
+  | ReturnType<typeof newCustomCommandConfig>;
+
+interface Toggle {
+  providerId: string;
+  enabled: boolean;
+}
+
 export interface ProviderConfigActions {
-  /** The provider whose Enabled switch is being saved. */
-  togglingProviderId: string | null;
+  /** The provider's Enabled switch is being saved, from its row or its page. */
+  isToggling: (providerId: string) => boolean;
   setEnabled: (providerId: string, enabled: boolean) => void;
   /** Config owns the provider, so Remove can delete it. */
   canRemove: (entry: ProviderEntry) => boolean;
-  /**
-   * The provider being removed, as it was when the user confirmed. It stays set once the removal
-   * succeeds, because whatever shows the provider closes next and keeps showing it until then, and
-   * ends when the host lists the provider again, as when the user adds it back.
-   */
-  removing: ProviderEntry | null;
   /** Asks first; resolves true once the provider is gone from config. */
   remove: (entry: ProviderEntry, providerLabel: string) => Promise<boolean>;
-  /** The catalog provider being written to config. */
+  /** A provider is being added. Until it lands, every other addition is refused. */
+  creating: boolean;
+  /** The catalog provider being added. */
   addingProviderId: string | null;
-  /** Writes a catalog provider to config and probes it; resolves true once it is listed. */
-  addFromCatalog: (entry: AcpProviderCatalogItem) => Promise<boolean>;
+  /**
+   * Writes a catalog provider to config and probes it; resolves with its ID once it is listed. A
+   * provider the host already holds under that ID is left as it is.
+   */
+  addFromCatalog: (entry: AcpProviderCatalogItem) => Promise<string | null>;
   /** Adds another instance of a registered provider under an ID no provider holds. */
-  addInstance: (instance: NewInstance) => { providerId: string; added: Promise<boolean> };
+  addInstance: AddInstance;
+  /** Adds a provider that launches a typed command, under an ID no provider holds. */
+  addCustomCommand: AddCustomCommand;
 }
 
-/** Writes a provider's Enabled flag, adds catalog providers and removes config-owned ones. */
+/**
+ * The IDs the host holds now. The host is asked at each creation: a list still loading, or read
+ * before another device added a provider, would name a held ID as free, and a config patch merges
+ * onto whatever holds it. Rejects when the host cannot say.
+ *
+ * The config it answers with replaces the cached one, so a provider found here shows as the host
+ * holds it even if the app missed the change that added it.
+ */
+async function readHeldProviderIds(input: {
+  client: DaemonClient;
+  queryClient: QueryClient;
+  serverId: string;
+}): Promise<Set<string>> {
+  const { client, serverId } = input;
+  const [config, { entries }] = await Promise.all([
+    readDaemonConfig(input),
+    // The app's client receives the list compacted; this is what expands it.
+    fetchProvidersSnapshot({ client, serverId, cwd: null }),
+  ]);
+  return new Set([
+    ...Object.keys(config.providers ?? {}),
+    ...entries.map((entry) => entry.provider),
+  ]);
+}
+
+/** Writes a provider's Enabled flag, adds providers and removes config-owned ones. */
 export function useProviderConfigActions(serverId: string): ProviderConfigActions {
   const { t } = useTranslation();
   const toast = useToast();
   const { config, patchConfig } = useDaemonConfig(serverId);
-  const { entries, refresh } = useProvidersSnapshot(serverId);
+  const { refresh } = useProvidersSnapshot(serverId);
+  const removeFromHost = useRemoveFromHost(serverId);
+  const client = useHostRuntimeClient(serverId);
+  const queryClient = useQueryClient();
   const supportsProviderRemoval = useHostFeature(serverId, "providerRemoval");
-  const [togglingProviderId, setTogglingProviderId] = useState<string | null>(null);
-  const [removal, setRemoval] = useState<{ entry: ProviderEntry; done: boolean } | null>(null);
   const removingRef = useRef<string | null>(null);
-  const [addingProviderId, setAddingProviderId] = useState<string | null>(null);
-  const addingRef = useRef<string | null>(null);
+  const [adding, setAdding] = useState<{ catalogId: string | null } | null>(null);
+  const addingRef = useRef(false);
 
+  // A row and the page beside it each hold these actions, so they read a write from its mutation.
+  const toggleKey = ["provider-enabled", serverId];
+  const { mutate: toggle } = useMutation({
+    mutationKey: toggleKey,
+    // The host may be on this machine or the local network while the browser reports offline.
+    networkMode: "always",
+    mutationFn: ({ providerId, enabled }: Toggle) =>
+      patchConfig({ providers: { [providerId]: { enabled } } }),
+    onError: (error) => Alert.alert(t("settings.providers.updateErrorTitle"), error.message),
+  });
+  const togglingIds = useMutationState({
+    filters: { mutationKey: toggleKey, status: "pending" },
+    select: (mutation) => (mutation.state.variables as Toggle).providerId,
+  });
+  const isToggling = useCallback(
+    (providerId: string) => togglingIds.includes(providerId),
+    [togglingIds],
+  );
   const setEnabled = useCallback(
-    (providerId: string, enabled: boolean) => {
-      setTogglingProviderId(providerId);
-      void patchConfig({ providers: { [providerId]: { enabled } } })
-        .catch((error: unknown) => {
-          Alert.alert(
-            t("settings.providers.updateErrorTitle"),
-            error instanceof Error ? error.message : String(error),
-          );
-        })
-        .finally(() => {
-          setTogglingProviderId((current) => (current === providerId ? null : current));
-        });
-    },
-    [patchConfig, t],
+    (providerId: string, enabled: boolean) => toggle({ providerId, enabled }),
+    [toggle],
   );
 
   // Config owns derived providers and the opt-in bundled catalog providers.
@@ -104,12 +152,9 @@ export function useProviderConfigActions(serverId: string): ProviderConfigAction
           destructive: true,
         });
         if (!confirmed) return false;
-        setRemoval({ entry, done: false });
-        await patchConfig({ removeProviders: [entry.provider] });
-        setRemoval({ entry, done: true });
+        await removeFromHost(entry);
         return true;
       } catch (error) {
-        setRemoval(null);
         Alert.alert(
           t("settings.providers.remove.errorTitle"),
           error instanceof Error ? error.message : String(error),
@@ -119,68 +164,91 @@ export function useProviderConfigActions(serverId: string): ProviderConfigAction
         removingRef.current = null;
       }
     },
-    [patchConfig, t],
+    [removeFromHost, t],
   );
 
-  // A sheet outlives each opening, so a finished removal ends here rather than with the sheet.
-  if (removal?.done && entries?.some((entry) => entry.provider === removal.entry.provider)) {
-    setRemoval(null);
-  }
-
+  // One addition at a time, from before its ID is chosen until it is listed.
   const add = useCallback(
-    async (providerId: string, buildPatch: () => MutableDaemonConfigPatch) => {
-      if (addingRef.current) return false;
-      addingRef.current = providerId;
-      setAddingProviderId(providerId);
+    async (catalogId: string | null, write: () => Promise<string>) => {
+      if (addingRef.current) return null;
+      addingRef.current = true;
+      setAdding({ catalogId });
       try {
-        await patchConfig(buildPatch());
+        const providerId = await write();
         await refresh([providerId]);
-        return true;
+        return providerId;
       } catch (error) {
         toast.error(error instanceof Error ? error.message : String(error));
-        return false;
+        return null;
       } finally {
-        if (addingRef.current === providerId) addingRef.current = null;
-        setAddingProviderId((current) => (current === providerId ? null : current));
+        addingRef.current = false;
+        setAdding(null);
       }
     },
-    [patchConfig, refresh, toast],
+    [refresh, toast],
   );
+
+  const readHeld = useCallback(async () => {
+    if (!client) throw new Error(t("workspace.terminal.hostDisconnected"));
+    return readHeldProviderIds({ client, queryClient, serverId });
+  }, [client, queryClient, serverId, t]);
 
   const addFromCatalog = useCallback(
     (entry: AcpProviderCatalogItem) =>
-      add(entry.id, () =>
-        buildAcpProviderConfigPatch(entry, (feature) =>
-          selectHostFeature(useSessionStore.getState(), serverId, feature),
-        ),
-      ),
-    [add, serverId],
+      add(entry.id, async () => {
+        const held = await readHeld();
+        // Another device may have added it since the registry was drawn; its entry stays.
+        if (!held.has(entry.id)) {
+          await patchConfig(
+            buildAcpProviderConfigPatch(entry, (feature) =>
+              selectHostFeature(useSessionStore.getState(), serverId, feature),
+            ),
+          );
+        }
+        return entry.id;
+      }),
+    [add, patchConfig, readHeld, serverId],
   );
 
-  const addInstance = useCallback(
-    (instance: NewInstance) => {
-      const taken = new Set([
-        ...(entries ?? []).map((entry) => entry.provider),
-        ...Object.keys(config?.providers ?? {}),
-      ]);
-      const providerId = createInstanceId(instance.baseId, instance.name, taken);
-      const added = add(providerId, () => ({
-        providers: { [providerId]: newInstanceConfig(instance) },
-      }));
-      return { providerId, added };
-    },
-    [add, config, entries],
+  // A provider the user names takes the first ID of its kind that the host does not hold.
+  const addNumbered = useCallback(
+    (createId: (held: ReadonlySet<string>) => string, entry: NumberedProviderConfig) =>
+      add(null, async () => {
+        const providerId = createId(await readHeld());
+        await patchConfig({ providers: { [providerId]: entry } });
+        return providerId;
+      }),
+    [add, patchConfig, readHeld],
+  );
+
+  const addInstance = useCallback<AddInstance>(
+    (instance) =>
+      addNumbered(
+        (held) => createInstanceId(instance.baseId, instance.name, held),
+        newInstanceConfig(instance),
+      ),
+    [addNumbered],
+  );
+
+  const addCustomCommand = useCallback<AddCustomCommand>(
+    (provider) =>
+      addNumbered(
+        (held) => createCustomCommandId(provider.name, held),
+        newCustomCommandConfig(provider),
+      ),
+    [addNumbered],
   );
 
   return {
-    togglingProviderId,
+    isToggling,
     setEnabled,
     canRemove,
-    removing: removal?.entry ?? null,
     remove,
-    addingProviderId,
+    creating: adding !== null,
+    addingProviderId: adding?.catalogId ?? null,
     addFromCatalog,
     addInstance,
+    addCustomCommand,
   };
 }
 

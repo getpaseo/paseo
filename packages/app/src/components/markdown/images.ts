@@ -14,6 +14,7 @@ import { resolveAssistantImageSource } from "@/utils/assistant-image-source";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type { AttachmentMetadata } from "@/attachments/types";
 import { resolveMarkdownPreviewImageSource } from "./image-source";
+import type { MarkdownMatcherPattern } from "@/markdown-matchers/pattern";
 import { prepareMarkdownSource, type MarkdownDestinations } from "./source";
 import { decodeMarkdownImage, getMarkdownImageStatus } from "./image-decoding";
 import { useMarkdownOccurrenceContext } from "./occurrence-context";
@@ -63,6 +64,8 @@ export function useMarkdownSource(
     commandNames?: ReadonlySet<string>;
     forgeReferencePattern?: string;
     destinations?: MarkdownDestinations;
+    /** Pass a stable array; a new one prepares the text again. */
+    matcherPatterns?: readonly MarkdownMatcherPattern[];
   } = {},
   /** Identity of this occurrence's image acquisitions. Defaults to context or one per call site. */
   occurrence?: string,
@@ -82,7 +85,7 @@ export function useMarkdownSource(
     [isEphemeral, occurrenceKey],
   );
   const itemTimestampMs = context.itemTimestampMs ?? occurrenceContext.itemTimestampMs;
-  const { commandNames, forgeReferencePattern, destinations = "host" } = links;
+  const { commandNames, forgeReferencePattern, destinations = "host", matcherPatterns } = links;
   const httpsOnly = destinations === "https";
   const workspaceRoot = httpsOnly ? undefined : context.workspaceRoot;
   const streaming = options?.streaming === true;
@@ -98,6 +101,7 @@ export function useMarkdownSource(
         commandNames,
         forgeReferencePattern,
         destinations,
+        matcherPatterns,
         // Every reveal of a live reply is new text; caching them would push out settled messages.
         cache: !streaming,
         projectKind,
@@ -108,6 +112,7 @@ export function useMarkdownSource(
       commandNames,
       forgeReferencePattern,
       destinations,
+      matcherPatterns,
       streaming,
       projectKind,
     ],
@@ -232,6 +237,7 @@ export function useMarkdownSource(
     markdown: prepared.render(resolved, unavailableImages, pendingImages),
     linkRecognition: prepared.linkRecognition,
     linkSource: prepared.linkSource,
+    isBuiltInLink: prepared.isBuiltInLink,
     imageSources: Object.fromEntries([...resolved].map(([source, url]) => [url, source])),
   };
 }

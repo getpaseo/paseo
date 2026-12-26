@@ -2,7 +2,7 @@ import { useCallback, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Image, ScrollView, Text, View, type PressableStateCallbackType } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
-import type { PluginListingIndex, PluginListing } from "@getpaseo/protocol/plugin-registry";
+import type { PluginListing } from "@getpaseo/protocol/plugin-registry";
 import { SettingsCard, SettingsSection } from "@/components/settings";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -24,11 +24,11 @@ import {
   listingText,
   type DirectorySort,
 } from "./listing";
-import type { PluginHost } from "./plugin-hosts";
+import type { PluginDirectory } from "./directory";
+import { describeHostFailures, type PluginHost } from "./plugin-hosts";
 import { PluginMeta, PluginRow, PluginTile } from "./plugin-row";
-import type { ListingLinks, usePluginDirectory } from "./queries";
+import type { MergedPluginDirectory } from "./queries";
 import { PluginRowsSkeleton } from "./skeletons";
-import { pluginErrorText } from "./error-text";
 import type { PluginGallery } from "./use-plugin-gallery";
 
 const SORTS: DirectorySort[] = ["popular", "recent", "name"];
@@ -55,20 +55,20 @@ function ListingRow({
   gallery,
   listing,
   onInstall,
-  links,
+  directory,
 }: {
   gallery: PluginGallery;
   listing: PluginListing;
   onInstall(listing: PluginListing, hosts?: readonly PluginHost[]): void;
-  links: ListingLinks;
+  directory: MergedPluginDirectory;
 }) {
   const { i18n } = useTranslation();
   const compact = useIsCompactFormFactor();
   const meta = useListingMeta();
   const { progress, installError } = useListingActivity(gallery, listing);
   const { name, description } = listingText(listing, i18n.language);
-  const open = useCallback(() => links.open(listing.id), [links, listing.id]);
-  const prepare = useCallback(() => links.prepare(listing.id), [links, listing.id]);
+  const open = useCallback(() => directory.open(listing.id), [directory, listing.id]);
+  const prepare = useCallback(() => directory.prefetch(listing.id), [directory, listing.id]);
   return (
     <PluginRow
       name={name}
@@ -78,7 +78,7 @@ function ListingRow({
       authorAvatar={listingAuthorAvatar(listing)}
       error={progress ? undefined : installError}
       // The host pill needs the room on a phone, and every row in the list ends the same way.
-      chevron={!compact || gallery.scope.kind === "host"}
+      chevron={!compact || gallery.hosts.length === 1}
       onPress={open}
       onPrepareOpen={prepare}
       accessibilityLabel={name}
@@ -91,14 +91,20 @@ function ListingRow({
 
 type HoverState = PressableStateCallbackType & { hovered?: boolean };
 
-function FeaturedCard({ listing, links }: { listing: PluginListing; links: ListingLinks }) {
+function FeaturedCard({
+  listing,
+  directory,
+}: {
+  listing: PluginListing;
+  directory: MergedPluginDirectory;
+}) {
   const { i18n } = useTranslation();
   const meta = useListingMeta();
   const { name, description } = listingText(listing, i18n.language);
   const image = listingFirstImage(listing, i18n.language);
   const source = useMemo(() => (image ? { uri: image } : null), [image]);
-  const open = useCallback(() => links.open(listing.id), [links, listing.id]);
-  const prepare = useCallback(() => links.prepare(listing.id), [links, listing.id]);
+  const open = useCallback(() => directory.open(listing.id), [directory, listing.id]);
+  const prepare = useCallback(() => directory.prefetch(listing.id), [directory, listing.id]);
   const cardStyle = useCallback(
     ({ hovered }: HoverState) => [styles.featured, hovered && styles.featuredHovered],
     [],
@@ -134,7 +140,13 @@ function FeaturedCard({ listing, links }: { listing: PluginListing; links: Listi
 }
 
 /** Every featured listing: a row to swipe on a phone, a grid of four or two columns otherwise. */
-function Featured({ listings, links }: { listings: PluginListing[]; links: ListingLinks }) {
+function Featured({
+  listings,
+  directory,
+}: {
+  listings: PluginListing[];
+  directory: MergedPluginDirectory;
+}) {
   const { t } = useTranslation();
   const compact = useIsCompactFormFactor();
   const grid = useContainerWidthBelow(FEATURED_FOUR_COLUMNS, { initialIsBelow: false });
@@ -149,7 +161,7 @@ function Featured({ listings, links }: { listings: PluginListing[]; links: Listi
         >
           {listings.map((listing) => (
             <View key={listing.id} style={styles.cellSwipe}>
-              <FeaturedCard listing={listing} links={links} />
+              <FeaturedCard listing={listing} directory={directory} />
             </View>
           ))}
         </ScrollView>
@@ -157,7 +169,7 @@ function Featured({ listings, links }: { listings: PluginListing[]; links: Listi
         <View style={styles.featuredGrid} onLayout={grid.onLayout}>
           {listings.map((listing) => (
             <View key={listing.id} style={cellStyle}>
-              <FeaturedCard listing={listing} links={links} />
+              <FeaturedCard listing={listing} directory={directory} />
             </View>
           ))}
         </View>
@@ -228,12 +240,12 @@ function ListingList({
   gallery,
   listings,
   onInstall,
-  links,
+  directory,
 }: {
   gallery: PluginGallery;
   listings: PluginListing[];
   onInstall(listing: PluginListing, hosts?: readonly PluginHost[]): void;
-  links: ListingLinks;
+  directory: MergedPluginDirectory;
 }) {
   const { t } = useTranslation();
   const [limit, setLimit] = useState(LISTING_PAGE);
@@ -255,7 +267,7 @@ function ListingList({
             gallery={gallery}
             listing={listing}
             onInstall={onInstall}
-            links={links}
+            directory={directory}
           />
         ))}
       </SettingsCard>
@@ -275,13 +287,13 @@ function Directory({
   index,
   query,
   onInstall,
-  links,
+  directory,
 }: {
   gallery: PluginGallery;
-  index: PluginListingIndex;
+  index: PluginDirectory;
   query: string;
   onInstall(listing: PluginListing, hosts?: readonly PluginHost[]): void;
-  links: ListingLinks;
+  directory: MergedPluginDirectory;
 }) {
   const { t, i18n } = useTranslation();
   const [category, setCategory] = useState<string>(ALL_CATEGORIES);
@@ -323,17 +335,43 @@ function Directory({
           testID="plugin-sort"
         />
       </View>
-      {featured.length ? <Featured listings={featured} links={links} /> : null}
+      {featured.length ? <Featured listings={featured} directory={directory} /> : null}
       <SettingsSection title={listTitle}>
         <ListingList
           key={`${query}\n${category}\n${sort}`}
           gallery={gallery}
           listings={listings}
           onInstall={onInstall}
-          links={links}
+          directory={directory}
         />
       </SettingsSection>
     </>
+  );
+}
+
+/** The hosts whose directory could not be read. What the others list still shows below. */
+function DirectoryFailures({
+  hosts,
+  directory,
+}: {
+  hosts: readonly PluginHost[];
+  directory: MergedPluginDirectory;
+}) {
+  const { t } = useTranslation();
+  if (directory.failures.length === 0) return null;
+  return (
+    <View style={styles.failures}>
+      <Alert
+        size="sm"
+        variant="error"
+        title={t("settings.plugins.gallery.directory.errorTitle")}
+        description={describeHostFailures(directory.failures, hosts)}
+      >
+        <Button variant="outline" onPress={directory.retry}>
+          {t("settings.plugins.states.retry")}
+        </Button>
+      </Alert>
+    </View>
   );
 }
 
@@ -342,46 +380,38 @@ export function BrowseTab({
   directory,
   query,
   onInstall,
-  links,
 }: {
   gallery: PluginGallery;
-  directory: ReturnType<typeof usePluginDirectory>;
+  directory: MergedPluginDirectory;
   query: string;
   onInstall(listing: PluginListing, hosts?: readonly PluginHost[]): void;
-  links: ListingLinks;
 }) {
   const { t } = useTranslation();
-  const retry = useCallback(() => void directory.query.refetch(), [directory.query]);
   if (!directory.supported)
     return (
       <Alert size="sm" variant="warning" title={t("settings.plugins.gallery.directory.update")} />
     );
-  if (directory.query.isError)
-    return (
-      <Alert
-        size="sm"
-        variant="error"
-        title={t("settings.plugins.gallery.directory.errorTitle")}
-        description={pluginErrorText(directory.query.error)}
-      >
-        <Button variant="outline" onPress={retry}>
-          {t("settings.plugins.states.retry")}
-        </Button>
-      </Alert>
+  let content = directory.pending ? <PluginRowsSkeleton testID="plugin-directory-loading" /> : null;
+  if (directory.index)
+    content = (
+      <Directory
+        gallery={gallery}
+        index={directory.index}
+        query={query}
+        onInstall={onInstall}
+        directory={directory}
+      />
     );
-  if (!directory.query.data) return <PluginRowsSkeleton testID="plugin-directory-loading" />;
   return (
-    <Directory
-      gallery={gallery}
-      index={directory.query.data}
-      query={query}
-      onInstall={onInstall}
-      links={links}
-    />
+    <>
+      <DirectoryFailures hosts={gallery.hosts} directory={directory} />
+      {content}
+    </>
   );
 }
 
 const styles = StyleSheet.create((theme) => ({
+  failures: { marginBottom: theme.spacing[6] },
   filters: {
     flexDirection: "row",
     flexWrap: "wrap",

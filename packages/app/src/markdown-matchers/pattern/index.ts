@@ -1,19 +1,37 @@
 import { joinAlternatives } from "./internal/combine";
-import { type PortableAlternative, emitAlternative } from "./internal/emit";
+import { type PortableAlternative, emitAlternative, emitWholeMatch } from "./internal/emit";
 import { parsePattern } from "./internal/parse";
 import { requireFastMatching } from "./internal/speed";
-import { PatternProblem } from "./internal/syntax";
+import { PatternProblem, type Sequence } from "./internal/syntax";
 
 /**
  * A Markdown matcher's pattern, rewritten in the regex syntax that JavaScript, ICU,
  * java.util.regex and Boost all read the same way. It needs no flags.
  */
 class CompiledPattern {
-  /** The pattern on its own. */
+  /** The pattern on its own, to be found in text. */
   readonly source: string;
+  /**
+   * The pattern for a match on its own, as `^(?:…)$`. What the pattern reads outside its match is
+   * taken to hold. The anchors also keep it from being an integer-like object key.
+   */
+  readonly wholeTextSource: string;
+  private readonly alternatives: readonly PortableAlternative[];
+  private readonly wholeText: RegExp;
 
-  constructor(private readonly alternatives: readonly PortableAlternative[]) {
-    this.source = joinAlternatives(alternatives);
+  constructor(parsed: readonly Sequence[]) {
+    this.alternatives = parsed.map(emitAlternative);
+    this.source = joinAlternatives(this.alternatives);
+    this.wholeTextSource = `^(?:${parsed.map(emitWholeMatch).join("|")})$`;
+    this.wholeText = new RegExp(this.wholeTextSource);
+  }
+
+  /**
+   * Whether all of `text` can be a match. The engine reports a match without its surroundings, so
+   * this is how one is traced back to its pattern.
+   */
+  matchesText(text: string): boolean {
+    return this.wholeText.test(text);
   }
 
   /** The parts `combineMarkdownPatterns` regroups across matchers. */
@@ -37,7 +55,7 @@ export function compileMarkdownMatcherPattern(pattern: RegExp): MarkdownMatcherP
   try {
     const parsed = parsePattern(pattern);
     requireFastMatching(parsed);
-    return { ok: true, pattern: new CompiledPattern(parsed.map(emitAlternative)) };
+    return { ok: true, pattern: new CompiledPattern(parsed) };
   } catch (error) {
     if (error instanceof PatternProblem) {
       return { ok: false, problem: error.message };
