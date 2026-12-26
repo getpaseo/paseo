@@ -38,9 +38,12 @@ import { openComposerChanges } from "@/workspace-tabs/open-supporting-view";
  */
 export const AgentTracks = memo(function AgentTracks({
   agentId,
+  parentServerId,
   parentAgentId,
 }: {
   agentId: string;
+  /** The parent's host, which is another host for a cross-host subagent. */
+  parentServerId: string;
   parentAgentId: string | null;
 }): ReactElement {
   const { workspace, tabId } = usePaneContext();
@@ -144,7 +147,7 @@ export const AgentTracks = memo(function AgentTracks({
         />
         <AgentHeartbeatsTrack serverId={serverId} agentId={agentId} />
         {parentAgentId ? (
-          <ParentAgentPill serverId={serverId} parentAgentId={parentAgentId} />
+          <ParentAgentPill serverId={parentServerId} parentAgentId={parentAgentId} />
         ) : null}
         <AgentTaskList tasks={tasks} />
         <SubagentsTrack

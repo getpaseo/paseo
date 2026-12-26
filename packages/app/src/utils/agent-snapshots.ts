@@ -113,6 +113,8 @@ export function normalizeAgentSnapshot(snapshot: AgentSnapshotPayload, serverId:
     : null;
   const archivedAt = snapshot.archivedAt ? new Date(snapshot.archivedAt) : null;
   const parent = getParentAddressFromLabels(snapshot.labels, serverId);
+  // The address keeps the parent's host, so a child on another host can still point back to it.
+  // Workspace features read the same-host projection below and stay on this host.
   const parentAgentId = parent?.serverId === serverId ? parent.agentId : null;
   // COMPAT(agentTurnIdentity): added in v0.2.6, remove after 2027-01-31 once daemon floor >= v0.2.6.
   // Old daemons expose only status. Normalize that legacy signal once so the rest
@@ -154,6 +156,7 @@ export function normalizeAgentSnapshot(snapshot: AgentSnapshotPayload, serverId:
     archivedAt,
     background: snapshot.background === true,
     parentAgentId,
+    parentAddress: parent,
     labels: snapshot.labels,
     metadata: snapshot.metadata,
   };
