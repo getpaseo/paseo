@@ -14,6 +14,7 @@ import { resolve, dirname, basename } from "path";
 import {
   open as openFile,
   readFile,
+  lstat,
   stat as statFile,
   mkdtemp,
   copyFile,
@@ -4981,6 +4982,53 @@ export async function commitAll(cwd: string, message: string): Promise<void> {
   await commitChanges(cwd, { message, addAll: true });
 }
 
+// Git checkout can remove a whole directory to restore a file, or remove a file
+// to recreate a parent directory. Refuse before reset changes the index.
+async function checkDiscardDeletions(
+  runGit: RunGitCommand,
+  cwd: string,
+  pathspecs: string[],
+): Promise<void> {
+  const { stdout, truncated } = await runGit(
+    [
+      "--literal-pathspecs",
+      "status",
+      "--porcelain=v1",
+      "-z",
+      "--no-renames",
+      "--untracked-files=no",
+      "--",
+      ...pathspecs,
+    ],
+    { cwd, timeout: DISCARD_CHANGES_TIMEOUT_MS, envOverlay: READ_ONLY_GIT_ENV },
+  );
+  if (truncated) throw new Error("Too many changes to check for conflicting paths.");
+  for (const entry of stdout.split("\0")) {
+    if (!entry.slice(0, 2).includes("D")) continue;
+    const file = entry.slice(3);
+    const parts = file.split("/");
+    let path = cwd;
+    for (const [index, part] of parts.entries()) {
+      path = resolve(path, part);
+      try {
+        const stats = await lstat(path);
+        const isParent = index < parts.length - 1;
+        if (!isParent && stats.isDirectory()) {
+          throw new Error(`Move the folder at "${file}" before restoring the file.`);
+        }
+        if (isParent && !stats.isDirectory()) {
+          throw new Error(
+            `Move "${parts.slice(0, index + 1).join("/")}" before restoring "${file}".`,
+          );
+        }
+      } catch (error) {
+        if (error instanceof Error && "code" in error && error.code === "ENOENT") break;
+        throw error;
+      }
+    }
+  }
+}
+
 export async function discardChanges(
   cwd: string,
   pathspecs: string[],
@@ -4991,6 +5039,7 @@ export async function discardChanges(
     return;
   }
   const runGit = getRunGitCommand(context);
+  await checkDiscardDeletions(runGit, worktreeRoot, pathspecs);
   try {
     await runGit(["--literal-pathspecs", "reset", "-q", "HEAD", "--", ...pathspecs], {
       cwd: worktreeRoot,
