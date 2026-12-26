@@ -3043,14 +3043,17 @@ async function collectCheckoutSnapshotFacts(
     paseoWorktree,
   };
 
-  const pushTargetPromise = storedBranchName
-    ? resolvePushTarget({
-        cwd,
-        storedBranchName,
-        paseoWorktree,
-        context: configContext,
-      })
-    : null;
+  // During a rebase the branch name is useful for display, but HEAD is temporary.
+  const isDetached = statusV2?.isDetached ?? headOnlyState?.isDetached;
+  const pushTargetPromise =
+    storedBranchName && !isDetached
+      ? resolvePushTarget({
+          cwd,
+          storedBranchName,
+          paseoWorktree,
+          context: configContext,
+        })
+      : null;
   let pullRequestLookupTarget = await resolveFactsPullRequestLookupTarget({
     cwd,
     inspected,
@@ -5619,11 +5622,17 @@ async function pushCurrentBranchUnqueued(
   context?: CheckoutContext,
 ): Promise<GitOperationResult> {
   await requireGitRepo(cwd, context);
-  const currentBranch = await getCurrentBranch(cwd, context);
-  if (!currentBranch || currentBranch === "HEAD") {
-    throw new Error("Unable to determine current branch for push");
+  const runGit = getRunGitCommand(context);
+  const { stdout } = await runGit(["symbolic-ref", "--quiet", "HEAD"], {
+    cwd,
+    envOverlay: READ_ONLY_GIT_ENV,
+    acceptExitCodes: [0, 1],
+  });
+  const sourceRef = stdout.trim();
+  if (!sourceRef.startsWith("refs/heads/")) {
+    throw new Error("Cannot push a detached HEAD. Finish the rebase or check out a branch first.");
   }
-  const storedBranchName = await readStoredBranchName(cwd, currentBranch, context);
+  const storedBranchName = sourceRef.slice("refs/heads/".length);
   // The status a client acted on can be older than the git configuration, so the destination is
   // resolved again before anything is sent.
   const target = await resolvePushTarget({ cwd, storedBranchName, context });

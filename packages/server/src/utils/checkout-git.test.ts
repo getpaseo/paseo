@@ -3081,6 +3081,37 @@ const x = 1;
     expect(existsSync(join(gitDir, "rebase-apply"))).toBe(false);
   });
 
+  it("does not offer or push a detached rebase HEAD to the branch upstream", async () => {
+    const { remoteDir } = setupRemoteTrackingMain(repoDir, tempDir);
+    const remoteHead = () =>
+      execFileSync("git", ["rev-parse", "refs/heads/main"], {
+        cwd: remoteDir,
+        encoding: "utf8",
+      }).trim();
+    const original = remoteHead();
+    checkoutNewBranch(repoDir, "topic");
+    commitFile(repoDir, "file.txt", "topic\n", "topic");
+    execFileSync("git", ["checkout", "main"], { cwd: repoDir });
+    commitFile(repoDir, "file.txt", "main\n", "main");
+    expect(() =>
+      execFileSync("git", ["rebase", "topic"], { cwd: repoDir, stdio: "pipe" }),
+    ).toThrow();
+
+    await expect(pushCurrentBranch(repoDir)).rejects.toThrow(/detached HEAD/);
+    expect(remoteHead()).toBe(original);
+    const expected = { currentBranch: "main", pushRemote: null, firstPushRemote: null };
+    expect(await getCheckoutStatus(repoDir)).toMatchObject(expected);
+    expect(await getCheckoutStatus(repoDir, { preservedWorktreeDirty: true })).toMatchObject(
+      expected,
+    );
+
+    execFileSync("git", ["rebase", "--abort"], { cwd: repoDir });
+    await pushCurrentBranch(repoDir);
+    expect(remoteHead()).toBe(
+      execFileSync("git", ["rev-parse", "HEAD"], { cwd: repoDir, encoding: "utf8" }).trim(),
+    );
+  });
+
   it("pushes the current branch to origin", async () => {
     const { remoteDir } = setupRemoteTrackingMain(repoDir, tempDir);
 
