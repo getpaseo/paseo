@@ -11696,14 +11696,12 @@ export class Session {
         ? await this.agentManager.describeTimeline(msg.agentId)
         : null;
       const forkContext = await buildAgentForkContextAttachment({
-        rows: this.agentManager.walkTimelineBack(msg.agentId, {
-          ...(msg.boundaryCursor ? { beforeSeq: msg.boundaryCursor.seq + 1 } : {}),
-          ...(head ? { expected: head } : {}),
-        }),
+        walkBack: (options) => this.agentManager.walkTimelineBack(msg.agentId, options),
         cursorBoundary:
           msg.boundaryCursor && head
             ? {
                 timelineEpoch: this.wireEpoch(head.epoch, head.retirementCount),
+                head,
                 cursor: msg.boundaryCursor,
               }
             : null,

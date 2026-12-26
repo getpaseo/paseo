@@ -583,10 +583,7 @@ export class AgentTimeline {
         }
       }
       await this.run(scope, async () => {
-        const after = await this.requireHead(scope);
-        if (after.epoch !== head.epoch || after.retirementCount !== head.retirementCount) {
-          throw new TimelineHistoryChangedError();
-        }
+        assertSameHistoryHead(await this.requireHead(scope), head);
       });
     } catch (error) {
       if (error instanceof TimelineHistoryChangedError) {
@@ -920,8 +917,8 @@ export class AgentTimeline {
         const head = await this.requireHead(scope);
         if (pinned === null) {
           pinned = { epoch: head.epoch, retirementCount: head.retirementCount };
-        } else if (head.epoch !== pinned.epoch || head.retirementCount !== pinned.retirementCount) {
-          throw new TimelineHistoryChangedError();
+        } else {
+          assertSameHistoryHead(head, pinned);
         }
         const backend = this.backendFor(scope);
         return direction === "backward"
@@ -989,6 +986,15 @@ export class AgentTimeline {
 }
 
 function settledOperation(): void {}
+
+function assertSameHistoryHead(
+  head: TimelineHead,
+  expected: Pick<TimelineHead, "epoch" | "retirementCount">,
+): void {
+  if (head.epoch !== expected.epoch || head.retirementCount !== expected.retirementCount) {
+    throw new TimelineHistoryChangedError();
+  }
+}
 
 function normalizeWalkBatchSize(batchSize: number | undefined): number {
   if (batchSize === undefined) return DEFAULT_WALK_BATCH_SIZE;

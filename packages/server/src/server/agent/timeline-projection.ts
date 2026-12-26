@@ -624,18 +624,7 @@ export class TimelineProjection {
    * omitted), newest first, without copying the full history.
    */
   rowsBefore(options: { beforeSeq?: number; limit: number }): ProjectedTimelineRow[] {
-    const limit = Math.max(0, Math.floor(options.limit));
-    if (limit === 0 || this.rows.length === 0) return [];
-    const end =
-      options.beforeSeq === undefined
-        ? this.rows.length
-        : this.firstRowAnchoredAtOrAfter(options.beforeSeq);
-    const start = Math.max(0, end - limit);
-    const result: ProjectedTimelineRow[] = [];
-    for (let index = end - 1; index >= start; index -= 1) {
-      result.push({ ...this.rows[index] });
-    }
-    return result;
+    return sliceProjectedRowsBefore(this.rows, options);
   }
 
   /**
@@ -643,25 +632,7 @@ export class TimelineProjection {
    * oldest first, without copying the full history.
    */
   rowsAfter(options: { afterSeq?: number; limit: number }): ProjectedTimelineRow[] {
-    const limit = Math.max(0, Math.floor(options.limit));
-    if (limit === 0 || this.rows.length === 0) return [];
-    let start = 0;
-    if (options.afterSeq !== undefined) {
-      let low = 0;
-      let high = this.rows.length;
-      while (low < high) {
-        const middle = (low + high) >>> 1;
-        if (this.rows[middle].seqStart <= options.afterSeq) low = middle + 1;
-        else high = middle;
-      }
-      start = low;
-    }
-    const end = Math.min(this.rows.length, start + limit);
-    const result: ProjectedTimelineRow[] = [];
-    for (let index = start; index < end; index += 1) {
-      result.push({ ...this.rows[index] });
-    }
-    return result;
+    return sliceProjectedRowsAfter(this.rows, options);
   }
 
   /**
@@ -736,14 +707,7 @@ export class TimelineProjection {
   }
 
   private firstRowAnchoredAtOrAfter(seq: number): number {
-    let low = 0;
-    let high = this.rows.length;
-    while (low < high) {
-      const middle = (low + high) >>> 1;
-      if (this.rows[middle].seqStart < seq) low = middle + 1;
-      else high = middle;
-    }
-    return low;
+    return firstRowAnchoredAtOrAfter(this.rows, seq);
   }
 
   /**
@@ -922,13 +886,7 @@ export class TimelineProjection {
 
   private selectBefore(input: ProjectedTimelinePageOptions): ProjectedTimelinePageSelection {
     const endSeq = Math.min(input.bounds.maxSeq, (input.cursorSeq ?? input.bounds.maxSeq + 1) - 1);
-    let low = 0;
-    let high = this.rows.length;
-    while (low < high) {
-      const middle = (low + high) >>> 1;
-      if (this.rows[middle].seqStart <= endSeq) low = middle + 1;
-      else high = middle;
-    }
+    let low = firstRowAnchoredAfter(this.rows, endSeq);
     // No active row starts by `endSeq`, as when a rewind retired everything before the cursor.
     if (endSeq >= input.bounds.minSeq && low > 0) {
       const limit = Math.max(0, Math.floor(input.limit ?? 0));
@@ -1032,6 +990,75 @@ export class TimelineProjection {
       ? tail
       : null;
   }
+}
+
+export function firstRowAnchoredAtOrAfter(
+  rows: readonly Pick<ProjectedTimelineRow, "seqStart">[],
+  seq: number,
+): number {
+  let low = 0;
+  let high = rows.length;
+  while (low < high) {
+    const middle = (low + high) >>> 1;
+    if (rows[middle].seqStart < seq) low = middle + 1;
+    else high = middle;
+  }
+  return low;
+}
+
+export function firstRowAnchoredAfter(
+  rows: readonly Pick<ProjectedTimelineRow, "seqStart">[],
+  seq: number,
+): number {
+  let low = 0;
+  let high = rows.length;
+  while (low < high) {
+    const middle = (low + high) >>> 1;
+    if (rows[middle].seqStart <= seq) low = middle + 1;
+    else high = middle;
+  }
+  return low;
+}
+
+/**
+ * Slices active projected rows strictly before `beforeSeq` (or from the end when omitted), newest
+ * first, touching only O(log N + limit) entries of `rows`.
+ */
+export function sliceProjectedRowsBefore(
+  rows: readonly ProjectedTimelineRow[],
+  options: { beforeSeq?: number; limit: number },
+): ProjectedTimelineRow[] {
+  const limit = Math.max(0, Math.floor(options.limit));
+  if (limit === 0 || rows.length === 0) return [];
+  const end =
+    options.beforeSeq === undefined
+      ? rows.length
+      : firstRowAnchoredAtOrAfter(rows, options.beforeSeq);
+  const start = Math.max(0, end - limit);
+  const result: ProjectedTimelineRow[] = [];
+  for (let index = end - 1; index >= start; index -= 1) {
+    result.push({ ...rows[index] });
+  }
+  return result;
+}
+
+/**
+ * Slices active projected rows strictly after `afterSeq` (or from the start when omitted), oldest
+ * first, touching only O(log N + limit) entries of `rows`.
+ */
+export function sliceProjectedRowsAfter(
+  rows: readonly ProjectedTimelineRow[],
+  options: { afterSeq?: number; limit: number },
+): ProjectedTimelineRow[] {
+  const limit = Math.max(0, Math.floor(options.limit));
+  if (limit === 0 || rows.length === 0) return [];
+  const start = options.afterSeq === undefined ? 0 : firstRowAnchoredAfter(rows, options.afterSeq);
+  const end = Math.min(rows.length, start + limit);
+  const result: ProjectedTimelineRow[] = [];
+  for (let index = start; index < end; index += 1) {
+    result.push({ ...rows[index] });
+  }
+  return result;
 }
 
 export function projectTimelineRows(input: {

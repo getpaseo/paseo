@@ -620,7 +620,7 @@ test("Fork chat stops at a restored pre-compaction reply on the active branch", 
   const scope = { agentId: "pi-fork-test" };
   await timeline.create(scope, { epoch: "test", rows });
   const fork = await buildAgentForkContextAttachment({
-    rows: timeline.walkBack(scope, { beforeSeq: 3 }),
+    walkBack: (options) => timeline.walkBack(scope, options),
     cursorBoundary: { cursor: { epoch: "test", seq: 2 }, timelineEpoch: "test" },
   });
   expect(fork.attachment.text).toContain("retained question");

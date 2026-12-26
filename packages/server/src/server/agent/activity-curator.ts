@@ -9,6 +9,7 @@ import {
   selectItemsByProjectedLimit,
   type ProjectedTimelineRow,
 } from "./timeline-projection.js";
+import type { TimelineHead, TimelineWalkBackOptions } from "./timeline/index.js";
 
 const DEFAULT_MAX_ITEMS = 0;
 const MAX_TOOL_INPUT_CHARS = 400;
@@ -261,6 +262,7 @@ export function summarizeAgentActivity(timeline: AgentTimelineItem[], limit?: nu
 
 interface ForkCursorBoundary {
   timelineEpoch: string;
+  head?: Pick<TimelineHead, "epoch" | "retirementCount">;
   cursor: { epoch: string; seq: number };
 }
 
@@ -312,14 +314,16 @@ function buildForkContextText(input: {
 }
 
 /**
- * Owns the single character-budget calculation for fork context curation. Entries are fed
- * newest-first as the timeline walks backward; once adding an entry would exceed `budget`,
- * older entries are omitted, any kept tail beyond the omission-banner budget is dropped (or the
- * single newest entry is middle-truncated), and the walk can stop immediately.
+ * Owns the single character-budget calculation and retained-item count for fork context curation.
+ * Rows are fed newest-first as the timeline walks backward; once adding an entry would exceed
+ * `budget`, older entries are omitted, any kept tail beyond the omission-banner budget is evicted
+ * (or the single newest entry is middle-truncated), and the walk can stop immediately.
  */
 class ForkContextBudget {
-  private readonly kept: string[] = [];
+  private readonly kept: Array<{ text: string; rowId: number }> = [];
   private keptLength = 0;
+  private visitedRows = 0;
+  private nextRowId = 0;
   private omitted = false;
   private readonly omittedBudget: number;
 
@@ -331,34 +335,67 @@ class ForkContextBudget {
     return this.omitted;
   }
 
-  add(text: string): boolean {
+  /**
+   * Number of selected items when the whole checkpoint fits in budget, or the exact number of
+   * distinct items retained in the attachment after omission/eviction.
+   */
+  get itemCount(): number {
+    if (!this.omitted) return this.visitedRows;
+    const retained = new Set<number>();
+    for (const entry of this.kept) retained.add(entry.rowId);
+    return retained.size;
+  }
+
+  addRow(entries: readonly ActivityEntry[]): boolean {
     if (this.omitted) return false;
+    this.nextRowId += 1;
+    const rowId = this.nextRowId;
+    if (entries.length === 0) {
+      this.visitedRows += 1;
+      return true;
+    }
+    for (let index = entries.length - 1; index >= 0; index -= 1) {
+      if (!this.addEntry(entries[index]!.text, rowId)) {
+        return false;
+      }
+    }
+    this.visitedRows += 1;
+    return true;
+  }
+
+  private addEntry(text: string, rowId: number): boolean {
     const nextLength = this.keptLength + (this.kept.length > 0 ? 1 : 0) + text.length;
     if (nextLength <= this.budget) {
-      this.kept.push(text);
+      this.kept.push({ text, rowId });
       this.keptLength = nextLength;
       return true;
     }
 
     this.omitted = true;
-    const newest = this.kept[0] ?? text;
+    const newest = this.kept[0] ?? { text, rowId };
     while (this.kept.length > 0 && this.keptLength > this.omittedBudget) {
       const dropped = this.kept.pop()!;
-      this.keptLength -= dropped.length + (this.kept.length > 0 ? 1 : 0);
+      this.keptLength -= dropped.text.length + (this.kept.length > 0 ? 1 : 0);
     }
     if (this.kept.length === 0) {
       const marker = "\n[Message truncated]\n";
       const available = Math.max(0, this.omittedBudget - marker.length);
       const head = Math.ceil(available / 2);
       const tail = available - head;
-      this.kept.push(newest.slice(0, head) + marker + (tail > 0 ? newest.slice(-tail) : ""));
+      this.kept.push({
+        text: newest.text.slice(0, head) + marker + (tail > 0 ? newest.text.slice(-tail) : ""),
+        rowId: newest.rowId,
+      });
     }
     return false;
   }
 
   render(): string {
     if (this.kept.length === 0) return "No chat history to display.";
-    const body = this.kept.toReversed().join("\n");
+    const body = this.kept
+      .map((entry) => entry.text)
+      .toReversed()
+      .join("\n");
     return this.omitted ? FORK_HISTORY_OMITTED + body : body;
   }
 }
@@ -369,18 +406,6 @@ const FORK_CURATOR_OPTIONS: ActivityCuratorOptions = {
   includeKinds: FORK_CONTEXT_KINDS,
   includeExternalToolInput: false,
 };
-
-function addEntriesToForkBudget(
-  budget: ForkContextBudget,
-  entries: readonly ActivityEntry[],
-): boolean {
-  for (let index = entries.length - 1; index >= 0; index -= 1) {
-    if (!budget.add(entries[index]!.text)) {
-      return false;
-    }
-  }
-  return true;
-}
 
 class ForkBoundaryState {
   boundarySeq: number | null;
@@ -415,7 +440,7 @@ class ForkBoundaryState {
 }
 
 export async function buildAgentForkContextAttachment(input: {
-  rows: AsyncIterable<ProjectedTimelineRow>;
+  walkBack: (options?: TimelineWalkBackOptions) => AsyncIterable<ProjectedTimelineRow>;
   cursorBoundary?: ForkCursorBoundary | null;
   boundaryMessageId?: string | null;
   agentTitle?: string | null;
@@ -440,9 +465,13 @@ export async function buildAgentForkContextAttachment(input: {
     MAX_FORK_CONTEXT_CHARS - buildForkContextText({ body: "", ...metadata }).length,
   );
   const boundary = new ForkBoundaryState(boundaryCursor, boundaryMessageId);
-  let itemCount = 0;
 
-  for await (const row of input.rows) {
+  const walkOptions: TimelineWalkBackOptions = {
+    ...(boundaryCursor ? { beforeSeq: boundaryCursor.seq + 1 } : {}),
+    ...(input.cursorBoundary?.head ? { expected: input.cursorBoundary.head } : {}),
+  };
+
+  for await (const row of input.walkBack(walkOptions)) {
     const step = boundary.visit(row, budget.full);
     if (step === "stop") break;
     if (step === "skip") continue;
@@ -450,10 +479,7 @@ export async function buildAgentForkContextAttachment(input: {
     const item = forkItemAtBoundary(row, boundary.boundarySeq);
     if (!item) continue;
 
-    const entries = curateProjectedActivityEntries([item], FORK_CURATOR_OPTIONS);
-    if (entries.length === 0 || addEntriesToForkBudget(budget, entries) || itemCount === 0) {
-      itemCount += 1;
-    }
+    budget.addRow(curateProjectedActivityEntries([item], FORK_CURATOR_OPTIONS));
     if (budget.full && boundary.found) {
       break;
     }
@@ -479,7 +505,7 @@ export async function buildAgentForkContextAttachment(input: {
         cwd: input.cwd,
       }),
     },
-    itemCount,
+    itemCount: budget.itemCount,
     boundaryCursor,
     boundaryMessageId,
   };

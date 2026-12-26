@@ -3,9 +3,11 @@ import { buildAgentForkContextAttachment, curateAgentActivity } from "./activity
 import type { AgentTimelineItem } from "./agent-sdk-types.js";
 import type { AgentTimelineRow } from "./agent-timeline-store-types.js";
 import { formatAgentMessage, projectAgentMessages } from "./agent-messages/index.js";
-import { AgentTimeline, TimelineHistoryChangedError } from "./timeline/index.js";
-import { DeferredTimelineBackend, openTestTimelineDatabase } from "./timeline/testing.js";
-import { SqliteTimelineBackend } from "./timeline/internal/sqlite-backend.js";
+import {
+  AgentTimeline,
+  TimelineHistoryChangedError,
+  type TimelineWalkBackOptions,
+} from "./timeline/index.js";
 
 function toolCallItem(params: {
   callId: string;
@@ -54,15 +56,12 @@ async function storeTimeline(items: readonly AgentTimelineItem[], epoch = "timel
   return { store, scope, epoch };
 }
 
-/** Seed raw rows (bypassing append truncation when testing oversized rows) and walk back. */
-async function walkSeededRows(
-  rows: readonly AgentTimelineRow[],
-  options?: { epoch?: string; beforeSeq?: number },
-) {
+/** Seed raw rows (bypassing append truncation when testing oversized rows) and return a walkBack reader. */
+async function seededWalker(rows: readonly AgentTimelineRow[], epoch = "timeline-1") {
   const store = new AgentTimeline();
   const scope = { agentId: "agent-1" };
-  await store.create(scope, { epoch: options?.epoch ?? "timeline-1", rows });
-  return store.walkBack(scope, { beforeSeq: options?.beforeSeq });
+  await store.create(scope, { epoch, rows });
+  return (options?: TimelineWalkBackOptions) => store.walkBack(scope, options);
 }
 
 function backgroundTaskItem(input: { status: "running" | "completed"; log: string }) {
@@ -467,7 +466,7 @@ second line'`,
       agentTitle: "Source Agent",
       cwd: "/repo",
       boundaryMessageId: "assistant-1",
-      rows: await walkSeededRows([
+      walkBack: await seededWalker([
         row(1, { type: "user_message", text: "Ship the thing", messageId: "user-1" }),
         row(2, { type: "reasoning", text: "private chain of thought" }),
         row(
@@ -533,7 +532,7 @@ second line'`,
     );
     const result = await buildAgentForkContextAttachment({
       boundaryMessageId: "assistant-1",
-      rows: await walkSeededRows([
+      walkBack: await seededWalker([
         ...messageRows,
         row(26, {
           type: "assistant_message",
@@ -561,7 +560,7 @@ second line'`,
 
     const result = await buildAgentForkContextAttachment({
       boundaryMessageId: "assistant-1",
-      rows: store.walkBack(scope),
+      walkBack: (options) => store.walkBack(scope, options),
     });
 
     expect(result.itemCount).toBe(3);
@@ -584,7 +583,7 @@ second line'`,
 
     const result = await buildAgentForkContextAttachment({
       cursorBoundary: { timelineEpoch: epoch, cursor: { epoch, seq: 3 } },
-      rows: store.walkBack(scope, { beforeSeq: 4 }),
+      walkBack: (options) => store.walkBack(scope, options),
     });
 
     expect(result.boundaryCursor).toEqual({ epoch, seq: 3 });
@@ -607,7 +606,7 @@ second line'`,
 
     const result = await buildAgentForkContextAttachment({
       cursorBoundary: { timelineEpoch: epoch, cursor: { epoch, seq: 4 } },
-      rows: store.walkBack(scope, { beforeSeq: 5 }),
+      walkBack: (options) => store.walkBack(scope, options),
     });
 
     expect(result.itemCount).toBe(3);
@@ -629,7 +628,7 @@ second line'`,
       });
     const result = await buildAgentForkContextAttachment({
       boundaryMessageId: "assistant-1",
-      rows: await walkSeededRows([
+      walkBack: await seededWalker([
         row(1, { type: "user_message", text: "First question", messageId: "user-1" }),
         card(2, 1),
         row(3, { type: "assistant_message", text: "First answer.", messageId: "assistant-1" }),
@@ -651,18 +650,15 @@ second line'`,
         timelineEpoch: "timeline-1",
         cursor: { epoch: "timeline-1", seq: 2 },
       },
-      rows: await walkSeededRows(
-        [
-          row(1, { type: "user_message", text: "Try the task", messageId: "user-1" }),
-          row(2, { type: "assistant_message", text: "[System Error] provider failed" }),
-          row(3, {
-            type: "assistant_message",
-            text: "This belongs to a later turn.",
-            messageId: "assistant-2",
-          }),
-        ],
-        { beforeSeq: 3 },
-      ),
+      walkBack: await seededWalker([
+        row(1, { type: "user_message", text: "Try the task", messageId: "user-1" }),
+        row(2, { type: "assistant_message", text: "[System Error] provider failed" }),
+        row(3, {
+          type: "assistant_message",
+          text: "This belongs to a later turn.",
+          messageId: "assistant-2",
+        }),
+      ]),
     });
 
     expect(result.boundaryCursor).toEqual({ epoch: "timeline-1", seq: 2 });
@@ -674,13 +670,13 @@ second line'`,
   it("forks at trailing reasoning without an assistant message", async () => {
     const result = await buildAgentForkContextAttachment({
       cursorBoundary: { timelineEpoch: "e", cursor: { epoch: "e", seq: 2 } },
-      rows: await walkSeededRows(
+      walkBack: await seededWalker(
         [
           row(1, { type: "user_message", text: "First prompt" }),
           row(2, { type: "reasoning", text: "thinking" }),
           row(3, { type: "user_message", text: "Next prompt" }),
         ],
-        { epoch: "e", beforeSeq: 3 },
+        "e",
       ),
     });
     expect(result.attachment.text).toContain("First prompt");
@@ -695,7 +691,9 @@ second line'`,
           timelineEpoch: "timeline-2",
           cursor: { epoch: "timeline-1", seq: 2 },
         },
-        rows: await walkSeededRows([row(2, { type: "assistant_message", text: "Stale result." })]),
+        walkBack: await seededWalker([
+          row(2, { type: "assistant_message", text: "Stale result." }),
+        ]),
       }),
     ).rejects.toThrow("Selected timeline position is no longer available.");
   });
@@ -704,7 +702,7 @@ second line'`,
     await expect(
       buildAgentForkContextAttachment({
         boundaryMessageId: "missing",
-        rows: await walkSeededRows([
+        walkBack: await seededWalker([
           row(1, { type: "assistant_message", text: "Done.", messageId: "assistant-1" }),
         ]),
       }),
@@ -714,13 +712,14 @@ second line'`,
 
 it("bounds fork history to 100,000 characters while preserving the newest messages", async () => {
   const result = await buildAgentForkContextAttachment({
-    rows: await walkSeededRows([
+    walkBack: await seededWalker([
       row(1, { type: "user_message", text: "old-message " + "x".repeat(1_100_000) }),
       row(2, { type: "assistant_message", messageId: "checkpoint", text: "Latest answer." }),
       row(3, { type: "user_message", text: "Beyond the selected checkpoint." }),
     ]),
     boundaryMessageId: "checkpoint",
   });
+  expect(result.itemCount).toBe(1);
   expect(result.attachment.text.length).toBeLessThanOrEqual(100_000);
   expect(result.attachment.text).toContain("[Earlier chat history omitted]");
   expect(result.attachment.text).toContain("[Assistant] Latest answer.");
@@ -732,7 +731,7 @@ it("bounds fork history to 100,000 characters while preserving the newest messag
 
 it("bounds one oversized fork message and metadata without losing its beginning and end", async () => {
   const result = await buildAgentForkContextAttachment({
-    rows: await walkSeededRows([
+    walkBack: await seededWalker([
       row(1, {
         type: "assistant_message",
         text: "Beginning. " + "x".repeat(200_000) + " The end.",
@@ -741,6 +740,7 @@ it("bounds one oversized fork message and metadata without losing its beginning 
     agentTitle: "T".repeat(200_000),
     cwd: "/" + "p".repeat(200_000),
   });
+  expect(result.itemCount).toBe(1);
   expect(result.attachment.text.length).toBe(100_000);
   expect(result.attachment.text).toContain("[Assistant] Beginning.");
   expect(result.attachment.text).toContain("[Message truncated]");
@@ -750,13 +750,14 @@ it("bounds one oversized fork message and metadata without losing its beginning 
 
 it("bounds pre-existing oversized stored rows inside the walk during fork curation", async () => {
   const result = await buildAgentForkContextAttachment({
-    rows: await walkSeededRows([
+    walkBack: await seededWalker([
       row(1, {
         type: "assistant_message",
         text: "Beginning. " + "x".repeat(1_100_000),
       }),
     ]),
   });
+  expect(result.itemCount).toBe(1);
   expect(result.attachment.text.length).toBe(100_000);
   expect(result.attachment.text).toContain("[Assistant] Beginning.");
   expect(result.attachment.text).toContain("[Message truncated]");
@@ -766,21 +767,19 @@ it("bounds pre-existing oversized stored rows inside the walk during fork curati
 it("preserves every message in fork history below the character budget", async () => {
   const text = "Complete conversation " + "x".repeat(90_000);
   const result = await buildAgentForkContextAttachment({
-    rows: await walkSeededRows([row(1, { type: "user_message", text })]),
+    walkBack: await seededWalker([row(1, { type: "user_message", text })]),
   });
+  expect(result.itemCount).toBe(1);
   expect(result.attachment.text).toBe(
     `<chat-history-summary>\nChat history from a previous Paseo agent.\n\n[User] ${text}\n</chat-history-summary>`,
   );
 });
 
 it("stops walking backward as soon as the 100k-character budget is reached", async () => {
-  const db = openTestTimelineDatabase();
-  const sqlite = new SqliteTimelineBackend(db);
-  const backend = new DeferredTimelineBackend(sqlite);
-  const store = new AgentTimeline(backend);
+  const store = new AgentTimeline();
   const scope = { agentId: "huge-fork" };
   await store.create(scope, { epoch: "e-huge" });
-  // 40 messages x 10,000 chars = 400,000 chars across many small batches.
+  // 40 messages x 10,000 chars = 400,000 chars across small batches.
   await store.append(
     scope,
     Array.from({ length: 40 }, (_, index) => ({
@@ -793,35 +792,35 @@ it("stops walking backward as soon as the 100k-character budget is reached", asy
   );
 
   let yielded = 0;
-  async function* countedWalk() {
-    for await (const entry of store.walkBack(scope, { batchSize: 5 })) {
+  async function* countedWalk(options?: TimelineWalkBackOptions) {
+    for await (const entry of store.walkBack(scope, { ...options, batchSize: 5 })) {
       yielded += 1;
       yield entry;
     }
   }
 
-  const result = await buildAgentForkContextAttachment({ rows: countedWalk() });
+  const result = await buildAgentForkContextAttachment({ walkBack: countedWalk });
   expect(result.attachment.text.length).toBeLessThanOrEqual(100_000);
   expect(result.attachment.text).toContain("[Earlier chat history omitted]");
   expect(result.attachment.text).toContain("m-40");
   expect(result.attachment.text).not.toContain("m-1 ");
   // Should stop after ~10 rows (<= 15 rows), never reading all 40.
   expect(yielded).toBeLessThan(15);
-  expect(backend.fullHistoryReads).toBe(0);
-  db.close();
+  expect(result.itemCount).toBe(9);
 });
 
 it("drops the oldest kept entry when adding the omission banner would exceed 100k chars", async () => {
   // Wrapper is ~85 chars; two 49,950-char messages fit under 100,000 without omission (~99,990),
   // but adding a 3rd older message requires "[Earlier chat history omitted]\n" (31 chars),
-  // pushing the second message out so total stays strictly <= 100,000.
+  // pushing the second message out so total stays strictly <= 100,000 and itemCount stays 1.
   const result = await buildAgentForkContextAttachment({
-    rows: await walkSeededRows([
+    walkBack: await seededWalker([
       row(1, { type: "user_message", text: "oldest " + "a".repeat(100) }),
       row(2, { type: "user_message", text: "middle " + "b".repeat(49_940) }),
       row(3, { type: "user_message", text: "newest " + "c".repeat(49_940) }),
     ]),
   });
+  expect(result.itemCount).toBe(1);
   expect(result.attachment.text.length).toBeLessThanOrEqual(100_000);
   expect(result.attachment.text).toContain("[Earlier chat history omitted]");
   expect(result.attachment.text).toContain("newest ");
@@ -844,9 +843,9 @@ it("fails fork cleanly when a rewind happens mid-walk", async () => {
     })),
   );
 
-  async function* rewindingWalk() {
+  async function* rewindingWalk(options?: TimelineWalkBackOptions) {
     let seen = 0;
-    for await (const entry of store.walkBack(scope, { batchSize: 2 })) {
+    for await (const entry of store.walkBack(scope, { ...options, batchSize: 2 })) {
       seen += 1;
       if (seen === 2) {
         const intent = await store.beginRewind(scope, "m-5");
@@ -857,7 +856,7 @@ it("fails fork cleanly when a rewind happens mid-walk", async () => {
     }
   }
 
-  await expect(buildAgentForkContextAttachment({ rows: rewindingWalk() })).rejects.toThrow(
+  await expect(buildAgentForkContextAttachment({ walkBack: rewindingWalk })).rejects.toThrow(
     TimelineHistoryChangedError,
   );
 });
