@@ -813,4 +813,182 @@ describe("ProjectSettingsScreen remove project", () => {
     await expect.poll(() => container.querySelector('[data-testid="stale-callout"]')).toBeNull();
     await expect.poll(() => getSetupInput().value).toBe("echo remote-change");
   });
+
+  it("keeps a dirty offline draft mounted alongside invalid_project_config on reconnect and recovers when retried", async () => {
+    const { container, connection, readProjectConfig, writeProjectConfig } =
+      await mountProjectSettings({ compact: false });
+
+    const getSetupInput = () => {
+      const el = container.querySelector<HTMLElement>('[data-testid="worktree-setup-input"]');
+      const input =
+        el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement
+          ? el
+          : el?.querySelector<HTMLInputElement | HTMLTextAreaElement>("input, textarea");
+      if (!input) throw new Error("Missing worktree-setup-input");
+      return input;
+    };
+    const setSetupText = (value: string) => {
+      const input = getSetupInput();
+      const proto =
+        input instanceof HTMLTextAreaElement
+          ? HTMLTextAreaElement.prototype
+          : HTMLInputElement.prototype;
+      const setter = Object.getOwnPropertyDescriptor(proto, "value")?.set;
+      setter?.call(input, value);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    };
+    const getSaveButton = () => {
+      const button = container.querySelector<HTMLElement>('[data-testid="save-button"]');
+      if (!button) throw new Error("Missing save-button");
+      return button;
+    };
+
+    await expect
+      .poll(() => container.querySelector('[data-testid="worktree-setup-input"]'))
+      .not.toBeNull();
+
+    // Disconnect and make a local edit offline.
+    await act(async () => {
+      connection.disconnect();
+    });
+    await act(async () => {
+      setSetupText("npm run keep-me");
+    });
+    expect(getSetupInput().value).toBe("npm run keep-me");
+
+    // Reconnect returns invalid_project_config -> callout appears alongside the dirty form.
+    readProjectConfig.mockImplementation(async () => ({
+      ok: false,
+      requestId: "req-invalid",
+      repoRoot: REPO_ROOT,
+      error: { code: "invalid_project_config" },
+    }));
+    await act(async () => {
+      connection.reconnect();
+    });
+    await expect
+      .poll(() => container.querySelector('[data-testid="invalid-callout"]'))
+      .not.toBeNull();
+    expect(getSetupInput().value).toBe("npm run keep-me");
+
+    // File is fixed on the host and another reconnect read succeeds -> draft is still intact and saves.
+    readProjectConfig.mockImplementation(async () => ({
+      ok: true,
+      requestId: "req-fixed",
+      repoRoot: REPO_ROOT,
+      config: {},
+      revision: { mtimeMs: 1, size: 2 },
+    }));
+    await act(async () => {
+      connection.disconnect();
+    });
+    await act(async () => {
+      connection.reconnect();
+    });
+    await expect.poll(() => container.querySelector('[data-testid="invalid-callout"]')).toBeNull();
+    expect(getSetupInput().value).toBe("npm run keep-me");
+
+    await act(async () => {
+      getSaveButton().click();
+    });
+    await expect.poll(() => writeProjectConfig.mock.calls.length).toBe(1);
+    expect(writeProjectConfig).toHaveBeenCalledWith(
+      expect.objectContaining({
+        expectedRevision: { mtimeMs: 1, size: 2 },
+        config: expect.objectContaining({ worktree: { setup: "npm run keep-me" } }),
+      }),
+    );
+  });
+
+  it("keeps edits and shows a retryable error when Reload fails with a transport error", async () => {
+    const { container, readProjectConfig, writeProjectConfig } = await mountProjectSettings({
+      compact: false,
+    });
+
+    const getSetupInput = () => {
+      const el = container.querySelector<HTMLElement>('[data-testid="worktree-setup-input"]');
+      const input =
+        el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement
+          ? el
+          : el?.querySelector<HTMLInputElement | HTMLTextAreaElement>("input, textarea");
+      if (!input) throw new Error("Missing worktree-setup-input");
+      return input;
+    };
+    const setSetupText = (value: string) => {
+      const input = getSetupInput();
+      const proto =
+        input instanceof HTMLTextAreaElement
+          ? HTMLTextAreaElement.prototype
+          : HTMLInputElement.prototype;
+      const setter = Object.getOwnPropertyDescriptor(proto, "value")?.set;
+      setter?.call(input, value);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    };
+    const getSaveButton = () => {
+      const button = container.querySelector<HTMLElement>('[data-testid="save-button"]');
+      if (!button) throw new Error("Missing save-button");
+      return button;
+    };
+
+    await expect
+      .poll(() => container.querySelector('[data-testid="worktree-setup-input"]'))
+      .not.toBeNull();
+    await act(async () => {
+      setSetupText("npm run local-draft");
+    });
+
+    // Save hits a stale revision.
+    writeProjectConfig.mockImplementationOnce(async () => ({
+      ok: false,
+      requestId: "write-stale",
+      repoRoot: REPO_ROOT,
+      error: {
+        code: "stale_project_config",
+        currentRevision: { mtimeMs: 2, size: 99 },
+      },
+    }));
+    await act(async () => {
+      getSaveButton().click();
+    });
+    await expect
+      .poll(() => container.querySelector('[data-testid="stale-callout"]'))
+      .not.toBeNull();
+
+    // Reload fails with a transport error -> draft is NOT wiped and retryable error callout shows.
+    readProjectConfig.mockRejectedValueOnce(new Error("Connection timed out"));
+    const reloadButton = container.querySelector<HTMLElement>(
+      '[data-testid="stale-callout-action-0"]',
+    );
+    if (!reloadButton) throw new Error("Missing stale-callout reload button");
+    await act(async () => {
+      reloadButton.click();
+    });
+    await expect
+      .poll(() => container.querySelector('[data-testid="read-transport-callout"]'))
+      .not.toBeNull();
+    expect(getSetupInput().value).toBe("npm run local-draft");
+    expect(
+      container.querySelector('[data-testid="read-transport-callout-action-0"]'),
+    ).not.toBeNull();
+
+    // Retrying Reload once transport recovers loads the fresh revision and clears the error.
+    readProjectConfig.mockImplementationOnce(async () => ({
+      ok: true,
+      requestId: "req-recovered",
+      repoRoot: REPO_ROOT,
+      config: { worktree: { setup: ["echo fresh-from-host"] } },
+      revision: { mtimeMs: 2, size: 99 },
+    }));
+    const retryReloadButton = container.querySelector<HTMLElement>(
+      '[data-testid="read-transport-callout-action-0"]',
+    );
+    if (!retryReloadButton) throw new Error("Missing transport callout reload button");
+    await act(async () => {
+      retryReloadButton.click();
+    });
+    await expect
+      .poll(() => container.querySelector('[data-testid="read-transport-callout"]'))
+      .toBeNull();
+    await expect.poll(() => getSetupInput().value).toBe("echo fresh-from-host");
+  });
 });

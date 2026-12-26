@@ -41,6 +41,7 @@ import {
 } from "@/components/settings/unsaved-changes";
 import { settingsStyles } from "@/styles/settings";
 import { useProjects } from "@/hooks/use-projects";
+import { useRetainedValue } from "@/hooks/use-retained-value";
 import type { ProjectEditFormSnapshot } from "@/projects/edit-form";
 import { useProjectIcons } from "@/projects/icons";
 import { createProjectIconTarget } from "@/projects/icon-target";
@@ -200,6 +201,7 @@ export default function ProjectSettingsScreen({
 
   return (
     <ProjectSettingsBody
+      key={shownTarget.key}
       project={shownTarget.project}
       selectedHost={shownTarget.selectedHost}
       client={shownTarget.client}
@@ -280,6 +282,7 @@ function ProjectSettingsBody({
   const [isEditSheetOpen, setIsEditSheetOpen] = useState(false);
   const [editSessionId, setEditSessionId] = useState(0);
   const [reloadVersion, setReloadVersion] = useState(0);
+  const [isFormDirty, setIsFormDirty] = useState(false);
   const openEditSheet = useCallback(() => {
     setEditSessionId((id) => id + 1);
     setIsEditSheetOpen(true);
@@ -334,15 +337,31 @@ function ProjectSettingsBody({
       selectedHost.projectName,
     ],
   );
-  const loadedConfig: PaseoConfigRaw | null = data?.ok ? (data.config ?? {}) : null;
-  const loadedRevision: PaseoConfigRevision | null = data?.ok ? data.revision : null;
+  const liveLoaded = useMemo(
+    () =>
+      data?.ok
+        ? {
+            config: data.config ?? {},
+            revision: data.revision,
+            hasUncommittedWorktreeSetupChanges: data.hasUncommittedWorktreeSetupChanges === true,
+          }
+        : null,
+    [data],
+  );
+  // Keep the last valid loaded config while the user has unsaved edits so a failed reconnect read
+  // (e.g. invalid JSON written by another editor) surfaces the read error without discarding drafts.
+  const retainedLoaded = useRetainedValue(liveLoaded, liveLoaded !== null);
+  const activeLoaded = liveLoaded ?? (isFormDirty ? retainedLoaded : null);
+  const loadedConfig: PaseoConfigRaw | null = activeLoaded?.config ?? null;
+  const loadedRevision: PaseoConfigRevision | null = activeLoaded?.revision ?? null;
   const hasUncommittedWorktreeSetupChanges =
-    data?.ok === true && data.hasUncommittedWorktreeSetupChanges === true;
+    activeLoaded?.hasUncommittedWorktreeSetupChanges === true;
   const readError: ProjectConfigRpcError | null = data && !data.ok ? data.error : null;
 
   const handleReload = useCallback(() => {
     void readQuery.refetch().then((result) => {
-      if (result.data?.ok) {
+      if (result.status === "success" && result.data?.ok) {
+        setIsFormDirty(false);
         setReloadVersion((current) => current + 1);
       }
       return undefined;
@@ -411,6 +430,7 @@ function ProjectSettingsBody({
         queryKey,
         client,
         onReload: handleReload,
+        onDirtyChange: setIsFormDirty,
         reloadVersion,
         isOffline,
         onBackToProjects,
@@ -471,6 +491,7 @@ interface RenderContentInput {
   queryKey: readonly [string, string, string];
   client: DaemonClient | null;
   onReload: () => void;
+  onDirtyChange: (isDirty: boolean) => void;
   reloadVersion: number;
   isOffline: boolean;
   onBackToProjects: () => void;
@@ -486,6 +507,7 @@ function renderContent({
   queryKey,
   client,
   onReload,
+  onDirtyChange,
   reloadVersion,
   isOffline,
   onBackToProjects,
@@ -518,21 +540,36 @@ function renderContent({
     );
   }
 
+  let inlineReadFailure: React.ReactNode = null;
+  if (!isOffline && readQuery.isError) {
+    inlineReadFailure = (
+      <ReadFailureCallout kind="transport" error={readQuery.error} onReload={onReload} />
+    );
+  } else if (!isOffline && readError) {
+    inlineReadFailure = (
+      <ReadFailureCallout kind={readError.code} error={null} onReload={onReload} />
+    );
+  }
+
   // Key on target + explicit Reload only, never on host revision: a background reconnect refetch
   // with a newer revision must not unmount a dirty offline draft before Save checks staleness.
   const formKey = `${selectedHost.serverId}::${selectedHost.repoRoot}::${reloadVersion}`;
   return (
-    <ProjectConfigForm
-      key={formKey}
-      baseConfig={loadedConfig}
-      revision={loadedRevision}
-      hasUncommittedWorktreeSetupChanges={hasUncommittedWorktreeSetupChanges}
-      repoRoot={selectedHost.repoRoot}
-      queryKey={queryKey}
-      client={client}
-      isOffline={isOffline}
-      onReload={onReload}
-    />
+    <>
+      {inlineReadFailure}
+      <ProjectConfigForm
+        key={formKey}
+        baseConfig={loadedConfig}
+        revision={loadedRevision}
+        hasUncommittedWorktreeSetupChanges={hasUncommittedWorktreeSetupChanges}
+        repoRoot={selectedHost.repoRoot}
+        queryKey={queryKey}
+        client={client}
+        isOffline={isOffline}
+        onReload={onReload}
+        onDirtyChange={onDirtyChange}
+      />
+    </>
   );
 }
 
@@ -614,6 +651,7 @@ interface ProjectConfigFormProps {
   client: DaemonClient | null;
   isOffline: boolean;
   onReload: () => void;
+  onDirtyChange: (isDirty: boolean) => void;
 }
 
 function ProjectConfigForm({
@@ -625,6 +663,7 @@ function ProjectConfigForm({
   client,
   isOffline,
   onReload,
+  onDirtyChange,
 }: ProjectConfigFormProps) {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
@@ -643,6 +682,11 @@ function ProjectConfigForm({
   });
   const [draft, setDraft] = useState(baseState.draft);
   const isDirty = !equal(draft, baseState.draft);
+
+  useEffect(() => {
+    onDirtyChange(isDirty);
+    return () => onDirtyChange(false);
+  }, [isDirty, onDirtyChange]);
 
   // Adopt a newer host revision only when the user has no unsaved edits.
   if (!isDirty && revisionToKey(revision) !== revisionToKey(baseState.revision)) {
