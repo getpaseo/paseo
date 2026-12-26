@@ -13,6 +13,10 @@ import type { TurnDetectionProvider } from "../../speech/turn-detection-provider
 
 const VOICE_FINAL_TRANSCRIPT_TIMEOUT_MS = 10_000;
 
+// The turn detector confirms speech about 800 ms after it starts, so the speech
+// recognizer needs the audio from just before the detector fired.
+const STT_PRE_ROLL_MS = 3_000;
+
 const FILLER_PARTIAL_WORDS = new Set([
   "uh",
   "um",
@@ -107,6 +111,8 @@ export function createVoiceTurnController(params: {
   let sttResampler: Pcm16MonoResampler | null = null;
   let inputRate = detector.requiredSampleRate;
   let sttInputRate = 0;
+  let sttPreRoll: Buffer[] = [];
+  let sttPreRollBytes = 0;
   let queued = Promise.resolve();
   let activeTranscriptSegmentId: string | null = null;
   let partialTranscriptFired = false;
@@ -398,6 +404,30 @@ export function createVoiceTurnController(params: {
     return sttResampler.processChunk(pcm16);
   }
 
+  function keepSttPreRoll(session: StreamingTranscriptionSession, pcm16: Buffer): void {
+    sttPreRoll.push(pcm16);
+    sttPreRollBytes += pcm16.length;
+    const maxBytes = Math.floor((session.requiredSampleRate * 2 * STT_PRE_ROLL_MS) / 1000);
+    while (sttPreRollBytes > maxBytes && sttPreRoll.length > 1) {
+      sttPreRollBytes -= sttPreRoll.shift()!.length;
+    }
+  }
+
+  function takeSttPreRoll(): Buffer[] {
+    const chunks = sttPreRoll;
+    sttPreRoll = [];
+    sttPreRollBytes = 0;
+    return chunks;
+  }
+
+  function appendToStt(session: StreamingTranscriptionSession, pcm16: Buffer): void {
+    try {
+      session.appendPcm16(pcm16);
+    } catch (error) {
+      handleSttError(error);
+    }
+  }
+
   async function handleSpeechStarted(): Promise<void> {
     if (state.status === "capturing") {
       return;
@@ -416,6 +446,12 @@ export function createVoiceTurnController(params: {
       utteranceId: uuidv4(),
       startedAt,
     };
+    const preRoll = takeSttPreRoll();
+    if (sttSession) {
+      for (const chunk of preRoll) {
+        appendToStt(sttSession, chunk);
+      }
+    }
     params.logger.info(
       {
         utteranceId: state.utteranceId,
@@ -492,6 +528,7 @@ export function createVoiceTurnController(params: {
         resampler = null;
         sttResampler = null;
         sttSession = null;
+        takeSttPreRoll();
         currentFinalizingTurn = null;
         state = { status: "idle" };
       });
@@ -530,11 +567,11 @@ export function createVoiceTurnController(params: {
           detector.appendPcm16(detectorPcm16);
         }
 
-        if (sttPcm16 && sttPcm16.length > 0) {
-          try {
-            currentSttSession?.appendPcm16(sttPcm16);
-          } catch (error) {
-            handleSttError(error);
+        if (currentSttSession && sttPcm16 && sttPcm16.length > 0) {
+          if (state.status === "capturing") {
+            appendToStt(currentSttSession, sttPcm16);
+          } else {
+            keepSttPreRoll(currentSttSession, sttPcm16);
           }
         }
       });
