@@ -686,6 +686,237 @@ describe("runWorktreeAutoTerminals", () => {
     expect(createTerminalCalls).toHaveLength(1);
   });
 
+  function createDeferredTerminalManager(params: {
+    gate: Promise<void>;
+    onEntered: () => void;
+    createTerminalCalls: CreateTerminalCall[];
+    terminalRecords: StubTerminalRecord[];
+  }): TerminalManager {
+    let terminalCounter = 0;
+    const sessionsById = new Map<string, TerminalSession>();
+
+    return {
+      async getTerminals() {
+        return [];
+      },
+      async createTerminal(options: CreateTerminalCall): Promise<TerminalSession> {
+        params.createTerminalCalls.push(options);
+        params.onEntered();
+        await params.gate;
+        terminalCounter += 1;
+        const terminalId = `term-${terminalCounter}`;
+        let exitHandler: ((info: { exitCode: number | null }) => void) | null = null;
+        let commandFinishedHandler: ((info: { exitCode: number | null }) => void) | null = null;
+        const sentInputs: string[] = [];
+        params.terminalRecords.push({
+          id: terminalId,
+          sentInputs,
+          triggerCommandFinished: (exitCode) => {
+            commandFinishedHandler?.({ exitCode });
+          },
+          triggerExit: (exitCode) => {
+            exitHandler?.({ exitCode });
+          },
+        });
+        const session: TerminalSession = {
+          id: terminalId,
+          name: options.name ?? "Terminal",
+          cwd: options.cwd,
+          send: (message) => {
+            if (message.type === "input") {
+              sentInputs.push(message.data);
+            }
+          },
+          subscribe: () => () => {},
+          onExit: (handler) => {
+            exitHandler = handler;
+            return () => {
+              if (exitHandler === handler) {
+                exitHandler = null;
+              }
+            };
+          },
+          onCommandFinished: (handler) => {
+            commandFinishedHandler = handler;
+            return () => {
+              if (commandFinishedHandler === handler) {
+                commandFinishedHandler = null;
+              }
+            };
+          },
+          hasOutput: () => true,
+          kill: () => {},
+          onTitleChange: () => () => {},
+          onActivityChange: () => () => {},
+          getSize: () => ({ rows: 1, cols: 1 }),
+          getTitle: () => undefined,
+          getActivity: () => null,
+          setActivity: () => {},
+          getExitInfo: () => null,
+          killAndWait: async () => {},
+        };
+        sessionsById.set(terminalId, session);
+        return session;
+      },
+      registerCwdEnv() {},
+      validateTerminalActivityToken() {
+        return "unknown" as const;
+      },
+      getTerminal(id) {
+        return sessionsById.get(id);
+      },
+      async getTerminalState() {
+        return null;
+      },
+      setTerminalTitle() {
+        return false;
+      },
+      async setTerminalActivity() {
+        return false;
+      },
+      killTerminal() {},
+      async killTerminalAndWait() {},
+      async captureTerminal() {
+        return { lines: [], totalLines: 0 };
+      },
+      listDirectories() {
+        return [];
+      },
+      killAll() {},
+      subscribeTerminalsChanged() {
+        return () => {};
+      },
+      subscribeTerminalActivity() {
+        return () => {};
+      },
+    };
+  }
+
+  function deferredGate(): { promise: Promise<void>; resolve: () => void } {
+    let resolve!: () => void;
+    const promise = new Promise<void>((res) => {
+      resolve = res;
+    });
+    return { promise, resolve };
+  }
+
+  it("rejects a concurrent duplicate spawn while terminal creation is in flight", async () => {
+    commitPaseoScripts(
+      {
+        typecheck: {
+          command: "npm run typecheck",
+        },
+      },
+      "add concurrent spawn script config",
+    );
+
+    const runtimeStore = new WorkspaceScriptRuntimeStore();
+    const createTerminalCalls: CreateTerminalCall[] = [];
+    const terminalRecords: StubTerminalRecord[] = [];
+    const gate = deferredGate();
+    const entered = deferredGate();
+    const terminalManager = createDeferredTerminalManager({
+      gate: gate.promise,
+      onEntered: () => entered.resolve(),
+      createTerminalCalls,
+      terminalRecords,
+    });
+    const options = {
+      repoRoot: repoDir,
+      workspaceId: repoDir,
+      branchName: "feature-script-concurrent",
+      scriptName: "typecheck",
+      runtimeStore,
+      projectConfigStore: createTestProjectConfigStore(),
+      terminalManager,
+    };
+
+    const first = spawnWorkspaceScript(options);
+    await entered.promise;
+
+    const second = spawnWorkspaceScript(options);
+    const secondAssertion = expect(second).rejects.toThrow("Script 'typecheck' is already running");
+    const secondState = { settled: false };
+    void second.then(
+      () => {
+        secondState.settled = true;
+        return true;
+      },
+      () => {
+        secondState.settled = true;
+        return true;
+      },
+    );
+    for (
+      let attempt = 0;
+      attempt < 1000 && !secondState.settled && createTerminalCalls.length < 2;
+      attempt++
+    ) {
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+    gate.resolve();
+
+    await expect(first).resolves.toMatchObject({ terminalId: "term-1" });
+    await secondAssertion;
+    expect(createTerminalCalls).toHaveLength(1);
+    expect(runtimeStore.get({ workspaceId: repoDir, scriptName: "typecheck" })).toMatchObject({
+      lifecycle: "running",
+      terminalId: "term-1",
+    });
+  });
+
+  it("spawns different scripts concurrently while terminal creation is in flight", async () => {
+    commitPaseoScripts(
+      {
+        typecheck: {
+          command: "npm run typecheck",
+        },
+        lint: {
+          command: "npm run lint",
+        },
+      },
+      "add parallel spawn script configs",
+    );
+
+    const runtimeStore = new WorkspaceScriptRuntimeStore();
+    const createTerminalCalls: CreateTerminalCall[] = [];
+    const terminalRecords: StubTerminalRecord[] = [];
+    const gate = deferredGate();
+    const bothEntered = deferredGate();
+    let enteredCount = 0;
+    const terminalManager = createDeferredTerminalManager({
+      gate: gate.promise,
+      onEntered: () => {
+        enteredCount += 1;
+        if (enteredCount === 2) {
+          bothEntered.resolve();
+        }
+      },
+      createTerminalCalls,
+      terminalRecords,
+    });
+    const baseOptions = {
+      repoRoot: repoDir,
+      workspaceId: repoDir,
+      branchName: "feature-script-parallel",
+      runtimeStore,
+      projectConfigStore: createTestProjectConfigStore(),
+      terminalManager,
+    };
+
+    const typecheck = spawnWorkspaceScript({ ...baseOptions, scriptName: "typecheck" });
+    const lint = spawnWorkspaceScript({ ...baseOptions, scriptName: "lint" });
+    await bothEntered.promise;
+    expect(createTerminalCalls.map((call) => call.name)).toEqual(
+      expect.arrayContaining(["typecheck", "lint"]),
+    );
+
+    gate.resolve();
+    await expect(typecheck).resolves.toMatchObject({ scriptName: "typecheck" });
+    await expect(lint).resolves.toMatchObject({ scriptName: "lint" });
+    expect(runtimeStore.listForWorkspace(repoDir)).toHaveLength(2);
+  });
+
   it("spawns services with allocated ports and injected peer service env vars", async () => {
     commitPaseoScripts(
       {
