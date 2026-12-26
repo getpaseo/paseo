@@ -13,7 +13,10 @@ import { MessageInput } from "./input";
 
 vi.stubGlobal("React", React);
 
-type NativeProps = Pick<TextInputProps, "defaultValue" | "onChangeText" | "onSelectionChange">;
+type NativeProps = Pick<
+  TextInputProps,
+  "defaultValue" | "onChangeText" | "onSelectionChange" | "onFocus"
+>;
 
 /** Every native text view that has rendered, with the listeners it was last given. */
 const nativeViews = vi.hoisted(() => new Map<HTMLTextAreaElement, NativeProps>());
@@ -58,6 +61,9 @@ afterEach(() => {
 });
 
 const NO_ATTACHMENTS: [] = [];
+function getNoAttachmentMenuItems(): [] {
+  return NO_ATTACHMENTS;
+}
 
 function noop() {}
 
@@ -93,7 +99,7 @@ function renderComposer(first: TextReplacement) {
               onSelectionChange={owner.onSelectionChange}
               onSubmit={noop}
               attachments={NO_ATTACHMENTS}
-              attachmentMenuItems={NO_ATTACHMENTS}
+              getAttachmentMenuItems={getNoAttachmentMenuItems}
               cwd="/workspace"
               client={null}
               defaultSendBehavior="interrupt"
@@ -174,5 +180,21 @@ describe("composer with the native prompt editor", () => {
 
     report(listenersOfB, "late from b", 11);
     expect(composer.owner.changes).toEqual([]);
+  });
+
+  it("remounts and drops a delayed first edit after focusing an empty draft and switching to another empty draft", () => {
+    const composer = renderComposer(draft("a", 0, ""));
+    const first = composer.input();
+    const listenersOfA = nativeViews.get(first)!;
+    act(() => {
+      listenersOfA.onFocus?.({} as Parameters<NonNullable<TextInputProps["onFocus"]>>[0]);
+    });
+
+    composer.show(draft("b", 0, ""));
+    expect(composer.input()).not.toBe(first);
+
+    report(listenersOfA, "late first keystroke", 20);
+    expect(composer.owner.changes).toEqual([]);
+    expect(composer.owner.selections).toEqual([]);
   });
 });

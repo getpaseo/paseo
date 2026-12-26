@@ -21,10 +21,10 @@ vi.mock("@gorhom/bottom-sheet", () => ({ BottomSheetTextInput: () => null }));
 // A native text view reports an edit to the listener it had then, even if it is gone on delivery.
 vi.mock("@mattermost/react-native-paste-input", async () => {
   const { forwardRef, useCallback } = await import("react");
-  type NativeInputProps = Pick<TextInputProps, "defaultValue" | "onChangeText">;
+  type NativeInputProps = Pick<TextInputProps, "defaultValue" | "onChangeText" | "onFocus">;
   return {
     default: forwardRef<HTMLInputElement, NativeInputProps>(function NativeInput(props, ref) {
-      const { onChangeText } = props;
+      const { onChangeText, onFocus } = props;
       const report = useCallback(
         (event: FormEvent<HTMLInputElement>) => {
           const text = event.currentTarget.value;
@@ -32,7 +32,12 @@ vi.mock("@mattermost/react-native-paste-input", async () => {
         },
         [onChangeText],
       );
-      return <input ref={ref} defaultValue={props.defaultValue} onInput={report} />;
+      const handleFocus = useCallback(() => {
+        onFocus?.({} as Parameters<NonNullable<TextInputProps["onFocus"]>>[0]);
+      }, [onFocus]);
+      return (
+        <input ref={ref} defaultValue={props.defaultValue} onInput={report} onFocus={handleFocus} />
+      );
     }),
   };
 });
@@ -179,5 +184,23 @@ describe("native prompt editor", () => {
     // 2. Switching empty -> empty with fullscreen change remounts.
     show("b:0", "b:0", "", true);
     expect(input()).not.toBe(freshAfterEdit);
+  });
+
+  it("remounts and drops a delayed first keystroke after focusing an empty draft and switching to another empty draft", () => {
+    show("a:0", "a:0", "");
+    const first = input();
+    act(() => {
+      first.focus();
+    });
+    // Native queues the first keystroke while JS switches to empty draft b before delivery.
+    type("late first keystroke in a");
+
+    show("b:0", "b:0", "");
+    deliverQueuedEdits();
+
+    expect(input()).not.toBe(first);
+    expect(input().value).toBe("");
+    expect(handle.current?.getText()).toBe("");
+    expect(changes).toEqual([]);
   });
 });

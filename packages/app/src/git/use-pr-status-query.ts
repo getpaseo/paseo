@@ -1,3 +1,4 @@
+import type { QueryClient } from "@tanstack/react-query";
 import { useHostQuery } from "@/data/host-query";
 import { checkoutPrStatusQueryKey } from "@/git/query-keys";
 import { normalizeForge } from "@/git/forge";
@@ -15,6 +16,13 @@ export { selectPrHintFromStatus, type PrHint } from "@/git/pr-hint";
 
 function selectWorkspacePrHint(payload: CheckoutPrStatusPayload): PrHint | null {
   return selectPrHintFromStatus(payload.status, payload.forge);
+}
+
+export function getCachedCheckoutForge(queryClient: QueryClient, serverId: string, cwd: string) {
+  const cached = queryClient.getQueryData<CheckoutPrStatusPayload>(
+    checkoutPrStatusQueryKey(serverId, cwd),
+  );
+  return normalizeForge(cached?.forge);
 }
 
 export function useCheckoutPrStatusQuery({

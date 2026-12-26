@@ -80,8 +80,8 @@ function resolveNextEditorInstanceState(
 }
 
 // A native input refuses new text while the user is typing into it, and keeps the height of the
-// text it had. Another document therefore gets another input, except across untouched empty
-// drafts with unchanged fullscreen, where there is no multiline height or IME session to discard.
+// text it had. Another document therefore gets another input, except across untouched, unfocused
+// empty drafts with unchanged fullscreen, where no multiline height or IME session exists.
 export function PromptEditor(props: PromptEditorProps): ReactElement {
   const [editorState, setEditorState] = useState<EditorInstanceState>(() => ({
     generation: 0,
@@ -162,7 +162,10 @@ function DocumentEditor(props: PromptEditorProps & { onDirty: () => void }): Rea
   useImperativeHandle(
     ref,
     (): PromptEditorHandle => ({
-      focus: () => inputRef.current?.focus(),
+      focus: () => {
+        onDirty();
+        inputRef.current?.focus();
+      },
       blur: () => inputRef.current?.blur(),
       isFocused: () => inputRef.current?.isFocused() ?? false,
       getText: () => inputRef.current?.getText() ?? "",
@@ -183,6 +186,13 @@ function DocumentEditor(props: PromptEditorProps & { onDirty: () => void }): Rea
   );
 
   useResetKey({ resetKey, initialText, replaceText });
+
+  const handleFocus = useCallback(() => {
+    // Once focused, native may queue a keystroke before JS sees it; exclude this instance from
+    // empty-to-empty reuse so switching away unmounts it and drops any late edit.
+    onDirty();
+    onFocus?.();
+  }, [onDirty, onFocus]);
 
   const handleChangeText = useCallback(
     (text: string) => {
@@ -282,7 +292,7 @@ function DocumentEditor(props: PromptEditorProps & { onDirty: () => void }): Rea
         onKeyPress={onKeyPress ? handleKeyPress : undefined}
         onPasteImages={onPaste ? handlePasteImages : undefined}
         onPasteError={onPasteError}
-        onFocus={onFocus}
+        onFocus={handleFocus}
         onBlur={onBlur}
       />
     </>

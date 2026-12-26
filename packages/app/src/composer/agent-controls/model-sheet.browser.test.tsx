@@ -610,7 +610,11 @@ describe("lazy AgentSettingsDrawer and compact AgentControls", () => {
       labels: {},
     });
 
-    const client = { isConnected: true } as unknown as NonNullable<
+    const setAgentModel = vi.fn().mockResolvedValue(undefined);
+    const client = {
+      isConnected: true,
+      setAgentModel,
+    } as unknown as NonNullable<
       ReturnType<typeof useSessionStore.getState>["sessions"][string]["client"]
     >;
     const store = useSessionStore.getState();
@@ -629,10 +633,19 @@ describe("lazy AgentSettingsDrawer and compact AgentControls", () => {
       ]),
     );
 
+    let latestContributions: ReturnType<typeof useCommandCenterContributions>["contributions"] = [];
     function CommandProbe() {
       const { contributions } = useCommandCenterContributions();
+      latestContributions = contributions;
+      const switchModel = contributions.find((c) => c.id.endsWith(":switch-model"));
+      const selectedValue =
+        switchModel?.presentation.kind === "action" ? (switchModel.presentation.value ?? "") : "";
       return (
-        <span data-testid="cc-agent-controls">{contributions.map((c) => c.id).join(",")}</span>
+        <span data-testid="cc-agent-controls">
+          {contributions
+            .map((c) => `${c.id}:${c.id.endsWith(":switch-model") ? selectedValue : ""}`)
+            .join(",")}
+        </span>
       );
     }
 
@@ -689,7 +702,9 @@ describe("lazy AgentSettingsDrawer and compact AgentControls", () => {
       });
     });
     await vi.waitFor(() => {
-      expect(requireTestId("cc-agent-controls").textContent).toContain("switch-model");
+      expect(requireTestId("cc-agent-controls").textContent).toContain(
+        `agent:${serverId}:agent-1:switch-model:Opus 4`,
+      );
     });
     expect(shownText("combined-model-selector-model-label")).toBe("Opus 4");
     expect(queryTestId("agent-controls-model-sheet")).toBeNull();
@@ -704,7 +719,26 @@ describe("lazy AgentSettingsDrawer and compact AgentControls", () => {
 
     await driver.reveal();
     await vi.waitFor(() => {
-      expect(requireTestId("cc-agent-controls").textContent).toContain("switch-model");
+      expect(requireTestId("cc-agent-controls").textContent).toContain(
+        `agent:${serverId}:agent-2:switch-model:Sonnet 4`,
+      );
+    });
+    const revealedSwitchModel = latestContributions.find((c) => c.id.endsWith(":switch-model"));
+    expect(revealedSwitchModel?.sublist?.kind).toBe("items");
+    const sublistItems =
+      revealedSwitchModel?.sublist?.kind === "items" ? revealedSwitchModel.sublist.items : [];
+    const sonnetItem = sublistItems.find((item) => item.id.endsWith(":claude:claude-sonnet-4"));
+    const opusItem = sublistItems.find((item) => item.id.endsWith(":claude:claude-opus-4"));
+    expect(sonnetItem?.presentation.kind).toBe("choice");
+    expect(sonnetItem?.presentation.kind === "choice" && sonnetItem.presentation.selected).toBe(
+      true,
+    );
+    expect(opusItem?.presentation.kind === "choice" && opusItem.presentation.selected).toBe(false);
+    await act(async () => {
+      await opusItem?.run?.();
+    });
+    expect(setAgentModel).toHaveBeenCalledWith("agent-2", "claude-opus-4", {
+      expectedProvider: "claude",
     });
 
     // Opening the trigger mounts the lazy sheet host with full controls.

@@ -49,6 +49,9 @@ const EMPTY_REPLACEMENT: TextReplacement = {
 
 const EMPTY_ATTACHMENTS: [] = [];
 const EMPTY_MENU_ITEMS: [] = [];
+function getEmptyMenuItems(): [] {
+  return EMPTY_MENU_ITEMS;
+}
 const NOOP = () => {};
 
 function renderComposer(options: {
@@ -82,7 +85,7 @@ function renderComposer(options: {
                   onSubmit={handleSubmit}
                   attachments={EMPTY_ATTACHMENTS}
                   cwd="/workspace"
-                  attachmentMenuItems={EMPTY_MENU_ITEMS}
+                  getAttachmentMenuItems={getEmptyMenuItems}
                   client={null}
                   defaultSendBehavior="interrupt"
                   sendShortcut={options.sendShortcut ?? "enter"}

@@ -179,9 +179,8 @@ export interface MessageInputProps {
   preserveTextOnSubmit?: boolean;
   attachments: ComposerAttachment[];
   cwd: string;
-  attachmentMenuItems?: AttachmentMenuItem[];
-  /** Builds attachment menu items lazily when the menu opens. Takes precedence over `attachmentMenuItems`. */
-  getAttachmentMenuItems?: () => AttachmentMenuItem[];
+  /** Builds attachment menu items lazily when the menu opens. */
+  getAttachmentMenuItems: () => AttachmentMenuItem[];
   onAttachButtonRef?: (node: View | null) => void;
   onAddImages?: (images: ImageAttachment[]) => void;
   onPasteFiles?: (files: File[]) => void;
@@ -278,16 +277,8 @@ function AttachButtonIcon({
   );
 }
 
-const EMPTY_ATTACHMENT_MENU_ITEMS: AttachmentMenuItem[] = [];
-
-function AttachmentMenuList({
-  items,
-  getItems,
-}: {
-  items: AttachmentMenuItem[] | undefined;
-  getItems: (() => AttachmentMenuItem[]) | undefined;
-}) {
-  const resolvedItems = getItems ? getItems() : (items ?? EMPTY_ATTACHMENT_MENU_ITEMS);
+function AttachmentMenuList({ getItems }: { getItems: () => AttachmentMenuItem[] }) {
+  const resolvedItems = getItems();
   return (
     <>
       {resolvedItems.map((item) => (
@@ -311,7 +302,6 @@ const AttachmentDropdown = memo(function AttachmentDropdown({
   disabled,
   attachButtonStyle,
   renderAttachButtonIcon,
-  attachmentMenuItems,
   getAttachmentMenuItems,
   addAttachmentLabel,
 }: {
@@ -320,8 +310,7 @@ const AttachmentDropdown = memo(function AttachmentDropdown({
   disabled: boolean;
   attachButtonStyle: React.ComponentProps<typeof DropdownMenuTrigger>["style"];
   renderAttachButtonIcon: (input: { hovered?: boolean }) => React.ReactElement;
-  attachmentMenuItems: AttachmentMenuItem[] | undefined;
-  getAttachmentMenuItems: (() => AttachmentMenuItem[]) | undefined;
+  getAttachmentMenuItems: () => AttachmentMenuItem[];
   addAttachmentLabel: string;
 }) {
   const isButtonDisabled = !isConnected || disabled;
@@ -352,7 +341,7 @@ const AttachmentDropdown = memo(function AttachmentDropdown({
         testID="message-input-attachment-menu"
         sheetTitle={addAttachmentLabel}
       >
-        <AttachmentMenuList items={attachmentMenuItems} getItems={getAttachmentMenuItems} />
+        <AttachmentMenuList getItems={getAttachmentMenuItems} />
       </DropdownMenuContent>
     </DropdownMenu>
   );
@@ -1189,8 +1178,7 @@ interface ResolvedMessageInputProps {
   preserveTextOnSubmit: boolean;
   attachments: ComposerAttachment[];
   cwd: string;
-  attachmentMenuItems: AttachmentMenuItem[] | undefined;
-  getAttachmentMenuItems: (() => AttachmentMenuItem[]) | undefined;
+  getAttachmentMenuItems: () => AttachmentMenuItem[];
   onAttachButtonRef: ((node: View | null) => void) | undefined;
   onAddImages: ((images: ImageAttachment[]) => void) | undefined;
   onPasteFiles: ((files: File[]) => void) | undefined;
@@ -1241,7 +1229,6 @@ function resolveMessageInputProps(props: MessageInputProps): ResolvedMessageInpu
     preserveTextOnSubmit: props.preserveTextOnSubmit ?? false,
     attachments: props.attachments,
     cwd: props.cwd,
-    attachmentMenuItems: props.attachmentMenuItems,
     getAttachmentMenuItems: props.getAttachmentMenuItems,
     onAttachButtonRef: props.onAttachButtonRef,
     onAddImages: props.onAddImages,
@@ -1327,7 +1314,6 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       preserveTextOnSubmit,
       attachments,
       cwd,
-      attachmentMenuItems,
       getAttachmentMenuItems,
       onAttachButtonRef,
       onAddImages,
@@ -2340,7 +2326,6 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
                   disabled={disabled}
                   attachButtonStyle={attachButtonStyle}
                   renderAttachButtonIcon={renderAttachButtonIcon}
-                  attachmentMenuItems={attachmentMenuItems}
                   getAttachmentMenuItems={getAttachmentMenuItems}
                   addAttachmentLabel={t("composer.input.addAttachment")}
                 />
@@ -2378,7 +2363,6 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
         disabled,
         attachButtonStyle,
         renderAttachButtonIcon,
-        attachmentMenuItems,
         getAttachmentMenuItems,
         t,
         leftContent,

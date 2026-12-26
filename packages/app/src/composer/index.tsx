@@ -126,7 +126,10 @@ import { useToast } from "@/contexts/toast-context";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { Shortcut } from "@/components/ui/shortcut";
 import { useShortcutKeys } from "@/keyboard";
-import { AutocompletePopover, useAutocompleteAnchor } from "@/components/ui/autocomplete-popover";
+import {
+  AutocompleteAnchor,
+  AutocompletePopoverOverlay,
+} from "@/components/ui/autocomplete-popover";
 import type { AutocompleteOption } from "@/components/ui/autocomplete";
 import { useAgentAutocomplete, useComposerPromptLanguage } from "@/hooks/use-agent-autocomplete";
 import type { PluginClientSlashCommand } from "@/plugins/client-slash-commands";
@@ -192,12 +195,10 @@ import { AttachmentLightbox, type ImageLightboxSource } from "@/components/attac
 import { openExternalUrl } from "@/utils/open-external-url";
 import { useIsDictationReady } from "@/hooks/use-is-dictation-ready";
 import { useQueryClient } from "@tanstack/react-query";
-import type { AnimatedRef } from "react-native-reanimated";
 import { useForgeSearchQuery } from "@/git/use-forge-search-query";
 import { useCheckoutStatusQuery } from "@/git/use-status-query";
-import { useCheckoutPrStatusQuery, type CheckoutPrStatusPayload } from "@/git/use-pr-status-query";
-import { checkoutPrStatusQueryKey } from "@/git/query-keys";
-import { getForgePresentation, normalizeForge } from "@/git/forge";
+import { getCachedCheckoutForge, useCheckoutPrStatusQuery } from "@/git/use-pr-status-query";
+import { getForgePresentation } from "@/git/forge";
 import { ForgeBrandIcon } from "@/git/forge-icon";
 import { useComposerForgeAutoAttach } from "./forge-auto-attach";
 import { readClipboardImage } from "./clipboard-image";
@@ -539,9 +540,9 @@ function ComposerKeyboardRegistration(props: ComposerKeyboardActionArgs) {
   return null;
 }
 
-function ComposerAutocomplete(props: React.ComponentProps<typeof AutocompletePopover>) {
+function ComposerAutocomplete(props: React.ComponentProps<typeof AutocompletePopoverOverlay>) {
   const { isActiveComposer } = useComposerKeyboardScope();
-  return <AutocompletePopover {...props} visible={isActiveComposer && props.visible} />;
+  return <AutocompletePopoverOverlay {...props} visible={isActiveComposer && props.visible} />;
 }
 
 function resolveMessageInputPassthroughAction(
@@ -657,8 +658,6 @@ function ComposerAutocompleteBinding({
   recall,
   configuration,
   inputRef,
-  externalAnchorRef,
-  onAnchorLayoutRef,
   show,
   ref,
 }: {
@@ -670,8 +669,6 @@ function ComposerAutocompleteBinding({
     "userInput" | "cursorIndex" | "onAutocompleteApplied"
   >;
   inputRef: React.RefObject<MessageInputRef | null>;
-  externalAnchorRef: AnimatedRef<View>;
-  onAnchorLayoutRef: React.MutableRefObject<(() => void) | null>;
   show: boolean;
   ref: React.Ref<ComposerAutocompleteHandle>;
 }) {
@@ -704,8 +701,6 @@ function ComposerAutocompleteBinding({
   return (
     <ComposerAutocomplete
       visible={autocomplete.isVisible && isShown}
-      externalAnchorRef={externalAnchorRef}
-      onAnchorLayoutRef={onAnchorLayoutRef}
       options={autocomplete.options}
       selectedIndex={autocomplete.selectedIndex}
       onSelect={onSelect}
@@ -832,8 +827,6 @@ function ComposerDeferredBindings({
   cursor,
   recall,
   messageInputRef,
-  autocompleteAnchorRef,
-  autocompleteAnchorLayoutRef,
   showAutocomplete,
   autocompleteRef,
   autocompleteConfiguration,
@@ -861,8 +854,6 @@ function ComposerDeferredBindings({
   cursor: StoreApi<number>;
   recall: ComposerRecall;
   messageInputRef: React.RefObject<MessageInputRef | null>;
-  autocompleteAnchorRef: AnimatedRef<View>;
-  autocompleteAnchorLayoutRef: React.MutableRefObject<(() => void) | null>;
   showAutocomplete: boolean;
   autocompleteRef: React.RefObject<ComposerAutocompleteHandle | null>;
   autocompleteConfiguration: Omit<
@@ -897,8 +888,6 @@ function ComposerDeferredBindings({
           cursor={cursor}
           recall={recall}
           inputRef={messageInputRef}
-          externalAnchorRef={autocompleteAnchorRef}
-          onAnchorLayoutRef={autocompleteAnchorLayoutRef}
           show={showAutocomplete}
           ref={autocompleteRef}
           configuration={autocompleteConfiguration}
@@ -1305,11 +1294,6 @@ function ComposerContentImpl({
     () => textSource.getSnapshot().trim().length > 0,
   );
   const [isInputFocused, setIsInputFocused] = useKeyedState(targetKey, false);
-  const autocompleteAnchor = useAutocompleteAnchor();
-  const autocompleteAnchorLayoutRef = useRef<(() => void) | null>(null);
-  const handleAutocompleteAnchorLayout = useCallback(() => {
-    autocompleteAnchorLayoutRef.current?.();
-  }, []);
   const cursor = useKeyedObject(targetKey, createCursorStore);
   const cursorPublication = useMemo(
     () => new AfterPaintPublication<number>((position) => cursor.setState(position)),
@@ -2274,10 +2258,9 @@ function ComposerContentImpl({
   );
 
   const getAttachmentMenuItems = useStableEvent((): AttachmentMenuItem[] => {
-    const cachedPrStatus = queryClient.getQueryData<CheckoutPrStatusPayload>(
-      checkoutPrStatusQueryKey(serverId, cwd),
+    const forgePresentation = getForgePresentation(
+      getCachedCheckoutForge(queryClient, serverId, cwd),
     );
-    const forgePresentation = getForgePresentation(normalizeForge(cachedPrStatus?.forge));
     const items: AttachmentMenuItem[] = [
       {
         id: "image",
@@ -2689,12 +2672,7 @@ function ComposerContentImpl({
             {!isFullscreen && sendErrorNode}
 
             <ComposerInputCap fullscreen={isFullscreen}>
-              <View
-                ref={autocompleteAnchor.setAnchorElement}
-                onLayout={handleAutocompleteAnchorLayout}
-                style={messageInputContainerStyle}
-                collapsable={false}
-              >
+              <AutocompleteAnchor style={messageInputContainerStyle}>
                 {/* MessageInput handles everything: text, dictation, attachments, all buttons */}
                 {messageInputNode}
                 <ComposerDeferredBindings
@@ -2710,8 +2688,6 @@ function ComposerContentImpl({
                   cursor={cursor}
                   recall={recall}
                   messageInputRef={messageInputRef}
-                  autocompleteAnchorRef={autocompleteAnchor.anchorRef}
-                  autocompleteAnchorLayoutRef={autocompleteAnchorLayoutRef}
                   showAutocomplete={mode.showAutocomplete && !isFullscreen && !isComposerLocked}
                   autocompleteRef={autocompleteRef}
                   autocompleteConfiguration={autocompleteConfiguration}
@@ -2728,7 +2704,7 @@ function ComposerContentImpl({
                   onToggleGithubItem={handleToggleGithubItem}
                 />
                 {pluginAttachments.picker}
-              </View>
+              </AutocompleteAnchor>
             </ComposerInputCap>
           </View>
         </View>

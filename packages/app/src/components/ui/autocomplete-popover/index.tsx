@@ -1,9 +1,11 @@
 import {
+  createContext,
   useCallback,
+  useContext,
   useEffect,
+  useMemo,
   useRef,
   useState,
-  type MutableRefObject,
   type ReactElement,
   type ReactNode,
 } from "react";
@@ -31,26 +33,27 @@ import { KeyboardTranslateView, useKeyboardAnchor, useKeyboardShift } from "@/ke
 import { PopoverFrame } from "./internal/frame";
 import type { AnchorAtRest } from "./internal/placement";
 
-interface AutocompletePopoverProps {
-  visible: boolean;
-  children?: ReactNode;
-  anchorStyle?: StyleProp<ViewStyle>;
-  /**
-   * When supplied, the caller owns the anchor View and this component renders only the portaled
-   * popover overlay — letting the caller defer mounting autocomplete until after a switch without
-   * unmounting the anchor's children.
-   */
-  externalAnchorRef?: AnimatedRef<View>;
-  onAnchorLayoutRef?: MutableRefObject<(() => void) | null>;
-  options: readonly AutocompleteOption[];
-  selectedIndex: number;
-  onSelect: (option: AutocompleteOption) => void;
-  status?: AutocompleteStatus | null;
+interface AutocompleteAnchorContextValue {
+  anchorRef: AnimatedRef<View>;
+  subscribeLayout: (listener: () => void) => () => void;
 }
 
-export function useAutocompleteAnchor() {
+const AutocompleteAnchorContext = createContext<AutocompleteAnchorContextValue | null>(null);
+
+interface AutocompleteAnchorProps {
+  style?: StyleProp<ViewStyle>;
+  children: ReactNode;
+}
+
+/**
+ * Stable non-collapsible anchor view shared with a nested `AutocompletePopoverOverlay`. Keeping
+ * the anchor outside deferred subtrees lets callers defer autocomplete hooks until focus or reveal
+ * without remounting the anchored input.
+ */
+export function AutocompleteAnchor({ style, children }: AutocompleteAnchorProps): ReactElement {
   "use no memo";
   const anchorRef = useAnimatedRef<View>();
+  const layoutListenersRef = useRef<Set<() => void>>(new Set());
   // The animated ref returns its native handle, which React 19 would call as a ref cleanup.
   const setAnchorElement = useCallback(
     (element: View | null) => {
@@ -58,25 +61,57 @@ export function useAutocompleteAnchor() {
     },
     [anchorRef],
   );
-  return { anchorRef, setAnchorElement };
+  const handleLayout = useCallback(() => {
+    for (const listener of layoutListenersRef.current) {
+      listener();
+    }
+  }, []);
+  const subscribeLayout = useCallback((listener: () => void) => {
+    layoutListenersRef.current.add(listener);
+    return () => {
+      layoutListenersRef.current.delete(listener);
+    };
+  }, []);
+  const contextValue = useMemo<AutocompleteAnchorContextValue>(
+    () => ({ anchorRef, subscribeLayout }),
+    [anchorRef, subscribeLayout],
+  );
+
+  // The layer covers the host and rides the anchor's keyboard translation; the frame inside it
+  // places the popover. A layer that spans the host keeps the popover inside its parent's bounds,
+  // which Android hit-testing requires.
+  return (
+    <AutocompleteAnchorContext.Provider value={contextValue}>
+      <View ref={setAnchorElement} onLayout={handleLayout} style={style} collapsable={false}>
+        {children}
+      </View>
+    </AutocompleteAnchorContext.Provider>
+  );
 }
 
-export function AutocompletePopover({
+export interface AutocompletePopoverOverlayProps {
+  visible: boolean;
+  options: readonly AutocompleteOption[];
+  selectedIndex: number;
+  onSelect: (option: AutocompleteOption) => void;
+  status?: AutocompleteStatus | null;
+}
+
+/** Portaled autocomplete popover anchored to the enclosing `AutocompleteAnchor`. */
+export function AutocompletePopoverOverlay({
   visible,
-  children,
-  anchorStyle,
-  externalAnchorRef,
-  onAnchorLayoutRef,
   options,
   selectedIndex,
   onSelect,
   status,
-}: AutocompletePopoverProps): ReactElement | null {
+}: AutocompletePopoverOverlayProps): ReactElement | null {
   "use no memo";
   // React Compiler memoizes effect captures by reading SharedValue.value during render.
-  const ownAnchor = useAutocompleteAnchor();
-  const anchorRef = externalAnchorRef ?? ownAnchor.anchorRef;
-  const setAnchorElement = ownAnchor.setAnchorElement;
+  const anchorContext = useContext(AutocompleteAnchorContext);
+  if (!anchorContext) {
+    throw new Error("AutocompletePopoverOverlay must be rendered inside AutocompleteAnchor");
+  }
+  const { anchorRef, subscribeLayout } = anchorContext;
   const [anchorAtRest, setAnchorAtRest] = useState<AnchorAtRest | null>(null);
   const windowDimensions = useWindowDimensions();
   const portalHostName = useFloatingPanelPortalHostName();
@@ -137,51 +172,50 @@ export function AutocompletePopover({
     [isMoving, remeasure],
   );
 
-  useEffect(() => {
-    if (!onAnchorLayoutRef) return;
-    onAnchorLayoutRef.current = remeasure;
-    return () => {
-      if (onAnchorLayoutRef.current === remeasure) {
-        onAnchorLayoutRef.current = null;
-      }
-    };
-  }, [onAnchorLayoutRef, remeasure]);
+  useEffect(() => subscribeLayout(remeasure), [remeasure, subscribeLayout]);
 
-  const portal =
-    canMeasure && anchorAtRest ? (
-      <Portal hostName={portalHostName}>
-        <KeyboardTranslateView
-          {...anchor.translation}
-          style={StyleSheet.absoluteFill}
-          pointerEvents="box-none"
-        >
-          <PopoverFrame
-            anchorRef={anchorRef}
-            anchorAtRest={anchorAtRest}
-            reservedLift={anchor.reservedLift}
-          >
-            <Autocomplete
-              options={options}
-              selectedIndex={selectedIndex}
-              onSelect={onSelect}
-              status={status}
-            />
-          </PopoverFrame>
-        </KeyboardTranslateView>
-      </Portal>
-    ) : null;
-
-  if (externalAnchorRef) {
-    return portal;
+  if (!canMeasure || !anchorAtRest) {
+    return null;
   }
 
-  // The layer covers the host and rides the anchor's keyboard translation; the frame inside it
-  // places the popover. A layer that spans the host keeps the popover inside its parent's bounds,
-  // which Android hit-testing requires.
   return (
-    <View ref={setAnchorElement} onLayout={remeasure} style={anchorStyle} collapsable={false}>
+    <Portal hostName={portalHostName}>
+      <KeyboardTranslateView
+        {...anchor.translation}
+        style={StyleSheet.absoluteFill}
+        pointerEvents="box-none"
+      >
+        <PopoverFrame
+          anchorRef={anchorRef}
+          anchorAtRest={anchorAtRest}
+          reservedLift={anchor.reservedLift}
+        >
+          <Autocomplete
+            options={options}
+            selectedIndex={selectedIndex}
+            onSelect={onSelect}
+            status={status}
+          />
+        </PopoverFrame>
+      </KeyboardTranslateView>
+    </Portal>
+  );
+}
+
+interface AutocompletePopoverProps extends AutocompletePopoverOverlayProps {
+  children: ReactNode;
+  anchorStyle?: StyleProp<ViewStyle>;
+}
+
+export function AutocompletePopover({
+  children,
+  anchorStyle,
+  ...overlayProps
+}: AutocompletePopoverProps): ReactElement {
+  return (
+    <AutocompleteAnchor style={anchorStyle}>
       {children}
-      {portal}
-    </View>
+      <AutocompletePopoverOverlay {...overlayProps} />
+    </AutocompleteAnchor>
   );
 }
