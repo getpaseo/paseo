@@ -69,6 +69,91 @@ it("updates a resolved Claude plan at its proposal position across a follow-up",
   });
 });
 
+describe("Codex tool calls at turn end", () => {
+  const foreground = {
+    type: "timeline",
+    provider: "codex",
+    turnId: "turn-1",
+    item: {
+      type: "tool_call",
+      callId: "foreground",
+      name: "shell",
+      status: "running",
+      detail: { type: "unknown", input: { command: "pwd" }, output: null },
+      error: null,
+    },
+  } satisfies AgentStreamEventPayload;
+
+  const replay = {
+    live: (updates: { event: AgentStreamEventPayload; timestamp: Date }[]) =>
+      updates.reduce(({ tail, head }, update) => applyStreamEvent({ tail, head, ...update }), {
+        tail: [] as StreamItem[],
+        head: [] as StreamItem[],
+      }).tail,
+    hydrated: hydrateStreamState,
+  };
+
+  for (const mode of ["live", "hydrated"] as const) {
+    it.each([
+      { terminal: { type: "turn_completed" }, status: "completed" },
+      { terminal: { type: "turn_failed", error: "failed" }, status: "failed" },
+      { terminal: { type: "turn_canceled", reason: "interrupted" }, status: "canceled" },
+    ] as const)(
+      `settles ${mode} foreground calls on $terminal.type`,
+      ({ terminal, status: expectedStatus }) => {
+        const background = {
+          ...foreground,
+          item: {
+            ...foreground.item,
+            callId: "background",
+            detail: {
+              type: "shell",
+              command: "sleep 30",
+              output: "Process running with session id 4242",
+            },
+          },
+        } satisfies AgentStreamEventPayload;
+        const explicitUpdates = (["completed", "failed", "canceled"] as const).flatMap((status) => {
+          const start = { ...foreground, item: { ...foreground.item, callId: status } };
+          return [start, { ...start, item: { ...start.item, status } }];
+        });
+        const events: AgentStreamEventPayload[] = [
+          foreground,
+          background,
+          {
+            ...foreground,
+            item: {
+              ...foreground.item,
+              callId: "subagent",
+              name: "Sub-agent",
+              detail: { type: "sub_agent", subAgentType: "Sub-agent" },
+            },
+          },
+          { ...foreground, turnId: "turn-2" },
+          { ...foreground, provider: "claude", item: { ...foreground.item, callId: "claude" } },
+          ...explicitUpdates,
+          { ...terminal, provider: "codex", turnId: foreground.turnId },
+        ];
+        const rows = replay[mode](
+          events.map((event, index) => ({ event, timestamp: new Date(index) })),
+        );
+        const statuses = rows.filter(isAgentToolCallItem).map((row) => row.payload.data.status);
+
+        expect(statuses.slice(1)).toEqual([
+          "running",
+          "running",
+          "running",
+          "running",
+          "completed",
+          "failed",
+          "canceled",
+        ]);
+        expect(statuses[0]).toBe(expectedStatus);
+      },
+    );
+  }
+});
+
 describe("plugin timeline rows", () => {
   it("uses the protocol identity format for stream tool and plugin rows", () => {
     const tool = {
