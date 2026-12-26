@@ -1,4 +1,5 @@
 import type { EdgeInsets } from "react-native-safe-area-context";
+import type { ControlSizing } from "@/components/ui/control-geometry";
 import type {
   DesktopDivisionLayout,
   TopBand,
@@ -84,6 +85,7 @@ export interface LeadingRegionGeometry extends RegionGeometry {
   /** Inner width available to the footer icon line after insets and divider border. */
   readonly footerRowWidth: number;
   readonly footerControlSize: number;
+  readonly footerSizing: ControlSizing;
 }
 
 export interface CenterChromeGeometry {

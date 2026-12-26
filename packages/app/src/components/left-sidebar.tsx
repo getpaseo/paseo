@@ -37,6 +37,7 @@ import {
 import {
   leadingLineGap,
   SIDEBAR_CONTENT_END_INSET,
+  TRAILING_GLYPH_INSET,
   trailingRailMargin,
 } from "@/components/sidebar/sidebar-metrics";
 import { SidebarSeparator } from "@/components/sidebar/sidebar-separator";
@@ -61,10 +62,19 @@ import {
 import {
   isSidebarFooterAction,
   resolveSidebarFooterLayout,
+  resolveSidebarFooterPadding,
   sidebarFooterActions,
   type SidebarFooterAction,
 } from "@/components/sidebar-footer-layout";
-import { ICON_BUTTON_SIZES, iconSizeFor, mapLayout } from "@/components/ui/control-geometry";
+import {
+  bySizing,
+  ICON_BUTTON_SIZES,
+  iconSizeFor,
+  mapLayout,
+  TOOLBAR_CONTROL_SIZES,
+  type ControlSizing,
+  type SizingValue,
+} from "@/components/ui/control-geometry";
 import { iconButtonChromeHang, useIconButtonChromeStyle } from "@/components/ui/icon-button-chrome";
 import { useEdgeResize } from "@/components/resize-handle";
 import { DensityIcon } from "@/components/ui/density-icon";
@@ -121,10 +131,30 @@ import { SidebarAgentListSkeleton } from "./sidebar-agent-list-skeleton";
 import { SidebarCalloutSlot } from "./sidebar-callout-slot";
 import { PhoneSidebarChrome, type PhoneMoreActions } from "./sidebar/phone";
 
-/** The footer icon line's inset; the overflow layout counts it as space the buttons can't use. */
-const FOOTER_ROW_PADDING = SPACING[2];
-/** The workspace list pads its rows by this much; the top bar shares its trailing rail. */
+/** The workspace list pads its rows by this much; the top bar and footer share its outer rails. */
 const LIST_INSET = SPACING[2];
+/** The top bar and every list row start their leading `md` glyph this far from the left edge. */
+const LEADING_GLYPH_START = SPACING[4];
+/** The top bar and every list row centre their trailing glyph this far from the inner right edge. */
+const TRAILING_GLYPH_CENTER_INSET = LIST_INSET + SIDEBAR_CONTENT_END_INSET + TRAILING_GLYPH_INSET;
+
+function footerPaddingForSizing(sizing: ControlSizing) {
+  return resolveSidebarFooterPadding({
+    leadingGlyphStart: LEADING_GLYPH_START,
+    trailingGlyphCenterInset: TRAILING_GLYPH_CENTER_INSET,
+    glyphSize: iconSizeFor("md")[sizing],
+    buttonSize: TOOLBAR_CONTROL_SIZES[sizing],
+  });
+}
+
+const FOOTER_PADDING_LEFT: SizingValue = {
+  touch: footerPaddingForSizing("touch").left,
+  pointer: footerPaddingForSizing("pointer").left,
+};
+const FOOTER_PADDING_RIGHT: SizingValue = {
+  touch: footerPaddingForSizing("touch").right,
+  pointer: footerPaddingForSizing("pointer").right,
+};
 
 const DEV_BUILD_LABEL = process.env.EXPO_PUBLIC_PASEO_DEV_BUILD_LABEL?.trim() || null;
 
@@ -732,10 +762,11 @@ export function SidebarFooter({
       item.kind === "plugin" && isPluginSidebarFooterIcon(item.group),
   );
   const iconKeys = iconItems.map((item) => item.key);
+  const footerPadding = footerPaddingForSizing(geometry.footerSizing);
   const layout = resolveSidebarFooterLayout({
     rowWidth: geometry.footerRowWidth,
     controlSize: geometry.footerControlSize,
-    rowPadding: FOOTER_ROW_PADDING,
+    rowPadding: footerPadding.rowPadding,
     actions: sidebarFooterActions({
       usageItemShown: footerItems.some((item) => item.kind === "builtin" && item.id === "usage"),
     }),
@@ -994,7 +1025,7 @@ const styles = StyleSheet.create((theme) => ({
     height: HEADER_INNER_HEIGHT,
     flexDirection: "row",
     alignItems: "center",
-    paddingLeft: theme.spacing[4],
+    paddingLeft: LEADING_GLYPH_START,
     paddingRight: LIST_INSET + SIDEBAR_CONTENT_END_INSET,
     borderBottomWidth: theme.borderWidth[1],
     borderBottomColor: "transparent",
@@ -1039,7 +1070,8 @@ const styles = StyleSheet.create((theme) => ({
     flexDirection: "row",
     alignItems: "center",
     minHeight: mapLayout(density.iconButton, (height) => height + theme.spacing[1.5] * 2),
-    paddingHorizontal: FOOTER_ROW_PADDING,
+    paddingLeft: bySizing(FOOTER_PADDING_LEFT),
+    paddingRight: bySizing(FOOTER_PADDING_RIGHT),
     paddingVertical: theme.spacing[1.5],
   },
   // Pushes Help and Settings to the end of the icon line.
