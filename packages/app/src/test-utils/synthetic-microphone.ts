@@ -7,6 +7,11 @@ export interface CloseHandle {
   settled: Promise<void>;
 }
 
+export interface PermissionHandle {
+  stream: MediaStream;
+  release: () => void;
+}
+
 interface HeldCloseEntry {
   gate: Deferred<void>;
   started: Deferred<void>;
@@ -14,6 +19,9 @@ interface HeldCloseEntry {
 }
 
 export interface SyntheticMicrophone {
+  readonly openedStreams: readonly MediaStream[];
+  readonly openedContexts: readonly AudioContext[];
+  holdNextPermission(): PermissionHandle;
   holdNextClose(): CloseHandle;
   deliverPcmFrame(): void;
   endLatestTrack(): void;
@@ -21,7 +29,7 @@ export interface SyntheticMicrophone {
 
 /**
  * Installs a synthetic Web Audio microphone onto `navigator.mediaDevices.getUserMedia`
- * and `AudioContext.prototype` for browser tests, restoring everything on test finish.
+ * and `AudioContext` for browser tests, restoring everything on test finish.
  */
 export function installSyntheticMicrophone(): SyntheticMicrophone {
   const fixtureContext = new AudioContext();
@@ -30,30 +38,49 @@ export function installSyntheticMicrophone(): SyntheticMicrophone {
     navigator.mediaDevices,
     "getUserMedia",
   );
-  const originalCreateScriptProcessor = AudioContext.prototype.createScriptProcessor;
-  const originalClose = AudioContext.prototype.close;
+  const OriginalAudioContext = window.AudioContext;
+  const originalCreateScriptProcessor = OriginalAudioContext.prototype.createScriptProcessor;
+  const originalClose = OriginalAudioContext.prototype.close;
+  const openedStreams: MediaStream[] = [];
+  const openedContexts: AudioContext[] = [];
   const tracks: MediaStreamTrack[] = [];
+  const permissionQueue: Array<{ gate: Deferred<void>; stream: MediaStream }> = [];
   const closeQueue: HeldCloseEntry[] = [];
   const heldCloses: HeldCloseEntry[] = [];
   const unheldCloses: Array<Promise<void>> = [];
   let latestProcessor: ScriptProcessorNode | null = null;
 
+  const openClonedStream = () => {
+    const opening = stream.clone();
+    openedStreams.push(opening);
+    tracks.push(...opening.getTracks());
+    return opening;
+  };
+
   Object.defineProperty(navigator.mediaDevices, "getUserMedia", {
     configurable: true,
     value: async () => {
-      const opening = stream.clone();
-      tracks.push(...opening.getTracks());
-      return opening;
+      const held = permissionQueue.shift();
+      if (!held) return openClonedStream();
+      await held.gate.promise;
+      return held.stream;
     },
   });
 
-  AudioContext.prototype.createScriptProcessor = function (...args) {
+  window.AudioContext = class TrackedAudioContext extends OriginalAudioContext {
+    constructor(options?: AudioContextOptions) {
+      super(options);
+      openedContexts.push(this);
+    }
+  };
+
+  OriginalAudioContext.prototype.createScriptProcessor = function (...args) {
     const processor = originalCreateScriptProcessor.apply(this, args);
     latestProcessor = processor;
     return processor;
   };
 
-  AudioContext.prototype.close = function () {
+  OriginalAudioContext.prototype.close = function () {
     const pending = closeQueue.shift();
     if (!pending) {
       const closed = originalClose.call(this);
@@ -70,30 +97,32 @@ export function installSyntheticMicrophone(): SyntheticMicrophone {
   };
 
   onTestFinished(async () => {
-    for (const pending of closeQueue) {
-      pending.gate.resolve();
-    }
-    for (const pending of heldCloses) {
-      pending.gate.resolve();
-    }
+    for (const pending of permissionQueue) pending.gate.resolve();
+    for (const pending of [...closeQueue, ...heldCloses]) pending.gate.resolve();
     await Promise.allSettled([
       ...unheldCloses,
       ...heldCloses.map((pending) => pending.settled.promise),
     ]);
-    AudioContext.prototype.createScriptProcessor = originalCreateScriptProcessor;
-    AudioContext.prototype.close = originalClose;
+    window.AudioContext = OriginalAudioContext;
+    OriginalAudioContext.prototype.createScriptProcessor = originalCreateScriptProcessor;
+    OriginalAudioContext.prototype.close = originalClose;
     if (originalGetUserMedia) {
       Object.defineProperty(navigator.mediaDevices, "getUserMedia", originalGetUserMedia);
     } else {
       Reflect.deleteProperty(navigator.mediaDevices, "getUserMedia");
     }
-    for (const track of tracks) {
-      track.stop();
-    }
+    for (const track of [...tracks, ...stream.getTracks()]) track.stop();
     await originalClose.call(fixtureContext);
   });
 
   return {
+    openedStreams,
+    openedContexts,
+    holdNextPermission(): PermissionHandle {
+      const entry = { gate: createDeferred<void>(), stream: openClonedStream() };
+      permissionQueue.push(entry);
+      return { stream: entry.stream, release: () => entry.gate.resolve() };
+    },
     holdNextClose(): CloseHandle {
       const entry: HeldCloseEntry = {
         gate: createDeferred<void>(),
@@ -116,8 +145,7 @@ export function installSyntheticMicrophone(): SyntheticMicrophone {
       latestProcessor.onaudioprocess({ inputBuffer } as AudioProcessingEvent);
     },
     endLatestTrack() {
-      const track = tracks.at(-1);
-      track?.dispatchEvent(new Event("ended"));
+      tracks.at(-1)?.dispatchEvent(new Event("ended"));
     },
   };
 }

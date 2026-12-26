@@ -178,6 +178,7 @@ export function fakeTwoWayAudio({
 }: FakeTwoWayAudioOptions = {}) {
   let engine: { recording: boolean; sessionActive: boolean } | null = null;
   const calls = { initialize: 0, tearDown: 0 };
+  const log: string[] = [];
   const startGate = createOperationGate("start");
   const stopGate = createOperationGate("stop");
   const listeners: { [K in keyof TwoWayAudioEvents]: Set<Listener<TwoWayAudioEvents[K]>> } = {
@@ -202,6 +203,7 @@ export function fakeTwoWayAudio({
     }
     engine.recording = true;
     engine.sessionActive = true;
+    log.push("start:end");
     return true;
   }
 
@@ -210,6 +212,7 @@ export function fakeTwoWayAudio({
       return false;
     }
     engine.recording = false;
+    log.push("stop");
     return false;
   }
 
@@ -228,11 +231,13 @@ export function fakeTwoWayAudio({
         return false;
       }
       if (value) {
+        log.push("start:begin");
         if (holdStart) {
           return startGate.wait().then(completeStart);
         }
         return completeStart();
       }
+      log.push("stop:begin");
       if (holdStop) {
         return stopGate.wait().then(completeStop);
       }
@@ -242,6 +247,7 @@ export function fakeTwoWayAudio({
       if (!engine || !captureAvailable) {
         return false;
       }
+      log.push("start:begin");
       if (holdStart) {
         return startGate.wait().then(() => (captureAvailable ? completeStart() : false));
       }
@@ -270,6 +276,7 @@ export function fakeTwoWayAudio({
   return {
     native,
     calls,
+    log,
     hasEngine: () => engine !== null,
     isRecording: () => engine?.recording ?? false,
     sessionActive: () => engine?.sessionActive ?? false,
