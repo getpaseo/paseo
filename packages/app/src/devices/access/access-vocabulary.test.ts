@@ -106,8 +106,10 @@ function extractUserFacingLiterals(source: string): Array<{ line: number; text: 
     if (/^\s*import\b/.test(lineText)) continue;
     for (const match of lineText.matchAll(literalPattern)) {
       const text = match[2] ?? "";
-      // Ignore single-token identifiers, paths, SQL clauses, and template fragments without spaces.
-      if (!text.includes(" ")) continue;
+      // Check multi-word copy plus standalone ALL-CAPS headings (e.g. CLI table headers like
+      // "INVITATION"), while ignoring lowercase code identifiers, env vars, and SQL clauses.
+      const isUppercaseHeading = /^[A-Z]{4,}$/.test(text);
+      if (!text.includes(" ") && !isUppercaseHeading) continue;
       if (/^\s*(?:SELECT|INSERT|UPDATE|DELETE|CREATE|ALTER|FROM|WHERE|VALUES)\b/.test(text)) {
         continue;
       }

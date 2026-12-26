@@ -24,8 +24,6 @@ export interface ConfirmChangeSheetProps<Effects> {
   /** Prefixes a failed response from the host, e.g. "Unable to sign out". */
   errorPrefix: string;
   confirmVariant?: "default" | "destructive";
-  /** What to say when another change is still running. */
-  busyMessage: string;
   snapPoints?: string[];
   testID: string;
   /** Anything but `done` keeps the sheet open and shows why. */
@@ -47,7 +45,6 @@ export function ConfirmChangeSheet<Effects>({
   savingLabel,
   errorPrefix,
   confirmVariant = "default",
-  busyMessage,
   snapPoints = SNAP_POINTS,
   testID,
   onConfirm,
@@ -72,14 +69,14 @@ export function ConfirmChangeSheet<Effects>({
       return;
     }
     if (outcome.status === "busy") {
-      setError(busyMessage);
+      setError(t("devices.access.changeBusy"));
     } else if (outcome.status === "connection_lost") {
       setError(t("devices.access.changeConnectionLost"));
     } else {
       setError(outcome.message ? `${errorPrefix}: ${outcome.message}` : errorPrefix);
     }
     setSubmitted(null);
-  }, [busyMessage, currentEffects, errorPrefix, onClose, onConfirm, t]);
+  }, [currentEffects, errorPrefix, onClose, onConfirm, t]);
 
   const header = useMemo<SheetHeader>(
     () => ({

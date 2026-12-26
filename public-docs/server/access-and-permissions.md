@@ -90,7 +90,7 @@ Connect another device to an existing account without creating a separate accoun
 paseo access invite --add-device acc_... --expires 30m
 ```
 
-### How invite redemption works
+### How invite redemption works {#how-invitation-redemption-works}
 
 - **Single-use token**: Each invite generates a `paseo_inv_...` token displayed once. The host persists only its SHA-256 hash.
 - **Expiration**: Default TTL is 24 hours, and the maximum TTL is 30 days.
@@ -128,7 +128,7 @@ Presets expand at creation time and are not stored as dynamic roles, so future p
 
 External [MCP](/docs/mcp) server Bearer tokens are managed separately and use presets (`read`, `orchestrate`, `full`) tailored to MCP tools.
 
-## Signing out and removing access
+## Signing out and removing access {#revoking-access}
 
 List all accounts (`acc_...`), signed-in devices (`cred_...`), and pending invites (`inv_...`):
 

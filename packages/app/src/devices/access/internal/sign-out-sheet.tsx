@@ -63,7 +63,6 @@ export function SignOutSheet({
       savingLabel={t(saving)}
       errorPrefix={t(error)}
       confirmVariant="destructive"
-      busyMessage={t("devices.access.changeBusy")}
       testID={testID}
       onConfirm={onConfirm}
       onClose={onClose}

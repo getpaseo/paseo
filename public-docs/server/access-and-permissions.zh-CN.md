@@ -88,7 +88,7 @@ paseo access invite --account "Ops" --role owner --expires 1h
 paseo access invite --add-device acc_... --expires 30m
 ```
 
-### 邀请兑换机制 {#how-invite-redemption-works}
+### 邀请兑换机制 {#how-invitation-redemption-works}
 
 - **一次性令牌**：每条邀请都会生成一个仅显示一次的 `paseo_inv_...` 令牌。主机只持久化其 SHA-256 哈希。
 - **有效期**：默认 TTL 为 24 小时，最长 TTL 为 30 天。
@@ -126,7 +126,7 @@ Agent 和终端共用 `workspace.write`，因为两者都可以在工作区中�
 
 外部 [MCP](/docs/mcp) 服务器的 Bearer 令牌独立管理，并使用面向 MCP 工具的预设（`read`、`orchestrate`、`full`）。
 
-## 登出设备与移除访问 {#signing-out-and-removing-access}
+## 登出设备与移除访问 {#revoking-access}
 
 列出所有账号（`acc_...`）、已登录设备（`cred_...`）和待使用的邀请（`inv_...`）：
 

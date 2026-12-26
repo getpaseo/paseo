@@ -262,7 +262,7 @@ const COMMAND_MANIFEST: readonly CommandManifestEntry[] = [
   {
     name: "access",
     args: [],
-    description: "Manage access control, accounts, devices, and invitations",
+    description: "Manage access control, accounts, devices, and invites",
     load: async () => (await import("./commands/access/index.js")).createAccessCommand(),
   },
   {

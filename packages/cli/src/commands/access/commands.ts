@@ -1,6 +1,7 @@
 import type { Command } from "commander";
 import {
   ACCESS_PERMISSION_PRESETS,
+  classifyHumanAccountRole,
   type AccessAccountEntry,
   type AccessInvitationSummary,
   type AccessPermissionPreset,
@@ -336,10 +337,7 @@ function resolveAccountRole(
   if (account.service) {
     return "service";
   }
-  if (account.id === "owner" || account.permissions?.includes("access.manage")) {
-    return "owner";
-  }
-  return "collaborator";
+  return classifyHumanAccountRole(account);
 }
 
 function toListView(snapshot: {
