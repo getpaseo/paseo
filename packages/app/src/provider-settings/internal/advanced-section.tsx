@@ -3,6 +3,7 @@ import { View } from "react-native";
 import { SettingsCard, SettingsCollapsibleRow, SettingsRow } from "@/components/settings";
 import { useDaemonConfig } from "@/hooks/use-daemon-config";
 import { settingsStyles } from "@/styles/settings";
+import { formatCommandLine } from "./command-line";
 
 /**
  * The overrides config.json holds for this provider, folded away. They are read-only: a config patch
@@ -13,7 +14,7 @@ export function AdvancedSection({ serverId, provider }: { serverId: string; prov
   const { config } = useDaemonConfig(serverId);
   const configured = config?.providers?.[provider];
   if (!configured) return null;
-  const command = configured.command?.join(" ");
+  const command = configured.command ? formatCommandLine(configured.command) : null;
   const variables = Object.keys(configured.env ?? {}).join(", ");
   return (
     <View style={settingsStyles.section}>

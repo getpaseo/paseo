@@ -4,6 +4,7 @@ import { expect, vi } from "vitest";
 import { defaultHostAppearance } from "@/hosts/appearance";
 import { HostRuntimeStore } from "@/runtime/host-runtime";
 import { useSessionStore } from "@/stores/session-store";
+import { releasable } from "@/test/releasable";
 
 // For component tests that need a host runtime online with a fake client.
 
@@ -16,7 +17,7 @@ function observe<T>(subscriptionId: string, snapshot: T) {
     subscriptionId,
     ready: Promise.resolve({ subscriptionId, ...snapshot }),
     subscribe: () => noop,
-    release: async () => {},
+    ...releasable(),
   });
 }
 

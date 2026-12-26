@@ -11,13 +11,9 @@ function warnAboutUnsafePattern(owner, pattern) {
   }
 }
 
-/**
- * Orders URL patterns the way native tries them: longest first, so the most
- * specific pattern wins. Patterns that are not valid regexes are dropped.
- * `owner` names the prop in warnings.
- */
-export function normalizeLinkPatternEntries(entries, owner) {
-  return Object.entries(entries ?? {}).sort(([a], [b]) => b.length - a.length).filter(([pattern]) => {
+/** Drops patterns that are not valid regexes. `owner` names the prop in warnings. */
+function filterValidPatterns(entries, owner) {
+  return entries.filter(([pattern]) => {
     try {
       RegExp(pattern);
     } catch {
@@ -32,8 +28,19 @@ export function normalizeLinkPatternEntries(entries, owner) {
     return true;
   });
 }
+
+/**
+ * Orders URL patterns longest first, so the most specific pattern wins. Patterns
+ * that are not valid regexes are dropped. `owner` names the prop in warnings.
+ */
+export function normalizeLinkPatternEntries(entries, owner) {
+  const longestFirst = Object.entries(entries ?? {}).sort(([a], [b]) => b.length - a.length);
+  return filterValidPatterns(longestFirst, owner);
+}
+
+/** Native applies the first variant that matches, so key order is precedence. */
 export function normalizeLinkVariantEntries(linkVariants) {
-  return normalizeLinkPatternEntries(linkVariants, '[MarkdownStyle] linkVariants');
+  return filterValidPatterns(Object.entries(linkVariants ?? {}), '[MarkdownStyle] linkVariants');
 }
 
 /** Native pill geometry is finite and nonnegative before crossing codegen. */

@@ -27,6 +27,7 @@ import type { ToastApi } from "@/components/toast-host";
 import { ToastApiProvider } from "@/contexts/toast-api-context";
 import { useSessionStore } from "@/stores/session-store";
 import { seedSessionWorkspaces } from "@/test/seed-session";
+import { buildHostAgentDetailRoute } from "@/utils/host-routes";
 import { connectedPluginHosts } from "../client-state/connected-hosts";
 import { workspace as workspaceFixture } from "../client-state/fixtures";
 import { Markdown } from "../react-native/markdown";
@@ -375,6 +376,107 @@ describe("PluginComposerPillItems & ComposerPill", () => {
       "/h/host-a/plugin/inbox-plugin/surface/details",
     );
     await expect.poll(() => document.querySelector('[data-testid="popover-title"]')).toBeNull();
+  });
+
+  it("passes navigation to pill items and closes the open popover after navigating", async () => {
+    const navigateSpy = vi.spyOn(router, "navigate").mockImplementation(() => {});
+    function PopoverBody() {
+      return <Text testID="navigating-popover">Open</Text>;
+    }
+
+    const plugin = makePlugin([
+      {
+        id: "navigating",
+        title: "Navigating",
+        Component({ openPopover, navigation }: PluginComposerPillItemProps) {
+          const handleOpen = useCallback(() => openPopover(PopoverBody), [openPopover]);
+          const handleNavigate = useCallback(
+            () => navigation?.openAgent({ agentId: "agent-2" }),
+            [navigation],
+          );
+          return (
+            <>
+              <ComposerPill icon="Inbox" label="Popover" onPress={handleOpen} />
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Open agent from pill"
+                onPress={handleNavigate}
+              >
+                <Text>Open agent</Text>
+              </Pressable>
+            </>
+          );
+        },
+      },
+    ]);
+    setInstalledPlugins([plugin]);
+    const { toast } = makeToast();
+
+    const container = mount(
+      <PluginComposerPillItems serverId="host-a" workspaceId="ws-1" agentId="agent-1" />,
+      toast,
+    );
+    const pill = container.querySelector(
+      '[data-testid="plugin-composer-pill-inbox-plugin-navigating"]',
+    ) as HTMLElement;
+    act(() => pill.click());
+    await expect
+      .poll(() => document.querySelector('[data-testid="navigating-popover"]'))
+      .not.toBeNull();
+
+    const openAgent = container.querySelector('[aria-label="Open agent from pill"]') as HTMLElement;
+    act(() => openAgent.click());
+
+    expect(navigateSpy).toHaveBeenCalledWith(buildHostAgentDetailRoute("host-a", "agent-2"));
+    await expect
+      .poll(() => document.querySelector('[data-testid="navigating-popover"]'))
+      .toBeNull();
+  });
+
+  it("passes navigation to a pill's popover and closes it after navigating", async () => {
+    const navigateSpy = vi.spyOn(router, "navigate").mockImplementation(() => {});
+    function PopoverBody({ navigation }: PluginComposerPillPopoverProps) {
+      const handleNavigate = useCallback(
+        () => navigation?.openAgent({ agentId: "agent-2" }),
+        [navigation],
+      );
+      return (
+        <Pressable testID="popover-open-agent" accessibilityRole="button" onPress={handleNavigate}>
+          <Text>Open agent</Text>
+        </Pressable>
+      );
+    }
+    const plugin = makePlugin([
+      {
+        id: "navigating",
+        title: "Navigating",
+        Component({ openPopover }: PluginComposerPillItemProps) {
+          const handleOpen = useCallback(() => openPopover(PopoverBody), [openPopover]);
+          return <ComposerPill icon="Inbox" label="Popover" onPress={handleOpen} />;
+        },
+      },
+    ]);
+    setInstalledPlugins([plugin]);
+
+    const container = mount(
+      <PluginComposerPillItems serverId="host-a" workspaceId="ws-1" agentId="agent-1" />,
+      makeToast().toast,
+    );
+    const pill = container.querySelector(
+      '[data-testid="plugin-composer-pill-inbox-plugin-navigating"]',
+    ) as HTMLElement;
+    act(() => pill.click());
+    await expect
+      .poll(() => document.querySelector('[data-testid="popover-open-agent"]'))
+      .not.toBeNull();
+
+    const openAgent = document.querySelector('[data-testid="popover-open-agent"]') as HTMLElement;
+    act(() => openAgent.click());
+
+    expect(navigateSpy).toHaveBeenCalledWith(buildHostAgentDetailRoute("host-a", "agent-2"));
+    await expect
+      .poll(() => document.querySelector('[data-testid="popover-open-agent"]'))
+      .toBeNull();
   });
 
   it("hands the pill's workspaceId and agentId to its popover and the code blocks in it", async () => {

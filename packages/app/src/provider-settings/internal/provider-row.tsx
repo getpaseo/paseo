@@ -1,8 +1,13 @@
 import type { TFunction } from "i18next";
 import { useCallback, useMemo, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
-import { SettingsDetailRow, type SettingsRowHintStatus } from "@/components/settings";
+import {
+  SettingsItemRow,
+  type SettingsRowHeaderMenu,
+  type SettingsRowHintStatus,
+} from "@/components/settings";
 import { Switch } from "@/components/ui/switch";
+import { describeBlocker } from "./blocker";
 import { rowHasSwitch, type RowSummary } from "./row-summary";
 
 export interface ProviderRowProps {
@@ -11,15 +16,21 @@ export interface ProviderRowProps {
   icon: ReactNode;
   summary: RowSummary;
   enabled: boolean;
-  /** The Enabled switch is being saved. */
-  toggling: boolean;
+  /** The Enabled switch cannot be used: it is being saved, or the provider removed. */
+  busy: boolean;
+  /** A Check again asked for from this row is running. */
+  checking: boolean;
+  /** The provider's actions, the same as on its page. */
+  menu: SettingsRowHeaderMenu | undefined;
+  /** This provider's page is open beside the list. */
+  selected?: boolean;
   onOpen: (provider: string) => void;
-  onToggle: (provider: string, enabled: boolean) => void;
+  onToggle: (enabled: boolean) => void;
 }
 
 /**
- * One provider in the list: its icon and name, a line saying how it is, the Enabled switch when
- * there is something to switch, and the chevron to its detail.
+ * One provider in the list: its icon and name, a line saying how it is, its ⋮ menu, the Enabled
+ * switch when there is something to switch, and the chevron to its detail.
  */
 export function ProviderRow({
   provider,
@@ -27,39 +38,42 @@ export function ProviderRow({
   icon,
   summary,
   enabled,
-  toggling,
+  busy,
+  checking,
+  menu,
+  selected = false,
   onOpen,
   onToggle,
 }: ProviderRowProps) {
   const { t } = useTranslation();
   const handleOpen = useCallback(() => onOpen(provider), [onOpen, provider]);
-  const handleToggle = useCallback(
-    (value: boolean) => onToggle(provider, value),
-    [onToggle, provider],
-  );
-  const hint = describeRowSummary(summary, t);
+  const hint: ReturnType<typeof describeRowSummary> = checking
+    ? { text: t("settings.providers.installation.checking"), mark: "busy" }
+    : describeRowSummary(summary, t);
   const hasSwitch = rowHasSwitch(summary);
+  // A row with nothing to switch keeps the switch's place, so its menu lines up with the others.
   const toggle = useMemo(
-    () =>
-      hasSwitch ? (
-        <Switch
-          value={enabled}
-          onValueChange={handleToggle}
-          disabled={toggling}
-          accessibilityLabel={t("settings.providers.enableProvider", { name: label })}
-        />
-      ) : null,
-    [enabled, handleToggle, hasSwitch, label, t, toggling],
+    () => (
+      <Switch
+        value={hasSwitch ? enabled : null}
+        onValueChange={onToggle}
+        disabled={busy}
+        accessibilityLabel={t("settings.providers.enableProvider", { name: label })}
+      />
+    ),
+    [busy, enabled, hasSwitch, label, onToggle, t],
   );
   return (
-    <SettingsDetailRow
+    <SettingsItemRow
       leading={icon}
       label={label}
       hint={hint.text}
-      hintStatus={hint.status}
+      hintStatus={hint.mark}
       control={toggle}
+      menu={menu}
       accessibilityLabel={t("settings.providers.providerDetails", { name: label })}
       onPress={handleOpen}
+      selected={selected}
       testID={`provider-row-${provider}`}
     />
   );
@@ -68,10 +82,10 @@ export function ProviderRow({
 function describeRowSummary(
   summary: RowSummary,
   t: TFunction,
-): { text: string | undefined; status: SettingsRowHintStatus | undefined } {
+): { text: string | undefined; mark: SettingsRowHintStatus | undefined } {
   switch (summary.kind) {
     case "pending":
-      return { text: undefined, status: "pending" };
+      return { text: undefined, mark: "pending" };
     case "ready": {
       const models =
         summary.models === 1
@@ -80,36 +94,32 @@ function describeRowSummary(
       const parts = [summary.version, summary.models > 0 ? models : null].filter(Boolean);
       return {
         text: parts.length ? parts.join(" · ") : t("settings.providers.statuses.available"),
-        status: undefined,
+        mark: undefined,
       };
     }
     case "updateAvailable":
       return {
-        text: [summary.version, t("settings.providers.installation.updateAvailable")]
+        // Status first: a narrow row cuts the end of the line.
+        text: [t("settings.providers.installation.updateAvailable"), summary.version]
           .filter(Boolean)
           .join(" · "),
-        status: undefined,
+        mark: undefined,
       };
     case "updating":
       return {
         text: summary.target
           ? t("settings.providers.list.updatingTo", { version: summary.target })
           : t("settings.providers.installation.updating"),
-        status: "busy",
+        mark: "busy",
       };
     case "failing":
       return {
         text: summary.message ?? t("settings.providers.diagnostic.unknownError"),
-        status: "error",
+        mark: "error",
       };
     case "secretRequired":
-      return {
-        text: t("settings.providers.instance.secretRequiredTitle", { field: summary.field }),
-        status: "error",
-      };
     case "notInstalled":
-      return { text: t("settings.providers.statuses.notInstalled"), status: undefined };
     case "disabled":
-      return { text: t("settings.providers.statuses.disabled"), status: undefined };
+      return describeBlocker(summary, t);
   }
 }

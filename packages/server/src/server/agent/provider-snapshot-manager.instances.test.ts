@@ -13,10 +13,29 @@ import type { DaemonDatabase } from "../database/index.js";
 import { openProviderInstanceTestDatabase } from "../test-utils/provider-instance.js";
 import { createProviderInstanceStorage } from "./provider-instances/index.js";
 import { selectProviderUsageEnv } from "../plugins/usage-sources/provider-env.js";
+import { SIGN_IN_COMMAND_HOLD_MS } from "./first-status-hold.js";
 import { ProviderSnapshotManager } from "./provider-snapshot-manager.js";
 import { createClaudeInstanceHooks } from "./providers/claude/instance-hooks.js";
 import { codexInstanceHooks } from "./providers/codex/instance-hooks.js";
 import { catalogConnection } from "./test-utils/catalog-connection.js";
+
+const NOT_LISTED = "not listed";
+const NO_COMMAND = "no command";
+
+/**
+ * From here on: what each published status says about `provider`'s sign-in command, and the
+ * providers each invalidation named.
+ */
+function recordStatuses(manager: ProviderSnapshotManager, provider: string) {
+  const statuses: string[] = [];
+  const invalidated: string[][] = [];
+  manager.on("change", ({ current, invalidatedProviders }) => {
+    const entry = current.records.find((record) => record.entry.provider === provider)?.entry;
+    statuses.push(entry ? (entry.signInCommand ?? NO_COMMAND) : NOT_LISTED);
+    if (invalidatedProviders) invalidated.push([...invalidatedProviders]);
+  });
+  return { statuses, invalidated };
+}
 
 describe("provider snapshot manager instances", () => {
   let home: string;
@@ -47,7 +66,10 @@ describe("provider snapshot manager instances", () => {
   function plugin(
     id: string,
     instance: ProviderInstanceHooks,
-    extra: Pick<ProviderRegistration, "getCatalogCacheKey" | "requiresConfiguration"> = {},
+    extra: Pick<
+      ProviderRegistration,
+      "getCatalogCacheKey" | "installation" | "requiresConfiguration"
+    > = {},
   ): ProviderRegistration {
     return {
       id,
@@ -88,6 +110,7 @@ describe("provider snapshot manager instances", () => {
   });
 
   afterEach(() => {
+    vi.useRealTimers();
     vi.unstubAllEnvs();
     manager.destroy();
     database.close();
@@ -107,6 +130,61 @@ describe("provider snapshot manager instances", () => {
       instanceSettings: { secretStatus: { apiKey: false } },
     });
     expect(entry?.instanceSettings?.fields.map((field) => field.key)).toEqual(["config", "apiKey"]);
+  });
+
+  const refusedWithoutKey = {
+    status: "error",
+    message: "Work is missing its API key. Add it in the provider's settings.",
+  };
+
+  test("saving or clearing a secret drops the inspection read before it", async () => {
+    manager.replacePluginProviders([
+      plugin("inst", hooks(), {
+        installation: {
+          inspect: async ({ launch }) => ({
+            status: "installed",
+            version: launch?.env.INSTANCE_KEY,
+          }),
+        },
+      }),
+    ]);
+    useInstance();
+    const inspection = async () => (await manager.installations.inspect("work"))?.inspection;
+    await expect(inspection()).resolves.toEqual(refusedWithoutKey);
+
+    for (const apiKey of ["sk-first", "sk-replaced"]) {
+      await manager.setInstanceSecrets("work", { apiKey });
+      await expect(inspection()).resolves.toEqual({ status: "installed", version: apiKey });
+    }
+
+    await manager.setInstanceSecrets("work", { apiKey: null });
+    await expect(inspection()).resolves.toEqual(refusedWithoutKey);
+  });
+
+  // The installed version stays put, so only dropping the answer makes the host ask again.
+  test("saving or clearing a secret drops the update check read before it", async () => {
+    manager.replacePluginProviders([
+      plugin("inst", hooks(), {
+        installation: {
+          inspect: async () => ({ status: "installed", version: "1.0.0" }),
+          checkForUpdates: async ({ launch }) => ({
+            status: "unknown",
+            message: launch?.env.INSTANCE_KEY,
+          }),
+        },
+      }),
+    ]);
+    useInstance();
+    const updateCheck = () => manager.installations.checkForUpdates("work");
+    await expect(updateCheck()).resolves.toEqual(refusedWithoutKey);
+
+    for (const apiKey of ["sk-first", "sk-replaced"]) {
+      await manager.setInstanceSecrets("work", { apiKey });
+      await expect(updateCheck()).resolves.toEqual({ status: "unknown", message: apiKey });
+    }
+
+    await manager.setInstanceSecrets("work", { apiKey: null });
+    await expect(updateCheck()).resolves.toEqual(refusedWithoutKey);
   });
 
   test("usage discovery sees the instance's env, and skips an instance that cannot resolve", async () => {
@@ -697,6 +775,187 @@ describe("provider snapshot manager instances", () => {
     expect(JSON.stringify(entry)).not.toContain("sk-secret");
   });
 
+  test("the first status after a required key is cleared has no sign-in command", async () => {
+    manager.replacePluginProviders([
+      plugin("inst", hooks({ signInCommand: () => ["tool", "login"] })),
+    ]);
+    useInstance();
+    await manager.setInstanceSecrets("work", { apiKey: "sk" });
+    expect((await workEntry())?.signInCommand).toBe("tool login");
+    const { statuses } = recordStatuses(manager, "work");
+
+    await manager.setInstanceSecrets("work", { apiKey: null });
+    await workEntry();
+
+    expect(statuses.length).toBeGreaterThan(0);
+    expect(statuses).toEqual(statuses.map(() => NO_COMMAND));
+  });
+
+  type SignInAnswer = () => readonly string[] | Promise<readonly string[]>;
+
+  /**
+   * Instances `ids`, settled and offering `tool login`, on faked timers from here on. The statuses
+   * recorded are `work`'s. `rebuild` returns once the rebuilt instance's hook has been asked.
+   */
+  async function offeringSignIn(ids: readonly string[] = ["work"]) {
+    const answers = new Map<string, SignInAnswer>(ids.map((id) => [id, () => ["tool", "login"]]));
+    manager.replacePluginProviders([
+      plugin("inst", hooks({ signInCommand: async (ctx) => await answers.get(ctx.id)!() })),
+    ]);
+    // The config is applied whole, so every instance is named each time.
+    const envs = new Map<string, Record<string, string>>(ids.map((id) => [id, {}]));
+    const configure = () =>
+      manager.applyMutableProviderConfig(
+        Object.fromEntries(
+          Array.from(envs, ([id, env]) => [
+            id,
+            {
+              extends: "inst",
+              label: id,
+              env,
+              instanceSettings: { config: { mode: "managed" } },
+            },
+          ]),
+        ),
+      );
+    configure();
+    for (const id of ids) await manager.setInstanceSecrets(id, { apiKey: "sk" });
+    await manager.refreshSettingsSnapshot({ providers: [...ids] });
+    const recorded = recordStatuses(manager, "work");
+    // Only timers: the instance's files and database still answer in their own time.
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+
+    async function rebuild(edit: string, next: SignInAnswer, id = "work") {
+      const asked = Promise.withResolvers<void>();
+      answers.set(id, () => {
+        asked.resolve();
+        return next();
+      });
+      envs.set(id, { EDIT: edit });
+      configure();
+      await asked.promise;
+    }
+
+    return { ...recorded, rebuild };
+  }
+
+  /** Let whatever has answered run, without any time passing. */
+  const runAnswered = () => vi.advanceTimersByTimeAsync(0);
+
+  test("subscribers hear nothing until a rebuilt instance's command is read, then at once", async () => {
+    const { statuses, invalidated, rebuild } = await offeringSignIn();
+    const command = Promise.withResolvers<string[]>();
+    await rebuild("1", () => command.promise);
+    await vi.advanceTimersByTimeAsync(SIGN_IN_COMMAND_HOLD_MS - 1);
+    expect(statuses).toEqual([]);
+
+    command.resolve(["tool", "login", "--again"]);
+    await runAnswered();
+
+    expect(statuses).toEqual(["tool login --again"]);
+    expect(invalidated).toEqual([expect.arrayContaining(["work"])]);
+  });
+
+  test("a command slower than the bound follows the status that stopped waiting for it", async () => {
+    const { statuses, rebuild } = await offeringSignIn();
+    const command = Promise.withResolvers<string[]>();
+    await rebuild("1", () => command.promise);
+
+    await vi.advanceTimersByTimeAsync(SIGN_IN_COMMAND_HOLD_MS);
+    expect(statuses).toEqual([NO_COMMAND]);
+
+    command.resolve(["tool", "login"]);
+    await vi.advanceTimersByTimeAsync(SIGN_IN_COMMAND_HOLD_MS);
+    expect(statuses.at(-1)).toBe("tool login");
+  });
+
+  test("instances held together are released in one status once both are read", async () => {
+    const { statuses, invalidated, rebuild } = await offeringSignIn(["work", "other"]);
+    const other = recordStatuses(manager, "other");
+    const first = Promise.withResolvers<string[]>();
+    const second = Promise.withResolvers<string[]>();
+    await rebuild("1", () => first.promise);
+    await rebuild("1", () => second.promise, "other");
+
+    first.resolve(["tool", "login", "--work"]);
+    await runAnswered();
+    expect(statuses).toEqual([]);
+
+    second.resolve(["tool", "login", "--other"]);
+    await runAnswered();
+
+    expect(statuses).toEqual(["tool login --work"]);
+    expect(other.statuses).toEqual(["tool login --other"]);
+    expect(invalidated).toEqual([expect.arrayContaining(["work", "other"])]);
+  });
+
+  test("an instance that joins a hold waits only until its deadline", async () => {
+    const { rebuild } = await offeringSignIn(["work", "other"]);
+    const other = recordStatuses(manager, "other");
+    const slow = Promise.withResolvers<string[]>();
+    await rebuild("1", () => slow.promise);
+    await vi.advanceTimersByTimeAsync(SIGN_IN_COMMAND_HOLD_MS - 1);
+    await rebuild("1", () => slow.promise, "other");
+
+    await vi.advanceTimersByTimeAsync(1);
+
+    expect(other.statuses).toEqual([NO_COMMAND]);
+    expect(other.invalidated).toEqual([expect.arrayContaining(["work", "other"])]);
+    slow.resolve(["tool", "login"]);
+  });
+
+  test("a sign-in command read that throws releases the status without it", async () => {
+    const { statuses, rebuild } = await offeringSignIn();
+
+    await rebuild("1", () => {
+      throw new Error("no command");
+    });
+    await runAnswered();
+
+    expect(statuses).toEqual([NO_COMMAND]);
+  });
+
+  test("removing an instance whose command is being read releases the status at once", async () => {
+    const { statuses, invalidated, rebuild } = await offeringSignIn();
+    const command = Promise.withResolvers<string[]>();
+    await rebuild("1", () => command.promise);
+
+    manager.applyMutableProviderConfig({}, { removeProviders: ["work"] });
+    await runAnswered();
+
+    expect(statuses).toEqual([NOT_LISTED]);
+    expect(invalidated).toEqual([expect.arrayContaining(["work"])]);
+    command.resolve(["tool", "login"]);
+  });
+
+  test("an instance rebuilt while its command is being read publishes only the newest", async () => {
+    const { statuses, rebuild } = await offeringSignIn();
+    const first = Promise.withResolvers<string[]>();
+    await rebuild("1", () => first.promise);
+    const second = rebuild("2", () => ["tool", "login", "--second"]);
+    expect(statuses).toEqual([]);
+
+    // The replacement takes over the instance's files once the first read is done with them.
+    first.resolve(["tool", "login", "--first"]);
+    await second;
+    await runAnswered();
+
+    expect(statuses).toEqual(["tool login --second"]);
+  });
+
+  test("stopping the daemon while a command is being read publishes nothing", async () => {
+    const { statuses, rebuild } = await offeringSignIn();
+    const command = Promise.withResolvers<string[]>();
+    await rebuild("1", () => command.promise);
+
+    const stopped = manager.shutdown();
+    await vi.advanceTimersByTimeAsync(SIGN_IN_COMMAND_HOLD_MS);
+    command.resolve(["tool", "login"]);
+    await stopped;
+
+    expect(statuses).toEqual([]);
+  });
+
   test("a change to an instance's secrets names the providers whose usage is now stale", async () => {
     const changed: string[][] = [];
     manager.onInstanceSecretsChanged((providers) => changed.push([...providers]));
@@ -899,6 +1158,43 @@ describe("built-in Claude and Codex instances", () => {
     expect(defaultStore).toEqual(expect.any(String));
     expect(workStore).not.toBe(defaultStore);
   });
+
+  /** What every status published after `provider`'s settings change says about its command. */
+  async function statusesAfter(provider: "claude-work" | "codex-work", settings: object) {
+    const signInCommand = async () => (await entries())[provider].signInCommand;
+    await expect.poll(signInCommand, settles).toEqual(expect.any(String));
+    const { statuses } = recordStatuses(manager, provider);
+    const saved = instances()[provider];
+    manager.applyMutableProviderConfig({
+      [provider]: { ...saved, instanceSettings: { ...saved.instanceSettings, ...settings } },
+    });
+    await entries();
+    expect(statuses.length).toBeGreaterThan(0);
+    return statuses;
+  }
+
+  test.each([
+    ["claude-work", "a toggle", { shareStaticConfig: true }],
+    ["claude-work", "the Base URL", { baseUrl: "https://llm.example.test" }],
+    ["codex-work", "a toggle", { shareStaticConfig: true }],
+    ["codex-work", "the Base URL", { baseUrl: "https://llm.example.test/v1" }],
+  ] as const)(
+    "%s keeps its sign-in command in every status after %s changes",
+    async (provider, _field, settings) => {
+      const statuses = await statusesAfter(provider, settings);
+
+      expect(statuses).toEqual(statuses.map(() => expect.stringContaining("login")));
+    },
+  );
+
+  test.each(["claude-work", "codex-work"] as const)(
+    "%s drops its sign-in command in the first status after it moves to an API key",
+    async (provider) => {
+      const statuses = await statusesAfter(provider, { credentialSource: "api_key" });
+
+      expect(statuses).toEqual(statuses.map(() => NO_COMMAND));
+    },
+  );
 
   test("a gateway key lives in the secrets file and nowhere a client can read", async () => {
     await manager.setInstanceSecrets("claude-zai", { apiKey: SECRET });

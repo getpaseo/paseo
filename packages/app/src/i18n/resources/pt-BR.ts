@@ -2255,6 +2255,7 @@ export const ptBR: TranslationResources = {
       inviteRequiredHint: "Somente as pessoas que você convidar podem conectar",
       passwordOrInviteRequired: "Senha do host ou convite obrigatório",
       passwordOrInviteRequiredHint: "Qualquer pessoa com um dos dois pode conectar",
+      afterChange: "Depois desta alteração",
     },
     access: {
       title: "Acesso",
@@ -2289,10 +2290,6 @@ export const ptBR: TranslationResources = {
       inviteeUnnamed: "Conta convidada",
       loading: "Carregando acesso...",
       loadError: "Não foi possível carregar o acesso",
-      disableTitle: "Desativar o controle de acesso?",
-      disableMessage: "Qualquer pessoa na sua rede poderá se conectar sem convite.",
-      disableRelayNote: "Conexões pelo relay continuam exigindo convite.",
-      disableConfirm: "Desativar",
       otherConnectionsTitle: "Outras conexões",
       revokeDeviceTitle: "Revogar {{name}}?",
       revokeDeviceMessage: "Este dispositivo é desconectado e perde o acesso.",
@@ -2305,47 +2302,74 @@ export const ptBR: TranslationResources = {
       changeError: "Não foi possível alterar o controle de acesso",
       revokeError: "Não foi possível revogar",
     },
-    accessImpact: {
-      enableTitle: "Ativar o controle de acesso",
-      enableIntro:
-        "Somente contas convidadas podem se conectar. As demais podem se reconectar com um convite.",
-      enableConfirm: "Ativar o controle de acesso",
-      enabling: "Ativando...",
+    accessControl: {
+      turnOnTitle: "Ativar o controle de acesso",
+      turnOn: "Ativar",
+      turningOn: "Ativando...",
+      turnOffTitle: "Desativar o controle de acesso",
+      turnOff: "Desativar",
+      turningOff: "Desativando...",
       relayTitle: "Exigir convites pelo relay",
-      relayIntro:
-        "Conexões pelo relay vão precisar de um convite. Conexões por LAN e Tailscale continuam abertas. Isso não pode ser desfeito.",
       relayConfirm: "Exigir convites",
       relayConfirming: "Atualizando...",
-      staysConnected: "Continuam conectados",
-      disconnects: "São desconectados",
+      intro: {
+        turnOnSignsIn: "Este dispositivo entra como {{name}}.",
+        turnOnSignsInAndClosesRelay:
+          "Este dispositivo entra como {{name}}. Se você desativar o controle de acesso depois, as conexões pelo relay continuarão exigindo convite.",
+        turnOnSignsInAndClosesRelayBehindPassword:
+          "Este dispositivo entra como {{name}}. Se você desativar o controle de acesso e remover a senha do host depois, as conexões pelo relay continuarão exigindo convite.",
+        turnOnStaysSignedIn: "Você continua conectado.",
+        turnOnStaysSignedInAndClosesRelay:
+          "Você continua conectado. Se você desativar o controle de acesso depois, as conexões pelo relay continuarão exigindo convite.",
+        turnOnStaysSignedInAndClosesRelayBehindPassword:
+          "Você continua conectado. Se você desativar o controle de acesso e remover a senha do host depois, as conexões pelo relay continuarão exigindo convite.",
+        turnOff: "Todos continuam conectados.",
+        relaySignsIn: "Isso não pode ser desfeito. Este dispositivo entra como {{name}}.",
+        relayStaysSignedIn: "Isso não pode ser desfeito. Você continua conectado.",
+      },
+      staysSignedIn: "Continuam conectados",
+      signedInAs: "Conectado como {{name}}",
+      usesHostPassword: "Usa a senha do host",
+      inviteVersion:
+        "Os dispositivos precisam do Paseo {{version}} ou posterior para usar um convite.",
       clientsLoading: "Verificando quem está conectado...",
       clientsUnavailable:
         "Não foi possível verificar quem está conectado. Algumas conexões podem ser desconectadas.",
     },
     password: {
-      setTitle: "Definir senha",
-      changeTitle: "Alterar senha",
-      removeTitle: "Remover senha",
+      setTitle: "Definir senha do host",
+      changeTitle: "Alterar senha do host",
+      removeTitle: "Remover senha do host",
       setAction: "Definir senha",
       setting: "Definindo...",
-      saveAction: "Salvar senha",
-      saving: "Salvando...",
+      changeAction: "Alterar senha",
+      changing: "Alterando...",
       removeAction: "Remover senha",
       removing: "Removendo...",
       show: "Mostrar senha",
       hide: "Ocultar senha",
-      setInfo:
-        "Outros dispositivos remotos desconectam imediatamente e precisarão desta senha. Este dispositivo permanece conectado.",
-      setInfoAccessControl:
-        "Uma senha mantém o controle de acesso ativado. Dispositivos com acesso próprio continuam conectados. As outras conexões remotas são encerradas imediatamente e precisam da senha ou de um convite. Este dispositivo permanece conectado.",
-      changeInfo:
-        "Outros dispositivos remotos desconectam imediatamente e precisarão da nova senha. Este dispositivo permanece conectado.",
-      changeInfoAccessControl:
-        "Dispositivos com acesso próprio continuam conectados. As outras conexões remotas são encerradas imediatamente e precisam da nova senha ou de um convite. Este dispositivo permanece conectado.",
+      intro: {
+        set: "Qualquer pessoa com esta senha tem controle total. Você continua conectado.",
+        setHoldsAccessControl:
+          "Qualquer pessoa com esta senha tem controle total. Uma senha mantém o controle de acesso ativado. Você continua conectado.",
+        change: "Todos que usam a senha atual são desconectados. Você continua conectado.",
+        changeKeepsSignedInDevices:
+          "Dispositivos com acesso próprio continuam conectados. As outras conexões remotas são encerradas imediatamente e precisam da nova senha ou de um convite. Este dispositivo permanece conectado.",
+        removeSignsOut: "Todos que usam a senha são desconectados. Você continua conectado.",
+        removeSignsOutAndIn:
+          "Todos que usam a senha são desconectados. Este dispositivo entra como {{name}}.",
+        removeSignsOutRelay:
+          "Todos que usam a senha pelo relay são desconectados. Você continua conectado.",
+        removeSignsOutRelayAndIn:
+          "Todos que usam a senha pelo relay são desconectados. Este dispositivo entra como {{name}}.",
+        removeKeepsAccessControl:
+          "O controle de acesso continua ativado. Novos dispositivos precisarão de um convite.",
+        removeKeepsAccessControlAndSignsIn:
+          "O controle de acesso continua ativado. Novos dispositivos precisarão de um convite. Este dispositivo entra como {{name}}.",
+      },
       removeWarning:
         "Qualquer pessoa com um link de pareamento ou acesso à rede poderá conectar sem senha.",
-      removeWarningKeepsAccessControl:
-        "O controle de acesso continua ativado. Novos dispositivos precisarão de um convite.",
+      disconnected: "Desconectados até entrarem",
       fields: {
         current: "Senha atual",
         new: "Nova senha",
@@ -2354,7 +2378,7 @@ export const ptBR: TranslationResources = {
       },
       errors: {
         currentRequired: "Digite a senha atual.",
-        currentIncorrect: "A senha atual está incorreta.",
+        currentIncorrect: "A senha do host está incorreta.",
         tooShort: "Use pelo menos 8 caracteres.",
         tooLong: "A senha deve ter 72 bytes ou menos.",
         mismatch: "As senhas não coincidem.",
@@ -2363,10 +2387,10 @@ export const ptBR: TranslationResources = {
         set: "Senha definida.",
         setDisconnectedOne: "Senha definida. 1 outro dispositivo desconectado.",
         setDisconnectedOther: "Senha definida. {{count}} outros dispositivos desconectados.",
-        updated: "Senha atualizada.",
-        updatedDisconnectedOne: "Senha atualizada. 1 outro dispositivo desconectado.",
-        updatedDisconnectedOther: "Senha atualizada. {{count}} outros dispositivos desconectados.",
-        removed: "Senha removida.",
+        changed: "Senha alterada.",
+        changedSignedOutOne: "Senha alterada. 1 outra sessão desconectada.",
+        changedSignedOutOther: "Senha alterada. {{count}} outras sessões desconectadas.",
+        removed: "Senha do host removida",
       },
     },
     connected: {
@@ -4027,8 +4051,25 @@ export const ptBR: TranslationResources = {
     providers: {
       title: "Provedores",
       addProvider: "Adicionar provedor",
+      addKind: {
+        registry: "Do registro",
+        duplicate: "Duplicar um dos seus provedores",
+        duplicateHint:
+          "A mesma CLI com nome e configurações próprios, por exemplo para uma segunda conta.",
+        customCommand: "Comando personalizado",
+        customCommandHint: "Qualquer agente compatível com ACP",
+      },
+      customCommand: {
+        namePlaceholder: "Meu agente",
+        commandHint: "Inicia um agente compatível com ACP",
+        problems: {
+          unclosedQuote: "Feche as aspas",
+          emptyArgument: "Remova as aspas vazias",
+          homePath: "Use o caminho completo. ~ não é expandido",
+          assignment: "Comece pelo programa, não por NOME=valor",
+        },
+      },
       list: {
-        add: "Provedor",
         updatingTo: "Atualizando para {{version}}...",
       },
       detail: {
@@ -4078,7 +4119,6 @@ export const ptBR: TranslationResources = {
         defaultValue: "Padrão",
         environment: "Variáveis de ambiente",
         none: "Nenhuma",
-        secretRequiredTitle: "{{field}} obrigatório",
         needsField: "Falta {{field}}",
         removeMessageWithoutFolder:
           "Isso exclui o provedor e suas chaves salvas. Não pode ser desfeito.",
@@ -4259,6 +4299,9 @@ export const ptBR: TranslationResources = {
       },
       dangerZone: "Zona de perigo",
       removeHint: "Remove este projeto do Paseo sem excluir os arquivos no disco",
+      discardTitle: "Descartar alterações?",
+      discardMessage: "Você tem alterações não salvas neste projeto.",
+      discardConfirm: "Descartar",
     },
   },
   externalProtocolPrompt: {

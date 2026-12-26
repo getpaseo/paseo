@@ -49,12 +49,7 @@ function renderCard(
   const plugins = hostPlugins(hosts);
   const entry = findPlugin(plugins, { kind: "installed", serverId: "", pluginId });
   const card: ComponentProps<typeof PluginHostsCard> = {
-    gallery: {
-      ...plugins,
-      scope: { kind: "all" },
-      shown: hosts,
-      commands,
-    },
+    gallery: { ...plugins, commands },
     entry,
     listingId: entry?.listingId ?? pluginId,
     run: { hosts: new Map(Object.entries(operations)), progress: null },

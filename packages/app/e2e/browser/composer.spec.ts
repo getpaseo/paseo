@@ -1347,11 +1347,6 @@ test.describe("Composer attachments", () => {
     }
   });
 
-  test.fixme("workspace-review pill suppresses on X-click and reappears after send", async () => {
-    // Requires a workspace with staged changes and an inline review comment created in the diff
-    // panel before verifying X-click suppression and post-send reappearance.
-  });
-
   test("drops files in New Workspace and locks the composer while creating an agent", async ({
     page,
   }) => {

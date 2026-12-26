@@ -6,7 +6,6 @@ import {
   pluginLocalizedText,
   pluginMediaKind,
   type PluginListingDetail,
-  type PluginListingIndex,
   type PluginListing,
 } from "@getpaseo/protocol/plugin-registry";
 import type { PluginDirectory } from "./directory";
@@ -118,7 +117,7 @@ const SORTS: Record<DirectorySort, (left: PluginListing, right: PluginListing) =
 
 /** The directory's listings that pass the filter, in the chosen order. */
 export function filterDirectory(
-  index: PluginListingIndex,
+  index: PluginDirectory,
   filter: DirectoryFilter,
   language: string,
 ): PluginListing[] {
@@ -133,7 +132,7 @@ export function filterDirectory(
 }
 
 /** Featured listings that exist, in the maintainer's order. */
-export function featuredListings(index: PluginListingIndex): PluginListing[] {
+export function featuredListings(index: PluginDirectory): PluginListing[] {
   const byId = new Map(index.plugins.map((listing) => [listing.id, listing]));
   return index.featured.flatMap((id) => byId.get(id) ?? []);
 }

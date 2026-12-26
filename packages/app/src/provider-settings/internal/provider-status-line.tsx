@@ -17,6 +17,7 @@ import { PressHighlight } from "@/components/ui/press-highlight";
 import { ScrollableCodeSurface } from "@/components/ui/scrollable-code-surface";
 import { useToast } from "@/contexts/toast-context";
 import { ICON_SIZE } from "@/styles/theme";
+import { describeBlocker } from "./blocker";
 import { useCheckedLabel, type ProviderRefresh } from "./provider-refresh";
 import type { ProviderStatus } from "./provider-status";
 
@@ -31,8 +32,7 @@ interface Fault {
 
 /**
  * How a provider is doing, on one line of fixed height under its name, so a change of status moves
- * nothing. Only a failure takes the error tone, and its line opens the host's whole message. A
- * required secret nobody has set yet is a field to fill in, not a failure.
+ * nothing. Only a failure takes the error tone, and its line opens the host's whole message.
  */
 export function ProviderStatusLine({
   label,
@@ -101,14 +101,9 @@ function describeStatus(
     case "available":
       return { text: t("settings.providers.statuses.available"), mark: undefined };
     case "notInstalled":
-      return { text: t("settings.providers.statuses.notInstalled"), mark: undefined };
     case "disabled":
-      return { text: t("settings.providers.statuses.disabled"), mark: undefined };
     case "secretRequired":
-      return {
-        text: t("settings.providers.instance.needsField", { field: status.field }),
-        mark: undefined,
-      };
+      return describeBlocker(status, t);
     case "unavailable":
       return {
         text: t("settings.providers.detail.unavailableTitle", { name: label }),

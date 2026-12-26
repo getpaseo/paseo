@@ -8494,10 +8494,11 @@ async function readLastClaudeCustomTitle(filePath: string): Promise<string | nul
     // Retain unfinished record pieces in reverse file order. Assemble each
     // complete record once, so a large tool/image record costs linear work.
     let pieces: Buffer[] = [];
+    const buffer = Buffer.allocUnsafe(Math.min(CLAUDE_TITLE_SCAN_CHUNK_BYTES, end));
     while (end > 0) {
-      const length = Math.min(CLAUDE_TITLE_SCAN_CHUNK_BYTES, end);
-      const chunk = Buffer.alloc(length);
-      await handle.read(chunk, 0, length, end - length);
+      const length = Math.min(buffer.length, end);
+      const { bytesRead } = await handle.read(buffer, 0, length, end - length);
+      const chunk = buffer.subarray(0, bytesRead);
       let recordEnd = chunk.length;
       for (
         let at = chunk.lastIndexOf(10);
@@ -8511,7 +8512,7 @@ async function readLastClaudeCustomTitle(filePath: string): Promise<string | nul
         pieces = [];
         recordEnd = at;
       }
-      if (recordEnd > 0) pieces.push(chunk.subarray(0, recordEnd));
+      if (recordEnd > 0) pieces.push(Buffer.from(chunk.subarray(0, recordEnd)));
       end -= length;
     }
     // The first record in the file has no newline in front of it.

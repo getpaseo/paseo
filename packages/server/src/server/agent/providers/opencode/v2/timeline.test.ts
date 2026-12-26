@@ -226,3 +226,204 @@ test.each(["snapshot", "stream"] as const)(
     expect.soft(lastAssistantMessageText(rows)).toBe(expected);
   },
 );
+
+test("long monotonic delta stream emits exact tokens and deduplicates final snapshot", async () => {
+  const timeline = new V2Timeline();
+  const part = { assistantMessageID: "answer", type: "text" as const, ordinal: 0 };
+  timeline.startPart(part);
+
+  const count = 5000;
+  const emitted: string[] = [];
+  const expectedChunks: string[] = [];
+  for (let i = 0; i < count; i++) {
+    const chunk = `tok${i} `;
+    expectedChunks.push(chunk);
+    const event = timeline.delta({ ...part, delta: chunk });
+    if (event?.type === "timeline" && event.item.type === "assistant_message") {
+      emitted.push(event.item.text);
+    }
+  }
+
+  expect(emitted).toEqual(expectedChunks);
+  const fullText = expectedChunks.join("");
+  const replay = await collectTimelineSnapshot(timeline, [
+    assistant([{ type: "text", text: fullText }]),
+  ]);
+  expect(replay).toEqual([]);
+});
+
+test("bufferDelta and flushStreams emit pending deltas once and resync cleanly", async () => {
+  const timeline = new V2Timeline();
+  const part = { assistantMessageID: "answer", type: "text" as const, ordinal: 0 };
+  timeline.startPart(part);
+  expect(timeline.bufferDelta({ ...part, delta: "Hel" })).toBe(true);
+  expect(timeline.bufferDelta({ ...part, delta: "lo" })).toBe(true);
+
+  // Snapshot registers the assistant as active without advancing text past empty.
+  await collectTimelineSnapshot(timeline, [assistant([{ type: "text", text: "" }])]);
+
+  const flushed: string[] = [];
+  timeline.flushStreams((event) => {
+    if (event.type === "timeline" && event.item.type === "assistant_message") {
+      flushed.push(event.item.text);
+    }
+  });
+  expect(flushed).toEqual(["Hello"]);
+
+  // Second flush with no new deltas is a no-op.
+  timeline.flushStreams((event) => {
+    if (event.type === "timeline" && event.item.type === "assistant_message") {
+      flushed.push(event.item.text);
+    }
+  });
+  expect(flushed).toEqual(["Hello"]);
+
+  // Subsequent delta continues monotonically on the fast path.
+  expect(timeline.delta({ ...part, delta: "!" })).toMatchObject({
+    item: { type: "assistant_message", text: "!" },
+  });
+});
+
+test("non-monotonic snapshot updates throw and monotonic catch-up resyncs", async () => {
+  // Diverging snapshot after live delta throws.
+  const divergingSnapshot = new V2Timeline();
+  const part = { assistantMessageID: "answer", type: "text" as const, ordinal: 0 };
+  divergingSnapshot.startPart(part);
+  expect(divergingSnapshot.delta({ ...part, delta: "Hello" })).toMatchObject({
+    item: { text: "Hello" },
+  });
+  await expect(
+    collectTimelineSnapshot(divergingSnapshot, [assistant([{ type: "text", text: "Goodbye!" }])]),
+  ).rejects.toThrow("OpenCode changed previously emitted message content");
+
+  // Snapshot ahead of stream, then straddling delta resyncs and subsequent deltas stay monotonic.
+  const catchUp = new V2Timeline();
+  catchUp.startPart(part);
+  expect(catchUp.delta({ ...part, delta: "Hel" })).toMatchObject({ item: { text: "Hel" } });
+  expect(
+    await collectTimelineSnapshot(catchUp, [assistant([{ type: "text", text: "Hello" }])]),
+  ).toMatchObject([{ item: { text: "lo" } }]);
+  expect(catchUp.delta({ ...part, delta: "lo world" })).toMatchObject({
+    item: { text: " world" },
+  });
+  expect(catchUp.delta({ ...part, delta: "!" })).toMatchObject({ item: { text: "!" } });
+
+  // Diverging late delta after snapshot advance throws.
+  const divergingDelta = new V2Timeline();
+  divergingDelta.startPart(part);
+  expect(divergingDelta.delta({ ...part, delta: "Hel" })).toMatchObject({ item: { text: "Hel" } });
+  await collectTimelineSnapshot(divergingDelta, [assistant([{ type: "text", text: "Hello" }])]);
+  expect(() => divergingDelta.delta({ ...part, delta: "p!!" })).toThrow(
+    "OpenCode changed previously emitted message content",
+  );
+});
+
+test("repeated tool-part snapshot polls deduplicate unchanged parts and detect nested mutations", async () => {
+  const timeline = new V2Timeline();
+  const makeToolSnapshot = (overrides?: {
+    status?: "running" | "completed";
+    command?: string;
+    output?: string;
+    progress?: number;
+    ran?: number;
+    extraUndefined?: boolean;
+  }): SessionMessageAssistant => {
+    const status = overrides?.status ?? "running";
+    const metadata: Record<string, unknown> = {
+      ["__proto__"]: { value: "kept" },
+      nested: { progress: overrides?.progress ?? 10, tags: ["a", "b"] },
+    };
+    if (overrides?.extraUndefined) {
+      metadata.optional = undefined;
+    }
+    return assistant([
+      {
+        type: "tool",
+        id: "call-bash",
+        name: "bash",
+        executed: false,
+        state:
+          status === "completed"
+            ? {
+                status: "completed",
+                input: { command: overrides?.command ?? "ls -la" },
+                content: [{ type: "text", text: overrides?.output ?? "file.ts" }],
+                metadata,
+              }
+            : {
+                status: "running",
+                input: { command: overrides?.command ?? "ls -la" },
+                content: [{ type: "text", text: overrides?.output ?? "running..." }],
+                metadata,
+              },
+        time: { created: 2, ran: overrides?.ran ?? 3 },
+      },
+    ]);
+  };
+
+  // First poll emits the tool call.
+  const first = await collectTimelineSnapshot(timeline, [makeToolSnapshot()]);
+  expect(first).toHaveLength(1);
+
+  // Repeated polls with fresh equal objects (including explicit undefined keys) emit nothing.
+  for (let i = 0; i < 20; i++) {
+    expect(
+      await collectTimelineSnapshot(timeline, [makeToolSnapshot({ extraUndefined: i % 2 === 1 })]),
+    ).toEqual([]);
+  }
+
+  // Nested metadata mutation triggers emission.
+  expect(
+    await collectTimelineSnapshot(timeline, [makeToolSnapshot({ progress: 50 })]),
+  ).toHaveLength(1);
+  expect(await collectTimelineSnapshot(timeline, [makeToolSnapshot({ progress: 50 })])).toEqual([]);
+
+  // Output content mutation triggers emission.
+  expect(
+    await collectTimelineSnapshot(timeline, [
+      makeToolSnapshot({ progress: 50, output: "running... 50%" }),
+    ]),
+  ).toHaveLength(1);
+
+  // Input mutation triggers emission.
+  expect(
+    await collectTimelineSnapshot(timeline, [
+      makeToolSnapshot({ progress: 50, output: "running... 50%", command: "ls -la src" }),
+    ]),
+  ).toHaveLength(1);
+
+  // Time field mutation triggers emission.
+  expect(
+    await collectTimelineSnapshot(timeline, [
+      makeToolSnapshot({ progress: 50, output: "running... 50%", command: "ls -la src", ran: 4 }),
+    ]),
+  ).toHaveLength(1);
+
+  // In-place mutation of a previously polled object is still detected.
+  const mutable = makeToolSnapshot({
+    progress: 50,
+    output: "running... 50%",
+    command: "ls -la src",
+    ran: 4,
+  });
+  expect(await collectTimelineSnapshot(timeline, [mutable])).toEqual([]);
+  const tool = mutable.content[0];
+  if (tool?.type === "tool" && "metadata" in tool.state && tool.state.metadata) {
+    (tool.state.metadata.nested as { progress: number }).progress = 99;
+  }
+  expect(await collectTimelineSnapshot(timeline, [mutable])).toHaveLength(1);
+  expect(await collectTimelineSnapshot(timeline, [mutable])).toEqual([]);
+
+  // Status transition to completed triggers emission.
+  expect(
+    await collectTimelineSnapshot(timeline, [
+      makeToolSnapshot({
+        status: "completed",
+        progress: 99,
+        output: "running... 50%",
+        command: "ls -la src",
+        ran: 4,
+      }),
+    ]),
+  ).toMatchObject([{ item: { type: "tool_call", status: "completed" } }]);
+});

@@ -1,8 +1,8 @@
-import type { ProviderInstallationRead } from "@/components/provider-installation";
-import type { ProviderInstallationState } from "@/components/provider-installation-section";
 import { filterSelectableModels } from "@/provider-selection/model-catalog";
+import { readBlocker, type Blocker } from "./blocker";
 import { readMissingSecret } from "./instance-settings";
 import type { ProviderEntry } from "./provider-config";
+import type { ProviderInstallationRead } from "./use-provider-installation";
 
 /** What a provider's list row says under its name. */
 export type RowSummary =
@@ -11,12 +11,8 @@ export type RowSummary =
   | { kind: "ready"; version: string | null; models: number }
   | { kind: "updateAvailable"; version: string | null }
   | { kind: "updating"; target: string | null }
-  /** The provider or its last update failed. A null message has no detail to show. */
-  | { kind: "failing"; message: string | null }
-  /** Cannot run until this required secret is set. */
-  | { kind: "secretRequired"; field: string }
-  | { kind: "notInstalled" }
-  | { kind: "disabled" };
+  /** What keeps the provider from running. A failed last update is 'failing' too. */
+  | Blocker;
 
 type InstallationFacts = Pick<ProviderInstallationRead, "state" | "updates" | "action">;
 
@@ -39,31 +35,6 @@ function readRunningUpdate({ updates, action }: InstallationFacts): RowSummary |
   const updateCheck = updates.status === "ready" ? updates.updateCheck : null;
   const versions = updateCheck?.status === "available" ? updateCheck.versions : undefined;
   return { kind: "updating", target: versions?.length === 1 ? versions[0] : null };
-}
-
-/**
- * What keeps the provider from running, or null. The list row and the page's status line both read
- * it, so the two never disagree.
- */
-export function readBlocker(
-  entry: ProviderEntry,
-  state: ProviderInstallationState,
-  missingSecret: string | null,
-): Extract<
-  RowSummary,
-  { kind: "notInstalled" | "disabled" | "secretRequired" | "failing" }
-> | null {
-  // A missing CLI wins over Disabled, so the row offers no switch that turning on would take away.
-  // Without an inspection a disabled provider is only Disabled: the host never probes it.
-  const inspection = state.status === "ready" ? state.installation?.inspection : undefined;
-  if (inspection?.status === "not_installed") return { kind: "notInstalled" };
-  if (!entry.enabled) return { kind: "disabled" };
-  if (entry.status === "unavailable") return { kind: "notInstalled" };
-  if (entry.status === "error") {
-    if (missingSecret !== null) return { kind: "secretRequired", field: missingSecret };
-    return { kind: "failing", message: entry.error?.trim() || null };
-  }
-  return null;
 }
 
 function readFailedUpdate({ action }: InstallationFacts): RowSummary | null {

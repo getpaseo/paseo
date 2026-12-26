@@ -78,12 +78,41 @@ export function openClientHostSettings(serverId: string): void {
   router.push(buildClientHostSettingsRoute(serverId));
 }
 
-export function openProjectSettings(serverId: string, projectId: string): void {
-  router.push(buildProjectSettingsRoute(serverId, projectId));
+export interface SettingsItemOptions {
+  /**
+   * For switching items while the list is beside the page: the switch takes the current history
+   * step, so Back still returns to where the user was before the first one.
+   */
+  replacesOpenItem?: boolean;
 }
 
-export function openProviderSettings(serverId: string, providerId: string): void {
-  router.push(buildProviderSettingsRoute(serverId, providerId));
+/** `params` are the route's own, for changing the item without adding a history step. */
+function openSettingsItem(
+  route: Href,
+  params: Record<string, string>,
+  { replacesOpenItem = false }: SettingsItemOptions,
+): void {
+  if (replacesOpenItem) {
+    router.setParams(params);
+    return;
+  }
+  router.push(route);
+}
+
+export function openProjectSettings(
+  serverId: string,
+  projectId: string,
+  options: SettingsItemOptions = {},
+): void {
+  openSettingsItem(buildProjectSettingsRoute(serverId, projectId), { projectId }, options);
+}
+
+export function openProviderSettings(
+  serverId: string,
+  providerId: string,
+  options: SettingsItemOptions = {},
+): void {
+  openSettingsItem(buildProviderSettingsRoute(serverId, providerId), { providerId }, options);
 }
 
 /** Leaves a settings page about a removed host for the list of hosts. */

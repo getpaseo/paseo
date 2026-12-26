@@ -130,7 +130,7 @@ Three themes is `DropdownMenu`. Thirty hosts is `Combobox`. A label and a value 
 
 ## 7. Density and rhythm
 
-Settings detail pages, the projects detail page, and any list+detail content sit inside a centered, max-width 720 column (`packages/app/src/screens/settings-screen.tsx`, `packages/app/src/screens/projects-screen.tsx`). Lines stay readable, the eye does not have to track wide horizontal distances. Form modals carry their own narrower content frame (`packages/app/src/hosts/add-host/internal/add-host-modal.tsx`).
+Settings detail pages, the projects detail page, and any list+detail content sit inside a centered, max-width 720 column (`packages/app/src/components/page-layout/index.tsx`, `packages/app/src/screens/projects-screen.tsx`). When a Settings list and its item page are side by side, the list takes a fixed 320px column and the item page centers its 720 column in the rest. Lines stay readable, the eye does not have to track wide horizontal distances. Form modals carry their own narrower content frame (`packages/app/src/hosts/add-host/internal/add-host-modal.tsx`).
 
 Workspace and chat surfaces use the full width — these are working surfaces, not reading surfaces. The composer carries `MAX_CONTENT_WIDTH` from `packages/app/src/constants/layout.ts` to keep lines readable while letting the workspace pane fill the rest.
 
@@ -175,6 +175,12 @@ The settings shell (`packages/app/src/screens/settings-screen.tsx`) and the proj
 
 The branching is one `useIsCompactFormFactor()` check at the top of the screen component. The list and the detail are the same components in both layouts; only the framing changes.
 
+A Settings section made of a list and an item page uses `<SettingsListAndItem>` (`packages/app/src/components/settings/list-and-item.tsx`). The section opens with the list alone. From `SETTINGS_LIST_AND_ITEM_MIN_WIDTH` (settings sidebar 320, list 320, item 640) the open item sits beside the list and its header closes it with an X. Below that width the item page replaces the list and its breadcrumb goes back. The gate is window width, never platform or input. Opening, switching and closing have no transition. The list keeps its scroll position and unsaved input through all of it, including a resize. The list's rows are `<SettingsItemRow>`: each text line is one line with an ellipsis, so a row keeps its height in the narrow column and nothing below it moves. A list first shown with an item already open, as after a reload, scrolls to the selected row. Switching items beside the list replaces the history step, so Back closes the item.
+
+Beside an item the list is a 320 column, and its title action shows as its icon with the label as its tooltip. Pass that action as `action` rather than building a button, so every section follows the same rule.
+
+An item page with a draft asks before the draft is lost, however it is left. The page calls `useSettingsUnsavedChanges` and keeps its draft in its own state; whatever leaves or replaces the page goes through `useSettingsLeave` (`packages/app/src/components/settings/unsaved-changes.tsx`). Don't add a second leave guard on a Settings screen.
+
 The workspace screen (`packages/app/src/screens/workspace/workspace-screen.tsx`) follows a different but parallel rule: tabs collapse on compact, panes split on desktop. The sidebar (`packages/app/src/components/left-sidebar.tsx`) is overlaid on compact and pinned on desktop.
 
 On a narrow window using the wide layout, app navigation yields when the remaining width cannot accommodate the content topology. Settings prefers a 720px split (320px list + 400px detail); its list shrinks first to keep forms readable without reducing the detail below 400px. Explorer reserves at least 240px plus a 360px workspace. These are local space budgets, not compact breakpoints. The app sidebar shrinks from its preferred 320px toward a 200px minimum to leave a 400px center target; its preferred width fits at 720px. Temporary width clamps are render-only; widening restores the user's saved sidebar widths.
@@ -185,7 +191,7 @@ Windows and Linux controls are fixed window chrome, outside scrolling header con
 
 Each window edge has one safe-area owner. `WindowLayoutProvider` publishes the bottom inset that every surface reads through `useSafeAreaInsets()`: on iOS 27.1 and later it is UIKit's bottom-bar clearance, which refines the rectangular home-indicator inset to the screen's corners, and elsewhere the system inset. Surfaces apply that value once and never stack their own spacing under it; `WindowLayoutSurface` owns the horizontal insets the same way, and on wide web layouts it also owns the top inset: it pads the status bar of an iOS Home Screen web app once and gives its content a top inset of 0. Content inside the surface that draws against the window instead of the padded content reads the window's insets; see Gotcha 8 in `docs/floating-panels.md`.
 
-A new list+detail feature copies the settings shell. A new workspace-shaped feature copies the workspace shell. Inventing a third shape happens in design review, not in a PR.
+A new list+detail feature copies the settings shell, and a new Settings list of items uses `<SettingsListAndItem>`. A new workspace-shaped feature copies the workspace shell. Inventing a third shape happens in design review, not in a PR.
 
 ---
 
@@ -219,7 +225,7 @@ Screen-level empty states use a centered, muted noun phrase and at most one outl
 
 Inline errors are a single sentence in `palette.red[300]` `xs`, sitting under the field or inside the card it relates to (`packages/app/src/components/ui/form-field.tsx`). A settings row that is broken says so in its hint with `hintStatus="error"`: a red dot and the error in `statusDanger`.
 
-Page-level alerts — informational notices, success confirmations, warnings, or recoverable errors that need a small visible block on the page — use `<Alert>` (`packages/app/src/components/ui/alert.tsx`). Variants: `default`, `info`, `success`, `warning`, `error`. The chrome is quiet by design: a 1px tinted border, transparent background, a small variant-tinted icon, the title in the variant accent, the description in `foregroundMuted`. A message that states what something is, such as who can connect to a host, passes its own `icon`: 20px, centred on the title and the description together (`packages/app/src/devices/access/internal/sign-in-status-alert.tsx`). Actions go in the `children` slot as `<Button variant="outline">` — recovery actions are low-frequency and outline keeps them quiet alongside the alert's accent (`packages/app/src/screens/project-settings-screen.tsx`). One `<Alert>` at a time per region.
+Page-level alerts — informational notices, success confirmations, warnings, or recoverable errors that need a small visible block on the page — use `<Alert>` (`packages/app/src/components/ui/alert.tsx`). Variants: `default`, `info`, `success`, `warning`, `error`. The chrome is quiet by design: a 1px tinted border, transparent background, a small variant-tinted icon, the title in the variant accent, the description in `foregroundMuted`. A message that states what something is, such as who can connect to a host, passes its own `icon`: 20px, centred on the title and the description together (`packages/app/src/devices/access/sign-in-status-alert.tsx`). Actions go in the `children` slot as `<Button variant="outline">` — recovery actions are low-frequency and outline keeps them quiet alongside the alert's accent (`packages/app/src/screens/project-settings-screen.tsx`). One `<Alert>` at a time per region.
 
 Sidebar callouts — cross-cutting alerts that apply across the whole app, like worktree setup, Rosetta install, and desktop update available — register through `useSidebarCallouts()` and render in the left sidebar via `<SidebarCallout>` (`packages/app/src/components/sidebar-callout.tsx`). The chrome (top-border-only, full-width action buttons) is tuned for that ~280px column. Canonical sources: `packages/app/src/components/worktree-setup-callout-source.tsx`, `packages/app/src/desktop/updates/rosetta-callout-source.tsx`, `packages/app/src/desktop/updates/update-callout-source.tsx`. Never import `<SidebarCallout>` into a page — that's what `<Alert>` is for.
 
@@ -247,7 +253,7 @@ A row may carry both a chevron and a kebab when both navigation and row-level ac
 
 Switches and segmented controls also sit in the trailing slot. A row that both navigates and toggles passes its `<Switch>` as the `control` of `<SettingsDetailRow>`, before the chevron; the switch stops the press from reaching the row (`packages/app/src/provider-settings/internal/provider-row.tsx`). A list the user adds to ends with a muted `<SettingsAddRow>`. Sidebar items that hold a status dot, a count, and a kebab follow the same rule (`packages/app/src/components/sidebar-workspace-list.tsx`).
 
-Selected state on rows in a desktop list+detail uses `surfaceSidebarHover` as the background (`packages/app/src/screens/projects-screen.tsx`). Selected state on rows in the sidebar list uses `surfaceSidebarSelected` (`packages/app/src/components/sidebar/sidebar-workspace-list.tsx`).
+The open row of a card list beside its item page (`<SettingsDetailRow selected>`) has a `surface2` fill and a 2px `accent` bar on its left edge; a sidebar fill does not show against a card. Selected state on rows in the sidebar list uses `surfaceSidebarSelected` (`packages/app/src/components/sidebar/sidebar-workspace-list.tsx`).
 
 ---
 

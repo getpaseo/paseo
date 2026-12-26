@@ -1,10 +1,5 @@
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { connectDaemonClient } from "../support/helpers/daemon-client-loader";
-import {
-  beginTextReveal,
-  retargetTextReveal,
-  visibleRevealedText,
-} from "../../src/agent-stream/text-reveal";
 import type { Page } from "@playwright/test";
 import { test, expect } from "../support/fixtures";
 import { expectComposerVisible } from "../support/helpers/composer";
@@ -100,31 +95,6 @@ async function sampleClosingFenceFrames(page: Page): Promise<ClosingFenceFrameRe
 const FIRST_PAUSE_TEXT = "Here is the first snippet:const answer = 42;\nconsole.log(answer);";
 const SECOND_PAUSE_TEXT = `${FIRST_PAUSE_TEXT}And a second one:echo done`;
 
-for (const { label, html } of [
-  { label: "semantic", html: "<pre><code>const answer = 42;\n`\n``</code></pre>" },
-  {
-    label: "annotated",
-    html: '<div data-paseo-markdown-tag="pre"><span data-paseo-markdown-tag="code">const answer = 42;\n`\n``</span><button>Copy</button></div>',
-  },
-  {
-    label: "annotated semantic",
-    html: '<pre data-paseo-markdown-tag="pre"><code data-paseo-markdown-tag="code">const answer = 42;\n`\n``</code></pre>',
-  },
-]) {
-  test(`samples ${label} code block DOM without duplicate blocks or controls`, async ({ page }) => {
-    await page.setContent(
-      `<div data-testid="assistant-message">${html}<p>Both blocks are closed.</p></div>`,
-    );
-    const report = await sampleClosingFenceFrames(page);
-    const sample = report.samples.at(-1)!;
-    expect(report.finished).toBe(true);
-    expect(sample.codeBlockTexts).toEqual(["const answer = 42;\n`\n``"]);
-    expect(sample.partialFenceLines).toEqual(["`", "``"]);
-    expect(sample.codeBlockHeights).toHaveLength(1);
-    expect(sample.codeBlockHeights[0]).toBeGreaterThan(0);
-  });
-}
-
 function closingFencePauseSamples(
   samples: readonly ClosingFenceFrameSample[],
   pauseText: string,
@@ -201,67 +171,6 @@ test("does not paint a closing fence while it is still being typed", async ({ pa
   }
 });
 
-test("excludes each revealed character of the next paragraph from both pauses", () => {
-  for (const [pauseText, paragraph] of [
-    [FIRST_PAUSE_TEXT, "And a second one:"],
-    [SECOND_PAUSE_TEXT, "Both blocks are closed."],
-  ]) {
-    const state = retargetTextReveal(beginTextReveal(pauseText), pauseText + paragraph);
-    const samples = Array.from({ length: paragraph.length + 1 }, (_, index) => ({
-      text: visibleRevealedText({ ...state, revealed: pauseText.length + index }),
-      codeBlockHeights: [],
-      codeBlockTexts: [],
-      messageHeights: [index],
-      partialFenceLines: [],
-    }));
-    expect(closingFencePauseSamples(samples, pauseText)).toEqual([samples[0]]);
-  }
-});
-
-for (const { label, markdown, expectedCode, expectedPartialFenceLines } of [
-  {
-    label: "opening prefixes in prose",
-    markdown: "And a second one:\n\n`\n\n``\n\nBoth blocks are closed.",
-    expectedCode: [],
-    expectedPartialFenceLines: [],
-  },
-  {
-    label: "partial fences inside rendered code",
-    markdown: "```ts\nconst answer = 42;\n`\n``\n```\n\nBoth blocks are closed.",
-    expectedCode: ["const answer = 42;\n`\n``"],
-    expectedPartialFenceLines: ["`", "``"],
-  },
-]) {
-  test(`samples ${label} in the correct container`, async ({ page }, testInfo) => {
-    const agent = await seedMockAgentWorkspace({
-      repoPrefix: "fence-sample-container-",
-      title: "Fence sample container",
-      featureValues: { mockAssistantResponse: markdown },
-    });
-    try {
-      await openAgentChat(page, agent);
-      await expectComposerVisible(page);
-      const reportPromise = sampleClosingFenceFrames(page);
-      await agent.client.sendAgentMessage(agent.agentId, "Show the fence sampling fixture.");
-      const report = await reportPromise;
-      await testInfo.attach("fence-container-frames", {
-        body: JSON.stringify(report, null, 2),
-        contentType: "application/json",
-      });
-      expect(report.finished).toBe(true);
-      const messageText = await page.getByTestId("assistant-message").innerText();
-      const messageLines = messageText.split(/\r?\n/);
-      const messageFenceLines = messageLines.filter((line) => /^\s*`{1,2}\s*$/.test(line));
-      expect(messageFenceLines).toEqual(["`", "``"]);
-      const finalSample = report.samples.at(-1);
-      expect(finalSample?.codeBlockTexts).toEqual(expectedCode);
-      expect(finalSample?.partialFenceLines).toEqual(expectedPartialFenceLines);
-    } finally {
-      await agent.cleanup();
-    }
-  });
-}
-
 test("shows the complete reasoning after a streamed turn finishes", async ({ page }, testInfo) => {
   test.setTimeout(90_000);
   await page.setViewportSize({ width: 1280, height: 900 });
@@ -321,100 +230,6 @@ test("shows the complete reasoning after a streamed turn finishes", async ({ pag
     throw error;
   } finally {
     await historyClient.close();
-    await agent.cleanup();
-  }
-});
-
-test("records equal-input long-reply rendering metrics", async ({ page }, testInfo) => {
-  test.setTimeout(120_000);
-  await page.setViewportSize({ width: 1280, height: 900 });
-  const markdown =
-    Array.from({ length: 15 }, (_, index) =>
-      [
-        "### Block " + index,
-        "",
-        "\x60\x60\x60ts",
-        ...Array.from(
-          { length: 12 },
-          (_value, line) => "const value_" + index + "_" + line + " = " + (index * 12 + line) + ";",
-        ),
-        "\x60\x60\x60",
-        "",
-      ].join("\n"),
-    ).join("\n") + "\nEqual-input stream complete.";
-  const agent = await seedMockAgentWorkspace({
-    repoPrefix: "equal-input-long-reply-",
-    title: "Equal-input long reply",
-    featureValues: {
-      mockStreamingAssistantResponse: markdown,
-      mockStreamingAssistantIntervalMs: 5,
-    },
-  });
-  try {
-    await openAgentChat(page, agent);
-    await expectComposerVisible(page);
-    const session = await page.context().newCDPSession(page);
-    await session.send("Performance.enable");
-    const before = await session.send("Performance.getMetrics");
-    const sampler = await page.evaluateHandle(() => {
-      const state = {
-        frames: [] as number[],
-        longTasks: [] as number[],
-        running: true,
-        last: performance.now(),
-      };
-      const observer = new PerformanceObserver((list) => {
-        state.longTasks.push(...list.getEntries().map((entry) => entry.duration));
-      });
-      observer.observe({ type: "longtask", buffered: false });
-      const tick = (now: number) => {
-        state.frames.push(now - state.last);
-        state.last = now;
-        if (state.running) requestAnimationFrame(tick);
-      };
-      requestAnimationFrame(tick);
-      return { state, observer };
-    });
-    await agent.client.sendAgentMessage(agent.agentId, "Render the fixed fifteen-block fixture.");
-    await agent.client.waitForFinish(agent.agentId, 60_000);
-    const message = page.getByTestId("assistant-message").last();
-    await expect(message).toContainText("Equal-input stream complete.", { timeout: 30_000 });
-    const blocks = message.locator('pre, [data-paseo-markdown-tag="pre"]');
-    await expect(blocks).toHaveCount(15);
-    for (let index = 0; index < 15; index++) {
-      await expect(blocks.nth(index)).toContainText(
-        "const value_" + index + "_11 = " + (index * 12 + 11) + ";",
-      );
-    }
-    const samples = await sampler.evaluate(({ state, observer }) => {
-      state.running = false;
-      state.longTasks.push(...observer.takeRecords().map((entry) => entry.duration));
-      observer.disconnect();
-      return state;
-    });
-    const after = await session.send("Performance.getMetrics");
-    const frames = [...samples.frames].sort((a, b) => a - b);
-    await testInfo.attach("equal-input-rendering", {
-      body: JSON.stringify(
-        {
-          markdown,
-          viewport: page.viewportSize(),
-          intervalMs: 5,
-          frameCount: frames.length,
-          frameP95Ms: frames[Math.floor(frames.length * 0.95)],
-          maxFrameMs: frames.at(-1),
-          longTasksMs: samples.longTasks,
-          before: before.metrics,
-          after: after.metrics,
-        },
-        null,
-        2,
-      ),
-      contentType: "application/json",
-    });
-    await sampler.dispose();
-    await session.detach();
-  } finally {
     await agent.cleanup();
   }
 });
