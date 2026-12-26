@@ -43,6 +43,10 @@ export function createWorkspaceScreenModel(
   const live = () => screenLive;
   const mainPanes = createMainPaneHistory(workspace.key, host.layout);
   const pendingCreations = createPendingCreations(workspace, host);
+  const unbindPendingTerminals = host.tabs.bindPendingTerminals?.(workspace.key, {
+    has: (terminalId) => pendingCreations.get(terminalId) !== null,
+    cancel: pendingCreations.cancel,
+  });
   const { commands, dispose } = createWorkspaceCommands(
     workspace,
     host,
@@ -103,6 +107,7 @@ export function createWorkspaceScreenModel(
     },
     dispose() {
       screenLive = null;
+      unbindPendingTerminals?.();
       dialogs.dispose();
       scripts.dispose();
       pendingCreations.dispose();

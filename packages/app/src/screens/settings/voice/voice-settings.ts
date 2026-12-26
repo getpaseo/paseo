@@ -1,3 +1,4 @@
+import { classifyOpenAiBaseUrl } from "@getpaseo/protocol/speech/openai-endpoint";
 import type {
   LocalSpeechModel,
   SpeechSettings,
@@ -34,6 +35,7 @@ export type SpeechSite =
       provider: "openai";
       hasApiKey: boolean;
       baseUrl?: string;
+      hasCustomBaseUrl?: boolean;
       model?: string;
       language?: string;
       voice?: string;
@@ -62,6 +64,8 @@ function toSpeechSite(settings: SpeechSiteSettings): SpeechSite {
       provider: "openai",
       hasApiKey: settings.hasApiKey === true,
       baseUrl: text(settings.baseUrl),
+      hasCustomBaseUrl:
+        typeof settings.hasCustomBaseUrl === "boolean" ? settings.hasCustomBaseUrl : undefined,
       model: text(settings.model),
       language: text(settings.language),
       voice: text(settings.voice),
@@ -150,8 +154,44 @@ function withSelected(options: SpeechModelOption[], selected: string): SpeechMod
 // What a page row says about a site before it is opened.
 export type SpeechSiteSummary =
   | { kind: "local"; model: string | null }
-  | { kind: "openai"; model: string; missingKey: boolean }
+  | { kind: "openai"; model: string; missingKey: boolean; discontinuedTts: boolean }
   | { kind: "unknown"; provider: string };
+
+export type TtsBaseUrlError = "required" | "discontinued" | "invalid";
+
+export function hasCustomTtsBaseUrl(
+  site: { baseUrl?: string; hasCustomBaseUrl?: boolean },
+  envOverrides: Record<string, string>,
+  siteId: SpeechSiteId,
+): boolean {
+  const siteBaseUrl = site.baseUrl?.trim();
+  if (siteBaseUrl) {
+    return classifyOpenAiBaseUrl(siteBaseUrl) === "custom_compatible";
+  }
+  if (site.hasCustomBaseUrl !== undefined) {
+    return site.hasCustomBaseUrl;
+  }
+  // COMPAT(has-custom-tts-base-url): added for daemons that do not report hasCustomBaseUrl yet.
+  return Boolean(envOverrides[speechSiteFieldPath(siteId, "baseUrl")]);
+}
+
+export function validateOpenAiTtsBaseUrl(
+  baseUrl: string,
+  hasCustomEnvBaseUrl: boolean,
+): TtsBaseUrlError | null {
+  const trimmed = baseUrl.trim();
+  if (!trimmed) {
+    return hasCustomEnvBaseUrl ? null : "required";
+  }
+  const kind = classifyOpenAiBaseUrl(trimmed);
+  if (kind === "invalid") {
+    return "invalid";
+  }
+  if (kind === "official_openai") {
+    return "discontinued";
+  }
+  return null;
+}
 
 export function summarizeSpeechSite(input: {
   siteId: SpeechSiteId;
@@ -167,10 +207,19 @@ export function summarizeSpeechSite(input: {
       return { kind: "local", model: model?.label ?? site.model ?? null };
     }
     case "openai":
+      if (kind === "tts") {
+        return {
+          kind: "openai",
+          model: resolveOpenAiModel(kind, site.model),
+          missingKey: false,
+          discontinuedTts: !hasCustomTtsBaseUrl(site, input.envOverrides, siteId),
+        };
+      }
       return {
         kind: "openai",
         model: resolveOpenAiModel(kind, site.model),
         missingKey: !site.hasApiKey && !input.envOverrides[speechSiteFieldPath(siteId, "apiKey")],
+        discontinuedTts: false,
       };
     case "unknown":
       return { kind: "unknown", provider: site.id };

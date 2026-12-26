@@ -13,7 +13,7 @@ import {
   type NetworkTunnelFrame,
 } from "@getpaseo/protocol/network-tunnel";
 import type { WSTunnelReadyMessage } from "@getpaseo/protocol/messages";
-import { admissionBoundToCredential, type TunnelAdmission } from "./ticket-store.js";
+import type { TunnelAdmission, TunnelAdmissionTransition } from "./ticket-store.js";
 import { sendBoundedPhysicalFrame } from "../../websocket/physical-socket.js";
 import {
   resolveAndValidateTunnelDestination,
@@ -163,9 +163,9 @@ export class TunnelSession {
     return this.currentAdmission;
   }
 
-  bindToCredential(credentialId: string): void {
-    if (this.currentAdmission?.unprotected) {
-      this.currentAdmission = admissionBoundToCredential(this.currentAdmission, credentialId);
+  updateAdmission(transition: TunnelAdmissionTransition): void {
+    if (this.currentAdmission) {
+      this.currentAdmission = transition(this.currentAdmission);
     }
   }
 

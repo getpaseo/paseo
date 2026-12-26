@@ -124,13 +124,12 @@ export function useDaemonAccess(serverId: string, enabled: boolean): DaemonAcces
   const setPolicy = useCallback<DaemonAccess["setPolicy"]>(
     async (input) => {
       const result = await requireClient().setAccessPolicy(input);
-      queryClient.setQueryData<AccessStatusResult>(
-        accessStatusQueryKey(serverId, epoch),
-        (previous) => (previous ? { ...previous, policy: result.policy } : previous),
+      queryClient.setQueryData<AccessStatusResult>(accessStatusQueryKey(serverId), (previous) =>
+        previous ? { ...previous, policy: result.policy } : previous,
       );
       return result;
     },
-    [epoch, queryClient, requireClient, serverId],
+    [queryClient, requireClient, serverId],
   );
   const revokeCredential = useCallback<DaemonAccess["revokeCredential"]>(
     async (credentialId) => {

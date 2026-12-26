@@ -72,6 +72,12 @@ To pin a binary path directly instead, set `command` in `~/.paseo/config.json`:
 
 See [Custom providers](/docs/providers/custom) for alternative endpoints, profiles, custom binaries, and ACP agents, and [Providers](/docs/providers) for per-agent install steps.
 
+## Check sign-in separately
+
+A provider can show **Ready** (**available** in `paseo provider ls`) and still return a sign-in error when you send a prompt. Paseo checks whether it can find the Claude Code and Codex executables. For Antigravity, Paseo also checks the version reported by `agy`.
+
+Check sign-in on the daemon host using the same user and provider environment as the daemon. For example, run `claude auth status` for Claude Code. The diagnostic report includes an **Auth** row only when the diagnostic gets a result from that command.
+
 ## Why the Paseo environment can differ from your terminal
 
 When an agent, terminal, or workspace script reports `command not found` for a tool that works in your terminal, the cause is usually a `PATH` mismatch.

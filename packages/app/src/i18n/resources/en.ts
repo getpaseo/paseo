@@ -829,6 +829,8 @@ export const en = {
       fileUploaded: "File uploaded",
       pasteFileFailed: "Failed to paste file: {{reason}}",
       uploadingFile: "Uploading file…",
+      startFailedTitle: "Terminal failed to start",
+      directoryUnavailable: "Workspace directory not found.",
     },
     sheet: {
       openAsTab: "Open as tab",
@@ -961,7 +963,6 @@ export const en = {
       toasts: {
         workspacePathUnavailable: "Workspace path is not available yet",
         branchNameUnavailable: "Branch name not available",
-        terminalQueued: "Preparing workspace, opening terminal when ready...",
         workspacePathCopiedLabel: "Workspace path",
         branchNameCopiedLabel: "Branch name",
       },
@@ -3337,6 +3338,7 @@ export const en = {
       providers: {
         local: "Local",
         openai: "OpenAI",
+        openaiCompatible: "OpenAI-compatible",
       },
       voice: "Voice",
       save: "Save",
@@ -3367,11 +3369,23 @@ export const en = {
       openai: {
         apiKey: "API key",
         apiKeyHint: "Saved on the host and never shown again.",
+        apiKeyOptionalHint: "Optional. Saved on the host and never shown again.",
         keyPlaceholder: "sk-...",
+        optionalKeyPlaceholder: "Optional",
         savedKeyPlaceholder: "Saved",
         missingKey: "API key missing",
         baseUrl: "Base URL",
         baseUrlHint: "For OpenAI-compatible servers. Leave empty to use OpenAI.",
+        ttsBaseUrlHint: "URL of your OpenAI-compatible text-to-speech server.",
+        ttsBaseUrlRequiredHint: "Required",
+        ttsBaseUrlRequiredError: "Enter an OpenAI-compatible server URL.",
+        ttsBaseUrlDiscontinuedError:
+          "OpenAI's hosted Text-to-Speech endpoint is discontinued. Enter another server URL.",
+        ttsBaseUrlInvalidError: "Enter a valid HTTP or HTTPS server URL.",
+        ttsDiscontinued:
+          "OpenAI discontinued Text-to-Speech on Jan 6, 2027. Switch to Local or enter an OpenAI-compatible server URL.",
+        ttsDiscontinuedShort: "Discontinued on Jan 6, 2027",
+        ttsServerUrlRequiredSummary: "Server URL required",
       },
       models: {
         loading: "Loading models...",

@@ -1,11 +1,13 @@
 package com.swmansion.enriched.markdown.accessibility
 
 import android.content.Context
+import android.graphics.Canvas
 import android.graphics.Rect
 import android.util.AttributeSet
 import android.view.KeyEvent
 import android.view.MotionEvent
 import androidx.appcompat.widget.AppCompatTextView
+import com.swmansion.enriched.markdown.spans.InlineBackgroundGeometry
 import com.swmansion.enriched.markdown.spans.LinkPillSpan
 import com.swmansion.enriched.markdown.utils.text.span.prepareWidthAwareSpans
 import com.swmansion.enriched.markdown.utils.text.view.LinkLongPressMovementMethod
@@ -51,6 +53,12 @@ abstract class AccessibleMarkdownTextView
      */
     private fun dropTextLayout() {
       breakStrategy = breakStrategy
+    }
+
+    override fun onDraw(canvas: Canvas) {
+      InlineBackgroundGeometry.withLayout(layout) {
+        super.onDraw(canvas)
+      }
     }
 
     override fun performLongClick(): Boolean =

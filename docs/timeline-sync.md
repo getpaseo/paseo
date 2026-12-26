@@ -107,10 +107,11 @@ leave the chat on pre-rewind history while the new epoch streams.
 Initialization timeouts guard lack of catch-up progress, not the full multi-page sync. A successful page that queues the next `after` page refreshes the watchdog.
 
 Opening or resuming an agent fetches the latest available turns with a soft target of 40
-projected items. Backward pages and prompt-jump windows also include whole turns, including
-all currently available rows of an active run. There is no per-turn cap: a large run can
-exceed the target. Local history mounting uses the same boundaries so revealing older rows
-does not change the collapse state of a turn already displayed.
+projected items. Backward pages extend back to the start of a turn and stop before the cursor,
+while prompt-jump windows (`mergeWindow`) also extend forward to complete the target turn.
+There is no per-turn cap: a large run can exceed the target. Local history mounting uses the
+same boundaries so revealing older rows does not change the collapse state of a turn already
+displayed.
 
 `wholeTurns` is a preference negotiated once at the client fetch boundary. Hosts advertising
 `features.wholeTurnTimeline` receive it; other hosts receive the existing item-based request.

@@ -1,6 +1,7 @@
 import type { Page } from "@playwright/test";
 import type { UsageReportEntry } from "@getpaseo/protocol/messages";
 import { daemonWsRoutePattern, wsRoutePatternForPort } from "./daemon-port";
+import { createDroppableSockets } from "./droppable-sockets";
 import { parseWsJsonFrame } from "./ws-frames";
 
 export interface UsageListRequest {
@@ -12,7 +13,10 @@ export interface UsageListRequest {
 export interface UsageReportsFixture {
   listRequests(): UsageListRequest[];
   waitForListRequests(count: number): Promise<void>;
-  /** Waits until the app holds an active `status.usage_report_changed` subscription. */
+  /**
+   * Waits until the app holds an active `status.usage_report_changed` subscription. After a `drop`,
+   * that is one made since.
+   */
   waitForUsageReportSubscription(): Promise<void>;
   /** Pushes a `status.usage_report_changed` update to every active app subscription. */
   pushReportUpdate(report: UsageReportEntry): void;
@@ -20,6 +24,11 @@ export interface UsageReportsFixture {
   untilUsageScopeChanges(agentId: string, action: () => Promise<unknown>): Promise<void>;
   /** Waits until all forwarded daemon RPCs and pings on the intercepted socket have settled. */
   waitForSettledTransport(): Promise<void>;
+  /** Closes the host's connections and refuses new ones until `restore`. */
+  drop(): Promise<void>;
+  /** Resolves once the app has tried to connect again since `drop`, so it knows the host is away. */
+  waitForBlockedConnection(): Promise<void>;
+  restore(): void;
 }
 
 interface UsageReportsFixtureOptions {
@@ -179,8 +188,9 @@ export async function installUsageReportsFixture(
   const listRequests: UsageListRequest[] = [];
   const listCounter = createCounter();
   const usageReportSubscriptions = new Map<string, { send: (payload: string) => void }>();
-  const usageReportSubCounter = createCounter();
+  let usageReportSubCounter = createCounter();
   const inFlightRequests = new Set<string>();
+  const sockets = createDroppableSockets();
   let inFlightPings = 0;
   const settledWaiters = new Set<() => void>();
   const notifyIfSettled = () => {
@@ -209,6 +219,7 @@ export async function installUsageReportsFixture(
   const route =
     options.port === undefined ? daemonWsRoutePattern() : wsRoutePatternForPort(`${options.port}`);
   await page.routeWebSocket(route, (ws) => {
+    if (!sockets.admit(ws)) return;
     const server = ws.connectToServer();
     const pendingUsageSubRequestIds = new Set<string>();
     const socketSubIds = new Set<string>();
@@ -216,6 +227,7 @@ export async function installUsageReportsFixture(
     let socketPings = 0;
 
     ws.onClose(() => {
+      sockets.forget(ws);
       for (const id of socketSubIds) usageReportSubscriptions.delete(id);
       socketSubIds.clear();
       for (const id of socketRequestIds) inFlightRequests.delete(id);
@@ -391,6 +403,14 @@ export async function installUsageReportsFixture(
   });
 
   return {
+    drop: async () => {
+      // The subscriptions go with their sockets; waiting for one now waits for the next.
+      usageReportSubscriptions.clear();
+      usageReportSubCounter = createCounter();
+      await sockets.drop();
+    },
+    waitForBlockedConnection: sockets.waitForBlockedConnection,
+    restore: sockets.restore,
     listRequests: () => [...listRequests],
     waitForListRequests: (count) => listCounter.waitFor(count),
     waitForUsageReportSubscription: () => usageReportSubCounter.waitFor(1),

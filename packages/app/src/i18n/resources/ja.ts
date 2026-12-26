@@ -836,6 +836,8 @@ export const ja: TranslationResources = {
       fileUploaded: "ファイルをアップロードしました",
       pasteFileFailed: "ファイルを貼り付けられませんでした: {{reason}}",
       uploadingFile: "ファイルをアップロード中…",
+      startFailedTitle: "ターミナルを起動できませんでした",
+      directoryUnavailable: "ワークスペースのディレクトリが見つかりません。",
     },
     sheet: {
       openAsTab: "タブで開く",
@@ -968,7 +970,6 @@ export const ja: TranslationResources = {
       toasts: {
         workspacePathUnavailable: "ワークスペースパスはまだ利用できません",
         branchNameUnavailable: "ブランチ名が利用できません",
-        terminalQueued: "ワークスペースを準備中、準備ができたらターミナルを開きます...",
         workspacePathCopiedLabel: "ワークスペースパス",
         branchNameCopiedLabel: "ブランチ名",
       },
@@ -3212,6 +3213,7 @@ export const ja: TranslationResources = {
       providers: {
         local: "ローカル",
         openai: "OpenAI",
+        openaiCompatible: "OpenAI 互換",
       },
       voice: "ボイス",
       save: "保存",
@@ -3242,11 +3244,23 @@ export const ja: TranslationResources = {
       openai: {
         apiKey: "API キー",
         apiKeyHint: "ホストに保存され、再表示されません。",
+        apiKeyOptionalHint: "任意。ホストに保存され、再表示されません。",
         keyPlaceholder: "sk-...",
+        optionalKeyPlaceholder: "任意",
         savedKeyPlaceholder: "保存済み",
         missingKey: "API キーがありません",
         baseUrl: "ベース URL",
         baseUrlHint: "OpenAI 互換サーバー用です。OpenAI を使う場合は空欄のままにします。",
+        ttsBaseUrlHint: "OpenAI 互換の音声合成サーバーの URL です。",
+        ttsBaseUrlRequiredHint: "必須",
+        ttsBaseUrlRequiredError: "OpenAI 互換サーバーの URL を入力してください。",
+        ttsBaseUrlDiscontinuedError:
+          "OpenAI ホストの音声合成エンドポイントは終了しました。別のサーバー URL を入力してください。",
+        ttsBaseUrlInvalidError: "有効な HTTP または HTTPS のサーバー URL を入力してください。",
+        ttsDiscontinued:
+          "OpenAI は 2027年1月6日に音声合成（Text-to-Speech）を終了しました。ローカルに切り替えるか、OpenAI 互換サーバーの URL を入力してください。",
+        ttsDiscontinuedShort: "2027年1月6日に終了",
+        ttsServerUrlRequiredSummary: "サーバー URL が必要です",
       },
       models: {
         loading: "モデルを読み込み中...",

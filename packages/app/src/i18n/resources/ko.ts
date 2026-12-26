@@ -831,6 +831,8 @@ export const ko: TranslationResources = {
       fileUploaded: "파일을 업로드했습니다",
       pasteFileFailed: "파일을 붙여넣지 못했습니다: {{reason}}",
       uploadingFile: "파일 업로드 중…",
+      startFailedTitle: "터미널을 시작하지 못했습니다",
+      directoryUnavailable: "워크스페이스 디렉터리를 찾을 수 없습니다.",
     },
     sheet: {
       openAsTab: "탭으로 열기",
@@ -964,7 +966,6 @@ export const ko: TranslationResources = {
       toasts: {
         workspacePathUnavailable: "워크스페이스 경로를 아직 사용할 수 없습니다",
         branchNameUnavailable: "브랜치 이름을 사용할 수 없습니다",
-        terminalQueued: "워크스페이스 준비 중, 준비되면 터미널을 엽니다...",
         workspacePathCopiedLabel: "워크스페이스 경로",
         branchNameCopiedLabel: "브랜치 이름",
       },
@@ -3252,6 +3253,7 @@ export const ko: TranslationResources = {
       providers: {
         local: "로컬",
         openai: "OpenAI",
+        openaiCompatible: "OpenAI 호환",
       },
       voice: "목소리",
       save: "저장",
@@ -3282,11 +3284,23 @@ export const ko: TranslationResources = {
       openai: {
         apiKey: "API 키",
         apiKeyHint: "호스트에 저장되며 다시 표시되지 않습니다.",
+        apiKeyOptionalHint: "선택 사항. 호스트에 저장되며 다시 표시되지 않습니다.",
         keyPlaceholder: "sk-...",
+        optionalKeyPlaceholder: "선택 사항",
         savedKeyPlaceholder: "저장됨",
         missingKey: "API 키 없음",
         baseUrl: "기본 URL",
         baseUrlHint: "OpenAI 호환 서버용입니다. OpenAI를 사용하려면 비워 두세요.",
+        ttsBaseUrlHint: "OpenAI 호환 텍스트 음성 변환 서버의 URL입니다.",
+        ttsBaseUrlRequiredHint: "필수",
+        ttsBaseUrlRequiredError: "OpenAI 호환 서버 URL을 입력하세요.",
+        ttsBaseUrlDiscontinuedError:
+          "OpenAI 호스팅 텍스트 음성 변환 엔드포인트는 종료되었습니다. 다른 서버 URL을 입력하세요.",
+        ttsBaseUrlInvalidError: "유효한 HTTP 또는 HTTPS 서버 URL을 입력하세요.",
+        ttsDiscontinued:
+          "OpenAI가 2027년 1월 6일부로 텍스트 음성 변환(TTS)을 종료했습니다. 로컬로 전환하거나 OpenAI 호환 서버 URL을 입력하세요.",
+        ttsDiscontinuedShort: "2027년 1월 6일 종료",
+        ttsServerUrlRequiredSummary: "서버 URL 필요",
       },
       models: {
         loading: "모델을 불러오는 중...",

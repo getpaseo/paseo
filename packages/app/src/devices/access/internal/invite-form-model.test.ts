@@ -23,6 +23,7 @@ const LAN = { hostPort: "192.168.1.20:6767", useTls: false };
 const TAILNET = { hostPort: "100.101.102.103:6767", useTls: false };
 
 const RELAY_ONLY: InviteEndpoints = {
+  current: true,
   signInRules: null,
   relayPairingUrl: OFFER_URL,
   canEnableRelay: false,

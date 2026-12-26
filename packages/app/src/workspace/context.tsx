@@ -43,3 +43,8 @@ export function useWorkspaceScreenModel(): WorkspaceScreenModel {
   invariant(model, "WorkspaceScreenModelProvider is required");
   return model;
 }
+
+/** Returns the enclosing workspace screen's model, or null outside a workspace screen. */
+export function useOptionalWorkspaceScreenModel(): WorkspaceScreenModel | null {
+  return useContext(WorkspaceScreenModelContext);
+}

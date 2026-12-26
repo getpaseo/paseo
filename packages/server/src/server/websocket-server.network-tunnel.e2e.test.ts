@@ -608,6 +608,114 @@ describe("WebSocketServer network tunnel E2E", () => {
     TEST_TIMEOUT_MS,
   );
 
+  async function startPasswordProtectedTunnel(options: { prefix: string; deviceLabel?: string }) {
+    const started = await createTestPaseoDaemon();
+    daemon = started;
+    const { client: setter, socket: setterSocket } = await connectDirectDaemonClientWithSocket(
+      started.port,
+      `${options.prefix}-setter`,
+      {
+        deviceKeyStore: createMemoryDeviceKeyStore(),
+        ...(options.deviceLabel ? { deviceLabel: options.deviceLabel } : {}),
+        reconnect: { enabled: false },
+      },
+    );
+    const setterSessionId = await currentSessionId(setter);
+
+    const { ticket: liveTicket } = await setter.createNetworkTunnelTicket();
+    const { ticket: unusedTicket } = await setter.createNetworkTunnelTicket();
+    const httpTarget = await startLocalHttpTarget();
+    const liveTunnel = await openDirectTunnel(started.port, liveTicket);
+    await expectTunnelServes(liveTunnel, httpTarget.port);
+
+    await setter.setDaemonPassword({ password: "correct horse battery" });
+    const admin = await connectDirectDaemonClient(started.port, `${options.prefix}-admin`, {
+      password: "correct horse battery",
+      deviceKeyStore: createMemoryDeviceKeyStore(),
+      reconnect: { enabled: false },
+    });
+    await admin.setAccessPolicy({ mode: "protected" });
+
+    return {
+      daemonPort: started.port,
+      setter,
+      setterSocket,
+      setterSessionId,
+      admin,
+      httpTarget,
+      liveTunnel,
+      unusedTicket,
+    };
+  }
+
+  test(
+    "tunnels and unused tickets from a password setter survive access control turning on and close when another owner rotates the password after its session expires",
+    async () => {
+      const {
+        daemonPort,
+        setterSocket,
+        setterSessionId,
+        admin,
+        httpTarget,
+        liveTunnel,
+        unusedTicket,
+      } = await startPasswordProtectedTunnel({ prefix: "tunnel-password" });
+
+      await expectTunnelServes(liveTunnel, httpTarget.port);
+      const lateTunnel = await openDirectTunnel(daemonPort, unusedTicket);
+      await expectTunnelServes(lateTunnel, httpTarget.port);
+
+      await expireDisconnectedSession({
+        socket: setterSocket,
+        observer: admin,
+        sessionId: setterSessionId,
+      });
+      await expectTunnelServes(liveTunnel, httpTarget.port);
+      await expectTunnelServes(lateTunnel, httpTarget.port);
+
+      await admin.setDaemonPassword({
+        password: "rotated horse battery",
+        currentPassword: "correct horse battery",
+      });
+
+      await expect(liveTunnel.closed).resolves.toBe(4401);
+      await expect(lateTunnel.closed).resolves.toBe(4401);
+    },
+    TEST_TIMEOUT_MS,
+  );
+
+  test(
+    "revoking the credential a password-backed session enrolled on password removal closes its earlier tunnel after its session expires",
+    async () => {
+      const { setter, setterSocket, setterSessionId, admin, httpTarget, liveTunnel } =
+        await startPasswordProtectedTunnel({
+          prefix: "tunnel-password-enroller",
+          deviceLabel: "Password enroller",
+        });
+
+      // Removing the password under access control enrolls the setter's proven key.
+      const { enrolledCredentialId } = await setter.setDaemonPassword({
+        password: null,
+        currentPassword: "correct horse battery",
+      });
+      if (!enrolledCredentialId) {
+        throw new Error("Expected password removal to enroll a device credential");
+      }
+
+      await expireDisconnectedSession({
+        socket: setterSocket,
+        observer: admin,
+        sessionId: setterSessionId,
+      });
+      await expectTunnelServes(liveTunnel, httpTarget.port);
+
+      await admin.revokeAccessCredential(enrolledCredentialId);
+
+      await expect(liveTunnel.closed).resolves.toBe(4401);
+    },
+    TEST_TIMEOUT_MS,
+  );
+
   test(
     "a tunnel ticket issued without authentication is refused over the relay once the relay requires it",
     async () => {

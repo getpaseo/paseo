@@ -109,6 +109,15 @@ const CASES = [
     web: path.join(APP_DIR, "src/audio/audio-engine.web.ts"),
   },
   {
+    label: "output mute",
+    origin: path.join(APP_DIR, "src/hooks/use-dictation.ts"),
+    specifier: "../audio/output-mute",
+    gpui: path.join(APP_DIR, "src/audio/output-mute.gpui.ts"),
+    native: path.join(APP_DIR, "src/audio/output-mute.ts"),
+    web: path.join(APP_DIR, "src/audio/output-mute.ts"),
+    electron: path.join(APP_DIR, "src/audio/output-mute.electron.ts"),
+  },
+  {
     label: "OS notifications",
     origin: path.join(APP_DIR, "src/contexts/session-context.tsx"),
     specifier: "../utils/os-notifications",
@@ -365,6 +374,14 @@ const CASES = [
     native: path.join(APP_DIR, "src/screens/workspace/workspace-tabs-scroll.native.ts"),
     web: path.join(APP_DIR, "src/screens/workspace/workspace-tabs-scroll.web.ts"),
   },
+  {
+    label: "dnd pointer driver",
+    origin: path.join(APP_DIR, "src/dnd/internal/components.tsx"),
+    specifier: "./driver/pointer-driver",
+    gpui: path.join(APP_DIR, "src/dnd/internal/driver/pointer-driver.gpui.tsx"),
+    native: path.join(APP_DIR, "src/dnd/internal/driver/pointer-driver.native.tsx"),
+    web: path.join(APP_DIR, "src/dnd/internal/driver/pointer-driver.web.tsx"),
+  },
 ];
 
 // The file each non-GPUI target resolves: Electron may have its own, otherwise the platform's
@@ -398,6 +415,7 @@ describe("GPUI Metro platform rule", () => {
 
     // GPUI must resolve @/ alias specifiers for window chrome modules to .gpui.*.
     for (const [alias, expected] of [
+      ["@/audio/output-mute", path.join(APP_DIR, "src/audio/output-mute.gpui.ts")],
       [
         "@/desktop/window-chrome-host",
         path.join(APP_DIR, "src/desktop/window-chrome-host.gpui.ts"),

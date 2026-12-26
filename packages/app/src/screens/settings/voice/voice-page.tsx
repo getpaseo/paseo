@@ -23,6 +23,7 @@ import { MuteAudioWhileDictatingRow } from "./mute-audio-row";
 import { SpeechProviderSheet } from "./speech-provider-sheet";
 import { useLocalSpeechModels } from "./use-local-speech-models";
 import {
+  SPEECH_SITE_KIND,
   getSpeechSite,
   summarizeSpeechSite,
   type SpeechSiteId,
@@ -140,6 +141,14 @@ export function HostVoicePage({ serverId }: { serverId: string }) {
       onOpen={openSheet}
     />
   );
+  const speakingSummary = summarizeSpeechSite({
+    siteId: "voiceMode.tts",
+    site: getSpeechSite(features, "voiceMode.tts"),
+    envOverrides,
+    localModels: localModels.models,
+  });
+  const isSpeakingDiscontinued =
+    speakingSummary.kind === "openai" && speakingSummary.discontinuedTts;
   const sheetSite = sheet ? getSpeechSite(features, sheet.siteId) : null;
 
   return (
@@ -172,6 +181,16 @@ export function HostVoicePage({ serverId }: { serverId: string }) {
           {siteRow("voiceMode.stt", t("settings.voice.sites.voiceModeStt"))}
           {siteRow("voiceMode.tts", t("settings.voice.sites.voiceModeTts"))}
         </SettingsCard>
+        {isSpeakingDiscontinued ? (
+          <View style={styles.sectionWarning}>
+            <Alert
+              size="md"
+              variant="warning"
+              title={t("settings.voice.openai.ttsDiscontinued")}
+              testID="voice-tts-discontinued-alert"
+            />
+          </View>
+        ) : null}
       </SettingsSection>
       {sheet && sheetSite && sheetSite.provider !== "unknown" ? (
         <SpeechProviderSheet
@@ -305,10 +324,13 @@ function SpeechSiteRow({
 }) {
   const { t } = useTranslation();
   const open = useCallback(() => onOpen(siteId), [onOpen, siteId]);
+  const isDiscontinuedTts = summary.kind === "openai" && summary.discontinuedTts;
   return (
     <SettingsDetailRow
       label={label}
-      summary={summaryLabel(t, summary)}
+      hint={isDiscontinuedTts ? t("settings.voice.openai.ttsDiscontinuedShort") : undefined}
+      hintStatus={isDiscontinuedTts ? "error" : undefined}
+      summary={summaryLabel(t, siteId, summary)}
       onPress={open}
       disabled={summary.kind === "unknown"}
       testID={`voice-site-${siteId}`}
@@ -316,13 +338,20 @@ function SpeechSiteRow({
   );
 }
 
-function summaryLabel(t: TFunction, summary: SpeechSiteSummary): string {
+function summaryLabel(t: TFunction, siteId: SpeechSiteId, summary: SpeechSiteSummary): string {
   switch (summary.kind) {
     case "local":
       return summary.model
         ? `${t("settings.voice.providers.local")} · ${summary.model}`
         : t("settings.voice.providers.local");
     case "openai":
+      if (SPEECH_SITE_KIND[siteId] === "tts") {
+        const providerLabel = t("settings.voice.providers.openaiCompatible");
+        const detail = summary.discontinuedTts
+          ? t("settings.voice.openai.ttsServerUrlRequiredSummary")
+          : summary.model;
+        return `${providerLabel} · ${detail}`;
+      }
       return `${t("settings.voice.providers.openai")} · ${
         summary.missingKey ? t("settings.voice.openai.missingKey") : summary.model
       }`;
@@ -332,6 +361,9 @@ function summaryLabel(t: TFunction, summary: SpeechSiteSummary): string {
 }
 
 const styles = StyleSheet.create((theme) => ({
+  sectionWarning: {
+    marginTop: theme.spacing[3],
+  },
   loading: {
     paddingVertical: theme.spacing[8],
     alignItems: "center",

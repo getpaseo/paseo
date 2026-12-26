@@ -245,13 +245,13 @@ Returns `{ status, snapshot }` containing lifecycle state, capabilities, backgro
 :::entry[`get_agent_activity` — Get curated agent timeline summary {#get_agent_activity}]
 **Scope**: `both` · **Group**: `orchestration` · **Permission**: `workspace.read`
 
-Returns recent timeline entries as a curated summary (`{ agentId, updateCount, currentModeId, content }`).
+Returns recent timeline entries as a curated summary (`{ agentId, updateCount, currentModeId, content }`). On the local host, defaults to the newest 200 entries when `limit` is omitted.
 
-| Parameter  | Type     | Required | Description                                                           |
-| ---------- | -------- | -------- | --------------------------------------------------------------------- |
-| `agentId`  | `string` | Yes      | Full agent UUID or unique ID prefix.                                  |
-| `limit`    | `number` | No       | Optional maximum number of activities to include (most recent first). |
-| `serverId` | `string` | No       | Destination host ID from `list_hosts`. Omit for this host.            |
+| Parameter  | Type     | Required | Description                                                                                                                         |
+| ---------- | -------- | -------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| `agentId`  | `string` | Yes      | Full agent UUID or unique ID prefix.                                                                                                |
+| `limit`    | `number` | No       | Maximum number of most recent activities to include. Defaults to 200 on the local host when omitted; pass a larger number for more. |
+| `serverId` | `string` | No       | Destination host ID from `list_hosts`. Omit for this host.                                                                          |
 
 :::
 

@@ -10,6 +10,7 @@ import {
   readSpeechSite,
   resetSpeechSite,
   saveSpeechSite,
+  seedSpeechSite,
   withUnwritableDaemonConfig,
 } from "../support/helpers/voice-settings";
 
@@ -70,23 +71,83 @@ test("configures an env-pinned OpenAI site and keeps the saved key on later save
   }
 });
 
-test("a failed save keeps the sheet open with the user's input", async ({ page }) => {
+test("warns on legacy OpenAI TTS, validates Base URL, keeps failed input, and saves a keyless custom server", async ({
+  page,
+}) => {
+  const DISCONTINUED_MESSAGE =
+    "OpenAI discontinued Text-to-Speech on Jan 6, 2027. Switch to Local or enter an OpenAI-compatible server URL.";
   try {
+    await seedSpeechSite("voiceMode.tts", { provider: "openai", apiKey: SAVED_API_KEY });
     await openVoiceSettings(page);
-    const sheet = await openSpeechSite(page, "Speaking");
-    await baseUrlInput(sheet).fill(BASE_URL);
 
-    await withUnwritableDaemonConfig(async () => {
-      await saveSpeechSite(sheet);
-      await expect(page.getByText(/^Unable to update voice settings: /)).toBeVisible();
+    await test.step("shows the discontinued warning row for legacy OpenAI TTS", async () => {
+      await expectSpeechSiteSummary(page, "Speaking", "OpenAI-compatible · Server URL required");
+      await expect(page.getByText(DISCONTINUED_MESSAGE)).toBeVisible();
     });
 
-    await expect(baseUrlInput(sheet)).toHaveValue(BASE_URL);
-    await saveSpeechSite(sheet);
-    await expectSheetClosed(page);
-    await expect
-      .poll(() => readSpeechSite("voiceMode.tts"))
-      .toMatchObject({ provider: "openai", baseUrl: BASE_URL });
+    const sheet =
+      await test.step("shows the warning banner and rejects empty or api.openai.com URLs", async () => {
+        const opened = await openSpeechSite(page, "Speaking");
+        await expect(providerOption(opened, "OpenAI-compatible")).toHaveAttribute(
+          "aria-selected",
+          "true",
+        );
+        await expect(opened.getByTestId("voice-tts-discontinued-banner")).toContainText(
+          DISCONTINUED_MESSAGE,
+        );
+        await expect(opened.getByRole("button", { name: "Save", exact: true })).toBeDisabled();
+
+        await baseUrlInput(opened).fill("https://api.openai.com/v1");
+        await expect(
+          opened.getByText(
+            "OpenAI's hosted Text-to-Speech endpoint is discontinued. Enter another server URL.",
+          ),
+        ).toBeVisible();
+        await expect(opened.getByRole("button", { name: "Save", exact: true })).toBeDisabled();
+
+        await baseUrlInput(opened).fill("");
+        await expect(
+          opened.getByText("Enter an OpenAI-compatible server URL.", { exact: true }),
+        ).toBeVisible();
+        await expect(opened.getByRole("button", { name: "Save", exact: true })).toBeDisabled();
+        return opened;
+      });
+
+    await test.step("keeps input on failed save and saves a custom server URL", async () => {
+      await baseUrlInput(sheet).fill(BASE_URL);
+      await expect(sheet.getByTestId("voice-tts-discontinued-banner")).toHaveCount(0);
+
+      await withUnwritableDaemonConfig(async () => {
+        await saveSpeechSite(sheet);
+        await expect(page.getByText(/^Unable to update voice settings: /)).toBeVisible();
+      });
+
+      await expect(baseUrlInput(sheet)).toHaveValue(BASE_URL);
+      await saveSpeechSite(sheet);
+      await expectSheetClosed(page);
+      await expect
+        .poll(() => readSpeechSite("voiceMode.tts"))
+        .toMatchObject({ provider: "openai", baseUrl: BASE_URL });
+      await expectSpeechSiteSummary(page, "Speaking", "OpenAI-compatible · tts-1");
+      await expect(page.getByText(DISCONTINUED_MESSAGE)).toHaveCount(0);
+    });
+
+    await test.step("shows no API key missing warning for a keyless custom TTS server", async () => {
+      await seedSpeechSite("voiceMode.tts", {
+        provider: "openai",
+        baseUrl: BASE_URL,
+        apiKey: null,
+      });
+      await expect
+        .poll(() => readSpeechSite("voiceMode.tts"))
+        .toMatchObject({ provider: "openai", baseUrl: BASE_URL, hasApiKey: false });
+      await openVoiceSettings(page);
+      await expectSpeechSiteSummary(page, "Speaking", "OpenAI-compatible · tts-1");
+      await expect(page.getByText("API key missing")).toHaveCount(0);
+      const reopened = await openSpeechSite(page, "Speaking");
+      await expect(apiKeyInput(reopened)).toHaveAttribute("placeholder", "Optional");
+      await expect(reopened.getByTestId("voice-tts-discontinued-banner")).toHaveCount(0);
+    });
   } finally {
     await resetSpeechSite("voiceMode.tts");
   }
