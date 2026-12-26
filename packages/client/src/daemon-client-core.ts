@@ -4519,11 +4519,22 @@ export class DaemonClientCore {
     });
   }
 
-  async archiveAgent(agentId: string): Promise<{ archivedAt: string }> {
+  async archiveAgent(
+    agentId: string,
+    options?: { refuseIfRunning?: boolean },
+  ): Promise<{ archivedAt: string }> {
+    // COMPAT(archiveAgentRefuseIfRunning): added in v0.23.0, remove gate after 2027-06-16.
+    if (
+      options?.refuseIfRunning &&
+      this.lastServerInfoMessage?.features?.archiveAgentRefuseIfRunning !== true
+    ) {
+      throw new Error("Update the host to archive only idle agents.");
+    }
     const requestId = this.createRequestId();
     const message = this.codec.parseInbound({
       type: "archive_agent_request",
       agentId,
+      ...(options?.refuseIfRunning ? { refuseIfRunning: true } : {}),
       requestId,
     });
     const result = await this.sendRequest({

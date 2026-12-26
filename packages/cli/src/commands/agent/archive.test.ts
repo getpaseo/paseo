@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { DaemonRpcError } from "@getpaseo/client/internal/daemon-client-core";
 import type { AgentSnapshotPayload } from "@getpaseo/protocol/messages";
 import { archiveAgent, type AgentArchiveClient } from "./archive.js";
 import { reloadAgent, type AgentReloadClient } from "./reload.js";
@@ -19,11 +20,13 @@ function makeAgent(
 
 class FakeAgentClient implements AgentArchiveClient, AgentReloadClient, AgentDetachClient {
   readonly archived: string[] = [];
+  readonly archiveOptions: Array<{ refuseIfRunning?: boolean } | undefined> = [];
   readonly refreshed: string[] = [];
   readonly detached: string[] = [];
   readonly fetchAgentCalls: string[] = [];
   fetchAgentsCallCount = 0;
   fetchAgentError: Error | null = null;
+  archiveError: unknown = null;
   ambiguousPrefix?: string;
   closed = false;
 
@@ -48,8 +51,10 @@ class FakeAgentClient implements AgentArchiveClient, AgentReloadClient, AgentDet
     return found ? { agent: found } : null;
   }
 
-  async archiveAgent(agentId: string) {
+  async archiveAgent(agentId: string, options?: { refuseIfRunning?: boolean }) {
+    this.archiveOptions.push(options);
     this.archived.push(agentId);
+    if (this.archiveError) throw this.archiveError;
     return { archivedAt: "2026-11-15T00:00:00.000Z" };
   }
 
@@ -189,5 +194,29 @@ describe("unlisted agent resolution", () => {
 
     expect(result.data.agentId).toBe(target.id);
     expect(client.archived).toEqual([target.id]);
+  });
+
+  it("asks the daemon to refuse a running agent unless --force is set", async () => {
+    const plain = new FakeAgentClient([makeAgent(unlistedId, { status: "idle" })]);
+    await archiveAgent(unlistedId, {}, async () => plain);
+    expect(plain.archiveOptions).toEqual([{ refuseIfRunning: true }]);
+
+    const forced = new FakeAgentClient([makeAgent(unlistedId, { status: "idle" })]);
+    await archiveAgent(unlistedId, { force: true }, async () => forced);
+    expect(forced.archiveOptions).toEqual([{ refuseIfRunning: false }]);
+  });
+
+  it("maps a daemon running refusal to AGENT_RUNNING", async () => {
+    const client = new FakeAgentClient([makeAgent(unlistedId, { status: "idle" })]);
+    client.archiveError = new DaemonRpcError({
+      requestId: "req-1",
+      requestType: "archive_agent_request",
+      code: "agent_running",
+      error: `Agent ${unlistedId} is currently running`,
+    });
+    await expect(archiveAgent(unlistedId, {}, async () => client)).rejects.toMatchObject({
+      code: "AGENT_RUNNING",
+      message: `Agent ${unlistedId.slice(0, 7)} is currently running`,
+    });
   });
 });
