@@ -544,14 +544,14 @@ describe("agent queue", () => {
     expect(cursors).toEqual([false, false]);
   });
 
-  test("paints stale and requests a fresh snapshot when hydrated with a stripped cursor", async () => {
+  test("paints stale and requests a fresh snapshot when hydrated with a null cursor", async () => {
     const storage = jsonPersistence();
     const fake = createDeferredHost({ updateType: TestDirectory.updateType });
-    const key = JSON.stringify([TestDirectory.prefix, "foreground"]);
+    const key = formatSyncPartitionKey(TestDirectory, {});
     storage.rows.set(
       key,
       JSON.stringify({
-        cursor: { epoch: "", afterSeq: 0 },
+        cursor: null,
         hasOlder: false,
         state: {
           items: [{ seq: 2, value: { id: "a", title: "Cached Alpha", provider: "claude" } }],
@@ -586,7 +586,7 @@ describe("agent queue", () => {
     expect(store.getSnapshot().data?.items.map((item) => item.title)).toEqual(["Fresh Alpha"]);
   });
 
-  test("resetPartitions clears active views without deleting persisted rows and restarts subscriptions without cursor", async () => {
+  test("resetPartitions clears active views and pending overlays without deleting persisted rows, and restarts without cursor", async () => {
     const storage = jsonPersistence();
     const fake = createDeferredHost({ updateType: TestDirectory.updateType });
     const registry = new SyncedStoreRegistry({ host: fake.host, persistence: storage.persistence });
@@ -608,8 +608,39 @@ describe("agent queue", () => {
     });
     await expect.poll(() => store.getSnapshot().status).toBe("ready");
 
+    // Stage an uncommitted optimistic overlay that builds a state even on a null base, plus an
+    // overlay on an unsubscribed partition — neither may survive an account reset.
+    store.optimistic({
+      key: "pending-alice",
+      apply: (state) => {
+        const nextItem = { id: "p", title: "Pending Alice", provider: "claude" };
+        const byId = new Map(state?.byId);
+        byId.set(nextItem.id, nextItem);
+        return { items: [...byId.values()], byId, meta: null };
+      },
+    });
+    const unsubscribed = registry.store(TestDirectory, { includeBackground: true });
+    unsubscribed.optimistic({
+      key: "unsub-alice",
+      apply: () => ({
+        items: [{ id: "u", title: "Unsubscribed Alice", provider: "claude" }],
+        byId: new Map([["u", { id: "u", title: "Unsubscribed Alice", provider: "claude" }]]),
+        meta: null,
+      }),
+    });
+    expect(store.getSnapshot().pending).toEqual(new Set(["pending-alice"]));
+
     registry.resetPartitions();
-    expect(store.getSnapshot()).toMatchObject({ status: "loading", data: null });
+    expect(store.getSnapshot()).toMatchObject({
+      status: "loading",
+      data: null,
+      pending: new Set(),
+    });
+    expect(unsubscribed.getSnapshot()).toMatchObject({
+      status: "loading",
+      data: null,
+      pending: new Set(),
+    });
     expect(storage.deleted).toEqual([]);
 
     const restart = await fake.request(2);
@@ -626,6 +657,7 @@ describe("agent queue", () => {
     });
     await expect.poll(() => store.getSnapshot().status).toBe("ready");
     expect(store.getSnapshot().data?.items.map((item) => item.title)).toEqual(["Bob item"]);
+    expect(store.getSnapshot().pending).toEqual(new Set());
   });
 
   test("partition codec preserves saved cursor metadata across encode and decode", () => {

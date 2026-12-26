@@ -2531,11 +2531,13 @@ export type QueuedAgentMessagePayload = z.infer<typeof QueuedAgentMessagePayload
 
 export { AgentQueueCollection };
 
+export const AgentQueueMetaSchema = z.object({ held: z.boolean() });
+
 const AgentQueueSyncSchemas = defineSyncCollectionSchemas({
   resource: AgentQueueCollection,
   args: z.object({ agentId: z.string() }),
   item: QueuedAgentMessagePayloadSchema,
-  meta: z.object({ held: z.boolean() }),
+  meta: AgentQueueMetaSchema,
 });
 
 export const AgentQueueSyncRequestMessageSchema = AgentQueueSyncSchemas.request;

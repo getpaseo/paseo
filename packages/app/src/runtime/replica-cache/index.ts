@@ -1252,12 +1252,10 @@ export class ReplicaCache {
   private readonly storedRows = new Map<string, Map<string, ReplicaRowSize>>();
   private readonly hostBytes = new Map<string, number>();
   private readonly hostWriteOrder = new Map<string, true>();
-  // Insertion-ordered set of `"sync"` row keys written during this session (oldest first).
-  private readonly syncWriteOrder = new Map<string, true>();
+  // Insertion-ordered map of `"sync"` row keys written during this session (oldest first).
+  private readonly syncWriteOrder = new Map<string, ReplicaRowKey>();
   // Confirmed handshake account per host; reads reject rows from any other account.
   private readonly syncAccountByServer = new Map<string, string | null>();
-  // In-flight sync reads that may schedule invalid-row cleanup; invalidated by newer writes/deletes.
-  private readonly activeSyncRepairs = new Map<string, Set<{ invalidated: boolean }>>();
   private pending = createPendingBatch();
   // Drained batch held only while a persist() write executes, so sync/async reads see in-flight
   // changes without blocking on unrelated keys or retaining payloads after flush.
@@ -1448,27 +1446,21 @@ export class ReplicaCache {
   async readSyncRow(serverId: string, partitionKey: string): Promise<CachedSyncEntry | null> {
     const spec = this.getSyncSpec(partitionKey);
     const key: ReplicaRowKey = { serverId, kind: "sync", id: partitionKey };
-    const pKey = pendingRowKey(key);
     if (!spec && this.storedIndexLoaded && !this.storedRows.get(serverId)?.has(rowKey(key))) {
       return null;
     }
-    const repairToken = this.trackSyncRepair(pKey);
-    try {
-      const [row] = await this.readRows(serverId, ["sync"], [partitionKey]);
-      if (!row) return null;
-      if (!spec) {
-        await this.deleteInvalidSyncRow(row, repairToken);
-        return null;
-      }
-      const parsed = parseStoredSyncRow(row.payload, spec, this.appVersion);
+    let result: CachedSyncEntry | null = null;
+    await this.readRows(serverId, ["sync"], [partitionKey], async (rows, read) => {
+      const row = rows[0];
+      if (!row) return;
+      const parsed = spec ? parseStoredSyncRow(row.payload, spec, this.appVersion) : null;
       if (!parsed || !this.matchesSyncAccount(serverId, parsed.accountId)) {
-        await this.deleteInvalidSyncRow(row, repairToken);
-        return null;
+        await this.applyRepair(serverId, { upserts: [], deletes: [row] }, () => !read.invalidated);
+        return;
       }
-      return parsed;
-    } finally {
-      this.untrackSyncRepair(pKey, repairToken);
-    }
+      result = parsed;
+    });
+    return result;
   }
 
   private getSyncSpec(partitionKey: string): SyncPersistenceResourceSpec | undefined {
@@ -1479,50 +1471,6 @@ export class ReplicaCache {
   private matchesSyncAccount(serverId: string, rowAccountId: string | null): boolean {
     if (!this.syncAccountByServer.has(serverId)) return true;
     return rowAccountId === this.syncAccountByServer.get(serverId);
-  }
-
-  private trackSyncRepair(pendingKey: string): { invalidated: boolean } {
-    const token = { invalidated: false };
-    let tokens = this.activeSyncRepairs.get(pendingKey);
-    if (!tokens) {
-      tokens = new Set();
-      this.activeSyncRepairs.set(pendingKey, tokens);
-    }
-    tokens.add(token);
-    return token;
-  }
-
-  private untrackSyncRepair(pendingKey: string, token: { invalidated: boolean }): void {
-    const tokens = this.activeSyncRepairs.get(pendingKey);
-    if (!tokens) return;
-    tokens.delete(token);
-    if (tokens.size === 0) this.activeSyncRepairs.delete(pendingKey);
-  }
-
-  private invalidateSyncRepairs(pendingKey: string): void {
-    const tokens = this.activeSyncRepairs.get(pendingKey);
-    if (!tokens) return;
-    for (const token of tokens) token.invalidated = true;
-  }
-
-  private invalidateHostSyncRepairs(serverId: string): void {
-    const prefix = `${serverId}\u0000`;
-    for (const [key, tokens] of this.activeSyncRepairs) {
-      if (!key.startsWith(prefix)) continue;
-      for (const token of tokens) token.invalidated = true;
-    }
-  }
-
-  private deleteInvalidSyncRow(
-    row: ReplicaRow,
-    repairToken: { invalidated: boolean },
-  ): Promise<void> {
-    return this.queueOperation(async () => {
-      if (repairToken.invalidated) return;
-      const changes: ReplicaRowChanges = { upserts: [], deletes: [row] };
-      const accepted = await this.rowStore.apply(changes, { directoryBaselines: new Set() });
-      this.applyStoredChanges(accepted ?? changes);
-    });
   }
 
   private readRowSync<Value>(
@@ -1567,6 +1515,7 @@ export class ReplicaCache {
     serverId: string,
     kinds: readonly ReplicaRowKind[],
     ids?: readonly string[],
+    onCommittedRead?: (rows: ReplicaRow[], read: ReplicaRead) => Promise<void>,
   ): Promise<ReplicaRow[]> {
     if (!this.activeServerIds.has(serverId)) return [];
     try {
@@ -1589,6 +1538,7 @@ export class ReplicaCache {
             !this.hasPendingReadChanges(read) &&
             !this.hasInFlightReadChanges(read)
           ) {
+            await onCommittedRead?.(rows, read);
             return rows;
           }
         } finally {
@@ -1675,8 +1625,13 @@ export class ReplicaCache {
   // A repair is queued behind writes that can evict its host. If one did, the host has no
   // directory left for the repaired checkpoint to describe, so only the deletes still apply.
   // A shared store also rejects the repair when another connection rewrote the directory.
-  private applyRepair(serverId: string, changes: ReplicaRowChanges): Promise<void> {
+  private applyRepair(
+    serverId: string,
+    changes: ReplicaRowChanges,
+    shouldApply?: () => boolean,
+  ): Promise<void> {
     return this.queueOperation(async () => {
+      if (shouldApply && !shouldApply()) return;
       const applied = this.invalidatedHosts.has(serverId) ? { ...changes, upserts: [] } : changes;
       const accepted = await this.rowStore.apply(applied, { directoryBaselines: new Set() });
       this.applyStoredChanges(accepted ?? applied);
@@ -1855,7 +1810,6 @@ export class ReplicaCache {
       this.dropPendingHostChanges(serverId);
       this.invalidatedHosts.delete(serverId);
       this.syncAccountByServer.delete(serverId);
-      this.invalidateHostSyncRepairs(serverId);
       this.queueHostMutation([serverId], () => this.rowStore.deleteHost(serverId));
     }
   }
@@ -1929,6 +1883,7 @@ export class ReplicaCache {
           });
           this.applyStoredChanges(accepted ?? boundedChanges);
         }
+        this.pruneSyncWriteOrder();
         for (const serverId of baselines) {
           this.invalidatedHosts.delete(serverId);
         }
@@ -1950,7 +1905,6 @@ export class ReplicaCache {
   private queueUpsert(row: StructuredReplicaUpsert): void {
     this.invalidateRowReads(row);
     const key = pendingRowKey(row);
-    if (row.kind === "sync") this.invalidateSyncRepairs(key);
     this.pending.deletes.delete(key);
     this.pending.upserts.set(key, row);
   }
@@ -1958,42 +1912,46 @@ export class ReplicaCache {
   private queueDelete(key: ReplicaRowKey): void {
     this.invalidateRowReads(key);
     const pendingKey = pendingRowKey(key);
-    if (key.kind === "sync") this.invalidateSyncRepairs(pendingKey);
     this.pending.upserts.delete(pendingKey);
     this.pending.deletes.set(pendingKey, key);
   }
 
   private touchSyncRow(serverId: string, partitionKey: string): void {
-    const key = pendingRowKey({ serverId, kind: "sync", id: partitionKey });
+    const row: ReplicaRowKey = { serverId, kind: "sync", id: partitionKey };
+    const key = pendingRowKey(row);
     this.syncWriteOrder.delete(key);
-    this.syncWriteOrder.set(key, true);
+    this.syncWriteOrder.set(key, row);
   }
 
   private clearHostSyncWriteOrder(serverId: string): void {
-    const prefix = `${serverId}\u0000`;
-    for (const key of this.syncWriteOrder.keys()) {
-      if (key.startsWith(prefix)) this.syncWriteOrder.delete(key);
+    for (const [key, row] of this.syncWriteOrder) {
+      if (row.serverId === serverId) this.syncWriteOrder.delete(key);
+    }
+  }
+
+  private pruneSyncWriteOrder(): void {
+    for (const [key, row] of this.syncWriteOrder) {
+      if (!this.storedRows.get(row.serverId)?.has(rowKey(row)) && !this.pending.upserts.has(key)) {
+        this.syncWriteOrder.delete(key);
+      }
     }
   }
 
   private renameHostSyncMetadata(oldServerId: string, newServerId: string): void {
     if (oldServerId === newServerId) return;
-    this.invalidateHostSyncRepairs(oldServerId);
-    this.invalidateHostSyncRepairs(newServerId);
     if (this.syncAccountByServer.has(oldServerId)) {
       const accountId = this.syncAccountByServer.get(oldServerId) ?? null;
       this.syncAccountByServer.delete(oldServerId);
       this.syncAccountByServer.set(newServerId, accountId);
     }
-    const oldPrefix = `${oldServerId}\u0000`;
-    const newPrefix = `${newServerId}\u0000`;
-    const reordered = Array.from(this.syncWriteOrder.keys()).map((key) =>
-      key.startsWith(oldPrefix) ? `${newPrefix}${key.slice(oldPrefix.length)}` : key,
+    const reordered = Array.from(this.syncWriteOrder.values(), (row) =>
+      row.serverId === oldServerId ? { ...row, serverId: newServerId } : row,
     );
     this.syncWriteOrder.clear();
-    for (const key of reordered) {
+    for (const row of reordered) {
+      const key = pendingRowKey(row);
       this.syncWriteOrder.delete(key);
-      this.syncWriteOrder.set(key, true);
+      this.syncWriteOrder.set(key, row);
     }
   }
 
@@ -2138,7 +2096,10 @@ export class ReplicaCache {
         rows?.delete(rowKey(key));
         this.adjustHostBytes(key.serverId, -previous.bytes);
       }
-      if (key.kind === "sync") this.syncWriteOrder.delete(pendingRowKey(key));
+      if (key.kind === "sync") {
+        const pKey = pendingRowKey(key);
+        if (!this.pending.upserts.has(pKey)) this.syncWriteOrder.delete(pKey);
+      }
       touchedServerIds.add(key.serverId);
     }
     for (const row of changes.upserts) {

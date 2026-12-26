@@ -1,13 +1,13 @@
-import type { SyncDescriptor, SyncResponseMeta } from "@getpaseo/protocol/sync/descriptor";
+import type { SyncResponseMeta } from "@getpaseo/protocol/sync/descriptor";
 import type { SyncReducer } from "./reducer.js";
 import type { PersistedSyncState } from "./registry.js";
 
 /** Builds the canonical storage and registry key for one synced resource partition. */
-export function formatSyncPartitionKey(
-  resource: Pick<SyncDescriptor, "prefix" | "key">,
-  args: unknown,
+export function formatSyncPartitionKey<TArgs>(
+  resource: { readonly prefix: string; key(args: TArgs): string },
+  args: TArgs,
 ): string {
-  return JSON.stringify([resource.prefix, (resource.key as (input: unknown) => string)(args)]);
+  return JSON.stringify([resource.prefix, resource.key(args)]);
 }
 
 /** Parses a partition key produced by `formatSyncPartitionKey`, or returns `null` if invalid. */
@@ -54,8 +54,8 @@ export function decodePersistedSyncState<TState>(
   if (!reducer.toSnapshot) return persisted.state as TState;
   const meta: SyncResponseMeta = {
     mode: "snapshot",
-    epoch: persisted.cursor.epoch,
-    headSeq: persisted.cursor.afterSeq,
+    epoch: persisted.cursor?.epoch ?? "",
+    headSeq: persisted.cursor?.afterSeq ?? 0,
     hasOlder: persisted.hasOlder,
     ...(persisted.startSeq !== undefined ? { startSeq: persisted.startSeq } : {}),
   };

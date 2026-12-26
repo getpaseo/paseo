@@ -4,10 +4,11 @@ import {
   type SyncPersistence,
 } from "@getpaseo/client";
 import {
-  ArchivedAgentHead,
-  ArchivedWorkspaceHead,
   AgentQueueCollection,
+  AgentQueueMetaSchema,
+  ArchivedAgentHead,
   ArchivedAgentHeadItemSchema,
+  ArchivedWorkspaceHead,
   ArchivedWorkspaceHeadItemSchema,
   ArchiveHeadMetaSchema,
   QueuedAgentMessagePayloadSchema,
@@ -24,8 +25,6 @@ import type { ReplicaCache } from "./index";
 
 /** Maximum UTF-8 byte length of a single persisted `"sync"` row payload. */
 export const MAX_SYNC_ROW_BYTES = 2 * 1024 * 1024;
-
-export const STRIPPED_SYNC_CURSOR: SyncCursor = Object.freeze({ epoch: "", afterSeq: 0 });
 
 /** Opt-in persistence policy for one synced collection prefix. */
 export interface SyncPersistenceResourceSpec<TItem = unknown, TMeta = unknown> {
@@ -47,7 +46,7 @@ export const SYNC_PERSIST_RESOURCES: ReadonlyMap<string, SyncPersistenceResource
     AgentQueueCollection.prefix,
     {
       item: QueuedAgentMessagePayloadSchema,
-      meta: z.object({ held: z.boolean() }),
+      meta: AgentQueueMetaSchema,
       max: 50,
       deleteWhenEmpty: true,
     },
@@ -83,7 +82,8 @@ export interface StoredSyncRow {
 /** Validated cached sync collection partition ready for hydration or resume. */
 export interface CachedSyncEntry {
   accountId: string | null;
-  cursor: SyncCursor;
+  /** `null` when saved by a different build so UI paints `stale` while requesting a fresh snapshot. */
+  cursor: SyncCursor | null;
   hasOlder: boolean;
   state: SyncCollectionSnapshot<unknown, unknown>;
 }
@@ -137,7 +137,7 @@ export function parseStoredSyncRow(
   const canResume = appVersion.length > 0 && row.build === appVersion;
   return {
     accountId: row.accountId,
-    cursor: canResume ? row.cursor : STRIPPED_SYNC_CURSOR,
+    cursor: canResume ? row.cursor : null,
     hasOlder: row.hasOlder,
     state: { items: row.items, meta: row.meta },
   };
@@ -162,6 +162,7 @@ export function parseStoredSyncRowAccountId(payload: string): string | null | un
  * Encodes a sync entry into its stored JSON string, or `null` when it exceeds `MAX_SYNC_ROW_BYTES`.
  */
 export function serializeStoredSyncRow(entry: CachedSyncEntry, appVersion: string): string | null {
+  if (!entry.cursor) return null;
   const row: StoredSyncRow = {
     build: appVersion,
     accountId: entry.accountId,

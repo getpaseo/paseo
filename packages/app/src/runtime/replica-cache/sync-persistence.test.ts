@@ -1,16 +1,18 @@
+import { formatSyncPartitionKey } from "@getpaseo/client";
 import {
   AgentQueueCollection,
   ArchivedAgentHead,
   ArchivedWorkspaceHead,
 } from "@getpaseo/protocol/sync/resources";
+import { IDBKeyRange as FakeIDBKeyRange, indexedDB as fakeIndexedDb } from "fake-indexeddb";
 import { afterEach, describe, expect, it } from "vitest";
-import { z } from "zod";
 import { createDeferred } from "@/test-utils/deferred";
 import {
   type CachedSyncEntry,
   createReplicaSyncPersistence,
   MAX_SYNC_ROW_BYTES,
   ReplicaCache,
+  SYNC_PERSIST_RESOURCES,
   type SyncPersistenceResourceSpec,
 } from "./index";
 import { REPLICA_ROW_STORE_SCHEMA_VERSION, type ReplicaRowStore } from "./row-store";
@@ -20,6 +22,10 @@ import {
   createWalNodeSqliteDriver,
   wrapSqliteDriver,
 } from "./row-store-sqlite.test-driver";
+import { createIndexedDbReplicaRowStore } from "./row-store.web";
+
+globalThis.indexedDB = fakeIndexedDb;
+globalThis.IDBKeyRange = FakeIDBKeyRange;
 
 const cleanups: Array<() => void | Promise<void>> = [];
 afterEach(async () => {
@@ -68,19 +74,25 @@ const queuedItem = (id: string, seq: number, text = `msg-${id}`) => ({
   state: "queued" as const,
 });
 
-const queueKey = (agentId: string) => JSON.stringify([AgentQueueCollection.prefix, agentId]);
+const queueKey = (agentId: string) => formatSyncPartitionKey(AgentQueueCollection, { agentId });
 const archivedAgentKey = (workspaceId: string) =>
-  JSON.stringify([ArchivedAgentHead.prefix, workspaceId]);
-const archivedWorkspaceKey = () => JSON.stringify([ArchivedWorkspaceHead.prefix, "head"]);
+  formatSyncPartitionKey(ArchivedAgentHead, { workspaceId });
+const archivedWorkspaceKey = () => formatSyncPartitionKey(ArchivedWorkspaceHead, {});
 
 function makeQueueEntry(
   ids: string[],
-  options: { accountId?: string | null; epoch?: string; afterSeq?: number; text?: string } = {},
+  options: {
+    accountId?: string | null;
+    epoch?: string;
+    afterSeq?: number;
+    text?: string;
+    hasOlder?: boolean;
+  } = {},
 ): CachedSyncEntry {
   return {
     accountId: options.accountId ?? "acc_owner",
     cursor: { epoch: options.epoch ?? "e1", afterSeq: options.afterSeq ?? ids.length },
-    hasOlder: false,
+    hasOlder: options.hasOlder ?? false,
     state: {
       items: ids.map((id, i) => ({ seq: i + 1, value: queuedItem(id, i + 1, options.text) })),
       meta: { held: false },
@@ -88,19 +100,66 @@ function makeQueueEntry(
   };
 }
 
-describe("ReplicaCache sync persistence", () => {
-  it("round-trips opted-in sync rows across restart and supports sync WAL reads", async () => {
-    const store = walSqliteStore();
-    const first = createCache(store);
-    const entry = makeQueueEntry(["m1", "m2"]);
-    first.commitSyncRow("srv-1", queueKey("agent-1"), entry);
-    await first.flush();
+function adapterFor(
+  cache: ReplicaCache,
+  serverId = "srv-1",
+  accountId: string | null = "acc_owner",
+) {
+  return createReplicaSyncPersistence({
+    replicaCache: cache,
+    getServerId: () => serverId,
+    getAccountId: () => accountId,
+  });
+}
 
-    const second = createCache(store);
-    await second.readAccounts("srv-1");
-    expect(second.readSyncRowSync("srv-1", queueKey("agent-1"))).toEqual(entry);
-    expect(await second.readSyncRow("srv-1", queueKey("agent-1"))).toEqual(entry);
-    expect(second.readSyncRowSync("srv-1", queueKey("missing"))).toBeNull();
+describe("ReplicaCache sync persistence", () => {
+  it("round-trips opted-in sync rows across restart through the persistence adapter on both sync SQLite WAL and async IndexedDB", async () => {
+    const entry = makeQueueEntry(["m1", "m2"], { hasOlder: true });
+    const key = queueKey("agent-1");
+
+    // 1. SQLite WAL: adapter.load() returns synchronously once the store is prepared.
+    const walStore = walSqliteStore();
+    const walFirst = createCache(walStore);
+    adapterFor(walFirst).save(key, {
+      cursor: entry.cursor,
+      state: entry.state,
+      hasOlder: entry.hasOlder,
+    });
+    await walFirst.flush();
+
+    const walSecond = createCache(walStore);
+    await walSecond.readDirectory("srv-1");
+    const walAdapter = adapterFor(walSecond);
+    const syncLoaded = walAdapter.load(key);
+    expect(syncLoaded).not.toBeInstanceOf(Promise);
+    expect(syncLoaded).toEqual({
+      cursor: entry.cursor,
+      state: entry.state,
+      hasOlder: true,
+    });
+    expect(walAdapter.load(queueKey("missing"))).toBeNull();
+
+    // 2. IndexedDB: adapter.load() returns a Promise resolving to the persisted state.
+    const idbStore = createIndexedDbReplicaRowStore({
+      databaseName: `sync-persist-restart-${crypto.randomUUID()}`,
+      schemaVersion: REPLICA_ROW_STORE_SCHEMA_VERSION,
+    });
+    const idbFirst = createCache(idbStore);
+    adapterFor(idbFirst).save(key, {
+      cursor: entry.cursor,
+      state: entry.state,
+      hasOlder: entry.hasOlder,
+    });
+    await idbFirst.flush();
+
+    const idbSecond = createCache(idbStore);
+    const asyncLoaded = adapterFor(idbSecond).load(key);
+    expect(asyncLoaded).toBeInstanceOf(Promise);
+    expect(await asyncLoaded).toEqual({
+      cursor: entry.cursor,
+      state: entry.state,
+      hasOlder: true,
+    });
   });
 
   it("ignores unlisted prefixes on write, purges them on index load, and deletes them on read", async () => {
@@ -201,9 +260,10 @@ describe("ReplicaCache sync persistence", () => {
     await oldBuild.flush();
 
     const newBuild = createCache(store, { appVersion: "0.23.0" });
-    expect(await newBuild.readSyncRow("srv-1", queueKey("agent-1"))).toEqual({
-      ...entry,
-      cursor: { epoch: "", afterSeq: 0 },
+    expect(await adapterFor(newBuild).load(queueKey("agent-1"))).toEqual({
+      cursor: null,
+      state: entry.state,
+      hasOlder: false,
     });
   });
 
@@ -239,35 +299,22 @@ describe("ReplicaCache sync persistence", () => {
 
   it("enforces per-resource max by evicting rows not written this session first, then oldest written", async () => {
     const store = sqliteStore();
+    const prodQueueSpec = SYNC_PERSIST_RESOURCES.get(AgentQueueCollection.prefix)!;
     const syncResources = new Map<string, SyncPersistenceResourceSpec>([
-      [
-        AgentQueueCollection.prefix,
-        {
-          item: z.object({ id: z.string() }),
-          meta: z.object({ held: z.boolean() }),
-          max: 2,
-          deleteWhenEmpty: true,
-        },
-      ],
+      [AgentQueueCollection.prefix, { ...prodQueueSpec, max: 2 }],
     ]);
-    const simpleEntry = (id: string): CachedSyncEntry => ({
-      accountId: "acc_owner",
-      cursor: { epoch: "e1", afterSeq: 1 },
-      hasOlder: false,
-      state: { items: [{ seq: 1, value: { id } }], meta: { held: false } },
-    });
 
     const first = createCache(store, { syncResources });
     // Reverse lexical naming ensures alphabetical sorting would fail both recency assertions.
-    first.commitSyncRow("srv-1", queueKey("z-untouched"), simpleEntry("z"));
-    first.commitSyncRow("srv-1", queueKey("m-touched-first"), simpleEntry("m"));
+    first.commitSyncRow("srv-1", queueKey("z-untouched"), makeQueueEntry(["z"]));
+    first.commitSyncRow("srv-1", queueKey("m-touched-first"), makeQueueEntry(["m"]));
     await first.flush();
 
     const second = createCache(store, { syncResources });
     // Touch m-touched-first, then write b-written-second: z-untouched (lexically largest, but
     // untouched this session) must be evicted rather than b-written-second.
-    second.commitSyncRow("srv-1", queueKey("m-touched-first"), simpleEntry("m2"));
-    second.commitSyncRow("srv-1", queueKey("b-written-second"), simpleEntry("b"));
+    second.commitSyncRow("srv-1", queueKey("m-touched-first"), makeQueueEntry(["m2"]));
+    second.commitSyncRow("srv-1", queueKey("b-written-second"), makeQueueEntry(["b"]));
     await second.flush();
     expect((await store.read("srv-1", ["sync"])).map((row) => row.id).sort()).toEqual(
       [queueKey("b-written-second"), queueKey("m-touched-first")].sort(),
@@ -275,10 +322,55 @@ describe("ReplicaCache sync persistence", () => {
 
     // Write a-written-third: m-touched-first (oldest written this session) must be evicted rather
     // than a-written-third (lexically smallest).
-    second.commitSyncRow("srv-1", queueKey("a-written-third"), simpleEntry("a"));
+    second.commitSyncRow("srv-1", queueKey("a-written-third"), makeQueueEntry(["a"]));
     await second.flush();
     expect((await store.read("srv-1", ["sync"])).map((row) => row.id).sort()).toEqual(
       [queueKey("a-written-third"), queueKey("b-written-second")].sort(),
+    );
+  });
+
+  it("keeps recency rank for a newer save when an older in-flight delete completes", async () => {
+    const entered = createDeferred();
+    const release = createDeferred();
+    let holdNextWrite = false;
+    const driver = wrapSqliteDriver(createNodeSqliteDriver(), (connection) => ({
+      ...connection,
+      async transaction(operation) {
+        if (holdNextWrite) {
+          holdNextWrite = false;
+          entered.resolve();
+          await release.promise;
+        }
+        return connection.transaction(operation);
+      },
+    }));
+    const store = createSqliteReplicaRowStore(driver, REPLICA_ROW_STORE_SCHEMA_VERSION);
+    const prodQueueSpec = SYNC_PERSIST_RESOURCES.get(AgentQueueCollection.prefix)!;
+    const cache = createCache(store, {
+      syncResources: new Map([[AgentQueueCollection.prefix, { ...prodQueueSpec, max: 2 }]]),
+    });
+
+    const keyA = queueKey("agent-a");
+    const keyB = queueKey("agent-b");
+    const keyC = queueKey("agent-c");
+    cache.commitSyncRow("srv-1", keyA, makeQueueEntry(["a1"]));
+    cache.commitSyncRow("srv-1", keyB, makeQueueEntry(["b1"]));
+    await cache.flush();
+
+    // Start an in-flight delete of keyA; while in flight, re-save keyA (newest!) and add keyC.
+    holdNextWrite = true;
+    cache.deleteSyncRow("srv-1", keyA);
+    const deleting = cache.flush();
+    await entered.promise;
+    cache.commitSyncRow("srv-1", keyA, makeQueueEntry(["a2"]));
+    cache.commitSyncRow("srv-1", keyC, makeQueueEntry(["c1"]));
+    release.resolve();
+    await deleting;
+    await cache.flush();
+
+    // keyB (oldest written) must be evicted — keyA kept its newest rank despite the in-flight delete.
+    expect((await store.read("srv-1", ["sync"])).map((row) => row.id).sort()).toEqual(
+      [keyA, keyC].sort(),
     );
   });
 
