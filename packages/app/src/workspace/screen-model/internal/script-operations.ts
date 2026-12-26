@@ -4,6 +4,7 @@ import type { WorkspaceRef } from "@/workspace/ref";
 import type { WorkspaceTabCommands } from "./commands";
 import type { WorkspaceHostPort, WorkspaceScript } from "./host";
 import { createObserverSlot } from "./observer-slot";
+import type { PendingCreationsOwner } from "./pending-creations";
 import { createSubscribers, type Readable } from "./readable";
 
 /** The part of a script that an operation addresses. Operations never look a script up later. */
@@ -21,8 +22,6 @@ export interface ScriptOperationsState {
   closingTunnels: ReadonlySet<string>;
   /** The last tunnel failure of each script, until the script stops or its tunnel is ready. */
   tunnelErrors: Readonly<Record<string, string>>;
-  /** Terminals that scripts started and the terminal list has not listed yet. */
-  pendingTerminalIds: ReadonlySet<string>;
 }
 
 /** What the mounted screen knows that scripts depend on. */
@@ -67,7 +66,6 @@ const INITIAL_STATE: ScriptOperationsState = {
   openingTunnels: new Set(),
   closingTunnels: new Set(),
   tunnelErrors: {},
-  pendingTerminalIds: new Set(),
 };
 
 function withMember(set: ReadonlySet<string>, member: string): ReadonlySet<string> {
@@ -103,13 +101,12 @@ export function createScriptOperations(
   workspace: WorkspaceRef,
   host: WorkspaceHostPort,
   tabs: Pick<WorkspaceTabCommands, "open">,
+  pendingCreations: Pick<PendingCreationsOwner, "trackScriptTerminal" | "observeTerminalList">,
 ): ScriptOperationsOwner {
   const { serverId, workspaceId } = workspace;
   const target = { serverId, workspaceId };
   const subscribers = createSubscribers();
   let state = INITIAL_STATE;
-  // Terminal id to the `listedAt` of the list that did not contain it yet.
-  let pendingTerminals: ReadonlyMap<string, number> = new Map();
   const observer = createObserverSlot<ScriptObservation>();
   let isDisposed = false;
   let startsInFlight = 0;
@@ -120,19 +117,15 @@ export function createScriptOperations(
     subscribers.notify();
   }
 
-  function setPendingTerminals(next: ReadonlyMap<string, number>): void {
-    pendingTerminals = next;
-    update({ pendingTerminalIds: new Set(next.keys()) });
-  }
-
   function viewTerminal(terminalId: string): void {
     tabs.open({ kind: "terminal", terminalId }, { placement: FOCUSED_PANE_PLACEMENT });
   }
 
-  function recordStartedTerminal(terminalId: string): void {
+  function recordStartedTerminal(terminalId: string, scriptName: string): void {
     const observed = observer.current();
     if (observed) {
-      setPendingTerminals(new Map(pendingTerminals).set(terminalId, observed.terminals.listedAt));
+      const { listedAt } = observed.terminals;
+      pendingCreations.trackScriptTerminal({ terminalId, label: scriptName, listedAt });
     }
     viewTerminal(terminalId);
     if (observed) {
@@ -146,7 +139,7 @@ export function createScriptOperations(
     try {
       const { terminalId } = await host.scripts.start({ ...target, scriptName });
       if (terminalId) {
-        recordStartedTerminal(terminalId);
+        recordStartedTerminal(terminalId, scriptName);
       }
     } catch (error) {
       host.scripts.notifyFailure(toErrorMessage(error));
@@ -192,23 +185,6 @@ export function createScriptOperations(
       host.scripts.notifyFailure(message);
     } finally {
       update({ [busy]: withoutMember(state[busy], scriptName) });
-    }
-  }
-
-  /** Lists no terminal a start created once the terminal list shows it or has moved on. */
-  function reconcilePendingTerminals(terminals: ScriptObservation["terminals"]): void {
-    if (pendingTerminals.size === 0) {
-      return;
-    }
-    const liveIds = new Set(terminals.liveIds);
-    const remaining = new Map<string, number>();
-    for (const [terminalId, listedAt] of pendingTerminals) {
-      if (!liveIds.has(terminalId) && terminals.listedAt <= listedAt) {
-        remaining.set(terminalId, listedAt);
-      }
-    }
-    if (remaining.size !== pendingTerminals.size) {
-      setPendingTerminals(remaining);
     }
   }
 
@@ -284,7 +260,7 @@ export function createScriptOperations(
         return () => {};
       }
       const release = observer.observe(observation);
-      reconcilePendingTerminals(observation.terminals);
+      pendingCreations.observeTerminalList(observation.terminals);
       clearStaleTunnelErrors(observation.scripts);
       startRestartsThatStopped(observation.scripts);
       return release;

@@ -149,6 +149,12 @@ const PRODUCTION_TERMINALS: Omit<WorkspaceHostPort["terminals"], "notify"> = {
     );
     void queryClient.invalidateQueries({ queryKey });
   },
+  async kill({ serverId, terminalId }) {
+    const client = requireClient(serverId, "workspace.terminal.hostDisconnected");
+    if (!(await client.killTerminal(terminalId)).success) {
+      throw new Error("Unable to close terminal");
+    }
+  },
 };
 
 const PRODUCTION_RENAMES: WorkspaceHostPort["renames"] = {

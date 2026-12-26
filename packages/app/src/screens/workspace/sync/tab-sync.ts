@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo } from "react";
+import { useEffect, useLayoutEffect, useMemo, useSyncExternalStore } from "react";
 import { useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import type { WorkspaceTerminals } from "@/screens/workspace/terminals/use-workspace-terminals";
 import { useCreateFlowStore } from "@/stores/create-flow-store";
@@ -71,9 +71,14 @@ export function useReconcileWorkspaceTabs(
   const {
     hasSettled,
     isListed: terminalsHydrated,
-    knownTerminalIds,
+    liveTerminalIds,
     standaloneTerminalIds,
   } = terminals;
+  const { pendingCreations } = useWorkspaceScreenModel();
+  const { pendingTerminalIds } = useSyncExternalStore(
+    pendingCreations.subscribe,
+    pendingCreations.getSnapshot,
+  );
   const hasHydratedLayoutStore = useWorkspaceLayoutStoreHydrated();
   const pendingByDraftId = useCreateFlowStore((state) => state.pendingByDraftId);
   const reconcileTabs = useWorkspaceLayoutStore((state) => state.reconcileTabs);
@@ -101,8 +106,9 @@ export function useReconcileWorkspaceTabs(
         agentsHydrated,
         terminalsHydrated,
         terminalsSettled: hasSettled,
-        knownTerminalIds,
+        knownTerminalIds: liveTerminalIds,
         standaloneTerminalIds,
+        pendingTerminalIds,
         hasActivePendingTerminalCreate: isTerminalCreateActive,
         hasActivePendingDraftCreate,
       }),
@@ -116,8 +122,9 @@ export function useReconcileWorkspaceTabs(
     pendingByDraftId,
     key,
     reconcileTabs,
-    knownTerminalIds,
+    liveTerminalIds,
     standaloneTerminalIds,
+    pendingTerminalIds,
     terminalsHydrated,
     hasSettled,
     uiTabs,

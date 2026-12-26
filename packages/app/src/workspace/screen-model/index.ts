@@ -28,6 +28,14 @@ export type {
   WorkspaceTerminalTarget,
 } from "./internal/host";
 export type { MountedTabs, MountedTabSet, MountedTabsInput } from "./internal/mounted-tabs";
+export type {
+  PendingCreation,
+  PendingCreations,
+  PendingCreationsState,
+  TerminalCreateConditions,
+  TerminalCreateFailure,
+  TerminalCreationRequest,
+} from "./internal/pending-creations";
 export type { Readable } from "./internal/readable";
 export type {
   ScriptObservation,
@@ -35,11 +43,6 @@ export type {
   ScriptOperationsState,
   ScriptTarget,
 } from "./internal/script-operations";
-export type {
-  TerminalCreateConditions,
-  TerminalCreateState,
-  TerminalCreateView,
-} from "./internal/terminal-create-queue";
 export { createWorkspaceScreenModel, type WorkspaceScreenModel } from "./internal/model";
 export { createWorkspaceScreenModels, type WorkspaceScreenModels } from "./internal/models";
 export { createWorkspaceHostPort } from "./internal/production-host";

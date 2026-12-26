@@ -291,6 +291,9 @@ export interface WorkspaceTabSnapshot {
   foreignAgentIds?: { has(agentId: string): boolean };
   knownTerminalIds?: Iterable<string>;
   standaloneTerminalIds: Iterable<string>;
+  /** Terminals being created that the list may not show yet. Their tabs are left as they are. */
+  pendingTerminalIds?: Iterable<string>;
+  /** A terminal whose id only the host knows is being created, so no terminal tab is added. */
   hasActivePendingTerminalCreate?: boolean;
   hasActivePendingDraftCreate?: boolean;
 }
@@ -2564,9 +2567,10 @@ function collapseStaleEntityTabs(input: {
   snapshot: WorkspaceTabSnapshot;
   visibleAgentIds: Set<string>;
   knownTerminalIds: Set<string>;
+  pendingTerminalIds: Set<string>;
   explorerSidebarPaneId: string | null;
 }): WorkspaceLayout {
-  const { snapshot, visibleAgentIds, knownTerminalIds } = input;
+  const { snapshot, visibleAgentIds, knownTerminalIds, pendingTerminalIds } = input;
   let nextLayout = input.layout;
   for (const tab of collectAllTabs(nextLayout.root)) {
     if (isAgentTab(tab) && snapshot.agentsHydrated && !visibleAgentIds.has(tab.target.agentId)) {
@@ -2580,7 +2584,8 @@ function collapseStaleEntityTabs(input: {
     if (
       isTerminalTab(tab) &&
       snapshot.terminalsHydrated &&
-      !knownTerminalIds.has(tab.target.terminalId)
+      !knownTerminalIds.has(tab.target.terminalId) &&
+      !pendingTerminalIds.has(tab.target.terminalId)
     ) {
       nextLayout =
         closeTabInLayout({
@@ -2598,6 +2603,7 @@ function addMissingEntityTabs(input: {
   autoOpenAgentIds: Set<string>;
   representedAgentIds: Set<string>;
   standaloneTerminalIds: Set<string>;
+  pendingTerminalIds: Set<string>;
   hasActivePendingTerminalCreate: boolean;
   hasActivePendingDraftCreate: boolean;
   explorerSidebarPaneId: string | null;
@@ -2607,6 +2613,7 @@ function addMissingEntityTabs(input: {
     autoOpenAgentIds,
     representedAgentIds,
     standaloneTerminalIds,
+    pendingTerminalIds,
     hasActivePendingTerminalCreate,
     hasActivePendingDraftCreate,
     explorerSidebarPaneId,
@@ -2640,7 +2647,7 @@ function addMissingEntityTabs(input: {
   const sortedTerminalIds = [...standaloneTerminalIds].sort();
   if (!hasActivePendingTerminalCreate) {
     for (const terminalId of sortedTerminalIds) {
-      if (currentTerminalIds.has(terminalId)) {
+      if (currentTerminalIds.has(terminalId) || pendingTerminalIds.has(terminalId)) {
         continue;
       }
       nextLayout = openEntityTabWithoutFocusing({
@@ -2680,6 +2687,7 @@ export function reconcileWorkspaceTabs(
   const knownTerminalIds = snapshot.knownTerminalIds
     ? normalizeStringSet(snapshot.knownTerminalIds)
     : standaloneTerminalIds;
+  const pendingTerminalIds = normalizeStringSet(snapshot.pendingTerminalIds ?? []);
   const visibleAgentIds = applyPinnedAndHidden({
     baseAgentIds: activeAgentIds,
     pinnedAgentIds,
@@ -2735,6 +2743,7 @@ export function reconcileWorkspaceTabs(
     snapshot,
     visibleAgentIds,
     knownTerminalIds,
+    pendingTerminalIds,
     explorerSidebarPaneId: state.explorerSidebarPaneId,
   });
 
@@ -2743,6 +2752,7 @@ export function reconcileWorkspaceTabs(
     autoOpenAgentIds: autoOpenSet,
     representedAgentIds,
     standaloneTerminalIds,
+    pendingTerminalIds,
     hasActivePendingTerminalCreate: snapshot.hasActivePendingTerminalCreate ?? false,
     hasActivePendingDraftCreate: snapshot.hasActivePendingDraftCreate ?? false,
     explorerSidebarPaneId: state.explorerSidebarPaneId,
