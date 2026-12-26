@@ -5,6 +5,7 @@ import {
 } from "@getpaseo/protocol/binary-frames/terminal-wire";
 import { daemonWsRoutePattern, wsRoutePatternForPort } from "./daemon-port";
 import { createDroppableSockets } from "./droppable-sockets";
+import { stripServerInfoFeaturesFromText, type ServerFeature } from "./server-features";
 import { createWsFrameAssembler, sendWsFrames } from "./ws-frames";
 
 export interface DirectoryBootstrapCounts {
@@ -169,22 +170,6 @@ function stripAssistantMessageId(
   const event = (envelope.message?.payload ?? envelope.payload)?.event;
   if (event?.type !== "timeline" || event.item?.type !== "assistant_message") return null;
   delete event.item.messageId;
-  return JSON.stringify(envelope);
-}
-
-function stripCanonicalSubmittedPrompts(
-  text: string | null,
-  enabled: boolean,
-  messageType: unknown,
-): string | null {
-  if (!enabled || messageType !== "status" || text === null) return null;
-  const envelope = JSON.parse(text) as {
-    message?: { payload?: { status?: unknown; features?: Record<string, unknown> } };
-    payload?: { status?: unknown; features?: Record<string, unknown> };
-  };
-  const payload = envelope.message?.payload ?? envelope.payload;
-  if (payload?.status !== "server_info" || !payload.features) return null;
-  delete payload.features.canonicalSubmittedPrompts;
   return JSON.stringify(envelope);
 }
 
@@ -438,13 +423,16 @@ function createKeyedWaiters() {
 }
 
 /** Gates the shared E2E daemon, or the daemon on `port` for a spec that runs its own. */
-export async function installDaemonWebSocketGate(page: Page, options: { port?: number } = {}) {
+export async function installDaemonWebSocketGate(
+  page: Page,
+  options: { port?: number; stripServerFeatures?: readonly ServerFeature[] } = {},
+) {
   const sockets = createDroppableSockets();
+  const strippedServerFeatures = new Set<ServerFeature>(options.stripServerFeatures ?? []);
   let reconnectWithFreshClient = false;
   let suppressAgentStream = false;
   let forceTimelineEpochReset = false;
   let stripAssistantMessageIds = false;
-  let stripCanonicalSubmittedPromptsFeature = false;
   let shellToolCommandOverride: string | null = null;
   let failingTimelineAgentId: string | null = null;
   let holdingTimelineAgentId: string | null = null;
@@ -821,11 +809,9 @@ export async function installDaemonWebSocketGate(page: Page, options: { port?: n
     apply(stripAssistantMessageId(current, stripAssistantMessageIds, serverMessage?.type));
     apply(rewriteShellToolCommand(current, shellToolCommandOverride));
     apply(
-      stripCanonicalSubmittedPrompts(
-        current,
-        stripCanonicalSubmittedPromptsFeature,
-        serverMessage?.type,
-      ),
+      serverMessage?.type === "status"
+        ? stripServerInfoFeaturesFromText(current, strippedServerFeatures)
+        : null,
     );
     if (isTimelineResponse) {
       apply(failTimelineResponse(current, failingTimelineAgentId));
@@ -1309,7 +1295,11 @@ export async function installDaemonWebSocketGate(page: Page, options: { port?: n
       stripAssistantMessageIds = stripped;
     },
     setCanonicalSubmittedPromptsStripped(stripped: boolean): void {
-      stripCanonicalSubmittedPromptsFeature = stripped;
+      if (stripped) {
+        strippedServerFeatures.add("canonicalSubmittedPrompts");
+      } else {
+        strippedServerFeatures.delete("canonicalSubmittedPrompts");
+      }
     },
     setShellToolCommandOverride(command: string | null): void {
       shellToolCommandOverride = command;

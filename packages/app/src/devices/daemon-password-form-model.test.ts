@@ -1,6 +1,9 @@
 import { describe, expect, test } from "vitest";
+import { DaemonRpcError } from "@getpaseo/client";
+import { DaemonConnectionError } from "@getpaseo/client/internal/daemon-client";
 import {
   changeDaemonPassword,
+  classifyPasswordSubmitError,
   DAEMON_PASSWORD_MAX_BYTES,
   DAEMON_PASSWORD_MIN_CHARS,
   openDaemonPasswordForm,
@@ -284,5 +287,69 @@ describe("daemon password form model", () => {
 
   test("a local-only profile with no saved copy does not start one", async () => {
     expect(await savedByChange({ route: "ownerSocket", password: "new-password" })).toEqual([]);
+  });
+
+  test("classifyPasswordSubmitError distinguishes connection loss from host refusals", () => {
+    const messages = {
+      connectionLost: "Connection lost. Paseo could not confirm that the change was made.",
+      fallback: "Unable to save",
+    };
+
+    expect(
+      classifyPasswordSubmitError(new DaemonConnectionError("Transport closed (code 0)"), messages),
+    ).toEqual({ message: messages.connectionLost });
+
+    expect(
+      classifyPasswordSubmitError(
+        new DaemonRpcError({
+          requestId: "req_1",
+          code: "incorrect_password",
+          error: "Wrong password",
+        }),
+        messages,
+      ),
+    ).toEqual({ code: "incorrect_password", message: "Wrong password" });
+
+    expect(classifyPasswordSubmitError(new Error("Boom"), messages)).toEqual({ message: "Boom" });
+    expect(classifyPasswordSubmitError("raw", messages)).toEqual({ message: messages.fallback });
+  });
+
+  test("finishSubmitError surfaces current_password errors in submitError when no current-password field is shown", () => {
+    // Set mode: needsCurrentPassword is false, so a server current_password_required refusal
+    // (e.g., password was already set before a disconnect) must appear in submitError, never disappear.
+    const setForm = openDaemonPasswordForm({ mode: "set", host: REMOTE });
+    setForm.setNewPassword("new-secret-123");
+    setForm.setConfirmPassword("new-secret-123");
+    expect(setForm.beginSubmit().valid).toBe(true);
+    setForm.finishSubmitError({
+      code: "current_password_required",
+      message: "Current password is required",
+    });
+    expect(setForm.getState().fieldErrors.currentPassword).toBeNull();
+    expect(setForm.getState().submitError).toBe("Current password is required");
+
+    // Local-credential change mode also omits the current-password input.
+    const localChange = openDaemonPasswordForm({ mode: "change", host: ON_HOST_MACHINE });
+    localChange.setNewPassword("new-secret-123");
+    localChange.setConfirmPassword("new-secret-123");
+    expect(localChange.beginSubmit().valid).toBe(true);
+    localChange.finishSubmitError({
+      code: "incorrect_password",
+      message: "Current password is incorrect",
+    });
+    expect(localChange.getState().fieldErrors.currentPassword).toBeNull();
+    expect(localChange.getState().submitError).toBe("Current password is incorrect");
+
+    // Remove step has no new-password input, so invalid_password falls back to submitError too.
+    const removeForm = openDaemonPasswordForm({ mode: "change", host: REMOTE });
+    removeForm.setCurrentPassword("my-current-pw");
+    removeForm.enterRemoveStep();
+    expect(removeForm.beginSubmit().valid).toBe(true);
+    removeForm.finishSubmitError({
+      code: "invalid_password",
+      message: "Password is invalid",
+    });
+    expect(removeForm.getState().fieldErrors.newPassword).toBeNull();
+    expect(removeForm.getState().submitError).toBe("Password is invalid");
   });
 });

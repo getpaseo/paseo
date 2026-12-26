@@ -2386,6 +2386,11 @@ export const ko: TranslationResources = {
         removed: "호스트 비밀번호가 제거됨",
       },
     },
+    offline: {
+      reconnecting: "호스트에 다시 연결하는 중...",
+      hostOffline: "호스트가 오프라인입니다",
+      unavailable: "기기를 관리하려면 이 호스트에 연결하세요",
+    },
     connected: {
       title: "기기",
       thisDevice: "이 기기",

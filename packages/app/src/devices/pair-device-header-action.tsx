@@ -5,6 +5,7 @@ import { withUnistyles } from "react-native-unistyles";
 import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-modal-sheet";
 import { Button } from "@/components/ui/button";
 import { PairOrInviteModal } from "@/devices/access";
+import { useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import { useSessionStore } from "@/stores/session-store";
 import type { Theme } from "@/styles/theme";
 import { canManageAccess } from "./can-manage-access";
@@ -27,16 +28,20 @@ type PairStep = "ways" | "relay";
  * access and nothing to anyone else; an older host keeps `Pair a device`.
  */
 export function PairDeviceHeaderAction({ serverId }: { serverId: string }) {
+  const isOnline = useHostRuntimeIsConnected(serverId);
   const serverInfo = useSessionStore((state) => state.sessions[serverId]?.serverInfo ?? null);
-  if (serverInfo?.features?.daemonAccounts !== true) {
-    return <LegacyPairDeviceAction serverId={serverId} />;
+  if (serverInfo === null) {
+    return null;
+  }
+  if (serverInfo.features?.daemonAccounts !== true) {
+    return <LegacyPairDeviceAction key={serverId} serverId={serverId} disabled={!isOnline} />;
   }
   return canManageAccess(serverInfo.permissions) ? (
-    <PairOrInviteAction serverId={serverId} />
+    <PairOrInviteAction key={serverId} serverId={serverId} disabled={!isOnline} />
   ) : null;
 }
 
-function PairOrInviteAction({ serverId }: { serverId: string }) {
+function PairOrInviteAction({ serverId, disabled }: { serverId: string; disabled: boolean }) {
   const { t } = useTranslation();
   const [visible, setVisible] = useState(false);
   const handleOpen = useCallback(() => setVisible(true), []);
@@ -47,6 +52,7 @@ function PairOrInviteAction({ serverId }: { serverId: string }) {
         variant="secondary"
         leftIcon={plusIcon}
         onPress={handleOpen}
+        disabled={disabled}
         testID="devices-pair-button"
       >
         {t("devices.invite.title")}
@@ -56,7 +62,7 @@ function PairOrInviteAction({ serverId }: { serverId: string }) {
   );
 }
 
-function LegacyPairDeviceAction({ serverId }: { serverId: string }) {
+function LegacyPairDeviceAction({ serverId, disabled }: { serverId: string; disabled: boolean }) {
   const { t } = useTranslation();
   const [visible, setVisible] = useState(false);
   const [step, setStep] = useState<PairStep>("ways");
@@ -113,12 +119,14 @@ function LegacyPairDeviceAction({ serverId }: { serverId: string }) {
         variant="secondary"
         leftIcon={plusIcon}
         onPress={handleOpen}
+        disabled={disabled}
         testID="devices-pair-button"
       >
         {t("settings.host.pairDevices.rowTitle")}
       </Button>
       <AdaptiveModalSheet
         header={password.shown?.header ?? header}
+        footer={password.shown?.footer}
         visible={visible}
         onClose={handleClose}
         onDismiss={handleDismiss}

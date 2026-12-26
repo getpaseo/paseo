@@ -10,7 +10,6 @@ import { Text, View } from "react-native";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
 import { StyleSheet } from "react-native-unistyles";
-import { DaemonRpcError } from "@getpaseo/client";
 import {
   AdaptiveModalSheet,
   SheetHeaderSubtitle,
@@ -23,10 +22,17 @@ import { Button } from "@/components/ui/button";
 import { Field, FormTextInput } from "@/components/ui/form-field";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { useToast } from "@/contexts/toast-context";
-import { useHostMutations, useHostRuntimeClient, useHosts } from "@/runtime/host-runtime";
+import {
+  useHostMutations,
+  useHostRuntimeClient,
+  useHostRuntimeIsConnected,
+  useHosts,
+} from "@/runtime/host-runtime";
+import { useSessionStore } from "@/stores/session-store";
 import { confirmDialog } from "@/utils/confirm-dialog";
 import {
   changeDaemonPassword,
+  classifyPasswordSubmitError,
   openDaemonPasswordForm,
   type DaemonPasswordFieldErrorCode,
   type DaemonPasswordMode,
@@ -107,22 +113,6 @@ function formatSuccessToast(
     return t("devices.password.toast.changedSignedOutOther", { count: disconnectedSessionCount });
   }
   return t("devices.password.toast.changed");
-}
-
-function extractRpcError(
-  error: unknown,
-  fallbackMessage: string,
-): {
-  code?: string;
-  message: string;
-} {
-  if (error instanceof DaemonRpcError) {
-    return { code: error.code, message: error.userMessage || error.message };
-  }
-  if (error instanceof Error) {
-    return { message: error.message || fallbackMessage };
-  }
-  return { message: fallbackMessage };
 }
 
 function resolvePrimaryButtonLabel(
@@ -258,72 +248,18 @@ export interface SetPasswordStep {
   /** Leaves the step for good, with what was typed in it. */
   close: () => void;
   /** What the sheet shows during the step. Null outside it. */
-  shown: { header: SheetHeader; content: ReactNode } | null;
+  shown: { header: SheetHeader; content: ReactNode; footer: ReactNode } | null;
   /** False while the host has yet to answer, when leaving would lose its answer. */
   dismissible: boolean;
 }
 
 const subscribeToNothing = () => () => {};
 
-export function useSetPasswordStep(serverId: string, sheetVisible: boolean): SetPasswordStep {
-  const { t } = useTranslation();
-  // Read from the moment the sheet opens, so the step has it all on its first frame.
-  const host = usePasswordHost(serverId, useEveryConnection(serverId, sheetVisible), sheetVisible);
-  const [model, setModel] = useState<DaemonPasswordFormModel | null>(null);
-  const isSubmitting = () => model?.getState().submitting === true;
-  const submitting = useSyncExternalStore(
-    model?.subscribe ?? subscribeToNothing,
-    isSubmitting,
-    isSubmitting,
-  );
-
-  const open = useCallback(() => setModel(openDaemonPasswordForm({ mode: "set", host })), [host]);
-  const close = useCallback(() => setModel(null), []);
-  const header = useMemo<SheetHeader>(
-    () => ({
-      title: t("devices.password.setTitle"),
-      back: {
-        onPress: () => {
-          if (!submitting) close();
-        },
-        label: t("common.actions.back"),
-      },
-    }),
-    [close, submitting, t],
-  );
-  const shown = model && {
-    header,
-    content: <SetPasswordForm serverId={serverId} model={model} host={host} onClose={close} />,
-  };
-  return { open, close, shown, dismissible: !submitting };
-}
-
-function SetPasswordForm({
-  serverId,
-  model,
-  host,
-  onClose,
-}: {
-  serverId: string;
-  model: DaemonPasswordFormModel;
-  host: PasswordHost;
-  onClose: () => void;
-}) {
-  const form = useOpenPasswordForm(model, host);
-  return <DaemonPasswordForm serverId={serverId} form={form} onClose={onClose} />;
-}
-
-interface DaemonPasswordFormProps {
-  serverId: string;
-  form: OpenPasswordForm;
-  onClose: () => void;
-}
-
-function DaemonPasswordForm({
-  serverId,
-  form: { model, state },
-  onClose,
-}: DaemonPasswordFormProps) {
+function useDaemonPasswordSubmission(
+  serverId: string,
+  model: DaemonPasswordFormModel | null,
+  onClose: () => void,
+) {
   const { t } = useTranslation();
   const toast = useToast();
   const client = useHostRuntimeClient(serverId);
@@ -336,6 +272,7 @@ function DaemonPasswordForm({
 
   const executeMutation = useCallback(
     async (
+      activeModel: DaemonPasswordFormModel,
       action: PasswordChange,
       payload: {
         password: string | null;
@@ -343,7 +280,7 @@ function DaemonPasswordForm({
       },
     ) => {
       if (!client) {
-        model.finishSubmitError({ message: t("workspace.terminal.hostDisconnected") });
+        activeModel.finishSubmitError({ message: t("devices.access.changeConnectionLost") });
         return;
       }
       try {
@@ -359,31 +296,30 @@ function DaemonPasswordForm({
         });
         onClose();
       } catch (error) {
-        model.finishSubmitError(extractRpcError(error, t("errors.unableToSave")));
+        activeModel.finishSubmitError(
+          classifyPasswordSubmitError(error, {
+            connectionLost: t("devices.access.changeConnectionLost"),
+            fallback: t("errors.unableToSave"),
+          }),
+        );
       }
     },
-    [
-      client,
-      host?.connections,
-      host?.password,
-      model,
-      onClose,
-      serverId,
-      setHostPassword,
-      t,
-      toast,
-    ],
+    [client, host?.connections, host?.password, onClose, serverId, setHostPassword, t, toast],
   );
 
   const handleSubmit = useCallback(() => {
+    if (!model) return;
+    const step = model.getState().step;
     const attempt = model.beginSubmit();
     if (!attempt.valid) return;
-    void executeMutation(state.step, attempt.payload);
-  }, [executeMutation, model, state.step]);
+    void executeMutation(model, step, attempt.payload);
+  }, [executeMutation, model]);
 
   const handleRequestRemove = useCallback(() => {
-    if (state.submitting) return;
-    if (state.removalConfirmedIn === "sheet") {
+    if (!model) return;
+    const current = model.getState();
+    if (current.submitting) return;
+    if (current.removalConfirmedIn === "sheet") {
       model.enterRemoveStep();
       return;
     }
@@ -399,13 +335,113 @@ function DaemonPasswordForm({
       model.enterRemoveStep();
       const attempt = model.beginSubmit();
       if (!attempt.valid) return;
-      await executeMutation("remove", attempt.payload);
+      await executeMutation(model, "remove", attempt.payload);
     })();
-  }, [executeMutation, model, state.removalConfirmedIn, state.submitting, t]);
+  }, [executeMutation, model, t]);
 
-  const isCompact = useIsCompactFormFactor();
+  return { handleSubmit, handleRequestRemove };
+}
+
+/**
+ * Closes an open password form once the live host confirms the transition it was open to make
+ * already happened (for example, a Set or Remove that applied right before a disconnect).
+ * Waits while `submitting` is true so an in-flight mutation still saves locally and shows its toast.
+ */
+function useReconcilePasswordSheet(input: {
+  serverId: string;
+  mode: DaemonPasswordMode | null;
+  submitting: boolean;
+  onClose: () => void;
+}) {
+  const { serverId, mode, submitting, onClose } = input;
+  const isOnline = useHostRuntimeIsConnected(serverId);
+  const serverInfo = useSessionStore((state) => state.sessions[serverId]?.serverInfo ?? null);
+  const passwordConfigured = serverInfo?.passwordConfigured === true;
+
+  useEffect(() => {
+    if (!mode || submitting || !isOnline || serverInfo === null) return;
+    if (mode === "set" && passwordConfigured) {
+      onClose();
+    } else if (mode === "change" && !passwordConfigured) {
+      onClose();
+    }
+  }, [isOnline, mode, onClose, passwordConfigured, serverInfo, submitting]);
+}
+
+export function useSetPasswordStep(serverId: string, sheetVisible: boolean): SetPasswordStep {
+  const { t } = useTranslation();
+  // Read from the moment the sheet opens, so the step has it all on its first frame.
+  const clients = useEveryConnection(serverId, sheetVisible);
+  const host = usePasswordHost(serverId, clients, sheetVisible);
+  const [model, setModel] = useState<DaemonPasswordFormModel | null>(null);
+  const open = useCallback(() => setModel(openDaemonPasswordForm({ mode: "set", host })), [host]);
+  const close = useCallback(() => setModel(null), []);
+  useEffect(() => {
+    model?.applyHost(host);
+  }, [host, model]);
+  const getState = useCallback(() => model?.getState() ?? null, [model]);
+  const state = useSyncExternalStore(model?.subscribe ?? subscribeToNothing, getState, getState);
+  const submitting = state?.submitting === true;
+  useReconcilePasswordSheet({
+    serverId,
+    mode: model ? "set" : null,
+    submitting,
+    onClose: close,
+  });
+  const { handleSubmit, handleRequestRemove } = useDaemonPasswordSubmission(serverId, model, close);
+  const header = useMemo<SheetHeader>(
+    () => ({
+      title: t("devices.password.setTitle"),
+      back: {
+        onPress: () => {
+          if (!submitting) close();
+        },
+        label: t("common.actions.back"),
+      },
+    }),
+    [close, submitting, t],
+  );
+  const shown = useMemo(
+    () =>
+      model && state
+        ? {
+            header,
+            content: (
+              <DaemonPasswordFormBody
+                model={model}
+                state={state}
+                onSubmit={handleSubmit}
+                onRequestRemove={handleRequestRemove}
+              />
+            ),
+            footer: (
+              <DaemonPasswordFooter
+                model={model}
+                state={state}
+                onClose={close}
+                onSubmit={handleSubmit}
+              />
+            ),
+          }
+        : null,
+    [close, handleRequestRemove, handleSubmit, header, model, state],
+  );
+  return { open, close, shown, dismissible: !submitting };
+}
+
+function DaemonPasswordFormBody({
+  model,
+  state,
+  onSubmit,
+  onRequestRemove,
+}: {
+  model: DaemonPasswordFormModel;
+  state: DaemonPasswordFormState;
+  onSubmit: () => void;
+  onRequestRemove: () => void;
+}) {
+  const { t } = useTranslation();
   const removing = state.step === "remove";
-  const primaryLabel = resolvePrimaryButtonLabel(state.step, state.submitting, t);
 
   return (
     <View style={styles.form} testID={`daemon-password-form-${state.step}`}>
@@ -419,7 +455,7 @@ function DaemonPasswordForm({
           showPassword={state.showCurrentPassword}
           onChangeText={model.setCurrentPassword}
           onToggleShow={model.toggleShowCurrentPassword}
-          onSubmitEditing={removing ? handleSubmit : undefined}
+          onSubmitEditing={removing ? onSubmit : undefined}
           error={translateFieldError(state.fieldErrors.currentPassword, t)}
           disabled={state.submitting}
           autoFocus
@@ -454,7 +490,7 @@ function DaemonPasswordForm({
             showPassword={state.showConfirmPassword}
             onChangeText={model.setConfirmPassword}
             onToggleShow={model.toggleShowConfirmPassword}
-            onSubmitEditing={handleSubmit}
+            onSubmitEditing={onSubmit}
             error={translateFieldError(state.fieldErrors.confirmPassword, t)}
             disabled={state.submitting}
             returnKeyType="done"
@@ -463,6 +499,43 @@ function DaemonPasswordForm({
         </>
       ) : null}
 
+      {state.step === "change" ? (
+        <View style={styles.removeSection}>
+          <View style={styles.divider} />
+          <Button
+            variant="ghost"
+            onPress={onRequestRemove}
+            disabled={state.submitting}
+            textStyle={styles.removeButtonText}
+            testID="daemon-password-remove-trigger"
+          >
+            {t("devices.password.removeAction")}
+          </Button>
+        </View>
+      ) : null}
+    </View>
+  );
+}
+
+/** Sticky footer so submit errors stay visible above the buttons on compact viewports. */
+function DaemonPasswordFooter({
+  model,
+  state,
+  onClose,
+  onSubmit,
+}: {
+  model: DaemonPasswordFormModel;
+  state: DaemonPasswordFormState;
+  onClose: () => void;
+  onSubmit: () => void;
+}) {
+  const { t } = useTranslation();
+  const isCompact = useIsCompactFormFactor();
+  const removing = state.step === "remove";
+  const primaryLabel = resolvePrimaryButtonLabel(state.step, state.submitting, t);
+
+  return (
+    <View style={styles.footer}>
       {state.submitError ? (
         <Alert
           size="sm"
@@ -487,27 +560,12 @@ function DaemonPasswordForm({
           style={isCompact ? styles.submitActionCompact : styles.action}
           loading={state.submitting}
           disabled={state.submitting}
-          onPress={handleSubmit}
+          onPress={onSubmit}
           testID="daemon-password-submit-button"
         >
           {primaryLabel}
         </Button>
       </View>
-
-      {state.step === "change" ? (
-        <View style={styles.removeSection}>
-          <View style={styles.divider} />
-          <Button
-            variant="ghost"
-            onPress={handleRequestRemove}
-            disabled={state.submitting}
-            textStyle={styles.removeButtonText}
-            testID="daemon-password-remove-trigger"
-          >
-            {t("devices.password.removeAction")}
-          </Button>
-        </View>
-      ) : null}
     </View>
   );
 }
@@ -551,6 +609,17 @@ function DaemonPasswordSheetOpen({
   const [model] = useState(() => openDaemonPasswordForm({ mode, host }));
   const form = useOpenPasswordForm(model, host);
   const { state } = form;
+  useReconcilePasswordSheet({
+    serverId,
+    mode,
+    submitting: state.submitting,
+    onClose,
+  });
+  const { handleSubmit, handleRequestRemove } = useDaemonPasswordSubmission(
+    serverId,
+    model,
+    onClose,
+  );
 
   const header = useMemo<SheetHeader>(() => {
     const subtitle = <SheetHeaderSubtitle text={hostName} />;
@@ -571,9 +640,17 @@ function DaemonPasswordSheetOpen({
     };
   }, [hostName, model.backToChangeStep, state.step, t]);
 
+  const footer = useMemo(
+    () => (
+      <DaemonPasswordFooter model={model} state={state} onClose={onClose} onSubmit={handleSubmit} />
+    ),
+    [handleSubmit, model, onClose, state],
+  );
+
   return (
     <AdaptiveModalSheet
       header={header}
+      footer={footer}
       visible
       onClose={onClose}
       dismissible={!state.submitting}
@@ -581,12 +658,21 @@ function DaemonPasswordSheetOpen({
       desktopMaxWidth={440}
       testID="daemon-password-sheet"
     >
-      <DaemonPasswordForm serverId={serverId} form={form} onClose={onClose} />
+      <DaemonPasswordFormBody
+        model={model}
+        state={state}
+        onSubmit={handleSubmit}
+        onRequestRemove={handleRequestRemove}
+      />
     </AdaptiveModalSheet>
   );
 }
 
 const styles = StyleSheet.create((theme) => ({
+  footer: {
+    flex: 1,
+    gap: theme.spacing[3],
+  },
   form: {
     gap: theme.spacing[4],
   },
@@ -598,7 +684,6 @@ const styles = StyleSheet.create((theme) => ({
   actions: {
     flexDirection: "row",
     gap: theme.spacing[3],
-    marginTop: theme.spacing[1],
   },
   action: {
     flex: 1,

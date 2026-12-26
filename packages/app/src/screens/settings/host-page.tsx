@@ -10,7 +10,7 @@ import SquareTerminal from "lucide-react-native/icons/square-terminal";
 import Trash2 from "lucide-react-native/icons/trash";
 import type { TFunction } from "i18next";
 import { useIsFocused } from "expo-router/react-navigation";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { Alert, Text, View } from "react-native";
 import { StyleSheet, useUnistyles, withUnistyles } from "react-native-unistyles";
@@ -45,6 +45,7 @@ import {
   useHostRuntimeIsConnected,
   useHostRuntimeSnapshot,
   useHosts,
+  type HostRuntimeSnapshot,
 } from "@/runtime/host-runtime";
 import { ProviderList, type AddProvider } from "@/provider-settings";
 import { HostUsageSection } from "@/usage";
@@ -227,53 +228,86 @@ function HostStatusBadges({ serverId }: { serverId: string }) {
   );
 }
 
-export function HostConnectionError({ serverId }: { serverId: string }) {
+export type HostConnectionAlertState =
+  | { kind: "refusal"; rejection: NonNullable<HostRuntimeSnapshot["helloRejection"]> }
+  | { kind: "error"; message: string }
+  | { kind: "fallback" }
+  | { kind: "none" };
+
+/** Single owner of the Settings connection-alert slot: refusal > connection error > page fallback. */
+export function resolveHostConnectionAlert(
+  snapshot: Pick<HostRuntimeSnapshot, "helloRejection" | "lastError"> | null | undefined,
+  hasFallback: boolean,
+): HostConnectionAlertState {
+  if (snapshot?.helloRejection) {
+    return { kind: "refusal", rejection: snapshot.helloRejection };
+  }
+  const message =
+    typeof snapshot?.lastError === "string" && snapshot.lastError.trim().length > 0
+      ? snapshot.lastError.trim()
+      : null;
+  if (message) {
+    return { kind: "error", message };
+  }
+  return hasFallback ? { kind: "fallback" } : { kind: "none" };
+}
+
+export function HostConnectionError({
+  serverId,
+  fallback,
+}: {
+  serverId: string;
+  /** Shown in this same slot when the host has no refusal or error to report. */
+  fallback?: ReactNode;
+}) {
   const isFocused = useIsFocused();
   useActiveRefusalHost(serverId, isFocused);
   const snapshot = useHostRuntimeSnapshot(serverId);
   const host = useHostProfile(serverId);
   const hostName = host?.label?.trim() || serverId;
-  if (snapshot?.helloRejection) {
+  const alertState = resolveHostConnectionAlert(snapshot, Boolean(fallback));
+  if (alertState.kind === "refusal") {
     return (
       <View style={styles.connectionError}>
         <HostRefusalAlert
           serverId={serverId}
           hostName={hostName}
-          rejection={snapshot.helloRejection}
+          rejection={alertState.rejection}
           testID="host-connection-error"
         />
       </View>
     );
   }
-  const lastError = snapshot?.lastError ?? null;
-  const connectionError =
-    typeof lastError === "string" && lastError.trim().length > 0 ? lastError.trim() : null;
-  if (!connectionError) return null;
-  return (
-    <View style={styles.connectionError}>
-      <InlineAlert
-        size="sm"
-        variant="error"
-        title={connectionError}
-        testID="host-connection-error"
-      />
-    </View>
-  );
+  if (alertState.kind === "error") {
+    return (
+      <View style={styles.connectionError}>
+        <InlineAlert
+          size="sm"
+          variant="error"
+          title={alertState.message}
+          testID="host-connection-error"
+        />
+      </View>
+    );
+  }
+  if (alertState.kind === "fallback") {
+    return <View style={styles.connectionError}>{fallback}</View>;
+  }
+  return null;
 }
 
 export function HostDevicesPage({ serverId }: { serverId: string }) {
   const host = useHostProfile(serverId);
+  const renderConnectionAlert = useCallback(
+    (fallback?: ReactNode) => <HostConnectionError serverId={serverId} fallback={fallback} />,
+    [serverId],
+  );
 
   if (!host) {
     return <HostNotFound />;
   }
 
-  return (
-    <View>
-      <HostConnectionError serverId={serverId} />
-      <ConnectedDevicesView serverId={serverId} />
-    </View>
-  );
+  return <ConnectedDevicesView serverId={serverId} renderConnectionAlert={renderConnectionAlert} />;
 }
 
 export function HostToolsPage({ serverId }: { serverId: string }) {

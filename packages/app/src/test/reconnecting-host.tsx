@@ -15,6 +15,32 @@ import {
 // For hook tests that take a host offline and back.
 
 /**
+ * A deferred host read whose start can be awaited before checking pending state, and whose
+ * settlement is controlled by the test.
+ */
+export function createHeldRead<T>() {
+  let markStarted!: () => void;
+  const started = new Promise<void>((resolve) => {
+    markStarted = resolve;
+  });
+  let resolveRead!: (value: T) => void;
+  let rejectRead!: (error: unknown) => void;
+  const settled = new Promise<T>((resolve, reject) => {
+    resolveRead = resolve;
+    rejectRead = reject;
+  });
+  return {
+    started,
+    read: () => {
+      markStarted();
+      return settled;
+    },
+    resolve: (value: T) => resolveRead(value),
+    reject: (error: unknown) => rejectRead(error),
+  };
+}
+
+/**
  * A host this test can disconnect and reconnect, and `render` to run a hook against it. The hook
  * reads the app's query client, which the runtime repairs after a reconnect. Everything is torn
  * down when the test finishes.

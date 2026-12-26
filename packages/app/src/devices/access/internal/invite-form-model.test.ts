@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { DaemonConnectionError } from "@getpaseo/client/internal/daemon-client";
 import {
   ACCESS_PERMISSION_PRESETS,
   type AccessAccountEntry,
@@ -809,5 +810,20 @@ describe("what became of a shared invite", () => {
     harness.model.startOver();
 
     expect(harness.model.getState()).toMatchObject({ step: "form", name: "Sam", canSubmit: true });
+  });
+
+  it("reports a lost connection separately from a host refusal so the sheet can tell the user", async () => {
+    const harness = openForm({
+      targetAccount: { id: "acct_alex", label: "Alex", role: "collaborator" },
+    });
+    const submitting = harness.model.submit();
+    harness.settle({ error: new DaemonConnectionError("Transport closed (code 0)") });
+    await submitting;
+
+    expect(harness.model.getState()).toMatchObject({
+      step: "form",
+      submitError: { kind: "connectionLost" },
+      canSubmit: true,
+    });
   });
 });

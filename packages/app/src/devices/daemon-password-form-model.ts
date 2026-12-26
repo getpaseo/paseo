@@ -1,6 +1,8 @@
+import { DaemonRpcError } from "@getpaseo/client";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { isLoopbackEndpoint } from "@/hosts/connection-display";
 import type { HostConnection } from "@/types/host-connection";
+import { isDaemonConnectionLostError } from "@/utils/daemon-connection-error";
 import {
   describePasswordChange,
   type PasswordChange,
@@ -99,6 +101,22 @@ export function shouldSyncHostProfilePassword(input: {
     return true;
   }
   return input.connections.some((connection) => !isLocalOnlyHostConnection(connection));
+}
+
+export function classifyPasswordSubmitError(
+  error: unknown,
+  messages: { connectionLost: string; fallback: string },
+): { code?: string; message: string } {
+  if (isDaemonConnectionLostError(error)) {
+    return { message: messages.connectionLost };
+  }
+  if (error instanceof DaemonRpcError) {
+    return { code: error.code, message: error.userMessage || error.message };
+  }
+  if (error instanceof Error) {
+    return { message: error.message || messages.fallback };
+  }
+  return { message: messages.fallback };
 }
 
 /** The password sheet's change: on the host, then in this device's saved copy. */
@@ -300,20 +318,22 @@ export function openDaemonPasswordForm(
     },
 
     finishSubmitError(error) {
+      const nextStep = stepOnHost(state.step, host);
       const fieldErrors: DaemonPasswordFormFieldErrors = { ...EMPTY_FIELD_ERRORS };
       let submitError: string | null = null;
-      if (error.code === "incorrect_password") {
-        fieldErrors.currentPassword = "incorrect_password";
-      } else if (error.code === "current_password_required") {
-        fieldErrors.currentPassword = "current_password_required";
-      } else if (error.code === "invalid_password") {
+      if (
+        (error.code === "incorrect_password" || error.code === "current_password_required") &&
+        nextStep.needsCurrentPassword
+      ) {
+        fieldErrors.currentPassword = error.code;
+      } else if (error.code === "invalid_password" && state.step !== "remove") {
         fieldErrors.newPassword = "invalid_password";
       } else {
         submitError = error.message;
       }
       publish({
         ...state,
-        ...stepOnHost(state.step, host),
+        ...nextStep,
         submitting: false,
         fieldErrors,
         submitError,
