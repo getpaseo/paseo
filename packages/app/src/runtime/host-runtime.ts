@@ -2311,6 +2311,12 @@ export class HostRuntimeController {
 }
 
 const REGISTRY_STORAGE_KEY = "@paseo:daemon-registry";
+const DESKTOP_MANAGED_CONNECTION_STORAGE_KEY = "@paseo:desktop-managed-connection";
+
+function desktopManagedConnectionStorageKey(serverId: string): string {
+  return `${DESKTOP_MANAGED_CONNECTION_STORAGE_KEY}:${serverId}`;
+}
+
 const LOCALHOST_FALLBACK_ENDPOINT = "localhost:6767";
 const DEFAULT_LOCALHOST_BOOTSTRAP_TIMEOUT_MS = 2500;
 const DEFAULT_PASSWORD_SUBMIT_TIMEOUT_MS = 10_000;
@@ -3154,11 +3160,32 @@ export class HostRuntimeStore {
     });
   }
 
+  async getDesktopManagedConnectionId(serverId: string): Promise<string | null> {
+    const normalizedServerId = serverId.trim();
+    if (!normalizedServerId) return null;
+    const stored = await this.storage.getItem(
+      desktopManagedConnectionStorageKey(normalizedServerId),
+    );
+    const connectionId = stored?.trim() ?? "";
+    return connectionId.length > 0 ? connectionId : null;
+  }
+
+  async setDesktopManagedConnectionId(serverId: string, connectionId: string): Promise<void> {
+    const normalizedServerId = serverId.trim();
+    const normalizedConnectionId = connectionId.trim();
+    if (!normalizedServerId || !normalizedConnectionId) return;
+    await this.storage.setItem(
+      desktopManagedConnectionStorageKey(normalizedServerId),
+      normalizedConnectionId,
+    );
+  }
+
   async upsertConnectionFromListen(input: {
     listenAddress: string;
     serverId: string;
     hostname: string | null;
     prefer?: boolean;
+    replaceConnectionId?: string;
   }): Promise<HostProfile> {
     const normalizedListenAddress = input.listenAddress.trim();
     const serverId = input.serverId.trim();
@@ -3174,6 +3201,7 @@ export class HostRuntimeStore {
       label: input.hostname ?? undefined,
       connection,
       preferConnection: input.prefer,
+      replaceConnectionId: input.replaceConnectionId,
     });
   }
 
@@ -3316,6 +3344,7 @@ export class HostRuntimeStore {
     this.unreadableHosts = forgetUnreadableHost(this.unreadableHosts, serverId);
     this.setHostsAndSync(remaining);
     await this.persistHosts();
+    await this.storage.removeItem(desktopManagedConnectionStorageKey(serverId));
     // Last: if saving the registry fails, the host that comes back still has its key.
     await this.deviceKeys.deleteKeypair(serverId);
   }
@@ -3358,10 +3387,27 @@ export class HostRuntimeStore {
     preferConnection?: boolean;
     /** A signed-in probe to keep as this connection's client. */
     adopt?: DaemonClient;
+    replaceConnectionId?: string;
   }): Promise<HostProfile> {
     const now = new Date().toISOString();
+    const previousProfiles = input.replaceConnectionId
+      ? this.hosts.map((host) =>
+          host.serverId === input.serverId
+            ? {
+                ...host,
+                connections: host.connections.filter(
+                  (connection) => connection.id !== input.replaceConnectionId,
+                ),
+                preferredConnectionId:
+                  host.preferredConnectionId === input.replaceConnectionId
+                    ? null
+                    : host.preferredConnectionId,
+              }
+            : host,
+        )
+      : this.hosts;
     const { profiles: next, identityReplaced } = upsertHostConnectionInProfiles({
-      profiles: this.hosts,
+      profiles: previousProfiles,
       serverId: input.serverId,
       label: input.label,
       connection: input.connection,
