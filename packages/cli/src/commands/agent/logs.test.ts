@@ -1,11 +1,11 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AgentTimelineItem } from "@getpaseo/protocol/agent-types";
-import {
-  iterateAgentTimelinePages,
-  type ConnectionState,
-  type DaemonClient,
-  type FetchAgentTimelinePayload,
-  type TimelineSubscription,
+import type {
+  ConnectionState,
+  DaemonClient,
+  FetchAgentTimelinePayload,
+  PaseoAgentTimelinePagesOptions,
+  TimelineSubscription,
 } from "@getpaseo/client/internal/daemon-client";
 import { DaemonConnectionError } from "@getpaseo/client/internal/daemon-client-core";
 import { toCommandError } from "../../output/index.js";
@@ -53,77 +53,90 @@ function page(seq: number, hasOlder: boolean): FetchAgentTimelinePayload {
 }
 
 function createPagedLogsClient(
-  fetchAgentTimeline: DaemonClient["fetchAgentTimeline"],
-): Pick<DaemonClient, "fetchAgentTimelinePages"> {
+  source: readonly FetchAgentTimelinePayload[] | Error,
+  onStart?: (agentId: string, options?: PaseoAgentTimelinePagesOptions) => void,
+): {
+  client: Pick<DaemonClient, "fetchAgentTimelinePages">;
+  getYieldedCount: () => number;
+  getStartCount: () => number;
+} {
+  let yielded = 0;
+  let starts = 0;
   return {
-    fetchAgentTimelinePages(agentId, options) {
-      return iterateAgentTimelinePages(
-        (pageOptions) => fetchAgentTimeline(agentId, pageOptions),
-        options,
-      );
+    getYieldedCount: () => yielded,
+    getStartCount: () => starts,
+    client: {
+      fetchAgentTimelinePages(agentId, options) {
+        starts += 1;
+        onStart?.(agentId, options);
+        if (source instanceof Error) {
+          return {
+            [Symbol.asyncIterator]() {
+              return {
+                next: () => Promise.reject(source),
+              };
+            },
+          };
+        }
+        return (async function* () {
+          for (const entry of source) {
+            yielded += 1;
+            yield entry;
+          }
+        })();
+      },
     },
   };
 }
 
 describe("one-shot timeline paging", () => {
   it("walks bounded pages in chronological order and stops early on tailCount without limit 0", async () => {
-    const requests: Array<Parameters<DaemonClient["fetchAgentTimeline"]>[1]> = [];
-    const responses = [page(3, true), page(2, true), page(1, false)];
-    const client = createPagedLogsClient(async (_agentId, options) => {
-      requests.push(options);
-      return responses.shift()!;
-    });
-    expect(await fetchOneShotTimelineItems(client, "agent", undefined, undefined)).toEqual([
+    const started: Array<{ agentId: string; options?: PaseoAgentTimelinePagesOptions }> = [];
+    const full = createPagedLogsClient(
+      [page(3, true), page(2, true), page(1, false)],
+      (agentId, options) => {
+        started.push({ agentId, options });
+      },
+    );
+    expect(await fetchOneShotTimelineItems(full.client, "agent", undefined, undefined)).toEqual([
       { type: "user_message", text: "row 1" },
       { type: "user_message", text: "row 2" },
       { type: "user_message", text: "row 3" },
     ]);
-    expect(
-      requests.map((request) => [request?.direction, request?.limit, request?.cursor]),
-    ).toEqual([
-      ["tail", 200, undefined],
-      ["before", 200, { epoch: "epoch", seq: 3 }],
-      ["before", 200, { epoch: "epoch", seq: 2 }],
+    expect(full.getYieldedCount()).toBe(3);
+    expect(started).toEqual([
+      { agentId: "agent", options: { direction: "tail", limit: 200, projection: "projected" } },
     ]);
 
-    requests.length = 0;
-    const tailResponses = [page(3, true), page(2, true), page(1, false)];
-    expect(
-      await fetchOneShotTimelineItems(
-        createPagedLogsClient(async (_agentId, options) => {
-          requests.push(options);
-          return tailResponses.shift()!;
-        }),
-        "agent",
-        undefined,
-        2,
-      ),
-    ).toEqual([
+    started.length = 0;
+    const tail = createPagedLogsClient(
+      [page(3, true), page(2, true), page(1, false)],
+      (agentId, options) => {
+        started.push({ agentId, options });
+      },
+    );
+    expect(await fetchOneShotTimelineItems(tail.client, "agent", undefined, 2)).toEqual([
       { type: "user_message", text: "row 2" },
       { type: "user_message", text: "row 3" },
     ]);
-    expect(
-      requests.map((request) => [request?.direction, request?.limit, request?.cursor]),
-    ).toEqual([
-      ["tail", 2, undefined],
-      ["before", 2, { epoch: "epoch", seq: 3 }],
+    expect(tail.getYieldedCount()).toBe(2);
+    expect(started).toEqual([
+      { agentId: "agent", options: { direction: "tail", limit: 2, projection: "projected" } },
     ]);
   });
 
   it("propagates transport and paging validation errors without retrying", async () => {
-    let calls = 0;
-    const failing = createPagedLogsClient(async () => {
-      calls++;
-      throw new Error("disconnected");
-    });
-    await expect(fetchOneShotTimelineItems(failing, "agent", undefined, undefined)).rejects.toThrow(
-      "disconnected",
-    );
-    expect(calls).toBe(1);
-
-    const resetClient = createPagedLogsClient(async () => ({ ...page(2, true), reset: true }));
+    const failing = createPagedLogsClient(new Error("disconnected"));
     await expect(
-      fetchOneShotTimelineItems(resetClient, "agent", undefined, undefined),
+      fetchOneShotTimelineItems(failing.client, "agent", undefined, undefined),
+    ).rejects.toThrow("disconnected");
+    expect(failing.getStartCount()).toBe(1);
+
+    const reset = createPagedLogsClient(
+      new Error("Timeline changed while paging history; restart from the beginning."),
+    );
+    await expect(
+      fetchOneShotTimelineItems(reset.client, "agent", undefined, undefined),
     ).rejects.toThrow(/Timeline changed/);
   });
 
@@ -136,10 +149,14 @@ describe("one-shot timeline paging", () => {
       ...page(1, false),
       entries: [{ ...page(1, false).entries[0], timestamp: "2100-01-01T00:00:00Z" }],
     };
-    const pages = [newer, older];
-    const client = createPagedLogsClient(async () => pages.shift()!);
+    const nonMonotonic = createPagedLogsClient([newer, older]);
     expect(
-      await fetchOneShotTimelineItems(client, "agent", Date.parse("2050-01-01"), undefined),
+      await fetchOneShotTimelineItems(
+        nonMonotonic.client,
+        "agent",
+        Date.parse("2050-01-01"),
+        undefined,
+      ),
     ).toEqual([{ type: "user_message", text: "row 1" }]);
   });
 });

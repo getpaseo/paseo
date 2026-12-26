@@ -39,11 +39,11 @@ import type {
 import type { DaemonClientsSnapshot, HelloClientInfo } from "@getpaseo/protocol/daemon-clients";
 import type { PluginListingDetail, PluginListingIndex } from "@getpaseo/protocol/plugin-registry";
 import { legacyUsageIcon } from "./legacy-usage-icons.js";
+import { toRequestAbortError } from "./request-options/index.js";
 import {
   DEFAULT_TIMELINE_PAGE_LIMIT,
   fetchAllAgentTimeline,
   iterateAgentTimelinePages,
-  toRequestAbortError,
   type PaseoAgentTimelineFetchAllOptions,
   type PaseoAgentTimelineFetchAllResult,
   type PaseoAgentTimelinePagesOptions,

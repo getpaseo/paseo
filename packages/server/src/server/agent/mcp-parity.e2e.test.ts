@@ -1762,11 +1762,25 @@ describe("Suite E: Workspace Tools", () => {
       expect(tailPage.totalCount).toBe(250);
       expect(tailPage.entries).toHaveLength(200);
 
+      const unusedLocalOperation: HostOperations["getActivity"] = async () => {
+        throw new Error("Unexpected local host operation call");
+      };
+      const unusedLocal: HostOperations = {
+        createAgent: unusedLocalOperation,
+        createWorkspace: unusedLocalOperation,
+        listWorkspaces: unusedLocalOperation,
+        inspectWorkspace: unusedLocalOperation,
+        updateWorkspace: unusedLocalOperation,
+        sendPrompt: unusedLocalOperation,
+        getStatus: unusedLocalOperation,
+        getActivity: unusedLocalOperation,
+        listAgents: unusedLocalOperation,
+      };
       const remoteResolver = createHostResolver({
         serverId: "origin",
         caller: () => null,
         callerPolicy: { assertMutableLabels() {} },
-        local: {} as HostOperations,
+        local: unusedLocal,
         hosts: () => ({
           directory: async () => ({ self: { serverId: "origin", label: "Origin" }, hosts: [] }),
           use: (_serverId, action) => action(client),
@@ -1775,7 +1789,7 @@ describe("Suite E: Workspace Tools", () => {
       const { serverId: _defaultServerId, ...localDefault } = defaultActivity;
       const remoteDefault = (
         await remoteResolver.use("srv_remote", (host) =>
-          host.getActivity({ agentId: caller.id }, {} as never),
+          host.getActivity({ agentId: caller.id }, {}),
         )
       ).structuredContent;
       expect(remoteDefault).toEqual(localDefault);
@@ -1783,7 +1797,7 @@ describe("Suite E: Workspace Tools", () => {
       const { serverId: _fullServerId, ...localFull } = fullActivity;
       const remoteFull = (
         await remoteResolver.use("srv_remote", (host) =>
-          host.getActivity({ agentId: caller.id, limit: 250 }, {} as never),
+          host.getActivity({ agentId: caller.id, limit: 250 }, {}),
         )
       ).structuredContent;
       expect(remoteFull).toEqual(localFull);

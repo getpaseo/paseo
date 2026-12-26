@@ -274,6 +274,18 @@ export function curateAgentActivity(
 export function formatRecentAgentActivity(input: {
   items: readonly AgentTimelineItem[];
   hasOlder: boolean;
+  totalProjected: number;
+  limit: number;
+}): { updateCount: number; content: string };
+export function formatRecentAgentActivity(input: {
+  items: readonly AgentTimelineItem[];
+  hasOlder: boolean;
+  totalProjected?: number;
+  limit: number;
+}): { updateCount?: number; content: string };
+export function formatRecentAgentActivity(input: {
+  items: readonly AgentTimelineItem[];
+  hasOlder: boolean;
   totalProjected?: number;
   limit: number;
 }): { updateCount?: number; content: string } {
@@ -316,17 +328,12 @@ export async function summarizeRecentAgentActivity(input: {
     if (collected.length >= effectiveLimit) break;
   }
   collected.reverse();
-  const totalProjected = Math.max(input.head.size, collected.length);
-  const formatted = formatRecentAgentActivity({
+  return formatRecentAgentActivity({
     items: collected.map((row) => row.item),
-    hasOlder: collected.length < totalProjected,
-    totalProjected,
+    hasOlder: collected.length < input.head.size,
+    totalProjected: input.head.size,
     limit: effectiveLimit,
   });
-  return {
-    updateCount: totalProjected,
-    content: formatted.content,
-  };
 }
 
 interface ForkCursorBoundary {

@@ -5,6 +5,7 @@ import type {
   FetchAgentTimelinePayload,
   FetchAgentTimelineProjection,
 } from "../daemon-client-core.js";
+import { toRequestAbortError } from "../request-options/index.js";
 
 /** Default bounded page size for timeline page walks. */
 export const DEFAULT_TIMELINE_PAGE_LIMIT = 200;
@@ -70,17 +71,6 @@ export interface PaseoAgentTimelineFetchAllResult {
 export type FetchAgentTimelinePage = (
   options: FetchAgentTimelineOptions,
 ) => Promise<FetchAgentTimelinePayload>;
-
-export function toRequestAbortError(signal: AbortSignal): Error {
-  if (signal.reason instanceof Error && signal.reason.name === "AbortError") {
-    return signal.reason;
-  }
-  const message =
-    typeof signal.reason === "string" && signal.reason.length > 0
-      ? signal.reason
-      : "The operation was aborted";
-  return Object.assign(new Error(message), { name: "AbortError" });
-}
 
 function assertPositiveInteger(value: number, label: string): number {
   if (!Number.isSafeInteger(value) || value <= 0) {
