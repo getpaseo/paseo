@@ -80,6 +80,11 @@ const patchedPackages = [
   // instead of throwing and printing a full stack trace on the UI thread per tag per event.
   // Remove the Android hunk when the installed Reanimated is >= 4.7.1.
   // The web hunks take a fresh exit snapshot before moving children into the clone (#11459).
+  // Clamp elapsed runtime in withTiming to >= 0 (matching withSpring and withDecay). On Android,
+  // starting an animation outside a Choreographer frame uses SystemClock.uptimeMillis(), which
+  // can be a few ms ahead of an already-queued VSYNC frameTimeNanos; unclamped negative runtime
+  // feeds negative t into easing curves (such as Easing.out(Easing.exp)) and jumps backward for
+  // one frame. Remove the timing hunks once upstream clamps withTiming runtime.
   {
     nodeModulesPath: "node_modules/react-native-reanimated",
     patchPrefix: "react-native-reanimated+",
