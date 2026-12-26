@@ -1,11 +1,18 @@
 import { readFileSync } from "node:fs";
 import pino from "pino";
-import { expect, onTestFinished, test } from "vitest";
+import { expect, onTestFinished, test, vi } from "vitest";
+import { AgentManager } from "../../agent-manager.js";
 import type { AgentStreamEvent, AgentTimelineItem } from "../../agent-sdk-types.js";
+import { projectTimelineRows } from "../../timeline-projection.js";
 import { isolatePaseoHome } from "../../../../test-utils/isolated-paseo-home.js";
 import { PiRpcAgentClient } from "./agent.js";
-import { streamPiHistory } from "./history-mapper.js";
-import type { PiAgentMessage, PiAgentSessionEvent } from "./rpc-types.js";
+import type { PiAgentSessionEvent } from "./rpc-types.js";
+import {
+  playPiEvents,
+  readPiCapture,
+  replayPiMessages,
+  type PiCapture,
+} from "./test-utils/capture-playback.js";
 import { FakePi } from "./test-utils/fake-pi.js";
 
 isolatePaseoHome();
@@ -53,63 +60,47 @@ function nestedCall(input: {
   ];
 }
 
-/** The same captured tool events, made by a script instead of by the model. */
-function insideScript(events: PiAgentSessionEvent[]): PiAgentSessionEvent[] {
-  const nested = events.map((event) =>
-    "toolCallId" in event ? { ...event, parentToolCallId: PARENT_ID } : event,
-  );
-  return [parentStart, ...nested, parentEnd];
+/** The same captured tool events, made by another tool call instead of by the model. */
+function madeBy(parentToolCallId: string, events: PiAgentSessionEvent[]): PiAgentSessionEvent[] {
+  const nested: PiAgentSessionEvent[] = [];
+  for (const event of events) {
+    nested.push("toolCallId" in event ? { ...event, parentToolCallId } : event);
+  }
+  return nested;
 }
 
-async function runLive(events: PiAgentSessionEvent[]): Promise<AgentStreamEvent[]> {
-  const pi = new FakePi();
-  const client = new PiRpcAgentClient({ logger: pino({ level: "silent" }), runtime: pi });
-  const session = await client.createSession({ provider: "pi", cwd: "/tmp/paseo-pi-nested-test" });
-  onTestFinished(() => session.close());
-  const live: AgentStreamEvent[] = [];
-  const completed = new Promise<void>((resolve) => {
-    session.subscribe((event) => {
-      live.push(event);
-      if (event.type === "turn_completed") resolve();
-    });
-  });
-  await session.startTurn("Run a script");
-  for (const event of events) pi.latestSession().emit(event);
-  pi.latestSession().finishTurn();
-  await completed;
-  return live;
+function insideScript(events: PiAgentSessionEvent[]): PiAgentSessionEvent[] {
+  return [parentStart, ...madeBy(PARENT_ID, events), parentEnd];
 }
 
 function timelineItems(events: AgentStreamEvent[]): AgentTimelineItem[] {
   return events.flatMap((event) => (event.type === "timeline" ? [event.item] : []));
 }
 
-/** What the chat ends up holding: one entry per tool call, in its last state. */
-function storedRows(events: AgentStreamEvent[]): AgentTimelineItem[] {
-  const rows = new Map<string, AgentTimelineItem>();
-  for (const [index, item] of timelineItems(events).entries()) {
-    if (item.type === "user_message") continue;
-    rows.set(item.type === "tool_call" ? item.callId : `item-${index}`, item);
-  }
-  return [...rows.values()];
+/** The rows the daemon's timeline makes of these events, without the prompt. */
+function timelineRows(events: AgentStreamEvent[]): AgentTimelineItem[] {
+  const rows = timelineItems(events).map((item, index) => ({
+    seq: index + 1,
+    timestamp: "2026-12-26T00:00:00.000Z",
+    item,
+  }));
+  return projectTimelineRows({ rows, mode: "projected" })
+    .map((entry) => entry.item)
+    .filter((item) => item.type !== "user_message");
 }
 
-async function importedRows(messages: PiAgentMessage[]): Promise<AgentTimelineItem[]> {
-  const events: AgentStreamEvent[] = [];
-  for await (const event of streamPiHistory("pi", messages)) events.push(event);
-  return storedRows(events);
-}
-
-function readFixture(path: string): {
-  events: PiAgentSessionEvent[];
-  messages: PiAgentMessage[];
-} {
-  return JSON.parse(readFileSync(new URL(path, import.meta.url), "utf8"));
+function capture(path: string): PiCapture {
+  return readPiCapture(new URL(path, import.meta.url));
 }
 
 test("a captured script stays on one row, live and imported", async () => {
-  const { events, messages } = readFixture("./extensions/codemode/fixtures/completed.json");
-  const rows = storedRows(await runLive(events));
+  const { events, messages } = capture("./extensions/codemode/fixtures/completed.json");
+  const live = await playPiEvents(events);
+  const calls = timelineItems(live).filter((item) => item.type === "tool_call");
+  expect(new Set(calls.map((item) => item.callId))).toEqual(new Set([PARENT_ID]));
+  expect(calls.filter((item) => item.status !== "running")).toHaveLength(1);
+
+  const rows = timelineRows(live);
   expect(rows).toEqual([
     {
       type: "tool_call",
@@ -144,12 +135,12 @@ test("a captured script stays on one row, live and imported", async () => {
       },
     },
   ]);
-  expect(await importedRows(messages)).toEqual(rows);
+  expect(timelineRows(await replayPiMessages(messages))).toEqual(rows);
 });
 
 test("a captured script that threw shows its error once, live and imported", async () => {
-  const { events, messages } = readFixture("./extensions/codemode/fixtures/failed.json");
-  const rows = storedRows(await runLive(events));
+  const { events, messages } = capture("./extensions/codemode/fixtures/failed.json");
+  const rows = timelineRows(await playPiEvents(events));
   expect(rows).toEqual([
     {
       type: "tool_call",
@@ -164,12 +155,12 @@ test("a captured script that threw shows its error once, live and imported", asy
       },
     },
   ]);
-  expect(await importedRows(messages)).toEqual(rows);
+  expect(timelineRows(await replayPiMessages(messages))).toEqual(rows);
 });
 
 test("an image the script itself returns still renders", async () => {
   const image = { type: "image" as const, data: PNG, mimeType: "image/png" };
-  const { events, messages } = readFixture("./extensions/codemode/fixtures/completed.json");
+  const { events, messages } = capture("./extensions/codemode/fixtures/completed.json");
   const end = events.at(-1);
   const saved = messages.at(-1);
   if (end?.type !== "tool_execution_end" || saved?.role !== "toolResult") {
@@ -178,12 +169,18 @@ test("an image the script itself returns still renders", async () => {
   (end.result as { content: unknown[] }).content.push(image);
   saved.content.push(image);
   const kinds = (rows: AgentTimelineItem[]) => rows.map((row) => row.type);
-  expect(kinds(storedRows(await runLive(events)))).toEqual(["tool_call", "assistant_message"]);
-  expect(kinds(await importedRows(messages))).toEqual(["tool_call", "assistant_message"]);
+  expect(kinds(timelineRows(await playPiEvents(events)))).toEqual([
+    "tool_call",
+    "assistant_message",
+  ]);
+  expect(kinds(timelineRows(await replayPiMessages(messages)))).toEqual([
+    "tool_call",
+    "assistant_message",
+  ]);
 });
 
 test("a nested shell command reports that it finished without adding a row", async () => {
-  const events = await runLive([
+  const events = await playPiEvents([
     parentStart,
     ...nestedCall({
       id: "1",
@@ -213,7 +210,7 @@ test("a question asked inside a script still opens its form", async () => {
     ),
   ) as { frames: PiAgentSessionEvent[] };
   const [question] = frames;
-  const events = await runLive([
+  const events = await playPiEvents([
     parentStart,
     { ...question, parentToolCallId: PARENT_ID } as PiAgentSessionEvent,
   ]);
@@ -226,21 +223,67 @@ test("a question asked inside a script still opens its form", async () => {
 });
 
 test("a todo list updated inside a script still renders", async () => {
-  const { events } = readFixture("./extensions/rpiv-todo/fixtures/rpc-session.json");
+  const { events } = capture("./extensions/rpiv-todo/fixtures/rpc-session.json");
   const todos = (stream: AgentStreamEvent[]) =>
     timelineItems(stream).filter((item) => item.type === "todo");
-  const nested = await runLive(insideScript(events));
+  const nested = await playPiEvents(insideScript(events));
   expect(todos(nested).length).toBeGreaterThan(0);
-  expect(todos(nested)).toEqual(todos(await runLive(events)));
-  expect(storedRows(nested).filter((row) => row.type === "tool_call")).toHaveLength(1);
+  expect(todos(nested)).toEqual(todos(await playPiEvents(events)));
+  expect(timelineRows(nested).filter((row) => row.type === "tool_call")).toHaveLength(1);
 });
 
-test("a subagent started inside a script still reports its output", async () => {
-  const { events } = readFixture("./extensions/tintinweb-pi-subagents/fixtures/foreground.json");
+test("a subagent started inside a script reports its output from the script's row", async () => {
+  const { events } = capture("./extensions/tintinweb-pi-subagents/fixtures/foreground.json");
   const subagents = (stream: AgentStreamEvent[]) =>
-    stream.filter((event) => event.type === "provider_subagent");
-  const nested = await runLive(insideScript(events));
-  expect(subagents(nested).length).toBeGreaterThan(0);
-  expect(subagents(nested)).toEqual(subagents(await runLive(events)));
-  expect(storedRows(nested).filter((row) => row.type === "tool_call")).toHaveLength(1);
+    stream.flatMap((event) => (event.type === "provider_subagent" ? [event.event] : []));
+  const nested = await playPiEvents(insideScript(events));
+  const direct = subagents(await playPiEvents(events));
+  expect(direct.length).toBeGreaterThan(0);
+  expect(subagents(nested)).toEqual(
+    direct.map((event) => (event.type === "upsert" ? { ...event, toolCallId: PARENT_ID } : event)),
+  );
+  expect(timelineRows(nested).filter((row) => row.type === "tool_call")).toHaveLength(1);
+});
+
+test("rewinding past a script removes the subagents it started, at any depth", async () => {
+  const { events } = capture("./extensions/tintinweb-pi-subagents/fixtures/foreground.json");
+  const middle = {
+    toolCallId: `${PARENT_ID}/1`,
+    toolName: "delegate",
+    parentToolCallId: PARENT_ID,
+  };
+  const pi = new FakePi();
+  const manager = new AgentManager({
+    clients: { pi: new PiRpcAgentClient({ logger: pino({ level: "silent" }), runtime: pi }) },
+    logger: pino({ level: "silent" }),
+  });
+  const agent = await manager.createAgent({ provider: "pi", cwd: process.cwd() }, undefined, {
+    workspaceId: undefined,
+  });
+  onTestFinished(() => manager.closeAgent(agent.id));
+  const session = pi.latestSession();
+  const prompt = { id: "entry-1", parentId: null, text: "Run a script" };
+  session.treeUserEntries = [prompt];
+
+  const run = manager.runAgent(agent.id, prompt.text, { clientMessageId: "prompt-1" });
+  await manager.waitForAgentRunStart(agent.id);
+  session.finishSubmittedUserMessage(prompt);
+  const script: PiAgentSessionEvent[] = [
+    parentStart,
+    { type: "tool_execution_start", ...middle, args: {} },
+    ...madeBy(middle.toolCallId, events),
+    { type: "tool_execution_end", ...middle, result: "ok", isError: false },
+    parentEnd,
+  ];
+  for (const event of script) session.emit(event);
+  session.finishTurn();
+  await run;
+  await vi.waitFor(async () =>
+    expect(await manager.listProviderSubagents(agent.id)).toEqual([
+      expect.objectContaining({ status: "completed", toolCallId: PARENT_ID }),
+    ]),
+  );
+
+  await manager.rewind(agent.id, "prompt-1", "conversation");
+  expect(await manager.listProviderSubagents(agent.id)).toEqual([]);
 });

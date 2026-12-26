@@ -12,6 +12,8 @@ import type { PiAgentMessage } from "../rpc-types.js";
 
 export interface PiExtensionToolCall {
   callId: string;
+  /** The call whose timeline row covers this one: itself, unless another tool made it. */
+  rowCallId?: string;
   toolName: string;
   args: unknown;
   status: "running" | "completed" | "failed";

@@ -4,6 +4,7 @@ import type {
   AgentPermissionResponse,
   AgentStreamEvent,
 } from "../../../agent-sdk-types.js";
+import type { ProviderSubagentInputEvent } from "../../../provider-subagents/store.js";
 import type { PiAgentMessage } from "../rpc-types.js";
 import { PiPermissionResponseError } from "../extension-ui-answer.js";
 import { mapPiChildSession, PiChildSessionFollower } from "./child-session.js";
@@ -42,6 +43,8 @@ export class PiExtensionHost {
   private readonly sessions: Session[] = [];
   private remainingHydrationBytes: number;
   private readonly followers = new Map<string, Follower>();
+  /** Calls that launched a child and have no row of their own, by the call that has it. */
+  private readonly launchRows = new Map<string, string>();
   private onFollowEvent?: (event: AgentStreamEvent) => void;
   private followTimer?: ReturnType<typeof setInterval>;
   private pollingExtensions = false;
@@ -125,6 +128,9 @@ export class PiExtensionHost {
     for (const { id, adapter } of this.sessions) {
       const mapping = this.safe(id, "mapToolCall", () => adapter.mapToolCall?.(call));
       if (mapping) {
+        if (mapping.subagents?.length && call.rowCallId && call.rowCallId !== call.callId) {
+          this.launchRows.set(call.callId, call.rowCallId);
+        }
         const prepared = this.safe(id, "prepare", () => this.prepare(id, mapping));
         if (prepared) return prepared;
       }
@@ -167,7 +173,11 @@ export class PiExtensionHost {
         (item): AgentStreamEvent => ({ type: "timeline", provider: "pi", item }),
       ),
       ...(mapping.subagents ?? []).map(
-        (event): AgentStreamEvent => ({ type: "provider_subagent", provider: "pi", event }),
+        (event): AgentStreamEvent => ({
+          type: "provider_subagent",
+          provider: "pi",
+          event: this.launchedByRow(event),
+        }),
       ),
     ];
     const hydration = (
@@ -180,6 +190,13 @@ export class PiExtensionHost {
       return [];
     });
     return { ...mapping, events, hydration };
+  }
+
+  /** A rewind removes the children of the rows it retires, so a child names a call that has a row. */
+  private launchedByRow(event: ProviderSubagentInputEvent): ProviderSubagentInputEvent {
+    if (event.type !== "upsert" || !event.toolCallId) return event;
+    const rowCallId = this.launchRows.get(event.toolCallId);
+    return rowCallId ? { ...event, toolCallId: rowCallId } : event;
   }
 
   private async followChildren(
