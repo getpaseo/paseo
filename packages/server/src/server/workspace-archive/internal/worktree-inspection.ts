@@ -4,7 +4,7 @@ import { join, resolve } from "node:path";
 import type { WorkspaceArchiveWarning } from "@getpaseo/protocol/messages";
 
 import { runGitCommand } from "../../../utils/run-git-command.js";
-import { countUnpushedSubmoduleCommits, readWorktreeStatuses } from "../../../utils/worktree.js";
+import { readWorktreeRisks } from "../../../utils/worktree.js";
 
 const READ_ONLY_GIT_ENV = {
   GIT_OPTIONAL_LOCKS: "0",
@@ -164,15 +164,16 @@ export async function inspectWorktreeUncommittedChanges(
     throw new Error("Git could not check the worktree for uncommitted changes.");
   }
 
-  const changes = await readWorktreeStatuses(worktreePath)
-    .then((checkouts) => Promise.all(checkouts.map(countUncommittedChanges)))
+  const { changes, submoduleCommits } = await readWorktreeRisks(worktreePath, {
+    includeNestedWorktrees: true,
+  })
+    .then(async ({ statuses, unpushedSubmoduleCommits }) => ({
+      changes: await Promise.all(statuses.map(countUncommittedChanges)),
+      submoduleCommits: unpushedSubmoduleCommits,
+    }))
     .catch(() => {
       throw new Error("Git could not check the worktree for uncommitted changes.");
     });
-
-  const submoduleCommits = await countUnpushedSubmoduleCommits(worktreePath).catch(() => {
-    throw new Error("Git could not check the worktree's submodules for unpushed commits.");
-  });
 
   if (options?.signal?.aborted) {
     return [];

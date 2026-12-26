@@ -1734,41 +1734,132 @@ async function deletePaseoWorktreeAtRepositoryRoot({
   await pruneWorktreesBestEffort(cwd);
 }
 
-// Git can list a moved checkout at its old path even after another repository
-// takes its place. Only the directories inside the removal target are at risk.
-export async function readWorktreeStatuses(worktreePath: string) {
+export interface WorktreeRisks {
+  /** `git status` of every checkout inside the worktree. */
+  statuses: { checkoutPath: string; status: string }[];
+  unpushedSubmoduleCommits: number;
+}
+
+/** Everything that removing a worktree would delete for good. */
+export async function readWorktreeRisks(
+  worktreePath: string,
+  options: { includeNestedWorktrees: boolean },
+): Promise<WorktreeRisks> {
   const paths = [worktreePath];
-  for await (const path of nestedLinkedWorktrees(worktreePath)) paths.push(path);
-  return readCheckoutStatuses(paths);
+  // Git can list a moved checkout at its old path even after another repository
+  // takes its place. Only the directories inside the removal target are at risk.
+  if (options.includeNestedWorktrees) {
+    for await (const path of nestedLinkedWorktrees(worktreePath)) paths.push(path);
+  }
+  const [statuses, commits] = await Promise.all([
+    Promise.all(paths.map(readCheckoutStatus)),
+    Promise.all(paths.map(countUnpushedSubmoduleCommits)),
+  ]);
+  return {
+    statuses,
+    unpushedSubmoduleCommits: commits.reduce((total, count) => total + count, 0),
+  };
 }
 
-async function readCheckoutStatuses(paths: string[]) {
-  return Promise.all(
-    paths.map(async (checkoutPath) => {
-      const { stdout } = await runGitCommand(
-        ["status", "--porcelain", "-z", "--untracked-files=all", "--ignore-submodules=none"],
-        { cwd: checkoutPath, envOverlay: READ_ONLY_GIT_ENV },
-      );
-      return { checkoutPath, status: stdout };
-    }),
-  );
-}
-
-// A worktree has its own copy of each submodule's repository, so removing the worktree also
-// removes commits that were only made there. Git fetches a pinned commit by its id when no
-// branch has it, as in a shallow submodule, and FETCH_HEAD is then the only sign of that.
-const COUNT_UNPUSHED_COMMITS =
-  "git rev-list --count HEAD --branches --not --remotes --tags $(git rev-parse --quiet --verify FETCH_HEAD)";
-
-export async function countUnpushedSubmoduleCommits(worktreePath: string): Promise<number> {
+async function readCheckoutStatus(checkoutPath: string) {
   const { stdout } = await runGitCommand(
-    ["submodule", "--quiet", "foreach", "--recursive", COUNT_UNPUSHED_COMMITS],
-    { cwd: worktreePath, envOverlay: READ_ONLY_GIT_ENV },
+    ["status", "--porcelain", "-z", "--untracked-files=all", "--ignore-submodules=none"],
+    { cwd: checkoutPath, envOverlay: READ_ONLY_GIT_ENV },
   );
-  return stdout
-    .split("\n")
-    .filter(Boolean)
-    .reduce((total, count) => total + Number.parseInt(count, 10), 0);
+  return { checkoutPath, status: stdout };
+}
+
+// Each worktree has its own copy of a submodule's repository, so removing the worktree also
+// removes the commits that were only made there.
+async function countUnpushedSubmoduleCommits(checkoutPath: string): Promise<number> {
+  const { stdout } = await runGitCommand(["rev-parse", "--absolute-git-dir"], {
+    cwd: checkoutPath,
+    envOverlay: READ_ONLY_GIT_ENV,
+  });
+  const counts: Promise<number>[] = [];
+  // Includes submodules that are not checked out, as after `git submodule deinit`.
+  const modulesPath = join(stdout.replace(/\r?\n$/, ""), "modules");
+  for await (const gitDir of storedSubmoduleRepositories(modulesPath)) {
+    counts.push(countUnpushedCommits(gitDir));
+  }
+  for await (const gitDir of embeddedRepositories(checkoutPath)) {
+    counts.push(countUnpushedCommits(gitDir));
+  }
+  return (await Promise.all(counts)).reduce((total, count) => total + count, 0);
+}
+
+// A repository that was added in place keeps its Git directory in its own folder. It may be
+// missing from .gitmodules, and `git submodule` fails for the whole checkout then.
+async function* embeddedRepositories(checkoutPath: string): AsyncGenerator<string> {
+  const { stdout } = await runGitCommand(["ls-files", "--stage", "-z"], {
+    cwd: checkoutPath,
+    envOverlay: READ_ONLY_GIT_ENV,
+    // The default would cut the list short at about 200,000 files.
+    maxOutputBytes: 256 * 1024 * 1024,
+  });
+  for (const entry of stdout.split("\0")) {
+    if (!entry.startsWith("160000 ")) continue;
+    const path = join(checkoutPath, entry.slice(entry.indexOf("\t") + 1));
+    const gitPath = await stat(join(path, ".git")).catch(() => null);
+    if (!gitPath) continue;
+    if (gitPath.isDirectory()) yield join(path, ".git");
+    yield* embeddedRepositories(path);
+  }
+}
+
+// A submodule name can contain slashes, and a submodule can have submodules of its own.
+async function* storedSubmoduleRepositories(modulesPath: string): AsyncGenerator<string> {
+  let entries: Dirent[];
+  try {
+    entries = await readdir(modulesPath, { withFileTypes: true });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+    throw error;
+  }
+  for (const entry of entries) {
+    if (!entry.isDirectory()) continue;
+    const path = join(modulesPath, entry.name);
+    if (await pathExists(join(path, "HEAD"))) {
+      yield path;
+      yield* storedSubmoduleRepositories(join(path, "modules"));
+    } else {
+      yield* storedSubmoduleRepositories(path);
+    }
+  }
+}
+
+// These reflog entries only move to a commit that exists already. Git can fetch a pinned commit
+// that no remote branch has, as in a shallow submodule, and it must not count as made here.
+const MOVES_TO_EXISTING_COMMIT = /^(?:branch|checkout|clone|fetch|reset):/i;
+
+async function countUnpushedCommits(gitDir: string): Promise<number> {
+  const git = async (args: string[], options?: { input?: string; acceptExitCodes?: number[] }) => {
+    const { stdout } = await runGitCommand([`--git-dir=${gitDir}`, ...args], {
+      cwd: gitDir,
+      envOverlay: READ_ONLY_GIT_ENV,
+      ...options,
+    });
+    return stdout.split(/\r?\n/).filter(Boolean);
+  };
+  const [fetched, reflog] = await Promise.all([
+    git(["rev-parse", "--quiet", "--verify", "FETCH_HEAD^{commit}"], { acceptExitCodes: [0, 1] }),
+    git(["log", "--walk-reflogs", "--format=%H %gs", "HEAD", "--branches"]),
+  ]);
+  // The reflog knows which commits were made here, even if a local tag has them or if nothing
+  // else points to them any more.
+  const madeHere = new Set(
+    reflog
+      .filter((entry) => !MOVES_TO_EXISTING_COMMIT.test(entry.slice(entry.indexOf(" ") + 1)))
+      .map((entry) => entry.slice(0, entry.indexOf(" "))),
+  );
+  const [withoutRemote, reachable] = await Promise.all([
+    git(["rev-list", "--ignore-missing", "--stdin", "--not", "--remotes"], {
+      input: Array.from(madeHere, (commit) => `${commit}\n`).join(""),
+    }),
+    // A reflog can be switched off or expire.
+    git(["rev-list", "HEAD", "--branches", "--not", "--remotes", "--tags", ...fetched]),
+  ]);
+  return new Set([...withoutRemote.filter((commit) => madeHere.has(commit)), ...reachable]).size;
 }
 
 async function assertCleanWorktree(
@@ -1779,20 +1870,15 @@ async function assertCleanWorktree(
   if (!(await pathExists(join(worktreePath, ".git")))) {
     throw new Error("Git could not check the worktree for uncommitted changes.");
   }
-  let clean: boolean;
-  try {
-    const statuses =
-      nested === "reject"
-        ? await readCheckoutStatuses([worktreePath])
-        : await readWorktreeStatuses(worktreePath);
-    clean = statuses.every(({ status }) => status.length === 0);
-  } catch {
+  const risks = await readWorktreeRisks(worktreePath, {
+    includeNestedWorktrees: nested === "inspect",
+  }).catch(() => {
     throw new Error("Git could not check the worktree for uncommitted changes.");
-  }
-  if (!clean) {
+  });
+  if (risks.statuses.some(({ status }) => status.length > 0)) {
     throw new Error("The worktree has uncommitted changes.");
   }
-  if ((await countUnpushedSubmoduleCommits(worktreePath)) > 0) {
+  if (risks.unpushedSubmoduleCommits > 0) {
     throw new Error("The worktree has unpushed commits in a submodule.");
   }
 }
