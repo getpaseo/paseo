@@ -221,6 +221,47 @@ describe("scorePathMatch", () => {
       offset: 9,
     });
   });
+
+  it("matches mixed-script queries against every script in either order", () => {
+    expect(scorePathMatch("claude价格", "docs/reference/ai模型价格-Claude.md")).toEqual({
+      tier: 1,
+      offset: 19,
+    });
+    expect(scorePathMatch("价格claude", "docs/reference/ai模型价格-Claude.md")).not.toBeNull();
+    expect(scorePathMatch("claude价格", "docs/reference/claude-价格.md")).not.toBeNull();
+    expect(scorePathMatch("价格2024", "2024-价格.md")).not.toBeNull();
+    expect(scorePathMatch("2024价格", "价格-2024.md")).not.toBeNull();
+    expect(scorePathMatch("foo bar价格", "价格-foo-bar.md")).not.toBeNull();
+  });
+
+  it("does not match a mixed-script query when one of its scripts is missing", () => {
+    expect(scorePathMatch("claude价格", "scripts/cleanup_codex_cua_orphans.sh")).toBeNull();
+    expect(scorePathMatch("claude价格", "data/prices/claude.json")).toBeNull();
+    expect(scorePathMatch("claude 价格", "scripts/cleanup_codex_cua_orphans.sh")).toBeNull();
+  });
+
+  it("keeps spaced mixed queries compacted to an exact match", () => {
+    expect(scorePathMatch("ai 模型价格", "ai模型价格")).toEqual({ tier: 0, offset: 0 });
+    expect(scorePathMatch("claude 价格", "claude价格")).toEqual({ tier: 0, offset: 0 });
+  });
+
+  it("keeps ASCII and single-script numeric queries unchanged on non-Latin paths", () => {
+    expect(scorePathMatch("claude md", "claude价格.md")).toEqual({ tier: 0, offset: 0 });
+    expect(scorePathMatch("foo bar", "foo价格bar")).toEqual({ tier: 0, offset: 0 });
+    expect(scorePathMatch("foo-bar", "foo价格bar")).toEqual({ tier: 0, offset: 0 });
+    expect(scorePathMatch("配置2024", "2024-配置")).toEqual({ tier: 0, offset: 0 });
+    expect(scorePathMatch("价格2024", "2024价格")).toEqual({ tier: 0, offset: 0 });
+  });
+
+  it("keeps single-script non-Latin and punctuation-only queries matching", () => {
+    expect(scorePathMatch("привет", "docs/привет.md")).not.toBeNull();
+    expect(scorePathMatch("설정", "config/설정.md")).not.toBeNull();
+    expect(scorePathMatch("---", "docs/---.md")).not.toBeNull();
+  });
+
+  it("keeps non-Latin letters when compacting spaced queries", () => {
+    expect(scorePathMatch("ai 模型价格", "ai模型价格.md")).not.toBeNull();
+  });
 });
 
 describe("scoreTextFields", () => {
