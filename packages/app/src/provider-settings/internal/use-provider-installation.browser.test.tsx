@@ -23,6 +23,7 @@ import {
 import { providersSnapshotQueryKey } from "@/data/providers-snapshot";
 import { HostRuntimeStoreProvider, type HostRuntimeStore } from "@/runtime/host-runtime";
 import { useSessionStore } from "@/stores/session-store";
+import { fakeHostRuntime } from "@/test/fake-host-runtime";
 import { renderInHost } from "./render-in-host";
 import { hostWith } from "./settings-host";
 import {
@@ -173,14 +174,7 @@ const keyMissing = saved({}, { keyStored: false });
 
 /** The part of the runtime store the hook reads: each host's client and online status. */
 function storeFor(hosts: Record<string, { client: HostClient }>): HostRuntimeStore {
-  return {
-    subscribe: () => () => {},
-    getClient: (serverId: string) => hosts[serverId]?.client ?? null,
-    getSnapshot: (serverId: string) => ({
-      client: hosts[serverId]?.client ?? null,
-      connectionStatus: hosts[serverId]?.client ? "online" : "connecting",
-    }),
-  } as unknown as HostRuntimeStore;
+  return fakeHostRuntime(hosts);
 }
 
 /** Shared query client, session advertisement, and host fixture for installation tests. */

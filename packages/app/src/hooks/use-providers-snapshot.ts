@@ -1,16 +1,14 @@
 import { useCallback, useMemo } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { useTranslation } from "react-i18next";
 import type { AgentProvider, ProviderSnapshotEntry } from "@getpaseo/protocol/agent-types";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { useRetainedPanelActive } from "@/components/retained-panel";
-import { useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
+import { useHostRuntimeClient } from "@/runtime/host-runtime";
 import { useSessionStore } from "@/stores/session-store";
-import { useReplicaQuery } from "@/data/query";
+import { useHostQuery } from "@/data/host-query";
 import { queryClient as singletonQueryClient } from "@/data/query-client";
 import {
   normalizeProvidersSnapshotCwd,
-  providersSnapshotQuery,
   providersSnapshotQueryKey,
   providersSnapshotQueryRoot,
   fetchProvidersSnapshot,
@@ -78,12 +76,10 @@ export function useProvidersSnapshot(
   serverId: string | null,
   options: UseProvidersSnapshotOptions = {},
 ): UseProvidersSnapshotResult {
-  const { t } = useTranslation();
   const retainedPanelActive = useRetainedPanelActive();
   const queryClient = useQueryClient();
   const client = useHostRuntimeClient(serverId ?? "");
   const enabled = (options.enabled ?? true) && retainedPanelActive;
-  const isConnected = useHostRuntimeIsConnected(serverId ?? "");
   const cwd = normalizeProvidersSnapshotCwd(options.cwd);
   const supportsSnapshot = useSessionStore(
     (state) => state.sessions[serverId ?? ""]?.serverInfo?.features?.providersSnapshot === true,
@@ -94,17 +90,23 @@ export function useProvidersSnapshot(
 
   const queryKey = useMemo(() => providersSnapshotQueryKey(serverId, cwd), [cwd, serverId]);
 
-  const snapshotQuery = useReplicaQuery({
-    ...providersSnapshotQuery({
-      serverId: serverId ?? "",
-      cwd,
-      client: () => {
-        if (!client || !serverId) throw new Error(t("workspace.terminal.hostDisconnected"));
-        return client;
-      },
-      queryClient,
-    }),
-    enabled: Boolean(enabled && supportsSnapshot && serverId && client && isConnected),
+  const snapshotQuery = useHostQuery({
+    serverId,
+    queryKey,
+    // The content-hash cache already owns catalog and model identity.
+    structuralSharing: false,
+    dataShape: "value",
+    staleTimeMs: "untilInvalidated",
+    gcTime: Infinity,
+    enabled: Boolean(enabled && supportsSnapshot && serverId),
+    read: (hostClient, { signal }) =>
+      fetchProvidersSnapshot({
+        client: hostClient,
+        serverId: serverId ?? "",
+        cwd,
+        queryClient,
+        signal,
+      }),
   });
 
   const refreshMutation = useMutation({

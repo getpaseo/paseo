@@ -1066,7 +1066,7 @@ desktop, a full-width field when compact) and the same pending state, error toas
 composer's controls. `ComposerControlLockProvider` carries the screen's lock to them. Plugin
 `Combobox` is a `select` item with `remoteSearch`: the app `Combobox` does not filter locally, and
 `PluginCombobox` (`plugins/react-native/composer-controls.tsx`) runs `search` through
-`useFetchQuery` with `dataShape: "list"`, which keeps the previous results while a newer query runs.
+`useLocalQuery` with `dataShape: "list"`, which keeps the previous results while a newer query runs.
 `plugins/item-host.tsx` is the host shared by composer and New workspace items.
 
 ## Contribute timeline items

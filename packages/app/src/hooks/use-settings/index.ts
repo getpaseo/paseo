@@ -1,6 +1,7 @@
 import { useCallback, useMemo } from "react";
 import AsyncStorage from "@react-native-async-storage/async-storage";
-import { useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
+import { useQueryClient, type QueryClient } from "@tanstack/react-query";
+import { useLocalQuery } from "@/data/query";
 import { queryClient as appQueryClient } from "@/data/query-client";
 import type { AppLanguage } from "@/i18n/locales";
 import {
@@ -146,10 +147,12 @@ type SettingsSelector<TSelected> = (settings: Settings) => TSelected;
 
 export function useAppSettings(): UseAppSettingsReturn {
   const queryClient = useQueryClient();
-  const { data, isPending, error } = useQuery({
+  const { data, isPending, error } = useLocalQuery({
     queryKey: APP_SETTINGS_QUERY_KEY,
     queryFn: () => loadAppSettingsFromStorage(),
-    staleTime: Infinity,
+    dataShape: "value",
+    staleTimeMs: "untilInvalidated",
+    refetchOnMount: false,
     gcTime: Infinity,
   });
 

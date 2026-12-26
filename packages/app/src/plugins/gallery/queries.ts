@@ -10,15 +10,11 @@ import {
   hostQueryOptions,
   useHostQueries,
   useHostQuery,
+  type HostQueriesInput,
   type HostQueryInput,
 } from "@/data/host-query";
-import type { FetchQueriesInput } from "@/data/query";
 import { useHostFeature } from "@/runtime/host-features";
-import {
-  getHostRuntimeStore,
-  useHostRuntimeStore,
-  type HostRuntimeStore,
-} from "@/runtime/host-runtime";
+import { useHostRuntimeStore, type HostRuntimeStore } from "@/runtime/host-runtime";
 import { directoryFailures, directoryReader, knownIndexes, mergeDirectories } from "./directory";
 import type { ListingAnswer } from "./install-target";
 import { directoryHosts, readyHosts, type PluginHost } from "./plugin-hosts";
@@ -156,14 +152,11 @@ function prefetchListing(
 export function pluginUpdatesQueryInput(
   serverId: string,
   enabled: boolean,
-): FetchQueriesInput<PluginUpdatePreview[]> {
+): HostQueriesInput<PluginUpdatePreview[]> {
   return {
+    serverId,
     queryKey: pluginUpdatesQueryKey(serverId),
-    queryFn: async () => {
-      const client = getHostRuntimeStore().getClient(serverId);
-      if (!client) throw new Error("Plugin host is offline");
-      return client.previewPluginUpdates();
-    },
+    read: (client) => client.previewPluginUpdates(),
     enabled,
     dataShape: "list",
     staleTimeMs: DIRECTORY_STALE_MS,

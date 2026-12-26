@@ -14,7 +14,6 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
-import { useQuery } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import {
   FlatList,
@@ -941,16 +940,21 @@ export function FileExplorerPane({
       reloadDirectoryBatch,
     ],
   );
-  const { refetch: refetchExplorer, isFetching: isRefreshFetching } = useQuery({
-    queryKey: ["fileExplorerRefresh", workspace.key],
-    queryFn: refreshExplorer,
-    enabled: false,
-  });
+  const [isRefreshFetching, setIsRefreshFetching] = useState(false);
+  const refreshInFlightRef = useRef(false);
 
   const handleRefresh = useCallback(() => {
-    void refetchExplorer();
     void refreshFilterResults();
-  }, [refetchExplorer, refreshFilterResults]);
+    if (refreshInFlightRef.current) return;
+    refreshInFlightRef.current = true;
+    setIsRefreshFetching(true);
+    void refreshExplorer()
+      .catch(() => undefined)
+      .finally(() => {
+        refreshInFlightRef.current = false;
+        setIsRefreshFetching(false);
+      });
+  }, [refreshExplorer, refreshFilterResults]);
 
   const sortLabels = useMemo(
     () => ({

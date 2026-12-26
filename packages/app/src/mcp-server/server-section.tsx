@@ -23,7 +23,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem } from "@/component
 import { DropdownTrigger } from "@/components/ui/dropdown-trigger";
 import { Field, FormTextInput } from "@/components/ui/form-field";
 import { StatusBadge, type StatusBadgeVariant } from "@/components/ui/status-badge";
-import { useFetchQuery } from "@/data/query";
+import { useHostQuery } from "@/data/host-query";
 import { TunnelProviderMenuItems, type TunnelProvidersLoad } from "@/tunnels/provider-picker";
 import type { McpServerConfigPatch, McpServerModel } from "./model";
 import { useCopy } from "./parts";
@@ -145,10 +145,11 @@ function HostUrlRow({ status, url }: { status: McpServerStatus; url: string }) {
   );
 }
 
-function useTunnelProviders(serverId: string, model: McpServerModel) {
-  const providers = useFetchQuery({
+function useTunnelProviders(serverId: string) {
+  const providers = useHostQuery({
+    serverId,
     queryKey: ["mcp-server-tunnel-providers", serverId],
-    queryFn: () => model.listTunnelProviders(),
+    read: async (hostClient) => (await hostClient.listTunnelProviders()).providers,
     staleTimeMs: 30_000,
     dataShape: "list",
   });
@@ -229,7 +230,7 @@ function TunnelRow({
 }) {
   const { t } = useTranslation();
   const copy = useCopy();
-  const providers = useTunnelProviders(serverId, model);
+  const providers = useTunnelProviders(serverId);
   const choose = useMutation({
     mutationFn: (tunnelProviderId: string | null) => model.configure({ tunnelProviderId }),
   });

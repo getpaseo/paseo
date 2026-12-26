@@ -1,6 +1,6 @@
 import { useMemo } from "react";
 import type { CheckoutPipeline } from "@getpaseo/protocol/messages";
-import { useFetchQuery } from "@/data/query";
+import { useHostQuery } from "@/data/host-query";
 import { useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import { prPanePipelineQueryKey } from "./query-keys";
 
@@ -48,16 +48,17 @@ export function useGitLabPipeline({
   const isConnected = useHostRuntimeIsConnected(serverId);
   const shouldFetch = enabled && !!daemonClient && isConnected && !!cwd && pipelineId !== null;
 
-  const query = useFetchQuery<CheckoutPipeline | null>({
+  const query = useHostQuery<CheckoutPipeline | null>({
+    serverId,
     queryKey: useMemo(
       () => prPanePipelineQueryKey({ serverId, cwd, pipelineId, changeRequestNumber }),
       [serverId, cwd, pipelineId, changeRequestNumber],
     ),
-    queryFn: async () => {
-      if (!daemonClient || pipelineId === null) {
+    read: async (hostClient) => {
+      if (pipelineId === null) {
         return null;
       }
-      const payload = await daemonClient.checkoutForgeGetCheckDetails({
+      const payload = await hostClient.checkoutForgeGetCheckDetails({
         cwd,
         checkRunId: pipelineId,
         changeRequestNumber,

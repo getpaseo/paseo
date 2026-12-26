@@ -11,7 +11,8 @@ import type { TFunction } from "i18next";
 import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { createNameId } from "mnemonic-id";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQueryClient } from "@tanstack/react-query";
+import { useHostQuery } from "@/data/host-query";
 import { Composer } from "@/composer";
 import { ComposerDock } from "@/composer/dock";
 import { ScrollView } from "@/components/ui/scroll-view";
@@ -1037,10 +1038,9 @@ export function NewWorkspaceScreen({
   const composerState = chatDraft.composerState;
   const supportsWorktreeList = useHostFeature(selectedServerId, "checkoutWorktreeList");
   const projectWorktrees = useProjectWorktrees({
-    client,
     serverId: selectedServerId,
     cwd: selectedSourceDirectory,
-    enabled: supportsWorktreeList && isConnected,
+    enabled: supportsWorktreeList,
   });
   const { setup, pluginProject, canCreateWorktree, isPending } = usePluginSetup({
     serverId: selectedServerId,
@@ -1129,7 +1129,6 @@ export function NewWorkspaceScreen({
     debouncedSearchQuery: debouncedPickerSearchQuery,
     supportsForgeSearch,
     selectedItem,
-    withConnectedClient,
   });
 
   const workspaceStart = forkDraftSetup ? "fork" : "fresh";
@@ -1887,7 +1886,6 @@ function useRefPickerQueries(input: {
   debouncedSearchQuery: string;
   supportsForgeSearch: boolean;
   selectedItem: PickerItem | null;
-  withConnectedClient: () => DaemonClient;
 }) {
   const {
     client,
@@ -1900,7 +1898,6 @@ function useRefPickerQueries(input: {
     debouncedSearchQuery,
     supportsForgeSearch,
     selectedItem,
-    withConnectedClient,
   } = input;
   const hasDirectory = sourceDirectory !== null;
   const pickerQueryEnabled = pickerOpen && clientReady && hasDirectory;
@@ -1908,14 +1905,14 @@ function useRefPickerQueries(input: {
   const branchSuggestionsEnabled =
     (pickerOpen || (warmEnabled && debouncedSearchQuery === "")) && clientReady && hasDirectory;
 
-  const branchSuggestionsQuery = useQuery({
+  const branchSuggestionsQuery = useHostQuery({
+    serverId,
     queryKey: ["branch-suggestions", serverId, sourceDirectory, debouncedSearchQuery],
-    queryFn: async () => {
+    read: async (hostClient) => {
       if (!sourceDirectory) {
         throw new Error("Choose a project");
       }
-      const connectedClient = withConnectedClient();
-      return connectedClient.getBranchSuggestions({
+      return hostClient.getBranchSuggestions({
         cwd: sourceDirectory,
         query: debouncedSearchQuery || undefined,
         limit: 20,
@@ -1931,7 +1928,9 @@ function useRefPickerQueries(input: {
       return undefined;
     },
     enabled: branchSuggestionsEnabled,
-    staleTime: 15_000,
+    dataShape: "value",
+    staleTimeMs: 15_000,
+    refetchOnMount: false,
   });
 
   const changeRequestContext = useChangeRequestContext({

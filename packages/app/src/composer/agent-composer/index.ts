@@ -1,7 +1,7 @@
 import type { QueryClient } from "@tanstack/react-query";
 import type { ProviderSnapshotEntry } from "@getpaseo/protocol/agent-types";
 import { providersSnapshotQuery } from "@/data/providers-snapshot";
-import { observeReplicaQuery, replicaQueryOptions } from "@/data/query";
+import { observeQuery, withFreshness } from "@/data/query";
 import { queryClient as singletonQueryClient } from "@/data/query-client";
 import type { ProviderSnapshotCache } from "@/data/provider-snapshot-cache";
 import { resolveAgentModelSelection } from "@/composer/agent-controls/utils";
@@ -112,13 +112,18 @@ export function createAgentComposer(
   }
 
   function catalogQuery(cwd: string) {
-    return providersSnapshotQuery({
-      serverId,
-      cwd,
-      client,
-      queryClient: deps.queryClient,
-      cache: deps.cache,
-    });
+    return {
+      ...providersSnapshotQuery({
+        serverId,
+        cwd,
+        client,
+        queryClient: deps.queryClient,
+        cache: deps.cache,
+      }),
+      dataShape: "value" as const,
+      staleTimeMs: "untilInvalidated" as const,
+      gcTime: Infinity,
+    };
   }
 
   function notify() {
@@ -138,7 +143,7 @@ export function createAgentComposer(
     if (cwd === null) return;
     observing = {
       cwd,
-      stop: observeReplicaQuery(catalogQuery(cwd), deps.queryClient, notify),
+      stop: observeQuery(catalogQuery(cwd), deps.queryClient, notify),
     };
   }
 
@@ -163,7 +168,7 @@ export function createAgentComposer(
     if (session?.serverInfo?.features?.providersSnapshot !== true) {
       return { status: "ready", entries: null };
     }
-    const query = replicaQueryOptions(catalogQuery(agent.cwd));
+    const query = withFreshness(catalogQuery(agent.cwd));
     const state = deps.queryClient.getQueryState<{ entries: ProviderSnapshotEntry[] }>(
       query.queryKey,
     );

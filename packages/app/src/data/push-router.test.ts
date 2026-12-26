@@ -9,7 +9,7 @@ import { buildTerminalsQueryKey } from "@/screens/workspace/terminals/state";
 import { daemonConfigQueryKey } from "@/data/daemon-config";
 import { daemonPairingOfferQueryKey } from "@/data/daemon-pairing";
 import { providersSnapshotQuery, providersSnapshotQueryKey } from "@/data/providers-snapshot";
-import { replicaQueryOptions } from "@/data/query";
+import { withFreshness } from "@/data/query";
 import { createProviderSnapshotCache } from "@/data/provider-snapshot-cache";
 import { draftAgentCommandsQueryKey } from "@/agent-commands/cache";
 import {
@@ -1129,9 +1129,12 @@ describe("applyProvidersSnapshotUpdate by observation", () => {
     const observe = () =>
       new QueryObserver(
         queryClient,
-        replicaQueryOptions(
-          providersSnapshotQuery({ serverId, cwd, client: () => client, queryClient, cache }),
-        ),
+        withFreshness({
+          ...providersSnapshotQuery({ serverId, cwd, client: () => client, queryClient, cache }),
+          dataShape: "value",
+          staleTimeMs: "untilInvalidated",
+          gcTime: Infinity,
+        }),
       );
     const announce = () =>
       applyProvidersSnapshotUpdate({
