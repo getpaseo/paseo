@@ -1,10 +1,17 @@
 import { describe, expect, it } from "vitest";
 import {
   applyClearDraftRecord,
+  CanonicalDraftInputSchema,
+  collectReferencedAttachmentIdsFromState,
+  editDraftRecordText,
+  FINALIZED_DRAFT_TTL_MS,
+  isAttachmentMetadata,
+  isCanonicalDraftInput,
+  isCanonicalDraftRecord,
+  isUserComposerAttachment,
   mergeDraftStoreStates,
   pruneFinalizedDraftRecords,
   toDraftInputIfReady,
-  editDraftRecordText,
   type DraftRecord,
   type DraftStoreState,
 } from "./state";
@@ -290,5 +297,205 @@ describe("draft-store normalization", () => {
       text: "Keep this prompt",
       attachments: [pickerAttachment],
     });
+  });
+});
+
+describe("draft-store fast validation and caching", () => {
+  it("matches CanonicalDraftInputSchema across valid and invalid edge cases", () => {
+    const validImage = {
+      kind: "image" as const,
+      metadata: {
+        id: "img-1",
+        mimeType: "image/png",
+        storageType: "desktop-file" as const,
+        storageKey: "/tmp/img-1.png",
+        fileName: null,
+        byteSize: 42,
+        createdAt: 100,
+      },
+    };
+    const cases: unknown[] = [
+      { text: "", attachments: [] },
+      { text: "hi", attachments: [], cwd: "/repo" },
+      { text: "hi", attachments: [], cwd: undefined },
+      { text: "img", attachments: [validImage] },
+      { text: "extra", attachments: [], unknownField: true },
+      { text: 123, attachments: [] },
+      { text: "legacy", images: [{ uri: "file:///a.png" }] },
+      {
+        text: "bad-image",
+        attachments: [
+          { kind: "image", metadata: { ...validImage.metadata, createdAt: Number.NaN } },
+        ],
+      },
+      {
+        text: "bad-line-range",
+        attachments: [
+          {
+            kind: "workspace_file",
+            path: "a.ts",
+            selection: { kind: "line_range", startLine: 0, endLine: 2 },
+          },
+        ],
+      },
+      {
+        text: "bad-file-size",
+        attachments: [
+          {
+            kind: "file",
+            attachment: {
+              type: "uploaded_file",
+              id: "f1",
+              fileName: "a.txt",
+              mimeType: "text/plain",
+              size: -1,
+              path: "/tmp/a.txt",
+            },
+          },
+        ],
+      },
+      null,
+      [],
+    ];
+
+    for (const candidate of cases) {
+      expect(isCanonicalDraftInput(candidate)).toBe(
+        CanonicalDraftInputSchema.safeParse(candidate).success,
+      );
+    }
+
+    expect(isAttachmentMetadata(validImage.metadata)).toBe(true);
+    expect(isAttachmentMetadata({ ...validImage.metadata, extra: 1 })).toBe(false);
+    expect(isUserComposerAttachment(validImage)).toBe(true);
+    expect(isUserComposerAttachment({ kind: "unknown" })).toBe(false);
+    expect(
+      isCanonicalDraftRecord({
+        input: { text: "ok", attachments: [] },
+        lifecycle: "active",
+        updatedAt: 10,
+        version: 1,
+      }),
+    ).toBe(true);
+    expect(
+      isCanonicalDraftRecord({
+        input: { text: "ok", attachments: [] },
+        lifecycle: "active",
+        updatedAt: 10,
+        version: 0,
+      }),
+    ).toBe(false);
+  });
+
+  it("collects referenced image IDs from active drafts and modal draft, ignoring finalized and invalid records", () => {
+    const img1 = {
+      kind: "image" as const,
+      metadata: {
+        id: "img-active",
+        mimeType: "image/png",
+        storageType: "desktop-file" as const,
+        storageKey: "/tmp/img-active.png",
+        createdAt: 1,
+      },
+    };
+    const img2 = {
+      kind: "image" as const,
+      metadata: {
+        id: "img-modal",
+        mimeType: "image/png",
+        storageType: "desktop-file" as const,
+        storageKey: "/tmp/img-modal.png",
+        createdAt: 2,
+      },
+    };
+    const imgFinalized = {
+      kind: "image" as const,
+      metadata: {
+        id: "img-sent",
+        mimeType: "image/png",
+        storageType: "desktop-file" as const,
+        storageKey: "/tmp/img-sent.png",
+        createdAt: 3,
+      },
+    };
+
+    const state: DraftStoreState = {
+      drafts: {
+        textOnly: {
+          input: { text: "plain", attachments: [] },
+          lifecycle: "active",
+          updatedAt: 1,
+          version: 1,
+        },
+        withImage: {
+          input: { text: "pic", attachments: [img1] },
+          lifecycle: "active",
+          updatedAt: 2,
+          version: 1,
+        },
+        finalized: {
+          input: { text: "", attachments: [imgFinalized] },
+          lifecycle: "sent",
+          updatedAt: 3,
+          version: 2,
+        },
+        malformed: {
+          input: {
+            text: "bad",
+            attachments: [{ kind: "invalid" }],
+          } as unknown as DraftRecord["input"],
+          lifecycle: "active",
+          updatedAt: 4,
+          version: 1,
+        },
+      },
+      createModalDraft: {
+        input: { text: "modal", attachments: [img2] },
+        lifecycle: "active",
+        updatedAt: 5,
+        version: 1,
+      },
+    };
+
+    expect([...collectReferencedAttachmentIdsFromState(state)].sort()).toEqual([
+      "img-active",
+      "img-modal",
+    ]);
+    // Second call hits the drafts WeakMap cache and returns an equivalent Set.
+    expect([...collectReferencedAttachmentIdsFromState(state)].sort()).toEqual([
+      "img-active",
+      "img-modal",
+    ]);
+  });
+
+  it("returns the same drafts reference when pruneFinalizedDraftRecords has nothing to prune and prunes once TTL elapses", () => {
+    const drafts: Record<string, DraftRecord> = {
+      active: {
+        input: { text: "a", attachments: [] },
+        lifecycle: "active",
+        updatedAt: 0,
+        version: 1,
+      },
+      recentSent: {
+        input: { text: "", attachments: [] },
+        lifecycle: "sent",
+        updatedAt: 1_000,
+        version: 2,
+      },
+    };
+
+    // Before TTL: zero-copy no-op (both initial scan and cached repeat call).
+    const beforeTtl = 1_000 + FINALIZED_DRAFT_TTL_MS - 1;
+    expect(pruneFinalizedDraftRecords({ drafts, nowMs: beforeTtl })).toBe(drafts);
+    expect(pruneFinalizedDraftRecords({ drafts, nowMs: beforeTtl })).toBe(drafts);
+
+    // At TTL boundary: prunes recentSent and keeps active.
+    const atTtl = 1_000 + FINALIZED_DRAFT_TTL_MS;
+    const pruned = pruneFinalizedDraftRecords({ drafts, nowMs: atTtl });
+    expect(pruned).not.toBe(drafts);
+    expect(pruned.recentSent).toBeUndefined();
+    expect(pruned.active).toBe(drafts.active);
+
+    // Subsequent calls on pruned (all active) return the same reference.
+    expect(pruneFinalizedDraftRecords({ drafts: pruned, nowMs: atTtl + 1_000_000 })).toBe(pruned);
   });
 });

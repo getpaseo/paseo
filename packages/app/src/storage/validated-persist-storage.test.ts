@@ -50,6 +50,23 @@ describe("createValidatedPersistStorage", () => {
     });
   });
 
+  it("validates writes with the write schema and serializes the validated envelope", async () => {
+    const backing = new MemoryStorage();
+    const storage = createValidatedPersistStorage(backing, StateSchema, {
+      writeSchema: StateSchema.transform(() => ({ enabled: false })),
+      serialize: (value) => JSON.stringify(value, null, 2),
+    });
+
+    const value = { state: { enabled: true }, version: 1 };
+    backing.setItem("settings", JSON.stringify(value));
+    await expect(storage.getItem("settings")).resolves.toEqual(value);
+
+    await storage.setItem("settings", value);
+    expect(backing.getItem("settings")).toBe(
+      JSON.stringify({ state: { enabled: false }, version: 1 }, null, 2),
+    );
+  });
+
   it("clears a value rejected by the schema before writing", async () => {
     const backing = new MemoryStorage();
     backing.values.set("settings", JSON.stringify({ state: { count: 1 } }));
