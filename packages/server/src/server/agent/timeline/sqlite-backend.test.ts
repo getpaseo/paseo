@@ -5,6 +5,9 @@ import type { ProviderSubagentDescriptor } from "../provider-subagents/store.js"
 import type { DaemonDatabase, ReadSql, WriteSql } from "../../database/index.js";
 import { MemoryTimelineBackend } from "./internal/memory-backend.js";
 import {
+  FIND_DELIVERED_PROMPTS_SQL,
+  FIND_DELIVERED_TOOL_CALLS_SQL,
+  FIND_LAST_PROMPT_SQL,
   FIND_SUBMITTED_PROMPT_RECORD_SQL,
   SqliteTimelineBackend,
 } from "./internal/sqlite-backend.js";
@@ -483,6 +486,42 @@ describe("SQLite timeline reads", () => {
       read();
       expect(database.rowsRead).toBeLessThan(20);
     }
+    database.close();
+  });
+
+  it("reads only the delivery rows asked for and the newest prompt", () => {
+    const { database, backend } = longHistory();
+    database.rowsRead = 0;
+
+    const evidence = backend.findDeliveryEvidence(scope, {
+      messageIds: ["t3"],
+      callIds: ["t400-call"],
+    });
+
+    expect(evidence.matches).toHaveLength(2);
+    expect(evidence.lastPrompt).toMatchObject({ messageId: "t499" });
+    // One scope record, two matches and one prompt reach JavaScript, out of 1,500 rows. The count
+    // does not include the rows SQLite visits to find them.
+    expect(database.rowsRead).toBeLessThan(5);
+    database.close();
+  });
+
+  it.each([
+    ["prompts", FIND_DELIVERED_PROMPTS_SQL],
+    ["tool calls", FIND_DELIVERED_TOOL_CALLS_SQL],
+    ["the newest prompt", FIND_LAST_PROMPT_SQL],
+  ])("looks up %s by row type", (_, statement) => {
+    const database = openTestTimelineDatabase();
+    void new SqliteTimelineBackend(database);
+    const parameters = statement.match(/\?/g)!.map(() => "[]");
+
+    const plan = database.read((sql) =>
+      sql.all<{ detail: string }>(`EXPLAIN QUERY PLAN ${statement}`, ...parameters),
+    );
+
+    // The search itself has to be narrowed by row type; naming an index does not show that it is.
+    const searches = plan.map((row) => row.detail).filter((step) => /\btimeline_rows\b/.test(step));
+    expect(searches).toEqual([expect.stringContaining("(scope_id=? AND item_type=?")]);
     database.close();
   });
 

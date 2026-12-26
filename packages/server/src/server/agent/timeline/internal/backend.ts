@@ -141,6 +141,22 @@ export type RetiredChildSelector = (
   children: readonly TimelineChild[],
 ) => readonly string[];
 
+/** The ids delivered messages are recorded under. */
+export interface DeliveryKeys {
+  /** Matched against a user message's `clientMessageId` and `messageId`. */
+  messageIds: readonly string[];
+  /** Matched against a tool call's `callId`. */
+  callIds: readonly string[];
+}
+
+/** What a history shows of messages sent to its agent. */
+export interface DeliveryEvidence {
+  /** The active rows recorded under any of the keys, in display order. */
+  matches: AgentTimelineItem[];
+  /** The newest active user message, matched or not. */
+  lastPrompt: Extract<AgentTimelineItem, { type: "user_message" }> | null;
+}
+
 export interface TimelineBackendAppendResult {
   rows: AgentTimelineRow[];
   head: TimelineHead;
@@ -234,6 +250,8 @@ export interface AgentTimelineBackend {
     scope: TimelineScope,
     clientMessageId: string,
   ): MaybePromise<AgentTimelineRow | null>;
+  /** Reads across provider switches, without the rest of the history. */
+  findDeliveryEvidence(scope: TimelineScope, keys: DeliveryKeys): MaybePromise<DeliveryEvidence>;
   fetch(
     scope: TimelineScope,
     options: AgentTimelineFetchOptions,

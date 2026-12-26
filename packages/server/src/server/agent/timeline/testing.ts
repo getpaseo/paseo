@@ -11,9 +11,12 @@ import type {
 } from "../agent-timeline-store-types.js";
 import type { ProjectedTimelineRow } from "../timeline-projection.js";
 import type { ProviderSubagentDescriptor } from "../provider-subagents/store.js";
+import type { AgentTimeline } from "./internal/agent-timeline.js";
 import type {
   AgentTimelineBackend,
   ChildUpdatePlan,
+  DeliveryEvidence,
+  DeliveryKeys,
   MaybePromise,
   PromptTimelineRow,
   RetiredChildSelector,
@@ -65,6 +68,31 @@ export function openTestTimelineDatabase(file?: string): DaemonDatabase {
   });
   onTestFinished(() => database.close());
   return database;
+}
+
+/** Takes a history through a committed provider switch. */
+export async function switchProvider(timeline: AgentTimeline, scope: TimelineScope): Promise<void> {
+  const context = { includedItems: 1, truncated: false, charCount: 1, budgetChars: 100 };
+  const intent = await timeline.beginProviderSwitch(scope, {
+    messageId: "switching",
+    fromProvider: "claude",
+    fromPersistence: null,
+    toProvider: "codex",
+    toConfig: {},
+    context,
+  });
+  await timeline.commitProviderSwitch(scope, intent.id, {
+    markerEntry: {
+      item: {
+        type: "provider_switch",
+        fromProvider: "claude",
+        toProvider: "codex",
+        fromSessionId: null,
+        toSessionId: null,
+        context,
+      },
+    },
+  });
 }
 
 /**
@@ -193,6 +221,9 @@ export class DeferredTimelineBackend implements AgentTimelineBackend {
     clientMessageId: string,
   ): Promise<AgentTimelineRow | null> {
     return this.defer(() => this.inner.findSubmittedPrompt(scope, clientMessageId));
+  }
+  findDeliveryEvidence(scope: TimelineScope, keys: DeliveryKeys): Promise<DeliveryEvidence> {
+    return this.defer(() => this.inner.findDeliveryEvidence(scope, keys));
   }
   fetch(
     scope: TimelineScope,

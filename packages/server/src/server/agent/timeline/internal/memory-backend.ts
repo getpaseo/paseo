@@ -10,6 +10,8 @@ import type { ProviderSubagentDescriptor } from "../../provider-subagents/store.
 import type {
   AgentTimelineBackend,
   ChildUpdatePlan,
+  DeliveryEvidence,
+  DeliveryKeys,
   TimelineBackendAppendResult,
   TimelineBackendCommitProviderSwitchResult,
   RetiredChildSelector,
@@ -259,6 +261,22 @@ export class MemoryTimelineBackend implements AgentTimelineBackend {
           candidate.item.clientMessageId === clientMessageId,
       );
     return row ? cloneRow(row) : null;
+  }
+
+  findDeliveryEvidence(scope: TimelineScope, keys: DeliveryKeys): DeliveryEvidence {
+    const messageIds = new Set(keys.messageIds);
+    const callIds = new Set(keys.callIds);
+    const evidence: DeliveryEvidence = { matches: [], lastPrompt: null };
+    for (const { item } of this.requireState(scope).projection.getRows()) {
+      if (item.type === "user_message") {
+        evidence.lastPrompt = item;
+        const ids = [item.clientMessageId, item.messageId];
+        if (ids.some((id) => id !== undefined && messageIds.has(id))) evidence.matches.push(item);
+      } else if (item.type === "tool_call" && callIds.has(item.callId)) {
+        evidence.matches.push(item);
+      }
+    }
+    return evidence;
   }
 
   fetch(scope: TimelineScope, options: AgentTimelineFetchOptions): AgentTimelineFetchResult {

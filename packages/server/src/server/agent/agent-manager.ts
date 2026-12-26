@@ -141,6 +141,8 @@ import type {
 } from "./agent-timeline-store-types.js";
 import {
   AgentTimeline,
+  type DeliveryEvidence,
+  type DeliveryKeys,
   type TimelineAppendResult,
   type TimelineCommit,
   type TimelineHead,
@@ -2806,6 +2808,12 @@ export class AgentManager {
       throw new Error(`Unknown agent '${id}'`);
     }
     return head;
+  }
+
+  /** What the agent's history shows of messages sent to it, without reading the rest of it. */
+  async findDeliveryEvidence(id: string, keys: DeliveryKeys): Promise<DeliveryEvidence> {
+    await this.requireHistory(id);
+    return await this.timeline.findDeliveryEvidence({ agentId: id }, keys);
   }
 
   /** The agent's active prompt rows and timeline head, without its replies or tool output. */

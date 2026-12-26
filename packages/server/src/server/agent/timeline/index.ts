@@ -4,6 +4,8 @@ import { cancelRunningChildren, SqliteTimelineBackend } from "./internal/sqlite-
 
 export {
   AgentTimeline,
+  type DeliveryEvidence,
+  type DeliveryKeys,
   TimelineClosedError,
   TimelineProviderSwitchPendingError,
   TimelineRewindBoundaryError,
