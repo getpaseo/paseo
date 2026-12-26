@@ -6,9 +6,20 @@ import type {
   ProviderInstallationUpdate,
   ProviderInstallationUpdateCheck,
 } from "@getpaseo/protocol/messages";
-import { QueryClientProvider, skipToken, useQuery } from "@tanstack/react-query";
+import {
+  QueryClientProvider,
+  skipToken,
+  useQuery,
+  type QueryClient,
+  type QueryKey,
+} from "@tanstack/react-query";
+import { act } from "react";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
-import { askProviderInstallationAgain, installationQueryKey } from "@/data/provider-installation";
+import {
+  askProviderInstallationAgain,
+  installationQueryKey,
+  updateCheckQueryKey,
+} from "@/data/provider-installation";
 import { providersSnapshotQueryKey } from "@/data/providers-snapshot";
 import { HostRuntimeStoreProvider, type HostRuntimeStore } from "@/runtime/host-runtime";
 import { useSessionStore } from "@/stores/session-store";
@@ -21,6 +32,7 @@ import {
 import { releasable } from "@/test/releasable";
 
 interface Request<Result> {
+  provider: string;
   answer: (result: Result) => void;
   fail: (message: string) => void;
 }
@@ -40,6 +52,7 @@ function installationHost() {
   const inspections: Request<ProviderInstallation>[] = [];
   const updateChecks: Request<ProviderInstallationUpdateCheck>[] = [];
   const observersByProvider = new Map<string, Set<UpdateListener>>();
+  const snapshotsByProvider = new Map<string, ProviderInstallationUpdate | null>();
   const subscribeCounts = new Map<string, number>();
   const releaseCounts = new Map<string, number>();
   const observersFor = (provider: string) => {
@@ -62,11 +75,16 @@ function installationHost() {
       });
     }
   };
+  /** Stores the update snapshot delivered when a consumer subscribes for `provider`. */
+  const setSnapshot = (update: ProviderInstallationUpdate | null, provider = "claude-work") => {
+    snapshotsByProvider.set(provider, update);
+  };
   const client: HostClient = {
     inspectProviderInstallation: (provider) =>
       new Promise<Inspection>((resolve) => {
         const answered = { requestId: "inspect", provider };
         inspections.push({
+          provider,
           answer: (installation) => resolve({ ...answered, installation, error: null }),
           fail: (error) => resolve({ ...answered, installation: null, error }),
         });
@@ -75,6 +93,7 @@ function installationHost() {
       new Promise<UpdateCheck>((resolve) => {
         const answered = { requestId: "updates", provider };
         updateChecks.push({
+          provider,
           answer: (updateCheck) => resolve({ ...answered, updateCheck, error: null }),
           fail: (error) => resolve({ ...answered, updateCheck: null, error }),
         });
@@ -88,6 +107,15 @@ function installationHost() {
         ready: new Promise<never>(() => {}),
         subscribe: (observer) => {
           listeners.add(observer);
+          if (snapshotsByProvider.has(provider)) {
+            observer.snapshot({
+              provider,
+              requestId: "snapshot",
+              subscriptionId: `sub-${provider}`,
+              update: snapshotsByProvider.get(provider) ?? null,
+              error: null,
+            });
+          }
           return () => listeners.delete(observer);
         },
         closed: base.closed,
@@ -102,9 +130,14 @@ function installationHost() {
     client,
     inspections,
     updateChecks,
+    inspectionsFor: (provider: string) =>
+      inspections.filter((request) => request.provider === provider),
+    updateChecksFor: (provider: string) =>
+      updateChecks.filter((request) => request.provider === provider),
     subscribeCounts,
     releaseCounts,
     reportUpdate,
+    setSnapshot,
   };
 }
 
@@ -150,17 +183,20 @@ function storeFor(hosts: Record<string, { client: HostClient }>): HostRuntimeSto
   } as unknown as HostRuntimeStore;
 }
 
-/**
- * A provider's page: the hook, fed by the snapshot cache the settings writer updates. `host` and
- * `otherHost` both know the provider, as `claude-work` and `codex`.
- */
-function openPage({ snapshot = [saved()] }: { snapshot?: ProviderSnapshotEntry[] | null } = {}) {
+/** Shared query client, session advertisement, and host fixture for installation tests. */
+function setupHosts({
+  serverIds = ["host", "otherHost"],
+  snapshot = [saved()],
+}: {
+  serverIds?: string[];
+  snapshot?: ProviderSnapshotEntry[] | null;
+} = {}) {
   const settings = hostWith({});
   const { queryClient } = settings;
   queryClient.setDefaultOptions({ queries: { retry: false } });
-  const hosts = { host: installationHost(), otherHost: installationHost() };
-  for (const serverId of Object.keys(hosts)) {
-    const sessions = useSessionStore.getState();
+  const hosts = Object.fromEntries(serverIds.map((serverId) => [serverId, installationHost()]));
+  const sessions = useSessionStore.getState();
+  for (const serverId of serverIds) {
     sessions.initializeSession(serverId, null);
     onTestFinished(() => sessions.clearSession(serverId));
     sessions.updateSessionServerInfo(serverId, {
@@ -170,8 +206,6 @@ function openPage({ snapshot = [saved()] }: { snapshot?: ProviderSnapshotEntry[]
       features: { providerInstallation: true },
     });
   }
-  const store = storeFor(hosts);
-
   const publish = (entries: ProviderSnapshotEntry[], serverId = "host") =>
     queryClient.setQueryData(providersSnapshotQueryKey(serverId), {
       requestId: "push",
@@ -179,7 +213,24 @@ function openPage({ snapshot = [saved()] }: { snapshot?: ProviderSnapshotEntry[]
       generatedAt: "pushed",
     });
   if (snapshot) publish(snapshot);
-  publish([saved()], "otherHost");
+  for (const serverId of serverIds) {
+    if (serverId !== "host") publish([saved()], serverId);
+  }
+  return {
+    settings,
+    queryClient,
+    hosts: hosts as Record<"host" | "otherHost", ReturnType<typeof installationHost>>,
+    store: storeFor(hosts),
+    publish,
+  };
+}
+
+/**
+ * A provider's page: the hook, fed by the snapshot cache the settings writer updates. `host` and
+ * `otherHost` both know the provider, as `claude-work` and `codex`.
+ */
+function openPage({ snapshot = [saved()] }: { snapshot?: ProviderSnapshotEntry[] | null } = {}) {
+  const { settings, queryClient, hosts, store, publish } = setupHosts({ snapshot });
 
   let latest: ProviderInstallationRead | undefined;
   /** What every render showed for Installation and Updates, oldest first. */
@@ -249,6 +300,27 @@ const noSection = { installation: { status: "unsupported" }, updates: { status: 
 async function nth<Result>(requests: Request<Result>[], ordinal: number) {
   await expect.poll(() => requests.length).toBeGreaterThanOrEqual(ordinal);
   return requests[ordinal - 1] as Request<Result>;
+}
+
+/** The request for `provider` that arrived `ordinal`-th, once it has arrived. */
+async function nthFor<Result>(
+  getRequests: (provider: string) => Request<Result>[],
+  provider: string,
+  ordinal: number,
+) {
+  await expect.poll(() => getRequests(provider).length).toBeGreaterThanOrEqual(ordinal);
+  return getRequests(provider)[ordinal - 1] as Request<Result>;
+}
+
+/** Waits until the query matching `queryKey` is actively fetching and React has flushed. */
+async function waitForRefetch(queryClient: QueryClient, queryKey: QueryKey) {
+  const isFetching = () =>
+    queryClient
+      .getQueryCache()
+      .findAll({ queryKey })
+      .some((query) => query.state.fetchStatus === "fetching");
+  await expect.poll(isFetching).toBe(true);
+  await act(async () => {});
 }
 
 /** Lets the host answer the page's `ordinal`-th inspection and update check. */
@@ -485,6 +557,18 @@ describe("saving a secret", () => {
       .poll(page.read)
       .toMatchObject({ installation: { status: "ready", installation: installed("1.0.0") } });
   });
+
+  it("asks again when a settled required secret is cleared and a different key is saved", async () => {
+    const page = openPage();
+    await answer(page, 1, "1.0.0", "2.0.0");
+
+    await page.writeKey(null);
+    await expect.poll(page.read).toEqual(noSection);
+    expect(asked(page)).toEqual([1, 1]);
+
+    await page.writeKey("sk-second");
+    await answer(page, 2, "2.0.0", "3.0.0");
+  });
 });
 
 describe("cache stability and shared update observation", () => {
@@ -493,27 +577,13 @@ describe("cache stability and shared update observation", () => {
     const dateNow = vi.spyOn(Date, "now").mockImplementation(() => now);
     onTestFinished(() => dateNow.mockRestore());
 
-    const settings = hostWith({});
-    const { queryClient } = settings;
-    queryClient.setDefaultOptions({ queries: { retry: false } });
-    const host = installationHost();
-    const sessions = useSessionStore.getState();
-    sessions.initializeSession("host", null);
-    onTestFinished(() => sessions.clearSession("host"));
-    sessions.updateSessionServerInfo("host", {
-      serverId: "host",
-      hostname: "host",
-      version: null,
-      features: { providerInstallation: true },
-    });
-    const store = storeFor({ host });
     const claude = saved({}, { provider: "claude-work" });
     const codex = saved({}, { provider: "codex" });
-    queryClient.setQueryData(providersSnapshotQueryKey("host"), {
-      requestId: "push",
-      entries: [claude, codex],
-      generatedAt: "pushed",
-    });
+    const {
+      queryClient,
+      hosts: { host },
+      store,
+    } = setupHosts({ serverIds: ["host"], snapshot: [claude, codex] });
 
     const reads = new Map<string, ProviderInstallationRead>();
     const detailRendered: string[] = [];
@@ -539,10 +609,10 @@ describe("cache stability and shared update observation", () => {
     );
 
     const rerender = renderInHost(render(claude));
-    (await nth(host.inspections, 1)).answer(installed("1.0.0"));
-    (await nth(host.inspections, 2)).answer(installed("2.0.0"));
-    (await nth(host.updateChecks, 1)).answer(newer("1.1.0"));
-    (await nth(host.updateChecks, 2)).answer(newer("2.1.0"));
+    (await nthFor(host.inspectionsFor, "claude-work", 1)).answer(installed("1.0.0"));
+    (await nthFor(host.inspectionsFor, "codex", 1)).answer(installed("2.0.0"));
+    (await nthFor(host.updateChecksFor, "claude-work", 1)).answer(newer("1.1.0"));
+    (await nthFor(host.updateChecksFor, "codex", 1)).answer(newer("2.1.0"));
     await expect.poll(() => reads.get("detail")?.updates.status).toBe("ready");
 
     const inspectsBefore = host.inspections.length;
@@ -584,11 +654,9 @@ describe("cache stability and shared update observation", () => {
       .toMatchObject({ installation: { status: "ready", installation: unreadable } });
 
     page.rendered.length = 0;
-    page.refresh();
+    void page.refresh();
     await nth(page.host.inspections, 2);
-    // Wait for React Query to notify the hook about the background fetch.
-    await expect.poll(() => page.queryClient.isFetching()).toBeGreaterThan(0);
-    await expect.poll(() => page.rendered.length).toBeGreaterThan(0);
+    await waitForRefetch(page.queryClient, installationQueryKey("host", "claude-work"));
     expect(page.read().installation).toEqual({ status: "ready", installation: unreadable });
     expect(page.rendered).not.toContain("loading");
 
@@ -605,10 +673,9 @@ describe("cache stability and shared update observation", () => {
       });
 
     page.renderedUpdates.length = 0;
-    page.refresh();
+    void page.refresh();
     await nth(page.host.updateChecks, 2);
-    await expect.poll(() => page.queryClient.isFetching()).toBeGreaterThan(0);
-    await expect.poll(() => page.renderedUpdates.length).toBeGreaterThan(0);
+    await waitForRefetch(page.queryClient, updateCheckQueryKey("host", "claude-work"));
     expect(page.read().updates).toEqual({
       status: "ready",
       updateCheck: { status: "error", message: "Registry unreachable" },
@@ -627,10 +694,9 @@ describe("cache stability and shared update observation", () => {
       });
 
     page.renderedUpdates.length = 0;
-    page.refresh();
+    void page.refresh();
     await nth(page.host.updateChecks, 3);
-    await expect.poll(() => page.queryClient.isFetching()).toBeGreaterThan(0);
-    await expect.poll(() => page.renderedUpdates.length).toBeGreaterThan(0);
+    await waitForRefetch(page.queryClient, updateCheckQueryKey("host", "claude-work"));
     expect(page.read().updates).toEqual({
       status: "ready",
       updateCheck: { status: "unknown", message: "Cannot determine" },
@@ -645,43 +711,28 @@ describe("cache stability and shared update observation", () => {
       .poll(page.read)
       .toMatchObject({ installation: { status: "ready", installation: installed("1.0.0") } });
 
-    page.refresh();
+    void page.refresh();
     (await nth(page.host.inspections, 2)).fail("Timed out");
     await expect
       .poll(page.read)
       .toMatchObject({ installation: { status: "error", message: "Timed out" } });
 
     page.rendered.length = 0;
-    page.refresh();
+    void page.refresh();
     await nth(page.host.inspections, 3);
-    await expect.poll(() => page.queryClient.isFetching()).toBeGreaterThan(0);
-    await expect.poll(() => page.rendered.length).toBeGreaterThan(0);
+    await waitForRefetch(page.queryClient, installationQueryKey("host", "claude-work"));
     expect(page.read().installation).toEqual({ status: "error", message: "Timed out" });
     expect(page.rendered).not.toContain("loading");
   });
 
   it("routes update progress by provider and releases once the last consumer unmounts", async () => {
-    const settings = hostWith({});
-    const { queryClient } = settings;
-    queryClient.setDefaultOptions({ queries: { retry: false } });
-    const host = installationHost();
-    const sessions = useSessionStore.getState();
-    sessions.initializeSession("host", null);
-    onTestFinished(() => sessions.clearSession("host"));
-    sessions.updateSessionServerInfo("host", {
-      serverId: "host",
-      hostname: "host",
-      version: null,
-      features: { providerInstallation: true },
-    });
-    const store = storeFor({ host });
     const claude = saved({}, { provider: "claude-work" });
     const codex = saved({}, { provider: "codex" });
-    queryClient.setQueryData(providersSnapshotQueryKey("host"), {
-      requestId: "push",
-      entries: [claude, codex],
-      generatedAt: "pushed",
-    });
+    const {
+      queryClient,
+      hosts: { host },
+      store,
+    } = setupHosts({ serverIds: ["host"], snapshot: [claude, codex] });
 
     const reads = new Map<string, ProviderInstallationRead>();
     function Consumer({ id, entry }: { id: string; entry: ProviderSnapshotEntry }) {
@@ -701,6 +752,8 @@ describe("cache stability and shared update observation", () => {
     const rerender = renderInHost(render(true, true, true));
     expect(host.subscribeCounts.get("claude-work")).toBe(1);
     expect(host.subscribeCounts.get("codex")).toBe(1);
+    (await nthFor(host.inspectionsFor, "claude-work", 1)).answer(installed("1.0.0"));
+    (await nthFor(host.updateChecksFor, "claude-work", 1)).answer(newer("2.0.0"));
 
     const claudeOp = { id: "claude-op", startedAt: "2026-01-01T00:00:00.000Z" };
     const codexOp = { id: "codex-op", startedAt: "2026-01-01T00:00:00.000Z" };
@@ -715,6 +768,17 @@ describe("cache stability and shared update observation", () => {
     await expect.poll(() => reads.get("row:codex")?.action?.current?.operation.id).toBe("codex-op");
     expect(reads.get("row:claude")?.action?.current?.operation.id).toBe("claude-op");
     expect(reads.get("detail:claude")?.action?.current?.operation.id).toBe("claude-op");
+
+    // Live completion with both row and detail mounted invalidates once (not twice).
+    host.reportUpdate(
+      { ...claudeOp, status: "succeeded", finishedAt: "2026-01-01T00:01:00.000Z" },
+      "claude-work",
+    );
+    (await nthFor(host.inspectionsFor, "claude-work", 2)).answer(installed("2.0.0"));
+    (await nthFor(host.updateChecksFor, "claude-work", 2)).answer(newer("2.1.0"));
+    await act(async () => {});
+    expect(host.inspectionsFor("claude-work")).toHaveLength(2);
+    expect(host.updateChecksFor("claude-work")).toHaveLength(2);
 
     // Unmount detail while claude row stays mounted: no release yet.
     rerender(render(false, true, true));
@@ -732,26 +796,10 @@ describe("cache stability and shared update observation", () => {
   });
 
   it("keeps observations isolated per client when a client is replaced", async () => {
-    const settings = hostWith({});
-    const { queryClient } = settings;
-    queryClient.setDefaultOptions({ queries: { retry: false } });
+    const claude = saved({}, { provider: "claude-work" });
+    const { queryClient } = setupHosts({ serverIds: ["host"], snapshot: [claude] });
     const first = installationHost();
     const second = installationHost();
-    const sessions = useSessionStore.getState();
-    sessions.initializeSession("host", null);
-    onTestFinished(() => sessions.clearSession("host"));
-    sessions.updateSessionServerInfo("host", {
-      serverId: "host",
-      hostname: "host",
-      version: null,
-      features: { providerInstallation: true },
-    });
-    const claude = saved({}, { provider: "claude-work" });
-    queryClient.setQueryData(providersSnapshotQueryKey("host"), {
-      requestId: "push",
-      entries: [claude],
-      generatedAt: "pushed",
-    });
 
     const reads = new Map<string, ProviderInstallationRead>();
     function Consumer({ id }: { id: string }) {
@@ -810,14 +858,7 @@ describe("cache stability and shared update observation", () => {
     await answer(page, 1, "1.0.0", "2.0.0");
 
     page.unmount();
-    askProviderInstallationAgain(page.queryClient, "host", "claude-work");
-    const isInvalidated = () => {
-      const queries = page.queryClient
-        .getQueryCache()
-        .findAll({ queryKey: installationQueryKey("host", "claude-work") });
-      return queries.every((query) => query.state.isInvalidated);
-    };
-    await expect.poll(isInvalidated).toBe(true);
+    await askProviderInstallationAgain(page.queryClient, "host", "claude-work");
 
     page.show({ serverId: "host", provider: "claude-work" });
     await answer(page, 2, "1.1.0", "2.1.0");
@@ -837,5 +878,37 @@ describe("cache stability and shared update observation", () => {
     );
     await expect.poll(page.updateStatus).toBe("succeeded");
     await answer(page, 2, "2.0.0", "2.1.0");
+  });
+
+  it("refetches once on reopen when an update succeeded while unmounted", async () => {
+    const page = openPage();
+    await answer(page, 1, "1.0.0", "2.0.0");
+
+    const operation = { id: "update-unmounted", startedAt: "2026-01-01T00:00:00.000Z" };
+    page.host.reportUpdate({ ...operation, status: "running" }, "claude-work");
+    await expect.poll(page.updateStatus).toBe("running");
+
+    page.unmount();
+    page.host.setSnapshot(
+      {
+        operation: {
+          ...operation,
+          status: "succeeded",
+          finishedAt: "2026-01-01T00:01:00.000Z",
+        },
+        output: [],
+      },
+      "claude-work",
+    );
+
+    page.show({ serverId: "host", provider: "claude-work" });
+    await expect.poll(page.updateStatus).toBe("succeeded");
+    await answer(page, 2, "2.0.0", "2.1.0");
+
+    // Reopening again while the daemon still holds the same succeeded update does not refetch.
+    page.unmount();
+    page.show({ serverId: "host", provider: "claude-work" });
+    await expect.poll(page.updateStatus).toBe("succeeded");
+    expect(asked(page)).toEqual([2, 2]);
   });
 });
