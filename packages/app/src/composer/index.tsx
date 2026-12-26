@@ -2504,7 +2504,7 @@ function ComposerContentImpl({
           onLayout={handleDockLayout}
         >
           <View style={inputAreaContentStyle}>
-            {!isFullscreen && hasAgent && supportsQueue ? (
+            {!isFullscreen && hasAgent ? (
               <ComposerQueueTrack
                 serverId={serverId}
                 agentId={agentId}
