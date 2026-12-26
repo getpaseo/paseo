@@ -33,6 +33,7 @@ import {
 import { Tooltip, TooltipTrigger, TooltipContent } from "@/components/ui/tooltip";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { HEADER_CONTROL_HEIGHT } from "@/components/ui/control-geometry";
+import { PLUGIN_HEADER_BUTTON_MAX_WIDTH, resolvePluginHeaderButtonLimit } from "./layout";
 import {
   iconButtonChromeStyle,
   type IconButtonChromeState,
@@ -679,6 +680,10 @@ export function usePluginWorkspaceMenu(serverId: string, workspaceId: string): P
   return useMemo(() => buttonsMenu(entries), [entries]);
 }
 
+export function usePluginHeaderButtonCount(serverId: string, workspaceId: string): number {
+  return useButtons(serverId, workspaceId, null).length;
+}
+
 export function PluginHeaderButtons({
   serverId,
   workspaceId,
@@ -692,7 +697,7 @@ export function PluginHeaderButtons({
   const hosts = useHosts();
   const { t } = useTranslation();
   const hostLabel = hosts.find((host) => host.serverId === serverId)?.label ?? serverId;
-  const limit = compact || width < 1100 ? 1 : 3;
+  const limit = resolvePluginHeaderButtonLimit(compact, width);
   const visible = entries.slice(0, limit);
   const overflow = entries.slice(limit);
   const overflowStyle = useCallback(
@@ -757,7 +762,7 @@ const styles = StyleSheet.create((theme) => ({
     borderWidth: theme.borderWidth[1],
     borderColor: theme.colors.borderAccent,
   },
-  button: { flexShrink: 1, minWidth: 0, maxWidth: 160 },
+  button: { flexShrink: 1, minWidth: 0, maxWidth: PLUGIN_HEADER_BUTTON_MAX_WIDTH },
   active: { backgroundColor: theme.colors.surface2 },
   disabled: { opacity: theme.opacity[50] },
   tooltipLabel: { fontSize: theme.fontSize.sm, color: theme.colors.foreground },

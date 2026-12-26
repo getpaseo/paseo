@@ -1,13 +1,16 @@
 import { Fragment, memo, useMemo, type ReactNode } from "react";
-import { View } from "react-native";
+import { useWindowDimensions, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
-import { SidebarMenuToggle } from "@/components/headers/sidebar-menu-toggle";
+import {
+  SidebarMenuToggle,
+  useWideSidebarMenuToggleSlot,
+} from "@/components/headers/sidebar-menu-toggle";
 import { ToolbarCapsule, useToolbarStyle } from "@/components/ui/toolbar-chrome";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { isWeb } from "@/constants/platform";
 import { WorkspaceActions as WorkspaceGitActions } from "@/git/workspace-actions";
-import { HostRefusalHeaderButton, useHostRefusalHeaderAction } from "@/hosts/host-refusal-sheet";
-import { PluginHeaderButtons } from "@/plugins";
+import { useHostRefusalHeaderAction } from "@/hosts/host-refusal-sheet";
+import { PluginHeaderButtons, usePluginHeaderButtonCount } from "@/plugins";
 import { WorkspaceScriptsButton } from "@/screens/workspace/scripts";
 import {
   WorkspaceHeaderMenuDesktop,
@@ -15,13 +18,10 @@ import {
 } from "@/screens/workspace/workspace-header-menu";
 import { getWorkspaceDirectory } from "@/screens/workspace/workspace-selectors";
 import type { WorkspaceTabDescriptor } from "@/screens/workspace/workspace-tabs-types";
-import { useCenterChromeLayout, useLeadingPresentation } from "@/shell-layout/provider";
+import { useCenterChromeLayout } from "@/shell-layout/provider";
 import { usePanelStore } from "@/stores/panel-store";
 import { useWorkspace } from "@/stores/session-store-hooks";
-import {
-  useHasWindowChromeObstruction,
-  useOwnedTopBandTrailingObstructionWidth,
-} from "@/utils/desktop-window";
+import { useOwnedTopBandTrailingObstructionWidth } from "@/utils/desktop-window";
 import { useVerticalBarUse } from "@/window-layout";
 import { useWorkspaceRef } from "@/workspace/context";
 import type { WorkspaceFileLocation } from "@/workspace/file-open";
@@ -61,9 +61,10 @@ export const WorkspaceHeader = memo(function WorkspaceHeader({
   const isFocusModeEnabled = usePanelStore((state) => state.desktop.focusModeEnabled);
   const actionsInBar = useVerticalBarUse("center") !== "nothing";
   const centerChrome = useCenterChromeLayout();
-  const leadingPresentation = useLeadingPresentation();
-  const hasTopLeftWindowControls = useHasWindowChromeObstruction("top-left");
+  const { width: windowWidth } = useWindowDimensions();
+  const leadingSlot = useWideSidebarMenuToggleSlot();
   const topBandTrailingObstructionWidth = useOwnedTopBandTrailingObstructionWidth();
+  const pluginButtonCount = usePluginHeaderButtonCount(serverId, workspaceId);
   const descriptor = useWorkspace(serverId, workspaceId);
   const workspaceDirectory = getWorkspaceDirectory(descriptor);
   const activeFile = useActiveFileLocation(activeTab);
@@ -76,14 +77,14 @@ export const WorkspaceHeader = memo(function WorkspaceHeader({
   const scripts = useHeaderScripts(liveTerminalIds);
   const subtitle = useHeaderProjectRow(fields);
 
-  const leadingPillVisible =
-    isWideTouchPill && !hasTopLeftWindowControls && leadingPresentation !== "dock";
   const collapseAccessories = shouldCollapseWideWorkspaceAccessories({
     toolbarStyle: isWideTouchPill ? "pill" : "bare-icon",
     centerWidth: centerChrome.width,
+    windowWidth,
     topRightObstructionWidth: topBandTrailingObstructionWidth,
-    leadingPillVisible,
+    leadingSlot: isWideTouchPill ? leadingSlot : "hidden",
     actionsInVerticalBar: actionsInBar,
+    pluginButtonCount,
     hasHostNotice: hostNotice !== null,
     hasOpenInEditor: isWeb && Boolean(workspaceDirectory),
   });
@@ -174,7 +175,7 @@ export const WorkspaceHeader = memo(function WorkspaceHeader({
     return (
       // Its menus and pending actions belong to the workspace they were opened from.
       <Fragment key={workspace.key}>
-        {actionsInBar ? null : <HostRefusalHeaderButton serverId={serverId} />}
+        {actionsInBar ? null : hostNotice}
         {accessories}
         {workspaceDirectory && !actionsInBar ? explorerAction : null}
       </Fragment>
@@ -187,7 +188,6 @@ export const WorkspaceHeader = memo(function WorkspaceHeader({
     hostNotice,
     isWideTouchPill,
     menuActions,
-    serverId,
     workspace,
     workspaceDirectory,
   ]);

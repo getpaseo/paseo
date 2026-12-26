@@ -108,6 +108,31 @@ function SidebarMenuToggleButton({
   );
 }
 
+export type WideSidebarMenuToggleSlot = "hidden" | "placeholder" | "button";
+
+/**
+ * Single source of truth for what `SidebarMenuToggle` renders on wide layouts so callers budgeting
+ * top-row width never drift from corner ownership, window-control obstruction, or overlay state.
+ */
+export function useWideSidebarMenuToggleSlot(): WideSidebarMenuToggleSlot {
+  const ownsTopLeft = useOwnsWindowChromeCorner("top-left");
+  const hasTopLeftWindowControls = useHasWindowChromeObstruction("top-left");
+  const leftSidebarPresentation = useLeadingPresentation();
+  const isOverlayOpen = useEffectiveOverlay() === "leading";
+
+  if (!ownsTopLeft) {
+    return "hidden";
+  }
+  // Without left window controls, the sidebar's own top bar owns the toggle while docked or open.
+  if (!hasTopLeftWindowControls && leftSidebarPresentation === "dock") {
+    return "hidden";
+  }
+  if (hasTopLeftWindowControls || (leftSidebarPresentation === "overlay" && isOverlayOpen)) {
+    return "placeholder";
+  }
+  return "button";
+}
+
 export function SidebarMenuToggle({
   style,
   pill = false,
@@ -116,11 +141,8 @@ export function SidebarMenuToggle({
 }: SidebarMenuToggleProps = {}) {
   const isMobile = useIsCompactFormFactor();
   const chromeScope = useIconButtonChromeScope();
-  const ownsTopLeft = useOwnsWindowChromeCorner("top-left");
-  const hasTopLeftWindowControls = useHasWindowChromeObstruction("top-left");
-  const leftSidebarPresentation = useLeadingPresentation();
-  const isOverlayOpen = useEffectiveOverlay() === "leading";
-  const inPill = pill || chromeScope === "pill";
+  const wideSlot = useWideSidebarMenuToggleSlot();
+  const inPill = chromeScope === "pill";
   const resolvedStyle = useMemo(
     () => [isMobile || inPill ? styles.leadingToggleCompact : styles.leadingToggleWide, style],
     [inPill, isMobile, style],
@@ -130,19 +152,11 @@ export function SidebarMenuToggle({
     [resolvedStyle],
   );
 
-  if (!isMobile && !ownsTopLeft) {
+  if (!isMobile && wideSlot === "hidden") {
     return null;
   }
 
-  // Without left window controls, the sidebar's own top bar owns the toggle while docked or open.
-  if (!isMobile && !hasTopLeftWindowControls && leftSidebarPresentation === "dock") {
-    return null;
-  }
-
-  if (
-    !isMobile &&
-    (hasTopLeftWindowControls || (leftSidebarPresentation === "overlay" && isOverlayOpen))
-  ) {
+  if (!isMobile && wideSlot === "placeholder") {
     return (
       <View pointerEvents="none" style={placeholderStyle}>
         <View style={styles.desktopMenuIconSpace} />

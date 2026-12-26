@@ -205,16 +205,33 @@ function useWorkspaceOpenInEditorModel({
     [updatePreferredEditor, toast, t],
   );
 
+  const handleOpenPrimary = useCallback(() => {
+    if (primaryOption) {
+      handleOpenTarget(primaryOption);
+    }
+  }, [handleOpenTarget, primaryOption]);
+
+  const handleSelectAndOpenTarget = useCallback(
+    (target: OpenTarget) => {
+      handleSelectTarget(target);
+      handleOpenTarget(target);
+    },
+    [handleOpenTarget, handleSelectTarget],
+  );
+
+  const isAvailable = canResolveWorkspace && primaryOption !== null && targets.length > 0;
+
   return {
     t,
-    canResolveWorkspace,
+    isAvailable,
     activeFileName,
     targets,
     effectivePreferredEditorId,
     primaryOption,
     openMutation,
-    handleOpenTarget,
+    handleOpenPrimary,
     handleSelectTarget,
+    handleSelectAndOpenTarget,
   };
 }
 
@@ -240,11 +257,12 @@ export function useWorkspaceOpenInEditorMenuPage({
 }): WorkspaceOpenInEditorMenuPage {
   const {
     t,
-    canResolveWorkspace,
+    isAvailable,
     targets,
     effectivePreferredEditorId,
     primaryOption,
-    handleOpenTarget,
+    handleOpenPrimary,
+    handleSelectAndOpenTarget,
   } = useWorkspaceOpenInEditorModel({
     serverId,
     cwd: cwd ?? "",
@@ -252,14 +270,8 @@ export function useWorkspaceOpenInEditorMenuPage({
     activeFile,
   });
 
-  const handleOpenPrimary = useCallback(() => {
-    if (primaryOption) {
-      handleOpenTarget(primaryOption);
-    }
-  }, [handleOpenTarget, primaryOption]);
-
   return useMemo(() => {
-    if (!canResolveWorkspace || !primaryOption || targets.length === 0) {
+    if (!isAvailable || !primaryOption) {
       return { trigger: null, pages: [] };
     }
     if (targets.length === 1) {
@@ -297,17 +309,17 @@ export function useWorkspaceOpenInEditorMenuPage({
               key={target.id}
               target={target}
               isPreferred={target.id === effectivePreferredEditorId}
-              onSelect={handleOpenTarget}
+              onSelect={handleSelectAndOpenTarget}
             />
           )),
         },
       ],
     };
   }, [
-    canResolveWorkspace,
     effectivePreferredEditorId,
     handleOpenPrimary,
-    handleOpenTarget,
+    handleSelectAndOpenTarget,
+    isAvailable,
     primaryOption,
     t,
     targets,
@@ -323,13 +335,13 @@ export function WorkspaceOpenInEditorButton({
 }: WorkspaceOpenInEditorButtonProps) {
   const {
     t,
-    canResolveWorkspace,
+    isAvailable,
     activeFileName,
     targets,
     effectivePreferredEditorId,
     primaryOption,
     openMutation,
-    handleOpenTarget,
+    handleOpenPrimary,
     handleSelectTarget,
   } = useWorkspaceOpenInEditorModel({
     serverId,
@@ -357,13 +369,7 @@ export function WorkspaceOpenInEditorButton({
     [],
   );
 
-  const handlePrimaryPress = useCallback(() => {
-    if (primaryOption) {
-      handleOpenTarget(primaryOption);
-    }
-  }, [primaryOption, handleOpenTarget]);
-
-  if (!canResolveWorkspace || !primaryOption || targets.length === 0) {
+  if (!isAvailable || !primaryOption) {
     return null;
   }
 
@@ -373,7 +379,7 @@ export function WorkspaceOpenInEditorButton({
         <Pressable
           testID="workspace-open-in-editor-primary"
           style={primaryPressableStyle}
-          onPress={handlePrimaryPress}
+          onPress={handleOpenPrimary}
           disabled={openMutation.isPending}
           accessibilityRole="button"
           accessibilityLabel={

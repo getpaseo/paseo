@@ -5,17 +5,21 @@ import { Text } from "react-native";
 import { SafeAreaInsetsContext, type EdgeInsets } from "react-native-safe-area-context";
 import { UnistylesRuntime } from "react-native-unistyles";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { page } from "vitest/browser";
 import { BackHeader } from "@/components/headers/back-header";
 import { CompactHeader } from "@/components/headers/compact-header";
 import { HeaderToggleButton } from "@/components/headers/header-toggle-button";
+import { MenuHeader } from "@/components/headers/menu-header";
 import { FLOATING_CAPSULE_PITCH, FLOATING_CONTROL_SIZE } from "@/components/ui/floating-control";
 import {
   createNativePointerCapabilitiesSource,
   PointerCapabilitiesProvider,
   type PointerCapabilitiesSource,
 } from "@/hooks/pointer-capabilities";
+import { installTestPlugins, type InstalledTestPlugins } from "@/plugins/testing";
 import {
   ShellLayoutProvider,
+  useCenterChromeLayout,
   ViewportContext,
   type ShellIntent,
   type ViewportSnapshot,
@@ -80,8 +84,27 @@ const HEADER_NODE = (
 let root: Root;
 let host: HTMLDivElement;
 let queryClient: QueryClient;
+let installedPlugins: InstalledTestPlugins | null = null;
 const initialPanel = usePanelStore.getState();
 const initialSessions = useSessionStore.getState();
+
+const THREE_HEADER_BUTTONS_BUNDLE = `(function() {
+  return { default: function(plugin) {
+    for (const [id, title] of [["preview", "Preview App"], ["deploy", "Deploy Logs"], ["db", "Database UI"]]) {
+      plugin.addHeaderButton({
+        id,
+        workspaceId: "${WORKSPACE.workspaceId}",
+        button: { title, icon: "Inbox", behavior: { kind: "action", onPress: function() {} } },
+      });
+    }
+    return function() {};
+  }};
+})`;
+
+function CenterChromeHeightProbe() {
+  const { headerHeight } = useCenterChromeLayout();
+  return <Text testID="solved-header-height">{headerHeight}</Text>;
+}
 
 function makeViewport(
   width: number,
@@ -130,6 +153,7 @@ function WorkspaceShell({ intent, children }: { intent: ShellIntent; children: R
   const model = createTestWorkspaceScreenModel(WORKSPACE);
   return (
     <ShellLayoutProvider intent={intent} reconcileOverlayStore={false}>
+      <CenterChromeHeightProbe />
       <VerticalBarSlotHost />
       <WorkspaceProvider workspace={WORKSPACE}>
         <WorkspaceScreenModelProvider model={model}>
@@ -230,6 +254,8 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  installedPlugins?.clear();
+  installedPlugins = null;
   act(() => root.unmount());
   host.remove();
   queryClient.clear();
@@ -240,10 +266,12 @@ afterEach(() => {
 });
 
 describe("Wide touch top rows and workspace accessory collapse", () => {
-  it("renders 48pt pills, flush x=525 trailing capsule, no hairline, 84pt clearance, and folded accessories on unfolded Duo portrait", async () => {
+  it("renders 48pt pills, flush x=525 trailing capsule, no hairline, 84pt solved+rendered clearance, and folded accessories on unfolded Duo portrait", async () => {
     const vp = makeViewport(669, 951, DUO_INSETS, DUO_TOP_BAND);
-    renderInShell(vp, makeIntent({ touchPrimaryPointer: true }), TOUCH, HEADER_NODE);
+    // Omit touchPrimaryPointer (as production intents do) so ShellLayoutProvider derives it from pointer capabilities.
+    renderInShell(vp, makeIntent(), TOUCH, HEADER_NODE);
 
+    expect(Number(byId("solved-header-height")!.textContent)).toBe(84);
     expect(box("composer-dock-header").height).toBe(84);
     expect(getComputedStyle(byId("screen-header-row")!).borderBottomWidth).toBe("0px");
     expect(box("header-sidebar-pill")).toMatchObject({
@@ -268,23 +296,41 @@ describe("Wide touch top rows and workspace accessory collapse", () => {
     expect(document.querySelector('[data-testid="workspace-header-scripts"]')).not.toBeNull();
   });
 
-  it("keeps 32pt accessories inline on iPad landscape (890pt) and folds them on iPad portrait (514pt) with no empty leading pill", () => {
-    const touchDocked = makeIntent({ leadingWantedDocked: true, touchPrimaryPointer: true });
-    renderInShell(makeViewport(1210, 834, IPAD_INSETS), touchDocked, TOUCH, HEADER_NODE, 890);
+  it("keeps 32pt accessories inline on iPad landscape (890pt), folds on iPad portrait (514pt), and folds multi-plugin rows so title keeps >= 140pt", async () => {
+    const dockedIntent = makeIntent({ leadingWantedDocked: true });
+    renderInShell(makeViewport(1210, 834, IPAD_INSETS), dockedIntent, TOUCH, HEADER_NODE, 890);
+    expect(Number(byId("solved-header-height")!.textContent)).toBe(82);
+    expect(box("composer-dock-header").height).toBe(82);
     expect(byId("header-sidebar-pill")).toBeNull();
     expect(byId("workspace-header-accessories")).not.toBeNull();
     expect(box("workspace-header-trailing-capsule").right).toBe(890 - 16);
 
-    renderInShell(makeViewport(834, 1210, IPAD_INSETS), touchDocked, TOUCH, HEADER_NODE, 514);
+    renderInShell(makeViewport(834, 1210, IPAD_INSETS), dockedIntent, TOUCH, HEADER_NODE, 514);
     expect(byId("header-sidebar-pill")).toBeNull();
     expect(byId("workspace-header-accessories")).toBeNull();
     expect(byId("workspace-header-trailing-capsule")).not.toBeNull();
+
+    // 3 workspace plugin header buttons on a 650pt center (window >= 1100pt) fold into ⋯ instead of squeezing the title below 140pt.
+    await page.viewport(1100, 834);
+    installedPlugins = installTestPlugins(
+      [{ id: "multi-header-buttons", clientBundle: THREE_HEADER_BUTTONS_BUNDLE }],
+      WORKSPACE.serverId,
+    );
+    renderInShell(
+      makeViewport(1100, 834, IPAD_INSETS),
+      makeIntent({ leadingWantedDocked: true, leadingPreferredWidth: 450 }),
+      TOUCH,
+      HEADER_NODE,
+      650,
+    );
+    expect(byId("workspace-header-accessories")).toBeNull();
+    expect(box("workspace-header-title").width).toBeGreaterThanOrEqual(140);
   });
 
   it("renders BackHeader 48pt pill and omits empty CompactHeader nav pill on unfolded portrait with docked sidebar", () => {
     renderInShell(
       makeViewport(834, 1210, IPAD_INSETS),
-      makeIntent({ touchPrimaryPointer: true }),
+      makeIntent(),
       TOUCH,
       <BackHeader title="Host details" onBack={noop} />,
     );
@@ -293,11 +339,7 @@ describe("Wide touch top rows and workspace accessory collapse", () => {
 
     renderInShell(
       makeViewport(669, 951, DUO_INSETS, DUO_TOP_BAND),
-      makeIntent({
-        leadingWantedDocked: true,
-        leadingPreferredWidth: 269,
-        touchPrimaryPointer: true,
-      }),
+      makeIntent({ leadingWantedDocked: true, leadingPreferredWidth: 269 }),
       TOUCH,
       <CompactHeader
         navigation="menu"
@@ -318,14 +360,9 @@ describe("Wide touch top rows and workspace accessory collapse", () => {
     expect(box("compact-header-bar-group-actions").right).toBe(400 - 144);
   });
 
-  it("preserves pointer desktop bare icons, 36pt header, hairline, ⋯ after title, and inline accessories", () => {
-    renderInShell(
-      makeViewport(1280, 800, ZERO_INSETS),
-      makeIntent({ touchPrimaryPointer: false }),
-      POINTER,
-      HEADER_NODE,
-      514,
-    );
+  it("preserves pointer desktop bare icons, 36pt solved+rendered header, hairline, ⋯ after title, and menu toggle alignment", () => {
+    renderInShell(makeViewport(1280, 800, ZERO_INSETS), makeIntent(), POINTER, HEADER_NODE, 514);
+    expect(Number(byId("solved-header-height")!.textContent)).toBe(36);
     expect(box("composer-dock-header").height).toBe(36);
     expect(getComputedStyle(byId("screen-header-row")!).borderBottomWidth).toBe("1px");
     expect(byId("header-sidebar-pill")).toBeNull();
@@ -333,5 +370,15 @@ describe("Wide touch top rows and workspace accessory collapse", () => {
     expect(box("workspace-header-menu-trigger").left).toBeLessThan(
       box("workspace-explorer-toggle").left,
     );
+    const workspaceToggleLeft = box("menu-button").left;
+
+    renderInShell(
+      makeViewport(1280, 800, ZERO_INSETS),
+      makeIntent(),
+      POINTER,
+      <MenuHeader title="Plugins" />,
+      514,
+    );
+    expect(box("menu-button").left).toBe(workspaceToggleLeft);
   });
 });

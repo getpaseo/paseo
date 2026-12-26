@@ -95,12 +95,6 @@ export function useWorkspaceGitMenuPage({
               archiveShortcutKeys={archiveShortcutKeys}
               needsSeparator={action.startsGroup}
               showSeparator={index > 0}
-              closeOnSelect={
-                action.status === "idle" &&
-                action.id === "pr" &&
-                action.label === action.pendingLabel &&
-                action.label === action.successLabel
-              }
             />
           )),
         },

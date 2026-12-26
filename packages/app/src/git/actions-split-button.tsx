@@ -37,13 +37,22 @@ interface GitActionMenuItemProps {
   closeOnSelect?: boolean;
 }
 
+function shouldCloseGitActionOnSelect(action: GitAction): boolean {
+  return (
+    action.status === "idle" &&
+    action.id === "pr" &&
+    action.label === action.pendingLabel &&
+    action.label === action.successLabel
+  );
+}
+
 export function GitActionMenuItem({
   action,
   onSelect,
   archiveShortcutKeys,
   needsSeparator,
   showSeparator,
-  closeOnSelect,
+  closeOnSelect = shouldCloseGitActionOnSelect(action),
 }: GitActionMenuItemProps) {
   const handleSelect = useCallback(() => onSelect(action), [onSelect, action]);
   const trailing = useMemo(
@@ -165,12 +174,6 @@ export function GitActionsSplitButton({
               archiveShortcutKeys={archiveShortcutKeys}
               needsSeparator={action.startsGroup}
               showSeparator={index > 0}
-              closeOnSelect={
-                action.status === "idle" &&
-                action.id === "pr" &&
-                action.label === action.pendingLabel &&
-                action.label === action.successLabel
-              }
             />
           ))}
         </DropdownMenuContent>
@@ -235,12 +238,6 @@ export function GitActionsSplitButton({
                     archiveShortcutKeys={archiveShortcutKeys}
                     needsSeparator={action.startsGroup}
                     showSeparator={index > 0}
-                    closeOnSelect={
-                      action.status === "idle" &&
-                      action.id === "pr" &&
-                      action.label === action.pendingLabel &&
-                      action.label === action.successLabel
-                    }
                   />
                 ))}
               </DropdownMenuContent>
