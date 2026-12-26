@@ -8,6 +8,7 @@ import type {
   PluginComposerPillContribution,
 } from "@getpaseo/plugin/client";
 import type { InstalledPlugin } from "../types";
+import { normalizeComposerPillOrder } from "../composer-pill-order";
 import {
   requireButtonId,
   validateButton,
@@ -23,6 +24,7 @@ export interface RegisteredPluginButton {
   installation: InstalledPlugin;
   placement: ButtonPlacement;
   context: PluginButtonContext;
+  order?: number;
   button: ResolvedPluginButton;
   pending: boolean;
   /**
@@ -74,11 +76,17 @@ export class PluginButtonStore {
     input: PluginComposerPillContribution<PluginText>,
   ): PluginButtonRegistration<PluginText> {
     if (!input.agentId.trim()) throw new Error("Plugin composer pill needs an agent");
-    return this.add(installation, input, "composer", {
-      context: "agent",
-      workspaceId: input.workspaceId.trim(),
-      agentId: input.agentId.trim(),
-    });
+    return this.add(
+      installation,
+      input,
+      "composer",
+      {
+        context: "agent",
+        workspaceId: input.workspaceId.trim(),
+        agentId: input.agentId.trim(),
+      },
+      input.order,
+    );
   }
 
   private add(
@@ -86,9 +94,14 @@ export class PluginButtonStore {
     input: PluginHeaderButtonContribution<PluginText>,
     placement: ButtonPlacement,
     context: PluginButtonContext,
+    rawOrder?: unknown,
   ): PluginButtonRegistration<PluginText> {
     const id = requireButtonId(input.id);
     if (!context.workspaceId.trim()) throw new Error("Plugin button needs a workspace");
+    const order =
+      placement === "composer"
+        ? normalizeComposerPillOrder(`Composer pill ${id}`, rawOrder)
+        : undefined;
     const duplicate = this.entries.some(
       (entry) =>
         entry.installation === installation &&
@@ -113,6 +126,7 @@ export class PluginButtonStore {
         installation,
         placement,
         context,
+        ...(order !== undefined ? { order } : {}),
         button: initialButton,
         pending: false,
         openIn: null,

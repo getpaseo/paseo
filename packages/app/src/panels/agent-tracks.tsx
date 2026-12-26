@@ -9,7 +9,7 @@ import { ComposerTrackBar } from "@/composer/tracks";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { usePaneContext } from "@/panels/pane-context";
 import { useSettings } from "@/hooks/use-settings";
-import { PluginComposerPillItems, PluginComposerPills } from "@/plugins";
+import { PluginComposerTrackPills } from "@/plugins";
 import { AgentHeartbeatsTrack } from "@/schedules/agent-heartbeats-track";
 import { selectAgentTurnPresentation, useSessionStore } from "@/stores/session-store";
 import {
@@ -137,6 +137,14 @@ export const AgentTracks = memo(function AgentTracks({
     <ComposerTrackBar trackViewportRef={trackViewportRef}>
       {/* Pills and the panels they open belong to one agent; only the bar is reused. */}
       <Fragment key={`${serverId}:${workspaceId}:${agentId}`}>
+        <PluginComposerTrackPills
+          serverId={serverId}
+          workspaceId={workspaceId}
+          agentId={agentId}
+          compact={isCompact}
+          fallbackAnchorRef={trackViewportRef}
+          slot="leading"
+        />
         <BackgroundWorkTrack
           model={backgroundModel}
           summary={backgroundWorkSummary}
@@ -160,22 +168,26 @@ export const AgentTracks = memo(function AgentTracks({
           archiveFinishedStatus={archiveFinishedSubagents.status}
           onDetachSubagent={canDetachSubagents ? detachSubagent : undefined}
         />
-        <PluginComposerPillItems
-          serverId={serverId}
-          workspaceId={workspaceId}
-          agentId={agentId}
-          fallbackAnchorRef={trackViewportRef}
-        />
-        <PluginComposerPills
+        <PluginComposerTrackPills
           serverId={serverId}
           workspaceId={workspaceId}
           agentId={agentId}
           compact={isCompact}
+          fallbackAnchorRef={trackViewportRef}
+          slot="default"
         />
         <WorkspaceDiffStatPill
           serverId={serverId}
           workspaceId={workspaceId}
           onPress={handleOpenChanges}
+        />
+        <PluginComposerTrackPills
+          serverId={serverId}
+          workspaceId={workspaceId}
+          agentId={agentId}
+          compact={isCompact}
+          fallbackAnchorRef={trackViewportRef}
+          slot="trailing"
         />
       </Fragment>
     </ComposerTrackBar>

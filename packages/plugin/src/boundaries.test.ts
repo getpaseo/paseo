@@ -1653,9 +1653,27 @@ describe("composer pill item SDK boundary", () => {
         const contribution: PluginComposerPillItemContribution = {
           id: "inbox",
           title: "Inbox",
+          order: 10,
           Component: InboxPill,
         };
         const remove: () => void = client.addComposerPillItem(contribution);
+        client.addComposerPill({
+          id: "imperative",
+          workspaceId: "ws-1",
+          agentId: "agent-1",
+          order: -1,
+          button: { title: "Imp", icon: "Inbox", behavior: { kind: "action", onPress() {} } },
+        });
+        // @ts-expect-error order must be a number on composer pill item contribution
+        client.addComposerPillItem({ id: "bad-order", title: "Bad", order: "10", Component: InboxPill });
+        client.addComposerPill({
+          id: "bad-imp-order",
+          workspaceId: "ws-1",
+          agentId: "agent-1",
+          // @ts-expect-error order must be a number on imperative composer pill contribution
+          order: "10",
+          button: { title: "Bad", icon: "Inbox", behavior: { kind: "action", onPress() {} } },
+        });
         // @ts-expect-error title is required on composer pill item contribution
         client.addComposerPillItem({ id: "missing-title", Component: InboxPill });
         // @ts-expect-error label is required on ComposerPill
