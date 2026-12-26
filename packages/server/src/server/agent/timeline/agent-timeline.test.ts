@@ -2128,3 +2128,130 @@ describe.each(TIMELINE_CONTRACT_BACKENDS)("turn metrics over a '$name' backend",
     ]);
   });
 });
+
+describe.each(TIMELINE_CONTRACT_BACKENDS)(
+  "delivery evidence over a $name backend",
+  ({ create }) => {
+    const scope = root("recipient");
+
+    function prompt(text: string, ids: { messageId?: string; clientMessageId?: string } = {}) {
+      return { type: "user_message", text, ...ids } as const;
+    }
+
+    function delivered(callId: string): AgentTimelineItem {
+      return {
+        type: "tool_call",
+        callId,
+        name: "agent_message",
+        status: "completed",
+        error: null,
+        detail: { type: "plain_text", text: callId },
+      };
+    }
+
+    async function record(timeline: AgentTimeline, items: readonly AgentTimelineItem[]) {
+      await timeline.append(
+        scope,
+        items.map((item) => ({ item })),
+      );
+    }
+
+    async function open(): Promise<AgentTimeline> {
+      const timeline = new AgentTimeline(create());
+      await timeline.create(scope);
+      return timeline;
+    }
+
+    it("returns the rows standing for the requested messages and the newest prompt", async () => {
+      const timeline = await open();
+      const bySubmittedId = prompt("first", { messageId: "native-1", clientMessageId: "sent-1" });
+      const byProviderId = prompt("second", { messageId: "sent-2" });
+      const agentMessage = delivered("paseo-agent-message:sent-3");
+      const changeRequest = delivered("paseo-change-request:sent-4");
+      const last = prompt("last", { messageId: "native-2" });
+      await record(timeline, [
+        bySubmittedId,
+        byProviderId,
+        agentMessage,
+        // A message id is not a tool call's key.
+        delivered("sent-1"),
+        changeRequest,
+        delivered("paseo-agent-message:unrequested"),
+        last,
+        { type: "assistant_message", text: "answer" },
+      ]);
+
+      expect(
+        await timeline.findDeliveryEvidence(scope, {
+          messageIds: ["sent-1", "sent-2", "missing"],
+          callIds: ["paseo-agent-message:sent-3", "paseo-change-request:sent-4"],
+        }),
+      ).toEqual({
+        matches: [bySubmittedId, byProviderId, agentMessage, changeRequest],
+        lastPrompt: last,
+      });
+    });
+
+    it("finds messages delivered before a provider switch", async () => {
+      const timeline = await open();
+      const sent = prompt("before", { clientMessageId: "sent-1" });
+      const agentMessage = delivered("paseo-agent-message:sent-2");
+      await record(timeline, [sent, agentMessage]);
+      const intent = await timeline.beginProviderSwitch(scope, {
+        messageId: "switching",
+        fromProvider: "claude",
+        fromPersistence: null,
+        toProvider: "codex",
+        toConfig: {},
+        context: { includedItems: 2, truncated: false, charCount: 1, budgetChars: 100 },
+      });
+      await timeline.commitProviderSwitch(scope, intent.id, {
+        markerEntry: {
+          item: {
+            type: "provider_switch",
+            fromProvider: "claude",
+            toProvider: "codex",
+            fromSessionId: null,
+            toSessionId: null,
+            context: { includedItems: 2, truncated: false, charCount: 1, budgetChars: 100 },
+          },
+        },
+      });
+
+      const keys = { messageIds: ["sent-1"], callIds: ["paseo-agent-message:sent-2"] };
+      expect(await timeline.findDeliveryEvidence(scope, keys)).toEqual({
+        matches: [sent, agentMessage],
+        lastPrompt: sent,
+      });
+    });
+
+    it("ignores messages a rewind removed from the conversation", async () => {
+      const timeline = await open();
+      const kept = prompt("kept", { messageId: "kept" });
+      await record(timeline, [
+        kept,
+        prompt("removed", { messageId: "removed" }),
+        delivered("paseo-agent-message:sent-1"),
+      ]);
+      const intent = await timeline.beginRewind(scope, "removed");
+      await timeline.recordRewindCut(scope, intent.id, { kind: "at_target" });
+      await timeline.completeRewind(scope, intent.id);
+
+      const keys = { messageIds: ["removed"], callIds: ["paseo-agent-message:sent-1"] };
+      expect(await timeline.findDeliveryEvidence(scope, keys)).toEqual({
+        matches: [],
+        lastPrompt: kept,
+      });
+    });
+
+    it("has no evidence in an empty history", async () => {
+      const timeline = await open();
+
+      const keys = { messageIds: ["sent-1"], callIds: [] };
+      expect(await timeline.findDeliveryEvidence(scope, keys)).toEqual({
+        matches: [],
+        lastPrompt: null,
+      });
+    });
+  },
+);

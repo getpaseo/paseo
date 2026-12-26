@@ -14,6 +14,8 @@ import type { ProviderSubagentDescriptor } from "../provider-subagents/store.js"
 import type {
   AgentTimelineBackend,
   ChildUpdatePlan,
+  DeliveryEvidence,
+  DeliveryKeys,
   MaybePromise,
   PromptTimelineRow,
   RetiredChildSelector,
@@ -193,6 +195,9 @@ export class DeferredTimelineBackend implements AgentTimelineBackend {
     clientMessageId: string,
   ): Promise<AgentTimelineRow | null> {
     return this.defer(() => this.inner.findSubmittedPrompt(scope, clientMessageId));
+  }
+  findDeliveryEvidence(scope: TimelineScope, keys: DeliveryKeys): Promise<DeliveryEvidence> {
+    return this.defer(() => this.inner.findDeliveryEvidence(scope, keys));
   }
   fetch(
     scope: TimelineScope,

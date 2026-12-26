@@ -20,6 +20,8 @@ import type { ProviderSubagentDescriptor } from "../../provider-subagents/store.
 import type {
   AgentTimelineBackend,
   ChildUpdatePlan,
+  DeliveryEvidence,
+  DeliveryKeys,
   TimelineChild,
   TimelineEntry,
   TimelineHead,
@@ -34,6 +36,8 @@ import { MemoryTimelineBackend } from "./memory-backend.js";
 import { planProviderHistory } from "./provider-history.js";
 
 export type {
+  DeliveryEvidence,
+  DeliveryKeys,
   TimelineChild,
   TimelineEntry,
   TimelineHead,
@@ -488,6 +492,11 @@ export class AgentTimeline {
       head: await this.requireHead(scope),
       rows: await this.backendFor(scope).promptRows(scope),
     }));
+  }
+
+  /** What the history shows of messages sent to the agent, to tell which ones reached it. */
+  findDeliveryEvidence(scope: TimelineScope, keys: DeliveryKeys): Promise<DeliveryEvidence> {
+    return this.run(scope, () => this.backendFor(scope).findDeliveryEvidence(scope, keys));
   }
 
   lastItem(scope: TimelineScope): Promise<AgentTimelineItem | null> {

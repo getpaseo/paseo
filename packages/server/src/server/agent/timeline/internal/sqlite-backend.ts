@@ -35,6 +35,8 @@ import type { DaemonDatabase, ReadSql, SchemaModule, WriteSql } from "../../../d
 import type {
   AgentTimelineBackend,
   ChildUpdatePlan,
+  DeliveryEvidence,
+  DeliveryKeys,
   RetiredChildSelector,
   TimelineBackendAppendResult,
   TimelineBackendCommitProviderSwitchResult,
@@ -553,6 +555,31 @@ export class SqliteTimelineBackend implements AgentTimelineBackend {
       const { id } = requireScope(sql, scope);
       const record = findSubmittedPromptRecord(sql, id, clientMessageId);
       return record ? parseRow(record) : null;
+    });
+  }
+
+  findDeliveryEvidence(scope: TimelineScope, keys: DeliveryKeys): DeliveryEvidence {
+    return this.database.read((sql) => {
+      const { id } = requireScope(sql, scope);
+      const messageIds = JSON.stringify(keys.messageIds);
+      const prompts = sql.all<DeliveryRecord>(
+        FIND_DELIVERED_PROMPTS_SQL,
+        id,
+        messageIds,
+        messageIds,
+      );
+      const calls = sql.all<DeliveryRecord>(
+        FIND_DELIVERED_TOOL_CALLS_SQL,
+        id,
+        JSON.stringify(keys.callIds),
+      );
+      const last = sql.get<DeliveryRecord>(FIND_LAST_PROMPT_SQL, id);
+      return {
+        matches: [...prompts, ...calls]
+          .sort((a, b) => a.seq_start - b.seq_start)
+          .map((record) => parseRow(record).item),
+        lastPrompt: last ? (parseRow(last).item as DeliveryEvidence["lastPrompt"]) : null,
+      };
     });
   }
 
@@ -1185,6 +1212,27 @@ function findSubmittedPromptRecord(
 ): RowRecord | undefined {
   return sql.get<RowRecord>(FIND_SUBMITTED_PROMPT_RECORD_SQL, scopeId, clientMessageId);
 }
+
+type DeliveryRecord = Pick<RowRecord, "seq_start" | "row">;
+
+// Delivery recovery reads across provider switches, which end live identities, so it looks rows up
+// by type. Prompts and tool calls keep their text in `row`.
+const DELIVERY_ROWS =
+  "SELECT seq_start, row FROM timeline_rows INDEXED BY timeline_rows_type " +
+  "WHERE scope_id = ? AND retired_by IS NULL ";
+
+export const FIND_DELIVERED_PROMPTS_SQL =
+  DELIVERY_ROWS +
+  "AND item_type = 'user_message' " +
+  "AND (client_message_id IN (SELECT value FROM json_each(?)) " +
+  "OR json_extract(row, '$.item.messageId') IN (SELECT value FROM json_each(?)))";
+
+// A tool call's identity is its call id, so matching it leaves unmatched payloads unread.
+export const FIND_DELIVERED_TOOL_CALLS_SQL =
+  DELIVERY_ROWS + "AND item_type = 'tool_call' AND identity IN (SELECT value FROM json_each(?))";
+
+export const FIND_LAST_PROMPT_SQL =
+  DELIVERY_ROWS + "AND item_type = 'user_message' ORDER BY seq_start DESC LIMIT 1";
 
 function hasActiveTurn(
   sql: ReadSql,

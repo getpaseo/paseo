@@ -5,6 +5,9 @@ import type { ProviderSubagentDescriptor } from "../provider-subagents/store.js"
 import type { DaemonDatabase, ReadSql, WriteSql } from "../../database/index.js";
 import { MemoryTimelineBackend } from "./internal/memory-backend.js";
 import {
+  FIND_DELIVERED_PROMPTS_SQL,
+  FIND_DELIVERED_TOOL_CALLS_SQL,
+  FIND_LAST_PROMPT_SQL,
   FIND_SUBMITTED_PROMPT_RECORD_SQL,
   SqliteTimelineBackend,
 } from "./internal/sqlite-backend.js";
@@ -483,6 +486,40 @@ describe("SQLite timeline reads", () => {
       read();
       expect(database.rowsRead).toBeLessThan(20);
     }
+    database.close();
+  });
+
+  it("reads only the delivery rows asked for and the newest prompt", () => {
+    const { database, backend } = longHistory();
+    database.rowsRead = 0;
+
+    const evidence = backend.findDeliveryEvidence(scope, {
+      messageIds: ["t3"],
+      callIds: ["t400-call"],
+    });
+
+    expect(evidence.matches).toHaveLength(2);
+    expect(evidence.lastPrompt).toMatchObject({ messageId: "t499" });
+    // One scope record, two matches and one prompt out of 1,500 rows.
+    expect(database.rowsRead).toBeLessThan(5);
+    database.close();
+  });
+
+  it.each([
+    ["prompts", FIND_DELIVERED_PROMPTS_SQL],
+    ["tool calls", FIND_DELIVERED_TOOL_CALLS_SQL],
+    ["the newest prompt", FIND_LAST_PROMPT_SQL],
+  ])("looks up %s by row type, not by live identity", (_, statement) => {
+    const database = openTestTimelineDatabase();
+    void new SqliteTimelineBackend(database);
+    const parameters = statement.match(/\?/g)!.map(() => "[]");
+
+    const plan = database.read((sql) =>
+      sql.all<{ detail: string }>(`EXPLAIN QUERY PLAN ${statement}`, ...parameters),
+    );
+
+    expect(plan.map((row) => row.detail).join("\n")).toContain("timeline_rows_type");
+    expect(statement).not.toContain("identity_live");
     database.close();
   });
 

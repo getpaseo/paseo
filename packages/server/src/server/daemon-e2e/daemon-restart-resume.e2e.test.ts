@@ -503,6 +503,63 @@ test.each([false, true])(
   60000,
 );
 
+/** Leaves the queue as a crash does between the provider taking a message and its removal. */
+async function saveInterruptedDispatch(
+  paseoHome: string,
+  message: { recipientId: string; id: string; text: string },
+): Promise<void> {
+  const database = openDaemonDatabase({
+    path: path.join(paseoHome, "paseo.db"),
+    modules: [agentMessageQueueSchema],
+    logger: createTestLogger(),
+  });
+  try {
+    const store = createSqliteAgentMessageQueueStore(database);
+    const enqueuedAt = new Date().toISOString();
+    await store.enqueue({
+      ...message,
+      enqueuedAt,
+      attachments: [],
+      source: null,
+      unarchive: true,
+      clearPendingPermissions: false,
+      urgency: null,
+      held: false,
+    });
+    await store.markDispatching(message.recipientId, [message.id], enqueuedAt);
+  } finally {
+    database.close();
+  }
+}
+
+test("after a crash only the dispatch missing from the history is sent again", async () => {
+  await withDaemons(async ({ root, start, connect }) => {
+    const first = await start();
+    const client = await connect(first.port);
+    const agent = await client.createAgent({
+      provider: "claude",
+      cwd: first.cwd,
+      modeId: "full-access",
+    });
+    await client.sendMessage(agent.id, "DELIVERED_NOTE", { messageId: "delivered" });
+    await client.waitForFinish(agent.id, SETTLE.timeout);
+    await client.close();
+    await stopFixture(first.child, true);
+    for (const [id, text] of [
+      ["delivered", "DELIVERED_NOTE"],
+      ["lost", "LOST_NOTE"],
+    ]) {
+      await saveInterruptedDispatch(first.paseoHome, { recipientId: agent.id, id, text });
+    }
+
+    await start();
+    await expect.poll(() => readSavedQueue(first.paseoHome, agent.id), SETTLE).toEqual([]);
+    await expect.poll(() => promptsContaining(root, "LOST_NOTE"), SETTLE).toHaveLength(1);
+
+    expect(await promptsContaining(root, "DELIVERED_NOTE")).toHaveLength(1);
+  });
+}, 60000);
+
 test("Stop holds the queue and its finish notice across a restart until the next prompt", async () => {
   await withDaemons(async ({ root, start, connect }) => {
     const first = await start();
