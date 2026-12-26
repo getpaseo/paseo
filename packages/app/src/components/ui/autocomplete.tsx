@@ -148,8 +148,6 @@ const AutocompleteRow = memo(function AutocompleteRow({
 
 function AutocompleteStatusRow({ status }: { status: AutocompleteStatus }) {
   const { t } = useTranslation();
-  // Every status has one. React reuses the row's view from one status to the next, and on Android a
-  // testID that comes and goes creates and deletes the view behind it.
   const testID = `composer-autocomplete-${status.kind}`;
 
   if (status.kind === "error") {
