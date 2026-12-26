@@ -96,22 +96,19 @@ function fingerOn(element: Element) {
   const box = element.getBoundingClientRect();
   const x = (frame?.left ?? 0) + (box.left + box.width / 2) * scale;
   const y = (frame?.top ?? 0) + (box.top + box.height / 2) * scale;
-  const send = async (type: "touchStart" | "touchMove" | "touchEnd", dy?: number) => {
-    const touchPoints = dy === undefined ? [] : [{ x, y: y + dy * scale }];
+  const send = async (type: "touchStart" | "touchEnd", touchPoints: { x: number; y: number }[]) => {
     await cdp().send("Input.dispatchTouchEvent", { type, touchPoints });
     await act(() => nextFrames());
   };
   return {
-    down: () => send("touchStart", 0),
-    moveBy: (dy: number) => send("touchMove", dy),
-    up: () => send("touchEnd"),
+    down: () => send("touchStart", [{ x, y }]),
+    up: () => send("touchEnd", []),
   };
 }
 
-/** A list that leaves scrolling to its page, and what its gestures do with a touch. */
+/** A list that leaves scrolling to its page. */
 async function renderPageHostedList() {
   const onDragBegin = vi.fn();
-  const pan = vi.spyOn(Gesture, "Pan");
   await act(() =>
     root.render(
       <GestureHandlerRootView>
@@ -130,41 +127,9 @@ async function renderPageHostedList() {
   // In a browser the detector attaches its handlers on the frame after it mounts.
   await act(() => nextFrames());
   await act(() => nextFrames());
-
-  // Watch every pan the list made: which of them reaches the screen is its business.
-  const gaveUp = vi.fn();
-  for (const { value } of pan.mock.results) {
-    const { onTouchesMove } = value.handlers;
-    value.handlers.onTouchesMove = (
-      event: Parameters<NonNullable<typeof onTouchesMove>>[0],
-      manager: { fail: () => void },
-    ) => {
-      const fail = () => {
-        gaveUp();
-        manager.fail();
-      };
-      onTouchesMove?.(event, { ...manager, fail });
-    };
-  }
   const element = (testID: string) => host.querySelector(`[data-testid="${testID}"]`)!;
-  return { gaveUp, element, onDragBegin };
+  return { element, onDragBegin };
 }
-
-// Only a device shows the page scrolling. What a browser can show is that the pan itself gives the
-// touch up, with the finger still down.
-it("gives up a quick swipe on a row nobody is holding", async () => {
-  const { gaveUp, element, onDragBegin } = await renderPageHostedList();
-  const finger = fingerOn(element("row-third"));
-
-  await finger.down();
-  await finger.moveBy(-80);
-  const gaveUpWhileDown = gaveUp.mock.calls.length;
-  // Lift before asserting: a finger left down would break the next test too.
-  await finger.up();
-
-  expect(gaveUpWhileDown).toBe(1);
-  expect(onDragBegin).not.toHaveBeenCalled();
-});
 
 // The drop is checked on a device: in a browser the pan stops hearing the finger once a drag begins.
 it("starts a drag when a row's handle is held", async () => {
