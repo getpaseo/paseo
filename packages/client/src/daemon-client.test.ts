@@ -8141,6 +8141,46 @@ test("finishDictationStream falls back to final wait after finish acceptance tim
   }
 });
 
+test("restarts the dictation finish deadline while partial text keeps arriving", async () => {
+  useHeartbeatClock();
+  try {
+    const { mock, client } = await connectTestClient("clsk_unit_test");
+
+    const finishPromise = client.finishDictationStream("dict-slow", 0);
+    const outcome = finishPromise.then(
+      (result) => result,
+      (error: unknown) => error,
+    );
+    mock.triggerMessage(
+      wrapSessionMessage({
+        type: "dictation_stream_finish_accepted",
+        payload: { dictationId: "dict-slow", timeoutMs: 100 },
+      }),
+    );
+
+    // The deadline is 5.1 s; each segment's text takes 4 s, 12 s in all.
+    for (const text of ["one", "one two", "one two three"]) {
+      await vi.advanceTimersByTimeAsync(4_000);
+      mock.triggerMessage(
+        wrapSessionMessage({
+          type: "dictation_stream_partial",
+          payload: { dictationId: "dict-slow", text },
+        }),
+      );
+    }
+    mock.triggerMessage(
+      wrapSessionMessage({
+        type: "dictation_stream_final",
+        payload: { dictationId: "dict-slow", text: "one two three" },
+      }),
+    );
+
+    await expect(outcome).resolves.toEqual({ dictationId: "dict-slow", text: "one two three" });
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 test("finishDictationStream rejects with retryable DictationStreamError on disconnect", async () => {
   const offlineMock = createMockTransport();
   const offlineClient = new DaemonClient({

@@ -147,6 +147,13 @@ export type DictationStreamOutboundMessage =
       };
     };
 
+interface FinalizationTimeoutEstimate {
+  timeoutMs: number;
+  pendingSegments: number;
+  pendingAudioSeconds: number;
+  missingSeqCount: number;
+}
+
 export class DictationStreamManager {
   private readonly logger: pino.Logger;
   private readonly emit: (msg: DictationStreamOutboundMessage) => void;
@@ -316,6 +323,10 @@ export class DictationStreamManager {
 
       this.maybeSealDictationStreamFinish(dictationId);
       this.maybeFinalizeDictationStream(dictationId);
+
+      if (isFinal && state.finalTimeout && this.isActiveStream(state)) {
+        this.armFinalTimeout(dictationId, state);
+      }
     });
 
     stt.on("error", (err) => {
@@ -518,17 +529,7 @@ export class DictationStreamManager {
       return;
     }
 
-    const timeoutEstimate = this.estimateFinalizationTimeout(updatedState);
-    if (updatedState.finalTimeout) {
-      clearTimeout(updatedState.finalTimeout);
-    }
-    updatedState.finalTimeout = setTimeout(() => {
-      void this.failAndCleanupDictationStream(
-        dictationId,
-        "Timed out waiting for final transcription",
-        true,
-      );
-    }, timeoutEstimate.timeoutMs);
+    const timeoutEstimate = this.armFinalTimeout(dictationId, updatedState);
 
     this.emit({
       type: "dictation_stream_finish_accepted",
@@ -669,12 +670,27 @@ export class DictationStreamManager {
     }
   }
 
-  private estimateFinalizationTimeout(state: DictationStreamState): {
-    timeoutMs: number;
-    pendingSegments: number;
-    pendingAudioSeconds: number;
-    missingSeqCount: number;
-  } {
+  // The deadline covers the work still pending, so it restarts whenever a segment's final
+  // text arrives: a slow transcription that keeps making progress is not a failure.
+  private armFinalTimeout(
+    dictationId: string,
+    state: DictationStreamState,
+  ): FinalizationTimeoutEstimate {
+    const timeoutEstimate = this.estimateFinalizationTimeout(state);
+    if (state.finalTimeout) {
+      clearTimeout(state.finalTimeout);
+    }
+    state.finalTimeout = setTimeout(() => {
+      void this.failAndCleanupDictationStream(
+        dictationId,
+        "Timed out waiting for final transcription",
+        true,
+      );
+    }, timeoutEstimate.timeoutMs);
+    return timeoutEstimate;
+  }
+
+  private estimateFinalizationTimeout(state: DictationStreamState): FinalizationTimeoutEstimate {
     const bytesPerSecond = Math.max(1, state.outputRate * PCM_CHANNELS * (PCM_BITS_PER_SAMPLE / 8));
     const pendingCommittedSegments = state.committedSegmentIds.reduce((count, segmentId) => {
       return state.finalTranscriptSegmentIds.has(segmentId) ? count : count + 1;
@@ -702,8 +718,10 @@ export class DictationStreamManager {
     };
   }
 
+  // Audio can still be waiting for the model, or for missing chunks, when Stop is pressed. It is
+  // split like live audio, or a long recording becomes one segment that reports nothing for minutes.
   private maybeAutoCommitDictationSegment(state: DictationStreamState): void {
-    if (state.finishRequested) {
+    if (state.finishSealed) {
       return;
     }
     if (state.autoCommitBytes <= 0 || state.bytesSinceCommit < state.autoCommitBytes) {
