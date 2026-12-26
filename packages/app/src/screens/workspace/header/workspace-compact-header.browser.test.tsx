@@ -178,7 +178,6 @@ async function renderHeader({
           fields={FIELDS}
           paneTabs={paneTabs}
           liveTerminalIds={NO_TERMINAL_IDS}
-          createTerminalDisabled={false}
           explorerAction={explorerAction}
           inDesktopTitlebar={false}
           showWorkspaceSetup={false}
@@ -287,7 +286,6 @@ function StableHeaderHarness({
         fields={FIELDS}
         paneTabs={PANE_TABS}
         liveTerminalIds={NO_TERMINAL_IDS}
-        createTerminalDisabled={false}
         explorerAction={null}
         inDesktopTitlebar={false}
         showWorkspaceSetup={false}

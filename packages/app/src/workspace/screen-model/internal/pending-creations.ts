@@ -1,4 +1,5 @@
 import type { TerminalProfile } from "@getpaseo/protocol/messages";
+import { createTerminalId } from "@getpaseo/protocol/terminal-id";
 import type { WorkspaceRef } from "@/workspace/ref";
 import { toErrorMessage } from "@/utils/error-messages";
 import type {
@@ -19,20 +20,22 @@ type PendingCreationPhase =
 /** A creation this app started that the terminal list does not show yet. */
 export type PendingCreation = {
   /**
-   * Names the creation. A script's is the terminal the host started. A requested terminal's is
-   * chosen here and the host does not know it: the host names the terminal when it answers.
+   * Names the creation. Modern hosts use this `trm_` id directly; legacy hosts without
+   * `terminalCreateWithId` pick their own id when they answer. A script's is the terminal id the
+   * host started.
    */
   terminalId: string;
-  /** The launch profile's name, the script's name, or "Terminal". */
-  label: string;
+  /** The launch profile's name or script's name, or null to show the localized default label. */
+  label: string | null;
 } & PendingCreationPhase;
 
 export interface PendingCreationsState {
   /** The ids of every pending creation. Tab reconcile neither closes nor adds their tabs. */
   pendingTerminalIds: ReadonlySet<string>;
   /**
-   * A requested terminal is waiting or being created, and only the host will know its id. Until it
-   * answers, no listed terminal can be told apart from the new one.
+   * A requested terminal is waiting or being created on an older host without
+   * `terminalCreateWithId`, where only the host knows the id. Modern hosts never set this.
+   * COMPAT(terminalCreateWithId): added in v0.23.0, remove after 2027-06-26 once all hosts support it.
    */
   hasActivePendingTerminalCreate: boolean;
 }
@@ -55,6 +58,11 @@ export type TerminalCreateFailure = Extract<
 
 export interface TerminalCreationRequest {
   profile?: TerminalProfile;
+  /**
+   * True when the host supports client-chosen `terminalId` (`terminalCreateWithId`).
+   * COMPAT(terminalCreateWithId): added in v0.23.0, remove legacy branch after 2027-06-26.
+   */
+  useClientId?: boolean;
   /** The host started the terminal. The creation is still pending while this runs. */
   onCreated(hostTerminalId: string): void;
   /** The creation moved to "failed". It stays there until it is retried or cancelled. */
@@ -71,16 +79,16 @@ export interface PendingCreations extends Readable<PendingCreationsState> {
   observe(conditions: TerminalCreateConditions): () => void;
   /**
    * Creates a terminal now, or once the conditions allow it, and returns the creation's id.
-   * Returns null, and does nothing, while another requested terminal is waiting or being created.
+   * On legacy hosts (`useClientId !== true`), returns null while another legacy creation is active.
    */
   start(request: TerminalCreationRequest): string | null;
   /** The same object until the creation changes. Null once the terminal is no longer pending. */
   get(terminalId: string): PendingCreation | null;
-  /** Runs a failed creation again. Does nothing while another one is waiting or being created. */
+  /** Runs a failed creation again. */
   retry(terminalId: string): void;
   /**
    * Gives up a creation. One the host has not been asked for is forgotten at once. One the host is
-   * creating, or has started, has its terminal stopped.
+   * creating, or may have started before a disconnect, has its terminal stopped once confirmed.
    */
   cancel(terminalId: string): void;
 }
@@ -89,16 +97,33 @@ export interface PendingCreationsOwner extends PendingCreations {
   /** Holds a terminal the host started for a script until the terminal list shows it. */
   trackScriptTerminal(input: { terminalId: string; label: string; listedAt: number }): void;
   /**
-   * Forgets the script terminals the list shows, and those missing from a list newer than the one
-   * they were tracked against.
+   * Updates the latest live terminal ids from the host. Settles script terminals and any
+   * client-id creation waiting on the terminal list (e.g. after `terminal_id_in_use` or reconnect).
    */
   observeTerminalList(list: { liveIds: readonly string[]; listedAt: number }): void;
   /** Drops what was never sent to the host. Creations already sent still finish. */
   dispose(): void;
 }
 
+type RequestPhase =
+  | { phase: "waiting"; sentToHost: boolean }
+  | { phase: "creating"; isCancelled: boolean }
+  | {
+      phase: "awaitingList";
+      isCancelled: boolean;
+      /** True when a refresh should run once the host is online to confirm whether it spawned. */
+      needsRefresh: boolean;
+    }
+  | { phase: "failed"; failure: TerminalCreateFailure };
+
 type Entry =
-  | { source: "request"; creation: PendingCreation; request: TerminalCreationRequest }
+  | {
+      source: "request";
+      hasClientId: boolean;
+      phase: RequestPhase;
+      creation: PendingCreation;
+      request: TerminalCreationRequest;
+    }
   /** `listedAt` is that of the terminal list that did not contain the terminal yet. */
   | { source: "script"; creation: PendingCreation; listedAt: number };
 
@@ -106,6 +131,18 @@ const INITIAL_STATE: PendingCreationsState = {
   pendingTerminalIds: new Set(),
   hasActivePendingTerminalCreate: false,
 };
+
+function toPublicPhase(phase: RequestPhase): PendingCreationPhase {
+  switch (phase.phase) {
+    case "waiting":
+      return { phase: "waiting" };
+    case "creating":
+    case "awaitingList":
+      return { phase: "creating", isCancelled: phase.isCancelled };
+    case "failed":
+      return { phase: "failed", failure: phase.failure };
+  }
+}
 
 /**
  * The pending creations of one workspace. Each create carries the directory and workspace it
@@ -118,36 +155,55 @@ export function createPendingCreations(
   const { serverId, workspaceId } = workspace;
   const subscribers = createSubscribers();
   const entries = new Map<string, Entry>();
+  /**
+   * Client-id terminals the host just created that `observeTerminalList` has not reported yet.
+   * Keeps `pendingTerminalIds` protecting their tabs across React Query's async observer delivery.
+   */
+  const recentlyCreated = new Map<string, number>();
   const observer = createObserverSlot<TerminalCreateConditions>();
+  const stoppingIds = new Set<string>();
+  let latestLiveIds: ReadonlySet<string> = new Set();
+  let latestListedAt = 0;
   let state = INITIAL_STATE;
   let isDisposed = false;
 
-  function hasActiveRequest(): boolean {
+  // COMPAT(terminalCreateWithId): added in v0.23.0, remove after 2027-06-26 once all hosts support it.
+  function hasActiveLegacyRequest(): boolean {
     return Array.from(entries.values()).some(
-      (entry) => entry.source === "request" && entry.creation.phase !== "failed",
+      (entry) => entry.source === "request" && !entry.hasClientId && entry.phase.phase !== "failed",
     );
   }
 
-  /** One at a time: while only the host knows the new id, reconcile holds back every new tab. */
-  function canRunRequest(): boolean {
-    return !isDisposed && !hasActiveRequest();
+  /** Legacy hosts pick the id on the server, so only one legacy create can run at a time. */
+  function canRunRequest(hasClientId: boolean): boolean {
+    if (isDisposed) {
+      return false;
+    }
+    return hasClientId || !hasActiveLegacyRequest();
   }
 
   function publish(): void {
+    const pendingTerminalIds = new Set(entries.keys());
+    for (const terminalId of recentlyCreated.keys()) {
+      pendingTerminalIds.add(terminalId);
+    }
     state = {
-      pendingTerminalIds: new Set(entries.keys()),
-      hasActivePendingTerminalCreate: hasActiveRequest(),
+      pendingTerminalIds,
+      hasActivePendingTerminalCreate: hasActiveLegacyRequest(),
     };
     subscribers.notify();
   }
 
-  function moveTo(terminalId: string, phase: PendingCreationPhase): void {
+  function setRequestPhase(terminalId: string, phase: RequestPhase): void {
     const entry = entries.get(terminalId);
-    if (!entry) {
+    if (entry?.source !== "request") {
       return;
     }
-    const { label } = entry.creation;
-    entries.set(terminalId, { ...entry, creation: { terminalId, label, ...phase } });
+    entries.set(terminalId, {
+      ...entry,
+      phase,
+      creation: { terminalId, label: entry.creation.label, ...toPublicPhase(phase) },
+    });
     publish();
   }
 
@@ -164,13 +220,58 @@ export function createPendingCreations(
 
   /** Stays pending until the host answers, so reconcile does not bring the terminal's tab back. */
   async function stopCancelled(terminalId: string, hostTerminalId: string): Promise<void> {
+    if (stoppingIds.has(terminalId)) {
+      return;
+    }
+    stoppingIds.add(terminalId);
     try {
       await host.terminals.kill({ serverId, terminalId: hostTerminalId });
     } catch (error) {
       host.terminals.notify({ kind: "failed", reason: toErrorMessage(error) });
     } finally {
+      stoppingIds.delete(terminalId);
       remove(terminalId);
     }
+  }
+
+  /** Single settlement path for created, in-use, and terminal-list confirmations. */
+  function settle(
+    terminalId: string,
+    created?: { target: WorkspaceTerminalTarget; terminal: WorkspaceCreatedTerminal },
+  ): void {
+    const entry = entries.get(terminalId);
+    if (entry?.source !== "request") {
+      return;
+    }
+    const hostTerminalId = created?.terminal.id ?? terminalId;
+    if (isCancelled(terminalId)) {
+      void stopCancelled(terminalId, hostTerminalId);
+      return;
+    }
+    if (created) {
+      host.terminals.cacheCreated({ ...created.target, terminal: created.terminal });
+    }
+    entry.request.onCreated(hostTerminalId);
+    if (entry.hasClientId && !latestLiveIds.has(hostTerminalId)) {
+      recentlyCreated.set(hostTerminalId, latestListedAt);
+    }
+    entries.delete(terminalId);
+    publish();
+  }
+
+  /** Settles a client-id creation once the host's live terminal list reports its id. */
+  function trySettleFromTerminalList(terminalId: string): boolean {
+    const entry = entries.get(terminalId);
+    if (
+      entry?.source !== "request" ||
+      !entry.hasClientId ||
+      !latestLiveIds.has(terminalId) ||
+      (entry.phase.phase !== "waiting" && entry.phase.phase !== "awaitingList")
+    ) {
+      return false;
+    }
+    settle(terminalId);
+    return true;
   }
 
   function fail(terminalId: string, failure: TerminalCreateFailure): void {
@@ -182,41 +283,78 @@ export function createPendingCreations(
       remove(terminalId);
       return;
     }
-    moveTo(terminalId, { phase: "failed", failure });
+    setRequestPhase(terminalId, { phase: "failed", failure });
     entry.request.onFailed(failure, terminalId);
   }
 
-  async function finish(
-    terminalId: string,
-    request: TerminalCreationRequest,
-    target: WorkspaceTerminalTarget,
-    terminal: WorkspaceCreatedTerminal,
-  ): Promise<void> {
-    if (isCancelled(terminalId)) {
-      await stopCancelled(terminalId, terminal.id);
+  function handleInUse(terminalId: string, target: WorkspaceTerminalTarget): void {
+    const entry = entries.get(terminalId);
+    if (entry?.source !== "request") {
       return;
     }
-    host.terminals.cacheCreated({ ...target, terminal });
-    request.onCreated(terminal.id);
-    remove(terminalId);
+    if (latestLiveIds.has(terminalId)) {
+      settle(terminalId);
+      return;
+    }
+    // `terminal_id_in_use` can mean an earlier create with this id is still running on the host
+    // (e.g. after timeout or worker reconnect). Keep terminalId protected until terminalList shows it.
+    setRequestPhase(terminalId, {
+      phase: "awaitingList",
+      isCancelled: isCancelled(terminalId),
+      needsRefresh: false,
+    });
+    host.terminals.refreshTerminals({
+      serverId: target.serverId,
+      workspaceId: target.workspaceId,
+      directory: target.directory,
+    });
   }
 
   async function create(
     terminalId: string,
+    hasClientId: boolean,
     request: TerminalCreationRequest,
     directory: string,
   ): Promise<void> {
     const target = { serverId, workspaceId, directory };
-    moveTo(terminalId, { phase: "creating", isCancelled: false });
+    setRequestPhase(terminalId, { phase: "creating", isCancelled: false });
     try {
-      const terminal = await host.terminals.create({
+      const result = await host.terminals.create({
         ...target,
+        ...(hasClientId ? { terminalId } : {}),
         ...(request.profile ? { profile: request.profile } : {}),
       });
-      if (terminal) {
-        await finish(terminalId, request, target, terminal);
-      } else {
-        remove(terminalId);
+      switch (result.kind) {
+        case "created":
+          settle(terminalId, { target, terminal: result.terminal });
+          return;
+        case "connectionLost":
+          if (isCancelled(terminalId)) {
+            if (hasClientId) {
+              // The host may still have spawned the PTY before the socket dropped. Keep the
+              // cancelled id protected until a post-reconnect list confirms or stops it.
+              setRequestPhase(terminalId, {
+                phase: "awaitingList",
+                isCancelled: true,
+                needsRefresh: true,
+              });
+            } else {
+              remove(terminalId);
+            }
+            return;
+          }
+          // Wait for the host to reconnect; `observe` will re-run waiting creations once online.
+          setRequestPhase(terminalId, { phase: "waiting", sentToHost: hasClientId });
+          return;
+        case "inUse":
+          handleInUse(terminalId, target);
+          return;
+        case "failed":
+          fail(terminalId, { kind: "failed", reason: result.reason });
+          return;
+        case "empty":
+          remove(terminalId);
+          return;
       }
     } catch (error) {
       fail(terminalId, { kind: "failed", reason: toErrorMessage(error) });
@@ -225,12 +363,32 @@ export function createPendingCreations(
 
   function run(terminalId: string): void {
     const entry = entries.get(terminalId);
-    if (entry?.source !== "request" || entry.creation.phase !== "waiting") {
+    if (entry?.source !== "request") {
+      return;
+    }
+    if (trySettleFromTerminalList(terminalId)) {
       return;
     }
     const conditions = observer.current();
+    if (entry.phase.phase === "awaitingList") {
+      if (entry.phase.needsRefresh && conditions?.readyDirectory) {
+        setRequestPhase(terminalId, {
+          ...entry.phase,
+          needsRefresh: false,
+        });
+        host.terminals.refreshTerminals({
+          serverId,
+          workspaceId,
+          directory: conditions.readyDirectory,
+        });
+      }
+      return;
+    }
+    if (entry.phase.phase !== "waiting") {
+      return;
+    }
     if (conditions?.readyDirectory) {
-      void create(terminalId, entry.request, conditions.readyDirectory);
+      void create(terminalId, entry.hasClientId, entry.request, conditions.readyDirectory);
     } else if (conditions?.directoryUnavailable) {
       fail(terminalId, { kind: "directoryUnavailable" });
     }
@@ -255,21 +413,33 @@ export function createPendingCreations(
       return release;
     },
     start(request) {
-      if (!canRunRequest()) {
+      const hasClientId = request.useClientId === true;
+      if (!canRunRequest(hasClientId)) {
         return null;
       }
-      const terminalId = crypto.randomUUID();
-      const label = request.profile?.name ?? "Terminal";
-      add({ source: "request", request, creation: { terminalId, label, phase: "waiting" } });
+      const terminalId = createTerminalId();
+      const label = request.profile?.name.trim() || null;
+      const phase: RequestPhase = { phase: "waiting", sentToHost: false };
+      add({
+        source: "request",
+        hasClientId,
+        phase,
+        request,
+        creation: { terminalId, label, ...toPublicPhase(phase) },
+      });
       run(terminalId);
       return terminalId;
     },
     get: (terminalId) => entries.get(terminalId)?.creation ?? null,
     retry(terminalId) {
-      if (!canRunRequest() || entries.get(terminalId)?.creation.phase !== "failed") {
+      const entry = entries.get(terminalId);
+      if (entry?.source !== "request" || entry.phase.phase !== "failed") {
         return;
       }
-      moveTo(terminalId, { phase: "waiting" });
+      if (!canRunRequest(entry.hasClientId)) {
+        return;
+      }
+      setRequestPhase(terminalId, { phase: "waiting", sentToHost: false });
       run(terminalId);
     },
     cancel(terminalId) {
@@ -277,14 +447,40 @@ export function createPendingCreations(
       if (!entry || isCancelled(terminalId)) {
         return;
       }
-      if (entry.creation.phase !== "creating") {
-        remove(terminalId);
+      if (entry.source === "script") {
+        entries.set(terminalId, {
+          ...entry,
+          creation: { ...entry.creation, phase: "creating", isCancelled: true },
+        });
+        publish();
+        void stopCancelled(terminalId, terminalId);
         return;
       }
-      moveTo(terminalId, { phase: "creating", isCancelled: true });
-      // A script's terminal already runs. A requested one is stopped once the host answers.
-      if (entry.source === "script") {
-        void stopCancelled(terminalId, terminalId);
+      switch (entry.phase.phase) {
+        case "creating":
+          setRequestPhase(terminalId, { phase: "creating", isCancelled: true });
+          return;
+        case "awaitingList":
+          setRequestPhase(terminalId, { ...entry.phase, isCancelled: true });
+          if (latestLiveIds.has(terminalId)) {
+            settle(terminalId);
+          }
+          return;
+        case "waiting":
+          if (entry.phase.sentToHost) {
+            setRequestPhase(terminalId, {
+              phase: "awaitingList",
+              isCancelled: true,
+              needsRefresh: true,
+            });
+            run(terminalId);
+            return;
+          }
+          remove(terminalId);
+          return;
+        case "failed":
+          remove(terminalId);
+          return;
       }
     },
     trackScriptTerminal({ terminalId, label, listedAt }) {
@@ -295,23 +491,43 @@ export function createPendingCreations(
       });
     },
     observeTerminalList({ liveIds, listedAt }) {
-      const listed = new Set(liveIds);
+      latestLiveIds = new Set(liveIds);
+      latestListedAt = listedAt;
+      let clearedRecentlyCreated = false;
+      for (const [terminalId, createdAt] of Array.from(recentlyCreated)) {
+        if (latestLiveIds.has(terminalId) || listedAt > createdAt) {
+          recentlyCreated.delete(terminalId);
+          clearedRecentlyCreated = true;
+        }
+      }
       for (const [terminalId, entry] of Array.from(entries)) {
-        if (entry.source !== "script" || isCancelled(terminalId)) {
+        if (entry.source === "script") {
+          if (isCancelled(terminalId)) {
+            continue;
+          }
+          if (latestLiveIds.has(terminalId) || listedAt > entry.listedAt) {
+            remove(terminalId);
+          }
           continue;
         }
-        if (listed.has(terminalId) || listedAt > entry.listedAt) {
-          remove(terminalId);
-        }
+        trySettleFromTerminalList(terminalId);
+      }
+      if (clearedRecentlyCreated) {
+        publish();
       }
     },
     dispose() {
       isDisposed = true;
       observer.clear();
+      const hadRecentlyCreated = recentlyCreated.size > 0;
+      recentlyCreated.clear();
       for (const [terminalId, entry] of Array.from(entries)) {
         if (entry.creation.phase !== "creating") {
           remove(terminalId);
         }
+      }
+      if (hadRecentlyCreated) {
+        publish();
       }
     },
   };

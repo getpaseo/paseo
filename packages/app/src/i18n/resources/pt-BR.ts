@@ -835,6 +835,8 @@ export const ptBR: TranslationResources = {
       fileUploaded: "Arquivo enviado",
       pasteFileFailed: "Falha ao colar o arquivo: {{reason}}",
       uploadingFile: "Enviando arquivo…",
+      startFailedTitle: "Falha ao iniciar o terminal",
+      directoryUnavailable: "Diretório do workspace não encontrado.",
     },
     sheet: {
       openAsTab: "Abrir como aba",
@@ -968,7 +970,6 @@ export const ptBR: TranslationResources = {
       toasts: {
         workspacePathUnavailable: "O caminho do workspace ainda não está disponível",
         branchNameUnavailable: "Nome da branch indisponível",
-        terminalQueued: "Preparando workspace, abrindo terminal quando estiver pronto...",
         workspacePathCopiedLabel: "Caminho do workspace",
         branchNameCopiedLabel: "Nome da branch",
       },

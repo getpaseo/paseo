@@ -55,6 +55,8 @@ type InternalClientRequestRouteDecision =
   | { close: { code: number; reason: string } };
 
 export interface ClientRequestRouteHandle {
+  /** Number of requests currently buffered by this route. */
+  heldCount(): number;
   /** Releases held requests onto the server and returns their non-null request IDs. */
   release(): string[];
   /** Stops matching new requests on this route. */

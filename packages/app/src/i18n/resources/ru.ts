@@ -840,6 +840,8 @@ export const ru: TranslationResources = {
       fileUploaded: "Файл загружен",
       pasteFileFailed: "Не удалось вставить файл: {{reason}}",
       uploadingFile: "Загрузка файла…",
+      startFailedTitle: "Не удалось запустить терминал",
+      directoryUnavailable: "Каталог рабочего пространства не найден.",
     },
     sheet: {
       openAsTab: "Открыть во вкладке",
@@ -974,8 +976,6 @@ export const ru: TranslationResources = {
       toasts: {
         workspacePathUnavailable: "Путь к рабочему пространству пока недоступен.",
         branchNameUnavailable: "Имя ветки недоступно",
-        terminalQueued:
-          "Рабочее пространство подготавливается. Терминал откроется, когда оно будет готово...",
         workspacePathCopiedLabel: "Путь к рабочему пространству",
         branchNameCopiedLabel: "Имя ветки",
       },

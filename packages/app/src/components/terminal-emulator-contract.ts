@@ -105,6 +105,7 @@ export interface TerminalEmulatorProps {
   streamKey: string;
   supportsTerminalInputModeReplay: boolean | null;
   characterWidths: TerminalCharacterWidths;
+  allowPaste?: boolean;
   testId?: string;
   terminalTheme: TerminalTheme;
   scrollbackLines: number;

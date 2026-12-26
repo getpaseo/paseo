@@ -223,13 +223,11 @@ export function WorkspaceHeaderMenuDesktop({
 
 interface HeaderMenuProfileItemProps {
   profile: TerminalProfile;
-  disabled: boolean;
   onCreateTerminalWithProfile: (profile: TerminalProfile) => void;
 }
 
 function HeaderMenuProfileItem({
   profile,
-  disabled,
   onCreateTerminalWithProfile,
 }: HeaderMenuProfileItemProps) {
   const handleSelect = useCallback(() => {
@@ -246,7 +244,7 @@ function HeaderMenuProfileItem({
   );
 
   return (
-    <DropdownMenuItem leading={leading} disabled={disabled} onSelect={handleSelect}>
+    <DropdownMenuItem leading={leading} onSelect={handleSelect}>
       {profile.name}
     </DropdownMenuItem>
   );
@@ -258,7 +256,6 @@ export interface WorkspaceHeaderMenuMobileProps extends WorkspaceHeaderWorkspace
   workspace: WorkspaceRef;
   scripts: UseWorkspaceScriptsMenuPagesInput;
   showCreateBrowserTab: boolean;
-  createTerminalDisabled: boolean;
   canReopenClosedTab: boolean;
   onReopenClosedTab: () => void;
   onCreateTerminal: (input: { profile: TerminalProfile; paneId?: string }) => void;
@@ -277,7 +274,6 @@ export function WorkspaceHeaderMenuMobile({
   workspace,
   scripts,
   showCreateBrowserTab,
-  createTerminalDisabled,
   canReopenClosedTab,
   onReopenClosedTab,
   onCreateTerminal,
@@ -425,7 +421,6 @@ export function WorkspaceHeaderMenuMobile({
           <HeaderMenuProfileItem
             key={profile.id}
             profile={profile}
-            disabled={createTerminalDisabled}
             onCreateTerminalWithProfile={handleCreateTerminalWithProfile}
           />
         ))}

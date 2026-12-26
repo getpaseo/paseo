@@ -837,6 +837,8 @@ export const fr: TranslationResources = {
       fileUploaded: "Fichier envoyé",
       pasteFileFailed: "Impossible de coller le fichier : {{reason}}",
       uploadingFile: "Envoi du fichier…",
+      startFailedTitle: "Échec du démarrage du terminal",
+      directoryUnavailable: "Répertoire de l’espace de travail introuvable.",
     },
     sheet: {
       openAsTab: "Ouvrir dans un onglet",
@@ -973,8 +975,6 @@ export const fr: TranslationResources = {
       toasts: {
         workspacePathUnavailable: "Le chemin de l’espace de travail n’est pas encore disponible",
         branchNameUnavailable: "Nom de la branche indisponible",
-        terminalQueued:
-          "Préparation de l’espace de travail, le terminal s’ouvrira dès qu’il sera prêt…",
         workspacePathCopiedLabel: "Chemin de l’espace de travail",
         branchNameCopiedLabel: "Nom de la branche",
       },

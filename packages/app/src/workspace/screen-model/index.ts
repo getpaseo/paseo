@@ -24,6 +24,7 @@ export type {
   WorkspaceTabCloseHost,
   WorkspaceTabLaunchDestination,
   WorkspaceTerminalCreateRequest,
+  WorkspaceTerminalCreateResult,
   WorkspaceTerminalNotice,
   WorkspaceTerminalTarget,
 } from "./internal/host";

@@ -138,7 +138,6 @@ interface MobileWorkspaceTabSwitcherProps {
   activeTabKey: string;
   workspace: WorkspaceRef;
   onSelectSwitcherTab: (key: string) => void;
-  createTerminalDisabled: boolean;
   onCreateDraftTab: (input?: { paneId?: string }) => void;
   onCreateTerminal: (input?: { paneId?: string }) => void;
   onCopyResumeCommand: (agentId: string) => Promise<void> | void;
@@ -369,7 +368,6 @@ export const MobileWorkspaceTabSwitcher = memo(function MobileWorkspaceTabSwitch
   activeTabKey,
   workspace,
   onSelectSwitcherTab,
-  createTerminalDisabled,
   onCreateDraftTab,
   onCreateTerminal,
   paneId,
@@ -449,14 +447,13 @@ export const MobileWorkspaceTabSwitcher = memo(function MobileWorkspaceTabSwitch
           style={styles.tabSwitcherFooterButton}
           variant="secondary"
           leftIcon={SquareTerminal}
-          disabled={createTerminalDisabled}
           onPress={handleNewTerminal}
         >
           {t("workspace.header.actions.newTerminal")}
         </Button>
       </View>
     ),
-    [createTerminalDisabled, handleNewAgent, handleNewTerminal, t],
+    [handleNewAgent, handleNewTerminal, t],
   );
 
   const dismissSwitcher = useCallback(() => onOpenChange(false), [onOpenChange]);

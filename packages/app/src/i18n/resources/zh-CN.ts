@@ -830,6 +830,8 @@ export const zhCN: TranslationResources = {
       fileUploaded: "文件已上传",
       pasteFileFailed: "无法粘贴文件：{{reason}}",
       uploadingFile: "正在上传文件…",
+      startFailedTitle: "终端启动失败",
+      directoryUnavailable: "未找到工作区目录。",
     },
     sheet: {
       openAsTab: "作为标签页打开",
@@ -959,7 +961,6 @@ export const zhCN: TranslationResources = {
       toasts: {
         workspacePathUnavailable: "工作区路径尚不可用",
         branchNameUnavailable: "分支名称不可用",
-        terminalQueued: "正在准备工作区，终端准备好后会打开...",
         workspacePathCopiedLabel: "工作区路径",
         branchNameCopiedLabel: "分支名称",
       },
