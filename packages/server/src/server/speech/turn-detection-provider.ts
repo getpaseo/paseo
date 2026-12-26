@@ -7,6 +7,12 @@ export interface TurnDetectionSession {
    */
   requiredSampleRate: number;
 
+  /**
+   * True when `speech_started` alone should not stop a reply: the session also emits
+   * `speech_sustained` once the sound has lasted long enough to be worth checking for words.
+   */
+  readonly deferBargeIn?: boolean;
+
   connect(): Promise<void>;
   appendPcm16(pcm16le: Buffer): void;
   flush(): void;
@@ -14,6 +20,7 @@ export interface TurnDetectionSession {
   close(): void;
 
   on(event: "speech_started", handler: () => void): unknown;
+  on(event: "speech_sustained", handler: () => void): unknown;
   on(event: "speech_stopped", handler: () => void): unknown;
   on(event: "error", handler: (err: unknown) => void): unknown;
 }

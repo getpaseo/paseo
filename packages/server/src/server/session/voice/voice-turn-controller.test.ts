@@ -531,4 +531,157 @@ describe("voice turn controller", () => {
     expect(harness.sttSessions).toHaveLength(2);
     expect(harness.sttSessions[1]?.connectCount).toBe(1);
   });
+
+  it("keeps a transcript that is still pending when the user goes on talking", async () => {
+    const harness = createControllerHarness();
+
+    await harness.controller.start();
+    harness.detector.emit("speech_started");
+    await settleSerialQueue();
+    harness.detector.emit("speech_stopped");
+    await settleSerialQueue();
+    harness.sttSessions[0]?.emitCommitted({ segmentId: "segment-1", previousSegmentId: null });
+
+    // The user goes on before the first transcript is back.
+    harness.detector.emit("speech_started");
+    await settleSerialQueue();
+    harness.sttSessions[0]?.emitTranscript({
+      segmentId: "segment-1",
+      transcript: "look at the start page",
+      isFinal: true,
+    });
+    await settleSerialQueue();
+    expect(harness.onFinalTranscript).not.toHaveBeenCalled();
+
+    harness.detector.emit("speech_stopped");
+    await settleSerialQueue();
+    harness.sttSessions[0]?.emitCommitted({
+      segmentId: "segment-2",
+      previousSegmentId: "segment-1",
+    });
+    harness.sttSessions[0]?.emitTranscript({
+      segmentId: "segment-2",
+      transcript: "and make the button bigger",
+      isFinal: true,
+    });
+    await settleSerialQueue();
+
+    expect(harness.onFinalTranscript).toHaveBeenCalledTimes(1);
+    expect(harness.onFinalTranscript).toHaveBeenCalledWith(
+      expect.objectContaining({
+        transcript: "look at the start page and make the button bigger",
+      }),
+    );
+  });
+
+  it("waits for a pending earlier transcript that arrives after the later one", async () => {
+    const harness = createControllerHarness();
+
+    await harness.controller.start();
+    harness.detector.emit("speech_started");
+    await settleSerialQueue();
+    harness.detector.emit("speech_stopped");
+    await settleSerialQueue();
+    harness.sttSessions[0]?.emitCommitted({ segmentId: "segment-1", previousSegmentId: null });
+    harness.detector.emit("speech_started");
+    await settleSerialQueue();
+    harness.detector.emit("speech_stopped");
+    await settleSerialQueue();
+    harness.sttSessions[0]?.emitCommitted({
+      segmentId: "segment-2",
+      previousSegmentId: "segment-1",
+    });
+    harness.sttSessions[0]?.emitTranscript({
+      segmentId: "segment-2",
+      transcript: "two",
+      isFinal: true,
+    });
+    await settleSerialQueue();
+    expect(harness.onFinalTranscript).not.toHaveBeenCalled();
+
+    harness.sttSessions[0]?.emitTranscript({
+      segmentId: "segment-1",
+      transcript: "one",
+      isFinal: true,
+    });
+    await settleSerialQueue();
+
+    expect(harness.onFinalTranscript).toHaveBeenCalledTimes(1);
+    expect(harness.onFinalTranscript).toHaveBeenCalledWith(
+      expect.objectContaining({ transcript: "one two" }),
+    );
+  });
+
+  it.each([
+    ["a cough rejected by recognition", "", true, 0],
+    ["a cough heard as a filler", "hmm", false, 0],
+    ["a cough heard as a stock phrase", "Thank you.", false, 0],
+    ["a short spoken word", "Stop.", false, 1],
+  ])("with a deferring detector: %s", async (_name, transcript, isLowConfidence, stops) => {
+    const detector = Object.assign(new FakeTurnDetectionSession(), { deferBargeIn: true });
+    const sessions: FakeSttSession[] = [];
+    const onSpeechStarted = vi.fn(async () => {});
+    const onFinalTranscript = vi.fn(async () => {});
+    const controller = createVoiceTurnController({
+      logger: pino({ level: "silent" }),
+      turnDetection: createFakeTurnDetectionProvider(detector),
+      stt: createFakeSttProvider(sessions),
+      callbacks: {
+        onSpeechStarted,
+        onSpeechStopped: async () => {},
+        onPartialTranscript: async () => {},
+        onFinalTranscript,
+        onError: () => {},
+      },
+    });
+
+    await controller.start();
+    const [sttSession] = sessions;
+    detector.emit("speech_started");
+    await settleSerialQueue();
+    expect(onSpeechStarted).not.toHaveBeenCalled();
+    detector.emit("speech_stopped");
+    await settleSerialQueue();
+    sttSession.emitCommitted({ segmentId: "segment-1", previousSegmentId: null });
+    sttSession.emitTranscript({
+      segmentId: "segment-1",
+      transcript,
+      isFinal: true,
+      isLowConfidence,
+    });
+    await settleSerialQueue();
+
+    expect(onSpeechStarted).toHaveBeenCalledTimes(stops);
+    expect(onFinalTranscript).toHaveBeenCalledTimes(stops);
+    await controller.stop();
+  });
+
+  it("stops the reply while the user is still talking once the sound holds words", async () => {
+    const detector = Object.assign(new FakeTurnDetectionSession(), { deferBargeIn: true });
+    const sessions: FakeSttSession[] = [];
+    const onSpeechStarted = vi.fn(async () => {});
+    const controller = createVoiceTurnController({
+      logger: pino({ level: "silent" }),
+      turnDetection: createFakeTurnDetectionProvider(detector),
+      stt: createFakeSttProvider(sessions),
+      callbacks: {
+        onSpeechStarted,
+        onSpeechStopped: async () => {},
+        onPartialTranscript: async () => {},
+        onFinalTranscript: async () => {},
+        onError: () => {},
+      },
+    });
+
+    await controller.start();
+    detector.emit("speech_started");
+    await settleSerialQueue();
+    detector.emit("speech_sustained");
+    await settleSerialQueue();
+    sessions[1]?.emitTranscript({ segmentId: "check", transcript: "no, the", isFinal: true });
+    await settleSerialQueue();
+
+    expect(onSpeechStarted).toHaveBeenCalledTimes(1);
+    await controller.stop();
+  });
 });
