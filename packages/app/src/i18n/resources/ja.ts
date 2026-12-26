@@ -2063,7 +2063,7 @@ export const ja: TranslationResources = {
       npm: {
         install: "コンピューターに Paseo をインストール",
         start: "起動する",
-        getPairingLink: "リレーを有効にしてペアリングリンクを取得",
+        getPairingLink: "リレーを有効にして招待リンクを取得",
         getQrCode: "リレーを有効にして QR コードを取得",
       },
       docker: {
@@ -2259,12 +2259,12 @@ export const ja: TranslationResources = {
       title: "アクセス",
       passwordLabel: "ホストのパスワード",
       passwordOff: "オフ",
-      passwordNotSetHint: "ペアリングリンクを知る誰でも接続できます",
+      passwordNotSetHint: "このホストに到達できる人は誰でも接続できます",
       passwordOn: "オン",
       passwordSetHint: "リモート接続に必須",
       passwordEnvHint: "PASEO_PASSWORD で設定",
       yourAccountTitle: "あなたのアカウント",
-      sharedTitle: "共有アクセス",
+      sharedTitle: "メンバー",
       enableLabel: "アクセス制御",
       enableHint: "デバイスの接続にはサインインが必要です",
       enableWithPasswordHint: "このホストにほかの人を招待できます",
@@ -2281,8 +2281,10 @@ export const ja: TranslationResources = {
       online: "オンライン",
       revoke: "取り消す",
       signOut: "サインアウト",
+      signingOut: "サインアウト中...",
       signOutTitle: "{{name}} をサインアウト",
       remove: "削除",
+      removing: "削除中...",
       removeTitle: "{{name}} を削除",
       connectAnotherDevice: "別のデバイスを接続",
       inviteSomeone: "他の人を招待",
@@ -2302,6 +2304,8 @@ export const ja: TranslationResources = {
       changeBusy: "別の変更を保存中です。もう一度お試しください。",
       changeConnectionLost:
         "接続が切断されました。Paseo は変更が行われたことを確認できませんでした。",
+      signOutError: "サインアウトできませんでした",
+      removeError: "削除できませんでした",
       revokeError: "取り消せませんでした",
     },
     accessControl: {
@@ -2370,8 +2374,7 @@ export const ja: TranslationResources = {
         removeKeepsAccessControlAndSignsIn:
           "アクセス制御はオンのままです。新しいデバイスには招待が必要です。このデバイスは{{name}}としてサインインします。",
       },
-      removeWarning:
-        "ペアリングリンクまたはネットワークアクセスを持つ誰でもパスワードなしで接続できるようになります。",
+      removeWarning: "このホストに到達できる人は誰でもパスワードなしで接続できるようになります。",
       disconnected: "サインインするまで切断",
       fields: {
         current: "現在のパスワード",
@@ -2444,13 +2447,13 @@ export const ja: TranslationResources = {
       mobile: "モバイル",
       hub: "Hub",
       plugin: "プラグイン",
-      client: "クライアント",
+      client: "デバイス",
       host: "ホスト",
     },
     auth: {
       localMachine: "ローカルマシン",
       password: "パスワード",
-      openAccess: "オープンアクセス",
+      openAccess: "サインイン不要",
       hub: "Hub",
     },
     details: {
@@ -2497,8 +2500,8 @@ export const ja: TranslationResources = {
         "このホストには、このバージョンのPaseoでサポートされていないサインイン方法が必要です。",
     },
     pairingRequired: {
-      title: "ペアリングが必要です",
-      description: "接続するには、このデバイスをホストと再度ペアリングしてください。",
+      title: "招待が必要です",
+      description: "接続するには、新しい招待をオーナーに依頼してください。",
     },
     inviteRequired: {
       title: "招待が必要です",
@@ -2541,7 +2544,7 @@ export const ja: TranslationResources = {
     shortStatus: {
       passwordRequired: "パスワードが必要",
       updateRequired: "更新が必要",
-      pairingRequired: "ペアリングが必要",
+      pairingRequired: "招待が必要",
       inviteRequired: "招待が必要",
       accessRevoked: "アクセス取り消し",
       refused: "拒否されました",
@@ -2615,7 +2618,7 @@ export const ja: TranslationResources = {
         description: "暗号化されたリレー接続。",
       },
       pasteLink: {
-        title: "ペアリングリンクを貼り付け",
+        title: "招待リンクを貼り付け",
         description: "暗号化されたリレー接続。",
       },
     },
@@ -2632,7 +2635,7 @@ export const ja: TranslationResources = {
       modes: {
         form: "フォーム",
         uri: "URI",
-        uriOnlyLink: "ペアリングリンクはURIでのみ使用できます",
+        uriOnlyLink: "招待リンクはURIでのみ使用できます",
       },
       passwordVisibility: {
         show: "パスワードを表示",
@@ -2666,7 +2669,7 @@ export const ja: TranslationResources = {
       helper: "リモートホストで動作する Paseo デーモンに接続します。",
       fields: {
         target: "SSH ホスト",
-        password: "デーモンのパスワード",
+        password: "ホストのパスワード",
         optional: "任意",
       },
       passwordVisibility: {
@@ -2685,23 +2688,23 @@ export const ja: TranslationResources = {
       },
     },
     link: {
-      title: "ペアリングリンクを貼り付け",
-      helper: "サーバーからのペアリングリンクを貼り付けてください。",
-      label: "ペアリングリンク",
+      title: "招待リンクを貼り付け",
+      helper: "ホストからの招待リンクを貼り付けてください。",
+      label: "招待リンク",
       errors: {
-        required: "ペアリングリンクを貼り付けてください（.../#offer=...）",
+        required: "招待リンクを貼り付けてください（.../#offer=...）",
         missingOffer: "リンクには#offer=...が必要です",
         emptyOffer: "オファーのペイロードが空です",
-        invalid: "無効なペアリングリンク",
-        unableToPair: "ホストをペアリングできません",
+        invalid: "無効な招待リンク",
+        unableToPair: "ホストに接続できません",
       },
       alert: {
-        failedTitle: "ペアリングに失敗しました",
+        failedTitle: "接続に失敗しました",
       },
       actions: {
         cancel: "キャンセル",
-        pair: "ペアリング",
-        pairing: "ペアリング中...",
+        pair: "接続",
+        pairing: "接続中...",
       },
     },
     scan: {
@@ -2712,19 +2715,19 @@ export const ja: TranslationResources = {
       backToSettings: "設定に戻る",
       cameraPermissionTitle: "カメラの権限",
       cameraPermissionBody:
-        "デーモンからのペアリングQRコードをスキャンするためにカメラへのアクセスを許可してください。",
+        "ホストのQRコードをスキャンするためにカメラへのアクセスを許可してください。",
       grantPermission: "権限を許可",
-      unableToPair: "ホストをペアリングできません",
+      unableToPair: "ホストに接続できません",
       errorTitle: "エラー",
     },
     device: {
-      loadingOffer: "ペアリングオファーを読み込み中...",
-      failedToLoadOffer: "ペアリングオファーの読み込みに失敗しました。",
+      loadingOffer: "接続リンクを読み込み中...",
+      failedToLoadOffer: "接続リンクの読み込みに失敗しました。",
       relayDisabled:
-        "リレーが有効になっていません。デバイスをペアリングするにはリレーを有効にしてください。",
+        "リレーが有効になっていません。デバイスを接続するにはリレーを有効にしてください。",
       enableTitle: "リレーを有効にしますか？",
       enableDescription:
-        "リレーを使うと、このデバイスからどこでも接続できます。ペアリング通信はエンドツーエンドで暗号化されます。",
+        "リレーを使うと、このデバイスからどこでも接続できます。通信はエンドツーエンドで暗号化されます。",
       relayDocs: "リレーの仕組み",
       relayDocsAccessibility: "Paseo リレーの仕組みを読む",
       enableRelay: "リレーを有効にする",
@@ -2735,14 +2738,14 @@ export const ja: TranslationResources = {
       tailscaleDocs: "Tailscale を設定",
       tailscaleDocsAccessibility: "Tailscale で接続する方法を読む",
       updateRequired: "Paseo Desktop からリレーを有効にするにはホストを更新してください。",
-      unavailable: "ペアリングオファーが利用できません。",
+      unavailable: "接続リンクが利用できません。",
       hint: "スマートフォンのPaseoでこのQRコードをスキャンするか、以下のリンクをコピーしてください。",
       securityWarning:
-        "このペアリングリンクはパスワードと同様に扱ってください。リンクを知っている人は誰でもこのデーモンにアクセスできます。",
+        "このリンクはパスワードと同様に扱ってください。リンクを知っている人は誰でもこのホストにアクセスできます。",
       passwordProtected:
         "パスワードが必要です。このコードをスキャンしたデバイスはこのホストのパスワードを入力します。",
       qrUnavailable: "QRコードが利用できません。",
-      qrAccessibility: "ペアリング QR コード",
+      qrAccessibility: "接続 QR コード",
       retry: "再試行",
       copy: "コピー",
       copied: "コピーしました",

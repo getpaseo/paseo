@@ -2073,7 +2073,7 @@ export const ar: TranslationResources = {
       npm: {
         install: "ثبّت Paseo على جهاز الكمبيوتر",
         start: "شغّله",
-        getPairingLink: "فعّل الترحيل للحصول على رابط اقتران",
+        getPairingLink: "فعّل الترحيل للحصول على رابط دعوة",
         getQrCode: "فعّل الترحيل للحصول على رمز QR",
       },
       docker: {
@@ -2265,12 +2265,12 @@ export const ar: TranslationResources = {
       title: "الوصول",
       passwordLabel: "كلمة مرور المضيف",
       passwordOff: "معطّلة",
-      passwordNotSetHint: "يمكن لأي شخص لديه رابط اقتران الاتصال",
+      passwordNotSetHint: "يمكن لأي شخص يصل إلى هذا المضيف الاتصال",
       passwordOn: "مفعّلة",
       passwordSetHint: "مطلوبة للاتصالات البعيدة",
       passwordEnvHint: "مضبوطة عبر PASEO_PASSWORD",
       yourAccountTitle: "حسابك",
-      sharedTitle: "الوصول المشترك",
+      sharedTitle: "الأشخاص",
       enableLabel: "التحكم في الوصول",
       enableHint: "يجب على الأجهزة تسجيل الدخول للاتصال",
       enableWithPasswordHint: "ادعُ أشخاصًا إلى هذا المضيف",
@@ -2290,8 +2290,10 @@ export const ar: TranslationResources = {
       online: "متصل",
       revoke: "إلغاء",
       signOut: "تسجيل الخروج",
+      signingOut: "جارٍ تسجيل الخروج...",
       signOutTitle: "تسجيل خروج {{name}}",
       remove: "إزالة",
+      removing: "جارٍ الإزالة...",
       removeTitle: "إزالة {{name}}",
       connectAnotherDevice: "توصيل جهاز آخر",
       inviteSomeone: "دعوة شخص",
@@ -2310,6 +2312,8 @@ export const ar: TranslationResources = {
       changeError: "تعذّر تغيير التحكم في الوصول",
       changeBusy: "لا يزال تغيير آخر قيد الحفظ. حاول مرة أخرى.",
       changeConnectionLost: "انقطع الاتصال. لم يتمكن Paseo من تأكيد إجراء التغيير.",
+      signOutError: "تعذّر تسجيل الخروج",
+      removeError: "تعذّرت الإزالة",
       revokeError: "تعذّر الإلغاء",
     },
     accessControl: {
@@ -2374,7 +2378,7 @@ export const ar: TranslationResources = {
         removeKeepsAccessControlAndSignsIn:
           "يبقى التحكم في الوصول مفعّلًا. ستحتاج الأجهزة الجديدة إلى دعوة. سيسجّل هذا الجهاز الدخول باسم {{name}}.",
       },
-      removeWarning: "سيتمكن أي شخص لديه رابط اقتران أو وصول إلى الشبكة من الاتصال دون كلمة مرور.",
+      removeWarning: "سيتمكن أي شخص يصل إلى هذا المضيف من الاتصال دون كلمة مرور.",
       disconnected: "يُقطع اتصالها حتى تسجيل الدخول",
       fields: {
         current: "كلمة المرور الحالية",
@@ -2446,13 +2450,13 @@ export const ar: TranslationResources = {
       mobile: "الجوّال",
       hub: "Hub",
       plugin: "إضافة",
-      client: "عميل",
+      client: "جهاز",
       host: "مضيف",
     },
     auth: {
       localMachine: "الجهاز المحلي",
       password: "كلمة المرور",
-      openAccess: "وصول مفتوح",
+      openAccess: "لا يلزم تسجيل الدخول",
       hub: "Hub",
     },
     details: {
@@ -2498,8 +2502,8 @@ export const ar: TranslationResources = {
       unsupportedAuthDescription: "يتطلب هذا المضيف طريقة تسجيل دخول لا يدعمها هذا الإصدار من Paseo.",
     },
     pairingRequired: {
-      title: "الإقران مطلوب",
-      description: "أعد إقران هذا الجهاز مع المضيف للاتصال.",
+      title: "الدعوة مطلوبة",
+      description: "اطلب دعوة جديدة من أحد المالكين للاتصال.",
     },
     inviteRequired: {
       title: "الدعوة مطلوبة",
@@ -2538,7 +2542,7 @@ export const ar: TranslationResources = {
     shortStatus: {
       passwordRequired: "كلمة المرور مطلوبة",
       updateRequired: "التحديث مطلوب",
-      pairingRequired: "الإقران مطلوب",
+      pairingRequired: "الدعوة مطلوبة",
       inviteRequired: "الدعوة مطلوبة",
       accessRevoked: "تم إلغاء الوصول",
       refused: "مرفوض",
@@ -2612,7 +2616,7 @@ export const ar: TranslationResources = {
         description: "اتصال التتابع المشفر.",
       },
       pasteLink: {
-        title: "الصق رابط الاقتران",
+        title: "لصق رابط الدعوة",
         description: "اتصال التتابع المشفر.",
       },
     },
@@ -2629,7 +2633,7 @@ export const ar: TranslationResources = {
       modes: {
         form: "نموذج",
         uri: "URI",
-        uriOnlyLink: "روابط الاقتران تعمل كـ URI فقط",
+        uriOnlyLink: "روابط الدعوة تعمل كـ URI فقط",
       },
       passwordVisibility: {
         show: "إظهار كلمة المرور",
@@ -2664,7 +2668,7 @@ export const ar: TranslationResources = {
       helper: "الاتصال بخادم Paseo يعمل على المضيف البعيد.",
       fields: {
         target: "مضيف SSH",
-        password: "كلمة مرور الدايمون",
+        password: "كلمة مرور المضيف",
         optional: "خياري",
       },
       passwordVisibility: {
@@ -2683,23 +2687,23 @@ export const ar: TranslationResources = {
       },
     },
     link: {
-      title: "الصق رابط الاقتران",
-      helper: "الصق رابط الاقتران من الخادم الخاص بك.",
-      label: "رابط الاقتران",
+      title: "لصق رابط الدعوة",
+      helper: "الصق رابط الدعوة من مضيفك.",
+      label: "رابط الدعوة",
       errors: {
-        required: "الصق رابط الاقتران (.../#offer=...)",
+        required: "الصق رابط دعوة (.../#offer=...)",
         missingOffer: "يجب أن يتضمن الرابط #offer=...",
         emptyOffer: "حمولة العرض فارغة",
-        invalid: "رابط الاقتران غير صالح",
-        unableToPair: "غير قادر على إقران المضيف",
+        invalid: "رابط الدعوة غير صالح",
+        unableToPair: "تعذّر الاتصال بالمضيف",
       },
       alert: {
-        failedTitle: "فشل الاقتران",
+        failedTitle: "فشل الاتصال",
       },
       actions: {
-        cancel: "يلغي",
-        pair: "زوج",
-        pairing: "الاقتران...",
+        cancel: "إلغاء",
+        pair: "اتصال",
+        pairing: "جارٍ الاتصال...",
       },
     },
     scan: {
@@ -2708,18 +2712,18 @@ export const ar: TranslationResources = {
       webUnavailableBody: 'فحص QR غير مدعوم في بناء الويب. استخدم "لصق الرابط" بدلاً من ذلك.',
       backToSettings: "العودة إلى الإعدادات",
       cameraPermissionTitle: "إذن الكاميرا",
-      cameraPermissionBody: "اسمح بالوصول إلى الكاميرا لمسح رمز الاقتران QR من البرنامج الخفي لديك.",
+      cameraPermissionBody: "اسمح بالوصول إلى الكاميرا لمسح رمز QR من مضيفك.",
       grantPermission: "منح الإذن",
-      unableToPair: "غير قادر على إقران المضيف",
+      unableToPair: "تعذّر الاتصال بالمضيف",
       errorTitle: "خطأ",
     },
     device: {
-      loadingOffer: "جارٍ تحميل عرض الإقران...",
-      failedToLoadOffer: "فشل تحميل عرض الاقتران.",
-      relayDisabled: "لم يتم تمكين التتابع. تمكين التتابع لإقران جهاز.",
+      loadingOffer: "جارٍ تحميل رابط الاتصال...",
+      failedToLoadOffer: "فشل تحميل رابط الاتصال.",
+      relayDisabled: "الترحيل غير مفعّل. فعّل الترحيل لتوصيل جهاز.",
       enableTitle: "تمكين التتابع؟",
       enableDescription:
-        "يتيح التتابع لهذا الجهاز الاتصال من أي مكان. حركة مرور الإقران مشفرة من طرف إلى طرف.",
+        "يتيح التتابع لهذا الجهاز الاتصال من أي مكان. حركة المرور مشفرة من طرف إلى طرف.",
       relayDocs: "كيفية عمل التتابع",
       relayDocsAccessibility: "اقرأ كيفية عمل تتابع Paseo",
       enableRelay: "تمكين التتابع",
@@ -2730,14 +2734,13 @@ export const ar: TranslationResources = {
       tailscaleDocs: "إعداد Tailscale",
       tailscaleDocsAccessibility: "اقرأ كيفية الاتصال عبر Tailscale",
       updateRequired: "حدّث المضيف لتمكين التتابع من Paseo Desktop.",
-      unavailable: "عرض الاقتران غير متاح.",
+      unavailable: "رابط الاتصال غير متاح.",
       hint: "قم بمسح رمز QR هذا باستخدام Paseo على هاتفك، أو انسخ الرابط أدناه.",
-      securityWarning:
-        "تعامل مع رابط الاقتران هذا ككلمة مرور. يمكن لأي شخص يملكه الوصول إلى هذا البرنامج الخفي.",
+      securityWarning: "تعامل مع هذا الرابط ككلمة مرور. يمكن لأي شخص يملكه الوصول إلى هذا المضيف.",
       passwordProtected:
         "كلمة المرور مطلوبة. ستقوم الأجهزة التي تمسح هذا الرمز بإدخال كلمة مرور هذا المضيف.",
       qrUnavailable: "رمز QR غير متاح.",
-      qrAccessibility: "رمز QR للإقران",
+      qrAccessibility: "رمز QR للاتصال",
       retry: "أعد المحاولة",
       copy: "ينسخ",
       copied: "منقول",

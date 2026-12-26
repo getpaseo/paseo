@@ -133,8 +133,8 @@ export async function showNextInviteFor(page: Page, name: string): Promise<void>
 }
 
 async function expectSpentLinkGone(page: Page, offerCreateNew: boolean): Promise<void> {
-  await expect(page.getByRole("img", { name: "Pairing QR code" })).toHaveCount(0);
-  await expect(page.getByRole("textbox", { name: "Pairing link" })).toHaveCount(0);
+  await expect(page.getByRole("img", { name: "Connection QR code" })).toHaveCount(0);
+  await expect(page.getByRole("textbox", { name: "Invite link" })).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Done", exact: true })).toBeVisible();
   if (offerCreateNew) {
     await expect(

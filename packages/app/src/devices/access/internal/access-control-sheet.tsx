@@ -90,7 +90,7 @@ export function AccessControlSheet({
       effects={currentEffects}
       confirmLabel={t(copy.confirm)}
       savingLabel={t(copy.confirming)}
-      busyMessage={t("devices.access.changeError")}
+      errorPrefix={t("devices.access.changeError")}
       snapPoints={snapPoints}
       testID={copy.testID}
       onConfirm={onConfirm}

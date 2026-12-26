@@ -523,7 +523,7 @@ export function observeDaemonStatusPolling(page: Page, port: number) {
 export async function enableRelayAndExpectOffer(page: Page): Promise<void> {
   const enableButton = page.getByRole("button", { name: "Enable relay", exact: true });
   await enableButton.click();
-  await expect(page.getByRole("img", { name: "Pairing QR code" })).toBeVisible();
+  await expect(page.getByRole("img", { name: "Connection QR code" })).toBeVisible();
   await readPairingLink(page);
   await expect(page.getByText("Enable relay?", { exact: true })).toHaveCount(0);
 }
@@ -585,13 +585,13 @@ export async function expectRelayOffInPairOrInvite(page: Page): Promise<void> {
     "Relay is off on this host",
   );
   await expect(page.getByRole("button", { name: "Enable relay", exact: true })).toBeVisible();
-  await expect(page.getByRole("img", { name: "Pairing QR code" })).toHaveCount(0);
+  await expect(page.getByRole("img", { name: "Connection QR code" })).toHaveCount(0);
 }
 
 export async function enableRelayInPairOrInvite(page: Page): Promise<void> {
   await page.getByRole("button", { name: "Enable relay", exact: true }).click();
   await expect(page.getByTestId("pair-or-invite-relay-off")).toHaveCount(0);
-  await expect(page.getByRole("img", { name: "Pairing QR code" })).toBeVisible();
+  await expect(page.getByRole("img", { name: "Connection QR code" })).toBeVisible();
 }
 
 /** Counts the daemon-config writes the app sends to the host, so a retry is seen on the wire. */
@@ -610,14 +610,14 @@ export async function expectEnableRelayFailure(
   await expect.poll(configWrites).toBe(writesBefore + 1);
   await expect(page.getByTestId("pair-or-invite-relay-off")).toContainText(expectedError);
   await expect(page.getByRole("button", { name: "Enable relay", exact: true })).toBeEnabled();
-  await expect(page.getByRole("img", { name: "Pairing QR code" })).toHaveCount(0);
+  await expect(page.getByRole("img", { name: "Connection QR code" })).toHaveCount(0);
 }
 
 export async function expectNoAddressToShare(page: Page): Promise<void> {
   await expect(page.getByTestId("pair-or-invite-no-address")).toContainText(
     "This host has no address to share",
   );
-  await expect(page.getByRole("img", { name: "Pairing QR code" })).toHaveCount(0);
+  await expect(page.getByRole("img", { name: "Connection QR code" })).toHaveCount(0);
 }
 
 export async function submitInvite(page: Page): Promise<void> {
@@ -627,14 +627,14 @@ export async function submitInvite(page: Page): Promise<void> {
 
 /** The pairing link on show, once the host's offer is in it. */
 export async function readPairingLink(page: Page): Promise<string> {
-  const link = page.getByRole("textbox", { name: "Pairing link" });
+  const link = page.getByRole("textbox", { name: "Invite link" });
   await expect(link).toHaveValue(/#offer=/);
   return link.inputValue();
 }
 
 /** The shared link opens Paseo paired to this host and carries the invite the host just made. */
 export async function expectPairingOffer(page: Page, host: { serverId: string }): Promise<void> {
-  await expect(page.getByRole("img", { name: "Pairing QR code" })).toBeVisible();
+  await expect(page.getByRole("img", { name: "Connection QR code" })).toBeVisible();
   const offer = parseConnectionOfferFromUrl(await readPairingLink(page));
   expect(offer?.serverId).toBe(host.serverId);
   expect(offer?.invite).toBeTruthy();
@@ -696,7 +696,7 @@ export async function expectPendingInviteFor(
   name: string,
   role: "Collaborator" | "Owner",
 ): Promise<void> {
-  await expect(page.getByText("Shared access", { exact: true })).toBeVisible();
+  await expect(page.getByText("People", { exact: true })).toBeVisible();
   const invitation = pendingInvitesIn(page, "devices-shared-access-card").filter({ hasText: name });
   await expect(invitation).toHaveCount(1);
   await expect(invitation.getByText(role, { exact: true })).toBeVisible();
@@ -709,7 +709,7 @@ function pendingInvitesIn(page: Page, cardTestId: string) {
 /** An invite for your own device waits under Your account, and is nobody's shared access. */
 export async function expectOwnPendingInvite(page: Page): Promise<void> {
   await expect(pendingInvitesIn(page, "devices-your-account-card")).toHaveCount(1);
-  await expect(page.getByText("Shared access", { exact: true })).toHaveCount(0);
+  await expect(page.getByText("People", { exact: true })).toHaveCount(0);
 }
 
 export async function revokeOwnPendingInvite(page: Page): Promise<void> {
@@ -753,7 +753,7 @@ export function expectDaemonPidUnchanged(
 }
 
 export async function expectCompletePairingQr(page: Page): Promise<void> {
-  const qr = page.getByRole("img", { name: "Pairing QR code" });
+  const qr = page.getByRole("img", { name: "Connection QR code" });
   await qr.scrollIntoViewIfNeeded();
   // IntersectionObserver rounds fractional sheet/scroll coordinates.
   await expect(qr).toBeInViewport({ ratio: 0.999 });

@@ -2067,7 +2067,7 @@ export const ko: TranslationResources = {
       npm: {
         install: "컴퓨터에 Paseo 설치",
         start: "시작하기",
-        getPairingLink: "릴레이를 켜고 페어링 링크 받기",
+        getPairingLink: "릴레이를 켜고 초대 링크 받기",
         getQrCode: "릴레이를 켜고 QR 코드 받기",
       },
       docker: {
@@ -2260,12 +2260,12 @@ export const ko: TranslationResources = {
       title: "액세스",
       passwordLabel: "호스트 비밀번호",
       passwordOff: "꺼짐",
-      passwordNotSetHint: "페어링 링크를 가진 누구나 연결할 수 있습니다",
+      passwordNotSetHint: "이 호스트에 접근할 수 있는 누구나 연결할 수 있습니다",
       passwordOn: "켜짐",
       passwordSetHint: "원격 연결에 필요",
       passwordEnvHint: "PASEO_PASSWORD로 설정됨",
       yourAccountTitle: "내 계정",
-      sharedTitle: "공유 액세스",
+      sharedTitle: "사람",
       enableLabel: "액세스 제어",
       enableHint: "기기가 연결하려면 로그인해야 합니다",
       enableWithPasswordHint: "이 호스트에 다른 사람을 초대할 수 있습니다",
@@ -2281,8 +2281,10 @@ export const ko: TranslationResources = {
       online: "온라인",
       revoke: "취소",
       signOut: "로그아웃",
+      signingOut: "로그아웃 중...",
       signOutTitle: "{{name}} 로그아웃",
       remove: "제거",
+      removing: "제거 중...",
       removeTitle: "{{name}} 제거",
       connectAnotherDevice: "다른 기기 연결",
       inviteSomeone: "다른 사람 초대",
@@ -2301,6 +2303,8 @@ export const ko: TranslationResources = {
       changeError: "액세스 제어를 변경할 수 없습니다",
       changeBusy: "다른 변경 사항을 저장하는 중입니다. 다시 시도하세요.",
       changeConnectionLost: "연결이 끊겼습니다. Paseo에서 변경이 적용되었는지 확인하지 못했습니다.",
+      signOutError: "로그아웃할 수 없습니다",
+      removeError: "제거할 수 없습니다",
       revokeError: "취소할 수 없습니다",
     },
     accessControl: {
@@ -2368,8 +2372,7 @@ export const ko: TranslationResources = {
         removeKeepsAccessControlAndSignsIn:
           "액세스 제어는 계속 켜져 있습니다. 새 기기에는 초대가 필요합니다. 이 기기는 {{name}}(으)로 로그인합니다.",
       },
-      removeWarning:
-        "페어링 링크나 네트워크 접근 권한이 있는 누구나 비밀번호 없이 연결할 수 있게 됩니다.",
+      removeWarning: "이 호스트에 접근할 수 있는 누구나 비밀번호 없이 연결할 수 있게 됩니다.",
       disconnected: "로그인할 때까지 연결 끊김",
       fields: {
         current: "현재 비밀번호",
@@ -2442,13 +2445,13 @@ export const ko: TranslationResources = {
       mobile: "모바일",
       hub: "Hub",
       plugin: "플러그인",
-      client: "클라이언트",
+      client: "기기",
       host: "호스트",
     },
     auth: {
       localMachine: "로컬 기기",
       password: "비밀번호",
-      openAccess: "열린 접근",
+      openAccess: "로그인 필요 없음",
       hub: "Hub",
     },
     details: {
@@ -2495,8 +2498,8 @@ export const ko: TranslationResources = {
         "이 호스트에는 현재 버전의 Paseo에서 지원하지 않는 로그인 방식이 필요합니다.",
     },
     pairingRequired: {
-      title: "페어링이 필요합니다",
-      description: "연결하려면 이 기기를 호스트와 다시 페어링하세요.",
+      title: "초대 필요",
+      description: "연결하려면 소유자에게 새 초대를 요청하세요.",
     },
     inviteRequired: {
       title: "초대 필요",
@@ -2536,7 +2539,7 @@ export const ko: TranslationResources = {
     shortStatus: {
       passwordRequired: "비밀번호 필요",
       updateRequired: "업데이트 필요",
-      pairingRequired: "페어링 필요",
+      pairingRequired: "초대 필요",
       inviteRequired: "초대 필요",
       accessRevoked: "액세스 취소됨",
       refused: "거부됨",
@@ -2610,7 +2613,7 @@ export const ko: TranslationResources = {
         description: "암호화된 릴레이 연결.",
       },
       pasteLink: {
-        title: "페어링 링크 붙여넣기",
+        title: "초대 링크 붙여넣기",
         description: "암호화된 릴레이 연결.",
       },
     },
@@ -2627,7 +2630,7 @@ export const ko: TranslationResources = {
       modes: {
         form: "양식",
         uri: "URI",
-        uriOnlyLink: "페어링 링크는 URI로만 사용할 수 있습니다",
+        uriOnlyLink: "초대 링크는 URI로만 사용할 수 있습니다",
       },
       passwordVisibility: {
         show: "비밀번호 표시",
@@ -2660,7 +2663,7 @@ export const ko: TranslationResources = {
       helper: "원격 호스트에서 실행 중인 Paseo 데몬에 연결합니다.",
       fields: {
         target: "SSH 호스트",
-        password: "데몬 비밀번호",
+        password: "호스트 비밀번호",
         optional: "선택 사항",
       },
       passwordVisibility: {
@@ -2679,23 +2682,23 @@ export const ko: TranslationResources = {
       },
     },
     link: {
-      title: "페어링 링크 붙여넣기",
-      helper: "서버에서 받은 페어링 링크를 붙여넣으세요.",
-      label: "페어링 링크",
+      title: "초대 링크 붙여넣기",
+      helper: "호스트에서 받은 초대 링크를 붙여넣으세요.",
+      label: "초대 링크",
       errors: {
-        required: "페어링 링크를 붙여넣으세요 (.../#offer=...)",
+        required: "초대 링크를 붙여넣으세요 (.../#offer=...)",
         missingOffer: "링크에 #offer=...가 포함되어야 합니다",
         emptyOffer: "Offer 페이로드가 비어 있습니다",
-        invalid: "잘못된 페어링 링크",
-        unableToPair: "호스트를 페어링할 수 없습니다",
+        invalid: "잘못된 초대 링크",
+        unableToPair: "호스트에 연결할 수 없습니다",
       },
       alert: {
-        failedTitle: "페어링 실패",
+        failedTitle: "연결 실패",
       },
       actions: {
         cancel: "취소",
-        pair: "페어링",
-        pairing: "페어링 중...",
+        pair: "연결",
+        pairing: "연결 중...",
       },
     },
     scan: {
@@ -2705,19 +2708,18 @@ export const ko: TranslationResources = {
         '웹 빌드에서는 QR 스캔이 지원되지 않습니다. 대신 "링크 붙여넣기"를 사용하세요.',
       backToSettings: "설정으로 돌아가기",
       cameraPermissionTitle: "카메라 권한",
-      cameraPermissionBody: "데몬에서 페어링 QR 코드를 스캔하려면 카메라 접근을 허용하세요.",
+      cameraPermissionBody: "호스트의 QR 코드를 스캔하려면 카메라 접근을 허용하세요.",
       grantPermission: "권한 허용",
-      unableToPair: "호스트를 페어링할 수 없습니다",
+      unableToPair: "호스트에 연결할 수 없습니다",
       errorTitle: "오류",
     },
     device: {
-      loadingOffer: "페어링 정보 불러오는 중...",
-      failedToLoadOffer: "페어링 정보를 불러오지 못했습니다.",
-      relayDisabled:
-        "릴레이가 활성화되어 있지 않습니다. 기기를 페어링하려면 릴레이를 활성화하세요.",
+      loadingOffer: "연결 링크 불러오는 중...",
+      failedToLoadOffer: "연결 링크를 불러오지 못했습니다.",
+      relayDisabled: "릴레이가 활성화되어 있지 않습니다. 기기를 연결하려면 릴레이를 활성화하세요.",
       enableTitle: "릴레이를 활성화하시겠습니까?",
       enableDescription:
-        "릴레이를 사용하면 이 장치를 어디에서나 연결할 수 있습니다. 페어링 트래픽은 종단 간 암호화됩니다.",
+        "릴레이를 사용하면 이 장치를 어디에서나 연결할 수 있습니다. 트래픽은 종단 간 암호화됩니다.",
       relayDocs: "릴레이 작동 방식",
       relayDocsAccessibility: "Paseo 릴레이 작동 방식 읽기",
       enableRelay: "릴레이 활성화",
@@ -2728,14 +2730,14 @@ export const ko: TranslationResources = {
       tailscaleDocs: "Tailscale 설정",
       tailscaleDocsAccessibility: "Tailscale로 연결하는 방법 읽기",
       updateRequired: "Paseo 데스크톱에서 릴레이를 활성화하려면 호스트를 업데이트하세요.",
-      unavailable: "페어링 정보를 사용할 수 없습니다.",
+      unavailable: "연결 링크를 사용할 수 없습니다.",
       hint: "휴대폰의 Paseo로 이 QR 코드를 스캔하거나 아래 링크를 복사하세요.",
       securityWarning:
-        "이 페어링 링크는 비밀번호처럼 취급하세요. 링크를 가진 사람은 누구나 이 데몬에 접근할 수 있습니다.",
+        "이 링크는 비밀번호처럼 취급하세요. 링크를 가진 사람은 누구나 이 호스트에 접근할 수 있습니다.",
       passwordProtected:
         "비밀번호가 필요합니다. 이 코드를 스캔하는 기기는 이 호스트의 비밀번호를 입력해야 합니다.",
       qrUnavailable: "QR 코드를 사용할 수 없습니다.",
-      qrAccessibility: "페어링 QR 코드",
+      qrAccessibility: "연결 QR 코드",
       retry: "다시 시도",
       copy: "복사",
       copied: "복사됨",

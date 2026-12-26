@@ -32,7 +32,7 @@ const AUTH_REQUIRED = `refused auth_required [device_auth, invite], ${SIGN_IN_NE
 const PASSWORD_REFUSED = `refused password_required [password], ${PASSWORD_NEEDED}`;
 const NEW_PASSWORD = "rotated-password";
 const REMOVAL_REFUSED =
-  "Password not removed: this device signs in with the password alone. Removing it, even on the host machine, would lock this device out. If your Paseo app is out of date, update it, reconnect, then remove the password.";
+  "Host password not removed: this device signs in with the host password alone. Removing it, even on the host machine, would lock this device out. If your Paseo app is out of date, update it, reconnect, then remove the host password.";
 
 const hosts = createAdmissionHosts();
 

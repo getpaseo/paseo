@@ -2070,7 +2070,7 @@ export const en = {
       npm: {
         install: "Install Paseo on your computer",
         start: "Start it",
-        getPairingLink: "Enable the relay to get a pairing link",
+        getPairingLink: "Enable the relay to get an invite link",
         getQrCode: "Enable the relay to get a QR code",
       },
       docker: {
@@ -2263,12 +2263,12 @@ export const en = {
       title: "Access",
       passwordLabel: "Host password",
       passwordOff: "Off",
-      passwordNotSetHint: "Anyone with a pairing link can connect",
+      passwordNotSetHint: "Anyone who can reach this host can connect",
       passwordOn: "On",
       passwordSetHint: "Required for remote connections",
       passwordEnvHint: "Set by PASEO_PASSWORD",
       yourAccountTitle: "Your account",
-      sharedTitle: "Shared access",
+      sharedTitle: "People",
       enableLabel: "Access control",
       enableHint: "Devices must sign in to connect",
       enableWithPasswordHint: "Invite people to this host",
@@ -2285,8 +2285,10 @@ export const en = {
       online: "Online",
       revoke: "Revoke",
       signOut: "Sign out",
+      signingOut: "Signing out...",
       signOutTitle: "Sign out {{name}}",
       remove: "Remove",
+      removing: "Removing...",
       removeTitle: "Remove {{name}}",
       connectAnotherDevice: "Connect another device",
       inviteSomeone: "Invite someone",
@@ -2305,6 +2307,8 @@ export const en = {
       changeError: "Unable to change access control",
       changeBusy: "Another change is still being saved. Try again.",
       changeConnectionLost: "Connection lost. Paseo could not confirm that the change was made.",
+      signOutError: "Unable to sign out",
+      removeError: "Unable to remove",
       revokeError: "Unable to revoke",
     },
     accessControl: {
@@ -2369,8 +2373,7 @@ export const en = {
         removeKeepsAccessControlAndSignsIn:
           "Access control stays on. New devices will need an invite. This device signs in as {{name}}.",
       },
-      removeWarning:
-        "Anyone with a pairing link or network access will be able to connect without a password.",
+      removeWarning: "Anyone who can reach this host will be able to connect without a password.",
       disconnected: "Disconnected until signed in",
       fields: {
         current: "Current password",
@@ -2442,13 +2445,13 @@ export const en = {
       mobile: "Mobile",
       hub: "Hub",
       plugin: "Plugin",
-      client: "Client",
+      client: "Device",
       host: "Host",
     },
     auth: {
       localMachine: "Local machine",
       password: "Password",
-      openAccess: "Open access",
+      openAccess: "No sign-in required",
       hub: "Hub",
     },
     details: {
@@ -2495,8 +2498,8 @@ export const en = {
         "This host requires a sign-in method this version of Paseo does not support.",
     },
     pairingRequired: {
-      title: "Pairing required",
-      description: "Pair this device with the host again to connect.",
+      title: "Invite required",
+      description: "Ask an owner for a new invite to connect.",
     },
     inviteRequired: {
       title: "Invite required",
@@ -2536,7 +2539,7 @@ export const en = {
     shortStatus: {
       passwordRequired: "Password required",
       updateRequired: "Update required",
-      pairingRequired: "Pairing required",
+      pairingRequired: "Invite required",
       inviteRequired: "Invite required",
       accessRevoked: "Access revoked",
       refused: "Refused",
@@ -2610,7 +2613,7 @@ export const en = {
         description: "Encrypted relay connection.",
       },
       pasteLink: {
-        title: "Paste pairing link",
+        title: "Paste invite link",
         description: "Encrypted relay connection.",
       },
     },
@@ -2627,7 +2630,7 @@ export const en = {
       modes: {
         form: "Form",
         uri: "URI",
-        uriOnlyLink: "Pairing links only work as a URI",
+        uriOnlyLink: "Invite links only work as a URI",
       },
       passwordVisibility: {
         show: "Show password",
@@ -2661,7 +2664,7 @@ export const en = {
       helper: "Connect to a Paseo daemon running on the remote host.",
       fields: {
         target: "SSH host",
-        password: "Daemon password",
+        password: "Host password",
         optional: "Optional",
       },
       passwordVisibility: {
@@ -2680,23 +2683,23 @@ export const en = {
       },
     },
     link: {
-      title: "Paste pairing link",
-      helper: "Paste the pairing link from your server.",
-      label: "Pairing link",
+      title: "Paste invite link",
+      helper: "Paste the invite link from your host.",
+      label: "Invite link",
       errors: {
-        required: "Paste a pairing link (.../#offer=...)",
+        required: "Paste an invite link (.../#offer=...)",
         missingOffer: "Link must include #offer=...",
         emptyOffer: "Offer payload is empty",
-        invalid: "Invalid pairing link",
-        unableToPair: "Unable to pair host",
+        invalid: "Invalid invite link",
+        unableToPair: "Unable to connect to host",
       },
       alert: {
-        failedTitle: "Pairing failed",
+        failedTitle: "Connection failed",
       },
       actions: {
         cancel: "Cancel",
-        pair: "Pair",
-        pairing: "Pairing...",
+        pair: "Connect",
+        pairing: "Connecting...",
       },
     },
     scan: {
@@ -2706,18 +2709,18 @@ export const en = {
         'QR scanning is not supported in the web build. Use "Paste link" instead.',
       backToSettings: "Back to Settings",
       cameraPermissionTitle: "Camera permission",
-      cameraPermissionBody: "Allow camera access to scan the pairing QR code from your daemon.",
+      cameraPermissionBody: "Allow camera access to scan the QR code from your host.",
       grantPermission: "Grant permission",
-      unableToPair: "Unable to pair host",
+      unableToPair: "Unable to connect to host",
       errorTitle: "Error",
     },
     device: {
-      loadingOffer: "Loading pairing offer...",
-      failedToLoadOffer: "Failed to load pairing offer.",
-      relayDisabled: "Relay is not enabled. Enable relay to pair a device.",
+      loadingOffer: "Loading connection link...",
+      failedToLoadOffer: "Failed to load connection link.",
+      relayDisabled: "Relay is not enabled. Enable relay to connect a device.",
       enableTitle: "Enable relay?",
       enableDescription:
-        "Relay lets this device connect from anywhere. Pairing traffic is end-to-end encrypted.",
+        "Relay lets this device connect from anywhere. Traffic is end-to-end encrypted.",
       relayDocs: "How relay works",
       relayDocsAccessibility: "Read how Paseo relay works",
       enableRelay: "Enable relay",
@@ -2728,14 +2731,13 @@ export const en = {
       tailscaleDocs: "Set up Tailscale",
       tailscaleDocsAccessibility: "Read how to connect over Tailscale",
       updateRequired: "Update the host to enable relay from Paseo Desktop.",
-      unavailable: "Pairing offer unavailable.",
+      unavailable: "Connection link unavailable.",
       hint: "Scan this QR code with Paseo on your phone, or copy the link below.",
-      securityWarning:
-        "Treat this pairing link like a password. Anyone with it can access this daemon.",
+      securityWarning: "Treat this link like a password. Anyone with it can access this host.",
       passwordProtected:
         "Password required. Devices scanning this code will enter this host's password.",
       qrUnavailable: "QR code unavailable.",
-      qrAccessibility: "Pairing QR code",
+      qrAccessibility: "Connection QR code",
       retry: "Retry",
       copy: "Copy",
       copied: "Copied",

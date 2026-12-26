@@ -2088,7 +2088,7 @@ export const ru: TranslationResources = {
       npm: {
         install: "Установите Paseo на компьютер",
         start: "Запустите его",
-        getPairingLink: "Включите ретрансляцию, чтобы получить ссылку для сопряжения",
+        getPairingLink: "Включите ретрансляцию, чтобы получить ссылку-приглашение",
         getQrCode: "Включите ретрансляцию, чтобы получить QR-код",
       },
       docker: {
@@ -2287,12 +2287,12 @@ export const ru: TranslationResources = {
       title: "Доступ",
       passwordLabel: "Пароль хоста",
       passwordOff: "Выключен",
-      passwordNotSetHint: "Подключиться может любой, у кого есть ссылка для сопряжения",
+      passwordNotSetHint: "Подключиться может любой, кому доступен этот хост",
       passwordOn: "Включён",
       passwordSetHint: "Требуется для удалённых подключений",
       passwordEnvHint: "Задан через PASEO_PASSWORD",
       yourAccountTitle: "Ваш аккаунт",
-      sharedTitle: "Общий доступ",
+      sharedTitle: "Люди",
       enableLabel: "Управление доступом",
       enableHint: "Для подключения устройства должны выполнить вход",
       enableWithPasswordHint: "Приглашайте людей на этот хост",
@@ -2311,8 +2311,10 @@ export const ru: TranslationResources = {
       online: "В сети",
       revoke: "Отозвать",
       signOut: "Завершить сеанс",
+      signingOut: "Завершение сеанса...",
       signOutTitle: "Завершить сеанс {{name}}",
       remove: "Удалить",
+      removing: "Удаление...",
       removeTitle: "Удалить {{name}}",
       connectAnotherDevice: "Подключить другое устройство",
       inviteSomeone: "Пригласить человека",
@@ -2332,6 +2334,8 @@ export const ru: TranslationResources = {
       changeBusy: "Другое изменение ещё сохраняется. Повторите попытку.",
       changeConnectionLost:
         "Соединение прервано. Paseo не удалось подтвердить, что изменение внесено.",
+      signOutError: "Не удалось завершить сеанс",
+      removeError: "Не удалось удалить",
       revokeError: "Не удалось отозвать",
     },
     accessControl: {
@@ -2399,8 +2403,7 @@ export const ru: TranslationResources = {
         removeKeepsAccessControlAndSignsIn:
           "Управление доступом остаётся включённым. Новым устройствам понадобится приглашение. Это устройство войдёт как {{name}}.",
       },
-      removeWarning:
-        "Любой, у кого есть ссылка для сопряжения или доступ к сети, сможет подключаться без пароля.",
+      removeWarning: "Любой, кому доступен этот хост, сможет подключаться без пароля.",
       disconnected: "Отключены до входа",
       fields: {
         current: "Текущий пароль",
@@ -2472,13 +2475,13 @@ export const ru: TranslationResources = {
       mobile: "Мобильный",
       hub: "Hub",
       plugin: "Плагин",
-      client: "Клиент",
+      client: "Устройство",
       host: "Хост",
     },
     auth: {
       localMachine: "Локальная машина",
       password: "Пароль",
-      openAccess: "Открытый доступ",
+      openAccess: "Вход не требуется",
       hub: "Hub",
     },
     details: {
@@ -2525,8 +2528,8 @@ export const ru: TranslationResources = {
         "Этот хост требует способ входа, который не поддерживается этой версией Paseo.",
     },
     pairingRequired: {
-      title: "Требуется сопряжение",
-      description: "Повторно выполните сопряжение этого устройства с хостом для подключения.",
+      title: "Требуется приглашение",
+      description: "Попросите у владельца новое приглашение для подключения.",
     },
     inviteRequired: {
       title: "Требуется приглашение",
@@ -2568,7 +2571,7 @@ export const ru: TranslationResources = {
     shortStatus: {
       passwordRequired: "Требуется пароль",
       updateRequired: "Требуется обновление",
-      pairingRequired: "Требуется сопряжение",
+      pairingRequired: "Требуется приглашение",
       inviteRequired: "Требуется приглашение",
       accessRevoked: "Доступ отозван",
       refused: "Отклонено",
@@ -2642,7 +2645,7 @@ export const ru: TranslationResources = {
         description: "Зашифрованное подключение через ретранслятор.",
       },
       pasteLink: {
-        title: "Вставить ссылку для сопряжения",
+        title: "Вставить ссылку-приглашение",
         description: "Зашифрованное подключение через ретранслятор.",
       },
     },
@@ -2659,7 +2662,7 @@ export const ru: TranslationResources = {
       modes: {
         form: "Форма",
         uri: "URI",
-        uriOnlyLink: "Ссылки для сопряжения работают только как URI",
+        uriOnlyLink: "Ссылки-приглашения работают только как URI",
       },
       passwordVisibility: {
         show: "Показать пароль",
@@ -2694,7 +2697,7 @@ export const ru: TranslationResources = {
       helper: "Подключитесь к демону Paseo на удалённом хосте.",
       fields: {
         target: "Хост SSH",
-        password: "Пароль демона",
+        password: "Пароль хоста",
         optional: "Необязательно",
       },
       passwordVisibility: {
@@ -2713,23 +2716,23 @@ export const ru: TranslationResources = {
       },
     },
     link: {
-      title: "Вставить ссылку для сопряжения",
-      helper: "Вставьте ссылку на сопряжение с вашего сервера.",
-      label: "Ссылка на сопряжение",
+      title: "Вставить ссылку-приглашение",
+      helper: "Вставьте ссылку-приглашение от вашего хоста.",
+      label: "Ссылка-приглашение",
       errors: {
-        required: "Вставьте ссылку для сопряжения (.../#offer=...)",
+        required: "Вставьте ссылку-приглашение (.../#offer=...)",
         missingOffer: "Ссылка должна содержать #offer=...",
         emptyOffer: "Параметр #offer не содержит данных.",
-        invalid: "Неверная ссылка для сопряжения",
-        unableToPair: "Не удалось выполнить сопряжение с хостом",
+        invalid: "Неверная ссылка-приглашение",
+        unableToPair: "Не удалось подключиться к хосту",
       },
       alert: {
-        failedTitle: "Сопряжение не удалось",
+        failedTitle: "Ошибка подключения",
       },
       actions: {
         cancel: "Отмена",
         pair: "Подключить",
-        pairing: "Сопряжение...",
+        pairing: "Подключение...",
       },
     },
     scan: {
@@ -2739,20 +2742,18 @@ export const ru: TranslationResources = {
         "Сканирование QR-кодов не поддерживается в веб-сборке. Используйте «Вставить ссылку».",
       backToSettings: "Вернуться к настройкам",
       cameraPermissionTitle: "Разрешение камеры",
-      cameraPermissionBody:
-        "Разрешите доступ к камере, чтобы отсканировать QR-код для сопряжения с вашим демоном.",
+      cameraPermissionBody: "Разрешите доступ к камере, чтобы отсканировать QR-код вашего хоста.",
       grantPermission: "Предоставить разрешение",
-      unableToPair: "Не удалось выполнить сопряжение с хостом",
+      unableToPair: "Не удалось подключиться к хосту",
       errorTitle: "Ошибка",
     },
     device: {
-      loadingOffer: "Загрузка данных для сопряжения...",
-      failedToLoadOffer: "Не удалось загрузить данные для сопряжения.",
-      relayDisabled:
-        "Ретранслятор не включён. Включите его, чтобы выполнить сопряжение устройства.",
+      loadingOffer: "Загрузка ссылки для подключения...",
+      failedToLoadOffer: "Не удалось загрузить ссылку для подключения.",
+      relayDisabled: "Ретранслятор не включён. Включите его, чтобы подключить устройство.",
       enableTitle: "Включить ретранслятор?",
       enableDescription:
-        "Ретранслятор позволяет этому устройству подключаться откуда угодно. Трафик сопряжения защищён сквозным шифрованием.",
+        "Ретранслятор позволяет этому устройству подключаться откуда угодно. Трафик защищён сквозным шифрованием.",
       relayDocs: "Как работает ретранслятор",
       relayDocsAccessibility: "Узнать, как работает ретранслятор Paseo",
       enableRelay: "Включить ретранслятор",
@@ -2763,14 +2764,14 @@ export const ru: TranslationResources = {
       tailscaleDocs: "Настроить Tailscale",
       tailscaleDocsAccessibility: "Узнать, как подключиться через Tailscale",
       updateRequired: "Обновите хост, чтобы включить ретранслятор из Paseo Desktop.",
-      unavailable: "Данные для сопряжения недоступны.",
+      unavailable: "Ссылка для подключения недоступна.",
       hint: "Отсканируйте этот QR-код с помощью Paseo на телефоне или скопируйте ссылку ниже.",
       securityWarning:
-        "Обращайтесь с этой ссылкой для сопряжения как с паролем. Любой, у кого она есть, может получить доступ к этому демону.",
+        "Обращайтесь с этой ссылкой как с паролем. Любой, у кого она есть, может получить доступ к этому хосту.",
       passwordProtected:
         "Требуется пароль. Устройства, сканирующие этот код, должны будут ввести пароль этого хоста.",
       qrUnavailable: "QR-код недоступен.",
-      qrAccessibility: "QR-код сопряжения",
+      qrAccessibility: "QR-код подключения",
       retry: "Повторить попытку",
       copy: "Копировать",
       copied: "Скопировано",

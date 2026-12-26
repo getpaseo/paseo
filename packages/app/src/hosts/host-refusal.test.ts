@@ -171,10 +171,10 @@ describe("resolveHostRefusal", () => {
       canScanQr: true,
     });
     expect(mobile).toEqual({
-      title: "Pairing required",
+      title: "Invite required",
       description: null,
       hostMessage: "Message from Prod Box: “Device access expired.”",
-      shortStatus: "Pairing required",
+      shortStatus: "Invite required",
       primaryAction: { kind: "scan_qr" },
       secondaryActions: [{ kind: "pair_link" }, { kind: "enter_password" }],
     });
@@ -190,10 +190,10 @@ describe("resolveHostRefusal", () => {
       canScanQr: false,
     });
     expect(desktop).toEqual({
-      title: "Pairing required",
-      description: "Pair this device with the host again to connect.",
+      title: "Invite required",
+      description: "Ask an owner for a new invite to connect.",
       hostMessage: null,
-      shortStatus: "Pairing required",
+      shortStatus: "Invite required",
       primaryAction: { kind: "pair_link" },
       secondaryActions: [{ kind: "enter_password" }],
     });
