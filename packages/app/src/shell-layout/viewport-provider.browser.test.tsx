@@ -1,4 +1,4 @@
-import React, { act, Profiler } from "react";
+import React, { act, Profiler, useLayoutEffect } from "react";
 import { createRoot } from "react-dom/client";
 import { Dimensions, Text, View } from "react-native";
 import { SafeAreaInsetsContext } from "react-native-safe-area-context";
@@ -13,7 +13,11 @@ import {
 } from "@/constants/layout";
 import { ensurePanelsRegistered } from "@/panels/register-panels";
 import { AdaptiveWorkspaceChrome } from "@/screens/workspace/adaptive-workspace-chrome";
-import { useWorkspaceLayoutStore, collectAllTabs } from "@/stores/workspace-layout-store";
+import {
+  collectAllTabs,
+  syncWorkspaceLayoutMode,
+  useWorkspaceLayoutStore,
+} from "@/stores/workspace-layout-store";
 import { WindowLayoutSurface } from "@/window-layout";
 import { resolveWorkspaceLayoutMode } from "./layout-mode";
 import { NativeViewportProviderView, type GeometryProbeProps } from "./native-viewport-provider";
@@ -26,9 +30,43 @@ vi.stubGlobal("React", React);
 vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
 
 const NOOP = () => {};
-const syncLayoutMode = (canDockSidebars: boolean) => {
-  useWorkspaceLayoutStore.getState().setLayoutMode(resolveWorkspaceLayoutMode({ canDockSidebars }));
-};
+const initialLayoutStoreState = useWorkspaceLayoutStore.getState();
+let layoutModeProfilerCommits = 0;
+function recordLayoutModeCommit() {
+  layoutModeProfilerCommits += 1;
+}
+
+interface CommittedLayoutSnapshot {
+  isCompact: boolean;
+  layoutMode: string;
+  sheetCount: number;
+  hasPromotedTab: boolean;
+}
+
+function CommittedLayoutProbe({
+  workspaceKey,
+  sheetTabId,
+  commits,
+}: {
+  workspaceKey: string;
+  sheetTabId: string | null;
+  commits: CommittedLayoutSnapshot[];
+}) {
+  const isCompact = useIsCompactFormFactor();
+  const layoutMode = useWorkspaceLayoutStore((state) => state.layoutMode);
+  const sheetCount = useWorkspaceLayoutStore(
+    (state) => state.sheetsByWorkspace[workspaceKey]?.length ?? 0,
+  );
+  const layout = useWorkspaceLayoutStore((state) => state.layoutByWorkspace[workspaceKey]);
+  const hasPromotedTab =
+    sheetTabId !== null && layout
+      ? collectAllTabs(layout.root).some((tab) => tab.tabId === sheetTabId)
+      : false;
+  useLayoutEffect(() => {
+    commits.push({ isCompact, layoutMode, sheetCount, hasPromotedTab });
+  });
+  return <Text testID="layout-mode-probe">{layoutMode}</Text>;
+}
 const INITIAL_SAFE_AREA = { top: 20, right: 0, bottom: 10, left: 0 };
 const FALLBACK_SAFE_AREA = { top: 28, right: 0, bottom: 16, left: 0 };
 const SURFACE_STYLE = { flex: 1 } as const;
@@ -115,6 +153,11 @@ function NativeGeometryHarness() {
 afterEach(async () => {
   activeGeometryEmitter = null;
   headerCommits = 0;
+  useWorkspaceLayoutStore.setState({
+    layoutMode: initialLayoutStoreState.layoutMode,
+    layoutByWorkspace: initialLayoutStoreState.layoutByWorkspace,
+    sheetsByWorkspace: initialLayoutStoreState.sheetsByWorkspace,
+  });
   await act(async () => root.render(null));
 });
 
@@ -361,26 +404,7 @@ describe("NativeViewportProviderView", () => {
     expect(sheetTabId).not.toBeNull();
     expect(useWorkspaceLayoutStore.getState().sheetsByWorkspace[workspaceKey]).toHaveLength(1);
 
-    const commits: Array<{
-      isCompact: boolean;
-      layoutMode: string;
-      sheetCount: number;
-      hasPromotedTab: boolean;
-    }> = [];
-
-    function Probe() {
-      const isCompact = useIsCompactFormFactor();
-      const layoutMode = useWorkspaceLayoutStore((state) => state.layoutMode);
-      const sheetCount = useWorkspaceLayoutStore(
-        (state) => state.sheetsByWorkspace[workspaceKey]?.length ?? 0,
-      );
-      const layout = useWorkspaceLayoutStore((state) => state.layoutByWorkspace[workspaceKey]);
-      const hasPromotedTab = layout
-        ? collectAllTabs(layout.root).some((tab) => tab.tabId === sheetTabId)
-        : false;
-      commits.push({ isCompact, layoutMode, sheetCount, hasPromotedTab });
-      return <Text testID="layout-mode-probe">{layoutMode}</Text>;
-    }
+    const commits: CommittedLayoutSnapshot[] = [];
 
     await page.viewport(466, 678);
     await expect.poll(() => Dimensions.get("window").width).toBe(466);
@@ -390,10 +414,14 @@ describe("NativeViewportProviderView", () => {
         <SafeAreaInsetsContext.Provider value={INITIAL_SAFE_AREA}>
           <NativeViewportProviderView
             probeComponent={FakeGeometryProbe}
-            onCanDockSidebarsChange={syncLayoutMode}
+            onCanDockSidebarsChange={syncWorkspaceLayoutMode}
           >
-            <Profiler id="layout-mode-sync" onRender={NOOP}>
-              <Probe />
+            <Profiler id="layout-mode-sync" onRender={recordLayoutModeCommit}>
+              <CommittedLayoutProbe
+                workspaceKey={workspaceKey}
+                sheetTabId={sheetTabId}
+                commits={commits}
+              />
             </Profiler>
           </NativeViewportProviderView>
         </SafeAreaInsetsContext.Provider>,
@@ -415,6 +443,7 @@ describe("NativeViewportProviderView", () => {
     });
 
     commits.length = 0;
+    layoutModeProfilerCommits = 0;
 
     // Widen across 600pt: layoutMode updates and the compact sheet promotes to a tab in ONE commit.
     await act(async () => {
@@ -432,11 +461,13 @@ describe("NativeViewportProviderView", () => {
     });
 
     const expectedWideMode = resolveWorkspaceLayoutMode({ canDockSidebars: true });
+    expect(layoutModeProfilerCommits).toBe(1);
     expect(commits).toEqual([
       { isCompact: false, layoutMode: expectedWideMode, sheetCount: 0, hasPromotedTab: true },
     ]);
 
     commits.length = 0;
+    layoutModeProfilerCommits = 0;
 
     // Narrow back below 600pt: layoutMode returns to compact in ONE commit.
     await act(async () => {
@@ -453,6 +484,7 @@ describe("NativeViewportProviderView", () => {
       });
     });
 
+    expect(layoutModeProfilerCommits).toBe(1);
     expect(commits).toEqual([
       { isCompact: true, layoutMode: "compact", sheetCount: 0, hasPromotedTab: true },
     ]);
@@ -473,26 +505,7 @@ describe("NativeViewportProviderView", () => {
     });
     expect(sheetTabId).not.toBeNull();
 
-    const commits: Array<{
-      isCompact: boolean;
-      layoutMode: string;
-      sheetCount: number;
-      hasPromotedTab: boolean;
-    }> = [];
-
-    function Probe() {
-      const isCompact = useIsCompactFormFactor();
-      const layoutMode = useWorkspaceLayoutStore((state) => state.layoutMode);
-      const sheetCount = useWorkspaceLayoutStore(
-        (state) => state.sheetsByWorkspace[workspaceKey]?.length ?? 0,
-      );
-      const layout = useWorkspaceLayoutStore((state) => state.layoutByWorkspace[workspaceKey]);
-      const hasPromotedTab = layout
-        ? collectAllTabs(layout.root).some((tab) => tab.tabId === sheetTabId)
-        : false;
-      commits.push({ isCompact, layoutMode, sheetCount, hasPromotedTab });
-      return <Text testID="web-layout-mode-probe">{layoutMode}</Text>;
-    }
+    const commits: CommittedLayoutSnapshot[] = [];
 
     await page.viewport(466, 678);
     await expect.poll(() => Dimensions.get("window").width).toBe(466);
@@ -500,9 +513,13 @@ describe("NativeViewportProviderView", () => {
     await act(async () => {
       root.render(
         <SafeAreaInsetsContext.Provider value={INITIAL_SAFE_AREA}>
-          <ViewportProvider onCanDockSidebarsChange={syncLayoutMode}>
-            <Profiler id="web-layout-mode-sync" onRender={NOOP}>
-              <Probe />
+          <ViewportProvider onCanDockSidebarsChange={syncWorkspaceLayoutMode}>
+            <Profiler id="web-layout-mode-sync" onRender={recordLayoutModeCommit}>
+              <CommittedLayoutProbe
+                workspaceKey={workspaceKey}
+                sheetTabId={sheetTabId}
+                commits={commits}
+              />
             </Profiler>
           </ViewportProvider>
         </SafeAreaInsetsContext.Provider>,
@@ -510,11 +527,13 @@ describe("NativeViewportProviderView", () => {
     });
 
     commits.length = 0;
+    layoutModeProfilerCommits = 0;
 
     await page.viewport(951, 669);
     const expectedWideMode = resolveWorkspaceLayoutMode({ canDockSidebars: true });
     await expect.poll(() => commits.length).toBeGreaterThanOrEqual(1);
     await expect.poll(() => Dimensions.get("window").width).toBe(951);
+    expect(layoutModeProfilerCommits).toBe(1);
     expect(commits).toEqual([
       { isCompact: false, layoutMode: expectedWideMode, sheetCount: 0, hasPromotedTab: true },
     ]);

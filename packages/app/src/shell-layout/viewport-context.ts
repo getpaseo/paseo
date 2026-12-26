@@ -1,13 +1,16 @@
 import {
   createContext,
+  useCallback,
   useContext,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   useSyncExternalStore,
 } from "react";
 import { Dimensions } from "react-native";
+import type { EdgeInsets } from "react-native-safe-area-context";
 import type { ViewportSnapshot } from "./types";
 import {
   areViewportSnapshotsEqual,
@@ -135,6 +138,51 @@ export function useSyncedWindowDimensions(
   }, []);
 
   return windowDimensions;
+}
+
+export function useDimensionsViewport({
+  safeArea,
+  onCanDockSidebarsChange,
+  buildSnapshot,
+}: {
+  safeArea: EdgeInsets;
+  onCanDockSidebarsChange?: (canDockSidebars: boolean) => void;
+  buildSnapshot: (window: WindowDimensionsSnapshot, safeArea: EdgeInsets) => ViewportSnapshot;
+}): { snapshot: ViewportSnapshot; isCompact: boolean } {
+  const safeAreaRef = useRef(safeArea);
+  const onCanDockChangeRef = useRef(onCanDockSidebarsChange);
+  const buildSnapshotRef = useRef(buildSnapshot);
+  useLayoutEffect(() => {
+    safeAreaRef.current = safeArea;
+    onCanDockChangeRef.current = onCanDockSidebarsChange;
+    buildSnapshotRef.current = buildSnapshot;
+  }, [buildSnapshot, onCanDockSidebarsChange, safeArea]);
+
+  const handleDimensionsChange = useCallback((next: WindowDimensionsSnapshot) => {
+    const notify = onCanDockChangeRef.current;
+    if (!notify) return;
+    notify(!isPhoneShell(buildSnapshotRef.current(next, safeAreaRef.current)));
+  }, []);
+
+  const windowDimensions = useSyncedWindowDimensions(handleDimensionsChange);
+  const snapshot = useMemo(
+    () => buildSnapshot(windowDimensions, safeArea),
+    [buildSnapshot, safeArea, windowDimensions],
+  );
+  const isCompact = isPhoneShell(snapshot);
+
+  useLayoutEffect(() => {
+    publishCurrentViewportSnapshot(snapshot);
+    return () => {
+      publishCurrentViewportSnapshot(null);
+    };
+  }, [snapshot]);
+
+  useLayoutEffect(() => {
+    onCanDockChangeRef.current?.(!isCompact);
+  }, [isCompact]);
+
+  return { snapshot, isCompact };
 }
 
 /**

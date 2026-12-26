@@ -1,23 +1,15 @@
-import {
-  useCallback,
-  useLayoutEffect,
-  useMemo,
-  useRef,
-  useSyncExternalStore,
-  type ReactNode,
-} from "react";
-import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { useCallback, useSyncExternalStore, type ReactNode } from "react";
+import { useSafeAreaInsets, type EdgeInsets } from "react-native-safe-area-context";
 import { desktopWindowChromeHost } from "@/desktop/window-chrome-host";
 import { resolveWindowChromeObstruction } from "@/utils/desktop-window";
 import { WindowInsetsContext } from "@/window-layout/context";
 import {
   CompactViewportContext,
-  publishCurrentViewportSnapshot,
-  useSyncedWindowDimensions,
+  useDimensionsViewport,
   ViewportContext,
   type WindowDimensionsSnapshot,
 } from "./viewport-context";
-import { buildViewportSnapshotFromWeb, isPhoneShell } from "./viewport-model";
+import { buildViewportSnapshotFromWeb } from "./viewport-model";
 
 export function ViewportProvider({
   onCanDockSidebarsChange,
@@ -27,60 +19,32 @@ export function ViewportProvider({
   children: ReactNode;
 }) {
   const { top, right, bottom, left } = useSafeAreaInsets();
-  const horizontalInsetsRef = useRef({ left, right });
-  const onCanDockChangeRef = useRef(onCanDockSidebarsChange);
-  useLayoutEffect(() => {
-    horizontalInsetsRef.current = { left, right };
-    onCanDockChangeRef.current = onCanDockSidebarsChange;
-  }, [left, right, onCanDockSidebarsChange]);
-
-  const handleDimensionsChange = useCallback((next: WindowDimensionsSnapshot) => {
-    const notify = onCanDockChangeRef.current;
-    if (!notify) return;
-    notify(
-      !isPhoneShell({
-        width: next.width,
-        safeArea: { ...horizontalInsetsRef.current, top: 0, bottom: 0 },
-      }),
-    );
-  }, []);
-
-  const { width, height, fontScale } = useSyncedWindowDimensions(handleDimensionsChange);
   const chrome = useSyncExternalStore(
     desktopWindowChromeHost.subscribe,
     desktopWindowChromeHost.getSnapshot,
     desktopWindowChromeHost.getSnapshot,
   );
-
-  const snapshot = useMemo(
-    () =>
+  const buildSnapshot = useCallback(
+    (window: WindowDimensionsSnapshot, safeArea: EdgeInsets) =>
       buildViewportSnapshotFromWeb({
-        width,
-        height,
-        fontScale: fontScale || 1,
-        safeArea: { top, right, bottom, left },
+        width: window.width,
+        height: window.height,
+        fontScale: window.fontScale,
+        safeArea,
         chromeObstruction: resolveWindowChromeObstruction({
           mode: chrome.mode,
           isFullscreen: chrome.isFullscreen,
           topBand: null,
         }),
       }),
-    [width, height, fontScale, top, right, bottom, left, chrome.mode, chrome.isFullscreen],
+    [chrome.mode, chrome.isFullscreen],
   );
-
-  const isCompact = isPhoneShell(snapshot);
-  const canDockSidebars = !isCompact;
-
-  useLayoutEffect(() => {
-    publishCurrentViewportSnapshot(snapshot);
-    return () => {
-      publishCurrentViewportSnapshot(null);
-    };
-  }, [snapshot]);
-
-  useLayoutEffect(() => {
-    onCanDockChangeRef.current?.(canDockSidebars);
-  }, [canDockSidebars]);
+  const safeArea: EdgeInsets = { top, right, bottom, left };
+  const { snapshot, isCompact } = useDimensionsViewport({
+    safeArea,
+    onCanDockSidebarsChange,
+    buildSnapshot,
+  });
 
   return (
     <ViewportContext.Provider value={snapshot}>

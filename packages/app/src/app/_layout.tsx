@@ -2,7 +2,6 @@ import { useHardwareKeyboardPresent } from "@/keyboard";
 import { LaunchScreen, useNativeSplashLaunchCommit } from "@/native-splash";
 import { WindowLayoutSurface, WindowLayoutDivisionGap } from "@/window-layout";
 import { ViewportProvider } from "@/shell-layout/viewport-provider";
-import { resolveWorkspaceLayoutMode } from "@/shell-layout/layout-mode";
 import {
   mobilePanelTargetToShellOverlay,
   ShellLayoutProvider,
@@ -15,7 +14,7 @@ import { onLinkOpened } from "@/hosts/opened-links";
 import { isImportableConnectionLink } from "@/components/direct-connection-host";
 import { HostRefusalSheetHost } from "@/hosts/host-refusal-sheet";
 import { useActiveWorkspaceExplorerIntent } from "@/shell-layout/use-active-workspace-explorer-intent";
-import { useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
+import { syncWorkspaceLayoutMode } from "@/stores/workspace-layout-store";
 import { useUsageInSidebar } from "@/usage";
 import { ComposerEditingSessionsProvider } from "@/composer/editing-session";
 import { AppSurfaceStack } from "@/components/app-surface-stack";
@@ -914,10 +913,6 @@ function RootOverlayProviders({ children }: { children: ReactNode }) {
       </PortalProvider>
     </ToastProvider>
   );
-}
-
-function syncWorkspaceLayoutMode(canDockSidebars: boolean): void {
-  useWorkspaceLayoutStore.getState().setLayoutMode(resolveWorkspaceLayoutMode({ canDockSidebars }));
 }
 
 function RootProviders({ children }: { children: ReactNode }) {

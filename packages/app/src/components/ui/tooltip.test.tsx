@@ -32,8 +32,8 @@ vi.mock("react-native-reanimated", () => ({
   default: {
     View: "div",
   },
-  FadeIn: {},
-  FadeOut: {},
+  FadeIn: { duration: () => ({}) },
+  FadeOut: { duration: () => ({}) },
 }));
 
 vi.mock("react-native-unistyles", () => ({
@@ -54,6 +54,22 @@ beforeEach(() => {
   vi.stubGlobal("HTMLElement", dom.window.HTMLElement);
   vi.stubGlobal("Node", dom.window.Node);
   vi.stubGlobal("navigator", dom.window.navigator);
+  vi.stubGlobal(
+    "IntersectionObserver",
+    class {
+      private callback: IntersectionObserverCallback;
+      constructor(callback: IntersectionObserverCallback) {
+        this.callback = callback;
+      }
+      observe() {
+        this.callback(
+          [{ isIntersecting: true } as IntersectionObserverEntry],
+          this as unknown as IntersectionObserver,
+        );
+      }
+      disconnect() {}
+    },
+  );
 
   container = document.createElement("div");
   document.body.appendChild(container);
@@ -128,60 +144,16 @@ const FINE_POINTER_SOURCE: PointerCapabilitiesSource = {
   hasTouchPrimaryPointer: () => false,
 };
 
-function getAncestorComponentNames(element: Element): string[] {
-  const fiberKey = Object.keys(element).find((key) => key.startsWith("__reactFiber$"));
-  if (!fiberKey) {
-    throw new Error("Expected React fiber on DOM element");
-  }
-  const names: string[] = [];
-  let current = Reflect.get(element, fiberKey) as {
-    type?: unknown;
-    return?: unknown;
-  } | null;
-  while (current) {
-    if (typeof current.type === "function") {
-      names.push(current.type.name);
-    }
-    current = (current.return as typeof current) ?? null;
-  }
-  return names;
-}
-
-interface TestFiber {
-  type?: unknown;
-  child?: TestFiber | null;
-  sibling?: TestFiber | null;
-  return?: TestFiber | null;
-}
-
-function collectSubtreeComponentNames(rootElement: Element, rootName: string): string[] {
-  const fiberKey = Object.keys(rootElement).find((key) => key.startsWith("__reactFiber$"));
-  if (!fiberKey) {
-    throw new Error("Expected React fiber on DOM element");
-  }
-  let target: TestFiber | null = Reflect.get(rootElement, fiberKey) as TestFiber | null;
-  while (target && !(typeof target.type === "function" && target.type.name === rootName)) {
-    target = target.return ?? null;
-  }
-  if (!target) {
-    throw new Error(`Expected ancestor fiber named ${rootName}`);
-  }
-  const names: string[] = [];
-  const stack: TestFiber[] = target.child ? [target.child] : [];
-  while (stack.length > 0) {
-    const fiber = stack.pop()!;
-    if (typeof fiber.type === "function") {
-      names.push(fiber.type.name);
-    }
-    if (fiber.sibling) stack.push(fiber.sibling);
-    if (fiber.child) stack.push(fiber.child);
-  }
-  return names;
+function renderWithPointer(source: PointerCapabilitiesSource, node: React.ReactElement): void {
+  act(() => {
+    root?.render(<PointerCapabilitiesProvider value={source}>{node}</PointerCapabilitiesProvider>);
+  });
 }
 
 describe("Tooltip touch short-circuit", () => {
-  it("skips mounting TooltipTrigger and TooltipContent internals on touch when enabledOnMobile is false", () => {
+  it("skips mounting TooltipContent and ignores press/open when enabledOnMobile is false on touch", () => {
     const onPress = vi.fn();
+    const onOpenChange = vi.fn();
     let contentMounts = 0;
     function ContentProbe() {
       React.useEffect(() => {
@@ -190,33 +162,25 @@ describe("Tooltip touch short-circuit", () => {
       return <Text>Hint</Text>;
     }
 
-    act(() => {
-      root?.render(
-        <PointerCapabilitiesProvider value={TOUCH_POINTER_SOURCE}>
-          <Tooltip defaultOpen enabledOnMobile={false}>
-            <TooltipTrigger asChild>
-              <Pressable onPress={onPress} testID="trigger">
-                <Text>Send</Text>
-              </Pressable>
-            </TooltipTrigger>
-            <TooltipContent>
-              <ContentProbe />
-            </TooltipContent>
-          </Tooltip>
-        </PointerCapabilitiesProvider>,
-      );
-    });
+    renderWithPointer(
+      TOUCH_POINTER_SOURCE,
+      <Tooltip defaultOpen onOpenChange={onOpenChange} enabledOnMobile={false}>
+        <TooltipTrigger asChild>
+          <Pressable onPress={onPress} testID="trigger">
+            <Text>Send</Text>
+          </Pressable>
+        </TooltipTrigger>
+        <TooltipContent>
+          <ContentProbe />
+        </TooltipContent>
+      </Tooltip>,
+    );
 
-    const trigger = container?.querySelector('[data-testid="trigger"]');
-    expect(trigger).not.toBeNull();
-    const subtreeNames = collectSubtreeComponentNames(trigger!, "Tooltip");
-    expect(subtreeNames).not.toContain("TooltipTrigger");
-    expect(subtreeNames).not.toContain("TooltipContent");
-    expect(subtreeNames).not.toContain("EnabledTooltip");
     expect(contentMounts).toBe(0);
-
     pressTrigger();
     expect(onPress).toHaveBeenCalledTimes(1);
+    expect(onOpenChange).not.toHaveBeenCalled();
+    expect(contentMounts).toBe(0);
   });
 
   it("preserves disabled on asChild TooltipTrigger when short-circuiting on touch", () => {
@@ -229,29 +193,51 @@ describe("Tooltip touch short-circuit", () => {
       return <Text>Hint</Text>;
     }
 
-    act(() => {
-      root?.render(
-        <PointerCapabilitiesProvider value={TOUCH_POINTER_SOURCE}>
-          <Tooltip enabledOnMobile={false}>
-            <TooltipTrigger asChild disabled>
-              <Pressable onPress={onPress} testID="trigger">
-                <Text>Send</Text>
-              </Pressable>
-            </TooltipTrigger>
-            <TooltipContent>
-              <ContentProbe />
-            </TooltipContent>
-          </Tooltip>
-        </PointerCapabilitiesProvider>,
-      );
-    });
+    renderWithPointer(
+      TOUCH_POINTER_SOURCE,
+      <Tooltip enabledOnMobile={false}>
+        <TooltipTrigger asChild disabled>
+          <Pressable onPress={onPress} testID="trigger">
+            <Text>Send</Text>
+          </Pressable>
+        </TooltipTrigger>
+        <TooltipContent>
+          <ContentProbe />
+        </TooltipContent>
+      </Tooltip>,
+    );
 
     expect(contentMounts).toBe(0);
     pressTrigger();
     expect(onPress).not.toHaveBeenCalled();
   });
 
-  it("preserves non-asChild TooltipTrigger press behavior while skipping tooltip internals on touch", () => {
+  it("maps onHoverIn to web pointer/mouse enter events when short-circuiting on touch", () => {
+    const onHoverIn = vi.fn();
+
+    renderWithPointer(
+      TOUCH_POINTER_SOURCE,
+      <Tooltip enabledOnMobile={false}>
+        <TooltipTrigger asChild onHoverIn={onHoverIn}>
+          <Pressable testID="trigger">
+            <Text>Link</Text>
+          </Pressable>
+        </TooltipTrigger>
+        <TooltipContent>
+          <Text>Preview</Text>
+        </TooltipContent>
+      </Tooltip>,
+    );
+
+    const trigger = container?.querySelector('[data-testid="trigger"]');
+    expect(trigger).not.toBeNull();
+    act(() => {
+      trigger?.dispatchEvent(new window.MouseEvent("mouseenter", { bubbles: true }));
+    });
+    expect(onHoverIn).toHaveBeenCalledTimes(1);
+  });
+
+  it("preserves non-asChild TooltipTrigger press behavior while skipping TooltipContent on touch", () => {
     const onPress = vi.fn();
     let contentMounts = 0;
     function ContentProbe() {
@@ -261,34 +247,25 @@ describe("Tooltip touch short-circuit", () => {
       return <Text>Hint</Text>;
     }
 
-    act(() => {
-      root?.render(
-        <PointerCapabilitiesProvider value={TOUCH_POINTER_SOURCE}>
-          <Tooltip enabledOnMobile={false}>
-            <TooltipTrigger onPress={onPress} testID="trigger">
-              <Text>Send</Text>
-            </TooltipTrigger>
-            <TooltipContent>
-              <ContentProbe />
-            </TooltipContent>
-          </Tooltip>
-        </PointerCapabilitiesProvider>,
-      );
-    });
+    renderWithPointer(
+      TOUCH_POINTER_SOURCE,
+      <Tooltip enabledOnMobile={false}>
+        <TooltipTrigger onPress={onPress} testID="trigger">
+          <Text>Send</Text>
+        </TooltipTrigger>
+        <TooltipContent>
+          <ContentProbe />
+        </TooltipContent>
+      </Tooltip>,
+    );
 
-    const trigger = container?.querySelector('[data-testid="trigger"]');
-    expect(trigger).not.toBeNull();
-    const subtreeNames = collectSubtreeComponentNames(trigger!, "Tooltip");
-    expect(subtreeNames).not.toContain("TooltipTrigger");
-    expect(subtreeNames).not.toContain("TooltipContent");
-    expect(subtreeNames).not.toContain("EnabledTooltip");
     expect(contentMounts).toBe(0);
-
     pressTrigger();
     expect(onPress).toHaveBeenCalledTimes(1);
+    expect(contentMounts).toBe(0);
   });
 
-  it("keeps TooltipTrigger and TooltipContent mounted on touch when enabledOnMobile is true", () => {
+  it("opens and mounts TooltipContent on press when enabledOnMobile is true on touch", () => {
     let contentMounts = 0;
     function ContentProbe() {
       React.useEffect(() => {
@@ -297,33 +274,26 @@ describe("Tooltip touch short-circuit", () => {
       return <Text>Hint</Text>;
     }
 
-    act(() => {
-      root?.render(
-        <PointerCapabilitiesProvider value={TOUCH_POINTER_SOURCE}>
-          <Tooltip enabledOnMobile>
-            <TooltipTrigger asChild>
-              <Pressable testID="trigger">
-                <Text>Send</Text>
-              </Pressable>
-            </TooltipTrigger>
-            <TooltipContent>
-              <ContentProbe />
-            </TooltipContent>
-          </Tooltip>
-        </PointerCapabilitiesProvider>,
-      );
-    });
+    renderWithPointer(
+      TOUCH_POINTER_SOURCE,
+      <Tooltip enabledOnMobile>
+        <TooltipTrigger asChild>
+          <Pressable testID="trigger">
+            <Text>Send</Text>
+          </Pressable>
+        </TooltipTrigger>
+        <TooltipContent>
+          <ContentProbe />
+        </TooltipContent>
+      </Tooltip>,
+    );
 
-    const trigger = container?.querySelector('[data-testid="trigger"]');
-    expect(trigger).not.toBeNull();
-    const ancestors = getAncestorComponentNames(trigger!);
-    const subtreeNames = collectSubtreeComponentNames(trigger!, "Tooltip");
-    expect(ancestors).toContain("TooltipTrigger");
-    expect(subtreeNames).toContain("TooltipContent");
     expect(contentMounts).toBe(0);
+    pressTrigger();
+    expect(contentMounts).toBe(1);
   });
 
-  it("keeps TooltipTrigger and TooltipContent mounted for a fine pointer even when enabledOnMobile is false", () => {
+  it("opens and mounts TooltipContent on hover for a fine pointer even when enabledOnMobile is false", () => {
     let contentMounts = 0;
     function ContentProbe() {
       React.useEffect(() => {
@@ -332,29 +302,26 @@ describe("Tooltip touch short-circuit", () => {
       return <Text>Hint</Text>;
     }
 
-    act(() => {
-      root?.render(
-        <PointerCapabilitiesProvider value={FINE_POINTER_SOURCE}>
-          <Tooltip enabledOnMobile={false}>
-            <TooltipTrigger asChild>
-              <Pressable testID="trigger">
-                <Text>Send</Text>
-              </Pressable>
-            </TooltipTrigger>
-            <TooltipContent>
-              <ContentProbe />
-            </TooltipContent>
-          </Tooltip>
-        </PointerCapabilitiesProvider>,
-      );
-    });
+    renderWithPointer(
+      FINE_POINTER_SOURCE,
+      <Tooltip enabledOnMobile={false}>
+        <TooltipTrigger asChild>
+          <Pressable testID="trigger">
+            <Text>Send</Text>
+          </Pressable>
+        </TooltipTrigger>
+        <TooltipContent>
+          <ContentProbe />
+        </TooltipContent>
+      </Tooltip>,
+    );
 
+    expect(contentMounts).toBe(0);
     const trigger = container?.querySelector('[data-testid="trigger"]');
     expect(trigger).not.toBeNull();
-    const ancestors = getAncestorComponentNames(trigger!);
-    const subtreeNames = collectSubtreeComponentNames(trigger!, "Tooltip");
-    expect(ancestors).toContain("TooltipTrigger");
-    expect(subtreeNames).toContain("TooltipContent");
-    expect(contentMounts).toBe(0);
+    act(() => {
+      trigger?.dispatchEvent(new window.MouseEvent("mouseenter", { bubbles: true }));
+    });
+    expect(contentMounts).toBe(1);
   });
 });

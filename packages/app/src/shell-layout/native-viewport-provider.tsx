@@ -14,13 +14,17 @@ import {
   type NativeSyntheticEvent,
   type ViewProps,
 } from "react-native";
-import { SafeAreaInsetsContext, useSafeAreaInsets } from "react-native-safe-area-context";
+import {
+  SafeAreaInsetsContext,
+  useSafeAreaInsets,
+  type EdgeInsets,
+} from "react-native-safe-area-context";
 import { TopBandContext, WindowInsetsContext, WindowLayoutContext } from "@/window-layout/context";
 import type { NativeWindowGeometryEvent } from "./types";
 import {
   CompactViewportContext,
   publishCurrentViewportSnapshot,
-  useSyncedWindowDimensions,
+  useDimensionsViewport,
   ViewportContext,
   type WindowDimensionsSnapshot,
 } from "./viewport-context";
@@ -35,6 +39,14 @@ export type GeometryProbeProps = ViewProps & {
   onGeometryChange: (event: NativeSyntheticEvent<NativeWindowGeometryEvent>) => void;
 };
 
+function buildFallbackNativeSnapshot(window: WindowDimensionsSnapshot, safeArea: EdgeInsets) {
+  return buildViewportSnapshotFromNative({
+    nativeEvent: null,
+    fallbackWindow: window,
+    fallbackInsets: safeArea,
+  }).snapshot;
+}
+
 function FallbackNativeViewportProvider({
   onCanDockSidebarsChange,
   children,
@@ -43,49 +55,12 @@ function FallbackNativeViewportProvider({
   children: ReactNode;
 }) {
   const { top, right, bottom, left } = useSafeAreaInsets();
-  const horizontalInsetsRef = useRef({ left, right });
-  const onCanDockChangeRef = useRef(onCanDockSidebarsChange);
-  useLayoutEffect(() => {
-    horizontalInsetsRef.current = { left, right };
-    onCanDockChangeRef.current = onCanDockSidebarsChange;
-  }, [left, right, onCanDockSidebarsChange]);
-
-  const handleDimensionsChange = useCallback((next: WindowDimensionsSnapshot) => {
-    const notify = onCanDockChangeRef.current;
-    if (!notify) return;
-    notify(
-      !isPhoneShell({
-        width: next.width,
-        safeArea: { ...horizontalInsetsRef.current, top: 0, bottom: 0 },
-      }),
-    );
-  }, []);
-
-  const { width, height, fontScale } = useSyncedWindowDimensions(handleDimensionsChange);
-
-  const { snapshot } = useMemo(
-    () =>
-      buildViewportSnapshotFromNative({
-        nativeEvent: null,
-        fallbackWindow: { width, height, fontScale: fontScale || 1 },
-        fallbackInsets: { top, right, bottom, left },
-      }),
-    [width, height, fontScale, top, right, bottom, left],
-  );
-
-  const isCompact = isPhoneShell(snapshot);
-  const canDockSidebars = !isCompact;
-
-  useLayoutEffect(() => {
-    publishCurrentViewportSnapshot(snapshot);
-    return () => {
-      publishCurrentViewportSnapshot(null);
-    };
-  }, [snapshot]);
-
-  useLayoutEffect(() => {
-    onCanDockChangeRef.current?.(canDockSidebars);
-  }, [canDockSidebars]);
+  const safeArea: EdgeInsets = { top, right, bottom, left };
+  const { snapshot, isCompact } = useDimensionsViewport({
+    safeArea,
+    onCanDockSidebarsChange,
+    buildSnapshot: buildFallbackNativeSnapshot,
+  });
 
   return (
     <ViewportContext.Provider value={snapshot}>

@@ -263,11 +263,125 @@ type TooltipTriggerProps = PressableProps & {
   triggerRefProp?: string;
 };
 
+interface TooltipTriggerEventProps {
+  onHoverIn?: PressableProps["onHoverIn"];
+  onHoverOut?: PressableProps["onHoverOut"];
+  onFocus?: PressableProps["onFocus"];
+  onBlur?: PressableProps["onBlur"];
+  onPress?: PressableProps["onPress"];
+}
+
+function buildTooltipTriggerEventProps(events: TooltipTriggerEventProps): Record<string, unknown> {
+  const result: Record<string, unknown> = {};
+  for (const [key, handler] of Object.entries(events)) {
+    if (handler) result[key] = handler;
+  }
+  if (isWeb && events.onHoverIn) {
+    // RN Web's hover handling can vary across environments; pointer events are the most reliable.
+    result.onPointerEnter = events.onHoverIn;
+    result.onMouseEnter = events.onHoverIn;
+  }
+  if (isWeb && events.onHoverOut) {
+    result.onPointerLeave = events.onHoverOut;
+    result.onMouseLeave = events.onHoverOut;
+  }
+  return result;
+}
+
+function composeTriggerRef(
+  existingRefProp: unknown,
+  onTriggerRef: (node: TooltipTriggerElement | null) => void,
+) {
+  return (node: TooltipTriggerElement) => {
+    if (isCallable(existingRefProp)) {
+      existingRefProp(node);
+    } else if (existingRefProp && typeof existingRefProp === "object") {
+      Object.assign(existingRefProp, { current: node });
+    }
+    onTriggerRef(node);
+  };
+}
+
+function renderTooltipTriggerElement({
+  children,
+  asChild = false,
+  triggerRefProp = "ref",
+  onTriggerRef,
+  disabled,
+  onHoverIn,
+  onHoverOut,
+  onFocus,
+  onBlur,
+  onPress,
+  restProps,
+}: TooltipTriggerEventProps & {
+  children: TooltipTriggerProps["children"];
+  asChild?: boolean;
+  triggerRefProp?: string;
+  onTriggerRef?: (node: TooltipTriggerElement | null) => void;
+  disabled?: PressableProps["disabled"];
+  restProps: Omit<
+    PressableProps,
+    "children" | "disabled" | "onHoverIn" | "onHoverOut" | "onFocus" | "onBlur" | "onPress"
+  >;
+}): ReactElement {
+  const eventProps = buildTooltipTriggerEventProps({
+    onHoverIn,
+    onHoverOut,
+    onFocus,
+    onBlur,
+    onPress,
+  });
+  const triggerProps = {
+    ...restProps,
+    ...(disabled !== undefined ? { disabled } : null),
+    ...eventProps,
+  };
+
+  if (!asChild) {
+    return (
+      <Pressable {...triggerProps} ref={onTriggerRef} collapsable={false}>
+        {children}
+      </Pressable>
+    );
+  }
+
+  const child = Children.only(children);
+  if (!isValidElement(child)) {
+    throw new Error("TooltipTrigger with asChild expects a single React element child");
+  }
+  if (Object.keys(triggerProps).length === 0 && !onTriggerRef) {
+    return child;
+  }
+
+  const rawProps: unknown = child.props;
+  if (typeof rawProps !== "object" || rawProps === null) {
+    throw new Error("TooltipTrigger asChild child must have props object");
+  }
+  const mergedProps: Record<string, unknown> = {
+    ...Object.assign({}, rawProps),
+    ...restProps,
+    disabled: Boolean(Reflect.get(rawProps, "disabled")) || Boolean(disabled),
+  };
+  for (const [key, handler] of Object.entries(eventProps)) {
+    if (isCallable(handler)) {
+      mergedProps[key] = composeEventHandlers(Reflect.get(rawProps, key), handler);
+    }
+  }
+  if (onTriggerRef) {
+    mergedProps[triggerRefProp] = composeTriggerRef(
+      Reflect.get(rawProps, triggerRefProp),
+      onTriggerRef,
+    );
+  }
+  return cloneElement(child, mergedProps);
+}
+
 function unwrapDisabledTooltipTrigger(element: ReactElement<TooltipTriggerProps>): ReactNode {
   const {
     children,
     asChild = false,
-    triggerRefProp: _triggerRefProp,
+    triggerRefProp,
     onHoverIn,
     onHoverOut,
     onFocus,
@@ -276,61 +390,18 @@ function unwrapDisabledTooltipTrigger(element: ReactElement<TooltipTriggerProps>
     disabled,
     ...restProps
   } = element.props;
-  if (!asChild) {
-    return (
-      <Pressable
-        {...restProps}
-        disabled={disabled}
-        onHoverIn={onHoverIn}
-        onHoverOut={onHoverOut}
-        onFocus={onFocus}
-        onBlur={onBlur}
-        onPress={onPress}
-        collapsable={false}
-      >
-        {children}
-      </Pressable>
-    );
-  }
-  const child = Children.only(children);
-  if (!isValidElement(child)) {
-    throw new Error("TooltipTrigger with asChild expects a single React element child");
-  }
-  const hasForwardedProps =
-    disabled !== undefined ||
-    onHoverIn !== undefined ||
-    onHoverOut !== undefined ||
-    onFocus !== undefined ||
-    onBlur !== undefined ||
-    onPress !== undefined ||
-    Object.keys(restProps).length > 0;
-  if (!hasForwardedProps) {
-    return child;
-  }
-  const rawProps: unknown = child.props;
-  if (typeof rawProps !== "object" || rawProps === null) {
-    throw new Error("TooltipTrigger asChild child must have props object");
-  }
-  const mergedProps: Record<string, unknown> = {
-    ...restProps,
-    disabled: Boolean(Reflect.get(rawProps, "disabled")) || Boolean(disabled),
-  };
-  if (onHoverIn) {
-    mergedProps.onHoverIn = composeEventHandlers(Reflect.get(rawProps, "onHoverIn"), onHoverIn);
-  }
-  if (onHoverOut) {
-    mergedProps.onHoverOut = composeEventHandlers(Reflect.get(rawProps, "onHoverOut"), onHoverOut);
-  }
-  if (onFocus) {
-    mergedProps.onFocus = composeEventHandlers(Reflect.get(rawProps, "onFocus"), onFocus);
-  }
-  if (onBlur) {
-    mergedProps.onBlur = composeEventHandlers(Reflect.get(rawProps, "onBlur"), onBlur);
-  }
-  if (onPress) {
-    mergedProps.onPress = composeEventHandlers(Reflect.get(rawProps, "onPress"), onPress);
-  }
-  return cloneElement(child, mergedProps);
+  return renderTooltipTriggerElement({
+    children,
+    asChild,
+    triggerRefProp,
+    disabled,
+    onHoverIn,
+    onHoverOut,
+    onFocus,
+    onBlur,
+    onPress,
+    restProps,
+  });
 }
 
 function collectDisabledTooltipNodes(children: ReactNode, output: ReactNode[]): void {
@@ -371,10 +442,10 @@ export function Tooltip(props: TooltipProps): ReactNode {
   const { finePointer: opensOnHover } = usePointerCapabilities();
   const enabledOnMobile = props.enabledOnMobile ?? false;
 
-  // Short-circuit disabled touch tooltips so TooltipContext, TooltipTrigger, and TooltipContent
-  // never mount on mobile or compact crossings. Desktop keeps EnabledTooltip mounted so toggling
-  // enabledOnDesktop closes an open tooltip and preserves trigger focus.
-  if (opensOnPress && !enabledOnMobile) {
+  // Short-circuit disabled tooltips only when the pointer cannot hover (touch/native).
+  // Fine-pointer desktop windows keep EnabledTooltip mounted across 600pt resizes so focused
+  // triggers never unmount and toggling enabledOnDesktop still closes open tooltips.
+  if (!opensOnHover && !enabledOnMobile) {
     return unwrapDisabledTooltipChildren(props.children);
   }
 
@@ -489,7 +560,7 @@ export function TooltipTrigger({
 }): ReactElement {
   const ctx = useTooltipContext("TooltipTrigger");
   const setTriggerRef = useCallback(
-    (node: View | null) => {
+    (node: TooltipTriggerElement | null) => {
       ctx.triggerRef.current = node;
     },
     [ctx.triggerRef],
@@ -588,68 +659,19 @@ export function TooltipTrigger({
     [clearOpenTimer, close, ctx, disabled, onPress],
   );
 
-  const triggerProps = {
-    ...props,
+  return renderTooltipTriggerElement({
+    children,
+    asChild,
+    triggerRefProp,
+    onTriggerRef: setTriggerRef,
     disabled,
     onHoverIn: handleHoverIn,
     onHoverOut: handleHoverOut,
     onFocus: handleFocus,
     onBlur: handleBlur,
     onPress: handlePress,
-    ...(isWeb
-      ? ({
-          // RN Web's hover handling can vary across environments; pointer events are the most reliable.
-          onPointerEnter: handleHoverIn,
-          onPointerLeave: handleHoverOut,
-          onMouseEnter: handleHoverIn,
-          onMouseLeave: handleHoverOut,
-        } as object)
-      : null),
-  };
-
-  if (asChild) {
-    const child = Children.only(children);
-    if (!isValidElement(child)) {
-      throw new Error("TooltipTrigger with asChild expects a single React element child");
-    }
-
-    const rawProps: unknown = child.props;
-    if (typeof rawProps !== "object" || rawProps === null) {
-      throw new Error("TooltipTrigger asChild child must have props object");
-    }
-    const mergedProps: Record<string, unknown> = {
-      ...Object.assign({}, rawProps),
-      ...triggerProps,
-      disabled: Reflect.get(rawProps, "disabled") || disabled,
-      onHoverIn: composeEventHandlers(Reflect.get(rawProps, "onHoverIn"), handleHoverIn),
-      onHoverOut: composeEventHandlers(Reflect.get(rawProps, "onHoverOut"), handleHoverOut),
-      onFocus: composeEventHandlers(Reflect.get(rawProps, "onFocus"), handleFocus),
-      onBlur: composeEventHandlers(Reflect.get(rawProps, "onBlur"), handleBlur),
-      onPress: composeEventHandlers(Reflect.get(rawProps, "onPress"), handlePress),
-      onPointerEnter: composeEventHandlers(Reflect.get(rawProps, "onPointerEnter"), handleHoverIn),
-      onPointerLeave: composeEventHandlers(Reflect.get(rawProps, "onPointerLeave"), handleHoverOut),
-      onMouseEnter: composeEventHandlers(Reflect.get(rawProps, "onMouseEnter"), handleHoverIn),
-      onMouseLeave: composeEventHandlers(Reflect.get(rawProps, "onMouseLeave"), handleHoverOut),
-    };
-
-    const existingRefProp = Reflect.get(rawProps, triggerRefProp);
-    mergedProps[triggerRefProp] = (node: TooltipTriggerElement) => {
-      if (isCallable(existingRefProp)) {
-        existingRefProp(node);
-      } else if (existingRefProp && typeof existingRefProp === "object") {
-        Object.assign(existingRefProp, { current: node });
-      }
-      Object.assign(ctx.triggerRef, { current: node });
-    };
-
-    return cloneElement(child, mergedProps);
-  }
-
-  return (
-    <Pressable {...triggerProps} ref={setTriggerRef} collapsable={false}>
-      {children}
-    </Pressable>
-  );
+    restProps: props,
+  });
 }
 
 export function TooltipContent({
