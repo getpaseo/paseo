@@ -3,7 +3,7 @@ import type { OpenAI } from "openai";
 import { Readable } from "node:stream";
 import { parsePcmRateFromFormat } from "../../audio.js";
 import type { SpeechStreamResult, TextToSpeechProvider } from "../../speech-provider.js";
-import { createOpenAiClient } from "./config.js";
+import { createOpenAiClient, resolveOpenAiClientTarget } from "./config.js";
 
 export type { SpeechStreamResult };
 
@@ -41,10 +41,7 @@ export class OpenAITTS implements TextToSpeechProvider {
       ...ttsConfig,
     };
     this.logger = parentLogger.child({ module: "agent", provider: "openai", component: "tts" });
-    this.openaiClient = createOpenAiClient({
-      apiKey: ttsConfig.apiKey,
-      baseUrl: ttsConfig.baseUrl,
-    });
+    this.openaiClient = createOpenAiClient(resolveOpenAiClientTarget(ttsConfig));
 
     this.logger.info(
       { voice: this.config.voice, model: this.config.model, format: this.config.responseFormat },

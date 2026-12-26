@@ -4,9 +4,8 @@ import type { SpeechToTextProvider, TextToSpeechProvider } from "../../speech-pr
 import type { RequestedSpeechProviders } from "../../speech-types.js";
 import type { TurnDetectionProvider } from "../../turn-detection-provider.js";
 import {
-  classifyOpenAiBaseUrl,
   DEFAULT_OPENAI_TTS_MODEL,
-  firstNonEmptyString,
+  isOpenAiEndpointUsable,
   type OpenAiSpeechProviderConfig,
   type OpenAiSttFeature,
 } from "./config.js";
@@ -26,23 +25,13 @@ export interface SpeechServices {
   dictationSttService: SpeechToTextProvider | null;
 }
 
-function isSiteConfigured(site: { apiKey?: string; baseUrl?: string } | undefined): boolean {
-  if (!site) {
-    return false;
-  }
-  if (firstNonEmptyString(site.apiKey)) {
-    return true;
-  }
-  return classifyOpenAiBaseUrl(site.baseUrl) === "custom_compatible";
-}
-
 export function getOpenAiSpeechAvailability(
   openaiConfig: OpenAiSpeechProviderConfig | undefined,
 ): OpenAiSpeechAvailability {
   return {
-    stt: isSiteConfigured(openaiConfig?.stt),
-    tts: isSiteConfigured(openaiConfig?.tts),
-    dictationStt: isSiteConfigured(openaiConfig?.dictationStt),
+    stt: isOpenAiEndpointUsable(openaiConfig?.stt),
+    tts: isOpenAiEndpointUsable(openaiConfig?.tts),
+    dictationStt: isOpenAiEndpointUsable(openaiConfig?.dictationStt),
   };
 }
 

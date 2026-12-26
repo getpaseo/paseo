@@ -14,9 +14,9 @@ import type {
   TranscriptionResult,
 } from "../../speech-provider.js";
 import {
-  classifyOpenAiBaseUrl,
   createOpenAiClient,
   isGptTranscribeModel,
+  resolveOpenAiClientTarget,
   resolveOpenAiSttModel,
 } from "./config.js";
 
@@ -100,14 +100,9 @@ export class OpenAISTT implements SpeechToTextProvider {
   constructor(sttConfig: STTConfig, parentLogger: pino.Logger) {
     this.config = sttConfig;
     this.logger = parentLogger.child({ module: "agent", provider: "openai", component: "stt" });
-    this.resolvedModel = resolveOpenAiSttModel(
-      classifyOpenAiBaseUrl(sttConfig.baseUrl),
-      sttConfig.model,
-    );
-    this.openaiClient = createOpenAiClient({
-      apiKey: sttConfig.apiKey,
-      baseUrl: sttConfig.baseUrl,
-    });
+    const target = resolveOpenAiClientTarget(sttConfig);
+    this.resolvedModel = resolveOpenAiSttModel(target.endpointKind, sttConfig.model);
+    this.openaiClient = createOpenAiClient(target);
     this.logger.info({ model: this.resolvedModel }, "STT (OpenAI) initialized");
   }
 
