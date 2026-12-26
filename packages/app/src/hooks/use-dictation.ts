@@ -6,6 +6,7 @@ import {
   createDaemonDictationTransportClient,
   createDictationAudioSource as defaultCreateDictationAudioSource,
   DictationTranscriptionTransport,
+  failDictationCapture,
   LocalAudioRecording,
   type DictationAudioSourceStopOptions,
   type DictationTransportClient,
@@ -129,10 +130,6 @@ export function useDictation(
 
   const isRecordingRef = useRef(isRecording);
   isRecordingRef.current = isRecording;
-  const isRecordingActive = useCallback(() => isRecordingRef.current, []);
-
-  const isConfirmingRef = useRef(isConfirmingAudioStop);
-  isConfirmingRef.current = isConfirmingAudioStop;
 
   const durationIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const attemptGuardRef = useRef(new AttemptGuard());
@@ -142,6 +139,11 @@ export function useDictation(
   const actionGateRef = useRef({ starting: false, cancelling: false });
   // A confirm waits on the stop drain, so each target gets a gate of its own.
   const confirmGateRef = useRef({ busy: false });
+
+  const isRecordingActive = useCallback(
+    () => isRecordingRef.current && !confirmGateRef.current.busy,
+    [],
+  );
 
   const recordingRef = useRef<LocalAudioRecording | null>(null);
   if (!recordingRef.current) {
@@ -164,7 +166,7 @@ export function useDictation(
   }
 
   const isProcessingNow = useCallback(() => {
-    if (isConfirmingRef.current) {
+    if (confirmGateRef.current.busy) {
       return true;
     }
     if (isRecordingRef.current) {
@@ -237,7 +239,7 @@ export function useDictation(
         transport.reset();
         isRecordingRef.current = false;
         setIsRecording(false);
-        isConfirmingRef.current = false;
+        confirmGateRef.current = { busy: false };
         setIsConfirmingAudioStop(false);
         setDuration(0);
         setError(null);
@@ -298,6 +300,27 @@ export function useDictation(
     });
   }
 
+  const handleCaptureFailure = useCallback(
+    (failure: unknown) => {
+      const normalized = toError(failure);
+      stopDurationTracking();
+      isRecordingRef.current = false;
+      setIsRecording(false);
+      confirmGateRef.current = { busy: false };
+      setIsConfirmingAudioStop(false);
+
+      const outcome = failDictationCapture(
+        recordingRef.current!,
+        transportRef.current!,
+        normalized.message,
+      );
+      if (outcome === "discarded") {
+        reportError(normalized, "Failed to complete dictation");
+      }
+    },
+    [reportError, stopDurationTracking],
+  );
+
   const audio = useDictationAudioSource(
     {
       onPcmSegment: (pcm16) => {
@@ -317,22 +340,7 @@ export function useDictation(
         muteControllerRef.current!.handleInterruption(() => {
           startGuardRef.current.cancel();
           attemptGuardRef.current.cancel();
-          stopDurationTracking();
-          isRecordingRef.current = false;
-          setIsRecording(false);
-          isConfirmingRef.current = false;
-          setIsConfirmingAudioStop(false);
-
-          const recording = recordingRef.current!;
-          const transport = transportRef.current!;
-          if (recording.hasBufferedAudio()) {
-            recording.stopAndSeal();
-            transport.failCapture(INTERRUPTION_REASON, recording.asReader());
-          } else {
-            recording.stopAndDiscard();
-            transport.failCapture(INTERRUPTION_REASON);
-            reportError(new Error(INTERRUPTION_REASON), "Failed to complete dictation");
-          }
+          handleCaptureFailure(new Error(INTERRUPTION_REASON));
         });
       },
     },
@@ -458,7 +466,7 @@ export function useDictation(
     } finally {
       isRecordingRef.current = false;
       setIsRecording(false);
-      isConfirmingRef.current = false;
+      confirmGateRef.current = { busy: false };
       setIsConfirmingAudioStop(false);
       actionGateRef.current.cancelling = false;
     }
@@ -480,7 +488,6 @@ export function useDictation(
     gate.busy = true;
     setError(null);
     stopDurationTracking();
-    isConfirmingRef.current = true;
     setIsConfirmingAudioStop(true);
 
     const attemptId = attemptGuardRef.current.next();
@@ -500,25 +507,14 @@ export function useDictation(
       if (!attemptGuardRef.current.isCurrent(attemptId)) {
         return;
       }
-      isRecordingRef.current = false;
-      setIsRecording(false);
-      const normalized = toError(err);
-      const recording = recordingRef.current!;
-      const transport = transportRef.current!;
-      if (recording.hasBufferedAudio()) {
-        recording.stopAndSeal();
-        transport.failCapture(normalized.message, recording.asReader());
-      } else {
-        recording.stopAndDiscard();
-        transport.failCapture(normalized.message);
-        reportError(normalized, "Failed to complete dictation");
-      }
+      handleCaptureFailure(err);
     } finally {
-      isConfirmingRef.current = false;
-      setIsConfirmingAudioStop(false);
       gate.busy = false;
+      if (confirmGateRef.current === gate) {
+        setIsConfirmingAudioStop(false);
+      }
     }
-  }, [canConfirm, isProcessingNow, reportError, stopAudio, stopDurationTracking]);
+  }, [canConfirm, handleCaptureFailure, isProcessingNow, stopAudio, stopDurationTracking]);
 
   const retryFailedDictation = useCallback(async () => {
     const recording = recordingRef.current!;
@@ -535,7 +531,7 @@ export function useDictation(
     stopDurationTracking();
     recordingRef.current?.discard();
     transportRef.current?.cancel();
-    isConfirmingRef.current = false;
+    confirmGateRef.current = { busy: false };
     setIsConfirmingAudioStop(false);
     setDuration(0);
     setError(null);
@@ -545,7 +541,7 @@ export function useDictation(
   const reset = useCallback(() => {
     isRecordingRef.current = false;
     setIsRecording(false);
-    isConfirmingRef.current = false;
+    confirmGateRef.current = { busy: false };
     setIsConfirmingAudioStop(false);
     stopDurationTracking();
     setDuration(0);
@@ -592,6 +588,7 @@ export function useDictation(
     isRecording,
     isRecordingActive,
     isProcessing,
+    isProcessingActive: isProcessingNow,
     recordingPhase,
     transportState,
     hasBufferedAudio,

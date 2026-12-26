@@ -114,7 +114,7 @@ interface MessageInputKeyboardActions {
   } | null;
   focusInput: () => void;
   isDictationRecording: () => boolean;
-  isDictationProcessing?: boolean;
+  isDictationProcessing?: () => boolean;
   markTranscriptForSend: () => void;
   confirmDictation: () => void | Promise<void>;
   cancelDictation: () => void | Promise<void>;
@@ -191,6 +191,20 @@ export function resolveMessageInputEnterAction(
   return "default-send";
 }
 
+function runProcessingDictationKeyboardAction(
+  action: MessageInputKeyboardActionKind,
+  cancelDictation: () => void | Promise<void>,
+): boolean | null {
+  if (action === "dictation-cancel") {
+    void cancelDictation();
+    return true;
+  }
+  if (action === "dictation-toggle" || action === "dictation-confirm" || action === "send") {
+    return true;
+  }
+  return null;
+}
+
 export function runMessageInputKeyboardAction(
   action: MessageInputKeyboardActionKind,
   actions: MessageInputKeyboardActions,
@@ -200,6 +214,10 @@ export function runMessageInputKeyboardAction(
     if (action === "dictation-cancel") actions.dictationDecision.discard();
     if (action === "dictation-toggle") void actions.dictationDecision.retry();
     return true;
+  }
+  if (actions.isDictationProcessing?.()) {
+    const handled = runProcessingDictationKeyboardAction(action, actions.cancelDictation);
+    if (handled !== null) return handled;
   }
   if (action === "focus") {
     actions.focusInput();
@@ -224,7 +242,7 @@ export function runMessageInputKeyboardAction(
     return true;
   }
   if (action === "dictation-cancel") {
-    if (actions.isDictationRecording() || actions.isDictationProcessing) {
+    if (actions.isDictationRecording()) {
       void actions.cancelDictation();
       return true;
     }
@@ -234,7 +252,7 @@ export function runMessageInputKeyboardAction(
     if (actions.isDictationRecording()) {
       actions.markTranscriptForSend();
       void actions.confirmDictation();
-    } else if (!actions.isDictationProcessing) {
+    } else {
       void actions.startDictation();
     }
     return true;

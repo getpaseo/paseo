@@ -1499,7 +1499,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
               }
             : null,
           isDictationRecording: isDictationActive,
-          isDictationProcessing,
+          isDictationProcessing: isDictationProcessingActive,
           markTranscriptForSend: () => {
             sendAfterTranscriptRef.current = true;
           },
@@ -1622,6 +1622,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       isRecording: isDictating,
       isRecordingActive: isDictationActive,
       isProcessing: isDictationProcessing,
+      isProcessingActive: isDictationProcessingActive,
       partialTranscript: _dictationPartialTranscript,
       volume: dictationVolume,
       duration: dictationDuration,

@@ -7,23 +7,14 @@ import { useIsDictationReady } from "./use-is-dictation-ready";
 
 const SERVER_ID = "srv-dictation-ready-test";
 
-function setServerInfo(serverInfo: DaemonServerInfo | null) {
-  useSessionStore.setState((state) => ({
-    sessions: {
-      ...state.sessions,
-      [SERVER_ID]: {
-        ...state.sessions[SERVER_ID],
-        serverInfo,
-      } as (typeof state.sessions)[string],
-    },
-  }));
+function setServerInfo(serverInfo: DaemonServerInfo) {
+  const store = useSessionStore.getState();
+  store.initializeSession(SERVER_ID, null);
+  store.updateSessionServerInfo(SERVER_ID, serverInfo);
 }
 
 afterEach(() => {
-  useSessionStore.setState((state) => {
-    const { [SERVER_ID]: _removed, ...rest } = state.sessions;
-    return { sessions: rest };
-  });
+  useSessionStore.getState().clearSession(SERVER_ID);
 });
 
 describe("useIsDictationReady", () => {

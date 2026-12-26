@@ -765,6 +765,91 @@ describe("useDictation", () => {
     expect(await transcriptPromise).toBe("recovered after interruption");
     expect(daemon.finishing).toHaveLength(1);
   });
+
+  it("keeps the next target's processing state intact when a previous target's stop() settles late", async () => {
+    const mic = installSyntheticMicrophone();
+    const transcripts = createTranscriptCollector();
+    const daemon = createFakeDictationDaemon({
+      finishDictationStream: async (dictationId) => ({
+        dictationId,
+        text: "target B transcript",
+      }),
+    });
+
+    const view = render(
+      <I18nextProvider i18n={i18n}>
+        <DictationProbe
+          targetKey="first"
+          client={daemon.client}
+          muteAudioWhileDictating={false}
+          onTranscript={transcripts.onTranscript}
+        />
+      </I18nextProvider>,
+    );
+
+    // Start and begin Confirm in target A with AudioContext.close() held open.
+    await act(async () => {
+      await latestHandle.current!.startDictation();
+      mic.deliverPcmFrame();
+    });
+    const closeA = mic.holdNextClose();
+    let confirmA!: Promise<void>;
+    act(() => {
+      confirmA = latestHandle.current!.confirmDictation();
+    });
+    await closeA.started;
+
+    // During microphone shutdown, active predicates already report processing (not recording).
+    expect(latestHandle.current!.isRecordingActive()).toBe(false);
+    expect(latestHandle.current!.isProcessingActive()).toBe(true);
+
+    // Switch to target B, record, and begin Confirm in target B with a second held close.
+    act(() => {
+      view.rerender(
+        <I18nextProvider i18n={i18n}>
+          <DictationProbe
+            targetKey="second"
+            client={daemon.client}
+            muteAudioWhileDictating={false}
+            onTranscript={transcripts.onTranscript}
+          />
+        </I18nextProvider>,
+      );
+    });
+    await act(async () => {
+      await latestHandle.current!.startDictation();
+      mic.deliverPcmFrame();
+    });
+    const closeB = mic.holdNextClose();
+    let confirmB!: Promise<void>;
+    act(() => {
+      confirmB = latestHandle.current!.confirmDictation();
+    });
+    await closeB.started;
+    expect(latestHandle.current!.isProcessing).toBe(true);
+    expect(latestHandle.current!.status).toEqual({ kind: "uploading" });
+
+    // Target A's stale close settles before target B's; target B must stay uploading/processing.
+    await act(async () => {
+      closeA.release();
+      await closeA.settled;
+      await confirmA;
+    });
+    expect(latestHandle.current!.isProcessing).toBe(true);
+    expect(latestHandle.current!.isProcessingActive()).toBe(true);
+    expect(latestHandle.current!.isRecordingActive()).toBe(false);
+    expect(latestHandle.current!.status).toEqual({ kind: "uploading" });
+
+    // Target B's close settles and finishes cleanly.
+    const transcriptPromise = transcripts.next();
+    await act(async () => {
+      closeB.release();
+      await closeB.settled;
+      await confirmB;
+      await transcriptPromise;
+    });
+    expect(await transcriptPromise).toBe("target B transcript");
+  });
 });
 
 function recordAudioSegment(segment: Uint8Array) {

@@ -160,11 +160,22 @@ async function startRecording(page: Page): Promise<void> {
 }
 
 async function waitForCapturedSecond(page: Page): Promise<void> {
-  await expect(page.getByText(/^00:0[1-9]$/)).toBeVisible();
+  await expect(page.getByText(/^00:0[2-9]$/)).toBeVisible();
 }
 
 async function confirmDictationInsert(page: Page): Promise<void> {
   await page.getByRole("button", { name: "Insert transcription", exact: true }).click();
+}
+
+async function expectOfflineProcessingWithAudio(page: Page): Promise<void> {
+  // Confirming an empty recording transitions to empty(no-audio) with Retry/message;
+  // confirming with buffered PCM keeps the overlay in processing with Cancel enabled.
+  await expect(page.getByRole("button", { name: "Insert transcription", exact: true })).toHaveCount(
+    0,
+  );
+  await expect(page.getByRole("button", { name: "Retry dictation", exact: true })).toHaveCount(0);
+  await expect(page.getByText(/No audio|No transcription/)).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Cancel dictation", exact: true })).toBeEnabled();
 }
 
 async function cancelDictation(page: Page): Promise<void> {
@@ -179,9 +190,17 @@ async function goOffline(gate: DaemonWebSocketGate): Promise<void> {
   await gate.waitForBlockedConnection();
 }
 
-async function waitForReconnect(gate: DaemonWebSocketGate, hellosBefore: number): Promise<void> {
+async function waitForAdmittedReconnect(
+  gate: DaemonWebSocketGate,
+  fetchAgentsBefore: number,
+): Promise<void> {
   gate.restore();
-  await expect.poll(() => gate.getClientRequestCount("hello")).toBeGreaterThan(hellosBefore);
+  // The client only issues fetch_agents_request after server_info admission sets status="connected"
+  // and notifies connection listeners (including DictationTranscriptionTransport).
+  await expect
+    .poll(() => gate.getClientRequestCount("fetch_agents_request"))
+    .toBeGreaterThan(fetchAgentsBefore);
+  await gate.waitForServerMessage("fetch_agents_response", fetchAgentsBefore + 1);
 }
 
 async function waitForStreamCount(
@@ -270,9 +289,7 @@ test.describe("Decoupled dictation capture and transport resilience", () => {
         expect(dictation.getStreamCount()).toBe(0);
 
         await confirmDictationInsert(page);
-        await expect(
-          page.getByRole("button", { name: "Cancel dictation", exact: true }),
-        ).toBeEnabled();
+        await expectOfflineProcessingWithAudio(page);
         expect(dictation.getStreamCount()).toBe(0);
 
         gate.restore();
@@ -291,13 +308,14 @@ test.describe("Decoupled dictation capture and transport resilience", () => {
         await startRecording(page);
         await waitForCapturedSecond(page);
         await confirmDictationInsert(page);
+        await expectOfflineProcessingWithAudio(page);
 
         await cancelDictation(page);
         await expect(composerLocator(page)).toBeEditable();
         await expectComposerText(page, "Keep draft after offline cancel");
 
-        const hellosBefore = gate.getClientRequestCount("hello");
-        await waitForReconnect(gate, hellosBefore);
+        const fetchAgentsBefore = gate.getClientRequestCount("fetch_agents_request");
+        await waitForAdmittedReconnect(gate, fetchAgentsBefore);
         expect(dictation.getStreamCount()).toBe(0);
         await expectComposerText(page, "Keep draft after offline cancel");
       });

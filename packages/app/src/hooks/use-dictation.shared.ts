@@ -36,6 +36,7 @@ export interface UseDictationResult {
   isRecording: boolean;
   isRecordingActive: () => boolean;
   isProcessing: boolean;
+  isProcessingActive: () => boolean;
   recordingPhase: RecordingPhase;
   transportState: TransportState;
   hasBufferedAudio: boolean;

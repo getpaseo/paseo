@@ -11,6 +11,7 @@ import {
   DictationTranscriptionTransport,
   LocalAudioRecording,
   createDaemonDictationTransportClient,
+  failDictationCapture,
   type DaemonDictationClientSource,
   type DictationTransportClient,
   type DictationTransportStreamEvent,
@@ -891,12 +892,14 @@ describe("DictationTranscriptionTransport", () => {
     withAudio.startAndAttach([new Uint8Array([1, 2]), new Uint8Array([3, 4])]);
     await withAudio.waitForState((s) => s.kind === "streaming");
 
-    withAudio.recording.stopAndSeal();
-    const enteredFailed = withAudio.transport.failCapture(
+    const outcomeWithAudio = failDictationCapture(
+      withAudio.recording,
+      withAudio.transport,
       "Dictation was interrupted by another audio source.",
     );
 
-    expect(enteredFailed).toBe(true);
+    expect(outcomeWithAudio).toBe("failed");
+    expect(withAudio.recording.getPhase()).toBe("stopped");
     expect(withAudio.client.cancels).toEqual(["d1"]);
     expect(withAudio.transport.getState()).toEqual({
       kind: "failed",
@@ -919,14 +922,17 @@ describe("DictationTranscriptionTransport", () => {
     });
     expect(withAudio.client.chunksFor("d2").map((c) => c.seq)).toEqual([0, 1]);
 
-    // Capture interruption with zero buffered chunks cancels active stream and returns to idle.
+    // Capture interruption with zero buffered chunks cancels active stream, discards recording, and returns to idle.
     const withoutAudio = createHarness();
     withoutAudio.startAndAttach([]);
     await withoutAudio.waitForState((s) => s.kind === "streaming");
-    const enteredFailedEmpty = withoutAudio.transport.failCapture(
+    const outcomeWithoutAudio = failDictationCapture(
+      withoutAudio.recording,
+      withoutAudio.transport,
       "Dictation was interrupted by another audio source.",
     );
-    expect(enteredFailedEmpty).toBe(false);
+    expect(outcomeWithoutAudio).toBe("discarded");
+    expect(withoutAudio.recording.getPhase()).toBe("idle");
     expect(withoutAudio.client.cancels).toEqual(["d1"]);
     expect(withoutAudio.transport.getState()).toEqual({ kind: "idle" });
   });

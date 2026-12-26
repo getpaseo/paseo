@@ -23,14 +23,16 @@ import {
 
 function createDictationKeyboard({
   startsRecording,
+  recording = false,
   awaitsDecision = false,
   processing = false,
 }: {
   startsRecording: boolean;
+  recording?: boolean;
   awaitsDecision?: boolean;
   processing?: boolean;
 }) {
-  let isRecording = false;
+  let isRecording = recording;
   const actions: string[] = [];
 
   return {
@@ -49,7 +51,7 @@ function createDictationKeyboard({
           : null,
         focusInput: () => undefined,
         isDictationRecording: () => isRecording,
-        isDictationProcessing: processing,
+        isDictationProcessing: () => processing,
         markTranscriptForSend: () => actions.push("send transcript"),
         startDictation: () => {
           actions.push("start");
@@ -149,9 +151,15 @@ describe("dictation keyboard behavior", () => {
     expect(keyboard.actions).toEqual(["retry", "discard"]);
   });
 
-  it("cancels while processing and blocks dictation-toggle from starting a duplicate recording", () => {
-    const keyboard = createDictationKeyboard({ startsRecording: true, processing: true });
+  it("cancels while processing and never mutates send intent on toggle, confirm, or send", () => {
+    const keyboard = createDictationKeyboard({
+      startsRecording: true,
+      recording: true,
+      processing: true,
+    });
     expect(keyboard.press("dictation-toggle")).toBe(true);
+    expect(keyboard.press("dictation-confirm")).toBe(true);
+    expect(keyboard.press("send")).toBe(true);
     expect(keyboard.actions).toEqual([]);
     expect(keyboard.press("dictation-cancel")).toBe(true);
     expect(keyboard.actions).toEqual(["cancel"]);
