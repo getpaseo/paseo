@@ -17,13 +17,14 @@ import { ProviderHeaderRename, ProviderHeaderStatus } from "./provider-header";
 import { ProviderRenameSheet } from "./provider-rename-sheet";
 import { ProviderStatusLine } from "./provider-status-line";
 import { renderInHost } from "./render-in-host";
+import type { ProviderSettingsWriterDeps } from "./instance-settings";
 import { hostWith } from "./settings-host";
 
 const config = MutableDaemonConfigSchema.parse({ mcp: { injectIntoAgents: false } });
 const stay = () => {};
 const toast: ToastApi = { copied: stay, show: () => stay, error: stay };
 
-function connectHost(queryClient: QueryClient, serverId: string, providerInstances = true) {
+function connectSession(serverId: string, providerInstances = true) {
   const store = useSessionStore.getState();
   store.initializeSession(serverId, null);
   onTestFinished(() => store.clearSession(serverId));
@@ -33,6 +34,11 @@ function connectHost(queryClient: QueryClient, serverId: string, providerInstanc
     version: null,
     features: { providerInstances },
   });
+}
+
+/** A session with the host, and a config that sets nothing. */
+function connectHost(queryClient: QueryClient, serverId: string, providerInstances = true) {
+  connectSession(serverId, providerInstances);
   queryClient.setQueryData(daemonConfigQueryKey(serverId), config);
 }
 
@@ -204,9 +210,11 @@ it.each([
   connectHost(queryClient, "host", instances);
   const entry = tokenless(status);
   renderInHost(
-    <ToastApiProvider api={toast}>
-      <ProviderHeaderStatus serverId="host" detail={found(entry)} entry={entry} />
-    </ToastApiProvider>,
+    <QueryClientProvider client={queryClient}>
+      <ToastApiProvider api={toast}>
+        <ProviderHeaderStatus serverId="host" detail={found(entry)} entry={entry} />
+      </ToastApiProvider>
+    </QueryClientProvider>,
   );
 
   await expect.element(page.getByTestId("provider-status")).toHaveTextContent(line);
@@ -563,35 +571,41 @@ const credentialFields: ProviderConfigField[] = [
   },
 ];
 
-/**
- * Claude Work as its host last published it, on a host that answers no write. The host reports a
- * provider that needs a key as failing, and nothing about its installation.
- */
 /** The host does not inspect a provider that is missing a required key. */
 function awaitingKey(entry: ProviderEntry): ProviderDetailState {
   return { ...found(entry), installation: { ...installedState, state: { status: "unsupported" } } };
 }
 
+type PageClient = NonNullable<ProviderSettingsWriterDeps["client"]>;
+
 /** The part of the runtime store the page reads: the host's client. */
-function storeWith(client: unknown): HostRuntimeStore {
-  const runtime = { client };
+function storeWith(client: PageClient): HostRuntimeStore {
+  const runtime: { client: PageClient } = { client };
   return {
     subscribe: () => () => {},
     getSnapshot: () => runtime,
   } as unknown as HostRuntimeStore;
 }
 
+function headerFor(detail: ProviderDetailState, entry: ProviderEntry) {
+  return <ProviderHeaderStatus serverId="host" detail={detail} entry={entry} />;
+}
+
+/**
+ * Claude Work as its host last published it, on a host that answers no write. The host reports a
+ * provider that needs a key as failing, and nothing about its installation.
+ */
 function renderClaudeWork({ source, keyStored }: { source: string; keyStored: boolean }) {
   const host = hostWith({ credentialSource: source });
   host.holdSecretReplies();
-  connectHost(host.queryClient, "host");
-  host.queryClient.setQueryData(host.key, host.config({ credentialSource: source }));
+  connectSession("host");
   const hostNeedsKey = source === "api_key" && !keyStored;
   const entry: ProviderEntry = {
     provider: "claude-work",
     extends: "claude",
     status: hostNeedsKey ? "error" : "ready",
     enabled: true,
+    fetchedAt: "2026-01-01T00:00:00.000Z",
     instanceSettings: {
       fields: credentialFields,
       values: { credentialSource: source },
@@ -599,11 +613,13 @@ function renderClaudeWork({ source, keyStored }: { source: string; keyStored: bo
     },
   };
   const detail = hostNeedsKey ? awaitingKey(entry) : found(entry);
+  const header = headerFor(detail, entry);
   const store = storeWith(host.client);
   renderInHost(
     <HostRuntimeStoreProvider store={store}>
       <QueryClientProvider client={host.queryClient}>
         <ToastApiProvider api={toast}>
+          {header}
           <ProviderDetail serverId="host" detail={detail} />
         </ToastApiProvider>
       </QueryClientProvider>
@@ -659,6 +675,20 @@ it("holds Installation's place while the first key is being saved", async () => 
   await page.getByRole("button", { name: "Save API key" }).click();
 
   await expect.poll(shownSections).toEqual(AWAITING_HOST);
+});
+
+const statusLine = () => page.getByTestId("provider-status");
+const modelList = () => page.getByTestId("provider-model-list");
+
+it("says when the provider was last checked in one place, as the model list goes", async () => {
+  renderClaudeWork({ source: "cli_login", keyStored: false });
+  await expect.element(modelList()).toHaveTextContent("Checked");
+  await expect.element(statusLine()).not.toHaveTextContent("Checked");
+
+  await chooseSource("CLI login", "API key");
+
+  await expect.element(statusLine()).toHaveTextContent("Checked");
+  await expect.element(modelList()).not.toBeInTheDocument();
 });
 
 it("drops what needs a key while a saved one is being cleared", async () => {

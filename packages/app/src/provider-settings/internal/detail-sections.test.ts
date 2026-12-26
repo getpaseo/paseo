@@ -194,6 +194,7 @@ describe("provider detail sections and a required secret", () => {
       installation: installed,
       updates: installation.updates,
       models: "all",
+      checkedIn: "models",
     });
   });
 
@@ -202,6 +203,7 @@ describe("provider detail sections and a required secret", () => {
       installation: unsupported,
       updates: { status: "hidden" },
       models: "custom",
+      checkedIn: "status",
     });
   });
 
@@ -210,6 +212,7 @@ describe("provider detail sections and a required secret", () => {
       installation: { status: "loading" },
       updates: { status: "hidden" },
       models: "custom",
+      checkedIn: "status",
     });
   });
 });

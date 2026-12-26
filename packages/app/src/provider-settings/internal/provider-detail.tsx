@@ -13,7 +13,6 @@ import {
   readDetailPresence,
   readDetailSections,
   readShownInstallation,
-  readShownModels,
   type DetailPresence,
 } from "./detail-sections";
 import { AdvancedSection } from "./advanced-section";
@@ -163,14 +162,34 @@ export function readProviderView({
     busy: detail.checking || entry.status === "loading",
     run: detail.checkAgain,
   };
-  const models = readShownModels(entry, installation);
-  return {
+  return { missingSecret, installation, refresh };
+}
+
+/**
+ * The sections as the page's own settings have them, and the values that decide them. The header
+ * and the body both read this, so Refresh is in one of them and never both.
+ */
+export function useShownSections({
+  serverId,
+  detail,
+  entry,
+}: {
+  serverId: string;
+  detail: ProviderDetailState;
+  entry: ProviderEntry;
+}) {
+  const { values, missingSecret } = useShownSettings({
+    serverId,
+    providerId: entry.provider,
+    settings: entry.instanceSettings,
+  });
+  const sections = readDetailSections({
+    entry,
     missingSecret,
-    installation,
-    refresh,
-    // The model list says when the provider was last checked; without it the status line does.
-    checkedIn: models === "all" ? ("models" as const) : ("status" as const),
-  };
+    installation: detail.installation,
+    installGuide: readAcpProviderInstallGuide(detail.provider),
+  });
+  return { ...sections, values };
 }
 
 /**
@@ -207,26 +226,16 @@ function FoundProvider({
   const { installation } = detail;
   const instances = useHostFeature(serverId, "providerInstances");
   const view = readProviderView({ detail, entry, instances });
-  const settings = useShownSettings({
-    serverId,
-    providerId: entry.provider,
-    settings: entry.instanceSettings,
-  });
-  const sections = readDetailSections({
-    entry,
-    missingSecret: readMissingSecret(settings),
-    installation,
-    installGuide: readAcpProviderInstallGuide(detail.provider),
-  });
+  const sections = useShownSections({ serverId, detail, entry });
 
   return (
     <View testID="provider-detail">
-      {instances && entry.instanceSettings && settings ? (
+      {instances && entry.instanceSettings ? (
         <InstanceSettings
           serverId={serverId}
           provider={entry.provider}
           settings={entry.instanceSettings}
-          values={settings.values}
+          values={sections.values}
         />
       ) : null}
       {instances && entry.signInCommand ? <SignInCommand command={entry.signInCommand} /> : null}
@@ -243,7 +252,7 @@ function FoundProvider({
         <ProviderModels
           serverId={serverId}
           entry={entry}
-          refresh={sections.models === "all" ? view.refresh : null}
+          refresh={sections.checkedIn === "models" ? view.refresh : null}
         />
       ) : null}
     </View>

@@ -71,6 +71,11 @@ export function hostWith(stored: Stored) {
     });
     return release;
   };
+  let secretRefusal: string | null = null;
+  /** Makes the host answer secret writes with this error. */
+  const refuseSecrets = (error: string | null) => {
+    secretRefusal = error;
+  };
   /** One entry per snapshot the app asked for; calling it answers that request. */
   const snapshots: ((generatedAt: string, entries?: ProviderSnapshotEntry[]) => void)[] = [];
   const client = {
@@ -84,7 +89,7 @@ export function hostWith(stored: Stored) {
     setProviderInstanceSecrets: async (provider: string, updates: unknown) => {
       secrets.push([provider, updates]);
       await secretReply;
-      return { requestId: "secrets", provider, secretStatus: {}, error: null };
+      return { requestId: "secrets", provider, secretStatus: {}, error: secretRefusal };
     },
   };
   const writer = () =>
@@ -104,6 +109,7 @@ export function hostWith(stored: Stored) {
     answers,
     secrets,
     holdSecretReplies,
+    refuseSecrets,
     snapshots,
     writer,
   };

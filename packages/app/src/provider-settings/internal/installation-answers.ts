@@ -128,17 +128,34 @@ const isInspection = (installation: ProviderInstallation | null) =>
 const isConclusive = (check: ProviderInstallationUpdateCheck | null) =>
   check?.status !== "error" && check?.status !== "unknown";
 
+/** What Installation shows while the host is being asked: its last answer, or its place held. */
+function readMeanwhile(
+  queryClient: QueryClient,
+  subject: InstallationSubject,
+): ProviderInstallationState {
+  const key = installationQueryKey(subject.serverId, subject.provider);
+  const last = readLastSuccess(queryClient, key, isInspection);
+  return last ? { status: "ready", installation: last.data } : { status: "loading" };
+}
+
+function readUpdatesMeanwhile(
+  queryClient: QueryClient,
+  subject: InstallationSubject,
+  installation: ProviderInstallationState,
+): ProviderUpdatesState {
+  if (!isInstalled(installation)) return { status: "hidden" };
+  const key = updateCheckQueryKey(subject.serverId, subject.provider);
+  const last = readLastSuccess(queryClient, key, isConclusive);
+  return last ? { status: "ready", updateCheck: last.data } : { status: "loading" };
+}
+
 export function readInstallation(
   queryClient: QueryClient,
   subject: InstallationSubject,
   query: Answer<ProviderInstallation | null>,
 ): ProviderInstallationState {
   if (!subject.supported || waitsForSecret(subject)) return { status: "unsupported" };
-  if (query.fetchStatus !== "idle") {
-    const key = installationQueryKey(subject.serverId, subject.provider);
-    const last = readLastSuccess(queryClient, key, isInspection);
-    return last ? { status: "ready", installation: last.data } : { status: "loading" };
-  }
+  if (query.fetchStatus !== "idle") return readMeanwhile(queryClient, subject);
   if (query.status === "pending") return { status: "loading" };
   if (query.status === "error") return { status: "error", message: query.error?.message ?? "" };
   return { status: "ready", installation: query.data ?? null };
@@ -146,7 +163,7 @@ export function readInstallation(
 
 /**
  * What Installation shows once the page needs no secret, while the host's snapshot still says it
- * does and nothing has been asked: the host's last answer, or else its place held.
+ * does and nothing has been asked yet.
  */
 export function readBeforeAsking(
   queryClient: QueryClient,
@@ -154,24 +171,8 @@ export function readBeforeAsking(
 ): { state: ProviderInstallationState; updates: ProviderUpdatesState } {
   if (!subject.supported)
     return { state: { status: "unsupported" }, updates: { status: "hidden" } };
-  const inspection = readLastSuccess(
-    queryClient,
-    installationQueryKey(subject.serverId, subject.provider),
-    isInspection,
-  );
-  const state: ProviderInstallationState = inspection
-    ? { status: "ready", installation: inspection.data }
-    : { status: "loading" };
-  if (!isInstalled(state)) return { state, updates: { status: "hidden" } };
-  const check = readLastSuccess(
-    queryClient,
-    updateCheckQueryKey(subject.serverId, subject.provider),
-    isConclusive,
-  );
-  const updates: ProviderUpdatesState = check
-    ? { status: "ready", updateCheck: check.data }
-    : { status: "loading" };
-  return { state, updates };
+  const state = readMeanwhile(queryClient, subject);
+  return { state, updates: readUpdatesMeanwhile(queryClient, subject, state) };
 }
 
 export function readUpdates(
@@ -182,9 +183,7 @@ export function readUpdates(
 ): ProviderUpdatesState {
   if (!isInstalled(installation)) return { status: "hidden" };
   if (query.fetchStatus !== "idle") {
-    const key = updateCheckQueryKey(subject.serverId, subject.provider);
-    const last = readLastSuccess(queryClient, key, isConclusive);
-    return last ? { status: "ready", updateCheck: last.data } : { status: "loading" };
+    return readUpdatesMeanwhile(queryClient, subject, installation);
   }
   if (query.status === "pending") return { status: "loading" };
   if (query.status === "error") return { status: "error", message: query.error?.message ?? "" };

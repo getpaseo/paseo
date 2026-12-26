@@ -9,15 +9,18 @@ import {
   cachedInstanceSettings,
   pendingSecretStatus,
   pendingSettingWrites,
+  readMissingSecret,
   readSettingValues,
   secretWritesKey,
   settingWritesKey,
 } from "./instance-settings";
 
+const NOTHING = { values: {}, missingSecret: null };
+
 /**
- * A provider's settings as the page shows them: the host's latest config and secrets, with the
- * picks and secret writes still under way. The controls and the sections that depend on them read
- * this, so both change in the frame of a press.
+ * The values a provider's controls show, and the secret the page still lacks: the host's latest
+ * config and secrets, with the picks and secret writes still under way. The controls and the
+ * sections that depend on them read this, so both change in the frame of a press.
  *
  * It reads the caches itself so a press renders its result at once. `useMutationState` and
  * `useQuery` report on a later timer, which paints one frame of the old value.
@@ -31,7 +34,7 @@ export function useShownSettings({
   providerId: string;
   /** From the host's snapshot; absent when the host reports no settings for this provider. */
   settings: ProviderInstanceSettingsSnapshot | undefined;
-}): ProviderInstanceSettingsSnapshot | undefined {
+}): { values: Record<string, unknown>; missingSecret: string | null } {
   const queryClient = useQueryClient();
   const subscribe = useCallback(
     (onChange: () => void) => {
@@ -69,11 +72,14 @@ export function useShownSettings({
   };
   const shown = useSyncExternalStore(subscribe, read, read);
   return useMemo(() => {
-    if (!settings) return undefined;
+    if (!settings) return NOTHING;
     const current = JSON.parse(shown) as Pick<
       ProviderInstanceSettingsSnapshot,
       "values" | "secretStatus"
     >;
-    return { ...settings, ...current };
+    return {
+      values: current.values,
+      missingSecret: readMissingSecret({ ...settings, ...current }),
+    };
   }, [settings, shown]);
 }

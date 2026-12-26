@@ -9,7 +9,12 @@ import { Switch } from "@/components/ui/switch";
 import { TitleEditButton } from "@/components/ui/title-edit-button";
 import { useHostFeature } from "@/runtime/host-features";
 import type { ProviderEntry } from "./provider-config";
-import { readProviderView, useRenamable, type ProviderDetailState } from "./provider-detail";
+import {
+  readProviderView,
+  useRenamable,
+  useShownSections,
+  type ProviderDetailState,
+} from "./provider-detail";
 import { useProviderMenu } from "./provider-menu";
 import { readProviderStatus } from "./provider-status";
 import { ProviderStatusLine } from "./provider-status-line";
@@ -26,6 +31,7 @@ export function ProviderHeaderStatus({
 }) {
   const instances = useHostFeature(serverId, "providerInstances");
   const view = readProviderView({ detail, entry, instances });
+  const { checkedIn } = useShownSections({ serverId, detail, entry });
   const status = readProviderStatus({
     entry,
     installation: view.installation,
@@ -37,7 +43,7 @@ export function ProviderHeaderStatus({
     <ProviderStatusLine
       label={detail.label}
       status={status}
-      refresh={view.checkedIn === "status" ? view.refresh : null}
+      refresh={checkedIn === "status" ? view.refresh : null}
     />
   );
 }

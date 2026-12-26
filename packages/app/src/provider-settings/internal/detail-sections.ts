@@ -74,6 +74,8 @@ export function readDetailSections({
   installation: ProviderInstallationState;
   updates: ProviderUpdatesState;
   models: ShownModels;
+  /** Where Refresh and the last check are: the model list when it lists them, else the status. */
+  checkedIn: "models" | "status";
 } {
   let { state, updates } = installation;
   if (missingSecret !== null) {
@@ -83,11 +85,13 @@ export function readDetailSections({
   } else if (readMissingSecret(entry.instanceSettings) !== null) {
     ({ state, updates } = installation.beforeAsking);
   }
-  const models = readShownModels(entry, state);
+  const reported = readShownModels(entry, state);
+  const models = missingSecret !== null && reported ? "custom" : reported;
   return {
     installation: readShownInstallation({ entry, installation: state, installGuide }),
     updates,
-    models: missingSecret !== null && models ? "custom" : models,
+    models,
+    checkedIn: models === "all" ? "models" : "status",
   };
 }
 

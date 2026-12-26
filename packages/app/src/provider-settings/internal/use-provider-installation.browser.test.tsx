@@ -189,6 +189,10 @@ function openPage({ snapshot = [saved()] }: { snapshot?: ProviderSnapshotEntry[]
     show: ({ serverId = "host", provider = "claude-work" }) => rerender(tree(serverId, provider)),
     refresh: () => latest?.refresh(),
     read: () => ({ installation: latest?.state, updates: latest?.updates }),
+    beforeAsking: () => ({
+      installation: latest?.beforeAsking.state,
+      updates: latest?.beforeAsking.updates,
+    }),
     updateStatus: () => latest?.action?.current?.operation.status,
   };
 }
@@ -335,10 +339,25 @@ describe("a provider's installation", () => {
     page.refresh();
 
     expect(page.read()).toEqual(noSection);
+    expect(page.beforeAsking()).toEqual(checking);
     expect(asked(page)).toEqual([0, 0]);
 
     page.publish([saved()]);
     await answer(page, 1, "1.0.0", "2.0.0");
+  });
+
+  it("shows before asking what it goes on showing while the host is asked", async () => {
+    const page = openPage();
+    await answer(page, 1, "1.0.0", "2.0.0");
+    await page.writeKey(null);
+    await expect.poll(page.read).toEqual(noSection);
+    const before = page.beforeAsking();
+    expect(before).toEqual(showing("1.0.0", "2.0.0"));
+
+    page.publish([saved({ baseUrl: "https://llm.example.test" })]);
+
+    await expect.poll(() => asked(page)).toEqual([2, 2]);
+    expect(page.read()).toEqual(before);
   });
 
   it("leaves the page when the secret is cleared, without asking again", async () => {

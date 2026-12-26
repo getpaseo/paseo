@@ -123,6 +123,32 @@ describe("secrets on their way to the host", () => {
     await Promise.all([stored, cleared]);
     expect(shown()).toEqual({ token: true });
   });
+
+  // The write's function holds the typed value, so the cache must let go of the write itself.
+  it.each([
+    { outcome: "lands", refusal: null },
+    { outcome: "is refused", refusal: "Store is read only" },
+  ])("keeps nothing of a write that $outcome", async ({ refusal }) => {
+    const host = hostWith({});
+    host.refuseSecrets(refusal);
+    const writes = () =>
+      host.queryClient
+        .getMutationCache()
+        .findAll({ mutationKey: secretWritesKey("host", "claude-work") });
+
+    const written = host.writer().saveSecret("apiKey", "sk-test");
+    const outcome = written.then(
+      () => null,
+      (error: Error) => error.message,
+    );
+    if (!refusal) {
+      await expect.poll(() => host.snapshots.length).toBe(1);
+      host.snapshots[0]?.("after");
+    }
+
+    expect(await outcome).toBe(refusal);
+    await expect.poll(writes).toEqual([]);
+  });
 });
 
 describe("readMissingSecret", () => {

@@ -200,7 +200,8 @@ export function createProviderSettingsWriter({
         mutationFn: () => sendSecret(key, value, replaced),
         gcTime: 0,
       });
-      return write.mutate({ key, stored: value !== null });
+      // Until the observer lets go, the cache keeps a settled write, and the value with it.
+      return write.mutate({ key, stored: value !== null }).finally(() => write.reset());
     },
   };
 }
