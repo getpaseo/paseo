@@ -417,18 +417,14 @@ async function searchChildren(input: SearchInput): Promise<RankedEntry[]> {
   return ranked;
 }
 
-function insertRankedEntry(
-  ranked: RankedEntry[],
-  candidate: RankedEntry,
-  limit: number,
-  compare: typeof compareRank,
-): void {
-  if (ranked.length === limit && compare(candidate, ranked[limit - 1]!) >= 0) return;
+function insertRankedEntry(ranked: RankedEntry[], candidate: RankedEntry, limit: number): void {
+  if (ranked.length === limit && compareRank(candidate, ranked[limit - 1]!) >= 0) return;
+  if (ranked.some((entry) => sameEntry(entry, candidate))) return;
   let low = 0;
   let high = ranked.length;
   while (low < high) {
     const middle = (low + high) >>> 1;
-    if (compare(candidate, ranked[middle]!) < 0) high = middle;
+    if (compareRank(candidate, ranked[middle]!) < 0) high = middle;
     else low = middle + 1;
   }
   ranked.splice(low, 0, candidate);
@@ -461,7 +457,7 @@ async function searchTree(
       foundConfidentMatch ||=
         scored.matchTier < 4 ||
         (scored.matchTier === 4 && scored.fuzzyScore <= maxConfidentFuzzyScore);
-      insertRankedEntry(ranked, scored, input.limit, compareRank);
+      insertRankedEntry(ranked, scored, input.limit);
     }
     if (
       input.signal.aborted ||

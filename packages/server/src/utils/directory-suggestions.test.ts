@@ -620,6 +620,28 @@ describe("absolute directory-path configuration", () => {
     expect(results).toContain(visibleProjectPath);
   });
 
+  it("limits the ordered results to distinct paths when a listing repeats a file", async () => {
+    const root = path.join(tempRoot, "distinct-limit");
+    mkdirSync(root);
+    const results = await searchDirectoryEntries({
+      root,
+      query: "file",
+      pathFormat: "relative",
+      includeFiles: true,
+      limit: 2,
+      readDirectory: async () => [
+        { name: "file-b", kind: "file" },
+        { name: "file-a", kind: "file" },
+        { name: "file-a", kind: "file" },
+      ],
+    });
+
+    expect(results).toEqual([
+      { path: "file-a", kind: "file" },
+      { path: "file-b", kind: "file" },
+    ]);
+  });
+
   it("keeps the confident scan threshold when a lower ranked match is discarded", async () => {
     const root = path.join(tempRoot, "confidence-limit");
     for (const name of ["paaaaaaaaaas", "qpas", "z/p/s"]) {
