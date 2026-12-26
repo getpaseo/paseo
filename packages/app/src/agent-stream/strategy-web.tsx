@@ -525,6 +525,7 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
   >(null);
   const upwardInputEvidenceUntilRef = useRef(0);
   const upwardScrollDistanceRef = useRef(0);
+  const downwardScrollDistanceRef = useRef(0);
   const lastTouchClientYRef = useRef<number | null>(null);
   const pendingAutoScrollFrameRef = useRef<number | null>(null);
   const pendingAutoScrollTimeoutRef = useRef<number | null>(null);
@@ -1218,8 +1219,16 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
       : 0;
     const userScrolledUp = upwardScrollDistanceRef.current > USER_SCROLL_DELTA_EPSILON;
     if (userScrolledUp) upwardScrollDistanceRef.current = 0;
+    // The way back to the end can be as slow.
+    downwardScrollDistanceRef.current = followOutputRef.current
+      ? 0
+      : Math.max(
+          0,
+          downwardScrollDistanceRef.current + currentScrollTop - lastKnownScrollTopRef.current,
+        );
+    const returnedDown = downwardScrollDistanceRef.current > USER_SCROLL_DELTA_EPSILON;
 
-    if (!followOutputRef.current && isAtBottom && scrolledDown && !isJumpSettling()) {
+    if (!followOutputRef.current && isAtBottom && returnedDown && !isJumpSettling()) {
       setFollowOutput(true);
     } else if (followOutputRef.current && userScrolledUp) {
       stopFollowingOutputFromUserIntent();
@@ -1474,6 +1483,8 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
       }
     };
     const handleWheel = (event: WheelEvent) => {
+      // At the end a movement down scrolls nothing, so it has to end the sum of the movement up itself.
+      if (event.deltaY > 0) upwardScrollDistanceRef.current = 0;
       if (
         !event.ctrlKey &&
         event.deltaY < 0 &&
@@ -1557,6 +1568,9 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
         return;
       }
       const previousTouchY = lastTouchClientYRef.current;
+      if (previousTouchY !== null && touch.clientY < previousTouchY) {
+        upwardScrollDistanceRef.current = 0;
+      }
       if (
         previousTouchY !== null &&
         touch.clientY > previousTouchY + 1 &&

@@ -498,6 +498,36 @@ describe("web output following", () => {
     expect(timeline.distanceFromEnd()).toBe(0);
   });
 
+  it("keeps following when a movement down at the end undoes the one up", async () => {
+    const timeline = await mountFollowing();
+
+    for (let step = 1; step <= 6; step += 1) {
+      timeline.scrollUp(1);
+      timeline.render({ liveHead: [row(20, step * ROW_HEIGHT)] });
+      await timeline.settle(1);
+      timeline.scrollUp(-1);
+    }
+    timeline.render({ liveHead: [row(20, 7 * ROW_HEIGHT)] });
+    await timeline.settle();
+
+    expect(timeline.distanceFromEnd()).toBe(0);
+  });
+
+  it("follows again after a way back to the end of one pixel per event", async () => {
+    const timeline = await mountFollowing();
+
+    for (let step = 0; step < 6; step += 1) timeline.scrollUp(1);
+    timeline.render({ liveHead: [row(20)] });
+    await timeline.settle();
+    const away = timeline.distanceFromEnd();
+    expect(away).toBeGreaterThan(ROW_HEIGHT);
+    for (let step = 0; step < away; step += 1) timeline.scrollUp(-1);
+    timeline.render({ liveHead: [row(20, 200)] });
+    await timeline.settle();
+
+    expect(timeline.distanceFromEnd()).toBe(0);
+  });
+
   it("keeps following when upward wheel input coincides with shrinking rows", async () => {
     const timeline = await mountFollowing();
 
