@@ -107,6 +107,21 @@ function makeTimelineEntry(
   };
 }
 
+function compactionEntry(
+  seq: number,
+  status: "loading" | "completed",
+  turnId?: string,
+): TimelineResponseEntry {
+  return {
+    seqStart: seq,
+    seqEnd: seq,
+    provider: "codex",
+    item: { type: "compaction", status, trigger: "auto" },
+    ...(turnId ? { turnId } : {}),
+    timestamp: new Date(1000 + seq).toISOString(),
+  };
+}
+
 function makeToolCallTimelineEntry(
   seq: number,
   callId: string,
@@ -848,17 +863,6 @@ describe("processTimelineResponse", () => {
         items: [{ text: "Verify hydration", completed: true }],
       }),
     ]);
-  });
-
-  const compactionEntry = (
-    seq: number,
-    status: "loading" | "completed",
-  ): TimelineResponseEntry => ({
-    seqStart: seq,
-    seqEnd: seq,
-    provider: "codex",
-    item: { type: "compaction", status, trigger: "auto" },
-    timestamp: new Date(1000 + seq).toISOString(),
   });
 
   it.each([
@@ -6035,8 +6039,6 @@ describe("turn metrics", () => {
 });
 
 describe("compaction pairing", () => {
-  type Status = "loading" | "completed";
-
   interface Loaded {
     tail: StreamItem[];
     head: StreamItem[];
@@ -6044,17 +6046,6 @@ describe("compaction pairing", () => {
   }
 
   const nothingLoaded: Loaded = { tail: [], head: [], cursor: undefined };
-
-  function compaction(seq: number, status: Status, turnId?: string): TimelineResponseEntry {
-    return {
-      seqStart: seq,
-      seqEnd: seq,
-      provider: "claude",
-      item: { type: "compaction", status, trigger: "auto" },
-      ...(turnId ? { turnId } : {}),
-      timestamp: new Date(1000 + seq).toISOString(),
-    };
-  }
 
   function prompt(seq: number, turnId?: string): TimelineResponseEntry {
     return {
@@ -6132,10 +6123,10 @@ describe("compaction pairing", () => {
 
   const splitHistory = [
     prompt(4, "a"),
-    compaction(5, "loading", "a"),
+    compactionEntry(5, "loading", "a"),
     toolCall(6, "a"),
     toolCall(7, "a"),
-    compaction(8, "completed", "a"),
+    compactionEntry(8, "completed", "a"),
   ];
 
   it.each([6, 7, 8])("pairs a compaction split by a page starting at seq %i", (firstSeq) => {
@@ -6149,20 +6140,26 @@ describe("compaction pairing", () => {
 
   it("pairs a live completion with a start that loads later", () => {
     const tail = receivePage(nothingLoaded, "tail", [toolCall(7, "a")]);
-    const completed = receiveLive(tail, compaction(8, "completed", "a"));
+    const completed = receiveLive(tail, compactionEntry(8, "completed", "a"));
 
-    const loaded = receivePage(completed, "before", [compaction(5, "loading", "a"), toolCall(6)]);
+    const loaded = receivePage(completed, "before", [
+      compactionEntry(5, "loading", "a"),
+      toolCall(6),
+    ]);
 
     expect(compactionRows(loaded)).toEqual([{ status: "completed", anchorSeq: 5, seq: 8 }]);
   });
 
   it.each([
-    { name: "another turn's id", later: [compaction(3, "completed", "b")] },
-    { name: "a prompt between unlabelled turns", later: [prompt(3), compaction(4, "completed")] },
+    { name: "another turn's id", later: [compactionEntry(3, "completed", "b")] },
+    {
+      name: "a prompt between unlabelled turns",
+      later: [prompt(3), compactionEntry(4, "completed")],
+    },
   ])("leaves an abandoned start open when a later completion has $name", ({ later }) => {
     const abandoned = later[0].turnId ? "a" : undefined;
     const completedSeq = later[later.length - 1].seqStart;
-    const tail = receivePage(nothingLoaded, "tail", [compaction(2, "loading", abandoned)]);
+    const tail = receivePage(nothingLoaded, "tail", [compactionEntry(2, "loading", abandoned)]);
     const expected = [
       { status: "loading", anchorSeq: 2, seq: 2 },
       { status: "completed", anchorSeq: completedSeq, seq: completedSeq },
@@ -6172,10 +6169,76 @@ describe("compaction pairing", () => {
     expect(compactionRows(later.reduce(receiveLive, tail))).toEqual(expected);
   });
 
-  it("keeps a start and another turn's completion apart across a page boundary", () => {
-    const tail = receivePage(nothingLoaded, "tail", [compaction(5, "completed", "b")]);
+  it.each(["live", "after"] as const)(
+    "does not give a %s completion to a start across unloaded history",
+    (delivery) => {
+      const tail = receivePage(nothingLoaded, "tail", [toolCall(55, "a")]);
+      const window = receivePage(tail, "window", [
+        prompt(4, "a"),
+        compactionEntry(5, "loading", "a"),
+      ]);
+      const completion = compactionEntry(56, "completed", "a");
+      const completed =
+        delivery === "live"
+          ? receiveLive(window, completion)
+          : receivePage(window, "after", [completion]);
 
-    const loaded = receivePage(tail, "before", [compaction(4, "loading", "a")]);
+      expect(compactionRows(completed)).toEqual([
+        { status: "loading", anchorSeq: 5, seq: 5 },
+        { status: "completed", anchorSeq: 56, seq: 56 },
+      ]);
+
+      const gap = receivePage(completed, "before", [
+        { ...toolCall(6, "a"), seqEnd: 49 },
+        compactionEntry(50, "loading", "a"),
+        { ...toolCall(51, "a"), seqEnd: 54 },
+      ]);
+      expect(compactionRows(gap)).toEqual([
+        { status: "loading", anchorSeq: 5, seq: 5 },
+        { status: "completed", anchorSeq: 50, seq: 56 },
+      ]);
+    },
+  );
+
+  it("does not close a replaced start across a prompt retained from the live overlay", () => {
+    const overlay = hydrateStreamState(
+      [
+        {
+          event: {
+            type: "timeline",
+            provider: "claude",
+            item: { type: "user_message", text: "next", messageId: "next" },
+          },
+          timestamp: new Date(1003),
+          timelineCursor: { epoch: "epoch-1", seq: 3, anchorSeq: 3 },
+        },
+        {
+          event: {
+            type: "timeline",
+            provider: "claude",
+            item: { type: "compaction", status: "completed" },
+          },
+          timestamp: new Date(1004),
+          timelineCursor: { epoch: "epoch-1", seq: 4, anchorSeq: 4 },
+        },
+      ],
+      { source: "canonical" },
+    );
+
+    const loaded = receivePage({ ...nothingLoaded, head: overlay }, "tail", [
+      compactionEntry(2, "loading"),
+    ]);
+
+    expect(compactionRows(loaded)).toEqual([
+      { status: "loading", anchorSeq: 2, seq: 2 },
+      { status: "completed", anchorSeq: 4, seq: 4 },
+    ]);
+  });
+
+  it("keeps a start and another turn's completion apart across a page boundary", () => {
+    const tail = receivePage(nothingLoaded, "tail", [compactionEntry(5, "completed", "b")]);
+
+    const loaded = receivePage(tail, "before", [compactionEntry(4, "loading", "a")]);
 
     expect(compactionRows(loaded)).toEqual([
       { status: "loading", anchorSeq: 4, seq: 4 },
@@ -6198,7 +6261,7 @@ describe("compaction pairing", () => {
     ]);
 
     const loaded = receivePage({ ...nothingLoaded, head: live }, "tail", [
-      compaction(2, "loading", "a"),
+      compactionEntry(2, "loading", "a"),
       prompt(3, "b"),
     ]);
 
@@ -6211,8 +6274,8 @@ describe("compaction pairing", () => {
   it.each(["tail", "after", "before"] as const)(
     "pairs around a prompt steered into the same turn (%s page)",
     (page) => {
-      const start = [compaction(2, "loading", "a")];
-      const rest = [prompt(3, "a"), compaction(4, "completed", "a")];
+      const start = [compactionEntry(2, "loading", "a")];
+      const rest = [prompt(3, "a"), compactionEntry(4, "completed", "a")];
       let loaded: Loaded;
       if (page === "tail") loaded = receivePage(nothingLoaded, "tail", [...start, ...rest]);
       else if (page === "after") {
@@ -6224,10 +6287,10 @@ describe("compaction pairing", () => {
   );
 
   it("does not let a paired completion take a second, older start", () => {
-    const tail = receivePage(nothingLoaded, "tail", [compaction(8, "completed", "a")]);
-    const paired = receivePage(tail, "before", [compaction(5, "loading", "a"), toolCall(7)]);
+    const tail = receivePage(nothingLoaded, "tail", [compactionEntry(8, "completed", "a")]);
+    const paired = receivePage(tail, "before", [compactionEntry(5, "loading", "a"), toolCall(7)]);
 
-    const loaded = receivePage(paired, "before", [compaction(4, "loading", "a")]);
+    const loaded = receivePage(paired, "before", [compactionEntry(4, "loading", "a")]);
 
     expect(compactionRows(loaded)).toEqual([
       { status: "loading", anchorSeq: 4, seq: 4 },
@@ -6249,7 +6312,7 @@ describe("compaction pairing", () => {
     ]);
 
     const loaded = receivePage({ ...tail, tail: [...tail.tail, ...unpositioned] }, "before", [
-      compaction(5, "loading"),
+      compactionEntry(5, "loading"),
       toolCall(6),
     ]);
 
@@ -6261,19 +6324,25 @@ describe("compaction pairing", () => {
 
   it("does not add a second row when a window repeats a paired start", () => {
     const tail = receivePage(nothingLoaded, "tail", [
-      compaction(5, "loading", "a"),
+      compactionEntry(5, "loading", "a"),
       toolCall(6, "a"),
-      compaction(8, "completed", "a"),
+      compactionEntry(8, "completed", "a"),
     ]);
 
-    const loaded = receivePage(tail, "window", [prompt(3, "a"), compaction(5, "loading", "a")]);
+    const loaded = receivePage(tail, "window", [
+      prompt(3, "a"),
+      compactionEntry(5, "loading", "a"),
+    ]);
 
     expect(compactionRows(loaded)).toEqual([{ status: "completed", anchorSeq: 5, seq: 8 }]);
   });
 
   it("does not pair across history that is still unloaded", () => {
-    const tail = receivePage(nothingLoaded, "tail", [compaction(55, "completed", "a")]);
-    const window = receivePage(tail, "window", [prompt(4, "a"), compaction(5, "loading", "a")]);
+    const tail = receivePage(nothingLoaded, "tail", [compactionEntry(55, "completed", "a")]);
+    const window = receivePage(tail, "window", [
+      prompt(4, "a"),
+      compactionEntry(5, "loading", "a"),
+    ]);
 
     expect(compactionRows(window)).toEqual([
       { status: "loading", anchorSeq: 5, seq: 5 },

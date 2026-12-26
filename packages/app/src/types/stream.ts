@@ -590,11 +590,15 @@ function removeUserMessageAt(items: UserMessageItem[], index: number): UserMessa
  * The start that a completion at `end` closes: the nearest earlier compaction, if it is still
  * loading and in the completion's turn. Older unmatched starts stay open; their attempt was
  * interrupted. Without a turn id on both rows, a prompt between them is the turn boundary.
+ * A start older than `contiguousFromSeq` also stays open: unloaded history can hold the real one.
  */
 function findMatchingLoadingCompactionIndex(
   items: readonly StreamItem[],
-  turnId: string | undefined,
-  end = items.length,
+  {
+    turnId,
+    end = items.length,
+    contiguousFromSeq = 0,
+  }: { turnId: string | undefined; end?: number; contiguousFromSeq?: number },
 ): number {
   let crossedPrompt = false;
   for (let index = end - 1; index >= 0; index -= 1) {
@@ -604,6 +608,7 @@ function findMatchingLoadingCompactionIndex(
       crossedPrompt ||= turnId === undefined || item.turnId !== turnId;
     } else if (item.kind === "compaction") {
       if (item.status !== "loading") return -1;
+      if (item.timelineCursor && item.timelineCursor.anchorSeq < contiguousFromSeq) return -1;
       const sameTurn = item.turnId && turnId ? item.turnId === turnId : !crossedPrompt;
       return sameTurn ? index : -1;
     }
@@ -693,7 +698,10 @@ export function reconcileSplitCompactions(
     if (completion.kind !== "compaction" || completion.status !== "completed") continue;
     const position = positionInEpoch(completion, loaded.epoch);
     if (!position || position.anchorSeq !== position.seq) continue;
-    const startIndex = findMatchingLoadingCompactionIndex(rows, completion.turnId, index);
+    const startIndex = findMatchingLoadingCompactionIndex(rows, {
+      turnId: completion.turnId,
+      end: index,
+    });
     const start = rows[startIndex];
     if (start?.kind !== "compaction" || !isLoadedTogether(start, position, loaded)) continue;
 
@@ -708,7 +716,11 @@ export function reconcileSplitCompactions(
   return { tail: rows.slice(0, tailLength), head: rows.slice(tailLength) };
 }
 
-function mergeRetainedLifecycleItem(tail: StreamItem[], retained: StreamItem): StreamItem[] | null {
+function mergeRetainedLifecycleItem(
+  tail: StreamItem[],
+  retained: StreamItem,
+  retainedBefore: readonly StreamItem[],
+): StreamItem[] | null {
   if (retained.kind === "plugin") {
     return replaceTimelineIdentityItem(tail, retained);
   }
@@ -750,7 +762,10 @@ function mergeRetainedLifecycleItem(tail: StreamItem[], retained: StreamItem): S
     return next;
   }
   if (retained.kind === "compaction" && retained.status === "completed") {
-    const tailIndex = findMatchingLoadingCompactionIndex(tail, retained.turnId);
+    // Retained rows ahead of the completion, such as a new prompt, bound the search too.
+    const tailIndex = findMatchingLoadingCompactionIndex([...tail, ...retainedBefore], {
+      turnId: retained.turnId,
+    });
     const existing = tail[tailIndex];
     if (existing?.kind !== "compaction") {
       return null;
@@ -786,7 +801,8 @@ function reconcileReplacementHeadAgainstTail(
   let reconciledTail = tail;
   const reconciledHeadIndexes = new Set<number>();
   for (const [headIndex, item] of retainedHead.entries()) {
-    const nextTail = mergeRetainedLifecycleItem(reconciledTail, item);
+    const retainedBefore = retainedHead.slice(0, headIndex);
+    const nextTail = mergeRetainedLifecycleItem(reconciledTail, item, retainedBefore);
     if (!nextTail) {
       continue;
     }
@@ -1220,6 +1236,8 @@ interface StreamUpdateOptions {
   source?: StreamUpdateSource;
   reservedItemIds?: ReadonlySet<string>;
   timelineCursor?: TimelinePosition;
+  /** Oldest seq loaded without a gap up to this event. */
+  contiguousFromSeq?: number;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -1956,9 +1974,10 @@ function reduceTimelineCompaction(
   timestamp: Date,
   timelineCursor?: TimelinePosition,
   turnId?: string,
+  contiguousFromSeq?: number,
 ): StreamItem[] {
   if (item.status === "completed") {
-    const loadingIdx = findMatchingLoadingCompactionIndex(state, turnId);
+    const loadingIdx = findMatchingLoadingCompactionIndex(state, { turnId, contiguousFromSeq });
     const existing = state[loadingIdx];
     if (existing?.kind === "compaction") {
       const completion = { trigger: item.trigger, preTokens: item.preTokens, timelineCursor };
@@ -2066,12 +2085,11 @@ function reduceTimelineEvent(
   state: StreamItem[],
   event: Extract<AgentStreamEventPayload, { type: "timeline" }>,
   timestamp: Date,
-  source: StreamUpdateSource,
-  reservedItemIds?: ReadonlySet<string>,
-  timelineCursor?: TimelinePosition,
+  options: StreamUpdateOptions,
   index?: HistoryIndex,
 ): StreamItem[] {
   const item = event.item;
+  const { source = "live", reservedItemIds, timelineCursor, contiguousFromSeq } = options;
   switch (item.type) {
     case "user_message":
       return appendUserMessage(
@@ -2138,7 +2156,14 @@ function reduceTimelineEvent(
       return appendNotification(state, notification);
     }
     case "compaction":
-      return reduceTimelineCompaction(state, item, timestamp, timelineCursor, event.turnId);
+      return reduceTimelineCompaction(
+        state,
+        item,
+        timestamp,
+        timelineCursor,
+        event.turnId,
+        contiguousFromSeq,
+      );
     case "provider_switch":
       return reduceTimelineProviderSwitch(state, item, timestamp, timelineCursor);
     case "plugin":
@@ -2167,7 +2192,6 @@ function reduceTimelineUpdate(
   options?: StreamUpdateOptions,
   history?: { index: HistoryIndex | null },
 ): StreamItem[] {
-  const source = options?.source ?? "live";
   if (history && (event.item.type === "tool_call" || event.item.type === "assistant_message")) {
     history.index ??= createHistoryIndex(state);
   }
@@ -2179,15 +2203,7 @@ function reduceTimelineUpdate(
   const needsFinalization = !index || last?.kind === "thought";
   const updated = applyTimelineTurnId(
     state,
-    reduceTimelineEvent(
-      state,
-      event,
-      timestamp,
-      source,
-      options?.reservedItemIds,
-      options?.timelineCursor,
-      index ?? undefined,
-    ),
+    reduceTimelineEvent(state, event, timestamp, options ?? {}, index ?? undefined),
     event,
   );
   // Stamping and finalizing replace rows without changing positions or IDs.
@@ -2570,6 +2586,7 @@ export function applyStreamEvent(params: {
   timestamp: Date;
   source?: StreamUpdateSource;
   timelineCursor?: TimelinePosition;
+  contiguousFromSeq?: number;
   unmatchedUserMessageInsert?: "tail" | "head";
 }): ApplyStreamEventResult {
   const { tail, head, event, timestamp } = params;
@@ -2663,6 +2680,7 @@ export function applyStreamEvent(params: {
   const reduced = reduceStreamUpdate(nextTail, event, timestamp, {
     source,
     timelineCursor: params.timelineCursor,
+    contiguousFromSeq: params.contiguousFromSeq,
   });
   if (reduced !== nextTail) {
     nextTail = reduced;
