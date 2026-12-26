@@ -108,13 +108,13 @@ describe("createDictationAudioSource (native)", () => {
     expect(source.isPaused()).toBe(false);
     expect(onInterruption).not.toHaveBeenCalled();
 
-    callbacks().onCaptureData(new Uint8Array([0x0a, 0x0b]));
+    fake.emitChunk(new Uint8Array([0x0a, 0x0b]));
     expect(segments.map((chunk) => Array.from(chunk))).toEqual([[0x0a, 0x0b]]);
 
     // Starting Recording B while A's stop is held synchronously drops A's late drain frames
     // and serializes the native stop before the new start.
     const startB = source.start();
-    callbacks().onCaptureData(new Uint8Array([0xaa, 0xbb]));
+    fake.emitChunk(new Uint8Array([0xaa, 0xbb]));
     expect(segments).toHaveLength(1);
 
     fake.finishStop();
@@ -141,6 +141,26 @@ describe("createDictationAudioSource (native)", () => {
     expect(source.isPaused()).toBe(false);
     expect(onInterruption).toHaveBeenCalledTimes(1);
 
+    await source.destroy();
+  });
+
+  it("drops in-flight bridge frames immediately on stop({ discard: true })", async () => {
+    const fake = fakeTwoWayAudio({ holdStop: true });
+    const segments: Uint8Array[] = [];
+    const { source } = createNativeHarness(fake.native, {
+      onPcmSegment: (pcm16) => segments.push(pcm16),
+    });
+
+    await source.start();
+    const stopBegins = fake.nextStopBegins();
+    const stopping = source.stop({ discard: true });
+    await stopBegins;
+
+    fake.emitChunk(new Uint8Array([0xde, 0xad]));
+    fake.finishStop();
+    await stopping;
+
+    expect(segments).toEqual([]);
     await source.destroy();
   });
 

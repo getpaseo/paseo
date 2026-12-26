@@ -129,3 +129,134 @@ test("a failed native permission request retains the permission reason and origi
   expect(fake.hasEngine()).toBe(false);
   await engine.destroy();
 });
+
+test("stopCapture delivers in-flight onMicrophoneData frames until toggleRecording(false) settles and suppresses late telemetry", async () => {
+  const fake = fakeTwoWayAudio({ holdStop: true });
+  const chunks: Uint8Array[] = [];
+  const volumes: number[] = [];
+  const availability: boolean[] = [];
+  let interruptions = 0;
+  const engine = createNativeAudioEngine(deps(fake.native), {
+    onCaptureData: (pcm) => chunks.push(pcm),
+    onVolumeLevel: (level) => volumes.push(level),
+    onCaptureAvailabilityChange: (available) => availability.push(available),
+    onInterruption: () => {
+      interruptions += 1;
+    },
+  });
+
+  await engine.startCapture();
+  fake.emitVolume(0.7);
+
+  const stopBegins = fake.nextStopBegins();
+  const stopping = engine.stopCapture();
+  await stopBegins;
+
+  // Late telemetry is ignored during drain, while in-flight PCM frames still deliver.
+  fake.emitVolume(0.9);
+  fake.emitInterruption("capture_paused");
+  fake.emitInterruption("blocked");
+  fake.emitChunk(new Uint8Array([0x01, 0x02]));
+  fake.emitChunk(new Uint8Array([0x03, 0x04]));
+
+  expect(chunks.map((c) => Array.from(c))).toEqual([
+    [0x01, 0x02],
+    [0x03, 0x04],
+  ]);
+  expect(volumes).toEqual([0.7, 0]);
+  expect(availability).toEqual([true]);
+  expect(interruptions).toBe(0);
+  expect(fake.sessionActive()).toBe(true);
+
+  fake.finishStop();
+  await stopping;
+
+  // After stop resolves, subsequent frames are dropped and the idle session is released.
+  fake.emitChunk(new Uint8Array([0x05, 0x06]));
+  expect(chunks).toHaveLength(2);
+  expect(fake.sessionActive()).toBe(false);
+  await engine.destroy();
+});
+
+test("stopCapture keeps muted frames suppressed while draining and resets mute afterward", async () => {
+  const fake = fakeTwoWayAudio({ holdStop: true });
+  const chunks: Uint8Array[] = [];
+  const engine = createNativeAudioEngine(deps(fake.native), {
+    onCaptureData: (pcm) => chunks.push(pcm),
+    onVolumeLevel() {},
+  });
+
+  await engine.startCapture();
+  expect(engine.toggleMute()).toBe(true);
+
+  const stopBegins = fake.nextStopBegins();
+  const stopping = engine.stopCapture();
+  await stopBegins;
+
+  fake.emitChunk(new Uint8Array([0x01, 0x02]));
+  expect(chunks).toEqual([]);
+
+  fake.finishStop();
+  await stopping;
+  expect(engine.isMuted()).toBe(false);
+  await engine.destroy();
+});
+
+test("stopCapture resets capture state and mute if toggleRecording(false) rejects", async () => {
+  const fake = fakeTwoWayAudio();
+  const chunks: Uint8Array[] = [];
+  const stopError = new Error("native stop failed");
+  let failNextStop = true;
+  const origToggleRecording = fake.native.toggleRecording;
+  const native: NativeAudioEngineDeps["native"] = {
+    ...fake.native,
+    toggleRecording(value) {
+      if (!value && failNextStop) {
+        failNextStop = false;
+        return Promise.reject(stopError);
+      }
+      return origToggleRecording(value);
+    },
+  };
+  const engine = createNativeAudioEngine(deps(native), {
+    onCaptureData: (pcm) => chunks.push(pcm),
+    onVolumeLevel() {},
+  });
+
+  await engine.startCapture();
+  engine.toggleMute();
+  await expect(engine.stopCapture()).rejects.toThrow(stopError);
+
+  expect(engine.isMuted()).toBe(false);
+  fake.emitChunk(new Uint8Array([0x09, 0x0a]));
+  expect(chunks).toEqual([]);
+
+  await engine.startCapture();
+  fake.emitChunk(new Uint8Array([0x0b, 0x0c]));
+  expect(chunks.map((c) => Array.from(c))).toEqual([[0x0b, 0x0c]]);
+  await engine.destroy();
+});
+
+test("destroy during stopCapture suppresses further frames and waits for the in-flight stop once", async () => {
+  const fake = fakeTwoWayAudio({ holdStop: true });
+  const chunks: Uint8Array[] = [];
+  const engine = createNativeAudioEngine(deps(fake.native), {
+    onCaptureData: (pcm) => chunks.push(pcm),
+    onVolumeLevel() {},
+  });
+
+  await engine.startCapture();
+  const stopBegins = fake.nextStopBegins();
+  const stopping = engine.stopCapture();
+  await stopBegins;
+
+  const destroying = engine.destroy();
+  fake.emitChunk(new Uint8Array([0xaa, 0xbb]));
+  expect(chunks).toEqual([]);
+  expect(fake.hasEngine()).toBe(true);
+
+  fake.finishStop();
+  await Promise.all([stopping, destroying]);
+  expect(fake.hasEngine()).toBe(false);
+  expect(fake.log.filter((entry) => entry === "stop:begin")).toHaveLength(1);
+});

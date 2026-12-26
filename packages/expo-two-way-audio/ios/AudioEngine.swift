@@ -39,6 +39,11 @@ class AudioEngine {
     private var pendingPlaybackBuffers = 0
     private let playbackCountLock = NSLock()
 
+    /// Synchronizes `isRecording`, `inputBuffer`, and in-flight input tap callbacks so
+    /// `toggleRecording(false)` waits for any already-entered tap buffer to finish emitting.
+    private let inputTapCondition = NSCondition()
+    private var activeInputTaps = 0
+
     private var hasPendingPlayback: Bool {
         playbackCountLock.lock()
         defer { playbackCountLock.unlock() }
@@ -172,11 +177,32 @@ class AudioEngine {
         avAudioEngine.connect(mainMixer, to: output, format: voiceIOFormat)
         
         input.installTap(onBus: 0, bufferSize: 2048, format: voiceIOFormat) { [weak self] buffer, when in
+            guard let self = self else { return }
+            self.inputTapCondition.lock()
             // We don't do any input processing (no volume calculation or passing mic data to the callback) if discardRecording == true
             // See comment in the playPCMData function
-            if self?.isRecording == true && self?.discardRecording == false {
-                self?.processMicrophoneBuffer(buffer)
-                self?.updateInputVolume()
+            guard self.isRecording && !self.discardRecording else {
+                self.inputTapCondition.unlock()
+                return
+            }
+            self.activeInputTaps += 1
+            self.inputTapCondition.unlock()
+            defer {
+                self.inputTapCondition.lock()
+                self.activeInputTaps -= 1
+                if self.activeInputTaps == 0 {
+                    self.inputTapCondition.broadcast()
+                }
+                self.inputTapCondition.unlock()
+            }
+
+            // Finish emitting any tap buffer that entered before stop so tail audio drains.
+            self.processMicrophoneBuffer(buffer)
+            self.inputTapCondition.lock()
+            let shouldEmitVolume = self.isRecording
+            self.inputTapCondition.unlock()
+            if shouldEmitVolume {
+                self.updateInputVolume()
             }
         }
         
@@ -198,6 +224,7 @@ class AudioEngine {
         var int16Samples = [Int16](repeating: 0, count: frameCount)
         
         // Convert float samples to Int16 and update input buffer for volume calculation
+        inputTapCondition.lock()
         for i in 0..<frameCount {
             let floatSample = max(-1.0, min(1.0, channelData[i]))
             int16Samples[i] = Int16(floatSample * Float(Int16.max))
@@ -205,6 +232,7 @@ class AudioEngine {
             inputBuffer[inputBufferIndex] = floatSample
             inputBufferIndex = (inputBufferIndex + 1) % inputBuffer.count
         }
+        inputTapCondition.unlock()
         
         // Create Data object from Int16 samples
         let data = Data(bytes: int16Samples, count: frameCount * MemoryLayout<Int16>.size)
@@ -307,19 +335,35 @@ class AudioEngine {
     }
     
     func toggleRecording(_ val: Bool) -> Bool {
-        isRecording = val
-        if !isRecording {
+        if !val {
+            inputTapCondition.lock()
+            isRecording = false
+            inputTapCondition.unlock()
             avAudioEngine.inputNode.isVoiceProcessingInputMuted = true
+
+            // Wait for any tap callback that already entered to finish emitting before returning.
+            inputTapCondition.lock()
+            let deadline = Date(timeIntervalSinceNow: 0.5)
+            while activeInputTaps > 0 {
+                if !inputTapCondition.wait(until: deadline) {
+                    break
+                }
+            }
             // Reset input buffer, so that volume levels report 0
             inputBuffer = [Float](repeating: 0, count: 2048)
+            inputBufferIndex = 0
+            inputTapCondition.unlock()
             updateInputVolume()
         } else {
             activateAudioSessionIfNeeded()
             avAudioEngine.inputNode.isVoiceProcessingInputMuted = false
+            inputTapCondition.lock()
+            isRecording = true
+            inputTapCondition.unlock()
         }
-        print("Recording \(isRecording ? "started" : "stopped")")
+        print("Recording \(val ? "started" : "stopped")")
         
-        return isRecording
+        return val
     }
     
     func stopRecordingAndPlayer(){
@@ -422,7 +466,10 @@ class AudioEngine {
     }
     
     private func updateInputVolume() {
-        let volume = calculateRMSLevel(from: inputBuffer)
+        inputTapCondition.lock()
+        let snapshot = inputBuffer
+        inputTapCondition.unlock()
+        let volume = calculateRMSLevel(from: snapshot)
         onInputVolumeCallback?(volume)
     }
     

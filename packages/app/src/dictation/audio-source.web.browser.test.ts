@@ -163,4 +163,71 @@ describe("createDictationAudioSource (web)", () => {
     await source.stop();
     await source.destroy();
   });
+
+  it("drains in-flight ScriptProcessorNode frames during non-discard stop and suppresses them on discard or restart", async () => {
+    const mic = installSyntheticMicrophone();
+    const segments: Uint8Array[] = [];
+    const volumes: number[] = [];
+    const source = createDictationAudioSource({
+      onPcmSegment: (pcm16) => segments.push(pcm16),
+      onVolumeChange: (level) => volumes.push(level),
+    });
+
+    // Non-discard stop drains an already-queued onaudioprocess frame arriving before close settles.
+    await source.start();
+    const heldClose = mic.holdNextClose();
+    const stopA = source.stop();
+    await heldClose.started;
+    mic.deliverPcmFrame();
+    expect(source.getVolume()).toBe(0);
+    heldClose.release();
+    await Promise.all([heldClose.settled, stopA]);
+    expect(segments).toHaveLength(1);
+    expect(segments[0].byteLength).toBeGreaterThan(0);
+
+    // Discard during in-flight non-discard stop drops late onaudioprocess frames too.
+    segments.length = 0;
+    await source.start();
+    const discardClose = mic.holdNextClose();
+    const stopDiscard = source.stop();
+    await discardClose.started;
+    await source.stop({ discard: true });
+    mic.deliverPcmFrame();
+    discardClose.release();
+    await Promise.all([discardClose.settled, stopDiscard]);
+    expect(segments).toEqual([]);
+
+    // Starting Recording B while A's close is held suppresses late onaudioprocess frames from A.
+    const proto = Object.getPrototypeOf(
+      window.AudioContext.prototype,
+    ) as typeof AudioContext.prototype;
+    const origCreateScriptProcessor = proto.createScriptProcessor;
+    let processorA: ScriptProcessorNode | null = null;
+    proto.createScriptProcessor = function (...args) {
+      const node = origCreateScriptProcessor.apply(this, args);
+      processorA ??= node;
+      return node;
+    };
+    onTestFinished(() => {
+      proto.createScriptProcessor = origCreateScriptProcessor;
+    });
+
+    await source.start();
+    const restartClose = mic.holdNextClose();
+    const stopRestart = source.stop();
+    await restartClose.started;
+    await source.start();
+    const staleBuffer = mic.openedContexts.at(-1)!.createBuffer(1, 4096, 48000);
+    staleBuffer.getChannelData(0).fill(0.5);
+    processorA!.onaudioprocess?.({ inputBuffer: staleBuffer } as AudioProcessingEvent);
+    restartClose.release();
+    await Promise.all([restartClose.settled, stopRestart]);
+    expect(segments).toEqual([]);
+
+    mic.deliverPcmFrame(); // fires on B's active processor — delivered on B's stop
+    await source.stop();
+    expect(segments).toHaveLength(1);
+    expect(volumes.at(-1)).toBe(0);
+    await source.destroy();
+  });
 });

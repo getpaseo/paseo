@@ -32,6 +32,7 @@ interface ActiveWebCapture {
   detachEndedListeners: () => void;
   pending: Int16Array;
   recorder: RecorderSession | null;
+  drainCheck: (() => boolean) | null;
 }
 
 const int16ToUint8 = (pcm: Int16Array) =>
@@ -187,26 +188,41 @@ async function disposeCapture(
   },
 ): Promise<void> {
   capture.detachEndedListeners();
-  disconnectAudioNodes(capture.processor, capture.source, capture.gain);
-  stopStreamTracks(capture.stream);
-  if (capture.recorder) {
-    const { recorder, stoppedPromise } = capture.recorder;
-    ignoreErrors(() => {
-      if (recorder.state === "recording") recorder.stop();
-    });
-    if (drain) {
-      await finalizeRecorderStoppedPromise(
-        stoppedPromise,
-        capture.context,
-        drain.emitPcmSegments,
-        drain.canDrain,
-        drain.onError,
-      );
-    } else {
-      void stoppedPromise.catch(() => undefined);
+  if (drain && capture.processor) {
+    // Keep onaudioprocess attached until the context closes so already-queued
+    // ScriptProcessorNode buffers drain while disconnecting the source stops new input.
+    capture.drainCheck = drain.canDrain;
+    if (capture.source) ignoreErrors(() => capture.source?.disconnect());
+    stopStreamTracks(capture.stream);
+  } else {
+    disconnectAudioNodes(capture.processor, capture.source, capture.gain);
+    stopStreamTracks(capture.stream);
+  }
+  try {
+    if (capture.recorder) {
+      const { recorder, stoppedPromise } = capture.recorder;
+      ignoreErrors(() => {
+        if (recorder.state === "recording") recorder.stop();
+      });
+      if (drain) {
+        await finalizeRecorderStoppedPromise(
+          stoppedPromise,
+          capture.context,
+          drain.emitPcmSegments,
+          drain.canDrain,
+          drain.onError,
+        );
+      } else {
+        void stoppedPromise.catch(() => undefined);
+      }
+    }
+    await closeAudioContext(capture.context);
+  } finally {
+    capture.drainCheck = null;
+    if (drain && capture.processor) {
+      disconnectAudioNodes(capture.processor, capture.source, capture.gain);
     }
   }
-  await closeAudioContext(capture.context);
 }
 
 export function createDictationAudioSource(
@@ -328,6 +344,7 @@ export function createDictationAudioSource(
         detachEndedListeners: () => {},
         pending: new Int16Array(0),
         recorder,
+        drainCheck: null,
       };
       activeCapture = session;
       lifecycle.commitStart(attempt);
@@ -351,14 +368,18 @@ export function createDictationAudioSource(
 
       const session = commitSession({ source, processor, gain }, null);
       processor.onaudioprocess = (event) => {
-        if (!lifecycle.isActive(attempt) || activeCapture !== session) return;
+        const isActive = lifecycle.isActive(attempt) && activeCapture === session;
+        const isDraining = !isActive && Boolean(session.drainCheck?.());
+        if (!isActive && !isDraining) return;
         const input = event.inputBuffer.getChannelData(0);
-        let sumSquares = 0;
-        for (let i = 0; i < input.length; i += 1) sumSquares += input[i] * input[i];
-        lifecycle.reportVolume(
-          Math.min(1, Math.max(0, Math.sqrt(sumSquares / Math.max(1, input.length)) * 2)),
-          attempt,
-        );
+        if (isActive) {
+          let sumSquares = 0;
+          for (let i = 0; i < input.length; i += 1) sumSquares += input[i] * input[i];
+          lifecycle.reportVolume(
+            Math.min(1, Math.max(0, Math.sqrt(sumSquares / Math.max(1, input.length)) * 2)),
+            attempt,
+          );
+        }
 
         session.pending = concatInt16(
           session.pending,

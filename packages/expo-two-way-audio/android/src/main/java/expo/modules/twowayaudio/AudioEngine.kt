@@ -19,6 +19,9 @@ import androidx.annotation.RequiresApi
 import java.util.LinkedList
 import java.util.Queue
 import java.util.concurrent.Executors
+import java.util.concurrent.Future
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 import kotlin.math.pow
 
 
@@ -27,7 +30,7 @@ class AudioEngine (context: Context) {
     private val AUDIO_FORMAT = AudioFormat.ENCODING_PCM_16BIT
     private val CHANNEL_CONFIG = AudioFormat.CHANNEL_IN_MONO
 
-    private lateinit var audioRecord: AudioRecord
+    @Volatile private lateinit var audioRecord: AudioRecord
     private lateinit var audioManager: AudioManager
     private lateinit var audioTrack: AudioTrack
     private var audioFocusRequest: AudioFocusRequest? = null
@@ -36,6 +39,7 @@ class AudioEngine (context: Context) {
     private var noiseSuppressor: NoiseSuppressor? = null
     private val executorServiceMicrophone = Executors.newFixedThreadPool(1)
     private val executorServicePlayback = Executors.newFixedThreadPool(1)
+    @Volatile private var micTapFuture: Future<*>? = null
     private enum class CaptureMode { CONVERSATION, DICTATION }
     private var captureMode = CaptureMode.CONVERSATION
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -364,26 +368,32 @@ class AudioEngine (context: Context) {
         onAudioInterruptionCallback?.invoke(if (silenced) "capture_paused" else "capture_resumed")
     }
 
-    private fun startMicSampleTap(recorder: AudioRecord){
-        executorServiceMicrophone.execute {
+    private fun startMicSampleTap(recorder: AudioRecord) {
+        micTapFuture = executorServiceMicrophone.submit(Runnable {
             val buffer = ByteArray(1024)
             try {
                 while (isRecording && audioRecord === recorder) {
                     val read = recorder.read(buffer, 0, buffer.size)
-                    if (!isRecording || audioRecord !== recorder) break
-                    if (read < 0) throw IllegalStateException("AudioRecord read failed: $read")
+                    if (audioRecord !== recorder) break
+                    if (read < 0) {
+                        if (!isRecording) break
+                        throw IllegalStateException("AudioRecord read failed: $read")
+                    }
                     if (read > 0 && !captureSilenced) {
                         val data = buffer.copyOf(read)
                         micEvents += 1
                         micBytes += data.size.toLong()
                         flushBridgeStats("mic")
-                        val micVolume = calculateRMSLevel(data)
-                        onInputVolumeCallback?.invoke(micVolume)
+                        if (isRecording) {
+                            val micVolume = calculateRMSLevel(data)
+                            onInputVolumeCallback?.invoke(micVolume)
+                        }
                         onMicDataCallback?.invoke(data)
                     }
+                    if (!isRecording) break
                 }
                 Log.d("AudioEngine", "Mic sample tap stopped.")
-            }catch (e: Exception){
+            } catch (e: Exception) {
                 Log.e("AudioEngine", "Error reading mic sample data", e)
                 mainHandler.post {
                     if (isRecording && audioRecord === recorder) {
@@ -393,6 +403,20 @@ class AudioEngine (context: Context) {
                     }
                 }
             }
+        })
+    }
+
+    private fun awaitMicSampleTap() {
+        val future = micTapFuture ?: return
+        micTapFuture = null
+        try {
+            future.get(500, TimeUnit.MILLISECONDS)
+        } catch (_: TimeoutException) {
+            Log.w("AudioEngine", "Timed out waiting for mic sample tap to stop.")
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+        } catch (e: Exception) {
+            Log.w("AudioEngine", "Mic sample tap ended with error during stop", e)
         }
     }
 
@@ -402,6 +426,7 @@ class AudioEngine (context: Context) {
         if (audioRecord.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
             audioRecord.stop()
         }
+        awaitMicSampleTap()
         audioRecord.release()
         echoCanceler?.release()
         echoCanceler = null

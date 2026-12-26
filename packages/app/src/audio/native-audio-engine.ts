@@ -79,20 +79,23 @@ export function createNativeAudioEngine(
 
   const refs: {
     initialized: boolean;
-    captureActive: boolean;
+    captureState: "idle" | "active" | "stopping";
+    stoppingPromise: Promise<void> | null;
     muted: boolean;
     destroyed: boolean;
   } = {
     initialized: false,
-    captureActive: false,
+    captureState: "idle",
+    stoppingPromise: null,
     muted: false,
     destroyed: false,
   };
 
+  const isCaptureActive = (): boolean => refs.captureState === "active";
   const microphoneSubscription = native.addExpoTwoWayAudioEventListener(
     "onMicrophoneData",
     (event: { data: Uint8Array }) => {
-      if (!refs.captureActive || refs.muted) {
+      if (refs.destroyed || refs.captureState === "idle" || refs.muted) {
         return;
       }
       const pcm = event.data;
@@ -102,7 +105,7 @@ export function createNativeAudioEngine(
   const volumeSubscription = native.addExpoTwoWayAudioEventListener(
     "onInputVolumeLevelData",
     (event: { data: number }) => {
-      if (!refs.captureActive) {
+      if (refs.destroyed || refs.captureState !== "active") {
         return;
       }
       const level = refs.muted ? 0 : event.data;
@@ -113,7 +116,7 @@ export function createNativeAudioEngine(
     "onAudioInterruption",
     (event: { data: string }) => {
       if (event.data === "capture_paused" || event.data === "capture_resumed") {
-        if (refs.captureActive) {
+        if (!refs.destroyed && refs.captureState === "active") {
           callbacks.onCaptureAvailabilityChange?.(event.data === "capture_resumed");
         }
         return;
@@ -121,13 +124,13 @@ export function createNativeAudioEngine(
       if (event.data !== "blocked") {
         return;
       }
-      const wasCaptureActive = refs.captureActive;
-      refs.captureActive = false;
+      if (refs.destroyed || refs.captureState !== "active") {
+        return;
+      }
+      refs.captureState = "idle";
       refs.muted = false;
       callbacks.onVolumeLevel(0);
-      if (wasCaptureActive) {
-        callbacks.onInterruption?.();
-      }
+      callbacks.onInterruption?.();
     },
   );
 
@@ -164,7 +167,7 @@ export function createNativeAudioEngine(
     if (!refs.initialized || refs.destroyed) {
       return;
     }
-    if (refs.captureActive || playback.isPlaying()) {
+    if (refs.captureState !== "idle" || playback.isPlaying()) {
       return;
     }
     // The wrapper no-ops on binaries whose native module predates this function.
@@ -202,7 +205,7 @@ export function createNativeAudioEngine(
       return playPcm16(bytes, audio.type, signal, native);
     }
     return deps.playEncodedAudio(bytes, audio.type, signal, {
-      isCaptureActive: () => refs.captureActive,
+      isCaptureActive: () => refs.captureState === "active",
     });
   }
   const playback = createPlaybackQueue(playAudio, releaseSessionIfIdle);
@@ -219,8 +222,10 @@ export function createNativeAudioEngine(
       refs.destroyed = true;
       try {
         playback.destroy();
-        if (refs.captureActive) {
-          refs.captureActive = false;
+        if (refs.stoppingPromise) {
+          await refs.stoppingPromise.catch(() => undefined);
+        } else if (refs.captureState === "active") {
+          refs.captureState = "idle";
           await native.toggleRecording(false);
         }
         refs.muted = false;
@@ -237,7 +242,7 @@ export function createNativeAudioEngine(
     },
 
     async startCapture() {
-      if (refs.captureActive) {
+      if (isCaptureActive()) {
         return;
       }
 
@@ -246,7 +251,7 @@ export function createNativeAudioEngine(
       if (refs.destroyed) {
         throw new Error("Audio engine destroyed");
       }
-      if (refs.captureActive) {
+      if (isCaptureActive()) {
         return;
       }
       const isRecording = await (options?.captureMode === "dictation"
@@ -260,18 +265,39 @@ export function createNativeAudioEngine(
       if (!isRecording) {
         throw new Error("Microphone capture could not start.");
       }
-      refs.captureActive = true;
+      refs.captureState = "active";
     },
 
     async stopCapture() {
-      const wasCaptureActive = refs.captureActive;
-      refs.captureActive = false;
-      refs.muted = false;
+      if (refs.stoppingPromise) {
+        await refs.stoppingPromise;
+        return;
+      }
+      if (refs.captureState !== "active") {
+        refs.muted = false;
+        callbacks.onVolumeLevel(0);
+        callbacks.onCaptureAvailabilityChange?.(true);
+        releaseSessionIfIdle();
+        return;
+      }
+
+      // Keep accepting in-flight onMicrophoneData events until native stop settles.
+      refs.captureState = "stopping";
       callbacks.onVolumeLevel(0);
       callbacks.onCaptureAvailabilityChange?.(true);
-      if (wasCaptureActive) {
-        await native.toggleRecording(false);
-      }
+      const stopPromise = (async () => {
+        try {
+          await native.toggleRecording(false);
+        } finally {
+          if (refs.captureState === "stopping") {
+            refs.captureState = "idle";
+          }
+          refs.muted = false;
+          refs.stoppingPromise = null;
+        }
+      })();
+      refs.stoppingPromise = stopPromise;
+      await stopPromise;
       releaseSessionIfIdle();
     },
 
