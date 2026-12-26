@@ -295,6 +295,27 @@ describe("WorkspaceArchiveOperations", () => {
     });
   });
 
+  test("concurrent restores share the failed agent count without rerunning recovery", async () => {
+    const operations = new WorkspaceArchiveOperations();
+    const gate = deferred();
+    let calls = 0;
+    const restore = async () => {
+      calls += 1;
+      await gate.promise;
+      return { failedAgentCount: 2 };
+    };
+
+    const first = operations.restore("ws", restore);
+    const second = operations.restore("ws", restore);
+    gate.resolve();
+
+    await expect(Promise.all([first, second])).resolves.toEqual([
+      { failedAgentCount: 2 },
+      { failedAgentCount: 2 },
+    ]);
+    expect(calls).toBe(1);
+  });
+
   test("concurrent restores join the in-flight restore and share its outcome", async () => {
     const operations = new WorkspaceArchiveOperations();
     let release!: () => void;
@@ -346,12 +367,14 @@ describe("WorkspaceArchiveOperations", () => {
 
     const undoDone = operations.undo("ws", async ({ archivedAt }) => {
       order.push(`undo:${archivedAt}`);
+      return { failedAgentCount: 1 };
     });
     expect(archive.aborted).toBe(true);
 
     archive.release();
     await expect(archiveDone).resolves.toEqual({ kind: "canceled", archivedAt: "stamp" });
     await Promise.all([restoreDone, undoDone]);
+    await expect(restoreDone).resolves.toEqual({ failedAgentCount: 1 });
 
     expect(restoreCalls).toBe(0);
     expect(order).toEqual(["archive stopped", "undo:stamp"]);

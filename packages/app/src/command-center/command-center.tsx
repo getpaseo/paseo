@@ -62,8 +62,11 @@ import {
 import { ArchivedBadge } from "@/components/archived-mark";
 import type { PlacedRow } from "@/search";
 import { StatusIcon } from "@/components/status-icon";
+import { showWorkspaceRestoreWarning } from "@/workspace-recovery/restore-workspace";
 import { useWorkspaceStatus } from "@/workspace-status";
-import { useOptionalToast } from "@/contexts/toast-api-context";
+import { ToastViewport, useToastHost, type ToastApi } from "@/components/toast-host";
+import { ToastApiProvider, useOptionalToast } from "@/contexts/toast-api-context";
+import { useCommittedKeyGuard } from "@/hooks/use-committed-key-guard";
 import type { SurfaceBackdrop } from "@/styles/surface-backdrop";
 import { SPACING, type Theme } from "@/styles/theme";
 import { HighlightedText, type HighlightedTextProps } from "@/components/ui/highlighted-text";
@@ -1274,7 +1277,7 @@ function ArchivedWorkspaceResultRow({
   onSelect,
 }: {
   result: CommandCenterWorkspaceResult;
-  unarchive: () => Promise<void>;
+  unarchive: NonNullable<CommandCenterWorkspaceResult["unarchive"]>;
   height: number;
   onSelect(result: CommandCenterResult): void;
 }) {
@@ -1284,9 +1287,10 @@ function ArchivedWorkspaceResultRow({
   const unarchiving = useWorkspaceUnarchiving(key);
 
   const handleUnarchive = useCallback(() => {
-    void unarchive().catch((error: unknown) => {
-      toast?.error(toArchiveErrorMessage(error));
-    });
+    void unarchive().then(
+      (recovery) => showWorkspaceRestoreWarning(toast, recovery),
+      (error: unknown) => toast?.error(toArchiveErrorMessage(error)),
+    );
   }, [toast, unarchive]);
 
   const accessibilityLabel = [result.title, result.subtitle, result.matchedAgent?.title]
@@ -1891,6 +1895,28 @@ function CommandCenterView({
   );
 }
 
+// The modal covers the app's toast host. A restore that finishes after dismissal still reports there.
+function CommandCenterModalOverlay({ children }: { children: ReactNode }) {
+  const appToast = useOptionalToast();
+  const { api, toast, dismiss } = useToastHost();
+  const isMounted = useCommittedKeyGuard("command-center");
+  const modalToast = useMemo<ToastApi>(() => {
+    const current = () => (isMounted() ? api : (appToast ?? api));
+    return {
+      show: (content, options) => current().show(content, options),
+      error: (message) => current().error(message),
+      copied: (label) => current().copied(label),
+    };
+  }, [api, appToast, isMounted]);
+
+  return (
+    <View style={styles.overlay}>
+      <ToastApiProvider api={modalToast}>{children}</ToastApiProvider>
+      <ToastViewport placement="panel" toast={toast} onDismiss={dismiss} />
+    </View>
+  );
+}
+
 function CommandCenterOpen({
   baseFontSize,
   compactBottomSheet,
@@ -2172,7 +2198,7 @@ function CommandCenterOpen({
         onRequestClose={isNative ? state.requestClose : undefined}
       >
         <ActionScope activation={overlayHandle.actionScope}>
-          <View style={styles.overlay}>
+          <CommandCenterModalOverlay>
             <Pressable style={styles.backdrop} onPress={state.close} />
             <View
               ref={overlayHandle.ref}
@@ -2194,7 +2220,7 @@ function CommandCenterOpen({
                 <FlatList ref={setList} {...commonListProps} />
               </CommandCenterRowStateProvider>
             </View>
-          </View>
+          </CommandCenterModalOverlay>
         </ActionScope>
       </Modal>
     </OverlayLayerProvider>

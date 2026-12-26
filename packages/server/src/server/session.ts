@@ -312,6 +312,7 @@ import {
   archiveWorkspaceContents,
   unarchiveWorkspaceAgents,
   type ArchiveDependencies,
+  type WorkspaceAgentRecoveryResult,
 } from "./workspace-archive-service.js";
 import {
   createWorkspaceArchive,
@@ -1369,8 +1370,10 @@ export class Session {
       getProject: (projectId) => this.projectRegistry.get(projectId),
       isDirectory: (path) => this.filesystem.isDirectory(path),
       unarchiveWorkspace: async (workspace) => {
-        await this.workspaceProvisioning.ensureWorkspaceRecordUnarchived(workspace);
+        return (await this.workspaceProvisioning.unarchiveWorkspaceAndAgents(workspace))
+          .agentRecovery;
       },
+      getPendingAgentRecovery: this.workspaceProvisioning.getPendingAgentRecovery,
       waitForDeferredPublication: (workspaceId) =>
         this.workspaceRegistry.waitForDeferredPublication?.(workspaceId) ?? Promise.resolve(false),
       isCheckoutUntrusted: (checkoutPath) =>
@@ -5927,13 +5930,14 @@ export class Session {
     request: Extract<SessionInboundMessage, { type: "workspace.recovery.restore.request" }>,
   ): Promise<void> {
     try {
-      await this.restoreWorkspaceAndEmit(request.workspaceId);
+      const result = await this.restoreWorkspaceAndEmit(request.workspaceId);
       this.emit({
         type: "workspace.recovery.restore.response",
         payload: {
           requestId: request.requestId,
           workspaceId: request.workspaceId,
           accepted: true,
+          ...(result?.failedAgentCount ? { failedAgentCount: result.failedAgentCount } : {}),
           error: null,
         },
       });
@@ -8485,11 +8489,16 @@ export class Session {
     return this.workspaceArchiveOperations.withCheckout(checkoutPath, run);
   }
 
-  private async restoreWorkspaceAndEmit(workspaceId: string): Promise<void> {
-    await this.workspaceArchiveOperations.restore(workspaceId, () =>
+  private async restoreWorkspaceAndEmit(
+    workspaceId: string,
+  ): Promise<WorkspaceAgentRecoveryResult | void> {
+    return this.workspaceArchiveOperations.restore(workspaceId, () =>
       this.withWorkspaceCheckout(workspaceId, async () => {
-        await this.workspaceRecovery.restore(workspaceId, { caller: this.currentCaller() });
+        const result = await this.workspaceRecovery.restore(workspaceId, {
+          caller: this.currentCaller(),
+        });
         await this.publishRecoveredWorkspace(workspaceId);
+        return result;
       }),
     );
   }
@@ -10701,17 +10710,23 @@ export class Session {
   private async restoreArchivedWorkspaceAndAgents(
     workspaceId: string,
     input: WorkspaceArchiveUndoInput,
-  ): Promise<void> {
+  ): Promise<WorkspaceAgentRecoveryResult> {
     const workspace = await this.workspaceRegistry.get(workspaceId);
     if (!workspace) {
       throw new Error(`Workspace not found: ${workspaceId}`);
     }
+    let result: WorkspaceAgentRecoveryResult = {};
     if (workspace.archivedAt) {
-      await this.workspaceRecovery.restore(workspaceId);
+      result = await this.workspaceRecovery.restore(workspaceId);
     } else if (input.archivedAt) {
-      await this.workspaceProvisioning.ensureWorkspaceRecordUnarchived(workspace, input.archivedAt);
+      const recovery = await this.workspaceProvisioning.unarchiveWorkspaceAndAgents(
+        workspace,
+        input.archivedAt,
+      );
+      result = recovery.agentRecovery;
     }
     await this.publishRecoveredWorkspace(workspaceId);
+    return result;
   }
 
   private async handleWorkspaceClearAttentionRequest(

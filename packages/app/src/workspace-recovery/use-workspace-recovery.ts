@@ -1,11 +1,13 @@
 import { useCallback, useMemo } from "react";
 import { useMutation } from "@tanstack/react-query";
+import { useOptionalToast } from "@/contexts/toast-api-context";
 import { useFetchQuery } from "@/data/query";
 import { useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import { useSessionStore } from "@/stores/session-store";
 import { toErrorMessage } from "@/utils/error-messages";
 import type { WorkspaceRef } from "@/workspace/ref";
 import { resolveWorkspaceRecoveryModel, type WorkspaceRecoveryController } from "./model";
+import { showWorkspaceRestoreWarning } from "./restore-workspace";
 
 export type { WorkspaceRecoveryController, WorkspaceRecoveryModel } from "./model";
 
@@ -32,6 +34,7 @@ export function useWorkspaceRecovery(input: {
 }): WorkspaceRecoveryController {
   const { serverId, workspaceId } = input.workspace;
   const client = useHostRuntimeClient(serverId);
+  const toast = useOptionalToast();
   const isConnected = useHostRuntimeIsConnected(serverId);
   const serverInfo = useSessionStore((store) => store.sessions[serverId]?.serverInfo ?? null);
   const supportsRecovery = serverInfo?.features?.workspaceRecovery === true;
@@ -57,8 +60,9 @@ export function useWorkspaceRecovery(input: {
       }
       await waitForRecoveryLoadingPresentation();
       await waitForMinimumRecoveryLoadingTime();
-      await client.restoreWorkspace(target.workspaceId);
+      return client.restoreWorkspace(target.workspaceId);
     },
+    onSuccess: (result) => showWorkspaceRestoreWarning(toast, result),
   });
   // The mutation outlives a change of workspace, so only the one it unarchives reads its status.
   const isOwnUnarchive = unarchiveMutation.variables === input.workspace;

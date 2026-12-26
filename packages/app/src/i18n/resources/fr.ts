@@ -621,6 +621,10 @@ export const fr: TranslationResources = {
         branch: "Branche",
         unarchiveAction: "Désarchiver",
         unarchivingAction: "Désarchivage…",
+        agentRestoreFailed_one:
+          "Espace de travail restauré. Impossible de restaurer {{count}} agent.",
+        agentRestoreFailed_other:
+          "Espace de travail restauré. Impossible de restaurer {{count}} agents.",
         unavailableTitle: "Espace de travail indisponible",
         checkFailedTitle: "Impossible de vérifier l’espace de travail",
       },

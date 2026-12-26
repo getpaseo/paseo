@@ -623,6 +623,14 @@ export const ru: TranslationResources = {
         branch: "Ветка",
         unarchiveAction: "Разархивировать",
         unarchivingAction: "Разархивирование...",
+        agentRestoreFailed_one:
+          "Рабочее пространство восстановлено. Не удалось восстановить {{count}} агента.",
+        agentRestoreFailed_few:
+          "Рабочее пространство восстановлено. Не удалось восстановить {{count}} агентов.",
+        agentRestoreFailed_many:
+          "Рабочее пространство восстановлено. Не удалось восстановить {{count}} агентов.",
+        agentRestoreFailed_other:
+          "Рабочее пространство восстановлено. Не удалось восстановить {{count}} агента.",
         unavailableTitle: "Рабочая область недоступна",
         checkFailedTitle: "Не удалось проверить рабочее пространство",
       },

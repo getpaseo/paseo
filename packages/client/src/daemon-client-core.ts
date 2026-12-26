@@ -4769,7 +4769,11 @@ export class DaemonClientCore {
     return { workspaces: payload.workspaces, hasMore: payload.hasMore };
   }
 
-  async restoreWorkspace(workspaceId: string, requestId?: string, timeout?: number): Promise<void> {
+  async restoreWorkspace(
+    workspaceId: string,
+    requestId?: string,
+    timeout?: number,
+  ): Promise<void | { failedAgentCount: number }> {
     const payload =
       await this.sendNamespacedCorrelatedSessionRequest<"workspace.recovery.restore.response">({
         requestId,
@@ -4783,6 +4787,9 @@ export class DaemonClientCore {
       });
     if (!payload.accepted) {
       throw new Error(payload.error ?? "Workspace recovery was rejected by the host");
+    }
+    if (payload.failedAgentCount) {
+      return { failedAgentCount: payload.failedAgentCount };
     }
   }
 

@@ -33,12 +33,12 @@ function markUnarchiving(workspaceKey: string, unarchiving: boolean): void {
   });
 }
 
-export async function unarchiveWorkspace(workspace: ArchivedWorkspace): Promise<void> {
+export async function unarchiveWorkspace(workspace: ArchivedWorkspace) {
   markUnarchiving(workspace.key, true);
   try {
     const client = getHostRuntimeStore().getClient(workspace.serverId);
     if (!client) throw new Error("The host disconnected before the workspace could be unarchived.");
-    await client.restoreWorkspace(workspace.workspaceId);
+    return await client.restoreWorkspace(workspace.workspaceId);
   } finally {
     markUnarchiving(workspace.key, false);
   }

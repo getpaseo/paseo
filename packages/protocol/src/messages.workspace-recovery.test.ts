@@ -51,6 +51,13 @@ describe("workspace recovery protocol", () => {
         error: null,
       },
       {
+        requestId: "restore-partial",
+        workspaceId: "wks_15a1b5630ebaab33",
+        accepted: true,
+        failedAgentCount: 2,
+        error: null,
+      },
+      {
         requestId: "restore-2",
         workspaceId: "wks_15a1b5630ebaab33",
         accepted: false,

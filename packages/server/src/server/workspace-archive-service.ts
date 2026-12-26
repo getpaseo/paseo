@@ -308,6 +308,10 @@ export interface WorkspaceArchiveRestoreRequest {
   allowLegacyFallback?: boolean;
 }
 
+export interface WorkspaceAgentRecoveryResult {
+  failedAgentCount?: number;
+}
+
 interface UnarchiveWorkspaceAgentsInput extends WorkspaceArchiveRestoreRequest {
   agentStorage: Pick<AgentStorage, "listByWorkspace">;
   unarchiveAgent: (agentId: string) => Promise<unknown>;
@@ -316,7 +320,7 @@ interface UnarchiveWorkspaceAgentsInput extends WorkspaceArchiveRestoreRequest {
 
 export async function unarchiveWorkspaceAgents(
   input: UnarchiveWorkspaceAgentsInput,
-): Promise<void> {
+): Promise<WorkspaceAgentRecoveryResult> {
   const { workspaceId, archivedAt, allowLegacyFallback = true } = input;
   const records = await input.agentStorage.listByWorkspace(workspaceId);
   const exact = records.filter((record) => record.archivedAt === archivedAt);
@@ -332,12 +336,15 @@ export async function unarchiveWorkspaceAgents(
   const results = await Promise.allSettled(
     matching.map((record) => input.unarchiveAgent(record.id)),
   );
+  let failedAgentCount = 0;
   for (const [index, result] of results.entries()) {
     if (result.status === "rejected") {
+      failedAgentCount += 1;
       input.sessionLogger?.warn(
         { err: result.reason, workspaceId, agentId: matching[index]!.id },
         "Failed to unarchive workspace agent",
       );
     }
   }
+  return failedAgentCount > 0 ? { failedAgentCount } : {};
 }
