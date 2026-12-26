@@ -1736,12 +1736,58 @@ const LIVENESS_FAILURE_RECONNECT_THRESHOLD = 2;
 
 /** Default timeout for waiting for connection before sending queued messages */
 const DEFAULT_SEND_QUEUE_TIMEOUT_MS = DEFAULT_SESSION_RPC_TIMEOUT_MS;
+const DEFAULT_DICTATION_START_TIMEOUT_MS = 30_000;
 const DEFAULT_DICTATION_FINISH_ACCEPT_TIMEOUT_MS = DEFAULT_SESSION_RPC_TIMEOUT_MS;
 const DEFAULT_DICTATION_FINISH_FALLBACK_TIMEOUT_MS = 5 * 60 * 1000;
 const DEFAULT_DICTATION_FINISH_TIMEOUT_GRACE_MS = 5000;
 
-function isWaiterTimeoutError(error: unknown): boolean {
-  return error instanceof Error && error.message.startsWith("Timeout waiting for message");
+export interface DictationStreamErrorOptions {
+  retryable: boolean;
+  reasonCode?: string;
+  missingModelIds?: string[];
+  cause?: unknown;
+}
+
+export class DictationStreamError extends Error {
+  readonly retryable: boolean;
+  readonly reasonCode?: string;
+  readonly missingModelIds?: string[];
+
+  constructor(message: string, options: DictationStreamErrorOptions) {
+    super(message, options.cause !== undefined ? { cause: options.cause } : undefined);
+    this.name = "DictationStreamError";
+    this.retryable = options.retryable;
+    if (options.reasonCode !== undefined) {
+      this.reasonCode = options.reasonCode;
+    }
+    if (options.missingModelIds !== undefined) {
+      this.missingModelIds = [...options.missingModelIds];
+    }
+  }
+}
+
+export interface StartDictationStreamOptions {
+  timeoutMs?: number;
+}
+
+function isWaiterTimeoutError(error: unknown): error is DaemonConnectionError {
+  return error instanceof DaemonConnectionError && error.code === "DAEMON_REQUEST_TIMEOUT";
+}
+
+function toDictationStreamError(error: unknown): unknown {
+  if (error instanceof DictationStreamError) {
+    return error;
+  }
+  if (
+    isWaiterTimeoutError(error) ||
+    (error instanceof DaemonConnectionError && error.code === "DAEMON_CONNECTION_LOST")
+  ) {
+    return new DictationStreamError(error.message, {
+      retryable: true,
+      cause: error,
+    });
+  }
+  return error;
 }
 
 function normalizeClientId(value: unknown): string | null {
@@ -6032,7 +6078,12 @@ export class DaemonClientCore {
     return this.sendSessionMessageStrict({ type: "voice_audio_chunk", audio, format, isLast });
   }
 
-  async startDictationStream(dictationId: string, format: string): Promise<void> {
+  async startDictationStream(
+    dictationId: string,
+    format: string,
+    options?: StartDictationStreamOptions,
+  ): Promise<void> {
+    const timeoutMs = options?.timeoutMs ?? DEFAULT_DICTATION_START_TIMEOUT_MS;
     const ack = this.waitForWithCancel(
       (msg) => {
         if (msg.type !== "dictation_stream_ack") {
@@ -6046,7 +6097,7 @@ export class DaemonClientCore {
         }
         return msg.payload;
       },
-      30000,
+      timeoutMs,
       { skipQueue: true },
     );
     const ackPromise = ack.promise.then(() => undefined);
@@ -6061,11 +6112,11 @@ export class DaemonClientCore {
         }
         return msg.payload;
       },
-      30000,
+      timeoutMs,
       { skipQueue: true },
     );
     const errorPromise = streamError.promise.then((payload) => {
-      throw new Error(payload.error);
+      throw new DictationStreamError(payload.error, payload);
     });
 
     const cleanupError = new Error("Cancelled dictation start waiter");
@@ -6077,6 +6128,8 @@ export class DaemonClientCore {
       });
       const response = Promise.race([ackPromise, errorPromise]);
       await Promise.race([response, sent.then(() => response)]);
+    } catch (error) {
+      throw toDictationStreamError(error);
     } finally {
       ack.cancel(cleanupError);
       streamError.cancel(cleanupError);
@@ -6085,8 +6138,13 @@ export class DaemonClientCore {
     }
   }
 
-  sendDictationStreamChunk(dictationId: string, seq: number, audio: string, format: string): void {
-    this.sendSessionMessageStrict({
+  sendDictationStreamChunk(
+    dictationId: string,
+    seq: number,
+    audio: string,
+    format: string,
+  ): Promise<void> {
+    return this.sendSessionMessageStrict({
       type: "dictation_stream_chunk",
       dictationId,
       seq,
@@ -6143,7 +6201,7 @@ export class DaemonClientCore {
 
     const finalPromise = final.promise;
     const errorPromise = streamError.promise.then((payload) => {
-      throw new Error(payload.error);
+      throw new DictationStreamError(payload.error, payload);
     });
     const finishAcceptedPromise = finishAccepted.promise;
 
@@ -6201,7 +6259,10 @@ export class DaemonClientCore {
       }
 
       if (outcome.kind === "timeout") {
-        throw new Error(`Timeout waiting for dictation finalization (${timeoutMs}ms)`);
+        throw new DictationStreamError(
+          `Timeout waiting for dictation finalization (${timeoutMs}ms)`,
+          { retryable: true },
+        );
       }
       if (outcome.kind === "error") {
         throw outcome.error;
@@ -6229,6 +6290,9 @@ export class DaemonClientCore {
       if (firstOutcome.kind === "error") {
         throw firstOutcome.error;
       }
+      if (firstOutcome.kind === "accepted_error") {
+        throw firstOutcome.error;
+      }
 
       if (firstOutcome.kind === "accepted") {
         return await waitForFinalResult(
@@ -6237,11 +6301,14 @@ export class DaemonClientCore {
       }
 
       return await waitForFinalResult(DEFAULT_DICTATION_FINISH_FALLBACK_TIMEOUT_MS);
+    } catch (error) {
+      throw toDictationStreamError(error);
     } finally {
       final.cancel(cleanupError);
       streamError.cancel(cleanupError);
       finishAccepted.cancel(cleanupError);
       void finalPromise.catch(() => undefined);
+      void finalOutcomePromise.catch(() => undefined);
       void errorPromise.catch(() => undefined);
       void finishAcceptedPromise.catch(() => undefined);
     }
