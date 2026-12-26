@@ -11,6 +11,7 @@ export {
   shellOverlayToMobilePanelTarget,
   useCenterChromeLayout,
   useCenterRegionLayout,
+  useContentArea,
   useEffectiveOverlay,
   useGetLeadingPresentation,
   useIsLeadingDocked,
@@ -30,6 +31,7 @@ export type {
   ActiveShellOverlay,
   CenterChromeGeometry,
   CenterRegionGeometry,
+  ContentArea,
   LeadingRegionGeometry,
   NativeWindowGeometryEvent,
   RegionGeometry,
@@ -58,5 +60,7 @@ export {
   COMPACT_VIEWPORT_MAX_WIDTH,
   INLINE_WORKSPACE_RENAME_MIN_WIDTH,
   isCompactViewportWidth,
+  isPhoneShell,
   MIN_DESKTOP_CENTER_WIDTH,
+  resolveContentArea,
 } from "./viewport-model";

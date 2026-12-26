@@ -80,6 +80,51 @@ it("paints the reserved division with the sidebar surface", () => {
   expect(gap.getBoundingClientRect().width).toBe(21);
 });
 
+const leadingBarInsets = { top: 26, left: 84, right: 0, bottom: 26 };
+const trailingBarInsets = { top: 26, left: 0, right: 84, bottom: 26 };
+const leadingBarGeometry: WindowLayout = {
+  ...geometry,
+  verticalBarEdge: "leading",
+  verticalBar: { x: 26, y: 82, width: 44, height: 350 },
+};
+const trailingBarGeometry: WindowLayout = {
+  ...geometry,
+  verticalBarEdge: "trailing",
+  verticalBar: { x: 396, y: 174, width: 44, height: 470 },
+};
+
+it("consumes horizontal safe areas once for both leading and trailing bars and zeroes child horizontal insets", () => {
+  function ChildInsetsProbe() {
+    const insets = useSafeAreaInsets();
+    return <Text testID="child-insets">{JSON.stringify(insets)}</Text>;
+  }
+
+  for (const [barGeometry, insets] of [
+    [leadingBarGeometry, leadingBarInsets],
+    [trailingBarGeometry, trailingBarInsets],
+  ] as const) {
+    act(() =>
+      root.render(
+        <SafeAreaInsetsContext.Provider value={insets}>
+          <WindowLayoutContext.Provider value={barGeometry}>
+            <WindowLayoutSurface compact style={statusBarSurfaceStyle}>
+              <ChildInsetsProbe />
+            </WindowLayoutSurface>
+          </WindowLayoutContext.Provider>
+        </SafeAreaInsetsContext.Provider>,
+      ),
+    );
+    const surface = container.firstElementChild as HTMLElement;
+    const computed = getComputedStyle(surface);
+    expect(computed.paddingLeft).toBe(`${insets.left}px`);
+    expect(computed.paddingRight).toBe(`${insets.right}px`);
+    const childInsets = JSON.parse(
+      container.querySelector('[data-testid="child-insets"]')?.textContent ?? "null",
+    );
+    expect(childInsets).toEqual({ top: 26, left: 0, right: 0, bottom: 26 });
+  }
+});
+
 const explorerState = { expanded: false };
 const noKeys: [] = [];
 const noop = () => {};

@@ -7,6 +7,7 @@ import {
   type WindowLayoutRect,
 } from "@/window-layout/model";
 import type {
+  ContentArea,
   NativeWindowGeometryEvent,
   ViewportChromeObstruction,
   ViewportSnapshot,
@@ -32,6 +33,19 @@ const EMPTY_RECTS: readonly WindowLayoutRect[] = Object.freeze([]);
 
 export function isCompactViewportWidth(width: number): boolean {
   return width < COMPACT_VIEWPORT_MAX_WIDTH;
+}
+
+export function resolveContentArea(
+  viewport: Pick<ViewportSnapshot, "width" | "safeArea">,
+): ContentArea {
+  return {
+    x: viewport.safeArea.left,
+    width: Math.max(0, viewport.width - viewport.safeArea.left - viewport.safeArea.right),
+  };
+}
+
+export function isPhoneShell(viewport: Pick<ViewportSnapshot, "width" | "safeArea">): boolean {
+  return isCompactViewportWidth(resolveContentArea(viewport).width);
 }
 
 export interface FallbackWindowDimensions {

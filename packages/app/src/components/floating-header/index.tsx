@@ -63,7 +63,7 @@ export function FloatingHeaderLayout({
       </View>
       {floating ? (
         <View style={styles.overlay} pointerEvents="box-none">
-          <EdgeFade edge="top" solidFraction={0} backdrop="surfaceWorkspace" style={styles.fade} />
+          <EdgeFade edge="top" solidFraction={0} backdrop="surface0" style={styles.fade} />
           <View
             testID="floating-header"
             collapsable={false}
@@ -117,6 +117,6 @@ const styles = StyleSheet.create((theme) => ({
     height: FADE_OVERHANG,
   },
   header: {
-    backgroundColor: theme.colors.surfaceWorkspace,
+    backgroundColor: theme.colors.surface0,
   },
 }));
