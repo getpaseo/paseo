@@ -241,7 +241,7 @@ describe("@/dnd browser components", () => {
     expect(document.querySelector('[data-testid="split"]')).toBeNull();
   });
 
-  it("suppresses the trailing synthetic click after drop or Escape cancel without blocking normal clicks", async () => {
+  it("suppresses the trailing synthetic click after drop or Escape cancel without blocking normal or keyboard clicks", () => {
     function PressableRowScene() {
       return (
         <PortalProvider shouldAddRootHost={false}>
@@ -277,36 +277,51 @@ describe("@/dnd browser components", () => {
     act(() => {
       firePointer(dragEl, "pointerdown", startPt.x, startPt.y, 10);
       firePointer(window, "pointerup", startPt.x + 2, startPt.y, 10);
-      dragEl.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+      dragEl.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, detail: 1 }));
     });
     expect(pressableRowPresses).toBe(1);
 
     // Active drag suppresses the trailing browser click synthesized after pointerup.
     dragElementTo(dragEl, dropPt, 11);
     act(() => {
-      dragEl.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+      dragEl.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, detail: 1 }));
     });
     expect(pressableRowDrops).toBe(1);
     expect(pressableRowPresses).toBe(1);
 
-    // Escape mid-drag keeps click suppression armed until pointerup even across later tasks.
-    startPointerDrag(dragEl, 12);
-    act(() => {
-      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
-    });
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    act(() => {
-      firePointer(window, "pointerup", startPt.x + 12, startPt.y, 12);
-      dragEl.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
-    });
-    expect(pressableRowPresses).toBe(1);
+    // Escape mid-drag keeps click suppression armed across drained timers until pointerup.
+    vi.useFakeTimers();
+    try {
+      startPointerDrag(dragEl, 12);
+      act(() => {
+        window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      });
+      vi.advanceTimersByTime(60_000);
+      act(() => {
+        firePointer(window, "pointerup", startPt.x + 12, startPt.y, 12);
+        dragEl.dispatchEvent(
+          new MouseEvent("click", { bubbles: true, cancelable: true, detail: 1 }),
+        );
+      });
+      expect(pressableRowPresses).toBe(1);
+    } finally {
+      vi.useRealTimers();
+    }
 
-    // Next real click still fires onPress.
+    // pointercancel never swallows a subsequent keyboard click (detail === 0).
+    startPointerDrag(dragEl, 13);
     act(() => {
-      firePointer(dragEl, "pointerdown", startPt.x, startPt.y, 13);
-      firePointer(window, "pointerup", startPt.x, startPt.y, 13);
-      dragEl.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+      firePointer(window, "pointercancel", startPt.x + 12, startPt.y, 13);
+      dragEl.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, detail: 0 }));
     });
     expect(pressableRowPresses).toBe(2);
+
+    // Next real pointer click still fires onPress.
+    act(() => {
+      firePointer(dragEl, "pointerdown", startPt.x, startPt.y, 14);
+      firePointer(window, "pointerup", startPt.x, startPt.y, 14);
+      dragEl.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, detail: 1 }));
+    });
+    expect(pressableRowPresses).toBe(3);
   });
 });

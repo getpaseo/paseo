@@ -210,7 +210,7 @@ describe("WorkspaceFileDraggable and WorkspaceFileDropZone", () => {
     // Drop on target: attaches file with exact selection, does not trigger row onPress or OS drop.
     act(() => {
       firePointer(window, "pointerup", tgtPt.x, tgtPt.y, 1);
-      source.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+      source.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, detail: 1 }));
     });
     expect(workspaceDrops).toEqual([
       {
