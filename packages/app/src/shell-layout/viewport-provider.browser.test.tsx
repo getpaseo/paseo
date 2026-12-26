@@ -73,6 +73,10 @@ const INITIAL_SAFE_AREA = { top: 20, right: 0, bottom: 10, left: 0 };
 const INITIAL_SAFE_AREA_DUPLICATE = { top: 20, right: 0, bottom: 10, left: 0 };
 const LANDSCAPE_HORIZONTAL_INSETS = { top: 20, right: 20, bottom: 10, left: 20 };
 
+function isPairedCompactSnapshot(entry: ViewportSnapshot): boolean {
+  return entry.width === 620 && entry.safeArea.left === 20 && entry.safeArea.right === 20;
+}
+
 function SyncedSafeAreaProvider({ children }: { children: ReactNode }) {
   const [insets, setInsets] = useState(INITIAL_SAFE_AREA);
   useLayoutEffect(() => {
@@ -522,9 +526,12 @@ describe("NativeViewportProviderView", () => {
 
     const commits: CommittedLayoutSnapshot[] = [];
 
-    const snapshots: ViewportSnapshot[] = [];
+    const committedSnapshots: ViewportSnapshot[] = [];
     function SnapshotRecorder() {
-      snapshots.push(useViewportSnapshot());
+      const snapshot = useViewportSnapshot();
+      useLayoutEffect(() => {
+        committedSnapshots.push(snapshot);
+      }, [snapshot]);
       return null;
     }
 
@@ -549,10 +556,10 @@ describe("NativeViewportProviderView", () => {
     });
 
     commits.length = 0;
+    committedSnapshots.length = 0;
 
     await page.viewport(620, 678);
-    await expect.poll(() => snapshots.at(-1)?.width).toBe(620);
-    await expect.poll(() => snapshots.at(-1)?.safeArea.left).toBe(20);
+    await expect.poll(() => committedSnapshots.some(isPairedCompactSnapshot)).toBe(true);
 
     expect(useWorkspaceLayoutStore.getState().layoutMode).toBe("compact");
     expect(useWorkspaceLayoutStore.getState().sheetsByWorkspace[workspaceKey]).toHaveLength(1);
