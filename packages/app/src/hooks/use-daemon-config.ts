@@ -27,7 +27,6 @@ function daemonConfigQueryInput(
   return {
     queryKey: daemonConfigQueryKey(serverId),
     enabled: serverId !== null && connected,
-    pushEvent: "status:daemon_config_changed",
     queryFn: async () => {
       const client = serverId === null ? null : store.getClient(serverId);
       if (!client) throw new Error(disconnectedMessage);

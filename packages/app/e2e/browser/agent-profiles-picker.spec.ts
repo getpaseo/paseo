@@ -13,16 +13,21 @@ import {
   expectCreateProfileFromModelRow,
   expectComposerModel,
   expectModelRowProfileActionBesideRow,
+  expectModalWritesLocked,
   expectModelRowSelected,
+  expectOpenAgentProfileError,
   expectProfileReachableByScrolling,
   expectProfileRowSelected,
   expectProfileSearchResult,
   expectPickerProfile,
   expectProfilesEditLink,
   fillAgentProfileName,
+  holdHostConfigWrites,
   openEditProfileFromModelRow,
   openModelPicker,
   openAgentProfilesFromEmptyPrompt,
+  pressSaveAgentProfile,
+  removeAgentProfileElsewhere,
   removeOpenModalAgentProfileWithConfirm,
   searchModelPicker,
   seedAgentProfiles,
@@ -41,6 +46,7 @@ import { openSettingsWithShortcut } from "../support/helpers/app";
 import { clickNewChat, gotoWorkspace } from "../support/helpers/launcher";
 import { clickSettingsBackToWorkspace } from "../support/helpers/settings";
 import { expectComposerVisible } from "../support/helpers/composer";
+import { getOrInstallDaemonWebSocketGate } from "../support/helpers/daemon-websocket-gate";
 import { openAgentRoute, seedMockAgentWorkspace } from "../support/helpers/mock-agent";
 import { seedWorkspace } from "../support/helpers/seed-client";
 
@@ -494,6 +500,81 @@ test.describe("Agent profiles in the model picker", () => {
       await openModelPicker(page);
       await openEditProfileFromModelRow(page, model);
       await expectAgentProfileNameDraft(page, PROFILE.name);
+    } finally {
+      await workspace.cleanup();
+      await seed.restore();
+    }
+  });
+
+  test("the composer profile editor keeps a draft whose profile was removed elsewhere", async ({
+    page,
+  }) => {
+    const seed = await seedAgentProfiles([PROFILE]);
+    const workspace = await seedMockAgentWorkspace({
+      repoPrefix: "agent-profiles-removed-elsewhere-",
+      title: "Agent profiles removed elsewhere",
+      model: "ten-second-stream",
+      modeId: "load-test",
+    });
+    const modal = page.getByTestId("agent-profile-edit-modal");
+
+    try {
+      await openAgentRoute(page, workspace);
+      await expectComposerVisible(page);
+      await openModelPicker(page);
+      await openEditProfileFromModelRow(page, { provider: "mock", modelId: PROFILE.model });
+      await fillAgentProfileName(page, "Draft name");
+      await removeAgentProfileElsewhere(PROFILE.id);
+      // The title arrives on the same connection after the profiles, so both are on screen.
+      await workspace.client.setWorkspaceTitle(workspace.workspaceId, "Profile removed");
+      await expect(page.getByTestId("workspace-header-title").filter({ visible: true })).toHaveText(
+        "Profile removed",
+      );
+
+      await test.step("Save says the profile is gone and writes nothing", async () => {
+        await pressSaveAgentProfile(page);
+        await expectOpenAgentProfileError(page, "This profile no longer exists");
+        await expectAgentProfileNameDraft(page, "Draft name");
+        await expectHostAgentProfiles([]);
+      });
+
+      await test.step("Remove closes the editor with nothing to report", async () => {
+        await removeOpenModalAgentProfileWithConfirm(page, "accept");
+        await expect(modal).toHaveCount(0);
+        await expect(page.getByTestId("app-toast-message")).toHaveCount(0);
+      });
+    } finally {
+      await workspace.cleanup();
+      await seed.restore();
+    }
+  });
+
+  test("the composer profile editor offers no second write while Remove is running", async ({
+    page,
+  }) => {
+    const seed = await seedAgentProfiles([PROFILE]);
+    const workspace = await seedMockAgentWorkspace({
+      repoPrefix: "agent-profiles-remove-lock-",
+      title: "Agent profiles remove lock",
+      model: "ten-second-stream",
+      modeId: "load-test",
+    });
+
+    try {
+      const gate = await getOrInstallDaemonWebSocketGate(page);
+      await openAgentRoute(page, workspace);
+      await expectComposerVisible(page);
+      await openModelPicker(page);
+      await openEditProfileFromModelRow(page, { provider: "mock", modelId: PROFILE.model });
+
+      const held = holdHostConfigWrites(gate);
+      await removeOpenModalAgentProfileWithConfirm(page, "accept");
+      await held.waitForHeldRequest();
+      await expectModalWritesLocked(page);
+      held.remove();
+      held.release();
+      await expect(page.getByTestId("agent-profile-edit-modal")).toHaveCount(0);
+      await expectHostAgentProfiles([]);
     } finally {
       await workspace.cleanup();
       await seed.restore();

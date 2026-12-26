@@ -1,3 +1,4 @@
+import { ProjectAddError } from "@getpaseo/client/internal/daemon-client";
 import { describe, expect, it } from "vitest";
 import {
   cloneGithubProjectDirectly,
@@ -141,12 +142,12 @@ describe("openProjectDirectly", () => {
       isConnected: true,
       canAddProject: true,
       client: {
-        addProject: async () => ({
-          requestId: "request-2",
-          error: "Directory not found: /repo/project",
-          errorCode: "directory_not_found" as const,
-          project: null,
-        }),
+        addProject: async () => {
+          throw new ProjectAddError({
+            reason: "Directory not found: /repo/project",
+            errorCode: "directory_not_found",
+          });
+        },
       },
       upsertProject: session.upsertProject,
       setHasHydratedWorkspaces: session.setHasHydratedWorkspaces,
@@ -159,6 +160,27 @@ describe("openProjectDirectly", () => {
     });
     expect(session.projects).toEqual([]);
     expect(session.hydrated).toEqual([]);
+  });
+
+  it("passes a connection failure through to the caller", async () => {
+    const session = createFakeSession();
+
+    const result = openProjectDirectly({
+      serverId: SERVER_ID,
+      projectPath: PROJECT_PATH,
+      isConnected: true,
+      canAddProject: true,
+      client: {
+        addProject: async () => {
+          throw new Error("Connection lost");
+        },
+      },
+      upsertProject: session.upsertProject,
+      setHasHydratedWorkspaces: session.setHasHydratedWorkspaces,
+    });
+
+    await expect(result).rejects.toThrow("Connection lost");
+    expect(session.projects).toEqual([]);
   });
 });
 

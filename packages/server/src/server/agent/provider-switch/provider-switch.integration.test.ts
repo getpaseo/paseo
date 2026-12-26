@@ -916,6 +916,98 @@ describe("AgentManager provider switching", () => {
     const stored = await storage.get(created.id);
     expect(stored?.profile).toEqual(adoptedSwitched.agent.profile);
   });
+
+  it("preserves all 80 pre-switch rows without wholeTurns or full prompt scans on retry and normal handoffs", async () => {
+    const { cwd, manager, timeline, codex } = createHarness();
+    const created = await manager.createAgent({ provider: "claude", cwd }, randomUUID(), {});
+    const scope = { agentId: created.id };
+    const expectedEntries = Array.from(
+      { length: 80 },
+      (_, index) => `[User] pre-switch-${index + 21}`,
+    );
+
+    const extractPreSwitchEntries = (text: string): string[] =>
+      text.split("\n").filter((line) => line.startsWith("[User] pre-switch-"));
+
+    // Build a single long turn (>80 rows) before switching so wholeTurns would pull extra rows.
+    const preSwitchEntries = Array.from({ length: 100 }, (_, index) => ({
+      provider: "claude" as const,
+      turnId: "single-long-turn",
+      item: {
+        type: "user_message" as const,
+        text: `pre-switch-${index + 1}`,
+        messageId: `pre-msg-${index + 1}`,
+      },
+    }));
+    await timeline.append(scope, preSwitchEntries);
+
+    const fetchResults: number[] = [];
+    const fetchWholeTurns: Array<boolean | undefined> = [];
+    const originalFetch = timeline.fetch.bind(timeline);
+    timeline.fetch = (async (fetchScope, options) => {
+      fetchWholeTurns.push(options?.wholeTurns);
+      const result = await originalFetch(fetchScope, options);
+      fetchResults.push(result.rows.length);
+      return result;
+    }) as typeof timeline.fetch;
+
+    let readPromptsCalls = 0;
+    const originalReadPrompts = timeline.readPrompts.bind(timeline);
+    timeline.readPrompts = (async (promptScope) => {
+      readPromptsCalls += 1;
+      return await originalReadPrompts(promptScope);
+    }) as typeof timeline.readPrompts;
+
+    let walkedRows = 0;
+    const originalWalkBack = timeline.walkBack.bind(timeline);
+    timeline.walkBack = async function* (walkScope, options) {
+      for await (const row of originalWalkBack(walkScope, options)) {
+        walkedRows += 1;
+        yield row;
+      }
+    };
+
+    // First switch commits the provider_switch marker while leaving the new segment empty.
+    const firstSwitch = await manager.switchAgentProvider(created.id, {
+      toProvider: "codex",
+      prompt: "Attempt 1",
+      messageId: "msg-sw1",
+    });
+    expect(extractPreSwitchEntries(renderProviderPromptText(firstSwitch.handoffPrompt))).toEqual(
+      expectedEntries,
+    );
+    expect(Math.max(...fetchResults)).toBe(80);
+    expect(fetchWholeTurns.every((flag) => flag === undefined)).toBe(true);
+
+    // Retry switch on the empty committed segment (tryResumeCommittedEmptySegmentSwitch).
+    fetchResults.length = 0;
+    fetchWholeTurns.length = 0;
+    readPromptsCalls = 0;
+    walkedRows = 0;
+    const retrySwitch = await manager.switchAgentProvider(created.id, {
+      toProvider: "codex",
+      prompt: "Attempt 2",
+      messageId: "msg-sw2",
+    });
+    expect(extractPreSwitchEntries(renderProviderPromptText(retrySwitch.handoffPrompt))).toEqual(
+      expectedEntries,
+    );
+    expect(readPromptsCalls).toBe(0);
+    expect(walkedRows).toBe(1);
+    expect(fetchResults.reduce((sum, count) => sum + count, 0)).toBeLessThanOrEqual(81);
+    expect(fetchWholeTurns.every((flag) => flag === undefined)).toBe(true);
+
+    // Also verify maybeAttachEmptySegmentHandoff preserves all 80 ordered entries without wholeTurns.
+    fetchResults.length = 0;
+    fetchWholeTurns.length = 0;
+    await runAndWaitIdle(manager, created.id, "Prompt without handoff attachment", "msg-sw3");
+    const delivered = renderProviderPromptText(
+      codex.createdSessions[0]!.receivedPrompts[0]!.prompt,
+    );
+    expect(extractPreSwitchEntries(delivered)).toEqual(expectedEntries);
+    expect(fetchResults.reduce((sum, count) => sum + count, 0)).toBeLessThanOrEqual(81);
+    expect(fetchWholeTurns.every((flag) => flag === undefined)).toBe(true);
+  });
 });
 
 // Touch AgentProviderSwitchStartError to verify export

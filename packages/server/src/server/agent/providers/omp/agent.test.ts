@@ -3262,7 +3262,7 @@ test.each([
       providerHandleId: sessionFile,
       cwd: workdir,
       workspaceId: "ws-omp-import-title",
-      providerOptions: { sessionDir: sessionsDir },
+      assertWorkspaceActive: async () => {},
     });
     onTestFinished(async () => {
       await manager.closeAgent(imported.id);

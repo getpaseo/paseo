@@ -200,6 +200,9 @@ export function MobilePanelsProvider({ children }: { children: ReactNode }) {
       "worklet";
       if (transition.snapTarget) {
         const anchor = getMobilePanelAnchor(transition.snapTarget);
+        if (isPanelPositionHeld(position.value) && position.value.to === anchor) {
+          return null;
+        }
         return moveTo(anchor, anchor);
       }
       if (!transition.animationTarget) {
@@ -212,7 +215,7 @@ export function MobilePanelsProvider({ children }: { children: ReactNode }) {
       });
       return moveTo(from, getMobilePanelAnchor(transition.animationTarget));
     },
-    [moveTo, readPosition, reducedMotion],
+    [moveTo, position, readPosition, reducedMotion],
   );
 
   /**

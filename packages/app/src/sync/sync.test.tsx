@@ -5,7 +5,6 @@ import { act, cleanup, renderHook } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, describe, expect, test } from "vitest";
 import { RetainedPanelActivity } from "@/components/retained-panel";
-import { getHostRuntimeStore } from "@/runtime/host-runtime";
 import { queuedItem, queueOf, startAgentQueueDaemon } from "@/test/agent-queue-daemon";
 import {
   connectDaemonClient,
@@ -23,10 +22,8 @@ import {
   TestTimeline,
   timelineReducer,
 } from "@/test/sync-host";
+import { addSyncHost, SYNC_HOST_ID as SERVER_ID } from "@/test/sync-host-runtime";
 import { useSync, useSyncCollection } from ".";
-
-// The id the in-memory host announces in its server info.
-const SERVER_ID = "sync-test-host";
 
 const cleanups: Array<() => void | Promise<void>> = [];
 afterEach(async () => {
@@ -34,15 +31,8 @@ afterEach(async () => {
   for (const step of cleanups.splice(0).toReversed()) await step();
 });
 
-/** Puts `client` behind the app's host runtime, as a paired host would be. */
 async function addHost(client: DaemonClient): Promise<void> {
-  const runtime = getHostRuntimeStore();
-  await runtime.upsertDirectConnection({
-    serverId: SERVER_ID,
-    endpoint: "localhost:1",
-    existingClient: client,
-  });
-  cleanups.push(() => runtime.removeHost(SERVER_ID));
+  cleanups.push(await addSyncHost(client));
 }
 
 async function startQueueDaemon(options?: Parameters<typeof startAgentQueueDaemon>[0]) {
@@ -192,13 +182,15 @@ describe("agent queue through useSyncCollection", () => {
     daemon.failNextSync("queue unavailable");
     const queue = renderQueue();
     await flush();
-    expect(queue.result.current.status).toBe("error");
+    expect(queue.result.current.status).toBe("retrying");
     expect(queue.result.current.error?.message).toBe("queue unavailable");
+    expect(daemon.syncAnswers()).toEqual(["error"]);
 
     act(() => queue.result.current.retry());
     expect(queue.result.current.status).toBe("retrying");
     await flush();
 
+    expect(daemon.syncAnswers()).toEqual(["error", "snapshot"]);
     expect(queue.result.current).toMatchObject({ status: "ready", error: null });
     expect(queue.rows()).toBe("a:queued");
   });
@@ -224,13 +216,16 @@ describe("agent queue through useSyncCollection", () => {
     await act(() => daemon.disconnect());
     await act(() => daemon.reconnect());
     await flush();
-    expect(queue.result.current.status).toBe("error");
+    expect(queue.result.current.status).toBe("retrying");
+    expect(queue.rows()).toBe("a:queued b:queued");
+    expect(daemon.syncAnswers()).toEqual(["snapshot", "changes", "error"]);
 
     await act(() => daemon.disconnect());
     await act(() => daemon.reconnect());
     await flush();
     expect(queue.result.current.status).toBe("ready");
     expect(queue.rows()).toBe("a:queued b:queued");
+    expect(daemon.syncAnswers()).toEqual(["snapshot", "changes", "error", "changes"]);
   });
 
   test("exposes optimistic overlays and pending keys immediately through useSyncCollection", async () => {

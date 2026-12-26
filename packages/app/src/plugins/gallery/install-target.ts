@@ -20,23 +20,23 @@ export interface InstallChoice extends PluginInstall, InstallablePlugin {
   reviewNotes: number;
 }
 
-/** What the sheet installs: known plugins, or a source the user types. */
+/** What the sheet installs: a known plugin, or a source the user types. */
 export type InstallTarget =
   | { kind: "source" }
   | {
-      kind: "plugins";
-      plugins: readonly InstallChoice[];
-      /** The hosts already picked. Without them, the shown hosts that lack the plugin. */
+      kind: "plugin";
+      plugin: InstallChoice;
+      /** The hosts already picked. Without them, every host that lacks the plugin. */
       serverIds?: readonly string[];
     };
 
-/** A listing as the directory of the host `serverId` has it. */
+/** A listing as the directory of the host `serverId` has it, once that host is known. */
 export function listingInstallChoice(
   {
     serverId,
     listing,
     detail,
-  }: { serverId: string; listing: PluginListing; detail?: PluginListingDetail },
+  }: { serverId: string | undefined; listing: PluginListing; detail?: PluginListingDetail },
   language: string,
 ): InstallChoice {
   return {
@@ -58,7 +58,7 @@ export function listingInstallChoice(
  */
 export function installedPluginChoice(
   entry: PluginAcrossHosts,
-  directory: { serverId: string; listing: PluginListing | undefined },
+  directory: { serverId: string | undefined; listing: PluginListing | undefined },
   language: string,
 ): InstallChoice | undefined {
   const { serverId, listing } = directory;
@@ -67,7 +67,7 @@ export function installedPluginChoice(
   if (!source) return undefined;
   return {
     listingId,
-    readerId: listingId && serverId,
+    readerId: listingId ? serverId : undefined,
     source,
     subject: listingId ?? entry.id,
     name: pluginDisplayName(plugin),

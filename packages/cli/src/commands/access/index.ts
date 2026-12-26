@@ -25,14 +25,16 @@ export function createAccessCommand(): Command {
   addJsonAndDaemonHostOptions(
     access
       .command("enable")
-      .description("Turn access control on: clients must be paired, invited, or know the password"),
+      .description(
+        "Turn access control on: a device needs an invite or the host password to get in",
+      ),
   ).action(withOutput(runEnableCommand));
 
   addJsonAndDaemonHostOptions(
     access
       .command("disable")
       .description(
-        "Turn access control off for direct connections; the relay still requires invites",
+        "Turn access control off. The relay stays invite-only and a host password stays required",
       ),
   ).action(withOutput(runDisableCommand));
 

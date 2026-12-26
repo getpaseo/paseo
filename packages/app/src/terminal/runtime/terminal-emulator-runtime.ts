@@ -8,6 +8,7 @@ import { WebLinksAddon } from "@xterm/addon-web-links";
 import { WebglAddon } from "@xterm/addon-webgl";
 import { LigaturesAddon } from "@xterm/addon-ligatures/lib/addon-ligatures.mjs";
 import { Terminal, type ITheme, type IMarker } from "@xterm/xterm";
+import type { TerminalReplayEvent } from "@getpaseo/client";
 import type { TerminalCharacterWidths } from "../character-widths";
 import {
   type TerminalInputModeState,
@@ -33,6 +34,7 @@ import type {
   TerminalLocalFileLinkSource,
   TerminalLocalFileLinkTarget,
   TerminalOutputData,
+  TerminalReplayCommitResult,
   TerminalResizeEvent,
 } from "@/components/terminal-emulator-contract";
 import { isFindShortcut, type FindShortcutPlatform } from "@/pane-find/find-shortcut";
@@ -117,6 +119,7 @@ interface TerminalOutputOperation {
   cols?: number;
   suppressInput?: boolean;
   onCommitted?: () => void;
+  onDiscarded?: () => void;
 }
 
 declare global {
@@ -279,6 +282,9 @@ export class TerminalEmulatorRuntime {
   };
 
   private replayResize: TerminalResizeRequest | null = null;
+  // Begin erases the screen, and a frame can be painted between two writes. The erase waits
+  // here to go out in the same write as the first chunk, so the terminal is never blank.
+  private replayBegin: Extract<TerminalReplayEvent, { type: "begin" }> | null = null;
   private fitAndEmitResize: ((input?: TerminalResizeRequest) => void) | null = null;
   private lastSize: { rows: number; cols: number } | null = null;
   private cleanup: (() => void) | null = null;
@@ -938,6 +944,7 @@ export class TerminalEmulatorRuntime {
   }
 
   clear(input?: { onCommitted?: () => void }): void {
+    this.replayBegin = null;
     this.outputOperations.push({
       type: "clear",
       data: EMPTY_TERMINAL_OUTPUT,
@@ -969,15 +976,31 @@ export class TerminalEmulatorRuntime {
     onFilePaste?.(file);
   }
 
-  replay(event: import("@getpaseo/client").TerminalReplayEvent): void {
+  replay(event: TerminalReplayEvent): Promise<TerminalReplayCommitResult> | void {
     if (event.type === "begin") {
       this.replayResize ??= { shouldClaim: false };
-      this.restoreOutput({ data: EMPTY_TERMINAL_OUTPUT, rows: event.rows, cols: event.cols });
+      this.replayBegin = event;
+      return;
+    }
+    const begin = this.replayBegin;
+    this.replayBegin = null;
+    const data = event.type === "data" ? event.data : EMPTY_TERMINAL_OUTPUT;
+    if (begin) {
+      this.restoreOutput({ data, rows: begin.rows, cols: begin.cols });
     } else if (event.type === "data") {
-      this.write({ data: event.data, suppressInput: true });
-    } else {
-      this.outputOperations.push({ type: "fit", data: EMPTY_TERMINAL_OUTPUT });
-      this.processOutputQueue();
+      this.write({ data, suppressInput: true });
+    }
+    if (event.type === "end") {
+      if (!this.terminal) return Promise.resolve("discarded");
+      return new Promise<TerminalReplayCommitResult>((resolve) => {
+        this.outputOperations.push({
+          type: "fit",
+          data: EMPTY_TERMINAL_OUTPUT,
+          onCommitted: () => resolve("committed"),
+          onDiscarded: () => resolve("discarded"),
+        });
+        this.processOutputQueue();
+      });
     }
   }
 
@@ -1123,18 +1146,21 @@ export class TerminalEmulatorRuntime {
     this.clearInFlightOutputTimeout();
     const inFlightOperation = this.inFlightOutputOperation;
     this.inFlightOutputOperation = null;
-    if (inFlightOperation?.onCommitted) {
-      inFlightOperation.onCommitted();
+    if (inFlightOperation) {
+      if (inFlightOperation.onDiscarded) inFlightOperation.onDiscarded();
+      else inFlightOperation.onCommitted?.();
     }
     const pendingOperations = this.outputOperations.splice(0, this.outputOperations.length);
     for (const operation of pendingOperations) {
-      operation.onCommitted?.();
+      if (operation.onDiscarded) operation.onDiscarded();
+      else operation.onCommitted?.();
     }
     for (const commit of Array.from(this.pendingWriteCommits)) {
       commit();
     }
     this.hasUngatedWrites = false;
     this.replayResize = null;
+    this.replayBegin = null;
 
     this.cleanup?.();
     this.cleanup = null;
@@ -1300,7 +1326,6 @@ export class TerminalEmulatorRuntime {
       this.replayResize ??= { shouldClaim: false };
       this.inputModeDecoder.decode();
       this.inputModeTracker.reset();
-      this.emitInputModeChange();
       try {
         if (
           typeof operation.cols === "number" &&
@@ -1310,19 +1335,13 @@ export class TerminalEmulatorRuntime {
           terminal.resize(operation.cols, operation.rows);
         }
       } catch {
-        finalizeOperation(operation);
-        return;
+        // Draw the restored output at the current size.
       }
     }
 
     const data = operation.data;
-    if (operation.type === "write") {
-      const text = this.inputModeDecoder.decode(data, { stream: true });
-      const result = this.inputModeTracker.feed(text);
-      if (result.changed) {
-        this.emitInputModeChange();
-      }
-    }
+    this.inputModeTracker.feed(this.inputModeDecoder.decode(data, { stream: true }));
+    this.emitInputModeChange();
     this.inFlightOutputOperationTimeout = setTimeout(() => {
       finalizeOperation(operation);
     }, OUTPUT_OPERATION_TIMEOUT_MS);

@@ -44,6 +44,18 @@ export function createSuccessResult(
   };
 }
 
+/** How Claude ends the turn it was interrupted in. */
+export function createAbortedResult(
+  overrides: Record<string, unknown> = {},
+): Record<string, unknown> {
+  return createSuccessResult({
+    subtype: "error_during_execution",
+    is_error: true,
+    errors: ["Request was aborted."],
+    ...overrides,
+  });
+}
+
 export function createQueryFactoryForTurns(
   turns: Array<Array<Record<string, unknown>>>,
   options?: QueryFactoryForTurnsOptions,
@@ -89,7 +101,9 @@ export function createQueryFactoryForTurns(
         }
         return { done: false, value: queuedMessages.shift() };
       }),
-      interrupt: vi.fn(async () => undefined),
+      interrupt: vi.fn(async () => {
+        enqueue(createAbortedResult());
+      }),
       return: vi.fn(async () => {
         closedRef.value = true;
         wakeNextWaiter();

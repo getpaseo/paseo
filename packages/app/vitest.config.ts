@@ -205,6 +205,15 @@ export default defineConfig({
               find: /^@legendapp\/list\/react-native$/,
               replacement: path.resolve(rootNodeModules, "@legendapp/list/react-native.mjs"),
             },
+            // The same for the draggable list: its patch changes the source Metro loads, not the
+            // built `lib/module` copy.
+            {
+              find: /^react-native-draggable-flatlist$/,
+              replacement: path.resolve(
+                rootNodeModules,
+                "react-native-draggable-flatlist/src/index.tsx",
+              ),
+            },
           ],
         },
         test: {
@@ -309,6 +318,7 @@ export default defineConfig({
       "react-native-reanimated",
       "react-native-gesture-handler",
       "react-native-keyboard-controller",
+      "react-native-draggable-flatlist",
     ],
   },
   // babel-preset-expo compiles JSX with the automatic runtime, so app modules don't import React.

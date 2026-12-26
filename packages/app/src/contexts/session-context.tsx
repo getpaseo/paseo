@@ -261,7 +261,7 @@ function SessionProviderInternal({ children, serverId, client }: SessionProvider
     const setAgentInitializing = createSetAgentInitializing(serverId, setInitializingAgents);
     const onStream = (message: SessionOutboundMessage) => {
       if (message.type !== "agent_stream") return;
-      const { agentId, event, timestamp, seq, epoch } = message.payload;
+      const { agentId, event, timestamp, seq, seqStart, epoch } = message.payload;
       if (
         event.type === "turn_started" ||
         event.type === "turn_completed" ||
@@ -270,7 +270,13 @@ function SessionProviderInternal({ children, serverId, client }: SessionProvider
       ) {
         voiceRuntime?.onTurnEvent(serverId, agentId, event.type);
       }
-      sync.applyStreamEvent(agentId, { event, seq, epoch, timestamp: new Date(timestamp) });
+      sync.applyStreamEvent(agentId, {
+        event,
+        seq,
+        seqStart,
+        epoch,
+        timestamp: new Date(timestamp),
+      });
 
       // NOTE: We don't update lastActivityAt on every stream event to prevent
       // cascading rerenders. The agent_update handler updates agent.lastActivityAt

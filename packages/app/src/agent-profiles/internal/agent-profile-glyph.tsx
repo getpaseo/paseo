@@ -139,7 +139,7 @@ const ThemedProviderFallbackIcon = withUnistyles(ProviderFallbackIcon);
 
 /**
  * How a profile is drawn everywhere it appears — settings roster, model picker,
- * drawer/sheet header, and the picker grid's own cells. When no custom icon is
+ * page/sheet header, and the picker grid's own cells. When no custom icon is
  * chosen and a provider is known, it falls back to that provider's mark instead
  * of repeating identical generic stars across every row.
  */

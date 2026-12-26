@@ -621,6 +621,7 @@ export class TerminalSessionController {
       const caller = this.options.getCaller?.();
       const session = await this.terminalManager.createTerminal({
         ...(caller ? { origin: { source: "client" as const, caller } } : {}),
+        id: msg.terminalId,
         cwd: msg.cwd,
         workspaceId,
         name: msg.name,

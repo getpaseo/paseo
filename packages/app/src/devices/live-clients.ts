@@ -7,6 +7,14 @@ export type LiveClients =
   | { status: "error"; message: string }
   | { status: "unavailable"; reason: "unsupported" | "forbidden" };
 
+/** The sessions of one saved sign-in. A device can have several, such as an app and a command line. */
+export function sessionsSignedInAs(
+  sessions: readonly DaemonSessionSummary[],
+  credentialId: string,
+): DaemonSessionSummary[] {
+  return sessions.filter((session) => session.credentialId === credentialId);
+}
+
 /** Host links are other daemons connected to this one. Every other session is a client. */
 export function partitionSessions(sessions: readonly DaemonSessionSummary[]): {
   hostLinks: DaemonSessionSummary[];

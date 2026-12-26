@@ -8,9 +8,9 @@ import {
 } from "./agent-sdk-types.js";
 import type { AgentManager, ManagedAgent, WaitForAgentResult } from "./agent-manager.js";
 import { curateAgentActivity } from "./activity-curator.js";
-import { selectItemsByProjectedLimit } from "./timeline-projection.js";
 import type { AgentStorage, StoredAgentRecord } from "./agent-storage.js";
 import { serializeAgentSnapshot } from "../messages.js";
+import { parseProviderModel } from "@getpaseo/protocol/provider-model";
 import { StoredScheduleSchema } from "@getpaseo/protocol/schedule/types";
 
 export const CreateAgentSettingsInputSchema = z
@@ -85,6 +85,7 @@ export const AgentModelSchema = z
 
 // 30 seconds - surface friendly message before SDK tool timeout (~60s)
 export const AGENT_WAIT_TIMEOUT_MS = 30000;
+const WAIT_TIMEOUT_ACTIVITY_LIMIT = 5;
 
 export interface ResolvedProviderModel {
   provider: AgentProvider;
@@ -94,22 +95,11 @@ export interface ResolvedProviderModel {
 export function resolveRequiredProviderModel(
   providerValue: string,
 ): Required<ResolvedProviderModel> {
-  const providerInput = providerValue.trim();
-  const slashIndex = providerInput.indexOf("/");
-  if (slashIndex <= 0 || slashIndex === providerInput.length - 1) {
+  const parsed = parseProviderModel(providerValue);
+  if (!parsed?.model) {
     throw new Error("provider must use the <provider>/<model> format");
   }
-
-  const provider = providerInput.slice(0, slashIndex).trim();
-  const model = providerInput.slice(slashIndex + 1).trim();
-  if (!provider || !model) {
-    throw new Error("provider must use the <provider>/<model> format");
-  }
-
-  return {
-    provider: provider,
-    model,
-  };
+  return { provider: parsed.provider, model: parsed.model };
 }
 
 export interface AgentWaitWithTimeoutResult extends WaitForAgentResult {
@@ -117,13 +107,18 @@ export interface AgentWaitWithTimeoutResult extends WaitForAgentResult {
   timedOut: boolean;
 }
 
+export type AgentWaitManager = Pick<
+  AgentManager,
+  "waitForAgentEvent" | "getAgent" | "fetchTimeline"
+>;
+
 /**
  * Wraps agentManager.waitForAgentEvent with a self-imposed timeout.
  * Returns a friendly message when timeout occurs, rather than letting
  * the SDK tool timeout trigger a generic "tool failed" error.
  */
 export async function waitForAgentWithTimeout(
-  agentManager: AgentManager,
+  agentManager: AgentWaitManager,
   agentId: string,
   options?: {
     signal?: AbortSignal;
@@ -168,13 +163,12 @@ export async function waitForAgentWithTimeout(
   } catch (error) {
     if (error instanceof Error && error.message === "wait timeout") {
       const snapshot = agentManager.getAgent(agentId);
-      const timeline = await agentManager.getTimeline(agentId);
-      const recent = selectItemsByProjectedLimit({
-        items: timeline,
+      const page = await agentManager.fetchTimeline(agentId, {
         direction: "tail",
-        limit: 5,
+        limit: WAIT_TIMEOUT_ACTIVITY_LIMIT,
       });
-      const recentActivity = curateAgentActivity(recent.items);
+      const recentItems = page.rows.slice(-WAIT_TIMEOUT_ACTIVITY_LIMIT).map((row) => row.item);
+      const recentActivity = curateAgentActivity(recentItems);
       const waitedSeconds = Math.round(AGENT_WAIT_TIMEOUT_MS / 1000);
       const message = `Awaiting the agent timed out after ${waitedSeconds}s. This does not mean the agent failed - it is still running. Call get_agent_status to check on it, or continue with other work if you will receive a finish notification.\n\nRecent activity:\n${recentActivity}`;
       return {

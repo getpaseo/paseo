@@ -114,6 +114,6 @@ export function WorkspaceShell({
 const styles = StyleSheet.create((theme) => ({
   container: {
     flex: 1,
-    backgroundColor: theme.colors.surfaceWorkspace,
+    backgroundColor: theme.colors.surface0,
   },
 }));

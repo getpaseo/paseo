@@ -107,11 +107,9 @@ function ExplorerFrameBase({
       isNative && overlay
         ? {
             paddingTop: insets.top + HEADER_TOP_PADDING_MOBILE,
-            paddingLeft: insets.left,
-            paddingRight: insets.right,
           }
         : null,
-    [insets.left, insets.right, insets.top, overlay],
+    [insets.top, overlay],
   );
   const contentStyle = useMemo(
     () => [styles.content, isNative && !overlay ? { paddingTop: insets.top } : null],

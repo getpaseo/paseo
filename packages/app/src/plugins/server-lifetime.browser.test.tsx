@@ -36,6 +36,7 @@ import { PluginTimelineItemView } from "./timeline/view";
 import { pluginWorkspaceLayoutSource } from "./workspace-layout";
 import { pluginPanelRegistration } from "./workspace-panels/panel";
 import { testPane } from "@/test/pane";
+import { catalogFixture } from "@/plugins/catalog-fixture";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 beforeEach(() => vi.stubGlobal("React", React));
@@ -164,7 +165,7 @@ function queryEl(host: HTMLElement, testID: string): HTMLElement {
 function installProbePlugin(c1: DaemonClient) {
   const channel = createHostServerChannel(getHostRuntimeStore(), SERVER_ID);
   pluginExecutionApprovals.setDecision(SERVER_ID, PLUGIN_ID, "approved");
-  const entry = {
+  const entry = catalogFixture({
     id: PLUGIN_ID,
     requirements: { paseo: ">=0.8.0" },
     clientBundle: `(function(require) {
@@ -185,7 +186,7 @@ function installProbePlugin(c1: DaemonClient) {
         return function() {};
       }};
     })`,
-  };
+  });
   pluginRegistry.installCatalog(SERVER_ID, [entry], {
     client: c1,
     channel,
@@ -343,7 +344,12 @@ describe("mounted plugin UI surfaces stay mounted across C1 -> null -> C2", () =
                   agentId="agent-1"
                   item={TIMELINE_ITEM}
                 />
-                <PluginSettingsContent serverId={SERVER_ID} pluginId={PLUGIN_ID} screenId="prefs" />
+                <PluginSettingsContent
+                  serverId={SERVER_ID}
+                  pluginId={PLUGIN_ID}
+                  screenId="prefs"
+                  onSelectScreen={noop}
+                />
               </SafeAreaInsetsContext.Provider>
             </ToastProvider>
           </CoreRegistriesProvider>,
@@ -436,7 +442,7 @@ describe("mounted plugin UI surfaces stay mounted across C1 -> null -> C2", () =
     pluginRegistry.installCatalog(
       SERVER_ID,
       [
-        {
+        catalogFixture({
           id: PLUGIN_ID,
           requirements: { paseo: ">=0.8.0" },
           clientBundle: `(function(require) {
@@ -470,7 +476,7 @@ describe("mounted plugin UI surfaces stay mounted across C1 -> null -> C2", () =
               return function() {};
             }};
           })`,
-        },
+        }),
       ],
       { client: c1, channel, audio: { play: async () => 0 } },
     );

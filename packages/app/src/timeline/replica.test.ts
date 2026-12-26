@@ -495,8 +495,43 @@ describe("viewed timeline persistence", () => {
       .poll(() =>
         selectAgentTimelineState(useSessionStore.getState().sessions[SERVER_ID], AGENT_ID),
       )
-      .toEqual({ status: "painted", items: cachedTimeline().items });
+      .toEqual({ status: "painted", items: cachedTimeline().items, older: "available" });
     owner.dispose();
+  });
+
+  it("keeps older history available in the cache after a live event on a painted chat", async () => {
+    useSessionStore.getState().initializeSession(SERVER_ID, null);
+    const { cache, database } = createSqliteCache();
+    cache.setHosts([SERVER_ID]);
+    cache.commitTimeline(SERVER_ID, AGENT_ID, cachedTimeline());
+    await cache.flush();
+    const owner = createOwner(cache);
+    owner.replaceVisibleAgentIds("test", [AGENT_ID]);
+    await expect
+      .poll(() =>
+        selectAgentTimelineState(useSessionStore.getState().sessions[SERVER_ID], AGENT_ID),
+      )
+      .toMatchObject({ status: "painted", older: "available" });
+
+    owner.applyStreamEvent(AGENT_ID, {
+      event: {
+        type: "timeline",
+        provider: "codex",
+        item: { type: "assistant_message", text: "live", messageId: "live" },
+      } as AgentStreamEventPayload,
+      seq: 5,
+      epoch: "epoch-1",
+      timestamp: new Date("2026-08-26T10:00:01.000Z"),
+    });
+    owner.flushStreamAgent(AGENT_ID);
+    await cache.flush();
+
+    expect(await cache.readTimeline(SERVER_ID, AGENT_ID)).toMatchObject({
+      items: [{ id: "cached" }, { text: "live" }],
+      hasOlder: true,
+    });
+    owner.dispose();
+    database.close();
   });
 
   it("reconciles an overlapping projected message against its cached cursor", async () => {
@@ -587,7 +622,7 @@ describe("viewed timeline persistence", () => {
     });
     first.flushStreamAgent(AGENT_ID);
 
-    expect(pending).toMatchObject({ range: null, hasOlder: false });
+    expect(pending).toMatchObject({ range: null, hasOlder: true });
     expect(pending?.items.map((entry) => entry.id)).toEqual(["cached", expect.any(String)]);
     durable = pending;
     first.dispose();
@@ -658,7 +693,7 @@ describe("viewed timeline persistence", () => {
     expect(replica.readCursor(AGENT_ID)).toEqual({ epoch: "epoch-1", endSeq: 4 });
     expect(
       selectAgentTimelineState(useSessionStore.getState().sessions[SERVER_ID], AGENT_ID),
-    ).toEqual({ status: "painted", items: cachedTimeline().items });
+    ).toEqual({ status: "painted", items: cachedTimeline().items, older: "available" });
     expect(useSessionStore.getState().sessions[SERVER_ID]?.agentStreamHead.get(AGENT_ID)).toEqual([
       item("live", "live", 5),
     ]);
@@ -1305,7 +1340,10 @@ describe("the turn footer changes together with its messages", () => {
   function catchUpPage(input: {
     replyThroughSeq: number | null;
     reply?: string;
+    /** Where the reply starts. The page carries it whole, including a part already cached. */
+    replyFromSeq?: number;
   }): TimelineResponsePayload {
+    const start = input.replyFromSeq ?? 5;
     const end = input.replyThroughSeq ?? 4;
     return {
       requestId: "catch-up",
@@ -1324,9 +1362,9 @@ describe("the turn footer changes together with its messages", () => {
               provider: "mock",
               item: { type: "assistant_message", text: input.reply },
               timestamp: "2026-08-26T10:00:02.000Z",
-              seqStart: 5,
+              seqStart: start,
               seqEnd: end,
-              sourceSeqRanges: [{ startSeq: 5, endSeq: end }],
+              sourceSeqRanges: [{ startSeq: start, endSeq: end }],
               collapsed: [],
             },
           ]
@@ -1350,9 +1388,11 @@ describe("the turn footer changes together with its messages", () => {
   }
 
   it.each([
-    ["only the prompt cached", null, ["Done."]],
-    ["a partial reply cached", "Half", ["HalfDone."]],
-  ])("snapshot before messages, %s: running until messages land", async (_name, cached, final) => {
+    { name: "only the prompt cached", cached: null, reply: "Done.", replyFromSeq: 5 },
+    { name: "a partial reply cached", cached: "Half", reply: "HalfDone.", replyFromSeq: 4 },
+  ])("snapshot before messages, $name: running until messages land", async (scenario) => {
+    const { cached, reply, replyFromSeq } = scenario;
+    const final = [reply];
     const owner = createChat(cached);
     agentIsRunning();
     await connectAndCatchUp(owner);
@@ -1366,7 +1406,7 @@ describe("the turn footer changes together with its messages", () => {
     idleSnapshotArrives();
     expect(footer()).toBe("running");
 
-    owner.applyTimelineResponse(catchUpPage({ replyThroughSeq: 8, reply: "Done." }));
+    owner.applyTimelineResponse(catchUpPage({ replyThroughSeq: 8, reply, replyFromSeq }));
     recorder.stop();
 
     expect(footer()).toBe("settled");
@@ -1428,7 +1468,9 @@ describe("the turn footer changes together with its messages", () => {
     owner.setConnected(false);
     owner.setConnected(true);
 
-    owner.applyTimelineResponse(catchUpPage({ replyThroughSeq: 8, reply: "Done." }));
+    owner.applyTimelineResponse(
+      catchUpPage({ replyThroughSeq: 8, reply: "HalfDone.", replyFromSeq: 4 }),
+    );
     expect(replies()).toEqual(["HalfDone."]);
     expect(footer()).toBe("running");
 
@@ -1721,7 +1763,9 @@ describe("the turn footer changes together with its messages", () => {
     expect(footer()).toBe("running");
 
     const recorder = recordCommits();
-    chat.owner.applyTimelineResponse(catchUpPage({ replyThroughSeq: 8, reply: "Done." }));
+    chat.owner.applyTimelineResponse(
+      catchUpPage({ replyThroughSeq: 8, reply: "HalfDone.", replyFromSeq: 4 }),
+    );
     recorder.stop();
 
     expect(footer()).toBe("settled");

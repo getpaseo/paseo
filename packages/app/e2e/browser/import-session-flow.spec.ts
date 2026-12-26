@@ -17,6 +17,7 @@ import {
   openProjectViaDaemon,
   type OpenedProject,
 } from "../support/helpers/new-workspace";
+import { scrollOwner } from "../support/helpers/scroll-owner";
 import { createTempDirectory, createTempGitRepo } from "../support/helpers/workspace";
 
 const SCREENSHOT_DIRECTORY = path.join(
@@ -532,12 +533,8 @@ test("large import lists keep mounted rows bounded and remain scrollable", async
       const rows = page.locator('[data-testid^="import-session-session-"]');
       const scrollToEnd = async (end = true) => {
         // Scroll the body's real overflow element. Virtual rows need not exist yet.
-        await rows.first().evaluate((row, atEnd) => {
-          let element = row.parentElement;
-          while (element && !["auto", "scroll"].includes(getComputedStyle(element).overflowY)) {
-            element = element.parentElement;
-          }
-          if (!element) throw new Error("Import list has no scroll owner");
+        const list = await scrollOwner(rows.first());
+        await list.evaluate((element, atEnd) => {
           element.scrollTop = atEnd ? element.scrollHeight : 0;
           element.dispatchEvent(new Event("scroll"));
         }, end);

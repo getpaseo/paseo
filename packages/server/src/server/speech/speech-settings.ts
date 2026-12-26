@@ -9,6 +9,7 @@ import {
 import { resolveRequestedSpeechProviders, resolveSpeechConfig } from "./speech-config-resolver.js";
 import type { SpeechService } from "./speech-runtime.js";
 import { LocalSttModelIdSchema, LocalTtsModelIdSchema } from "./providers/local/models.js";
+import { resolveOpenAiEndpoint } from "./providers/openai/config.js";
 
 interface SpeechRead {
   features: SpeechSettings;
@@ -74,15 +75,19 @@ export function readSpeechSettings(persisted: PersistedConfig, env: NodeJS.Proce
       recordOverride(`${path}.language`, languageVars);
     }
     if (provider === "openai") {
-      for (const [field, suffix] of [
-        ["apiKey", "API_KEY"],
-        ["baseUrl", "BASE_URL"],
-      ] as const) {
-        recordOverride(
-          `${path}.${field}`,
-          [`OPENAI_${kind.toUpperCase()}_${suffix}`, `OPENAI_${suffix}`],
-          configured?.[field],
-        );
+      const endpoint = resolveOpenAiEndpoint(
+        kind,
+        {
+          apiKey: typeof configured?.apiKey === "string" ? configured.apiKey : undefined,
+          baseUrl: typeof configured?.baseUrl === "string" ? configured.baseUrl : undefined,
+        },
+        env,
+      );
+      if (endpoint.apiKeyEnv) {
+        envOverrides[`${path}.apiKey`] = endpoint.apiKeyEnv;
+      }
+      if (endpoint.baseUrlEnv) {
+        envOverrides[`${path}.baseUrl`] = endpoint.baseUrlEnv;
       }
       if (kind === "stt") {
         recordOverride(`${path}.confidenceThreshold`, ["STT_CONFIDENCE_THRESHOLD"]);

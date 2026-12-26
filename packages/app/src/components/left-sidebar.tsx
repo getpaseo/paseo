@@ -27,12 +27,17 @@ import { WINDOW_NO_DRAG_DATASET } from "@/components/desktop/titlebar-drag-regio
 import { TitlebarDragSurface } from "@/components/desktop/titlebar-drag-surface";
 import { WindowSidebarMenuToggle } from "@/components/headers/sidebar-menu-toggle";
 import { resolveDesktopSidebarWidth } from "@/components/desktop-sidebar-layout";
-import { useLeadingRegionLayout, useSetLeadingResizeActive } from "@/shell-layout/provider";
-import { ResizableDockFrame } from "@/shell-layout/resizable-dock-frame";
-import { useViewportSnapshot } from "@/shell-layout/viewport-context";
+import {
+  DOCK_DIVIDER_WIDTH,
+  ResizableDockFrame,
+  useContentArea,
+  useLeadingRegionLayout,
+  useSetLeadingResizeActive,
+} from "@/shell-layout";
 import {
   leadingLineGap,
   SIDEBAR_CONTENT_END_INSET,
+  TRAILING_GLYPH_INSET,
   trailingRailMargin,
 } from "@/components/sidebar/sidebar-metrics";
 import { SidebarSeparator } from "@/components/sidebar/sidebar-separator";
@@ -57,10 +62,19 @@ import {
 import {
   isSidebarFooterAction,
   resolveSidebarFooterLayout,
+  resolveSidebarFooterPadding,
   sidebarFooterActions,
   type SidebarFooterAction,
 } from "@/components/sidebar-footer-layout";
-import { ICON_BUTTON_SIZES, iconSizeFor, mapLayout } from "@/components/ui/control-geometry";
+import {
+  bySizing,
+  ICON_BUTTON_SIZES,
+  iconSizeFor,
+  mapLayout,
+  TOOLBAR_CONTROL_SIZES,
+  type ControlSizing,
+  type SizingValue,
+} from "@/components/ui/control-geometry";
 import { iconButtonChromeHang, useIconButtonChromeStyle } from "@/components/ui/icon-button-chrome";
 import { useEdgeResize } from "@/components/resize-handle";
 import { DensityIcon } from "@/components/ui/density-icon";
@@ -117,10 +131,30 @@ import { SidebarAgentListSkeleton } from "./sidebar-agent-list-skeleton";
 import { SidebarCalloutSlot } from "./sidebar-callout-slot";
 import { PhoneSidebarChrome, type PhoneMoreActions } from "./sidebar/phone";
 
-/** The footer icon line's inset; the overflow layout counts it as space the buttons can't use. */
-const FOOTER_ROW_PADDING = SPACING[2];
-/** The workspace list pads its rows by this much; the top bar shares its trailing rail. */
+/** The workspace list pads its rows by this much; the top bar and footer share its outer rails. */
 const LIST_INSET = SPACING[2];
+/** The top bar and every list row start their leading `md` glyph this far from the left edge. */
+const LEADING_GLYPH_START = SPACING[4];
+/** The top bar and every list row centre their trailing glyph this far from the inner right edge. */
+const TRAILING_GLYPH_CENTER_INSET = LIST_INSET + SIDEBAR_CONTENT_END_INSET + TRAILING_GLYPH_INSET;
+
+function footerPaddingForSizing(sizing: ControlSizing) {
+  return resolveSidebarFooterPadding({
+    leadingGlyphStart: LEADING_GLYPH_START,
+    trailingGlyphCenterInset: TRAILING_GLYPH_CENTER_INSET,
+    glyphSize: iconSizeFor("md")[sizing],
+    buttonSize: TOOLBAR_CONTROL_SIZES[sizing],
+  });
+}
+
+const FOOTER_PADDING_LEFT: SizingValue = {
+  touch: footerPaddingForSizing("touch").left,
+  pointer: footerPaddingForSizing("pointer").left,
+};
+const FOOTER_PADDING_RIGHT: SizingValue = {
+  touch: footerPaddingForSizing("touch").right,
+  pointer: footerPaddingForSizing("pointer").right,
+};
 
 const DEV_BUILD_LABEL = process.env.EXPO_PUBLIC_PASEO_DEV_BUILD_LABEL?.trim() || null;
 
@@ -188,7 +222,7 @@ export const LeftSidebar = memo(function LeftSidebar({ active }: { active: boole
   const { t } = useTranslation();
   const isCompactLayout = useIsCompactFormFactor();
   const leading = useLeadingRegionLayout();
-  const viewport = useViewportSnapshot();
+  const { width: contentAreaWidth } = useContentArea();
   const getRouteLocation = useGetCurrentRouteLocation();
   const closeSidebar = usePanelStore((state) => state.showMobileAgent);
   const setSidebarWidth = usePanelStore((state) => state.setSidebarWidth);
@@ -287,12 +321,10 @@ export const LeftSidebar = memo(function LeftSidebar({ active }: { active: boole
     closeSidebar,
   });
   const hasDivision = isDocked && !leading.resizable;
+  const hasDivider = !isCompactLayout && !hasDivision;
   // The built-in list draws no scrollbar. A plugin's view may, along the edge the handle sits on.
   const showsDefaultView = useIsDefaultSidebarViewShown();
-  const viewportWidth = Math.max(
-    0,
-    viewport.width - viewport.safeArea.left - viewport.safeArea.right,
-  );
+  const viewportWidth = contentAreaWidth;
 
   const { gesture: closeGesture, gestureRef: closeGestureRef } = useCloseAgentListGesture(
     leading.placement === "overlay",
@@ -324,25 +356,19 @@ export const LeftSidebar = memo(function LeftSidebar({ active }: { active: boole
 
   const { finePointer } = usePointerCapabilities();
 
+  // Horizontal safe areas are owned by WindowLayoutSurface (dock) and RegionSlot (overlay).
   // In compact mode, the list runs to the screen's bottom edge under the system navigation area;
-  // PhoneSidebarChrome's floating controls and top capsule clear the bottom and right insets.
+  // PhoneSidebarChrome's floating controls clear the bottom inset.
   const sidebarSurfaceStyle = useMemo(
     () => [
       styles.sidebarSurface,
+      hasDivider && styles.sidebarSurfaceUnderDivider,
       {
         paddingTop: leading.insets.top,
         paddingBottom: isCompactLayout ? 0 : leading.insets.bottom,
-        paddingLeft: isCompactLayout ? 0 : leading.insets.left,
-        paddingRight: isCompactLayout ? 0 : leading.insets.right,
       },
     ],
-    [
-      isCompactLayout,
-      leading.insets.bottom,
-      leading.insets.left,
-      leading.insets.right,
-      leading.insets.top,
-    ],
+    [hasDivider, isCompactLayout, leading.insets.bottom, leading.insets.top],
   );
 
   const phoneMoreActions = useMemo<PhoneMoreActions>(
@@ -443,7 +469,7 @@ export const LeftSidebar = memo(function LeftSidebar({ active }: { active: boole
             docked={isDocked}
             resize={resize}
             resizeHandleTestID="left-sidebar-resize-handle"
-            divider={!isCompactLayout && !hasDivision}
+            divider={hasDivider}
             scrollbarOnEdge={!showsDefaultView}
           >
             <View style={sidebarSurfaceStyle}>
@@ -736,10 +762,11 @@ export function SidebarFooter({
       item.kind === "plugin" && isPluginSidebarFooterIcon(item.group),
   );
   const iconKeys = iconItems.map((item) => item.key);
+  const footerPadding = footerPaddingForSizing(geometry.footerSizing);
   const layout = resolveSidebarFooterLayout({
     rowWidth: geometry.footerRowWidth,
     controlSize: geometry.footerControlSize,
-    rowPadding: FOOTER_ROW_PADDING,
+    rowPadding: footerPadding.rowPadding,
     actions: sidebarFooterActions({
       usageItemShown: footerItems.some((item) => item.kind === "builtin" && item.id === "usage"),
     }),
@@ -979,6 +1006,12 @@ const styles = StyleSheet.create((theme) => ({
     minHeight: 0,
     backgroundColor: theme.colors.surfaceSidebar,
   },
+  // The dock frame draws its line over this edge. This gives the line its own point, so content
+  // keeps the same inset from the line as from the left edge.
+  sidebarSurfaceUnderDivider: {
+    borderRightWidth: DOCK_DIVIDER_WIDTH,
+    borderRightColor: "transparent",
+  },
   sidebarDragArea: {
     position: "relative",
   },
@@ -992,7 +1025,7 @@ const styles = StyleSheet.create((theme) => ({
     height: HEADER_INNER_HEIGHT,
     flexDirection: "row",
     alignItems: "center",
-    paddingLeft: theme.spacing[4],
+    paddingLeft: LEADING_GLYPH_START,
     paddingRight: LIST_INSET + SIDEBAR_CONTENT_END_INSET,
     borderBottomWidth: theme.borderWidth[1],
     borderBottomColor: "transparent",
@@ -1037,7 +1070,8 @@ const styles = StyleSheet.create((theme) => ({
     flexDirection: "row",
     alignItems: "center",
     minHeight: mapLayout(density.iconButton, (height) => height + theme.spacing[1.5] * 2),
-    paddingHorizontal: FOOTER_ROW_PADDING,
+    paddingLeft: bySizing(FOOTER_PADDING_LEFT),
+    paddingRight: bySizing(FOOTER_PADDING_RIGHT),
     paddingVertical: theme.spacing[1.5],
   },
   // Pushes Help and Settings to the end of the icon line.

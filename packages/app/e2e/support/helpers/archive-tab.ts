@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { expect, type Page } from "@playwright/test";
+import { expect, type Locator, type Page } from "@playwright/test";
 import { buildCreateAgentPreferences, buildSeededHost } from "./daemon-registry";
 import { blockDeveloperDaemon } from "./developer-daemon";
 import { getE2EDaemonPort } from "./daemon-port";
@@ -194,17 +194,11 @@ export async function openWorkspaceWithAgents(
 }
 
 export async function expectWorkspaceTabVisible(page: Page, agentId: string): Promise<void> {
-  await expect(
-    page.getByTestId(`workspace-tab-agent_${agentId}`).filter({ visible: true }).first(),
-  ).toBeVisible({ timeout: 30_000 });
+  await expect(visibleWorkspaceAgentTab(page, agentId).first()).toBeVisible({ timeout: 30_000 });
 }
 
 export async function expectWorkspaceTabHidden(page: Page, agentId: string): Promise<void> {
-  await expect(
-    page.getByTestId(`workspace-tab-agent_${agentId}`).filter({ visible: true }),
-  ).toHaveCount(0, {
-    timeout: 30_000,
-  });
+  await expect(visibleWorkspaceAgentTab(page, agentId)).toHaveCount(0, { timeout: 30_000 });
 }
 
 export async function expectWorkspaceArchiveOutcome(
@@ -215,10 +209,17 @@ export async function expectWorkspaceArchiveOutcome(
   await expectWorkspaceTabVisible(page, input.survivingAgentId);
 }
 
+function visibleWorkspaceAgentTab(page: Page, agentId: string): Locator {
+  return page.getByTestId(`workspace-tab-agent_${agentId}`).filter({ visible: true });
+}
+
+export async function expectWorkspaceAgentTabSelected(page: Page, agentId: string): Promise<void> {
+  await expect(visibleWorkspaceAgentTab(page, agentId)).toHaveAttribute("aria-selected", "true");
+}
+
 export async function selectWorkspaceAgentTab(page: Page, agentId: string): Promise<void> {
-  const tab = page.getByTestId(`workspace-tab-agent_${agentId}`).filter({ visible: true });
-  await tab.click();
-  await expect(tab).toHaveAttribute("aria-selected", "true");
+  await visibleWorkspaceAgentTab(page, agentId).click();
+  await expectWorkspaceAgentTabSelected(page, agentId);
 }
 
 export async function closeActiveAgentWithShortcut(page: Page, agentId: string): Promise<void> {

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import {
@@ -7,16 +7,16 @@ import {
   type AccessStatusGetResponse,
 } from "@getpaseo/client";
 import type { AccessMode } from "@getpaseo/protocol/access";
-import { useFetchQuery } from "@/data/query";
+import { accessStatusQueryKey } from "@/data/access-status";
 import { useAccountDirectory, type Directory } from "@/accounts";
-import { messageOf } from "@/utils/message-of";
+import { useAccessStatus } from "@/devices/access/use-access-status";
 import {
   useHostRuntimeClient,
   useHostRuntimeSnapshot,
   useHostRuntimeStore,
 } from "@/runtime/host-runtime";
-import { useSessionStore } from "@/stores/session-store";
 import type { DeviceKeyState } from "./model";
+import { toErrorMessage } from "@/utils/error-messages";
 
 type AccessStatusResult = AccessStatusGetResponse["payload"];
 type AccessPolicySetResult = AccessPolicySetResponse["payload"];
@@ -62,7 +62,8 @@ export interface AccessSources {
 export function resolveAccessState(sources: AccessSources): DaemonAccessState {
   const { epoch, statusData, statusError } = sources;
   const directory = sources.directory?.epoch === epoch ? sources.directory : null;
-  const error = statusData === undefined && statusError ? messageOf(statusError) : directory?.error;
+  const error =
+    statusData === undefined && statusError ? toErrorMessage(statusError) : directory?.error;
   if (error) return { status: "error", message: error };
   if (!statusData || !directory?.snapshot) return { status: "loading" };
   return {
@@ -75,49 +76,10 @@ export function resolveAccessState(sources: AccessSources): DaemonAccessState {
   };
 }
 
-/** Keyed by connection too: a reconnect can sign in as another account. */
-function accessStatusQueryKey(serverId: string, connectionEpoch: number) {
-  return ["access-status", serverId, connectionEpoch] as const;
-}
-
-/**
- * The host's access status (policy and who is signed in) for this connection, fetched again when
- * the host reconnects or its server info changes. One query per host connection: every reader of
- * the policy shares it, and `setPolicy` writes it.
- */
-export function useAccessStatus(serverId: string, enabled: boolean) {
-  const { t } = useTranslation();
-  const client = useHostRuntimeClient(serverId);
-  const runtimeSnapshot = useHostRuntimeSnapshot(serverId);
-  const serverInfo = useSessionStore((state) => state.sessions[serverId]?.serverInfo ?? null);
-  const isConnected = runtimeSnapshot?.connectionStatus === "online";
-  const epoch = runtimeSnapshot?.connectionEpoch ?? 0;
-  const statusQuery = useFetchQuery({
-    queryKey: accessStatusQueryKey(serverId, epoch),
-    queryFn: async () => {
-      if (!client) throw new Error(t("workspace.terminal.hostDisconnected"));
-      return client.getAccessStatus();
-    },
-    enabled: enabled && Boolean(client) && isConnected,
-    dataShape: "value",
-    staleTimeMs: 0,
-    retry: 1,
-  });
-  const { refetch: refetchStatus } = statusQuery;
-  const previousServerInfo = useRef(serverInfo);
-  useEffect(() => {
-    // A host whose permissions or account changed answers differently.
-    if (previousServerInfo.current === serverInfo) return;
-    previousServerInfo.current = serverInfo;
-    if (enabled && client && isConnected) void refetchStatus();
-  }, [client, enabled, isConnected, refetchStatus, serverInfo]);
-  return statusQuery;
-}
-
 /**
  * The host's access policy, accounts and invitations, kept current while mounted. The policy and who
- * is signed in are fetched again whenever the host reconnects or its server info changes; accounts
- * arrive as pushes.
+ * is signed in are fetched again whenever the host reconnects or sends its server info again;
+ * accounts arrive as pushes.
  */
 export function useDaemonAccess(serverId: string, enabled: boolean): DaemonAccess {
   const { t } = useTranslation();

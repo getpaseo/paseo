@@ -58,7 +58,7 @@ test("releases the host subscription while inactive and catches up on its change
   expect(rowIds()).toEqual(["b", "c"]);
 });
 
-test("offers a retry when the queue cannot be read", async () => {
+test("reads the queue again on a retry after a failed read", async () => {
   const daemon = await startAgentQueueDaemon();
   daemons.push(daemon);
   await daemon.publish("agent", queueOf("a"));
@@ -66,12 +66,13 @@ test("offers a retry when the queue cannot be read", async () => {
   const model = createAgentQueueModel({ serverId: "host", agentId: "agent", host: daemon.host });
   model.subscribe(() => {});
   await daemon.settle();
-  expect(model.getSnapshot().status).toBe("error");
+  expect(model.getSnapshot().status).toBe("retrying");
+  expect(daemon.syncAnswers()).toEqual(["error"]);
 
   model.retry();
-  expect(model.getSnapshot().status).toBe("retrying");
   await daemon.settle();
 
+  expect(daemon.syncAnswers()).toEqual(["error", "snapshot"]);
   expect(model.getSnapshot()).toMatchObject({ status: "ready", items: [queuedItem("a")] });
 });
 

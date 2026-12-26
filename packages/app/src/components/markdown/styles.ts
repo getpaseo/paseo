@@ -5,6 +5,11 @@ import { isWeb } from "@/constants/platform";
 // iOS Safari needs the prefix to override the gesture host's selection suppression.
 const WEB_CONTAINER = { userSelect: "text", WebkitUserSelect: "text" } as const;
 
+/** How Paseo draws a link it recognizes itself. */
+export function markdownLinkLook(theme: Theme) {
+  return { color: theme.colors.accentBright, underline: false };
+}
+
 export function createMarkdownStyles(
   theme: Theme,
   {
@@ -12,10 +17,15 @@ export function createMarkdownStyles(
     muted = false,
     blockGap,
   }: { compact?: boolean; muted?: boolean; blockGap: number },
-): { markdownStyle: MarkdownStyle; selectionColor: string; containerStyle?: typeof WEB_CONTAINER } {
+): {
+  markdownStyle: MarkdownStyle & { paragraph: { color: string } };
+  selectionColor: string;
+  containerStyle?: typeof WEB_CONTAINER;
+} {
   const fontSize = compact ? theme.fontSize.base : theme.fontSize.content;
   // Every block is followed by the same gap; the library drops it after the last block.
   const block = { marginTop: 0, marginBottom: blockGap };
+  const link = markdownLinkLook(theme);
   const paragraph = {
     fontSize,
     fontFamily: theme.fontFamily.ui,
@@ -64,10 +74,10 @@ export function createMarkdownStyles(
           caution: { color: theme.colors.statusDanger, backgroundColor: theme.colors.surface2 },
         },
       },
-      link: { color: theme.colors.accentBright, underline: false },
+      link,
       linkVariants: {
         "^(?!https?://).+": {
-          color: theme.colors.accentBright,
+          color: link.color,
         },
       },
       code: {

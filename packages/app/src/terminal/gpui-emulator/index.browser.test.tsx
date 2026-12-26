@@ -59,6 +59,7 @@ function createTerminalHost() {
   let surface: GhosttySurfaceProps | null = null;
   let selection = "";
   let creation = Promise.resolve();
+  let replayEndCommit = Promise.resolve();
   let nextCreationError: Error | null = null;
 
   const record =
@@ -102,7 +103,12 @@ function createTerminalHost() {
       writeOutput: record("writeOutput"),
       replayBegin: record("replayBegin"),
       replayData: record("replayData"),
-      replayEnd: record("replayEnd"),
+      replayEnd: async (sessionId: string) => {
+        calls.push(["replayEnd", sessionId]);
+        const pending = replayEndCommit;
+        replayEndCommit = Promise.resolve();
+        await pending;
+      },
       resize: record("resize"),
       setTheme: record("setTheme"),
       clear: record("clear"),
@@ -139,6 +145,13 @@ function createTerminalHost() {
     holdNextCreation(): () => void {
       let finish = () => {};
       creation = new Promise<void>((resolve) => {
+        finish = resolve;
+      });
+      return () => finish();
+    },
+    holdNextReplayEnd(): () => void {
+      let finish = () => {};
+      replayEndCommit = new Promise<void>((resolve) => {
         finish = resolve;
       });
       return () => finish();
@@ -365,22 +378,33 @@ describe("GPUI terminal emulator", () => {
     ]);
   });
 
-  it("replays at the recorded size and returns to the view's size", async () => {
+  it("replays at the recorded size, returns to the view's size, and resolves once replayEnd commits", async () => {
     const terminal = mount();
     await terminal.render();
     await terminal.measure(80, 24);
     const id = terminal.host.surface().sessionId;
     terminal.host.calls.length = 0;
+    const finishReplayEnd = terminal.host.holdNextReplayEnd();
+    let result: string | undefined;
 
     act(() => {
       terminal.handle().replay({ type: "begin", cols: 120, rows: 40 });
       terminal.handle().replay({ type: "data", data: new Uint8Array([1, 2]) });
     });
     await terminal.measure(90, 30);
+    let replayEnd!: ReturnType<TerminalEmulatorHandle["replay"]>;
     act(() => {
-      terminal.handle().replay({ type: "end" });
+      replayEnd = terminal.handle().replay({ type: "end" });
       terminal.handle().writeOutput(new Uint8Array([3]));
     });
+    const done = (async () => {
+      result = (await replayEnd) ?? undefined;
+    })();
+    await Promise.resolve();
+    expect(result).toBeUndefined();
+    finishReplayEnd();
+    await done;
+    expect(result).toBe("committed");
 
     expect(terminal.host.calls).toEqual([
       ["replayBegin", id],
@@ -390,6 +414,23 @@ describe("GPUI terminal emulator", () => {
       ["replayEnd", id],
       ["writeOutput", id, new Uint8Array([3])],
     ]);
+  });
+
+  it("reports discarded when a session stops before replayEnd finishes", async () => {
+    const terminal = mount();
+    await terminal.render();
+    await terminal.measure(80, 24);
+    const finishReplayEnd = terminal.host.holdNextReplayEnd();
+
+    let replayEnd!: ReturnType<TerminalEmulatorHandle["replay"]>;
+    act(() => {
+      terminal.handle().replay({ type: "begin", cols: 80, rows: 24 });
+      replayEnd = terminal.handle().replay({ type: "end" });
+    });
+    await terminal.update({ streamKey: "two" });
+    finishReplayEnd();
+
+    await expect(replayEnd).resolves.toBe("discarded");
   });
 
   it("forwards input, focus, paste, copy and theme changes", async () => {
@@ -514,6 +555,17 @@ describe("GPUI terminal emulator", () => {
     expect(container.textContent).toBe(i18n.t("workspace.terminal.updateHost"));
     expect(terminal.named("ready")).toEqual([{ streamKey: "one", isReady: false }]);
     expect(terminal.host.calls).toEqual([]);
+  });
+
+  it("keeps the terminal mounted while host input-mode replay support is still unknown", async () => {
+    const terminal = mount({ supportsTerminalInputModeReplay: null });
+
+    await terminal.render();
+    await terminal.measure(80, 24);
+
+    expect(container.textContent).not.toContain(i18n.t("workspace.terminal.updateHost"));
+    expect(terminal.host.named("createSession")).toHaveLength(1);
+    expect(terminal.named("ready")).toEqual([{ streamKey: "one", isReady: true }]);
   });
 
   it("searches its terminal as the find bar asks", async () => {

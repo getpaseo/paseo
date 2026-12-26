@@ -21,8 +21,8 @@ import type { Theme } from "@/styles/theme";
 
 interface SwitchProps {
   /**
-   * `null` while the value is not known yet, such as while it loads from a host. The switch's space
-   * stays reserved and empty, so the switch takes it when the value arrives and nothing moves.
+   * `null` when there is no value to show: while it loads from a host, or in a list row that has
+   * nothing to switch. The switch's space stays reserved and empty, so nothing beside it moves.
    */
   value: boolean | null;
   onValueChange?: (value: boolean) => void;

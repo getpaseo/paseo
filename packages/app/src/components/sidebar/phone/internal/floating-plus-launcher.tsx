@@ -24,13 +24,12 @@ import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { scheduleOnRN } from "react-native-worklets";
 import { ProjectStatusIndicator } from "@/components/sidebar/project-leading-visual";
 import {
-  FLOATING_CHROME_BORDER_WIDTH,
   FLOATING_CONTROL_SIZE,
   FLOATING_GAP,
   FLOATING_RAIL,
-  floatingChrome,
 } from "@/components/ui/floating-control";
 import { useIconButtonChromeGlyphSize } from "@/components/ui/icon-button-chrome";
+import { PillSurface } from "@/components/ui/pill-surface";
 import { isWeb } from "@/constants/platform";
 import { supportsTouchHaptics } from "@/constants/touch-timing";
 import { HostBadge } from "@/hosts/host-badge";
@@ -335,26 +334,29 @@ export function FloatingPlusLauncher({
   );
 
   const plusButton = (
-    <GestureDetector gesture={gesture}>
-      <View
-        accessible
-        collapsable={false}
-        accessibilityRole="button"
-        accessibilityLabel={accessibilityLabel}
-        accessibilityActions={ACTIVATE_ACCESSIBILITY_ACTIONS}
-        onAccessibilityAction={handleAccessibilityAction}
-        {...webActivationProps}
-        style={styles.plusButton}
-        testID="sidebar-global-new-workspace"
-      >
-        <Animated.View pointerEvents="none" style={[rnStyles.plusPressedOverlay, plusPressedStyle]}>
-          <View style={styles.plusButtonPressedFill} />
-        </Animated.View>
-        <Animated.View style={plusGlyphStyle}>
-          <ThemedPlus size={glyphSize} uniProps={accentForegroundColorMapping} />
-        </Animated.View>
-      </View>
-    </GestureDetector>
+    <PillSurface
+      tone="primary"
+      pressedOverlayStyle={plusPressedStyle}
+      style={styles.plusButtonSurface}
+    >
+      <GestureDetector gesture={gesture}>
+        <View
+          accessible
+          collapsable={false}
+          accessibilityRole="button"
+          accessibilityLabel={accessibilityLabel}
+          accessibilityActions={ACTIVATE_ACCESSIBILITY_ACTIONS}
+          onAccessibilityAction={handleAccessibilityAction}
+          {...webActivationProps}
+          style={styles.plusButtonInner}
+          testID="sidebar-global-new-workspace"
+        >
+          <Animated.View style={plusGlyphStyle}>
+            <ThemedPlus size={glyphSize} uniProps={accentForegroundColorMapping} />
+          </Animated.View>
+        </View>
+      </GestureDetector>
+    </PillSurface>
   );
 
   return (
@@ -450,13 +452,13 @@ const FloatingLauncherPill = memo(function FloatingLauncherPill({
 
   return (
     <Animated.View pointerEvents="none" style={[rnStyles.pillMotion, motionStyle]}>
-      <View style={[styles.pillSurface, pillMaxWidthStyle]} testID={`floating-pill-${combo.key}`}>
-        <Animated.View
-          pointerEvents="none"
-          style={[rnStyles.pillActiveOverlay, activeOverlayStyle]}
-        >
-          <View style={styles.pillActiveFill} />
-        </Animated.View>
+      <PillSurface
+        interactive={false}
+        elevated
+        highlightedOverlayStyle={activeOverlayStyle}
+        style={[styles.pillSurface, pillMaxWidthStyle]}
+        testID={`floating-pill-${combo.key}`}
+      >
         <ProjectStatusIndicator
           iconDataUri={combo.iconDataUri}
           displayName={combo.projectName}
@@ -473,7 +475,7 @@ const FloatingLauncherPill = memo(function FloatingLauncherPill({
             <HostBadge badge={combo.hostBadge} />
           </View>
         ) : null}
-      </View>
+      </PillSurface>
     </Animated.View>
   );
 });
@@ -501,20 +503,6 @@ const rnStyles = RNStyleSheet.create({
   pillMotion: {
     alignItems: "flex-end",
   },
-  pillActiveOverlay: {
-    position: "absolute",
-    top: -FLOATING_CHROME_BORDER_WIDTH,
-    left: -FLOATING_CHROME_BORDER_WIDTH,
-    right: -FLOATING_CHROME_BORDER_WIDTH,
-    bottom: -FLOATING_CHROME_BORDER_WIDTH,
-  },
-  plusPressedOverlay: {
-    position: "absolute",
-    top: -FLOATING_CHROME_BORDER_WIDTH,
-    left: -FLOATING_CHROME_BORDER_WIDTH,
-    right: -FLOATING_CHROME_BORDER_WIDTH,
-    bottom: -FLOATING_CHROME_BORDER_WIDTH,
-  },
 });
 
 const styles = StyleSheet.create((theme) => ({
@@ -522,26 +510,17 @@ const styles = StyleSheet.create((theme) => ({
     flex: 1,
     backgroundColor: theme.colorScheme === "light" ? "rgba(0, 0, 0, 0.28)" : "rgba(0, 0, 0, 0.5)",
   },
-  plusButton: {
-    ...floatingChrome(theme),
+  plusButtonSurface: {
     width: FLOATING_CONTROL_SIZE,
     height: FLOATING_CONTROL_SIZE,
+  },
+  plusButtonInner: {
+    flex: 1,
     alignItems: "center",
     justifyContent: "center",
-    backgroundColor: theme.colors.accent,
-    borderColor: theme.colors.accent,
     position: "relative",
   },
-  plusButtonPressedFill: {
-    flex: 1,
-    borderRadius: theme.borderRadius.full,
-    backgroundColor: theme.colors.accentBright,
-    borderWidth: FLOATING_CHROME_BORDER_WIDTH,
-    borderColor: theme.colors.accentBright,
-  },
   pillSurface: {
-    ...floatingChrome(theme),
-    ...theme.shadow.md,
     height: FLOATING_CONTROL_SIZE,
     paddingLeft: 14,
     paddingRight: 16,
@@ -549,13 +528,6 @@ const styles = StyleSheet.create((theme) => ({
     alignItems: "center",
     gap: theme.spacing[2],
     position: "relative",
-  },
-  pillActiveFill: {
-    flex: 1,
-    borderRadius: theme.borderRadius.full,
-    backgroundColor: theme.colors.surface4,
-    borderWidth: 1.5,
-    borderColor: theme.colors.borderFocus,
   },
   pillProjectName: {
     color: theme.colors.foreground,

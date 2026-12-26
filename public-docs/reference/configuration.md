@@ -239,30 +239,30 @@ Active under foreground `paseo daemon run`, Docker, and direct supervisor launch
 
 ### Speech and voice {#speech-and-voice}
 
-| Variable                                    | Overrides / behavior                                                                                   |
-| ------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
-| `PASEO_DICTATION_ENABLED`                   | Overrides `features.dictation.enabled`.                                                                |
-| `PASEO_DICTATION_STT_PROVIDER`              | Overrides `features.dictation.stt.provider` (`local` or `openai`).                                     |
-| `PASEO_DICTATION_LOCAL_STT_MODEL`           | Overrides the local dictation STT model ID.                                                            |
-| `PASEO_DICTATION_LANGUAGE`                  | Overrides dictation STT language (also fallback for voice STT language).                               |
-| `PASEO_VOICE_MODE_ENABLED`                  | Overrides `features.voiceMode.enabled`.                                                                |
-| `PASEO_VOICE_LLM_PROVIDER`                  | Overrides `features.voiceMode.llm.provider`.                                                           |
-| `PASEO_VOICE_STT_PROVIDER`                  | Overrides `features.voiceMode.stt.provider` (`local` or `openai`).                                     |
-| `PASEO_VOICE_TTS_PROVIDER`                  | Overrides `features.voiceMode.tts.provider` (`local` or `openai`).                                     |
-| `PASEO_VOICE_TURN_DETECTION_PROVIDER`       | Overrides `features.voiceMode.turnDetection.provider` (`local` or `openai`).                           |
-| `PASEO_VOICE_LOCAL_STT_MODEL`               | Overrides the local voice-mode STT model ID.                                                           |
-| `PASEO_VOICE_LOCAL_TTS_MODEL`               | Overrides the local voice-mode TTS model ID.                                                           |
-| `PASEO_VOICE_LOCAL_TTS_SPEAKER_ID`          | Overrides `features.voiceMode.tts.speakerId` for local TTS.                                            |
-| `PASEO_VOICE_LOCAL_TTS_SPEED`               | Overrides `features.voiceMode.tts.speed` for local TTS.                                                |
-| `PASEO_VOICE_LANGUAGE`                      | Overrides voice-mode STT language.                                                                     |
-| `PASEO_LOCAL_MODELS_DIR`                    | Overrides `providers.local.modelsDir`.                                                                 |
-| `STT_MODEL`                                 | Overrides OpenAI STT model ID.                                                                         |
-| `STT_CONFIDENCE_THRESHOLD`                  | Overrides OpenAI STT confidence threshold.                                                             |
-| `TTS_MODEL`                                 | Overrides OpenAI TTS model ID (default `"tts-1"`).                                                     |
-| `TTS_VOICE`                                 | Overrides OpenAI TTS voice (default `"alloy"`).                                                        |
-| `OPENAI_API_KEY`, `OPENAI_BASE_URL`         | Fallback OpenAI API key and base URL when neither site config nor endpoint-specific variables are set. |
-| `OPENAI_STT_API_KEY`, `OPENAI_STT_BASE_URL` | Fallback OpenAI STT API key and base URL when not saved in `config.json`.                              |
-| `OPENAI_TTS_API_KEY`, `OPENAI_TTS_BASE_URL` | Fallback OpenAI TTS API key and base URL when not saved in `config.json`.                              |
+| Variable                                    | Overrides / behavior                                                                                                                                                                             |
+| ------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `PASEO_DICTATION_ENABLED`                   | Overrides `features.dictation.enabled`.                                                                                                                                                          |
+| `PASEO_DICTATION_STT_PROVIDER`              | Overrides `features.dictation.stt.provider` (`local` or `openai`).                                                                                                                               |
+| `PASEO_DICTATION_LOCAL_STT_MODEL`           | Overrides the local dictation STT model ID.                                                                                                                                                      |
+| `PASEO_DICTATION_LANGUAGE`                  | Overrides dictation STT language (also fallback for voice STT language).                                                                                                                         |
+| `PASEO_VOICE_MODE_ENABLED`                  | Overrides `features.voiceMode.enabled`.                                                                                                                                                          |
+| `PASEO_VOICE_LLM_PROVIDER`                  | Overrides `features.voiceMode.llm.provider`.                                                                                                                                                     |
+| `PASEO_VOICE_STT_PROVIDER`                  | Overrides `features.voiceMode.stt.provider` (`local` or `openai`).                                                                                                                               |
+| `PASEO_VOICE_TTS_PROVIDER`                  | Overrides `features.voiceMode.tts.provider` (`local` or `openai`).                                                                                                                               |
+| `PASEO_VOICE_TURN_DETECTION_PROVIDER`       | Overrides `features.voiceMode.turnDetection.provider` (`local` or `openai`).                                                                                                                     |
+| `PASEO_VOICE_LOCAL_STT_MODEL`               | Overrides the local voice-mode STT model ID.                                                                                                                                                     |
+| `PASEO_VOICE_LOCAL_TTS_MODEL`               | Overrides the local voice-mode TTS model ID.                                                                                                                                                     |
+| `PASEO_VOICE_LOCAL_TTS_SPEAKER_ID`          | Overrides `features.voiceMode.tts.speakerId` for local TTS.                                                                                                                                      |
+| `PASEO_VOICE_LOCAL_TTS_SPEED`               | Overrides `features.voiceMode.tts.speed` for local TTS.                                                                                                                                          |
+| `PASEO_VOICE_LANGUAGE`                      | Overrides voice-mode STT language.                                                                                                                                                               |
+| `PASEO_LOCAL_MODELS_DIR`                    | Overrides `providers.local.modelsDir`.                                                                                                                                                           |
+| `STT_MODEL`                                 | Overrides OpenAI STT model ID (defaults to `"gpt-transcribe"` on `api.openai.com`, or `"whisper-1"` on custom base URLs).                                                                        |
+| `STT_CONFIDENCE_THRESHOLD`                  | Overrides OpenAI STT confidence threshold.                                                                                                                                                       |
+| `TTS_MODEL`                                 | Overrides OpenAI TTS model ID (default `"tts-1"`).                                                                                                                                               |
+| `TTS_VOICE`                                 | Overrides OpenAI TTS voice (default `"alloy"`).                                                                                                                                                  |
+| `OPENAI_API_KEY`, `OPENAI_BASE_URL`         | Fallback OpenAI API key and base URL when neither site config nor endpoint-specific variables are set. Not inherited by a custom `baseUrl` saved in `config.json`; custom URLs may omit the key. |
+| `OPENAI_STT_API_KEY`, `OPENAI_STT_BASE_URL` | Fallback OpenAI STT API key and base URL when not saved in `config.json`. Not inherited by a saved custom `baseUrl`; custom URLs may omit the key.                                               |
+| `OPENAI_TTS_API_KEY`, `OPENAI_TTS_BASE_URL` | Fallback OpenAI TTS API key and base URL when not saved in `config.json`. Not inherited by a saved custom `baseUrl`; custom URLs may omit the key.                                               |
 
 ### Hub CLI {#hub-cli}
 

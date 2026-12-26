@@ -4,7 +4,7 @@ import {
   createInstanceId,
   newInstanceConfig,
   readBaseProviderId,
-  readRemovalCopy,
+  readRemovalMessage,
 } from "./instance";
 
 const taken = (...ids: string[]) => new Set(ids);
@@ -30,6 +30,10 @@ describe("createInstanceId", () => {
     expect(createInstanceId("codex", "Codex (Work)", taken("codex-work", "codex-work-2"))).toBe(
       "codex-work-3",
     );
+  });
+
+  it("never takes a built-in provider's ID, listed or not", () => {
+    expect(createInstanceId("claude", "Claude", taken())).toBe("claude-2");
   });
 
   it("numbers the base when the name has no letters or digits it can keep", () => {
@@ -67,5 +71,5 @@ describe("newInstanceConfig", () => {
 it("explains managed folder ownership regardless of the current selection", () => {
   const entry = { extends: "base", instanceSettings: { fields: [{ type: "directory" }] } };
   const copy = "settings.providers.instance.removeDirectory";
-  expect(readRemovalCopy(entry)).toEqual({ hint: copy, message: copy });
+  expect(readRemovalMessage(entry)).toBe(copy);
 });

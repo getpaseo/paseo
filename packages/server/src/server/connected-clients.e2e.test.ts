@@ -4,7 +4,10 @@ import {
   createPaseoApi,
   type DaemonClientsSnapshot,
 } from "@getpaseo/client";
-import { createHostClient } from "@getpaseo/client/node";
+import { createFileDeviceKeyStore, createHostClient } from "@getpaseo/client/node";
+import { CLIENT_CAPS } from "@getpaseo/protocol/client-capabilities";
+import { createTempDir } from "../test-utils/temp-dir.js";
+import { hashDaemonPassword } from "./auth.js";
 import { createTestPaseoDaemon, type TestPaseoDaemon } from "./test-utils/paseo-daemon.js";
 
 const cleanup: Array<() => Promise<unknown>> = [];
@@ -35,6 +38,133 @@ function countViaSessions(snapshot: DaemonClientsSnapshot): number {
 function findHostLinkSession(snapshot: DaemonClientsSnapshot) {
   return snapshot.sessions.find((entry) => entry.servesHostLink);
 }
+
+async function startPasswordDaemon(): Promise<TestPaseoDaemon> {
+  const instance = await createTestPaseoDaemon({
+    auth: { password: hashDaemonPassword("first") },
+  });
+  cleanup.push(() => instance.close());
+  return instance;
+}
+
+/** A browser signed in with the host password. `name` is how the session list shows it. */
+async function connectWithPassword(
+  host: TestPaseoDaemon,
+  name: string,
+  config: Partial<Parameters<typeof createHostClient>[1]> = {},
+) {
+  const client = createHostClient(`127.0.0.1:${host.port}`, {
+    clientId: "cid_browser",
+    clientType: "browser",
+    clientInfo: { name },
+    password: "first",
+    reconnect: { enabled: false },
+    ...config,
+  });
+  cleanup.push(() => client.close());
+  await client.connect();
+  return client;
+}
+
+/** What the app does for a password someone typed: a new key, then the saved one. */
+async function typedPassword(): Promise<Partial<Parameters<typeof createHostClient>[1]>> {
+  const paseoHome = await createTempDir("paseo-typed-password-");
+  return {
+    deviceKeyStore: createFileDeviceKeyStore({ paseoHome }),
+    deviceAuthMode: "enroll",
+  };
+}
+
+async function sessionsSeenBy(client: Awaited<ReturnType<typeof connectWithPassword>>) {
+  const { sessions } = await client.listConnectedClients();
+  // The host lists the asker first, so order by name to compare.
+  return sessions
+    .map(({ name, socketCount }) => ({ name, socketCount }))
+    .toSorted((left, right) => left.name.localeCompare(right.name));
+}
+
+describe("a password sign-in that saved nothing", () => {
+  test("leaves one session after a typed password, so a password change counts nobody else", async () => {
+    const host = await startPasswordDaemon();
+
+    const browser = await connectWithPassword(host, "Browser", await typedPassword());
+
+    expect(await sessionsSeenBy(browser)).toEqual([{ name: "Browser", socketCount: 1 }]);
+    const changed = await browser.setDaemonPassword({
+      password: "second",
+      currentPassword: "first",
+    });
+    expect(changed.disconnectedSessionCount).toBe(0);
+  });
+
+  test("keeps another client's disconnected session", async () => {
+    const host = await startPasswordDaemon();
+    const phone = await connectWithPassword(host, "Phone", { clientId: "cid_phone" });
+    await phone.close();
+
+    const browser = await connectWithPassword(host, "Browser");
+
+    await expect
+      .poll(() => sessionsSeenBy(browser), { timeout: 10_000 })
+      .toEqual([
+        { name: "Browser", socketCount: 1 },
+        { name: "Phone", socketCount: 0 },
+      ]);
+  });
+
+  test("keeps a disconnected session with a saved sign-in, which can still be resumed", async () => {
+    const host = await startPasswordDaemon();
+    const deviceKeyStore = createMemoryDeviceKeyStore();
+    const older = await connectWithPassword(host, "Older app", {
+      deviceKeyStore,
+      capabilities: { [CLIENT_CAPS.keepsHostPassword]: false },
+    });
+    const [saved] = (await older.listConnectedClients()).sessions;
+    await older.close();
+
+    const browser = await connectWithPassword(host, "Browser");
+
+    await expect
+      .poll(() => sessionsSeenBy(browser), { timeout: 10_000 })
+      .toEqual([
+        { name: "Browser", socketCount: 1 },
+        { name: "Older app", socketCount: 0 },
+      ]);
+    const resumed = await connectWithPassword(host, "Older app", {
+      deviceKeyStore,
+      password: undefined,
+    });
+    const { sessions } = await resumed.listConnectedClients();
+    expect(sessions.find((session) => session.isCurrentSession)?.sessionId).toBe(saved?.sessionId);
+  });
+
+  test("never ends a connected session, including one that two tabs share", async () => {
+    const host = await startPasswordDaemon();
+    // Two tabs of one browser profile send the same client id and saved key.
+    const deviceKeyStore = createMemoryDeviceKeyStore();
+    const firstTab = await connectWithPassword(host, "Tabs", { deviceKeyStore });
+    const secondTab = await connectWithPassword(host, "Tabs", { deviceKeyStore });
+
+    await connectWithPassword(host, "Other key", {
+      deviceKeyStore: createMemoryDeviceKeyStore(),
+    });
+    await connectWithPassword(host, "No key");
+
+    expect(await sessionsSeenBy(secondTab)).toEqual([
+      { name: "No key", socketCount: 1 },
+      { name: "Other key", socketCount: 1 },
+      { name: "Tabs", socketCount: 2 },
+    ]);
+    await firstTab.close();
+    await expect
+      .poll(() => sessionsSeenBy(secondTab), { timeout: 10_000 })
+      .toContainEqual({ name: "Tabs", socketCount: 1 });
+    await connectWithPassword(host, "One more", {
+      deviceKeyStore: createMemoryDeviceKeyStore(),
+    });
+    expect(await sessionsSeenBy(secondTab)).toContainEqual({ name: "Tabs", socketCount: 1 });
+  });
+});
 
 describe("daemon.clients.list", () => {
   test("lists and observes live sessions with clientInfo, principalId, scopes, and access.manage enforcement", async () => {
@@ -168,13 +298,8 @@ describe("daemon.clients.list", () => {
     cleanup.push(() => after.close());
     await after.connect();
 
-    const { accounts } = await after.listAccessAccounts();
-    const credentialIds = accounts
-      .flatMap((account) => account.credentials ?? [])
-      .map((credential) => credential.id);
-    expect(credentialIds).toEqual([expect.any(String)]);
     const { sessions } = await after.listConnectedClients();
-    expect(sessions.map((session) => session.credentialId)).toEqual(credentialIds);
+    expect(sessions.map((session) => session.authMethod)).toEqual(["password"]);
   });
 
   test("reports outbound host scopes/version on A and flat servesHostLink + via sessions on B", async () => {

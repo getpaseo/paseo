@@ -39,7 +39,7 @@ export function buildScheduleProjectTargets(
         projectViewKey: project.viewKey,
         projectName: host.projectName,
         cwd,
-        isGit: Boolean(host.gitRuntime),
+        isGit: host.worktreeSupport === "supported",
       });
     }
   }

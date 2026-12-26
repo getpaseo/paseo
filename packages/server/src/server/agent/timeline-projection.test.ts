@@ -1,11 +1,12 @@
-import { selectProjectedTimelinePage } from "./test-utils/timeline-page-reference.js";
-import { describe, expect, test } from "vitest";
+import { beforeEach, describe, expect, test } from "vitest";
 
-import type { AgentTimelineRow } from "./agent-manager.js";
+import type { AgentTimelineFetchResult, AgentTimelineRow } from "./agent-timeline-store-types.js";
 import {
   projectTimelineRows,
   selectTimelineWindowByProjectedLimit,
+  type TimelineLimitDirection,
 } from "./timeline-projection.js";
+import { TIMELINE_CONTRACT_BACKENDS, type InspectableTimelineBackend } from "./timeline/testing.js";
 
 describe("projectTimelineRows", () => {
   test("merges adjacent assistant chunks in projected mode", () => {
@@ -580,6 +581,42 @@ describe("selectTimelineWindowByProjectedLimit", () => {
 });
 
 describe("selectProjectedTimelinePage", () => {
+  let backends: InspectableTimelineBackend[];
+
+  beforeEach(() => {
+    backends = TIMELINE_CONTRACT_BACKENDS.map(({ create }) => create());
+  });
+
+  async function selectProjectedTimelinePage(input: {
+    rows: readonly AgentTimelineRow[];
+    direction: TimelineLimitDirection;
+    cursorSeq?: number;
+    limit?: number;
+    wholeTurns?: boolean;
+    mergeWindow?: boolean;
+  }) {
+    const scope = { agentId: "page-test" };
+    const options = {
+      direction: input.direction,
+      cursor: input.cursorSeq !== undefined ? { epoch: "e", seq: input.cursorSeq } : undefined,
+      limit: input.limit ?? 0,
+      wholeTurns: input.wholeTurns,
+      mergeWindow: input.mergeWindow,
+    };
+    let firstPage: AgentTimelineFetchResult | undefined;
+    for (const backend of backends) {
+      await backend.create(scope, { rows: input.rows, epoch: "e" });
+      const page = await backend.fetch(scope, options);
+      if (firstPage === undefined) firstPage = page;
+      else expect(page).toEqual(firstPage);
+    }
+    const selected = firstPage!;
+    return {
+      ...selected,
+      entries: selected.rows.map(({ seq: _seq, ...entry }) => entry),
+    };
+  }
+
   function toolRow(seq: number, status: "running" | "completed"): AgentTimelineRow {
     return {
       seq,
@@ -599,7 +636,7 @@ describe("selectProjectedTimelinePage", () => {
     };
   }
 
-  test("whole-turn pages extend past the soft target and keep prompt jumps whole", () => {
+  test("whole-turn pages extend past the soft target and keep prompt jumps whole", async () => {
     const rows: AgentTimelineRow[] = Array.from({ length: 125 }, (_, index) => ({
       seq: index + 1,
       timestamp: new Date(1000 + index).toISOString(),
@@ -613,7 +650,7 @@ describe("selectProjectedTimelinePage", () => {
         detail: { type: "unknown", input: null, output: null },
       },
     }));
-    const tail = selectProjectedTimelinePage({
+    const tail = await selectProjectedTimelinePage({
       rows,
       direction: "tail",
       limit: 40,
@@ -623,7 +660,7 @@ describe("selectProjectedTimelinePage", () => {
       rows.slice(3).map((row) => row.seq),
     );
     expect(tail).toMatchObject({ startSeq: 4, endSeq: 125, hasOlder: true, hasNewer: false });
-    const before = selectProjectedTimelinePage({
+    const before = await selectProjectedTimelinePage({
       rows,
       direction: "before",
       cursorSeq: 124,
@@ -634,7 +671,7 @@ describe("selectProjectedTimelinePage", () => {
       rows.slice(3, 123).map((row) => row.seq),
     );
     expect(before.endSeq).toBe(123);
-    const older = selectProjectedTimelinePage({
+    const older = await selectProjectedTimelinePage({
       rows,
       direction: "before",
       cursorSeq: 4,
@@ -643,31 +680,49 @@ describe("selectProjectedTimelinePage", () => {
     });
     expect(older.entries.map((entry) => entry.seqStart)).toEqual([1, 2, 3]);
     expect(older.hasOlder).toBe(false);
-    const jump = selectProjectedTimelinePage({
+    const strictBeforeMidTurn = await selectProjectedTimelinePage({
       rows,
       direction: "before",
       cursorSeq: 70,
       limit: 40,
       wholeTurns: true,
     });
+    expect(strictBeforeMidTurn.entries.map((entry) => entry.seqStart)).toEqual(
+      rows.slice(3, 69).map((row) => row.seq),
+    );
+    expect(strictBeforeMidTurn).toMatchObject({
+      startSeq: 4,
+      endSeq: 69,
+      hasOlder: true,
+      hasNewer: true,
+    });
+    const jump = await selectProjectedTimelinePage({
+      rows,
+      direction: "before",
+      cursorSeq: 70,
+      limit: 40,
+      wholeTurns: true,
+      mergeWindow: true,
+    });
     expect(jump.entries.map((entry) => entry.seqStart)).toEqual(
       rows.slice(3, 123).map((row) => row.seq),
     );
     expect(jump).toMatchObject({ startSeq: 4, endSeq: 123, hasOlder: true, hasNewer: true });
-    const nearPreviousPrompt = selectProjectedTimelinePage({
+    const nearPreviousPrompt = await selectProjectedTimelinePage({
       rows,
       direction: "before",
       cursorSeq: 10,
       limit: 40,
       wholeTurns: true,
+      mergeWindow: true,
     });
     expect(nearPreviousPrompt).toMatchObject({ startSeq: 1, endSeq: 123 });
     expect(
-      selectProjectedTimelinePage({ rows, direction: "tail", limit: 40 }).entries,
+      (await selectProjectedTimelinePage({ rows, direction: "tail", limit: 40 })).entries,
     ).toHaveLength(40);
   });
 
-  test("whole-turn pages share short runs and use the same deterministic legacy triggers", () => {
+  test("whole-turn pages share short runs and use the same deterministic legacy triggers", async () => {
     const rows: AgentTimelineRow[] = Array.from({ length: 24 }, (_, index) => ({
       seq: index + 1,
       timestamp: new Date(1000 + index).toISOString(),
@@ -676,7 +731,7 @@ describe("selectProjectedTimelinePage", () => {
           ? { type: "user_message", text: `prompt-${index}` }
           : { type: "assistant_message", text: `reply-${index}` },
     }));
-    const page = selectProjectedTimelinePage({
+    const page = await selectProjectedTimelinePage({
       rows,
       direction: "tail",
       limit: 7,
@@ -684,7 +739,8 @@ describe("selectProjectedTimelinePage", () => {
     });
     expect(page.entries.map((entry) => entry.seqStart)).toEqual([17, 18, 19, 20, 21, 22, 23, 24]);
     expect(
-      selectProjectedTimelinePage({ rows, direction: "tail", limit: 0, wholeTurns: true }).entries,
+      (await selectProjectedTimelinePage({ rows, direction: "tail", limit: 0, wholeTurns: true }))
+        .entries,
     ).toHaveLength(24);
     rows.push({
       ...toolRow(25, "completed"),
@@ -696,16 +752,18 @@ describe("selectProjectedTimelinePage", () => {
       item: { type: "assistant_message", text: "awake" },
     });
     expect(
-      selectProjectedTimelinePage({
-        rows,
-        direction: "tail",
-        limit: 1,
-        wholeTurns: true,
-      }).entries.map((entry) => entry.seqStart),
+      (
+        await selectProjectedTimelinePage({
+          rows,
+          direction: "tail",
+          limit: 1,
+          wholeTurns: true,
+        })
+      ).entries.map((entry) => entry.seqStart),
     ).toEqual([25, 26]);
   });
 
-  test("whole-turn tails close interleaved source coverage without changing forward catch-up", () => {
+  test("whole-turn tails close interleaved source coverage without changing forward catch-up", async () => {
     const rows: AgentTimelineRow[] = [
       {
         seq: 1,
@@ -729,7 +787,7 @@ describe("selectProjectedTimelinePage", () => {
       { ...toolRow(5, "completed"), turnId: "first" },
     ];
     expect(
-      selectProjectedTimelinePage({ rows, direction: "tail", limit: 1, wholeTurns: true }),
+      await selectProjectedTimelinePage({ rows, direction: "tail", limit: 1, wholeTurns: true }),
     ).toMatchObject({
       startSeq: 1,
       endSeq: 5,
@@ -737,23 +795,25 @@ describe("selectProjectedTimelinePage", () => {
       hasNewer: false,
     });
     expect(
-      selectProjectedTimelinePage({
+      await selectProjectedTimelinePage({
         rows,
         direction: "after",
         cursorSeq: 2,
         limit: 1,
         wholeTurns: true,
       }),
-    ).toEqual(selectProjectedTimelinePage({ rows, direction: "after", cursorSeq: 2, limit: 1 }));
+    ).toEqual(
+      await selectProjectedTimelinePage({ rows, direction: "after", cursorSeq: 2, limit: 1 }),
+    );
   });
 
-  test("tail page returns full projected items instead of tool lifecycle deltas", () => {
+  test("tail page returns full projected items instead of tool lifecycle deltas", async () => {
     const rows: AgentTimelineRow[] = [
       { seq: 1, timestamp: "2026-02-13T00:00:00.000Z", item: { type: "user_message", text: "go" } },
       ...Array.from({ length: 120 }, (_, index) => toolRow(index + 2, "running")),
     ];
 
-    const page = selectProjectedTimelinePage({ rows, direction: "tail", limit: 100 });
+    const page = await selectProjectedTimelinePage({ rows, direction: "tail", limit: 100 });
 
     expect(page.entries.map((entry) => entry.item.type)).toEqual(["user_message", "tool_call"]);
     expect(page.entries[1]?.collapsed).toContain("tool_lifecycle");
@@ -763,7 +823,7 @@ describe("selectProjectedTimelinePage", () => {
     expect(page.hasNewer).toBe(false);
   });
 
-  test("after page includes a full projected tool item when only its update is new", () => {
+  test("after page includes a full projected tool item when only its update is new", async () => {
     const rows: AgentTimelineRow[] = [
       toolRow(10, "running"),
       {
@@ -774,7 +834,7 @@ describe("selectProjectedTimelinePage", () => {
       toolRow(250, "completed"),
     ];
 
-    const page = selectProjectedTimelinePage({
+    const page = await selectProjectedTimelinePage({
       rows,
       direction: "after",
       cursorSeq: 249,
@@ -793,7 +853,7 @@ describe("selectProjectedTimelinePage", () => {
     expect(page.endSeq).toBe(250);
   });
 
-  test("after page cursor advances only through contiguously covered seqs", () => {
+  test("after page cursor advances only through contiguously covered seqs", async () => {
     const rows: AgentTimelineRow[] = [
       toolRow(1, "running"),
       ...Array.from({ length: 498 }, (_, index) => ({
@@ -809,7 +869,7 @@ describe("selectProjectedTimelinePage", () => {
       })),
     ];
 
-    const page = selectProjectedTimelinePage({
+    const page = await selectProjectedTimelinePage({
       rows,
       direction: "after",
       cursorSeq: 0,
@@ -824,7 +884,7 @@ describe("selectProjectedTimelinePage", () => {
     expect(page.hasNewer).toBe(true);
   });
 
-  test("after limit counts projected entries while preserving their canonical sequence coverage", () => {
+  test("after limit counts projected entries while preserving their canonical sequence coverage", async () => {
     const rows: AgentTimelineRow[] = [
       ...Array.from({ length: 200 }, (_, index) => ({
         seq: index + 1,
@@ -838,7 +898,7 @@ describe("selectProjectedTimelinePage", () => {
       })),
     ];
 
-    const page = selectProjectedTimelinePage({
+    const page = await selectProjectedTimelinePage({
       rows,
       direction: "after",
       cursorSeq: 0,
@@ -879,7 +939,7 @@ describe("selectProjectedTimelinePage", () => {
     });
   });
 
-  test("before limit counts projected entries without repeating a merged assistant", () => {
+  test("before limit counts projected entries without repeating a merged assistant", async () => {
     const rows: AgentTimelineRow[] = [
       ...Array.from({ length: 80 }, (_, index) => ({
         seq: index + 1,
@@ -893,25 +953,25 @@ describe("selectProjectedTimelinePage", () => {
       })),
     ];
 
-    const newest = selectProjectedTimelinePage({
+    const newest = await selectProjectedTimelinePage({
       rows,
       direction: "before",
       cursorSeq: 85,
       limit: 2,
     });
-    const middle = selectProjectedTimelinePage({
+    const middle = await selectProjectedTimelinePage({
       rows,
       direction: "before",
       cursorSeq: newest.startSeq ?? 0,
       limit: 2,
     });
-    const oldest = selectProjectedTimelinePage({
+    const oldest = await selectProjectedTimelinePage({
       rows,
       direction: "before",
       cursorSeq: middle.startSeq ?? 0,
       limit: 2,
     });
-    const exhausted = selectProjectedTimelinePage({
+    const exhausted = await selectProjectedTimelinePage({
       rows,
       direction: "before",
       cursorSeq: oldest.startSeq ?? 0,
@@ -935,7 +995,7 @@ describe("selectProjectedTimelinePage", () => {
     expect(exhausted.entries).toEqual([]);
   });
 
-  test("before pages place a full wide tool on the page containing its projected anchor", () => {
+  test("before pages place a full wide tool on the page containing its projected anchor", async () => {
     const rows: AgentTimelineRow[] = [
       toolRow(1, "running"),
       ...Array.from({ length: 498 }, (_, index) => ({
@@ -946,13 +1006,13 @@ describe("selectProjectedTimelinePage", () => {
       toolRow(500, "completed"),
     ];
 
-    const newestPage = selectProjectedTimelinePage({
+    const newestPage = await selectProjectedTimelinePage({
       rows,
       direction: "before",
       cursorSeq: 500,
       limit: 100,
     });
-    const anchoredPage = selectProjectedTimelinePage({
+    const anchoredPage = await selectProjectedTimelinePage({
       rows,
       direction: "before",
       cursorSeq: 101,
@@ -974,7 +1034,7 @@ describe("selectProjectedTimelinePage", () => {
     expect(anchoredPage.hasOlder).toBe(false);
   });
 
-  test("tail page includes a wide tool when its completion is the newest seq", () => {
+  test("tail page includes a wide tool when its completion is the newest seq", async () => {
     const rows: AgentTimelineRow[] = [
       toolRow(1, "running"),
       ...Array.from({ length: 499 }, (_, index) => ({
@@ -985,7 +1045,7 @@ describe("selectProjectedTimelinePage", () => {
       toolRow(501, "completed"),
     ];
 
-    const page = selectProjectedTimelinePage({ rows, direction: "tail", limit: 100 });
+    const page = await selectProjectedTimelinePage({ rows, direction: "tail", limit: 100 });
 
     expect(page.entries.some((entry) => entry.item.type === "tool_call")).toBe(true);
     expect(page.endSeq).toBe(501);
