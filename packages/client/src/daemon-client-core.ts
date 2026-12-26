@@ -1907,6 +1907,14 @@ export function supportsUsageReports(features: ServerInfoStatusPayload["features
   return features?.usageSources === true || features?.providerUsageList === true;
 }
 
+/** A usage list selects one agent's accounts or some report IDs, not both. */
+export function assertOneUsageSelector(
+  options: { agentId?: string; reportIds?: string[] } | undefined,
+): void {
+  if (options?.agentId !== undefined && options.reportIds !== undefined)
+    throw new Error("agentId and reportIds cannot be combined");
+}
+
 export class TerminalKeepUnsupportedError extends Error {
   readonly code = "TERMINALS_KEEP_UNSUPPORTED";
   // Own fields reach the CLI's JSON error output, which desktop reads.
@@ -8190,8 +8198,7 @@ export class DaemonClientCore {
     if (!supportsUsageReports(features)) {
       throw new Error("Update the host to see usage.");
     }
-    if (options?.agentId !== undefined && options.reportIds !== undefined)
-      throw new Error("agentId and reportIds cannot be combined");
+    assertOneUsageSelector(options);
     // COMPAT(providerUsageList): added in v0.1.98, remove after 2027-03-26.
     if (features?.usageSources !== true) {
       if (options?.agentId !== undefined)

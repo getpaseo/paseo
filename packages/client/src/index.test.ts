@@ -4147,10 +4147,24 @@ test("workspace scripts are listed, started and stopped", async () => {
   await client.close();
 });
 
-test.each(Object.entries(requestOptionCalls))(
-  "%s waits for the host as long as timeoutMs",
-  async (_name, { call }) => {
-    const { client } = await connectClient({ ...WORKSPACE_FEATURES, ...everyGatedFeature });
+const deadlineCalls = [
+  ...Object.entries(requestOptionCalls).map(([name, { call }]) => ({ name, call, host: {} })),
+  // The same call reaches an older host through another request.
+  {
+    name: "usage.list on an older host",
+    call: requestOptionCalls["usage.list"].call,
+    host: { usageSources: false, providerUsageList: true },
+  },
+];
+
+test.each(deadlineCalls)(
+  "$name waits for the host as long as timeoutMs",
+  async ({ call, host }) => {
+    const { client } = await connectClient({
+      ...WORKSPACE_FEATURES,
+      ...everyGatedFeature,
+      ...host,
+    });
     vi.useFakeTimers();
     try {
       let failure: unknown;
@@ -4908,25 +4922,6 @@ test("usage.list narrows an older host's reports to reportIds", async () => {
 
   expect((await listed).reports.map((report) => report.id)).toEqual(["claude"]);
   expect(heard).toEqual(["claude"]);
-  await client.close();
-});
-
-test("usage.list waits for an older host as long as timeoutMs", async () => {
-  const { client } = await connectClient({ providerUsageList: true });
-  vi.useFakeTimers();
-  try {
-    let failure: unknown;
-    void client.usage.list({ timeoutMs: 90_000 }).catch((error: unknown) => {
-      failure = error;
-    });
-
-    await vi.advanceTimersByTimeAsync(89_999);
-    expect(failure).toBeUndefined();
-    await vi.advanceTimersByTimeAsync(1);
-    expect(failure).toMatchObject({ message: expect.stringContaining("90000ms") });
-  } finally {
-    vi.useRealTimers();
-  }
   await client.close();
 });
 

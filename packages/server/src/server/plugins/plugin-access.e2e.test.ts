@@ -1171,13 +1171,13 @@ test("listing usage needs daemon.read in every plugin context", async () => {
   const owner = makeDeviceClient({ url, version });
   let collaborator: DaemonClient | null = null;
 
-  const ids = ["fixture:bad", "fixture:expired", "fixture:one", "fixture:throws"];
-  const statuses = ["error", "unavailable", "available", "error"];
-  const listed = {
-    list: ids.map((id, index) => `${id}=${statuses[index]}`).join(","),
-    heard: ids.join(","),
+  const ids = ["fixture:bad", "fixture:expired", "fixture:one", "fixture:throws"].join(",");
+  const listed = { listed: ids, heard: ids, error: "" };
+  const denied = {
+    listed: "",
+    heard: "",
+    error: expect.stringMatching(/not authorized|access_denied/i),
   };
-  const denied = { list: expect.stringMatching(/not authorized|access_denied/i), heard: "" };
 
   try {
     await owner.connect();

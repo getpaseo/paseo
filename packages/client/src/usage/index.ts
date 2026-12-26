@@ -1,5 +1,6 @@
 import type { UsageReportEntry } from "@getpaseo/protocol/messages";
 import {
+  assertOneUsageSelector,
   HostFeatureUnsupportedError,
   supportsUsageReports,
   // The core module, not `daemon-client.js`: that one carries the strict codec, which lean entry
@@ -32,9 +33,7 @@ export function createUsageActions(client: DaemonClientCore): PaseoUsageActions 
   return {
     list: async (options) => {
       // Checked before the host's features, so every host gives an untyped caller the same error.
-      if (options?.agentId !== undefined && options.reportIds !== undefined) {
-        throw new Error("agentId and reportIds cannot be combined");
-      }
+      assertOneUsageSelector(options);
       requireUsage(client, options?.agentId);
       const { reports } = await client.listUsageReports(
         {
