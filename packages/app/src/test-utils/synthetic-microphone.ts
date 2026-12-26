@@ -23,7 +23,8 @@ export interface SyntheticMicrophone {
   readonly openedContexts: readonly AudioContext[];
   holdNextPermission(): PermissionHandle;
   holdNextClose(): CloseHandle;
-  deliverPcmFrame(): void;
+  deliverPcmFrame(options?: { fill?: number; processorIndex?: number }): void;
+  hasAudioProcessHandler(processorIndex?: number): boolean;
   endLatestTrack(): void;
 }
 
@@ -48,7 +49,7 @@ export function installSyntheticMicrophone(): SyntheticMicrophone {
   const closeQueue: HeldCloseEntry[] = [];
   const heldCloses: HeldCloseEntry[] = [];
   const unheldCloses: Array<Promise<void>> = [];
-  let latestProcessor: ScriptProcessorNode | null = null;
+  const processors: ScriptProcessorNode[] = [];
 
   const openClonedStream = () => {
     const opening = stream.clone();
@@ -76,7 +77,7 @@ export function installSyntheticMicrophone(): SyntheticMicrophone {
 
   OriginalAudioContext.prototype.createScriptProcessor = function (...args) {
     const processor = originalCreateScriptProcessor.apply(this, args);
-    latestProcessor = processor;
+    processors.push(processor);
     return processor;
   };
 
@@ -136,13 +137,22 @@ export function installSyntheticMicrophone(): SyntheticMicrophone {
         settled: entry.settled.promise,
       };
     },
-    deliverPcmFrame() {
-      if (!latestProcessor?.onaudioprocess) {
+    deliverPcmFrame(options?: { fill?: number; processorIndex?: number }) {
+      const processor =
+        options?.processorIndex !== undefined
+          ? processors[options.processorIndex]
+          : processors.at(-1);
+      if (!processor?.onaudioprocess) {
         throw new Error("Expected active ScriptProcessorNode");
       }
       const inputBuffer = fixtureContext.createBuffer(1, 4096, fixtureContext.sampleRate);
-      inputBuffer.getChannelData(0).fill(0.25);
-      latestProcessor.onaudioprocess({ inputBuffer } as AudioProcessingEvent);
+      inputBuffer.getChannelData(0).fill(options?.fill ?? 0.25);
+      processor.onaudioprocess({ inputBuffer } as AudioProcessingEvent);
+    },
+    hasAudioProcessHandler(processorIndex?: number) {
+      const processor =
+        processorIndex !== undefined ? processors[processorIndex] : processors.at(-1);
+      return Boolean(processor?.onaudioprocess);
     },
     endLatestTrack() {
       tracks.at(-1)?.dispatchEvent(new Event("ended"));
