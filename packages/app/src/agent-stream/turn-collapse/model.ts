@@ -46,8 +46,8 @@ export interface CollapseTurnsInput {
   /** True when older rows exist above the start of `tail`, making a leading promptless turn partial. */
   hasOlderHistory?: boolean;
   expandedHostIds: ReadonlySet<string>;
-  /** Turns that ended with a tool call or group open; they stay as they ran. */
-  unfoldedHostIds: ReadonlySet<string>;
+  /** Call IDs from turns that ended with a tool call or group open; those turns stay as they ran. */
+  unfoldedCallIds: ReadonlySet<string>;
   /** The calls a tool-call group row stands for; undefined for a single call. */
   getGroupedCalls: (itemId: string) => readonly (ToolCallItem | ThoughtItem)[] | undefined;
   /** The previous fold of the same history, whose unchanged summary rows are reused. */
@@ -201,16 +201,12 @@ function resolveLiveSegmentKey(input: {
 }
 
 function isTurnUnfolded(
-  unfoldedIds: ReadonlySet<string>,
-  turnKey: string,
-  summaryHost: StreamItem | undefined,
+  unfoldedCallIds: ReadonlySet<string>,
   folded: readonly StreamItem[],
   getGroupedCalls: CollapseTurnsInput["getGroupedCalls"],
 ): boolean {
-  if (unfoldedIds.size === 0) return false;
-  if (unfoldedIds.has(turnKey)) return true;
-  if (summaryHost !== undefined && unfoldedIds.has(summaryHost.id)) return true;
-  return collectCallIds(folded, getGroupedCalls).some((id) => unfoldedIds.has(id));
+  if (unfoldedCallIds.size === 0) return false;
+  return collectCallIds(folded, getGroupedCalls).some((id) => unfoldedCallIds.has(id));
 }
 
 function resolveLiveTurnInfo(input: {
@@ -324,7 +320,7 @@ export function collapseTurns(input: CollapseTurnsInput): TurnCollapse {
     const folded = tail.slice(runStart, replyIndex);
     const tools = summarizeTurn(folded, input.getGroupedCalls);
     if (
-      isTurnUnfolded(input.unfoldedHostIds, turnKey, summaryHost, folded, input.getGroupedCalls) ||
+      isTurnUnfolded(input.unfoldedCallIds, folded, input.getGroupedCalls) ||
       !hasFoldableWork(tools, folded)
     ) {
       output.push(...tail.slice(runStart, runEnd));

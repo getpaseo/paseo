@@ -54,7 +54,7 @@ function collapse(tail: StreamItem[], options: Partial<CollapseTurnsInput> = {})
     tail,
     isLatestTurnOpen: false,
     expandedHostIds: new Set(),
-    unfoldedHostIds: new Set(),
+    unfoldedCallIds: new Set(),
     getGroupedCalls: () => undefined,
     previousSummaryRowsByHostId: new Map(),
     ...options,
@@ -387,7 +387,7 @@ describe("collapseTurns", () => {
     // steering and later prompt arrival, without preventing segment 2 from folding on finish.
     const keptOpen = collapse(afterSteer, {
       isLatestTurnOpen: true,
-      unfoldedHostIds: new Set(["c1"]),
+      unfoldedCallIds: new Set(["c1"]),
     });
     expect(ids(keptOpen.tail)).toEqual(["u1", "c1", "a1", "u2", "c2"]);
     expect(keptOpen.summaryRowsByHostId.size).toBe(0);
@@ -405,7 +405,7 @@ describe("collapseTurns", () => {
     const unfoldedByCallId = new Set(["c1"]);
     const beforePromptLoad = collapse(promptlessSteered, {
       hasOlderHistory: true,
-      unfoldedHostIds: unfoldedByCallId,
+      unfoldedCallIds: unfoldedByCallId,
     });
     expect(ids(beforePromptLoad.tail)).toEqual([
       "c1",
@@ -421,7 +421,7 @@ describe("collapseTurns", () => {
         { ...shell("c0"), turnId: "turn-1" },
         ...promptlessSteered,
       ],
-      { hasOlderHistory: false, unfoldedHostIds: unfoldedByCallId },
+      { hasOlderHistory: false, unfoldedCallIds: unfoldedByCallId },
     );
     expect(ids(afterPromptLoad.tail)).toEqual([
       "u1",
@@ -434,10 +434,10 @@ describe("collapseTurns", () => {
     ]);
   });
 
-  it("leaves a finished turn as it ran when it is listed as unfolded", () => {
+  it("leaves a finished turn as it ran when one of its calls is listed in unfoldedCallIds", () => {
     const tail = [user("u1"), shell("c1"), reply("r1"), user("u2"), shell("c2"), reply("r2")];
 
-    const result = collapse(tail, { unfoldedHostIds: new Set(["u2"]) });
+    const result = collapse(tail, { unfoldedCallIds: new Set(["c2"]) });
 
     expect(ids(result.tail)).toEqual(["u1", "turn-summary:r1", "r1", "u2", "c2", "r2"]);
     expect([...result.summaryRowsByHostId.keys()]).toEqual(["r1"]);
