@@ -50,6 +50,20 @@ Agent 配置保存在该主机的 `daemon.agentProfiles` 中。可用的设置�
 
 编排者会调用 [`list_profiles`](/docs/reference/mcp#list_profiles)，为每项任务选择合适的设置并启动子 Agent。说明仅用于指导设置选择，子 Agent 的具体工作内容仍应写在它的任务提示词中。
 
+[`create_agent`](/docs/reference/mcp#create_agent) 没有 `profile` 参数。按下表传入所选配置的值：
+
+| `list_profiles` 字段 | `create_agent` 输入                     |
+| -------------------- | --------------------------------------- |
+| `provider` + `model` | `provider`，格式为 `<provider>/<model>` |
+| `modeId`             | `settings.modeId`                       |
+| `thinkingOptionId`   | `settings.thinkingOptionId`             |
+| `systemPrompt`       | `settings.systemPrompt`                 |
+| `options`            | `settings.features`                     |
+
+省略未设置的选项。如果配置没有 `model`，请先选择一个模型，再调用 `create_agent`。
+
+主机启用用量报告后，有匹配报告的配置会通过 `usageReportIds` 引用 `list_profiles` 返回的顶层 `usage` 映射中的报告。
+
 内置的 [Paseo 技能](/docs/skills#paseo-paseo-reference)会指示 Agent 在委派前查看已保存的配置并阅读说明。如果没有匹配的配置，它会引导 Agent 检查已配置的 [Provider](/docs/providers) 和模型，并向你说明所采用的备选方案。
 
 ## 使用自定义模式 {#use-a-custom-mode}
