@@ -290,6 +290,7 @@ export const LeftSidebar = memo(function LeftSidebar({ active }: { active: boole
     closeSidebar,
   });
   const hasDivision = isDocked && !leading.resizable;
+  const hasDivider = !isCompactLayout && !hasDivision;
   // The built-in list draws no scrollbar. A plugin's view may, along the edge the handle sits on.
   const showsDefaultView = useIsDefaultSidebarViewShown();
   const viewportWidth = contentAreaWidth;
@@ -330,12 +331,13 @@ export const LeftSidebar = memo(function LeftSidebar({ active }: { active: boole
   const sidebarSurfaceStyle = useMemo(
     () => [
       styles.sidebarSurface,
+      hasDivider && styles.sidebarSurfaceUnderDivider,
       {
         paddingTop: leading.insets.top,
         paddingBottom: isCompactLayout ? 0 : leading.insets.bottom,
       },
     ],
-    [isCompactLayout, leading.insets.bottom, leading.insets.top],
+    [hasDivider, isCompactLayout, leading.insets.bottom, leading.insets.top],
   );
 
   const phoneMoreActions = useMemo<PhoneMoreActions>(
@@ -436,7 +438,7 @@ export const LeftSidebar = memo(function LeftSidebar({ active }: { active: boole
             docked={isDocked}
             resize={resize}
             resizeHandleTestID="left-sidebar-resize-handle"
-            divider={!isCompactLayout && !hasDivision}
+            divider={hasDivider}
             scrollbarOnEdge={!showsDefaultView}
           >
             <View style={sidebarSurfaceStyle}>
@@ -971,6 +973,12 @@ const styles = StyleSheet.create((theme) => ({
     flex: 1,
     minHeight: 0,
     backgroundColor: theme.colors.surfaceSidebar,
+  },
+  // The dock frame draws its line over this edge. This gives the line its own point, so content
+  // keeps the same inset from the line as from the left edge.
+  sidebarSurfaceUnderDivider: {
+    borderRightWidth: theme.borderWidth[1],
+    borderRightColor: "transparent",
   },
   sidebarDragArea: {
     position: "relative",
