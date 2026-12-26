@@ -1,10 +1,21 @@
-import { createContext, useContext } from "react";
-import type { View } from "react-native";
+import { createContext, useContext, type ReactNode } from "react";
+import type { View, ViewProps } from "react-native";
 import type { SharedValue } from "react-native-reanimated";
 import { measureInWindow } from "./measure";
 
+export interface RawKeyboardTranslateViewProps extends ViewProps {
+  children: ReactNode;
+  enabled?: boolean;
+  /** Space between the view's resting bottom edge and the bottom of the window. */
+  bottomClearance?: number;
+  /** Minimum gap kept between the view's bottom edge and the top of an open keyboard. */
+  keyboardGap?: number;
+}
+
 export interface KeyboardShiftContextValue {
   shift: SharedValue<number>;
+  /** Raw keyboard height in window points (not `bottomInset`-subtracted), updated on the UI thread. */
+  rawHeight: SharedValue<number>;
   /** Space reserved at keyboard boundaries, never updated by animation frames. */
   layoutShift: SharedValue<number>;
   isMoving: SharedValue<boolean>;
@@ -18,6 +29,20 @@ export const KeyboardShiftContext = createContext<KeyboardShiftContextValue | nu
  * above are not: it changes when a keyboard motion starts and ends, never per frame.
  */
 export const KeyboardTargetShiftContext = createContext(0);
+
+/**
+ * The raw keyboard height in window points the keyboard is at, or moving to. Updated at
+ * keyboard motion boundaries (never per frame) so window-anchored chrome can fit layout synchronously.
+ */
+export const KeyboardTargetRawHeightContext = createContext(0);
+
+/** Overrides the target raw keyboard height for subtrees under test. */
+export const KeyboardTargetRawHeightProvider = KeyboardTargetRawHeightContext.Provider;
+
+/** Read the target raw keyboard height in window points (0 when closed). */
+export function useTargetRawKeyboardHeight(): number {
+  return useContext(KeyboardTargetRawHeightContext);
+}
 
 /** How the nearest KeyboardTranslateView moves its descendants with the keyboard. */
 export interface KeyboardTranslation {

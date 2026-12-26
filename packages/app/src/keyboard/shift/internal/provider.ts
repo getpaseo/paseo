@@ -16,10 +16,16 @@ import { scheduleOnRN } from "react-native-worklets";
 import {
   DEFAULT_IOS_KEYBOARD_INSET_MIN_HEIGHT,
   resolveKeyboardShift,
+  resolveRawKeyboardHeight,
   reserveKeyboardLayoutShift,
   shouldReconcileHiddenKeyboardEnd,
 } from "./policy";
-import { KeyboardShiftContext, KeyboardTargetShiftContext, useKeyboardShift } from "./context";
+import {
+  KeyboardShiftContext,
+  KeyboardTargetRawHeightContext,
+  KeyboardTargetShiftContext,
+  useKeyboardShift,
+} from "./context";
 
 type KeyboardShiftMode = "translate" | "padding";
 
@@ -31,9 +37,20 @@ export function KeyboardShiftProvider({ children }: { children: ReactNode }) {
   const isMoving = useSharedValue(false);
   const layoutShift = useSharedValue(0);
   const [targetShift, setTargetShift] = useState(0);
+  const [targetRawHeight, setTargetRawHeight] = useState(0);
   useEffect(() => {
     bottomInset.value = insets.bottom;
   }, [bottomInset, insets.bottom]);
+
+  const rawHeight = useDerivedValue(() => {
+    "worklet";
+    return resolveRawKeyboardHeight({
+      rawKeyboardHeight: Math.abs(keyboardHeight.value),
+      keyboardProgress: keyboardProgress.value,
+      isIos,
+      iosMinHeight: DEFAULT_IOS_KEYBOARD_INSET_MIN_HEIGHT,
+    });
+  });
 
   const shift = useDerivedValue(() => {
     "worklet";
@@ -50,9 +67,16 @@ export function KeyboardShiftProvider({ children }: { children: ReactNode }) {
     {
       onStart: (event) => {
         "worklet";
+        const startProgress = event.height > 0 ? 1 : 0;
+        const targetRaw = resolveRawKeyboardHeight({
+          rawKeyboardHeight: event.height,
+          keyboardProgress: startProgress,
+          isIos,
+          iosMinHeight: DEFAULT_IOS_KEYBOARD_INSET_MIN_HEIGHT,
+        });
         const target = resolveKeyboardShift({
           rawKeyboardHeight: event.height,
-          keyboardProgress: event.height > 0 ? 1 : 0,
+          keyboardProgress: startProgress,
           bottomInset: bottomInset.value,
           isIos,
           iosMinHeight: DEFAULT_IOS_KEYBOARD_INSET_MIN_HEIGHT,
@@ -64,9 +88,16 @@ export function KeyboardShiftProvider({ children }: { children: ReactNode }) {
         });
         isMoving.value = true;
         scheduleOnRN(setTargetShift, target);
+        scheduleOnRN(setTargetRawHeight, targetRaw);
       },
       onEnd: (event) => {
         "worklet";
+        const targetRaw = resolveRawKeyboardHeight({
+          rawKeyboardHeight: event.height,
+          keyboardProgress: event.progress,
+          isIos,
+          iosMinHeight: DEFAULT_IOS_KEYBOARD_INSET_MIN_HEIGHT,
+        });
         const target = resolveKeyboardShift({
           rawKeyboardHeight: event.height,
           keyboardProgress: event.progress,
@@ -85,6 +116,7 @@ export function KeyboardShiftProvider({ children }: { children: ReactNode }) {
         }
         isMoving.value = false;
         scheduleOnRN(setTargetShift, target);
+        scheduleOnRN(setTargetRawHeight, targetRaw);
       },
     },
     [bottomInset, isIos, isMoving, keyboardHeight, keyboardProgress, layoutShift],
@@ -93,17 +125,22 @@ export function KeyboardShiftProvider({ children }: { children: ReactNode }) {
   const value = useMemo(
     () => ({
       shift,
+      rawHeight,
       layoutShift,
       isMoving,
       bottomInset,
     }),
-    [bottomInset, isMoving, layoutShift, shift],
+    [bottomInset, isMoving, layoutShift, rawHeight, shift],
   );
 
   return createElement(
     KeyboardShiftContext.Provider,
     { value },
-    createElement(KeyboardTargetShiftContext.Provider, { value: targetShift }, children),
+    createElement(
+      KeyboardTargetShiftContext.Provider,
+      { value: targetShift },
+      createElement(KeyboardTargetRawHeightContext.Provider, { value: targetRawHeight }, children),
+    ),
   );
 }
 

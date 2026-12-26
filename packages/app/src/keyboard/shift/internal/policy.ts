@@ -10,10 +10,13 @@ export function reserveKeyboardLayoutShift(input: {
   return input.phase === "start" ? Math.max(input.current, input.target) : input.target;
 }
 
-export function resolveKeyboardShift(input: {
+/**
+ * Raw software keyboard height in window coordinates (never subtracting safe-area bottomInset),
+ * filtering out closed frames and small iOS accessory/prediction bars.
+ */
+export function resolveRawKeyboardHeight(input: {
   rawKeyboardHeight: number;
   keyboardProgress: number;
-  bottomInset: number;
   isIos: boolean;
   iosMinHeight: number;
 }): number {
@@ -29,7 +32,46 @@ export function resolveKeyboardShift(input: {
     return 0;
   }
 
-  return Math.max(0, input.rawKeyboardHeight - input.bottomInset);
+  return input.rawKeyboardHeight;
+}
+
+export function resolveKeyboardShift(input: {
+  rawKeyboardHeight: number;
+  keyboardProgress: number;
+  bottomInset: number;
+  isIos: boolean;
+  iosMinHeight: number;
+}): number {
+  "worklet";
+
+  const rawHeight = resolveRawKeyboardHeight(input);
+  if (!(rawHeight > 0)) {
+    return 0;
+  }
+
+  return Math.max(0, rawHeight - input.bottomInset);
+}
+
+/**
+ * Distance a window-anchored view (such as the vertical bar's bottom groups) lifts for a raw
+ * software keyboard height measured from the window's bottom edge.
+ */
+export function resolveRawKeyboardLift(input: {
+  rawKeyboardHeight: number;
+  enabled: boolean;
+  bottomClearance: number;
+  keyboardGap: number;
+}): number {
+  "worklet";
+  if (!input.enabled || !(input.rawKeyboardHeight > 0)) {
+    return 0;
+  }
+  const netClearance = input.bottomClearance - input.keyboardGap;
+  if (netClearance >= 0) {
+    return Math.max(0, input.rawKeyboardHeight - netClearance);
+  }
+  const shortfall = -netClearance;
+  return input.rawKeyboardHeight + Math.min(shortfall, input.rawKeyboardHeight);
 }
 
 /** Distance a KeyboardTranslateView lifts its content for a given keyboard shift. */
