@@ -24,14 +24,14 @@ export function isSidebarActiveAgent(input: AgentStateBucketInput): boolean {
 // Most urgent first, for collapsing a project's workspaces into one badge. This is
 // deliberately NOT STATUS_BUCKET_ORDER below, which ranks "attention" above "running": on a
 // collapsed project row we want an actively-working project to keep showing the loader,
-// so "running" and "waiting" outrank "attention" here. needs_input and failed still win over
-// them; done stays last.
+// so "running" outranks "attention" here. "attention" outranks "waiting" so an unread finish
+// keeps its dot inside the waiting ring. needs_input and failed still win; done stays last.
 const STATUS_BUCKET_PRIORITY: readonly SidebarStateBucket[] = [
   "needs_input",
   "failed",
   "running",
-  "waiting",
   "attention",
+  "waiting",
   "done",
 ];
 

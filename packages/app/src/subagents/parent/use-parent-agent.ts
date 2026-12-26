@@ -11,6 +11,7 @@ export interface ParentAgent {
   label: string | null;
   icon: PanelDescriptor["icon"];
   statusBucket: SidebarStateBucket | null;
+  waiting: boolean;
   open: () => void;
 }
 
@@ -38,6 +39,7 @@ export function useParentAgent(serverId: string, parentAgentId: string): ParentA
     label: descriptor.label || null,
     icon: descriptor.icon,
     statusBucket: descriptor.statusBucket,
+    waiting: descriptor.waiting === true,
     open,
   };
 }

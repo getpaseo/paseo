@@ -9,7 +9,7 @@ import {
 } from "./agent-state-bucket.js";
 
 describe("deriveAgentStateBucket", () => {
-  it("shows idle agents with background work as waiting while preserving attention precedence", () => {
+  it("shows an unread finish as attention even while background work runs, and read agents as waiting", () => {
     const backgroundWork = { count: 1 };
     expect(
       deriveAgentStateBucket({
@@ -18,7 +18,8 @@ describe("deriveAgentStateBucket", () => {
         requiresAttention: true,
         attentionReason: "finished",
       }),
-    ).toBe("waiting");
+    ).toBe("attention");
+    expect(deriveAgentStateBucket({ status: "idle", backgroundWork })).toBe("waiting");
     expect(
       deriveAgentStateBucket({ status: "idle", backgroundWork, attentionReason: "permission" }),
     ).toBe("needs_input");
@@ -161,7 +162,7 @@ describe("getWorkspaceStateBucketPriority", () => {
         (left, right) =>
           getWorkspaceStateBucketPriority(left) - getWorkspaceStateBucketPriority(right),
       ),
-    ).toEqual(["needs_input", "failed", "running", "waiting", "attention", "done"]);
+    ).toEqual(["needs_input", "failed", "running", "attention", "waiting", "done"]);
   });
 });
 

@@ -1,7 +1,7 @@
 import { memo } from "react";
 import { View } from "react-native";
 import Svg, { Circle } from "react-native-svg";
-import { withUnistyles } from "react-native-unistyles";
+import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { StatusMarkFrame, type StatusRingProps } from "@/components/status-ring/frame";
 import {
   STATUS_RING_STROKE,
@@ -13,6 +13,7 @@ import {
 import { isNative } from "@/constants/platform";
 import type { Theme } from "@/styles/theme";
 import { getStatusDotColor } from "@/utils/status-dot-color";
+import { STATUS_INDICATOR_FILLED_DOT_SIZE } from "@/utils/status-indicator-geometry";
 
 /**
  * The dashed ring in a `size` box, drawn in pixels rather than a scaled view box so the stroke is
@@ -65,10 +66,19 @@ const waitingColorMapping = (theme: Theme) => ({
  * the running ring's frame, stroke and colour, drawn as a dashed circle (a ring of short arcs)
  * with no centre dot and no motion.
  */
-export const StatusWaitingRing = memo(function StatusWaitingRing({ backdrop }: StatusRingProps) {
+export const StatusWaitingRing = memo(function StatusWaitingRing({
+  backdrop,
+  attention = false,
+}: StatusRingProps & {
+  /** An unread finish: the attention dot sits in the ring, so the ring does not hide it. */
+  attention?: boolean;
+}) {
   return (
     <StatusMarkFrame backdrop={backdrop} testID="status-waiting-ring">
       <WaitingRingDashes uniProps={waitingColorMapping} />
+      {attention ? (
+        <View style={styles.attentionDot} testID="status-waiting-ring-attention" />
+      ) : null}
     </StatusMarkFrame>
   );
 });
@@ -88,3 +98,13 @@ export function WaitingRingIcon({ size, color }: { size: number; color: string }
     </View>
   );
 }
+
+const styles = StyleSheet.create((theme) => ({
+  attentionDot: {
+    position: "absolute",
+    width: STATUS_INDICATOR_FILLED_DOT_SIZE,
+    height: STATUS_INDICATOR_FILLED_DOT_SIZE,
+    borderRadius: theme.borderRadius.full,
+    backgroundColor: getStatusDotColor({ theme, bucket: "attention" }) ?? undefined,
+  },
+}));

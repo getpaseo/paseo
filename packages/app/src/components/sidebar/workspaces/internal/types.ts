@@ -52,7 +52,14 @@ export type CreateTarget =
     };
 
 export type Mark =
-  | { kind: "icon"; viewKey: string; uri: string | null; status: SidebarStateBucket | null }
+  | {
+      kind: "icon";
+      viewKey: string;
+      uri: string | null;
+      status: SidebarStateBucket | null;
+      /** Some workspace of a collapsed project still waits. */
+      waiting?: boolean;
+    }
   | { kind: "bucket"; bucket: StatusBucket }
   | { kind: "folder" };
 
