@@ -1,4 +1,7 @@
 import { describe, expect, it } from "vitest";
+import { createElement, type ComponentProps } from "react";
+import { renderToString } from "react-dom/server";
+import { ForgeShorthandProvider, useForgeShorthand } from "./forge-shorthand/index";
 import {
   buildForgeBlobUrl,
   buildForgeBranchTreeUrl,
@@ -391,6 +394,56 @@ describe("links resolved by the daemon (forgeWeb)", () => {
     expect(buildForgeBlobUrl("github", { ...input, path: "a.ts" })).toBe(
       "https://github.com/fork-owner/repo/blob/feature/only-on-fork/a.ts",
     );
+  });
+
+  it("honors the daemon-published http scheme for a self-hosted GitLab SSH remote", () => {
+    expect(
+      buildForgeReferenceUrl("gitlab", {
+        remoteUrl: "ssh://git@gitlab.example.test:2222/group/project.git",
+        forgeWeb: { host: "gitlab.example.test", scheme: "http" },
+        sigil: "!",
+        number: 42,
+      }),
+    ).toBe("http://gitlab.example.test/group/project/-/merge_requests/42");
+  });
+
+  it("keeps https for a cloud host even when a scheme is published", () => {
+    expect(
+      buildForgeReferenceUrl("gitlab", {
+        remoteUrl: "git@gitlab.com:group/project.git",
+        forgeWeb: { host: "gitlab.com", scheme: "http" },
+        sigil: "!",
+        number: 42,
+      }),
+    ).toBe("https://gitlab.com/group/project/-/merge_requests/42");
+  });
+
+  it("keeps https for a self-hosted https remote even when http is published", () => {
+    expect(
+      buildForgeReferenceUrl("gitlab", {
+        remoteUrl: "https://gitlab.example.test/group/project.git",
+        forgeWeb: { host: "gitlab.example.test", scheme: "http" },
+        sigil: "!",
+        number: 42,
+      }),
+    ).toBe("https://gitlab.example.test/group/project/-/merge_requests/42");
+  });
+
+  it("carries the published http scheme through ForgeShorthandProvider to !42", () => {
+    let resolved: string | null | undefined;
+    const Capture = () => ((resolved = useForgeShorthand()?.resolve("!42") ?? null), null);
+    renderToString(
+      createElement(
+        ForgeShorthandProvider,
+        {
+          forge: "gitlab",
+          remoteUrl: "git@example.test:g/p.git",
+          forgeWeb: { host: "example.test", scheme: "http" },
+        } as ComponentProps<typeof ForgeShorthandProvider>,
+        createElement(Capture),
+      ),
+    );
+    expect(resolved).toBe("http://example.test/g/p/-/merge_requests/42");
   });
 
   it("keeps the scheme and port of a self-hosted http remote", () => {

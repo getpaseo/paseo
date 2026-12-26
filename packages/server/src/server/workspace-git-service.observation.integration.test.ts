@@ -24,6 +24,8 @@ import {
   type CheckoutStatusGit,
 } from "../utils/checkout-git.js";
 import { createGitHubService, GitHubCommandError } from "../services/github-service.js";
+import { createForgeResolver } from "../services/forge-resolver.js";
+import { createGitLabService } from "../services/gitlab-service.js";
 import { createFileObserver } from "./file-observer/index.js";
 import { WorkspaceGitServiceImpl } from "./workspace-git-service.js";
 import type { FileChange, FileObserver, SubscribeToFileChanges } from "./file-observer/index.js";
@@ -1201,7 +1203,7 @@ async function snapshotOf(
 async function expectForgeWebEventually(
   service: WorkspaceGitServiceImpl,
   repo: string,
-  expected: { host: string; referenceRepository?: string },
+  expected: { host: string; referenceRepository?: string; scheme?: string },
 ) {
   await expect
     .poll(async () => (await service.getSnapshot(repo, { includeForge: false })).forgeWeb, {
@@ -1416,6 +1418,86 @@ test("a failed parent lookup is retried by the pull request status poll, keeping
     reason: "forge-web-test",
   });
   expect(forced.forgeWeb).toEqual({ host: "github.com", referenceRepository: "main-owner/repo" });
+}, 30_000);
+
+test("a failed scheme lookup for a self-hosted GitLab remote is retried and then publishes http", async () => {
+  const repo = createCheckoutWithOrigin("git@gitlab.example.com:group/project.git");
+  let nowMs = Date.parse("2026-01-01T00:00:00Z");
+  let projectCalls = 0;
+  let pollStatus: ((status: null) => void) | undefined;
+  const gitlab = createGitLabService({
+    resolveGlabPath: async () => "glab",
+    runner: async (args) => {
+      if (args[0] === "api" && args[1] === "projects/group%2Fproject") {
+        projectCalls += 1;
+        if (projectCalls === 2) {
+          throw new Error("request timed out");
+        }
+        return {
+          stdout: JSON.stringify({
+            path_with_namespace: "group/project",
+            web_url: "http://gitlab.example.com/group/project",
+            forked_from_project: { path_with_namespace: "upstream/project" },
+          }),
+          stderr: "",
+        };
+      }
+      return { stdout: "null", stderr: "" };
+    },
+  });
+  // GitLab has no retain-poll hook: wrap the real service the way the
+  // failed-parent test wraps GitHub, so the test can drive the poll that
+  // queues a due forge-web retry.
+  const gitlabWithPoll = Object.assign(Object.create(gitlab), {
+    retainCurrentPullRequestStatusPoll: (options: { onStatus?: (status: null) => void }) => {
+      pollStatus = options.onStatus;
+      return { unsubscribe: () => {} };
+    },
+  });
+  const forgeResolver = createForgeResolver({
+    createService: (forge) => (forge === "gitlab" ? gitlabWithPoll : null),
+    probeForge: async () => "gitlab",
+    resolveSshHostname: async () => null,
+  });
+  const service = new WorkspaceGitServiceImpl({
+    logger: pino({ enabled: false }),
+    paseoHome: path.join(path.dirname(repo), "home"),
+    deps: {
+      now: () => new Date(nowMs),
+      runGitFetch: async () => ({ changes: [], error: null }),
+      forgeResolver,
+      resolveSshHostname: async () => null,
+    },
+  });
+  const subscription = service.registerWorkspace({ cwd: repo }, () => {});
+  cleanup.push(async () => {
+    subscription.unsubscribe();
+    await service.dispose();
+    gitlab.dispose?.();
+  });
+
+  const failed = await service.getSnapshot(repo, {
+    includeForge: true,
+    force: true,
+    reason: "forge-web-test",
+  });
+  await expect.poll(() => pollStatus, { timeout: 10_000 }).toBeDefined();
+  // The reference lookup (first call) succeeds; the scheme lookup (second
+  // call) times out, so the published entry must not settle yet.
+  await expect.poll(() => projectCalls, { timeout: 10_000 }).toBeGreaterThanOrEqual(2);
+  await new Promise<void>((resolve) => setTimeout(resolve, 0));
+  expect(failed.forgeWeb?.host).toBe("gitlab.example.com");
+
+  // Advance past the retry delay and fire the status poll (the only periodic
+  // driver), exactly as the failed-parent test above does.
+  nowMs += 61_000;
+  pollStatus?.(null);
+
+  await expectForgeWebEventually(service, repo, {
+    host: "gitlab.example.com",
+    referenceRepository: "upstream/project",
+    scheme: "http",
+  });
 }, 30_000);
 
 test("a successful parent lookup is reused across forced refreshes of the same remote", async () => {
