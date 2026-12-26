@@ -1,4 +1,8 @@
-import { useOverlayRegistration, type KeyboardInputEvent } from "@/keyboard";
+import {
+  isRestoringOverlayFocus,
+  useOverlayRegistration,
+  type KeyboardInputEvent,
+} from "@/keyboard";
 import {
   createContext,
   useCallback,
@@ -26,7 +30,6 @@ import { isWeb } from "@/constants/platform";
 import { usePointerCapabilities } from "@/hooks/pointer-capabilities";
 import { computeHoverBridgeRect, type RectLike } from "@/hooks/hover-safe-zone-tracker";
 import { useHoverSafeZone } from "@/hooks/use-hover-safe-zone";
-import { focusCameFromKeyboard } from "./focus-origin";
 import {
   computePosition,
   measureElement,
@@ -241,11 +244,13 @@ function PointerHoverCard({
     const trigger = triggerRef.current as unknown as HTMLElement | null;
     if (!trigger) return;
     const focusEntered = (event: FocusEvent) => {
+      // Closing an unmounted overlay restores focus on a microtask, after passive effects have
+      // re-attached this listener. Restored focus is not the user moving onto the trigger.
+      if (isRestoringOverlayFocus()) return;
       const target = event.target as Element;
-      const fromKeyboard = focusCameFromKeyboard(target);
-      keyboardFocusedRef.current = fromKeyboard;
+      keyboardFocusedRef.current = target.matches(":focus-visible");
       if (trigger.contains(target)) {
-        if (fromKeyboard) openNow();
+        openNow();
       } else if ((contentRef.current as unknown as HTMLElement | null)?.contains(target)) {
         clearGraceTimer();
       }
