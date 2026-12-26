@@ -267,7 +267,12 @@ interface SummaryMeasures {
 }
 
 type SummaryMeasuresAction =
-  | { type: "available"; width: number; content: MeasuredContent }
+  | {
+      type: "available";
+      width: number;
+      content: MeasuredContent;
+      cachedCopies?: CachedCopyWidths | null;
+    }
   | { type: "copy"; copy: MeasuredCopy; measured: MeasuredWidth; available: number | null };
 
 const UNMEASURED_SUMMARY: SummaryMeasures = {
@@ -305,11 +310,17 @@ function reduceSummaryMeasures(
   action: SummaryMeasuresAction,
 ): SummaryMeasures {
   if (action.type === "available") {
-    if (state.available === action.width) return state;
-    const next = { ...state, available: action.width };
+    const hydrated = applyCachedCopies(
+      state,
+      action.content.measureKey,
+      action.cachedCopies ?? null,
+      state.available,
+    );
+    if (hydrated.available === action.width) return hydrated;
+    const next = { ...hydrated, available: action.width };
     return chooseMeasuredLayout(next, action.content) ===
-      chooseMeasuredLayout(state, action.content)
-      ? state
+      chooseMeasuredLayout(hydrated, action.content)
+      ? hydrated
       : next;
   }
   const current = state[action.copy];
@@ -402,38 +413,34 @@ function useMeasuredSummary(
     });
   }, [cache, measureKey, measures]);
 
-  useLayoutEffect(() => {
-    const width = latestAvailable.current;
-    if (width === null) return;
-    setMeasures((current) =>
-      reduceSummaryMeasures(
-        applyCachedCopies(current, measureKey, cachedCopies, current.available),
-        {
+  const applyAvailableWidth = useCallback(
+    (width: number) => {
+      setMeasures((current) =>
+        reduceSummaryMeasures(current, {
           type: "available",
           width,
           content: { measureKey, meterCount },
-        },
-      ),
-    );
-  }, [cachedCopies, measureKey, meterCount]);
+          cachedCopies,
+        }),
+      );
+    },
+    [cachedCopies, measureKey, meterCount],
+  );
+
+  useLayoutEffect(() => {
+    const width = latestAvailable.current;
+    if (width === null) return;
+    applyAvailableWidth(width);
+  }, [applyAvailableWidth]);
 
   const onAvailableLayout = useCallback(
     (event: LayoutChangeEvent) => {
       const width = layoutWidth(event);
       latestAvailable.current = width;
       cache?.setAvailable(width);
-      setMeasures((current) =>
-        reduceSummaryMeasures(
-          applyCachedCopies(current, measureKey, cachedCopies, current.available),
-          {
-            type: "available",
-            width,
-            content: { measureKey, meterCount },
-          },
-        ),
-      );
+      applyAvailableWidth(width);
     },
-    [cache, cachedCopies, measureKey, meterCount],
+    [applyAvailableWidth, cache],
   );
   const onCopyLayout = useCallback(
     (copy: MeasuredCopy, event: LayoutChangeEvent) => {

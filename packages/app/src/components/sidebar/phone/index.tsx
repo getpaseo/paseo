@@ -32,6 +32,10 @@ import {
   PhoneHostsButton,
   type PhoneMoreActions,
 } from "./internal/floating-controls";
+import {
+  defaultCompactDrawerWarmupScheduler,
+  scheduleCompactDrawerWarmup,
+} from "./internal/idle-warmup";
 import { PhonePluginsGroup } from "./internal/plugins-group";
 import { PhoneSidebarVerticalBar } from "./internal/vertical-bar";
 
@@ -62,12 +66,10 @@ function useCompactDrawerChromeMounted(
       return;
     }
     if (idleReady) return;
-    if (typeof requestIdleCallback === "function") {
-      const handle = requestIdleCallback(() => setIdleReady(true));
-      return () => cancelIdleCallback(handle);
-    }
-    const timer = setTimeout(() => setIdleReady(true), 0);
-    return () => clearTimeout(timer);
+    return scheduleCompactDrawerWarmup({
+      ...defaultCompactDrawerWarmupScheduler,
+      onReady: () => setIdleReady(true),
+    });
   }, [active, enabled, idleReady, sidebarPresented]);
 
   return enabled && (active || sidebarPresented || idleReady);
