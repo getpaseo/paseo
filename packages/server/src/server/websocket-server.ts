@@ -16,6 +16,10 @@ import {
 import { createAgentQueueBackend, type AgentQueueBackend } from "./session/agent-queue-source.js";
 import { createArchiveHeads, type ArchiveHeads } from "./archive/index.js";
 import {
+  createLiveHeartbeatsBackend,
+  type LiveHeartbeatsBackend,
+} from "./schedule/live-heartbeats.js";
+import {
   agentTakeoverHooks,
   sendPreparedPromptToAgent,
   waitForAgentRunStartWithTimeout,
@@ -1017,6 +1021,7 @@ export class VoiceAssistantWebSocketServer {
   /** Synced agent queues. Callers evict an agent's partition when it is archived or deleted. */
   readonly agentQueue: AgentQueueBackend;
   private readonly archiveHeads: ArchiveHeads;
+  private readonly liveHeartbeats: LiveHeartbeatsBackend;
   private readonly workspaceFileObserver: FileObserver;
   private readonly projectConfigStore: ProjectConfigStore;
   private readonly creationService: CreationService;
@@ -1351,6 +1356,10 @@ export class VoiceAssistantWebSocketServer {
       checkoutDiffManager,
     });
     this.scheduleService = requiredServices.scheduleService;
+    this.liveHeartbeats = createLiveHeartbeatsBackend({
+      scheduleService: this.scheduleService,
+      onError: (err) => this.logger.error({ err }, "Failed to emit live heartbeats update"),
+    });
     this.checkoutDiffManager = requiredServices.checkoutDiffManager;
     this.github = github ?? createGitHubService();
     this.workspaceGitService = workspaceGitService ?? createFallbackWorkspaceGitService();
@@ -1892,6 +1901,7 @@ export class VoiceAssistantWebSocketServer {
     this.networkTunnel.close();
     this.agentQueue.close();
     this.archiveHeads.close();
+    this.liveHeartbeats.close();
     this.connectedClientsNotifier.close();
     await this.agentMessages.close();
     await this.connectedHosts.close();
@@ -2575,6 +2585,7 @@ export class VoiceAssistantWebSocketServer {
       agentMessages: this.agentMessages,
       agentQueue: this.agentQueue,
       archiveHeads: this.archiveHeads,
+      liveHeartbeats: this.liveHeartbeats,
       workspaceFileObserver: this.workspaceFileObserver,
       projectConfigStore: this.projectConfigStore,
       creationService: this.creationService,
@@ -3987,6 +3998,8 @@ export class VoiceAssistantWebSocketServer {
         unarchiveAgent: true,
         // COMPAT(syncErrorCodes): added in v0.23.0, remove gate after 2027-06-26.
         syncErrorCodes: true,
+        // COMPAT(liveHeartbeats): added in v0.23.0, remove gate after 2027-06-26.
+        liveHeartbeats: true,
         // COMPAT(providerSubagentArchive): added in v0.23.0, remove gate after 2027-06-16.
         providerSubagentArchive: true,
         ...(this.accessService ? { daemonAccounts: true } : {}),

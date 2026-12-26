@@ -106,8 +106,32 @@ export function asPushNotifications(
   return createStub<SessionOptions["pushNotifications"]>(stub);
 }
 
-export function asScheduleService(): SessionOptions["scheduleService"] {
-  return createStub<SessionOptions["scheduleService"]>({});
+export function asScheduleService(
+  stub: Partial<SessionOptions["scheduleService"]> = {},
+): SessionOptions["scheduleService"] {
+  return createStub<SessionOptions["scheduleService"]>({
+    listLiveAgentHeartbeats: async () => [],
+    onLiveHeartbeatsChanged: () => () => {},
+    ...stub,
+  });
+}
+
+export function asLiveHeartbeats(
+  stub: Partial<SessionOptions["liveHeartbeats"]> = {},
+): SessionOptions["liveHeartbeats"] {
+  return createStub<SessionOptions["liveHeartbeats"]>({
+    read: async () => ({
+      mode: "snapshot",
+      epoch: "test-epoch",
+      headSeq: 0,
+      reason: "no_cursor",
+      snapshot: { items: [], meta: null },
+    }),
+    subscribe: () => () => {},
+    flush: async () => {},
+    close: () => {},
+    ...stub,
+  });
 }
 
 export function asCheckoutDiffManager(stub: {
