@@ -1,5 +1,9 @@
 import type { DesktopCommandHandler } from "../../settings/desktop-settings-commands.js";
 import {
+  onWebContentsDocumentEnd,
+  type DocumentLifetimeWebContents,
+} from "../../window/document-lifetime.js";
+import {
   createSystemOutputMuteAdapter,
   type CommandResult,
   type CommandRunner,
@@ -21,14 +25,8 @@ export interface OutputMuteController {
   restoreAll(): Promise<void>;
 }
 
-export interface OutputMuteWebContents {
+export interface OutputMuteWebContents extends DocumentLifetimeWebContents {
   readonly id: number;
-  on(
-    event: "did-start-navigation",
-    listener: (event: unknown, url: string, isSameDocument: boolean, isMainFrame: boolean) => void,
-  ): unknown;
-  on(event: "render-process-gone", listener: (event: unknown, details: unknown) => void): unknown;
-  once(event: "destroyed", listener: () => void): unknown;
 }
 
 export function createOutputMuteController({
@@ -37,13 +35,23 @@ export function createOutputMuteController({
   adapter: OutputMuteAdapter;
 }): OutputMuteController {
   const activeClaimIds = new Set<number>();
-  let didPaseoMute = false;
+  let mutedDeviceId: string | null = null;
   let queue: Promise<void> = Promise.resolve();
 
   function enqueue(operation: () => Promise<void>): Promise<void> {
     const next = queue.then(operation, operation);
     queue = next.catch(() => undefined);
     return next;
+  }
+
+  async function releaseMutedDevice(): Promise<void> {
+    if (mutedDeviceId === null) {
+      return;
+    }
+    const restored = await adapter.setMuted(mutedDeviceId, false);
+    if (restored) {
+      mutedDeviceId = null;
+    }
   }
 
   return {
@@ -55,18 +63,20 @@ export function createOutputMuteController({
         const hadActiveClaims = activeClaimIds.size > 0;
         activeClaimIds.add(claimId);
 
-        if (hadActiveClaims) {
-          // Another window already holds the mute claim; never re-mute if the user unmuted.
+        if (hadActiveClaims || mutedDeviceId !== null) {
+          // Another window already holds the mute claim (or a prior restore has not succeeded yet);
+          // never re-mute if the user unmuted mid-dictation, and keep ownership of the muted device.
           return;
         }
 
         const state = await adapter.readMuted();
         if (state.status !== "unmuted") {
-          didPaseoMute = false;
           return;
         }
 
-        didPaseoMute = await adapter.setMuted(true);
+        if (await adapter.setMuted(state.deviceId, true)) {
+          mutedDeviceId = state.deviceId;
+        }
       });
     },
     restore(claimId) {
@@ -75,21 +85,16 @@ export function createOutputMuteController({
           return;
         }
         activeClaimIds.delete(claimId);
-        if (activeClaimIds.size > 0 || !didPaseoMute) {
+        if (activeClaimIds.size > 0) {
           return;
         }
-        didPaseoMute = false;
-        await adapter.setMuted(false);
+        await releaseMutedDevice();
       });
     },
     restoreAll() {
       return enqueue(async () => {
         activeClaimIds.clear();
-        if (!didPaseoMute) {
-          return;
-        }
-        didPaseoMute = false;
-        await adapter.setMuted(false);
+        await releaseMutedDevice();
       });
     },
   };
@@ -99,16 +104,9 @@ export function registerOutputMuteWindow(
   contents: OutputMuteWebContents,
   controller: OutputMuteController,
 ): void {
-  const release = () => {
+  onWebContentsDocumentEnd(contents, () => {
     void controller.restore(contents.id);
-  };
-  contents.on("did-start-navigation", (_event, _url, isSameDocument, isMainFrame) => {
-    if (isMainFrame && !isSameDocument) {
-      release();
-    }
   });
-  contents.on("render-process-gone", release);
-  contents.once("destroyed", release);
 }
 
 export function createOutputMuteCommandHandlers({

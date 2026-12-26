@@ -1,20 +1,22 @@
 import type { OutputMute } from "@/audio/output-mute";
 
-export interface DictationMuteGuard {
+export interface DictationMuteController {
   start<T>(startMicrophone: () => Promise<T>): Promise<T>;
-  restore(): void;
+  stop<T>(stopMicrophone: () => Promise<T>): Promise<T>;
+  handleInterruption(onInterruption: () => void): void;
+  release(): void;
 }
 
-export function createDictationMuteGuard({
+export function createDictationMuteController({
   outputMute,
   isEnabled,
 }: {
   outputMute: OutputMute;
   isEnabled: () => boolean;
-}): DictationMuteGuard {
+}): DictationMuteController {
   let hasActiveClaim = false;
 
-  function restore(): void {
+  function release(): void {
     if (!hasActiveClaim) {
       return;
     }
@@ -33,10 +35,21 @@ export function createDictationMuteGuard({
       try {
         return await startMicrophone();
       } catch (error) {
-        restore();
+        release();
         throw error;
       }
     },
-    restore,
+    async stop<T>(stopMicrophone: () => Promise<T>): Promise<T> {
+      try {
+        return await stopMicrophone();
+      } finally {
+        release();
+      }
+    },
+    handleInterruption(onInterruption: () => void): void {
+      release();
+      onInterruption();
+    },
+    release,
   };
 }

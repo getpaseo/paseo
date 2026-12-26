@@ -1326,6 +1326,9 @@ const quitLifecycle = createQuitLifecycle({
     });
   },
   createUpdateDeadlineSignal: () => AbortSignal.timeout(UPDATE_QUIT_DEADLINE_MS),
+  onRestoreOutputMuteError: (error) => {
+    log.error("[output-mute] failed to restore audio output on quit", error);
+  },
   onStopError: (error) => {
     log.error("[desktop daemon] failed to stop managed daemon on quit", error);
   },

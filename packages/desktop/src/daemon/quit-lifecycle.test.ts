@@ -342,4 +342,25 @@ describe("quit-lifecycle", () => {
     await waitForQuitLifecycle();
     expect(events).toEqual(["restore-mute"]);
   });
+
+  it("reports a rejected restoreOutputMute to onRestoreOutputMuteError instead of onStopError", async () => {
+    const events: string[] = [];
+    const quitLifecycle = createQuitLifecycle({
+      app: { exit: (code) => events.push(`exit:${code}`) },
+      closeTransportSessions: () => events.push("close-transports"),
+      restoreOutputMute: async () => {
+        throw new Error("mute restore boom");
+      },
+      stopDesktopManagedDaemonIfNeeded: async () => false,
+      installAppUpdateOnQuit: async () => false,
+      createUpdateDeadlineSignal: () => new AbortController().signal,
+      onRestoreOutputMuteError: () => events.push("restore-mute-error"),
+      onStopError: () => events.push("stop-error"),
+      onUpdateError: () => events.push("update-error"),
+    });
+
+    quitLifecycle.handleBeforeQuit({ preventDefault: () => events.push("prevent-default") });
+    await waitForQuitLifecycle();
+    expect(events).toEqual(["close-transports", "prevent-default", "restore-mute-error", "exit:0"]);
+  });
 });

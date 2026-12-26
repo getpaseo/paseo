@@ -165,11 +165,13 @@ export function useDictationAudioSource(config: DictationAudioSourceConfig): Dic
 
   const onPcmSegmentRef = useRef(config.onPcmSegment);
   const onErrorRef = useRef(config.onError);
+  const onInterruptionRef = useRef(config.onInterruption);
 
   useEffect(() => {
     onPcmSegmentRef.current = config.onPcmSegment;
     onErrorRef.current = config.onError;
-  }, [config.onPcmSegment, config.onError]);
+    onInterruptionRef.current = config.onInterruption;
+  }, [config.onPcmSegment, config.onError, config.onInterruption]);
 
   const refs = useRef<{
     stream: MediaStream | null;
@@ -177,6 +179,7 @@ export function useDictationAudioSource(config: DictationAudioSourceConfig): Dic
     source: MediaStreamAudioSourceNode | null;
     processor: ScriptProcessorNode | null;
     gain: GainNode | null;
+    detachEndedListeners: (() => void) | null;
     pending: Int16Array;
     started: boolean;
     mode: "pcm" | "recorder";
@@ -187,6 +190,7 @@ export function useDictationAudioSource(config: DictationAudioSourceConfig): Dic
     source: null,
     processor: null,
     gain: null,
+    detachEndedListeners: null,
     pending: new Int16Array(0),
     started: false,
     mode: "pcm",
@@ -226,6 +230,95 @@ export function useDictationAudioSource(config: DictationAudioSourceConfig): Dic
     }
   }, []);
 
+  const stop = useCallback(async () => {
+    refs.current.started = false;
+    setVolume(0);
+
+    const {
+      processor,
+      source,
+      gain,
+      context,
+      stream,
+      detachEndedListeners,
+      pending,
+      mode,
+      recorder,
+    } = refs.current;
+
+    detachEndedListeners?.();
+    disconnectDictationAudioGraph({ processor, source, gain, stream });
+
+    if (mode === "recorder") {
+      stopMediaRecorderIfActive(recorder.recorder);
+      if (recorder.stoppedPromise) {
+        await finalizeRecorderStoppedPromise({
+          stoppedPromise: recorder.stoppedPromise,
+          context,
+          decodeAudioData,
+          emitPcmSegments,
+          onError: onErrorRef.current,
+        });
+      }
+    }
+
+    if (context) {
+      try {
+        await context.close();
+      } catch {
+        // no-op
+      }
+    }
+
+    if (pending.length > 0) {
+      onPcmSegmentRef.current(int16ToBase64(pending));
+    }
+
+    refs.current = {
+      stream: null,
+      context: null,
+      source: null,
+      processor: null,
+      gain: null,
+      detachEndedListeners: null,
+      pending: new Int16Array(0),
+      started: false,
+      mode: "pcm",
+      recorder: {
+        recorder: null,
+        audioChunks: [],
+        stoppedPromise: null,
+        stoppedResolve: null,
+        stoppedReject: null,
+      },
+    };
+  }, [decodeAudioData, emitPcmSegments]);
+
+  const watchStreamEnded = useCallback(
+    (stream: MediaStream): (() => void) => {
+      const tracks = stream.getAudioTracks();
+      let handled = false;
+      const handleEnded = () => {
+        if (handled || !refs.current.started) {
+          return;
+        }
+        handled = true;
+        void stop().catch(() => undefined);
+        onInterruptionRef.current?.();
+      };
+      for (const track of tracks) {
+        track.addEventListener("ended", handleEnded);
+      }
+      return () => {
+        handled = true;
+        for (const track of tracks) {
+          track.removeEventListener("ended", handleEnded);
+        }
+      };
+    },
+    [stop],
+  );
+
   const start = useCallback(async () => {
     if (!window.isSecureContext && !isElectronRuntime()) {
       throw new AudioCaptureStartError(
@@ -241,6 +334,7 @@ export function useDictationAudioSource(config: DictationAudioSourceConfig): Dic
 
     const stream = await requestMicrophone();
     const context = new AudioContextCtor();
+    const detachEndedListeners = watchStreamEnded(stream);
 
     try {
       const source = context.createMediaStreamSource(stream);
@@ -290,6 +384,7 @@ export function useDictationAudioSource(config: DictationAudioSourceConfig): Dic
         source,
         processor,
         gain,
+        detachEndedListeners,
         pending: new Int16Array(0),
         started: true,
       };
@@ -304,6 +399,7 @@ export function useDictationAudioSource(config: DictationAudioSourceConfig): Dic
         ? (window as Window & { MediaRecorder?: typeof MediaRecorder }).MediaRecorder
         : undefined;
     if (!RecorderCtor) {
+      detachEndedListeners();
       throw new Error("MediaRecorder unavailable");
     }
 
@@ -348,6 +444,7 @@ export function useDictationAudioSource(config: DictationAudioSourceConfig): Dic
     try {
       recorder.start();
     } catch (err) {
+      detachEndedListeners();
       throw err instanceof Error ? err : new Error(String(err));
     }
 
@@ -358,64 +455,13 @@ export function useDictationAudioSource(config: DictationAudioSourceConfig): Dic
       source: null,
       processor: null,
       gain: null,
+      detachEndedListeners,
       pending: new Int16Array(0),
       started: true,
       mode: "recorder",
       recorder: recorderRefs,
     };
-  }, []);
-
-  const stop = useCallback(async () => {
-    refs.current.started = false;
-    setVolume(0);
-
-    const { processor, source, gain, context, stream, pending, mode, recorder } = refs.current;
-
-    disconnectDictationAudioGraph({ processor, source, gain, stream });
-
-    if (mode === "recorder") {
-      stopMediaRecorderIfActive(recorder.recorder);
-      if (recorder.stoppedPromise) {
-        await finalizeRecorderStoppedPromise({
-          stoppedPromise: recorder.stoppedPromise,
-          context,
-          decodeAudioData,
-          emitPcmSegments,
-          onError: onErrorRef.current,
-        });
-      }
-    }
-
-    if (context) {
-      try {
-        await context.close();
-      } catch {
-        // no-op
-      }
-    }
-
-    if (pending.length > 0) {
-      onPcmSegmentRef.current(int16ToBase64(pending));
-    }
-
-    refs.current = {
-      stream: null,
-      context: null,
-      source: null,
-      processor: null,
-      gain: null,
-      pending: new Int16Array(0),
-      started: false,
-      mode: "pcm",
-      recorder: {
-        recorder: null,
-        audioChunks: [],
-        stoppedPromise: null,
-        stoppedResolve: null,
-        stoppedReject: null,
-      },
-    };
-  }, [decodeAudioData, emitPcmSegments]);
+  }, [watchStreamEnded]);
 
   useEffect(() => {
     return () => {

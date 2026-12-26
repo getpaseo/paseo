@@ -2,8 +2,8 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react
 import { useTranslation } from "react-i18next";
 
 import { AudioCaptureStartError, type AudioCaptureStartFailure } from "@/audio";
-import { outputMute } from "@/audio/output-mute";
-import { createDictationMuteGuard } from "@/dictation/audio-source-mute";
+import { outputMute as defaultOutputMute, type OutputMute } from "@/audio/output-mute";
+import { createDictationMuteController } from "@/dictation/audio-source-mute";
 import { DictationStreamSender } from "@/dictation/dictation-stream-sender";
 import { completeDictation } from "@/dictation/result";
 import { useDictationAudioSource } from "@/hooks/use-dictation-audio-source";
@@ -24,7 +24,9 @@ export function awaitsDictationDecision(status: DictationStatus) {
   return status.kind === "failed" || status.kind === "empty";
 }
 
-export function useDictation(options: UseDictationOptions): UseDictationResult {
+export function useDictation(
+  options: UseDictationOptions & { outputMute?: OutputMute },
+): UseDictationResult {
   const { t } = useTranslation();
   const {
     targetKey,
@@ -36,7 +38,8 @@ export function useDictation(options: UseDictationOptions): UseDictationResult {
     canStart,
     canConfirm,
     enableDuration = false,
-    muteAudioWhileDictating = true,
+    muteAudioWhileDictating,
+    outputMute = defaultOutputMute,
   } = options;
 
   const [isRecording, setIsRecording] = useState(false);
@@ -252,9 +255,9 @@ export function useDictation(options: UseDictationOptions): UseDictationResult {
   const muteAudioWhileDictatingRef = useRef(muteAudioWhileDictating);
   muteAudioWhileDictatingRef.current = muteAudioWhileDictating;
 
-  const muteGuardRef = useRef<ReturnType<typeof createDictationMuteGuard> | null>(null);
-  if (!muteGuardRef.current) {
-    muteGuardRef.current = createDictationMuteGuard({
+  const muteControllerRef = useRef<ReturnType<typeof createDictationMuteController> | null>(null);
+  if (!muteControllerRef.current) {
+    muteControllerRef.current = createDictationMuteController({
       outputMute,
       isEnabled: () => muteAudioWhileDictatingRef.current,
     });
@@ -271,24 +274,25 @@ export function useDictation(options: UseDictationOptions): UseDictationResult {
       onErrorRef.current?.(err);
     },
     onInterruption: () => {
-      muteGuardRef.current?.restore();
-      try {
-        senderRef.current?.cancel();
-      } catch {
-        // no-op
-      }
-      handleDictationFailure(new Error("Dictation was interrupted by another audio source."));
+      muteControllerRef.current!.handleInterruption(() => {
+        try {
+          senderRef.current?.cancel();
+        } catch {
+          // no-op
+        }
+        handleDictationFailure(new Error("Dictation was interrupted by another audio source."));
+      });
     },
   });
   const { start: rawStartAudio, stop: rawStopAudio } = audio;
-  const startAudio = useCallback(() => muteGuardRef.current!.start(rawStartAudio), [rawStartAudio]);
-  const stopAudio = useCallback(async () => {
-    try {
-      await rawStopAudio();
-    } finally {
-      muteGuardRef.current?.restore();
-    }
-  }, [rawStopAudio]);
+  const startAudio = useCallback(
+    () => muteControllerRef.current!.start(rawStartAudio),
+    [rawStartAudio],
+  );
+  const stopAudio = useCallback(
+    () => muteControllerRef.current!.stop(rawStopAudio),
+    [rawStopAudio],
+  );
   const audioStopRef = useRef(stopAudio);
   audioStopRef.current = stopAudio;
 
@@ -523,7 +527,7 @@ export function useDictation(options: UseDictationOptions): UseDictationResult {
     if (isRecordingRef.current) {
       void audioStopRef.current().catch(() => undefined);
     }
-    muteGuardRef.current?.restore();
+    muteControllerRef.current?.release();
     reset();
   }, [reset]);
 
@@ -533,7 +537,7 @@ export function useDictation(options: UseDictationOptions): UseDictationResult {
   // Only the sender and any lingering mute claim remain to release.
   useEffect(
     () => () => {
-      muteGuardRef.current?.restore();
+      muteControllerRef.current?.release();
       senderRef.current?.dispose();
     },
     [],

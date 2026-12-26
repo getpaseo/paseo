@@ -98,6 +98,7 @@ export function createQuitLifecycle({
   stopDesktopManagedDaemonIfNeeded,
   installAppUpdateOnQuit,
   createUpdateDeadlineSignal,
+  onRestoreOutputMuteError,
   onStopError,
   onUpdateError,
 }: {
@@ -107,6 +108,7 @@ export function createQuitLifecycle({
   stopDesktopManagedDaemonIfNeeded: () => Promise<boolean>;
   installAppUpdateOnQuit: (signal: AbortSignal) => Promise<boolean>;
   createUpdateDeadlineSignal: () => AbortSignal;
+  onRestoreOutputMuteError?: (error: unknown) => void;
   onStopError: (error: unknown) => void;
   onUpdateError: (error: unknown) => void;
 }): QuitLifecycle {
@@ -133,7 +135,7 @@ export function createQuitLifecycle({
       try {
         await restoreOutputMute?.();
       } catch (error) {
-        onStopError(error);
+        onRestoreOutputMuteError?.(error);
       }
 
       try {
@@ -169,7 +171,9 @@ export function createQuitLifecycle({
     handleBeforeQuit,
     handleBeforeQuitForUpdate() {
       quittingForUpdate = true;
-      void restoreOutputMute?.().catch(onStopError);
+      void restoreOutputMute?.().catch((error) => {
+        onRestoreOutputMuteError?.(error);
+      });
       updateQuit.resolve();
     },
   };

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { OutputMute } from "@/audio/output-mute";
-import { createDictationMuteGuard } from "./audio-source-mute";
+import { createDictationMuteController } from "./audio-source-mute";
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -34,17 +34,17 @@ function createFakeOutputMute(isSupported = true): OutputMute & {
   return fake;
 }
 
-describe("createDictationMuteGuard", () => {
+describe("createDictationMuteController", () => {
   it("calls mute without awaiting it so microphone start is never delayed", async () => {
     const outputMute = createFakeOutputMute(true);
     outputMute.pendingMute = deferred<void>();
     const events: string[] = [];
-    const guard = createDictationMuteGuard({
+    const controller = createDictationMuteController({
       outputMute,
       isEnabled: () => true,
     });
 
-    await guard.start(async () => {
+    await controller.start(async () => {
       events.push("mic-started");
     });
 
@@ -56,13 +56,13 @@ describe("createDictationMuteGuard", () => {
 
   it("restores immediately when microphone start fails", async () => {
     const outputMute = createFakeOutputMute(true);
-    const guard = createDictationMuteGuard({
+    const controller = createDictationMuteController({
       outputMute,
       isEnabled: () => true,
     });
 
     await expect(
-      guard.start(async () => {
+      controller.start(async () => {
         throw new Error("permission denied");
       }),
     ).rejects.toThrow("permission denied");
@@ -70,64 +70,80 @@ describe("createDictationMuteGuard", () => {
     expect(outputMute.calls).toEqual(["mute", "restore"]);
   });
 
-  it("restores once on stop, abandon, or interruption", async () => {
+  it("restores once on stop even when stop fails or is called repeatedly", async () => {
     const outputMute = createFakeOutputMute(true);
-    const guard = createDictationMuteGuard({
+    const events: string[] = [];
+    const controller = createDictationMuteController({
       outputMute,
       isEnabled: () => true,
     });
 
-    // stop path
-    await guard.start(async () => {});
-    guard.restore();
-    guard.restore();
+    await controller.start(async () => {});
+    await controller.stop(async () => {
+      events.push("mic-stopped");
+    });
+    await controller.stop(async () => {});
+
+    expect(events).toEqual(["mic-stopped"]);
     expect(outputMute.calls).toEqual(["mute", "restore"]);
 
-    // interruption path
-    outputMute.calls.length = 0;
-    await guard.start(async () => {});
-    guard.restore();
-    expect(outputMute.calls).toEqual(["mute", "restore"]);
+    await controller.start(async () => {});
+    await expect(
+      controller.stop(async () => {
+        throw new Error("stop failed");
+      }),
+    ).rejects.toThrow("stop failed");
+    expect(outputMute.calls).toEqual(["mute", "restore", "mute", "restore"]);
+  });
+
+  it("restores before invoking the interruption callback", async () => {
+    const outputMute = createFakeOutputMute(true);
+    const events: string[] = [];
+    const controller = createDictationMuteController({
+      outputMute,
+      isEnabled: () => true,
+    });
+
+    await controller.start(async () => {});
+    controller.handleInterruption(() => {
+      events.push(`interrupted:${outputMute.calls.join(",")}`);
+    });
+
+    expect(events).toEqual(["interrupted:mute,restore"]);
   });
 
   it("still restores if the setting is turned off mid-recording", async () => {
     const outputMute = createFakeOutputMute(true);
     let enabled = true;
-    const guard = createDictationMuteGuard({
+    const controller = createDictationMuteController({
       outputMute,
       isEnabled: () => enabled,
     });
 
-    await guard.start(async () => {});
+    await controller.start(async () => {});
     enabled = false;
-    guard.restore();
+    await controller.stop(async () => {});
 
     expect(outputMute.calls).toEqual(["mute", "restore"]);
   });
 
-  it("skips mute and restore when the setting is disabled", async () => {
-    const outputMute = createFakeOutputMute(true);
-    const guard = createDictationMuteGuard({
-      outputMute,
+  it("skips mute and restore when the setting is disabled or unsupported", async () => {
+    const disabledMute = createFakeOutputMute(true);
+    const disabled = createDictationMuteController({
+      outputMute: disabledMute,
       isEnabled: () => false,
     });
+    await disabled.start(async () => {});
+    await disabled.stop(async () => {});
+    expect(disabledMute.calls).toEqual([]);
 
-    await guard.start(async () => {});
-    guard.restore();
-
-    expect(outputMute.calls).toEqual([]);
-  });
-
-  it("skips mute and restore when the platform does not support output mute", async () => {
-    const outputMute = createFakeOutputMute(false);
-    const guard = createDictationMuteGuard({
-      outputMute,
+    const unsupportedMute = createFakeOutputMute(false);
+    const unsupported = createDictationMuteController({
+      outputMute: unsupportedMute,
       isEnabled: () => true,
     });
-
-    await guard.start(async () => {});
-    guard.restore();
-
-    expect(outputMute.calls).toEqual([]);
+    await unsupported.start(async () => {});
+    await unsupported.stop(async () => {});
+    expect(unsupportedMute.calls).toEqual([]);
   });
 });

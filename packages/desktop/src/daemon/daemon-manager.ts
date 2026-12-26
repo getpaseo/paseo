@@ -41,8 +41,6 @@ import {
 } from "../settings/desktop-settings-commands.js";
 import {
   createOutputMuteCommandHandlers,
-  createOutputMuteController,
-  createSystemOutputMuteAdapter,
   type OutputMuteController,
 } from "../features/output-mute/index.js";
 import type { DesktopSettings } from "../settings/desktop-settings.js";
@@ -504,14 +502,11 @@ export function createDaemonCommandHandlers(options?: {
   outputMute?: OutputMuteController;
 }): Record<string, DesktopCommandHandler> {
   const attachments = options?.attachments ?? createDesktopAttachmentManager();
-  const outputMute =
-    options?.outputMute ??
-    createOutputMuteController({
-      adapter: createSystemOutputMuteAdapter({ platform: process.platform }),
-    });
   return {
     ...createDesktopSettingsCommandHandlers({ settingsStore: getDesktopSettingsStore() }),
-    ...createOutputMuteCommandHandlers({ controller: outputMute }),
+    ...(options?.outputMute
+      ? createOutputMuteCommandHandlers({ controller: options.outputMute })
+      : {}),
     desktop_get_runtime_info: () => ({
       appVersion: resolveDesktopAppVersion(),
       runningUnderARM64Translation: isRunningUnderARM64Translation(),
@@ -594,9 +589,9 @@ export function createDaemonCommandHandlers(options?: {
   };
 }
 
-export function registerDaemonManager(options?: {
+export function registerDaemonManager(options: {
   attachments?: DesktopAttachmentManager;
-  outputMute?: OutputMuteController;
+  outputMute: OutputMuteController;
 }): void {
   const handlers = createDaemonCommandHandlers(options);
 
