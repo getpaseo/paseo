@@ -254,9 +254,17 @@ test("rewinding past a script removes the subagents it started, at any depth", a
     parentToolCallId: PARENT_ID,
   };
   const pi = new FakePi();
+  const logger = pino({ level: "silent" });
   const manager = new AgentManager({
-    clients: { pi: new PiRpcAgentClient({ logger: pino({ level: "silent" }), runtime: pi }) },
-    logger: pino({ level: "silent" }),
+    clients: {
+      pi: new PiRpcAgentClient({
+        logger,
+        runtime: pi,
+        // The manager checks that the command exists; the fake runtime never runs it.
+        runtimeSettings: { command: { mode: "replace", argv: [process.execPath] } },
+      }),
+    },
+    logger,
   });
   const agent = await manager.createAgent({ provider: "pi", cwd: process.cwd() }, undefined, {
     workspaceId: undefined,
