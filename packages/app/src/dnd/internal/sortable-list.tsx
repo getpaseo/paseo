@@ -20,6 +20,8 @@ import Animated, {
   type SharedValue,
 } from "react-native-reanimated";
 import { StyleSheet } from "react-native-unistyles";
+import { useOverlayKeys, type KeyboardInputEvent } from "@/keyboard";
+import { OVERLAY_Z } from "@/lib/overlay-root";
 import type {
   DragAxis,
   DragEndResult,
@@ -53,6 +55,8 @@ import {
 import { isSortableSourceForList, sortableListTargetId, sortableSourceId } from "./sortable-math";
 
 const DISPLACE_TIMING = { duration: 150 };
+const ESCAPE_OVERLAY_KEYS = ["Escape"] as const;
+const DND_ESCAPE_OVERLAY_LAYER = OVERLAY_Z.tooltip + 1000;
 
 function writeDisplacement(cell: DisplacementCell, value: number, animate: boolean): void {
   const shared = cell as SharedValue<number>;
@@ -279,10 +283,11 @@ function SortableRowInner<T>({
     () => ({
       focusable: !disabled,
       isLifted: () => controller.isKeyboardLifted(itemKey),
+      isActive: isKeyboardLifted,
       onKeyDown: (event) => controller.handleKeyDown(itemKey, event),
       onBlur: () => controller.handleBlur(itemKey),
     }),
-    [controller, disabled, itemKey],
+    [controller, disabled, isKeyboardLifted, itemKey],
   );
 
   let slotStyle: ViewStyle | undefined;
@@ -408,6 +413,30 @@ export function SortableList<T, K extends keyof DragPayloadMap = keyof DragPaylo
   }, [axis, controller, disabled, feedback, handleCommitReorder, handleExternalDrop, keys]);
 
   useEffect(() => () => controller.dispose(), [controller]);
+
+  const isKeyboardLifting = useSyncExternalStore(
+    controller.subscribeKeyboard,
+    controller.hasActiveKeyboardLift,
+    controller.hasActiveKeyboardLift,
+  );
+  const handleKeyboardLiftEscape = useCallback(
+    (event: KeyboardInputEvent) => {
+      if (event.key !== "Escape" || !controller.hasActiveKeyboardLift()) return false;
+      event.preventDefault();
+      event.stopPropagation();
+      controller.cancelKeyboardLift();
+      return true;
+    },
+    [controller],
+  );
+  useOverlayKeys({
+    name: "paseo/dnd-keyboard-reorder",
+    keys: ESCAPE_OVERLAY_KEYS,
+    active: isKeyboardLifting,
+    layer: DND_ESCAPE_OVERLAY_LAYER,
+    manageFocus: false,
+    onKeyDown: handleKeyboardLiftEscape,
+  });
 
   const registerRowNode = useCallback((itemKey: string, node: unknown) => {
     if (node) {

@@ -4,7 +4,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import type { ComponentProps, ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
-import { Keyboard, Platform, Text, View } from "react-native";
+import { Keyboard, Platform, type ScrollView as RNScrollView, Text, View } from "react-native";
 import type {
   DimensionValue,
   StyleProp,
@@ -36,6 +36,7 @@ import {
 } from "@/components/ui/isolated-bottom-sheet-modal";
 import { useRetainedPanelActive } from "@/components/retained-panel";
 import { ScrollView } from "@/components/ui/scroll-view";
+import { useDragScrollContainer } from "@/dnd";
 import { isWeb } from "@/constants/platform";
 import { BottomSafeAreaInset } from "@/components/ui/bottom-safe-area-inset";
 import { EditingTextInput, type EditingTextInputHandle } from "@/components/ui/text-input";
@@ -747,6 +748,12 @@ function CompactSheetBody({
   // while a scrollable body without a footer pads its scroll content so items scroll behind the
   // system bar and still clear it at rest.
   const bodyClearanceStyle = useBottomSheetSafeAreaPaddingStyle(scrollable && !footer);
+  const scrollRef = useRef<RNScrollView>(null);
+  const { scrollProps: dragScrollProps, ScrollScope } = useDragScrollContainer({
+    scrollRef,
+    axis: "vertical",
+    disabled: !scrollable,
+  });
   return (
     <SheetVisibleFrame footer={footer} safeAreaInset={scrollable ? "footer" : "frame"}>
       {header ? (
@@ -760,14 +767,18 @@ function CompactSheetBody({
       <View style={[styles.compactStaticContent, bodyStyle]}>
         {scrollable ? (
           <ScrollView
+            ref={scrollRef}
+            {...dragScrollProps}
             style={styles.bottomSheetVisibleScroll}
             contentContainerStyle={SCROLL_CONTENT_GROW}
             keyboardShouldPersistTaps="handled"
             showsVerticalScrollIndicator={false}
           >
-            <Animated.View style={[SCROLL_CONTENT_GROW, bodyClearanceStyle]}>
-              <SheetContent style={[styles.contentGrow, contentStyle]}>{children}</SheetContent>
-            </Animated.View>
+            <ScrollScope>
+              <Animated.View style={[SCROLL_CONTENT_GROW, bodyClearanceStyle]}>
+                <SheetContent style={[styles.contentGrow, contentStyle]}>{children}</SheetContent>
+              </Animated.View>
+            </ScrollScope>
           </ScrollView>
         ) : (
           <View style={styles.compactStaticContent}>
@@ -1048,6 +1059,13 @@ function AdaptiveModalSheetPresentation({
     onKeyDown: handleOverlayKeyDown,
     initialFocus,
   });
+  const desktopScrollRef = useRef<RNScrollView>(null);
+  const { scrollProps: desktopDragScrollProps, ScrollScope: DesktopScrollScope } =
+    useDragScrollContainer({
+      scrollRef: desktopScrollRef,
+      axis: "vertical",
+      disabled: surface !== "dialog" || !scrollable,
+    });
 
   if (surface === "sheet") {
     return (
@@ -1101,12 +1119,16 @@ function AdaptiveModalSheetPresentation({
       <View style={[scrollable ? styles.desktopScrollContainer : desktopStaticStyle, bodyStyle]}>
         {scrollable ? (
           <ScrollView
+            ref={desktopScrollRef}
+            {...desktopDragScrollProps}
             style={styles.desktopScroll}
             contentContainerStyle={SCROLL_CONTENT_GROW}
             keyboardShouldPersistTaps="handled"
             showsVerticalScrollIndicator
           >
-            <SheetContent style={[styles.contentGrow, contentStyle]}>{children}</SheetContent>
+            <DesktopScrollScope>
+              <SheetContent style={[styles.contentGrow, contentStyle]}>{children}</SheetContent>
+            </DesktopScrollScope>
           </ScrollView>
         ) : (
           <SheetContent style={[desktopStaticStyle, contentStyle]}>{children}</SheetContent>

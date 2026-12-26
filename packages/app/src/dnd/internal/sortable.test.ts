@@ -109,6 +109,26 @@ describe("sortable-math", () => {
     expect(moveWide.get("t2")).toBe(0);
     expect(moveWide.get("t3")).toBe(-128);
   });
+
+  it("uses dragged item leading/trailing bounds so bordered rows and header-handle cards swap at halfway regardless of grab offset", () => {
+    // Two 61px rows (e.g. 1px top border + 60px inner row): grabbing row 1 at +31px (0.5px below
+    // midpoint) and dragging up 61px places its top edge at 0 (past row 0 midpoint 30.5).
+    const borderedRows: SortableItemSlot[] = [
+      { key: "r0", start: 0, size: 61 },
+      { key: "r1", start: 61, size: 61 },
+    ];
+    expect(computeTargetIndex(31, borderedRows, 1, { start: 0, end: 61 })).toBe(0);
+    expect(computeTargetIndex(82, borderedRows, 1, { start: 51, end: 112 })).toBe(1);
+
+    // Tall 150px card grabbed near its top header (+20px) dragged down halfway (+75px) over a
+    // 150px sibling swaps cleanly even though the pointer (95) has not reached the sibling midpoint (225).
+    const tallCards: SortableItemSlot[] = [
+      { key: "c0", start: 0, size: 150 },
+      { key: "c1", start: 150, size: 150 },
+    ];
+    expect(computeTargetIndex(95, tallCards, 0, { start: 75, end: 225 })).toBe(1);
+    expect(computeTargetIndex(94, tallCards, 0, { start: 74, end: 224 })).toBe(0);
+  });
 });
 
 describe("reorder-order-hold", () => {

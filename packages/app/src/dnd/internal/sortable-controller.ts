@@ -73,7 +73,7 @@ interface ActivePointerDrag extends MeasuredListTrack {
   targetIndex: number;
   dragStartKeys: readonly string[];
   startPointer: { x: number; y: number } | null;
-  anchorSource: "none" | "layout" | "measured";
+  anchorSource: "none" | "live-layout" | "snapshot-layout" | "measured";
   activeRawRect: WindowRect | null;
 }
 
@@ -231,11 +231,13 @@ export function createSortableController(initial: SortableControllerConfig) {
       });
       return;
     }
-    if (drag.anchorSource !== "none") return;
+    if (drag.anchorSource === "measured" || drag.anchorSource === "snapshot-layout") return;
     const listRect = drag.snapshotListRect ?? drag.liveListRect;
+    const nextSource = drag.snapshotListRect ? "snapshot-layout" : "live-layout";
+    if (!listRect || drag.anchorSource === nextSource) return;
     const layout = rowLayouts.get(drag.key);
-    if (!listRect || !layout) return;
-    drag.anchorSource = "layout";
+    if (!layout) return;
+    drag.anchorSource = nextSource;
     setPreviewAnchor({
       width: layout.width,
       height: layout.height,
@@ -397,8 +399,20 @@ export function createSortableController(initial: SortableControllerConfig) {
         indicatorIndex: targetIndex === drag.fromIndex ? null : insertionIndex,
       };
     }
+    let activeBounds: { start: number; end: number } | undefined;
+    if (
+      previewAnchor &&
+      (drag.anchorSource === "measured" || drag.anchorSource === "snapshot-layout")
+    ) {
+      const start =
+        axis === "vertical"
+          ? localPointer + previewAnchor.offsetY
+          : localPointer + previewAnchor.offsetX;
+      const size = axis === "vertical" ? previewAnchor.height : previewAnchor.width;
+      activeBounds = { start, end: start + size };
+    }
     return {
-      targetIndex: computeTargetIndex(localPointer, drag.slots, drag.fromIndex),
+      targetIndex: computeTargetIndex(localPointer, drag.slots, drag.fromIndex, activeBounds),
       indicatorIndex: null,
     };
   };
@@ -623,6 +637,8 @@ export function createSortableController(initial: SortableControllerConfig) {
     subscribeIndicator: (fn: () => void) => subscribe(indicatorListeners, fn),
 
     isKeyboardLifted: (itemKey: string): boolean => keyboard.getState().activeKey === itemKey,
+    hasActiveKeyboardLift: (): boolean => keyboard.getState().activeKey !== null,
+    cancelKeyboardLift: () => keyboard.cancel(),
     getAnnouncement: (): string => keyboard.getState().announcement,
     subscribeKeyboard: keyboard.subscribe,
     handleKeyDown: (itemKey: string, event: DragHandleKeyEvent): boolean =>

@@ -435,6 +435,14 @@ test.describe("usage modal and settings", () => {
       .getByRole("button", { name: "Reorder alpha plan", exact: true });
     await alphaHandle.focus();
     await expect(alphaHandle).toBeFocused();
+    // Escape cancels a lifted keyboard reorder without closing the Usage dialog.
+    await page.keyboard.press("Space");
+    await expect(alphaHandle).toHaveAttribute("aria-pressed", "true");
+    await page.keyboard.press("ArrowDown");
+    await page.keyboard.press("Escape");
+    await expect(alphaHandle).not.toHaveAttribute("aria-pressed", "true");
+    await expect(usageModal(page)).toBeVisible();
+    await expectUsageCardOrder(page, ["alpha:a", "beta:home", "beta:work"]);
     await alphaHandle.blur();
 
     // Turning a source off in the dedicated Sources list removes its card and sidebar summary.

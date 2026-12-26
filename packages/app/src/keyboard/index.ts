@@ -1,5 +1,5 @@
 export { useOverlayRegistration, type OverlayHandle } from "./internal/overlay";
-export { isRestoringOverlayFocus } from "./internal/overlay-registration";
+export { isRestoringOverlayFocus, useOverlayKeys } from "./internal/overlay-registration";
 export type { KeyboardInputEvent } from "./internal/overlays";
 export {
   dispatchTopOverlayKeyDown,

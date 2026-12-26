@@ -288,6 +288,30 @@ async function openRowActionMenu(page: Page, name: string): Promise<void> {
   await trigger.click();
 }
 
+export function agentProfileDragHandle(page: Page, name: string): Locator {
+  return agentProfileList(page).getByRole("button", { name: `Reorder ${name}`, exact: true });
+}
+
+export async function dragAgentProfileAbove(
+  page: Page,
+  name: string,
+  targetName: string,
+): Promise<void> {
+  const row = agentProfileRow(page, name);
+  const target = agentProfileRow(page, targetName);
+  await row.hover();
+  const handle = await agentProfileDragHandle(page, name).boundingBox();
+  const targetBox = await target.boundingBox();
+  if (!handle || !targetBox) throw new Error("Both agent profile rows must be on screen to drag.");
+  const x = handle.x + handle.width / 2;
+  const startY = handle.y + handle.height / 2;
+  await page.mouse.move(x, startY);
+  await page.mouse.down();
+  await page.mouse.move(x, startY - 10, { steps: 3 });
+  await page.mouse.move(x, targetBox.y + 4, { steps: 12 });
+  await page.mouse.up();
+}
+
 export async function moveAgentProfileUp(page: Page, name: string): Promise<void> {
   await openRowActionMenu(page, name);
   await page.getByRole("menuitem", { name: "Move up", exact: true }).click();
