@@ -94,7 +94,7 @@ index 4fe912c..f813e2d 100644
      implementation("com.facebook.fresco:fresco:${FRESCO_VERSION}") {
          exclude group: 'com.facebook.soloader'
 diff --git a/node_modules/react-native-svg/android/src/main/java/com/horcrux/svg/SvgView.java b/node_modules/react-native-svg/android/src/main/java/com/horcrux/svg/SvgView.java
-index f04da14..a47d02b 100644
+index f04da14..7c6f00c 100644
 --- a/node_modules/react-native-svg/android/src/main/java/com/horcrux/svg/SvgView.java
 +++ b/node_modules/react-native-svg/android/src/main/java/com/horcrux/svg/SvgView.java
 @@ -60,6 +60,8 @@ public class SvgView extends ReactViewGroup implements ReactCompoundView, ReactC
@@ -118,7 +118,7 @@ index f04da14..a47d02b 100644
      }
    }
  
-@@ -119,10 +118,44 @@ public class SvgView extends ReactViewGroup implements ReactCompoundView, ReactC
+@@ -119,10 +118,66 @@ public class SvgView extends ReactViewGroup implements ReactCompoundView, ReactC
    @Override
    protected void onDetachedFromWindow() {
      super.onDetachedFromWindow();
@@ -144,6 +144,28 @@ index f04da14..a47d02b 100644
 +    mBitmapCache = cache;
 +  }
 +
++  boolean appendCacheKey(SvgBitmapCache.KeyBuilder key, int width, int height) {
++    if (toDataUrlTask != null || isResponsible() || getChildCount() == 0) {
++      return false;
++    }
++    if (!key.appendInt(width)
++        || !key.appendInt(height)
++        || !key.appendFloat(mScale)
++        || !key.appendInt(mCurrentColor)
++        || !key.appendString(mAlign)) {
++      return false;
++    }
++    if (mAlign != null
++        && (!key.appendFloat(mMinX)
++            || !key.appendFloat(mMinY)
++            || !key.appendFloat(mVbWidth)
++            || !key.appendFloat(mVbHeight)
++            || !key.appendInt(mMeetOrSlice))) {
++      return false;
++    }
++    return key.appendChildren(this, mScale);
++  }
++
 +  private @Nullable Bitmap obtainBitmap() {
 +    SvgBitmapCache cache =
 +        mBitmapCache != null ? mBitmapCache : SvgBitmapCache.getShared(getContext());
@@ -165,7 +187,7 @@ index f04da14..a47d02b 100644
    }
  
    @Override
-@@ -132,7 +165,7 @@ public class SvgView extends ReactViewGroup implements ReactCompoundView, ReactC
+@@ -132,7 +187,7 @@ public class SvgView extends ReactViewGroup implements ReactCompoundView, ReactC
      }
      super.onDraw(canvas);
      if (mBitmap == null) {
@@ -174,14 +196,7 @@ index f04da14..a47d02b 100644
      }
      if (mBitmap != null) {
        mPaint.reset();
-@@ -156,9 +189,15 @@ public class SvgView extends ReactViewGroup implements ReactCompoundView, ReactC
-     toDataUrlTask = task;
-   }
- 
-+  boolean hasToDataUrlTask() {
-+    return toDataUrlTask != null;
-+  }
-+
+@@ -159,6 +214,8 @@ public class SvgView extends ReactViewGroup implements ReactCompoundView, ReactC
    @Override
    protected void onSizeChanged(int w, int h, int oldw, int oldh) {
      super.onSizeChanged(w, h, oldw, oldh);
@@ -190,31 +205,6 @@ index f04da14..a47d02b 100644
      this.invalidate();
    }
  
-@@ -176,17 +215,17 @@ public class SvgView extends ReactViewGroup implements ReactCompoundView, ReactC
-   private final Map<String, VirtualView> mDefinedFilters = new HashMap<>();
-   private final Map<String, Brush> mDefinedBrushes = new HashMap<>();
-   private Canvas mCanvas;
--  private final float mScale;
-+  final float mScale;
-   private final Paint mPaint = new Paint();
- 
--  private float mMinX;
--  private float mMinY;
--  private float mVbWidth;
--  private float mVbHeight;
-+  float mMinX;
-+  float mMinY;
-+  float mVbWidth;
-+  float mVbHeight;
-   private SVGLength mbbWidth;
-   private SVGLength mbbHeight;
--  private String mAlign;
--  private int mMeetOrSlice;
-+  String mAlign;
-+  int mMeetOrSlice;
-   final Matrix mInvViewBoxMatrix = new Matrix();
-   private boolean mInvertible = true;
-   private boolean mRendered = false;
 diff --git a/node_modules/react-native-svg/android/src/androidTest/java/com/horcrux/svg/SvgResizeTest.java b/node_modules/react-native-svg/android/src/androidTest/java/com/horcrux/svg/SvgResizeTest.java
 new file mode 100644
 --- /dev/null
@@ -942,10 +932,10 @@ index 791eb57..2859e06 100644
            paint.setColor(combined << 24 | (color & 0x00ffffff));
 diff --git a/node_modules/react-native-svg/android/src/main/java/com/horcrux/svg/SvgBitmapCache.java b/node_modules/react-native-svg/android/src/main/java/com/horcrux/svg/SvgBitmapCache.java
 new file mode 100644
-index 0000000..0e0082f
+index 0000000..ba9b552
 --- /dev/null
 +++ b/node_modules/react-native-svg/android/src/main/java/com/horcrux/svg/SvgBitmapCache.java
-@@ -0,0 +1,381 @@
+@@ -0,0 +1,361 @@
 +package com.horcrux.svg;
 +
 +import android.content.ComponentCallbacks2;
@@ -1193,21 +1183,13 @@ index 0000000..0e0082f
 +    if (key == null || bitmap == null || bitmap.isRecycled()) {
 +      return false;
 +    }
-+    if (mMaxBytes <= 0 || mMaxEntries <= 0 || key.length() > mMaxKeyChars) {
-+      return false;
-+    }
 +    if (bitmap.getWidth() > mMaxDimensionPx || bitmap.getHeight() > mMaxDimensionPx) {
 +      return false;
 +    }
-+    int bitmapBytes = bitmapByteCount(bitmap);
-+    if (bitmapBytes <= 0) {
++    int entryBytes = admittedEntryBytes(bitmapByteCount(bitmap), key);
++    if (entryBytes < 0) {
 +      return false;
 +    }
-+    long totalBytes = (long) bitmapBytes + keyByteCount(key);
-+    if (totalBytes > mMaxEntryBytes || totalBytes > mMaxBytes) {
-+      return false;
-+    }
-+    int entryBytes = (int) totalBytes;
 +    Entry previous = mEntries.put(key, new Entry(bitmap, entryBytes));
 +    if (previous != null) {
 +      mCurrentBytes -= previous.bytes;
@@ -1262,12 +1244,22 @@ index 0000000..0e0082f
 +    }
 +  }
 +
-+  static int entryByteCount(String key, Bitmap bitmap) {
-+    return bitmapByteCount(bitmap) + keyByteCount(key);
-+  }
-+
-+  private static int keyByteCount(String key) {
-+    return key.length() * 2;
++  private int admittedEntryBytes(long pixelBytes, @Nullable String key) {
++    if (mMaxBytes <= 0 || mMaxEntries <= 0 || pixelBytes <= 0) {
++      return -1;
++    }
++    int keyBytes = 0;
++    if (key != null) {
++      if (key.length() > mMaxKeyChars) {
++        return -1;
++      }
++      keyBytes = key.length() * 2;
++    }
++    long totalBytes = pixelBytes + keyBytes;
++    if (totalBytes > mMaxEntryBytes || totalBytes > mMaxBytes) {
++      return -1;
++    }
++    return (int) totalBytes;
 +  }
 +
 +  private static int bitmapByteCount(Bitmap bitmap) {
@@ -1284,10 +1276,7 @@ index 0000000..0e0082f
 +   */
 +  @Nullable
 +  String buildKey(SvgView root) {
-+    if (mMaxBytes <= 0 || mMaxEntries <= 0 || mMaxKeyChars <= 0) {
-+      return null;
-+    }
-+    if (root.hasToDataUrlTask() || root.isResponsible() || root.getChildCount() == 0) {
++    if (mMaxKeyChars <= 0) {
 +      return null;
 +    }
 +    int width = root.getWidth();
@@ -1295,36 +1284,17 @@ index 0000000..0e0082f
 +    if (width < 1 || height < 1 || width > mMaxDimensionPx || height > mMaxDimensionPx) {
 +      return null;
 +    }
-+    long estimatedBitmapBytes = (long) width * (long) height * 4L;
-+    if (estimatedBitmapBytes > mMaxEntryBytes || estimatedBitmapBytes > mMaxBytes) {
++    long estimatedPixelBytes = (long) width * (long) height * 4L;
++    if (admittedEntryBytes(estimatedPixelBytes, null) < 0) {
 +      return null;
 +    }
 +
 +    KeyBuilder key = new KeyBuilder(mMaxKeyChars);
-+    if (!key.appendInt(width)
-+        || !key.appendInt(height)
-+        || !key.appendFloat(root.mScale)
-+        || !key.appendInt(root.mCurrentColor)
-+        || !key.appendString(root.mAlign)) {
-+      return null;
-+    }
-+    if (root.mAlign != null
-+        && (!key.appendFloat(root.mMinX)
-+            || !key.appendFloat(root.mMinY)
-+            || !key.appendFloat(root.mVbWidth)
-+            || !key.appendFloat(root.mVbHeight)
-+            || !key.appendInt(root.mMeetOrSlice))) {
-+      return null;
-+    }
-+    if (!key.appendChildren(root, root.mScale)) {
++    if (!root.appendCacheKey(key, width, height)) {
 +      return null;
 +    }
 +    String result = key.build();
-+    long estimatedTotalBytes = estimatedBitmapBytes + keyByteCount(result);
-+    if (estimatedTotalBytes > mMaxEntryBytes || estimatedTotalBytes > mMaxBytes) {
-+      return null;
-+    }
-+    return result;
++    return admittedEntryBytes(estimatedPixelBytes, result) >= 0 ? result : null;
 +  }
 +}
 diff --git a/node_modules/react-native-svg/android/src/main/java/com/horcrux/svg/VirtualView.java b/node_modules/react-native-svg/android/src/main/java/com/horcrux/svg/VirtualView.java
