@@ -6,23 +6,27 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
+import android.text.GetChars
 import android.text.Layout
+import android.text.Spannable
 import android.text.SpannableString
 import android.text.SpannableStringBuilder
 import android.text.Spanned
 import android.text.StaticLayout
 import android.text.TextPaint
-import android.text.style.LineBackgroundSpan
+import android.text.style.AlignmentSpan
+import android.util.TypedValue
 import android.view.View.MeasureSpec
+import com.facebook.react.uimanager.DisplayMetricsHolder
+import com.swmansion.enriched.markdown.accessibility.AccessibleMarkdownTextView
 import com.swmansion.enriched.markdown.parser.MarkdownASTNode
 import com.swmansion.enriched.markdown.parser.MarkdownASTNode.NodeType
 import com.swmansion.enriched.markdown.spans.CodeBackgroundSpan
 import com.swmansion.enriched.markdown.spans.InlineBackgroundGeometry
+import com.swmansion.enriched.markdown.styles.StyleConfig
 import com.swmansion.enriched.markdown.test.MarkdownRenderTestSupport
 import com.swmansion.enriched.markdown.test.TestAstFactory
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNull
-import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -35,6 +39,10 @@ import org.robolectric.annotation.GraphicsMode
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(manifest = Config.NONE, sdk = [34])
 class InlineBackgroundGeometryTest {
+  private class ExpectedCleanupException(
+    message: String,
+  ) : RuntimeException(message)
+
   private class CountingLayout(
     private val delegate: Layout,
   ) : Layout(delegate.text, delegate.paint, delegate.width, delegate.alignment, delegate.spacingMultiplier, delegate.spacingAdd) {
@@ -67,6 +75,66 @@ class InlineBackgroundGeometryTest {
     override fun getEllipsisStart(line: Int): Int = delegate.getEllipsisStart(line)
 
     override fun getEllipsisCount(line: Int): Int = delegate.getEllipsisCount(line)
+  }
+
+  /**
+   * Wraps a [Spannable] without being a [SpannableStringBuilder], counting `subSequence` calls so
+   * view-draw tests can observe whether [InlineBackgroundGeometry] reused `view.layout` or fell
+   * back to slicing a line for a measuring `StaticLayout`.
+   */
+  private class SubSequenceCountingSpannable(
+    private val delegate: Spannable,
+  ) : Spannable,
+    GetChars {
+    var subSequenceCalls = 0
+
+    override val length: Int get() = delegate.length
+
+    override fun get(index: Int): Char = delegate[index]
+
+    override fun subSequence(
+      startIndex: Int,
+      endIndex: Int,
+    ): CharSequence {
+      subSequenceCalls++
+      return delegate.subSequence(startIndex, endIndex)
+    }
+
+    override fun getChars(
+      start: Int,
+      end: Int,
+      dest: CharArray,
+      destoff: Int,
+    ) = (delegate as GetChars).getChars(start, end, dest, destoff)
+
+    override fun <T : Any?> getSpans(
+      start: Int,
+      end: Int,
+      type: Class<T>,
+    ): Array<T> = delegate.getSpans(start, end, type)
+
+    override fun getSpanStart(tag: Any): Int = delegate.getSpanStart(tag)
+
+    override fun getSpanEnd(tag: Any): Int = delegate.getSpanEnd(tag)
+
+    override fun getSpanFlags(tag: Any): Int = delegate.getSpanFlags(tag)
+
+    override fun nextSpanTransition(
+      start: Int,
+      limit: Int,
+      type: Class<*>?,
+    ): Int = delegate.nextSpanTransition(start, limit, type)
+
+    override fun setSpan(
+      what: Any,
+      start: Int,
+      end: Int,
+      flags: Int,
+    ) = delegate.setSpan(what, start, end, flags)
+
+    override fun removeSpan(what: Any) = delegate.removeSpan(what)
+
+    override fun toString(): String = delegate.toString()
   }
 
   private class ChipRecordingCanvas(
@@ -108,13 +176,11 @@ class InlineBackgroundGeometryTest {
 
   private fun highlightNode(vararg children: MarkdownASTNode) = MarkdownASTNode(NodeType.Highlight, children = children.toList())
 
-  private fun buildStyle() =
-    MarkdownRenderTestSupport.styleConfig().let {
-      // Rebuild with visible code & highlight backgrounds so bitmap parity also verifies painted pixels.
-      val context = RuntimeEnvironment.getApplication()
-      val styleMap = EnrichedMarkdownPreparedRenderTest.buildFullStyleMap()
-      com.swmansion.enriched.markdown.styles.StyleConfig(styleMap, context, false, 0f)
-    }
+  private fun buildVisibleStyle(): StyleConfig {
+    val context = RuntimeEnvironment.getApplication()
+    DisplayMetricsHolder.initDisplayMetricsIfNotInitialized(context)
+    return StyleConfig(EnrichedMarkdownPreparedRenderTest.buildFullStyleMap(), context, false, 0f)
+  }
 
   private fun buildStaticLayout(
     text: CharSequence,
@@ -122,9 +188,23 @@ class InlineBackgroundGeometryTest {
     width: Int,
   ): StaticLayout = StaticLayout.Builder.obtain(text, 0, text.length, paint, width).build()
 
+  private fun assertRectsEqual(
+    label: String,
+    expected: List<RectF>,
+    actual: List<RectF>,
+  ) {
+    assertEquals("$label count must match fallback", expected.size, actual.size)
+    for (i in actual.indices) {
+      assertEquals("$label[$i] left", expected[i].left, actual[i].left, 0f)
+      assertEquals("$label[$i] top", expected[i].top, actual[i].top, 0f)
+      assertEquals("$label[$i] right", expected[i].right, actual[i].right, 0f)
+      assertEquals("$label[$i] bottom", expected[i].bottom, actual[i].bottom, 0f)
+    }
+  }
+
   @Test
   fun withLayoutReusesActiveLayoutAndMatchesFallbackOffsets() {
-    val style = buildStyle()
+    val style = buildVisibleStyle()
     val spanned =
       MarkdownRenderTestSupport.render(
         style,
@@ -163,13 +243,54 @@ class InlineBackgroundGeometryTest {
       assertEquals(fallbackStart, reusedStart, 0f)
       assertEquals(fallbackEnd, reusedEnd, 0f)
     }
-    assertEquals("Expected active layout to be queried for every non-line-start chip bound", 4, counting.primaryHorizontalCalls)
-    assertNull(InlineBackgroundGeometry.activeLayout)
+    assertEquals("Expected active layout to be queried for every chip bound", 4, counting.primaryHorizontalCalls)
+
+    // Confirm active layout was cleared after withLayout returned.
+    InlineBackgroundGeometry.horizontalOffset(spanned, 0, staticLayout.getLineEnd(0), 3, paint, 0)
+    assertEquals(4, counting.primaryHorizontalCalls)
+  }
+
+  @Test
+  fun alignedLineUsesLayoutOriginForBothLeadingStartAndEnd() {
+    val style = buildVisibleStyle()
+    for (alignment in listOf(Layout.Alignment.ALIGN_CENTER, Layout.Alignment.ALIGN_OPPOSITE)) {
+      val spanned =
+        SpannableStringBuilder(
+          MarkdownRenderTestSupport.render(
+            style,
+            TestAstFactory.paragraph(codeNode("code")),
+          ),
+        ).apply {
+          setSpan(AlignmentSpan.Standard(alignment), 0, length, Spanned.SPAN_INCLUSIVE_INCLUSIVE)
+        }
+      val paint = TextPaint().apply { textSize = style.paragraphStyle.fontSize }
+      val layout = buildStaticLayout(spanned, paint, width = 400)
+      val counting = CountingLayout(layout)
+
+      val span = spanned.getSpans(0, spanned.length, CodeBackgroundSpan::class.java).single()
+      val spanStart = spanned.getSpanStart(span)
+      val spanEnd = spanned.getSpanEnd(span)
+      val lineStart = layout.getLineStart(0)
+      val lineEnd = layout.getLineEnd(0)
+      assertEquals(lineStart, spanStart)
+
+      val (startX, endX) =
+        InlineBackgroundGeometry.withLayout(counting) {
+          InlineBackgroundGeometry.horizontalOffset(spanned, lineStart, lineEnd, spanStart, paint, 0) to
+            InlineBackgroundGeometry.horizontalOffset(spanned, lineStart, lineEnd, spanEnd, paint, 0)
+        }
+
+      assertEquals("Both leading start and end should query the aligned layout", 2, counting.primaryHorizontalCalls)
+      assertEquals(layout.getPrimaryHorizontal(spanStart), startX, 0f)
+      assertEquals(layout.getPrimaryHorizontal(spanEnd), endX, 0f)
+      assertTrue("$alignment leading chip start must reflect aligned glyph origin (> 0)", startX > 0f)
+      assertTrue("$alignment chip width must stay tight to glyphs, not cover leading whitespace", endX - startX < 200f)
+    }
   }
 
   @Test
   fun fallsBackWhenLayoutIsNullOrMismatchedOrAtLineBoundary() {
-    val style = buildStyle()
+    val style = buildVisibleStyle()
     val spanned =
       MarkdownRenderTestSupport.render(
         style,
@@ -246,22 +367,21 @@ class InlineBackgroundGeometryTest {
     val outer = CountingLayout(buildStaticLayout(outerText, paint, width = 400))
     val inner = CountingLayout(buildStaticLayout(innerText, paint, width = 400))
 
-    assertNull(InlineBackgroundGeometry.activeLayout)
+    // Outside withLayout: neither layout is queried.
+    InlineBackgroundGeometry.horizontalOffset(outerText, 0, outerText.length, 5, paint, 0)
+    assertEquals(0, outer.primaryHorizontalCalls)
 
     InlineBackgroundGeometry.withLayout(outer) {
-      assertSame(outer, InlineBackgroundGeometry.activeLayout)
       InlineBackgroundGeometry.horizontalOffset(outerText, 0, outerText.length, 5, paint, 0)
       assertEquals(1, outer.primaryHorizontalCalls)
 
       InlineBackgroundGeometry.withLayout(inner) {
-        assertSame(inner, InlineBackgroundGeometry.activeLayout)
         InlineBackgroundGeometry.horizontalOffset(innerText, 0, innerText.length, 5, paint, 0)
         assertEquals(1, inner.primaryHorizontalCalls)
         assertEquals(1, outer.primaryHorizontalCalls)
       }
 
       // Outer restored after inner returns.
-      assertSame(outer, InlineBackgroundGeometry.activeLayout)
       InlineBackgroundGeometry.horizontalOffset(outerText, 0, outerText.length, 6, paint, 0)
       assertEquals(2, outer.primaryHorizontalCalls)
 
@@ -269,37 +389,37 @@ class InlineBackgroundGeometryTest {
       val caughtInner =
         runCatching {
           InlineBackgroundGeometry.withLayout(inner) {
-            assertSame(inner, InlineBackgroundGeometry.activeLayout)
-            error("nested boom")
+            InlineBackgroundGeometry.horizontalOffset(innerText, 0, innerText.length, 4, paint, 0)
+            throw ExpectedCleanupException("nested boom")
           }
         }
-      assertTrue(caughtInner.isFailure)
-      assertSame(outer, InlineBackgroundGeometry.activeLayout)
+      assertTrue(caughtInner.exceptionOrNull() is ExpectedCleanupException)
+      assertEquals(2, inner.primaryHorizontalCalls)
+
+      InlineBackgroundGeometry.horizontalOffset(outerText, 0, outerText.length, 7, paint, 0)
+      assertEquals("Outer layout must be active again after nested exception", 3, outer.primaryHorizontalCalls)
     }
 
-    assertNull(InlineBackgroundGeometry.activeLayout)
-
-    // Exception inside top-level withLayout clears activeLayout.
+    // Exception inside top-level withLayout clears the active layout.
     val caughtOuter =
       runCatching {
         InlineBackgroundGeometry.withLayout(outer) {
-          assertSame(outer, InlineBackgroundGeometry.activeLayout)
-          error("outer boom")
+          InlineBackgroundGeometry.horizontalOffset(outerText, 0, outerText.length, 4, paint, 0)
+          throw ExpectedCleanupException("outer boom")
         }
       }
-    assertTrue(caughtOuter.isFailure)
-    assertNull(InlineBackgroundGeometry.activeLayout)
+    assertTrue(caughtOuter.exceptionOrNull() is ExpectedCleanupException)
+    assertEquals(4, outer.primaryHorizontalCalls)
 
-    // Subsequent call does not touch outer.
-    val callsBefore = outer.primaryHorizontalCalls
+    // Subsequent call must not touch outer.
     InlineBackgroundGeometry.horizontalOffset(outerText, 0, outerText.length, 5, paint, 0)
-    assertEquals(callsBefore, outer.primaryHorizontalCalls)
+    assertEquals(4, outer.primaryHorizontalCalls)
   }
 
   @Test
   fun internalTextAndMarkdownTextOnDrawReuseLayoutWithExactChipAndPixelParity() {
     val context = RuntimeEnvironment.getApplication()
-    val style = buildStyle()
+    val style = buildVisibleStyle()
     val doc =
       MarkdownRenderTestSupport.render(
         style,
@@ -331,31 +451,11 @@ class InlineBackgroundGeometryTest {
 
     fun verifyView(
       name: String,
-      view: com.swmansion.enriched.markdown.accessibility.AccessibleMarkdownTextView,
-      applyText: (SpannableStringBuilder) -> Unit,
+      view: AccessibleMarkdownTextView,
+      applyText: (Spannable) -> Unit,
     ) {
-      val observedLayouts = mutableListOf<Layout?>()
-      val builder = SpannableStringBuilder(doc)
-      val probe =
-        object : LineBackgroundSpan {
-          override fun drawBackground(
-            canvas: Canvas,
-            paint: Paint,
-            left: Int,
-            right: Int,
-            top: Int,
-            baseline: Int,
-            bottom: Int,
-            text: CharSequence,
-            start: Int,
-            end: Int,
-            lineNumber: Int,
-          ) {
-            observedLayouts.add(InlineBackgroundGeometry.activeLayout)
-          }
-        }
-      builder.setSpan(probe, 0, builder.length, Spanned.SPAN_INCLUSIVE_EXCLUSIVE)
-      applyText(builder)
+      val tracked = SubSequenceCountingSpannable(SpannableStringBuilder(doc))
+      applyText(tracked)
 
       val width = 220
       view.measure(
@@ -368,40 +468,33 @@ class InlineBackgroundGeometryTest {
       val viewLayout = view.layout
       assertTrue("$name should wrap into multiple lines", viewLayout != null && viewLayout.lineCount >= 4)
 
+      // 1. Draw through the view's onDraw: must reuse view.layout without slicing lines for fallback StaticLayout.
+      tracked.subSequenceCalls = 0
       val reusedBitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.WHITE) }
       val reusedCanvas = ChipRecordingCanvas(reusedBitmap)
       view.draw(reusedCanvas)
+      val onDrawFallbacks = tracked.subSequenceCalls
 
-      assertNull("$name must clear activeLayout after onDraw", InlineBackgroundGeometry.activeLayout)
-      assertTrue("$name probe should observe draws", observedLayouts.isNotEmpty())
-      assertTrue("$name onDraw must bind view.layout during draw", observedLayouts.all { it === viewLayout })
-
-      // Draw the exact same layout outside onDraw so InlineBackgroundGeometry takes the fallback path.
-      observedLayouts.clear()
+      // 2. Draw the exact same layout outside onDraw so InlineBackgroundGeometry takes the fallback path.
+      tracked.subSequenceCalls = 0
       val fallbackBitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.WHITE) }
       val fallbackCanvas = ChipRecordingCanvas(fallbackBitmap)
       viewLayout!!.draw(fallbackCanvas)
+      val outsideOnDrawFallbacks = tracked.subSequenceCalls
 
-      assertTrue("$name fallback draw should observe null activeLayout", observedLayouts.all { it == null })
+      assertTrue(
+        "$name fallback path outside onDraw must invoke measuring subSequence (got $outsideOnDrawFallbacks)",
+        outsideOnDrawFallbacks >= 6,
+      )
+      assertTrue(
+        "$name onDraw must avoid fallback StaticLayout measurements for interior chips (onDraw=$onDrawFallbacks, fallback=$outsideOnDrawFallbacks)",
+        onDrawFallbacks < outsideOnDrawFallbacks,
+      )
+
       assertTrue("$name should have recorded code chip paths", reusedCanvas.pathBounds.isNotEmpty())
-      assertEquals("$name chip path count must match fallback", fallbackCanvas.pathBounds.size, reusedCanvas.pathBounds.size)
-      for (i in reusedCanvas.pathBounds.indices) {
-        val expected = fallbackCanvas.pathBounds[i]
-        val actual = reusedCanvas.pathBounds[i]
-        assertEquals("$name chip[$i] left", expected.left, actual.left, 0f)
-        assertEquals("$name chip[$i] top", expected.top, actual.top, 0f)
-        assertEquals("$name chip[$i] right", expected.right, actual.right, 0f)
-        assertEquals("$name chip[$i] bottom", expected.bottom, actual.bottom, 0f)
-      }
-      assertEquals("$name highlight rect count must match fallback", fallbackCanvas.fillRects.size, reusedCanvas.fillRects.size)
-      for (i in reusedCanvas.fillRects.indices) {
-        val expected = fallbackCanvas.fillRects[i]
-        val actual = reusedCanvas.fillRects[i]
-        assertEquals("$name rect[$i] left", expected.left, actual.left, 0f)
-        assertEquals("$name rect[$i] top", expected.top, actual.top, 0f)
-        assertEquals("$name rect[$i] right", expected.right, actual.right, 0f)
-        assertEquals("$name rect[$i] bottom", expected.bottom, actual.bottom, 0f)
-      }
+      assertTrue("$name should have recorded highlight fill rects", reusedCanvas.fillRects.isNotEmpty())
+      assertRectsEqual("$name code chip", fallbackCanvas.pathBounds, reusedCanvas.pathBounds)
+      assertRectsEqual("$name highlight rect", fallbackCanvas.fillRects, reusedCanvas.fillRects)
 
       var diffPixels = 0
       for (y in 0 until height) {
@@ -414,14 +507,16 @@ class InlineBackgroundGeometryTest {
       assertEquals("$name reused-layout pixels must match fallback pixels identically", 0, diffPixels)
     }
 
-    val internalText = EnrichedMarkdownInternalText(context).apply {
-      setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, style.paragraphStyle.fontSize)
-    }
+    val internalText =
+      EnrichedMarkdownInternalText(context).apply {
+        setTextSize(TypedValue.COMPLEX_UNIT_PX, style.paragraphStyle.fontSize)
+      }
     verifyView("EnrichedMarkdownInternalText", internalText) { internalText.applyStyledText(it) }
 
-    val markdownText = EnrichedMarkdownText(context).apply {
-      setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, style.paragraphStyle.fontSize)
-    }
+    val markdownText =
+      EnrichedMarkdownText(context).apply {
+        setTextSize(TypedValue.COMPLEX_UNIT_PX, style.paragraphStyle.fontSize)
+      }
     verifyView("EnrichedMarkdownText", markdownText) { markdownText.text = it }
     markdownText.cleanup()
   }

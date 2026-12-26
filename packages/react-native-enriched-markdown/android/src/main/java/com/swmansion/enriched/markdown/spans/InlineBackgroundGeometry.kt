@@ -10,40 +10,29 @@ import android.text.style.LeadingMarginSpan
 internal object InlineBackgroundGeometry {
   private val drawingLayout = ThreadLocal<Layout?>()
 
-  internal val activeLayout: Layout?
-    get() = drawingLayout.get()
-
-  internal fun pushLayout(layout: Layout?): Layout? {
-    val previous = drawingLayout.get()
-    drawingLayout.set(layout)
-    return previous
-  }
-
-  internal fun popLayout(previous: Layout?) {
-    if (previous == null) {
-      drawingLayout.remove()
-    } else {
-      drawingLayout.set(previous)
-    }
-  }
-
-  internal inline fun <T> withLayout(
+  internal fun <T> withLayout(
     layout: Layout?,
     block: () -> T,
   ): T {
-    val previous = pushLayout(layout)
+    val previous = drawingLayout.get()
+    drawingLayout.set(layout)
     return try {
       block()
     } finally {
-      popLayout(previous)
+      if (previous == null) {
+        drawingLayout.remove()
+      } else {
+        drawingLayout.set(previous)
+      }
     }
   }
 
   /**
    * Returns the x position of [index] relative to the line's left edge. Reuses the active
-   * [Layout] during `onDraw` when it owns [text] and its line bounds match `[lineStart, lineEnd]`,
-   * falling back to a single-line measuring layout otherwise. Both paths include any
-   * [LeadingMarginSpan], so only the early return adds [leadingMargin] itself.
+   * [Layout] during `onDraw` when it owns [text] and its line bounds match `[lineStart, lineEnd]`
+   * (including centered/right-aligned lines and any [LeadingMarginSpan]). Falls back to a
+   * single-line measuring layout otherwise, where only the `index <= lineStart` early return adds
+   * [leadingMargin] itself.
    */
   fun horizontalOffset(
     text: CharSequence,
@@ -53,11 +42,11 @@ internal object InlineBackgroundGeometry {
     paint: Paint,
     leadingMargin: Int,
   ): Float {
-    if (index <= lineStart) return leadingMargin.toFloat()
     val layout = drawingLayout.get()
     if (layout != null && canReuseLayout(layout, text, lineStart, lineEnd, index)) {
       return layout.getPrimaryHorizontal(index)
     }
+    if (index <= lineStart) return leadingMargin.toFloat()
     return measureHorizontalOffset(text, lineStart, lineEnd, index, paint)
   }
 
@@ -72,7 +61,7 @@ internal object InlineBackgroundGeometry {
     val lineCount = layout.lineCount
     if (lineCount <= 0) return false
     if (lineStart < 0 || lineEnd <= lineStart || lineEnd > text.length) return false
-    if (index !in (lineStart + 1)..lineEnd) return false
+    if (index !in lineStart..lineEnd) return false
     val line = layout.getLineForOffset(index)
     if (line !in 0 until lineCount) return false
     return layout.getLineStart(line) == lineStart && layout.getLineEnd(line) == lineEnd
