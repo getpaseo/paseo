@@ -3,6 +3,8 @@ import { describe, expect, it } from "vitest";
 import {
   createAgentProfileWriteQueue,
   duplicateAgentProfile,
+  moveAgentProfile,
+  orderAgentProfiles,
   removeAgentProfileById,
   replaceAgentProfile,
   type AgentProfileListUpdater,
@@ -207,5 +209,35 @@ describe("createAgentProfileWriteQueue", () => {
     expect(writeB).toEqual([profile("b1")]);
     hostAGate.resolve();
     await expect(writeA).resolves.toEqual([profile("a1")]);
+  });
+});
+
+describe("orderAgentProfiles", () => {
+  it("keeps an edit and an addition that arrived while the rows were being dragged", () => {
+    const latest = [profile("a", "Renamed"), profile("b"), profile("added")];
+
+    expect(orderAgentProfiles(latest, ["b", "removed", "a"])).toEqual([
+      profile("b"),
+      profile("a", "Renamed"),
+      profile("added"),
+    ]);
+  });
+});
+
+describe("moveAgentProfile", () => {
+  const list = [profile("a"), profile("b"), profile("c")];
+  const ids = (profiles: readonly AgentProfile[]) => profiles.map((entry) => entry.id);
+
+  it("moves one profile up, down or to the top", () => {
+    expect(ids(moveAgentProfile(list, "c", "up"))).toEqual(["a", "c", "b"]);
+    expect(ids(moveAgentProfile(list, "a", "down"))).toEqual(["b", "a", "c"]);
+    expect(ids(moveAgentProfile(list, "c", "top"))).toEqual(["c", "a", "b"]);
+  });
+
+  it("leaves the list as it is for a profile that cannot move", () => {
+    expect(moveAgentProfile(list, "a", "up")).toBe(list);
+    expect(moveAgentProfile(list, "a", "top")).toBe(list);
+    expect(moveAgentProfile(list, "c", "down")).toBe(list);
+    expect(moveAgentProfile(list, "removed", "down")).toBe(list);
   });
 });

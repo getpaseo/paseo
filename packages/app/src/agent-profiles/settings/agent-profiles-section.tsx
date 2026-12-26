@@ -30,7 +30,6 @@ import { ICON_SIZE } from "@/styles/theme";
 import { WindowChromeRegion } from "@/utils/desktop-window";
 import type { AgentProfileValue } from "../internal/profile-form-model";
 import { buildAgentProfileTags } from "../internal/profile-summary";
-import type { AgentProfileListUpdater } from "../internal/profile-write-queue";
 import {
   useAgentProfileActions,
   useReportAgentProfileWriteError,
@@ -279,67 +278,25 @@ function useAgentProfileRosterActions({
     [reportError],
   );
 
-  const reorder = useCallback(
-    (updater: AgentProfileListUpdater) => void writeFromList(() => actions.reorder(updater)),
-    [actions, writeFromList],
-  );
-
   const handleDragEnd = useCallback(
     (reordered: AgentProfile[]) => {
       const orderedIds = reordered.map((entry) => entry.id);
-      reorder((current) => {
-        const byId = new Map(current.map((entry) => [entry.id, entry]));
-        const next: AgentProfile[] = [];
-        for (const id of orderedIds) {
-          const entry = byId.get(id);
-          if (entry) {
-            next.push(entry);
-            byId.delete(id);
-          }
-        }
-        for (const remaining of byId.values()) {
-          next.push(remaining);
-        }
-        return next;
-      });
+      void writeFromList(() => actions.reorder(orderedIds));
     },
-    [reorder],
+    [actions, writeFromList],
   );
 
-  const reorderByOffset = useCallback(
-    (id: string, offset: -1 | 1) => {
-      reorder((current) => {
-        const index = current.findIndex((entry) => entry.id === id);
-        const target = index + offset;
-        if (index < 0 || target < 0 || target >= current.length) {
-          return current;
-        }
-        const next = [...current];
-        const [item] = next.splice(index, 1);
-        next.splice(target, 0, item);
-        return next;
-      });
-    },
-    [reorder],
+  const handleMoveUp = useCallback(
+    (id: string) => void writeFromList(() => actions.move(id, "up")),
+    [actions, writeFromList],
   );
-
-  const handleMoveUp = useCallback((id: string) => reorderByOffset(id, -1), [reorderByOffset]);
-  const handleMoveDown = useCallback((id: string) => reorderByOffset(id, 1), [reorderByOffset]);
-
+  const handleMoveDown = useCallback(
+    (id: string) => void writeFromList(() => actions.move(id, "down")),
+    [actions, writeFromList],
+  );
   const handleMoveToTop = useCallback(
-    (id: string) => {
-      reorder((current) => {
-        const index = current.findIndex((entry) => entry.id === id);
-        if (index <= 0) {
-          return current;
-        }
-        const next = [...current];
-        const [item] = next.splice(index, 1);
-        next.unshift(item);
-        return next;
-      });
-    },
-    [reorder],
+    (id: string) => void writeFromList(() => actions.move(id, "top")),
+    [actions, writeFromList],
   );
 
   const duplicateThenOpen = useCallback(

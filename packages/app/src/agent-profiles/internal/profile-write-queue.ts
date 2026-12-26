@@ -68,6 +68,42 @@ export function removeAgentProfileById(
   return next.length === current.length ? current : next;
 }
 
+/** Puts the profiles in the order of `orderedIds`. Ones it does not name follow, as they were. */
+export function orderAgentProfiles(
+  current: readonly AgentProfile[],
+  orderedIds: readonly string[],
+): AgentProfile[] {
+  const byId = new Map(current.map((entry) => [entry.id, entry]));
+  const next: AgentProfile[] = [];
+  for (const id of orderedIds) {
+    const entry = byId.get(id);
+    if (entry) {
+      next.push(entry);
+      byId.delete(id);
+    }
+  }
+  return [...next, ...byId.values()];
+}
+
+export type AgentProfileMove = "up" | "down" | "top";
+
+/** Moves one profile. One that cannot move stays, and there is nothing to write. */
+export function moveAgentProfile(
+  current: readonly AgentProfile[],
+  profileId: string,
+  move: AgentProfileMove,
+): readonly AgentProfile[] {
+  const index = current.findIndex((entry) => entry.id === profileId);
+  const target = { up: index - 1, down: index + 1, top: 0 }[move];
+  if (index < 0 || target === index || target < 0 || target >= current.length) {
+    return current;
+  }
+  const next = [...current];
+  const [item] = next.splice(index, 1);
+  next.splice(target, 0, item);
+  return next;
+}
+
 async function runQueuedWrite(
   previous: Promise<void>,
   step: AgentProfileWriteStep,

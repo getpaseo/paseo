@@ -467,19 +467,30 @@ export async function duplicateOpenAgentProfile(page: Page): Promise<void> {
   await page.getByTestId("agent-profile-drawer-duplicate").click();
 }
 
+/** Answers the one question `ask` raises and resolves with what it said. */
+async function answerDialog(
+  page: Page,
+  decision: "accept" | "dismiss",
+  ask: () => Promise<unknown>,
+): Promise<string> {
+  const asked = page.waitForEvent("dialog").then(async (dialog) => {
+    const message = dialog.message();
+    await dialog[decision]();
+    return message;
+  });
+  await ask();
+  return asked;
+}
+
 /** Answers the drawer's Remove question and resolves with what it asked. */
 export async function removeOpenDrawerAgentProfileWithConfirm(
   page: Page,
   decision: "accept" | "dismiss",
 ): Promise<string> {
-  const asked = page.waitForEvent("dialog").then(async (dialog) => {
-    const message = dialog.message();
-    await (decision === "accept" ? dialog.accept() : dialog.dismiss());
-    return message;
+  return answerDialog(page, decision, async () => {
+    await page.getByTestId("agent-profile-drawer-more").click();
+    await page.getByTestId("agent-profile-drawer-remove").click();
   });
-  await page.getByTestId("agent-profile-drawer-more").click();
-  await page.getByTestId("agent-profile-drawer-remove").click();
-  return asked;
 }
 
 /** The open editor, drawer or sheet, shows why its last write failed and stays open. */
@@ -529,17 +540,10 @@ export async function removeOpenModalAgentProfileWithConfirm(
   page: Page,
   decision: "accept" | "dismiss",
 ): Promise<void> {
-  const dialogMessage = page.waitForEvent("dialog").then(async (dialog) => {
-    const message = dialog.message();
-    if (decision === "accept") {
-      await dialog.accept();
-    } else {
-      await dialog.dismiss();
-    }
-    return message;
-  });
-  await page.getByTestId("agent-profile-modal-remove-button").click();
-  expect(await dialogMessage).toMatch(/remove/i);
+  const asked = await answerDialog(page, decision, () =>
+    page.getByTestId("agent-profile-modal-remove-button").click(),
+  );
+  expect(asked).toMatch(/remove/i);
 }
 
 export async function switchSettingsSectionWithConfirm(

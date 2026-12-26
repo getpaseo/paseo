@@ -8,8 +8,11 @@ import { generateAgentProfileId } from "./profile-id";
 import type { AgentProfileValue } from "./profile-form-model";
 import {
   duplicateAgentProfile,
+  moveAgentProfile,
+  orderAgentProfiles,
   removeAgentProfileById,
   replaceAgentProfile,
+  type AgentProfileMove,
 } from "./profile-write-queue";
 import { useAgentProfiles } from "./use-agent-profiles";
 
@@ -72,6 +75,20 @@ export function useAgentProfileActions(serverId: string | null) {
     [mutateProfiles],
   );
 
+  const reorder = useCallback(
+    async (orderedIds: readonly string[]): Promise<void> => {
+      await mutateProfiles((current) => orderAgentProfiles(current, orderedIds));
+    },
+    [mutateProfiles],
+  );
+
+  const move = useCallback(
+    async (profileId: string, to: AgentProfileMove): Promise<void> => {
+      await mutateProfiles((current) => moveAgentProfile(current, profileId, to));
+    },
+    [mutateProfiles],
+  );
+
   /** Asks before a removal, by the name the profile has now. */
   const confirmRemove = useCallback(
     async (profile: AgentProfile): Promise<boolean> => {
@@ -88,7 +105,7 @@ export function useAgentProfileActions(serverId: string | null) {
   );
 
   return useMemo(
-    () => ({ save, duplicate, remove, confirmRemove, reorder: mutateProfiles }),
-    [confirmRemove, duplicate, mutateProfiles, remove, save],
+    () => ({ save, duplicate, remove, confirmRemove, reorder, move }),
+    [confirmRemove, duplicate, move, remove, reorder, save],
   );
 }
