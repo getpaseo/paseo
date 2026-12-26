@@ -657,7 +657,7 @@ const styles = StyleSheet.create((theme) => ({
     lineHeight: Math.round(theme.fontSize.sm * 1.4),
   },
   errorText: {
-    color: theme.colors.palette.red[300],
+    color: theme.colors.statusDanger,
     fontSize: theme.fontSize.sm,
     lineHeight: Math.round(theme.fontSize.sm * 1.4),
   },
@@ -722,8 +722,8 @@ const formInputStyles = StyleSheet.create((theme) => {
     },
     // Matches the inline error under the field (docs/design.md, Errors).
     controlInvalid: {
-      borderColor: theme.colors.palette.red[300],
-      outlineColor: theme.colors.palette.red[300],
+      borderColor: theme.colors.statusDanger,
+      outlineColor: theme.colors.statusDanger,
     },
     inlineAction: {
       alignItems: "center",
