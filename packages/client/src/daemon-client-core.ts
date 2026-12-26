@@ -1770,19 +1770,8 @@ export interface StartDictationStreamOptions {
   timeoutMs?: number;
 }
 
-type DictationStreamErrorPayload = Extract<
-  SessionOutboundMessage,
-  { type: "dictation_stream_error" }
->["payload"];
-
-function createDictationStreamErrorFromPayload(
-  payload: DictationStreamErrorPayload,
-): DictationStreamError {
-  return new DictationStreamError(payload.error, {
-    retryable: payload.retryable,
-    ...(payload.reasonCode !== undefined ? { reasonCode: payload.reasonCode } : {}),
-    ...(payload.missingModelIds !== undefined ? { missingModelIds: payload.missingModelIds } : {}),
-  });
+function isWaiterTimeoutError(error: unknown): error is DaemonConnectionError {
+  return error instanceof DaemonConnectionError && error.code === "DAEMON_REQUEST_TIMEOUT";
 }
 
 function toDictationStreamError(error: unknown): unknown {
@@ -1790,8 +1779,8 @@ function toDictationStreamError(error: unknown): unknown {
     return error;
   }
   if (
-    error instanceof DaemonConnectionError &&
-    (error.code === "DAEMON_REQUEST_TIMEOUT" || error.code === "DAEMON_CONNECTION_LOST")
+    isWaiterTimeoutError(error) ||
+    (error instanceof DaemonConnectionError && error.code === "DAEMON_CONNECTION_LOST")
   ) {
     return new DictationStreamError(error.message, {
       retryable: true,
@@ -1799,10 +1788,6 @@ function toDictationStreamError(error: unknown): unknown {
     });
   }
   return error;
-}
-
-function isWaiterTimeoutError(error: unknown): boolean {
-  return error instanceof Error && error.message.startsWith("Timeout waiting for message");
 }
 
 function normalizeClientId(value: unknown): string | null {
@@ -6126,7 +6111,7 @@ export class DaemonClientCore {
       { skipQueue: true },
     );
     const errorPromise = streamError.promise.then((payload) => {
-      throw createDictationStreamErrorFromPayload(payload);
+      throw new DictationStreamError(payload.error, payload);
     });
 
     const cleanupError = new Error("Cancelled dictation start waiter");
@@ -6211,7 +6196,7 @@ export class DaemonClientCore {
 
     const finalPromise = final.promise;
     const errorPromise = streamError.promise.then((payload) => {
-      throw createDictationStreamErrorFromPayload(payload);
+      throw new DictationStreamError(payload.error, payload);
     });
     const finishAcceptedPromise = finishAccepted.promise;
 

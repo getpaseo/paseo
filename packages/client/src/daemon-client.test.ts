@@ -7885,106 +7885,49 @@ test("uses server-provided dictation finish timeout budget", async () => {
   vi.useRealTimers();
 });
 
-test("startDictationStream honors custom timeoutMs and rejects with retryable DictationStreamError", async () => {
-  useHeartbeatClock();
-  const mock = createMockTransport();
+test.each([
+  { label: "custom timeoutMs", options: { timeoutMs: 250 }, expectedMs: 250 },
+  { label: "default 30000ms timeout", options: undefined, expectedMs: 30_000 },
+])(
+  "startDictationStream enforces $label and rejects with retryable DictationStreamError",
+  async ({ options, expectedMs }) => {
+    useHeartbeatClock();
+    try {
+      const { client } = await connectTestClient("clsk_unit_test");
 
-  const client = new DaemonClient({
-    url: "ws://test",
-    clientId: "clsk_unit_test",
-    logger: createMockLogger(),
-    reconnect: { enabled: false },
-    transportFactory: () => mock.transport,
-  });
-  clients.push(client);
+      let settled = false;
+      const startPromise = options
+        ? client.startDictationStream("dict-timeout", "pcm", options)
+        : client.startDictationStream("dict-timeout", "pcm");
+      const startError = startPromise.then(
+        () => {
+          settled = true;
+          return null;
+        },
+        (error) => {
+          settled = true;
+          return error;
+        },
+      );
 
-  const connectPromise = client.connect();
-  mock.triggerOpen();
-  await connectPromise;
+      await vi.advanceTimersByTimeAsync(expectedMs - 1);
+      expect(settled).toBe(false);
 
-  let settled = false;
-  const startPromise = client.startDictationStream("dict-timeout", "pcm", { timeoutMs: 250 });
-  const startError = startPromise.then(
-    () => {
-      settled = true;
-      return null;
-    },
-    (error) => {
-      settled = true;
-      return error;
-    },
-  );
-
-  await vi.advanceTimersByTimeAsync(249);
-  expect(settled).toBe(false);
-
-  await vi.advanceTimersByTimeAsync(1);
-  const error = await startError;
-  expect(error).toBeInstanceOf(DictationStreamError);
-  expect(error).toMatchObject({
-    retryable: true,
-    cause: expect.any(DaemonConnectionError),
-  });
-
-  vi.useRealTimers();
-});
-
-test("startDictationStream defaults to 30000ms timeout when timeoutMs is omitted", async () => {
-  useHeartbeatClock();
-  const mock = createMockTransport();
-
-  const client = new DaemonClient({
-    url: "ws://test",
-    clientId: "clsk_unit_test",
-    logger: createMockLogger(),
-    reconnect: { enabled: false },
-    transportFactory: () => mock.transport,
-  });
-  clients.push(client);
-
-  const connectPromise = client.connect();
-  mock.triggerOpen();
-  await connectPromise;
-
-  let settled = false;
-  const startPromise = client.startDictationStream("dict-default-timeout", "pcm");
-  const startError = startPromise.then(
-    () => {
-      settled = true;
-      return null;
-    },
-    (error) => {
-      settled = true;
-      return error;
-    },
-  );
-
-  await vi.advanceTimersByTimeAsync(29_999);
-  expect(settled).toBe(false);
-
-  await vi.advanceTimersByTimeAsync(1);
-  const error = await startError;
-  expect(error).toBeInstanceOf(DictationStreamError);
-  expect(error).toMatchObject({ retryable: true });
-
-  vi.useRealTimers();
-});
+      await vi.advanceTimersByTimeAsync(1);
+      const error = await startError;
+      expect(error).toBeInstanceOf(DictationStreamError);
+      expect(error).toMatchObject({
+        retryable: true,
+        cause: expect.any(DaemonConnectionError),
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  },
+);
 
 test("startDictationStream preserves dictation_stream_error metadata", async () => {
-  const mock = createMockTransport();
-
-  const client = new DaemonClient({
-    url: "ws://test",
-    clientId: "clsk_unit_test",
-    logger: createMockLogger(),
-    reconnect: { enabled: false },
-    transportFactory: () => mock.transport,
-  });
-  clients.push(client);
-
-  const connectPromise = client.connect();
-  mock.triggerOpen();
-  await connectPromise;
+  const { mock, client } = await connectTestClient("clsk_unit_test");
 
   const nonRetryablePromise = client.startDictationStream("dict-err-1", "pcm");
   mock.triggerMessage(
@@ -8039,28 +7982,24 @@ test("startDictationStream preserves dictation_stream_error metadata", async () 
 });
 
 test("startDictationStream rejects with retryable DictationStreamError on disconnect", async () => {
-  const mock = createMockTransport();
-
-  const client = new DaemonClient({
+  const offlineMock = createMockTransport();
+  const offlineClient = new DaemonClient({
     url: "ws://test",
-    clientId: "clsk_unit_test",
+    clientId: "clsk_unit_test_offline",
     logger: createMockLogger(),
     reconnect: { enabled: false },
-    transportFactory: () => mock.transport,
+    transportFactory: () => offlineMock.transport,
   });
-  clients.push(client);
+  clients.push(offlineClient);
 
-  const alreadyOfflineError = await client.startDictationStream("dict-offline", "pcm").then(
+  const alreadyOfflineError = await offlineClient.startDictationStream("dict-offline", "pcm").then(
     () => null,
     (error) => error,
   );
   expect(alreadyOfflineError).toBeInstanceOf(DictationStreamError);
   expect(alreadyOfflineError).toMatchObject({ retryable: true });
 
-  const connectPromise = client.connect();
-  mock.triggerOpen();
-  await connectPromise;
-
+  const { mock, client } = await connectTestClient("clsk_unit_test");
   const startPromise = client.startDictationStream("dict-drop", "pcm");
   mock.triggerClose({ code: 1006, reason: "network lost" });
 
@@ -8112,20 +8051,7 @@ test("sendDictationStreamChunk surfaces async send rejections and sync disconnec
 });
 
 test("finishDictationStream preserves dictation_stream_error metadata before and after accept", async () => {
-  const mock = createMockTransport();
-
-  const client = new DaemonClient({
-    url: "ws://test",
-    clientId: "clsk_unit_test",
-    logger: createMockLogger(),
-    reconnect: { enabled: false },
-    transportFactory: () => mock.transport,
-  });
-  clients.push(client);
-
-  const connectPromise = client.connect();
-  mock.triggerOpen();
-  await connectPromise;
+  const { mock, client } = await connectTestClient("clsk_unit_test");
 
   const beforeAcceptPromise = client.finishDictationStream("dict-fin-1", 0);
   mock.triggerMessage(
@@ -8188,29 +8114,52 @@ test("finishDictationStream preserves dictation_stream_error metadata before and
   expect((afterAccept as DictationStreamError).missingModelIds).toBeUndefined();
 });
 
-test("finishDictationStream rejects with retryable DictationStreamError on disconnect", async () => {
-  const mock = createMockTransport();
+test("finishDictationStream falls back to final wait after finish acceptance times out", async () => {
+  useHeartbeatClock();
+  try {
+    const { mock, client } = await connectTestClient("clsk_unit_test");
 
-  const client = new DaemonClient({
+    const finishPromise = client.finishDictationStream("dict-fin-fallback", 1);
+    await vi.advanceTimersByTimeAsync(60_000);
+
+    mock.triggerMessage(
+      wrapSessionMessage({
+        type: "dictation_stream_final",
+        payload: {
+          dictationId: "dict-fin-fallback",
+          text: "late hello",
+        },
+      }),
+    );
+
+    await expect(finishPromise).resolves.toEqual({
+      dictationId: "dict-fin-fallback",
+      text: "late hello",
+    });
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("finishDictationStream rejects with retryable DictationStreamError on disconnect", async () => {
+  const offlineMock = createMockTransport();
+  const offlineClient = new DaemonClient({
     url: "ws://test",
-    clientId: "clsk_unit_test",
+    clientId: "clsk_unit_test_offline",
     logger: createMockLogger(),
     reconnect: { enabled: false },
-    transportFactory: () => mock.transport,
+    transportFactory: () => offlineMock.transport,
   });
-  clients.push(client);
+  clients.push(offlineClient);
 
-  const offlineError = await client.finishDictationStream("dict-fin-offline", 0).then(
+  const offlineError = await offlineClient.finishDictationStream("dict-fin-offline", 0).then(
     () => null,
     (error) => error,
   );
   expect(offlineError).toBeInstanceOf(DictationStreamError);
   expect(offlineError).toMatchObject({ retryable: true });
 
-  const connectPromise = client.connect();
-  mock.triggerOpen();
-  await connectPromise;
-
+  const { mock, client } = await connectTestClient("clsk_unit_test");
   const beforeAcceptPromise = client.finishDictationStream("dict-fin-drop-1", 0);
   mock.triggerClose({ code: 1006, reason: "network lost" });
 
@@ -8224,20 +8173,7 @@ test("finishDictationStream rejects with retryable DictationStreamError on disco
     cause: expect.any(DaemonConnectionError),
   });
 
-  const reconnectMock = createMockTransport();
-  const client2 = new DaemonClient({
-    url: "ws://test",
-    clientId: "clsk_unit_test_2",
-    logger: createMockLogger(),
-    reconnect: { enabled: false },
-    transportFactory: () => reconnectMock.transport,
-  });
-  clients.push(client2);
-
-  const connect2 = client2.connect();
-  reconnectMock.triggerOpen();
-  await connect2;
-
+  const { mock: reconnectMock, client: client2 } = await connectTestClient("clsk_unit_test_2");
   const afterAcceptPromise = client2.finishDictationStream("dict-fin-drop-2", 0);
   reconnectMock.triggerMessage(
     wrapSessionMessage({
