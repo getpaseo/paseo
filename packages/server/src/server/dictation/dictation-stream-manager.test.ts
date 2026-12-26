@@ -3,7 +3,9 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
 import { EventEmitter } from "node:events";
+import { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import pino from "pino";
+import { WSInboundMessageSchema } from "../messages.js";
 
 import {
   DictationStreamManager,
@@ -485,6 +487,7 @@ describe("DictationStreamManager (provider-agnostic provider)", () => {
       sessionId: "s1",
       stt: new FakeSttProvider(session),
       finalTimeoutMs: 5000,
+      finalIdleTimeoutMs: 5000,
     });
 
     await manager.handleStart("d-uncommitted-timeout", "audio/pcm;rate=24000;bits=16");
@@ -1095,5 +1098,420 @@ describe("DictationStreamManager (transcription prompt)", () => {
     process.env.PASEO_DICTATION_TRANSCRIPTION_PROMPT = value;
     const { provider } = await startDictation();
     expect(provider.lastPrompt).toBeUndefined();
+  });
+});
+
+describe("DictationStreamManager (progress-resetting watchdog and debug audio gating)", () => {
+  const originalDebugEnv = process.env.PASEO_DICTATION_DEBUG;
+  const originalDebugDirEnv = process.env.DICTATION_DEBUG_AUDIO_DIR;
+
+  afterEach(() => {
+    vi.useRealTimers();
+    if (originalDebugEnv === undefined) {
+      delete process.env.PASEO_DICTATION_DEBUG;
+    } else {
+      process.env.PASEO_DICTATION_DEBUG = originalDebugEnv;
+    }
+    if (originalDebugDirEnv === undefined) {
+      delete process.env.DICTATION_DEBUG_AUDIO_DIR;
+    } else {
+      process.env.DICTATION_DEBUG_AUDIO_DIR = originalDebugDirEnv;
+    }
+  });
+
+  it("keeps finalization alive past idle timeout and 5-minute ceiling while segments keep committing and producing transcripts", async () => {
+    vi.useFakeTimers();
+    process.env.PASEO_DICTATION_DEBUG = "false";
+
+    const session = new FakeRealtimeSession();
+    const emitted: DictationStreamOutboundMessage[] = [];
+    const manager = new DictationStreamManager({
+      logger: pino({ level: "silent" }),
+      emit: (msg) => emitted.push(msg),
+      sessionId: "watchdog-progress",
+      stt: new FakeSttProvider(session),
+      autoCommitSeconds: 1,
+    });
+
+    await manager.handleStart("d-long", "audio/pcm;rate=24000;bits=16");
+    // Queue 8 one-second segments (8 auto-commits in flight)
+    for (let seq = 0; seq < 8; seq += 1) {
+      await manager.handleChunk({
+        dictationId: "d-long",
+        seq,
+        audioBase64: buildPcmBase64(2000, 24000),
+        format: "audio/pcm;rate=24000;bits=16",
+      });
+    }
+    expect(session.commitCalls).toBe(8);
+
+    await manager.handleFinish("d-long", 7);
+
+    // Advance 60s per segment (480s = 8 minutes total — past both 90s idle and old 5m ceiling)
+    for (let seg = 1; seg <= 8; seg += 1) {
+      await vi.advanceTimersByTimeAsync(60_000);
+      session.emitCommitted(`seg-${seg}`);
+      await vi.advanceTimersByTimeAsync(1_000);
+      session.emitTranscript(`seg-${seg}`, `part${seg}`, true);
+    }
+    await tick();
+
+    expect(errorsFrom(emitted)).toEqual([]);
+    expect(finalsFrom(emitted)).toEqual(["part1 part2 part3 part4 part5 part6 part7 part8"]);
+    expect(session.closed).toBe(true);
+  });
+
+  it("resets the finalization inactivity watchdog when late chunks are forwarded", async () => {
+    vi.useFakeTimers();
+    process.env.PASEO_DICTATION_DEBUG = "false";
+
+    const session = new FakeRealtimeSession();
+    const emitted: DictationStreamOutboundMessage[] = [];
+    const manager = new DictationStreamManager({
+      logger: pino({ level: "silent" }),
+      emit: (msg) => emitted.push(msg),
+      sessionId: "watchdog-chunk-progress",
+      stt: new FakeSttProvider(session),
+      autoCommitSeconds: 0,
+    });
+
+    await manager.handleStart("d-late-chunks", "audio/pcm;rate=24000;bits=16");
+    await manager.handleChunk({
+      dictationId: "d-late-chunks",
+      seq: 0,
+      audioBase64: buildPcmBase64(2000, 2400),
+      format: "audio/pcm;rate=24000;bits=16",
+    });
+
+    // Finish arrives while seq 1 and seq 2 are still in transit
+    await manager.handleFinish("d-late-chunks", 2);
+
+    await vi.advanceTimersByTimeAsync(60_000);
+    await manager.handleChunk({
+      dictationId: "d-late-chunks",
+      seq: 1,
+      audioBase64: buildPcmBase64(2000, 2400),
+      format: "audio/pcm;rate=24000;bits=16",
+    });
+
+    // 120s elapsed total (> 90s idle timeout) — still alive because seq 1 reset watchdog
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(errorsFrom(emitted)).toEqual([]);
+
+    await manager.handleChunk({
+      dictationId: "d-late-chunks",
+      seq: 2,
+      audioBase64: buildPcmBase64(2000, 2400),
+      format: "audio/pcm;rate=24000;bits=16",
+    });
+    session.emitCommitted("seg-1");
+    session.emitTranscript("seg-1", "late chunks delivered", true);
+    await tick();
+
+    expect(errorsFrom(emitted)).toEqual([]);
+    expect(finalsFrom(emitted)).toEqual(["late chunks delivered"]);
+  });
+
+  it("times out stalled finalization after inactivity timeout", async () => {
+    vi.useFakeTimers();
+    process.env.PASEO_DICTATION_DEBUG = "false";
+
+    const session = new FakeRealtimeSession();
+    const emitted: DictationStreamOutboundMessage[] = [];
+    const manager = new DictationStreamManager({
+      logger: pino({ level: "silent" }),
+      emit: (msg) => emitted.push(msg),
+      sessionId: "watchdog-stalled",
+      stt: new FakeSttProvider(session),
+      autoCommitSeconds: 0,
+    });
+
+    await manager.handleStart("d-stall", "audio/pcm;rate=24000;bits=16");
+    await manager.handleChunk({
+      dictationId: "d-stall",
+      seq: 0,
+      audioBase64: buildPcmBase64(2000, 2400),
+      format: "audio/pcm;rate=24000;bits=16",
+    });
+    await manager.handleFinish("d-stall", 0);
+
+    // Default idle timeout is 90s
+    await vi.advanceTimersByTimeAsync(89_999);
+    expect(errorsFrom(emitted)).toEqual([]);
+
+    await vi.advanceTimersByTimeAsync(1);
+    await tick();
+    expect(errorsFrom(emitted)).toEqual([
+      {
+        dictationId: "d-stall",
+        error: "Timed out waiting for final transcription",
+        retryable: true,
+      },
+    ]);
+    expect(session.closed).toBe(true);
+  });
+
+  it("enforces the hard ceiling even when progress events continue arriving", async () => {
+    vi.useFakeTimers();
+    process.env.PASEO_DICTATION_DEBUG = "false";
+
+    const session = new FakeRealtimeSession();
+    const emitted: DictationStreamOutboundMessage[] = [];
+    const manager = new DictationStreamManager({
+      logger: pino({ level: "silent" }),
+      emit: (msg) => emitted.push(msg),
+      sessionId: "watchdog-hard-ceiling",
+      stt: new FakeSttProvider(session),
+      autoCommitSeconds: 0,
+    });
+
+    await manager.handleStart("d-ceiling", "audio/pcm;rate=24000;bits=16");
+    await manager.handleChunk({
+      dictationId: "d-ceiling",
+      seq: 0,
+      audioBase64: buildPcmBase64(2000, 2400),
+      format: "audio/pcm;rate=24000;bits=16",
+    });
+    await manager.handleFinish("d-ceiling", 0);
+
+    // Keep emitting non-final progress every 60s across 29 minutes -> stays alive
+    for (let minute = 1; minute <= 29; minute += 1) {
+      await vi.advanceTimersByTimeAsync(60_000);
+      session.emitTranscript("seg-endless", `progress ${minute}`, false);
+    }
+    expect(errorsFrom(emitted)).toEqual([]);
+
+    // 30-minute hard ceiling fires
+    await vi.advanceTimersByTimeAsync(60_000);
+    await tick();
+    expect(errorsFrom(emitted)).toEqual([
+      {
+        dictationId: "d-ceiling",
+        error: "Timed out waiting for final transcription",
+        retryable: true,
+      },
+    ]);
+    expect(session.closed).toBe(true);
+  });
+
+  it("buffers debugAudioChunks only when PASEO_DICTATION_DEBUG is enabled", async () => {
+    const debugDir = mkdtempSync(path.join(tmpdir(), "dictation-debug-gating-"));
+    try {
+      process.env.DICTATION_DEBUG_AUDIO_DIR = debugDir;
+
+      // 1. Debug disabled during chunk ingestion: chunks must not be retained in RAM
+      process.env.PASEO_DICTATION_DEBUG = "false";
+      const sessionDisabled = new SyncFinalSession();
+      const emittedDisabled: DictationStreamOutboundMessage[] = [];
+      const managerDisabled = new DictationStreamManager({
+        logger: pino({ level: "silent" }),
+        emit: (msg) => emittedDisabled.push(msg),
+        sessionId: "debug-off",
+        stt: new FakeSttProvider(sessionDisabled),
+        autoCommitSeconds: 0,
+      });
+
+      await managerDisabled.handleStart("d-off", "audio/pcm;rate=24000;bits=16");
+      await managerDisabled.handleChunk({
+        dictationId: "d-off",
+        seq: 0,
+        audioBase64: buildPcmBase64(2000, 2400),
+        format: "audio/pcm;rate=24000;bits=16",
+      });
+
+      // Flip debug on right before finish: if debugAudioChunks was gated during chunk ingestion,
+      // nothing was retained so no WAV file is persisted.
+      process.env.PASEO_DICTATION_DEBUG = "true";
+      await managerDisabled.handleFinish("d-off", 0);
+      await vi.waitFor(() => {
+        expect(finalsFrom(emittedDisabled)).toHaveLength(1);
+      });
+      const finalDisabled = emittedDisabled.find((msg) => msg.type === "dictation_stream_final");
+      expect(
+        finalDisabled?.type === "dictation_stream_final"
+          ? finalDisabled.payload.debugRecordingPath
+          : undefined,
+      ).toBeUndefined();
+
+      // 2. Debug enabled during chunk ingestion: chunks ARE retained and persisted
+      process.env.PASEO_DICTATION_DEBUG = "true";
+      const sessionEnabled = new SyncFinalSession();
+      const emittedEnabled: DictationStreamOutboundMessage[] = [];
+      const managerEnabled = new DictationStreamManager({
+        logger: pino({ level: "silent" }),
+        emit: (msg) => emittedEnabled.push(msg),
+        sessionId: "debug-on",
+        stt: new FakeSttProvider(sessionEnabled),
+        autoCommitSeconds: 0,
+      });
+
+      await managerEnabled.handleStart("d-on", "audio/pcm;rate=24000;bits=16");
+      await managerEnabled.handleChunk({
+        dictationId: "d-on",
+        seq: 0,
+        audioBase64: buildPcmBase64(2000, 2400),
+        format: "audio/pcm;rate=24000;bits=16",
+      });
+      await managerEnabled.handleFinish("d-on", 0);
+      await vi.waitFor(() => {
+        expect(finalsFrom(emittedEnabled)).toHaveLength(1);
+      });
+      const finalEnabled = emittedEnabled.find((msg) => msg.type === "dictation_stream_final");
+      expect(
+        finalEnabled?.type === "dictation_stream_final"
+          ? finalEnabled.payload.debugRecordingPath
+          : undefined,
+      ).toEqual(expect.stringMatching(/combined\.wav$/));
+    } finally {
+      rmSync(debugDir, { recursive: true, force: true });
+    }
+  });
+
+  it("auto-commits buffered replay chunks in segments even when handleFinish arrives before stt.connect() resolves", async () => {
+    process.env.PASEO_DICTATION_DEBUG = "false";
+
+    const session = new GatedRealtimeSession({ resolvedSampleRate: 16000 });
+    const emitted: DictationStreamOutboundMessage[] = [];
+    const manager = new DictationStreamManager({
+      logger: pino({ level: "silent" }),
+      emit: (msg) => emitted.push(msg),
+      sessionId: "replay-autocommit",
+      stt: new FakeSttProvider(session),
+      autoCommitSeconds: 2,
+    });
+
+    await manager.handleStart("d-replay-seg", "audio/pcm;rate=16000;bits=16");
+    // Buffer 5 seconds of audio (5 x 1s chunks) + finish BEFORE stt.connect() finishes
+    for (let seq = 0; seq < 5; seq += 1) {
+      await manager.handleChunk({
+        dictationId: "d-replay-seg",
+        seq,
+        audioBase64: buildPcmBase64(2000, 16000),
+        format: "audio/pcm;rate=16000;bits=16",
+      });
+    }
+    const finishPromise = manager.handleFinish("d-replay-seg", 4);
+    await Promise.resolve();
+
+    session.connectGate.resolve();
+    await finishPromise;
+
+    // 5s with 2s auto-commit must produce 3 segments (2s + 2s + 1s tail), not 1 giant 5s commit
+    expect(session.commitCalls).toBe(3);
+
+    for (let seg = 1; seg <= 3; seg += 1) {
+      session.emitCommitted(`seg-${seg}`);
+      session.emitTranscript(`seg-${seg}`, `chunk${seg}`, true);
+    }
+    await vi.waitFor(() => {
+      expect(finalsFrom(emitted)).toEqual(["chunk1 chunk2 chunk3"]);
+    });
+  });
+
+  it("advertises at least the server idle budget so the SDK does not abandon a valid 35-second final decode", async () => {
+    vi.useFakeTimers({
+      toFake: ["Date", "setTimeout", "clearTimeout", "setInterval", "clearInterval", "performance"],
+    });
+    process.env.PASEO_DICTATION_DEBUG = "false";
+    const session = new FakeRealtimeSession();
+    let onInboundMessage: ((raw: string) => void) | null = null;
+    let triggerOpen: (() => void) | null = null;
+    const manager = new DictationStreamManager({
+      logger: pino({ level: "silent" }),
+      emit: (msg) => {
+        if (msg.type === "activity_log") {
+          return;
+        }
+        onInboundMessage?.(JSON.stringify({ type: "session", message: msg }));
+      },
+      sessionId: "sdk-manager-joint",
+      stt: new FakeSttProvider(session),
+      autoCommitSeconds: 15,
+    });
+
+    const client = new DaemonClient({
+      url: "ws://test",
+      clientId: "clsk_joint_test",
+      logger: pino({ level: "silent" }),
+      reconnect: { enabled: false },
+      livenessHeartbeat: false,
+      transportFactory: () => ({
+        send(raw: string | Uint8Array | ArrayBuffer) {
+          if (typeof raw !== "string") return;
+          const envelope = WSInboundMessageSchema.parse(JSON.parse(raw));
+          if (envelope.type !== "session") return;
+          const msg = envelope.message;
+          if (msg.type === "dictation_stream_start") {
+            void manager.handleStart(msg.dictationId, msg.format);
+          } else if (msg.type === "dictation_stream_chunk") {
+            void manager.handleChunk({
+              dictationId: msg.dictationId,
+              seq: msg.seq,
+              audioBase64: msg.audio,
+              format: msg.format,
+            });
+          } else if (msg.type === "dictation_stream_finish") {
+            void manager.handleFinish(msg.dictationId, msg.finalSeq);
+          }
+        },
+        close() {},
+        onMessage(cb) {
+          onInboundMessage = (data) => cb(data, false);
+          return () => {};
+        },
+        onOpen(cb) {
+          triggerOpen = cb;
+          return () => {};
+        },
+        onClose() {
+          return () => {};
+        },
+        onError() {
+          return () => {};
+        },
+      }),
+    });
+
+    try {
+      const connectPromise = client.connect();
+      triggerOpen?.();
+      onInboundMessage?.(
+        JSON.stringify({
+          type: "session",
+          message: {
+            type: "status",
+            payload: {
+              status: "server_info",
+              serverId: "srv_joint_test",
+              hostname: null,
+              version: null,
+              features: {},
+            },
+          },
+        }),
+      );
+      await connectPromise;
+      await client.startDictationStream("d-slow-decode", "audio/pcm;rate=24000;bits=16");
+      await client.sendDictationStreamChunk(
+        "d-slow-decode",
+        0,
+        buildPcmBase64(2000, 2400),
+        "audio/pcm;rate=24000;bits=16",
+      );
+
+      const finishPromise = client.finishDictationStream("d-slow-decode", 0);
+      // 35 seconds elapse with zero mid-segment partials (commit-only decoding) — past the old 30s SDK timeout
+      await vi.advanceTimersByTimeAsync(35_000);
+      session.emitCommitted("seg-final");
+      session.emitTranscript("seg-final", "completed after 35 seconds", true);
+
+      await expect(finishPromise).resolves.toEqual({
+        dictationId: "d-slow-decode",
+        text: "completed after 35 seconds",
+      });
+    } finally {
+      await client.close();
+      manager.cleanupAll();
+    }
   });
 });

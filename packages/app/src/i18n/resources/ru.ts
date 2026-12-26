@@ -3300,6 +3300,7 @@ export const ru: TranslationResources = {
         title: "Диктовка",
         enabled: "Диктовка",
         enabledHint: "Говорите в поле сообщения вместо набора текста",
+        muteAudio: "Отключать звук во время диктовки",
       },
       voiceMode: {
         title: "Голосовой режим",

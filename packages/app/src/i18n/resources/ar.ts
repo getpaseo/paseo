@@ -3262,6 +3262,7 @@ export const ar: TranslationResources = {
         title: "الإملاء",
         enabled: "الإملاء",
         enabledHint: "تحدّث في مربع الرسالة بدلًا من الكتابة",
+        muteAudio: "كتم الصوت أثناء الإملاء",
       },
       voiceMode: {
         title: "وضع الصوت",

@@ -8242,6 +8242,155 @@ test("resolves dictation finish when final arrives after finish accepted", async
   });
 });
 
+test("finishDictationStream resets inactivity timeout on ack and partial for matching dictationId", async () => {
+  useHeartbeatClock();
+  try {
+    const { mock, client } = await connectTestClient("clsk_unit_test");
+
+    const finishPromise = client.finishDictationStream("dict-progress", 10);
+    mock.triggerMessage(
+      wrapSessionMessage({
+        type: "dictation_stream_finish_accepted",
+        payload: {
+          dictationId: "dict-progress",
+          timeoutMs: 1_000, // 1000 + 5000 grace = 6000ms inactivity window
+        },
+      }),
+    );
+
+    // Advance 5_000ms (< 6_000ms) and send ack for matching dictationId -> resets window
+    await vi.advanceTimersByTimeAsync(5_000);
+    mock.triggerMessage(
+      wrapSessionMessage({
+        type: "dictation_stream_ack",
+        payload: { dictationId: "dict-progress", ackSeq: 5 },
+      }),
+    );
+
+    // Advance another 5_000ms (10s total > 6s initial window) and send partial -> resets window
+    await vi.advanceTimersByTimeAsync(5_000);
+    mock.triggerMessage(
+      wrapSessionMessage({
+        type: "dictation_stream_partial",
+        payload: { dictationId: "dict-progress", text: "first segment" },
+      }),
+    );
+
+    // Advance another 5_000ms (15s total > 6s) and deliver final transcript
+    await vi.advanceTimersByTimeAsync(5_000);
+    mock.triggerMessage(
+      wrapSessionMessage({
+        type: "dictation_stream_final",
+        payload: { dictationId: "dict-progress", text: "first segment second segment" },
+      }),
+    );
+
+    await expect(finishPromise).resolves.toEqual({
+      dictationId: "dict-progress",
+      text: "first segment second segment",
+    });
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("finishDictationStream ignores progress for other dictationIds and enforces hard ceiling", async () => {
+  useHeartbeatClock();
+  try {
+    const mock = createMockTransport();
+    const client = new DaemonClient({
+      url: "ws://test",
+      clientId: "clsk_unit_test_ceiling",
+      logger: createMockLogger(),
+      reconnect: { enabled: false },
+      livenessHeartbeat: false,
+      transportFactory: () => mock.transport,
+    });
+    clients.push(client);
+    const connectPromise = client.connect();
+    mock.triggerOpen();
+    await connectPromise;
+
+    // 1. Progress for a different dictationId must not extend our inactivity timeout
+    const finishOther = client.finishDictationStream("dict-a", 1);
+    const finishOtherErr = finishOther.then(
+      () => null,
+      (error) => error,
+    );
+    mock.triggerMessage(
+      wrapSessionMessage({
+        type: "dictation_stream_finish_accepted",
+        payload: { dictationId: "dict-a", timeoutMs: 100 }, // 5_100ms inactivity window
+      }),
+    );
+
+    await vi.advanceTimersByTimeAsync(3_000);
+    mock.triggerMessage(
+      wrapSessionMessage({
+        type: "dictation_stream_partial",
+        payload: { dictationId: "dict-other", text: "unrelated" },
+      }),
+    );
+    mock.triggerMessage(
+      wrapSessionMessage({
+        type: "dictation_stream_ack",
+        payload: { dictationId: "dict-other", ackSeq: 1 },
+      }),
+    );
+
+    await vi.advanceTimersByTimeAsync(2_101);
+    const otherErr = await finishOtherErr;
+    expect(otherErr).toBeInstanceOf(DictationStreamError);
+    expect(otherErr).toMatchObject({
+      retryable: true,
+      message: "Timeout waiting for dictation finalization (5100ms)",
+    });
+
+    // 2. Continuous progress for matching dictationId stays alive past 5 minutes and stops at 30-minute hard ceiling
+    const finishCeiling = client.finishDictationStream("dict-ceiling", 1);
+    const finishCeilingErr = finishCeiling.then(
+      () => null,
+      (error) => error,
+    );
+    mock.triggerMessage(
+      wrapSessionMessage({
+        type: "dictation_stream_finish_accepted",
+        payload: { dictationId: "dict-ceiling", timeoutMs: 60_000 }, // 65_000ms inactivity window
+      }),
+    );
+
+    let settled = false;
+    void finishCeilingErr.then(() => {
+      settled = true;
+      return undefined;
+    });
+
+    for (let minute = 1; minute <= 29; minute += 1) {
+      await vi.advanceTimersByTimeAsync(60_000);
+      mock.triggerMessage(
+        wrapSessionMessage({
+          type: "dictation_stream_partial",
+          payload: { dictationId: "dict-ceiling", text: `seg ${minute}` },
+        }),
+      );
+    }
+    await vi.advanceTimersByTimeAsync(59_999);
+    expect(settled).toBe(false);
+
+    // 30-minute hard ceiling fires at 1_800_000ms even with progress arriving every 60s
+    await vi.advanceTimersByTimeAsync(1);
+
+    const ceilingErr = await finishCeilingErr;
+    expect(ceilingErr).toBeInstanceOf(DictationStreamError);
+    expect(ceilingErr).toMatchObject({
+      retryable: true,
+      message: "Timeout waiting for dictation finalization (1800000ms)",
+    });
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 test("cancels waiters when send fails (no leaked timeouts)", async () => {
   useHeartbeatClock();
   const logger = createMockLogger();

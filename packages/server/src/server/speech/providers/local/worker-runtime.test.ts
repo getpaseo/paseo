@@ -2,7 +2,8 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:
 import { tmpdir } from "node:os";
 import path from "node:path";
 import pino from "pino";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { bufferToWorkerBytes } from "./worker-bytes.js";
 
 import { getLocalSpeechModelDir, type LocalSpeechModelId } from "./models.js";
 import { engineFiles, getSherpaOnnxModelSpec } from "./sherpa/model-catalog.js";
@@ -51,6 +52,38 @@ function collectStrings(value: unknown): string[] {
   return [];
 }
 
+function createVirtualRuntimeFixture(params: {
+  native: SherpaOnnxNodeModule;
+  restrictToRoot?: string;
+  mkdirSync?: (target: string, options: { recursive: boolean }) => void;
+  ensureVadModel?: (modelsDir: string, logger: pino.Logger) => Promise<string>;
+  sttThreads?: number;
+}) {
+  let virtualCwd = process.cwd();
+  const observedChdirs: string[] = [];
+  const events: LocalSpeechWorkerToParentMessage[] = [];
+  const runtime = new LocalSpeechWorkerRuntime({
+    logger: pino({ level: "silent" }),
+    sendToParent: (msg) => events.push(msg),
+    loadNative: () => params.native,
+    fileExists: (filePath) => {
+      const resolved = path.isAbsolute(filePath) ? filePath : path.resolve(virtualCwd, filePath);
+      if (params.restrictToRoot && !resolved.startsWith(params.restrictToRoot)) {
+        return false;
+      }
+      return existsSync(resolved);
+    },
+    chdir: (dir) => {
+      observedChdirs.push(dir);
+      virtualCwd = dir;
+    },
+    ...(params.mkdirSync ? { mkdirSync: params.mkdirSync } : {}),
+    ...(params.ensureVadModel ? { ensureVadModel: params.ensureVadModel } : {}),
+    ...(params.sttThreads ? { sttThreads: params.sttThreads } : {}),
+  });
+  return { runtime, events, observedChdirs };
+}
+
 describe("LocalSpeechWorkerRuntime", () => {
   it("chdirs into non-ASCII modelsDir and passes pure ASCII relative paths for STT, VAD, and TTS", async () => {
     const parentCwdBefore = process.cwd();
@@ -59,14 +92,10 @@ describe("LocalSpeechWorkerRuntime", () => {
     populateDummyModel(modelsDir, "parakeet-tdt-0.6b-v2-int8");
     populateDummyModel(modelsDir, "piper-en-us-libritts-r");
 
-    const observedChdirs: string[] = [];
     const capturedRecognizerConfigs: unknown[] = [];
     const capturedTtsConfigs: unknown[] = [];
     const capturedVadConfigs: unknown[] = [];
 
-    // Use a lightweight virtual cwd tracker so the Vitest process cwd never drifts,
-    // while verifying the runtime creates missing files relative to the chdir target.
-    let virtualCwd = parentCwdBefore;
     const fakeNative: SherpaOnnxNodeModule = {
       OfflineRecognizer: class {
         config = { featConfig: { sampleRate: 16000 } };
@@ -81,7 +110,7 @@ describe("LocalSpeechWorkerRuntime", () => {
           return { text: "" };
         }
         free() {}
-      } as unknown as SherpaOnnxNodeModule["OfflineRecognizer"],
+      },
       OfflineTts: class {
         sampleRate = 22050;
         constructor(config: unknown) {
@@ -91,7 +120,7 @@ describe("LocalSpeechWorkerRuntime", () => {
           return { samples: Float32Array.from([0, 0.25]), sampleRate: 22050 };
         }
         free() {}
-      } as unknown as SherpaOnnxNodeModule["OfflineTts"],
+      },
       Vad: class {
         constructor(config: unknown) {
           capturedVadConfigs.push(config);
@@ -105,7 +134,7 @@ describe("LocalSpeechWorkerRuntime", () => {
         }
         flush() {}
         reset() {}
-      } as unknown as SherpaOnnxNodeModule["Vad"],
+      },
       CircularBuffer: class {
         push() {}
         get() {
@@ -119,22 +148,12 @@ describe("LocalSpeechWorkerRuntime", () => {
           return 0;
         }
         reset() {}
-      } as unknown as SherpaOnnxNodeModule["CircularBuffer"],
+      },
     };
 
-    const events: LocalSpeechWorkerToParentMessage[] = [];
-    const runtime = new LocalSpeechWorkerRuntime({
-      logger: pino({ level: "silent" }),
-      sendToParent: (msg) => events.push(msg),
-      loadNative: () => fakeNative,
-      fileExists: (filePath) => {
-        const resolved = path.isAbsolute(filePath) ? filePath : path.resolve(virtualCwd, filePath);
-        return resolved.startsWith(modelsDir) && existsSync(resolved);
-      },
-      chdir: (dir) => {
-        observedChdirs.push(dir);
-        virtualCwd = dir;
-      },
+    const { runtime, observedChdirs } = createVirtualRuntimeFixture({
+      native: fakeNative,
+      restrictToRoot: modelsDir,
       ensureVadModel: async (dir) => path.join(dir, "silero-vad", "silero_vad.onnx"),
       sttThreads: 3,
     });
@@ -417,5 +436,140 @@ describe("LocalSpeechWorkerRuntime", () => {
     );
 
     runtime.dispose();
+  });
+
+  it("does not run mid-segment partial decodes on dictationStt appendPcm16 and decodes once per commit", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const root = makeRootWithKoreanSegment();
+    const modelsDir = path.join(root, "models");
+    populateDummyModel(modelsDir, "parakeet-tdt-0.6b-v2-int8");
+
+    let decodeCalls = 0;
+    let lastSampleCount = 0;
+
+    class FakeOfflineRecognizer {
+      config = { featConfig: { sampleRate: 16000 } };
+      createStream() {
+        return {
+          sampleCount: 0,
+          acceptWaveform({ samples }: { samples: Float32Array }) {
+            this.sampleCount = samples.length;
+          },
+          free() {},
+        };
+      }
+      decode(stream: { sampleCount: number }) {
+        decodeCalls += 1;
+        lastSampleCount = stream.sampleCount;
+      }
+      getResult() {
+        return { text: `decoded-${decodeCalls}` };
+      }
+      free() {}
+    }
+
+    const { runtime, events } = createVirtualRuntimeFixture({
+      native: { OfflineRecognizer: FakeOfflineRecognizer },
+    });
+    const transcriptEvents = () => events.filter((e) => e.type === "session.transcript");
+
+    try {
+      const config: LocalSpeechWorkerConfig = {
+        modelsDir,
+        voiceSttModel: "parakeet-tdt-0.6b-v2-int8",
+        dictationSttModel: "parakeet-tdt-0.6b-v2-int8",
+        voiceTtsModel: "kokoro-en-v0_19",
+      };
+
+      await runtime.handleRequest({
+        type: "session.create",
+        requestId: "req-create",
+        config,
+        sessionId: "s-dictation",
+        kind: "dictationStt",
+      });
+
+      const speechChunk = Buffer.from(new Int16Array([4000, -4000, 4000, -4000]).buffer);
+      for (let i = 0; i < 5; i += 1) {
+        vi.setSystemTime(Date.now() + 500);
+        await runtime.handleRequest({
+          type: "session.append",
+          requestId: `req-append-${i}`,
+          sessionId: "s-dictation",
+          audio: bufferToWorkerBytes(speechChunk),
+        });
+      }
+
+      // Zero mid-segment decodes or partial transcripts on appendPcm16
+      expect(decodeCalls).toBe(0);
+      expect(transcriptEvents()).toEqual([]);
+
+      await runtime.handleRequest({
+        type: "session.commit",
+        requestId: "req-commit-1",
+        sessionId: "s-dictation",
+      });
+      await vi.waitFor(() => {
+        expect(transcriptEvents()).toHaveLength(1);
+      });
+
+      expect(decodeCalls).toBe(1);
+      expect(lastSampleCount).toBe(20);
+      expect(events.filter((e) => e.type === "session.committed")).toHaveLength(1);
+      expect(transcriptEvents()).toEqual([
+        expect.objectContaining({
+          type: "session.transcript",
+          sessionId: "s-dictation",
+          payload: expect.objectContaining({
+            transcript: "decoded-1",
+            isFinal: true,
+          }),
+        }),
+      ]);
+
+      // Quiet non-empty segment still decodes (silence gating belongs to DictationStreamManager)
+      const quietChunk = Buffer.from(new Int16Array([100, -100]).buffer);
+      await runtime.handleRequest({
+        type: "session.append",
+        requestId: "req-append-quiet",
+        sessionId: "s-dictation",
+        audio: bufferToWorkerBytes(quietChunk),
+      });
+      await runtime.handleRequest({
+        type: "session.commit",
+        requestId: "req-commit-2",
+        sessionId: "s-dictation",
+      });
+      await vi.waitFor(() => {
+        expect(transcriptEvents()).toHaveLength(2);
+      });
+
+      expect(decodeCalls).toBe(2);
+
+      // Empty commit does not invoke native decode and still emits empty final transcript
+      await runtime.handleRequest({
+        type: "session.commit",
+        requestId: "req-commit-empty",
+        sessionId: "s-dictation",
+      });
+      await vi.waitFor(() => {
+        expect(transcriptEvents()).toHaveLength(3);
+      });
+
+      expect(decodeCalls).toBe(2);
+      expect(transcriptEvents().at(-1)).toEqual(
+        expect.objectContaining({
+          type: "session.transcript",
+          sessionId: "s-dictation",
+          payload: expect.objectContaining({
+            transcript: "",
+            isFinal: true,
+          }),
+        }),
+      );
+    } finally {
+      runtime.dispose();
+      vi.useRealTimers();
+    }
   });
 });
