@@ -37,13 +37,13 @@ export function DensityIcon({
   size: DensityIconSizes;
   /** Only for a glyph that reads larger than others at the same size. */
   sizeAdjustment?: number;
-  color: IconColor;
+  color: IconColor | "currentColor";
   strokeWidth?: number;
 }) {
   const uniProps = useMemo(
     () => (theme: Theme, rt: { breakpoint?: string }) => ({
       size: densityIconSize(rt, size) + sizeAdjustment,
-      color: theme.colors[color],
+      color: color === "currentColor" ? color : theme.colors[color],
     }),
     [size, sizeAdjustment, color],
   );
