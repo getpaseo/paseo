@@ -163,11 +163,109 @@ test("failed teardown still closes the delivery and rejects late work", async ()
 
   await expect(delivery.close()).rejects.toThrow("teardown failed");
   await expect(delivery.close()).rejects.toThrow("teardown failed");
+  expect(delivery.registrationCount).toBe(0);
+  expect(delivery.sourceRegistrationCount(source)).toBe(0);
+  expect(delivery.isModern(source)).toBe(false);
   expect(() => delivery.attach({}, true)).toThrow("Session delivery is closed");
   expect(() => delivery.forSource(source, () => {})).toThrow("Session delivery is closed");
   await expect(
     delivery.request(source, { type: "ping", requestId: "late" }, async () => {}),
   ).rejects.toThrow("Session delivery is closed");
+});
+
+test("detach removes the source even when a stop rejects and allows reattaching", async () => {
+  const delivery = new SessionDelivery(() => {});
+  const source = {};
+  delivery.attach(source, true);
+  await delivery.request(source, { type: "ping", requestId: "detach" }, async () => {
+    delivery.begin("test", undefined, async () => {
+      throw new Error("teardown failed");
+    });
+  });
+
+  await expect(delivery.detach(source)).rejects.toThrow("teardown failed");
+  expect(delivery.isModern(source)).toBe(false);
+  expect(delivery.registrationCount).toBe(0);
+  expect(delivery.sourceRegistrationCount(source)).toBe(0);
+
+  delivery.attach(source, true);
+  expect(delivery.isModern(source)).toBe(true);
+  await delivery.request(source, { type: "ping", requestId: "reattached" }, async () => {
+    const subscription = delivery.begin("test", undefined, () => {});
+    expect(delivery.registrationCount).toBe(1);
+    await subscription.release();
+  });
+  await delivery.close();
+});
+
+test("a failed release forgets the owner and allows an explicit retry", async () => {
+  const delivery = new SessionDelivery(() => {});
+  const source = {};
+  delivery.attach(source, true);
+  let stops = 0;
+  await delivery.request(source, { type: "ping", requestId: "retry" }, async () => {
+    const subscription = delivery.begin("test", undefined, () => {
+      stops += 1;
+      if (stops === 1) throw new Error("teardown failed");
+    });
+    await expect(subscription.release()).rejects.toThrow("teardown failed");
+    expect(stops).toBe(1);
+    expect(delivery.registrationCount).toBe(0);
+    expect(delivery.sourceRegistrationCount(source)).toBe(0);
+    await expect(subscription.release()).resolves.toBeUndefined();
+    expect(stops).toBe(2);
+  });
+  expect(delivery.registrationCount).toBe(0);
+  await delivery.close();
+});
+
+test("detach releases every owned registration when one stop rejects", async () => {
+  const delivery = new SessionDelivery(() => {});
+  const source = {};
+  delivery.attach(source, true);
+  const calls: string[] = [];
+  await delivery.request(source, { type: "ping", requestId: "multi" }, async () => {
+    delivery.begin("subscription", undefined, async () => {
+      calls.push("subscription");
+      throw new Error("subscription teardown failed");
+    });
+    delivery.operation(
+      () => true,
+      async () => {
+        calls.push("operation");
+      },
+    );
+  });
+
+  await expect(delivery.detach(source)).rejects.toThrow("subscription teardown failed");
+  expect(calls).toContain("subscription");
+  expect(calls).toContain("operation");
+  expect(delivery.registrationCount).toBe(0);
+  expect(delivery.sourceRegistrationCount(source)).toBe(0);
+  expect(delivery.isModern(source)).toBe(false);
+});
+
+test("detach aggregates multiple teardown failures", async () => {
+  const delivery = new SessionDelivery(() => {});
+  const source = {};
+  delivery.attach(source, true);
+  await delivery.request(source, { type: "ping", requestId: "aggregate" }, async () => {
+    delivery.begin("first", undefined, () => {
+      throw new Error("first teardown failed");
+    });
+    delivery.begin("second", undefined, async () => {
+      throw new Error("second teardown failed");
+    });
+  });
+
+  const error = await delivery.detach(source).catch((caught: unknown) => caught);
+  expect(error).toBeInstanceOf(AggregateError);
+  const aggregate = error as AggregateError;
+  expect(aggregate.message).toContain("first teardown failed");
+  expect(aggregate.message).toContain("second teardown failed");
+  expect(aggregate.errors).toHaveLength(2);
+  expect(delivery.registrationCount).toBe(0);
+  expect(delivery.isModern(source)).toBe(false);
 });
 
 test("owned send completion retains source proofs and reports physical failures to awaiting producers", async () => {
