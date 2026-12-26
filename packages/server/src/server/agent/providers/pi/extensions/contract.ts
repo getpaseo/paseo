@@ -22,6 +22,8 @@ export interface PiExtensionToolMapping {
   name?: string;
   mcp?: McpToolIdentity;
   detail?: ToolCallDetail;
+  /** What a failed call shows as its error, in place of Pi's raw result. */
+  error?: string;
   timeline?: AgentTimelineItem[];
   subagents?: ProviderSubagentInputEvent[];
   childSessions?: PiChildSessionFile[];

@@ -2758,6 +2758,8 @@ interface FakeCodexEmitterArgs {
   turnMetrics?: AgentMetric[];
   /** A raw replay, for history that is more than timeline items. */
   history?: AgentStreamEvent[];
+  /** Raw events emitted during the turn, for signals that are not timeline items. */
+  turnEvents?: AgentStreamEvent[];
 }
 
 function fakeCodexEmitting(args: FakeCodexEmitterArgs): AgentClient {
@@ -2772,6 +2774,7 @@ function fakeCodexEmitting(args: FakeCodexEmitterArgs): AgentClient {
         for (const item of turnItems) {
           this.pushEvent({ type: "timeline", provider: this.provider, item, turnId });
         }
+        for (const event of args.turnEvents ?? []) this.pushEvent(event);
         this.pushEvent({
           type: "turn_completed",
           provider: this.provider,
@@ -16506,6 +16509,34 @@ test("onWorkspaceStateMayHaveChanged is called when a completed shell tool call 
 
   expect(onWorkspaceStateMayHaveChanged).toHaveBeenCalledTimes(1);
   expect(onWorkspaceStateMayHaveChanged).toHaveBeenCalledWith({ cwd: workdir });
+});
+
+test("onWorkspaceStateMayHaveChanged is called for a finished command that has no timeline row", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-external-state-"));
+  const onWorkspaceStateMayHaveChanged = vi.fn();
+  const manager = new AgentManager({
+    clients: {
+      codex: fakeCodexEmitting({
+        turnEvents: [
+          { type: "command_finished", provider: "codex", command: "ls -la" },
+          { type: "command_finished", provider: "codex", command: "gh pr create --fill" },
+        ],
+      }),
+    },
+    registry: new AgentStorage(join(workdir, "agents"), logger),
+    logger,
+    onWorkspaceStateMayHaveChanged,
+  });
+  const snapshot = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+    workspaceId: undefined,
+  });
+
+  await manager.runAgent(snapshot.id, { text: "open it" });
+
+  expect(onWorkspaceStateMayHaveChanged).toHaveBeenCalledTimes(1);
+  expect(onWorkspaceStateMayHaveChanged).toHaveBeenCalledWith({ cwd: workdir });
+  const timeline = await manager.getTimeline(snapshot.id);
+  expect(timeline.filter((item) => item.type === "tool_call")).toEqual([]);
 });
 
 test("onWorkspaceStateMayHaveChanged is not called for non-shell tool calls", async () => {

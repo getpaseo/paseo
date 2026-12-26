@@ -2472,7 +2472,7 @@ export class PiRpcAgentSession implements AgentSession {
             turnId: this.currentTurnIdForEvent(),
           });
         }
-        this.emitToolCallEvent(event.toolCallId, toolCall, "running", null);
+        this.emitToolCallEvent(event, toolCall, "running", null);
         return;
       }
       case "tool_execution_update": {
@@ -2482,7 +2482,7 @@ export class PiRpcAgentSession implements AgentSession {
         }
 
         const partialResult = parseToolResult(event.partialResult);
-        this.emitToolCallEvent(event.toolCallId, toolCall, "running", partialResult);
+        this.emitToolCallEvent(event, toolCall, "running", partialResult);
         return;
       }
       case "tool_execution_end": {
@@ -2568,8 +2568,8 @@ export class PiRpcAgentSession implements AgentSession {
       status,
       result,
     });
-    this.emitToolCallEvent(event.toolCallId, toolCall, status, result);
-    if (images.length === 0) return;
+    this.emitToolCallEvent(event, toolCall, status, result);
+    if (images.length === 0 || event.parentToolCallId) return;
     const turnId = this.currentTurnIdForEvent();
     this.emitAsync(() => this.renderToolResultImages(images, turnId, event.toolCallId));
   }
@@ -2737,14 +2737,14 @@ export class PiRpcAgentSession implements AgentSession {
   }
 
   private emitToolCallEvent(
-    toolCallId: string,
+    call: { toolCallId: string; parentToolCallId?: string },
     toolCall: PiTrackedToolCall,
     status: "running" | "completed" | "failed",
     result: PiToolResult,
   ): boolean {
     const turnId = this.currentTurnIdForEvent();
     const mapping = this.extensionHost.mapToolCall({
-      callId: toolCallId,
+      callId: call.toolCallId,
       toolName: toolCall.toolName,
       args: toolCall.args,
       status,
@@ -2754,6 +2754,15 @@ export class PiRpcAgentSession implements AgentSession {
     if (!detail) {
       return false;
     }
+    if (call.parentToolCallId) {
+      // The parent's row covers this call. A row of its own would vanish when Pi's session is
+      // imported, and a loop would add thousands of them.
+      if (status === "completed" && detail.type === "shell") {
+        this.emit({ type: "command_finished", provider: this.provider, command: detail.command });
+      }
+      this.emitExtensionOutput(mapping, turnId);
+      return true;
+    }
     const mcp = resolvePiToolMcpIdentity({
       toolName: toolCall.toolName,
       result,
@@ -2762,15 +2771,15 @@ export class PiRpcAgentSession implements AgentSession {
     });
     const baseItem = {
       type: "tool_call" as const,
-      callId: toolCallId,
+      callId: call.toolCallId,
       name: mapping?.name ?? toolCall.toolName,
       ...(mcp ? { mcp } : {}),
       detail,
     };
     let item: AgentTimelineItem;
     if (status === "failed") {
-      let error = result;
-      if (detail.type === "search") {
+      let error = mapping?.error ?? result;
+      if (!mapping?.error && detail.type === "search") {
         error = extractTextFromToolResult(result) ?? result;
       }
       item = { ...baseItem, status, error, detail: failedToolDetail(detail, error) };
