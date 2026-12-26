@@ -213,18 +213,27 @@ export function ProviderDetail(props: ProviderDetailProps) {
 interface ProviderDetailProps {
   serverId: string;
   detail: ProviderDetailState;
+  onSettingsDirtyChange?: (isDirty: boolean) => void;
 }
 
-function AccountDetail({ serverId, detail }: ProviderDetailProps) {
+function AccountDetail({ serverId, detail, onSettingsDirtyChange }: ProviderDetailProps) {
   const { presence } = detail;
   if (presence.kind !== "found") return <AbsentProvider presence={presence} />;
-  return <FoundProvider serverId={serverId} detail={detail} entry={presence.entry} />;
+  return (
+    <FoundProvider
+      serverId={serverId}
+      detail={detail}
+      entry={presence.entry}
+      onSettingsDirtyChange={onSettingsDirtyChange}
+    />
+  );
 }
 
 function FoundProvider({
   serverId,
   detail,
   entry,
+  onSettingsDirtyChange,
 }: ProviderDetailProps & {
   entry: ProviderEntry;
 }) {
@@ -241,6 +250,7 @@ function FoundProvider({
           provider={entry.provider}
           settings={entry.instanceSettings}
           values={sections.values}
+          onDirtyChange={onSettingsDirtyChange}
         />
       ) : null}
       {instances && entry.signInCommand ? <SignInCommand command={entry.signInCommand} /> : null}
@@ -280,16 +290,25 @@ function InstanceSettings({
   provider,
   settings,
   values,
+  onDirtyChange,
 }: {
   serverId: string;
   provider: string;
   /** From the host's snapshot, which is what says whether a secret is stored. */
   settings: NonNullable<ProviderEntry["instanceSettings"]>;
   values: Record<string, unknown>;
+  onDirtyChange?: (isDirty: boolean) => void;
 }) {
   const writer = useProviderSettingsWriter(serverId, provider);
   const { config } = useDaemonConfig(serverId);
   // A write sends the stored record back whole, so there is nothing to edit until it has loaded.
   if (!config) return null;
-  return <ProviderSettingsForm settings={settings} values={values} writer={writer} />;
+  return (
+    <ProviderSettingsForm
+      settings={settings}
+      values={values}
+      writer={writer}
+      onDirtyChange={onDirtyChange}
+    />
+  );
 }

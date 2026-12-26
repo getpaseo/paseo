@@ -62,12 +62,18 @@ export async function chooseProviderSetting(
   ).toBeVisible({ timeout: 30_000 });
 }
 
+export async function saveProviderSettings(page: Page): Promise<void> {
+  const save = page.getByTestId("provider-settings-save-button");
+  await expect(save).toBeEnabled();
+  await save.click();
+}
+
 export async function saveProviderText(
   page: Page,
   input: { field: string; value: string },
 ): Promise<void> {
   await page.getByRole("textbox", { name: input.field, exact: true }).fill(input.value);
-  await page.getByRole("button", { name: `Save ${input.field}`, exact: true }).click();
+  await saveProviderSettings(page);
 }
 
 /** Presses Copy and waits for the app to confirm, so the clipboard holds the command when read. */
@@ -88,7 +94,7 @@ async function saveVariable(page: Page, variable: Variable): Promise<void> {
   const name = page.getByRole("textbox", { name: "Name", exact: true });
   await name.fill(variable.name);
   await page.getByRole("textbox", { name: "Value", exact: true }).fill(variable.value);
-  await page.getByRole("button", { name: "Save", exact: true }).click();
+  await page.getByTestId("provider-variable-save").click();
   await expect(name).toHaveCount(0);
 }
 

@@ -1,99 +1,67 @@
-import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { SettingsRow } from "@/components/settings";
 import { Button } from "@/components/ui/button";
 import { FormTextInput } from "@/components/ui/form-field";
-import { toErrorMessage } from "@/utils/error-messages";
-import { finishSecretSave, followHostValue, openTextDraft, typeText } from "./text-draft";
 
 export interface DraftTextProps {
   label: string;
-  /** What the host holds. A secret is never read back, so its value stays empty. */
+  /** Controlled draft value shown in the input. */
   value: string;
+  resetKey: number;
   placeholder?: string;
   secret?: boolean;
-  onSave: (value: string) => Promise<void>;
-  /** A secret's Clear, enabled while the host holds one. */
-  clear?: { enabled: boolean; run: () => Promise<void> };
+  disabled?: boolean;
+  onChangeText: (text: string) => void;
+  /** A secret's Clear / Undo action, wired into the Settings card draft. */
+  clear?: {
+    stored: boolean;
+    pendingClear: boolean;
+    onClear: () => void;
+    onUndoClear: () => void;
+  };
 }
 
-/** A text setting on a row of its own, under its label. */
+/** A text or secret setting on a row of its own, under its label. */
 export function DraftTextRow({ hint, ...field }: DraftTextProps & { hint?: string }) {
-  const [error, setError] = useState<string | null>(null);
+  const { t } = useTranslation();
+  const effectiveHint = field.clear?.pendingClear
+    ? t("settings.providers.instance.willClearOnSave")
+    : hint;
   return (
-    <SettingsRow label={field.label} hint={hint} error={error} controlLayout="stacked">
+    <SettingsRow label={field.label} hint={effectiveHint} controlLayout="stacked">
       <View style={styles.line}>
-        <DraftTextControls {...field} onError={setError} />
+        <DraftTextControls {...field} />
       </View>
     </SettingsRow>
   );
 }
 
 /**
- * The input and buttons of a text setting, written when the user saves it, not as they type. It
- * follows the host's value whenever that changes, and keeps the draft when a write fails. The line
- * that holds it wraps the buttons under the input when both do not fit.
+ * The input (and Clear/Undo for secrets) of a draft text setting. Changes stay local until the
+ * Settings card's explicit Save button commits the whole form.
  */
 export function DraftTextControls({
   label,
   value,
+  resetKey,
   placeholder,
   secret = false,
-  onSave,
+  disabled = false,
+  onChangeText,
   clear,
-  onError,
-}: DraftTextProps & { onError: (message: string | null) => void }) {
+}: DraftTextProps) {
   const { t } = useTranslation();
-  const [draft, setDraft] = useState(() => openTextDraft(value));
-  const [busy, setBusy] = useState<"save" | "clear" | null>(null);
-  if (draft.hostValue !== value) setDraft(followHostValue(draft, value));
-  // Controls that have left the screen report nothing: their line may already show newer ones.
-  const onScreen = useRef(false);
-  useLayoutEffect(() => {
-    onScreen.current = true;
-    return () => {
-      onScreen.current = false;
-    };
-  }, []);
-  const type = useCallback((text: string) => setDraft((current) => typeText(current, text)), []);
-  const next = draft.text.trim();
-  const changed = secret ? next !== "" : next !== value;
-  const canSave = changed && busy === null;
-
-  const write = useCallback(
-    (kind: "save" | "clear", run: () => Promise<void>) => {
-      setBusy(kind);
-      onError(null);
-      void run()
-        .catch((failure: unknown) => {
-          if (onScreen.current) onError(toErrorMessage(failure));
-        })
-        .finally(() => setBusy(null));
-    },
-    [onError],
-  );
-  const save = useCallback(() => {
-    if (!canSave) return;
-    write("save", async () => {
-      await onSave(next);
-      if (secret) setDraft((current) => finishSecretSave(current, next));
-    });
-  }, [canSave, next, onSave, secret, write]);
-  const clearRun = clear?.run;
-  const clearValue = useCallback(() => {
-    if (clearRun) write("clear", clearRun);
-  }, [clearRun, write]);
-
+  const pendingClear = clear?.pendingClear === true;
   return (
     <>
       <View style={styles.input}>
         <FormTextInput
-          initialValue={draft.text}
-          resetKey={draft.revision}
-          onChangeText={type}
-          onSubmitEditing={save}
+          initialValue={value}
+          resetKey={resetKey}
+          editable={!disabled}
+          onChangeText={onChangeText}
           placeholder={placeholder}
           secureTextEntry={secret}
           autoCapitalize="none"
@@ -101,29 +69,29 @@ export function DraftTextControls({
           accessibilityLabel={label}
         />
       </View>
-      {/* Save comes last, so it sits on the same rail in every row, with or without Clear. */}
-      <View style={styles.actions}>
-        {clear ? (
-          <Button
-            variant="ghost"
-            onPress={clearValue}
-            disabled={!clear.enabled || busy !== null}
-            loading={busy === "clear"}
-            accessibilityLabel={t("settings.providers.instance.clearField", { label })}
-          >
-            {t("settings.providers.instance.clear")}
-          </Button>
-        ) : null}
-        <Button
-          variant="outline"
-          onPress={save}
-          disabled={!canSave}
-          loading={busy === "save"}
-          accessibilityLabel={t("settings.providers.instance.saveField", { label })}
-        >
-          {t("common.actions.save")}
-        </Button>
-      </View>
+      {clear ? (
+        <View style={styles.actions}>
+          {pendingClear ? (
+            <Button
+              variant="ghost"
+              onPress={clear.onUndoClear}
+              disabled={disabled}
+              accessibilityLabel={t("settings.providers.instance.undoClearField", { label })}
+            >
+              {t("settings.providers.instance.undo")}
+            </Button>
+          ) : (
+            <Button
+              variant="ghost"
+              onPress={clear.onClear}
+              disabled={!clear.stored || disabled}
+              accessibilityLabel={t("settings.providers.instance.clearField", { label })}
+            >
+              {t("settings.providers.instance.clear")}
+            </Button>
+          )}
+        </View>
+      ) : null}
     </>
   );
 }
@@ -139,7 +107,6 @@ const styles = StyleSheet.create((theme) => ({
     flexGrow: 1,
     flexShrink: 1,
     flexBasis: 0,
-    // Narrower than this and the buttons take the next line.
     minWidth: theme.spacing[24],
   },
   actions: {

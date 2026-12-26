@@ -39,6 +39,8 @@ function installationHost() {
   const inspections: Request<ProviderInstallation>[] = [];
   const updateChecks: Request<ProviderInstallationUpdateCheck>[] = [];
   const observers = new Set<UpdateListener>();
+  let subscribeCalls = 0;
+  let releaseCalls = 0;
   /** Tells whoever observes the provider's update where it stands. */
   const reportUpdate = (operation: ProviderInstallationUpdate["operation"]) => {
     for (const observer of observers) {
@@ -65,17 +67,31 @@ function installationHost() {
           fail: (error) => resolve({ ...answered, updateCheck: null, error }),
         });
       }),
-    observeProviderUpdates: () => ({
-      subscriptionId: null,
-      ready: new Promise<never>(() => {}),
-      subscribe: (observer) => {
-        observers.add(observer);
-        return () => observers.delete(observer);
-      },
-      ...releasable(),
-    }),
+    observeProviderUpdates: () => {
+      subscribeCalls += 1;
+      const base = releasable();
+      return {
+        subscriptionId: null,
+        ready: new Promise<never>(() => {}),
+        subscribe: (observer) => {
+          observers.add(observer);
+          return () => observers.delete(observer);
+        },
+        ...base,
+        release: async () => {
+          releaseCalls += 1;
+          await base.release();
+        },
+      };
+    },
   };
-  return { client, inspections, updateChecks, reportUpdate };
+  return {
+    client,
+    inspections,
+    updateChecks,
+    reportUpdate,
+    counts: () => ({ subscribeCalls, releaseCalls, observers: observers.size }),
+  };
 }
 
 const installed = (version: string): ProviderInstallation => ({
@@ -108,11 +124,15 @@ function saved(
 
 const keyMissing = saved({}, { keyStored: false });
 
-/** The part of the runtime store the hook reads: each host's client. */
+/** The part of the runtime store the hook reads: each host's client and online status. */
 function storeFor(hosts: Record<string, { client: HostClient }>): HostRuntimeStore {
   return {
     subscribe: () => () => {},
-    getSnapshot: (serverId: string) => ({ client: hosts[serverId]?.client ?? null }),
+    getClient: (serverId: string) => hosts[serverId]?.client ?? null,
+    getSnapshot: (serverId: string) => ({
+      client: hosts[serverId]?.client ?? null,
+      connectionStatus: hosts[serverId] ? "online" : "offline",
+    }),
   } as unknown as HostRuntimeStore;
 }
 
@@ -173,7 +193,7 @@ function openPage({ snapshot = [saved()] }: { snapshot?: ProviderSnapshotEntry[]
   const writeKey = async (value: string | null) => {
     const entries = [saved({}, { keyStored: value !== null })];
     const answerWrite = settings.holdSecretReplies();
-    const written = settings.writer().saveSecret("apiKey", value);
+    const written = settings.writer().saveSecrets({ apiKey: value });
     publish(entries);
     answerWrite();
     await expect.poll(() => settings.snapshots.length).toBeGreaterThan(0);
@@ -393,6 +413,94 @@ describe("a provider's installation", () => {
 
     await expect.poll(page.read).toEqual(checking);
     expect(asked(page)).toEqual([0, 0]);
+  });
+
+  it("shares cache and update subscriptions across list rows and switching detail views", async () => {
+    const settings = hostWith({});
+    const { queryClient } = settings;
+    queryClient.setDefaultOptions({ queries: { retry: false } });
+    const host = installationHost();
+    const sessions = useSessionStore.getState();
+    sessions.initializeSession("host", null);
+    onTestFinished(() => sessions.clearSession("host"));
+    sessions.updateSessionServerInfo("host", {
+      serverId: "host",
+      hostname: "host",
+      version: null,
+      features: { providerInstallation: true },
+    });
+    const store = storeFor({ host });
+    queryClient.setQueryData(providersSnapshotQueryKey("host"), {
+      requestId: "push",
+      entries: [saved({}, { provider: "claude" }), saved({}, { provider: "codex" })],
+      generatedAt: "pushed",
+    });
+
+    const detailStatuses: string[] = [];
+    const rowStatuses: Record<string, string[]> = { claude: [], codex: [] };
+
+    function Row({ provider }: { provider: string }) {
+      const { data } = useQuery<GetProvidersSnapshotResponseMessage["payload"]>({
+        queryKey: providersSnapshotQueryKey("host"),
+        queryFn: skipToken,
+      });
+      const entry = data?.entries.find((candidate) => candidate.provider === provider) ?? null;
+      const read = useProviderInstallation({ serverId: "host", provider, entry });
+      rowStatuses[provider]?.push(read.state.status);
+      return null;
+    }
+
+    function Detail({ provider }: { provider: string }) {
+      const { data } = useQuery<GetProvidersSnapshotResponseMessage["payload"]>({
+        queryKey: providersSnapshotQueryKey("host"),
+        queryFn: skipToken,
+      });
+      const entry = data?.entries.find((candidate) => candidate.provider === provider) ?? null;
+      const read = useProviderInstallation({ serverId: "host", provider, entry });
+      detailStatuses.push(read.state.status);
+      return null;
+    }
+
+    const tree = (selected: string) => (
+      <QueryClientProvider client={queryClient}>
+        <HostRuntimeStoreProvider store={store}>
+          <Row provider="claude" />
+          <Row provider="codex" />
+          <Detail key={selected} provider={selected} />
+        </HostRuntimeStoreProvider>
+      </QueryClientProvider>
+    );
+
+    const rerender = renderInHost(tree("claude"));
+    await expect.poll(() => host.inspections.length).toBe(2);
+    host.inspections[0]?.answer(installed("1.0.0"));
+    host.inspections[1]?.answer(installed("2.0.0"));
+    await expect.poll(() => host.updateChecks.length).toBe(2);
+    host.updateChecks[0]?.answer(newer("1.1.0"));
+    host.updateChecks[1]?.answer(newer("2.1.0"));
+    await expect.poll(() => detailStatuses.at(-1)).toBe("ready");
+
+    const beforeCounts = {
+      inspections: host.inspections.length,
+      updateChecks: host.updateChecks.length,
+      ...host.counts(),
+    };
+    detailStatuses.length = 0;
+    rowStatuses.claude.length = 0;
+    rowStatuses.codex.length = 0;
+
+    // Simulate tapping A (claude) -> B (codex) -> A (claude)
+    rerender(tree("codex"));
+    rerender(tree("claude"));
+
+    expect(host.inspections.length).toBe(beforeCounts.inspections);
+    expect(host.updateChecks.length).toBe(beforeCounts.updateChecks);
+    expect(host.counts().subscribeCalls).toBe(beforeCounts.subscribeCalls);
+    expect(host.counts().releaseCalls).toBe(beforeCounts.releaseCalls);
+    expect(beforeCounts.subscribeCalls).toBe(2);
+    expect(detailStatuses).not.toContain("loading");
+    expect(rowStatuses.claude).not.toContain("loading");
+    expect(rowStatuses.codex).not.toContain("loading");
   });
 });
 

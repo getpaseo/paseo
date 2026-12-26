@@ -57,7 +57,7 @@ describe.each(PROVIDERS)("which home a $baseProvider instance uses", (provider) 
       unsetEnv: new Set(),
       args: [],
     });
-    await expect(port.signInCommand()).resolves.toBeUndefined();
+    await expect(port.signInCommand()).resolves.toBe(provider.login);
   });
 
   test("an instance with its own directory is cut off from the ambient login", async () => {

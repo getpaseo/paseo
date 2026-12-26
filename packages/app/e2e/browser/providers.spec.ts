@@ -118,6 +118,7 @@ import {
   readConfiguredProvider,
   readHomeFile,
   removeVariable,
+  saveProviderSettings,
   saveProviderText,
   submitDuplicate,
 } from "../support/helpers/provider-instances";
@@ -676,30 +677,50 @@ test("duplicates a provider, configures it, renames it and deletes it", async ({
     await test.step("copies the terminal sign-in command", async () => {
       const mode = (name: string) => page.getByRole("button", { name, exact: true });
       await expect(mode("Default")).toHaveAttribute("aria-selected", "true");
-      await expect(page.getByTestId("provider-sign-in-command")).toHaveCount(0);
+      await expect(page.getByTestId("provider-sign-in-command")).toHaveText("claude auth login");
       await mode("Custom").click();
       await saveProviderText(page, { field: "Config folder", value: "/tmp/paseo-custom-login" });
       await expect(page.getByTestId("provider-sign-in-command")).toContainText(
         "/tmp/paseo-custom-login",
       );
       await mode("Managed").click();
+      await saveProviderSettings(page);
       await expect(page.getByTestId("provider-sign-in-command")).toContainText(INSTANCE_ID);
       await expect(page.getByTestId("provider-sign-in-command")).toContainText("claude auth login");
       expect(await copySignInCommand(page)).toContain("claude auth login");
       await mode("Default").click();
-      await expect(page.getByTestId("provider-sign-in-command")).toHaveCount(0);
+      await saveProviderSettings(page);
+      await expect(page.getByTestId("provider-sign-in-command")).toHaveText("claude auth login");
     });
 
     const installation = page.getByTestId("provider-installation");
 
-    await test.step("drops and restores Installation with the source, before the host has it", async () => {
+    await test.step("keeps config untouched until Save and asks Discard changes? when leaving dirty", async () => {
       await expect(installation).toBeVisible();
-      const toKey = holdHostConfigWrites(gate);
       await chooseProviderSetting(page, {
         field: "Credential source",
         current: "CLI login",
         next: "API key",
       });
+      // Still running until Save is clicked.
+      await expect(installation).toBeVisible();
+      expect(await readConfiguredProvider(INSTANCE_ID)).not.toMatchObject({
+        instanceSettings: { credentialSource: "api_key" },
+      });
+
+      let asked = false;
+      page.once("dialog", (dialog) => {
+        asked = dialog.message().includes("Discard changes?");
+        void dialog.dismiss();
+      });
+      await page.getByTestId("provider-detail-back").filter({ visible: true }).click();
+      await expect.poll(() => asked).toBe(true);
+      await expect(page.getByTestId("provider-detail-title")).toHaveText("Work");
+    });
+
+    await test.step("drops and restores Installation once the source change is saved", async () => {
+      const toKey = holdHostConfigWrites(gate);
+      await saveProviderSettings(page);
       await expect(installation).toHaveCount(0);
       await toKey.waitForHeldRequest();
       toKey.release();
@@ -712,6 +733,7 @@ test("duplicates a provider, configures it, renames it and deletes it", async ({
         current: "API key",
         next: "CLI login",
       });
+      await saveProviderSettings(page);
       await expect(installation).toBeVisible();
       await toLogin.waitForHeldRequest();
       toLogin.release();
@@ -726,20 +748,15 @@ test("duplicates a provider, configures it, renames it and deletes it", async ({
         current: "CLI login",
         next: "API key",
       });
-      await expect(page.getByTestId("provider-sign-in-command")).toHaveCount(0);
-      // The key is setup left to do, said once and by its field's name.
-      await expectProviderStatus(page, "Needs API key");
-      await expect(page.getByText(/is missing its API key/)).toHaveCount(0);
-      // The host refuses to inspect until the key is set, so there is nothing to show.
-      await expect(installation).toHaveCount(0);
       const apiKey = page.getByRole("textbox", { name: "API key", exact: true });
       await apiKey.fill(INSTANCE_SECRET);
-      await saveProviderText(page, { field: "Base URL", value: "https://api.z.ai/api/anthropic" });
+      await page
+        .getByRole("textbox", { name: "Base URL", exact: true })
+        .fill("https://api.z.ai/api/anthropic");
       await openRenameByPencil(page, "Work");
       await expectRenameFields(page, { name: "Work", description: "" });
       await fillRenameFields(page, { name: "Work account", description: "" });
       await saveRename(page);
-      // The new name shows only after everything the Base URL save published has arrived.
       await expect(page.getByTestId("provider-detail-title")).toHaveText("Work account");
       await expect(apiKey).toHaveValue(INSTANCE_SECRET);
       expect(await readConfiguredProvider(INSTANCE_ID)).not.toHaveProperty("description");
@@ -781,11 +798,12 @@ test("duplicates a provider, configures it, renames it and deletes it", async ({
         .toMatchObject({ label: "Client account", description: "Use for client repositories" });
     });
 
-    await test.step("saves the key, keeping it out of config.json", async () => {
-      await page.getByRole("button", { name: "Save API key", exact: true }).click();
+    await test.step("saves the key and config together, keeping the key out of config.json", async () => {
+      await saveProviderSettings(page);
 
       await expect(page.getByRole("button", { name: "Clear API key", exact: true })).toBeEnabled();
       await expect(page.getByRole("textbox", { name: "API key", exact: true })).toHaveValue("");
+      await expect(page.getByTestId("provider-sign-in-command")).toHaveCount(0);
       await expect(installation).toBeVisible();
       await expect
         .poll(() => readConfiguredProvider(INSTANCE_ID))
@@ -799,6 +817,7 @@ test("duplicates a provider, configures it, renames it and deletes it", async ({
       expect(await readHomeFile("config.json")).not.toContain(INSTANCE_SECRET);
       expect(await readHomeFile("provider-secrets.json")).toBe("");
       await page.getByRole("button", { name: "Managed", exact: true }).click();
+      await saveProviderSettings(page);
       await expect
         .poll(() => readConfiguredProvider(INSTANCE_ID))
         .toMatchObject({

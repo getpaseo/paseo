@@ -48,7 +48,7 @@ export function pendingSettingWrites(
   return queryClient
     .getMutationCache()
     .findAll({ mutationKey: settingWritesKey(serverId, providerId), status: "pending" })
-    .map((mutation) => mutation.state.variables as SettingWrite);
+    .flatMap((mutation) => mutation.state.variables as SettingWrite[]);
 }
 
 /** A secret on its way to the host. Only whether it stores or clears one; never the value. */
@@ -74,8 +74,10 @@ export function pendingSecretStatus(
     .getMutationCache()
     .findAll({ mutationKey: secretWritesKey(serverId, providerId), status: "pending" });
   for (const write of writes) {
-    const { key, stored } = write.state.variables as SecretWrite;
-    shown[key] = stored;
+    const entries = write.state.variables as SecretWrite[];
+    for (const { key, stored } of entries) {
+      shown[key] = stored;
+    }
   }
   return shown;
 }
@@ -133,10 +135,10 @@ export function readMissingSecret(
 }
 
 export interface ProviderSettingsWriter {
-  /** `undefined` unsets the field, so its default applies again. */
-  saveValue: (key: string, value: SettingValue | undefined) => Promise<void>;
-  /** `null` clears the secret. Secrets go to the host's secret store, never to config.json. */
-  saveSecret: (key: string, value: string | null) => Promise<void>;
+  /** `undefined` unsets a field, so its default applies again. Sent in one config patch. */
+  saveValues: (updates: Record<string, SettingValue | undefined>) => Promise<void>;
+  /** `null` clears a secret. Secrets go to the host's secret store, never to config.json. */
+  saveSecrets: (updates: Record<string, string | null>) => Promise<void>;
   /** Whether a value for this field is still on its way to the host. */
   isSaving: (key: string) => boolean;
 }
@@ -156,22 +158,26 @@ export function createProviderSettingsWriter({
   unavailableMessage,
 }: ProviderSettingsWriterDeps): ProviderSettingsWriter {
   // The host replaces `instanceSettings` whole, so a write sends every stored value.
-  const writeValue = createProviderEntryWriter<SettingWrite>(
+  const writeValues = createProviderEntryWriter<SettingWrite[]>(
     { serverId, providerId, queryClient, client, unavailableMessage },
     {
       kind: "provider-settings",
       mutationKey: settingWritesKey(serverId, providerId),
-      buildPatch: (stored, { key, value }) => {
-        const { [key]: _previous, ...others } = stored?.instanceSettings ?? {};
-        return { instanceSettings: value === undefined ? others : { ...others, [key]: value } };
+      buildPatch: (stored, changes) => {
+        const next = { ...stored?.instanceSettings };
+        for (const { key, value } of changes) {
+          if (value === undefined) delete next[key];
+          else next[key] = value;
+        }
+        return { instanceSettings: next };
       },
     },
   );
   const isStored = (key: string) =>
     cachedInstanceSettings(queryClient, serverId, providerId)?.secretStatus[key] === true;
-  const sendSecret = async (key: string, value: string | null, replaced: boolean) => {
+  const sendSecrets = async (updates: Record<string, string | null>, replaced: boolean) => {
     if (!client) throw new Error(unavailableMessage);
-    const { error } = await client.setProviderInstanceSecrets(providerId, { [key]: value });
+    const { error } = await client.setProviderInstanceSecrets(providerId, updates);
     if (error) throw new Error(error);
     // The answer does not update the snapshot, which is the only record of whether a secret is
     // stored. Resolve once it has been read again, so the field never reads "Not set" meanwhile.
@@ -183,25 +189,32 @@ export function createProviderSettingsWriter({
     if (replaced) askProviderInstallationAgain(queryClient, serverId, providerId);
   };
   return {
-    saveValue: (key, value) => writeValue({ key, value }),
+    saveValues: (updates) => {
+      const changes = Object.entries(updates).map(([key, value]) => ({ key, value }));
+      if (changes.length === 0) return Promise.resolve();
+      return writeValues(changes);
+    },
     isSaving(key) {
       return pendingSettingWrites(queryClient, serverId, providerId).some(
         (write) => write.key === key,
       );
     },
-    saveSecret(key, value) {
+    saveSecrets(updates) {
+      const entries = Object.entries(updates);
+      if (entries.length === 0) return Promise.resolve();
       // Read before the write, because the host's push can arrive ahead of its answer.
-      const replaced = value !== null && isStored(key);
-      const write = new MutationObserver<void, Error, SecretWrite>(queryClient, {
+      const replaced = entries.some(([key, value]) => value !== null && isStored(key));
+      const write = new MutationObserver<void, Error, SecretWrite[]>(queryClient, {
         mutationKey: secretWritesKey(serverId, providerId),
         // As for the other writes: the host may be reachable while the browser reports offline.
         networkMode: "always",
-        // The value stays out of the variables, which every reader of the cache can see.
-        mutationFn: () => sendSecret(key, value, replaced),
+        // The values stay out of the variables, which every reader of the cache can see.
+        mutationFn: () => sendSecrets(updates, replaced),
         gcTime: 0,
       });
-      // Until the observer lets go, the cache keeps a settled write, and the value with it.
-      return write.mutate({ key, stored: value !== null }).finally(() => write.reset());
+      // Until the observer lets go, the cache keeps a settled write, and the values with it.
+      const markers = entries.map(([key, value]) => ({ key, stored: value !== null }));
+      return write.mutate(markers).finally(() => write.reset());
     },
   };
 }

@@ -12,6 +12,12 @@ import type {
 import { installationQueryKey, updateCheckQueryKey } from "@/data/provider-installation";
 import { readMissingSecret } from "./instance-settings";
 
+// Match the daemon's ProviderInstallations cache TTLs so tapping between providers reuses warm
+// answers without redundant inspect/update RPCs. Explicit Refresh, Update, and Settings Save
+// bypass or invalidate these caches.
+const INSPECT_CACHE_MS = 30_000;
+const UPDATE_CHECK_CACHE_MS = 60 * 60_000;
+
 /** The provider an installation is read for, and what it takes to ask its host. */
 export interface InstallationSubject {
   serverId: string;
@@ -52,15 +58,20 @@ interface CancelledWhenUnwatched {
   signal: AbortSignal;
 }
 
+type InstallationClient = Pick<
+  DaemonClient,
+  "inspectProviderInstallation" | "checkProviderUpdates"
+>;
+
 export function installationQuery(subject: InstallationSubject, { refresh = false } = {}) {
   return {
+    serverId: subject.serverId,
     queryKey: [
       ...installationQueryKey(subject.serverId, subject.provider),
       askedFor(subject),
     ] as const,
-    queryFn: async ({ signal: _signal }: CancelledWhenUnwatched) => {
-      if (!subject.client) throw new Error(subject.disconnectedMessage);
-      const result = await subject.client.inspectProviderInstallation(subject.provider, {
+    read: async (client: InstallationClient, { signal: _signal }: CancelledWhenUnwatched) => {
+      const result = await client.inspectProviderInstallation(subject.provider, {
         refresh,
       });
       if (result.error) throw new Error(result.error);
@@ -68,8 +79,10 @@ export function installationQuery(subject: InstallationSubject, { refresh = fals
     },
     enabled: asksAboutInstallation(subject),
     dataShape: "value" as const,
-    // The host caches both answers, so reading on every open is cheap.
-    staleTimeMs: 0,
+    staleTimeMs: INSPECT_CACHE_MS,
+    // Override `withFreshness`'s default `"always"` so warm cache reads trigger 0 mount RPCs.
+    refetchOnMount: true,
+    refetchOnWindowFocus: false,
   };
 }
 
@@ -79,19 +92,21 @@ export function updateCheckQuery(
   { refresh = false } = {},
 ) {
   return {
+    serverId: subject.serverId,
     queryKey: [
       ...updateCheckQueryKey(subject.serverId, subject.provider),
       askedFor(subject),
     ] as const,
-    queryFn: async ({ signal: _signal }: CancelledWhenUnwatched) => {
-      if (!subject.client) throw new Error(subject.disconnectedMessage);
-      const result = await subject.client.checkProviderUpdates(subject.provider, { refresh });
+    read: async (client: InstallationClient, { signal: _signal }: CancelledWhenUnwatched) => {
+      const result = await client.checkProviderUpdates(subject.provider, { refresh });
       if (result.error) throw new Error(result.error);
       return result.updateCheck;
     },
     enabled: asksAboutInstallation(subject) && isInstalled(installation),
     dataShape: "value" as const,
-    staleTimeMs: 0,
+    staleTimeMs: UPDATE_CHECK_CACHE_MS,
+    refetchOnMount: true,
+    refetchOnWindowFocus: false,
   };
 }
 

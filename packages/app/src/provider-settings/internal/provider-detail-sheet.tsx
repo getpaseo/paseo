@@ -1,6 +1,7 @@
-import { useMemo } from "react";
+import { useCallback, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-modal-sheet";
+import { confirmDialog } from "@/utils/confirm-dialog";
 import { ProviderDetail, useProviderDetail } from "./provider-detail";
 import { ProviderGlyph } from "./provider-glyph";
 import {
@@ -27,6 +28,30 @@ export function ProviderDetailSheet({
   frame?: ProviderSheetFrame;
 }) {
   const { t } = useTranslation();
+  const [settingsDirty, setSettingsDirty] = useState(false);
+  const askingRef = useRef(false);
+  const confirmClose = useCallback(() => {
+    if (!settingsDirty) {
+      onClose();
+      return;
+    }
+    if (askingRef.current) return;
+    askingRef.current = true;
+    void confirmDialog({
+      title: t("settings.providers.instance.discardTitle"),
+      message: t("settings.providers.instance.discardMessage"),
+      confirmLabel: t("settings.providers.instance.discardConfirm"),
+      cancelLabel: t("common.actions.cancel"),
+      destructive: true,
+    })
+      .then((discard) => {
+        if (discard) onClose();
+        return discard;
+      })
+      .finally(() => {
+        askingRef.current = false;
+      });
+  }, [onClose, settingsDirty, t]);
   const detail = useProviderDetail({ serverId, provider, onRemoved: onClose });
   const label = detail.label;
   const entry = detail.presence.kind === "found" ? detail.presence.entry : null;
@@ -50,23 +75,30 @@ export function ProviderDetailSheet({
         />
       ) : undefined,
       back: frame.returns
-        ? { onPress: onClose, accessibilityLabel: t("settings.providers.detail.backToProviders") }
+        ? {
+            onPress: confirmClose,
+            accessibilityLabel: t("settings.providers.detail.backToProviders"),
+          }
         : undefined,
     }),
-    [detail, entry, frame.returns, label, onClose, onOpenProvider, provider, serverId, t],
+    [confirmClose, detail, entry, frame.returns, label, onOpenProvider, provider, serverId, t],
   );
   return (
     <AdaptiveModalSheet
       header={header}
       showCloseButton={!frame.returns}
       visible={visible}
-      onClose={onClose}
+      onClose={confirmClose}
       snapPoints={frame.snapPoints}
       desktopMaxWidth={frame.desktopMaxWidth}
       desktopHeight={frame.desktopHeight}
       testID="provider-settings-sheet"
     >
-      <ProviderDetail serverId={serverId} detail={detail} />
+      <ProviderDetail
+        serverId={serverId}
+        detail={detail}
+        onSettingsDirtyChange={setSettingsDirty}
+      />
     </AdaptiveModalSheet>
   );
 }

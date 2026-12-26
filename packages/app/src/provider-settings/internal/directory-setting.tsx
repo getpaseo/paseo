@@ -1,93 +1,62 @@
-import {
-  DirectoryFieldValueSchema,
-  type DirectoryFieldValue,
-  type ProviderConfigField,
-} from "@getpaseo/protocol/provider-config";
-import { useCallback, useState, useRef, useLayoutEffect } from "react";
+import type { ProviderConfigField } from "@getpaseo/protocol/provider-config";
+import { useCallback } from "react";
 import { useTranslation } from "react-i18next";
 import { View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { SettingsRow } from "@/components/settings";
 import { Button } from "@/components/ui/button";
+import { FormTextInput } from "@/components/ui/form-field";
+import { ScrollableCodeSurface } from "@/components/ui/scrollable-code-surface";
 import { SegmentedControl } from "@/components/ui/segmented-control";
 import { useToast } from "@/contexts/toast-api-context";
 import { copyToClipboard } from "@/utils/copy-to-clipboard";
-import { FormTextInput } from "@/components/ui/form-field";
-import { openTextDraft, resetTextDraft, typeText, followHostValue } from "./text-draft";
-import type { ProviderSettingsWriter } from "./instance-settings";
-import { useValueWrite } from "./use-value-write";
-import { ScrollableCodeSurface } from "@/components/ui/scrollable-code-surface";
+import type { DirectoryDraft } from "./settings-draft";
 
-type DirectoryMode = "default" | DirectoryFieldValue["mode"];
+type DirectoryMode = DirectoryDraft["mode"];
 
 export function DirectorySetting({
   field,
   value,
-  writer,
-  previewCustom,
+  onChange,
+  disabled = false,
+  resetKey,
   managedPath,
 }: {
   field: Extract<ProviderConfigField, { type: "directory" }>;
-  /** The host's value, or a pick on its way there. */
-  value: unknown;
-  writer: ProviderSettingsWriter;
-  previewCustom: (key: string, path: string | undefined) => void;
+  value: DirectoryDraft;
+  onChange: (next: DirectoryDraft) => void;
+  disabled?: boolean;
+  resetKey: number;
   managedPath?: string;
 }) {
   const { t } = useTranslation();
-  const saved = DirectoryFieldValueSchema.safeParse(value).data;
-  const savedMode = saved?.mode ?? (value === undefined ? "default" : null);
-  const savedPath = saved?.mode === "custom" ? saved.path : "";
-  const [saving, setSaving] = useState(false);
-  const { error, write, dismissError } = useValueWrite(field.key, writer);
-  const [customOpen, setCustomOpen] = useState(false);
-  const [draft, setDraft] = useState(() => openTextDraft(savedPath));
-  const mounted = useRef(false);
-  useLayoutEffect(() => {
-    mounted.current = true;
-    return () => {
-      mounted.current = false;
-      previewCustom(field.key, undefined);
-    };
-  }, [field.key, previewCustom]);
-  useLayoutEffect(() => {
-    setDraft((current) =>
-      current.hostValue === savedPath ? current : followHostValue(current, savedPath),
-    );
-  }, [savedPath]);
-  const trimmed = draft.text.trim();
-  useLayoutEffect(() => {
-    if (savedMode === "custom" && trimmed === savedPath) setCustomOpen(false);
-  }, [savedMode, savedPath, trimmed]);
-  const mode = customOpen ? "custom" : savedMode;
-  useLayoutEffect(() => {
-    previewCustom(field.key, customOpen ? trimmed : undefined);
-  }, [field.key, customOpen, trimmed, previewCustom]);
-  const canSave = !saving && trimmed !== "" && (savedMode !== "custom" || trimmed !== savedPath);
+  const mode = value.mode;
   const pick = useCallback(
     (next: DirectoryMode) => {
-      dismissError();
+      if (disabled) return;
       if (next === "custom") {
-        setCustomOpen(true);
+        if (value.mode === "custom") return;
+        onChange({ mode: "custom", text: "" });
         return;
       }
-      setCustomOpen(false);
-      setDraft((current) => resetTextDraft(current, savedPath));
-      // A custom path on its way to the host is not in `savedMode` yet, and this pick replaces it.
-      if (next === savedMode && !writer.isSaving(field.key)) return;
-      // The control already shows the pick, so nothing waits here for the host.
-      void write(next === "managed" ? { mode: "managed" } : undefined);
+      onChange({ mode: next });
     },
-    [dismissError, field.key, savedMode, savedPath, write, writer],
+    [disabled, onChange, value.mode],
+  );
+  const typePath = useCallback(
+    (text: string) => {
+      onChange({ mode: "custom", text });
+    },
+    [onChange],
   );
   const control = (
     <SegmentedControl<DirectoryMode>
       fill
       variant="track"
       options={[
-        { value: "default", label: t("settings.providers.instance.defaultMode") },
-        { value: "managed", label: t("settings.providers.instance.managedMode") },
-        { value: "custom", label: t("settings.providers.instance.customMode") },
+        { value: "default", label: t("settings.providers.instance.defaultMode"), disabled },
+        { value: "managed", label: t("settings.providers.instance.managedMode"), disabled },
+        { value: "custom", label: t("settings.providers.instance.customMode"), disabled },
       ]}
       value={mode}
       onValueChange={pick}
@@ -97,52 +66,24 @@ export function DirectorySetting({
     default: field.description,
     managed: t("settings.providers.instance.managedHint"),
     custom: t("settings.providers.instance.customHint"),
-  }[mode ?? "default"];
-  const typePath = useCallback(
-    (text: string) => {
-      setCustomOpen(savedMode !== "custom" || text !== savedPath);
-      setDraft((current) => typeText(current, text));
-    },
-    [savedMode, savedPath],
-  );
-  /** A typed path is written on Save, and stays in its input if the host refuses it. */
-  const savePath = useCallback(async () => {
-    if (!canSave) return;
-    setSaving(true);
-    const stored = await write({ mode: "custom", path: trimmed });
-    if (!mounted.current) return;
-    setSaving(false);
-    if (!stored) return;
-    setCustomOpen(false);
-    setDraft((current) => resetTextDraft(current, trimmed));
-  }, [canSave, trimmed, write]);
+  }[mode];
   return (
-    <SettingsRow label={field.label} hint={hint} error={error} controlLayout="stacked">
+    <SettingsRow label={field.label} hint={hint} controlLayout="stacked">
       {control}
-      {mode === "custom" ? (
+      {value.mode === "custom" ? (
         <View style={styles.path}>
           <View style={styles.block}>
             <FormTextInput
-              initialValue={draft.text}
-              resetKey={draft.revision}
-              editable={!saving}
+              initialValue={value.text}
+              resetKey={resetKey}
+              editable={!disabled}
               accessibilityLabel={field.label}
               placeholder={t("settings.providers.instance.folderPath")}
               autoCapitalize="none"
               autoCorrect={false}
               onChangeText={typePath}
-              onSubmitEditing={savePath}
             />
           </View>
-          <Button
-            variant="outline"
-            accessibilityLabel={t("settings.providers.instance.saveField", { label: field.label })}
-            disabled={!canSave}
-            loading={saving}
-            onPress={savePath}
-          >
-            {t("common.actions.save")}
-          </Button>
         </View>
       ) : null}
       {mode === "managed" && managedPath ? (

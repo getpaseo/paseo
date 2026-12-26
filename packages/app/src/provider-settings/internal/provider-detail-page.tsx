@@ -1,9 +1,12 @@
-import { useCallback, useMemo } from "react";
+import { useCallback, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { View } from "react-native";
 import { withUnistyles } from "react-native-unistyles";
 import { SettingsDetailHeader } from "@/components/settings";
-import { useLeaveAfterOwnAction } from "@/components/settings/unsaved-changes";
+import {
+  useLeaveAfterOwnAction,
+  useSettingsUnsavedChanges,
+} from "@/components/settings/unsaved-changes";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { ICON_SIZE, type Theme } from "@/styles/theme";
 import { ProviderDetail, useProviderDetail } from "./provider-detail";
@@ -35,6 +38,13 @@ function AccountPage({ serverId, provider, onBack, onOpenProvider }: ProviderDet
   const { t } = useTranslation();
   const isCompact = useIsCompactFormFactor();
   const leaveAfterOwnAction = useLeaveAfterOwnAction();
+  const [settingsDirty, setSettingsDirty] = useState(false);
+  useSettingsUnsavedChanges({
+    isDirty: settingsDirty,
+    title: t("settings.providers.instance.discardTitle"),
+    message: t("settings.providers.instance.discardMessage"),
+    confirmLabel: t("settings.providers.instance.discardConfirm"),
+  });
   const leaveRemoved = useCallback(
     () => leaveAfterOwnAction(onBack),
     [leaveAfterOwnAction, onBack],
@@ -98,7 +108,11 @@ function AccountPage({ serverId, provider, onBack, onOpenProvider }: ProviderDet
         status={status}
         actions={actions}
       />
-      <ProviderDetail serverId={serverId} detail={detail} />
+      <ProviderDetail
+        serverId={serverId}
+        detail={detail}
+        onSettingsDirtyChange={setSettingsDirty}
+      />
     </View>
   );
 }

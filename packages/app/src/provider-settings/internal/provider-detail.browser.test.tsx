@@ -649,20 +649,42 @@ const AWAITING_HOST = [
   "provider-custom-models",
 ];
 
-it("drops what needs a key as soon as a source without a saved one is chosen", async () => {
+const statusLine = () => page.getByTestId("provider-status");
+const modelList = () => page.getByTestId("provider-model-list");
+const saveSettings = () => page.getByTestId("provider-settings-save-button");
+
+it("keeps running sections and daemon config untouched while browsing options before Save", async () => {
+  renderClaudeWork({ source: "cli_login", keyStored: false });
+  await expect.poll(shownSections).toEqual(RUNNING);
+  await expect.element(modelList()).toHaveTextContent("Checked");
+  await expect.element(statusLine()).not.toHaveTextContent("Checked");
+
+  await chooseSource("CLI login", "API key");
+
+  await expect.poll(shownSections).toEqual(RUNNING);
+  await expect.element(saveSettings()).toBeEnabled();
+  await expect.element(page.getByLabelText("API key", { exact: true })).toBeVisible();
+});
+
+it("drops what needs a key only once a change to a source without one is saved", async () => {
   renderClaudeWork({ source: "cli_login", keyStored: false });
   await expect.poll(shownSections).toEqual(RUNNING);
 
   await chooseSource("CLI login", "API key");
+  await saveSettings().click();
 
   await expect.poll(shownSections).toEqual(WITHOUT_A_KEY);
+  await expect.element(statusLine()).toHaveTextContent("Checked");
+  await expect.element(modelList()).not.toBeInTheDocument();
 });
 
-it("holds Installation's place as soon as the chosen source needs no key", async () => {
+it("holds Installation's place once switching to a source that needs no key is saved", async () => {
   renderClaudeWork({ source: "api_key", keyStored: false });
   await expect.poll(shownSections).toEqual(WITHOUT_A_KEY);
 
   await chooseSource("API key", "CLI login");
+  await expect.poll(shownSections).toEqual(WITHOUT_A_KEY);
+  await saveSettings().click();
 
   await expect.poll(shownSections).toEqual(AWAITING_HOST);
   await expect.element(page.getByTestId("provider-installation")).toHaveTextContent("Checking");
@@ -673,30 +695,18 @@ it("holds Installation's place while the first key is being saved", async () => 
   await expect.poll(shownSections).toEqual(WITHOUT_A_KEY);
 
   await page.getByLabelText("API key", { exact: true }).fill("sk-test");
-  await page.getByRole("button", { name: "Save API key" }).click();
+  await saveSettings().click();
 
   await expect.poll(shownSections).toEqual(AWAITING_HOST);
 });
 
-const statusLine = () => page.getByTestId("provider-status");
-const modelList = () => page.getByTestId("provider-model-list");
-
-it("says when the provider was last checked in one place, as the model list goes", async () => {
-  renderClaudeWork({ source: "cli_login", keyStored: false });
-  await expect.element(modelList()).toHaveTextContent("Checked");
-  await expect.element(statusLine()).not.toHaveTextContent("Checked");
-
-  await chooseSource("CLI login", "API key");
-
-  await expect.element(statusLine()).toHaveTextContent("Checked");
-  await expect.element(modelList()).not.toBeInTheDocument();
-});
-
-it("drops what needs a key while a saved one is being cleared", async () => {
+it("drops what needs a key only once clearing a saved key is saved", async () => {
   renderClaudeWork({ source: "api_key", keyStored: true });
   await expect.poll(shownSections).toEqual(RUNNING);
 
   await page.getByRole("button", { name: "Clear API key" }).click();
+  await expect.poll(shownSections).toEqual(RUNNING);
+  await saveSettings().click();
 
   await expect.poll(shownSections).toEqual(WITHOUT_A_KEY);
 });
