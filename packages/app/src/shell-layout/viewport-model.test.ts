@@ -6,6 +6,8 @@ import {
   buildViewportSnapshotFromWeb,
   COMPACT_VIEWPORT_MAX_WIDTH,
   isCompactViewportWidth,
+  isPhoneShell,
+  resolveContentArea,
   ZERO_SAFE_AREA_INSETS,
 } from "./viewport-model";
 import type { NativeWindowGeometryEvent } from "./types";
@@ -37,6 +39,38 @@ describe("isCompactViewportWidth", () => {
     expect(isCompactViewportWidth(599.9)).toBe(true);
     expect(isCompactViewportWidth(600)).toBe(false);
     expect(isCompactViewportWidth(1280)).toBe(false);
+  });
+});
+
+describe("resolveContentArea and isPhoneShell", () => {
+  it("resolves horizontal contentArea and enters phone shell on folded landscape Duo (678 - 84 = 594 < 600)", () => {
+    const foldedPortrait = {
+      width: 466,
+      safeArea: { top: 26, right: 84, bottom: 26, left: 0 },
+    };
+    expect(resolveContentArea(foldedPortrait)).toEqual({ x: 0, width: 382 });
+    expect(isPhoneShell(foldedPortrait)).toBe(true);
+
+    const foldedLandscape = {
+      width: 678,
+      safeArea: { top: 26, right: 0, bottom: 26, left: 84 },
+    };
+    expect(resolveContentArea(foldedLandscape)).toEqual({ x: 84, width: 594 });
+    expect(isPhoneShell(foldedLandscape)).toBe(true);
+
+    const unfoldedLandscape = {
+      width: 951,
+      safeArea: { top: 26, right: 84, bottom: 26, left: 0 },
+    };
+    expect(resolveContentArea(unfoldedLandscape)).toEqual({ x: 0, width: 867 });
+    expect(isPhoneShell(unfoldedLandscape)).toBe(false);
+
+    const unfoldedPortrait = {
+      width: 669,
+      safeArea: { top: 26, right: 0, bottom: 26, left: 0 },
+    };
+    expect(resolveContentArea(unfoldedPortrait)).toEqual({ x: 0, width: 669 });
+    expect(isPhoneShell(unfoldedPortrait)).toBe(false);
   });
 });
 

@@ -6,11 +6,16 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
 import { ScreenTitle } from "@/components/headers/screen-title";
 import { SidebarHeaderRow } from "@/components/sidebar/sidebar-header-row";
-import { HEADER_INNER_HEIGHT, HEADER_INNER_HEIGHT_MOBILE } from "@/constants/layout";
+import {
+  HEADER_INNER_HEIGHT,
+  HEADER_INNER_HEIGHT_MOBILE,
+  useIsCompactFormFactor,
+} from "@/constants/layout";
 import { AdaptiveWorkspaceChrome } from "@/screens/workspace/adaptive-workspace-chrome";
 import { WindowLayoutSurface } from "@/window-layout";
 import { NativeViewportProviderView, type GeometryProbeProps } from "./native-viewport-provider";
-import { ShellLayoutProvider } from "./provider";
+import { ShellLayoutProvider, useShellLayout } from "./provider";
+import { RegionSlot } from "./region-slot";
 import type { NativeWindowGeometryEvent, ShellIntent } from "./types";
 import { ViewportProvider } from "./viewport-provider";
 
@@ -255,5 +260,72 @@ describe("NativeViewportProviderView", () => {
 
     expect(headerRowHeight()).toBe(HEADER_INNER_HEIGHT_MOBILE);
     expect(surfacePadding()).toEqual({ top: "28px", right: "0px" });
+  });
+
+  it("aligns CompactViewportContext with ShellLayout.canDockSidebars and frames overlay RegionSlot inside contentArea on folded landscape Duo", async () => {
+    await page.viewport(678, 466);
+    await expect.poll(() => Dimensions.get("window").width).toBe(678);
+
+    function DuoLandscapeProbe() {
+      const isCompact = useIsCompactFormFactor();
+      const layout = useShellLayout();
+      return (
+        <WindowLayoutSurface compact={isCompact} style={SURFACE_STYLE}>
+          <RegionSlot geometry={layout.leading} testID="duo-leading-slot">
+            <View testID="duo-leading-child" />
+          </RegionSlot>
+          <View testID="duo-surface-inner">
+            <Text testID="duo-compact-flag">{String(isCompact)}</Text>
+            <Text testID="duo-can-dock">{String(layout.canDockSidebars)}</Text>
+            <Text testID="duo-content-area">{JSON.stringify(layout.contentArea)}</Text>
+            <Text testID="duo-safe-top">{String(layout.viewport.safeArea.top)}</Text>
+          </View>
+        </WindowLayoutSurface>
+      );
+    }
+
+    await act(async () => {
+      root.render(
+        <SafeAreaInsetsContext.Provider value={INITIAL_SAFE_AREA}>
+          <NativeViewportProviderView probeComponent={FakeGeometryProbe}>
+            <ShellLayoutProvider intent={DIVISION_INTENT} reconcileOverlayStore={false}>
+              <DuoLandscapeProbe />
+            </ShellLayoutProvider>
+          </NativeViewportProviderView>
+        </SafeAreaInsetsContext.Provider>,
+      );
+    });
+
+    await act(async () => {
+      activeGeometryEmitter!({
+        bounds: { x: 0, y: 0, width: 678, height: 466 },
+        safeAreaInsets: { top: 0, right: 0, bottom: 34, left: 84 },
+        verticalBarEdge: "leading",
+        verticalBar: { x: 26, y: 82, width: 44, height: 350 },
+        bottomClearance: 26,
+        topBar: { x: 84, y: 26, width: 576.67, height: 44 },
+        occlusions: [{ x: 0, y: 0, width: 84, height: 82 }],
+        divisions: [],
+        fontScale: 1,
+      });
+    });
+
+    expect(container.querySelector('[data-testid="duo-compact-flag"]')?.textContent).toBe("true");
+    expect(container.querySelector('[data-testid="duo-can-dock"]')?.textContent).toBe("false");
+    expect(container.querySelector('[data-testid="duo-content-area"]')?.textContent).toBe(
+      JSON.stringify({ x: 84, width: 594 }),
+    );
+    expect(container.querySelector('[data-testid="duo-safe-top"]')?.textContent).toBe("26");
+
+    const leadingSlot = container.querySelector<HTMLElement>('[data-testid="duo-leading-slot"]')!;
+    const slotStyle = window.getComputedStyle(leadingSlot);
+    expect(slotStyle.left).toBe("84px");
+    expect(slotStyle.width).toBe("594px");
+    expect(slotStyle.overflow).toBe("hidden");
+
+    const surface = container.querySelector<HTMLElement>(
+      '[data-testid="duo-surface-inner"]',
+    )!.parentElement!;
+    expect(window.getComputedStyle(surface).paddingLeft).toBe("84px");
   });
 });

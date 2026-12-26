@@ -35,8 +35,9 @@ import type {
   ViewportSnapshot,
 } from "./types";
 import {
-  isCompactViewportWidth,
+  isPhoneShell,
   MIN_DESKTOP_CENTER_WIDTH,
+  resolveContentArea,
   ZERO_SAFE_AREA_INSETS,
 } from "./viewport-model";
 
@@ -141,7 +142,7 @@ function resolveTrailingPlacement(input: {
 function resolveTrailingWidth(input: {
   placement: RegionPlacement;
   canDockSidebars: boolean;
-  viewportWidth: number;
+  contentAreaWidth: number;
   workspaceRowWidth: number;
   requestedWidth: number;
   minWidth: number;
@@ -153,7 +154,7 @@ function resolveTrailingWidth(input: {
       minWidth: input.minWidth,
     });
   }
-  return input.canDockSidebars ? 0 : input.viewportWidth;
+  return input.canDockSidebars ? 0 : input.contentAreaWidth;
 }
 
 function resolveEffectiveOverlay(input: {
@@ -172,7 +173,6 @@ function resolveEffectiveOverlay(input: {
 
 function resolveLeadingInsets(input: {
   placement: RegionPlacement;
-  canDockSidebars: boolean;
   surfaceTopInset: number;
   viewport: ViewportSnapshot;
 }): Readonly<EdgeInsets> {
@@ -187,16 +187,15 @@ function resolveLeadingInsets(input: {
   }
   return {
     top: input.viewport.safeArea.top,
-    right: input.canDockSidebars ? 0 : input.viewport.safeArea.right,
+    right: 0,
     bottom: input.viewport.safeArea.bottom,
-    left: input.viewport.safeArea.left,
+    left: 0,
   };
 }
 
 function resolveTrailingInsets(input: {
   placement: RegionPlacement;
   surfaceTopInset: number;
-  surfaceConsumesHorizontalInsets: boolean;
   viewport: ViewportSnapshot;
 }): Readonly<EdgeInsets> {
   if (input.placement === "hidden") return ZERO_SAFE_AREA_INSETS;
@@ -210,9 +209,9 @@ function resolveTrailingInsets(input: {
   }
   return {
     top: input.viewport.safeArea.top,
-    right: input.surfaceConsumesHorizontalInsets ? 0 : input.viewport.safeArea.right,
+    right: 0,
     bottom: input.viewport.safeArea.bottom,
-    left: input.surfaceConsumesHorizontalInsets ? 0 : input.viewport.safeArea.left,
+    left: 0,
   };
 }
 
@@ -352,19 +351,13 @@ function resolveLeadingDockState(input: {
 
 function resolveSurfaceGeometry(input: {
   viewport: ViewportSnapshot;
+  contentAreaWidth: number;
   canDockSidebars: boolean;
-  actionsPlacement: ShellActionsPlacement;
   consumesWideTopInset: boolean;
 }) {
-  const surfaceConsumesHorizontalInsets =
-    input.canDockSidebars || input.actionsPlacement === "vertical-bar";
   const surfaceConsumesTopInset = input.consumesWideTopInset && input.canDockSidebars;
-  const horizontalInsetTotal = surfaceConsumesHorizontalInsets
-    ? input.viewport.safeArea.left + input.viewport.safeArea.right
-    : 0;
   return {
-    surfaceConsumesHorizontalInsets,
-    usableWidth: Math.max(0, input.viewport.width - horizontalInsetTotal),
+    usableWidth: input.contentAreaWidth,
     surfaceTopInset: surfaceConsumesTopInset ? 0 : input.viewport.safeArea.top,
     regionHeight: Math.max(
       0,
@@ -404,16 +397,16 @@ function resolveLeadingFooter(input: {
  * tab-rail widths, and footer action splits in one pass before first paint.
  */
 export function solveShellLayout(viewport: ViewportSnapshot, intent: ShellIntent): ShellLayout {
-  const canDockSidebars = !isCompactViewportWidth(viewport.width);
+  const contentArea = resolveContentArea(viewport);
+  const canDockSidebars = !isPhoneShell(viewport);
   const windowLayout = toWindowLayout(viewport);
   const actionsPlacement = resolveWorkspaceActionPlacement(windowLayout);
-  const { surfaceConsumesHorizontalInsets, usableWidth, surfaceTopInset, regionHeight } =
-    resolveSurfaceGeometry({
-      viewport,
-      canDockSidebars,
-      actionsPlacement,
-      consumesWideTopInset: Boolean(intent.consumesWideTopInset),
-    });
+  const { usableWidth, surfaceTopInset, regionHeight } = resolveSurfaceGeometry({
+    viewport,
+    contentAreaWidth: contentArea.width,
+    canDockSidebars,
+    consumesWideTopInset: Boolean(intent.consumesWideTopInset),
+  });
 
   // 1. Hardware book-fold division (vertical hinge spanning viewport height)
   const division = canDockSidebars
@@ -446,7 +439,7 @@ export function solveShellLayout(viewport: ViewportSnapshot, intent: ShellIntent
     focusMode: intent.focusMode,
     leadingDocked,
   });
-  const leadingWidth = canDockSidebars ? candidateLeadingWidth : viewport.width;
+  const leadingWidth = canDockSidebars ? candidateLeadingWidth : contentArea.width;
 
   // WindowLayoutDivisionGap reserves the hinge gap (plus the sidebar slot when hidden),
   // so a live division always constrains workspaceRowWidth to division.contentWidth.
@@ -462,7 +455,7 @@ export function solveShellLayout(viewport: ViewportSnapshot, intent: ShellIntent
   const trailingWidth = resolveTrailingWidth({
     placement: trailingPlacement,
     canDockSidebars,
-    viewportWidth: viewport.width,
+    contentAreaWidth: contentArea.width,
     workspaceRowWidth,
     requestedWidth: intent.trailingPreferredWidth,
     minWidth: effectiveTrailingMinWidth,
@@ -480,20 +473,18 @@ export function solveShellLayout(viewport: ViewportSnapshot, intent: ShellIntent
   });
   const leadingInsets = resolveLeadingInsets({
     placement: leadingPlacement,
-    canDockSidebars,
     surfaceTopInset,
     viewport,
   });
   const centerInsets: Readonly<EdgeInsets> = {
     top: surfaceTopInset,
-    right: surfaceConsumesHorizontalInsets ? 0 : viewport.safeArea.right,
+    right: 0,
     bottom: viewport.safeArea.bottom,
-    left: surfaceConsumesHorizontalInsets ? 0 : viewport.safeArea.left,
+    left: 0,
   };
   const trailingInsets = resolveTrailingInsets({
     placement: trailingPlacement,
     surfaceTopInset,
-    surfaceConsumesHorizontalInsets,
     viewport,
   });
   const chromeCorners = resolveChromeCorners({
@@ -533,6 +524,7 @@ export function solveShellLayout(viewport: ViewportSnapshot, intent: ShellIntent
 
   return {
     viewport,
+    contentArea,
     canDockSidebars,
     division,
     effectiveOverlay,

@@ -950,6 +950,176 @@ const richTextBoundary = {
   },
 };
 
+const WINDOW_GEOMETRY_OWNERS = ["shell-layout", "window-layout"];
+const RAW_WINDOW_GEOMETRY_PROPS = new Set(["verticalBar", "verticalBarEdge", "topBar", "topBand"]);
+const SIDE_INSET_PROPS = new Set(["left", "right"]);
+const SAFE_AREA_HOOKS = new Set(["useSafeAreaInsets", "useWindowSafeAreaInsets"]);
+
+export const NO_RAW_WINDOW_GEOMETRY_MESSAGE =
+  "Direct reads of raw window geometry ({{name}}) belong inside @/shell-layout or " +
+  "@/window-layout. Consume ShellLayout, contentArea, or RegionGeometry instead.";
+
+export const NO_SIDE_SAFE_AREA_INSETS_MESSAGE =
+  "Side safe-area insets ({{name}}) are owned by WindowLayoutSurface and " +
+  "ShellLayout.contentArea. Use @/shell-layout (useContentArea) instead of reading left/right " +
+  "insets directly.";
+
+function isWindowGeometryOwner(appPath) {
+  return appPath !== null && WINDOW_GEOMETRY_OWNERS.some((ownerDir) => isWithin(appPath, ownerDir));
+}
+
+function createAppFileAllowlistTracker(context, label) {
+  const relativeFile = appSourcePath(context.filename);
+  const isAllowed =
+    relativeFile !== null && new Set(context.options[0]?.allow ?? []).has(relativeFile);
+  let used = false;
+  return {
+    consume() {
+      if (!isAllowed) return false;
+      used = true;
+      return true;
+    },
+    reportUnused(node) {
+      if (isAllowed && !used) {
+        context.report({
+          node,
+          message: `Remove the unused ${label} exception for ${relativeFile}.`,
+        });
+      }
+    },
+  };
+}
+
+const noRawWindowGeometry = {
+  meta: { schema: FILE_ALLOWLIST_SCHEMA },
+  create(context) {
+    const importerAppPath = appSourcePath(context.filename);
+    if (isWindowGeometryOwner(importerAppPath)) return {};
+    const allowlist = createAppFileAllowlistTracker(context, "raw window geometry");
+
+    function report(node, name) {
+      if (allowlist.consume()) return;
+      context.report({
+        node,
+        message: NO_RAW_WINDOW_GEOMETRY_MESSAGE.replace("{{name}}", name),
+      });
+    }
+
+    return {
+      "Program:exit"(node) {
+        allowlist.reportUnused(node);
+      },
+      MemberExpression(node) {
+        const name = staticMemberName(node);
+        if (typeof name === "string" && RAW_WINDOW_GEOMETRY_PROPS.has(name)) {
+          report(node.property, name);
+        }
+      },
+      ObjectPattern(node) {
+        for (const property of node.properties) {
+          if (property.type !== "Property") continue;
+          if (property.computed && property.key.type !== "Literal") continue;
+          const name = propertyName(property.key);
+          if (typeof name === "string" && RAW_WINDOW_GEOMETRY_PROPS.has(name)) {
+            report(property, name);
+          }
+        }
+      },
+    };
+  },
+};
+
+function isSafeAreaInsetsExpression(node, sourceCode, seen = new Set()) {
+  const expr = unwrapExpression(node);
+  if (!expr || seen.has(expr)) return false;
+  seen.add(expr);
+  if (
+    expr.type === "CallExpression" &&
+    expr.callee.type === "Identifier" &&
+    SAFE_AREA_HOOKS.has(expr.callee.name)
+  ) {
+    return true;
+  }
+  if (expr.type === "MemberExpression" && staticMemberName(expr) === "safeArea") {
+    return true;
+  }
+  if (expr.type !== "Identifier") return false;
+  const definition = findDefinition(expr, sourceCode);
+  if (definition?.type !== "Variable" || definition.parent.kind !== "const") return false;
+  if (definition.node.id.type === "Identifier") {
+    return isSafeAreaInsetsExpression(definition.node.init, sourceCode, seen);
+  }
+  if (definition.node.id.type === "ObjectPattern") {
+    return patternPropertyKeyForBinding(definition.node.id, expr.name) === "safeArea";
+  }
+  return false;
+}
+
+function unwrapObjectPattern(node) {
+  if (!node) return null;
+  if (node.type === "ObjectPattern") return node;
+  if (node.type === "AssignmentPattern" && node.left.type === "ObjectPattern") return node.left;
+  return null;
+}
+
+const noSideSafeAreaInsets = {
+  meta: { schema: FILE_ALLOWLIST_SCHEMA },
+  create(context) {
+    const importerAppPath = appSourcePath(context.filename);
+    if (isWindowGeometryOwner(importerAppPath)) return {};
+    const allowlist = createAppFileAllowlistTracker(context, "side safe-area inset");
+
+    function report(node, name) {
+      if (allowlist.consume()) return;
+      context.report({
+        node,
+        message: NO_SIDE_SAFE_AREA_INSETS_MESSAGE.replace("{{name}}", name),
+      });
+    }
+
+    function checkObjectPatternForSideInsets(pattern) {
+      for (const property of pattern.properties) {
+        if (property.type !== "Property") continue;
+        if (property.computed && property.key.type !== "Literal") continue;
+        const name = propertyName(property.key);
+        if (typeof name === "string" && SIDE_INSET_PROPS.has(name)) {
+          report(property, name);
+        }
+      }
+    }
+
+    return {
+      "Program:exit"(node) {
+        allowlist.reportUnused(node);
+      },
+      MemberExpression(node) {
+        const name = staticMemberName(node);
+        if (
+          typeof name === "string" &&
+          SIDE_INSET_PROPS.has(name) &&
+          isSafeAreaInsetsExpression(node.object, context.sourceCode)
+        ) {
+          report(node.property, name);
+        }
+      },
+      VariableDeclarator(node) {
+        if (node.id.type !== "ObjectPattern") return;
+        if (isSafeAreaInsetsExpression(node.init, context.sourceCode)) {
+          checkObjectPatternForSideInsets(node.id);
+          return;
+        }
+        for (const property of node.id.properties) {
+          if (property.type !== "Property") continue;
+          if (property.computed && property.key.type !== "Literal") continue;
+          if (propertyName(property.key) !== "safeArea") continue;
+          const nested = unwrapObjectPattern(property.value);
+          if (nested) checkObjectPatternForSideInsets(nested);
+        }
+      },
+    };
+  },
+};
+
 export default {
   meta: { name: "paseo" },
   rules: {
@@ -958,6 +1128,8 @@ export default {
     "no-raw-settings-row": noRawSettingsRow,
     "no-raw-temp-fs": noRawTempFs,
     "no-raw-text-input": noRawTextInput,
+    "no-raw-window-geometry": noRawWindowGeometry,
+    "no-side-safe-area-insets": noSideSafeAreaInsets,
     "no-sync-io": noSyncIo,
     "require-poll-timeout": requirePollTimeout,
     "rich-text-boundary": richTextBoundary,

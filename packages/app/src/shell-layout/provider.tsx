@@ -28,6 +28,7 @@ import type {
   ActiveShellOverlay,
   CenterChromeGeometry,
   CenterRegionGeometry,
+  ContentArea,
   LeadingRegionGeometry,
   ShellChromeCornersLayout,
   ShellIntent,
@@ -47,6 +48,7 @@ import {
 } from "./viewport-context";
 
 const ShellLayoutContext = createContext<ShellStructuralLayout | null>(null);
+const ContentAreaContext = createContext<ContentArea | null>(null);
 const LeadingRegionContext = createContext<LeadingRegionGeometry | null>(null);
 const LeadingPresentationContext = createContext<LeftSidebarPresentation | null>(null);
 const LeadingDockedContext = createContext<boolean | null>(null);
@@ -62,6 +64,7 @@ const ShellChromeCornersContext = createContext<ShellChromeCornersLayout | null>
 // Distinct frozen context lane for `ShellLayoutFreezeBoundary` so React 19 lazy context
 // propagation from outer live providers never wakes retained offscreen workspaces.
 const FrozenShellLayoutContext = createContext<ShellStructuralLayout | null>(null);
+const FrozenContentAreaContext = createContext<ContentArea | null>(null);
 const FrozenLeadingRegionContext = createContext<LeadingRegionGeometry | null>(null);
 const FrozenLeadingPresentationContext = createContext<LeftSidebarPresentation | null>(null);
 const FrozenLeadingDockedContext = createContext<boolean | null>(null);
@@ -148,6 +151,11 @@ export function reconcileOverlayIntent(input: {
     allowTrailing,
     invalidateLeadingGesture: input.leadingPreviouslyRetainedOverlay && !allowLeading,
   });
+}
+
+function useMemoizedContentArea(solved: ContentArea): ContentArea {
+  const { x, width } = solved;
+  return useMemo<ContentArea>(() => ({ x, width }), [x, width]);
 }
 
 function useMemoizedInsets(insets: Readonly<EdgeInsets>): Readonly<EdgeInsets> {
@@ -321,6 +329,7 @@ export function ShellLayoutProvider({
   const viewport = useViewportSnapshot();
   const solved = useMemo(() => solveShellLayout(viewport, intent), [viewport, intent]);
 
+  const contentArea = useMemoizedContentArea(solved.contentArea);
   const leading = useMemoizedLeadingRegion(solved.leading);
   const leadingPresentation: LeftSidebarPresentation = leading.placement;
   const isLeadingDocked = leadingPresentation === "dock";
@@ -339,6 +348,7 @@ export function ShellLayoutProvider({
   const layout = useMemo<ShellStructuralLayout>(
     () => ({
       viewport: solved.viewport,
+      contentArea,
       canDockSidebars: solved.canDockSidebars,
       division,
       leading,
@@ -346,7 +356,16 @@ export function ShellLayoutProvider({
       trailing,
       chromeCorners,
     }),
-    [solved.viewport, solved.canDockSidebars, division, leading, center, trailing, chromeCorners],
+    [
+      solved.viewport,
+      contentArea,
+      solved.canDockSidebars,
+      division,
+      leading,
+      center,
+      trailing,
+      chromeCorners,
+    ],
   );
 
   // Reconcile transient overlay intent post-paint only when a region loses overlay eligibility
@@ -368,22 +387,24 @@ export function ShellLayoutProvider({
   return (
     <LeadingResizeStoreContext.Provider value={leadingResizeStore}>
       <ShellLayoutContext.Provider value={layout}>
-        <ShellLeadingProviders
-          leading={leading}
-          leadingPresentation={leadingPresentation}
-          isLeadingDocked={isLeadingDocked}
-          getLeadingPresentation={getLeadingPresentation}
-          effectiveOverlay={effectiveOverlay}
-        >
-          <ShellCenterAndTrailingProviders
-            center={center}
-            centerChrome={centerChrome}
-            trailing={trailing}
-            chromeCorners={chromeCorners}
+        <ContentAreaContext.Provider value={contentArea}>
+          <ShellLeadingProviders
+            leading={leading}
+            leadingPresentation={leadingPresentation}
+            isLeadingDocked={isLeadingDocked}
+            getLeadingPresentation={getLeadingPresentation}
+            effectiveOverlay={effectiveOverlay}
           >
-            {children}
-          </ShellCenterAndTrailingProviders>
-        </ShellLeadingProviders>
+            <ShellCenterAndTrailingProviders
+              center={center}
+              centerChrome={centerChrome}
+              trailing={trailing}
+              chromeCorners={chromeCorners}
+            >
+              {children}
+            </ShellCenterAndTrailingProviders>
+          </ShellLeadingProviders>
+        </ContentAreaContext.Provider>
       </ShellLayoutContext.Provider>
     </LeadingResizeStoreContext.Provider>
   );
@@ -450,6 +471,7 @@ interface FrozenShellSnapshot {
   isCompact: boolean;
   safeArea: EdgeInsets;
   layout: ShellStructuralLayout;
+  contentArea: ContentArea;
   leading: LeadingRegionGeometry;
   leadingPresentation: LeftSidebarPresentation;
   effectiveOverlay: ActiveShellOverlay;
@@ -476,6 +498,7 @@ export function ShellLayoutFreezeBoundary({
   const isCompact = useIsCompactViewport();
   const safeArea = useSafeAreaInsets();
   const layout = useShellLayout();
+  const contentArea = useContentArea();
   const leading = useLeadingRegionLayout();
   const leadingPresentation = useLeadingPresentation();
   const effectiveOverlay = useEffectiveOverlay();
@@ -491,6 +514,7 @@ export function ShellLayoutFreezeBoundary({
           isCompact,
           safeArea,
           layout,
+          contentArea,
           leading,
           leadingPresentation,
           effectiveOverlay,
@@ -508,6 +532,7 @@ export function ShellLayoutFreezeBoundary({
       isCompact,
       safeArea,
       layout,
+      contentArea,
       leading,
       leadingPresentation,
       effectiveOverlay,
@@ -538,6 +563,7 @@ export function ShellLayoutFreezeBoundary({
           <SafeAreaInsetsContext.Provider value={active ? active.safeArea : safeArea}>
             <FrozenShellLeadingProviders
               layout={active ? active.layout : layout}
+              contentArea={active ? active.contentArea : contentArea}
               leading={active ? active.leading : leading}
               leadingPresentation={effectiveLeadingPresentation}
               leadingDocked={effectiveLeadingDocked}
@@ -559,6 +585,7 @@ export function ShellLayoutFreezeBoundary({
 
 function FrozenShellLeadingProviders({
   layout,
+  contentArea,
   leading,
   leadingPresentation,
   leadingDocked,
@@ -571,6 +598,7 @@ function FrozenShellLeadingProviders({
   children,
 }: {
   layout: ShellStructuralLayout;
+  contentArea: ContentArea;
   leading: LeadingRegionGeometry;
   leadingPresentation: LeftSidebarPresentation;
   leadingDocked: boolean;
@@ -590,6 +618,7 @@ function FrozenShellLeadingProviders({
             <FrozenLeadingPresentationGetterContext.Provider value={getLeadingPresentation}>
               <FrozenEffectiveOverlayContext.Provider value={effectiveOverlay}>
                 <FrozenShellCenterAndTrailingProviders
+                  contentArea={contentArea}
                   center={center}
                   centerChrome={centerChrome}
                   trailing={trailing}
@@ -607,12 +636,14 @@ function FrozenShellLeadingProviders({
 }
 
 function FrozenShellCenterAndTrailingProviders({
+  contentArea,
   center,
   centerChrome,
   trailing,
   chromeCorners,
   children,
 }: {
+  contentArea: ContentArea;
   center: CenterRegionGeometry;
   centerChrome: CenterChromeGeometry;
   trailing: TrailingRegionGeometry;
@@ -620,15 +651,17 @@ function FrozenShellCenterAndTrailingProviders({
   children: ReactNode;
 }) {
   return (
-    <FrozenCenterRegionContext.Provider value={center}>
-      <FrozenCenterChromeContext.Provider value={centerChrome}>
-        <FrozenTrailingRegionContext.Provider value={trailing}>
-          <FrozenShellChromeCornersContext.Provider value={chromeCorners}>
-            {children}
-          </FrozenShellChromeCornersContext.Provider>
-        </FrozenTrailingRegionContext.Provider>
-      </FrozenCenterChromeContext.Provider>
-    </FrozenCenterRegionContext.Provider>
+    <FrozenContentAreaContext.Provider value={contentArea}>
+      <FrozenCenterRegionContext.Provider value={center}>
+        <FrozenCenterChromeContext.Provider value={centerChrome}>
+          <FrozenTrailingRegionContext.Provider value={trailing}>
+            <FrozenShellChromeCornersContext.Provider value={chromeCorners}>
+              {children}
+            </FrozenShellChromeCornersContext.Provider>
+          </FrozenTrailingRegionContext.Provider>
+        </FrozenCenterChromeContext.Provider>
+      </FrozenCenterRegionContext.Provider>
+    </FrozenContentAreaContext.Provider>
   );
 }
 
@@ -741,6 +774,19 @@ export function useEffectiveOverlay(): ActiveShellOverlay {
     overlay !== null ? noopSubscribe : subscribeFallbackViewport,
     overlay !== null ? () => overlay : readFallbackEffectiveOverlay,
     overlay !== null ? () => overlay : readFallbackEffectiveOverlay,
+  );
+}
+
+/** Subscribes strictly to the horizontal content area (`{ x, width }`) between system columns. */
+export function useContentArea(): ContentArea {
+  const insideFreezeBoundary = useContext(FreezeBoundaryActiveContext);
+  const contentArea = useContext(
+    insideFreezeBoundary ? FrozenContentAreaContext : ContentAreaContext,
+  );
+  return useSyncExternalStore(
+    contentArea !== null ? noopSubscribe : subscribeFallbackViewport,
+    contentArea !== null ? () => contentArea : () => readFallbackShellLayout().contentArea,
+    contentArea !== null ? () => contentArea : () => readFallbackShellLayout().contentArea,
   );
 }
 

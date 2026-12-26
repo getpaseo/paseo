@@ -50,9 +50,33 @@ export function resolveTopBand(systemTop: number, layout: WindowLayout | null): 
   return { top, trailingObstruction: { width, height: Math.ceil(bottom - top) } };
 }
 
+/** True when the system reports a usable vertical bar rectangle on either horizontal edge. */
+export function hasUsableVerticalBar(
+  layout: Pick<WindowLayout, "verticalBarEdge" | "verticalBar"> | null | undefined,
+): boolean {
+  return layout != null && layout.verticalBarEdge !== "none" && layout.verticalBar !== null;
+}
+
+/**
+ * Resolves the top safe-area inset from the system top inset and measured window bars:
+ * - When a top bar guide sits above the system top (e.g. unfolded Duo portrait), use `topBar.y`.
+ * - When a side vertical bar is present and the system top inset is 0 (folded portrait, folded
+ *   landscape, unfolded landscape Duo), use `topBar.y` so top controls clear display corner arcs.
+ * - Otherwise preserve `systemTop` (regular iPhones, iPads, desktop).
+ */
+export function resolveSafeAreaTop(systemTop: number, layout: WindowLayout | null): number {
+  const bar = layout?.topBar;
+  if (!layout || !bar) return systemTop;
+  const topBand = resolveTopBand(systemTop, layout);
+  if (topBand !== null) return topBand.top;
+  if (layout.verticalBarEdge === "none") return systemTop;
+  if (systemTop === 0 && bar.y > 0) return bar.y;
+  return systemTop;
+}
+
 /**
  * The window's measured bars replace the rectangular safe area: the bottom bar's clearance,
- * and the top bar's start when it sits above the system top.
+ * and the top bar's start on top-band or vertical-bar Duo poses.
  */
 export function resolveSafeAreaInsets<Insets extends { top: number; bottom: number }>(
   systemInsets: Insets,
@@ -60,7 +84,7 @@ export function resolveSafeAreaInsets<Insets extends { top: number; bottom: numb
 ): Insets {
   const clearance = layout?.bottomClearance;
   const bottom = typeof clearance === "number" ? clearance : systemInsets.bottom;
-  const top = resolveTopBand(systemInsets.top, layout)?.top ?? systemInsets.top;
+  const top = resolveSafeAreaTop(systemInsets.top, layout);
   return top === systemInsets.top && bottom === systemInsets.bottom
     ? systemInsets
     : { ...systemInsets, top, bottom };
@@ -75,9 +99,7 @@ export interface DesktopDivisionLayout {
 export function resolveWorkspaceActionPlacement(
   layout: WindowLayout | null,
 ): "header" | "vertical-bar" {
-  return layout?.verticalBarEdge === "trailing" && layout.verticalBar !== null
-    ? "vertical-bar"
-    : "header";
+  return hasUsableVerticalBar(layout) ? "vertical-bar" : "header";
 }
 
 export function resolveWorkspaceBarActions(

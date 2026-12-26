@@ -240,8 +240,6 @@ export function ComposerDock({
     {
       paddingTop: insets.top,
       paddingBottom: insets.bottom,
-      paddingLeft: insets.left,
-      paddingRight: insets.right,
     },
   ];
   if (centered) {

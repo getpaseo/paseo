@@ -27,9 +27,12 @@ import { WINDOW_NO_DRAG_DATASET } from "@/components/desktop/titlebar-drag-regio
 import { TitlebarDragSurface } from "@/components/desktop/titlebar-drag-surface";
 import { WindowSidebarMenuToggle } from "@/components/headers/sidebar-menu-toggle";
 import { resolveDesktopSidebarWidth } from "@/components/desktop-sidebar-layout";
-import { useLeadingRegionLayout, useSetLeadingResizeActive } from "@/shell-layout/provider";
+import {
+  useContentArea,
+  useLeadingRegionLayout,
+  useSetLeadingResizeActive,
+} from "@/shell-layout/provider";
 import { ResizableDockFrame } from "@/shell-layout/resizable-dock-frame";
-import { useViewportSnapshot } from "@/shell-layout/viewport-context";
 import {
   leadingLineGap,
   SIDEBAR_CONTENT_END_INSET,
@@ -188,7 +191,7 @@ export const LeftSidebar = memo(function LeftSidebar({ active }: { active: boole
   const { t } = useTranslation();
   const isCompactLayout = useIsCompactFormFactor();
   const leading = useLeadingRegionLayout();
-  const viewport = useViewportSnapshot();
+  const { width: contentAreaWidth } = useContentArea();
   const getRouteLocation = useGetCurrentRouteLocation();
   const closeSidebar = usePanelStore((state) => state.showMobileAgent);
   const setSidebarWidth = usePanelStore((state) => state.setSidebarWidth);
@@ -289,10 +292,7 @@ export const LeftSidebar = memo(function LeftSidebar({ active }: { active: boole
   const hasDivision = isDocked && !leading.resizable;
   // The built-in list draws no scrollbar. A plugin's view may, along the edge the handle sits on.
   const showsDefaultView = useIsDefaultSidebarViewShown();
-  const viewportWidth = Math.max(
-    0,
-    viewport.width - viewport.safeArea.left - viewport.safeArea.right,
-  );
+  const viewportWidth = contentAreaWidth;
 
   const { gesture: closeGesture, gestureRef: closeGestureRef } = useCloseAgentListGesture(
     leading.placement === "overlay",
@@ -324,25 +324,18 @@ export const LeftSidebar = memo(function LeftSidebar({ active }: { active: boole
 
   const { finePointer } = usePointerCapabilities();
 
+  // Horizontal safe areas are owned by WindowLayoutSurface (dock) and RegionSlot (overlay).
   // In compact mode, the list runs to the screen's bottom edge under the system navigation area;
-  // PhoneSidebarChrome's floating controls and top capsule clear the bottom and right insets.
+  // PhoneSidebarChrome's floating controls clear the bottom inset.
   const sidebarSurfaceStyle = useMemo(
     () => [
       styles.sidebarSurface,
       {
         paddingTop: leading.insets.top,
         paddingBottom: isCompactLayout ? 0 : leading.insets.bottom,
-        paddingLeft: isCompactLayout ? 0 : leading.insets.left,
-        paddingRight: isCompactLayout ? 0 : leading.insets.right,
       },
     ],
-    [
-      isCompactLayout,
-      leading.insets.bottom,
-      leading.insets.left,
-      leading.insets.right,
-      leading.insets.top,
-    ],
+    [isCompactLayout, leading.insets.bottom, leading.insets.top],
   );
 
   const phoneMoreActions = useMemo<PhoneMoreActions>(

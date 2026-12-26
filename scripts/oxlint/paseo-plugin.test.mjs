@@ -667,3 +667,167 @@ test("repository config enforces rich-text-boundary across packages/app/src", ()
   assert.equal(rejected.failed, true, rejected.output);
   assert.match(rejected.output, /rich-text-boundary/);
 });
+
+const WINDOW_GEOMETRY_RULE = "paseo/no-raw-window-geometry";
+const SIDE_SAFE_AREA_RULE = "paseo/no-side-safe-area-insets";
+
+for (const source of [
+  "export const edge = viewport.verticalBarEdge;",
+  "export const bar = layout?.verticalBar;",
+  "export const top = layout.topBar;",
+  "export const band = snapshot.topBand;",
+  'export const bar = layout["verticalBar"];',
+  "const { verticalBarEdge } = useViewportSnapshot(); export { verticalBarEdge };",
+  "const { verticalBar } = layout; export { verticalBar };",
+  "const { topBar, topBand } = layout; export { topBar, topBand };",
+]) {
+  test(`raw window geometry read is reported outside shell-layout and window-layout: ${source}`, () => {
+    const result = lint(
+      source,
+      WINDOW_GEOMETRY_RULE,
+      undefined,
+      "packages/app/src/screens/probe.tsx",
+    );
+    assert.equal(result.failed, true, result.output);
+    assert.match(result.output, /no-raw-window-geometry/);
+  });
+}
+
+test("window geometry reads are allowed inside shell-layout and window-layout and via explicit allowlist", () => {
+  const source =
+    "const { verticalBarEdge, verticalBar, topBand } = viewport;\n" +
+    "export const a = layout?.topBar;\n" +
+    "export { verticalBarEdge, verticalBar, topBand };\n";
+  for (const filename of [
+    "packages/app/src/shell-layout/probe.ts",
+    "packages/app/src/window-layout/probe.ts",
+  ]) {
+    const result = lint(source, WINDOW_GEOMETRY_RULE, undefined, filename);
+    assert.equal(result.failed, false, result.output);
+  }
+
+  const allowed = lint(
+    "export const band = input.topBand;",
+    WINDOW_GEOMETRY_RULE,
+    { allow: ["utils/desktop-window.tsx"] },
+    "packages/app/src/utils/desktop-window.tsx",
+  );
+  assert.equal(allowed.failed, false, allowed.output);
+
+  const unused = lint(
+    "export const width = contentArea.width;",
+    WINDOW_GEOMETRY_RULE,
+    { allow: ["utils/desktop-window.tsx"] },
+    "packages/app/src/utils/desktop-window.tsx",
+  );
+  assert.equal(unused.failed, true, unused.output);
+  assert.match(unused.output, /Remove the unused raw window geometry exception/);
+});
+
+for (const source of [
+  'import { useSafeAreaInsets } from "react-native-safe-area-context";\nexport function C() { const insets = useSafeAreaInsets(); return insets.left; }\n',
+  'import { useSafeAreaInsets } from "react-native-safe-area-context";\nexport function C() { const insets = useSafeAreaInsets(); return insets.right; }\n',
+  'import { useSafeAreaInsets } from "react-native-safe-area-context";\nexport function C() { const { left } = useSafeAreaInsets(); return left; }\n',
+  'import { useSafeAreaInsets } from "react-native-safe-area-context";\nexport function C() { const { right: r } = useSafeAreaInsets(); return r; }\n',
+  'import { useSafeAreaInsets } from "react-native-safe-area-context";\nexport function C() { return useSafeAreaInsets().left; }\n',
+  'import { useWindowSafeAreaInsets } from "@/window-layout";\nexport function C() { const insets = useWindowSafeAreaInsets(); return insets.right; }\n',
+  'import { useViewportSnapshot } from "@/shell-layout/viewport-context";\nexport function C() { const { safeArea } = useViewportSnapshot(); return safeArea.right; }\n',
+  'import { useViewportSnapshot } from "@/shell-layout/viewport-context";\nexport function C() { const viewport = useViewportSnapshot(); return viewport.safeArea.left; }\n',
+  'import { useViewportSnapshot } from "@/shell-layout/viewport-context";\nexport function C() { const { safeArea: { left } } = useViewportSnapshot(); return left; }\n',
+]) {
+  test(`side safe-area inset read is reported outside shell-layout and window-layout: ${source.trim()}`, () => {
+    const result = lint(
+      source,
+      SIDE_SAFE_AREA_RULE,
+      undefined,
+      "packages/app/src/components/probe.tsx",
+    );
+    assert.equal(result.failed, true, result.output);
+    assert.match(result.output, /no-side-safe-area-insets/);
+  });
+}
+
+test("vertical safe-area insets, non-safe-area left/right, owners, and allowlisted modal/pre-shell files are allowed", () => {
+  const verticalOnly =
+    'import { useSafeAreaInsets } from "react-native-safe-area-context";\n' +
+    'import { useViewportSnapshot } from "@/shell-layout/viewport-context";\n' +
+    "export function C(rect: { left: number; right: number }) {\n" +
+    "  const insets = useSafeAreaInsets();\n" +
+    "  const { top, bottom } = useSafeAreaInsets();\n" +
+    "  const { safeArea } = useViewportSnapshot();\n" +
+    "  return insets.top + insets.bottom + top + bottom + safeArea.top + safeArea.bottom + rect.left + rect.right;\n" +
+    "}\n";
+  const ok = lint(
+    verticalOnly,
+    SIDE_SAFE_AREA_RULE,
+    undefined,
+    "packages/app/src/components/probe.tsx",
+  );
+  assert.equal(ok.failed, false, ok.output);
+
+  const sideRead =
+    'import { useSafeAreaInsets } from "react-native-safe-area-context";\n' +
+    "export function C() { const insets = useSafeAreaInsets(); return insets.left + insets.right; }\n";
+  for (const filename of [
+    "packages/app/src/shell-layout/probe.tsx",
+    "packages/app/src/window-layout/probe.tsx",
+  ]) {
+    const owner = lint(sideRead, SIDE_SAFE_AREA_RULE, undefined, filename);
+    assert.equal(owner.failed, false, owner.output);
+  }
+
+  const allowed = lint(
+    sideRead,
+    SIDE_SAFE_AREA_RULE,
+    { allow: ["components/root-error-boundary.tsx"] },
+    "packages/app/src/components/root-error-boundary.tsx",
+  );
+  assert.equal(allowed.failed, false, allowed.output);
+
+  const unused = lint(
+    verticalOnly,
+    SIDE_SAFE_AREA_RULE,
+    { allow: ["components/root-error-boundary.tsx"] },
+    "packages/app/src/components/root-error-boundary.tsx",
+  );
+  assert.equal(unused.failed, true, unused.output);
+  assert.match(unused.output, /Remove the unused side safe-area inset exception/);
+});
+
+test("repository config enforces window-geometry and side-safe-area guards outside owners and allowlists", () => {
+  const config = readFileSync(path.join(repoRoot, ".oxlintrc.json"), "utf8").replace(
+    '"./scripts/oxlint/paseo-plugin.mjs"',
+    JSON.stringify(pluginPath),
+  );
+  const badGeometry = "export const edge = viewport.verticalBarEdge;\n";
+  const rejectedGeometry = lintWithConfig(
+    badGeometry,
+    config,
+    "packages/app/src/screens/probe.tsx",
+  );
+  assert.equal(rejectedGeometry.failed, true, rejectedGeometry.output);
+  assert.match(rejectedGeometry.output, /no-raw-window-geometry/);
+
+  const badSideInset =
+    'import { useSafeAreaInsets } from "react-native-safe-area-context";\n' +
+    "export function C() { return useSafeAreaInsets().right; }\n";
+  const rejectedSideInset = lintWithConfig(
+    badSideInset,
+    config,
+    "packages/app/src/components/probe.tsx",
+  );
+  assert.equal(rejectedSideInset.failed, true, rejectedSideInset.output);
+  assert.match(rejectedSideInset.output, /no-side-safe-area-insets/);
+
+  for (const filename of [
+    "packages/app/src/components/root-error-boundary.tsx",
+    "packages/app/src/components/welcome-screen/index.tsx",
+    "packages/app/src/components/attachment-lightbox.tsx",
+    "packages/app/src/shell-layout/probe.tsx",
+    "packages/app/src/window-layout/probe.tsx",
+    "packages/app/src/screens/probe.test.tsx",
+  ]) {
+    const allowed = lintWithConfig(badSideInset, config, filename);
+    assert.equal(allowed.failed, false, allowed.output);
+  }
+});
