@@ -344,3 +344,92 @@ it("offers the pencil once the host's config says what a rename would replace", 
 
   await expect.element(pencil).toBeVisible();
 });
+
+function claudeAccount({ removing }: { removing: boolean }): ProviderDetailState {
+  return { ...account("claude", []), removing };
+}
+
+/** Claude's detail with these variables, on a host that cannot be reached to write. */
+function renderVariables(env: Record<string, string> | undefined, { removing = false } = {}) {
+  const queryClient = new QueryClient();
+  connectHost(queryClient, "host");
+  queryClient.setQueryData(daemonConfigQueryKey("host"), {
+    ...config,
+    providers: env ? { claude: { env } } : {},
+  });
+  renderInHost(
+    <QueryClientProvider client={queryClient}>
+      <ToastApiProvider api={toast}>
+        <ProviderDetail serverId="host" detail={claudeAccount({ removing })} />
+      </ToastApiProvider>
+    </QueryClientProvider>,
+  );
+}
+
+const advanced = () => page.getByTestId("provider-advanced");
+const addVariable = () => page.getByRole("button", { name: "Add variable", exact: true });
+const variableName = () => page.getByRole("textbox", { name: "Name", exact: true });
+const variableValue = () => page.getByRole("textbox", { name: "Value", exact: true });
+const saveVariable = () => page.getByTestId("provider-variable-save");
+
+it("shows Advanced open for a provider with no config entry", async () => {
+  renderVariables(undefined);
+
+  await expect.element(advanced()).toHaveTextContent(/Launch command.*Default/);
+  await expect.element(advanced()).toHaveTextContent("Environment variables");
+  await expect.element(addVariable()).toBeVisible();
+});
+
+it("lists each variable's name and value", async () => {
+  renderVariables({ HTTPS_PROXY: "http://proxy.example.test:8080", QUIET: "" });
+
+  await expect
+    .element(advanced())
+    .toHaveTextContent(/HTTPS_PROXY.*http:\/\/proxy\.example\.test:8080.*QUIET.*Empty/);
+});
+
+it("saves a variable only once it has a name no other variable has", async () => {
+  renderVariables({ REGION: "eu" });
+  await addVariable().click();
+  await expect.element(saveVariable()).toBeDisabled();
+
+  await variableName().fill("   ");
+  await expect.element(saveVariable()).toBeDisabled();
+  await variableName().fill("REGION");
+  await expect.element(page.getByText("A variable with this name already exists")).toBeVisible();
+  await expect.element(saveVariable()).toBeDisabled();
+  await variableName().fill("ZONE");
+  await expect.element(saveVariable()).toBeEnabled();
+});
+
+it("says why a name with = in it cannot be saved", async () => {
+  renderVariables(undefined);
+  await addVariable().click();
+
+  await variableName().fill("BASE_URL=https://proxy.example.test");
+
+  await expect.element(page.getByText("A name can't contain =")).toBeVisible();
+  await expect.element(saveVariable()).toBeDisabled();
+});
+
+it("changes no variable while the provider is being removed", async () => {
+  renderVariables({ REGION: "eu" }, { removing: true });
+
+  await expect.element(addVariable()).toBeDisabled();
+  await expect
+    .element(page.getByTestId("provider-variable-row-REGION").getByRole("button"))
+    .toBeDisabled();
+});
+
+it("keeps the variable sheet and what was typed when the host cannot be reached", async () => {
+  renderVariables(undefined);
+  await addVariable().click();
+  await variableName().fill("REGION");
+  await variableValue().fill("eu");
+
+  await saveVariable().click();
+
+  await expect.element(page.getByText("Host is not connected")).toBeVisible();
+  await expect.element(variableName()).toHaveValue("REGION");
+  await expect.element(variableValue()).toHaveValue("eu");
+});

@@ -75,13 +75,18 @@ import {
 } from "../support/helpers/provider-header";
 import { scrollOwner } from "../support/helpers/scroll-owner";
 import {
+  addVariable,
   chooseProviderSetting,
   chooseProviderToCopy,
   copySignInCommand,
   createDuplicate,
+  editVariable,
+  expectNoVariable,
+  expectVariable,
   openDuplicateProvider,
   readConfiguredProvider,
   readHomeFile,
+  removeVariable,
   saveProviderText,
   submitDuplicate,
 } from "../support/helpers/provider-instances";
@@ -732,6 +737,36 @@ test("duplicates a provider, configures it, renames it and deletes it", async ({
       expect(await readHomeFile("config.json")).not.toContain(INSTANCE_SECRET);
     });
 
+    await test.step("adds, edits and removes environment variables", async () => {
+      const proxy = { name: "HTTPS_PROXY", value: "http://proxy.example.test:8080" };
+      const zone = { name: "ZONE", value: "us" };
+      await addVariable(page, proxy);
+      await addVariable(page, { name: "REGION", value: "eu" });
+      await editVariable(page, "REGION", zone);
+      await expectNoVariable(page, "REGION");
+      await removeVariable(page, proxy.name);
+      await expect
+        .poll(() => readConfiguredProvider(INSTANCE_ID))
+        .toHaveProperty("env", { ZONE: "us" });
+      // A browser that reports no network still reaches a daemon on this machine.
+      await page.evaluate(() => window.dispatchEvent(new Event("offline")));
+      await addVariable(page, proxy);
+      await removeVariable(page, zone.name);
+      await addVariable(page, zone);
+      await page.evaluate(() => window.dispatchEvent(new Event("online")));
+
+      await page.reload();
+
+      await expectVariable(page, zone);
+      await expectVariable(page, proxy);
+      const configured = await readConfiguredProvider(INSTANCE_ID);
+      expect(configured).toHaveProperty("env", { ZONE: "us", HTTPS_PROXY: proxy.value });
+      expect(configured).toMatchObject({
+        label: "Client account",
+        instanceSettings: { credentialSource: "api_key" },
+      });
+    });
+
     await test.step("shows the new name on the list's row and keeps both fields", async () => {
       await leaveProviderDetail(page);
       await openProviderDetail(page, "Client account");
@@ -818,7 +853,6 @@ test("adds a custom command provider and runs an agent on it", async ({ page }) 
 
     await test.step("shows the command with the quotes it needs", async () => {
       const advanced = page.getByTestId("provider-advanced");
-      await advanced.getByRole("button", { name: /^Advanced/ }).click();
       // Only the run log: the other two paths are this machine's and may need no quotes.
       await expect(advanced).toContainText(` "${agentCommand.argv[2]}"`);
     });
@@ -1174,7 +1208,6 @@ test("Create never writes onto a provider that exists", async ({ page }) => {
       // The page shows theirs, though this app never heard the change.
       await expectProviderActions(page, { offers: ["Remove"], withholds: [] });
       const advanced = page.getByTestId("provider-advanced");
-      await advanced.getByRole("button", { name: /^Advanced/ }).click();
       await expect(advanced.getByText("their-junie", { exact: true })).toBeVisible();
     });
   } finally {
