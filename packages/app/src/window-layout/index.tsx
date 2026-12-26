@@ -3,6 +3,7 @@ import { ViewportProvider } from "@/shell-layout/viewport-provider";
 
 export { useWindowLayout } from "./context";
 export {
+  filterPresentVerticalBarGroups,
   VerticalBarSlot,
   VerticalBarSlotHost,
   useVerticalBarOverflow,

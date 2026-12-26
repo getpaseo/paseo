@@ -15,9 +15,15 @@ const root = createRoot(container);
 afterEach(async () => {
   await act(async () => root.render(null));
 });
-const TAB_SWITCHER = <button type="button">Switch tabs</button>;
+const TAB_SWITCHER = {
+  trigger: <button type="button">Switch tabs</button>,
+  overflowMenuItem: null,
+};
 const HOST_NOTICE = <button type="button">Host notice</button>;
-const EXPLORER = <button type="button">Explorer</button>;
+const EXPLORER = {
+  trigger: <button type="button">Explorer</button>,
+  overflowMenuItem: null,
+};
 const SUBTITLE = <span data-testid="slot-subtitle">Project</span>;
 
 it("draws the title, subtitle and action slots, and only the title area while loading", async () => {
@@ -33,12 +39,10 @@ it("draws the title, subtitle and action slots, and only the title area while lo
             subtitle={SUBTITLE}
             inDesktopTitlebar={false}
             hostNotice={HOST_NOTICE}
-            tabSwitcherTrigger={TAB_SWITCHER}
-            tabSwitcherOverflowItem={null}
+            tabSwitcher={TAB_SWITCHER}
             mobileMenu={WORKSPACE_MENU}
             desktopMenu={WORKSPACE_MENU}
             explorerAction={EXPLORER}
-            explorerOverflowItem={null}
           />
         </PortalProvider>,
       ),

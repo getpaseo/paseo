@@ -8,6 +8,12 @@ import {
 
 export { MobileWorkspaceTabSwitcher, MobileWorkspaceTabSwitcherTrigger } from "./tab-switcher";
 
+/** Paired trigger and More-menu entry so an overflowable action can never drop its menu item. */
+export interface OverflowableHeaderAction {
+  trigger: ReactNode;
+  overflowMenuItem: ReactNode;
+}
+
 interface CompactWorkspaceHeaderProps {
   headerVariant: "compact" | "full";
   isFocused: boolean;
@@ -18,14 +24,12 @@ interface CompactWorkspaceHeaderProps {
   inDesktopTitlebar: boolean;
   /** Leads the capsule when the host has an active refusal notice, or `null`. */
   hostNotice: ReactNode;
-  tabSwitcherTrigger: ReactNode;
-  tabSwitcherOverflowItem: ReactNode;
+  tabSwitcher: OverflowableHeaderAction | null;
   /** Compact workspace overflow menu (`⋯`, always last in the phone capsule). */
   mobileMenu: ReactNode;
   /** Desktop workspace overflow menu (`⋯`, always last in the unfolded landscape capsule). */
   desktopMenu: ReactNode;
-  explorerAction: ReactNode;
-  explorerOverflowItem: ReactNode;
+  explorerAction: OverflowableHeaderAction | null;
 }
 
 /**
@@ -43,12 +47,10 @@ export function CompactWorkspaceHeader({
   subtitle,
   inDesktopTitlebar,
   hostNotice,
-  tabSwitcherTrigger,
-  tabSwitcherOverflowItem,
+  tabSwitcher,
   mobileMenu,
   desktopMenu,
   explorerAction,
-  explorerOverflowItem,
 }: CompactWorkspaceHeaderProps) {
   const barUse = useVerticalBarUse("center");
   const isCompactHeader = headerVariant === "compact";
@@ -58,20 +60,20 @@ export function CompactWorkspaceHeader({
     if (hostNotice) {
       triggers.push({ id: "host-notice", overflow: "never", node: hostNotice });
     }
-    if (isCompactHeader && tabSwitcherTrigger) {
+    if (isCompactHeader && tabSwitcher) {
       triggers.push({
         id: "tab-switcher",
         overflow: "allowed",
-        node: tabSwitcherTrigger,
-        overflowMenuItem: tabSwitcherOverflowItem,
+        node: tabSwitcher.trigger,
+        overflowMenuItem: tabSwitcher.overflowMenuItem,
       });
     }
     if (explorerAction) {
       triggers.push({
         id: "explorer",
         overflow: "allowed",
-        node: explorerAction,
-        overflowMenuItem: explorerOverflowItem,
+        node: explorerAction.trigger,
+        overflowMenuItem: explorerAction.overflowMenuItem,
       });
     }
     triggers.push({
@@ -80,16 +82,7 @@ export function CompactWorkspaceHeader({
       node: isCompactHeader ? mobileMenu : desktopMenu,
     });
     return [{ id: "workspace-actions", chrome: "capsule", triggers }];
-  }, [
-    desktopMenu,
-    explorerAction,
-    explorerOverflowItem,
-    hostNotice,
-    isCompactHeader,
-    mobileMenu,
-    tabSwitcherOverflowItem,
-    tabSwitcherTrigger,
-  ]);
+  }, [desktopMenu, explorerAction, hostNotice, isCompactHeader, mobileMenu, tabSwitcher]);
 
   if (isCompactHeader) {
     return (

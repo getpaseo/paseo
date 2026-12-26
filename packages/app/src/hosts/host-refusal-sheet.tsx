@@ -117,16 +117,14 @@ export function HostRefusalSheetHost() {
   );
 }
 
-/** Returns true when `serverId` currently has an active runtime hello rejection notice. */
-export function useHasHostRefusal(serverId: string): boolean {
-  const rejection = useHostRuntimeHelloRejection(serverId);
-  return Boolean(serverId && rejection);
-}
-
-/** Compact warning icon button in workspace headers that reopens `HostRefusalSheet`. */
-export function HostRefusalHeaderButton({ serverId }: { serverId: string }) {
+function HostRefusalHeaderButtonView({
+  serverId,
+  rejection,
+}: {
+  serverId: string;
+  rejection: DaemonHelloRejection;
+}) {
   const { t } = useTranslation();
-  const rejection = useHostRuntimeHelloRejection(serverId);
   const glyphSize = useIconButtonChromeGlyphSize("large");
   const hosts = useHosts();
   const hostName = useMemo(
@@ -135,10 +133,8 @@ export function HostRefusalHeaderButton({ serverId }: { serverId: string }) {
   );
 
   const handlePress = useCallback(() => {
-    if (serverId) openHostRefusalSheet(serverId);
+    openHostRefusalSheet(serverId);
   }, [serverId]);
-
-  if (!serverId || !rejection) return null;
 
   const presentation = resolveHostRefusal({
     rejection,
@@ -161,6 +157,26 @@ export function HostRefusalHeaderButton({ serverId }: { serverId: string }) {
       <ThemedAlertTriangle size={glyphSize} />
     </HeaderToggleButton>
   );
+}
+
+/**
+ * Single subscription returning the compact warning button when `serverId` has an active hello
+ * rejection, or `null` so callers reserve a header/bar slot only when a trigger renders.
+ */
+export function useHostRefusalHeaderAction(serverId: string) {
+  const rejection = useHostRuntimeHelloRejection(serverId);
+  return useMemo(
+    () =>
+      serverId && rejection ? (
+        <HostRefusalHeaderButtonView serverId={serverId} rejection={rejection} />
+      ) : null,
+    [rejection, serverId],
+  );
+}
+
+/** Compact warning icon button in workspace headers that reopens `HostRefusalSheet`. */
+export function HostRefusalHeaderButton({ serverId }: { serverId: string }) {
+  return useHostRefusalHeaderAction(serverId);
 }
 
 function splitOpenUrlFooterAction(

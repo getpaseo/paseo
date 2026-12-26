@@ -115,8 +115,7 @@ export function useWorkspaceExplorerControls() {
       return {
         inDesktopTitlebar,
         headerAction: headerSlot,
-        compactAction: headerSlot,
-        compactOverflowItem: overflowItem,
+        compactAction: headerSlot ? { trigger: headerSlot, overflowMenuItem: overflowItem } : null,
         dockAction: (
           <View
             pointerEvents="none"
@@ -141,8 +140,10 @@ export function useWorkspaceExplorerControls() {
       headerAction: compact ? null : (
         <WorkspaceExplorerToggle {...props} mobile={false} style={styles.headerAction} />
       ),
-      compactAction: <WorkspaceExplorerToggle {...props} mobile />,
-      compactOverflowItem: overflowItem,
+      compactAction: {
+        trigger: <WorkspaceExplorerToggle {...props} mobile />,
+        overflowMenuItem: overflowItem,
+      },
       dockAction: compact ? (
         <SidebarCloseButton
           label={props.label}

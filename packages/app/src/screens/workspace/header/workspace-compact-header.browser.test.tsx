@@ -19,6 +19,7 @@ import { i18n } from "@/i18n/i18next";
 import { KeyboardRawHeightProvider, type KeyboardRawHeightState } from "@/keyboard/shift";
 import { ensurePanelsRegistered } from "@/panels/register-panels";
 import type { WorkspaceCompactHeaderTabs } from "@/screens/workspace/adaptive-workspace-chrome";
+import type { OverflowableHeaderAction } from "@/screens/workspace/compact-workspace-header";
 import { WorkspaceCenterHeader } from "@/screens/workspace/shell/workspace-center";
 import { usePanelStore } from "@/stores/panel-store";
 import { VerticalBarSlotHost, type WindowLayout } from "@/window-layout";
@@ -162,8 +163,7 @@ async function renderHeader({
   isFocused = true,
   headerVariant = "compact" as "compact" | "full",
   paneTabs = null as WorkspaceCompactHeaderTabs | null,
-  explorerAction = null as ReactNode,
-  explorerOverflowItem = null as ReactNode,
+  explorerAction = null as OverflowableHeaderAction | null,
   layout = PHONE_WINDOW,
   keyboard = CLOSED_KB,
   workspace = WORKSPACE,
@@ -180,7 +180,6 @@ async function renderHeader({
           liveTerminalIds={NO_TERMINAL_IDS}
           createTerminalDisabled={false}
           explorerAction={explorerAction}
-          explorerOverflowItem={explorerOverflowItem}
           inDesktopTitlebar={false}
           showWorkspaceSetup={false}
           onOpenSetupTab={noop}
@@ -197,11 +196,18 @@ async function showPanel(command: PanelCommand) {
   await act(async () => usePanelStore.getState()[command]());
 }
 
-const EXPLORER_TRIGGER = (
-  <ToolbarButton label="Explorer" onPress={noop} testID="workspace-explorer-toggle">
-    <Text>E</Text>
-  </ToolbarButton>
-);
+const EXPLORER_ACTION: OverflowableHeaderAction = {
+  trigger: (
+    <ToolbarButton label="Explorer" onPress={noop} testID="workspace-explorer-toggle">
+      <Text>E</Text>
+    </ToolbarButton>
+  ),
+  overflowMenuItem: (
+    <DropdownMenuItem testID="workspace-bar-overflow-explorer" onSelect={noop}>
+      Open Explorer
+    </DropdownMenuItem>
+  ),
+};
 const WIDE_MAIN_HEADER = <Text testID="wide-main">W</Text>;
 
 function bottomTriggerOrder() {
@@ -215,7 +221,7 @@ function bottomTriggerOrder() {
 
 it("draws the tab switcher in the vertical bar slot with ⋯ last, outside the workspace providers", async () => {
   await showPanel("showMobileAgent");
-  await renderHeader({ paneTabs: PANE_TABS, explorerAction: EXPLORER_TRIGGER });
+  await renderHeader({ paneTabs: PANE_TABS, explorerAction: EXPLORER_ACTION });
 
   const bar = page.getByTestId("vertical-bar-slot");
   await expect.element(bar.getByTestId("workspace-tab-switcher-trigger")).toBeVisible();
@@ -233,7 +239,7 @@ it("mounts unfolded landscape actions capsule at bottom without navigation and w
   await renderHeader({
     headerVariant: "full",
     paneTabs: PANE_TABS,
-    explorerAction: EXPLORER_TRIGGER,
+    explorerAction: EXPLORER_ACTION,
     layout: WIDE_WINDOW,
   });
 
@@ -258,12 +264,7 @@ it("moves overflowed triggers into the workspace More menu when vertical bar hei
     paneTabs: PANE_TABS,
     layout: tightWideBar,
     keyboard: { target: 600, reserved: 600 },
-    explorerAction: EXPLORER_TRIGGER,
-    explorerOverflowItem: (
-      <DropdownMenuItem testID="workspace-bar-overflow-explorer" onSelect={noop}>
-        Open Explorer
-      </DropdownMenuItem>
-    ),
+    explorerAction: EXPLORER_ACTION,
   });
 
   expect(container.querySelector('[data-testid="workspace-explorer-toggle"]')).toBeNull();
@@ -314,32 +315,50 @@ function StableHeaderHarness({
   );
 }
 
-it("keeps one stable WorkspaceCompactHeader root and preserves tab-switcher state across compact <-> wide flips", async () => {
+it("keeps one stable WorkspaceCompactHeader root across compact <-> wide flips, preserving visible anchored state in compact variant and closing cleanly when unfolding to full header", async () => {
   ensurePanelsRegistered();
   await showPanel("showMobileAgent");
-  await setViewport(WIDE);
-  const renderStable = (compact: boolean, headerVariant: "compact" | "full") =>
+  const NARROW_WIDE = { width: 680, height: 800 };
+  const NARROW_WIDE_WINDOW = windowWithBar(NARROW_WIDE);
+  const renderStable = (
+    compact: boolean,
+    headerVariant: "compact" | "full",
+    layout: WindowLayout,
+  ) =>
     act(async () =>
       root.render(
-        <App layout={WIDE_WINDOW} workspace={WORKSPACE}>
+        <App layout={layout} workspace={WORKSPACE}>
           <StableHeaderHarness compact={compact} headerVariant={headerVariant} />
         </App>,
       ),
     );
 
-  await renderStable(true, "compact");
-  await act(async () =>
-    (page.getByTestId("workspace-tab-switcher-trigger").element() as HTMLElement).click(),
-  );
+  // 1. Crossing floating: true -> false while headerVariant stays "compact" preserves both the
+  // trigger anchor DOM node and a visible, selectable open switcher.
+  await setViewport(NARROW_WIDE);
+  await renderStable(true, "compact", NARROW_WIDE_WINDOW);
+  const trigger = page.getByTestId("workspace-tab-switcher-trigger");
+  const mountedTrigger = trigger.element() as HTMLElement;
+  await act(async () => mountedTrigger.click());
   const newAgent = page.getByTestId("workspace-tab-switcher-new-agent");
-  await expect.element(newAgent).toBeInTheDocument();
+  await expect.element(newAgent).toBeVisible();
 
-  await renderStable(false, "full");
+  await renderStable(false, "compact", NARROW_WIDE_WINDOW);
+  expect(trigger.element()).toBe(mountedTrigger);
+  expect(mountedTrigger.getBoundingClientRect().width).toBeGreaterThan(0);
+  await expect.element(newAgent).toBeVisible();
+
+  // 2. Unfolding to a full header (where WorkspaceTabs replaces the switcher trigger) closes the
+  // open switcher cleanly instead of leaving an unanchored opacity-0 popover, without remounting.
+  await setViewport(WIDE);
+  await renderStable(false, "full", WIDE_WINDOW);
   await expect.element(page.getByTestId("wide-main")).toBeVisible();
-  await expect.element(newAgent).toBeInTheDocument();
+  await expect.element(newAgent).not.toBeInTheDocument();
 
-  await renderStable(true, "compact");
-  await expect.element(newAgent).toBeInTheDocument();
+  // Folding back to compact keeps the switcher cleanly closed rather than popping back open.
+  await setViewport(PHONE);
+  await renderStable(true, "compact", PHONE_WINDOW);
+  await expect.element(newAgent).not.toBeInTheDocument();
 });
 
 it("updates window actions on panel changes without rendering the header", async () => {

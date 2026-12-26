@@ -62,7 +62,8 @@ export interface VerticalBarSlotProps {
   testID?: string;
 }
 
-function filterPresentTriggers(
+/** Filters bar groups down to those with at least one rendered React trigger node. */
+export function filterPresentVerticalBarGroups(
   bottomGroups: readonly VerticalBarGroupSpec<ReactNode>[],
 ): VerticalBarGroupSpec<ReactNode>[] {
   const present: VerticalBarGroupSpec<ReactNode>[] = [];
@@ -152,7 +153,7 @@ export function VerticalBarSlot({
       keyboardGap,
     });
     return fitVerticalBarGroups(
-      filterPresentTriggers(bottomGroups),
+      filterPresentVerticalBarGroups(bottomGroups),
       availableHeight,
       hasNavigation,
     );

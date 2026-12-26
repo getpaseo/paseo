@@ -1,8 +1,8 @@
-import type { ReactNode } from "react";
+import { useMemo, type ReactNode } from "react";
 import { StyleSheet } from "react-native-unistyles";
 import { ScreenHeader } from "./screen-header";
 import { ScreenTitle } from "./screen-title";
-import { CompactHeader } from "./compact-header";
+import { CompactHeader, WideHeaderBarGroups } from "./compact-header";
 import { SidebarMenuToggle } from "./sidebar-menu-toggle";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import type { VerticalBarGroupSpec } from "@/window-layout";
@@ -25,6 +25,13 @@ export function MenuHeader({
   testID,
 }: MenuHeaderProps) {
   const isCompact = useIsCompactFormFactor();
+  const wideRight = useMemo(
+    () =>
+      rightContent || barGroups?.length ? (
+        <WideHeaderBarGroups rightContent={rightContent} barGroups={barGroups} />
+      ) : undefined,
+    [barGroups, rightContent],
+  );
   if (isCompact) {
     return (
       <CompactHeader
@@ -45,7 +52,7 @@ export function MenuHeader({
           {title && <ScreenTitle>{title}</ScreenTitle>}
         </>
       }
-      right={rightContent}
+      right={wideRight}
       leftStyle={styles.left}
       borderless={borderless}
       testID={testID}

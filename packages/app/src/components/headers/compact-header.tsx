@@ -1,5 +1,4 @@
 import {
-  Children,
   Fragment,
   memo,
   useCallback,
@@ -38,11 +37,13 @@ import {
   HEADER_TOP_PADDING_MOBILE,
   useIsCompactFormFactor,
 } from "@/constants/layout";
+import { usesCompactHeaderTitlebarHeight } from "@/shell-layout/solver";
 import { useViewportSnapshot } from "@/shell-layout/viewport-context";
 import { selectPresentedMobilePanel, usePanelStore } from "@/stores/panel-store";
 import { WindowChromeSafeArea } from "@/utils/desktop-window";
 import type { ShortcutKey } from "@/utils/format-shortcut";
 import {
+  filterPresentVerticalBarGroups,
   useTopBand,
   useVerticalBarUse,
   VerticalBarSlot,
@@ -97,16 +98,7 @@ export const CenterVerticalBarSlot = memo(function CenterVerticalBarSlot({
 });
 
 function InlineBarGroups({ groups }: { groups: readonly VerticalBarGroupSpec<ReactNode>[] }) {
-  const presentGroups = useMemo(() => {
-    const result: VerticalBarGroupSpec<ReactNode>[] = [];
-    for (const group of groups) {
-      const triggers = group.triggers.filter(
-        (trigger) => Children.toArray(trigger.node).length > 0,
-      );
-      if (triggers.length > 0) result.push({ ...group, triggers });
-    }
-    return result;
-  }, [groups]);
+  const presentGroups = useMemo(() => filterPresentVerticalBarGroups(groups), [groups]);
 
   if (presentGroups.length === 0) return null;
 
@@ -136,6 +128,33 @@ function InlineBarGroups({ groups }: { groups: readonly VerticalBarGroupSpec<Rea
         );
       })}
     </ToolbarPillGroup>
+  );
+}
+
+/** Renders `barGroups` inline as bare controls inside wide `ScreenHeader` right slots. */
+export function WideHeaderBarGroups({
+  rightContent,
+  barGroups,
+}: {
+  rightContent?: ReactNode;
+  barGroups?: readonly VerticalBarGroupSpec<ReactNode>[];
+}) {
+  const presentGroups = useMemo(
+    () => (barGroups ? filterPresentVerticalBarGroups(barGroups) : EMPTY_BAR_GROUPS),
+    [barGroups],
+  );
+  if (!rightContent && presentGroups.length === 0) return null;
+  return (
+    <>
+      {rightContent}
+      {presentGroups.map((group) => (
+        <Fragment key={group.id}>
+          {group.triggers.map((trigger) => (
+            <Fragment key={trigger.id}>{trigger.node}</Fragment>
+          ))}
+        </Fragment>
+      ))}
+    </>
   );
 }
 
@@ -189,7 +208,11 @@ export function CompactHeader({
   const toolbarStyle = useToolbarStyle();
   const navigationInBar = barUse === "everything";
   const actionsInBar = barUse !== "nothing";
-  const usesTitlebarHeight = inTopBand || inDesktopTitlebar || actionsInBar;
+  const usesTitlebarHeight = usesCompactHeaderTitlebarHeight({
+    inTopBand,
+    inDesktopTitlebar,
+    barUse,
+  });
   const usesPillRail = toolbarStyle === "pill" || actionsInBar;
   const titlebarHeight = toolbarStyle === "pill" ? BAR_HEIGHT.touch : BAR_HEIGHT.pointer;
   const rootStyle = useMemo(

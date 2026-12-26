@@ -21,6 +21,7 @@ import {
   type DesktopDivisionLayout,
   type WindowLayout,
 } from "@/window-layout/model";
+import { resolveBarUse, type VerticalBarUse } from "@/window-layout/vertical-bar-model";
 import type {
   ActiveShellOverlay,
   CenterChromeGeometry,
@@ -245,6 +246,18 @@ function resolveChromeCorners(input: {
   return { leading, center, trailing, sidebarToggleOwner };
 }
 
+/**
+ * Shared titlebar-height rule used by both `solveShellLayout` and `CompactHeader` so reserved
+ * header height and rendered header height never diverge across bar poses.
+ */
+export function usesCompactHeaderTitlebarHeight(input: {
+  inTopBand: boolean;
+  inDesktopTitlebar: boolean;
+  barUse: VerticalBarUse;
+}): boolean {
+  return input.inTopBand || input.inDesktopTitlebar || input.barUse !== "nothing";
+}
+
 function resolveCenterChrome(input: {
   viewport: ViewportSnapshot;
   intent: ShellIntent;
@@ -263,14 +276,16 @@ function resolveCenterChrome(input: {
     touchPrimaryPointer: input.intent.touchPrimaryPointer,
   });
   const wideHeaderInnerHeight = BAR_HEIGHT[wideSizing];
-  const hasPhoneVerticalBar =
-    !input.canDockSidebars &&
-    input.viewport.verticalBarEdge !== "none" &&
-    input.viewport.verticalBar !== null;
-  const usesCompactTitlebarHeight =
-    input.viewport.topBand !== null ||
-    hasPhoneVerticalBar ||
-    (input.canDockSidebars && input.intent.hasTopLeftWindowControls && !input.intent.focusMode);
+  const barUse = resolveBarUse(
+    { viewport: input.viewport, canDockSidebars: input.canDockSidebars },
+    "center",
+  );
+  const usesCompactTitlebarHeight = usesCompactHeaderTitlebarHeight({
+    inTopBand: input.viewport.topBand !== null,
+    inDesktopTitlebar:
+      input.canDockSidebars && input.intent.hasTopLeftWindowControls && !input.intent.focusMode,
+    barUse,
+  });
 
   let headerHeight = input.centerTopInset + wideHeaderInnerHeight;
   if (headerVariant === "compact" && !usesCompactTitlebarHeight) {

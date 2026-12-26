@@ -1,11 +1,10 @@
 import { workspaceTabSwitcherPopoverLayout } from "../workspace-tab-layout";
-import { memo, useCallback, useMemo, useRef, type ReactElement, type RefObject } from "react";
+import { memo, useCallback, useMemo, type ReactElement, type RefObject } from "react";
 import { Keyboard, Pressable, Text, View } from "react-native";
 import { useTranslation } from "react-i18next";
 import SquarePen from "lucide-react-native/icons/square-pen";
 import SquareTerminal from "lucide-react-native/icons/square-terminal";
 import { StyleSheet } from "react-native-unistyles";
-import { useKeyedState } from "@/hooks/use-keyed-state";
 import { Button } from "@/components/ui/button";
 import { Combobox, type ComboboxOption } from "@/components/ui/combobox";
 import {
@@ -151,13 +150,11 @@ interface MobileWorkspaceTabSwitcherProps {
   onCloseTabsAbove: (tabId: string) => Promise<void> | void;
   onCloseTabsBelow: (tabId: string) => Promise<void> | void;
   onCloseOtherTabs: (tabId: string) => Promise<void> | void;
-  /** Controlled open state when the trigger can overflow into a More menu. */
-  open?: boolean;
-  onOpenChange?: (open: boolean) => void;
-  /** External anchor ref paired with `MobileWorkspaceTabSwitcherTrigger`. */
-  anchorRef?: RefObject<View | null>;
-  /** Omit the trigger button when the caller mounts `MobileWorkspaceTabSwitcherTrigger` in a slot. */
-  hideTrigger?: boolean;
+  /** Controlled open state owned by the header so the trigger and More menu share it. */
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  /** Anchor ref attached to the externally mounted `MobileWorkspaceTabSwitcherTrigger`. */
+  anchorRef: RefObject<View | null>;
 }
 
 export const MobileWorkspaceTabSwitcherTrigger = memo(function MobileWorkspaceTabSwitcherTrigger({
@@ -385,10 +382,9 @@ export const MobileWorkspaceTabSwitcher = memo(function MobileWorkspaceTabSwitch
   onCloseTabsAbove,
   onCloseTabsBelow,
   onCloseOtherTabs,
-  open: controlledOpen,
-  onOpenChange: controlledOnOpenChange,
-  anchorRef: externalAnchorRef,
-  hideTrigger = false,
+  open,
+  onOpenChange,
+  anchorRef,
 }: MobileWorkspaceTabSwitcherProps) {
   const { t } = useTranslation();
   const tabFallbackLabels = useMemo(
@@ -418,12 +414,6 @@ export const MobileWorkspaceTabSwitcher = memo(function MobileWorkspaceTabSwitch
   );
 
   const tabByKey = useMemo(() => new Map(tabs.map((tab) => [tab.key, tab])), [tabs]);
-  // The switcher stays mounted across workspaces; an open list belongs to the one it listed.
-  const [uncontrolledOpen, setUncontrolledOpen] = useKeyedState(workspace.key, false);
-  const isOpen = controlledOpen ?? uncontrolledOpen;
-  const setIsOpen = controlledOnOpenChange ?? setUncontrolledOpen;
-  const internalAnchorRef = useRef<View>(null);
-  const anchorRef = externalAnchorRef ?? internalAnchorRef;
   const tabIndexByKey = useMemo(() => {
     const map = new Map<string, number>();
     tabs.forEach((tab, index) => {
@@ -432,19 +422,15 @@ export const MobileWorkspaceTabSwitcher = memo(function MobileWorkspaceTabSwitch
     return map;
   }, [tabs]);
 
-  const handleOpenSwitcher = useCallback(() => {
-    setIsOpen(true);
-  }, [setIsOpen]);
-
   const handleNewAgent = useCallback(() => {
-    setIsOpen(false);
+    onOpenChange(false);
     onCreateDraftTab({ paneId });
-  }, [onCreateDraftTab, paneId, setIsOpen]);
+  }, [onCreateDraftTab, paneId, onOpenChange]);
 
   const handleNewTerminal = useCallback(() => {
-    setIsOpen(false);
+    onOpenChange(false);
     onCreateTerminal({ paneId });
-  }, [onCreateTerminal, paneId, setIsOpen]);
+  }, [onCreateTerminal, paneId, onOpenChange]);
 
   const footer = useMemo(
     () => (
@@ -473,7 +459,7 @@ export const MobileWorkspaceTabSwitcher = memo(function MobileWorkspaceTabSwitch
     [createTerminalDisabled, handleNewAgent, handleNewTerminal, t],
   );
 
-  const dismissSwitcher = useCallback(() => setIsOpen(false), [setIsOpen]);
+  const dismissSwitcher = useCallback(() => onOpenChange(false), [onOpenChange]);
 
   const renderTabOption = useCallback(
     ({
@@ -536,30 +522,20 @@ export const MobileWorkspaceTabSwitcher = memo(function MobileWorkspaceTabSwitch
   );
 
   return (
-    <>
-      {hideTrigger ? null : (
-        <MobileWorkspaceTabSwitcherTrigger
-          tabCount={tabs.length}
-          onOpen={handleOpenSwitcher}
-          anchorRef={anchorRef}
-        />
-      )}
-
-      <Combobox
-        {...workspaceTabSwitcherPopoverLayout}
-        options={tabSwitcherOptions}
-        value={activeTabKey}
-        onSelect={onSelectSwitcherTab}
-        searchable={false}
-        title={t("workspace.tabs.switcher.title")}
-        searchPlaceholder={t("workspace.tabs.switcher.searchPlaceholder")}
-        open={isOpen}
-        onOpenChange={setIsOpen}
-        anchorRef={anchorRef}
-        renderOption={renderTabOption}
-        footer={footer}
-      />
-    </>
+    <Combobox
+      {...workspaceTabSwitcherPopoverLayout}
+      options={tabSwitcherOptions}
+      value={activeTabKey}
+      onSelect={onSelectSwitcherTab}
+      searchable={false}
+      title={t("workspace.tabs.switcher.title")}
+      searchPlaceholder={t("workspace.tabs.switcher.searchPlaceholder")}
+      open={open}
+      onOpenChange={onOpenChange}
+      anchorRef={anchorRef}
+      renderOption={renderTabOption}
+      footer={footer}
+    />
   );
 });
 

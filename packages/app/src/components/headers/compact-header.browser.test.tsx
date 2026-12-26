@@ -95,17 +95,19 @@ function makeSnapshot(layout: WindowLayout, safeArea: typeof ZERO_INSETS): Viewp
 function ViewportShell({
   layout,
   safeArea,
+  compact,
   children,
 }: {
   layout: WindowLayout;
   safeArea: typeof ZERO_INSETS;
+  compact: boolean;
   children: ReactNode;
 }) {
   const snapshot = makeSnapshot(layout, safeArea);
   return (
     <SafeAreaInsetsContext.Provider value={safeArea}>
       <ViewportContext.Provider value={snapshot}>
-        <CompactViewportContext.Provider value={true}>
+        <CompactViewportContext.Provider value={compact}>
           <WindowLayoutContext.Provider value={layout}>
             <VerticalBarSlotHost />
             {children}
@@ -121,13 +123,14 @@ function renderChrome(
   safeArea: typeof ZERO_INSETS,
   children: ReactNode,
   pointer: PointerCapabilitiesSource = TOUCH,
+  compact = true,
 ) {
   act(() =>
     root.render(
       <CoreRegistriesProvider>
         <PointerCapabilitiesProvider value={pointer}>
           <PortalProvider>
-            <ViewportShell layout={layout} safeArea={safeArea}>
+            <ViewportShell layout={layout} safeArea={safeArea} compact={compact}>
               {children}
             </ViewportShell>
           </PortalProvider>
@@ -223,7 +226,7 @@ describe("CompactHeader, BackHeader, and MenuHeader toolbar chrome and vertical 
     expect(byId("header-more-trigger", byId("vertical-bar-bottom-groups")!)).not.toBeNull();
   });
 
-  it("keeps bare icons with zero pills on narrow desktop windows (< 600pt)", () => {
+  it("keeps bare icons with zero pills on narrow desktop windows (< 600pt) and renders barGroups on wide headers too", () => {
     renderChrome(
       IPHONE,
       ZERO_INSETS,
@@ -232,5 +235,14 @@ describe("CompactHeader, BackHeader, and MenuHeader toolbar chrome and vertical 
     );
     expectChromeMode("compact-header-navigation", "bare");
     expectChromeMode("compact-header-bar-group-screen-actions", "bare");
+
+    renderChrome(
+      IPHONE,
+      ZERO_INSETS,
+      <MenuHeader title="Plugins" testID="desktop-wide-header" barGroups={BAR_GROUPS} />,
+      POINTER,
+      false,
+    );
+    expect(byId("header-more-trigger")).not.toBeNull();
   });
 });

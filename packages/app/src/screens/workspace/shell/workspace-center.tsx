@@ -143,7 +143,6 @@ export function WorkspaceCenter({
         liveTerminalIds={liveTerminalIds}
         createTerminalDisabled={isTerminalCreateActive}
         explorerAction={explorerControls.compactAction}
-        explorerOverflowItem={explorerControls.compactOverflowItem}
         inDesktopTitlebar={explorerControls.inDesktopTitlebar}
         showWorkspaceSetup={showWorkspaceSetup}
         onOpenSetupTab={openSetupTab}
@@ -156,7 +155,6 @@ export function WorkspaceCenter({
       liveTerminalIds,
       isTerminalCreateActive,
       explorerControls.compactAction,
-      explorerControls.compactOverflowItem,
       explorerControls.inDesktopTitlebar,
       showWorkspaceSetup,
       openSetupTab,

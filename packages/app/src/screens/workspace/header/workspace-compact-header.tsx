@@ -1,14 +1,15 @@
-import { memo, useCallback, useMemo, useRef, type ReactNode } from "react";
+import { memo, useCallback, useMemo, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import { View } from "react-native";
 import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
-import { HostRefusalHeaderButton, useHasHostRefusal } from "@/hosts/host-refusal-sheet";
+import { useHostRefusalHeaderAction } from "@/hosts/host-refusal-sheet";
 import { useKeyedState } from "@/hooks/use-keyed-state";
 import type { WorkspaceCompactHeaderTabs } from "@/screens/workspace/adaptive-workspace-chrome";
 import {
   CompactWorkspaceHeader,
   MobileWorkspaceTabSwitcher,
   MobileWorkspaceTabSwitcherTrigger,
+  type OverflowableHeaderAction,
 } from "@/screens/workspace/compact-workspace-header";
 import {
   WorkspaceHeaderMenuDesktop,
@@ -29,8 +30,7 @@ export interface WorkspaceCompactHeaderProps {
   paneTabs: WorkspaceCompactHeaderTabs | null;
   liveTerminalIds: readonly string[];
   createTerminalDisabled: boolean;
-  explorerAction: ReactNode;
-  explorerOverflowItem?: ReactNode;
+  explorerAction: OverflowableHeaderAction | null;
   inDesktopTitlebar: boolean;
   showWorkspaceSetup: boolean;
   onOpenSetupTab: () => void;
@@ -49,7 +49,6 @@ export const WorkspaceCompactHeader = memo(function WorkspaceCompactHeader({
   liveTerminalIds,
   createTerminalDisabled,
   explorerAction,
-  explorerOverflowItem = null,
   inDesktopTitlebar,
   showWorkspaceSetup,
   onOpenSetupTab,
@@ -61,8 +60,14 @@ export const WorkspaceCompactHeader = memo(function WorkspaceCompactHeader({
   const { commands, dialogs } = useWorkspaceScreenModel();
   const isFocusModeEnabled = usePanelStore((state) => state.desktop.focusModeEnabled);
   const toggleFocusMode = usePanelStore((state) => state.toggleFocusMode);
-  const hasHostRefusal = useHasHostRefusal(serverId);
-  const [tabSwitcherOpen, setTabSwitcherOpen] = useKeyedState(workspace.key, false);
+  const hostNotice = useHostRefusalHeaderAction(serverId);
+  // Keying by workspace + headerVariant closes an open phone switcher when unfolding to the full
+  // header (where the tab strip replaces the trigger and its anchor unmounts), while preserving
+  // open state across compact <-> wide transitions that keep headerVariant === "compact".
+  const [tabSwitcherOpen, setTabSwitcherOpen] = useKeyedState(
+    `${workspace.key}:${headerVariant}`,
+    false,
+  );
   const tabSwitcherAnchorRef = useRef<View>(null);
   const openTabSwitcher = useCallback(() => setTabSwitcherOpen(true), [setTabSwitcherOpen]);
   const menuActions = useHeaderMenuActions({
@@ -74,28 +79,24 @@ export const WorkspaceCompactHeader = memo(function WorkspaceCompactHeader({
   const scripts = useHeaderScripts(liveTerminalIds);
 
   const subtitle = useHeaderProjectRow(fields);
-  const hostNotice = useMemo(
-    () => (hasHostRefusal ? <HostRefusalHeaderButton serverId={serverId} /> : null),
-    [hasHostRefusal, serverId],
-  );
-  const tabSwitcherTrigger = useMemo(
+  const tabSwitcher = useMemo<OverflowableHeaderAction | null>(
     () =>
-      paneTabs ? (
-        <MobileWorkspaceTabSwitcherTrigger
-          tabCount={paneTabs.tabs.length}
-          onOpen={openTabSwitcher}
-          anchorRef={tabSwitcherAnchorRef}
-        />
-      ) : null,
-    [openTabSwitcher, paneTabs],
-  );
-  const tabSwitcherOverflowItem = useMemo(
-    () =>
-      paneTabs ? (
-        <DropdownMenuItem testID="workspace-bar-overflow-tabs" onSelect={openTabSwitcher}>
-          {t("workspace.tabs.switcher.title")}
-        </DropdownMenuItem>
-      ) : null,
+      paneTabs
+        ? {
+            trigger: (
+              <MobileWorkspaceTabSwitcherTrigger
+                tabCount={paneTabs.tabs.length}
+                onOpen={openTabSwitcher}
+                anchorRef={tabSwitcherAnchorRef}
+              />
+            ),
+            overflowMenuItem: (
+              <DropdownMenuItem testID="workspace-bar-overflow-tabs" onSelect={openTabSwitcher}>
+                {t("workspace.tabs.switcher.title")}
+              </DropdownMenuItem>
+            ),
+          }
+        : null,
     [openTabSwitcher, paneTabs, t],
   );
   const showCreateBrowserTab = commands.create.isBrowserSupported();
@@ -143,12 +144,10 @@ export const WorkspaceCompactHeader = memo(function WorkspaceCompactHeader({
         subtitle={subtitle}
         inDesktopTitlebar={inDesktopTitlebar}
         hostNotice={hostNotice}
-        tabSwitcherTrigger={tabSwitcherTrigger}
-        tabSwitcherOverflowItem={tabSwitcherOverflowItem}
+        tabSwitcher={tabSwitcher}
         mobileMenu={mobileMenu}
         desktopMenu={desktopMenu}
         explorerAction={explorerAction}
-        explorerOverflowItem={explorerOverflowItem}
       />
       {paneTabs ? (
         <MobileWorkspaceTabSwitcher
@@ -172,7 +171,6 @@ export const WorkspaceCompactHeader = memo(function WorkspaceCompactHeader({
           open={tabSwitcherOpen}
           onOpenChange={setTabSwitcherOpen}
           anchorRef={tabSwitcherAnchorRef}
-          hideTrigger
         />
       ) : null}
     </>

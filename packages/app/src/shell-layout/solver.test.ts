@@ -567,6 +567,25 @@ describe("solveShellLayout", () => {
     expect(unfoldedLandscape.center.width).toBe(547);
     expect(unfoldedLandscape.center.chrome.headerHeight).toBe(26 + 44);
 
+    // 3b. A dockable shell whose center narrows below 500pt (headerVariant: "compact",
+    // barUse: "actions") still reserves titlebar height (26 + 44) to match CompactHeader.
+    const dockableNarrowCenter = solveShellLayout(
+      makeViewport({
+        width: 780,
+        height: 669,
+        safeArea: { top: 26, right: 84, bottom: 26, left: 0 },
+        verticalBarEdge: "trailing",
+        verticalBar: { x: 710, y: 124, width: 44, height: 511 },
+      }),
+      makeIntent({
+        leadingWantedDocked: true,
+        touchPrimaryPointer: true,
+      }),
+    );
+    expect(dockableNarrowCenter.canDockSidebars).toBe(true);
+    expect(dockableNarrowCenter.center.chrome.headerVariant).toBe("compact");
+    expect(dockableNarrowCenter.center.chrome.headerHeight).toBe(26 + 44);
+
     // 4. Unfolded portrait (669×951, no vertical bar -> contentArea.width 669 >= 600 -> wide shell)
     const unfoldedPortrait = solveShellLayout(
       makeViewport({

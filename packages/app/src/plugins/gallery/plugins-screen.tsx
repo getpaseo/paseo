@@ -29,29 +29,29 @@ type GalleryTab = "installed" | "browse";
  */
 export function PluginsScreen() {
   const { t } = useTranslation();
-  const compact = useIsCompactFormFactor();
   const gallery = usePluginGallery();
   useEffect(() => {
     preloadMarkdownParser();
   }, []);
-  const menu = useMemo(() => <PluginGalleryMenu gallery={gallery} />, [gallery]);
   const barGroups = useMemo<readonly VerticalBarGroupSpec<ReactNode>[]>(
     () => [
       {
         id: "plugins-actions",
         chrome: "capsule",
-        triggers: [{ id: "plugins-menu", overflow: "never", node: menu }],
+        triggers: [
+          {
+            id: "plugins-menu",
+            overflow: "never",
+            node: <PluginGalleryMenu gallery={gallery} />,
+          },
+        ],
       },
     ],
-    [menu],
+    [gallery],
   );
   return (
     <View style={styles.container}>
-      <MenuHeader
-        title={t("sidebar.plugins.title")}
-        rightContent={compact ? undefined : menu}
-        barGroups={compact ? barGroups : undefined}
-      />
+      <MenuHeader title={t("sidebar.plugins.title")} barGroups={barGroups} />
       <PluginsScreenBody gallery={gallery} />
     </View>
   );

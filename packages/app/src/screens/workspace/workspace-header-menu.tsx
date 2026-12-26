@@ -172,6 +172,19 @@ export interface WorkspaceHeaderMenuDesktopProps extends WorkspaceHeaderWorkspac
   workspace: WorkspaceRef;
 }
 
+function VerticalBarOverflowMenuSection() {
+  const overflowTriggers = useVerticalBarOverflow();
+  if (overflowTriggers.length === 0) return null;
+  return (
+    <>
+      {overflowTriggers.map((trigger) => (
+        <Fragment key={trigger.id}>{trigger.overflowMenuItem}</Fragment>
+      ))}
+      <DropdownMenuSeparator />
+    </>
+  );
+}
+
 export function WorkspaceHeaderMenuDesktop({
   workspace,
   ...workspaceActions
@@ -180,7 +193,6 @@ export function WorkspaceHeaderMenuDesktop({
   const [isOpen, setIsOpen] = useKeyedState(workspace.key, false);
   const triggerStyle = useIconButtonChromeStyle({ size: "large" });
   const chromeHitSlop = useIconButtonChromeHitSlop("large");
-  const overflowTriggers = useVerticalBarOverflow();
   const archivedAgents = useArchivedAgentsMenu(workspace);
   return (
     <DropdownMenu open={isOpen} onOpenChange={setIsOpen}>
@@ -199,14 +211,7 @@ export function WorkspaceHeaderMenuDesktop({
         testID="workspace-header-menu"
         pages={archivedAgents.pages}
       >
-        {overflowTriggers.length > 0 ? (
-          <>
-            {overflowTriggers.map((trigger) => (
-              <Fragment key={trigger.id}>{trigger.overflowMenuItem}</Fragment>
-            ))}
-            <DropdownMenuSeparator />
-          </>
-        ) : null}
+        <VerticalBarOverflowMenuSection />
         <WorkspaceHeaderWorkspaceActionItems
           {...workspaceActions}
           archivedAgentsTrigger={archivedAgents.trigger}
@@ -297,7 +302,6 @@ export function WorkspaceHeaderMenuMobile({
   const router = useRouter();
   const triggerStyle = useIconButtonChromeStyle({ size: "large" });
   const chromeHitSlop = useIconButtonChromeHitSlop("large");
-  const overflowTriggers = useVerticalBarOverflow();
   const { config } = useDaemonConfig(serverId);
   const profiles = useMemo(
     () => resolveTerminalProfiles(config?.terminalProfiles),
@@ -364,14 +368,7 @@ export function WorkspaceHeaderMenuMobile({
         pages={pages}
         sheetTitle={t("workspace.header.actions.workspaceActions")}
       >
-        {overflowTriggers.length > 0 ? (
-          <>
-            {overflowTriggers.map((trigger) => (
-              <Fragment key={trigger.id}>{trigger.overflowMenuItem}</Fragment>
-            ))}
-            <DropdownMenuSeparator />
-          </>
-        ) : null}
+        <VerticalBarOverflowMenuSection />
         {onExitFocusMode ? (
           <DropdownMenuItem onSelect={onExitFocusMode}>
             {t("workspace.tabs.actions.exitFocusMode")}
