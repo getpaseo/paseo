@@ -14,7 +14,6 @@ import {
   resolveConnection,
   switchMode,
   resolveFriendlyHostName,
-  uriHostLabel,
   type DirectConnectionForm,
   type DirectConnectionInput,
 } from "./direct-connection";
@@ -753,13 +752,6 @@ describe("resolving the connection", () => {
       password: "pw",
     });
   });
-
-  it("extracts a short host label from pairing links without exposing query credentials", () => {
-    const relayWithPassword = `${RELAY_LINK}&password=top-secret`;
-    expect(uriHostLabel(relayWithPassword)).toBe("srv_abc");
-    expect(uriHostLabel(OFFER_LINK)).toBe("srv_offer");
-    expect(uriHostLabel("relay://invalid?password=top-secret")).toBeNull();
-  });
 });
 
 describe("the name shown for a link's host", () => {
@@ -770,6 +762,11 @@ describe("the name shown for a link's host", () => {
 
   it("is the saved name of a host a pairing link names by id", () => {
     expect(resolveFriendlyHostName(OFFER_LINK, saved)).toBe("Studio");
+    expect(
+      resolveFriendlyHostName(`${RELAY_LINK}&password=top-secret`, [
+        { serverId: "srv_abc", label: "Laptop" },
+      ]),
+    ).toBe("Laptop");
   });
 
   it("is the address of a direct link", () => {
@@ -782,5 +779,6 @@ describe("the name shown for a link's host", () => {
     expect(resolveFriendlyHostName(OFFER_LINK, [])).toBeNull();
     expect(resolveFriendlyHostName("relay://relay.example:443/srv_abc?key=AAAA", saved)).toBeNull();
     expect(resolveFriendlyHostName("not a link", saved)).toBeNull();
+    expect(resolveFriendlyHostName("relay://invalid?password=top-secret", saved)).toBeNull();
   });
 });

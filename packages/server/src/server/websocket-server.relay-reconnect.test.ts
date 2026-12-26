@@ -7,12 +7,12 @@ import type { AgentManager } from "./agent/agent-manager.js";
 import type { AgentStorage } from "./agent/agent-storage.js";
 import type { DownloadTokenStore } from "./file-download/token-store.js";
 import type { DaemonConfigStore } from "./daemon-config-store.js";
-import type { ScheduleService } from "./schedule/service.js";
 import type { CheckoutDiffManager } from "./checkout-diff-manager.js";
 import type { WorkspaceAutoName } from "./workspace-auto-name.js";
 import { asInternals, createStub } from "./test-utils/class-mocks.js";
 import { createTempDir } from "../test-utils/temp-dir.js";
 import {
+  asScheduleService,
   createProviderSnapshotManagerStub,
   createTestServerResources,
 } from "./test-utils/session-stubs.js";
@@ -327,7 +327,7 @@ function createServer(options?: {
     undefined,
     undefined,
     undefined,
-    createStub<ScheduleService>({}),
+    asScheduleService(),
     createStub<CheckoutDiffManager>({
       subscribe: vi.fn(),
       scheduleRefreshForCwd: vi.fn(),
@@ -1251,6 +1251,8 @@ describe("relay external socket reconnect behavior", () => {
     expect(serverInfo.features?.["terminal-grapheme-widths"]).toBe(true);
     expect(serverInfo.features?.agentMessageQueue).toBe(true);
     expect(serverInfo.features?.providerInstances).toBe(true);
+    expect(serverInfo.features?.providerOrder).toBe(true);
+    expect(serverInfo.features?.terminalCreateWithId).toBe(true);
     expect(serverInfo.features?.agentTurnIdentity).toBeUndefined();
     expect(serverInfo.permissions).toEqual(DAEMON_PERMISSIONS);
     await server.close();

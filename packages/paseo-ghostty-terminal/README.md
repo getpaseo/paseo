@@ -48,6 +48,7 @@ the program has set.
 | More history    | `Search::advance` until it returns false                 |
 | A pointer drag  | `Terminal::selection`, then paint `Row::selection`       |
 | A copy shortcut | `Terminal::selection`, then `Selection::text`            |
+| A hovered cell  | `Terminal::logical_line`                                 |
 
 ## GPUI host
 
@@ -112,6 +113,21 @@ the program has set.
 - Typing, pasting, clicking once or a press that goes to the program clears the selection.
 - A right click, or Control and a click on macOS, opens Copy, Paste and Select All, unless the press
   went to the program.
+
+### Links
+
+The view knows cells and the app knows what a link is.
+
+1. The pointer comes to a line. `onTerminalLinkLine` gives the line an id, its text with wrapped rows
+   joined, and the OSC 8 links in it. Offsets are in UTF-16 code units.
+2. The app answers with `setLinks`: a start and an end for each link in that text. It can answer
+   again, for links that take longer to find.
+3. The view underlines the link under the pointer and shows a pointing hand. A left click on it sends
+   `onTerminalLinkActivate`, with `side` set when Command, or Control outside macOS, was held.
+
+- An answer for a line that is no longer under the pointer, or whose text has changed, is ignored.
+- A drag selects instead. A program that tracks the mouse also gets the click.
+- A wrapped line is followed about 2,048 cells up and down from the pointer's row.
 
 ### Painting
 

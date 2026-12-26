@@ -1,6 +1,7 @@
 import React, { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { onTestFinished, vi } from "vitest";
+import type { ToastApi } from "@/components/toast-host";
 import { CoreRegistriesProvider } from "@/core-actions/testing";
 import { i18n } from "@/i18n/i18next";
 
@@ -20,4 +21,15 @@ export function renderInHost(node: ReactNode): (next: ReactNode) => void {
     act(() => root.render(<CoreRegistriesProvider>{next}</CoreRegistriesProvider>));
   render(node);
   return render;
+}
+
+/** Test helper: a toast that records what it said was copied. */
+export function recordingToast() {
+  const copied: (string | undefined)[] = [];
+  const api: ToastApi = {
+    copied: (label) => void copied.push(label),
+    show: () => () => {},
+    error: () => {},
+  };
+  return { api, copied };
 }

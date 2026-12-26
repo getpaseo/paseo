@@ -10,7 +10,7 @@ import type { TerminalEmulatorProps } from "./terminal-emulator-contract";
  */
 export function requireInputModeReplay(Terminal: ComponentType<TerminalEmulatorProps>) {
   return function TerminalEmulator(props: TerminalEmulatorProps) {
-    if (!props.supportsTerminalInputModeReplay) return <UpdateHost {...props} />;
+    if (props.supportsTerminalInputModeReplay === false) return <UpdateHost {...props} />;
     return <Terminal {...props} />;
   };
 }

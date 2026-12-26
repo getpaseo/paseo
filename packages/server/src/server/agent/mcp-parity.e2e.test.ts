@@ -15,6 +15,7 @@ import type { AgentClient, AgentProvider, AgentSessionConfig } from "./agent-sdk
 import { PARENT_AGENT_ID_LABEL } from "@getpaseo/protocol/agent-labels";
 import { DaemonClient } from "../test-utils/daemon-client.js";
 import { parseAgentMessage } from "./agent-messages/index.js";
+import { readAllAgentTimelineItems } from "./timeline/testing.js";
 
 interface StructuredContent {
   [key: string]: unknown;
@@ -600,7 +601,7 @@ describe("Suite A: Core Fixes", () => {
         timeoutMs: 10000,
         label: "finish after reload",
         check: async () => {
-          for (const item of await manager.getTimeline(parentAgentId)) {
+          for (const item of await readAllAgentTimelineItems(manager, parentAgentId)) {
             if (
               item.type === "tool_call" &&
               item.name === "agent_finished" &&
@@ -648,7 +649,7 @@ describe("Suite A: Core Fixes", () => {
           label: `${outcome} notification`,
           check: async () => {
             const items = (
-              await daemonHandle.daemon.agentManager.getTimeline(parentAgentId)
+              await readAllAgentTimelineItems(daemonHandle.daemon.agentManager, parentAgentId)
             ).filter(
               (item) =>
                 item.type === "tool_call" &&
@@ -1699,6 +1700,58 @@ describe("Suite E: Workspace Tools", () => {
         label: "child archived with parent",
         check: async () => ((await client.fetchAgent(childId))?.agent.archivedAt ? true : null),
       });
+    } finally {
+      await mcp?.close();
+      await client.close();
+      await daemon.close();
+    }
+  }, 30_000);
+
+  test("get_agent_activity defaults to the newest 200 entries locally and honors explicit limit 250", async () => {
+    const daemon = await createTestPaseoDaemon({
+      agentClients: createTestAgentClients(),
+    });
+    const client = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws` });
+    let mcp: McpClient | undefined;
+    try {
+      await client.connect();
+      const caller = await client.createAgent({
+        provider: "claude",
+        cwd: daemon.paseoHome,
+        title: "Activity caller",
+        modeId: "bypassPermissions",
+      });
+      for (let index = 1; index <= 250; index += 1) {
+        await daemon.daemon.agentManager.appendTimelineItem(caller.id, {
+          type: "user_message",
+          text: `entry-${index}`,
+        });
+      }
+      mcp = await createMcpClient(
+        buildExpectedAgentMcpUrl({ host: "127.0.0.1", port: daemon.port, agentId: caller.id }),
+        ownerRequest(daemon.ownerEndpoint!),
+      );
+
+      const defaultActivity = await callToolStructured(mcp, "get_agent_activity", {
+        agentId: caller.id,
+      });
+      expect(defaultActivity.updateCount).toBe(250);
+      const defaultLines = str(defaultActivity.content).split("\n");
+      expect(defaultLines[0]).toBe("Showing 200 of 250 activities (limited to 200)");
+      expect(defaultLines.slice(2)).toEqual(
+        Array.from({ length: 200 }, (_, offset) => `[User] entry-${offset + 51}`),
+      );
+
+      const fullActivity = await callToolStructured(mcp, "get_agent_activity", {
+        agentId: caller.id,
+        limit: 250,
+      });
+      expect(fullActivity.updateCount).toBe(250);
+      const fullLines = str(fullActivity.content).split("\n");
+      expect(fullLines[0]).toBe("Showing all 250 activities");
+      expect(fullLines.slice(2)).toEqual(
+        Array.from({ length: 250 }, (_, offset) => `[User] entry-${offset + 1}`),
+      );
     } finally {
       await mcp?.close();
       await client.close();

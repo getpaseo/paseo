@@ -308,3 +308,37 @@ export async function expectScrollStaysFixed(
     ).toBeLessThanOrEqual(baseline.offsetY + tolerancePx);
   }
 }
+
+/** Newer rows arrived under the reader, so a fixed viewport is not a chat that stopped growing. */
+export async function expectChatGrewBelow(page: Page, baseline: ScrollMetrics): Promise<void> {
+  await expect
+    .poll(async () => (await readScrollMetrics(page)).contentHeight)
+    .toBeGreaterThan(baseline.contentHeight);
+}
+
+interface ReadingPosition {
+  rowId: string;
+  top: number;
+}
+
+/** The first row that starts inside the viewport, and where it sits. */
+export async function rememberReadingPosition(page: Page): Promise<ReadingPosition> {
+  return getVisibleChatScroll(page).evaluate((chat: Element) => {
+    const viewportTop = chat.getBoundingClientRect().top;
+    for (const row of chat.querySelectorAll("[data-history-row-id]")) {
+      const { top } = row.getBoundingClientRect();
+      const rowId = row.getAttribute("data-history-row-id");
+      if (rowId && top >= viewportTop) return { rowId, top };
+    }
+    throw new Error("No row starts inside the chat's viewport");
+  });
+}
+
+export async function expectReadingPositionKept(
+  page: Page,
+  before: ReadingPosition,
+): Promise<void> {
+  const row = getVisibleChatScroll(page).locator(`[data-history-row-id="${before.rowId}"]`);
+  const top = (await row.boundingBox())?.y ?? Number.POSITIVE_INFINITY;
+  expect(Math.abs(top - before.top)).toBeLessThanOrEqual(DEFAULT_SCROLL_TOLERANCE_PX);
+}

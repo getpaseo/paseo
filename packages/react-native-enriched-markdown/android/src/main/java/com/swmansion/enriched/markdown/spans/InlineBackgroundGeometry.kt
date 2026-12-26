@@ -1,16 +1,38 @@
 package com.swmansion.enriched.markdown.spans
 
 import android.graphics.Paint
+import android.text.Layout
 import android.text.Spanned
 import android.text.StaticLayout
 import android.text.TextPaint
 import android.text.style.LeadingMarginSpan
 
 internal object InlineBackgroundGeometry {
+  private val drawingLayout = ThreadLocal<Layout?>()
+
+  internal fun <T> withLayout(
+    layout: Layout?,
+    block: () -> T,
+  ): T {
+    val previous = drawingLayout.get()
+    drawingLayout.set(layout)
+    return try {
+      block()
+    } finally {
+      if (previous == null) {
+        drawingLayout.remove()
+      } else {
+        drawingLayout.set(previous)
+      }
+    }
+  }
+
   /**
-   * Returns the x position of [index] relative to the line's left edge. The measuring layout keeps
-   * the line's spans, so a LeadingMarginSpan is already folded into getPrimaryHorizontal — only the
-   * early return, which builds no layout, adds [leadingMargin] itself.
+   * Returns the x position of [index] relative to the line's left edge. Reuses the active
+   * [Layout] during `onDraw` when it owns [text] and its line bounds match `[lineStart, lineEnd]`
+   * (including centered/right-aligned lines and any [LeadingMarginSpan]). Falls back to a
+   * single-line measuring layout otherwise, where only the `index <= lineStart` early return adds
+   * [leadingMargin] itself.
    */
   fun horizontalOffset(
     text: CharSequence,
@@ -20,7 +42,38 @@ internal object InlineBackgroundGeometry {
     paint: Paint,
     leadingMargin: Int,
   ): Float {
+    val layout = drawingLayout.get()
+    if (layout != null && canReuseLayout(layout, text, lineStart, lineEnd, index)) {
+      return layout.getPrimaryHorizontal(index)
+    }
     if (index <= lineStart) return leadingMargin.toFloat()
+    return measureHorizontalOffset(text, lineStart, lineEnd, index, paint)
+  }
+
+  private fun canReuseLayout(
+    layout: Layout,
+    text: CharSequence,
+    lineStart: Int,
+    lineEnd: Int,
+    index: Int,
+  ): Boolean {
+    if (layout.text !== text) return false
+    val lineCount = layout.lineCount
+    if (lineCount <= 0) return false
+    if (lineStart < 0 || lineEnd <= lineStart || lineEnd > text.length) return false
+    if (index !in lineStart..lineEnd) return false
+    val line = layout.getLineForOffset(index)
+    if (line !in 0 until lineCount) return false
+    return layout.getLineStart(line) == lineStart && layout.getLineEnd(line) == lineEnd
+  }
+
+  private fun measureHorizontalOffset(
+    text: CharSequence,
+    lineStart: Int,
+    lineEnd: Int,
+    index: Int,
+    paint: Paint,
+  ): Float {
     val lineText = text.subSequence(lineStart, lineEnd)
     val textPaint = paint as? TextPaint ?: TextPaint(paint)
     val layout = StaticLayout.Builder.obtain(lineText, 0, lineText.length, textPaint, 10000).build()

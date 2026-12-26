@@ -357,10 +357,17 @@ not report a node's cursor, so also launch the binary with `RUST_LOG=react_nativ
 its output to a file, and pass that path as `PASEO_GPUI_TEST_APP_LOG`. The renderer prints each cursor it
 resolves there, and the scene gives a cursor to the resize handle alone. No daemon is needed.
 
+For workspace tab widths, bundle `tab-strip-regression.fixture.js` the same way and set
+`PASEO_GPUI_TEST_SCENE=tab-strip` for `tab-strip.native.test.ts`. It measures the chips in a fitting,
+a scrolling and a tight strip, and in split panes that draw their own actions beside the rail. Use it
+for layout that Yoga and CSS flexbox resolve differently, which the browser tests cannot see. No daemon
+is needed.
+
 For the terminal painter, bundle `terminal-regression.fixture.js` the same way and set
 `PASEO_GPUI_TEST_SCENE=terminal` for `terminal.native.test.ts`. It checks the pixels of colors,
 attributes, box drawing, wide characters, every cursor shape and a theme change, then drags a selection,
-copies it from the context menu and right-clicks a program that tracks the mouse. It writes
+copies it from the context menu, right-clicks a program that tracks the mouse, and hovers and clicks
+each kind of link. It writes
 screenshots to `.artifacts/gpui/terminal/`. It clicks to move focus, so it needs a driver that
 reaches an active window. No daemon is needed.
 

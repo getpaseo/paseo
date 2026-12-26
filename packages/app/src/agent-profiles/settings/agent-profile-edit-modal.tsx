@@ -18,13 +18,11 @@ export interface AgentProfileEditModalProps {
   mode: "create" | "edit";
   profile?: AgentProfile;
   seed?: AgentProfileSeed;
-  /** Optional pre-owned session so resizing between drawer and modal preserves unsaved edits. */
-  session?: AgentProfileFormSession;
   /** Starts create mode with Mode, Thinking, Notes & Options collapsed behind a summary row. */
   collapsibleDefaults?: boolean;
   onClose: () => void;
   onSave: (value: AgentProfileValue) => Promise<void>;
-  onRemove?: (profileId: string) => void;
+  onRemove?: (profile: AgentProfile, remove: AgentProfileFormSession["remove"]) => void;
 }
 
 function openKey(props: AgentProfileEditModalProps): string {
@@ -35,12 +33,9 @@ function openKey(props: AgentProfileEditModalProps): string {
 }
 
 /**
- * Create and edit never share a mounted instance: the body is keyed on mode plus
- * profile id (unless the caller lifts `session`), so every open constructs a form
- * model seeded from that record.
- *
- * Used for editing from the composer model picker and on compact/narrow screens
- * where Settings cannot host a slide-over drawer.
+ * The profile editor of the composer model picker. Create and edit never share a mounted
+ * instance: the body is keyed on mode plus profile id, so every open constructs a form model
+ * seeded from that record.
  */
 export function AgentProfileEditModal(props: AgentProfileEditModalProps): ReactElement | null {
   const [renderedProps, setRenderedProps] = useState<AgentProfileEditModalProps | null>(() =>
@@ -86,18 +81,6 @@ export function AgentProfileEditModal(props: AgentProfileEditModalProps): ReactE
 
   const activeProps = props.visible ? props : renderedProps;
 
-  if (activeProps.session) {
-    return (
-      <AgentProfileEditModalContent
-        {...activeProps}
-        session={activeProps.session}
-        visible={sheetVisible}
-        onClose={requestClose}
-        onDismiss={handleDismiss}
-      />
-    );
-  }
-
   return (
     <StandaloneAgentProfileEditModal
       key={openKey(activeProps)}
@@ -138,7 +121,7 @@ function AgentProfileEditModalContent({
   onDismiss: () => void;
 }): ReactElement {
   const { t } = useTranslation();
-  const { model, state, save } = session;
+  const { model, state, save, remove } = session;
 
   const sheetHeader = useMemo<SheetHeader>(
     () => ({
@@ -165,8 +148,8 @@ function AgentProfileEditModalContent({
     if (!profile || !onRemove) {
       return;
     }
-    onRemove(profile.id);
-  }, [onRemove, profile]);
+    onRemove(profile, remove);
+  }, [onRemove, profile, remove]);
 
   const footer = useMemo(
     () => (
@@ -196,7 +179,7 @@ function AgentProfileEditModalContent({
             variant="default"
             onPress={handleSavePress}
             disabled={!state.canSubmit}
-            loading={state.isSubmitting}
+            loading={state.pendingWrite === "save"}
             testID="agent-profile-save-button"
           >
             {t("settings.host.agentProfiles.save")}
@@ -213,6 +196,7 @@ function AgentProfileEditModalContent({
       profile,
       state.canSubmit,
       state.isSubmitting,
+      state.pendingWrite,
       t,
     ],
   );

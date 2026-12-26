@@ -358,10 +358,8 @@ try {
       );
 
       await ownerClient.setDaemonPassword({ password: rotatedPassword });
-      assert.strictEqual(
-        parseError(await owner("disable", "--json")).message,
-        "Remove the daemon password before disabling access control",
-      );
+      // Access control and the password are separate: turning one off leaves the other.
+      assert.strictEqual(parseJson<PolicyView>(await owner("disable", "--json")).mode, "open");
 
       const withoutPasswordAfterRotate = await remote(passwordCliHome, tcp, "ls", "--json");
       assert.notStrictEqual(
@@ -374,6 +372,22 @@ try {
         PASEO_PASSWORD: initialPassword,
       });
       assert.strictEqual(parseError(stalePasswordAfterRotate).code, "AUTH_FAILED");
+
+      // A password is a way back in, so a remote CLI with no device key can turn access control on.
+      const passwordOnly = (...args: string[]) =>
+        runLocalPaseo(["access", ...args, "--host", tcp], {
+          PASEO_HOME: passwordCliHome,
+          PASEO_PASSWORD: rotatedPassword,
+        });
+      for (const [command, mode] of [
+        ["enable", "protected"],
+        ["status", "protected"],
+        ["disable", "open"],
+        ["enable", "protected"],
+      ]) {
+        const view = parseJson<PolicyView>(await passwordOnly(command!, "--json"));
+        assert.strictEqual(view.mode, mode, `remote ${command} with only the password`);
+      }
 
       // Invite pairing from a separate CLI home DOES enroll a key and reconnects without the invite.
       const ownerInvite = parseJson<InviteView>(
@@ -393,6 +407,16 @@ try {
       } finally {
         await rm(invitedCliHome, { recursive: true, force: true });
       }
+
+      const removed = await runLocalPaseo([
+        "daemon",
+        "set-password",
+        "--remove",
+        "--home",
+        daemon.paseoHome,
+      ]);
+      assert.strictEqual(removed.exitCode, 0, removed.stderr);
+      assert.match(removed.stdout, /Invite required: only people you invite can connect\./);
     } finally {
       await ownerClient.setDaemonPassword({ password: null });
       assert.strictEqual(parseJson<PolicyView>(await owner("disable", "--json")).mode, "open");

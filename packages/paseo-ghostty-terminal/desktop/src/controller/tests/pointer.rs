@@ -15,17 +15,17 @@ fn within(terminal: &mut Terminal, column: f32, across: f32, row: f32) -> Point<
 }
 
 /// The middle of a cell.
-fn at(terminal: &mut Terminal, column: u16, row: u16) -> Point<Pixels> {
+pub(super) fn at(terminal: &mut Terminal, column: u16, row: u16) -> Point<Pixels> {
     within(terminal, column.into(), 0.5, row.into())
 }
 
 /// The right of a cell, where a drag takes the cell in.
-fn past(terminal: &mut Terminal, column: u16, row: u16) -> Point<Pixels> {
+pub(super) fn past(terminal: &mut Terminal, column: u16, row: u16) -> Point<Pixels> {
     within(terminal, column.into(), 0.9, row.into())
 }
 
 impl Terminal<'_> {
-    fn down(
+    pub(super) fn down(
         &mut self,
         position: Point<Pixels>,
         button: MouseButton,
@@ -42,7 +42,12 @@ impl Terminal<'_> {
         self.settle();
     }
 
-    fn move_to(&mut self, position: Point<Pixels>, pressed: Option<MouseButton>, held: Modifiers) {
+    pub(super) fn move_to(
+        &mut self,
+        position: Point<Pixels>,
+        pressed: Option<MouseButton>,
+        held: Modifiers,
+    ) {
         self.cx.simulate_event(MouseMoveEvent {
             position,
             pressed_button: pressed,
@@ -51,7 +56,7 @@ impl Terminal<'_> {
         self.settle();
     }
 
-    fn up(&mut self, position: Point<Pixels>, button: MouseButton, held: Modifiers) {
+    pub(super) fn up(&mut self, position: Point<Pixels>, button: MouseButton, held: Modifiers) {
         self.cx.simulate_event(MouseUpEvent {
             position,
             button,
@@ -61,18 +66,18 @@ impl Terminal<'_> {
         self.settle();
     }
 
-    fn click(&mut self, position: Point<Pixels>, clicks: usize, held: Modifiers) {
+    pub(super) fn click(&mut self, position: Point<Pixels>, clicks: usize, held: Modifiers) {
         self.down(position, MouseButton::Left, clicks, held);
         self.up(position, MouseButton::Left, held);
     }
 
-    fn drag(&mut self, from: Point<Pixels>, to: Point<Pixels>, held: Modifiers) {
+    pub(super) fn drag(&mut self, from: Point<Pixels>, to: Point<Pixels>, held: Modifiers) {
         self.down(from, MouseButton::Left, 1, held);
         self.move_to(to, Some(MouseButton::Left), held);
         self.up(to, MouseButton::Left, held);
     }
 
-    fn selected(&mut self) -> Option<String> {
+    pub(super) fn selected(&mut self) -> Option<String> {
         self.session.selected_text()
     }
 

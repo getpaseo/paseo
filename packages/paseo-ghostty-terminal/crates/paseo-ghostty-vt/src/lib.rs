@@ -12,6 +12,7 @@
 mod error;
 mod ffi;
 mod input;
+mod logical_line;
 mod render;
 mod search;
 mod selection;
@@ -28,6 +29,7 @@ pub use input::{
     Key, KeyAction, KeyEncoder, KeyEvent, Mods, MouseAction, MouseButton, MouseEncoder, MouseEvent,
     WheelDirection,
 };
+pub use logical_line::{Hyperlink, LineCell, LogicalLine};
 pub use render::{
     Cell, CellStyle, CellWidth, Cells, Colors, Cursor, CursorPosition, CursorStyle, Dirty, Frame,
     Row, RowId, Rows, Underline,

@@ -5,6 +5,8 @@ import { Readable } from "node:stream";
 import { fileURLToPath } from "node:url";
 import type pino from "pino";
 
+import { decodePcm16AudioInput } from "../../audio.js";
+import { LOCAL_STT_AUTO_COMMIT_SECONDS } from "./config.js";
 import type {
   SpeechStreamResult,
   SpeechToTextProvider,
@@ -23,11 +25,18 @@ import type {
   LocalSpeechWorkerResponse,
   LocalSpeechWorkerToParentMessage,
 } from "./worker-protocol.js";
-import { bufferToWorkerBytes, workerBytesToBuffer } from "./worker-bytes.js";
+import {
+  bufferToWorkerBytes,
+  type LocalSpeechWorkerBytes,
+  workerBytesToBuffer,
+} from "./worker-bytes.js";
 
-const DEFAULT_REQUEST_TIMEOUT_MS = 30000;
+const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
+const DEFAULT_SESSION_CREATE_TIMEOUT_MS = 60_000;
+const AUDIO_TIMEOUT_MS_PER_SECOND = 2_000;
 const DEFAULT_IDLE_TTL_MS = 5 * 60 * 1000;
 const DEFAULT_LOCAL_SAMPLE_RATE = 16000;
+const PCM16_BYTES_PER_SAMPLE = 2;
 const STDERR_TAIL_MAX_CHARS = 8000;
 const USER_ERROR_STDERR_MAX_CHARS = 1000;
 
@@ -37,6 +46,11 @@ type LocalSpeechWorkerRequestInput = LocalSpeechWorkerRequest extends infer Requ
     : never
   : never;
 
+type NonAppendWorkerRequestInput = Exclude<
+  LocalSpeechWorkerRequestInput,
+  { type: "session.append" }
+>;
+
 interface LocalSpeechWorkerProcess {
   connected: boolean;
   killed: boolean;
@@ -44,18 +58,47 @@ interface LocalSpeechWorkerProcess {
   stderr?: Readable | null;
   send(message: LocalSpeechWorkerRequest, callback: (error: Error | null) => void): boolean;
   disconnect(): void;
-  kill(): boolean;
+  kill(signal?: NodeJS.Signals | number): boolean;
   on(event: "message", listener: (message: LocalSpeechWorkerToParentMessage) => void): this;
   on(event: "close", listener: (code: number | null, signal: NodeJS.Signals | null) => void): this;
 }
 
-interface PendingRequest {
+interface RequestWaiter {
   resolve: (value: unknown) => void;
   reject: (error: Error) => void;
-  timeout: ReturnType<typeof setTimeout>;
+}
+
+type QueuedRequest =
+  | {
+      kind: "session.append";
+      sessionId: string;
+      audioChunks: Buffer[];
+      waiters: RequestWaiter[];
+      enqueuedAt: number;
+    }
+  | {
+      kind: "other";
+      input: NonAppendWorkerRequestInput;
+      sessionId: string | null;
+      waiters: RequestWaiter[];
+      enqueuedAt: number;
+    };
+
+interface ActiveRequest {
+  requestId: string;
+  worker: LocalSpeechWorkerProcess;
   type: LocalSpeechWorkerRequest["type"];
   summary: Record<string, unknown>;
-  startedAt: number;
+  waiters: RequestWaiter[];
+  timeout: ReturnType<typeof setTimeout>;
+  timeoutMs: number;
+  dispatchedAt: number;
+}
+
+interface WorkerSessionState {
+  readonly emitter: EventEmitter;
+  sampleRate: number;
+  bufferedBytes: number;
 }
 
 interface LocalSpeechWorkerClientOptions {
@@ -114,6 +157,81 @@ function truncateStart(value: string, maxChars: number): string {
     return value;
   }
   return value.slice(value.length - maxChars);
+}
+
+function concatBuffersToWorkerBytes(chunks: readonly Buffer[]): LocalSpeechWorkerBytes {
+  let totalBytes = 0;
+  for (const chunk of chunks) {
+    totalBytes += chunk.byteLength;
+  }
+  const combined = new Uint8Array(totalBytes);
+  let offset = 0;
+  for (const chunk of chunks) {
+    combined.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return combined.buffer;
+}
+
+function estimateTranscribeAudioSeconds(audio: LocalSpeechWorkerBytes, format: string): number {
+  try {
+    const { sampleRate, pcm16 } = decodePcm16AudioInput(
+      workerBytesToBuffer(audio),
+      format,
+      DEFAULT_LOCAL_SAMPLE_RATE,
+    );
+    return pcm16.byteLength / (sampleRate * PCM16_BYTES_PER_SAMPLE);
+  } catch {
+    return 0;
+  }
+}
+
+function getRequestSessionId(input: NonAppendWorkerRequestInput): string | null {
+  switch (input.type) {
+    case "session.create":
+    case "session.commit":
+    case "session.clear":
+    case "session.flush":
+    case "session.reset":
+    case "session.close":
+      return input.sessionId;
+    case "stt.transcribe":
+    case "tts.synthesize":
+      return null;
+  }
+}
+
+function isPurgeableSessionRequest(entry: QueuedRequest, sessionId: string): boolean {
+  if (entry.sessionId !== sessionId) {
+    return false;
+  }
+  if (entry.kind === "session.append") {
+    return true;
+  }
+  switch (entry.input.type) {
+    case "session.commit":
+    case "session.clear":
+    case "session.flush":
+    case "session.reset":
+      return true;
+    case "session.create":
+    case "session.close":
+    case "stt.transcribe":
+    case "tts.synthesize":
+      return false;
+  }
+}
+
+function resolveWaiters(waiters: readonly RequestWaiter[], value: unknown): void {
+  for (const waiter of waiters) {
+    waiter.resolve(value);
+  }
+}
+
+function rejectWaiters(waiters: readonly RequestWaiter[], error: Error): void {
+  for (const waiter of waiters) {
+    waiter.reject(error);
+  }
 }
 
 function summarizeWorkerRequest(message: LocalSpeechWorkerRequest): Record<string, unknown> {
@@ -181,16 +299,16 @@ export class LocalSpeechWorkerClient {
   private readonly config: LocalSpeechWorkerConfig;
   private readonly logger: pino.Logger;
   private readonly requestTimeoutMs: number;
+  private readonly sessionCreateTimeoutMs: number;
   private readonly idleTtlMs: number;
   private readonly forkWorker: () => LocalSpeechWorkerProcess;
-  private readonly pendingRequests = new Map<string, PendingRequest>();
-  private readonly activeSessionIds = new Set<string>();
-  private readonly sessionEmitters = new Map<string, EventEmitter>();
+  private readonly requestQueue: QueuedRequest[] = [];
+  private activeRequest: ActiveRequest | null = null;
+  private readonly sessions = new Map<string, WorkerSessionState>();
   private worker: LocalSpeechWorkerProcess | null = null;
   private workerPid: number | null = null;
   private stderrTail = "";
   private stderrLineBuffer = "";
-  private inFlightRequests = 0;
   private idleTimer: ReturnType<typeof setTimeout> | null = null;
   private readonly intentionalWorkerCloses = new WeakSet<LocalSpeechWorkerProcess>();
 
@@ -198,12 +316,13 @@ export class LocalSpeechWorkerClient {
     this.config = options.config;
     this.logger = options.logger.child({ component: "local-speech-worker-client" });
     this.requestTimeoutMs = options.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
+    this.sessionCreateTimeoutMs = options.requestTimeoutMs ?? DEFAULT_SESSION_CREATE_TIMEOUT_MS;
     this.idleTtlMs = options.idleTtlMs ?? DEFAULT_IDLE_TTL_MS;
     this.forkWorker = options.forkWorker ?? (() => forkLocalSpeechWorker());
   }
 
   async synthesizeSpeech(text: string): Promise<SpeechStreamResult> {
-    const result = await this.sendRequest<LocalSpeechTtsResult>({
+    const result = await this.enqueueRequest<LocalSpeechTtsResult>({
       type: "tts.synthesize",
       config: this.config,
       text,
@@ -215,7 +334,7 @@ export class LocalSpeechWorkerClient {
   }
 
   transcribeVoice(audio: Buffer, format: string): Promise<LocalSpeechTranscriptionResult> {
-    return this.sendRequest<LocalSpeechTranscriptionResult>({
+    return this.enqueueRequest<LocalSpeechTranscriptionResult>({
       type: "stt.transcribe",
       config: this.config,
       model: "voice",
@@ -229,129 +348,357 @@ export class LocalSpeechWorkerClient {
     emitter: EventEmitter,
   ): Promise<{ sessionId: string; requiredSampleRate: number }> {
     const sessionId = randomUUID();
-    this.activeSessionIds.add(sessionId);
-    this.sessionEmitters.set(sessionId, emitter);
+    this.sessions.set(sessionId, {
+      emitter,
+      sampleRate: DEFAULT_LOCAL_SAMPLE_RATE,
+      bufferedBytes: 0,
+    });
     try {
-      const result = await this.sendRequest<LocalSpeechCreateSessionResult>({
+      const result = await this.enqueueRequest<LocalSpeechCreateSessionResult>({
         type: "session.create",
         config: this.config,
         sessionId,
         kind,
       });
+      const session = this.sessions.get(sessionId);
+      if (session) {
+        session.sampleRate = result.requiredSampleRate;
+      }
       return { sessionId, requiredSampleRate: result.requiredSampleRate };
     } catch (err) {
-      this.activeSessionIds.delete(sessionId);
-      this.sessionEmitters.delete(sessionId);
+      this.sessions.delete(sessionId);
       this.scheduleIdleShutdownIfReady();
       throw err;
     }
   }
 
   appendSessionAudio(sessionId: string, audio: Buffer): void {
-    void this.sendRequest({
-      type: "session.append",
-      sessionId,
-      audio: bufferToWorkerBytes(audio),
-    }).catch((err) => {
+    void this.enqueueSessionAppend(sessionId, audio).catch((err) => {
       this.emitSessionError(sessionId, err);
     });
   }
 
   commitSession(sessionId: string): void {
-    void this.sendRequest({ type: "session.commit", sessionId }).catch((err) => {
+    void this.enqueueRequest({ type: "session.commit", sessionId }).catch((err) => {
       this.emitSessionError(sessionId, err);
     });
   }
 
   clearSession(sessionId: string): void {
-    void this.sendRequest({ type: "session.clear", sessionId }).catch((err) => {
+    void this.enqueueRequest({ type: "session.clear", sessionId }).catch((err) => {
       this.emitSessionError(sessionId, err);
     });
   }
 
   flushSession(sessionId: string): void {
-    void this.sendRequest({ type: "session.flush", sessionId }).catch((err) => {
+    void this.enqueueRequest({ type: "session.flush", sessionId }).catch((err) => {
       this.emitSessionError(sessionId, err);
     });
   }
 
   resetSession(sessionId: string): void {
-    void this.sendRequest({ type: "session.reset", sessionId }).catch((err) => {
+    void this.enqueueRequest({ type: "session.reset", sessionId }).catch((err) => {
       this.emitSessionError(sessionId, err);
     });
   }
 
   closeSession(sessionId: string): void {
-    this.activeSessionIds.delete(sessionId);
-    this.sessionEmitters.delete(sessionId);
-    void this.sendRequest({ type: "session.close", sessionId }).catch(() => {
-      // Closing is best-effort; the parent already dropped the session.
-    });
+    this.sessions.delete(sessionId);
+    this.purgeQueuedSessionRequests(sessionId);
+
+    if (this.worker && !this.worker.killed && this.worker.connected) {
+      void this.enqueueRequest({ type: "session.close", sessionId }).catch(() => {
+        // Closing is best-effort; the parent already dropped the session.
+      });
+    }
     this.scheduleIdleShutdownIfReady();
   }
 
   shutdown(): void {
-    this.clearIdleTimer();
-    this.rejectAllPending(new Error("Local speech worker shut down"));
-    this.activeSessionIds.clear();
-    this.sessionEmitters.clear();
     const worker = this.worker;
+    const { active, queued } = this.detachWorkerAndResetState();
+    this.terminateWorker(worker);
+    this.rejectSettledRequests(active, queued, new Error("Local speech worker shut down"));
+  }
+
+  private enqueueSessionAppend(sessionId: string, audio: Buffer): Promise<void> {
+    const snapshot = Buffer.from(audio);
+    this.clearIdleTimer();
+
+    return new Promise<void>((resolve, reject) => {
+      const waiter: RequestWaiter = {
+        resolve: () => resolve(),
+        reject,
+      };
+      const tail = this.requestQueue.at(-1);
+      if (tail && tail.kind === "session.append" && tail.sessionId === sessionId) {
+        tail.audioChunks.push(snapshot);
+        tail.waiters.push(waiter);
+      } else {
+        this.requestQueue.push({
+          kind: "session.append",
+          sessionId,
+          audioChunks: [snapshot],
+          waiters: [waiter],
+          enqueuedAt: Date.now(),
+        });
+      }
+      this.dispatchNext();
+    });
+  }
+
+  private enqueueRequest<T = void>(input: NonAppendWorkerRequestInput): Promise<T> {
+    this.clearIdleTimer();
+
+    return new Promise<T>((resolve, reject) => {
+      this.requestQueue.push({
+        kind: "other",
+        input,
+        sessionId: getRequestSessionId(input),
+        waiters: [
+          {
+            resolve: (value) => resolve(value as T),
+            reject,
+          },
+        ],
+        enqueuedAt: Date.now(),
+      });
+      this.dispatchNext();
+    });
+  }
+
+  private purgeQueuedSessionRequests(sessionId: string): void {
+    const purged: QueuedRequest[] = [];
+    let writeIndex = 0;
+    for (let readIndex = 0; readIndex < this.requestQueue.length; readIndex += 1) {
+      const entry = this.requestQueue[readIndex];
+      if (isPurgeableSessionRequest(entry, sessionId)) {
+        purged.push(entry);
+      } else {
+        this.requestQueue[writeIndex] = entry;
+        writeIndex += 1;
+      }
+    }
+    this.requestQueue.length = writeIndex;
+
+    if (purged.length === 0) {
+      return;
+    }
+    const cancelError = new Error("Local speech session closed");
+    for (const entry of purged) {
+      rejectWaiters(entry.waiters, cancelError);
+    }
+  }
+
+  private dispatchNext(): void {
+    if (this.activeRequest !== null || this.requestQueue.length === 0) {
+      return;
+    }
+
+    const entry = this.requestQueue.shift()!;
+    const requestId = randomUUID();
+    const message: LocalSpeechWorkerRequest =
+      entry.kind === "session.append"
+        ? {
+            type: "session.append",
+            requestId,
+            sessionId: entry.sessionId,
+            audio: concatBuffersToWorkerBytes(entry.audioChunks),
+          }
+        : ({ ...entry.input, requestId } as LocalSpeechWorkerRequest);
+
+    const worker = this.ensureWorker();
+    const timeoutMs = this.computeDispatchTimeoutMs(message);
+    this.recordDispatchedSessionAudio(message);
+    const requestSummary = summarizeWorkerRequest(message);
+    this.clearIdleTimer();
+
+    const active: ActiveRequest = {
+      requestId,
+      worker,
+      type: message.type,
+      summary: requestSummary,
+      waiters: entry.waiters,
+      timeoutMs,
+      dispatchedAt: Date.now(),
+      timeout: setTimeout(() => {
+        this.handleActiveRequestTimeout(active);
+      }, timeoutMs),
+    };
+    this.activeRequest = active;
+
+    try {
+      worker.send(message, (error) => {
+        if (error) {
+          this.failActiveSend(active, error);
+        }
+      });
+    } catch (err) {
+      this.failActiveSend(active, err instanceof Error ? err : new Error(String(err)));
+    }
+  }
+
+  private failActiveSend(active: ActiveRequest, error: Error): void {
+    if (this.activeRequest !== active) {
+      return;
+    }
+    clearTimeout(active.timeout);
+    this.activeRequest = null;
+    rejectWaiters(active.waiters, error);
+    this.continueOrScheduleIdle();
+  }
+
+  private continueOrScheduleIdle(): void {
+    if (this.requestQueue.length > 0) {
+      this.dispatchNext();
+    } else {
+      this.scheduleIdleShutdownIfReady();
+    }
+  }
+
+  private computeDispatchTimeoutMs(message: LocalSpeechWorkerRequest): number {
+    switch (message.type) {
+      case "session.create":
+        return this.sessionCreateTimeoutMs;
+      case "session.commit": {
+        const session = this.sessions.get(message.sessionId);
+        const bufferedBytes = session?.bufferedBytes ?? 0;
+        const sampleRate = session?.sampleRate ?? DEFAULT_LOCAL_SAMPLE_RATE;
+        const bufferedSeconds = bufferedBytes / (sampleRate * PCM16_BYTES_PER_SAMPLE);
+        return this.requestTimeoutMs + Math.ceil(bufferedSeconds * AUDIO_TIMEOUT_MS_PER_SECOND);
+      }
+      case "stt.transcribe": {
+        const estimatedAudioSeconds = estimateTranscribeAudioSeconds(message.audio, message.format);
+        return (
+          this.requestTimeoutMs + Math.ceil(estimatedAudioSeconds * AUDIO_TIMEOUT_MS_PER_SECOND)
+        );
+      }
+      case "session.append":
+      case "session.clear":
+      case "session.close":
+      case "session.flush":
+      case "session.reset":
+      case "tts.synthesize":
+        return this.requestTimeoutMs;
+    }
+  }
+
+  private recordDispatchedSessionAudio(message: LocalSpeechWorkerRequest): void {
+    switch (message.type) {
+      case "session.append": {
+        const session = this.sessions.get(message.sessionId);
+        if (session) {
+          session.bufferedBytes += message.audio.byteLength;
+        }
+        return;
+      }
+      case "session.commit":
+      case "session.clear": {
+        const session = this.sessions.get(message.sessionId);
+        if (session) {
+          session.bufferedBytes = 0;
+        }
+        return;
+      }
+      case "session.close":
+        this.sessions.delete(message.sessionId);
+        return;
+      case "session.create":
+      case "session.flush":
+      case "session.reset":
+      case "stt.transcribe":
+      case "tts.synthesize":
+        return;
+    }
+  }
+
+  private handleActiveRequestTimeout(active: ActiveRequest): void {
+    if (this.activeRequest !== active) {
+      return;
+    }
+
+    const timeoutError = new Error(`Local speech worker request timed out: ${active.type}`);
+    const deadWorker = this.worker;
+    const deadWorkerPid = this.workerPid;
+
+    this.logger.error(
+      {
+        err: timeoutError,
+        workerPid: deadWorkerPid,
+        requestType: active.type,
+        timeoutMs: active.timeoutMs,
+        queuedCount: this.requestQueue.length,
+        activeSessionCount: this.sessions.size,
+        summary: active.summary,
+        stderrTail: this.getStderrTail() || null,
+      },
+      "Local speech worker timed out; terminating worker",
+    );
+
+    const { queued, emitters } = this.detachWorkerAndResetState();
+    this.terminateWorker(deadWorker, "SIGKILL");
+    this.rejectSettledRequests(active, queued, timeoutError);
+    for (const [sessionId, emitter] of emitters) {
+      this.emitErrorIfObserved(sessionId, emitter, timeoutError, deadWorkerPid);
+    }
+  }
+
+  private detachWorkerAndResetState(): {
+    active: ActiveRequest | null;
+    queued: QueuedRequest[];
+    emitters: Array<[string, EventEmitter]>;
+  } {
+    this.clearIdleTimer();
     this.worker = null;
     this.workerPid = null;
-    if (worker && !worker.killed) {
-      this.intentionalWorkerCloses.add(worker);
-      try {
-        worker.disconnect();
-      } catch {
-        // ignore
-      }
-      try {
-        worker.kill();
-      } catch {
-        // ignore
+    const active = this.activeRequest;
+    if (active) {
+      clearTimeout(active.timeout);
+      this.activeRequest = null;
+    }
+    const queued = this.requestQueue.splice(0);
+    const emitters: Array<[string, EventEmitter]> = Array.from(
+      this.sessions.entries(),
+      ([sessionId, session]) => [sessionId, session.emitter],
+    );
+    this.sessions.clear();
+    return { active, queued, emitters };
+  }
+
+  private terminateWorker(worker: LocalSpeechWorkerProcess | null, signal?: NodeJS.Signals): void {
+    if (!worker || worker.killed) {
+      return;
+    }
+    this.intentionalWorkerCloses.add(worker);
+    try {
+      worker.disconnect();
+    } catch {
+      // ignore
+    }
+    try {
+      worker.kill(signal);
+    } catch {
+      if (signal) {
+        try {
+          worker.kill();
+        } catch {
+          // ignore
+        }
       }
     }
   }
 
-  private sendRequest<T = void>(input: LocalSpeechWorkerRequestInput): Promise<T> {
-    const worker = this.ensureWorker();
-    const requestId = randomUUID();
-    const message = { ...input, requestId } as LocalSpeechWorkerRequest;
-    const requestSummary = summarizeWorkerRequest(message);
-    this.inFlightRequests++;
-    this.clearIdleTimer();
-
-    return new Promise<T>((resolve, reject) => {
-      const timeout = setTimeout(() => {
-        this.pendingRequests.delete(requestId);
-        this.inFlightRequests = Math.max(0, this.inFlightRequests - 1);
-        this.scheduleIdleShutdownIfReady();
-        reject(new Error(`Local speech worker request timed out: ${input.type}`));
-      }, this.requestTimeoutMs);
-      this.pendingRequests.set(requestId, {
-        resolve: (value) => resolve(value as T),
-        reject,
-        timeout,
-        type: message.type,
-        summary: requestSummary,
-        startedAt: Date.now(),
-      });
-
-      worker.send(message, (error) => {
-        if (!error) {
-          return;
-        }
-        const pending = this.pendingRequests.get(requestId);
-        if (!pending) {
-          return;
-        }
-        clearTimeout(pending.timeout);
-        this.pendingRequests.delete(requestId);
-        this.inFlightRequests = Math.max(0, this.inFlightRequests - 1);
-        this.scheduleIdleShutdownIfReady();
-        pending.reject(error);
-      });
-    });
+  private rejectSettledRequests(
+    active: ActiveRequest | null,
+    queued: readonly QueuedRequest[],
+    error: Error,
+  ): void {
+    if (active) {
+      rejectWaiters(active.waiters, error);
+    }
+    for (const entry of queued) {
+      rejectWaiters(entry.waiters, error);
+    }
   }
 
   private ensureWorker(): LocalSpeechWorkerProcess {
@@ -373,8 +720,12 @@ export class LocalSpeechWorkerClient {
       },
       "Local speech worker spawned",
     );
-    worker.stderr?.on("data", (chunk: Buffer | string) => this.handleWorkerStderr(chunk));
-    worker.on("message", (message) => this.handleWorkerMessage(message));
+    worker.stderr?.on("data", (chunk: Buffer | string) => {
+      if (this.worker === worker) {
+        this.handleWorkerStderr(chunk);
+      }
+    });
+    worker.on("message", (message) => this.handleWorkerMessage(worker, message));
     worker.on("close", (code, signal) => this.handleWorkerExit(worker, code, signal));
     return worker;
   }
@@ -398,25 +749,30 @@ export class LocalSpeechWorkerClient {
     }
   }
 
-  private handleWorkerMessage(message: LocalSpeechWorkerToParentMessage): void {
+  private handleWorkerMessage(
+    worker: LocalSpeechWorkerProcess,
+    message: LocalSpeechWorkerToParentMessage,
+  ): void {
+    if (this.worker !== worker) {
+      return;
+    }
     if (isResponse(message)) {
-      const pending = this.pendingRequests.get(message.requestId);
-      if (!pending) {
+      const active = this.activeRequest;
+      if (!active || active.requestId !== message.requestId) {
         return;
       }
-      clearTimeout(pending.timeout);
-      this.pendingRequests.delete(message.requestId);
-      this.inFlightRequests = Math.max(0, this.inFlightRequests - 1);
-      this.scheduleIdleShutdownIfReady();
+      clearTimeout(active.timeout);
+      this.activeRequest = null;
       if (message.ok) {
-        pending.resolve(message.result);
+        resolveWaiters(active.waiters, message.result);
       } else {
-        pending.reject(new Error(message.error));
+        rejectWaiters(active.waiters, new Error(message.error));
       }
+      this.continueOrScheduleIdle();
       return;
     }
 
-    const emitter = this.sessionEmitters.get(message.sessionId);
+    const emitter = this.sessions.get(message.sessionId)?.emitter;
     if (!emitter) {
       return;
     }
@@ -448,9 +804,9 @@ export class LocalSpeechWorkerClient {
     const wasIntentionalClose = this.intentionalWorkerCloses.has(worker);
     this.intentionalWorkerCloses.delete(worker);
     const workerPid = worker.pid ?? (wasCurrentWorker ? this.workerPid : null);
-    const pendingRequests = this.describePendingRequests();
-    const activeSessionCount = this.activeSessionIds.size;
-    const stderrTail = this.getStderrTail();
+    const pendingRequests = wasCurrentWorker ? this.describePendingRequests() : [];
+    const activeSessionCount = wasCurrentWorker ? this.sessions.size : 0;
+    const stderrTail = wasCurrentWorker ? this.getStderrTail() : "";
 
     if (wasIntentionalClose) {
       this.logger.info(
@@ -508,50 +864,66 @@ export class LocalSpeechWorkerClient {
       "Local speech worker exited",
     );
 
-    if (wasCurrentWorker) {
-      this.worker = null;
-      this.workerPid = null;
+    const { active, queued, emitters } = this.detachWorkerAndResetState();
+    this.rejectSettledRequests(active, queued, error);
+    for (const [sessionId, emitter] of emitters) {
+      this.emitErrorIfObserved(sessionId, emitter, error, workerPid);
     }
-    this.clearIdleTimer();
-    this.rejectAllPending(error);
-    for (const [sessionId, emitter] of this.sessionEmitters) {
-      if (this.activeSessionIds.has(sessionId)) {
-        this.emitErrorIfObserved(sessionId, emitter, error, workerPid);
-      }
-    }
-    this.activeSessionIds.clear();
-    this.sessionEmitters.clear();
-    this.inFlightRequests = 0;
   }
 
   private describePendingRequests(): Array<Record<string, unknown>> {
     const now = Date.now();
-    return Array.from(this.pendingRequests.entries()).map(([requestId, request]) =>
-      Object.assign(
-        {
-          requestId,
-          type: request.type,
-          ageMs: Math.max(0, now - request.startedAt),
-        },
-        request.summary,
-      ),
-    );
+    const described: Array<Record<string, unknown>> = [];
+    if (this.activeRequest) {
+      described.push(
+        Object.assign(
+          {
+            requestId: this.activeRequest.requestId,
+            type: this.activeRequest.type,
+            ageMs: Math.max(0, now - this.activeRequest.dispatchedAt),
+          },
+          this.activeRequest.summary,
+        ),
+      );
+    }
+    for (const entry of this.requestQueue.slice(0, 3)) {
+      if (entry.kind === "session.append") {
+        let audioBytes = 0;
+        for (const chunk of entry.audioChunks) {
+          audioBytes += chunk.byteLength;
+        }
+        described.push({
+          type: "session.append",
+          sessionId: entry.sessionId,
+          audioBytes,
+          queued: true,
+          ageMs: Math.max(0, now - entry.enqueuedAt),
+        });
+      } else {
+        described.push(
+          Object.assign(
+            {
+              type: entry.input.type,
+              queued: true,
+              ageMs: Math.max(0, now - entry.enqueuedAt),
+            },
+            summarizeWorkerRequest({
+              ...entry.input,
+              requestId: "queued",
+            } as LocalSpeechWorkerRequest),
+          ),
+        );
+      }
+    }
+    return described;
   }
 
   private getStderrTail(): string {
     return truncateStart(this.stderrTail.trim(), STDERR_TAIL_MAX_CHARS);
   }
 
-  private rejectAllPending(error: Error): void {
-    for (const [requestId, pending] of this.pendingRequests) {
-      clearTimeout(pending.timeout);
-      pending.reject(error);
-      this.pendingRequests.delete(requestId);
-    }
-  }
-
   private emitSessionError(sessionId: string, error: unknown): void {
-    const emitter = this.sessionEmitters.get(sessionId);
+    const emitter = this.sessions.get(sessionId)?.emitter;
     if (!emitter) {
       return;
     }
@@ -579,12 +951,21 @@ export class LocalSpeechWorkerClient {
   }
 
   private scheduleIdleShutdownIfReady(): void {
-    if (!this.worker || this.inFlightRequests > 0 || this.activeSessionIds.size > 0) {
+    if (
+      !this.worker ||
+      this.activeRequest !== null ||
+      this.requestQueue.length > 0 ||
+      this.sessions.size > 0
+    ) {
       return;
     }
     this.clearIdleTimer();
     this.idleTimer = setTimeout(() => {
-      if (this.inFlightRequests === 0 && this.activeSessionIds.size === 0) {
+      if (
+        this.activeRequest === null &&
+        this.requestQueue.length === 0 &&
+        this.sessions.size === 0
+      ) {
         this.shutdown();
       }
     }, this.idleTtlMs);
@@ -599,6 +980,8 @@ export class LocalSpeechWorkerClient {
 }
 
 export class WorkerBackedTextToSpeechProvider implements TextToSpeechProvider {
+  public readonly id = "local" as const;
+
   constructor(private readonly client: LocalSpeechWorkerClient) {}
 
   synthesizeSpeech(text: string): Promise<SpeechStreamResult> {
@@ -638,8 +1021,10 @@ class WorkerBackedTranscriptionSession
   implements StreamingTranscriptionSession
 {
   public requiredSampleRate = DEFAULT_LOCAL_SAMPLE_RATE;
+  public readonly preferredAutoCommitSeconds = LOCAL_STT_AUTO_COMMIT_SECONDS;
   private connectedSessionId: string | null = null;
   private connecting: Promise<void> | null = null;
+  private closed = false;
 
   constructor(
     private readonly client: LocalSpeechWorkerClient,
@@ -649,7 +1034,7 @@ class WorkerBackedTranscriptionSession
   }
 
   async connect(): Promise<void> {
-    if (this.connectedSessionId) {
+    if (this.closed || this.connectedSessionId) {
       return;
     }
     if (!this.connecting) {
@@ -661,6 +1046,10 @@ class WorkerBackedTranscriptionSession
   private async connectRemoteSession(): Promise<void> {
     try {
       const result = await this.client.createSession(this.kind, this);
+      if (this.closed) {
+        this.client.closeSession(result.sessionId);
+        return;
+      }
       this.connectedSessionId = result.sessionId;
       this.requiredSampleRate = result.requiredSampleRate;
     } finally {
@@ -694,6 +1083,7 @@ class WorkerBackedTranscriptionSession
   }
 
   close(): void {
+    this.closed = true;
     const sessionId = this.connectedSessionId;
     this.connectedSessionId = null;
     if (sessionId) {

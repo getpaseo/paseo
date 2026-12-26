@@ -1,8 +1,10 @@
 import { useMemo, type ReactNode } from "react";
-import { View } from "react-native";
+import { View, type StyleProp, type ViewStyle } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { ScreenHeader } from "@/components/headers/screen-header";
 import { ScreenTitle } from "@/components/headers/screen-title";
+import { FLOATING_GAP } from "@/components/ui/floating-control";
+import { useToolbarStyle } from "@/components/ui/toolbar-chrome";
 import { useIsCompactFormFactor } from "@/constants/layout";
 
 export interface WorkspaceHeaderBarProps {
@@ -28,6 +30,8 @@ export function WorkspaceHeaderBar({
   trailing,
 }: WorkspaceHeaderBarProps) {
   const isCompact = useIsCompactFormFactor();
+  const toolbarStyle = useToolbarStyle();
+  const isWideTouchPill = !isCompact && toolbarStyle === "pill";
   const left = useMemo(() => {
     const textGroupStyle = [
       styles.titleTextGroup,
@@ -66,14 +70,15 @@ export function WorkspaceHeaderBar({
       </>
     );
   }, [isCompact, leading, isLoading, title, subtitle, menu]);
-  const right = useMemo(
-    () => (
-      <View style={[styles.trailing, isCompact ? styles.trailingCompact : styles.trailingWide]}>
-        {trailing}
-      </View>
-    ),
-    [isCompact, trailing],
-  );
+  const right = useMemo(() => {
+    let trailingVariantStyle: StyleProp<ViewStyle> = styles.trailingWide;
+    if (isCompact) {
+      trailingVariantStyle = styles.trailingCompact;
+    } else if (isWideTouchPill) {
+      trailingVariantStyle = styles.trailingWideTouch;
+    }
+    return <View style={[styles.trailing, trailingVariantStyle]}>{trailing}</View>;
+  }, [isCompact, isWideTouchPill, trailing]);
   return <ScreenHeader left={left} right={right} />;
 }
 
@@ -137,5 +142,8 @@ const styles = StyleSheet.create((theme) => ({
   },
   trailingWide: {
     gap: theme.spacing[2],
+  },
+  trailingWideTouch: {
+    gap: FLOATING_GAP,
   },
 }));

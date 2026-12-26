@@ -15,8 +15,10 @@ import { createPluginHosts } from "./hosts";
 import { openPluginNotification } from "./notification-open";
 import { PluginExecutionApprovals } from "./execution-approval/store";
 import { PluginRegistry } from "./registry";
+import { catalogFixture } from "./catalog-fixture";
 import { pluginSettingsKey } from "./settings/query";
 import type { InstalledPlugin } from "./types";
+import { releasable } from "@/test/releasable";
 
 const audio = { play: async () => 0 };
 const rpc = settingsRpc("preferences");
@@ -95,11 +97,11 @@ class CatalogClient extends DaemonClient {
           this.observers.delete(observer);
         };
       },
-      release: async () => {
+      ...releasable(() => {
         this.releases++;
         for (const observer of subscribers) this.observers.delete(observer);
         subscribers.clear();
-      },
+      }),
     };
   }
 
@@ -124,6 +126,7 @@ function catalog(marker: string): Catalog {
   return [
     {
       id: "reports",
+      clientBundleHash: marker,
       requirements: { paseo: `>=${appPackage.version}` },
       clientBundle: `(function() { return { default: function(plugin) {
       plugin.addTimelineTransformer({
@@ -147,7 +150,7 @@ function harness() {
   const registry = new PluginRegistry({
     localeSource: { getLocale: () => "en", subscribe: () => () => {} },
     version: appPackage.version,
-    isExecutionApproved: null,
+    admitCode: null,
     createRuntime(installation) {
       evaluations++;
       return {
@@ -542,6 +545,7 @@ it("keeps catalog loading before server_info arrives so cold-launch plugin taps 
   h.client.catalog = [
     {
       id: "ci-alerts",
+      clientBundleHash: "ci-alerts",
       requirements: { paseo: `>=${appPackage.version}` },
       clientBundle: `(function() { return { default: function(plugin) {
         plugin.addScreen({ id: "alert", title: "Alert", Component: function() { return null; } });
@@ -695,13 +699,15 @@ function memoryApprovalStorage(initial?: Record<string, Record<string, "approved
 }
 
 function approvalHarness(initial?: Record<string, Record<string, "approved" | "declined">>) {
-  const approvals = new PluginExecutionApprovals(memoryApprovalStorage(initial));
+  const storage = memoryApprovalStorage(initial);
+  const approvals = new PluginExecutionApprovals(storage);
   const executed: string[] = [];
-  let disposals = 0;
+  const opened: string[] = [];
   const registry = new PluginRegistry({
     localeSource: { getLocale: () => "en", subscribe: () => () => {} },
     version: appPackage.version,
-    isExecutionApproved: (serverId, pluginId) => approvals.isApproved(serverId, pluginId),
+    admitCode: (serverId, pluginId, hash) =>
+      approvals.admitCode(serverId, pluginId, hash) === "approved",
     createRuntime(installation) {
       executed.push(`${installation.serverId}/${installation.id}`);
       return {
@@ -719,8 +725,8 @@ function approvalHarness(initial?: Record<string, Record<string, "approved" | "d
         rpc: async () => {
           throw new Error("Unexpected runtime RPC");
         },
-        openSettings: () => {
-          disposals += 1;
+        openSettings: (screenId) => {
+          opened.push(screenId);
         },
         openScreen() {},
         openSurface() {},
@@ -748,7 +754,25 @@ function approvalHarness(initial?: Record<string, Record<string, "approved" | "d
     registry,
     client,
     executed,
-    disposals: () => disposals,
+    disposals: () => opened.filter((screenId) => screenId === "cleanup").length,
+    /** The versions of the fixtures' app code that have run, in order. */
+    ranVersions: () => opened.filter((screenId) => screenId !== "cleanup"),
+    running: () => registry.getSnapshot().map((plugin) => plugin.id),
+    /** The approvals this device would load after a restart. */
+    async restarted() {
+      await approvals.flushPersistence();
+      const reloaded = new PluginExecutionApprovals(storage);
+      await reloaded.load();
+      return reloaded;
+    },
+    /** The host announces that its plugins now serve `catalog`. */
+    publish(next: Catalog) {
+      client.catalog = next;
+      client.update({
+        type: "status",
+        payload: { status: "plugin_catalog_changed", pluginId: next[0]!.id },
+      });
+    },
     sync(options: Partial<Parameters<typeof syncPluginCatalog>[0]> = {}) {
       const stop = syncPluginCatalog({
         serverId: "host",
@@ -766,14 +790,19 @@ function approvalHarness(initial?: Record<string, Record<string, "approved" | "d
   };
 }
 
-function probeEntry(id: string, requirements = { paseo: `>=${appPackage.version}` }) {
-  return {
+function probeEntry(
+  id: string,
+  requirements = { paseo: `>=${appPackage.version}` },
+  version = "v1",
+) {
+  return catalogFixture({
     id,
     requirements,
     clientBundle: `(function() { return { default: function(plugin) {
+      plugin.openSettings("${version}");
       return function() { plugin.openSettings("cleanup"); };
     } }; })`,
-  };
+  });
 }
 
 it("never evaluates unapproved client bundles before explicit user approval", async () => {
@@ -960,4 +989,156 @@ it("activates queued and declined plugins immediately when bypass turns on, and 
   expect(h.disposals()).toBe(2);
   expect(h.approvals.getQueueState().current?.pluginId).toBe("pending");
   expect(h.approvals.getQueueState().pendingCount).toBe(1);
+});
+
+/** The same plugin serving different app code. */
+function updatedEntry(id: string, version = "v2") {
+  return probeEntry(id, undefined, version);
+}
+
+/** A device that has already allowed exactly this code. */
+async function harnessAllowing(entry: ReturnType<typeof probeEntry>) {
+  const h = approvalHarness({ host: { [entry.id]: "approved" } });
+  await h.approvals.load();
+  h.approvals.admitCode("host", entry.id, entry.clientBundleHash);
+  return h;
+}
+
+/** Asks about other code first: an approval with no recorded code would take whatever it sees. */
+function expectAllowedOnly(
+  approvals: PluginExecutionApprovals,
+  entry: ReturnType<typeof probeEntry>,
+) {
+  const other = updatedEntry(entry.id, "never served");
+  expect(approvals.admitCode("host", entry.id, other.clientBundleHash)).toBe("changed");
+  expect(approvals.admitCode("host", entry.id, entry.clientBundleHash)).toBe("approved");
+}
+
+it("stops changed app code and asks again before running it", async () => {
+  const h = approvalHarness();
+  h.client.catalog = [probeEntry("alpha")];
+  h.sync();
+  await expect.poll(() => h.approvals.getQueueState().current?.reason).toBe("first_run");
+  h.approvals.answer(h.approvals.getQueueState().current!.id, "approved");
+  expect(h.ranVersions()).toEqual(["v1"]);
+
+  h.publish([updatedEntry("alpha")]);
+
+  await expect.poll(() => h.approvals.getQueueState().current?.reason).toBe("changed");
+  expect(h.running()).toEqual([]);
+  expect(h.disposals()).toBe(1);
+  expect(h.ranVersions()).toEqual(["v1"]);
+  // Waiting for an answer reads like a plugin that has not had its first one.
+  expect(h.approvals.getEffectiveDecision("host", "alpha")).toBeNull();
+
+  h.approvals.answer(h.approvals.getQueueState().current!.id, "approved");
+
+  expect(h.running()).toEqual(["alpha"]);
+  expect(h.ranVersions()).toEqual(["v1", "v2"]);
+  expect(h.approvals.getEffectiveDecision("host", "alpha")).toBe("approved");
+  expectAllowedOnly(await h.restarted(), updatedEntry("alpha"));
+});
+
+it("blocks the plugin when its changed app code is not allowed", async () => {
+  const h = await harnessAllowing(probeEntry("alpha"));
+  h.client.catalog = [updatedEntry("alpha")];
+  h.sync();
+  await expect.poll(() => h.approvals.getQueueState().current?.reason).toBe("changed");
+
+  h.approvals.answer(h.approvals.getQueueState().current!.id, "declined");
+
+  expect(h.running()).toEqual([]);
+  expect(h.ranVersions()).toEqual([]);
+  expect((await h.restarted()).getDecision("host", "alpha")).toBe("declined");
+});
+
+it("asks about the newest app code when it changes while the prompt is open", async () => {
+  const h = await harnessAllowing(probeEntry("alpha"));
+  h.client.catalog = [updatedEntry("alpha", "v2")];
+  h.sync();
+  await expect.poll(() => h.approvals.getQueueState().current?.reason).toBe("changed");
+  const shown = h.approvals.getQueueState().current!;
+
+  h.publish([updatedEntry("alpha", "v3")]);
+  await expect.poll(() => h.approvals.getQueueState().current?.id).not.toBe(shown.id);
+  h.approvals.answer(shown.id, "approved");
+
+  expect(h.ranVersions()).toEqual([]);
+  expectAllowedOnly(await h.restarted(), probeEntry("alpha"));
+
+  h.approvals.answer(h.approvals.getQueueState().current!.id, "approved");
+  expect(h.ranVersions()).toEqual(["v3"]);
+  expectAllowedOnly(await h.restarted(), updatedEntry("alpha", "v3"));
+});
+
+it("carries an earlier approval over to the first app code it sees, then asks on change", async () => {
+  const h = approvalHarness({ host: { alpha: "approved" } });
+  h.client.catalog = [probeEntry("alpha")];
+  h.sync();
+
+  await expect.poll(() => h.running()).toEqual(["alpha"]);
+  expect(h.approvals.getQueueState().current).toBeNull();
+  expectAllowedOnly(await h.restarted(), probeEntry("alpha"));
+
+  h.publish([updatedEntry("alpha")]);
+  await expect.poll(() => h.approvals.getQueueState().current?.reason).toBe("changed");
+  expect(h.running()).toEqual([]);
+});
+
+it("records no app code for a plugin this app cannot run", async () => {
+  const h = approvalHarness({ host: { future: "approved", serverOnly: "approved" } });
+  h.client.catalog = [
+    probeEntry("future", { paseo: ">=99.0.0" }),
+    { ...probeEntry("serverOnly"), clientBundle: "" },
+  ];
+  h.sync();
+  await expect.poll(() => h.registry.getCatalogStatus("host")).toBe("ready");
+
+  // With no code recorded, each approval still covers whatever it is asked about first.
+  const restarted = await h.restarted();
+  const later = updatedEntry("future").clientBundleHash;
+  expect(restarted.admitCode("host", "future", later)).toBe("approved");
+  expect(restarted.admitCode("host", "serverOnly", later)).toBe("approved");
+});
+
+it("keeps a blocked plugin blocked without asking when its app code changes", async () => {
+  const h = approvalHarness({ host: { alpha: "declined" } });
+  h.client.catalog = [probeEntry("alpha")];
+  h.sync();
+  await expect.poll(() => h.registry.getCatalogStatus("host")).toBe("ready");
+
+  // A second, new plugin shows the changed catalog has been applied.
+  h.publish([updatedEntry("alpha"), probeEntry("beta")]);
+
+  await expect.poll(() => h.approvals.getQueueState().current?.pluginId).toBe("beta");
+  expect(h.approvals.getQueueState().pendingCount).toBe(1);
+  expect(h.ranVersions()).toEqual([]);
+});
+
+it("runs changed app code without asking while prompts are turned off", async () => {
+  const h = await harnessAllowing(probeEntry("alpha"));
+  await h.approvals.setBypassEnabled(true);
+  h.client.catalog = [updatedEntry("alpha")];
+  h.sync();
+
+  await expect.poll(() => h.ranVersions()).toEqual(["v2"]);
+  expect(h.approvals.getQueueState().current).toBeNull();
+});
+
+it("binds an approval given while the host is offline to the next app code", async () => {
+  const h = approvalHarness({ host: { alpha: "declined" } });
+  h.client.catalog = [probeEntry("alpha")];
+  const stopConnected = h.sync();
+  await expect.poll(() => h.registry.getCatalogStatus("host")).toBe("ready");
+  stopConnected();
+  const stopOffline = h.sync({ connected: false });
+
+  h.approvals.setDecision("host", "alpha", "approved");
+  stopOffline();
+
+  h.client.catalog = [updatedEntry("alpha")];
+  h.sync();
+  await expect.poll(() => h.ranVersions()).toEqual(["v2"]);
+  expect(h.approvals.getQueueState().current).toBeNull();
+  expectAllowedOnly(await h.restarted(), updatedEntry("alpha"));
 });

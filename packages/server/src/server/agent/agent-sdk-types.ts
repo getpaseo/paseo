@@ -566,6 +566,15 @@ export type AgentStreamEvent =
     }
   | {
       /**
+       * A shell command finished without a tool call of its own in the timeline. The daemon uses
+       * it to refresh workspace state, as it does for a completed shell tool call.
+       */
+      type: "command_finished";
+      provider: AgentProvider;
+      command: string;
+    }
+  | {
+      /**
        * Account usage the provider saw while working. The daemon merges it into the cached report
        * of the account the agent runs under; it never reaches the timeline.
        */
@@ -936,7 +945,7 @@ export interface ProviderUsageEnvironment {
   /** The configured provider's own ID. */
   id: string;
   /** The provider's own folder, when it has one. */
-  instanceDir?: string;
+  managedDirPath?: string;
   /** Base provider ID (the provider a custom provider extends, or its own ID). */
   provider: string;
   /** Provider display label, used to name logins discovered through it. */
@@ -1148,7 +1157,7 @@ export async function checkClientAvailability(
 
 /** A provider instance that has a directory of its own. */
 export interface NativeSessionStoreInstance {
-  directory: string;
+  directories: import("@getpaseo/plugin/server/provider").ProviderInstanceContext["directories"];
   /** What the user set in the instance's own `env`. */
   env: Readonly<Record<string, string>>;
 }

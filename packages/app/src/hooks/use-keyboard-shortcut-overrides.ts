@@ -1,5 +1,6 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
-import { type QueryClient, useQuery, useQueryClient } from "@tanstack/react-query";
+import { type QueryClient, useQueryClient } from "@tanstack/react-query";
+import { useLocalQuery } from "@/data/query";
 import { z } from "zod";
 import type { ShortcutOverrides } from "@/keyboard/shortcut-override-store";
 import {
@@ -26,10 +27,12 @@ export interface UseKeyboardShortcutOverridesReturn {
 
 export function useKeyboardShortcutOverrides(): UseKeyboardShortcutOverridesReturn {
   const queryClient = useQueryClient();
-  const { data, isPending } = useQuery({
+  const { data, isPending } = useLocalQuery({
     queryKey: QUERY_KEY,
     queryFn: loadOverridesFromStorage,
-    staleTime: Infinity,
+    dataShape: "value",
+    staleTimeMs: "untilInvalidated",
+    refetchOnMount: false,
     gcTime: Infinity,
   });
 

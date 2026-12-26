@@ -28,7 +28,7 @@ const response = z.object({
                 id: z.string().min(1),
                 name: z.string(),
                 window: z.string().optional(),
-                remaining_fraction: z.number().min(0).max(1).nullish(),
+                remaining_fraction: z.number().min(0).nullish(),
                 reset_time: z.string().nullish(),
                 disabled: z.boolean().optional(),
               }),
@@ -195,7 +195,8 @@ export class Usage {
           });
           return buckets.flatMap((bucket) => {
             if (!bucket.disabled && bucket.remaining_fraction == null) return [];
-            const used = bucket.disabled ? null : (1 - bucket.remaining_fraction!) * 100;
+            // agy can report more than 100% remaining on a weekly bucket.
+            const used = bucket.disabled ? null : Math.max(0, 1 - bucket.remaining_fraction!) * 100;
             return [
               windowFromUsedPct({
                 id: bucket.id,

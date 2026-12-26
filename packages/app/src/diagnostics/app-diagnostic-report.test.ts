@@ -1,5 +1,7 @@
+import { DaemonRpcError } from "@getpaseo/client";
 import { describe, expect, test } from "vitest";
 import {
+  formatDiagnosticError,
   formatHostRuntimeSection,
   formatServerInfoSection,
   redactAppDiagnosticReport,
@@ -208,5 +210,19 @@ describe("app diagnostics report", () => {
     expect(redacted).not.toContain("json-route-secret");
     expect(redacted).not.toContain("json-secret-b64url");
     expect(redacted).not.toContain(`preimage.v1.${"A".repeat(43)}`);
+  });
+
+  test("says which request the host refused and with what code", () => {
+    const refused = new DaemonRpcError({
+      requestId: "r1",
+      requestType: "diagnostics.request",
+      code: "handler_error",
+      error: "Request failed: database is locked",
+    });
+
+    expect(formatDiagnosticError(refused)).toBe(
+      "Request failed: database is locked requestType=diagnostics.request code=handler_error",
+    );
+    expect(formatDiagnosticError(new Error("Socket closed"))).toBe("Socket closed");
   });
 });

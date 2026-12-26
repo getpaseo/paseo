@@ -5,7 +5,7 @@ import { SafeAreaInsetsContext } from "react-native-safe-area-context";
 import type { ParsedDiffFile } from "@getpaseo/protocol/messages";
 import * as Clipboard from "expo-clipboard";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { userEvent } from "vitest/browser";
+import { userEvent, page } from "vitest/browser";
 import { ToastApiProvider } from "@/contexts/toast-context";
 import { createRegistriesRoot } from "@/core-actions/testing";
 import { i18n } from "@/i18n/i18next";
@@ -63,6 +63,11 @@ let queryClient: QueryClient;
 
 beforeEach(async () => {
   vi.stubGlobal("React", React);
+  if (window.innerWidth !== 1280 || window.innerHeight !== 800) {
+    await page.viewport(1280, 800);
+  }
+  // Park the pointer outside the diff so a hover left by an earlier file never opens the sticky header's tooltip mid-scroll.
+  await userEvent.hover(document.documentElement, { position: { x: 1000, y: 700 } });
   await Clipboard.setStringAsync("");
   await i18n.changeLanguage("en");
   queryClient = new QueryClient();

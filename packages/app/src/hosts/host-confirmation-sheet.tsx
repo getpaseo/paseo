@@ -38,7 +38,7 @@ export function HostConfirmationSheet() {
         ) : (
           <DetailRow
             label={t("pairing.hostConfirmation.savedHostLabel")}
-            value={formatSavedHost(pending.savedLabel, pending.serverId)}
+            value={formatSavedHost(pending)}
             testID="host-confirmation-saved-host"
           />
         )}
@@ -49,24 +49,31 @@ export function HostConfirmationSheet() {
             testID="host-confirmation-saved-fingerprint"
           />
         ) : null}
-        {pending.kind === "keyChanged" ? (
+        {"keyFingerprint" in pending ? (
           <DetailRow
-            label={t("pairing.hostConfirmation.keyChanged.newKeyLabel")}
+            label={
+              pending.kind === "keyChanged"
+                ? t("pairing.hostConfirmation.keyChanged.newKeyLabel")
+                : t("pairing.hostConfirmation.fingerprintLabel")
+            }
             value={pending.keyFingerprint}
             testID="host-confirmation-fingerprint"
           />
-        ) : (
+        ) : null}
+        {"relayEndpoint" in pending ? (
           <DetailRow
-            label={t("pairing.hostConfirmation.fingerprintLabel")}
-            value={pending.keyFingerprint}
-            testID="host-confirmation-fingerprint"
+            label={t("pairing.hostConfirmation.relayLabel")}
+            value={pending.relayEndpoint}
+            testID="host-confirmation-relay"
           />
-        )}
-        <DetailRow
-          label={t("pairing.hostConfirmation.relayLabel")}
-          value={pending.relayEndpoint}
-          testID="host-confirmation-relay"
-        />
+        ) : null}
+        {"directEndpoint" in pending ? (
+          <DetailRow
+            label={t("pairing.hostConfirmation.addressLabel")}
+            value={pending.directEndpoint}
+            testID="host-confirmation-address"
+          />
+        ) : null}
       </SettingsCard>
       {keyChanged ? (
         <Text style={styles.confirmText}>
@@ -139,8 +146,16 @@ function describeRequest(request: HostConfirmationRequest, t: TFunction): string
   return t("pairing.hostConfirmation.description");
 }
 
-function formatSavedHost(label: string, serverId: string): string {
-  return label === serverId ? serverId : `${label} (${serverId})`;
+/**
+ * A login is replaced on the host the user knows by name. Questions about a host's identity or
+ * route also give its id.
+ */
+function formatSavedHost(
+  request: Extract<HostConfirmationRequest, { savedLabel: string }>,
+): string {
+  const { kind, savedLabel, serverId } = request;
+  if (kind === "replaceLogin" || savedLabel === serverId) return savedLabel;
+  return `${savedLabel} (${serverId})`;
 }
 
 function DetailRow({ label, value, testID }: { label: string; value: string; testID?: string }) {

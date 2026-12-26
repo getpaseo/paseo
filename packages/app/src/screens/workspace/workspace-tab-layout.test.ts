@@ -15,9 +15,25 @@ const metrics = {
   rowPaddingHorizontal: 8,
   tabGap: 4,
   minTabWidth: 64,
+  maxTabWidth: 160,
 };
 
 describe("computeWorkspaceTabLayout", () => {
+  it.each([
+    // Room for every tab at the maximum: 120 + 16 + 3*4 + 3*160 = 628.
+    { case: "a roomy row", viewportWidth: 628, tabCount: 3, compact: false, expected: 160 },
+    { case: "a tight row", viewportWidth: 500, tabCount: 4, compact: false, expected: 87 },
+    { case: "a fractional share", viewportWidth: 502.5, tabCount: 4, compact: false, expected: 87 },
+    { case: "the minimum boundary", viewportWidth: 408, tabCount: 4, compact: false, expected: 64 },
+    { case: "a scrolling row", viewportWidth: 407, tabCount: 4, compact: false, expected: 160 },
+    { case: "a compact row", viewportWidth: 500, tabCount: 4, compact: true, expected: 160 },
+    { case: "an empty row", viewportWidth: 500, tabCount: 0, compact: false, expected: 160 },
+  ])("caps each tab at $expected in $case", ({ viewportWidth, tabCount, compact, expected }) => {
+    const result = computeWorkspaceTabLayout({ viewportWidth, tabCount, metrics, compact });
+
+    expect(result.maxTabWidth).toBe(expected);
+  });
+
   it("fits pointer tabs without horizontal scrolling when space is available", () => {
     const result = computeWorkspaceTabLayout({
       viewportWidth: 1200,

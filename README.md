@@ -29,28 +29,30 @@
   </a>
 </p>
 
-<p align="center">One interface for Claude Code, Codex, Copilot, OpenCode, Pi, Antigravity, Mistral Vibe, and Muse Code agents.</p>
-
 <p align="center">
-  <img src="https://paseo.sh/hero-mockup.png" alt="Paseo app screenshot" width="100%">
+  <strong>The agentic development environment</strong><br>
+  Run many coding agents at once, on any machine. From your desk and from your phone.
 </p>
 
 <p align="center">
-  <img src="https://paseo.sh/mobile-mockup.png" alt="Paseo mobile app" width="100%">
+  <img src="assets/readme-screenshots/desktop.png" alt="Paseo on a Mac: workspaces grouped by status, an agent chat, a browser, a terminal, and the changes for a pull request" width="100%">
 </p>
 
-Paseo is an open source agentic development environment for desktop, mobile, web, and CLI. Open the desktop app and work: agents, editor, terminals, diffs, pull requests, and a browser in one window. Run many agents at once, each in its own worktree, on one machine or several. The mobile app is the full app, native on iOS and Android.
+<p align="center">
+  <img src="assets/readme-screenshots/iphone.png" alt="Paseo on an iPhone: the workspace list, an agent chat, a diff, and a terminal" width="100%">
+</p>
 
-- **Parallel agents:** Run many agents at once, each in its own worktree.
-- **Built-in orchestration:** Agents in Paseo can create worktrees, launch other agents, and talk to them, across providers.
-- **Complete development workflow:** Edit files, review diffs, open pull requests, and run terminals, in split panes you arrange how you want.
-- **Self-hosted:** Agents run on your machine with your full dev environment. Use your tools, your configs, and your skills.
-- **Multi-provider:** Claude Code, Codex, Copilot, OpenCode, Pi, Antigravity, Mistral Vibe, and Muse Code through the same interface. Pick the right model for each job.
-- **Voice control:** Dictate tasks or talk through problems in voice mode. Hands-free when you need it.
-- **Cross-device:** iOS, Android, desktop, web, and CLI. Start work at your desk, check in from your phone, script it from the terminal.
-- **Privacy-first:** No telemetry, tracking, or forced login. Remote access uses an optional end-to-end encrypted relay.
+Paseo is an open source environment for working with coding agents. Start them, see what each one is doing, review their changes, and merge, all in one place.
 
-[Run parallel tasks in Paseo](https://paseo.sh/docs/parallel-development): start agents in separate worktrees, review their diffs, run each app, and check it in the built-in browser.
+- **Your agents and subscriptions:** Paseo runs Claude Code, Codex, Copilot, OpenCode, Pi, Cursor, Antigravity, Mistral Vibe, Muse Code, and many other agents as you installed them, with your skills and configuration. Switch providers at any time.
+- **Many agents at once:** Give each task its own [workspace](https://paseo.sh/docs/workspaces) and Git worktree, so agents do not overwrite each other's work.
+- **Orchestration:** An agent in Paseo can create worktrees, start other agents, and send them messages, across providers.
+- **Review and merge:** Read diffs, edit files, use terminals, check your app in the built-in browser, and merge pull requests, in split panes that you arrange.
+- **Native mobile apps:** Start agents, use terminals, review changes, and merge from iOS or Android, wherever you are.
+- **Any machine:** Run agents on your laptop, a server at home, or the cloud. Connect directly, through SSH or Tailscale, or through the optional end-to-end encrypted relay.
+- **Automation:** Use the [CLI](#cli), the [TypeScript SDK](#typescript-sdk), or the [MCP server](https://paseo.sh/docs/mcp). [Paseo Hub](https://paseo.sh/docs/hub) starts agents on your machines from a GitHub issue, a Slack message, or a schedule.
+- **Voice:** Dictate a task or talk it through in voice mode.
+- **Private:** No telemetry, tracking, or forced login. Your code stays on your machine.
 
 ## Sponsors
 
@@ -66,24 +68,33 @@ Paseo is an open source agentic development environment for desktop, mobile, web
   </tr>
 </table>
 
+## Terminals
+
+Open terminals beside your agents, on the machine where the workspace runs. The same terminals are open on your phone.
+
+<p align="center">
+  <img src="assets/readme-screenshots/desktop-terminal.png" alt="Terminals in Paseo on a Mac: an editor, a test run, and a development server in split panes" width="100%">
+</p>
+
 ## Plugins
 
-Plugins run on the daemon and show up in every client you connect, with the same UI on desktop, web,
-iOS, and Android. Write a plugin once and it is on your phone.
+Your agents can change Paseo itself. Ask for a screen, a theme, or an integration, and the agent builds it as a plugin. It works on desktop, web, iOS, and Android, and installs without a restart.
 
-- **UI:** screens, sidebar items, workspace panels, Command Center items, slash commands, composer pills, attachment sources, timeline items, themes.
-- **Agent lifecycle:** change configuration, environment, and MCP servers, answer permissions, follow up when a turn ends.
+Plugins can add:
+
+- **UI:** screens, sidebar items, workspace panels, Command Center items, slash commands, composer pills, attachment sources, timeline items, and themes.
+- **Agent behavior:** change configuration, environment, and MCP servers, answer permission requests, and follow up when a turn ends.
 - **Providers:** add a coding agent as a provider.
 
-Install from the registry with `paseo plugin add owner/slug`, or from Git or a local directory.
+To install a plugin from the registry, run `paseo plugin add owner/slug`. You can also install one from Git or a local directory.
 
 **[Browse plugins](https://paseo.sh/plugins)** · **[Plugin docs](https://paseo.sh/docs/plugins)**
 
-Plugins run with access to your daemon machine and inside connected clients; install only code you trust.
+Plugins run with access to your daemon machine and inside connected clients. Install only code that you trust.
 
 ## Getting Started
 
-Paseo runs a local server called the daemon that manages your coding agents. Clients like the desktop app, mobile app, web app, and CLI connect to it.
+Paseo runs a server called the daemon on the machine where your agents work. The desktop, mobile, and web apps and the CLI connect to it.
 
 ### Prerequisites
 
@@ -94,35 +105,35 @@ You need at least one agent CLI installed and configured with your credentials:
 - [GitHub Copilot](https://github.com/features/copilot/cli/)
 - [OpenCode](https://github.com/anomalyco/opencode)
 - [Pi](https://pi.dev)
-- [Antigravity](https://paseo.sh/docs/supported-providers/antigravity)
+- [Antigravity](https://paseo.sh/docs/providers/antigravity)
 - [Mistral Vibe](https://paseo.sh/docs/providers/mistral-vibe)
-- [Muse Code](https://paseo.sh/docs/supported-providers/muse-code)
-- [fx](https://paseo.sh/docs/supported-providers/fx)
-- [Hoplite](https://paseo.sh/docs/supported-providers/hoplite)
+- [Muse Code](https://paseo.sh/docs/providers/muse-code)
+- [fx](https://paseo.sh/docs/providers/fx)
+- [Hoplite](https://paseo.sh/docs/providers/hoplite)
 
-Paseo also runs Cursor, Gemini CLI, and many other agents. See [Supported providers](https://paseo.sh/docs/supported-providers) for the full list and setup steps.
+Paseo also runs Cursor, Gemini CLI, and many other agents. See [Supported providers](https://paseo.sh/docs/providers) for the full list and setup steps.
 
 ### Desktop app (recommended)
 
-Download it from [paseo.sh/download](https://paseo.sh/download) or the [GitHub releases page](https://github.com/getpaseo/paseo/releases). Open the app and the daemon starts automatically. Nothing else to install.
+Download it from [paseo.sh/download](https://paseo.sh/download) or the [GitHub releases page](https://github.com/getpaseo/paseo/releases). The app starts the daemon for you.
 
 To connect from your phone, open **Settings → your host → Pair Device**.
 
 ### Server
 
-For a server, a VM, or any machine without the desktop app. Install the CLI and start the daemon:
+On a server, a VM, or any machine without the desktop app, install the CLI and start the daemon:
 
 ```bash
 npm install -g @getpaseo/cli
 paseo
 ```
 
-Paseo starts, then asks whether to enable the end-to-end encrypted relay for device pairing. If you decline, connect directly over TCP, Tailscale, or another VPN. The desktop, mobile, and web apps connect to this daemon like any other host.
+Paseo starts, then asks whether to enable the end-to-end encrypted relay for device pairing. If you decline, connect over SSH, Tailscale, or direct TCP.
 
 For full setup and configuration, see:
 
 - [Docs](https://paseo.sh/docs)
-- [Connectivity guide](https://paseo.sh/docs/connectivity)
+- [Remote access](https://paseo.sh/docs/server/remote-access)
 - [Configuration reference](https://paseo.sh/docs/configuration)
 
 ### Docker
@@ -142,11 +153,13 @@ Open `http://localhost:6767` after it starts. Extend the base image with the age
 
 ## CLI
 
-Everything you can do in the app, you can do from the terminal.
+Start, follow, and direct agents from the terminal or a script.
 
 ```bash
-paseo run --provider claude/opus-4.6 "implement user authentication"
-paseo run --provider codex/gpt-5.5 --worktree feature-x "implement feature X"
+paseo run --provider claude "implement user authentication"
+
+# choose a model and work in a new worktree
+paseo run --provider codex/gpt-5.5 --new-workspace worktree --new-branch feature-x "implement feature X"
 
 paseo ls                           # list running agents
 paseo attach abc123                # stream live output
@@ -156,11 +169,11 @@ paseo send abc123 "also add tests" # follow-up task
 paseo run --host workstation.local:6767 --cwd /workspace "run the full test suite"
 ```
 
-See the [full CLI reference](https://paseo.sh/docs/cli) for more.
+See the [CLI guide](https://paseo.sh/docs/cli) and the [full command reference](https://paseo.sh/docs/reference/cli).
 
 ## TypeScript SDK
 
-Build issue integrations, dashboards, and orchestration services with `@getpaseo/client`:
+The desktop and mobile apps are clients of the same server API that is open to you. Use it from TypeScript with `@getpaseo/client`:
 
 ```ts
 import { createPaseoClient } from "@getpaseo/client";
@@ -180,11 +193,11 @@ console.log(result.lastMessage);
 await client.close();
 ```
 
-See the [SDK quickstart](https://paseo.sh/docs/sdk/quickstart), [recipes](https://paseo.sh/docs/sdk/recipes), and [API reference](https://paseo.sh/docs/sdk/reference).
+See the [SDK quickstart](https://paseo.sh/docs/sdk), [recipes](https://paseo.sh/docs/sdk/recipes), and [API reference](https://paseo.sh/docs/reference/sdk).
 
 ## Skills
 
-Skills teach your agent to use Paseo to orchestrate other agents.
+[Skills](https://paseo.sh/docs/skills) teach your agents to work with other agents through Paseo.
 
 ```bash
 npx skills add getpaseo/paseo
@@ -192,13 +205,14 @@ npx skills add getpaseo/paseo
 
 Then use them in any agent conversation:
 
-- `/paseo-handoff` — hand off work between agents. I use this to plan with Claude and then handoff to Codex to implement.
-- `/paseo-advisor` — spin up a single agent as an advisor for a second opinion, without delegating the work itself.
-- `/paseo-committee` — form a committee of two contrasting agents to step back, do root cause analysis, and produce a plan.
+- `/paseo`: manage agents, workspaces, and schedules.
+- `/paseo-handoff`: transfer a task and its context to another agent. For example, plan with Claude Code, then hand off the implementation to Codex.
+- `/paseo-advisor`: get a second opinion on your current work.
+- `/paseo-committee`: get two independent analyses of a difficult problem.
 
 ## Development
 
-Quick monorepo package map:
+Packages in this monorepo:
 
 - `packages/server`: Paseo daemon (agent process orchestration, WebSocket API, MCP server)
 - `packages/app`: Expo client (iOS, Android, web)
@@ -232,8 +246,8 @@ Paseo is an independent project used by tens of thousands of developers daily, s
 
 ## Related projects
 
-- [getpaseo/paseo-relay](https://github.com/getpaseo/paseo-relay) — official distributed relay, written in Elixir
-- [paseo-vscode](https://marketplace.visualstudio.com/items?itemName=hinnes.paseo-vscode) — VS Code extension
+- [getpaseo/paseo-relay](https://github.com/getpaseo/paseo-relay): the official distributed relay, written in Elixir
+- [paseo-vscode](https://marketplace.visualstudio.com/items?itemName=hinnes.paseo-vscode): a VS Code extension
 
 ## License
 

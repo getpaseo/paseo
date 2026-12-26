@@ -169,6 +169,39 @@ export async function recordPanelToasts(page: Page): Promise<PanelToastLog> {
   };
 }
 
+/**
+ * Counts the header elements the workspace puts on screen from now on. A workspace that mounts,
+ * throws its content away and mounts again before the next paint looks right once settled. By the
+ * time an observer runs, the discarded header is only in the removed nodes, so both sides count.
+ */
+export async function countWorkspaceHeaderMounts(
+  page: Page,
+  workspace: { serverId: string; workspaceId: string },
+): Promise<() => Promise<number>> {
+  const counter = await page.evaluateHandle((deckEntryTestId) => {
+    const deckEntry = `[data-testid="${deckEntryTestId}"]`;
+    const header = '[data-testid="workspace-header-title"]';
+    const headers = new Set<Element>();
+    const observer = new MutationObserver((mutations) => {
+      for (const { addedNodes, removedNodes, target } of mutations) {
+        for (const node of [...addedNodes, ...removedNodes]) {
+          if (!(node instanceof Element)) continue;
+          if (!node.matches(deckEntry) && !(target as Element).closest(deckEntry)) continue;
+          if (node.matches(header)) headers.add(node);
+          for (const nested of node.querySelectorAll(header)) headers.add(nested);
+        }
+      }
+    });
+    observer.observe(document.body, { childList: true, subtree: true });
+    return { headers, observer };
+  }, `workspace-deck-entry-${workspace.serverId}:${workspace.workspaceId}`);
+  return () =>
+    counter.evaluate(({ headers, observer }) => {
+      observer.disconnect();
+      return headers.size;
+    });
+}
+
 export async function expectHostConnectingOrOffline(
   page: Page,
   options?: { timeout?: number },

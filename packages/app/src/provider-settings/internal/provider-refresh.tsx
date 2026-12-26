@@ -13,43 +13,26 @@ export interface ProviderRefresh {
 }
 
 /** "Checked 5m ago", kept current, or nothing before the provider's first answer. */
-export function useCheckedLabel(refresh: ProviderRefresh): string | undefined {
+export function useCheckedLabel(checkedAt: string | undefined): string | undefined {
   const { t } = useTranslation();
-  const time = useTimeAgo(refresh.checkedAt ? new Date(refresh.checkedAt) : null);
-  return refresh.checkedAt ? t("settings.providers.detail.checked", { time }) : undefined;
+  const time = useTimeAgo(checkedAt ? new Date(checkedAt) : null);
+  return checkedAt ? t("settings.providers.detail.checked", { time }) : undefined;
 }
 
-export function ProviderRefreshButton({
-  refresh,
-  form,
-}: {
-  refresh: ProviderRefresh;
-  /** `icon` in a section header, `labelled` in a row. */
-  form: "icon" | "labelled";
-}) {
+/** Refresh as an icon in a section header. */
+export function ProviderRefreshButton({ refresh }: { refresh: ProviderRefresh }) {
   const { t } = useTranslation();
   const label = refresh.busy
     ? t("settings.providers.diagnostic.refreshing")
     : t("settings.providers.diagnostic.refresh");
-  if (form === "icon")
-    return (
-      <Button
-        variant="ghost"
-        leftIcon={RotateCw}
-        onPress={refresh.run}
-        loading={refresh.busy}
-        accessibilityLabel={label}
-        testID="provider-refresh"
-      />
-    );
   return (
     <Button
-      variant="outline"
+      variant="ghost"
+      leftIcon={RotateCw}
       onPress={refresh.run}
       loading={refresh.busy}
+      accessibilityLabel={label}
       testID="provider-refresh"
-    >
-      {label}
-    </Button>
+    />
   );
 }

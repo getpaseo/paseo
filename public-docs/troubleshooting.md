@@ -33,7 +33,7 @@ Paseo launches the agent CLIs installed on your machine rather than bundling the
 
 ### Inspect what Paseo sees
 
-Open **Settings → your host → Providers**, select the provider, and open **Diagnostic report**. Check these rows:
+Open **Settings → your host → Providers**, select the provider, and choose **Diagnostic report** from its ⋮ menu. Check these rows:
 
 - **Resolved path**: where Paseo found the binary, or `not found`.
 - **Daemon PATH**: the `PATH` the daemon searches. Compare it with `echo $PATH` in a fresh terminal.
@@ -71,6 +71,12 @@ To pin a binary path directly instead, set `command` in `~/.paseo/config.json`:
 `command` takes `[binary, ...args]` and replaces the default launch command for that provider (see [Custom binary](/docs/providers/custom#custom-binary)). Run `which -a claude` to find the binary path. Run `type -a claude` to check whether `claude` is a shell alias or function. Aliases and functions do not work because Paseo runs the binary directly, so point `command` at the underlying executable. After editing `config.json`, reload the configuration (see [Changes to config.json do not take effect](#changes-to-configjson-do-not-take-effect)).
 
 See [Custom providers](/docs/providers/custom) for alternative endpoints, profiles, custom binaries, and ACP agents, and [Providers](/docs/providers) for per-agent install steps.
+
+## Check sign-in separately
+
+A provider can show **Ready** (**available** in `paseo provider ls`) and still return a sign-in error when you send a prompt. Paseo checks whether it can find the Claude Code and Codex executables. For Antigravity, Paseo also checks the version reported by `agy`.
+
+Check sign-in on the daemon host using the same user and provider environment as the daemon. For example, run `claude auth status` for Claude Code. The diagnostic report includes an **Auth** row only when the diagnostic gets a result from that command.
 
 ## Why the Paseo environment can differ from your terminal
 

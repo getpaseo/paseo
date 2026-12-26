@@ -12,6 +12,17 @@ export function continuesTimelineTurn(
   return !nextIsTrigger;
 }
 
+/** Where one assistant message ends: a turn or message ID change starts a new reply. */
+export function continuesAssistantReply(
+  previous: { turnId?: string; messageId?: string },
+  next: { turnId?: string; messageId?: string },
+): boolean {
+  return (
+    previous.turnId === next.turnId &&
+    (next.messageId === undefined || next.messageId === previous.messageId)
+  );
+}
+
 /** Tool calls the daemon projects from prompts it delivered: schedules, messages, notifications. */
 const DELIVERED_PROMPT_TOOL_NAMES: ReadonlySet<string> = new Set([
   "heartbeat",

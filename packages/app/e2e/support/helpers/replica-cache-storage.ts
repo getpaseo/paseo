@@ -1,10 +1,11 @@
+import { AgentQueueCollection, formatSyncPartitionKey } from "@getpaseo/client";
 import { expect, type Page } from "@playwright/test";
 
 const DATABASE_NAME = "paseo-replica-row-store";
 const STORE_NAME = "rows";
 const SINGLETON_ID = "singleton";
 
-type ReplicaRowKind = "agent" | "workspace" | "project" | "timeline" | "checkpoint";
+type ReplicaRowKind = "agent" | "workspace" | "project" | "timeline" | "checkpoint" | "sync";
 
 interface ReplicaRowRecord {
   serverId: string;
@@ -21,6 +22,7 @@ interface ReplicaCacheHostRecord {
   timelines: Array<{
     agentId?: string;
     items?: Array<Record<string, unknown>>;
+    hasOlder?: boolean;
     range?: {
       endSeq?: number;
       epoch?: string;
@@ -122,6 +124,34 @@ export async function readReplicaCache(page: Page): Promise<ReplicaCacheRecord |
   return rows.length > 0 ? assembleCache(rows) : null;
 }
 
+/**
+ * Waits until a chat's stored copy is display-only: its newest rows without coverage, with older
+ * history known.
+ */
+export async function waitForDisplayOnlyTimelineCache(
+  page: Page,
+  chat: { agentId: string; newestText: string },
+): Promise<void> {
+  await expect
+    .poll(
+      async () => {
+        const cache = await readReplicaCache(page);
+        const timeline = cache?.hosts
+          ?.flatMap((host) => host.timelines)
+          .find((entry) => entry.agentId === chat.agentId);
+        return timeline
+          ? {
+              range: timeline.range,
+              hasOlder: timeline.hasOlder,
+              hasNewestRow: timeline.items?.some((item) => item.text === chat.newestText),
+            }
+          : null;
+      },
+      { timeout: 15_000 },
+    )
+    .toEqual({ range: null, hasOlder: true, hasNewestRow: true });
+}
+
 export async function waitForWorkspaceInReplicaCache(
   page: Page,
   workspaceId: string,
@@ -133,6 +163,35 @@ export async function waitForWorkspaceInReplicaCache(
         return cache?.hosts?.some((host) =>
           host.workspaces.some((workspace) => workspace.id === workspaceId),
         );
+      },
+      { timeout: 15_000 },
+    )
+    .toBe(true);
+}
+
+export async function waitForAgentQueueInReplicaCache(
+  page: Page,
+  agentId: string,
+  expectedText: string,
+): Promise<void> {
+  const partitionKey = formatSyncPartitionKey(AgentQueueCollection, { agentId });
+  await expect
+    .poll(
+      async () => {
+        const rows = await page.evaluate(readRows, {
+          databaseName: DATABASE_NAME,
+          storeName: STORE_NAME,
+        });
+        const row = rows.find((entry) => entry.kind === "sync" && entry.id === partitionKey);
+        if (!row) return false;
+        try {
+          const parsed = JSON.parse(row.payload) as {
+            items?: Array<{ value?: { text?: unknown } }>;
+          };
+          return Boolean(parsed.items?.some((item) => item.value?.text === expectedText));
+        } catch {
+          return false;
+        }
       },
       { timeout: 15_000 },
     )

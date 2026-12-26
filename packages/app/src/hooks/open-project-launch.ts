@@ -1,4 +1,4 @@
-import { DaemonConnectionError } from "@getpaseo/client/internal/daemon-client";
+import { isDaemonConnectionLostError } from "@/utils/daemon-connection-error";
 import type { StartupBlocker } from "@/navigation/host-runtime-bootstrap";
 
 export interface OpenProjectHostChoiceReadiness {
@@ -70,10 +70,6 @@ export function resolveOpenProjectHostChoiceMode(
     return "wait";
   }
   return input.hasDaemonStartError ? "explicit" : "auto";
-}
-
-export function isDaemonConnectionLostError(error: unknown): boolean {
-  return error instanceof DaemonConnectionError && error.code === "DAEMON_CONNECTION_LOST";
 }
 
 export function getOpenProjectTargetServerId(state: OpenProjectLaunchState): string | null {

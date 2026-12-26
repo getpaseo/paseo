@@ -52,10 +52,12 @@ interface MountedTerminal {
 
 class FakeClipboard implements TerminalClipboard {
   text = "";
+  textReads = 0;
   image: { mimeType: string; bytes: number[] } | null = null;
   imageReads = 0;
 
   async readText(): Promise<string> {
+    this.textReads += 1;
     return this.text;
   }
 
@@ -928,6 +930,39 @@ describe("incremental replay lifecycle", () => {
     expect(mounted.inputs).toEqual(["a", "f"]);
   });
 
+  it("suppresses DOM, shortcut, and imperative pastes while allowPaste is false, while keeping typed keys", async () => {
+    const mounted = createTerminalHost({
+      width: 720,
+      height: 360,
+      isMac: false,
+    });
+    mounted.clipboard.text = "echo from-clipboard\nrm -rf /tmp/nope\n";
+    await waitFor({ predicate: () => mounted.sizes.length > 0 });
+
+    mounted.runtime.setAllowPaste(false);
+    typeText(mounted, "a");
+    pasteText(mounted, "echo one\necho two\n");
+    mounted.runtime.paste("echo imperative\n");
+    const textarea = mounted.host.querySelector(".xterm-helper-textarea");
+    expect(textarea).not.toBeNull();
+    const ctrlV = new KeyboardEvent("keydown", {
+      key: "v",
+      code: "KeyV",
+      ctrlKey: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    textarea!.dispatchEvent(ctrlV);
+    expect(ctrlV.defaultPrevented).toBe(true);
+    expect(mounted.clipboard.textReads).toBe(0);
+    typeText(mounted, "b");
+    expect(mounted.inputs).toEqual(["a", "b"]);
+
+    mounted.runtime.setAllowPaste(true);
+    pasteText(mounted, "echo live\n");
+    expect(mounted.inputs).toEqual(["a", "b", "echo live\r"]);
+  });
+
   it("measures emoji clusters with the daemon's grapheme widths and copies them intact", async () => {
     const mounted = createTerminalHost({ width: 720, height: 360 });
     const text = "A😀B❤️C👋🏽D👨‍👩‍👧E";
@@ -1011,14 +1046,8 @@ it("defers layout fit until all replay chunks commit", async () => {
   const mounted = createTerminalHost({ width: 720, height: 360 });
   await settleMountRefits();
   mounted.runtime.replay({ type: "begin", rows: 30, cols: 120 });
-  await new Promise<void>((resolve) =>
-    mounted.runtime.write({
-      data: terminalOutput("first"),
-      suppressInput: true,
-      onCommitted: resolve,
-    }),
-  );
-  expect(getBrowserTerminal().cols).toBe(120);
+  mounted.runtime.replay({ type: "data", data: terminalOutput("first") });
+  await waitFor({ predicate: () => getBrowserTerminal().cols === 120 });
   mounted.root.style.width = "360px";
   mounted.runtime.resize({ shouldClaim: true, forceClaim: true, forceRefresh: true });
   await nextFrame();

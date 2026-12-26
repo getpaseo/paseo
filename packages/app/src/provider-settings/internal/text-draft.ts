@@ -11,6 +11,10 @@ export function openTextDraft(hostValue: string): TextDraft {
   return { hostValue, text: hostValue, revision: 0 };
 }
 
+export function resetTextDraft(draft: TextDraft, value: string): TextDraft {
+  return { ...openTextDraft(value), revision: draft.revision + 1 };
+}
+
 export function typeText(draft: TextDraft, text: string): TextDraft {
   return { ...draft, text };
 }
@@ -19,7 +23,7 @@ export function typeText(draft: TextDraft, text: string): TextDraft {
 export function followHostValue(draft: TextDraft, hostValue: string): TextDraft {
   const unedited = draft.text === draft.hostValue || draft.text.trim() === hostValue;
   if (!unedited) return { ...draft, hostValue };
-  return { hostValue, text: hostValue, revision: draft.revision + 1 };
+  return resetTextDraft(draft, hostValue);
 }
 
 /** A secret never comes back from the host, so saving it empties the input it was typed in. */

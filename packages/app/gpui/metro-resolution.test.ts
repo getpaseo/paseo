@@ -3,6 +3,7 @@ import { createRequire } from "node:module";
 import path from "node:path";
 import ts from "typescript";
 import { afterEach, describe, expect, test } from "vitest";
+import { transformRelayCrypto } from "../bundler/transform-harness";
 
 const require = createRequire(import.meta.url);
 const GPUI_DIR = import.meta.dirname;
@@ -106,6 +107,15 @@ const CASES = [
     gpui: path.join(APP_DIR, "src/audio/audio-engine.gpui.ts"),
     native: path.join(APP_DIR, "src/audio/audio-engine.native.ts"),
     web: path.join(APP_DIR, "src/audio/audio-engine.web.ts"),
+  },
+  {
+    label: "output mute",
+    origin: path.join(APP_DIR, "src/hooks/use-dictation.ts"),
+    specifier: "../audio/output-mute",
+    gpui: path.join(APP_DIR, "src/audio/output-mute.gpui.ts"),
+    native: path.join(APP_DIR, "src/audio/output-mute.ts"),
+    web: path.join(APP_DIR, "src/audio/output-mute.ts"),
+    electron: path.join(APP_DIR, "src/audio/output-mute.electron.ts"),
   },
   {
     label: "OS notifications",
@@ -364,6 +374,14 @@ const CASES = [
     native: path.join(APP_DIR, "src/screens/workspace/workspace-tabs-scroll.native.ts"),
     web: path.join(APP_DIR, "src/screens/workspace/workspace-tabs-scroll.web.ts"),
   },
+  {
+    label: "dnd pointer driver",
+    origin: path.join(APP_DIR, "src/dnd/internal/components.tsx"),
+    specifier: "./driver/pointer-driver",
+    gpui: path.join(APP_DIR, "src/dnd/internal/driver/pointer-driver.gpui.tsx"),
+    native: path.join(APP_DIR, "src/dnd/internal/driver/pointer-driver.native.tsx"),
+    web: path.join(APP_DIR, "src/dnd/internal/driver/pointer-driver.web.tsx"),
+  },
 ];
 
 // The file each non-GPUI target resolves: Electron may have its own, otherwise the platform's
@@ -397,6 +415,7 @@ describe("GPUI Metro platform rule", () => {
 
     // GPUI must resolve @/ alias specifiers for window chrome modules to .gpui.*.
     for (const [alias, expected] of [
+      ["@/audio/output-mute", path.join(APP_DIR, "src/audio/output-mute.gpui.ts")],
       [
         "@/desktop/window-chrome-host",
         path.join(APP_DIR, "src/desktop/window-chrome-host.gpui.ts"),
@@ -551,6 +570,24 @@ describe("GPUI Metro platform rule", () => {
     ).toEqual([]);
   });
 
+  test("the GPUI dnd pointer driver never pulls in native pan, haptics, worklets, or content-drag", () => {
+    const { visited, specifiers } = walkGpuiImportGraph(
+      path.join(APP_DIR, "src/dnd/internal/driver/pointer-driver.gpui.tsx"),
+    );
+
+    expect(
+      [...visited].filter((file) => /use-native-pan|native-drag-group|content-drag/.test(file)),
+    ).toEqual([]);
+    expect(
+      [...specifiers].filter(
+        (name) =>
+          name === "expo-haptics" ||
+          name === "react-native-worklets" ||
+          name.includes("content-drag"),
+      ),
+    ).toEqual([]);
+  });
+
   // Only a bundle runs this plugin, and it rejects some export shapes that typecheck.
   test("React Native codegen accepts the terminal package's bindings", () => {
     const { transformSync } = require("@babel/core") as typeof import("@babel/core");
@@ -617,4 +654,17 @@ describe("GPUI Metro platform rule", () => {
       ),
     ).toBe(path.join(GPUI_DIR, "adapters/paste-input.js"));
   });
+});
+
+describe("GPUI Metro inline requires", () => {
+  test("binds @noble imports once per module and still inlines requires elsewhere", async () => {
+    const crypto = await transformRelayCrypto({
+      configPath: path.join(GPUI_DIR, "desktop/metro.config.js"),
+      platform: "desktop",
+    });
+
+    expect(crypto.nobleModules).toContain("ciphers/chacha.js");
+    expect(crypto.noblePerCallRequires).toEqual({});
+    expect(crypto.controlPerCallRequires).not.toEqual([]);
+  }, 120_000);
 });

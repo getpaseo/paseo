@@ -1,5 +1,6 @@
 import { router } from "expo-router";
 import Archive from "lucide-react-native/icons/archive";
+import Blocks from "lucide-react-native/icons/blocks";
 import CircleHelp from "lucide-react-native/icons/circle-question-mark";
 import Ellipsis from "lucide-react-native/icons/ellipsis";
 import FolderPlus from "lucide-react-native/icons/folder-plus";
@@ -10,7 +11,7 @@ import { withUnistyles } from "react-native-unistyles";
 import { SidebarHelpMenuItems } from "@/components/sidebar/sidebar-help-menu";
 import { DensityIcon } from "@/components/ui/density-icon";
 import {
-  iconButtonChromeHitSlop,
+  useIconButtonChromeHitSlop,
   type IconButtonChromeState,
 } from "@/components/ui/icon-button-chrome";
 import { foregroundIconColorMapping } from "@/components/ui/icon-color";
@@ -33,7 +34,7 @@ import {
 } from "@/sidebar-nav";
 import { useKeyboardShortcutsStore } from "@/stores/keyboard-shortcuts-store";
 import { useOpenSidebarUsage, useUsageInSidebar } from "@/usage";
-import { buildSchedulesRoute } from "@/utils/host-routes";
+import { buildPluginsRoute, buildSchedulesRoute } from "@/utils/host-routes";
 
 /** What the More sheet's rows do. The sidebar owns these. */
 export interface PhoneMoreActions {
@@ -51,6 +52,7 @@ const archivedLeading = <DensityIcon icon={Archive} size="sm" color="foregroundM
 const schedulesLeading = (
   <DensityIcon icon={builtinSidebarNavIcon("schedules")} size="sm" color="foregroundMuted" />
 );
+const pluginsLeading = <DensityIcon icon={Blocks} size="sm" color="foregroundMuted" />;
 const usageLeading = (
   <DensityIcon icon={builtinSidebarNavIcon("usage")} size="sm" color="foregroundMuted" />
 );
@@ -61,14 +63,14 @@ const HELP_PAGE_ID = "help";
 
 /**
  * The More button and the sheet it opens: plain Usage row at the top when Usage is not shown in
- * the sidebar, followed by Archived and Schedules, the footer plugin items its place shows, then
+ * the sidebar, followed by Archived, Schedules and Plugins, the footer plugin items its place shows, then
  * Add project and Help.
  */
 export function PhoneMoreSheet({
   place,
   actions,
   triggerStyle,
-  triggerHitSlop = iconButtonChromeHitSlop("floating"),
+  triggerHitSlop,
   glyphSize,
 }: {
   place: SidebarPlace<PluginSidebarNavItem<"footer">>;
@@ -80,6 +82,8 @@ export function PhoneMoreSheet({
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
   const triggerRef = useRef<View | null>(null);
+  const defaultHitSlop = useIconButtonChromeHitSlop("floating");
+  const resolvedHitSlop = triggerHitSlop ?? defaultHitSlop;
   const openUsage = useOpenSidebarUsage();
   const { inSidebar: usageInSidebar } = useUsageInSidebar();
   const setCommandCenterOpen = useKeyboardShortcutsStore((state) => state.setCommandCenterOpen);
@@ -92,6 +96,10 @@ export function PhoneMoreSheet({
   const openSchedules = useCallback(() => {
     closeSidebar();
     router.push(buildSchedulesRoute());
+  }, [closeSidebar]);
+  const openPlugins = useCallback(() => {
+    closeSidebar();
+    router.push(buildPluginsRoute());
   }, [closeSidebar]);
   const beforePluginNavigate = useCallback(() => {
     setOpen(false);
@@ -112,7 +120,7 @@ export function PhoneMoreSheet({
       <DropdownMenuTrigger
         ref={triggerRef}
         style={triggerStyle}
-        hitSlop={triggerHitSlop}
+        hitSlop={resolvedHitSlop}
         accessibilityRole="button"
         accessibilityLabel={t("sidebar.actions.more")}
         testID="sidebar-more"
@@ -150,6 +158,9 @@ export function PhoneMoreSheet({
           onSelect={openSchedules}
         >
           {t(builtinSidebarNavLabelKey("schedules"))}
+        </DropdownMenuItem>
+        <DropdownMenuItem testID="sidebar-plugins" leading={pluginsLeading} onSelect={openPlugins}>
+          {t("sidebar.plugins.title")}
         </DropdownMenuItem>
         {pluginItems.length > 0 ? (
           <>

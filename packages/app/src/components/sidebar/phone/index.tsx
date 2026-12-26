@@ -1,16 +1,13 @@
-import Server from "lucide-react-native/icons/server";
-import X from "lucide-react-native/icons/x";
-import { memo, useCallback, useMemo, useRef, useState, type ReactNode } from "react";
-import { useTranslation } from "react-i18next";
+import { memo, useEffect, useMemo, useState, type ReactNode } from "react";
 import { View } from "react-native";
-import { StyleSheet, withUnistyles } from "react-native-unistyles";
+import { StyleSheet } from "react-native-unistyles";
 import {
   PASEO_LOCKUP_HEIGHT,
   PASEO_LOCKUP_STROKE_WIDTH,
   PaseoLockup,
 } from "@/components/icons/paseo-logo";
+import { useRetainedPanelActive } from "@/components/retained-panel";
 import { SidebarDisplayPreferencesMenu } from "@/components/sidebar/display-preferences/menu";
-import { SidebarHostPicker } from "@/components/sidebar/sidebar-host-picker";
 import {
   SidebarListBottomInsetsProvider,
   type SidebarListBottomInsets,
@@ -20,32 +17,71 @@ import { SidebarSectionRule } from "@/components/sidebar/sidebar-section-header"
 import { iconSizeFor } from "@/components/ui/control-geometry";
 import { FloatingCapsule } from "@/components/ui/floating-action-button";
 import { FLOATING_CONTROL_SIZE, FLOATING_RAIL } from "@/components/ui/floating-control";
-import { useIconButtonChromeGlyphSize } from "@/components/ui/icon-button-chrome";
-import { foregroundIconColorMapping } from "@/components/ui/icon-color";
-import { ToolbarButton } from "@/components/ui/pane-content-toolbar";
+import { BAR_HEIGHT } from "@/constants/layout";
 import { useIsDefaultSidebarViewShown } from "@/plugins/sidebar-view";
+import { useLeadingPresentation } from "@/shell-layout";
 import { useViewportSnapshot } from "@/shell-layout/viewport-context";
 import { shownSidebarItems, useSidebarArrangement, type PluginSidebarNavItem } from "@/sidebar-nav";
+import { selectPresentedMobilePanel, usePanelStore } from "@/stores/panel-store";
 import { UsageSidebarItem, UsageSidebarRoot, useUsageInSidebar } from "@/usage";
+import { useVerticalBarUse } from "@/window-layout";
 import {
+  PhoneCloseButton,
   PhoneFloatingControls,
   phoneFloatingControlsInsets,
+  PhoneHostsButton,
   type PhoneMoreActions,
 } from "./internal/floating-controls";
+import {
+  defaultCompactDrawerWarmupScheduler,
+  scheduleCompactDrawerWarmup,
+} from "./internal/idle-warmup";
 import { PhonePluginsGroup } from "./internal/plugins-group";
+import { PhoneSidebarVerticalBar } from "./internal/vertical-bar";
 
 export type { PhoneMoreActions };
 
 const NO_BOTTOM_INSETS: SidebarListBottomInsets = { list: 0, toasts: 0 };
-const ThemedServer = withUnistyles(Server);
-const ThemedX = withUnistyles(X);
+
+/**
+ * Defers mounting in-drawer phone chrome (`PhoneListTopView` and regular-phone `PhoneFloatingControls`)
+ * past a synchronous wide -> compact fold commit when the drawer is closed, then warms it up on idle
+ * so slow interactive edge swipes reveal the complete drawer with zero post-settle row shift.
+ * Resets whenever `enabled` returns to `false` (unfold) so the next fold stays fast.
+ */
+function useCompactDrawerChromeMounted(
+  enabled: boolean,
+  active: boolean,
+  sidebarPresented: boolean,
+): boolean {
+  const [idleReady, setIdleReady] = useState(false);
+
+  useEffect(() => {
+    if (!enabled) {
+      setIdleReady(false);
+      return;
+    }
+    if (active || sidebarPresented) {
+      setIdleReady(true);
+      return;
+    }
+    if (idleReady) return;
+    return scheduleCompactDrawerWarmup({
+      ...defaultCompactDrawerWarmupScheduler,
+      onReady: () => setIdleReady(true),
+    });
+  }, [active, enabled, idleReady, sidebarPresented]);
+
+  return enabled && (active || sidebarPresented || idleReady);
+}
 
 /**
  * The phone sidebar's chrome around its list: what leads the list (the Paseo mark, the plugin
- * items, and an optional pointer close button), and the controls floating over the list's bottom
- * (Search, Settings, More, and New workspace). `children` renders the list with what leads it;
- * the list leaves room at its end for the controls. When `enabled` is false, the wrapper providers
- * stay mounted so the sidebar list keeps its tree identity across compact <-> wide transitions.
+ * items, and an optional pointer close button), and either the horizontal floating controls on
+ * regular phones or `VerticalBarSlot` on folded iPhone Duo. When `enabled` is false, the wrapper
+ * providers stay mounted so the sidebar list keeps its tree identity across compact <-> wide
+ * transitions; on fold with a closed drawer, hidden phone chrome defers off the fold commit and
+ * inactive `VerticalBarSlot` stays unmounted until the sidebar is presented.
  */
 export const PhoneSidebarChrome = memo(function PhoneSidebarChrome({
   enabled = true,
@@ -59,39 +95,71 @@ export const PhoneSidebarChrome = memo(function PhoneSidebarChrome({
   /** Renders the list, led by `top`, or what a plugin puts in the list's place, under `top`. */
   children: (top: ReactNode) => ReactNode;
 }) {
+  const active = useRetainedPanelActive();
+  const leadingPresentation = useLeadingPresentation();
+  const overlayAllowed = leadingPresentation === "overlay";
+  const sidebarPresented = usePanelStore(
+    (state) => selectPresentedMobilePanel(state) === "agent-list",
+  );
   const { safeArea } = useViewportSnapshot();
+  const barUse = useVerticalBarUse("leading");
+  const controlsInVerticalBar = barUse === "everything";
+  const drawerChromeMounted = useCompactDrawerChromeMounted(
+    enabled,
+    active,
+    overlayAllowed && sidebarPresented,
+  );
+  const verticalBarActive = enabled && controlsInVerticalBar && overlayAllowed && sidebarPresented;
   const { arrangement } = useSidebarArrangement("compact");
   const isDefaultSidebarView = useIsDefaultSidebarViewShown();
   const plugins = useMemo(() => shownSidebarItems(arrangement.plugins), [arrangement.plugins]);
-  const bottomInsets = useMemo<SidebarListBottomInsets>(
-    () => (enabled ? phoneFloatingControlsInsets(safeArea.bottom) : NO_BOTTOM_INSETS),
-    [enabled, safeArea.bottom],
-  );
+  const bottomInsets = useMemo<SidebarListBottomInsets>(() => {
+    if (!enabled) return NO_BOTTOM_INSETS;
+    if (controlsInVerticalBar) {
+      return { list: safeArea.bottom, toasts: safeArea.bottom };
+    }
+    return phoneFloatingControlsInsets(safeArea.bottom);
+  }, [controlsInVerticalBar, enabled, safeArea.bottom]);
   const listTop = useMemo(
     () =>
-      enabled ? (
+      drawerChromeMounted ? (
         <PhoneListTopView
           plugins={plugins}
           showCloseButton={showCloseButton}
-          rightInset={safeArea.right}
+          controlsInVerticalBar={controlsInVerticalBar}
           actions={actions}
         />
       ) : undefined,
-    [actions, enabled, plugins, safeArea.right, showCloseButton],
+    [actions, controlsInVerticalBar, drawerChromeMounted, plugins, showCloseButton],
   );
+  let controls: ReactNode = null;
+  if (verticalBarActive) {
+    controls = (
+      <PhoneSidebarVerticalBar
+        active
+        showDisplayMenu={isDefaultSidebarView}
+        showCloseButton={showCloseButton}
+        more={arrangement.more}
+        actions={actions}
+        bottomSafeArea={safeArea.bottom}
+      />
+    );
+  } else if (drawerChromeMounted && !controlsInVerticalBar) {
+    controls = (
+      <PhoneFloatingControls
+        more={arrangement.more}
+        actions={actions}
+        bottomSafeArea={safeArea.bottom}
+        scrimOverhang={isDefaultSidebarView ? undefined : 0}
+      />
+    );
+  }
   return (
     <UsageSidebarRoot>
       <SidebarListBottomInsetsProvider insets={bottomInsets}>
         {children(listTop)}
       </SidebarListBottomInsetsProvider>
-      {enabled ? (
-        <PhoneFloatingControls
-          more={arrangement.more}
-          actions={actions}
-          bottomSafeArea={safeArea.bottom}
-          scrimOverhang={isDefaultSidebarView ? undefined : 0}
-        />
-      ) : null}
+      {controls}
     </UsageSidebarRoot>
   );
 });
@@ -111,96 +179,47 @@ const LOCKUP_HEIGHT = 22;
 const LOCKUP_INK_LEFT_OFFSET =
   ((13.29 - PASEO_LOCKUP_STROKE_WIDTH / 2) * LOCKUP_HEIGHT) / PASEO_LOCKUP_HEIGHT;
 
-function PhoneHostsButton({
-  onAddHost,
-  onManageHosts,
-  onOpenHostSettings,
-}: Pick<PhoneMoreActions, "onAddHost" | "onManageHosts" | "onOpenHostSettings">) {
-  const { t } = useTranslation();
-  const [open, setOpen] = useState(false);
-  const triggerRef = useRef<View | null>(null);
-  const glyphSize = useIconButtonChromeGlyphSize("floating", true);
-  const hostsLabel = t("sidebar.actions.hosts");
-  const openHosts = useCallback(() => setOpen(true), []);
-
-  return (
-    <SidebarHostPicker
-      label={hostsLabel}
-      open={open}
-      onOpenChange={setOpen}
-      anchorRef={triggerRef}
-      onAddHost={onAddHost}
-      onManageHosts={onManageHosts}
-      onOpenHostSettings={onOpenHostSettings}
-    >
-      <View ref={triggerRef} collapsable={false}>
-        <ToolbarButton
-          size="floating"
-          compact
-          label={hostsLabel}
-          onPress={openHosts}
-          testID="sidebar-hosts-trigger"
-        >
-          <ThemedServer size={glyphSize} uniProps={foregroundIconColorMapping} />
-        </ToolbarButton>
-      </View>
-    </SidebarHostPicker>
-  );
-}
-
 /**
- * The top line (Paseo lockup on the 16pt left rail and the non-floating display/hosts capsule —
- * plus pointer close button inside the capsule when `showCloseButton` is set — on the right rail),
- * then the Usage summary strip when enabled in the sidebar, then the Plugins group, then the rule
- * above the list. The first section bar follows the line as it follows a section.
+ * The top line (Paseo lockup on the 16pt left rail and, when not hosted in `VerticalBarSlot`, the
+ * inline display/hosts capsule on the right rail), then the Usage summary strip when enabled in
+ * the sidebar, then the Plugins group, then the rule above the list.
  */
 export const PhoneListTopView = memo(function PhoneListTopView({
   plugins,
   showCloseButton = false,
-  rightInset,
+  controlsInVerticalBar = false,
   actions,
 }: {
   plugins: readonly PluginSidebarNavItem[];
   showCloseButton?: boolean;
-  rightInset: number;
+  controlsInVerticalBar?: boolean;
   actions: PhoneMoreActions;
 }) {
-  const { t } = useTranslation();
-  const glyphSize = useIconButtonChromeGlyphSize("floating", true);
   const showDisplayMenu = useIsDefaultSidebarViewShown();
   const { inSidebar: showUsage } = useUsageInSidebar();
   const hasPlugins = plugins.length > 0;
   return (
     <View>
-      <View style={styles.leadingLine}>
-        <View style={styles.closeLine(rightInset)}>
+      <View style={controlsInVerticalBar ? styles.leadingLineVerticalBar : styles.leadingLine}>
+        <View style={controlsInVerticalBar ? styles.closeLineVerticalBar : styles.closeLine}>
           <View style={styles.logoSlot} aria-hidden testID="sidebar-phone-logo">
             <PaseoLockup height={LOCKUP_HEIGHT} />
           </View>
-          <FloatingCapsule
-            floating={false}
-            style={styles.topCapsule}
-            testID="sidebar-phone-top-capsule"
-          >
-            {showDisplayMenu ? <SidebarDisplayPreferencesMenu variant="capsule" /> : null}
-            <PhoneHostsButton
-              onAddHost={actions.onAddHost}
-              onManageHosts={actions.onManageHosts}
-              onOpenHostSettings={actions.onOpenHostSettings}
-            />
-            {showCloseButton ? (
-              <ToolbarButton
-                size="floating"
-                compact
-                label={t("sidebar.actions.closeSidebar")}
-                onPress={actions.closeSidebar}
-                testID="sidebar-close"
-                nativeID="sidebar-close"
-              >
-                <ThemedX size={glyphSize} uniProps={foregroundIconColorMapping} />
-              </ToolbarButton>
-            ) : null}
-          </FloatingCapsule>
+          {controlsInVerticalBar ? null : (
+            <FloatingCapsule
+              floating={false}
+              style={styles.topCapsule}
+              testID="sidebar-phone-top-capsule"
+            >
+              {showDisplayMenu ? <SidebarDisplayPreferencesMenu variant="capsule" /> : null}
+              <PhoneHostsButton
+                onAddHost={actions.onAddHost}
+                onManageHosts={actions.onManageHosts}
+                onOpenHostSettings={actions.onOpenHostSettings}
+              />
+              {showCloseButton ? <PhoneCloseButton onPress={actions.closeSidebar} /> : null}
+            </FloatingCapsule>
+          )}
         </View>
       </View>
       {showUsage ? (
@@ -221,15 +240,30 @@ const styles = StyleSheet.create((theme) => ({
     paddingTop: theme.spacing[2],
     marginBottom: leadingLineGap(TOP_LINE_HEIGHT, iconSizeFor("md")),
   },
-  closeLine: (rightInset: number) => ({
+  // On folded Duo `leading.insets.top` already aligns the top row to `topBar.y` (26pt); using
+  // `BAR_HEIGHT.touch` (44pt) with no extra top padding centres the Paseo lockup on y = 48.
+  leadingLineVerticalBar: {
+    paddingTop: 0,
+    marginBottom: leadingLineGap(BAR_HEIGHT.touch, iconSizeFor("md")),
+  },
+  closeLine: {
     height: TOP_LINE_HEIGHT,
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
     gap: theme.spacing[2],
     paddingLeft: theme.spacing[4],
-    paddingRight: FLOATING_RAIL + rightInset,
-  }),
+    paddingRight: FLOATING_RAIL,
+  },
+  closeLineVerticalBar: {
+    height: BAR_HEIGHT.touch,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: theme.spacing[2],
+    paddingLeft: theme.spacing[4],
+    paddingRight: FLOATING_RAIL,
+  },
   logoSlot: {
     // Optical: pulls the 22pt lockup left so the butterfly's visible ink sits on the 16pt rail.
     marginLeft: -LOCKUP_INK_LEFT_OFFSET,

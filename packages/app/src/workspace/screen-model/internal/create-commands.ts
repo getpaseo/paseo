@@ -23,10 +23,44 @@ export interface WorkspaceCreateCommands {
 export function createWorkspaceCreateCommands(
   context: WorkspaceCommandContext,
 ): WorkspaceCreateCommands {
-  const { host, commands, terminals } = context;
+  const { serverId, host, commands, pendingCreations } = context;
 
-  function createTerminal(input: WorkspaceTerminalCreateRequest): void {
-    terminals.request(input);
+  function openTerminalTab(destination: WorkspaceTabLaunchDestination, terminalId: string): void {
+    const target = { kind: "terminal", terminalId } as const;
+    if (destination.kind === "replace") {
+      commands.tabs.replace(destination.tabId, target);
+      return;
+    }
+    commands.tabs.open(target, { placement: paneLocalPlacement(destination.paneId) });
+  }
+
+  function createTerminal({ profile, destination }: WorkspaceTerminalCreateRequest): void {
+    // COMPAT(terminalCreateWithId): added in v0.23.0, remove fallback after 2027-06-26 once all hosts support it.
+    if (host.terminals.supportsClientId(serverId)) {
+      const terminalId = pendingCreations.start({
+        ...(profile ? { profile } : {}),
+        useClientId: true,
+        onCreated() {},
+        onFailed() {},
+      });
+      if (terminalId) {
+        openTerminalTab(destination, terminalId);
+      }
+      return;
+    }
+
+    pendingCreations.start({
+      ...(profile ? { profile } : {}),
+      useClientId: false,
+      onCreated(terminalId) {
+        openTerminalTab(destination, terminalId);
+      },
+      // Legacy hosts open the tab only once they answer, so there is no tab to show a failure in.
+      onFailed(failure, failedId) {
+        host.terminals.notify(failure);
+        pendingCreations.cancel(failedId);
+      },
+    });
   }
 
   return {

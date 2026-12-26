@@ -15,7 +15,7 @@ import { describe, expect, test } from "vitest";
 import { PARENT_AGENT_ID_LABEL } from "@getpaseo/protocol/agent-labels";
 import { createTestLogger } from "../test-utils/test-logger.js";
 import type { AgentSnapshotPayload, WorkspaceDescriptorPayload } from "./messages.js";
-import { WorkspaceDirectory } from "./workspace-directory.js";
+import { createWorkspaceRootResolver, WorkspaceDirectory } from "./workspace-directory.js";
 import type { PersistedProjectRecord, PersistedWorkspaceRecord } from "./workspace-registry.js";
 import type { TerminalActivity } from "@getpaseo/protocol/terminal-activity";
 import type { ProviderSubagentWorkspaceActivity } from "./workspace-directory.js";
@@ -2075,4 +2075,53 @@ describe("WorkspaceDirectory.queryWorkspaces and getWorkspace", () => {
     expect(page2.pageInfo).toMatchObject({ hasMore: true, totalCount: 3 });
     expect(builtIds).toEqual(["wks_running"]);
   });
+});
+
+function ancestryAgent(id: string, parent?: string) {
+  return createAgent({
+    id,
+    cwd: "/repo",
+    workspaceId: "workspace",
+    status: "idle",
+    labels: parent ? { [PARENT_AGENT_ID_LABEL]: parent } : {},
+  });
+}
+
+test("memoized workspace ancestry keeps cycles unresolved", () => {
+  const first = ancestryAgent("first", "second");
+  const second = ancestryAgent("second", "first");
+  const descendant = ancestryAgent("descendant", "second");
+  const agents = new Map([first, second, descendant].map((agent) => [agent.id, agent]));
+  const resolve = createWorkspaceRootResolver((id) => agents.get(id));
+  expect(resolve(first)).toBeNull();
+  expect(resolve(second)).toBeNull();
+  expect(resolve(descendant)).toBeNull();
+});
+
+test("resolving a deep workspace chain reads each parent once", () => {
+  const agents = Array.from({ length: 64 }, (_, index) =>
+    ancestryAgent(String(index), index ? String(index - 1) : undefined),
+  );
+  const byId = new Map(agents.map((agent) => [agent.id, agent]));
+  let reads = 0;
+  const resolve = createWorkspaceRootResolver((id) => {
+    reads++;
+    return byId.get(id);
+  });
+  for (const agent of agents.toReversed()) {
+    expect(resolve(agent)).toBe(agents[0]);
+  }
+  expect(reads).toBe(agents.length - 1);
+});
+
+test("a new snapshot follows a changed parent", () => {
+  const a = ancestryAgent("a");
+  const b = ancestryAgent("b");
+  function resolveChild(parent: string) {
+    const child = ancestryAgent("child", parent);
+    const agents = new Map([a, b, child].map((agent) => [agent.id, agent]));
+    return createWorkspaceRootResolver((id) => agents.get(id))(child);
+  }
+  expect(resolveChild("a")).toBe(a);
+  expect(resolveChild("b")).toBe(b);
 });

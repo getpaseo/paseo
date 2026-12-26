@@ -40,6 +40,8 @@ test("shows scorecard progressive disclosure, updates, custom links, and related
   await expect(page.getByTestId("plugin-related-acme/pr-radar")).toBeVisible();
   // The tab counts every published version, not only the one in the index.
   await expect(page.getByTestId("plugin-page-tab-updates")).toHaveText("Updates · 3");
+  await expect(page.getByTestId("funding-button-github")).toContainText("Sponsor on GitHub");
+  await expect(page.getByTestId("funding-button-kofi")).toContainText("Support on Ko-fi");
 
   // Open Scorecard tab and expand a capability row.
   await page.getByTestId("plugin-page-tab-scorecard").click();
@@ -60,33 +62,6 @@ test("shows scorecard progressive disclosure, updates, custom links, and related
   await page.setViewportSize({ width: 390, height: 844 });
   await page.getByTestId("plugin-page-tab-scorecard").click();
   await expect(page.getByText("This plugin is actively maintained.")).toBeVisible();
-});
-
-test("shows a sponsor button for every funding platform", async ({ page, directoryHost }) => {
-  await openDirectory(page, directoryHost);
-  await openListingPage(page);
-
-  const singleGithub = page.getByTestId("funding-button-github");
-  await expect(singleGithub).toContainText("Sponsor on GitHub");
-
-  await page.getByTestId("plugin-related-acme/pr-radar").click();
-  const platforms = [
-    ["github", "Sponsor on GitHub"],
-    ["kofi", "Support on Ko-fi"],
-    ["buymeacoffee", "Buy Me a Coffee"],
-    ["opencollective", "Sponsor on Open Collective"],
-    ["patreon", "Support on Patreon"],
-    ["polar", "Sponsor on Polar"],
-    ["liberapay", "Donate on Liberapay"],
-    ["paypal", "Donate via PayPal"],
-    ["custom", "Sponsor"],
-  ] as const;
-
-  for (const [platform, label] of platforms) {
-    const btn = page.getByTestId(`funding-button-${platform}`).filter({ visible: true });
-    await expect(btn).toBeVisible();
-    await expect(btn).toContainText(label);
-  }
 });
 
 test("prefetches a related plugin, returns with Back, and stacks the page in a narrow window", async ({

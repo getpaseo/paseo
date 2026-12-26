@@ -5,6 +5,7 @@ import type {
   ArchiveHeadMeta,
   QueuedAgentMessagePayload,
 } from "../messages.js";
+import type { ScheduleSummary } from "../schedule/types.js";
 import { defineSyncCollection } from "./descriptor.js";
 
 /** One agent's message queue, in delivery order, plus whether it waits for the next prompt. */
@@ -52,4 +53,17 @@ export const ArchivedAgentHead = defineSyncCollection<
   key: ({ workspaceId }) => workspaceId,
   itemId: (item) => item.id,
   compare: newestArchiveFirst((item) => item.id),
+});
+
+/** Live (`active` and `paused`) agent heartbeats on a host. */
+export const LiveHeartbeatCollection = defineSyncCollection<
+  "heartbeat.live",
+  Record<string, never>,
+  ScheduleSummary
+>({
+  prefix: "heartbeat.live",
+  key: () => "host",
+  itemId: (schedule) => schedule.id,
+  compare: (left, right) =>
+    left.createdAt.localeCompare(right.createdAt) || left.id.localeCompare(right.id),
 });

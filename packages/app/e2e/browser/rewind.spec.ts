@@ -252,6 +252,7 @@ test.describe("Rewind sheet", () => {
     });
 
     try {
+      await session.client.waitForFinish(session.agentId);
       await openAgentRoute(page, session);
       await expectComposerVisible(page);
 
@@ -335,6 +336,7 @@ test.describe("Rewind sheet", () => {
     });
 
     try {
+      await session.client.waitForFinish(session.agentId);
       await openAgentRoute(page, session);
       await expectComposerVisible(page);
 
@@ -388,6 +390,7 @@ test.describe("Rewind sheet", () => {
     });
 
     try {
+      await session.client.waitForFinish(session.agentId);
       await openAgentRoute(page, session);
       await expectUserMessageVisible(page, cachedPrompt);
       const initialPalette = await searchRewindActions(page);

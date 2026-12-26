@@ -15,7 +15,7 @@ import type {
 } from "@/workspace-tabs/open-beside";
 import type { ProviderCommandProviders } from "@/utils/provider-command-templates";
 import type { WorkspaceCommands } from "./commands";
-import type { TerminalCreateQueue } from "./terminal-create-queue";
+import type { PendingCreations } from "./pending-creations";
 
 /** Layout store slice consumed by workspace commands. */
 export type WorkspaceLayoutStoreSnapshot = Pick<
@@ -25,6 +25,7 @@ export type WorkspaceLayoutStoreSnapshot = Pick<
   | "focusRestorationByWorkspace"
   | "openTab"
   | "replaceTab"
+  | "closeTab"
   | "setTabState"
   | "selectTabInPane"
   | "focusPane"
@@ -50,6 +51,10 @@ export interface WorkspaceTabCloseHost {
   ): Promise<boolean>;
   closePane(workspaceKey: string, paneId: string): Promise<boolean>;
   reopenClosedTab(workspaceKey: string): Promise<boolean> | boolean;
+  bindPendingTerminals?(
+    workspaceKey: string,
+    handler: { has(terminalId: string): boolean; cancel(terminalId: string): void },
+  ): () => void;
 }
 
 /** Where a newly created tab lands: beside the existing tabs of a pane, or in place of a tab. */
@@ -57,7 +62,7 @@ export type WorkspaceTabLaunchDestination =
   | { kind: "open"; paneId?: string }
   | { kind: "replace"; tabId: string };
 
-/** A request to create a terminal, from a command to the workspace's terminal queue. */
+/** A command's request to create a terminal and where its tab goes. */
 export interface WorkspaceTerminalCreateRequest {
   profile?: TerminalProfile;
   destination: WorkspaceTabLaunchDestination;
@@ -73,9 +78,16 @@ export interface WorkspaceTerminalTarget {
   directory: string;
 }
 
-/** What the user is told about a terminal create that waits, cannot run, or failed. */
+/** Outcome of asking the daemon to create a terminal. */
+export type WorkspaceTerminalCreateResult =
+  | { kind: "created"; terminal: WorkspaceCreatedTerminal }
+  | { kind: "inUse" }
+  | { kind: "connectionLost" }
+  | { kind: "failed"; reason: string }
+  | { kind: "empty" };
+
+/** What the user is told about a terminal create that cannot run or failed. */
 export type WorkspaceTerminalNotice =
-  | { kind: "queued" }
   | { kind: "directoryUnavailable" }
   | { kind: "failed"; reason: string };
 
@@ -140,15 +152,24 @@ export interface WorkspaceHostPort {
   };
   terminals: {
     /**
-     * Creates a terminal in `target.directory`, optionally from a profile. Rejects with the
-     * daemon's reason when it cannot start one, and resolves null when it reports neither.
+     * Whether the host accepts a client-chosen `terminalId` on `create_terminal_request`.
+     * COMPAT(terminalCreateWithId): added in v0.23.0, remove after 2027-06-26 once all hosts support it.
+     */
+    supportsClientId(serverId: string): boolean;
+    /**
+     * Creates a terminal in `target.directory`, optionally with a client-chosen `terminalId`
+     * and/or launch profile.
      */
     create(
-      input: WorkspaceTerminalTarget & { profile?: TerminalProfile },
-    ): Promise<WorkspaceCreatedTerminal | null>;
+      input: WorkspaceTerminalTarget & { terminalId?: string; profile?: TerminalProfile },
+    ): Promise<WorkspaceTerminalCreateResult>;
     /** Adds a created terminal to the cached terminal list of `target.directory` and refreshes it. */
     cacheCreated(input: WorkspaceTerminalTarget & { terminal: WorkspaceCreatedTerminal }): void;
-    /** Tells the user how a terminal create is going. */
+    /** Reloads the terminal list for a workspace when a terminal may already exist on the host. */
+    refreshTerminals(target: WorkspaceTerminalListTarget): void;
+    /** Stops a terminal. Rejects with an Error whose message is ready to show the user. */
+    kill(input: { serverId: string; terminalId: string }): Promise<void>;
+    /** Tells the user how a terminal create failed. */
     notify(notice: WorkspaceTerminalNotice): void;
   };
   /**
@@ -166,8 +187,6 @@ export interface WorkspaceHostPort {
       input: WorkspaceScriptsTarget & { scriptName: string; providerId: string },
     ): Promise<void>;
     closeTunnel(input: WorkspaceScriptsTarget & { scriptName: string }): Promise<void>;
-    /** Reloads the terminal list, which gains the terminal a script just started. */
-    refreshTerminals(target: WorkspaceTerminalListTarget): void;
     /** Tells the user an operation failed. */
     notifyFailure(message: string): void;
   };
@@ -217,6 +236,6 @@ export interface WorkspaceCommandContext {
   serverId: string;
   host: WorkspaceHostPort;
   commands: Pick<WorkspaceCommands, "tabs" | "panes">;
-  terminals: Pick<TerminalCreateQueue, "request">;
+  pendingCreations: Pick<PendingCreations, "start" | "get" | "cancel">;
   live(): WorkspaceScreenLive | null;
 }

@@ -145,4 +145,150 @@ describe("agent timeline content", () => {
     });
     expect(limitAgentTimelineItemContent(item)).toBe(item);
   });
+
+  test("bounds CJK and control characters in real UTF-8 JSON bytes", () => {
+    const cases: Array<{ item: AgentTimelineItem; budget: number }> = [
+      {
+        budget: 64 * 1024,
+        item: {
+          type: "tool_call",
+          callId: "cjk-tool",
+          name: "Bash",
+          status: "completed",
+          error: null,
+          detail: { type: "shell", command: "cat", output: "中".repeat(60_000) },
+        },
+      },
+      {
+        budget: 64 * 1024,
+        item: {
+          type: "tool_call",
+          callId: "ctrl-tool",
+          name: "Bash",
+          status: "completed",
+          error: null,
+          detail: { type: "shell", command: "cat", output: "\u0000".repeat(60_000) },
+        },
+      },
+      {
+        budget: 256 * 1024,
+        item: { type: "assistant_message", text: "中".repeat(200_000) },
+      },
+      {
+        budget: 256 * 1024,
+        item: { type: "assistant_message", text: "\u0000".repeat(200_000) },
+      },
+      {
+        budget: 256 * 1024,
+        item: { type: "user_message", text: "中".repeat(200_000), messageId: "u1" },
+      },
+    ];
+    for (const { item, budget } of cases) {
+      const limited = limitAgentTimelineItemContent(item);
+      expect(serializedBytes(limited)).toBeLessThanOrEqual(budget);
+      expect(AgentTimelineItemPayloadSchema.safeParse(limited).success).toBe(true);
+      expect(limitAgentTimelineItemContent(limited)).toBe(limited);
+    }
+  });
+
+  test("does not split surrogate pairs when cutting UTF-8 text", () => {
+    const item = limitAgentTimelineItemContent({
+      type: "tool_call",
+      callId: "emoji",
+      name: "Bash",
+      status: "completed",
+      error: null,
+      detail: { type: "shell", command: "echo", output: "🙂".repeat(30_000) },
+    });
+    if (item.type !== "tool_call" || item.detail.type !== "shell") throw new Error("shape");
+    expect(serializedBytes(item)).toBeLessThanOrEqual(64 * 1024);
+    expect(item.detail.output.isWellFormed()).toBe(true);
+    expect(limitAgentTimelineItemContent(item)).toBe(item);
+  });
+
+  test("bounds a wide object with 200,000 keys", () => {
+    const output: Record<string, string> = {};
+    const value = "x".repeat(100);
+    for (let index = 0; index < 200_000; index += 1) {
+      output[`key_${String(index).padStart(6, "0")}`] = value;
+    }
+    const item = limitAgentTimelineItemContent({
+      type: "tool_call",
+      callId: "wide",
+      name: "query",
+      status: "completed",
+      error: null,
+      detail: { type: "unknown", input: null, output },
+    });
+    if (item.type !== "tool_call" || item.detail.type !== "unknown") throw new Error("shape");
+    expect(serializedBytes(item)).toBeLessThanOrEqual(64 * 1024);
+    expect(Object.keys(item.detail.output as Record<string, unknown>).length).toBeLessThan(200_000);
+    expect(AgentTimelineItemPayloadSchema.safeParse(item).success).toBe(true);
+    expect(limitAgentTimelineItemContent(item)).toBe(item);
+  });
+
+  test("keeps required fields when both input and output are wide objects", () => {
+    const input: Record<string, string> = {};
+    const output: Record<string, string> = {};
+    const value = "y".repeat(60);
+    for (let index = 0; index < 50_000; index += 1) {
+      input[`in_${index}`] = value;
+      output[`out_${index}`] = value;
+    }
+    const item = limitAgentTimelineItemContent({
+      type: "tool_call",
+      callId: "wide-both",
+      name: "query",
+      status: "completed",
+      error: null,
+      detail: { type: "unknown", input, output },
+    });
+    if (item.type !== "tool_call" || item.detail.type !== "unknown") throw new Error("shape");
+    expect(serializedBytes(item)).toBeLessThanOrEqual(64 * 1024);
+    expect(AgentTimelineItemPayloadSchema.safeParse(item).success).toBe(true);
+    expect(item.detail.input).toBeTruthy();
+    expect(item.detail.output).toBeTruthy();
+    expect(Object.keys(item.detail.input as Record<string, unknown>).length).toBeGreaterThan(0);
+    expect(Object.keys(item.detail.output as Record<string, unknown>).length).toBeGreaterThan(0);
+    expect(limitAgentTimelineItemContent(item)).toBe(item);
+  });
+
+  test("drops an oversized object key and preserves intact entries on dense maps", () => {
+    const hugeKeyItem = limitAgentTimelineItemContent({
+      type: "tool_call",
+      callId: "huge-key",
+      name: "query",
+      status: "completed",
+      error: null,
+      detail: { type: "unknown", input: null, output: { ["k".repeat(100_000)]: 1, ok: true } },
+    });
+    if (hugeKeyItem.type !== "tool_call" || hugeKeyItem.detail.type !== "unknown") {
+      throw new Error("shape");
+    }
+    expect(serializedBytes(hugeKeyItem)).toBeLessThanOrEqual(64 * 1024);
+    expect(hugeKeyItem.detail.output).toEqual({ ok: true });
+    expect(AgentTimelineItemPayloadSchema.safeParse(hugeKeyItem).success).toBe(true);
+
+    const denseMap: Record<string, string> = {};
+    for (let index = 0; index < 5_000; index += 1) {
+      denseMap[`k${index}`] = "v".repeat(50);
+    }
+    const denseItem = limitAgentTimelineItemContent({
+      type: "tool_call",
+      callId: "dense",
+      name: "query",
+      status: "completed",
+      error: null,
+      detail: { type: "unknown", input: null, output: denseMap },
+    });
+    if (denseItem.type !== "tool_call" || denseItem.detail.type !== "unknown") {
+      throw new Error("shape");
+    }
+    expect(serializedBytes(denseItem)).toBeLessThanOrEqual(64 * 1024);
+    const kept = Object.entries(denseItem.detail.output as Record<string, string>);
+    expect(kept.length).toBeGreaterThan(0);
+    expect(kept.length).toBeLessThan(5_000);
+    expect(kept.every(([, val]) => val.length === 50)).toBe(true);
+    expect(limitAgentTimelineItemContent(denseItem)).toBe(denseItem);
+  });
 });

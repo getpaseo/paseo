@@ -13,7 +13,9 @@ import {
   extractWsBearerToken,
   hashDaemonPassword,
   isBearerTokenValidAsync,
+  passwordSourceKeyForIp,
   resolveAgentMcpCaller,
+  separateUpgradePassword,
   shouldBypassBearerAuth,
 } from "./auth.js";
 import { resolveSessionAdmission } from "./session-admission-auth.js";
@@ -56,6 +58,21 @@ describe("daemon bearer validator", () => {
     expect(protocol).toBe("paseo.bearer.secret.with.dots");
     expect(extractWsBearerToken(protocol)).toBe("secret.with.dots");
     expect(extractWsBearerToken("paseo.other.secret")).toBeNull();
+  });
+
+  test("separates the password from the rest of an upgrade's headers, wherever it was sent", () => {
+    const host = "daemon.local";
+    const password = "secret";
+    const authorization = "Bearer secret";
+    const protocol = { "sec-websocket-protocol": "paseo.bearer.secret" };
+    const separated = { password, otherHeaders: { host } };
+
+    expect(separateUpgradePassword({ host, authorization })).toEqual(separated);
+    expect(separateUpgradePassword({ host, ...protocol })).toEqual(separated);
+    expect(separateUpgradePassword({ host, authorization, ...protocol })).toEqual(separated);
+
+    const without = { host, authorization: "Basic abc", "sec-websocket-protocol": "chat" };
+    expect(separateUpgradePassword(without)).toEqual({ password: null, otherHeaders: without });
   });
 
   test("bypasses bearer auth for preflight, liveness, and capability-token routes", () => {
@@ -103,6 +120,13 @@ describe("daemon bearer validator", () => {
     await settled;
     expect(statusCode).toBe(429);
     expect(body).toEqual({ error: "Too many authentication attempts" });
+  });
+
+  test("normalizes IPv4, IPv4-mapped IPv6, and upper-case IPv6 into source keys", () => {
+    expect(passwordSourceKeyForIp("::ffff:192.0.2.10", "http")).toBe("ip:192.0.2.10");
+    expect(passwordSourceKeyForIp("[2001:DB8::1%eth0]", "direct")).toBe("ip:2001:db8::1");
+    expect(passwordSourceKeyForIp(undefined, "direct")).toBe("direct");
+    expect(passwordSourceKeyForIp("not-an-ip", "http")).toBe("http");
   });
 });
 

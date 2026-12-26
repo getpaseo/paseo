@@ -35,46 +35,44 @@ test("directory values and structural visibility", () => {
 const instanceSettings = {
   managedDirPath: "/home/providers/work",
   fields: [
-    { type: "directory", key: "dir", label: "Directory", defaultLabel: "~" },
-    { type: "select", key: "authMode", label: "Sign-in", options: [{ value: "a", label: "A" }] },
+    { type: "directory", key: "dir", label: "Directory" },
+    {
+      type: "select",
+      key: "credentialSource",
+      label: "Sign-in",
+      options: [{ value: "a", label: "A" }],
+    },
     {
       type: "text",
       key: "baseUrl",
       label: "Base URL",
-      visibleWhen: { key: "authMode", equals: "b" },
+      visibleWhen: { key: "credentialSource", equals: "b" },
     },
     { type: "secret", key: "apiKey", label: "API key", required: true },
     { type: "toggle", key: "share", label: "Share", default: false },
   ],
-  values: { authMode: "a", share: false },
+  values: { credentialSource: "a", share: false },
   secretStatus: { apiKey: true },
 };
 
 describe("provider instance config", () => {
-  test("saves instanceDir and instanceSettings on a provider override", () => {
+  test("saves instanceSettings on a provider override", () => {
     const parsed = ProviderOverridesSchema.parse({
       "claude-work": {
         extends: "claude",
         label: "Claude (Work)",
-        instanceDir: true,
-        instanceSettings: { authMode: "subscription", nested: { list: [1, "x", null] } },
+        instanceSettings: { credentialSource: "subscription", nested: { list: [1, "x", null] } },
       },
     });
 
     expect(parsed["claude-work"]).toMatchObject({
-      instanceDir: true,
-      instanceSettings: { authMode: "subscription", nested: { list: [1, "x", null] } },
+      instanceSettings: { credentialSource: "subscription", nested: { list: [1, "x", null] } },
     });
   });
 
   test("leaves both fields absent on existing entries", () => {
     const parsed = ProviderOverrideSchema.parse({ extends: "claude", label: "Claude" });
-    expect(parsed).not.toHaveProperty("instanceDir");
     expect(parsed).not.toHaveProperty("instanceSettings");
-  });
-
-  test("instanceDir can only be switched on", () => {
-    expect(ProviderOverrideSchema.safeParse({ instanceDir: false }).success).toBe(false);
   });
 });
 
