@@ -146,6 +146,8 @@ export interface AccessHelloEvidence<Admission = AccessAdmission> {
   /** Carries the host password sent in the hello, the device key and the invitation. */
   hello: WSHelloMessage;
   transport?: "direct" | "relay";
+  /** Caller source key for password attempt backoff isolation. */
+  sourceKey?: string;
   /** The host password sent as a direct connection opened. */
   passwordOnOpen?: string;
   /** How the socket was admitted when it opened: over local IPC, or by the host itself. */
@@ -531,6 +533,7 @@ export class AccessService {
   async admitHttpRequest(input: {
     localIpc: boolean;
     bearerToken: string | null;
+    sourceKey?: string;
   }): Promise<AccessHttpAdmissionResult> {
     if (input.localIpc) {
       return { ok: true, accountId: "owner" };
@@ -548,7 +551,9 @@ export class AccessService {
     if (input.bearerToken === null) {
       return { ok: false, status: 401, throttled: false };
     }
-    const verification = await passwordStore.verify(input.bearerToken);
+    const verification = await passwordStore.verify(input.bearerToken, {
+      sourceKey: input.sourceKey,
+    });
     if (!verification.ok) {
       return {
         ok: false,
@@ -563,6 +568,7 @@ export class AccessService {
     localIpc: boolean;
     bearerToken: string | null;
     hasAuthorizationHeader: boolean;
+    sourceKey?: string;
   }): Promise<AgentMcpBearerAdmission> {
     if (input.bearerToken === null) {
       return input.localIpc && !input.hasAuthorizationHeader
@@ -573,7 +579,9 @@ export class AccessService {
     if (!passwordStore || !passwordStore.getPasswordHash()) {
       return { ok: false, throttled: false };
     }
-    const verification = await passwordStore.verify(input.bearerToken);
+    const verification = await passwordStore.verify(input.bearerToken, {
+      sourceKey: input.sourceKey,
+    });
     if (verification.ok) {
       return { ok: true };
     }
@@ -689,6 +697,7 @@ export class AccessService {
     hello,
     passwordOnOpen,
     proof,
+    sourceKey,
   }: AccessHelloEvidence<unknown>): Promise<HostPasswordVerdict> {
     const onOpen = { sentIn: "upgrade" as const, password: passwordOnOpen };
     const inHello = {
@@ -702,7 +711,7 @@ export class AccessService {
       if (password === undefined) continue;
       // The store accepts anything once it holds no password, which can happen between two checks.
       if (!this.hasHostPassword()) return { kind: "wrong" };
-      const verification = await this.passwordStore?.verify(password);
+      const verification = await this.passwordStore?.verify(password, { sourceKey });
       if (verification?.ok) return { kind: "correct", sentIn };
       if (verification?.throttled) return { kind: "throttled" };
     }

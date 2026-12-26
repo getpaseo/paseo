@@ -397,7 +397,7 @@ describe("Agent MCP per-agent capability token authentication", () => {
       await passwordClient.close();
     }
 
-    // Throttled password attempt returns 429 Too Many Requests.
+    // Throttled wrong password attempt returns 429 Too Many Requests while the single slot is held.
     holdFirstWrong = true;
     const firstAttempt = fetch(mcpUrl, {
       method: "POST",
@@ -413,7 +413,7 @@ describe("Agent MCP per-agent capability token authentication", () => {
       method: "POST",
       headers: {
         "content-type": "application/json",
-        Authorization: "Bearer owner-secret",
+        Authorization: "Bearer another-wrong",
       },
       body: MCP_INIT_BODY,
     });

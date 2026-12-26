@@ -5,9 +5,29 @@ import type { HelloRejectedAction, SessionScope } from "@getpaseo/protocol/acces
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
 import type { DaemonPermission } from "@getpaseo/protocol/daemon-permissions";
 import type { AccessService } from "./access/index.js";
+import type {
+  DaemonPasswordStore,
+  EnvironmentPasswordSeed,
+  VerifyDaemonPasswordOptions,
+} from "./auth/daemon-password-store.js";
+import { normalizeObservedRemoteIp } from "./connected-clients.js";
 import { isLoopbackRemoteAddress } from "./loopback-agent-endpoint.js";
-import type { DaemonPasswordStore } from "./auth/daemon-password-store.js";
 import { isOwnerSocket } from "./owner-ipc.js";
+
+export function passwordSourceKeyForIp(
+  rawIp: string | undefined,
+  fallback: "direct" | "http",
+): string {
+  const normalized = normalizeObservedRemoteIp(rawIp);
+  return normalized ? `ip:${normalized}` : fallback;
+}
+
+export function passwordSourceKeyForHttpRequest(req: {
+  ip?: string;
+  socket?: { remoteAddress?: string };
+}): string {
+  return passwordSourceKeyForIp(req.ip ?? req.socket?.remoteAddress, "http");
+}
 
 export const DAEMON_PASSWORD_BCRYPT_COST = 12;
 export const DAEMON_PASSWORD_MAX_UTF8_BYTES = 72;
@@ -33,10 +53,14 @@ export type HttpPluginAccessResult =
 export interface DaemonAuthConfig {
   password?: string;
   managedByEnv?: boolean;
+  envSeed?: EnvironmentPasswordSeed;
   passwordStore?: DaemonPasswordStore;
   accessService?: AccessService;
   getPasswordHash?: () => string | undefined;
-  verifyPassword?: (token: string) => Promise<DaemonPasswordVerification>;
+  verifyPassword?: (
+    token: string,
+    options?: VerifyDaemonPasswordOptions,
+  ) => Promise<DaemonPasswordVerification>;
   authorizeHttpWithPlugins?: (input: {
     headers: IncomingHttpHeaders;
     remoteAddress?: string;
@@ -94,6 +118,7 @@ export function resolveDaemonPasswordHash(auth: DaemonAuthConfig | undefined): s
 export async function verifyDaemonPasswordToken(
   auth: DaemonAuthConfig | undefined,
   token: string | null,
+  options?: VerifyDaemonPasswordOptions,
 ): Promise<DaemonPasswordVerification> {
   const password = resolveDaemonPasswordHash(auth);
   if (!password) {
@@ -103,7 +128,7 @@ export async function verifyDaemonPasswordToken(
     return { ok: false, throttled: false };
   }
   if (auth?.verifyPassword) {
-    return auth.verifyPassword(token);
+    return auth.verifyPassword(token, options);
   }
   return { ok: await compare(token, password), throttled: false };
 }
@@ -218,7 +243,8 @@ export function createRequireBearerMiddleware(
     void (async () => {
       try {
         const token = extractHttpBearerToken(req.header("authorization"));
-        const verification = await verifyDaemonPasswordToken(auth, token);
+        const sourceKey = passwordSourceKeyForHttpRequest(req);
+        const verification = await verifyDaemonPasswordToken(auth, token, { sourceKey });
         if (!verification.ok) {
           onReject?.({
             path: req.path,
@@ -294,7 +320,12 @@ async function resolveAccessHttpIdentity(
     return { accountId: "owner", authMethod: "unprotected" };
   }
   const token = extractHttpBearerToken(req.header("authorization"));
-  const admission = await accessService.admitHttpRequest({ localIpc, bearerToken: token });
+  const sourceKey = passwordSourceKeyForHttpRequest(req);
+  const admission = await accessService.admitHttpRequest({
+    localIpc,
+    bearerToken: token,
+    sourceKey,
+  });
   if (!admission.ok) {
     onReject?.({ path: req.path, method: req.method, hasToken: token !== null });
     res.status(admission.status).json({
@@ -330,8 +361,12 @@ export interface ResolveAgentMcpCallerInput {
   queryCallerAgentId: string | undefined;
   resolveAgentToken: (token: string) => string | null;
   localIpc?: boolean;
+  sourceKey?: string;
   passwordHash: string | undefined;
-  verifyPassword?: (token: string) => Promise<DaemonPasswordVerification>;
+  verifyPassword?: (
+    token: string,
+    options?: VerifyDaemonPasswordOptions,
+  ) => Promise<DaemonPasswordVerification>;
   accessService?: AccessService;
 }
 
@@ -374,6 +409,7 @@ export async function resolveAgentMcpCaller(
       localIpc: input.localIpc === true,
       bearerToken: token,
       hasAuthorizationHeader: input.authorizationHeader !== undefined,
+      sourceKey: input.sourceKey,
     });
     if (admitted.ok) {
       return { kind: "owner", callerAgentId: input.queryCallerAgentId || undefined };
@@ -383,7 +419,7 @@ export async function resolveAgentMcpCaller(
 
   if (input.passwordHash) {
     const verification = input.verifyPassword
-      ? await input.verifyPassword(token)
+      ? await input.verifyPassword(token, { sourceKey: input.sourceKey })
       : { ok: await compare(token, input.passwordHash), throttled: false };
     if (verification.ok) {
       return { kind: "owner", callerAgentId: input.queryCallerAgentId || undefined };
