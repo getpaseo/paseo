@@ -1,6 +1,7 @@
-import { useCallback, useMemo, useRef, useState } from "react";
+import { useCallback, useMemo, useState, useSyncExternalStore } from "react";
 import { useTranslation } from "react-i18next";
 import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-modal-sheet";
+import { createLeaveModel } from "@/components/settings/leave-model";
 import { confirmDialog } from "@/utils/confirm-dialog";
 import { ProviderDetail, useProviderDetail } from "./provider-detail";
 import { ProviderGlyph } from "./provider-glyph";
@@ -27,30 +28,34 @@ export function ProviderDetailSheet({
   onOpenProvider: (providerId: string) => void;
   frame?: ProviderSheetFrame;
 }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const detail = useProviderDetail({ serverId, provider, onRemoved: onClose });
-  const [settingsDirty, setSettingsDirty] = useState(false);
-  const askingRef = useRef(false);
-
-  const confirmDiscard = useCallback(
-    (action: () => void) => {
-      if (!settingsDirty) return action();
-      if (askingRef.current) return;
-      askingRef.current = true;
-      void confirmDialog({
-        title: t("settings.providers.instance.discardTitle"),
-        message: t("settings.providers.instance.discardMessage"),
-        confirmLabel: t("settings.providers.instance.discardConfirm"),
-        cancelLabel: t("common.actions.cancel"),
+  const [leave] = useState(() =>
+    createLeaveModel((question) =>
+      confirmDialog({
+        ...question,
+        cancelLabel: i18n.t("common.actions.cancel"),
         destructive: true,
-      })
-        .then((discard) => void (discard && action()))
-        .finally(() => void (askingRef.current = false));
-    },
-    [settingsDirty, t],
+      }),
+    ),
   );
-
-  const guardedClose = useCallback(() => confirmDiscard(onClose), [confirmDiscard, onClose]);
+  const settingsDirty = useSyncExternalStore(leave.subscribe, leave.isDirty, leave.isDirty);
+  const handleSettingsDirtyChange = useCallback(
+    (isDirty: boolean) => {
+      leave.declare(
+        isDirty
+          ? {
+              isDirty: true,
+              title: t("settings.providers.instance.discardTitle"),
+              message: t("settings.providers.instance.discardMessage"),
+              confirmLabel: t("settings.providers.instance.discardConfirm"),
+            }
+          : null,
+      );
+    },
+    [leave, t],
+  );
+  const guardedClose = useCallback(() => leave.confirmAction(onClose), [leave, onClose]);
 
   const label = detail.label;
   const entry = detail.presence.kind === "found" ? detail.presence.entry : null;
@@ -71,7 +76,7 @@ export function ProviderDetailSheet({
           entry={entry}
           frame="sheet"
           onOpenProvider={onOpenProvider}
-          confirmDuplicate={confirmDiscard}
+          confirmDuplicate={leave.confirmAction}
         />
       ) : undefined,
       back: frame.returns
@@ -82,12 +87,12 @@ export function ProviderDetailSheet({
         : undefined,
     }),
     [
-      confirmDiscard,
       detail,
       entry,
       frame.returns,
       guardedClose,
       label,
+      leave.confirmAction,
       onOpenProvider,
       provider,
       serverId,
@@ -109,7 +114,7 @@ export function ProviderDetailSheet({
       <ProviderDetail
         serverId={serverId}
         detail={detail}
-        onSettingsDirtyChange={setSettingsDirty}
+        onSettingsDirtyChange={handleSettingsDirtyChange}
       />
     </AdaptiveModalSheet>
   );

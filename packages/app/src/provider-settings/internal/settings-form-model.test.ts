@@ -71,12 +71,12 @@ function createWriter(opts: { hold?: boolean; failSecrets?: string } = {}) {
 describe("openProviderSettingsForm", () => {
   it("prunes clean reverts, clears invalid dirs, and compares host values by value", async () => {
     const f = openProviderSettingsForm(host({ values: { url: "https://old.test" } }));
-    f.setValue("src", "key");
-    f.setValue("src", "cli");
+    f.setSelect("src", "key");
+    f.setSelect("src", "cli");
     f.setDirectoryMode("dir", "managed");
     f.setDirectoryMode("dir", "default");
-    f.setValue("url", "https://mine.test");
-    f.setValue("url", "https://old.test");
+    f.setText("url", "https://mine.test");
+    f.setText("url", "https://old.test");
     expect(f.getState()).toMatchObject({ isDirty: false, canSave: false });
 
     f.applyHost(
@@ -88,9 +88,9 @@ describe("openProviderSettingsForm", () => {
       effective: { src: "oauth" },
       textValues: { url: "https://o.test" },
     });
-    f.setValue("share", true);
-    f.setValue("share", false);
-    f.setValue("url", "https://final.test");
+    f.setToggle("share", true);
+    f.setToggle("share", false);
+    f.setText("url", "https://final.test");
     const rec = createWriter();
     await expect(f.save(rec.writer)).resolves.toBe(true);
     expect(rec.calls).toEqual([["values", [{ key: "url", value: "https://final.test" }]]]);
@@ -112,21 +112,43 @@ describe("openProviderSettingsForm", () => {
     expect(v.getState().revisions.dir).toBe((rev.dir ?? 0) + 1);
   });
 
+  it("drops whitespace-only edits so later host updates are not overwritten", async () => {
+    const f = openProviderSettingsForm(
+      host({ values: { url: "https://old.test", dir: { mode: "custom", path: "/work" } } }),
+    );
+    f.setText("url", "https://old.test ");
+    f.setDirectoryPath("dir", " /work ");
+    expect(f.getState()).toMatchObject({ isDirty: false, canSave: false });
+
+    f.applyHost(
+      host({ values: { url: "https://new.test", dir: { mode: "custom", path: "/other" } } }),
+    );
+    expect(f.getState()).toMatchObject({
+      isDirty: false,
+      textValues: { url: "https://new.test", dir: "/other" },
+    });
+
+    f.setSelect("src", "oauth");
+    const rec = createWriter();
+    await expect(f.save(rec.writer)).resolves.toBe(true);
+    expect(rec.calls).toEqual([["values", [{ key: "src", value: "oauth" }]]]);
+  });
+
   it("clears hidden conditional drafts and keeps unset selects unset", async () => {
     const f = openProviderSettingsForm(host());
-    f.setValue("src", "key");
+    f.setSelect("src", "key");
     f.setSecretText("apiKey", "sk-abandoned");
-    f.setValue("src", "cli");
+    f.setSelect("src", "cli");
     f.setDirectoryMode("dir", "managed");
-    f.setValue("share", true);
+    f.setToggle("share", true);
     f.setDirectoryMode("dir", "default");
     expect(f.getState().isDirty).toBe(false);
 
-    f.setValue("url", "https://gw.test");
+    f.setText("url", "https://gw.test");
     const rec = createWriter();
     await expect(f.save(rec.writer)).resolves.toBe(true);
     expect(rec.calls).toEqual([["values", [{ key: "url", value: "https://gw.test" }]]]);
-    f.setValue("src", "key");
+    f.setSelect("src", "key");
     expect(f.getState().textValues.apiKey).toBe("");
     f.setDirectoryMode("dir", "managed");
     expect(f.getState().effective.share).toBe(false);
@@ -138,15 +160,15 @@ describe("openProviderSettingsForm", () => {
     const u = openProviderSettingsForm(host({ fields, values: {} }));
     expect(u.getState().effective.region).toBeUndefined();
     expect(u.getState().visibleFields.map((x) => x.key)).toEqual(["region"]);
-    u.setValue("region", "");
+    u.setSelect("region", "");
     expect(u.getState().visibleFields.map((x) => x.key)).toEqual(["region", "ep"]);
   });
 
   it("writes secrets before config, stays dirty in flight, and retries only failed stage", async () => {
     const f = openProviderSettingsForm(host());
-    f.setValue("src", "key");
+    f.setSelect("src", "key");
     f.setSecretText("apiKey", "  sk-live  ");
-    f.setValue("url", " https://api.z.ai ");
+    f.setText("url", " https://api.z.ai ");
     const rec = createWriter({ hold: true });
     const first = f.save(rec.writer);
     expect(f.getState()).toMatchObject({ isSaving: true, isDirty: true, canSave: false });
@@ -185,7 +207,7 @@ describe("openProviderSettingsForm", () => {
 
   it("preserves drafts on secret refusal, supports clear Undo, and blocks empty Custom paths", async () => {
     const f = openProviderSettingsForm(host());
-    f.setValue("src", "key");
+    f.setSelect("src", "key");
     f.setSecretText("apiKey", "sk-fail");
     const bad = createWriter({ failSecrets: "Read-only" });
     await expect(f.save(bad.writer)).resolves.toBe(false);
@@ -206,7 +228,7 @@ describe("openProviderSettingsForm", () => {
 
     const d = openProviderSettingsForm(host());
     d.setDirectoryMode("dir", "custom");
-    d.setValue("url", "https://gw.test");
+    d.setText("url", "https://gw.test");
     expect(d.getState()).toMatchObject({ isDirty: true, canSave: false });
     d.setDirectoryPath("dir", "/mine");
     expect(d.getState().canSave).toBe(true);

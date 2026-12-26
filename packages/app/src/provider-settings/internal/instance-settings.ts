@@ -34,6 +34,19 @@ export interface SettingWrite {
   value: SettingValue | undefined;
 }
 
+/** Applies setting updates onto a baseline object. `undefined` removes the key. */
+export function applySettingWrites<V = unknown>(
+  base: Readonly<Record<string, V>>,
+  updates: readonly SettingWrite[],
+): Record<string, V | SettingValue> {
+  const next: Record<string, V | SettingValue> = { ...base };
+  for (const { key, value } of updates) {
+    if (value === undefined) delete next[key];
+    else next[key] = value;
+  }
+  return next;
+}
+
 /** Names the writes to one provider's declared settings. */
 export function settingWritesKey(serverId: string, providerId: string) {
   return ["provider-settings", serverId, providerId] as const;
@@ -166,14 +179,9 @@ export function createProviderSettingsWriter({
     {
       kind: "provider-settings",
       mutationKey: settingWritesKey(serverId, providerId),
-      buildPatch: (stored, updates) => {
-        const next = { ...stored?.instanceSettings };
-        for (const { key, value } of updates) {
-          if (value === undefined) delete next[key];
-          else next[key] = value;
-        }
-        return { instanceSettings: next };
-      },
+      buildPatch: (stored, updates) => ({
+        instanceSettings: applySettingWrites(stored?.instanceSettings ?? {}, updates),
+      }),
     },
   );
   const isStored = (key: string) =>

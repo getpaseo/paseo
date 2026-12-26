@@ -7,11 +7,12 @@ import {
 } from "@getpaseo/protocol/provider-config";
 import equal from "fast-deep-equal";
 import { toErrorMessage } from "@/utils/error-messages";
-import type {
-  ProviderSettingsWriter,
-  SecretUpdate,
-  SettingValue,
-  SettingWrite,
+import {
+  applySettingWrites,
+  type ProviderSettingsWriter,
+  type SecretUpdate,
+  type SettingValue,
+  type SettingWrite,
 } from "./instance-settings";
 
 /** Plain TypeScript model for the Provider Settings card. See docs/forms.md. */
@@ -24,8 +25,14 @@ export interface ProviderSettingsFormHost {
 }
 export type ProviderSettingsFormModel = ReturnType<typeof openProviderSettingsForm>;
 
-type DirDraft = { mode: "default" } | { mode: "managed" } | { mode: "custom"; text: string };
-type DraftValue = DirDraft | string | boolean;
+type DirDraft =
+  | { kind: "directory"; mode: "default" | "managed" }
+  | { kind: "directory"; mode: "custom"; text: string };
+type Draft =
+  | DirDraft
+  | { kind: "select"; value: string }
+  | { kind: "toggle"; value: boolean }
+  | { kind: "text"; text: string };
 type SecretOp = { kind: "replace"; text: string } | { kind: "clear" };
 
 const parseDir = (raw: unknown) => DirectoryFieldValueSchema.safeParse(raw).data;
@@ -33,38 +40,47 @@ const customPath = (raw: unknown) => {
   const parsed = parseDir(raw);
   return parsed?.mode === "custom" ? parsed.path : null;
 };
-function readDirView(raw: unknown, draft: DirDraft | undefined) {
+
+function readDirView(raw: unknown, draft: Draft | undefined) {
   const parsed = parseDir(raw);
   const hostMode: DirectoryMode | null = parsed?.mode ?? (raw === undefined ? "default" : null);
-  return {
-    mode: draft ? draft.mode : hostMode,
-    path: draft?.mode === "custom" ? draft.text : (customPath(raw) ?? ""),
-  };
-}
-
-function toSettingValue(f: ProviderConfigField, d: DraftValue): SettingValue | undefined {
-  if (f.type === "directory") {
-    const dir = d as DirDraft;
-    if (dir.mode === "default") return undefined;
-    return dir.mode === "managed" ? { mode: "managed" } : { mode: "custom", path: dir.text.trim() };
+  if (draft?.kind === "directory") {
+    return {
+      mode: draft.mode,
+      path: draft.mode === "custom" ? draft.text : (customPath(raw) ?? ""),
+    };
   }
-  return f.type === "text" ? (d as string).trim() || undefined : (d as SettingValue);
+  return { mode: hostMode, path: customPath(raw) ?? "" };
 }
 
-const needsNormalize = (f: ProviderConfigField | undefined, prev: DraftValue, next: unknown) =>
-  f?.type === "directory"
-    ? (prev as DirDraft).mode === "custom" && (prev as { text: string }).text !== customPath(next)
-    : f?.type === "text" && prev !== (next ?? "");
+function toSettingValue(d: Draft): SettingValue | undefined {
+  switch (d.kind) {
+    case "directory":
+      if (d.mode === "custom") return { mode: "custom", path: d.text.trim() };
+      return d.mode === "managed" ? { mode: "managed" } : undefined;
+    case "text":
+      return d.text.trim() || undefined;
+    case "select":
+    case "toggle":
+      return d.value;
+  }
+}
+
+function needsNormalize(prev: Draft, next: unknown): boolean {
+  if (prev.kind === "directory") return prev.mode === "custom" && prev.text !== customPath(next);
+  if (prev.kind === "text") return prev.text !== (next ?? "");
+  return false;
+}
 
 export function openProviderSettingsForm(initial: ProviderSettingsFormHost) {
   const listeners = new Set<() => void>();
-  const copy = (h: ProviderSettingsFormHost) => ({
+  const copy = (h: ProviderSettingsFormHost): ProviderSettingsFormHost => ({
     ...h,
     values: { ...h.values },
     secretStatus: { ...h.secretStatus },
   });
-  let host: ProviderSettingsFormHost = copy(initial);
-  const drafts: Record<string, DraftValue> = Object.create(null);
+  let host = copy(initial);
+  const drafts: Record<string, Draft> = Object.create(null);
   const secrets: Record<string, SecretOp> = Object.create(null);
   const revisions: Record<string, number> = Object.create(null);
   let saving = false;
@@ -74,34 +90,22 @@ export function openProviderSettingsForm(initial: ProviderSettingsFormHost) {
   const find = (k: string) => host.fields.find((f) => f.key === k);
 
   function buildMerged() {
-    const merged: Record<string, unknown> = { ...host.values };
+    const writes: SettingWrite[] = [];
     for (const f of host.fields) {
       if (!Object.hasOwn(drafts, f.key) || f.type === "secret") continue;
-      const next = toSettingValue(f, drafts[f.key]);
-      if (next === undefined) delete merged[f.key];
-      else merged[f.key] = next;
+      writes.push({ key: f.key, value: toSettingValue(drafts[f.key]) });
     }
-    return merged;
+    return applySettingWrites(host.values, writes);
   }
 
-  function matchesHost(
-    f: ProviderConfigField,
-    d: DraftValue,
-    eff: Readonly<Record<string, unknown>>,
-    exact = false,
-  ): boolean {
-    if (f.type === "select") return d === eff[f.key];
-    if (f.type === "toggle") return d === (eff[f.key] === true);
-    if (f.type === "secret") return false;
-    if (f.type === "text" && exact) {
-      return d === (typeof host.values[f.key] === "string" ? host.values[f.key] : "");
+  function matchesHost(k: string, d: Draft, eff: Readonly<Record<string, unknown>>): boolean {
+    if (d.kind === "select") return d.value === eff[k];
+    if (d.kind === "toggle") return d.value === (eff[k] === true);
+    if (d.kind === "directory" && d.mode === "custom") {
+      const existing = customPath(host.values[k]);
+      return existing !== null && d.text.trim() === existing;
     }
-    if (f.type === "directory" && (d as DirDraft).mode === "custom") {
-      const existing = customPath(host.values[f.key]);
-      const text = (d as { mode: "custom"; text: string }).text;
-      return existing !== null && (exact ? text === existing : text.trim() === existing);
-    }
-    return equal(toSettingValue(f, d), host.values[f.key]);
+    return equal(toSettingValue(d), host.values[k]);
   }
 
   function pruneHidden(): void {
@@ -138,15 +142,15 @@ export function openProviderSettingsForm(initial: ProviderSettingsFormHost) {
         }
       } else if (Object.hasOwn(drafts, f.key)) {
         const d = drafts[f.key];
-        if (f.type === "directory" && (d as DirDraft).mode === "custom") {
+        if (d.kind === "directory" && d.mode === "custom") {
           stagedCustom = true;
-          if (!(d as { text: string }).text.trim()) {
+          if (!d.text.trim()) {
             invalidCustom = true;
             continue;
           }
         }
-        if (!matchesHost(f, d, effHost)) {
-          configUpdates.push({ key: f.key, value: toSettingValue(f, d) });
+        if (!matchesHost(f.key, d, effHost)) {
+          configUpdates.push({ key: f.key, value: toSettingValue(d) });
         }
       }
     }
@@ -163,16 +167,14 @@ export function openProviderSettingsForm(initial: ProviderSettingsFormHost) {
     const pendingSecretClears: Record<string, boolean> = {};
     for (const f of visibleFields) {
       const k = f.key;
+      const d = Object.hasOwn(drafts, k) ? drafts[k] : undefined;
       if (f.type === "directory") {
-        const view = readDirView(
-          host.values[k],
-          Object.hasOwn(drafts, k) ? (drafts[k] as DirDraft) : undefined,
-        );
+        const view = readDirView(host.values[k], d);
         directoryModes[k] = view.mode;
         textValues[k] = view.path;
       } else if (f.type === "text") {
         const saved = typeof effective[k] === "string" ? (effective[k] as string) : "";
-        textValues[k] = Object.hasOwn(drafts, k) ? (drafts[k] as string) : saved;
+        textValues[k] = d?.kind === "text" ? d.text : saved;
       } else if (f.type === "secret") {
         const op = secrets[k];
         textValues[k] = op?.kind === "replace" ? op.text : "";
@@ -201,9 +203,9 @@ export function openProviderSettingsForm(initial: ProviderSettingsFormHost) {
     state = derive();
     for (const fn of listeners) fn();
   };
-  const stage = (k: string, field: ProviderConfigField, draft: DraftValue) => {
+  const stage = (k: string, draft: Draft) => {
     const effHost = effectiveProviderSettings(host.fields, host.values);
-    if (matchesHost(field, draft, effHost, true)) delete drafts[k];
+    if (matchesHost(k, draft, effHost)) delete drafts[k];
     else drafts[k] = draft;
     error = null;
     pruneHidden();
@@ -242,28 +244,37 @@ export function openProviderSettingsForm(initial: ProviderSettingsFormHost) {
           }
         } else if (!Object.hasOwn(drafts, k)) {
           if (!equal(prevVals[k], host.values[k])) bump(k);
-        } else if (!saving && matchesHost(f, drafts[k], eff)) {
+        } else if (!saving && matchesHost(k, drafts[k], eff)) {
           const prev = drafts[k];
           delete drafts[k];
-          if (needsNormalize(f, prev, host.values[k])) bump(k);
+          if (needsNormalize(prev, host.values[k])) bump(k);
         }
       }
       if (!saving) pruneHidden();
       publish();
     },
     setDirectoryMode(k: string, mode: DirectoryMode) {
-      const f = find(k);
-      if (saving || f?.type !== "directory") return;
-      if (mode === "custom") bump(k);
-      stage(k, f, mode === "custom" ? { mode, text: customPath(host.values[k]) ?? "" } : { mode });
+      if (saving || find(k)?.type !== "directory") return;
+      if (mode === "custom") {
+        bump(k);
+        stage(k, { kind: "directory", mode: "custom", text: customPath(host.values[k]) ?? "" });
+      } else {
+        stage(k, { kind: "directory", mode });
+      }
     },
     setDirectoryPath(k: string, text: string) {
-      const f = find(k);
-      if (!saving && f?.type === "directory") stage(k, f, { mode: "custom", text });
+      if (!saving && find(k)?.type === "directory") {
+        stage(k, { kind: "directory", mode: "custom", text });
+      }
     },
-    setValue(k: string, value: string | boolean) {
-      const f = find(k);
-      if (!saving && f && f.type !== "directory" && f.type !== "secret") stage(k, f, value);
+    setSelect(k: string, value: string) {
+      if (!saving && find(k)?.type === "select") stage(k, { kind: "select", value });
+    },
+    setToggle(k: string, value: boolean) {
+      if (!saving && find(k)?.type === "toggle") stage(k, { kind: "toggle", value });
+    },
+    setText(k: string, text: string) {
+      if (!saving && find(k)?.type === "text") stage(k, { kind: "text", text });
     },
     setSecretText: (k: string, text: string) =>
       editSecret(k, () => {
@@ -298,13 +309,11 @@ export function openProviderSettingsForm(initial: ProviderSettingsFormHost) {
         }
         if (configUpdates.length) {
           await writer.saveValues(configUpdates);
-          const nextValues = { ...host.values };
-          for (const { key, value } of configUpdates) {
+          const nextValues = applySettingWrites(host.values, configUpdates);
+          for (const { key } of configUpdates) {
             const prev = drafts[key];
             delete drafts[key];
-            if (value === undefined) delete nextValues[key];
-            else nextValues[key] = value;
-            if (prev !== undefined && needsNormalize(find(key), prev, nextValues[key])) bump(key);
+            if (prev !== undefined && needsNormalize(prev, nextValues[key])) bump(key);
           }
           host = { ...host, values: nextValues };
         }

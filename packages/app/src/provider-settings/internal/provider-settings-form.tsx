@@ -212,7 +212,7 @@ function SelectSetting({
 }) {
   const { t } = useTranslation();
   const handleSelect = useCallback(
-    (next: string) => model.setValue(field.key, next),
+    (next: string) => model.setSelect(field.key, next),
     [field.key, model],
   );
   const input = useMemo(
@@ -248,7 +248,7 @@ function ToggleSetting({
   model: ProviderSettingsFormModel;
 }) {
   const handleToggle = useCallback(
-    (next: boolean) => model.setValue(field.key, next),
+    (next: boolean) => model.setToggle(field.key, next),
     [field.key, model],
   );
   return (
@@ -287,7 +287,7 @@ function TextBeside({
   const onChangeText = useCallback(
     (next: string) => {
       if (secret) model.setSecretText(field.key, next);
-      else model.setValue(field.key, next);
+      else model.setText(field.key, next);
     },
     [field.key, model, secret],
   );
