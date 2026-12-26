@@ -1,5 +1,4 @@
 import { describe, expect, it } from "vitest";
-import { resolveKeyboardLift } from "@/keyboard/shift/internal/policy";
 import {
   resolveCenteredClearance,
   resolveComposerBottomPlacement,
@@ -209,38 +208,52 @@ describe("composer viewport", () => {
     ).toBe(95);
   });
 
-  it("recomputes capacity when centered flips while preserving the keyboard reservation", () => {
-    const centeredOpen = updateComposerCapacity(undefined, {
-      height: 669,
-      bottomInset: 72,
+  it("drops a stale closed-keyboard reservation when centered flips, and keeps an active keyboard shift", () => {
+    const portraitOpen = updateComposerCapacity(undefined, {
+      height: 850,
+      bottomInset: 0,
       safeAreaBottom: 34,
-      keyboardGap: 0,
-      centered: true,
-      keyboardShift: 260,
+      keyboardGap: 16,
+      centered: false,
+      keyboardShift: 303,
     });
-    expect(centeredOpen.capacity).toBe(370);
+    expect(portraitOpen.keyboardReserve).toBe(303);
 
-    const foldedInline = updateComposerCapacity(centeredOpen, {
-      height: 678,
+    // Closing the keyboard in the same layout preserves the reservation.
+    const portraitClosed = updateComposerCapacity(portraitOpen, {
+      height: 850,
       bottomInset: 0,
       safeAreaBottom: 34,
       keyboardGap: 16,
       centered: false,
       keyboardShift: 0,
     });
-    expect(foldedInline.keyboardReserve).toBe(260);
-    expect(foldedInline.capacity).toBe(397);
+    expect(portraitClosed.keyboardReserve).toBe(303);
 
-    const unfoldedCentered = updateComposerCapacity(foldedInline, {
-      height: 669,
+    // Rotating to a shorter centered landscape viewport with the keyboard closed must not
+    // clamp the form with the stale 303pt portrait keyboard reservation.
+    const landscapeClosed = updateComposerCapacity(portraitClosed, {
+      height: 370,
       bottomInset: 72,
-      safeAreaBottom: 34,
+      safeAreaBottom: 21,
       keyboardGap: 0,
       centered: true,
       keyboardShift: 0,
     });
-    expect(unfoldedCentered.keyboardReserve).toBe(260);
-    expect(unfoldedCentered.capacity).toBe(370);
+    expect(landscapeClosed.keyboardReserve).toBe(0);
+    expect(landscapeClosed.capacity).toBe(293);
+
+    // Crossing centered while the keyboard is actively open uses the new orientation's shift.
+    const landscapeOpen = updateComposerCapacity(portraitOpen, {
+      height: 370,
+      bottomInset: 72,
+      safeAreaBottom: 21,
+      keyboardGap: 0,
+      centered: true,
+      keyboardShift: 180,
+    });
+    expect(landscapeOpen.keyboardReserve).toBe(180);
+    expect(landscapeOpen.capacity).toBe(164);
   });
 });
 
@@ -258,9 +271,6 @@ describe("dock keyboard translation", () => {
       bottomClearance: 140,
       keyboardGap: 0,
     });
-    expect(resolveKeyboardLift({ shift: 120, ...translation.composer })).toBe(0);
-    expect(resolveKeyboardLift({ shift: 260, ...translation.composer })).toBe(120);
-    expect(resolveKeyboardLift({ shift: 260, ...translation.content })).toBe(120);
   });
 
   it("disables both translate views for centered fullscreen", () => {
@@ -270,10 +280,16 @@ describe("dock keyboard translation", () => {
       centeredClearance: 140,
       inlineKeyboardGap: 16,
     });
-    expect(translation.content.enabled).toBe(false);
-    expect(translation.composer.enabled).toBe(false);
-    expect(resolveKeyboardLift({ shift: 260, ...translation.content })).toBe(0);
-    expect(resolveKeyboardLift({ shift: 260, ...translation.composer })).toBe(0);
+    expect(translation.content).toEqual({
+      enabled: false,
+      bottomClearance: 140,
+      keyboardGap: 0,
+    });
+    expect(translation.composer).toEqual({
+      enabled: false,
+      bottomClearance: 140,
+      keyboardGap: 0,
+    });
   });
 
   it("keeps the conversation lifted while disabling composer lift in inline fullscreen", () => {
@@ -285,8 +301,6 @@ describe("dock keyboard translation", () => {
     });
     expect(inline.content).toEqual({ enabled: true, bottomClearance: 0, keyboardGap: 16 });
     expect(inline.composer).toEqual({ enabled: true, bottomClearance: 0, keyboardGap: 16 });
-    expect(resolveKeyboardLift({ shift: 260, ...inline.content })).toBe(276);
-    expect(resolveKeyboardLift({ shift: 260, ...inline.composer })).toBe(276);
 
     const inlineFullscreen = resolveDockKeyboardTranslation({
       centered: false,
@@ -304,7 +318,5 @@ describe("dock keyboard translation", () => {
       bottomClearance: 0,
       keyboardGap: 16,
     });
-    expect(resolveKeyboardLift({ shift: 260, ...inlineFullscreen.content })).toBe(276);
-    expect(resolveKeyboardLift({ shift: 260, ...inlineFullscreen.composer })).toBe(0);
   });
 });

@@ -12,6 +12,7 @@ interface ComposerGeometry {
 export interface ComposerCapacity {
   keyboardReserve: number;
   capacity: number;
+  centered: boolean;
 }
 
 export function resolveComposerCapacity(input: ComposerGeometry): number {
@@ -71,11 +72,18 @@ export function updateComposerCapacity(
   if (input.height <= 0 && previous) return previous;
   // Closing the keyboard moves the composer; it does not enlarge its editing
   // capacity. A subsequent keyboard opening supplies the next reservation.
-  const keyboardReserve =
-    input.keyboardShift > 0 ? input.keyboardShift : (previous?.keyboardReserve ?? 0);
+  // Crossing centered <-> inline changes orientation or form factor, so a closed
+  // keyboard must not carry a previous portrait reservation into a shorter viewport.
+  let keyboardReserve = 0;
+  if (input.keyboardShift > 0) {
+    keyboardReserve = input.keyboardShift;
+  } else if (previous?.centered === input.centered) {
+    keyboardReserve = previous.keyboardReserve;
+  }
   return {
     keyboardReserve,
     capacity: resolveComposerCapacity({ ...input, keyboardShift: keyboardReserve }),
+    centered: input.centered,
   };
 }
 

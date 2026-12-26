@@ -1,85 +1,32 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import React, {
-  act,
-  Profiler,
-  useCallback,
-  useEffect,
-  useState,
-  type ChangeEvent,
-  type ProfilerOnRenderCallback,
-  type ReactNode,
-} from "react";
-import { View } from "react-native";
+import React, { act, Profiler, type ProfilerOnRenderCallback } from "react";
+import { StyleSheet, View } from "react-native";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { APP_SETTINGS_QUERY_KEY } from "@/hooks/use-settings/storage";
 import { DEFAULT_APP_SETTINGS } from "@/hooks/use-settings";
 import { KeyboardShiftProvider } from "@/keyboard/shift";
 import { layoutDelivery } from "@/test/resize";
+import {
+  assertDraftPreservedAcrossCenteredTransitions,
+  COMPACT_FRAME_STYLE,
+  getProbeCounts,
+  resetProbeCounts,
+  StatefulSlotProbe,
+  WIDE_FRAME_STYLE,
+  type DockRenderOptions,
+} from "./draft-preservation-suite";
 import { ComposerDock } from "./index.native";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
 const FRAME_STYLE = { width: 390, height: 600 };
-const WIDE_FRAME_STYLE = { width: 950, height: 669 };
-const COMPACT_FRAME_STYLE = { width: 466, height: 678 };
 const COMPOSER_STYLES = { short: { height: 80 }, tall: { height: 140 } };
-const PROBE_STYLES = {
-  setup: { height: 120 },
-  composer: { height: 96 },
-};
 
 const updates: string[] = [];
 const recordUpdates: ProfilerOnRenderCallback = (_id, phase) => {
   if (phase !== "mount") updates.push(phase);
 };
-
-interface LifecycleCounts {
-  mounts: number;
-  unmounts: number;
-}
-
-const probeCounts = new Map<string, LifecycleCounts>();
-
-function getProbeCounts(testID: string): LifecycleCounts {
-  let counts = probeCounts.get(testID);
-  if (!counts) {
-    counts = { mounts: 0, unmounts: 0 };
-    probeCounts.set(testID, counts);
-  }
-  return counts;
-}
-
-function StatefulSlotProbe({
-  testID,
-  size,
-  withDraftInput = false,
-}: {
-  testID: string;
-  size?: keyof typeof PROBE_STYLES;
-  withDraftInput?: boolean;
-}) {
-  const [draft, setDraft] = useState("initial");
-  const handleChange = useCallback((event: ChangeEvent<HTMLTextAreaElement>) => {
-    setDraft(event.target.value);
-  }, []);
-
-  useEffect(() => {
-    const counts = getProbeCounts(testID);
-    counts.mounts += 1;
-    return () => {
-      counts.unmounts += 1;
-    };
-  }, [testID]);
-
-  return (
-    <View testID={testID} style={size ? PROBE_STYLES[size] : undefined}>
-      {withDraftInput ? (
-        <textarea data-testid={`${testID}-input`} value={draft} onChange={handleChange} />
-      ) : null}
-    </View>
-  );
-}
 
 describe("ComposerDock on native", () => {
   let host: HTMLDivElement;
@@ -88,7 +35,7 @@ describe("ComposerDock on native", () => {
   beforeEach(() => {
     vi.stubGlobal("React", React);
     updates.length = 0;
-    probeCounts.clear();
+    resetProbeCounts();
     host = document.createElement("div");
     document.body.appendChild(host);
     root = createRoot(host);
@@ -126,19 +73,12 @@ describe("ComposerDock on native", () => {
     );
   }
 
-  function renderCustomDock(options: {
-    centered: boolean;
-    fullscreen: boolean;
-    frameStyle?: { width: number; height: number };
-    content: ReactNode;
-    composer: ReactNode;
-    overlay?: ReactNode;
-  }) {
+  function renderCustomDock(options: DockRenderOptions) {
     act(() =>
       root.render(
         <QueryClientProvider client={queryClient}>
           <KeyboardShiftProvider>
-            <View style={options.frameStyle ?? FRAME_STYLE}>
+            <View style={options.frameStyle}>
               <ComposerDock centered={options.centered} fullscreen={options.fullscreen}>
                 {options.content}
                 {options.composer}
@@ -188,80 +128,11 @@ describe("ComposerDock on native", () => {
   });
 
   it("preserves child identity and draft state when centered flips true and false", async () => {
-    const content = <StatefulSlotProbe testID="setup-probe" size="setup" />;
-    const composer = <StatefulSlotProbe testID="composer-probe" size="composer" withDraftInput />;
-    const overlay = <StatefulSlotProbe testID="overlay-probe" />;
-
-    renderCustomDock({
-      centered: true,
-      fullscreen: false,
-      frameStyle: WIDE_FRAME_STYLE,
-      content,
-      composer,
-      overlay,
+    await assertDraftPreservedAcrossCenteredTransitions({
+      host,
+      renderDock: renderCustomDock,
+      settleLayout,
     });
-    await settleLayout();
-
-    const inputBefore = host.querySelector<HTMLTextAreaElement>(
-      '[data-testid="composer-probe-input"]',
-    )!;
-    expect(inputBefore).not.toBeNull();
-    act(() => {
-      const valueSetter = Object.getOwnPropertyDescriptor(
-        HTMLTextAreaElement.prototype,
-        "value",
-      )!.set!;
-      valueSetter.call(inputBefore, "keep this draft across fold");
-      inputBefore.dispatchEvent(new Event("input", { bubbles: true }));
-      inputBefore.setSelectionRange(5, 15);
-    });
-    expect(inputBefore.value).toBe("keep this draft across fold");
-    expect(inputBefore.selectionStart).toBe(5);
-    expect(inputBefore.selectionEnd).toBe(15);
-
-    // Flip centered true -> false (e.g. folding across the 600pt breakpoint).
-    renderCustomDock({
-      centered: false,
-      fullscreen: false,
-      frameStyle: COMPACT_FRAME_STYLE,
-      content,
-      composer,
-      overlay,
-    });
-    await settleLayout();
-
-    const inputAfterFold = host.querySelector<HTMLTextAreaElement>(
-      '[data-testid="composer-probe-input"]',
-    )!;
-    expect(inputAfterFold).toBe(inputBefore);
-    expect(inputAfterFold.value).toBe("keep this draft across fold");
-    expect(inputAfterFold.selectionStart).toBe(5);
-    expect(inputAfterFold.selectionEnd).toBe(15);
-    expect(getProbeCounts("composer-probe")).toEqual({ mounts: 1, unmounts: 0 });
-    expect(getProbeCounts("setup-probe")).toEqual({ mounts: 1, unmounts: 0 });
-    expect(getProbeCounts("overlay-probe")).toEqual({ mounts: 1, unmounts: 0 });
-
-    // Flip centered false -> true (unfolding back across the 600pt breakpoint).
-    renderCustomDock({
-      centered: true,
-      fullscreen: false,
-      frameStyle: WIDE_FRAME_STYLE,
-      content,
-      composer,
-      overlay,
-    });
-    await settleLayout();
-
-    const inputAfterUnfold = host.querySelector<HTMLTextAreaElement>(
-      '[data-testid="composer-probe-input"]',
-    )!;
-    expect(inputAfterUnfold).toBe(inputBefore);
-    expect(inputAfterUnfold.value).toBe("keep this draft across fold");
-    expect(inputAfterUnfold.selectionStart).toBe(5);
-    expect(inputAfterUnfold.selectionEnd).toBe(15);
-    expect(getProbeCounts("composer-probe")).toEqual({ mounts: 1, unmounts: 0 });
-    expect(getProbeCounts("setup-probe")).toEqual({ mounts: 1, unmounts: 0 });
-    expect(getProbeCounts("overlay-probe")).toEqual({ mounts: 1, unmounts: 0 });
   });
 
   it("lays out centered content above the composer and hides it cleanly in fullscreen", async () => {
@@ -332,5 +203,54 @@ describe("ComposerDock on native", () => {
     );
     expect(getProbeCounts("composer-probe")).toEqual({ mounts: 1, unmounts: 0 });
     expect(getProbeCounts("setup-probe")).toEqual({ mounts: 1, unmounts: 0 });
+  });
+
+  it("keeps dock overlays stationary outside translated content and composer views", async () => {
+    const modes: ReadonlyArray<{ centered: boolean; fullscreen: boolean }> = [
+      { centered: true, fullscreen: false },
+      { centered: false, fullscreen: false },
+      { centered: true, fullscreen: true },
+      { centered: false, fullscreen: true },
+    ];
+
+    for (const mode of modes) {
+      renderCustomDock({
+        centered: mode.centered,
+        fullscreen: mode.fullscreen,
+        frameStyle: mode.centered ? WIDE_FRAME_STYLE : COMPACT_FRAME_STYLE,
+        content: <View testID="content-slot" style={COMPOSER_STYLES.short} />,
+        composer: <View testID="composer-slot" style={COMPOSER_STYLES.short} />,
+        overlay: <View testID="overlay-slot" style={StyleSheet.absoluteFill} />,
+      });
+      await settleLayout();
+
+      const viewport = host.querySelector<HTMLElement>('[data-testid="composer-viewport"]')!;
+      const overlay = host.querySelector<HTMLElement>('[data-testid="overlay-slot"]')!;
+      const content = host.querySelector<HTMLElement>('[data-testid="content-slot"]')!;
+      const composer = host.querySelector<HTMLElement>('[data-testid="composer-slot"]')!;
+
+      // Overlay must mount directly under the stationary viewport, never inside the translated frame.
+      expect(overlay.parentElement).toBe(viewport);
+
+      const overlayRectBefore = overlay.getBoundingClientRect();
+      const frame = viewport.firstElementChild as HTMLElement;
+      expect(frame).not.toBe(overlay);
+      expect(frame.contains(content)).toBe(true);
+      expect(frame.contains(composer)).toBe(true);
+      expect(frame.contains(overlay)).toBe(false);
+
+      // Simulating keyboard translation on content and composer wrappers must leave the overlay fixed.
+      const composerBefore = composer.getBoundingClientRect();
+      frame.style.transform = "translateY(-180px)";
+      const overlayRectAfter = overlay.getBoundingClientRect();
+      const composerAfter = composer.getBoundingClientRect();
+
+      expect(composerAfter.top).toBeCloseTo(composerBefore.top - 180, 1);
+      expect(overlayRectAfter.top).toBeCloseTo(overlayRectBefore.top, 1);
+      expect(overlayRectAfter.left).toBeCloseTo(overlayRectBefore.left, 1);
+      expect(overlayRectAfter.width).toBeCloseTo(overlayRectBefore.width, 1);
+      expect(overlayRectAfter.height).toBeCloseTo(overlayRectBefore.height, 1);
+      frame.style.transform = "";
+    }
   });
 });
