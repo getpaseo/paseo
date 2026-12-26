@@ -4106,7 +4106,6 @@ export const zhCN: TranslationResources = {
         create: "创建",
         advanced: "高级",
         launchCommand: "启动命令",
-        defaultValue: "默认",
         environment: "环境变量",
         variables: {
           add: "添加变量",
@@ -4128,6 +4127,8 @@ export const zhCN: TranslationResources = {
         rename: "重命名",
         renameNamed: "重命名 {{name}}",
         editCommand: "编辑命令",
+        enable: "启用",
+        disable: "禁用",
       },
       remove: {
         confirmTitle: "移除 {{name}}？",

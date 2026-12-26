@@ -25,7 +25,7 @@ import {
   formatSessionTitle,
   describeSessionStatus,
 } from "@/devices/device-display";
-import { StatusDot } from "@/devices/status-dot";
+import { StatusDot } from "@/components/ui/status-dot";
 import { useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import { useSessionStore } from "@/stores/session-store";
 import { ICON_SIZE } from "@/styles/theme";

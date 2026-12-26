@@ -64,6 +64,7 @@ export function AgentHeartbeatsTrack({
 
   return (
     <ComposerTrackPill
+      targetKey={`${serverId}:${agentId}`}
       testID="agent-heartbeats"
       panelTitle={t("message.agentHeartbeats.title")}
       segments={[

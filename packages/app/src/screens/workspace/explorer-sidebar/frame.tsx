@@ -14,6 +14,10 @@ import {
   useSubscribeToWorkspaceSwitchActivity,
 } from "@/mobile-panels/switch-cover";
 import { MobilePanelOverlay } from "@/mobile-panels/presentation";
+import {
+  resolveTrailingSidebarSurface,
+  SidebarSurfaceProvider,
+} from "@/components/sidebar-surface";
 import { RetainedPanelActivity } from "@/components/retained-panel";
 import { resolveExplorerSidebarWidth } from "@/components/explorer-sidebar-layout";
 import { useEdgeResize } from "@/components/resize-handle";
@@ -35,7 +39,8 @@ function MountOnFirstUse({ needed, children }: { needed: boolean; children: Reac
 
 function ExplorerFrameBase({
   children,
-  surfaceColor,
+  surfaceSidebarColor,
+  surface0Color,
   isWorkspaceActive,
   persistenceKey,
 }: ExplorerFrameProps) {
@@ -43,6 +48,8 @@ function ExplorerFrameBase({
   const containerWidth = trailing.containerWidth;
   const overlay = trailing.placement === "overlay";
   const dockOpen = trailing.placement === "dock";
+  const sidebarSurface = resolveTrailingSidebarSurface(trailing);
+  const surfaceColor = sidebarSurface === "surface0" ? surface0Color : surfaceSidebarColor;
   const settledOpen = useIsMobilePanelActive("file-explorer");
   const getIsSwitchActive = useGetIsWorkspaceSwitchActive();
   const subscribeSwitchActivity = useSubscribeToWorkspaceSwitchActivity();
@@ -133,7 +140,7 @@ function ExplorerFrameBase({
           >
             <View style={contentStyle}>
               <MountOnFirstUse key={persistenceKey} needed={contentNeeded}>
-                {children}
+                <SidebarSurfaceProvider surface={sidebarSurface}>{children}</SidebarSurfaceProvider>
               </MountOnFirstUse>
             </View>
           </ResizableDockFrame>
@@ -143,7 +150,8 @@ function ExplorerFrameBase({
   );
 }
 export const ExplorerFrame = withUnistyles(ExplorerFrameBase, (theme) => ({
-  surfaceColor: theme.colors.surfaceSidebar,
+  surfaceSidebarColor: theme.colors.surfaceSidebar,
+  surface0Color: theme.colors.surface0,
 }));
 const styles = StyleSheet.create({
   content: { flex: 1, minHeight: 0 },

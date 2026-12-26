@@ -146,6 +146,11 @@ import {
 import { getSettingsSidebarWorkspace } from "@/navigation/settings-presentation";
 import { openSettingsFromSidebar } from "@/navigation/settings-navigation";
 import { UsageSidebarItem, UsageSidebarRoot, useOpenSidebarUsage } from "@/usage";
+import {
+  getSidebarSurfaceStyles,
+  resolveLeadingSidebarSurface,
+  SidebarSurfaceProvider,
+} from "./sidebar-surface";
 import { SidebarAgentListSkeleton } from "./sidebar-agent-list-skeleton";
 import { SidebarCalloutSlot } from "./sidebar-callout-slot";
 import { PhoneSidebarChrome, type PhoneMoreActions } from "./sidebar/phone";
@@ -335,6 +340,8 @@ export const LeftSidebar = memo(function LeftSidebar({ active }: { active: boole
 
   const isDocked = leading.placement === "dock";
   const isOverlay = leading.placement === "overlay";
+  const sidebarSurface = resolveLeadingSidebarSurface(leading.placement);
+  const sidebarSurfaceStyles = getSidebarSurfaceStyles(sidebarSurface);
   useCompactSidebarBackHandler({
     enabled: isCompactLayout && isOverlay,
     closeSidebar,
@@ -381,13 +388,20 @@ export const LeftSidebar = memo(function LeftSidebar({ active }: { active: boole
   const sidebarSurfaceStyle = useMemo(
     () => [
       styles.sidebarSurface,
+      sidebarSurfaceStyles.base,
       hasDivider && styles.sidebarSurfaceUnderDivider,
       {
         paddingTop: leading.insets.top,
         paddingBottom: isCompactLayout ? 0 : leading.insets.bottom,
       },
     ],
-    [hasDivider, isCompactLayout, leading.insets.bottom, leading.insets.top],
+    [
+      hasDivider,
+      isCompactLayout,
+      leading.insets.bottom,
+      leading.insets.top,
+      sidebarSurfaceStyles.base,
+    ],
   );
 
   const phoneMoreActions = useMemo<PhoneMoreActions>(
@@ -498,24 +512,26 @@ export const LeftSidebar = memo(function LeftSidebar({ active }: { active: boole
             divider={hasDivider}
             scrollbarOnEdge={!showsDefaultView}
           >
-            <View style={sidebarSurfaceStyle}>
-              <SidebarTopChrome
-                isCompact={isCompactLayout}
-                isDocked={isDocked}
-                active={active}
-                closeSidebar={closeSidebar}
-                searchLabel={labels.search}
-                newWorkspaceLabel={labels.newWorkspace}
-              />
+            <SidebarSurfaceProvider surface={sidebarSurface}>
+              <View style={sidebarSurfaceStyle}>
+                <SidebarTopChrome
+                  isCompact={isCompactLayout}
+                  isDocked={isDocked}
+                  active={active}
+                  closeSidebar={closeSidebar}
+                  searchLabel={labels.search}
+                  newWorkspaceLabel={labels.newWorkspace}
+                />
 
-              <PhoneSidebarChrome
-                enabled={isCompactLayout}
-                showCloseButton={finePointer}
-                actions={phoneMoreActions}
-              >
-                {renderSidebarContent}
-              </PhoneSidebarChrome>
-            </View>
+                <PhoneSidebarChrome
+                  enabled={isCompactLayout}
+                  showCloseButton={finePointer}
+                  actions={phoneMoreActions}
+                >
+                  {renderSidebarContent}
+                </PhoneSidebarChrome>
+              </View>
+            </SidebarSurfaceProvider>
           </ResizableDockFrame>
         </MobilePanelOverlay>
       </RetainedPanelActivity>
@@ -1161,7 +1177,6 @@ const styles = StyleSheet.create((theme) => ({
   sidebarSurface: {
     flex: 1,
     minHeight: 0,
-    backgroundColor: theme.colors.surfaceSidebar,
   },
   // The dock frame draws its line over this edge. This gives the line its own point, so content
   // keeps the same inset from the line as from the left edge.

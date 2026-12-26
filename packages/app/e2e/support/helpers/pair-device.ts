@@ -237,14 +237,17 @@ export async function cancelTailscaleTurnOff(page: Page, address: string): Promi
 
 /**
  * Confirms turning Tailscale off over the Tailscale connection, which cuts this app off the host.
- * Without the host the row shows no value at all, on or off.
+ * Without the host the row keeps its last status and disables its switch while the page shows the
+ * top connection alert.
  */
 export async function confirmTailscaleTurnOff(page: Page, address: string): Promise<void> {
   const question = answerNextDialog(page, "accept");
   await page.getByRole("switch", { name: "Tailscale", exact: true }).click();
   expect(await question).toBe(TURN_OFF_QUESTION);
-  await expect(page.getByText("Host is not connected", { exact: true })).toBeVisible();
-  await expect(page.getByRole("switch", { name: "Tailscale", exact: true })).toHaveCount(0);
+  await expect(
+    page.getByTestId("host-connection-error").or(page.getByTestId("devices-offline-banner")),
+  ).toBeVisible();
+  await expect(page.getByRole("switch", { name: "Tailscale", exact: true })).toBeDisabled();
   await expectHostUnreachableAt(address);
 }
 

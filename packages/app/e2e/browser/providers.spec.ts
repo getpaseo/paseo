@@ -72,6 +72,8 @@ import {
 import {
   cancelRename,
   chooseProviderAction,
+  expectProviderActionDisabled,
+  expectProviderActionEnabled,
   expectProviderActions,
   expectProviderStatus,
   expectRenameFields,
@@ -128,7 +130,6 @@ import {
   expectRowMenuShown,
   openRowMenu,
   providerListRow,
-  providerPageSwitch,
   providerRowSwitch,
   providerRowText,
   readHeaderMenuItems,
@@ -532,7 +533,7 @@ test.describe("Provider settings, catalog, and removal", () => {
         await expectInstallOpensGuide(page, CUSTOM_PROVIDER.installGuide);
         await expectProviderActions(page, {
           offers: ["Remove"],
-          withholds: ["Duplicate", "Docs", "Rename", "Edit command"],
+          withholds: ["Duplicate", "Docs", "Rename", "Edit command", "Enable", "Disable"],
         });
         await watchForMissingNotice(page);
         gate.holdNextServerMessage(CONFIG_RESPONSE);
@@ -1201,15 +1202,16 @@ test("acts on a provider from the menu on its row in the list", async ({ page })
       await expect(page.getByTestId("provider-refresh")).toHaveAccessibleName("Refresh");
     });
 
-    await test.step("holds the page's switch while the row's switch is being saved", async () => {
+    await test.step("holds the page's Enable while the row's switch is being saved", async () => {
       gate.holdNextServerMessage(CONFIG_RESPONSE);
       await providerRowSwitch(page, MOCK.name).click();
       await gate.waitForHeldServerMessage(CONFIG_RESPONSE);
-      await expect(providerPageSwitch(page, MOCK.name)).toBeDisabled();
+      await expectProviderActionDisabled(page, "Enable");
       gate.releaseHeldServerMessage(CONFIG_RESPONSE);
-      await expect(providerPageSwitch(page, MOCK.name)).toBeEnabled();
-      await providerRowSwitch(page, MOCK.name).click();
-      await expect(providerPageSwitch(page, MOCK.name)).toBeChecked();
+      await expect(providerRowSwitch(page, MOCK.name)).toBeEnabled();
+      await chooseProviderAction(page, "Enable");
+      await expect(providerRowSwitch(page, MOCK.name)).toBeChecked();
+      await expectProviderActionEnabled(page, "Disable");
     });
 
     await test.step("duplicates from a row and opens the copy beside the list", async () => {
@@ -1284,7 +1286,7 @@ test("acts on a provider from the menu on its row in the list", async ({ page })
   }
 });
 
-test.describe("the Enabled switch and Remove, when the host is slow or says no", () => {
+test.describe("enabling and Remove, when the host is slow or says no", () => {
   const PROVIDER = { id: "polish-custom", name: "Polish custom" };
   const REFUSAL = "The config file is read-only";
   const WRITE = "set_daemon_config_request";
@@ -1299,29 +1301,29 @@ test.describe("the Enabled switch and Remove, when the host is slow or says no",
     await seeded.restore();
   });
 
-  test("turns under the press, on the row and on the page", async ({ page }) => {
+  test("turns under the press, from the row's switch and from the page's menu", async ({
+    page,
+  }) => {
     const gate = await installDaemonWebSocketGate(page);
     await page.setViewportSize(SPLIT_WINDOW);
     await openProviders(page);
     await openProviderDetail(page, PROVIDER.name);
     const row = providerRowSwitch(page, PROVIDER.name);
-    const header = providerPageSwitch(page, PROVIDER.name);
 
-    for (const [pressed, enabled] of [
-      [row, false],
-      [header, true],
-    ] as const) {
+    for (const { press, enabled, next } of [
+      { press: () => row.click(), enabled: false, next: "Enable" },
+      { press: () => chooseProviderAction(page, "Enable"), enabled: true, next: "Disable" },
+    ]) {
       gate.holdNextClientRequest(WRITE);
-      await pressed.click();
+      await press();
       await gate.waitForHeldClientRequest();
-      for (const shown of [row, header]) {
-        await expect(shown).toBeChecked({ checked: enabled });
-        await expect(shown).toBeDisabled();
-      }
+      await expect(row).toBeChecked({ checked: enabled });
+      await expect(row).toBeDisabled();
+      await expectProviderActionDisabled(page, next);
       const drawn = await watchSwitch(row);
       gate.releaseHeldClientRequest();
       await expect(row).toBeEnabled();
-      await expect(header).toBeEnabled();
+      await expectProviderActionEnabled(page, next);
       // The answer keeps the value the press drew, with no frame of the old one.
       expect(await drawn()).toEqual([String(enabled)]);
     }
@@ -1333,19 +1335,17 @@ test.describe("the Enabled switch and Remove, when the host is slow or says no",
     await openProviders(page);
     await openProviderDetail(page, PROVIDER.name);
     const row = providerRowSwitch(page, PROVIDER.name);
-    const header = providerPageSwitch(page, PROVIDER.name);
 
     gate.holdNextClientRequest(WRITE);
-    await header.click();
+    await chooseProviderAction(page, "Disable");
     await gate.waitForHeldClientRequest();
     await expect(row).not.toBeChecked();
     gate.refuseHeldClientRequest(REFUSAL);
 
     await expect(page.getByTestId("app-toast-message")).toContainText(REFUSAL);
-    for (const shown of [row, header]) {
-      await expect(shown).toBeChecked();
-      await expect(shown).toBeEnabled();
-    }
+    await expect(row).toBeChecked();
+    await expect(row).toBeEnabled();
+    await expectProviderActionEnabled(page, "Disable");
   });
 
   test("says why a Remove was refused and keeps the provider", async ({ page }) => {

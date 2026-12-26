@@ -3,6 +3,8 @@ import { StyleSheet } from "react-native-unistyles";
 
 export type StatusDotTone = "online" | "warning" | "error" | "offline";
 
+/** A slot this wide puts the dot itself on the rail, with no room around it. */
+export const STATUS_DOT_SIZE = 7;
 const DEFAULT_SLOT_WIDTH = 10;
 const TONE_COLOR = {
   online: "statusDotSuccess",
@@ -12,7 +14,7 @@ const TONE_COLOR = {
 } as const;
 
 /**
- * A small status mark for a row's leading slot. `slotWidth` widens the slot around the centered dot
+ * A small status mark before the words it colors. `slotWidth` widens the slot around the centered dot
  * so a row's label lands on the rail of the rows around it, such as an account's avatar above it.
  * `unknown` keeps the slot and draws no mark.
  */
@@ -25,7 +27,7 @@ export function StatusDot({
 }) {
   return (
     <View style={[styles.dotSlot, { width: slotWidth }]}>
-      {tone === "unknown" ? null : <View style={styles.dot(tone)} />}
+      {tone === "unknown" ? null : <View style={styles.dot(tone)} testID={`status-dot-${tone}`} />}
     </View>
   );
 }
@@ -36,8 +38,8 @@ const styles = StyleSheet.create((theme) => ({
     justifyContent: "center",
   },
   dot: (tone: StatusDotTone) => ({
-    width: 7,
-    height: 7,
+    width: STATUS_DOT_SIZE,
+    height: STATUS_DOT_SIZE,
     borderRadius: theme.borderRadius.full,
     backgroundColor: theme.colors[TONE_COLOR[tone]],
   }),

@@ -8,6 +8,7 @@ import {
 } from "react";
 import { useTranslation } from "react-i18next";
 import { View } from "react-native";
+import { useSidebarSurfaceStyles } from "@/components/sidebar-surface";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { bySizing, TOUCH_TARGET, type SizingValue } from "@/components/ui/control-geometry";
 import Captions from "lucide-react-native/icons/captions";
@@ -201,12 +202,17 @@ export const SIDEBAR_DISPLAY_MENU_TRIGGER_SIZE = {
   pointer: 28,
 } satisfies SizingValue;
 
-function renderTriggerIcon({ hovered }: { hovered: boolean }) {
+function TriggerIcon({ hovered }: { hovered: boolean }) {
+  const surfaceStyles = useSidebarSurfaceStyles();
   return (
-    <View style={[styles.triggerVisual, hovered && styles.triggerHovered]}>
+    <View style={[styles.triggerVisual, hovered && surfaceStyles.hover]}>
       <ThemedSettings2 size={14} uniProps={mutedIconMapping} />
     </View>
   );
+}
+
+function renderTriggerIcon({ hovered }: { hovered: boolean }) {
+  return <TriggerIcon hovered={hovered} />;
 }
 
 export function SidebarDisplayPreferencesMenu({
@@ -944,9 +950,6 @@ const styles = StyleSheet.create((theme) => ({
     alignItems: "center",
     justifyContent: "center",
     borderRadius: theme.borderRadius.md,
-  },
-  triggerHovered: {
-    backgroundColor: theme.colors.surfaceSidebarHover,
   },
   // The icon sits in a 14pt menu slot, so the fallback initial is sized down to match rather
   // than reusing the sidebar row's 16pt figure.

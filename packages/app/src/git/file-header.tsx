@@ -1,5 +1,6 @@
+import { useSidebarSurfaceStyles } from "@/components/sidebar-surface";
 import { memo, type ReactElement, useCallback, useMemo, useState } from "react";
-import { Text, View, type GestureResponderEvent } from "react-native";
+import { Text, View, type GestureResponderEvent, type ViewStyle } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { WorkspaceFileDraggable } from "@/attachments/workspace-file-dnd";
 import { DiffStat } from "@/components/diff-stat";
@@ -102,14 +103,19 @@ function fileHeaderInteractionStyle(input: {
   isHovered: boolean;
   showsBodyState: boolean;
   isSelected: boolean;
+  hoverStyle: ViewStyle;
 }) {
   if (!fileHeaderIsActive(input)) return null;
-  return input.showsBodyState ? styles.documentActive : workspaceTreeRowStyles.active;
+  return input.showsBodyState ? styles.documentActive : input.hoverStyle;
 }
 
-function fileHeaderPressFeedbackStyle(showsBodyState: boolean, canvasRendered: boolean) {
+function fileHeaderPressFeedbackStyle(
+  showsBodyState: boolean,
+  canvasRendered: boolean,
+  hoverStyle: ViewStyle,
+) {
   if (canvasRendered) return undefined;
-  return showsBodyState ? styles.documentPressFeedback : workspaceTreeRowStyles.active;
+  return showsBodyState ? styles.documentPressFeedback : hoverStyle;
 }
 
 function fileHeaderContainerStyle(showsBodyState: boolean) {
@@ -257,6 +263,7 @@ export const FileHeader = memo(function FileHeader({
   ...actions
 }: FileHeaderProps) {
   const hover = useFileHeaderHover(interactive, onActiveChange);
+  const surfaceStyles = useSidebarSurfaceStyles();
   const dragInput = resolveWorkspaceFileDragInput({ file, interactive, workspaceFileDragScope });
   const interaction = useFileHeaderInteraction({
     path: file.path,
@@ -282,9 +289,10 @@ export const FileHeader = memo(function FileHeader({
         isHovered: hover.isHovered,
         showsBodyState,
         isSelected,
+        hoverStyle: surfaceStyles.hover,
       }),
     ],
-    [depth, hover.isHovered, isSelected, showsBodyState],
+    [depth, hover.isHovered, isSelected, showsBodyState, surfaceStyles.hover],
   );
   const canvasPressableStyle = useMemo(
     () => [pressableStyle, canvasRendered && styles.canvasInteraction],
@@ -340,7 +348,11 @@ export const FileHeader = memo(function FileHeader({
       <ContextMenuTrigger
         testID={testID ? `${testID}-toggle` : undefined}
         style={canvasPressableStyle}
-        highlightStyle={fileHeaderPressFeedbackStyle(showsBodyState, canvasRendered)}
+        highlightStyle={fileHeaderPressFeedbackStyle(
+          showsBodyState,
+          canvasRendered,
+          surfaceStyles.hover,
+        )}
         onPressIn={handlePressIn}
         onPressOut={handlePressOut}
         onLongPress={interaction.onLongPress}

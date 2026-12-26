@@ -21,6 +21,7 @@ import {
   type PressableStateCallbackType,
 } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
+import { useSidebarSurfaceStyles } from "@/components/sidebar-surface";
 import { SidebarRowLabel } from "@/components/sidebar/sidebar-header-row";
 import { PressHighlight } from "@/components/ui/press-highlight";
 import {
@@ -552,14 +553,16 @@ function UsageSummarySkeleton({ lines }: { lines: UsageSummaryLines }) {
 }
 
 function UsageSummarySkeletonLine({ pulse }: { pulse: SkeletonPulseHandle }) {
+  const surfaceStyles = useSidebarSurfaceStyles();
+  const fill = surfaceStyles.selected;
   return (
     <View style={styles.group}>
-      <SkeletonPulse pulse={pulse} style={styles.skeletonIcon} />
-      <SkeletonPulse pulse={pulse} style={[styles.skeletonMeter, styles.iconGap]} />
-      <SkeletonPulse pulse={pulse} style={[styles.skeletonValue, styles.skeletonMeterGap]} />
-      <SkeletonPulse pulse={pulse} style={[styles.skeletonIcon, styles.sourceGap]} />
-      <SkeletonPulse pulse={pulse} style={[styles.skeletonMeter, styles.iconGap]} />
-      <SkeletonPulse pulse={pulse} style={[styles.skeletonValue, styles.skeletonMeterGap]} />
+      <SkeletonPulse pulse={pulse} style={[styles.skeletonIcon, fill]} />
+      <SkeletonPulse pulse={pulse} style={[styles.skeletonMeter, styles.iconGap, fill]} />
+      <SkeletonPulse pulse={pulse} style={[styles.skeletonValue, styles.skeletonMeterGap, fill]} />
+      <SkeletonPulse pulse={pulse} style={[styles.skeletonIcon, styles.sourceGap, fill]} />
+      <SkeletonPulse pulse={pulse} style={[styles.skeletonMeter, styles.iconGap, fill]} />
+      <SkeletonPulse pulse={pulse} style={[styles.skeletonValue, styles.skeletonMeterGap, fill]} />
     </View>
   );
 }
@@ -621,6 +624,7 @@ export const UsageItemButton = memo(function UsageItemButton({
   typographyKey?: string;
 }) {
   const entry = state.kind === "entry";
+  const surfaceStyles = useSidebarSurfaceStyles();
   const sources = state.kind === "summary" ? state.sources : NO_SOURCES;
   const measure = useMeasuredSummary(sources, typographyKey);
   const { line, lines } = useShownSummary(state, measure.layout);
@@ -628,9 +632,9 @@ export const UsageItemButton = memo(function UsageItemButton({
     (pressState: HoverablePressState) => [
       styles.trigger,
       lines === 2 && styles.triggerTwoLines,
-      pressState.hovered && styles.triggerHovered,
+      pressState.hovered && surfaceStyles.hover,
     ],
-    [lines],
+    [lines, surfaceStyles.hover],
   );
   const renderEntry = useCallback(
     (pressState: HoverablePressState) => (
@@ -655,7 +659,7 @@ export const UsageItemButton = memo(function UsageItemButton({
         accessibilityLabel={line ? pinnedUsageLabel(label, line.sources, errorLabel) : label}
         aria-busy={!entry && line === null}
         style={style}
-        highlightStyle={styles.triggerPressed}
+        highlightStyle={surfaceStyles.selected}
         testID="sidebar-usage"
       >
         {entry ? renderEntry : <UsageSummaryLine measure={measure} line={line} lines={lines} />}
@@ -772,12 +776,6 @@ const styles = StyleSheet.create((theme) => ({
   triggerTwoLines: {
     minHeight: 2 * SUMMARY_LINE_HEIGHT + SUMMARY_ROW_GAP + 2 * theme.spacing[1],
   },
-  triggerHovered: {
-    backgroundColor: theme.colors.surfaceSidebarHover,
-  },
-  triggerPressed: {
-    backgroundColor: theme.colors.surfaceSidebarSelected,
-  },
   // The plain Usage row's icon and label, on the sidebar rows' gap.
   entry: {
     flex: 1,
@@ -827,13 +825,11 @@ const styles = StyleSheet.create((theme) => ({
     width: SOURCE_ICON_SIZE,
     height: SOURCE_ICON_SIZE,
     borderRadius: theme.borderRadius.full,
-    backgroundColor: theme.colors.surfaceSidebarSelected,
   },
   skeletonMeter: {
     width: 18,
     height: 6,
     borderRadius: theme.borderRadius.full,
-    backgroundColor: theme.colors.surfaceSidebarSelected,
   },
   skeletonMeterGap: {
     marginLeft: METER_GAP,
@@ -843,7 +839,6 @@ const styles = StyleSheet.create((theme) => ({
     width: 24,
     height: 10,
     borderRadius: theme.borderRadius.full,
-    backgroundColor: theme.colors.surfaceSidebarSelected,
   },
   // Wide enough that nothing inside wraps or shrinks; each child reports its natural width.
   measure: {

@@ -107,6 +107,8 @@ export interface TrailingRegionGeometry extends RegionGeometry {
   readonly containerWidth: number;
   /** Exact width available to the trailing pane's tab rail after top-right chrome obstruction. */
   readonly tabRailWidth: number;
+  /** True when the trailing vertical system bar sits flush against this region's outer edge. */
+  readonly touchesVerticalBar: boolean;
 }
 
 export interface ShellChromeCornersLayout {

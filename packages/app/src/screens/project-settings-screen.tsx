@@ -34,19 +34,26 @@ import { SettingsGroup } from "@/components/settings/headings/settings-group";
 import { SettingsSection } from "@/components/settings/headings/settings-section";
 import type { PageTitleParent } from "@/components/page-layout";
 import { useIsCompactFormFactor } from "@/constants/layout";
-import { SettingsCard, SettingsDetailHeader, SettingsRow } from "@/components/settings";
+import {
+  SettingsCard,
+  SettingsDetailHeader,
+  SettingsIconButton,
+  SettingsIconButtons,
+  SettingsRow,
+} from "@/components/settings";
 import {
   useLeaveAfterOwnAction,
   useSettingsUnsavedChanges,
 } from "@/components/settings/unsaved-changes";
-import { settingsStyles } from "@/styles/settings";
 import { useProjects } from "@/hooks/use-projects";
+import { useRetainedValue } from "@/hooks/use-retained-value";
 import type { ProjectEditFormSnapshot } from "@/projects/edit-form";
 import { useProjectIcons } from "@/projects/icons";
 import { createProjectIconTarget } from "@/projects/icon-target";
 import { useRemoveProject } from "@/projects/use-remove-project";
 import { useHostRuntimeClient, useHostRuntimeSnapshot } from "@/runtime/host-runtime";
 import { useHostFeature } from "@/runtime/host-features";
+import { HostOfflineConnectionBanner } from "@/screens/settings/host-page";
 import { useToast } from "@/contexts/toast-context";
 import { confirmDialog } from "@/utils/confirm-dialog";
 import {
@@ -111,7 +118,7 @@ interface ActiveProjectTarget {
   key: string;
   project: ProjectSummary;
   selectedHost: ProjectHostEntry;
-  client: DaemonClient;
+  client: DaemonClient | null;
 }
 
 export default function ProjectSettingsScreen({
@@ -132,17 +139,17 @@ export default function ProjectSettingsScreen({
       selectedSnapshot?.connectionStatus === "error");
 
   const client = useHostRuntimeClient(serverId);
-  const canEdit =
-    selectedHost?.isOnline === true &&
+  const hasValidTarget =
+    selectedHost !== undefined &&
     selectedHost.serverId.trim().length > 0 &&
     selectedHost.repoRoot.trim().length > 0;
   const targetKey = `${serverId}:${projectId}`;
   const liveTarget = useMemo<ActiveProjectTarget | null>(
     () =>
-      project && selectedHost && client && canEdit
+      project && selectedHost && hasValidTarget
         ? { key: targetKey, project, selectedHost, client }
         : null,
-    [canEdit, client, project, selectedHost, targetKey],
+    [client, hasValidTarget, project, selectedHost, targetKey],
   );
   // Snapshot the target only while a removal is active or unwinding so live project-list
   // updates never flash NoProject before navigation settles, without double-rendering on updates.
@@ -199,6 +206,7 @@ export default function ProjectSettingsScreen({
 
   return (
     <ProjectSettingsBody
+      key={shownTarget.key}
       project={shownTarget.project}
       selectedHost={shownTarget.selectedHost}
       client={shownTarget.client}
@@ -258,7 +266,7 @@ function useProjectsParent(onPress: () => void): PageTitleParent {
 interface ProjectSettingsBodyProps {
   project: ProjectSummary;
   selectedHost: ProjectHostEntry;
-  client: DaemonClient;
+  client: DaemonClient | null;
   isHostGone: boolean;
   isRemoving: boolean;
   onRemoveProject: () => void;
@@ -275,8 +283,11 @@ function ProjectSettingsBody({
   onBackToProjects,
 }: ProjectSettingsBodyProps) {
   const { t } = useTranslation();
+  const isOffline = !selectedHost.isOnline || isHostGone || !client;
   const [isEditSheetOpen, setIsEditSheetOpen] = useState(false);
   const [editSessionId, setEditSessionId] = useState(0);
+  const [reloadVersion, setReloadVersion] = useState(0);
+  const [isFormDirty, setIsFormDirty] = useState(false);
   const openEditSheet = useCallback(() => {
     setEditSessionId((id) => id + 1);
     setIsEditSheetOpen(true);
@@ -299,8 +310,10 @@ function ProjectSettingsBody({
   const refetchProjectConfig = readQuery.refetch;
   useFocusEffect(
     useCallback(() => {
-      void refetchProjectConfig();
-    }, [refetchProjectConfig]),
+      if (!isOffline) {
+        void refetchProjectConfig();
+      }
+    }, [isOffline, refetchProjectConfig]),
   );
 
   const data = readQuery.data;
@@ -329,14 +342,35 @@ function ProjectSettingsBody({
       selectedHost.projectName,
     ],
   );
-  const loadedConfig: PaseoConfigRaw | null = data?.ok ? (data.config ?? {}) : null;
-  const loadedRevision: PaseoConfigRevision | null = data?.ok ? data.revision : null;
+  const liveLoaded = useMemo(
+    () =>
+      data?.ok
+        ? {
+            config: data.config ?? {},
+            revision: data.revision,
+            hasUncommittedWorktreeSetupChanges: data.hasUncommittedWorktreeSetupChanges === true,
+          }
+        : null,
+    [data],
+  );
+  // Keep the last valid loaded config while the user has unsaved edits so a failed reconnect read
+  // (e.g. invalid JSON written by another editor) surfaces the read error without discarding drafts.
+  const retainedLoaded = useRetainedValue(liveLoaded, liveLoaded !== null);
+  const activeLoaded = liveLoaded ?? (isFormDirty ? retainedLoaded : null);
+  const loadedConfig: PaseoConfigRaw | null = activeLoaded?.config ?? null;
+  const loadedRevision: PaseoConfigRevision | null = activeLoaded?.revision ?? null;
   const hasUncommittedWorktreeSetupChanges =
-    data?.ok === true && data.hasUncommittedWorktreeSetupChanges === true;
+    activeLoaded?.hasUncommittedWorktreeSetupChanges === true;
   const readError: ProjectConfigRpcError | null = data && !data.ok ? data.error : null;
 
   const handleReload = useCallback(() => {
-    void readQuery.refetch();
+    void readQuery.refetch().then((result) => {
+      if (result.status === "success" && result.data?.ok) {
+        setIsFormDirty(false);
+        setReloadVersion((current) => current + 1);
+      }
+      return undefined;
+    });
   }, [readQuery]);
   const parent = useProjectsParent(onBackToProjects);
   const titleIcon = useMemo(
@@ -354,10 +388,11 @@ function ProjectSettingsBody({
       <TitleEditButton
         label={t("settings.project.edit.title")}
         onPress={openEditSheet}
+        disabled={isOffline}
         testID="project-edit-button"
       />
     ),
-    [openEditSheet, t],
+    [isOffline, openEditSheet, t],
   );
 
   return (
@@ -378,8 +413,16 @@ function ProjectSettingsBody({
         projectId={selectedHost.projectId}
         projectViewKey={project.viewKey}
         client={client}
+        isOffline={isOffline}
         supportsCustomIcon={supportsCustomIcon}
         snapshot={editSnapshot}
+      />
+
+      <HostOfflineConnectionBanner
+        serverId={selectedHost.serverId}
+        showFallback={isOffline && Boolean(loadedConfig)}
+        title={t("workspace.terminal.hostDisconnected")}
+        testID="project-settings-offline-alert"
       />
 
       {renderContent({
@@ -392,18 +435,28 @@ function ProjectSettingsBody({
         queryKey,
         client,
         onReload: handleReload,
-        isHostGone,
+        onDirtyChange: setIsFormDirty,
+        reloadVersion,
+        isOffline,
         onBackToProjects,
       })}
 
-      {!readQuery.isLoading && !isHostGone ? (
-        <ProjectDangerZone removing={isRemoving} onRemove={onRemoveProject} />
+      {!readQuery.isLoading && (!isOffline || Boolean(loadedConfig)) ? (
+        <ProjectDangerZone removing={isRemoving} disabled={isOffline} onRemove={onRemoveProject} />
       ) : null}
     </View>
   );
 }
 
-function ProjectDangerZone({ removing, onRemove }: { removing: boolean; onRemove: () => void }) {
+function ProjectDangerZone({
+  removing,
+  disabled,
+  onRemove,
+}: {
+  removing: boolean;
+  disabled: boolean;
+  onRemove: () => void;
+}) {
   const { t } = useTranslation();
   return (
     <SettingsSection
@@ -420,7 +473,7 @@ function ProjectDangerZone({ removing, onRemove }: { removing: boolean; onRemove
             variant="outline"
             onPress={onRemove}
             loading={removing}
-            disabled={removing}
+            disabled={removing || disabled}
             testID="project-settings-remove-button"
           >
             {removing
@@ -441,9 +494,11 @@ interface RenderContentInput {
   readError: ProjectConfigRpcError | null;
   selectedHost: ProjectHostEntry;
   queryKey: readonly [string, string, string];
-  client: DaemonClient;
+  client: DaemonClient | null;
   onReload: () => void;
-  isHostGone: boolean;
+  onDirtyChange: (isDirty: boolean) => void;
+  reloadVersion: number;
+  isOffline: boolean;
   onBackToProjects: () => void;
 }
 
@@ -457,10 +512,12 @@ function renderContent({
   queryKey,
   client,
   onReload,
-  isHostGone,
+  onDirtyChange,
+  reloadVersion,
+  isOffline,
   onBackToProjects,
 }: RenderContentInput) {
-  if (readQuery.isLoading) {
+  if (readQuery.isLoading && !loadedConfig) {
     return (
       <View style={styles.centered}>
         <LoadingSpinner color={ResolveSpinnerColor()} />
@@ -468,16 +525,16 @@ function renderContent({
     );
   }
 
-  if (readQuery.isError) {
+  if (isOffline && !loadedConfig) {
+    return <NoEditableTarget onBackToProjects={onBackToProjects} />;
+  }
+
+  if (readQuery.isError && !loadedConfig) {
     return <ReadFailureCallout kind="transport" error={readQuery.error} onReload={onReload} />;
   }
 
-  if (readError) {
+  if (readError && !loadedConfig) {
     return <ReadFailureCallout kind={readError.code} error={null} onReload={onReload} />;
-  }
-
-  if (isHostGone) {
-    return <NoEditableTarget onBackToProjects={onBackToProjects} />;
   }
 
   if (!loadedConfig) {
@@ -488,18 +545,36 @@ function renderContent({
     );
   }
 
-  const formKey = `${selectedHost.serverId}::${selectedHost.repoRoot}::${revisionToKey(loadedRevision)}`;
+  let inlineReadFailure: React.ReactNode = null;
+  if (!isOffline && readQuery.isError) {
+    inlineReadFailure = (
+      <ReadFailureCallout kind="transport" error={readQuery.error} onReload={onReload} />
+    );
+  } else if (!isOffline && readError) {
+    inlineReadFailure = (
+      <ReadFailureCallout kind={readError.code} error={null} onReload={onReload} />
+    );
+  }
+
+  // Key on target + explicit Reload only, never on host revision: a background reconnect refetch
+  // with a newer revision must not unmount a dirty offline draft before Save checks staleness.
+  const formKey = `${selectedHost.serverId}::${selectedHost.repoRoot}::${reloadVersion}`;
   return (
-    <ProjectConfigForm
-      key={formKey}
-      baseConfig={loadedConfig}
-      revision={loadedRevision}
-      hasUncommittedWorktreeSetupChanges={hasUncommittedWorktreeSetupChanges}
-      repoRoot={selectedHost.repoRoot}
-      queryKey={queryKey}
-      client={client}
-      onReload={onReload}
-    />
+    <>
+      {inlineReadFailure}
+      <ProjectConfigForm
+        key={formKey}
+        baseConfig={loadedConfig}
+        revision={loadedRevision}
+        hasUncommittedWorktreeSetupChanges={hasUncommittedWorktreeSetupChanges}
+        repoRoot={selectedHost.repoRoot}
+        queryKey={queryKey}
+        client={client}
+        isOffline={isOffline}
+        onReload={onReload}
+        onDirtyChange={onDirtyChange}
+      />
+    </>
   );
 }
 
@@ -578,8 +653,10 @@ interface ProjectConfigFormProps {
   hasUncommittedWorktreeSetupChanges: boolean;
   repoRoot: string;
   queryKey: readonly [string, string, string];
-  client: DaemonClient;
+  client: DaemonClient | null;
+  isOffline: boolean;
   onReload: () => void;
+  onDirtyChange: (isDirty: boolean) => void;
 }
 
 function ProjectConfigForm({
@@ -589,17 +666,47 @@ function ProjectConfigForm({
   repoRoot,
   queryKey,
   client,
+  isOffline,
   onReload,
+  onDirtyChange,
 }: ProjectConfigFormProps) {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
   const toast = useToast();
 
-  // Held, not rebuilt: `configToDraft` gives scripts new ids on every call.
-  const [loadedDraft] = useState<ProjectConfigDraft>(() => configToDraft(baseConfig));
-  const [draft, setDraft] = useState(loadedDraft);
+  // Held, not rebuilt: `configToDraft` gives scripts new ids on every call, and dirty drafts stay
+  // paired with their original base config + revision across background reconnect refetches.
+  const [baseState, setBaseState] = useState<{
+    config: PaseoConfigRaw;
+    revision: PaseoConfigRevision | null;
+    draft: ProjectConfigDraft;
+    resetKey: number;
+  }>(() => {
+    const initialDraft = configToDraft(baseConfig);
+    return { config: baseConfig, revision, draft: initialDraft, resetKey: 0 };
+  });
+  const [draft, setDraft] = useState(baseState.draft);
+  const isDirty = !equal(draft, baseState.draft);
+
+  useEffect(() => {
+    onDirtyChange(isDirty);
+    return () => onDirtyChange(false);
+  }, [isDirty, onDirtyChange]);
+
+  // Adopt a newer host revision only when the user has no unsaved edits.
+  if (!isDirty && revisionToKey(revision) !== revisionToKey(baseState.revision)) {
+    const nextDraft = configToDraft(baseConfig);
+    setBaseState({
+      config: baseConfig,
+      revision,
+      draft: nextDraft,
+      resetKey: baseState.resetKey + 1,
+    });
+    setDraft(nextDraft);
+  }
+
   useSettingsUnsavedChanges({
-    isDirty: !equal(draft, loadedDraft),
+    isDirty,
     title: t("settings.project.discardTitle"),
     message: t("settings.project.discardMessage"),
     confirmLabel: t("settings.project.discardConfirm"),
@@ -612,6 +719,9 @@ function ProjectConfigForm({
       config: PaseoConfigRaw;
       expectedRevision: PaseoConfigRevision | null;
     }) => {
+      if (!client || isOffline) {
+        throw new Error(t("workspace.terminal.hostDisconnected"));
+      }
       return client.writeProjectConfig({
         repoRoot,
         config: input.config,
@@ -620,6 +730,15 @@ function ProjectConfigForm({
     },
     onSuccess: (result) => {
       if (result.ok) {
+        const savedConfig = result.config ?? {};
+        const nextDraft = configToDraft(savedConfig);
+        setBaseState((prev) => ({
+          config: savedConfig,
+          revision: result.revision,
+          draft: nextDraft,
+          resetKey: prev.resetKey + 1,
+        }));
+        setDraft(nextDraft);
         queryClient.setQueryData<ReadProjectConfigData>(queryKey, {
           ok: true,
           config: result.config,
@@ -643,9 +762,9 @@ function ProjectConfigForm({
 
   const handleSave = useCallback(() => {
     if (writeError?.code === "stale_project_config") return;
-    const config = applyDraftToConfig({ draft, base: baseConfig });
-    saveMutation.mutate({ config, expectedRevision: revision });
-  }, [draft, baseConfig, revision, writeError, saveMutation]);
+    const config = applyDraftToConfig({ draft, base: baseState.config });
+    saveMutation.mutate({ config, expectedRevision: baseState.revision });
+  }, [draft, baseState.config, baseState.revision, writeError, saveMutation]);
 
   const handleReload = useCallback(() => {
     setWriteError(null);
@@ -759,16 +878,14 @@ function ProjectConfigForm({
 
   const scriptsTrailing = useMemo(
     () => (
-      <Pressable
-        onPress={handleAddScript}
-        hitSlop={8}
-        style={settingsStyles.sectionHeaderLink}
-        accessibilityRole="button"
-        accessibilityLabel={t("settings.project.scripts.actions.add")}
-        testID="scripts-add-button"
-      >
-        <Plus size={ICON_SIZE} color={styles.iconColor.color} />
-      </Pressable>
+      <SettingsIconButtons>
+        <SettingsIconButton
+          icon={Plus}
+          label={t("settings.project.scripts.actions.add")}
+          onPress={handleAddScript}
+          testID="scripts-add-button"
+        />
+      </SettingsIconButtons>
     ),
     [handleAddScript, t],
   );
@@ -794,7 +911,7 @@ function ProjectConfigForm({
 
   const isStale = writeError?.code === "stale_project_config";
   const isWriteFailed = writeError?.code === "write_failed";
-  const saveDisabled = saveMutation.isPending || isStale || hasInvalidScripts;
+  const saveDisabled = isOffline || saveMutation.isPending || isStale || hasInvalidScripts;
 
   return (
     <View>
@@ -821,6 +938,7 @@ function ProjectConfigForm({
               appearance="flush"
               multiline
               numberOfLines={4}
+              resetKey={String(baseState.resetKey)}
               testID="worktree-setup-input"
               accessibilityLabel={t("settings.project.worktree.setupAccessibility")}
               initialValue={draft.setupText}
@@ -841,6 +959,7 @@ function ProjectConfigForm({
               appearance="flush"
               multiline
               numberOfLines={4}
+              resetKey={String(baseState.resetKey)}
               testID="worktree-teardown-input"
               accessibilityLabel={t("settings.project.worktree.teardownAccessibility")}
               initialValue={draft.teardownText}
@@ -883,6 +1002,7 @@ function ProjectConfigForm({
             key={key}
             promptKey={key}
             value={draft.metadataPrompts[key]}
+            resetKey={String(baseState.resetKey)}
             onChange={handleMetadataPromptChange}
             flush={index === METADATA_PROMPT_KEYS.length - 1}
           />
@@ -898,7 +1018,12 @@ function ProjectConfigForm({
             title={t("settings.project.writeFailures.staleTitle")}
             description={t("settings.project.writeFailures.staleDescription")}
           >
-            <Button testID="stale-callout-action-0" onPress={handleReload} variant="outline">
+            <Button
+              testID="stale-callout-action-0"
+              onPress={handleReload}
+              disabled={isOffline}
+              variant="outline"
+            >
               {t("settings.project.actions.reload")}
             </Button>
           </Alert>
@@ -914,10 +1039,20 @@ function ProjectConfigForm({
             title={t("settings.project.writeFailures.failedTitle")}
             description={t("settings.project.writeFailures.failedDescription")}
           >
-            <Button testID="write-failed-callout-action-0" onPress={handleSave} variant="outline">
+            <Button
+              testID="write-failed-callout-action-0"
+              onPress={handleSave}
+              disabled={isOffline || saveMutation.isPending}
+              variant="outline"
+            >
               {t("settings.project.actions.tryAgain")}
             </Button>
-            <Button testID="write-failed-callout-action-1" onPress={handleReload} variant="outline">
+            <Button
+              testID="write-failed-callout-action-1"
+              onPress={handleReload}
+              disabled={isOffline}
+              variant="outline"
+            >
               {t("settings.project.actions.reload")}
             </Button>
           </Alert>
@@ -979,11 +1114,18 @@ function ProjectTitleIcon({
 interface MetadataPromptSectionProps {
   promptKey: MetadataPromptKey;
   value: string;
+  resetKey: string;
   onChange: (key: MetadataPromptKey, text: string) => void;
   flush?: boolean;
 }
 
-function MetadataPromptSection({ promptKey, value, onChange, flush }: MetadataPromptSectionProps) {
+function MetadataPromptSection({
+  promptKey,
+  value,
+  resetKey,
+  onChange,
+  flush,
+}: MetadataPromptSectionProps) {
   const { t } = useTranslation();
   const meta = METADATA_PROMPT_FIELDS[promptKey];
   const title = t(meta.titleKey);
@@ -998,6 +1140,7 @@ function MetadataPromptSection({ promptKey, value, onChange, flush }: MetadataPr
           appearance="flush"
           multiline
           numberOfLines={4}
+          resetKey={resetKey}
           testID={meta.inputTestID}
           accessibilityLabel={title}
           initialValue={value}
@@ -1228,9 +1371,6 @@ const styles = StyleSheet.create((theme) => ({
   titleIconFallbackText: {
     fontSize: theme.fontSize.base,
     fontWeight: theme.fontWeight.medium,
-  },
-  iconColor: {
-    color: theme.colors.foregroundMuted,
   },
   centered: {
     flex: 1,

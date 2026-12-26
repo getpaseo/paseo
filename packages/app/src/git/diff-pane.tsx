@@ -1,3 +1,4 @@
+import { useSidebarSurfaceStyles } from "@/components/sidebar-surface";
 import type { DiffFileHeader } from "@/git/diff-snapshot";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { floatingActionsClearance } from "@/components/ui/floating-action-button";
@@ -620,13 +621,14 @@ function ChangesToolbarRow({
   /** What the row's last control paints, so it can pad to the shared trailing rail. */
   trailing: ToolbarTrailingControl;
 }) {
+  const surfaceStyles = useSidebarSurfaceStyles();
   const toolbarStyle = useMemo(
     () => [
       styles.changesToolbar,
       { paddingRight: paneContentToolbarTrailingPadding(compact, trailing) },
-      sidebarSurface ? styles.changesToolbarSidebar : null,
+      sidebarSurface ? surfaceStyles.base : null,
     ],
-    [compact, sidebarSurface, trailing],
+    [compact, sidebarSurface, surfaceStyles.base, trailing],
   );
   return (
     <PaneContentToolbar style={toolbarStyle} testID={testID}>
@@ -2123,9 +2125,6 @@ const styles = StyleSheet.create((theme) => ({
     alignItems: "center",
     gap: theme.spacing[2],
     paddingLeft: theme.spacing[2],
-  },
-  changesToolbarSidebar: {
-    backgroundColor: theme.colors.surfaceSidebar,
   },
   changesToolbarIdentity: {
     flex: 1,

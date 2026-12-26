@@ -777,7 +777,7 @@ test.describe("an agent profile opened from the Agent profiles list", () => {
       await page.goBack();
       await expectAgentProfileList(page);
 
-      // Narrower than 1280 replaces the list as a pushed page.
+      // A window too narrow for both replaces the list as a pushed page.
       await page.setViewportSize(PAGES_WINDOW);
       await openAgentProfileEditor(page, first.name);
       await expectAgentProfilePageAlone(page, first);
@@ -818,7 +818,7 @@ test.describe("an agent profile opened from the Agent profiles list", () => {
         await expect(firstRow).not.toBeInViewport();
       });
 
-      await test.step("closing and resizing across 1280 keep the list scroll position", async () => {
+      await test.step("closing and resizing to and from one column keep the list scroll position", async () => {
         await pressAgentProfileBack(page);
         await expectAgentProfileList(page);
         await expect(lastRow).toBeInViewport();

@@ -25,14 +25,6 @@ export function providerRowSwitch(page: Page, name: string): Locator {
   return providerList(page).getByRole("switch", { name: `Enable ${name}`, exact: true });
 }
 
-/** The Enabled switch in the header of the open provider's page. */
-export function providerPageSwitch(page: Page, name: string): Locator {
-  return page
-    .getByTestId("provider-detail-page")
-    .filter({ visible: true })
-    .getByRole("switch", { name: `Enable ${name}`, exact: true });
-}
-
 /** Records each value a switch is drawn with from now on, including one that lasts a frame. */
 export async function watchSwitch(control: Locator): Promise<() => Promise<(string | null)[]>> {
   const seen = await control.evaluateHandle((element) => {

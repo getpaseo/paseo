@@ -323,5 +323,38 @@ describe("@/dnd browser components", () => {
       dragEl.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, detail: 1 }));
     });
     expect(pressableRowPresses).toBe(3);
+
+    // Bubbling lostpointercapture from a child (e.g. an ancestor RNGH GestureDetector capturing
+    // event.target on pointerdown before Draggable takes capture) must not cancel the drag,
+    // while lostpointercapture on Draggable itself still cancels.
+    const childEl = dragEl.firstElementChild;
+    if (!(childEl instanceof HTMLElement)) throw new Error("Missing child element inside dragEl");
+    startPointerDrag(dragEl, 15);
+    act(() => {
+      childEl.dispatchEvent(
+        new PointerEvent("lostpointercapture", {
+          bubbles: true,
+          pointerId: 15,
+          pointerType: "mouse",
+        }),
+      );
+      firePointer(window, "pointermove", dropPt.x, dropPt.y, 15);
+      firePointer(window, "pointerup", dropPt.x, dropPt.y, 15);
+    });
+    expect(pressableRowDrops).toBe(2);
+
+    startPointerDrag(dragEl, 16);
+    act(() => {
+      dragEl.dispatchEvent(
+        new PointerEvent("lostpointercapture", {
+          bubbles: true,
+          pointerId: 16,
+          pointerType: "mouse",
+        }),
+      );
+      firePointer(window, "pointermove", dropPt.x, dropPt.y, 16);
+      firePointer(window, "pointerup", dropPt.x, dropPt.y, 16);
+    });
+    expect(pressableRowDrops).toBe(2);
   });
 });

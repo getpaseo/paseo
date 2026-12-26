@@ -131,7 +131,7 @@ export interface PageTitleParent {
 
 interface PageTitleProps {
   parent?: PageTitleParent;
-  /** Drawn before the title, such as the icon of the thing the page is about. */
+  /** Drawn before the title and as large as it, such as the icon of the thing the page is about. */
   icon?: ReactNode;
   title?: string;
   /** Short page description rendered directly below the title on the same leading rail. */
@@ -199,7 +199,11 @@ export function PageTitle({
         </View>
         {actions}
       </View>
-      {status ? <View style={styles.status}>{status}</View> : null}
+      {status ? (
+        <View style={[styles.status, icon && !parent ? styles.statusAfterIcon : null]}>
+          {status}
+        </View>
+      ) : null}
       {description ? (
         <Text
           style={styles.description}
@@ -249,7 +253,11 @@ const styles = StyleSheet.create((theme) => ({
   },
   status: {
     marginLeft: theme.spacing[1],
-    marginTop: theme.spacing[1],
+    marginTop: theme.spacing[1.5],
+  },
+  // The first name in the title is the rail, past the icon when that leads.
+  statusAfterIcon: {
+    marginLeft: theme.spacing[1] + theme.fontSize["4xl"] + TITLE_GAP,
   },
   description: {
     marginLeft: theme.spacing[1],

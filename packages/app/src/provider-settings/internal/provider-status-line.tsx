@@ -4,17 +4,18 @@ import Copy from "lucide-react-native/icons/copy";
 import type { TFunction } from "i18next";
 import { useCallback, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { View } from "react-native";
+import { Text, View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import {
   AdaptiveModalSheet,
   SheetHeaderIconButton,
   type SheetHeader,
 } from "@/components/adaptive-modal-sheet";
-import { RowHintLine, type SettingsRowHintStatus } from "@/components/settings";
 import { mutedIconColorMapping } from "@/components/ui/icon-color";
+import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { PressHighlight } from "@/components/ui/press-highlight";
 import { ScrollableCodeSurface } from "@/components/ui/scrollable-code-surface";
+import { STATUS_DOT_SIZE, StatusDot, type StatusDotTone } from "@/components/ui/status-dot";
 import { useToast } from "@/contexts/toast-context";
 import { ICON_SIZE } from "@/styles/theme";
 import { describeBlocker } from "./blocker";
@@ -22,6 +23,7 @@ import { useCheckedLabel, type ProviderRefresh } from "./provider-refresh";
 import type { ProviderStatus } from "./provider-status";
 
 const ThemedChevron = withUnistyles(ChevronRight);
+const ThemedLoadingSpinner = withUnistyles(LoadingSpinner);
 const ERROR_SHEET_SNAP_POINTS = ["50%", "85%"];
 
 /** The host's words about a failure, as they were when the line was pressed. */
@@ -32,7 +34,8 @@ interface Fault {
 
 /**
  * How a provider is doing, on one line of fixed height under its name, so a change of status moves
- * nothing. Only a failure takes the error tone, and its line opens the host's whole message.
+ * nothing. The dot before the words carries the tone, and a failure's line opens the host's whole
+ * message.
  */
 export function ProviderStatusLine({
   label,
@@ -62,7 +65,14 @@ export function ProviderStatusLine({
     setFault({ title: text, message });
     setFaultOpen(true);
   }, [message, text]);
-  const content = <RowHintLine hint={line} status={mark} hintStyle={styles.text} flush />;
+  const content = (
+    <>
+      <StatusMark mark={mark} />
+      <Text style={styles.text} numberOfLines={1}>
+        {line}
+      </Text>
+    </>
+  );
 
   return (
     // The pencil's hit area above reaches into the empty part of this line.
@@ -88,22 +98,35 @@ export function ProviderStatusLine({
   );
 }
 
+type StatusMarkKind = StatusDotTone | "busy";
+
+/** The dot, or a spinner centered where the dot goes, so the words never move. */
+function StatusMark({ mark }: { mark: StatusMarkKind }) {
+  if (mark !== "busy") return <StatusDot tone={mark} slotWidth={STATUS_DOT_SIZE} />;
+  return (
+    <View style={styles.busy}>
+      <ThemedLoadingSpinner size={ICON_SIZE.xs} uniProps={mutedIconColorMapping} />
+    </View>
+  );
+}
+
 function describeStatus(
   status: ProviderStatus,
   label: string,
   t: TFunction,
-): { text: string; mark: SettingsRowHintStatus | undefined } {
+): { text: string; mark: StatusMarkKind } {
   switch (status.kind) {
     case "removing":
       return { text: t("settings.providers.actions.removing"), mark: "busy" };
     case "checking":
       return { text: t("settings.providers.installation.checking"), mark: "busy" };
     case "available":
-      return { text: t("settings.providers.statuses.available"), mark: undefined };
+      return { text: t("settings.providers.statuses.available"), mark: "online" };
     case "notInstalled":
     case "disabled":
+      return { text: describeBlocker(status, t).text, mark: "offline" };
     case "secretRequired":
-      return describeBlocker(status, t);
+      return { text: describeBlocker(status, t).text, mark: "warning" };
     case "unavailable":
       return {
         text: t("settings.providers.detail.unavailableTitle", { name: label }),
@@ -162,19 +185,27 @@ const styles = StyleSheet.create((theme) => ({
     flexDirection: "row",
   },
   content: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: theme.spacing[1.5],
     flexShrink: 1,
     minWidth: 0,
+  },
+  busy: {
+    width: STATUS_DOT_SIZE,
+    alignItems: "center",
     justifyContent: "center",
   },
   pressable: {
     flexDirection: "row",
     alignItems: "center",
-    gap: theme.spacing[1],
+    gap: theme.spacing[1.5],
     flexShrink: 1,
     minWidth: 0,
     borderRadius: theme.borderRadius.sm,
   },
   text: {
+    flexShrink: 1,
     color: theme.colors.foregroundMuted,
     fontSize: theme.fontSize.sm,
     lineHeight: Math.round(theme.fontSize.sm * 1.45),

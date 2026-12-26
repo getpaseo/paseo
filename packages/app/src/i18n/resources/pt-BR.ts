@@ -4163,7 +4163,6 @@ export const ptBR: TranslationResources = {
         create: "Criar",
         advanced: "Avançado",
         launchCommand: "Comando de inicialização",
-        defaultValue: "Padrão",
         environment: "Variáveis de ambiente",
         variables: {
           add: "Adicionar variável",
@@ -4186,6 +4185,8 @@ export const ptBR: TranslationResources = {
         rename: "Renomear",
         renameNamed: "Renomear {{name}}",
         editCommand: "Editar comando",
+        enable: "Ativar",
+        disable: "Desativar",
       },
       remove: {
         confirmTitle: "Remove {{name}}?",

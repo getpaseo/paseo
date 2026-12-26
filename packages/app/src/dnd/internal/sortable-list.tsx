@@ -21,11 +21,14 @@ import Animated, {
 } from "react-native-reanimated";
 import { StyleSheet } from "react-native-unistyles";
 import type {
+  DragAxis,
   DragEndResult,
   DragPayload,
+  DragPayloadMap,
   DropContext,
   ScrollAxis,
   SortableFeedback,
+  SortableItemLayout,
   SortableListProps,
   SortableListRenderItemInfo,
 } from "../types";
@@ -33,6 +36,7 @@ import {
   Draggable,
   DragHandleKeyboardContext,
   DropDepthContext,
+  matchesAccepts,
   measureViewNode,
   useDragRuntime,
   useDropTargetRegistration,
@@ -46,7 +50,7 @@ import {
   type DisplacementCell,
   type SortableController,
 } from "./sortable-controller";
-import { sortableListTargetId, sortableSourceId } from "./sortable-math";
+import { isSortableSourceForList, sortableListTargetId, sortableSourceId } from "./sortable-math";
 
 const DISPLACE_TIMING = { duration: 150 };
 
@@ -153,6 +157,7 @@ interface SortableRowProps<T> {
   item: T;
   index: number;
   axis: ScrollAxis;
+  dragAxis: DragAxis;
   handleOnly: boolean;
   feedback: SortableFeedback;
   disabled: boolean;
@@ -160,10 +165,12 @@ interface SortableRowProps<T> {
   itemStyle?: StyleProp<ViewStyle>;
   session: DragSession;
   controller: SortableController;
+  getItemPayload?: (item: T, index: number) => DragPayload;
+  onItemLayout?: (key: string, layout: SortableItemLayout) => void;
   renderItem: (info: SortableListRenderItemInfo<T>) => ReactElement;
   renderPreview?: (item: T) => ReactNode;
   onStartDrag: (itemKey: string, index: number) => void;
-  onEndDrag: (result: DragEndResult<Extract<DragPayload, { kind: "sortable-item" }>>) => void;
+  onEndDrag: (result: DragEndResult<DragPayload>) => void;
   onRegisterRowNode: (itemKey: string, node: unknown) => void;
 }
 
@@ -173,6 +180,7 @@ function SortableRowInner<T>({
   item,
   index,
   axis,
+  dragAxis,
   handleOnly,
   feedback,
   disabled,
@@ -180,6 +188,8 @@ function SortableRowInner<T>({
   itemStyle,
   session,
   controller,
+  getItemPayload,
+  onItemLayout,
   renderItem,
   renderPreview,
   onStartDrag,
@@ -225,9 +235,12 @@ function SortableRowInner<T>({
     getKeyboardLifted,
   );
 
-  const payload = useMemo<Extract<DragPayload, { kind: "sortable-item" }>>(
-    () => ({ kind: "sortable-item", groupId: listId, itemId: itemKey, index }),
-    [index, itemKey, listId],
+  const payload = useMemo<DragPayload>(
+    () =>
+      getItemPayload
+        ? getItemPayload(item, index)
+        : { kind: "sortable-item", groupId: listId, itemId: itemKey, index },
+    [getItemPayload, index, item, itemKey, listId],
   );
 
   const attachRowRef = useCallback(
@@ -240,9 +253,11 @@ function SortableRowInner<T>({
   const handleLayout = useCallback(
     (event: LayoutChangeEvent) => {
       const { x, y, width, height } = event.nativeEvent.layout;
-      controller.reportRowLayout(itemKey, { x, y, width, height });
+      const box = { x, y, width, height };
+      controller.reportRowLayout(itemKey, box);
+      onItemLayout?.(itemKey, box);
     },
-    [controller, itemKey],
+    [controller, itemKey, onItemLayout],
   );
 
   const handleDragStart = useCallback(() => {
@@ -263,6 +278,7 @@ function SortableRowInner<T>({
   const keyboardBinding = useMemo<DragHandleKeyboardBinding>(
     () => ({
       focusable: !disabled,
+      isLifted: () => controller.isKeyboardLifted(itemKey),
       onKeyDown: (event) => controller.handleKeyDown(itemKey, event),
       onBlur: () => controller.handleBlur(itemKey),
     }),
@@ -273,6 +289,10 @@ function SortableRowInner<T>({
   if (isPointerDragging) {
     slotStyle = feedback === "indicator" ? styles.dimmedSlot : styles.hiddenSlot;
   }
+  const draggableStyle = useMemo(
+    () => (axis === "horizontal" ? [styles.horizontalRowContent, slotStyle] : slotStyle),
+    [axis, slotStyle],
+  );
 
   return (
     <Animated.View
@@ -286,13 +306,13 @@ function SortableRowInner<T>({
         <Draggable
           id={sourceId}
           payload={payload}
-          axis={axis}
+          axis={dragAxis}
           handleOnly={handleOnly}
           disabled={disabled}
           renderPreview={renderRowPreview}
           onDragStart={handleDragStart}
           onDragEnd={onEndDrag}
-          style={slotStyle}
+          style={draggableStyle}
         >
           {renderItem({ item, index, isDragging: isPointerDragging || isKeyboardLifted })}
         </Draggable>
@@ -303,22 +323,28 @@ function SortableRowInner<T>({
 
 const SortableRow = memo(SortableRowInner) as typeof SortableRowInner;
 
-export function SortableList<T>({
+export function SortableList<T, K extends keyof DragPayloadMap = keyof DragPayloadMap>({
   data,
   keyExtractor,
   renderItem,
   onReorder,
   axis = "vertical",
+  dragAxis,
   handleOnly = false,
   feedback = "displace",
   disabled = false,
   simultaneousGestureRef,
+  getItemPayload,
+  externalDrop,
+  onItemLayout,
+  footer,
   renderPreview,
   renderInsertionIndicator,
   style,
   itemStyle,
   testID,
-}: SortableListProps<T>): ReactElement {
+}: SortableListProps<T, K>): ReactElement {
+  const effectiveDragAxis = dragAxis ?? axis;
   const { session } = useDragRuntime();
   const listId = useId();
   const containerRef = useRef<View>(null);
@@ -335,6 +361,11 @@ export function SortableList<T>({
     onReorderRef.current = onReorder;
   }, [onReorder]);
 
+  const externalDropRef = useRef(externalDrop);
+  useLayoutEffect(() => {
+    externalDropRef.current = externalDrop;
+  }, [externalDrop]);
+
   const handleCommitReorder = useCallback(
     (movedKey: string, fromIndex: number, toIndex: number, dragStartKeys: readonly string[]) => {
       const result = commit({ dragStartKeys, movedKey, fromIndex, toIndex });
@@ -344,6 +375,12 @@ export function SortableList<T>({
     },
     [commit],
   );
+
+  const handleExternalDrop = useCallback((payload: DragPayload, insertionIndex: number) => {
+    const config = externalDropRef.current;
+    if (!config || !matchesAccepts(config.accepts, payload)) return;
+    config.onDrop(payload, insertionIndex);
+  }, []);
 
   const [controller] = useState(() =>
     createSortableController({
@@ -355,6 +392,7 @@ export function SortableList<T>({
       disabled,
       writeDisplacement,
       onCommitReorder: handleCommitReorder,
+      onExternalDrop: handleExternalDrop,
     }),
   );
 
@@ -365,8 +403,9 @@ export function SortableList<T>({
       keys,
       disabled,
       onCommitReorder: handleCommitReorder,
+      onExternalDrop: handleExternalDrop,
     });
-  }, [axis, controller, disabled, feedback, handleCommitReorder, keys]);
+  }, [axis, controller, disabled, feedback, handleCommitReorder, handleExternalDrop, keys]);
 
   useEffect(() => () => controller.dispose(), [controller]);
 
@@ -378,36 +417,59 @@ export function SortableList<T>({
     }
   }, []);
 
-  const handleStartDrag = useCallback(
-    (itemKey: string, index: number) => {
-      const dragSeq = controller.beginDrag(itemKey, index);
+  const measureListAndRows = useCallback(
+    (seq: number) => {
       measureViewNode(containerRef.current, (rect) => {
-        controller.applyMeasuredListRect(dragSeq, rect);
+        controller.applyMeasuredListRect(seq, rect);
       });
       for (const [rowKey, rowNode] of rowNodesRef.current) {
         measureViewNode(rowNode, (rect) => {
-          controller.applyMeasuredRowRect(dragSeq, rowKey, rect);
+          controller.applyMeasuredRowRect(seq, rowKey, rect);
         });
       }
     },
     [controller],
   );
 
+  const handleStartDrag = useCallback(
+    (itemKey: string, index: number) => {
+      const dragSeq = controller.beginDrag(itemKey, index);
+      measureListAndRows(dragSeq);
+    },
+    [controller, measureListAndRows],
+  );
+
   const handleEndDrag = useCallback(
-    (result: DragEndResult<Extract<DragPayload, { kind: "sortable-item" }>>) => {
+    (result: DragEndResult<DragPayload>) => {
       controller.handleDragEnd(result.dropped);
     },
     [controller],
   );
 
   const accepts = useCallback(
-    (payload: DragPayload): payload is Extract<DragPayload, { kind: "sortable-item" }> =>
-      payload.kind === "sortable-item" && payload.groupId === listId,
-    [listId],
+    (payload: DragPayload): payload is DragPayload => {
+      if (isSortableSourceForList(session.getActiveDrag()?.sourceId, listId)) {
+        return true;
+      }
+      const config = externalDropRef.current;
+      return config ? matchesAccepts(config.accepts, payload) : false;
+    },
+    [listId, session],
   );
 
-  const handleTargetEnterOrMove = useCallback(
-    (ctx: DropContext<Extract<DragPayload, { kind: "sortable-item" }>>) => {
+  const handleTargetEnter = useCallback(
+    (ctx: DropContext) => {
+      if (!controller.isOwnDragActive()) {
+        const hoverSeq = controller.beginExternalHover();
+        measureListAndRows(hoverSeq);
+      }
+      controller.updateFromDropContext(ctx);
+    },
+    [controller, measureListAndRows],
+  );
+
+  const handleTargetMove = useCallback(
+    (ctx: DropContext) => {
       controller.updateFromDropContext(ctx);
     },
     [controller],
@@ -418,11 +480,18 @@ export function SortableList<T>({
   }, [controller]);
 
   const handleTargetDrop = useCallback(
-    (ctx: DropContext<Extract<DragPayload, { kind: "sortable-item" }>>) => {
+    (ctx: DropContext) => {
       controller.handleDrop(ctx);
     },
     [controller],
   );
+
+  const handleContainerLayout = useCallback(() => {
+    const seq = controller.resetMeasurementsForResize();
+    if (seq !== null) {
+      measureListAndRows(seq);
+    }
+  }, [controller, measureListAndRows]);
 
   const targetId = sortableListTargetId(listId);
   const { depth } = useDropTargetRegistration({
@@ -430,8 +499,8 @@ export function SortableList<T>({
     accepts,
     disabled,
     viewRef: containerRef,
-    onEnter: handleTargetEnterOrMove,
-    onMove: handleTargetEnterOrMove,
+    onEnter: handleTargetEnter,
+    onMove: handleTargetMove,
     onLeave: handleTargetLeave,
     onDrop: handleTargetDrop,
   });
@@ -443,11 +512,17 @@ export function SortableList<T>({
 
   return (
     <PointerDragGroup
-      axis={axis}
+      axis={effectiveDragAxis}
       disabled={disabled}
       simultaneousGestureRef={simultaneousGestureRef}
     >
-      <View ref={containerRef} collapsable={false} style={containerStyle} testID={testID}>
+      <View
+        ref={containerRef}
+        collapsable={false}
+        onLayout={handleContainerLayout}
+        style={containerStyle}
+        testID={testID}
+      >
         <DropDepthContext.Provider value={depth + 1}>
           {items.map((item, index) => {
             const itemKey = keys[index] ?? keyExtractor(item, index);
@@ -459,6 +534,7 @@ export function SortableList<T>({
                 item={item}
                 index={index}
                 axis={axis}
+                dragAxis={effectiveDragAxis}
                 handleOnly={handleOnly}
                 feedback={feedback}
                 disabled={disabled}
@@ -466,6 +542,8 @@ export function SortableList<T>({
                 itemStyle={itemStyle}
                 session={session}
                 controller={controller}
+                getItemPayload={getItemPayload}
+                onItemLayout={onItemLayout}
                 renderItem={renderItem}
                 renderPreview={renderPreview}
                 onStartDrag={handleStartDrag}
@@ -474,6 +552,7 @@ export function SortableList<T>({
               />
             );
           })}
+          {footer}
           {feedback === "indicator" ? (
             <SortableInsertionIndicator
               controller={controller}
@@ -496,6 +575,11 @@ const styles = StyleSheet.create((theme) => ({
   horizontalContainer: {
     position: "relative",
     flexDirection: "row",
+  },
+  horizontalRowContent: {
+    flexDirection: "row",
+    flexShrink: 1,
+    minWidth: 0,
   },
   hiddenSlot: {
     opacity: 0,

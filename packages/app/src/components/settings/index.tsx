@@ -48,12 +48,13 @@ export { SettingsItemRow } from "./item-row";
 export { RowHintLine, type SettingsRowHintStatus } from "./row-header";
 export { SettingsAddRow } from "./add-row";
 export { SettingsRowMenu } from "./row-menu";
+export { SettingsIconButton, SettingsIconButtons } from "./icon-button";
 export type { SettingsRowHeaderMenu } from "./row-header-menu";
 export { SettingsBackLink, SettingsDetailHeader } from "./detail-header";
 export { SettingsInfoTip } from "./headings/settings-info-tip";
 export { ListSettingsRows, MenuSettingsRows } from "./row-density";
 
-export type SettingsRowControlLayout = "intrinsic" | "fill" | "paired" | "stacked";
+export type SettingsRowControlLayout = "intrinsic" | "fill" | "stacked";
 
 /**
  * What app screens can add to a plugin-facing row: an accessory beside the label, such as an info
@@ -70,10 +71,6 @@ interface AppRowExtras {
    * - `"intrinsic"` (default): keeps its content width inline and when wrapped.
    * - `"fill"`: holds a compact inline width via a 999:1 flex ratio with the label and stretches
    *   to 100% of the row's inner width when wrapped onto a second line (for text inputs).
-   * - `"paired"`: like `"fill"`, with a column wide enough for a select and a text field beside
-   *   it. The column keeps its width whatever it holds, so the select's left edge never moves.
-   *   Its error takes a line under the whole row, so a failure never moves the label off the
-   *   select's line.
    * - `"stacked"`: always takes its own line under the label, at the row's full inner width (for
    *   values too long to read beside it, with their actions).
    */
@@ -143,16 +140,10 @@ export function SettingsRow({
   const controlStyle = {
     intrinsic: styles.control,
     fill: styles.controlFluid,
-    paired: styles.controlPaired,
     stacked: styles.controlStacked,
   }[controlLayout];
-  const errorBelow = controlLayout === "paired";
   const errorLine = error ? (
-    <Text
-      accessibilityRole="alert"
-      style={errorBelow ? styles.errorBelow : settingsStyles.rowError}
-      testID={errorTestID}
-    >
+    <Text accessibilityRole="alert" style={settingsStyles.rowError} testID={errorTestID}>
       {error}
     </Text>
   ) : null;
@@ -171,7 +162,7 @@ export function SettingsRow({
               ))}
             </View>
           ) : null}
-          {errorBelow ? null : errorLine}
+          {errorLine}
         </View>
       </View>
       {children ? (
@@ -179,7 +170,6 @@ export function SettingsRow({
           <ControlSizeProvider size={layout.controlSize}>{children}</ControlSizeProvider>
         </View>
       ) : null}
-      {errorBelow ? errorLine : null}
     </View>
   );
 }
@@ -233,7 +223,7 @@ export function SettingsSwitch({
   return (
     <SettingsRow {...row}>
       <View style={styles.switchWithMenu}>
-        <SettingsRowMenu label={menu.label} inline testID={menu.testID}>
+        <SettingsRowMenu label={menu.label} placement="beforeControl" testID={menu.testID}>
           {menu.items}
         </SettingsRowMenu>
         {control}
@@ -271,7 +261,6 @@ export function SettingsSelect<Value extends string>({
   customValuePrefix,
   onCustomValue,
   emptyText,
-  beside,
   ...row
 }: Omit<SettingsSelectProps<Value>, "value"> &
   AppRowExtras & {
@@ -281,18 +270,11 @@ export function SettingsSelect<Value extends string>({
     searchable?: boolean;
     searchPlaceholder?: string;
     emptyText?: string;
-    /**
-     * A control on the select's own line, such as the key a chosen option needs. Drawn in the
-     * `"paired"` layout, which keeps the line while there is nothing beside the select.
-     */
-    beside?: ReactNode;
   } & SelectCustomValueProps<(value: string) => void>) {
   const { t } = useTranslation();
   const selectedLabel =
     options.find((option) => option.value === value)?.label ?? value ?? placeholder ?? "";
   const accessibilityLabel = `${row.label}: ${selectedLabel}`;
-  const paired = row.controlLayout === "paired";
-  const alignEnd = !paired;
   const selectOptions = useMemo<SelectFieldOption<Value>[]>(
     () =>
       options.map((option) => ({
@@ -337,7 +319,7 @@ export function SettingsSelect<Value extends string>({
         disabled={disabled}
         searchable={searchable}
         searchPlaceholder={searchPlaceholder}
-        desktopPlacement={alignEnd ? "bottom-end" : "bottom-start"}
+        desktopPlacement="bottom-end"
         desktopMinWidth={220}
         triggerAccessibilityLabel={accessibilityLabel}
         renderTrigger={renderTrigger}
@@ -352,12 +334,7 @@ export function SettingsSelect<Value extends string>({
         >
           {selectedLabel}
         </DropdownTrigger>
-        <DropdownMenuContent
-          side="bottom"
-          align={alignEnd ? "end" : "start"}
-          width={220}
-          scrollable
-        >
+        <DropdownMenuContent side="bottom" align="end" width={220} scrollable>
           {options.map((option) => (
             <SettingsOption
               key={option.value}
@@ -369,18 +346,7 @@ export function SettingsSelect<Value extends string>({
         </DropdownMenuContent>
       </DropdownMenu>
     );
-  if (!paired) {
-    return <SettingsRow {...row}>{control}</SettingsRow>;
-  }
-  return (
-    <SettingsRow {...row}>
-      <View style={styles.pairedLine}>
-        {/* Alone, the select fills the line; with a control beside it, it keeps to its label. */}
-        <View style={beside ? undefined : styles.pairedSelectAlone}>{control}</View>
-        {beside}
-      </View>
-    </SettingsRow>
-  );
+  return <SettingsRow {...row}>{control}</SettingsRow>;
 }
 
 export function SettingsInput({
@@ -487,28 +453,5 @@ const styles = StyleSheet.create((theme) => ({
     minWidth: 0,
     maxWidth: "100%",
   },
-  controlPaired: {
-    flexGrow: 1,
-    flexShrink: 1,
-    flexBasis: 480,
-    minWidth: 0,
-    maxWidth: "100%",
-  },
   controlStacked: { flexGrow: 1, flexBasis: "100%", minWidth: 0 },
-  pairedLine: {
-    flexDirection: "row",
-    flexWrap: "wrap",
-    alignItems: "center",
-    gap: theme.spacing[2],
-  },
-  pairedSelectAlone: { flexGrow: 1 },
-  errorBelow: {
-    flexBasis: "100%",
-    // Without it the line is as wide as the longest word, and a URL or token leaves the card.
-    minWidth: 0,
-    color: theme.colors.statusDanger,
-    fontSize: theme.fontSize.sm,
-    // Pulls the sentence back up toward the control the row's wrap gap pushed it from.
-    marginTop: -theme.spacing[2],
-  },
 }));

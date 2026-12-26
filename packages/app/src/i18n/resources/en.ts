@@ -4275,7 +4275,6 @@ export const en = {
         create: "Create",
         advanced: "Advanced",
         launchCommand: "Launch command",
-        defaultValue: "Default",
         environment: "Environment variables",
         variables: {
           add: "Add variable",
@@ -4298,6 +4297,8 @@ export const en = {
         rename: "Rename",
         renameNamed: "Rename {{name}}",
         editCommand: "Edit command",
+        enable: "Enable",
+        disable: "Disable",
       },
       remove: {
         confirmTitle: "Remove {{name}}?",

@@ -173,6 +173,7 @@ test.describe("retained terminal tab streams", () => {
       await other.switchToWorkspaceByShortcut(page);
       await other.expectTerminalFocused(page);
       await harness.switchToWorkspaceByShortcut(page);
+      await expect(composer).toBeFocused();
       await page.keyboard.type(word);
       draft += word;
       await expectComposerText(composer, draft);

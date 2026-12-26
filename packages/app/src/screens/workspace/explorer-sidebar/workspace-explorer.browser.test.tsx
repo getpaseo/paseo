@@ -8,6 +8,7 @@ import { page } from "vitest/browser";
 import { ToastProvider } from "@/contexts/toast-context";
 import { createCoreRegistries } from "@/core-actions";
 import { CoreRegistriesProvider } from "@/core-actions/testing";
+import { DragProvider } from "@/dnd";
 import { MobilePanelsProvider } from "@/mobile-panels/provider";
 import { ensurePanelsRegistered } from "@/panels/register-panels";
 import { ShellLayoutProvider } from "@/shell-layout/provider";
@@ -50,7 +51,9 @@ function AppProviders({ children }: { children: ReactNode }) {
         <CoreRegistriesProvider registries={core}>
           <ViewportProvider>
             <ShellLayoutProvider intent={INTENT} reconcileOverlayStore={false}>
-              <MobilePanelsProvider>{children}</MobilePanelsProvider>
+              <DragProvider>
+                <MobilePanelsProvider>{children}</MobilePanelsProvider>
+              </DragProvider>
             </ShellLayoutProvider>
           </ViewportProvider>
         </CoreRegistriesProvider>

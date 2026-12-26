@@ -18,6 +18,7 @@ import { useProviderMenu } from "./provider-menu";
 import { ProviderNotice } from "./provider-notice";
 import { useProviderOrder } from "./provider-order";
 import { ProviderRow } from "./provider-row";
+import { canSetEnabled } from "./blocker";
 import { readRowSummary } from "./row-summary";
 import type { ProviderSheetFrame } from "./sheet-frame";
 
@@ -203,7 +204,7 @@ function ListedProvider({
         summary={readRowSummary(entry, detail.installation)}
         checking={detail.checking}
         menu={rowMenu}
-        enabled={detail.enabled}
+        enabled={canSetEnabled(entry, detail.installation.state) ? detail.enabled : null}
         busy={detail.toggling || detail.removing}
         selected={selected}
         reorder={reorder}

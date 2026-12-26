@@ -14,6 +14,7 @@ export interface DragHandleKeyboardBinding {
   onKeyDown: (event: DragHandleKeyEvent) => boolean;
   onBlur?: () => void;
   focusable?: boolean;
+  isLifted?: () => boolean;
 }
 
 export interface PointerDragHandleProps extends DragHandleProps {
@@ -41,6 +42,7 @@ export interface DragSourceConfig extends Omit<
 }
 export interface PointerDriverHostProps {
   source: DragSourceConfig;
+  keyboard?: DragHandleKeyboardBinding | null;
   simultaneousGestureRef?: RefObject<GestureType | undefined>;
   style?: StyleProp<ViewStyle>;
   testID?: string;

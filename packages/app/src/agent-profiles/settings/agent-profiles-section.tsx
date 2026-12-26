@@ -3,7 +3,7 @@ import { Text, View, type LayoutChangeEvent } from "react-native";
 import { useIsFocused } from "expo-router/react-navigation";
 import { useTranslation } from "react-i18next";
 import Plus from "lucide-react-native/icons/plus";
-import { StyleSheet, withUnistyles } from "react-native-unistyles";
+import { StyleSheet } from "react-native-unistyles";
 import type { ProviderSnapshotEntry } from "@getpaseo/protocol/agent-types";
 import type { AgentProfile } from "@getpaseo/protocol/messages";
 import { DraggableList } from "@/components/draggable-list";
@@ -15,14 +15,12 @@ import {
   type SettingsListAndItemProps,
 } from "@/components/settings/list-and-item";
 import { Button } from "@/components/ui/button";
-import { foregroundIconColorMapping } from "@/components/ui/icon-color";
 import { SearchField } from "@/components/ui/search-field";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
 import { useSettingsSearch } from "@/navigation/settings-presentation";
 import { useHostRuntimeIsConnected, useHosts } from "@/runtime/host-runtime";
 import { settingsStyles } from "@/styles/settings";
-import { ICON_SIZE } from "@/styles/theme";
 import { buildAgentProfileTags } from "../internal/profile-summary";
 import {
   useAgentProfileActions,
@@ -37,9 +35,6 @@ import {
   ROSTER_TRAILING_WIDTH,
 } from "./agent-profile-row";
 import { AgentProfilesNotice, unavailableMessageKey } from "./agent-profiles-notice";
-
-const ThemedPlus = withUnistyles(Plus);
-const addButtonIcon = <ThemedPlus size={ICON_SIZE.sm} uniProps={foregroundIconColorMapping} />;
 
 /** Minimum roster width to keep the 3-column table readable; below this rows stack cleanly. */
 const WIDE_ROSTER_MIN_WIDTH = 720;
@@ -147,7 +142,7 @@ function RosterCardContent({
         <View style={styles.emptyAction}>
           <Button
             variant="secondary"
-            leftIcon={addButtonIcon}
+            leftIcon={Plus}
             onPress={onAddOpen}
             testID="agent-profiles-empty-add-button"
           >
@@ -543,7 +538,7 @@ export function AgentProfilesListAndItem({
       isAvailable
         ? {
             label,
-            icon: addButtonIcon,
+            icon: Plus,
             onPress: handleAddProfile,
             disabled: !profiles,
             testID: "agent-profiles-add-button",
