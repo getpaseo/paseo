@@ -1,4 +1,5 @@
 import { expect, type Locator, type TestInfo, type Page } from "@playwright/test";
+import { waitForSentRowsToShow } from "./agent-stream";
 import { seedMockAgentWorkspace, type MockAgentWorkspace } from "./mock-agent";
 import { waitForDisplayOnlyTimelineCache } from "./replica-cache-storage";
 import {
@@ -7,7 +8,6 @@ import {
   holdDaemonHydration,
   holdAgentOlderTimelinePages,
   type AgentTimelineResponseGate,
-  type BootstrapTimelineGate,
   type OlderTimelinePagesGate,
   type OlderTimelinePagesOptions,
 } from "./agent-timeline-gate";
@@ -351,6 +351,17 @@ export async function expectTimelinePromptNotMounted(page: Page, prompt: string)
   await expect(timeline.getByText(prompt, { exact: true })).toHaveCount(0);
 }
 
+/** The page received the prompt live, but rows before it are still missing. */
+export async function expectLivePromptWaits(
+  page: Page,
+  hydration: AgentTimelineResponseGate,
+  prompt: string,
+): Promise<void> {
+  await hydration.waitForLivePrompt();
+  await waitForSentRowsToShow(page);
+  await expectTimelinePromptNotMounted(page, prompt);
+}
+
 export async function makeLoadedTimelineFitViewport(page: Page): Promise<void> {
   await page.setViewportSize({ width: 1280, height: 20_000 });
 }
@@ -591,7 +602,7 @@ export async function expectTimelineAtHistoryStart(page: Page): Promise<void> {
 export async function holdBootstrapTimelinePage(
   page: Page,
   agent: LongTimelineAgent,
-): Promise<BootstrapTimelineGate> {
+): Promise<AgentTimelineResponseGate> {
   return delayAgentBootstrapTailResponse(page, agent.agentId);
 }
 

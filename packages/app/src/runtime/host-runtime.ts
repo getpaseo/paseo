@@ -4006,7 +4006,6 @@ export class HostRuntimeStore {
       if (!owner || useSessionStore.getState().sessions[serverId]?.viewedTimelineSync !== owner) {
         return { page, outcome: "discarded" };
       }
-      owner.flushStreamAgent(agentId);
       const outcome = owner.applyTimelineResponse(page, options);
       if (outcome !== "stale") return { page, outcome };
       if (attempt === MAX_STALE_TIMELINE_PAGE_ATTEMPTS) {
