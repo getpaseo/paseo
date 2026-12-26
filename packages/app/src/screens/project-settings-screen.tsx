@@ -279,6 +279,7 @@ function ProjectSettingsBody({
   const isOffline = !selectedHost.isOnline || isHostGone || !client;
   const [isEditSheetOpen, setIsEditSheetOpen] = useState(false);
   const [editSessionId, setEditSessionId] = useState(0);
+  const [reloadVersion, setReloadVersion] = useState(0);
   const openEditSheet = useCallback(() => {
     setEditSessionId((id) => id + 1);
     setIsEditSheetOpen(true);
@@ -340,7 +341,12 @@ function ProjectSettingsBody({
   const readError: ProjectConfigRpcError | null = data && !data.ok ? data.error : null;
 
   const handleReload = useCallback(() => {
-    void readQuery.refetch();
+    void readQuery.refetch().then((result) => {
+      if (result.data?.ok) {
+        setReloadVersion((current) => current + 1);
+      }
+      return undefined;
+    });
   }, [readQuery]);
   const parent = useProjectsParent(onBackToProjects);
   const titleIcon = useMemo(
@@ -405,6 +411,7 @@ function ProjectSettingsBody({
         queryKey,
         client,
         onReload: handleReload,
+        reloadVersion,
         isOffline,
         onBackToProjects,
       })}
@@ -464,6 +471,7 @@ interface RenderContentInput {
   queryKey: readonly [string, string, string];
   client: DaemonClient | null;
   onReload: () => void;
+  reloadVersion: number;
   isOffline: boolean;
   onBackToProjects: () => void;
 }
@@ -478,6 +486,7 @@ function renderContent({
   queryKey,
   client,
   onReload,
+  reloadVersion,
   isOffline,
   onBackToProjects,
 }: RenderContentInput) {
@@ -509,7 +518,9 @@ function renderContent({
     );
   }
 
-  const formKey = `${selectedHost.serverId}::${selectedHost.repoRoot}::${revisionToKey(loadedRevision)}`;
+  // Key on target + explicit Reload only, never on host revision: a background reconnect refetch
+  // with a newer revision must not unmount a dirty offline draft before Save checks staleness.
+  const formKey = `${selectedHost.serverId}::${selectedHost.repoRoot}::${reloadVersion}`;
   return (
     <ProjectConfigForm
       key={formKey}
@@ -619,11 +630,34 @@ function ProjectConfigForm({
   const queryClient = useQueryClient();
   const toast = useToast();
 
-  // Held, not rebuilt: `configToDraft` gives scripts new ids on every call.
-  const [loadedDraft] = useState<ProjectConfigDraft>(() => configToDraft(baseConfig));
-  const [draft, setDraft] = useState(loadedDraft);
+  // Held, not rebuilt: `configToDraft` gives scripts new ids on every call, and dirty drafts stay
+  // paired with their original base config + revision across background reconnect refetches.
+  const [baseState, setBaseState] = useState<{
+    config: PaseoConfigRaw;
+    revision: PaseoConfigRevision | null;
+    draft: ProjectConfigDraft;
+    resetKey: number;
+  }>(() => {
+    const initialDraft = configToDraft(baseConfig);
+    return { config: baseConfig, revision, draft: initialDraft, resetKey: 0 };
+  });
+  const [draft, setDraft] = useState(baseState.draft);
+  const isDirty = !equal(draft, baseState.draft);
+
+  // Adopt a newer host revision only when the user has no unsaved edits.
+  if (!isDirty && revisionToKey(revision) !== revisionToKey(baseState.revision)) {
+    const nextDraft = configToDraft(baseConfig);
+    setBaseState({
+      config: baseConfig,
+      revision,
+      draft: nextDraft,
+      resetKey: baseState.resetKey + 1,
+    });
+    setDraft(nextDraft);
+  }
+
   useSettingsUnsavedChanges({
-    isDirty: !equal(draft, loadedDraft),
+    isDirty,
     title: t("settings.project.discardTitle"),
     message: t("settings.project.discardMessage"),
     confirmLabel: t("settings.project.discardConfirm"),
@@ -647,6 +681,15 @@ function ProjectConfigForm({
     },
     onSuccess: (result) => {
       if (result.ok) {
+        const savedConfig = result.config ?? {};
+        const nextDraft = configToDraft(savedConfig);
+        setBaseState((prev) => ({
+          config: savedConfig,
+          revision: result.revision,
+          draft: nextDraft,
+          resetKey: prev.resetKey + 1,
+        }));
+        setDraft(nextDraft);
         queryClient.setQueryData<ReadProjectConfigData>(queryKey, {
           ok: true,
           config: result.config,
@@ -670,9 +713,9 @@ function ProjectConfigForm({
 
   const handleSave = useCallback(() => {
     if (writeError?.code === "stale_project_config") return;
-    const config = applyDraftToConfig({ draft, base: baseConfig });
-    saveMutation.mutate({ config, expectedRevision: revision });
-  }, [draft, baseConfig, revision, writeError, saveMutation]);
+    const config = applyDraftToConfig({ draft, base: baseState.config });
+    saveMutation.mutate({ config, expectedRevision: baseState.revision });
+  }, [draft, baseState.config, baseState.revision, writeError, saveMutation]);
 
   const handleReload = useCallback(() => {
     setWriteError(null);
@@ -848,6 +891,7 @@ function ProjectConfigForm({
               appearance="flush"
               multiline
               numberOfLines={4}
+              resetKey={String(baseState.resetKey)}
               testID="worktree-setup-input"
               accessibilityLabel={t("settings.project.worktree.setupAccessibility")}
               initialValue={draft.setupText}
@@ -868,6 +912,7 @@ function ProjectConfigForm({
               appearance="flush"
               multiline
               numberOfLines={4}
+              resetKey={String(baseState.resetKey)}
               testID="worktree-teardown-input"
               accessibilityLabel={t("settings.project.worktree.teardownAccessibility")}
               initialValue={draft.teardownText}
@@ -910,6 +955,7 @@ function ProjectConfigForm({
             key={key}
             promptKey={key}
             value={draft.metadataPrompts[key]}
+            resetKey={String(baseState.resetKey)}
             onChange={handleMetadataPromptChange}
             flush={index === METADATA_PROMPT_KEYS.length - 1}
           />
@@ -1021,11 +1067,18 @@ function ProjectTitleIcon({
 interface MetadataPromptSectionProps {
   promptKey: MetadataPromptKey;
   value: string;
+  resetKey: string;
   onChange: (key: MetadataPromptKey, text: string) => void;
   flush?: boolean;
 }
 
-function MetadataPromptSection({ promptKey, value, onChange, flush }: MetadataPromptSectionProps) {
+function MetadataPromptSection({
+  promptKey,
+  value,
+  resetKey,
+  onChange,
+  flush,
+}: MetadataPromptSectionProps) {
   const { t } = useTranslation();
   const meta = METADATA_PROMPT_FIELDS[promptKey];
   const title = t(meta.titleKey);
@@ -1040,6 +1093,7 @@ function MetadataPromptSection({ promptKey, value, onChange, flush }: MetadataPr
           appearance="flush"
           multiline
           numberOfLines={4}
+          resetKey={resetKey}
           testID={meta.inputTestID}
           accessibilityLabel={title}
           initialValue={value}

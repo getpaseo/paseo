@@ -213,12 +213,17 @@ async function mountProjectSettings(options?: {
 }) {
   const compact = options?.compact ?? true;
   await page.viewport(compact ? 390 : 1280, compact ? 844 : 800);
-  const { connection, client, removeProject, renameProject, writeProjectConfig } = createFakeClient(
-    {
-      removeProjectImpl: options?.removeProjectImpl,
-      projectRemoveSupported: options?.projectRemoveSupported,
-    },
-  );
+  const {
+    connection,
+    client,
+    readProjectConfig,
+    removeProject,
+    renameProject,
+    writeProjectConfig,
+  } = createFakeClient({
+    removeProjectImpl: options?.removeProjectImpl,
+    projectRemoveSupported: options?.projectRemoveSupported,
+  });
   await seedProjectSession({ client, projectRemoveSupported: options?.projectRemoveSupported });
   const onBackToProjects = vi.fn();
   const container = document.createElement("div");
@@ -243,6 +248,7 @@ async function mountProjectSettings(options?: {
     container,
     connection,
     client,
+    readProjectConfig,
     removeProject,
     renameProject,
     writeProjectConfig,
@@ -694,5 +700,114 @@ describe("ProjectSettingsScreen remove project", () => {
     expect(container.querySelector('[data-testid="project-settings-back-button"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="read-transport-callout"]')).toBeNull();
     expect(readProjectConfig).not.toHaveBeenCalled();
+  });
+
+  it("keeps offline edits across reconnect when the host config revision changes and detects staleness on Save", async () => {
+    const { container, connection, readProjectConfig, writeProjectConfig } =
+      await mountProjectSettings({ compact: false });
+
+    const getSetupInput = () => {
+      const el = container.querySelector<HTMLElement>('[data-testid="worktree-setup-input"]');
+      const input =
+        el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement
+          ? el
+          : el?.querySelector<HTMLInputElement | HTMLTextAreaElement>("input, textarea");
+      if (!input) throw new Error("Missing worktree-setup-input");
+      return input;
+    };
+    const setSetupText = (value: string) => {
+      const input = getSetupInput();
+      const proto =
+        input instanceof HTMLTextAreaElement
+          ? HTMLTextAreaElement.prototype
+          : HTMLInputElement.prototype;
+      const setter = Object.getOwnPropertyDescriptor(proto, "value")?.set;
+      setter?.call(input, value);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    };
+    const getSaveButton = () => {
+      const button = container.querySelector<HTMLElement>('[data-testid="save-button"]');
+      if (!button) throw new Error("Missing save-button");
+      return button;
+    };
+
+    await expect
+      .poll(() => container.querySelector('[data-testid="worktree-setup-input"]'))
+      .not.toBeNull();
+
+    // Disconnect and make a local edit offline.
+    await act(async () => {
+      connection.disconnect();
+    });
+    await expect.poll(() => getSaveButton().getAttribute("aria-disabled")).toBe("true");
+    await act(async () => {
+      setSetupText("npm run offline-draft");
+    });
+    expect(getSetupInput().value).toBe("npm run offline-draft");
+
+    // Host file changes on disk while disconnected -> reconnect returns a newer revision.
+    const readsBeforeReconnect = readProjectConfig.mock.calls.length;
+    readProjectConfig.mockImplementation(async () => ({
+      ok: true,
+      requestId: "req-2",
+      repoRoot: REPO_ROOT,
+      config: { worktree: { setup: ["echo remote-change"] } },
+      revision: { mtimeMs: 2, size: 99 },
+    }));
+    writeProjectConfig.mockImplementation(async (input) => {
+      if (input.expectedRevision?.mtimeMs !== 2) {
+        return {
+          ok: false,
+          requestId: "write-stale",
+          repoRoot: REPO_ROOT,
+          error: { code: "stale_project_config", message: "Changed on disk" },
+        };
+      }
+      return {
+        ok: true,
+        requestId: "write-2",
+        repoRoot: REPO_ROOT,
+        config: input.config,
+        revision: { mtimeMs: 3, size: 120 },
+      };
+    });
+
+    await act(async () => {
+      connection.reconnect();
+    });
+    await expect
+      .poll(() => readProjectConfig.mock.calls.length)
+      .toBeGreaterThan(readsBeforeReconnect);
+    await expect.poll(() => getSaveButton().getAttribute("aria-disabled")).not.toBe("true");
+
+    // Draft survives the newer revision without being overwritten.
+    expect(getSetupInput().value).toBe("npm run offline-draft");
+
+    // Save sends the original revision, so the daemon rejects it as stale instead of overwriting.
+    await act(async () => {
+      getSaveButton().click();
+    });
+    await expect.poll(() => writeProjectConfig.mock.calls.length).toBe(1);
+    expect(writeProjectConfig).toHaveBeenCalledWith(
+      expect.objectContaining({
+        expectedRevision: { mtimeMs: 1, size: 2 },
+      }),
+    );
+    await expect
+      .poll(() => container.querySelector('[data-testid="stale-callout"]'))
+      .not.toBeNull();
+    expect(getSaveButton().getAttribute("aria-disabled")).toBe("true");
+    expect(getSetupInput().value).toBe("npm run offline-draft");
+
+    // Explicit Reload adopts the newer host revision and clears the stale callout.
+    const reloadButton = container.querySelector<HTMLElement>(
+      '[data-testid="stale-callout-action-0"]',
+    );
+    if (!reloadButton) throw new Error("Missing stale-callout reload button");
+    await act(async () => {
+      reloadButton.click();
+    });
+    await expect.poll(() => container.querySelector('[data-testid="stale-callout"]')).toBeNull();
+    await expect.poll(() => getSetupInput().value).toBe("echo remote-change");
   });
 });
