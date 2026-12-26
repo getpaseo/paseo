@@ -2,6 +2,15 @@ import { describe, expect, test } from "vitest";
 import { VersionedCollection } from "./versioned-collection.js";
 
 describe("VersionedCollection", () => {
+  test("includes the oldest retained change and falls back one sequence earlier", () => {
+    const collection = new VersionedCollection<string>({ getId: (id) => id });
+    for (let i = 0; i < 257; i++) collection.replace(String(i));
+
+    const snapshot = collection.readSnapshot().values;
+    expect(collection.readAfter(1).values).toEqual(snapshot.slice(1));
+    expect(collection.readAfter(0).values).toEqual(snapshot);
+  });
+
   test("keeps recent reads and old cursors consistent when the sequence window wraps", () => {
     const collection = new VersionedCollection<{ id: string; revision: number }>({
       getId: (value) => value.id,

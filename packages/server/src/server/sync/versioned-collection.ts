@@ -40,7 +40,7 @@ interface VersionedCollectionOptions<T> {
   maxTombstones?: number;
 }
 
-const RECENT_SEQUENCE_LIMIT = 8_192;
+const RECENT_SEQUENCE_LIMIT = 256;
 
 /** Owns latest-state sequencing for one keyed collection: values, tombstones and a head sequence. */
 export class VersionedCollection<T> {
