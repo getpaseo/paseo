@@ -336,138 +336,149 @@ export function createDictationAudioSource(
       disconnectDictationAudioGraph({ processor: null, source: null, gain: null, stream });
       return;
     }
-    const context = new AudioContextCtor();
-    const detachEndedListeners = watchStreamEnded(stream, generation);
+
+    let context: AudioContext | null = null;
+    let detachEndedListeners: (() => void) | null = null;
+    let committed = false;
 
     try {
-      const source = context.createMediaStreamSource(stream);
-      const processor = context.createScriptProcessor(4096, 1, 1);
-      const gain = context.createGain();
-      gain.gain.value = 0;
+      const audioContext = new AudioContextCtor();
+      context = audioContext;
+      detachEndedListeners = watchStreamEnded(stream, generation);
 
-      state.generation = generation;
-      state.started = true;
-      state.mode = "pcm";
+      try {
+        const source = audioContext.createMediaStreamSource(stream);
+        const processor = audioContext.createScriptProcessor(4096, 1, 1);
+        const gain = audioContext.createGain();
+        gain.gain.value = 0;
 
-      processor.onaudioprocess = (event) => {
-        if (!state.started || !lifecycle.isCurrent(generation) || state.generation !== generation) {
-          return;
-        }
-        const input = event.inputBuffer.getChannelData(0);
+        state.generation = generation;
+        state.started = true;
+        state.mode = "pcm";
 
-        let sumSquares = 0;
-        for (let i = 0; i < input.length; i += 1) {
-          const sample = input[i];
-          sumSquares += sample * sample;
-        }
-        const rms = Math.sqrt(sumSquares / Math.max(1, input.length));
-        const normalized = Math.min(1, Math.max(0, rms * 2));
-        lifecycle.setVolume(normalized);
+        processor.onaudioprocess = (event) => {
+          if (
+            !state.started ||
+            !lifecycle.isCurrent(generation) ||
+            state.generation !== generation
+          ) {
+            return;
+          }
+          const input = event.inputBuffer.getChannelData(0);
 
-        const next = resampleToPcm16(input, context.sampleRate, OUTPUT_SAMPLE_RATE);
-        state.pending = concatInt16(state.pending, next);
+          let sumSquares = 0;
+          for (let i = 0; i < input.length; i += 1) {
+            const sample = input[i];
+            sumSquares += sample * sample;
+          }
+          const rms = Math.sqrt(sumSquares / Math.max(1, input.length));
+          const normalized = Math.min(1, Math.max(0, rms * 2));
+          lifecycle.setVolume(normalized);
 
-        while (state.pending.length >= CHUNK_SAMPLES) {
-          const chunk = state.pending.slice(0, CHUNK_SAMPLES);
-          state.pending = state.pending.slice(CHUNK_SAMPLES);
-          config.onPcmSegment(int16ToPcmBytes(chunk));
-        }
+          const next = resampleToPcm16(input, audioContext.sampleRate, OUTPUT_SAMPLE_RATE);
+          state.pending = concatInt16(state.pending, next);
+
+          while (state.pending.length >= CHUNK_SAMPLES) {
+            const chunk = state.pending.slice(0, CHUNK_SAMPLES);
+            state.pending = state.pending.slice(CHUNK_SAMPLES);
+            config.onPcmSegment(int16ToPcmBytes(chunk));
+          }
+        };
+
+        source.connect(processor);
+        processor.connect(gain);
+        gain.connect(audioContext.destination);
+
+        state = {
+          ...state,
+          generation,
+          stream,
+          context: audioContext,
+          source,
+          processor,
+          gain,
+          detachEndedListeners,
+          pending: new Int16Array(0),
+          started: true,
+        };
+        committed = true;
+        return;
+      } catch {
+        // Fall back to MediaRecorder for environments where MediaStreamAudioSourceNode
+        // isn't available (e.g., Playwright tests with a stubbed getUserMedia).
+      }
+
+      const RecorderCtor =
+        typeof window !== "undefined"
+          ? (window as Window & { MediaRecorder?: typeof MediaRecorder }).MediaRecorder
+          : undefined;
+      if (!RecorderCtor) {
+        throw new Error("MediaRecorder unavailable");
+      }
+
+      const recorder = new RecorderCtor(stream, {
+        mimeType: "audio/webm;codecs=opus",
+      } as MediaRecorderOptions);
+
+      const recorderState: RecorderState = {
+        recorder,
+        audioChunks: [],
+        stoppedPromise: null,
+        stoppedResolve: null,
+        stoppedReject: null,
       };
 
-      source.connect(processor);
-      processor.connect(gain);
-      gain.connect(context.destination);
+      recorder.ondataavailable = (event: BlobEvent) => {
+        const data: Blob | undefined = event?.data;
+        if (data) {
+          recorderState.audioChunks.push(data);
+        }
+      };
+      recorder.addEventListener("error", (event: Event) => {
+        recorderState.stoppedReject?.(event);
+      });
+      recorder.addEventListener("stop", () => {
+        try {
+          const blob =
+            recorderState.audioChunks.length > 0
+              ? new Blob(recorderState.audioChunks, { type: recorder.mimeType })
+              : new Blob([], { type: recorder.mimeType });
+          recorderState.stoppedResolve?.(blob);
+        } catch (err) {
+          recorderState.stoppedReject?.(err);
+        }
+      });
+
+      recorderState.stoppedPromise = new Promise<Blob>((resolve, reject) => {
+        recorderState.stoppedResolve = resolve;
+        recorderState.stoppedReject = reject;
+      });
+
+      recorder.start();
 
       state = {
         ...state,
         generation,
         stream,
-        context,
-        source,
-        processor,
-        gain,
+        context: audioContext,
+        source: null,
+        processor: null,
+        gain: null,
         detachEndedListeners,
         pending: new Int16Array(0),
         started: true,
+        mode: "recorder",
+        recorder: recorderState,
       };
-      return;
-    } catch {
-      // Fall back to MediaRecorder for environments where MediaStreamAudioSourceNode
-      // isn't available (e.g., Playwright tests with a stubbed getUserMedia).
-    }
-
-    const RecorderCtor =
-      typeof window !== "undefined"
-        ? (window as Window & { MediaRecorder?: typeof MediaRecorder }).MediaRecorder
-        : undefined;
-    if (!RecorderCtor) {
-      detachEndedListeners();
-      disconnectDictationAudioGraph({ processor: null, source: null, gain: null, stream });
-      await context.close().catch(() => undefined);
-      throw new Error("MediaRecorder unavailable");
-    }
-
-    const recorder = new RecorderCtor(stream, {
-      mimeType: "audio/webm;codecs=opus",
-    } as MediaRecorderOptions);
-
-    const recorderState: RecorderState = {
-      recorder,
-      audioChunks: [],
-      stoppedPromise: null,
-      stoppedResolve: null,
-      stoppedReject: null,
-    };
-
-    recorder.ondataavailable = (event: BlobEvent) => {
-      const data: Blob | undefined = event?.data;
-      if (data) {
-        recorderState.audioChunks.push(data);
-      }
-    };
-    recorder.addEventListener("error", (event: Event) => {
-      recorderState.stoppedReject?.(event);
-    });
-    recorder.addEventListener("stop", () => {
-      try {
-        const blob =
-          recorderState.audioChunks.length > 0
-            ? new Blob(recorderState.audioChunks, { type: recorder.mimeType })
-            : new Blob([], { type: recorder.mimeType });
-        recorderState.stoppedResolve?.(blob);
-      } catch (err) {
-        recorderState.stoppedReject?.(err);
-      }
-    });
-
-    recorderState.stoppedPromise = new Promise<Blob>((resolve, reject) => {
-      recorderState.stoppedResolve = resolve;
-      recorderState.stoppedReject = reject;
-    });
-
-    try {
-      recorder.start();
+      committed = true;
     } catch (err) {
-      detachEndedListeners();
-      disconnectDictationAudioGraph({ processor: null, source: null, gain: null, stream });
-      await context.close().catch(() => undefined);
+      if (!committed) {
+        detachEndedListeners?.();
+        disconnectDictationAudioGraph({ processor: null, source: null, gain: null, stream });
+        await context?.close().catch(() => undefined);
+      }
       throw err instanceof Error ? err : new Error(String(err));
     }
-
-    state = {
-      ...state,
-      generation,
-      stream,
-      context,
-      source: null,
-      processor: null,
-      gain: null,
-      detachEndedListeners,
-      pending: new Int16Array(0),
-      started: true,
-      mode: "recorder",
-      recorder: recorderState,
-    };
   };
 
   return {

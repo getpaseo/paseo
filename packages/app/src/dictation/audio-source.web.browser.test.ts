@@ -1,34 +1,11 @@
 import { describe, expect, it, onTestFinished } from "vitest";
 import { createDeferred, type Deferred } from "@/test-utils/deferred";
+import { buildPcm16Wav } from "@/test-utils/pcm16-wav";
 import { installSyntheticMicrophone } from "@/test-utils/synthetic-microphone";
 import { createDictationAudioSource } from "./audio-source.web";
 
-function createPcm16WavBlob(samples: Int16Array, sampleRate = 16000): Blob {
-  const dataSize = samples.byteLength;
-  const buffer = new ArrayBuffer(44 + dataSize);
-  const view = new DataView(buffer);
-  const writeStr = (offset: number, str: string) => {
-    for (let i = 0; i < str.length; i += 1) {
-      view.setUint8(offset + i, str.charCodeAt(i));
-    }
-  };
-  writeStr(0, "RIFF");
-  view.setUint32(4, 36 + dataSize, true);
-  writeStr(8, "WAVE");
-  writeStr(12, "fmt ");
-  view.setUint32(16, 16, true);
-  view.setUint16(20, 1, true);
-  view.setUint16(22, 1, true);
-  view.setUint32(24, sampleRate, true);
-  view.setUint32(28, sampleRate * 2, true);
-  view.setUint16(32, 2, true);
-  view.setUint16(34, 16, true);
-  writeStr(36, "data");
-  view.setUint32(40, dataSize, true);
-  new Uint8Array(buffer, 44).set(
-    new Uint8Array(samples.buffer, samples.byteOffset, samples.byteLength),
-  );
-  return new Blob([buffer], { type: "audio/wav" });
+function createPcm16WavBlob(samples: number[], sampleRate = 16000): Blob {
+  return new Blob([buildPcm16Wav({ sampleRate, samples })], { type: "audio/wav" });
 }
 
 describe("createDictationAudioSource (web)", () => {
@@ -93,6 +70,32 @@ describe("createDictationAudioSource (web)", () => {
       expect(track.readyState).toBe("ended");
     }
     expect(segments).toEqual([]);
+  });
+
+  it("stops every track if browser audio setup throws after permission succeeds", async () => {
+    const mic = installSyntheticMicrophone();
+    mic.setFailCreateMediaStreamSource(true);
+
+    const originalMediaRecorder = (window as Window & { MediaRecorder?: typeof MediaRecorder })
+      .MediaRecorder;
+    function ThrowingMediaRecorder() {
+      throw new Error("Unsupported mimeType");
+    }
+    (window as Window & { MediaRecorder?: typeof MediaRecorder }).MediaRecorder =
+      ThrowingMediaRecorder as unknown as typeof MediaRecorder;
+    onTestFinished(() => {
+      (window as Window & { MediaRecorder?: typeof MediaRecorder }).MediaRecorder =
+        originalMediaRecorder;
+    });
+
+    const source = createDictationAudioSource({ onPcmSegment: () => {} });
+    await expect(source.start()).rejects.toThrow("Unsupported mimeType");
+
+    const returnedTracks = mic.getTracks();
+    expect(returnedTracks.length).toBeGreaterThan(0);
+    for (const track of returnedTracks) {
+      expect(track.readyState).toBe("ended");
+    }
   });
 
   it("isolates capture generations so Recording A's delayed flush never reaches Recording B", async () => {
@@ -175,8 +178,7 @@ describe("createDictationAudioSource (web)", () => {
             this.dispatchEvent(new Event("error"));
             return;
           }
-          const pcm = new Int16Array(400);
-          pcm.fill(1234);
+          const pcm = Array.from({ length: 400 }, () => 1234);
           this.ondataavailable?.({ data: createPcm16WavBlob(pcm, 16000) } as BlobEvent);
           this.dispatchEvent(new Event("stop"));
         };
@@ -208,7 +210,18 @@ describe("createDictationAudioSource (web)", () => {
     expect(segments[0]).toBeInstanceOf(Uint8Array);
     expect(segments[0].byteLength).toBe(800);
 
-    // Discard during in-flight MediaRecorder stop suppresses decoded PCM and late errors.
+    // Discard during a successful held MediaRecorder stop suppresses decoded PCM without restart.
+    segments.length = 0;
+    stopGateRef.current = createDeferred<void>();
+    stopGateRef.failOnStop = false;
+    await source.start();
+    const discardedStop = source.stop();
+    await source.stop({ discard: true });
+    stopGateRef.current.resolve();
+    await discardedStop;
+    expect(segments).toEqual([]);
+
+    // Discard during a failing held MediaRecorder stop suppresses late errors during next start.
     segments.length = 0;
     stopGateRef.current = createDeferred<void>();
     stopGateRef.failOnStop = true;
