@@ -1,56 +1,63 @@
 import { useCallback } from "react";
 import { useActionHandler } from "@/actions";
 import { useSidebarWorkspacePinController } from "@/hooks/use-sidebar-workspace-pin";
-import { useHostFeature } from "@/runtime/host-features";
-import { useActiveWorkspaceSelection } from "@/stores/navigation-active-workspace-store";
-import { useWorkspaceFields } from "@/stores/session-store-hooks";
+import { useGetCurrentRouteLocation } from "@/navigation/route-location";
+import { selectHostFeature } from "@/runtime/host-features";
+import { useSessionStore } from "@/stores/session-store";
+import { selectWorkspace } from "@/stores/session-store-hooks/selectors";
 import { buildWorkspaceTabPersistenceKey } from "@/workspace-tabs/model";
+
+function resolvePinTarget(selection: { serverId: string; workspaceId: string } | null) {
+  if (!selection) return null;
+  const sessionState = useSessionStore.getState();
+  if (!selectHostFeature(sessionState, selection.serverId, "workspacePinning")) {
+    return null;
+  }
+  const workspace = selectWorkspace(sessionState, selection.serverId, selection.workspaceId);
+  if (!workspace) return null;
+  return {
+    serverId: selection.serverId,
+    workspaceId: workspace.id,
+    pinnedAt: workspace.pinnedAt ?? null,
+  };
+}
 
 // The pin shortcut used to live on the sidebar row, so it disappeared whenever the row was not
 // rendered — a collapsed project or status group, a collapsed Pinned section, or focus mode.
 // It belongs here instead: one registration keyed on the active route selection.
 //
-// "Active workspace" means the route selection, not a focused pane. Those are equivalent today
-// (panes belong to the routed workspace, and /settings parses to no selection, which correctly
-// disables the handler). Revisit this if panes ever span workspaces.
+// Reads the live route and session store imperatively on shortcut evaluation/dispatch so switching
+// workspaces does not re-render this headless shortcut host during the route commit.
 export function useGlobalWorkspacePinAction() {
-  const selection = useActiveWorkspaceSelection();
-  const serverId = selection?.serverId ?? null;
-  const routeWorkspaceId = selection?.workspaceId ?? null;
-  // Narrow projection so pin state changes don't re-render on every gitRuntime/diffStat tick.
-  // A null result means the workspace is gone, which `pinnedAt: null` alone could not express.
-  //
-  // `id` is projected rather than reusing the route id: the route carries an opaque workspace id
-  // that is not guaranteed to equal the descriptor id (that is why `selectWorkspace` resolves it
-  // through `resolveWorkspaceMapKeyByIdentity`). The RPC and the in-flight key both need the
-  // descriptor id, so that sidebar rows and this handler agree on one identity.
-  const fields = useWorkspaceFields(serverId, routeWorkspaceId, (workspace) => ({
-    id: workspace.id,
-    pinnedAt: workspace.pinnedAt ?? null,
-  }));
-  const canPin = useHostFeature(serverId, "workspacePinning");
+  const getRouteLocation = useGetCurrentRouteLocation();
   const togglePin = useSidebarWorkspacePinController();
 
   const handle = useCallback(() => {
-    if (!serverId || !fields || !canPin) {
+    const target = resolvePinTarget(getRouteLocation().activeWorkspace);
+    if (!target) {
       return { handled: false } as const;
     }
     const workspaceKey = buildWorkspaceTabPersistenceKey({
-      serverId,
-      workspaceId: fields.id,
+      serverId: target.serverId,
+      workspaceId: target.workspaceId,
     });
     if (!workspaceKey) {
       return { handled: false } as const;
     }
     togglePin({
-      serverId,
-      workspaceId: fields.id,
+      serverId: target.serverId,
+      workspaceId: target.workspaceId,
       workspaceKey,
-      pinnedAt: fields.pinnedAt,
+      pinnedAt: target.pinnedAt,
     });
-  }, [canPin, fields, serverId, togglePin]);
+  }, [getRouteLocation, togglePin]);
+
+  const isEnabled = useCallback(
+    () => resolvePinTarget(getRouteLocation().activeWorkspace) !== null,
+    [getRouteLocation],
+  );
 
   useActionHandler("paseo/workspace.pin", handle, {
-    enabled: serverId !== null && fields !== null && canPin,
+    enabled: isEnabled,
   });
 }

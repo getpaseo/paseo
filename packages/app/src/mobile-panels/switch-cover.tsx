@@ -1,3 +1,7 @@
+import {
+  unstable_LowPriority as LowPriority,
+  unstable_scheduleCallback as scheduleTask,
+} from "scheduler";
 import { watchdog } from "@/watchdog";
 import {
   createContext,
@@ -64,6 +68,8 @@ export type { FirstContent, SwitchDestination, WorkspaceSwitchCommand };
 /** Switches that finish sooner than this never show a spinner behind the closing drawer. */
 export const SWITCH_SPINNER_DELAY_MS = 180;
 
+let nextPrepareLeaseId = 0;
+
 function prepareHistory(destination: ActiveWorkspaceSelection) {
   const sessions = useSessionStore.getState();
   const sync = sessions.sessions[destination.serverId]?.viewedTimelineSync;
@@ -84,9 +90,17 @@ function prepareHistory(destination: ActiveWorkspaceSelection) {
           createWorkspaceAgentVisibilitySelector(destination)(sessions).autoOpenAgentIds,
         ).slice(0, 1);
   // Share the replica's in-flight read with the destination until its own visibility takes over.
-  const owner = "mobile-switch:" + key;
+  // Release in a `LowPriority` task (after the commit task ends and `useViewedAgentTimelines`
+  // publishes in passive effects at `NormalPriority`) so releasing the lease never fires sync store
+  // writes inside the destination commit or drops visibility to zero during handoff.
+  const owner = `mobile-switch:${++nextPrepareLeaseId}:${key}`;
   sync?.replaceVisibleAgentIds(owner, ids);
-  return () => sync?.replaceVisibleAgentIds(owner, []);
+  return () => {
+    if (!sync) return;
+    scheduleTask(LowPriority, () => {
+      sync.replaceVisibleAgentIds(owner, []);
+    });
+  };
 }
 
 /** Runs on the UI thread, so a busy JS thread neither delays the cover nor its spinner. */

@@ -1,12 +1,8 @@
-import { memo, type ReactNode, useCallback } from "react";
+import { memo, type ReactNode, useCallback, useSyncExternalStore } from "react";
 import { View } from "react-native";
 import { GestureDetector } from "react-native-gesture-handler";
 import { useOpenFileExplorerGesture } from "@/mobile-panels/gestures";
-import {
-  useGetCurrentRouteLocation,
-  useRouteLocationSelector,
-  type RouteLocation,
-} from "@/navigation/route-location";
+import { useGetCurrentRouteLocation, useRouteLocationStore } from "@/navigation/route-location";
 import { useSessionStore } from "@/stores/session-store";
 import { selectWorkspaceExists } from "@/stores/session-store-hooks/selectors";
 import { showExplorerSidebar } from "@/workspace-tabs/explorer-sidebar";
@@ -37,12 +33,10 @@ const CompactExplorerOpenGestureSurface = memo(function CompactExplorerOpenGestu
   );
 });
 
-function selectNullWorkspaceRef(): null {
-  return null;
-}
+function noopUnsubscribe(): void {}
 
-function selectActiveWorkspaceRef(location: RouteLocation) {
-  return location.activeWorkspaceRef;
+function noopSubscribe(): () => void {
+  return noopUnsubscribe;
 }
 
 function selectAlwaysFalse(): boolean {
@@ -56,20 +50,37 @@ function selectAlwaysFalse(): boolean {
  *   changes.
  * - On compact (`enabled === true`), enables the pan gesture only when the active workspace route
  *   resolves to a live workspace descriptor, so archived, missing, unreachable, or loading routes
- *   never hijack horizontal swipes.
+ *   never hijack horizontal swipes. Combining both stores into one boolean snapshot avoids
+ *   re-rendering on every live-to-live workspace switch when the gate stays `true`.
  */
 export function useWorkspaceExplorerGestureEnabled(enabled: boolean): boolean {
-  const activeWorkspace = useRouteLocationSelector(
-    enabled ? selectActiveWorkspaceRef : selectNullWorkspaceRef,
+  const routeStore = useRouteLocationStore();
+  const subscribe = useCallback(
+    (onStoreChange: () => void) => {
+      const unsubscribeRoute = routeStore.subscribe(onStoreChange);
+      const unsubscribeSession = useSessionStore.subscribe(onStoreChange);
+      return () => {
+        unsubscribeRoute();
+        unsubscribeSession();
+      };
+    },
+    [routeStore],
   );
-  const selectExists = useCallback(
-    (state: Parameters<typeof selectWorkspaceExists>[0]) =>
-      activeWorkspace
-        ? selectWorkspaceExists(state, activeWorkspace.serverId, activeWorkspace.workspaceId)
-        : false,
-    [activeWorkspace],
+  const getSnapshot = useCallback(() => {
+    const activeWorkspace = routeStore.getSnapshot().activeWorkspaceRef;
+    if (!activeWorkspace) return false;
+    return selectWorkspaceExists(
+      useSessionStore.getState(),
+      activeWorkspace.serverId,
+      activeWorkspace.workspaceId,
+    );
+  }, [routeStore]);
+
+  return useSyncExternalStore(
+    enabled ? subscribe : noopSubscribe,
+    enabled ? getSnapshot : selectAlwaysFalse,
+    selectAlwaysFalse,
   );
-  return useSessionStore(enabled && activeWorkspace ? selectExists : selectAlwaysFalse);
 }
 
 export function WorkspaceExplorerOpenGesture({

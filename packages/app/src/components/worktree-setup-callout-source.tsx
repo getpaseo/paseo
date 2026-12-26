@@ -3,7 +3,7 @@ import { useEffect, useMemo } from "react";
 import { useSidebarCallouts } from "@/contexts/sidebar-callout-context";
 import { useHostQuery } from "@/data/host-query";
 import { useStableEvent } from "@/hooks/use-stable-event";
-import { useActiveWorkspaceSelection } from "@/stores/navigation-active-workspace-store";
+import { useDeferredActiveWorkspaceSelection } from "@/stores/navigation-active-workspace-store";
 import { useWorkspaceFields } from "@/stores/session-store-hooks";
 import {
   buildWorktreeSetupCalloutPolicy,
@@ -12,7 +12,7 @@ import {
 } from "./worktree-setup-callout-policy";
 
 export function WorktreeSetupCalloutSource() {
-  const selection = useActiveWorkspaceSelection();
+  const selection = useDeferredActiveWorkspaceSelection();
   const selectedWorkspaceProject = useWorkspaceFields(
     selection?.serverId ?? null,
     selection?.workspaceId ?? null,
