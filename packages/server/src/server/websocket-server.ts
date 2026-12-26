@@ -221,10 +221,9 @@ import {
   separateUpgradePassword,
   type ResolvedDaemonAuthConfig,
 } from "./auth.js";
-import {
-  resolveDaemonPasswordStore,
-  type DaemonPasswordChangeEvent,
-  type DaemonPasswordStore,
+import type {
+  DaemonPasswordChangeEvent,
+  DaemonPasswordStore,
 } from "./auth/daemon-password-store.js";
 import { isOwnerSocket } from "./owner-ipc.js";
 import {
@@ -1383,10 +1382,8 @@ export class VoiceAssistantWebSocketServer {
       self: { serverId, label: this.hostLabel, version: this.daemonVersion },
       logger: logger.child({ module: "connected-hosts" }),
     });
-    this.passwordStore = resolveDaemonPasswordStore(auth, (hash) =>
-      daemonConfigStore.persistAuthPasswordHash(hash),
-    );
     this.accessService = auth.accessService;
+    this.passwordStore = auth.accessService.passwordStore;
     this.daemonConfigStore = daemonConfigStore;
     this.bindAuthAndConfigListeners(providerSnapshotManager, speech);
     this.mcpBaseUrl = mcpBaseUrl;

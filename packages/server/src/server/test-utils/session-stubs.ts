@@ -446,13 +446,16 @@ export function createTestServerResources() {
 export function createTestServerAuth(options?: {
   database?: ReturnType<typeof openTestReceiptDatabase>;
   password?: string;
+  passwordStore?: DaemonPasswordStore;
   paseoHome?: string;
   serverId?: string;
 }): ResolvedDaemonAuthConfig {
   const database = options?.database ?? openTestReceiptDatabase();
-  const passwordStore = new DaemonPasswordStore({
-    initialHash: options?.password || undefined,
-  });
+  const passwordStore =
+    options?.passwordStore ??
+    new DaemonPasswordStore({
+      initialHash: options?.password || undefined,
+    });
   const accessService = new AccessService({
     database,
     paseoHome: options?.paseoHome ?? "/tmp/paseo-test",
@@ -463,8 +466,6 @@ export function createTestServerAuth(options?: {
   return {
     ...(options?.password ? { password: options.password } : {}),
     passwordStore,
-    getPasswordHash: () => passwordStore.getPasswordHash(),
-    verifyPassword: (token, verifyOptions) => passwordStore.verify(token, verifyOptions),
     accessService,
   };
 }

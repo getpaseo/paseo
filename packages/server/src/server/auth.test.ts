@@ -19,23 +19,9 @@ import {
   separateUpgradePassword,
   shouldBypassBearerAuth,
 } from "./auth.js";
-import { openTestReceiptDatabase } from "./test-utils/receipt-stores.js";
+import { createTestServerAuth } from "./test-utils/session-stubs.js";
 
 const CORRECT_PASSWORD_HASH = "$2b$12$OLxyuuP9uLK30Uzc4wQX0O6liuU/Q1t5P2b0Ebf36mULvpVK3DRZW";
-
-function createTestAccessService(options?: { passwordHash?: string }): AccessService {
-  const database = openTestReceiptDatabase();
-  const passwordStore = new DaemonPasswordStore({
-    initialHash: options?.passwordHash,
-  });
-  return new AccessService({
-    database,
-    paseoHome: "/tmp/paseo-auth-test",
-    serverId: "srv-auth-test",
-    daemonPublicKeyB64: Buffer.alloc(32, 1).toString("base64"),
-    passwordStore,
-  });
-}
 
 async function createSaturatedAccessService(passwordHash: string): Promise<{
   accessService: AccessService;
@@ -62,13 +48,7 @@ async function createSaturatedAccessService(passwordHash: string): Promise<{
       return false;
     },
   });
-  const accessService = new AccessService({
-    database: openTestReceiptDatabase(),
-    paseoHome: "/tmp/paseo-auth-test",
-    serverId: "srv-auth-test",
-    daemonPublicKeyB64: Buffer.alloc(32, 1).toString("base64"),
-    passwordStore,
-  });
+  const { accessService } = createTestServerAuth({ passwordStore });
   const blocker = passwordStore.verify("blocker-guess", { sourceKey: "blocker" });
   await inCompare;
   return {
@@ -197,7 +177,7 @@ describe("agent MCP caller resolver", () => {
   const resolveAgentToken = (token: string) => (token === AGENT_TOKEN ? "agent-1" : null);
 
   test("fails closed when Authorization is missing or unknown even on passwordless daemons", async () => {
-    const accessService = createTestAccessService();
+    const { accessService } = createTestServerAuth();
     expect(
       await resolveAgentMcpCaller({
         authorizationHeader: undefined,
@@ -232,7 +212,7 @@ describe("agent MCP caller resolver", () => {
         authorizationHeader: `Bearer ${AGENT_TOKEN}`,
         queryCallerAgentId: undefined,
         resolveAgentToken,
-        accessService: createTestAccessService(),
+        accessService: createTestServerAuth().accessService,
       }),
     ).toEqual({ kind: "agent", agentId: "agent-1" });
 
@@ -241,13 +221,13 @@ describe("agent MCP caller resolver", () => {
         authorizationHeader: `Bearer ${AGENT_TOKEN}`,
         queryCallerAgentId: "agent-1",
         resolveAgentToken,
-        accessService: createTestAccessService({ passwordHash: CORRECT_PASSWORD_HASH }),
+        accessService: createTestServerAuth({ password: CORRECT_PASSWORD_HASH }).accessService,
       }),
     ).toEqual({ kind: "agent", agentId: "agent-1" });
   });
 
   test("forbids a per-agent capability token when query callerAgentId does not match", async () => {
-    const accessService = createTestAccessService();
+    const { accessService } = createTestServerAuth();
     expect(
       await resolveAgentMcpCaller({
         authorizationHeader: `Bearer ${AGENT_TOKEN}`,
@@ -280,7 +260,7 @@ describe("agent MCP caller resolver", () => {
         localIpc: true,
         queryCallerAgentId: undefined,
         resolveAgentToken,
-        accessService: createTestAccessService(),
+        accessService: createTestServerAuth().accessService,
       }),
     ).toEqual({ kind: "owner", callerAgentId: undefined });
 
@@ -290,13 +270,15 @@ describe("agent MCP caller resolver", () => {
         localIpc: true,
         queryCallerAgentId: "agent-2",
         resolveAgentToken,
-        accessService: createTestAccessService({ passwordHash: CORRECT_PASSWORD_HASH }),
+        accessService: createTestServerAuth({ password: CORRECT_PASSWORD_HASH }).accessService,
       }),
     ).toEqual({ kind: "owner", callerAgentId: "agent-2" });
   });
 
   test("authenticates daemon password as owner and surfaces throttled verification", async () => {
-    const withPassword = createTestAccessService({ passwordHash: CORRECT_PASSWORD_HASH });
+    const { accessService: withPassword } = createTestServerAuth({
+      password: CORRECT_PASSWORD_HASH,
+    });
     expect(
       await resolveAgentMcpCaller({
         authorizationHeader: "Bearer correct-password",

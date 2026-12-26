@@ -2405,6 +2405,18 @@ interface AgentDirectoryRefreshInput {
   page?: FetchAgentsOptions["page"];
 }
 
+/**
+ * On a host that keeps passwords separate from saved sign-ins, a non-null credential ID means
+ * admission came from the device's saved sign-in and the host never verified any password sent.
+ */
+function admittedWithoutCheckingPassword(client: DaemonClient): boolean {
+  const serverInfo = client.getLastServerInfoMessage();
+  return (
+    serverInfo?.features?.independentHostPassword === true &&
+    typeof serverInfo.currentCredentialId === "string"
+  );
+}
+
 export class HostRuntimeStore {
   private controllers = new Map<string, HostRuntimeController>();
   private hostObservations = new Map<
@@ -2914,10 +2926,11 @@ export class HostRuntimeStore {
       deviceKeys: this.deviceKeys,
     });
     const serverId = input.serverId || probe.serverId;
+    const savedPassword = admittedWithoutCheckingPassword(probe.client) ? undefined : password;
     const profile = await this.upsertHostConnection({
       serverId,
       label: input.label ?? probe.hostname ?? undefined,
-      password,
+      password: savedPassword,
       connection,
       adopt: probe.client,
     });
@@ -3210,10 +3223,14 @@ export class HostRuntimeStore {
       return { status: "failed", message: "Host not found" };
     }
 
-    const saved = this.updateHost(serverId, (host) => withPassword(host, password), {
-      connectionId,
-      existingClient: client,
-    });
+    const saved = this.updateHost(
+      serverId,
+      (host) => (admittedWithoutCheckingPassword(client) ? host : withPassword(host, password)),
+      {
+        connectionId,
+        existingClient: client,
+      },
+    );
     // Taken before anything else can change the host, so it is this login's adoption.
     const adoption = controller.waitForHostUpdate();
     try {

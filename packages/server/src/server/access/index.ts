@@ -18,7 +18,7 @@ import type {
 } from "@getpaseo/protocol/messages";
 import type { HelloRejectedAction } from "@getpaseo/protocol/access";
 import { CLIENT_CAPS } from "@getpaseo/protocol/client-capabilities";
-import type { DaemonPasswordStore } from "../auth/daemon-password-store.js";
+import { DaemonPasswordStore } from "../auth/daemon-password-store.js";
 import {
   assertPermissionsWithinCeiling,
   intersectPermissions,
@@ -298,7 +298,8 @@ export class AccessService {
   private readonly avatars: AccountAvatarStore;
   private readonly serverId: string;
   private readonly daemonPublicKeyB64: string;
-  private readonly passwordStore: DaemonPasswordStore | undefined;
+  /** The daemon's single password store, shared with WebSocket and HTTP callers. */
+  readonly passwordStore: DaemonPasswordStore;
   private readonly randomBytes: (size: number) => Buffer;
   private readonly logger: Logger | undefined;
   private readonly listeners = new Set<(event: AccessChangeEvent) => void>();
@@ -313,7 +314,7 @@ export class AccessService {
     this.avatars = new AccountAvatarStore(options.paseoHome);
     this.serverId = options.serverId;
     this.daemonPublicKeyB64 = options.daemonPublicKeyB64;
-    this.passwordStore = options.passwordStore;
+    this.passwordStore = options.passwordStore ?? new DaemonPasswordStore();
     this.logger = options.logger;
     this.policy = this.store.getPolicy();
   }
@@ -368,7 +369,7 @@ export class AccessService {
 
   /** The credential kinds a client may retry with after a hello rejection. */
   acceptedAuthMethods(rejectionReason: string): string[] {
-    const passwordConfigured = Boolean(this.passwordStore?.getPasswordHash());
+    const passwordConfigured = this.hasHostPassword();
     switch (rejectionReason) {
       case "password_required":
       case "incorrect_password":
@@ -561,9 +562,8 @@ export class AccessService {
       return { ok: true, accountId: "owner", authMethod: "unprotected" };
     }
 
-    const passwordStore = this.passwordStore;
-    const passwordHash = passwordStore?.getPasswordHash();
-    if (!passwordHash || !passwordStore) {
+    const passwordHash = this.passwordStore.getPasswordHash();
+    if (!passwordHash) {
       if (this.isInviteMandatoryOn("direct")) {
         return { ok: false, status: 401, throttled: false };
       }
@@ -573,7 +573,7 @@ export class AccessService {
     if (input.bearerToken === null) {
       return { ok: false, status: 401, throttled: false };
     }
-    const verification = await passwordStore.verify(input.bearerToken, {
+    const verification = await this.passwordStore.verify(input.bearerToken, {
       sourceKey: input.sourceKey,
     });
     if (!verification.ok) {
@@ -597,11 +597,10 @@ export class AccessService {
         ? { ok: true }
         : { ok: false, throttled: false };
     }
-    const passwordStore = this.passwordStore;
-    if (!passwordStore || !passwordStore.getPasswordHash()) {
+    if (!this.passwordStore.getPasswordHash()) {
       return { ok: false, throttled: false };
     }
-    const verification = await passwordStore.verify(input.bearerToken, {
+    const verification = await this.passwordStore.verify(input.bearerToken, {
       sourceKey: input.sourceKey,
     });
     if (verification.ok) {
@@ -733,15 +732,15 @@ export class AccessService {
       if (password === undefined) continue;
       // The store accepts anything once it holds no password, which can happen between two checks.
       if (!this.hasHostPassword()) return { kind: "wrong" };
-      const verification = await this.passwordStore?.verify(password, { sourceKey });
-      if (verification?.ok) return { kind: "correct", sentIn };
-      if (verification?.throttled) return { kind: "throttled" };
+      const verification = await this.passwordStore.verify(password, { sourceKey });
+      if (verification.ok) return { kind: "correct", sentIn };
+      if (verification.throttled) return { kind: "throttled" };
     }
     return { kind: "wrong" };
   }
 
   private hasHostPassword(): boolean {
-    return Boolean(this.passwordStore?.getPasswordHash());
+    return Boolean(this.passwordStore.getPasswordHash());
   }
 
   private findSignIn(provenDevice: ProvenDeviceIdentity): SignInAdmission | null {
