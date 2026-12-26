@@ -35,6 +35,15 @@ export function resolveRawKeyboardHeight(input: {
   return input.rawKeyboardHeight;
 }
 
+/** Adjusts an already filtered raw keyboard height by the safe-area bottom inset. */
+export function resolveInsetKeyboardShift(rawHeight: number, bottomInset: number): number {
+  "worklet";
+  if (!(rawHeight > 0)) {
+    return 0;
+  }
+  return Math.max(0, rawHeight - bottomInset);
+}
+
 export function resolveKeyboardShift(input: {
   rawKeyboardHeight: number;
   keyboardProgress: number;
@@ -43,13 +52,19 @@ export function resolveKeyboardShift(input: {
   iosMinHeight: number;
 }): number {
   "worklet";
+  return resolveInsetKeyboardShift(resolveRawKeyboardHeight(input), input.bottomInset);
+}
 
-  const rawHeight = resolveRawKeyboardHeight(input);
-  if (!(rawHeight > 0)) {
-    return 0;
-  }
-
-  return Math.max(0, rawHeight - input.bottomInset);
+/**
+ * Gates the iOS native Animated driver so filtered accessory bars (< 120pt) never bounce controls,
+ * while real keyboards remain driven across both opening and closing animations.
+ */
+export function shouldDriveRawKeyboardLift(input: {
+  enabled: boolean;
+  reservedRawHeight: number;
+}): boolean {
+  "worklet";
+  return input.enabled && input.reservedRawHeight > 0;
 }
 
 /**

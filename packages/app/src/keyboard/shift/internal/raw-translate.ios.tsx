@@ -1,26 +1,41 @@
-import { useContext, useEffect, useMemo, type Ref } from "react";
-import { Animated, StyleSheet, useAnimatedValue, View, type ViewProps } from "react-native";
+import { useMemo } from "react";
+import { Animated } from "react-native";
 import { useKeyboardAnimation } from "react-native-keyboard-controller";
-import { KeyboardTargetRawHeightContext, type RawKeyboardTranslateViewProps } from "./context";
-import { resolveRawKeyboardLift } from "./policy";
+import { useRawKeyboardHeightState, type RawKeyboardTranslateViewProps } from "./context";
+import { IosKeyboardDrivenFrame } from "./driven-frame.ios";
+import { resolveRawKeyboardLift, shouldDriveRawKeyboardLift } from "./policy";
 
 export type { RawKeyboardTranslateViewProps };
 
-function RawRestingFrame({
-  restingTranslateY,
-  style,
-  ...props
-}: ViewProps & { restingTranslateY: number; ref?: Ref<View> }) {
-  const resting = useMemo(
-    () => ({ ...StyleSheet.flatten(style), transform: [{ translateY: restingTranslateY }] }),
-    [restingTranslateY, style],
-  );
-  return <View {...props} style={resting} />;
+/** Builds the native-driver Animated translateY graph mirroring `resolveRawKeyboardLift`. */
+export function buildRawKeyboardTranslateY(
+  height: Animated.AnimatedInterpolation<number>,
+  bottomClearance: number,
+  keyboardGap: number,
+): Animated.AnimatedNode {
+  const netClearance = bottomClearance - keyboardGap;
+  if (netClearance >= 0) {
+    return Animated.add(height, netClearance).interpolate({
+      inputRange: [-1, 0],
+      outputRange: [-1, 0],
+      extrapolateLeft: "extend",
+      extrapolateRight: "clamp",
+    });
+  }
+  const shortfall = -netClearance;
+  const gap = height.interpolate({
+    inputRange: [-shortfall, 0],
+    outputRange: [-shortfall, 0],
+    extrapolate: "clamp",
+  });
+  return Animated.add(height, gap);
 }
 
-const DrivenRawFrame = Animated.createAnimatedComponent(RawRestingFrame);
-
-/** Translates a window-anchored view on iOS's native keyboard curve using raw keyboard height. */
+/**
+ * Translates a window-anchored view on iOS's native keyboard curve using raw keyboard height.
+ * Gates the native driver on `reserved > 0` so filtered accessory bars (< 120pt) never bounce
+ * controls while real keyboards track smoothly through both open and dismissal.
+ */
 export function RawKeyboardTranslateView({
   children,
   enabled = true,
@@ -30,47 +45,28 @@ export function RawKeyboardTranslateView({
   ...props
 }: RawKeyboardTranslateViewProps) {
   const { height } = useKeyboardAnimation();
-  const translateY = useMemo(() => {
-    const netClearance = bottomClearance - keyboardGap;
-    if (netClearance >= 0) {
-      return Animated.add(height, netClearance).interpolate({
-        inputRange: [-1, 0],
-        outputRange: [-1, 0],
-        extrapolateLeft: "extend",
-        extrapolateRight: "clamp",
-      });
-    }
-    const shortfall = -netClearance;
-    const gap = height.interpolate({
-      inputRange: [-shortfall, 0],
-      outputRange: [-shortfall, 0],
-      extrapolate: "clamp",
-    });
-    return Animated.add(height, gap);
-  }, [bottomClearance, height, keyboardGap]);
-
-  const enabledValue = useAnimatedValue(enabled ? 1 : 0);
-  const keyboardStyle = useMemo(
-    () => ({ transform: [{ translateY: Animated.multiply(translateY, enabledValue) }] }),
-    [enabledValue, translateY],
+  const translateY = useMemo(
+    () => buildRawKeyboardTranslateY(height, bottomClearance, keyboardGap),
+    [bottomClearance, height, keyboardGap],
   );
-  const combinedStyle = useMemo(() => [style, keyboardStyle], [keyboardStyle, style]);
-  const targetRawHeight = useContext(KeyboardTargetRawHeightContext);
+  const { target, reserved } = useRawKeyboardHeightState();
+  const active = shouldDriveRawKeyboardLift({ enabled, reservedRawHeight: reserved });
   const restingLift = resolveRawKeyboardLift({
-    rawKeyboardHeight: targetRawHeight,
-    enabled,
+    rawKeyboardHeight: target,
+    enabled: active,
     bottomClearance,
     keyboardGap,
   });
 
-  useEffect(() => {
-    const frame = requestAnimationFrame(() => enabledValue.setValue(enabled ? 1 : 0));
-    return () => cancelAnimationFrame(frame);
-  }, [enabled, enabledValue, translateY]);
-
   return (
-    <DrivenRawFrame style={combinedStyle} restingTranslateY={-restingLift} {...props}>
+    <IosKeyboardDrivenFrame
+      translateY={translateY}
+      enabled={active}
+      restingLift={restingLift}
+      style={style}
+      {...props}
+    >
       {children}
-    </DrivenRawFrame>
+    </IosKeyboardDrivenFrame>
   );
 }

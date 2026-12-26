@@ -1,11 +1,11 @@
-import { useContext, useMemo } from "react";
+import { useMemo } from "react";
 import { View } from "react-native";
-import { KeyboardTargetRawHeightContext, type RawKeyboardTranslateViewProps } from "./context";
+import { useRawKeyboardHeightState, type RawKeyboardTranslateViewProps } from "./context";
 import { resolveRawKeyboardLift } from "./policy";
 
 export type { RawKeyboardTranslateViewProps };
 
-/** Web/desktop fallback: zero transform at rest; honors `KeyboardTargetRawHeightProvider`. */
+/** Web/desktop fallback: zero transform at rest; honors `KeyboardRawHeightProvider`. */
 export function RawKeyboardTranslateView({
   children,
   enabled = true,
@@ -14,9 +14,9 @@ export function RawKeyboardTranslateView({
   style,
   ...props
 }: RawKeyboardTranslateViewProps) {
-  const targetRawHeight = useContext(KeyboardTargetRawHeightContext);
+  const { target } = useRawKeyboardHeightState();
   const lift = resolveRawKeyboardLift({
-    rawKeyboardHeight: targetRawHeight,
+    rawKeyboardHeight: target,
     enabled,
     bottomClearance,
     keyboardGap,

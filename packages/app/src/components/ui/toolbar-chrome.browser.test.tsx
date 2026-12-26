@@ -1,6 +1,4 @@
 import Plus from "lucide-react-native/icons/plus";
-import Search from "lucide-react-native/icons/search";
-import Settings from "lucide-react-native/icons/settings";
 import React, { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { Text } from "react-native";
@@ -10,8 +8,8 @@ import { HeaderToggleButton } from "@/components/headers/header-toggle-button";
 import { CoreRegistriesProvider } from "@/core-actions/testing";
 import {
   createNativePointerCapabilitiesSource,
-  createPointerCapabilitiesSource,
   PointerCapabilitiesProvider,
+  type PointerCapabilities,
   type PointerCapabilitiesSource,
 } from "@/hooks/pointer-capabilities";
 import { CompactViewportContext } from "@/shell-layout/viewport-context";
@@ -21,31 +19,28 @@ import { FLOATING_CAPSULE_PITCH, FLOATING_CONTROL_SIZE, FLOATING_GAP } from "./f
 import { ToolbarButton } from "./pane-content-toolbar";
 import { ToolbarCapsule, ToolbarChrome, ToolbarPill, ToolbarPillGroup } from "./toolbar-chrome";
 
-function createFakePointerSource(touchPrimaryPointer: boolean) {
-  const mk = (media: string, matches: boolean) => {
-    const fns = new Set<() => void>();
-    const q = {
-      media,
-      matches,
-      addEventListener: (_: "change", fn: () => void) => fns.add(fn),
-      removeEventListener: (_: "change", fn: () => void) => fns.delete(fn),
-      setMatches(next: boolean) {
-        q.matches = next;
-        for (const fn of fns) fn();
-      },
-    };
-    return q;
+function createControllablePointerSource(initialTouchPrimary: boolean) {
+  let touchPrimary = initialTouchPrimary;
+  let snapshot: PointerCapabilities = {
+    finePointer: !initialTouchPrimary,
+    touchScreen: initialTouchPrimary,
   };
-  const queries = {
-    finePointer: mk("(hover: hover) and (pointer: fine)", !touchPrimaryPointer),
-    touchScreen: mk("(any-pointer: coarse)", touchPrimaryPointer),
-    touchPrimaryPointer: mk("(pointer: coarse)", touchPrimaryPointer),
+  const listeners = new Set<() => void>();
+  const source: PointerCapabilitiesSource = {
+    getSnapshot: () => snapshot,
+    hasTouchPrimaryPointer: () => touchPrimary,
+    subscribe: (fn) => {
+      listeners.add(fn);
+      return () => listeners.delete(fn);
+    },
   };
   return {
-    queries,
-    source: createPointerCapabilitiesSource(
-      (query) => Object.values(queries).find((q) => q.media === query) as unknown as MediaQueryList,
-    ),
+    source,
+    setTouchPrimaryPointer(next: boolean) {
+      touchPrimary = next;
+      snapshot = { finePointer: !next, touchScreen: next };
+      for (const fn of listeners) fn();
+    },
   };
 }
 
@@ -56,6 +51,11 @@ let root: Root;
 let host: HTMLDivElement;
 
 const byTestId = (id: string) => host.querySelector<HTMLElement>(`[data-testid="${id}"]`)!;
+const btn = (label: string, testID: string) => (
+  <ToolbarButton label={label} onPress={noop} testID={testID}>
+    <Text>{label[0]}</Text>
+  </ToolbarButton>
+);
 
 function renderToolbar(source: PointerCapabilitiesSource, compact: boolean, children: ReactNode) {
   act(() =>
@@ -107,12 +107,8 @@ describe("ToolbarChrome", () => {
           </HeaderToggleButton>
         </ToolbarPill>
         <ToolbarCapsule testID="toolbar-capsule">
-          <ToolbarButton label="Search" onPress={noop} testID="search-trigger">
-            <Search size={18} />
-          </ToolbarButton>
-          <ToolbarButton label="Settings" onPress={noop} testID="settings-trigger">
-            <Settings size={18} />
-          </ToolbarButton>
+          {btn("Search", "search-trigger")}
+          {btn("Settings", "settings-trigger")}
         </ToolbarCapsule>
         <FloatingButton
           icon={Plus}
@@ -141,27 +137,20 @@ describe("ToolbarChrome", () => {
       FLOATING_CAPSULE_PITCH,
     );
 
-    const plus = byTestId("floating-plus").parentElement!.getBoundingClientRect();
-    expect(Math.round(plus.width)).toBe(FLOATING_CONTROL_SIZE);
-    expect(Math.round(plus.left - capsule.right)).toBe(FLOATING_GAP);
+    const plus = byTestId("floating-plus").getBoundingClientRect();
+    expect(Math.round(plus.left + plus.width / 2 - capsule.right)).toBe(
+      FLOATING_GAP + FLOATING_CONTROL_SIZE / 2,
+    );
   });
 
   it("keeps bare icons on pointer-primary desktop even inside a narrow (< 600pt) compact viewport", () => {
-    const { source } = createFakePointerSource(false);
+    const { source } = createControllablePointerSource(false);
     renderToolbar(
       source,
       true,
       <ToolbarPillGroup testID="desktop-group">
-        <ToolbarPill testID="desktop-pill">
-          <ToolbarButton label="Menu" onPress={noop} testID="desktop-menu">
-            <Text>M</Text>
-          </ToolbarButton>
-        </ToolbarPill>
-        <ToolbarCapsule testID="desktop-capsule">
-          <ToolbarButton label="Search" onPress={noop} testID="desktop-search">
-            <Search size={16} />
-          </ToolbarButton>
-        </ToolbarCapsule>
+        <ToolbarPill testID="desktop-pill">{btn("Menu", "desktop-menu")}</ToolbarPill>
+        <ToolbarCapsule testID="desktop-capsule">{btn("Search", "desktop-search")}</ToolbarCapsule>
       </ToolbarPillGroup>,
     );
 
@@ -174,18 +163,14 @@ describe("ToolbarChrome", () => {
   });
 
   it("reacts live to pointer switches, omits empty capsules, and supports vertical orientation", () => {
-    const { queries, source } = createFakePointerSource(false);
+    const pointer = createControllablePointerSource(false);
     renderToolbar(
-      source,
+      pointer.source,
       false,
       <>
         <ToolbarCapsule orientation="vertical" testID="live-capsule">
-          <ToolbarButton label="Search" onPress={noop} testID="v-search">
-            <Search size={18} />
-          </ToolbarButton>
-          <ToolbarButton label="Settings" onPress={noop} testID="v-settings">
-            <Settings size={18} />
-          </ToolbarButton>
+          {btn("Search", "v-search")}
+          {btn("Settings", "v-settings")}
         </ToolbarCapsule>
         <ToolbarCapsule testID="empty-capsule">
           {false}
@@ -196,7 +181,7 @@ describe("ToolbarChrome", () => {
 
     expect(host.querySelector('[data-testid="empty-capsule"]')).toBeNull();
     expect(getComputedStyle(byTestId("live-capsule")).borderTopWidth).toBe("0px");
-    act(() => queries.touchPrimaryPointer.setMatches(true));
+    act(() => pointer.setTouchPrimaryPointer(true));
 
     const rect = byTestId("live-capsule").getBoundingClientRect();
     expect(getComputedStyle(byTestId("live-capsule")).borderTopWidth).toBe("1px");

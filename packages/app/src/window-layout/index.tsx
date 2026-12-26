@@ -6,8 +6,7 @@ export { WindowLayoutActions, WindowLayoutActionsHost } from "./actions";
 export {
   VerticalBarSlot,
   VerticalBarSlotHost,
-  useVerticalBarAvailableHeight,
-  type VerticalBarSlotBottomGroup,
+  useVerticalBarOverflow,
   type VerticalBarSlotProps,
 } from "./vertical-bar-slot";
 export {

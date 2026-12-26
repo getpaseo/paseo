@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
+  shouldDriveRawKeyboardLift,
   shouldReconcileHiddenKeyboardEnd,
+  resolveInsetKeyboardShift,
   resolveKeyboardLift,
   resolveKeyboardShift,
   resolveRawKeyboardHeight,
@@ -159,6 +161,52 @@ describe("resolveRawKeyboardHeight", () => {
     expect(raw(0, 1, false)).toBe(0);
     expect(raw(80, 1, true)).toBe(0);
     expect(raw(80, 1, false)).toBe(80);
+    expect(resolveInsetKeyboardShift(0, 24)).toBe(0);
+    expect(resolveInsetKeyboardShift(305, 24)).toBe(281);
+  });
+});
+
+describe("shouldDriveRawKeyboardLift", () => {
+  it("suppresses the iOS native driver for filtered accessory bars and keeps it active through dismissal", () => {
+    // 44pt accessory bar filters to reservedRawHeight = 0 -> never drives lift.
+    const accessoryReserved = reserveKeyboardLayoutShift({
+      current: 0,
+      target: resolveRawKeyboardHeight({
+        rawKeyboardHeight: 44,
+        keyboardProgress: 1,
+        isIos: true,
+        iosMinHeight: 120,
+      }),
+      phase: "start",
+    });
+    expect(
+      shouldDriveRawKeyboardLift({ enabled: true, reservedRawHeight: accessoryReserved }),
+    ).toBe(false);
+
+    // Real 305pt keyboard: reserved through open and closing start, released only on end.
+    const openReserved = reserveKeyboardLayoutShift({ current: 0, target: 305, phase: "start" });
+    expect(shouldDriveRawKeyboardLift({ enabled: true, reservedRawHeight: openReserved })).toBe(
+      true,
+    );
+    expect(shouldDriveRawKeyboardLift({ enabled: false, reservedRawHeight: openReserved })).toBe(
+      false,
+    );
+    const closingReserved = reserveKeyboardLayoutShift({
+      current: openReserved,
+      target: 0,
+      phase: "start",
+    });
+    expect(shouldDriveRawKeyboardLift({ enabled: true, reservedRawHeight: closingReserved })).toBe(
+      true,
+    );
+    const closedReserved = reserveKeyboardLayoutShift({
+      current: closingReserved,
+      target: 0,
+      phase: "end",
+    });
+    expect(shouldDriveRawKeyboardLift({ enabled: true, reservedRawHeight: closedReserved })).toBe(
+      false,
+    );
   });
 });
 

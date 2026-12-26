@@ -15,18 +15,21 @@ export function RawKeyboardTranslateView({
   ...props
 }: RawKeyboardTranslateViewProps) {
   const { rawHeight } = useKeyboardShift();
-  const keyboardStyle = useAnimatedStyle(() => ({
-    transform: [
-      {
-        translateY: -resolveRawKeyboardLift({
-          rawKeyboardHeight: rawHeight.value,
-          enabled,
-          bottomClearance,
-          keyboardGap,
-        }),
-      },
-    ],
-  }));
+  const keyboardStyle = useAnimatedStyle(
+    () => ({
+      transform: [
+        {
+          translateY: -resolveRawKeyboardLift({
+            rawKeyboardHeight: rawHeight.value,
+            enabled,
+            bottomClearance,
+            keyboardGap,
+          }),
+        },
+      ],
+    }),
+    [bottomClearance, enabled, keyboardGap, rawHeight],
+  );
   const combinedStyle = useMemo(() => [style, keyboardStyle], [keyboardStyle, style]);
   return (
     <Animated.View style={combinedStyle} {...props}>

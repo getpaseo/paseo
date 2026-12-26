@@ -1,5 +1,5 @@
 import { Portal, PortalHost } from "@gorhom/portal";
-import { Children, isValidElement, useMemo, type ReactNode } from "react";
+import { Children, createContext, useContext, useMemo, type ReactNode } from "react";
 import { StyleSheet, View } from "react-native";
 import { WINDOW_OVERLAY_HOST_DATASET } from "@/components/desktop/titlebar-drag-region";
 import { RetainedPanelActivity } from "@/components/retained-panel";
@@ -11,7 +11,7 @@ import {
   ToolbarPillGroup,
   type ToolbarStyle,
 } from "@/components/ui/toolbar-chrome";
-import { RawKeyboardTranslateView, useTargetRawKeyboardHeight } from "@/keyboard/shift";
+import { RawKeyboardTranslateView, useRawKeyboardHeightState } from "@/keyboard/shift";
 import { useWindowLayout } from "./context";
 import {
   fitVerticalBarGroups,
@@ -22,61 +22,45 @@ import {
 } from "./vertical-bar-model";
 
 const VERTICAL_BAR_HOST = "vertical-bar-slot";
+const EMPTY_OVERFLOW: readonly VerticalBarTriggerItem<ReactNode>[] = [];
+
+const VerticalBarOverflowContext =
+  createContext<readonly VerticalBarTriggerItem<ReactNode>[]>(EMPTY_OVERFLOW);
+
+/**
+ * Reads the triggers that overflowed the enclosing `VerticalBarSlot`'s single layout fit so a
+ * More menu inside the bar renders the exact dropped `overflowMenuItem` entries without repeating
+ * the fit. Returns an empty array outside a `VerticalBarSlot`.
+ */
+export function useVerticalBarOverflow(): readonly VerticalBarTriggerItem<ReactNode>[] {
+  return useContext(VerticalBarOverflowContext);
+}
 
 /** Window-root portal host for `VerticalBarSlot`. Mount before overlays so overlays sit above it. */
 export function VerticalBarSlotHost() {
   return <PortalHost name={VERTICAL_BAR_HOST} />;
 }
 
-/** Usable height inside the active vertical bar above the software keyboard, or `null` without a bar. */
-export function useVerticalBarAvailableHeight(keyboardGap = 0): number | null {
-  const layout = useWindowLayout();
-  const targetRawKeyboardHeight = useTargetRawKeyboardHeight();
-  if (!layout || layout.verticalBarEdge === "none" || !layout.verticalBar) return null;
-  return resolveAvailableBarHeight({
-    verticalBar: layout.verticalBar,
-    windowHeight: layout.bounds.height,
-    rawKeyboardHeight: targetRawKeyboardHeight,
-    keyboardGap,
-  });
-}
-
-export type VerticalBarSlotBottomGroup = readonly ReactNode[] | VerticalBarGroupSpec<ReactNode>;
-
 export interface VerticalBarSlotProps {
   active: boolean;
   navigation?: ReactNode;
-  bottomGroups: readonly VerticalBarSlotBottomGroup[];
+  bottomGroups: readonly VerticalBarGroupSpec<ReactNode>[];
   keyboardGap?: number;
   toolbarStyle?: ToolbarStyle;
   testID?: string;
 }
 
-function isGroupSpec(group: VerticalBarSlotBottomGroup): group is VerticalBarGroupSpec<ReactNode> {
-  return !Array.isArray(group);
-}
-
-function normalizeBottomGroups(
-  bottomGroups: readonly VerticalBarSlotBottomGroup[],
+function filterPresentTriggers(
+  bottomGroups: readonly VerticalBarGroupSpec<ReactNode>[],
 ): VerticalBarGroupSpec<ReactNode>[] {
-  const normalized: VerticalBarGroupSpec<ReactNode>[] = [];
-  for (let groupIndex = 0; groupIndex < bottomGroups.length; groupIndex += 1) {
-    const entry = bottomGroups[groupIndex];
-    if (isGroupSpec(entry)) {
-      const triggers = entry.triggers.filter((t) => Children.toArray(t.node).length > 0);
-      if (triggers.length > 0) normalized.push({ ...entry, triggers });
-      continue;
+  const present: VerticalBarGroupSpec<ReactNode>[] = [];
+  for (const group of bottomGroups) {
+    const triggers = group.triggers.filter((trigger) => Children.toArray(trigger.node).length > 0);
+    if (triggers.length > 0) {
+      present.push({ ...group, triggers });
     }
-    const nodes = Children.toArray(entry);
-    if (nodes.length === 0) continue;
-    const triggers: VerticalBarTriggerItem<ReactNode>[] = nodes.map((node, nodeIndex) => {
-      const key =
-        isValidElement(node) && node.key !== null ? String(node.key) : `node-${nodeIndex}`;
-      return { id: `g${groupIndex}-${key}`, node };
-    });
-    normalized.push({ id: `group-${groupIndex}`, chrome: "capsule", triggers });
   }
-  return normalized;
+  return present;
 }
 
 function VerticalBarGroupView({ group }: { group: VerticalBarGroupSpec<ReactNode> }) {
@@ -95,7 +79,39 @@ function VerticalBarGroupView({ group }: { group: VerticalBarGroupSpec<ReactNode
   return <ToolbarCapsule orientation="vertical">{items}</ToolbarCapsule>;
 }
 
-/** Composable vertical bar slot supporting leading/trailing edges, 48pt centering, and raw keyboard lift. */
+function VerticalBarBottomGroups({
+  active,
+  bottomClearance,
+  keyboardGap,
+  groups,
+}: {
+  active: boolean;
+  bottomClearance: number;
+  keyboardGap: number;
+  groups: readonly VerticalBarGroupSpec<ReactNode>[];
+}) {
+  return (
+    <RawKeyboardTranslateView
+      enabled={active}
+      bottomClearance={bottomClearance}
+      keyboardGap={keyboardGap}
+      style={styles.bottomTranslate}
+      pointerEvents="box-none"
+      testID="vertical-bar-bottom-groups"
+    >
+      <ToolbarPillGroup orientation="vertical" pointerEvents="box-none">
+        {groups.map((group) => (
+          <VerticalBarGroupView key={group.id} group={group} />
+        ))}
+      </ToolbarPillGroup>
+    </RawKeyboardTranslateView>
+  );
+}
+
+/**
+ * Composable vertical bar slot supporting leading/trailing edges, 48pt unclipped centering,
+ * raw UI-thread keyboard lift, and single-pass overflow fitting shared with nested More menus.
+ */
 export function VerticalBarSlot({
   active,
   navigation,
@@ -105,7 +121,7 @@ export function VerticalBarSlot({
   testID = "vertical-bar-slot",
 }: VerticalBarSlotProps) {
   const layout = useWindowLayout();
-  const targetRawKeyboardHeight = useTargetRawKeyboardHeight();
+  const { reserved: reservedRawKeyboardHeight } = useRawKeyboardHeightState();
   const hasNavigation = Children.toArray(navigation).length > 0;
 
   const column = useMemo(() => {
@@ -113,17 +129,22 @@ export function VerticalBarSlot({
     return resolveVerticalBarColumn(layout.verticalBar, layout.bounds.height);
   }, [layout]);
 
-  const visibleGroups = useMemo(() => {
-    if (!layout || layout.verticalBarEdge === "none" || !layout.verticalBar) return [];
+  const fitted = useMemo(() => {
+    if (!layout || layout.verticalBarEdge === "none" || !layout.verticalBar) {
+      return { visibleGroups: [], overflowedTriggers: EMPTY_OVERFLOW };
+    }
     const availableHeight = resolveAvailableBarHeight({
       verticalBar: layout.verticalBar,
       windowHeight: layout.bounds.height,
-      rawKeyboardHeight: targetRawKeyboardHeight,
+      rawKeyboardHeight: reservedRawKeyboardHeight,
       keyboardGap,
     });
-    return fitVerticalBarGroups(normalizeBottomGroups(bottomGroups), availableHeight, hasNavigation)
-      .visibleGroups;
-  }, [bottomGroups, hasNavigation, keyboardGap, layout, targetRawKeyboardHeight]);
+    return fitVerticalBarGroups(
+      filterPresentTriggers(bottomGroups),
+      availableHeight,
+      hasNavigation,
+    );
+  }, [bottomGroups, hasNavigation, keyboardGap, layout, reservedRawKeyboardHeight]);
 
   const columnStyle = useMemo(
     () =>
@@ -148,27 +169,21 @@ export function VerticalBarSlot({
         pointerEvents="box-none"
       >
         <RetainedPanelActivity active={active}>
-          <ToolbarChrome toolbarStyle={toolbarStyle}>
-            {hasNavigation ? (
-              <ToolbarPill testID="vertical-bar-navigation">{navigation}</ToolbarPill>
-            ) : null}
-            {visibleGroups.length > 0 ? (
-              <RawKeyboardTranslateView
-                enabled={active}
-                bottomClearance={column.bottomClearance}
-                keyboardGap={keyboardGap}
-                style={styles.bottomTranslate}
-                pointerEvents="box-none"
-                testID="vertical-bar-bottom-groups"
-              >
-                <ToolbarPillGroup orientation="vertical" pointerEvents="box-none">
-                  {visibleGroups.map((group) => (
-                    <VerticalBarGroupView key={group.id} group={group} />
-                  ))}
-                </ToolbarPillGroup>
-              </RawKeyboardTranslateView>
-            ) : null}
-          </ToolbarChrome>
+          <VerticalBarOverflowContext.Provider value={fitted.overflowedTriggers}>
+            <ToolbarChrome toolbarStyle={toolbarStyle}>
+              {hasNavigation ? (
+                <ToolbarPill testID="vertical-bar-navigation">{navigation}</ToolbarPill>
+              ) : null}
+              {fitted.visibleGroups.length > 0 ? (
+                <VerticalBarBottomGroups
+                  active={active}
+                  bottomClearance={column.bottomClearance}
+                  keyboardGap={keyboardGap}
+                  groups={fitted.visibleGroups}
+                />
+              ) : null}
+            </ToolbarChrome>
+          </VerticalBarOverflowContext.Provider>
         </RetainedPanelActivity>
       </View>
     </Portal>

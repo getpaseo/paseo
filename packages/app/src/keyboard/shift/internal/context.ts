@@ -30,18 +30,30 @@ export const KeyboardShiftContext = createContext<KeyboardShiftContextValue | nu
  */
 export const KeyboardTargetShiftContext = createContext(0);
 
+export interface KeyboardRawHeightState {
+  /** Raw keyboard height at the current or target endpoint (0 when closing or closed). */
+  readonly target: number;
+  /**
+   * Reserved raw keyboard height: jumps immediately on open and stays reserved through dismissal
+   * so window-anchored layouts never expand back into navigation while still lifted.
+   */
+  readonly reserved: number;
+}
+
+const DEFAULT_RAW_HEIGHT_STATE: KeyboardRawHeightState = { target: 0, reserved: 0 };
+
 /**
- * The raw keyboard height in window points the keyboard is at, or moving to. Updated at
- * keyboard motion boundaries (never per frame) so window-anchored chrome can fit layout synchronously.
+ * Raw keyboard height state updated at keyboard motion boundaries (never per frame).
  */
-export const KeyboardTargetRawHeightContext = createContext(0);
+export const KeyboardRawHeightContext =
+  createContext<KeyboardRawHeightState>(DEFAULT_RAW_HEIGHT_STATE);
 
-/** Overrides the target raw keyboard height for subtrees under test. */
-export const KeyboardTargetRawHeightProvider = KeyboardTargetRawHeightContext.Provider;
+/** Overrides the raw keyboard height state for subtrees under test. */
+export const KeyboardRawHeightProvider = KeyboardRawHeightContext.Provider;
 
-/** Read the target raw keyboard height in window points (0 when closed). */
-export function useTargetRawKeyboardHeight(): number {
-  return useContext(KeyboardTargetRawHeightContext);
+/** Read `{ target, reserved }` raw keyboard heights in window points (0 when closed). */
+export function useRawKeyboardHeightState(): KeyboardRawHeightState {
+  return useContext(KeyboardRawHeightContext);
 }
 
 /** How the nearest KeyboardTranslateView moves its descendants with the keyboard. */
