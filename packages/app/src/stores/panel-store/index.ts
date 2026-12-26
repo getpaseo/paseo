@@ -26,6 +26,7 @@ import {
 } from "./state";
 import { isWeb } from "@/constants/platform";
 import { createValidatedPersistStorage } from "@/storage/validated-persist-storage";
+import { deferWebPersistWrites } from "@/storage/deferred-web-persist-storage";
 import type { WorkspaceRef } from "@/workspace/ref";
 export { selectPresentedMobilePanel } from "./state";
 export type {
@@ -142,6 +143,18 @@ function dockAgentListPatch(state: PanelState): Pick<PanelState, "desktop" | "mo
     mobilePanel: dropOverlayAgentList(state.mobilePanel),
   };
 }
+
+const validatedPanelStorage = createValidatedPersistStorage(
+  AsyncStorage,
+  PanelPersistedStateSchema,
+  {
+    skipUnchanged: true,
+  },
+);
+const panelStorage =
+  isWeb && typeof window !== "undefined"
+    ? deferWebPersistWrites(validatedPanelStorage, window)
+    : validatedPanelStorage;
 
 export const usePanelStore = create<PanelState>()(
   persist(
@@ -307,7 +320,7 @@ export const usePanelStore = create<PanelState>()(
     {
       name: "panel-state",
       version: 17,
-      storage: createValidatedPersistStorage(AsyncStorage, PanelPersistedStateSchema),
+      storage: panelStorage,
       migrate: (persistedState, version) => migratePanelState(persistedState, version),
       partialize: (state) => ({
         desktop: state.desktop,
