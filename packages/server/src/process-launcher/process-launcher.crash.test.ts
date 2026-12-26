@@ -806,11 +806,14 @@ describe.runIf(isLinux)("ProcessLauncher crash recovery & fault tolerance", () =
     const decoyPid = decoy.pid!;
     expect(decoyPid).toBeGreaterThan(0);
 
-    // Obtain a real already-exited PID for the early 50ms execFile timeout case so a
-    // pre-spawn pendingKill cannot race with decoyPid.
-    const exitedChild = nodeSpawn("sh", ["-c", "true"], { stdio: "ignore" });
-    const harmlessExitedPid = exitedChild.pid!;
-    await new Promise<void>((resolve) => exitedChild.once("close", () => resolve()));
+    // Live disposable child for the 50ms early-timeout execFile case so a pre-spawn
+    // pendingKill targets our own disposable process rather than decoyPid or a recycled PID.
+    const disposable = nodeSpawn("sleep", ["60"], { stdio: "ignore" });
+    const disposableClosed = new Promise<void>((resolve) => {
+      disposable.once("close", () => resolve());
+    });
+    const disposablePid = disposable.pid!;
+    expect(disposablePid).toBeGreaterThan(0);
 
     try {
       const faultyHelperScript = buildTestHelperScript(`
@@ -867,7 +870,7 @@ describe.runIf(isLinux)("ProcessLauncher crash recovery & fault tolerance", () =
               bad[0] ^= 0xff;
               await sendFaultySocket(bad);
             }
-            const reportedPid = mode === "short-timeout" ? ${harmlessExitedPid} : ${decoyPid};
+            const reportedPid = mode === "short-timeout" ? ${disposablePid} : ${decoyPid};
             process.send({ type: "spawned", id: msg.id, pid: reportedPid });
             process.send({ type: "exit", id: msg.id, code: 0, signal: null });
           }
@@ -918,7 +921,7 @@ describe.runIf(isLinux)("ProcessLauncher crash recovery & fault tolerance", () =
       }
 
       // 2) execFile with long 30s timeout (stale decoy PID) and short 50ms early timeout
-      //    (separate harmless PID so early pre-spawn SIGKILL cannot race with decoyPid).
+      //    (separate live disposable child so early pre-spawn SIGKILL cannot race with decoyPid).
       const longTimeoutPromise = launcher.execFile("fake-cmd", ["missing"], {
         timeout: 30_000,
         killSignal: "SIGKILL",
@@ -974,12 +977,16 @@ describe.runIf(isLinux)("ProcessLauncher crash recovery & fault tolerance", () =
         stdio: ["ignore", "pipe", "pipe"],
       });
       const crashEvents: string[] = [];
+      let crashError: NodeJS.ErrnoException | null = null;
       const crashSettled = new Promise<void>((resolve, reject) => {
         const guard = setTimeout(
           () => reject(new Error("crashChild hung after helper SIGKILL")),
           3_000,
         );
-        crashChild.on("error", () => crashEvents.push("error"));
+        crashChild.on("error", (err: NodeJS.ErrnoException) => {
+          crashEvents.push("error");
+          crashError = err;
+        });
         crashChild.on("close", () => {
           crashEvents.push("close");
           clearTimeout(guard);
@@ -995,6 +1002,7 @@ describe.runIf(isLinux)("ProcessLauncher crash recovery & fault tolerance", () =
       process.kill(launcher.helperPid!, "SIGKILL");
       await crashSettled;
       expect(crashEvents).toEqual(["error", "close"]);
+      expect(crashError?.code).toBe("EPIPE");
 
       // Decoy PID must remain alive throughout all attach-timeout and helper-crash failures.
       expect(isProcessGoneOrZombie(decoyPid)).toBe(false);
@@ -1008,14 +1016,16 @@ describe.runIf(isLinux)("ProcessLauncher crash recovery & fault tolerance", () =
       ).toBe(true);
       expect(warnings.some((w) => w.message.includes("rejected invalid header"))).toBe(true);
     } finally {
-      if (!isProcessGoneOrZombie(decoyPid)) {
-        try {
-          process.kill(decoyPid, "SIGKILL");
-        } catch {
-          // Ignore if already exited.
+      for (const pid of [decoyPid, disposablePid]) {
+        if (!isProcessGoneOrZombie(pid)) {
+          try {
+            process.kill(pid, "SIGKILL");
+          } catch {
+            // Ignore if already exited.
+          }
         }
       }
-      await decoyClosed;
+      await Promise.all([decoyClosed, disposableClosed]);
     }
   });
 
