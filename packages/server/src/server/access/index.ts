@@ -718,16 +718,9 @@ export class AccessService {
     return policy.mode === "protected" || (policy.relayRequiresAuth && transport === "relay");
   }
 
-  /**
-   * The saved sign-in a device key holds. A removed one, signed out or gone with its account, is
-   * none: the device gets the answer a device without one gets.
-   */
   private findSignIn(provenDevice: ProvenDeviceIdentity): SignInAdmission | null {
     const signIn = this.store.resolveCredentialByPublicKey(provenDevice.publicKeyB64);
-    if (!signIn || signIn.account.revokedAt !== null || signIn.credential.revokedAt !== null) {
-      return null;
-    }
-    return this.buildDeviceAdmission(signIn, provenDevice);
+    return signIn ? this.buildDeviceAdmission(signIn, provenDevice) : null;
   }
 
   private challengeDevice(
