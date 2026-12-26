@@ -117,6 +117,19 @@ export class NetworkTunnelService {
     }
   }
 
+  /**
+   * A session that set the first host password under an open policy now stands on that password,
+   * so policy changes that revoke unprotected tunnels leave its tickets and tunnels alone.
+   */
+  markSessionProtectedByPassword(sessionId: string): void {
+    this.tickets.markSessionProtectedByPassword(sessionId);
+    for (const session of this.activeSessions) {
+      if (session.sessionId === sessionId) {
+        session.markProtectedByPassword();
+      }
+    }
+  }
+
   /** Revokes the tickets and tunnels admitted with this device credential, whatever became of the issuing session. */
   revokeCredential(credentialId: string): void {
     this.revokeWhere((holder) => holder.admission?.credentialId === credentialId);

@@ -60,6 +60,7 @@ export interface Connection {
    * or only `closed ...` when the daemon closed without answering the hello.
    */
   outcome: string;
+  clientId: string;
   accountId: string | null;
   credentialId: string | null;
   /** Sends a session RPC and returns the response. Rejects if the daemon disconnects first. */
@@ -160,9 +161,10 @@ export async function connectClient(
     route === "relay"
       ? await openRelayWire(daemon, listener)
       : await openSocketWire(daemon, route, upgradePassword ?? undefined, listener);
+  const clientId = `cid_admission_${connectionCounter}`;
   wire.send({
     type: "hello",
-    clientId: `cid_admission_${connectionCounter}`,
+    clientId,
     clientType: "mobile",
     protocolVersion: 1,
     appVersion: "0.22.4",
@@ -188,6 +190,7 @@ export async function connectClient(
     outcome: info
       ? describeAdmission(info, credentialId)
       : [rejection, closedAs].filter(Boolean).join(", "),
+    clientId,
     accountId,
     credentialId,
     request(message) {

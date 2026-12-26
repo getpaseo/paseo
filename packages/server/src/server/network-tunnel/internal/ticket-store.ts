@@ -16,14 +16,22 @@ export interface TunnelAdmission {
 }
 
 /**
- * What a session's open-mode admission becomes once the session holds a device credential: the
- * credential now answers for it, so revoking the credential reaches it.
+ * What a session's uncredentialed admission becomes once the session holds a device credential:
+ * the credential now answers for it, so revoking the credential reaches it.
  */
 export function admissionBoundToCredential(
   admission: TunnelAdmission,
   credentialId: string,
 ): TunnelAdmission {
   return { ...admission, credentialId, unprotected: false };
+}
+
+/**
+ * What a session's open-mode admission becomes once it sets the first host password: it now stands
+ * on that password, so policy changes that revoke unprotected tunnels leave it alone.
+ */
+export function admissionProtectedByPassword(admission: TunnelAdmission): TunnelAdmission {
+  return { ...admission, unprotected: false };
 }
 
 export interface TunnelTicketIdentity {
@@ -127,8 +135,20 @@ export class NetworkTunnelTicketStore {
 
   bindSessionToCredential(sessionId: string, credentialId: string): void {
     for (const stored of this.tickets.values()) {
-      if (stored.sessionId === sessionId && stored.admission?.unprotected) {
+      if (
+        stored.sessionId === sessionId &&
+        stored.admission &&
+        stored.admission.credentialId === null
+      ) {
         stored.admission = admissionBoundToCredential(stored.admission, credentialId);
+      }
+    }
+  }
+
+  markSessionProtectedByPassword(sessionId: string): void {
+    for (const stored of this.tickets.values()) {
+      if (stored.sessionId === sessionId && stored.admission?.unprotected) {
+        stored.admission = admissionProtectedByPassword(stored.admission);
       }
     }
   }

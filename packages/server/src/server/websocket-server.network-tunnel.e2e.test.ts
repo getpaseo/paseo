@@ -609,6 +609,33 @@ describe("WebSocketServer network tunnel E2E", () => {
   );
 
   test(
+    "a tunnel opened by a device that keeps the password survives turning access control on after it sets the first password",
+    async () => {
+      daemon = await createTestPaseoDaemon();
+      const setter = await connectDirectDaemonClient(daemon.port, "tunnel-password-setter", {
+        deviceKeyStore: createMemoryDeviceKeyStore(),
+        reconnect: { enabled: false },
+      });
+
+      const { ticket } = await setter.createNetworkTunnelTicket();
+      const httpTarget = await startLocalHttpTarget();
+      const tunnel = await openDirectTunnel(daemon.port, ticket);
+      await expectTunnelServes(tunnel, httpTarget.port);
+
+      await setter.setDaemonPassword({ password: "correct horse battery" });
+      const admin = await connectDirectDaemonClient(daemon.port, "tunnel-password-admin", {
+        password: "correct horse battery",
+        deviceKeyStore: createMemoryDeviceKeyStore(),
+        reconnect: { enabled: false },
+      });
+      await admin.setAccessPolicy({ mode: "protected" });
+
+      await expectTunnelServes(tunnel, httpTarget.port);
+    },
+    TEST_TIMEOUT_MS,
+  );
+
+  test(
     "a tunnel ticket issued without authentication is refused over the relay once the relay requires it",
     async () => {
       const relay = await startLocalRelayBridge();
