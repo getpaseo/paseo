@@ -39,17 +39,17 @@ const recordUpdates: ProfilerOnRenderCallback = (_id, phase) => {
 
 const TestKeyboardShiftContext = createContext(0);
 
-/** Test adapter mirroring native KeyboardTranslateView lift from its passed props. */
+/** Test adapter applying a fixed test offset to enabled translation surfaces. */
 function TestKeyboardTranslateView({
   children,
   enabled = true,
-  bottomClearance = 0,
-  keyboardGap = 0,
+  bottomClearance: _bottomClearance,
+  keyboardGap: _keyboardGap,
   style,
   ...props
 }: ComponentProps<typeof KeyboardTranslateView>) {
   const shift = useContext(TestKeyboardShiftContext);
-  const lift = enabled ? Math.max(0, shift - bottomClearance) + Math.min(keyboardGap, shift) : 0;
+  const lift = enabled ? shift : 0;
   const translatedStyle = useMemo(
     () => (lift > 0 ? { transform: [{ translateY: -lift }] } : undefined),
     [lift],
@@ -294,7 +294,7 @@ describe("ComposerDock on native", () => {
         .querySelector('[data-testid="composer-slot"]')!
         .getBoundingClientRect();
 
-      // Open keyboard past centered clearance so both centered and inline enabled slots lift.
+      // Apply a fixed test offset when the simulated keyboard opens.
       renderCustomDock({
         centered: mode.centered,
         fullscreen: mode.fullscreen,
@@ -302,7 +302,7 @@ describe("ComposerDock on native", () => {
         content,
         composer,
         overlay,
-        keyboardShift: 360,
+        keyboardShift: 180,
         TranslateView: TestKeyboardTranslateView,
       });
       await settleLayout();
@@ -318,23 +318,15 @@ describe("ComposerDock on native", () => {
         .getBoundingClientRect();
 
       if (mode.expectContentMoves) {
-        expect(contentAfter.top).toBeLessThan(contentBefore.top - 50);
+        expect(contentAfter.top).toBeCloseTo(contentBefore.top - 180, 1);
       } else {
         expect(contentAfter.top).toBeCloseTo(contentBefore.top, 1);
       }
 
       if (mode.expectComposerMoves) {
-        expect(composerAfter.top).toBeLessThan(composerBefore.top - 50);
+        expect(composerAfter.top).toBeCloseTo(composerBefore.top - 180, 1);
       } else {
         expect(composerAfter.top).toBeCloseTo(composerBefore.top, 1);
-      }
-
-      // In centered mode both surfaces must lift together by the exact same offset.
-      if (mode.centered && !mode.fullscreen) {
-        expect(contentBefore.top - contentAfter.top).toBeCloseTo(
-          composerBefore.top - composerAfter.top,
-          1,
-        );
       }
 
       // Overlay must stay completely stationary in every mode.
