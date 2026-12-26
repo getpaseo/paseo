@@ -1,17 +1,18 @@
 import React, {
   act,
   createElement,
-  forwardRef,
   useEffect,
   useLayoutEffect,
   useRef,
   type ReactElement,
+  type RefObject,
 } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { Platform, UIManager, View, type ScrollView, type ScrollViewProps } from "react-native";
+import { Platform, UIManager, View, type ScrollViewProps } from "react-native";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
 import type { LegendListRef } from "@legendapp/list/react-native";
+import type { EndPinMode } from "./native-end-pin";
 
 // This suite exercises the Fabric (New Architecture) path of LegendList and EndPinnedScrollView.
 // `IsNewArchitecture` is evaluated at module import time from `globalThis.nativeFabricUIManager`,
@@ -38,6 +39,7 @@ const originalRuntimeScheduler = (globalThis as { nativeRuntimeScheduler?: unkno
   .nativeRuntimeScheduler;
 const originalMeasure = UIManager.measure;
 const originalOS = Platform.OS;
+const originalResizeObserver = globalThis.ResizeObserver;
 
 beforeAll(async () => {
   // Match React Native Fabric's synchronous `measure()` and C++ `RuntimeScheduler`.
@@ -91,6 +93,7 @@ beforeEach(async () => {
 });
 
 afterEach(() => {
+  globalThis.ResizeObserver = originalResizeObserver;
   vi.restoreAllMocks();
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   act(() => root.unmount());
@@ -154,80 +157,145 @@ function LifecycleProbe({ onCommit, onEffects }: { onCommit: () => void; onEffec
   return null;
 }
 
-function createPinScrollView(options: { blockNativeContentSizeEvent?: boolean } = {}) {
-  return forwardRef<ScrollView, ScrollViewProps>(function PinScrollView(props, ref) {
-    const { onContentSizeChange, ...rest } = props;
-    // react-native-web dispatches onContentSizeChange via ResizeObserver; wrapping through a
-    // ref-only callback lets tests block native ResizeObserver delivery while still letting
-    // EndPinnedScrollView's post-commit committed-size reader invoke `onContentSizeChange`.
-    const gatedOnContentSizeChange = options.blockNativeContentSizeEvent
-      ? (() => {
-          let calls = 0;
-          return (width: number, height: number) => {
-            // Only the first post-commit call from EndPinnedScrollView should arrive before effects.
-            calls += 1;
-            if (calls === 1) onContentSizeChange?.(width, height);
-          };
-        })()
-      : onContentSizeChange;
-    return createElement(EndPinnedScrollView, {
-      ...rest,
-      ref,
-      endPinMode: "initial",
-      onContentSizeChange: gatedOnContentSizeChange,
-    });
-  });
+function suppressResizeObserver() {
+  let released = false;
+  let deliveredCount = 0;
+  const pending: Array<() => void> = [];
+
+  class SuppressedResizeObserver implements ResizeObserver {
+    private readonly inner: ResizeObserver;
+
+    constructor(callback: ResizeObserverCallback) {
+      this.inner = new originalResizeObserver((entries, observer) => {
+        if (released) {
+          deliveredCount += 1;
+          callback(entries, observer);
+          return;
+        }
+        pending.push(() => {
+          deliveredCount += 1;
+          callback(entries, observer);
+        });
+      });
+    }
+
+    observe(target: Element, options?: ResizeObserverOptions): void {
+      this.inner.observe(target, options);
+    }
+
+    unobserve(target: Element): void {
+      this.inner.unobserve(target);
+    }
+
+    disconnect(): void {
+      this.inner.disconnect();
+    }
+  }
+
+  globalThis.ResizeObserver = SuppressedResizeObserver;
+
+  return {
+    get deliveredCount() {
+      return deliveredCount;
+    },
+    release() {
+      released = true;
+      for (const flush of pending.splice(0)) {
+        flush();
+      }
+      globalThis.ResizeObserver = originalResizeObserver;
+    },
+  };
 }
 
-describe("Fabric list_ready at first commit", () => {
-  it("settles list_ready after Commit 1 and ahead of passive effects on an underestimated first visit with zero row jump", async () => {
-    const rows = makeRows(8, 90, 40);
-    const order: string[] = [];
-    let commitRowRects: ReturnType<typeof measureVisibleRowRects> = [];
-    let commitContentHeight = 0;
-    const PinScroll = createPinScrollView();
+interface MountListOptions {
+  rows: Row[];
+  estimatedItemSize: number;
+  endPinMode?: EndPinMode;
+  listRef?: RefObject<LegendListRef | null>;
+  footer?: ReactElement;
+  onCommit?: () => void;
+  onReady?: () => void;
+  trackLifecycle?: boolean;
+}
 
-    // Run outside `act` so React defers passive effects to a NormalPriority task, matching T8.
-    Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: false });
-    root.render(
-      createElement(
-        View,
-        { style: LIST_STYLE },
-        createElement(LegendList<Row>, {
-          data: rows,
-          renderItem: renderRow,
-          keyExtractor,
-          testID: "fabric-list",
-          alignItemsAtEnd: true,
-          initialScrollAtEnd: true,
-          nativeInitialEndPin: true,
-          suppressInitialHide: true,
-          recycleItems: false,
-          estimatedListSize: ESTIMATED_LIST_SIZE,
-          estimatedItemSize: 40,
-          drawDistance: 100,
-          getEstimatedItemSize,
-          contentContainerStyle: CONTENT_CONTAINER_STYLE,
-          style: LIST_STYLE,
-          renderScrollComponent: (scrollProps: ScrollViewProps) =>
-            createElement(PinScroll, scrollProps),
-          onReady: () => {
-            order.push("list ready");
-          },
-        }),
-        createElement(LifecycleProbe, {
+function buildChatListTree({
+  rows,
+  estimatedItemSize,
+  endPinMode = "initial",
+  listRef,
+  footer,
+  onCommit,
+  onReady,
+  order,
+  trackLifecycle = true,
+}: MountListOptions & { order: string[] }): ReactElement {
+  return createElement(
+    View,
+    { style: LIST_STYLE },
+    createElement(LegendList<Row>, {
+      ref: listRef,
+      data: rows,
+      renderItem: renderRow,
+      keyExtractor,
+      testID: "fabric-list",
+      alignItemsAtEnd: true,
+      initialScrollAtEnd: true,
+      nativeInitialEndPin: endPinMode === "initial",
+      projectWindowToEnd: endPinMode === "following",
+      suppressInitialHide: true,
+      recycleItems: false,
+      estimatedListSize: ESTIMATED_LIST_SIZE,
+      estimatedItemSize,
+      drawDistance: 100,
+      getEstimatedItemSize,
+      contentContainerStyle: CONTENT_CONTAINER_STYLE,
+      style: LIST_STYLE,
+      ListFooterComponent: footer,
+      renderScrollComponent: (scrollProps: ScrollViewProps) =>
+        createElement(EndPinnedScrollView, { ...scrollProps, endPinMode }),
+      onReady: () => {
+        order.push("list ready");
+        onReady?.();
+      },
+    }),
+    trackLifecycle
+      ? createElement(LifecycleProbe, {
           onCommit: () => {
             order.push("commit");
-            commitRowRects = measureVisibleRowRects();
-            commitContentHeight = measureContentHeight();
+            onCommit?.();
             queueMicrotask(() => order.push("task end"));
           },
           onEffects: () => {
             order.push("effects");
           },
-        }),
-      ),
-    );
+        })
+      : null,
+  );
+}
+
+function renderEndPinnedChatList(options: MountListOptions) {
+  const order: string[] = [];
+  // Run outside `act` so React defers passive effects to a NormalPriority task, matching T8.
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: false });
+  root.render(buildChatListTree({ ...options, order }));
+  return { order };
+}
+
+describe("Fabric list_ready at first commit", () => {
+  it("settles list_ready after Commit 1 and ahead of passive effects on an underestimated first visit with zero row jump", async () => {
+    const rows = makeRows(8, 90, 40);
+    let commitRowRects: ReturnType<typeof measureVisibleRowRects> = [];
+    let commitContentHeight = 0;
+
+    const { order } = renderEndPinnedChatList({
+      rows,
+      estimatedItemSize: 40,
+      onCommit: () => {
+        commitRowRects = measureVisibleRowRects();
+        commitContentHeight = measureContentHeight();
+      },
+    });
 
     await expect.poll(() => order).toContain("effects");
     await expect.poll(() => order).toContain("list ready");
@@ -258,53 +326,19 @@ describe("Fabric list_ready at first commit", () => {
     // 20 rows: estimated 120px each, actual 90px each -> Commit 1 mounts the bottom ~6 rows
     // with paddingTop = positions[startBuffered] > 0; 6 * 90 = 540px > 400px viewport.
     const rows = makeRows(20, 90, 120);
-    const order: string[] = [];
     let commitRowRects: ReturnType<typeof measureVisibleRowRects> = [];
     let commitContentHeight = 0;
     const listRef = React.createRef<LegendListRef>();
-    const PinScroll = createPinScrollView();
 
-    Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: false });
-    root.render(
-      createElement(
-        View,
-        { style: LIST_STYLE },
-        createElement(LegendList<Row>, {
-          ref: listRef,
-          data: rows,
-          renderItem: renderRow,
-          keyExtractor,
-          testID: "fabric-list",
-          alignItemsAtEnd: true,
-          initialScrollAtEnd: true,
-          nativeInitialEndPin: true,
-          suppressInitialHide: true,
-          recycleItems: false,
-          estimatedListSize: ESTIMATED_LIST_SIZE,
-          estimatedItemSize: 120,
-          drawDistance: 100,
-          getEstimatedItemSize,
-          contentContainerStyle: CONTENT_CONTAINER_STYLE,
-          style: LIST_STYLE,
-          renderScrollComponent: (scrollProps: ScrollViewProps) =>
-            createElement(PinScroll, scrollProps),
-          onReady: () => {
-            order.push("list ready");
-          },
-        }),
-        createElement(LifecycleProbe, {
-          onCommit: () => {
-            order.push("commit");
-            commitRowRects = measureVisibleRowRects();
-            commitContentHeight = measureContentHeight();
-            queueMicrotask(() => order.push("task end"));
-          },
-          onEffects: () => {
-            order.push("effects");
-          },
-        }),
-      ),
-    );
+    const { order } = renderEndPinnedChatList({
+      rows,
+      estimatedItemSize: 120,
+      listRef,
+      onCommit: () => {
+        commitRowRects = measureVisibleRowRects();
+        commitContentHeight = measureContentHeight();
+      },
+    });
 
     await expect.poll(() => order).toContain("effects");
     await expect.poll(() => order).toContain("list ready");
@@ -333,52 +367,18 @@ describe("Fabric list_ready at first commit", () => {
 
   it("settles short 1-row chats bottom-aligned at Commit 1 ahead of passive effects with zero jump", async () => {
     const rows = makeRows(1, 60, 160);
-    const order: string[] = [];
     let commitRowBottom = -1;
     let commitViewportBottom = -1;
-    const PinScroll = createPinScrollView();
 
-    Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: false });
-    root.render(
-      createElement(
-        View,
-        { style: LIST_STYLE },
-        createElement(LegendList<Row>, {
-          data: rows,
-          renderItem: renderRow,
-          keyExtractor,
-          testID: "fabric-list",
-          alignItemsAtEnd: true,
-          initialScrollAtEnd: true,
-          nativeInitialEndPin: true,
-          suppressInitialHide: true,
-          recycleItems: false,
-          estimatedListSize: ESTIMATED_LIST_SIZE,
-          estimatedItemSize: 160,
-          drawDistance: 100,
-          getEstimatedItemSize,
-          contentContainerStyle: CONTENT_CONTAINER_STYLE,
-          style: LIST_STYLE,
-          renderScrollComponent: (scrollProps: ScrollViewProps) =>
-            createElement(PinScroll, scrollProps),
-          onReady: () => {
-            order.push("list ready");
-          },
-        }),
-        createElement(LifecycleProbe, {
-          onCommit: () => {
-            order.push("commit");
-            const scroller = host.querySelector<HTMLElement>('[data-testid="fabric-list"]');
-            commitViewportBottom = scroller?.getBoundingClientRect().bottom ?? -1;
-            commitRowBottom = measureVisibleRowRects()[0]?.bottom ?? -1;
-            queueMicrotask(() => order.push("task end"));
-          },
-          onEffects: () => {
-            order.push("effects");
-          },
-        }),
-      ),
-    );
+    const { order } = renderEndPinnedChatList({
+      rows,
+      estimatedItemSize: 160,
+      onCommit: () => {
+        const scroller = host.querySelector<HTMLElement>('[data-testid="fabric-list"]');
+        commitViewportBottom = scroller?.getBoundingClientRect().bottom ?? -1;
+        commitRowBottom = measureVisibleRowRects()[0]?.bottom ?? -1;
+      },
+    });
 
     await expect.poll(() => order).toContain("effects");
     await expect.poll(() => order).toContain("list ready");
@@ -395,58 +395,24 @@ describe("Fabric list_ready at first commit", () => {
   it("settles at Commit 1 with a non-zero footer flush below the last row", async () => {
     const rows = makeRows(6, 90, 60);
     const FOOTER_HEIGHT = 48;
-    const order: string[] = [];
     const listRef = React.createRef<LegendListRef>();
     let commitFooterTop = -1;
     let commitLastRowBottom = -1;
-    const PinScroll = createPinScrollView();
 
-    Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: false });
-    root.render(
-      createElement(
-        View,
-        { style: LIST_STYLE },
-        createElement(LegendList<Row>, {
-          ref: listRef,
-          data: rows,
-          renderItem: renderRow,
-          keyExtractor,
-          testID: "fabric-list",
-          alignItemsAtEnd: true,
-          initialScrollAtEnd: true,
-          nativeInitialEndPin: true,
-          suppressInitialHide: true,
-          recycleItems: false,
-          estimatedListSize: ESTIMATED_LIST_SIZE,
-          estimatedItemSize: 60,
-          drawDistance: 100,
-          getEstimatedItemSize,
-          contentContainerStyle: CONTENT_CONTAINER_STYLE,
-          style: LIST_STYLE,
-          ListFooterComponent: createElement(View, {
-            testID: "chat-footer",
-            style: { height: FOOTER_HEIGHT },
-          }),
-          renderScrollComponent: (scrollProps: ScrollViewProps) =>
-            createElement(PinScroll, scrollProps),
-          onReady: () => {
-            order.push("list ready");
-          },
-        }),
-        createElement(LifecycleProbe, {
-          onCommit: () => {
-            order.push("commit");
-            const footer = host.querySelector<HTMLElement>('[data-testid="chat-footer"]');
-            commitFooterTop = footer?.getBoundingClientRect().top ?? -1;
-            commitLastRowBottom = measureVisibleRowRects().at(-1)?.bottom ?? -1;
-            queueMicrotask(() => order.push("task end"));
-          },
-          onEffects: () => {
-            order.push("effects");
-          },
-        }),
-      ),
-    );
+    const { order } = renderEndPinnedChatList({
+      rows,
+      estimatedItemSize: 60,
+      listRef,
+      footer: createElement(View, {
+        testID: "chat-footer",
+        style: { height: FOOTER_HEIGHT },
+      }),
+      onCommit: () => {
+        const footer = host.querySelector<HTMLElement>('[data-testid="chat-footer"]');
+        commitFooterTop = footer?.getBoundingClientRect().top ?? -1;
+        commitLastRowBottom = measureVisibleRowRects().at(-1)?.bottom ?? -1;
+      },
+    });
 
     await expect.poll(() => order).toContain("effects");
     await expect.poll(() => order).toContain("list ready");
@@ -457,53 +423,29 @@ describe("Fabric list_ready at first commit", () => {
     expect(listRef.current?.getState().scroll).toBe(6 * 90 + FOOTER_HEIGHT - VIEWPORT_HEIGHT);
   });
 
-  it("settles a revisit with exact cached heights ahead of passive effects without waiting for native onContentSizeChange", async () => {
+  it("settles a revisit with exact cached heights ahead of passive effects while ResizeObserver delivery is suppressed", async () => {
+    // Suppress ResizeObserver so react-native-web's native onLayout / onContentSizeChange cannot
+    // deliver before we release it. Readiness must come solely from EndPinnedScrollView's
+    // post-commit committed-size read.
+    const observerGate = suppressResizeObserver();
+    let observerDeliveriesAtReady = -1;
     const rows = makeRows(8, 90, 90);
-    const order: string[] = [];
-    const PinScroll = createPinScrollView({ blockNativeContentSizeEvent: true });
 
-    Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: false });
-    root.render(
-      createElement(
-        View,
-        { style: LIST_STYLE },
-        createElement(LegendList<Row>, {
-          data: rows,
-          renderItem: renderRow,
-          keyExtractor,
-          testID: "fabric-list",
-          alignItemsAtEnd: true,
-          initialScrollAtEnd: true,
-          nativeInitialEndPin: true,
-          suppressInitialHide: true,
-          recycleItems: false,
-          estimatedListSize: ESTIMATED_LIST_SIZE,
-          estimatedItemSize: 90,
-          drawDistance: 100,
-          getEstimatedItemSize,
-          contentContainerStyle: CONTENT_CONTAINER_STYLE,
-          style: LIST_STYLE,
-          renderScrollComponent: (scrollProps: ScrollViewProps) =>
-            createElement(PinScroll, scrollProps),
-          onReady: () => {
-            order.push("list ready");
-          },
-        }),
-        createElement(LifecycleProbe, {
-          onCommit: () => {
-            order.push("commit");
-            queueMicrotask(() => order.push("task end"));
-          },
-          onEffects: () => {
-            order.push("effects");
-          },
-        }),
-      ),
-    );
+    const { order } = renderEndPinnedChatList({
+      rows,
+      estimatedItemSize: 90,
+      onReady: () => {
+        observerDeliveriesAtReady = observerGate.deliveredCount;
+      },
+    });
 
     await expect.poll(() => order).toContain("effects");
     await expect.poll(() => order).toContain("list ready");
     expect(order).toEqual(["commit", "task end", "list ready", "effects"]);
+    expect(observerDeliveriesAtReady).toBe(0);
+    expect(observerGate.deliveredCount).toBe(0);
+
+    observerGate.release();
   });
 
   it("refuses to settle at Commit 1 when an extreme overestimate leaves visible rows unmounted, then settles cleanly without convergence abort", async () => {
@@ -511,47 +453,11 @@ describe("Fabric list_ready at first commit", () => {
     // (3 * 50 = 150px < 400px viewport -> rows above the mounted 3 are visible and unmounted!).
     const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
     const rows = makeRows(20, 50, 250);
-    const order: string[] = [];
-    const PinScroll = createPinScrollView();
 
-    Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: false });
-    root.render(
-      createElement(
-        View,
-        { style: LIST_STYLE },
-        createElement(LegendList<Row>, {
-          data: rows,
-          renderItem: renderRow,
-          keyExtractor,
-          testID: "fabric-list",
-          alignItemsAtEnd: true,
-          initialScrollAtEnd: true,
-          nativeInitialEndPin: true,
-          suppressInitialHide: true,
-          recycleItems: false,
-          estimatedListSize: ESTIMATED_LIST_SIZE,
-          estimatedItemSize: 250,
-          drawDistance: 100,
-          getEstimatedItemSize,
-          contentContainerStyle: CONTENT_CONTAINER_STYLE,
-          style: LIST_STYLE,
-          renderScrollComponent: (scrollProps: ScrollViewProps) =>
-            createElement(PinScroll, scrollProps),
-          onReady: () => {
-            order.push("list ready");
-          },
-        }),
-        createElement(LifecycleProbe, {
-          onCommit: () => {
-            order.push("commit");
-            queueMicrotask(() => order.push("task end"));
-          },
-          onEffects: () => {
-            order.push("effects");
-          },
-        }),
-      ),
-    );
+    const { order } = renderEndPinnedChatList({
+      rows,
+      estimatedItemSize: 250,
+    });
 
     await expect.poll(() => order).toContain("list ready");
     // Must wait for passive effects to mount the missing visible rows before declaring list_ready.
@@ -560,56 +466,39 @@ describe("Fabric list_ready at first commit", () => {
     expect(warnSpy).not.toHaveBeenCalledWith(expect.stringContaining("convergence bounds"));
   });
 
-  it("handles live streaming row growth cleanly after transitioning out of initial flow placement", async () => {
+  it("handles live streaming row growth cleanly on the same mounted scroll view after transitioning to following mode", async () => {
     const initialRows = makeRows(6, 90, 40);
-    const order: string[] = [];
-    const PinScroll = createPinScrollView();
+    const { order } = renderEndPinnedChatList({
+      rows: initialRows,
+      estimatedItemSize: 40,
+      endPinMode: "initial",
+      trackLifecycle: false,
+    });
 
-    const renderList = (rows: Row[], mode: "initial" | "following") =>
-      createElement(
-        View,
-        { style: LIST_STYLE },
-        createElement(LegendList<Row>, {
-          data: rows,
-          renderItem: renderRow,
-          keyExtractor,
-          testID: "fabric-list",
-          alignItemsAtEnd: true,
-          initialScrollAtEnd: true,
-          nativeInitialEndPin: mode === "initial",
-          projectWindowToEnd: mode === "following",
-          suppressInitialHide: true,
-          recycleItems: false,
-          estimatedListSize: ESTIMATED_LIST_SIZE,
-          estimatedItemSize: 40,
-          drawDistance: 100,
-          getEstimatedItemSize,
-          contentContainerStyle: CONTENT_CONTAINER_STYLE,
-          style: LIST_STYLE,
-          renderScrollComponent: (scrollProps: ScrollViewProps) =>
-            mode === "initial"
-              ? createElement(PinScroll, scrollProps)
-              : createElement(EndPinnedScrollView, { ...scrollProps, endPinMode: "following" }),
-          onReady: () => {
-            order.push("list ready");
-          },
-        }),
-      );
-
-    Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: false });
-    root.render(renderList(initialRows, "initial"));
     await expect.poll(() => order).toEqual(["list ready"]);
     await new Promise((resolve) => requestAnimationFrame(resolve));
     expect(measureContentHeight()).toBe(540);
+    const initialScrollNode = host.querySelector<HTMLElement>('[data-testid="fabric-list"]');
+    expect(initialScrollNode).not.toBeNull();
 
-    // Transition to following mode and append a streamed row.
+    // Transition the same EndPinnedScrollView instance to following mode and append a streamed row.
     Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
     const grownRows = [...initialRows, { id: "row-6", height: 110, estimate: 40 }];
     await act(async () => {
-      root.render(renderList(grownRows, "following"));
+      root.render(
+        buildChatListTree({
+          rows: grownRows,
+          estimatedItemSize: 40,
+          endPinMode: "following",
+          order,
+          trackLifecycle: false,
+        }),
+      );
     });
 
     await expect.poll(measureContentHeight).toBe(650);
+    // Verify the scroll view updated in place without remounting.
+    expect(host.querySelector<HTMLElement>('[data-testid="fabric-list"]')).toBe(initialScrollNode);
     const rects = measureVisibleRowRects();
     expect(rects.at(-1)?.id).toBe("chat-row-6");
     for (let i = 1; i < rects.length; i += 1) {

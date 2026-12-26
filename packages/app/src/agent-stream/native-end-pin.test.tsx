@@ -26,6 +26,28 @@ function createSpyScrollView(onCommit: (props: GpuiAnimatedScrollViewProps) => v
   );
 }
 
+interface FakeScheduledTask {
+  priority: number;
+  callback: () => unknown;
+  cancelled: boolean;
+}
+
+function installFakeRuntimeScheduler() {
+  const tasks: FakeScheduledTask[] = [];
+  (globalThis as { nativeRuntimeScheduler?: unknown }).nativeRuntimeScheduler = {
+    unstable_ImmediatePriority: 1,
+    unstable_scheduleCallback: (priority: number, callback: () => unknown) => {
+      const task: FakeScheduledTask = { priority, callback, cancelled: false };
+      tasks.push(task);
+      return task;
+    },
+    unstable_cancelCallback: (task: FakeScheduledTask) => {
+      task.cancelled = true;
+    },
+  };
+  return tasks;
+}
+
 describe("native-end-pin (default)", () => {
   it("reports native initial end-pinning only on Android and never synchronous", () => {
     expect(resolveInitialEndPinMode("android")).toBe("native");
@@ -67,18 +89,7 @@ describe("post-commit committed content size reporting", () => {
   });
 
   it("uses nativeRuntimeScheduler at ImmediatePriority and cancels cleanly", () => {
-    const scheduled: Array<{ priority: number; callback: () => unknown; cancelled: boolean }> = [];
-    (globalThis as { nativeRuntimeScheduler?: unknown }).nativeRuntimeScheduler = {
-      unstable_ImmediatePriority: 1,
-      unstable_scheduleCallback: (priority: number, callback: () => unknown) => {
-        const task = { priority, callback, cancelled: false };
-        scheduled.push(task);
-        return task;
-      },
-      unstable_cancelCallback: (task: { cancelled: boolean }) => {
-        task.cancelled = true;
-      },
-    };
+    const scheduled = installFakeRuntimeScheduler();
 
     const ran: string[] = [];
     const cancelFirst = schedulePostCommitTask(() => ran.push("first"));
@@ -97,18 +108,7 @@ describe("post-commit committed content size reporting", () => {
   });
 
   it("reports committed inner content size in initial mode only and cancels on unmount", () => {
-    const queued: Array<{ callback: () => unknown; cancelled: boolean }> = [];
-    (globalThis as { nativeRuntimeScheduler?: unknown }).nativeRuntimeScheduler = {
-      unstable_ImmediatePriority: 1,
-      unstable_scheduleCallback: (_priority: number, callback: () => unknown) => {
-        const task = { callback, cancelled: false };
-        queued.push(task);
-        return task;
-      },
-      unstable_cancelCallback: (task: { cancelled: boolean }) => {
-        task.cancelled = true;
-      },
-    };
+    const queued = installFakeRuntimeScheduler();
 
     const onContentSizeChange = vi.fn();
     const ref = createRef<ScrollView>();
