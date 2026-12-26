@@ -13,6 +13,11 @@ import type {
 import { timelineItemIdentity } from "@getpaseo/protocol/timeline-identity";
 
 import type { AgentTimelineRow } from "./agent-timeline-store-types.js";
+import {
+  jsonStringContentBytes,
+  sliceStreamedTextChunk,
+  streamedTextContentBudget,
+} from "./agent-timeline-content.js";
 import { continuesAssistantMessage, lastAssistantMessageText } from "./assistant-message.js";
 
 export type TimelineProjectionMode = "canonical" | "projected";
@@ -310,6 +315,10 @@ function assistantContinuationIndex(
   return coveredThrough + 1 === entry.seqStart ? index : null;
 }
 
+function textOfItem(item: AgentTimelineItem): string {
+  return item.type === "assistant_message" || item.type === "reasoning" ? item.text : "";
+}
+
 function isAssistantStreamInterruption(item: AgentTimelineItem): boolean {
   return item.type === "notification" || item.type === "plugin";
 }
@@ -443,6 +452,7 @@ export class TimelineProjection {
   private readonly retirements: TimelineRetirement[] = [];
   private readonly retiredIdentities = new Set<string>();
   private readonly retiredTurnIds = new Set<string>();
+  private readonly truncatedTextSeqStarts = new Set<number>();
   private activeSegmentStartSeq = 0;
 
   constructor(rows: readonly AgentTimelineRow[] = []) {
@@ -467,41 +477,110 @@ export class TimelineProjection {
   private appendProjected(row: AgentTimelineRow): number {
     const identity = timelineItemIdentity(row.item);
     const index = identity === null ? undefined : this.identities.get(identity);
+    const last = this.rows.at(-1);
+    const isTextRow = row.item.type === "assistant_message" || row.item.type === "reasoning";
+    // Pass an empty-text placeholder when folding text rows so already-truncated or large
+    // accumulated text is never re-concatenated before checking the byte budget.
+    const lastForFold =
+      isTextRow &&
+      last &&
+      (last.item.type === "assistant_message" || last.item.type === "reasoning")
+        ? { ...last, item: { ...last.item, text: "" } }
+        : last;
     const fold = foldTimelineRow({
       row,
       identityRow: index === undefined ? undefined : this.rows[index],
-      lastRow: this.rows.at(-1),
+      lastRow: lastForFold,
     });
     if (fold.kind === "identity" && index !== undefined) {
       this.rows[index] = fold.row;
       this.extendSpan(index);
       return index;
     }
-    if (fold.kind === "adjacent") {
-      this.rows[this.rows.length - 1] = fold.row;
+    if (fold.kind === "adjacent" && last) {
+      this.rows[this.rows.length - 1] = this.boundMergedText(last, fold.row, textOfItem(row.item));
       this.extendSpan(this.rows.length - 1);
       return this.rows.length - 1;
     }
     const entry = fold.row;
     const continued = assistantContinuationIndex(this.rows, entry);
     if (continued !== null) {
-      const mergedText = mergeAssistantEntries(this.rows[continued], entry);
-      this.rows[continued] = { ...mergedText, seq: mergedText.seqEnd };
+      const previous = this.rows[continued];
+      const mergedText = mergeAssistantEntries(
+        previous.item.type === "assistant_message"
+          ? { ...previous, item: { ...previous.item, text: "" } }
+          : previous,
+        entry,
+      );
+      this.rows[continued] = this.boundMergedText(
+        previous,
+        { ...mergedText, seq: mergedText.seqEnd },
+        textOfItem(entry.item),
+      );
       this.extendSpan(continued);
       return continued;
     }
     if (entry.item.type === "provider_switch") {
       this.resetProviderSegment(entry.seqStart);
     }
+    const boundedEntry = this.boundNewTextRow(entry);
     if (identity !== null) this.identities.set(identity, this.rows.length);
-    this.rows.push(entry);
-    const last = this.spans.at(-1);
-    if (last && last.endSeq >= entry.seqStart) {
-      last.endSeq = Math.max(last.endSeq, entry.seqEnd);
+    this.rows.push(boundedEntry);
+    const lastSpan = this.spans.at(-1);
+    if (lastSpan && lastSpan.endSeq >= boundedEntry.seqStart) {
+      lastSpan.endSeq = Math.max(lastSpan.endSeq, boundedEntry.seqEnd);
     } else {
-      this.spans.push({ start: this.rows.length - 1, endSeq: entry.seqEnd });
+      this.spans.push({ start: this.rows.length - 1, endSeq: boundedEntry.seqEnd });
     }
     return this.rows.length - 1;
+  }
+
+  private boundNewTextRow(entry: ProjectedTimelineRow): ProjectedTimelineRow {
+    if (entry.item.type !== "assistant_message" && entry.item.type !== "reasoning") {
+      return entry;
+    }
+    const result = sliceStreamedTextChunk({
+      chunk: entry.item.text,
+      usedContentBytes: 0,
+      budgetContentBytes: streamedTextContentBudget(entry.item),
+    });
+    if (!result.truncated) return entry;
+    this.truncatedTextSeqStarts.add(entry.seqStart);
+    return {
+      ...entry,
+      item: { ...entry.item, text: `${result.text}${result.marker}` },
+    };
+  }
+
+  private boundMergedText(
+    previous: ProjectedTimelineRow,
+    merged: ProjectedTimelineRow,
+    incomingText: string,
+  ): ProjectedTimelineRow {
+    if (
+      (previous.item.type !== "assistant_message" && previous.item.type !== "reasoning") ||
+      (merged.item.type !== "assistant_message" && merged.item.type !== "reasoning")
+    ) {
+      return merged;
+    }
+    if (this.truncatedTextSeqStarts.has(previous.seqStart)) {
+      return { ...merged, item: { ...previous.item } };
+    }
+    const result = sliceStreamedTextChunk({
+      chunk: incomingText,
+      usedContentBytes: jsonStringContentBytes(previous.item.text),
+      budgetContentBytes: streamedTextContentBudget(merged.item),
+    });
+    if (result.truncated) {
+      this.truncatedTextSeqStarts.add(previous.seqStart);
+    }
+    return {
+      ...merged,
+      item: {
+        ...merged.item,
+        text: `${previous.item.text}${result.text}${result.marker}`,
+      },
+    };
   }
 
   private spanIndex(rowIndex: number): number {
@@ -573,6 +652,7 @@ export class TimelineProjection {
       this.rows.filter((row) => row.seqStart > this.activeSegmentStartSeq).map((row) => row.turnId),
     );
     for (const row of retired) {
+      this.truncatedTextSeqStarts.delete(row.seqStart);
       if (row.item.type === "tool_call") {
         const identity = timelineItemIdentity(row.item);
         if (identity !== null) this.retiredIdentities.add(identity);

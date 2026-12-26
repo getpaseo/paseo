@@ -7,6 +7,7 @@ import {
   isTimelineTurnTrigger,
 } from "@getpaseo/protocol/timeline-turn";
 import type { AgentMetric, AgentTimelineItem } from "../../agent-sdk-types.js";
+import { sliceStreamedTextChunk, streamedTextContentBudget } from "../../agent-timeline-content.js";
 import type {
   AgentTimelineFetchOptions,
   AgentTimelineFetchResult,
@@ -195,6 +196,8 @@ const SCOPE_COLUMNS =
   "provider_switch, active_segment_start_seq, descriptor, child_retired";
 const SHAPE_COLUMNS = "seq_start, turn_id, turn_trigger, item_type";
 const ACTIVE = "scope_id = ? AND retired_by IS NULL";
+
+const TRUNCATED_TEXT_MARKER_SEQ = Number.MAX_SAFE_INTEGER;
 
 type TextItemType = "assistant_message" | "reasoning";
 
@@ -725,7 +728,7 @@ function foldSourceRow(sql: WriteSql, record: ScopeRecord, row: AgentTimelineRow
   const fold = foldTimelineRow({ row, identityRow: undefined, lastRow });
   if (fold.kind === "adjacent") {
     // `lastRow` has no text, so the merged text is this chunk alone.
-    insertText(sql, record.id, fold.row.seqStart, row.seq, fold.row);
+    appendBoundedText(sql, record.id, fold.row, row.seq, itemText(fold.row.item), false);
     saveRow(sql, record.id, fold.row);
     coverSourceSeq(sql, record, row.seq, fold.row);
     return;
@@ -738,7 +741,7 @@ function foldSourceRow(sql: WriteSql, record: ScopeRecord, row: AgentTimelineRow
     const merged = mergeAssistantEntries(continuingAssistant, fold.row);
     const updated: ProjectedTimelineRow = { ...merged, seq: merged.seqEnd };
     // `continuingAssistant` has no text, so `updated` carries only the new chunk.
-    insertText(sql, record.id, updated.seqStart, row.seq, updated);
+    appendBoundedText(sql, record.id, updated, row.seq, itemText(updated.item), false);
     saveRow(sql, record.id, updated);
     sql.run(
       `UPDATE timeline_rows SET span_start = 0 WHERE ${ACTIVE} AND span_start = 1 ` +
@@ -772,7 +775,7 @@ function foldSourceRow(sql: WriteSql, record: ScopeRecord, row: AgentTimelineRow
     identityLive: identity !== null,
   });
   if (isTextItemType(fold.row.item.type)) {
-    insertText(sql, record.id, fold.row.seqStart, row.seq, fold.row);
+    appendBoundedText(sql, record.id, fold.row, row.seq, itemText(fold.row.item), true);
   }
   record.active_count += 1;
   coverSourceSeq(sql, record, row.seq, fold.row);
@@ -908,13 +911,65 @@ function insertText(
   seq: number,
   row: ProjectedTimelineRow,
 ): void {
+  insertTextValue(sql, scopeId, seqStart, seq, itemText(row.item));
+}
+
+function insertTextValue(
+  sql: WriteSql,
+  scopeId: number,
+  seqStart: number,
+  seq: number,
+  text: string,
+): void {
   sql.run(
     "INSERT INTO timeline_text (scope_id, seq_start, seq, text_json) VALUES (?, ?, ?, ?)",
     scopeId,
     seqStart,
     seq,
-    JSON.stringify(itemText(row.item)),
+    JSON.stringify(text),
   );
+}
+
+function hasTextTruncationMarker(sql: ReadSql, scopeId: number, seqStart: number): boolean {
+  return (
+    sql.get(
+      "SELECT 1 FROM timeline_text WHERE scope_id = ? AND seq_start = ? AND seq = ?",
+      scopeId,
+      seqStart,
+      TRUNCATED_TEXT_MARKER_SEQ,
+    ) !== undefined
+  );
+}
+
+function appendBoundedText(
+  sql: WriteSql,
+  scopeId: number,
+  row: ProjectedTimelineRow,
+  seq: number,
+  chunk: string,
+  isNew: boolean,
+): void {
+  if (row.item.type !== "assistant_message" && row.item.type !== "reasoning") return;
+  if (!isNew && hasTextTruncationMarker(sql, scopeId, row.seqStart)) return;
+  const usedContentBytes = isNew
+    ? 0
+    : sql.get<{ used: number }>(
+        "SELECT COALESCE(SUM(octet_length(text_json) - 2), 0) AS used " +
+          "FROM timeline_text WHERE scope_id = ? AND seq_start = ?",
+        scopeId,
+        row.seqStart,
+      )!.used;
+  const result = sliceStreamedTextChunk({
+    chunk,
+    usedContentBytes,
+    budgetContentBytes: streamedTextContentBudget(row.item),
+  });
+  if (result.text.length > 0 || !result.truncated) {
+    insertTextValue(sql, scopeId, row.seqStart, seq, result.text);
+  }
+  if (result.truncated) {
+    insertTextValue(sql, scopeId, row.seqStart, TRUNCATED_TEXT_MARKER_SEQ, result.marker);
+  }
 }
 
 function parseRow(record: Pick<RowRecord, "row">): ProjectedTimelineRow {
