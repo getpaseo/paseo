@@ -9043,6 +9043,8 @@ export class DaemonClientCore {
     requestId?: string,
     options?: {
       agentId?: string;
+      /** Requires `server_info.features.terminalCreateWithId`; older hosts ignore it. */
+      terminalId?: string;
       command?: string;
       args?: string[];
       workspaceId?: string;
@@ -9056,6 +9058,7 @@ export class DaemonClientCore {
       cwd,
       name,
       agentId: options?.agentId,
+      terminalId: options?.terminalId,
       command: options?.command,
       args: options?.args,
       ...(options?.workspaceId !== undefined ? { workspaceId: options.workspaceId } : {}),
