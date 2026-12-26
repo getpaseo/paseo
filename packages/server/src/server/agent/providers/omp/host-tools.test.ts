@@ -218,4 +218,101 @@ describe("OMP host tools", () => {
     expect(omp.updates()).toEqual([]);
     omp.close();
   });
+
+  test("handles host tool event dispatch, unknown keys, missing router, and malformed frames", async () => {
+    const omp = new FakeOmp();
+    const runtimeSession = await omp.startSession({ cwd: "/workspace/project" });
+    const debugCalls: unknown[][] = [];
+    const logger = {
+      debug: (...args: unknown[]) => debugCalls.push(args),
+      warn: () => {},
+    } as unknown as ReturnType<typeof pino>;
+
+    // Non-host-tool events return false without logging
+    for (const nonHost of [
+      null,
+      undefined,
+      "host_tool_call",
+      42,
+      [],
+      { type: 123 },
+      { type: "message_update" },
+    ]) {
+      expect(handleOmpHostToolRuntimeEvent(nonHost, undefined, runtimeSession, logger)).toBe(false);
+    }
+    expect(debugCalls).toHaveLength(0);
+
+    // Valid call without router sends missing-catalog error result
+    expect(
+      handleOmpHostToolRuntimeEvent(
+        {
+          type: "host_tool_call",
+          id: "call-no-router",
+          toolCallId: "tc-1",
+          toolName: "create_agent",
+          arguments: { foo: 1 },
+          extraField: "allowed",
+        },
+        undefined,
+        runtimeSession,
+        logger,
+      ),
+    ).toBe(true);
+    expect(runtimeSession.hostToolResults).toHaveLength(1);
+    expect(runtimeSession.hostToolResults[0]).toMatchObject({
+      type: "host_tool_result",
+      id: "call-no-router",
+      isError: true,
+    });
+
+    // Valid update logs ignored debug message (not dropped)
+    expect(
+      handleOmpHostToolRuntimeEvent(
+        {
+          type: "host_tool_update",
+          id: "upd-1",
+          partialResult: {
+            content: [{ type: "text", text: "working", extra: true }, { type: "image" }],
+            details: { pct: 50 },
+            isError: false,
+            extraResult: 1,
+          },
+          extraEvent: true,
+        },
+        undefined,
+        runtimeSession,
+        logger,
+      ),
+    ).toBe(true);
+    expect(debugCalls.at(-1)).toEqual([
+      { id: "upd-1" },
+      "Ignoring unexpected inbound OMP host tool update",
+    ]);
+
+    // Malformed host tool frames return true and log dropped message
+    const malformedFrames = [
+      { type: "host_tool_call", id: "c1", toolCallId: "t1", toolName: "n1", arguments: [] },
+      { type: "host_tool_call", id: "c2", toolCallId: "t1", toolName: "n1", arguments: null },
+      { type: "host_tool_call", id: 1, toolCallId: "t1", toolName: "n1", arguments: {} },
+      { type: "host_tool_cancel", id: "x1" },
+      { type: "host_tool_cancel", id: 123, targetId: "t1" },
+      { type: "host_tool_update", id: "u1", partialResult: null },
+      { type: "host_tool_update", id: "u2", partialResult: { content: "bad" } },
+      {
+        type: "host_tool_update",
+        id: "u3",
+        partialResult: { content: [{ type: "text", text: 42 }] },
+      },
+      {
+        type: "host_tool_update",
+        id: "u4",
+        partialResult: { content: [], isError: "true" },
+      },
+    ];
+    for (const frame of malformedFrames) {
+      debugCalls.length = 0;
+      expect(handleOmpHostToolRuntimeEvent(frame, undefined, runtimeSession, logger)).toBe(true);
+      expect(debugCalls).toEqual([[{ event: frame }, "Dropped malformed OMP host tool frame"]]);
+    }
+  });
 });

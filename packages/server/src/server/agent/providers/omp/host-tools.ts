@@ -7,15 +7,12 @@ import {
 import type { PaseoToolCatalog, PaseoToolResult } from "../../tools/types.js";
 import type { OmpRuntimeSession } from "./runtime.js";
 import type { OmpMcpBridge } from "./mcp-bridge.js";
-import {
-  OmpRpcHostToolCallRequestSchema,
-  OmpRpcHostToolCancelRequestSchema,
-  OmpRpcHostToolUpdateSchema,
-  type OmpAgentToolResult,
-  type OmpRpcHostToolCallRequest,
-  type OmpRpcHostToolDefinition,
-  type OmpRpcHostToolResult,
-  type OmpRpcHostToolUpdate,
+import type {
+  OmpAgentToolResult,
+  OmpRpcHostToolCallRequest,
+  OmpRpcHostToolDefinition,
+  OmpRpcHostToolResult,
+  OmpRpcHostToolUpdate,
 } from "./rpc-types.js";
 
 interface PendingOmpHostToolCall {
@@ -51,38 +48,81 @@ export function handleOmpHostToolRuntimeEvent(
   runtimeSession: OmpRuntimeSession,
   logger: Logger,
 ): boolean {
-  if (!isRecord(event) || typeof event.type !== "string" || !isOmpHostToolEventType(event.type)) {
+  if (!isRecord(event)) {
     return false;
   }
 
-  const call = OmpRpcHostToolCallRequestSchema.safeParse(event);
-  if (call.success) {
-    if (!router) {
-      sendMissingCatalogResult(runtimeSession, call.data);
+  switch (event.type) {
+    case "host_tool_call":
+      if (isOmpHostToolCallRequest(event)) {
+        if (!router) {
+          sendMissingCatalogResult(runtimeSession, event);
+          return true;
+        }
+        router.handleCall(event);
+        return true;
+      }
+      logger.debug({ event }, "Dropped malformed OMP host tool frame");
       return true;
-    }
-    router.handleCall(call.data);
-    return true;
-  }
 
-  const cancel = OmpRpcHostToolCancelRequestSchema.safeParse(event);
-  if (cancel.success) {
-    router?.handleCancel(cancel.data.targetId);
-    return true;
-  }
+    case "host_tool_cancel":
+      if (typeof event.id === "string" && typeof event.targetId === "string") {
+        router?.handleCancel(event.targetId);
+        return true;
+      }
+      logger.debug({ event }, "Dropped malformed OMP host tool frame");
+      return true;
 
-  const update = OmpRpcHostToolUpdateSchema.safeParse(event);
-  if (update.success) {
-    logger.debug({ id: update.data.id }, "Ignoring unexpected inbound OMP host tool update");
-    return true;
-  }
+    case "host_tool_update":
+      if (typeof event.id === "string" && isOmpAgentToolResult(event.partialResult)) {
+        logger.debug({ id: event.id }, "Ignoring unexpected inbound OMP host tool update");
+        return true;
+      }
+      logger.debug({ event }, "Dropped malformed OMP host tool frame");
+      return true;
 
-  logger.debug({ event }, "Dropped malformed OMP host tool frame");
-  return true;
+    default:
+      return false;
+  }
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isOmpHostToolCallRequest(
+  event: Record<string, unknown>,
+): event is OmpRpcHostToolCallRequest {
+  return (
+    typeof event.id === "string" &&
+    typeof event.toolCallId === "string" &&
+    typeof event.toolName === "string" &&
+    isRecord(event.arguments)
+  );
+}
+
+function isOmpAgentToolResult(value: unknown): value is OmpAgentToolResult {
+  if (!isRecord(value)) {
+    return false;
+  }
+  const content = value.content;
+  if (!Array.isArray(content)) {
+    return false;
+  }
+  if (value.isError !== undefined && typeof value.isError !== "boolean") {
+    return false;
+  }
+  for (let i = 0; i < content.length; i++) {
+    const item = content[i];
+    if (
+      !isRecord(item) ||
+      typeof item.type !== "string" ||
+      (item.text !== undefined && typeof item.text !== "string")
+    ) {
+      return false;
+    }
+  }
+  return true;
 }
 
 function sendMissingCatalogResult(
@@ -95,10 +135,6 @@ function sendMissingCatalogResult(
       `Host tool "${request.toolName}" was called before Paseo tools were registered`,
     ),
   );
-}
-
-function isOmpHostToolEventType(type: string): boolean {
-  return type === "host_tool_call" || type === "host_tool_cancel" || type === "host_tool_update";
 }
 
 export class OmpHostToolRouter {

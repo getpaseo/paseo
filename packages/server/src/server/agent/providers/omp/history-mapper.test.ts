@@ -1698,3 +1698,144 @@ test("retains grep matches distinct from an OMP failure", async () => {
     },
   });
 });
+
+test("readActiveOmpEntryChain preserves exact equivalence across abandoned branches, multi-chunk lines, CRLF, and malformed lines", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "omp-history-window-"));
+  const sessionFile = join(directory, "session.jsonl");
+  try {
+    // 1. Branching transcript with >64 KiB abandoned branches separating active entries,
+    //    plus a >128 KiB multi-chunk active entry containing multi-byte UTF-8 characters,
+    //    CRLF line endings, blank lines, and malformed JSONL records.
+    const root = {
+      type: "message",
+      id: "root",
+      parentId: null,
+      message: { role: "user", content: "root-prompt" },
+    };
+    const abandonedLargeA = Array.from({ length: 4 }, (_, index) => ({
+      type: "message",
+      id: `abandoned-a-${index}`,
+      parentId: index === 0 ? "root" : `abandoned-a-${index - 1}`,
+      message: { role: "assistant", content: `dead-branch-A-${index}-` + "αβγ".repeat(12_000) },
+    }));
+    const activeMid = {
+      type: "message",
+      id: "active-mid",
+      parentId: "root",
+      message: { role: "assistant", content: "mid-" + "你好🌍".repeat(20_000) },
+    };
+    const abandonedLargeB = Array.from({ length: 4 }, (_, index) => ({
+      type: "message",
+      id: `abandoned-b-${index}`,
+      parentId: index === 0 ? "active-mid" : `abandoned-b-${index - 1}`,
+      message: { role: "user", content: `dead-branch-B-${index}-` + "x".repeat(40_000) },
+    }));
+    const activeLeaf = {
+      type: "message",
+      id: "active-leaf",
+      parentId: "active-mid",
+      message: { role: "user", content: "final-active-turn" },
+    };
+
+    const rawLines = [
+      JSON.stringify(root),
+      "",
+      "{malformed json line",
+      ...abandonedLargeA.map((entry) => JSON.stringify(entry)),
+      "12345",
+      JSON.stringify(activeMid),
+      ...abandonedLargeB.map((entry) => JSON.stringify(entry)),
+      '{"noId":true}',
+      JSON.stringify(activeLeaf),
+    ];
+
+    // Write with CRLF endings and a malformed partial trailing line (no trailing newline).
+    await writeFile(sessionFile, rawLines.join("\r\n") + '\r\n{"id":"truncated"');
+
+    await expect(readActiveOmpEntryChain(sessionFile)).resolves.toEqual([
+      root,
+      activeMid,
+      activeLeaf,
+    ]);
+    await expect(readActiveOmpEntryChain(sessionFile, "abandoned-a-3")).resolves.toEqual([
+      root,
+      ...abandonedLargeA,
+    ]);
+    await expect(readActiveOmpEntryChain(sessionFile, "abandoned-b-2")).resolves.toEqual([
+      root,
+      activeMid,
+      abandonedLargeB[0],
+      abandonedLargeB[1],
+      abandonedLargeB[2],
+    ]);
+
+    // 2. Final multi-chunk line with no trailing newline and exact 64 KiB chunk-boundary newline.
+    const prefixEntry = {
+      type: "message",
+      id: "boundary-0",
+      parentId: null,
+      message: { role: "user", content: "a" },
+    };
+    const baseLen = Buffer.byteLength(JSON.stringify(prefixEntry));
+    const padLen = 64 * 1024 - baseLen;
+    const exactBoundaryEntry = {
+      type: "message",
+      id: "boundary-0",
+      parentId: null,
+      message: { role: "user", content: "a".repeat(padLen) },
+    };
+    // Ensure the newline after exactBoundaryEntry lands right on the 64 KiB chunk boundary.
+    expect(Buffer.byteLength(JSON.stringify(exactBoundaryEntry))).toBe(64 * 1024 - 1);
+
+    const trailingMultiChunk = {
+      type: "message",
+      id: "boundary-1",
+      parentId: "boundary-0",
+      message: { role: "assistant", content: "🚀漢字".repeat(25_000) },
+    };
+    await writeFile(
+      sessionFile,
+      `${JSON.stringify(exactBoundaryEntry)}\n${JSON.stringify(trailingMultiChunk)}`,
+    );
+    await expect(readActiveOmpEntryChain(sessionFile)).resolves.toEqual([
+      exactBoundaryEntry,
+      trailingMultiChunk,
+    ]);
+
+    // 3. Out-of-order entries with large abandoned gaps between windows.
+    const oooRoot = { id: "ooo-root", parentId: null, message: { role: "user", content: "r" } };
+    const oooChild = {
+      id: "ooo-child",
+      parentId: "ooo-root",
+      message: { role: "assistant", content: "c" },
+    };
+    const oooLeaf = {
+      id: "ooo-leaf",
+      parentId: "ooo-child",
+      message: { role: "user", content: "l" },
+    };
+    const filler1 = {
+      id: "filler-1",
+      parentId: "ooo-root",
+      message: { role: "assistant", content: "f1".repeat(50_000) },
+    };
+    const filler2 = {
+      id: "filler-2",
+      parentId: "filler-1",
+      message: { role: "assistant", content: "f2".repeat(50_000) },
+    };
+    await writeFile(
+      sessionFile,
+      [oooLeaf, filler1, oooRoot, filler2, oooChild]
+        .map((entry) => JSON.stringify(entry))
+        .join("\n"),
+    );
+    await expect(readActiveOmpEntryChain(sessionFile, "ooo-leaf")).resolves.toEqual([
+      oooRoot,
+      oooChild,
+      oooLeaf,
+    ]);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
