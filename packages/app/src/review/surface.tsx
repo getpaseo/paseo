@@ -410,7 +410,12 @@ export function InlineReviewEditor({
   const canSave = trimmedBody.length > 0;
 
   useEffect(() => {
-    inputRef.current?.focus();
+    const element = getWebTextInputElement(inputRef.current);
+    if (element) {
+      element.focus({ preventScroll: true });
+    } else {
+      inputRef.current?.focus();
+    }
   }, []);
 
   const handleSave = useCallback(() => onSave(trimmedBody), [onSave, trimmedBody]);
