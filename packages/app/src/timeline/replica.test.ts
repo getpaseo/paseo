@@ -1340,7 +1340,10 @@ describe("the turn footer changes together with its messages", () => {
   function catchUpPage(input: {
     replyThroughSeq: number | null;
     reply?: string;
+    /** Where the reply starts. The page carries it whole, including a part already cached. */
+    replyFromSeq?: number;
   }): TimelineResponsePayload {
+    const start = input.replyFromSeq ?? 5;
     const end = input.replyThroughSeq ?? 4;
     return {
       requestId: "catch-up",
@@ -1359,9 +1362,9 @@ describe("the turn footer changes together with its messages", () => {
               provider: "mock",
               item: { type: "assistant_message", text: input.reply },
               timestamp: "2026-08-26T10:00:02.000Z",
-              seqStart: 5,
+              seqStart: start,
               seqEnd: end,
-              sourceSeqRanges: [{ startSeq: 5, endSeq: end }],
+              sourceSeqRanges: [{ startSeq: start, endSeq: end }],
               collapsed: [],
             },
           ]
@@ -1385,9 +1388,11 @@ describe("the turn footer changes together with its messages", () => {
   }
 
   it.each([
-    ["only the prompt cached", null, ["Done."]],
-    ["a partial reply cached", "Half", ["HalfDone."]],
-  ])("snapshot before messages, %s: running until messages land", async (_name, cached, final) => {
+    { name: "only the prompt cached", cached: null, reply: "Done.", replyFromSeq: 5 },
+    { name: "a partial reply cached", cached: "Half", reply: "HalfDone.", replyFromSeq: 4 },
+  ])("snapshot before messages, $name: running until messages land", async (scenario) => {
+    const { cached, reply, replyFromSeq } = scenario;
+    const final = [reply];
     const owner = createChat(cached);
     agentIsRunning();
     await connectAndCatchUp(owner);
@@ -1401,7 +1406,7 @@ describe("the turn footer changes together with its messages", () => {
     idleSnapshotArrives();
     expect(footer()).toBe("running");
 
-    owner.applyTimelineResponse(catchUpPage({ replyThroughSeq: 8, reply: "Done." }));
+    owner.applyTimelineResponse(catchUpPage({ replyThroughSeq: 8, reply, replyFromSeq }));
     recorder.stop();
 
     expect(footer()).toBe("settled");
@@ -1463,7 +1468,9 @@ describe("the turn footer changes together with its messages", () => {
     owner.setConnected(false);
     owner.setConnected(true);
 
-    owner.applyTimelineResponse(catchUpPage({ replyThroughSeq: 8, reply: "Done." }));
+    owner.applyTimelineResponse(
+      catchUpPage({ replyThroughSeq: 8, reply: "HalfDone.", replyFromSeq: 4 }),
+    );
     expect(replies()).toEqual(["HalfDone."]);
     expect(footer()).toBe("running");
 
@@ -1756,7 +1763,9 @@ describe("the turn footer changes together with its messages", () => {
     expect(footer()).toBe("running");
 
     const recorder = recordCommits();
-    chat.owner.applyTimelineResponse(catchUpPage({ replyThroughSeq: 8, reply: "Done." }));
+    chat.owner.applyTimelineResponse(
+      catchUpPage({ replyThroughSeq: 8, reply: "HalfDone.", replyFromSeq: 4 }),
+    );
     recorder.stop();
 
     expect(footer()).toBe("settled");

@@ -143,7 +143,7 @@ is exhausted.
 
 Provider message IDs are not guaranteed for every displayed item. Paseo-generated system errors are one example. Rendered item indices are not durable either because pagination and projection can merge source rows.
 
-Actions that address a point in chat history, such as Fork, use the daemon timeline `epoch` plus the projected item's `seqEnd`. The app carries that position on the rendered assistant item for both live and fetched history. When adjacent projected chunks merge, the merged item retains the newer chunk's position.
+Actions that address a point in chat history, such as Fork, use the daemon timeline `epoch` plus the projected item's `seqEnd`. The app carries that position on the rendered assistant item for both live and fetched history. The item also keeps the seq its row starts at, which never changes and is the row's key in the client. A live chunk that extends a row moves only the item's latest position.
 
 The daemon validates the epoch and locates the projected item at the selected position. A fork
 includes projected items through that checkpoint. A tool call that started before the checkpoint
@@ -232,15 +232,21 @@ or retry backoff. This cannot keep a mobile socket alive after the operating sys
 
 - The same epoch and `window.maxSeq` is an exact display no-op. The app advances synchronization
   bookkeeping without replacing timeline arrays, preserving an upward-scrolled viewport.
-- When the page overlaps or is adjacent to the local end cursor, only projected items newer than
-  that cursor are applied. Already-covered rows are not replayed.
+- When the page overlaps or is adjacent to the local end cursor, its rows are
+  [upserted](#projected-pages-upsert-by-row). A row the app already holds at the same seq does not
+  change.
 - A true middle gap or epoch change atomically replaces stale canonical history with the
   latest tail. The replacement reconciles positioned live rows beyond its coverage and unresolved
   local submissions; it never retains two discontiguous canonical ranges.
 
 The installed tail carries `hasOlder`, so history skipped by a replacement remains reachable through
-ordinary backward pagination. A backward page is accepted only when it is adjacent to the current
-history start; a response requested from a pre-replacement range is stale and is discarded.
+ordinary backward pagination. A backward page from another epoch is discarded. One that leaves a gap
+before the loaded history is kept as a separate retained range, and the chat reports older history
+until pagination has loaded the rows between them.
+
+A prompt jump fetches the turns ending at its target. The request asks for rows before
+`target.seq + 1`, because `before` is exclusive and the target row must be on the page. The window
+becomes a retained range of its own, and rows already loaded in it are updated in place.
 
 A plan approval keeps the original proposal's tool-call identity through resolution and provider
 history replay. The pending approval UI can hide that tool from presentation, but the client model
@@ -267,7 +273,7 @@ always took on rewind. The shim is tagged `COMPAT(timelineRewindOperations)`.
 
 ## Provider child history
 
-Child transcripts use the same projected-page reconciliation as the main conversation. The client
+Child transcripts use the same [row upsert](#projected-pages-upsert-by-row) as the main conversation. The client
 retains rendered items and sequence cursors, never a second cache of source events. Pagination
 uses the projected display anchor; live updates advance the source cursor without moving tools.
 
@@ -377,20 +383,29 @@ The app chooses one delivery policy from `server_info.features.selectiveAgentTim
 This policy is owned by `viewed-timeline-sync.ts`; downstream reducers do not branch on daemon
 version.
 
-## Projected pages reconcile with live presentation
+## Projected pages upsert by row
 
-A projected page is canonical state, not a sequence of live deltas. One projected item can overlap
-rows already received live—for example, a tool call retained at its original display position while
-its completion advances `seqEnd`, followed by a merged assistant message. The app uses
-`sourceSeqRanges` to replace overlapping assistant and reasoning projections before applying the
-remaining page through the existing stream reducer. It must not append full projected text to a
-live prefix.
+A projected page carries whole rows in their latest state. Replacement, forward, backward and
+prompt-jump pages differ only in which seqs they may add to the loaded coverage. All four then upsert
+rows through `packages/app/src/timeline/projected-rows.ts`:
+
+- A row is keyed by its epoch and the seq it starts at. A live prefix that started later than its
+  row is matched through `sourceSeqRanges`. Submissions the host has not positioned match by client
+  message ID, or as the pending provider switch.
+- The newer seq wins, whatever order pages and live events arrive in. The mounted item keeps its ID.
+- Neighboring rows are never joined, at a page seam or inside a page. Two replies with the same text
+  or the same turn are two rows.
+- A forward page also reports rows that changed but start before the loaded history. They are not
+  inserted; the older page that owns them brings the latest state.
 
 Live events carry text deltas. `seqStart` on `agent_stream` names the row an event belongs to, so a
 delta extends that row and no other. When the row starts before the loaded history, the event
-advances the cursor and adds nothing to the chat; the older page that holds the row brings its latest
-state. Daemons that do not send `seqStart` leave the app to infer the row from the message ID, the
-turn and the last item.
+advances the cursor and adds nothing to the chat. Daemons that do not send `seqStart` leave the app
+to infer the row from the message ID, the turn and the last item.
+
+Hosts that predate projected pages answer with raw chunks (`projection: "canonical"`), so one reply
+can be cut by a page boundary. `packages/app/src/timeline/canonical-timeline-seam.ts` joins the two
+halves when their seqs are adjacent, their turn is the same and their message IDs do not conflict.
 
 The daemon stores a compaction as two rows, `loading` and `completed`, with no shared id, so the two
 can arrive on different pages. The client joins a completion to the nearest earlier start in the same
@@ -515,4 +530,5 @@ canonical assistant prefix, it stays in the head lane. No row may be returned in
 - App sync planning: `packages/app/src/timeline/timeline-sync-plan.ts`
 - App viewed-agent synchronization: `packages/app/src/timeline/viewed-timeline-sync.ts`
 - App stream/timeline reducer: `packages/app/src/timeline/session-stream-reducers.ts`
+- App projected row upsert: `packages/app/src/timeline/projected-rows.ts`
 - Session wiring: `packages/app/src/contexts/session-context.tsx`

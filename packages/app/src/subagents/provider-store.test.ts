@@ -479,7 +479,8 @@ describe("provider subagent client store", () => {
     expect(timeline?.hasOlder).toBe(false);
     expect(timeline?.cursor).toMatchObject({ startSeq: 1, endSeq: 2 });
     expect([...(timeline?.tail ?? []), ...(timeline?.head ?? [])]).toEqual([
-      expect.objectContaining({ kind: "assistant_message", text: "Older output.Recent output." }),
+      expect.objectContaining({ kind: "assistant_message", text: "Older output." }),
+      expect.objectContaining({ kind: "assistant_message", text: "Recent output." }),
     ]);
   });
 
