@@ -1,8 +1,8 @@
-import type { ExpoTwoWayAudioEventMap } from "@getpaseo/expo-two-way-audio";
 import { Buffer } from "buffer";
 import type { AudioCaptureModule } from "@/audio/audio-capture-module";
 import {
   adaptExpoTwoWayAudio,
+  type ExpoTwoWayAudioEventMap,
   type ExpoTwoWayAudioNativeModule,
   type NativeAudioEngineDeps,
 } from "@/audio/native-audio-engine";

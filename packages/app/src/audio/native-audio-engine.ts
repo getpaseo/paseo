@@ -1,4 +1,3 @@
-import type { ExpoTwoWayAudioEventMap } from "@getpaseo/expo-two-way-audio";
 import type {
   AudioEngine,
   AudioEngineCallbacks,
@@ -17,6 +16,15 @@ interface NativeSubscription {
 
 interface MicrophonePermission {
   granted: boolean;
+}
+
+/** Mirrors `@getpaseo/expo-two-way-audio`'s event map without requiring its built declarations. */
+export interface ExpoTwoWayAudioEventMap {
+  onMicrophoneData: { data: Uint8Array };
+  onInputVolumeLevelData: { data: number };
+  onOutputVolumeLevelData: { data: number };
+  onRecordingChange: { data: boolean };
+  onAudioInterruption: { data: string };
 }
 
 type TwoWayAudioEvents = Pick<
