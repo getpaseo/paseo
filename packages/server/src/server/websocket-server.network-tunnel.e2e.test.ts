@@ -608,14 +608,11 @@ describe("WebSocketServer network tunnel E2E", () => {
     TEST_TIMEOUT_MS,
   );
 
-  async function startPasswordProtectedTunnel<Extra = undefined>(options: {
-    prefix: string;
-    deviceLabel?: string;
-    beforePasswordSet?: (setter: DaemonClient) => Promise<Extra>;
-  }) {
-    daemon = await createTestPaseoDaemon();
+  async function startPasswordProtectedTunnel(options: { prefix: string; deviceLabel?: string }) {
+    const started = await createTestPaseoDaemon();
+    daemon = started;
     const { client: setter, socket: setterSocket } = await connectDirectDaemonClientWithSocket(
-      daemon.port,
+      started.port,
       `${options.prefix}-setter`,
       {
         deviceKeyStore: createMemoryDeviceKeyStore(),
@@ -626,41 +623,46 @@ describe("WebSocketServer network tunnel E2E", () => {
     const setterSessionId = await currentSessionId(setter);
 
     const { ticket: liveTicket } = await setter.createNetworkTunnelTicket();
-    const extra = options.beforePasswordSet
-      ? await options.beforePasswordSet(setter)
-      : (undefined as Extra);
+    const { ticket: unusedTicket } = await setter.createNetworkTunnelTicket();
     const httpTarget = await startLocalHttpTarget();
-    const liveTunnel = await openDirectTunnel(daemon.port, liveTicket);
+    const liveTunnel = await openDirectTunnel(started.port, liveTicket);
     await expectTunnelServes(liveTunnel, httpTarget.port);
 
     await setter.setDaemonPassword({ password: "correct horse battery" });
-    const admin = await connectDirectDaemonClient(daemon.port, `${options.prefix}-admin`, {
+    const admin = await connectDirectDaemonClient(started.port, `${options.prefix}-admin`, {
       password: "correct horse battery",
       deviceKeyStore: createMemoryDeviceKeyStore(),
       reconnect: { enabled: false },
     });
     await admin.setAccessPolicy({ mode: "protected" });
 
-    return { setter, setterSocket, setterSessionId, admin, httpTarget, liveTunnel, extra };
+    return {
+      daemonPort: started.port,
+      setter,
+      setterSocket,
+      setterSessionId,
+      admin,
+      httpTarget,
+      liveTunnel,
+      unusedTicket,
+    };
   }
 
   test(
     "tunnels and unused tickets from a password setter survive access control turning on and close when another owner rotates the password after its session expires",
     async () => {
       const {
+        daemonPort,
         setterSocket,
         setterSessionId,
         admin,
         httpTarget,
         liveTunnel,
-        extra: unusedTicket,
-      } = await startPasswordProtectedTunnel({
-        prefix: "tunnel-password",
-        beforePasswordSet: async (setter) => (await setter.createNetworkTunnelTicket()).ticket,
-      });
+        unusedTicket,
+      } = await startPasswordProtectedTunnel({ prefix: "tunnel-password" });
 
       await expectTunnelServes(liveTunnel, httpTarget.port);
-      const lateTunnel = await openDirectTunnel(daemon!.port, unusedTicket);
+      const lateTunnel = await openDirectTunnel(daemonPort, unusedTicket);
       await expectTunnelServes(lateTunnel, httpTarget.port);
 
       await expireDisconnectedSession({
@@ -692,11 +694,13 @@ describe("WebSocketServer network tunnel E2E", () => {
         });
 
       // Removing the password under access control enrolls the setter's proven key.
-      const removal = await setter.setDaemonPassword({
+      const { enrolledCredentialId } = await setter.setDaemonPassword({
         password: null,
         currentPassword: "correct horse battery",
       });
-      expect(removal.enrolledCredentialId).toBeTruthy();
+      if (!enrolledCredentialId) {
+        throw new Error("Expected password removal to enroll a device credential");
+      }
 
       await expireDisconnectedSession({
         socket: setterSocket,
@@ -705,7 +709,7 @@ describe("WebSocketServer network tunnel E2E", () => {
       });
       await expectTunnelServes(liveTunnel, httpTarget.port);
 
-      await admin.revokeAccessCredential(removal.enrolledCredentialId!);
+      await admin.revokeAccessCredential(enrolledCredentialId);
 
       await expect(liveTunnel.closed).resolves.toBe(4401);
     },
