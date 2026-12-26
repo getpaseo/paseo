@@ -7,8 +7,11 @@ import { useIsCompactFormFactor } from "@/constants/layout";
 import { isWeb } from "@/constants/platform";
 import { useHorizontalScrollOptional } from "@/contexts/horizontal-scroll-context";
 import { usePointerCapabilities } from "@/hooks/pointer-capabilities";
-import { useLeadingRegionLayout } from "@/shell-layout/provider";
-import { useViewportSnapshot } from "@/shell-layout/viewport-context";
+import {
+  useLeadingRegionLayout,
+  useTrailingRegionLayout,
+  useViewportSnapshot,
+} from "@/shell-layout";
 import { usePanelStore } from "@/stores/panel-store";
 import {
   canBeginMobilePanelGesture,
@@ -413,6 +416,7 @@ export function useOpenFileExplorerGesture({ enabled, onOpen }: OpenFileExplorer
     rightOpenGestureRef,
     updateGesture,
   } = useMobilePanelsRuntime();
+  const { width } = useTrailingRegionLayout();
   const { windowWidth, windowHeight, bottomExclusionInset } = useOpenTouchBounds();
   const { startedRevision, startPosition, touchStartX, touchStartY } = useGestureState();
   const commit = useRevisionCommit(onOpen);
@@ -490,7 +494,7 @@ export function useOpenFileExplorerGesture({ enabled, onOpen }: OpenFileExplorer
               destination: "file-explorer",
               startPosition: startPosition.value,
               translationX: event.translationX,
-              width: windowWidth,
+              width,
             }),
           );
         })
@@ -501,7 +505,7 @@ export function useOpenFileExplorerGesture({ enabled, onOpen }: OpenFileExplorer
             position: readPosition(),
             translationX: event.translationX,
             velocityX: event.velocityX,
-            width: windowWidth,
+            width,
           });
           const result = finishGesture({
             startedRevision: startedRevision.value,
@@ -533,6 +537,7 @@ export function useOpenFileExplorerGesture({ enabled, onOpen }: OpenFileExplorer
       touchStartX,
       touchStartY,
       updateGesture,
+      width,
       windowHeight,
       windowWidth,
     ],
@@ -547,7 +552,7 @@ export function useCloseFileExplorerGesture(enabled = true) {
   const rightCloseGestureRef = useRef<GestureType | undefined>(undefined);
   const { beginGesture, cancelGesture, finishGesture, motionState, readPosition, updateGesture } =
     useMobilePanelsRuntime();
-  const { width: windowWidth } = useViewportSnapshot();
+  const { width } = useTrailingRegionLayout();
   const { startedRevision, startPosition, touchStartX, touchStartY } = useGestureState();
   const horizontalScroll = useHorizontalScrollOptional();
   const showMobileAgent = usePanelStore((state) => state.showMobileAgent);
@@ -623,7 +628,7 @@ export function useCloseFileExplorerGesture(enabled = true) {
               destination: "agent",
               startPosition: startPosition.value,
               translationX: event.translationX,
-              width: windowWidth,
+              width,
             }),
           );
         })
@@ -634,7 +639,7 @@ export function useCloseFileExplorerGesture(enabled = true) {
             position: readPosition(),
             translationX: event.translationX,
             velocityX: event.velocityX,
-            width: windowWidth,
+            width,
           });
           const result = finishGesture({
             startedRevision: startedRevision.value,
@@ -664,7 +669,7 @@ export function useCloseFileExplorerGesture(enabled = true) {
       touchStartX,
       touchStartY,
       updateGesture,
-      windowWidth,
+      width,
     ],
   );
 

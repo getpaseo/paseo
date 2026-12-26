@@ -146,6 +146,23 @@ export function extractWsBearerToken(protocol: string | null): string | null {
   return segments.slice(2).join(".");
 }
 
+/**
+ * The host password a WebSocket upgrade carries, and a copy of its headers without it. This is the
+ * one place that knows where an upgrade can carry a password.
+ */
+export function separateUpgradePassword<
+  Headers extends { authorization?: string; "sec-websocket-protocol"?: string },
+>(headers: Headers): { password: string | null; otherHeaders: Headers } {
+  const otherHeaders = { ...headers };
+  const inAuthorization = extractHttpBearerToken(headers.authorization);
+  if (inAuthorization !== null) delete otherHeaders.authorization;
+  const inProtocol = extractWsBearerToken(
+    extractWsBearerProtocol(headers["sec-websocket-protocol"]),
+  );
+  if (inProtocol !== null) delete otherHeaders["sec-websocket-protocol"];
+  return { password: inAuthorization ?? inProtocol, otherHeaders };
+}
+
 export function createRequireBearerMiddleware(
   auth: DaemonAuthConfig | undefined,
   onReject?: (context: BearerAuthRejectContext) => void,

@@ -1,9 +1,9 @@
 import type {
-  PluginHostProps,
   PluginOpenScreenInput,
   PluginPopoverProps,
   PluginScreenLocation,
   PluginSidebarItemProps,
+  PluginSurfaceProps,
 } from "@getpaseo/plugin/client";
 import type { PluginTheme } from "@getpaseo/plugin";
 import { useCallback, useMemo, useRef, useState, type ComponentType, type RefObject } from "react";
@@ -44,6 +44,8 @@ import {
 } from "./frame";
 import { LegacyPluginSidebarRow } from "./legacy";
 import { resolvePluginPlatform } from "../platform";
+import { PluginOverlayLeaveProvider } from "../overlay-leave";
+import { usePluginHostNavigation } from "../host-navigation";
 
 export { SidebarRow, SidebarSeparator } from "./kit";
 
@@ -201,6 +203,7 @@ function SidebarItemPopoverHost({
   Popover,
   hostProps,
   close,
+  leave,
   openScreen,
 }: {
   plugin: PluginSidebarTarget["plugin"];
@@ -210,8 +213,10 @@ function SidebarItemPopoverHost({
   environment: PluginEnvironment;
   occurrenceContext: { occurrenceKey: string; ephemeral?: boolean };
   Popover: PopoverContent;
-  hostProps: PluginHostProps;
+  hostProps: PluginSurfaceProps;
   close: () => void;
+  /** Closes everything between the popover and the screen, the compact sidebar included. */
+  leave: () => void;
   openScreen: (screen: PluginOpenScreenInput) => void;
 }) {
   return (
@@ -223,7 +228,7 @@ function SidebarItemPopoverHost({
       <SurfaceErrorBoundary installation={plugin} Surface={Popover}>
         <PluginEnvironmentProvider environment={environment}>
           <MarkdownOccurrenceContext.Provider value={occurrenceContext}>
-            <PluginPopoverContent>
+            <PluginPopoverContent leave={leave}>
               <Popover {...hostProps} close={close} openScreen={openScreen} />
             </PluginPopoverContent>
           </MarkdownOccurrenceContext.Provider>
@@ -264,29 +269,28 @@ function SidebarItemContent({
   const compact = useIsCompactFormFactor();
   const hostLabel =
     hosts.find((host) => host.serverId === plugin.serverId)?.label ?? plugin.serverId;
+  // Every way of leaving from this item closes what covers the destination.
+  const dismiss = useCallback(() => {
+    showPopover(null);
+    onBeforeNavigate?.();
+  }, [onBeforeNavigate, showPopover]);
+  const navigation = usePluginHostNavigation(plugin.serverId, { onNavigate: dismiss });
 
-  const hostProps = useMemo<PluginHostProps>(
+  const hostProps = useMemo<PluginSurfaceProps>(
     () => ({
       theme,
       host: { id: plugin.serverId, label: hostLabel },
       layout: { compact, platform: resolvePluginPlatform() },
+      navigation,
     }),
-    [compact, hostLabel, plugin.serverId, theme],
+    [compact, hostLabel, navigation, plugin.serverId, theme],
   );
   const navigate = usePluginNavigate();
   const openScreen = useCallback(
     (screen: PluginOpenScreenInput) => {
-      openPluginScreen({
-        plugin,
-        screen,
-        navigate,
-        beforeNavigate() {
-          showPopover(null);
-          onBeforeNavigate?.();
-        },
-      });
+      openPluginScreen({ plugin, screen, navigate, beforeNavigate: dismiss });
     },
-    [navigate, onBeforeNavigate, plugin, showPopover],
+    [dismiss, navigate, plugin],
   );
   const openPopover = useCallback(
     (Content: PopoverContent) => {
@@ -352,7 +356,9 @@ function SidebarItemContent({
   return (
     <SidebarItemFrameContext.Provider value={frame}>
       <MarkdownOccurrenceContext.Provider value={occurrenceContext}>
-        <Item {...itemProps} />
+        <PluginOverlayLeaveProvider value={dismiss}>
+          <Item {...itemProps} />
+        </PluginOverlayLeaveProvider>
         {Popover ? (
           <SidebarItemPopoverHost
             plugin={plugin}
@@ -364,6 +370,7 @@ function SidebarItemContent({
             Popover={Popover}
             hostProps={hostProps}
             close={close}
+            leave={dismiss}
             openScreen={openScreen}
           />
         ) : null}

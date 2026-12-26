@@ -3,10 +3,10 @@ import { fetchAgentHistoryPage, type AgentHistoryClient } from "@/hooks/use-agen
 import { getHostRuntimeStore } from "@/runtime/host-runtime";
 import { hostSupportsFeature } from "@/runtime/host-features";
 import { useSessionStore } from "@/stores/session-store";
-import { toArchiveErrorMessage } from "./errors";
 import { workspaceHeadOf, type ArchiveCursor, type WorkspaceHeadStore } from "./head";
 import { groupArchivedWorkspaces } from "./history";
 import { fromPayload, type ArchivedWorkspace } from "./hosts";
+import { toErrorMessage } from "@/utils/error-messages";
 
 /** The most a host sends in one reply. */
 const HOST_REPLY_LIMIT = 200;
@@ -116,7 +116,7 @@ export function listOlder(
               signal,
             });
           } catch (error) {
-            throw new Error(toArchiveErrorMessage(error), { cause: error });
+            throw new Error(toErrorMessage(error), { cause: error });
           }
           const last = reply.workspaces.at(-1);
           cursor.before =
@@ -180,5 +180,5 @@ export async function* inArrivalOrder(
     if (settled.reply) yield settled.reply;
     else failure ??= settled.error;
   }
-  if (failure !== null && !signal.aborted) throw new Error(toArchiveErrorMessage(failure));
+  if (failure !== null && !signal.aborted) throw new Error(toErrorMessage(failure));
 }

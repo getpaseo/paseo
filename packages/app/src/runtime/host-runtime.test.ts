@@ -68,6 +68,7 @@ class FakeDaemonClient {
   public ensureConnectedCalls = 0;
   public connectionVerifications = 0;
   public reconnectEnabledChanges: boolean[] = [];
+  public passwordChanges: (string | undefined)[] = [];
   public fetchAgentsCalls: FetchAgentsOptions[] = [];
   public fetchAgentsResponses: Array<
     Awaited<ReturnType<DaemonClient["fetchAgents"]>> | ReturnType<DaemonClient["fetchAgents"]>
@@ -163,8 +164,6 @@ class FakeDaemonClient {
 
   public ownedSubscriptions = true;
   public currentCredentialId: string | undefined;
-  /** The host has accounts. */
-  public daemonAccounts = false;
   public revokedCredentials: string[] = [];
   async revokeAccessCredential(credentialId: string): Promise<void> {
     this.revokedCredentials.push(credentialId);
@@ -183,7 +182,6 @@ class FakeDaemonClient {
       features: {
         ownedSubscriptions: this.ownedSubscriptions,
         connectedHosts: this.connectedHosts,
-        ...(this.daemonAccounts ? { daemonAccounts: true } : {}),
       },
     };
   }
@@ -251,6 +249,10 @@ class FakeDaemonClient {
     }
     const result = await this.ping();
     return result.rttMs;
+  }
+
+  setPassword(password: string | undefined): void {
+    this.passwordChanges.push(password);
   }
 
   setReconnectEnabled(enabled: boolean): void {
@@ -561,10 +563,6 @@ function createDeferred<T>() {
     resolve: (value: T | PromiseLike<T>) => resolve?.(value),
     reject: (reason?: unknown) => reject?.(reason),
   };
-}
-
-function carriesCredential(attempt: { password: string | undefined; invite: string | undefined }) {
-  return attempt.password !== undefined || attempt.invite !== undefined;
 }
 
 function makeConnectedProbeClient(latencyMs: number): FakeDaemonClient {
@@ -6690,6 +6688,56 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
     expect(probes).toContain("socket:/tmp/owner.sock");
     store.syncHosts([]);
   });
+  it("hands a changed password to an online host's client without replacing it", async () => {
+    const host = makeHost({
+      serverId: "srv_desktop_password",
+      password: "old-password",
+      connections: [
+        { id: "socket:/tmp/owner.sock", type: "directSocket", path: "/tmp/owner.sock" },
+      ],
+    });
+    const storage = createMemoryHostRuntimeStorage();
+    await storage.setItem("@paseo:daemon-registry", JSON.stringify([host]));
+    const clients: FakeDaemonClient[] = [];
+    const makeClient = () => {
+      const client = makeConnectedProbeClient(5);
+      clients.push(client);
+      return client as unknown as DaemonClient;
+    };
+    const store = new HostRuntimeStore({
+      storage,
+      deps: {
+        createClient: makeClient,
+        connectToDaemon: async ({ connection }) => {
+          // Keeps boot's default localhost route out of the profile: only the socket answers.
+          if (connection.type !== "directSocket") throw new Error("Nothing listens there");
+          return { client: makeClient(), serverId: host.serverId, hostname: host.label };
+        },
+        getClientId: async () => "cid_desktop_password",
+      },
+    });
+    await store.boot();
+    await waitForHostOnline(store, host.serverId);
+    const admitted = store.getClient(host.serverId);
+    const dialed = clients.length;
+    const statuses: string[] = [];
+    const unsubscribe = store.subscribe(host.serverId, () => {
+      statuses.push(store.getSnapshot(host.serverId)!.connectionStatus);
+    });
+
+    await store.setHostPassword(host.serverId, "new-password");
+    await store.setHostPassword(host.serverId, "");
+
+    unsubscribe();
+    expect(store.getClient(host.serverId)).toBe(admitted);
+    expect(clients).toHaveLength(dialed);
+    expect((admitted as unknown as FakeDaemonClient).passwordChanges).toEqual([
+      "new-password",
+      undefined,
+    ]);
+    expect(statuses.filter((status) => status !== "online")).toEqual([]);
+    store.syncHosts([]);
+  });
   it("requires a new password and stops reconnecting after a previously connected client is rejected", async () => {
     const client = makeConnectedProbeClient(5);
     const host = makeHost({
@@ -7305,18 +7353,13 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
     return { store, storage, probes, opened };
   }
 
-  it.each([
-    ["saves none on a host with accounts", true, undefined],
-    ["saves it for a host from before accounts", false, "link-secret"],
-  ])("signs in with a connect link's password and %s", async (_name, daemonAccounts, saved) => {
-    const { store, probes, opened } = await openPasswordLink((client) => {
-      client.daemonAccounts = daemonAccounts;
-    });
+  it("signs in with a connect link's password and saves it", async () => {
+    const { store, probes, opened } = await openPasswordLink(() => {});
 
     await expect(opened).resolves.toMatchObject({ status: "connected", serverId: "srv_link_pw" });
 
     expect(probes).toContainEqual({ password: "link-secret", enrollNewKey: true });
-    expect(store.getHosts().map((host) => host.password)).toEqual([saved]);
+    expect(store.getHosts().map((host) => host.password)).toEqual(["link-secret"]);
     store.syncHosts([]);
   });
 
@@ -7711,61 +7754,6 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
 
     await store.removeHost("srv_rotated");
     expect(resetHosts).toEqual(["srv_rotated", "srv_rotated"]);
-  });
-
-  it("uses make-before-break when setHostPassword updates an online host so status never flashes offline", async () => {
-    const serverId = "srv_mbb_password";
-    const firstClient = makeConnectedProbeClient(5);
-    const secondClient = new FakeDaemonClient();
-    const connectSecond = new Deferred<void>();
-    secondClient.connect = async () => {
-      await connectSecond.promise;
-      secondClient.setConnectionState({ status: "connected" });
-    };
-    let createCount = 0;
-
-    const store = new HostRuntimeStore({
-      storage: createMemoryHostRuntimeStorage(),
-      deps: {
-        createClient: () => {
-          createCount += 1;
-          return secondClient as unknown as DaemonClient;
-        },
-        connectToDaemon: async () => ({
-          client: firstClient as unknown as DaemonClient,
-          serverId,
-          hostname: null,
-        }),
-        getClientId: async () => "cid_mbb_password",
-      },
-    });
-
-    await store.upsertDirectConnection({ serverId, endpoint: "127.0.0.1:6767" });
-    await waitForHostOnline(store, serverId);
-
-    const observedStatuses: string[] = [];
-    const unsubscribe = store.subscribe(serverId, () => {
-      const status = store.getSnapshot(serverId)?.connectionStatus;
-      if (status) observedStatuses.push(status);
-    });
-
-    const updatePromise = store.setHostPassword(serverId, "new-secret-123");
-    // While replacement client is still connecting, host must stay online with zero flash.
-    await vi.waitFor(() => expect(createCount).toBe(1));
-    expect(store.getSnapshot(serverId)?.connectionStatus).toBe("online");
-    expect(observedStatuses.every((status) => status === "online")).toBe(true);
-
-    connectSecond.resolve();
-    await updatePromise;
-    unsubscribe();
-
-    expect(store.getSnapshot(serverId)?.connectionStatus).toBe("online");
-    expect(observedStatuses.every((status) => status === "online")).toBe(true);
-    expect(store.getHosts().find((item) => item.serverId === serverId)?.password).toBe(
-      "new-secret-123",
-    );
-
-    store.syncHosts([]);
   });
 
   it("uses persisted clientId and resolved app client identity on routed probes with an isolated route scope", async () => {
@@ -8585,7 +8573,7 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
         relay,
         expect.objectContaining({ type: "directTcp", endpoint: "100.87.114.102:33367" }),
       ]);
-      expect(store.getHosts()[0]?.password).toBeUndefined();
+      expect(store.getHosts()[0]?.password).toBe("saved-secret");
     });
 
     it("does not ask about a pasted link", async () => {
@@ -8793,7 +8781,7 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
     expect(getDeviceKeyStore).toHaveBeenCalledTimes(1);
   });
 
-  it("omits stale saved password during invite pairing and clears it after enrollment succeeds", async () => {
+  it("leaves the saved password out of invite pairing and keeps it saved", async () => {
     const savedRelay: HostConnection = {
       id: "relay:relay.paseo.sh:443",
       type: "relay",
@@ -8864,22 +8852,11 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
     });
 
     await waitForHostOnline(store, "srv_offer");
-    expect(store.getHosts()[0]?.password).toBeUndefined();
+    expect(store.getHosts()[0]?.password).toBe("stale-saved-password");
     const persisted = JSON.parse((await storage.getItem("@paseo:daemon-registry")) ?? "[]");
-    expect(persisted[0]?.password).toBeUndefined();
-
-    // A fresh runtime booted from the saved registry connects without a password.
+    expect(persisted[0]?.password).toBe("stale-saved-password");
     store.dispose();
     store.syncHosts([]);
-    probeAttempts.length = 0;
-    const restarted = new HostRuntimeStore({ storage, deps, deviceKeys });
-    restarted.boot();
-    await waitForHostOnline(restarted, "srv_offer");
-    expect(probeAttempts).not.toHaveLength(0);
-    expect(probeAttempts.filter(carriesCredential)).toEqual([]);
-
-    restarted.dispose();
-    restarted.syncHosts([]);
   });
 
   it.each([

@@ -107,7 +107,7 @@ export const PhoneFloatingControls = memo(function PhoneFloatingControls({
               />
             </FloatingCapsule>
           </Animated.View>
-          <View style={styles.spacer} />
+          <View style={styles.spacer} pointerEvents="none" />
           {plusButton}
         </FloatingBarRow>
       </FloatingBar>

@@ -138,5 +138,15 @@ test.describe("Worktree restore after daemon restart", () => {
     });
     await unarchiveFromArchivedScreen(page);
     await expectCommittedFileAfterReload(page, "restart-change.txt");
+    await expectCommitDiff(page, "Survive restart", "restart-change.txt, +1, -0");
   });
 });
+
+async function expectCommitDiff(page: Page, subject: string, fileSummary: string): Promise<void> {
+  await page.getByRole("button", { name: /Commits/i }).click();
+  await page.getByText(subject, { exact: true }).click();
+  // Diff file headers have no semantic role; their accessible names identify the file and counts.
+  await expect(
+    page.getByTestId("commit-diff-panel").filter({ visible: true }).getByTestId("diff-file-0"),
+  ).toHaveAccessibleName(fileSummary);
+}

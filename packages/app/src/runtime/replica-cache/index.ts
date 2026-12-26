@@ -1,5 +1,4 @@
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
-import { findMountedWindowStart } from "@/agent-stream/history-window";
 import { z } from "zod";
 import {
   AgentBackgroundWorkSummarySchema,
@@ -14,6 +13,7 @@ import {
   UserMessageAuthorSchema,
   WorkspaceGitHubRuntimePayloadSchema,
 } from "@getpaseo/protocol/messages";
+import { AccessAccountSummarySchema, type AccessAccountSummary } from "@getpaseo/protocol/access";
 import { AgentProviderSchema } from "@getpaseo/protocol/provider-manifest";
 import type { PluginTimelineData } from "@getpaseo/plugin";
 import {
@@ -44,6 +44,7 @@ import {
   type ReplicaRowSize,
   type ReplicaRowStore,
 } from "./row-store";
+import { isDirectoryRow, REPLICA_DIRECTORY_ROW_KINDS } from "./row-store-schema";
 
 export type DirectoryReplicaMutation =
   | { kind: "agent"; type: "upsert"; id: string; value: Agent }
@@ -80,13 +81,17 @@ export interface CachedTimeline {
   agentId: string;
   items: StreamItem[];
   range: AgentTimelineCursorState | null;
+  /** History exists before the first item, on the host or dropped to fit the cache. */
   hasOlder: boolean;
   /** Set when these messages were captured while a turn was open and not yet caught up. */
   unsettledTurn?: UnsettledTurn;
 }
 
 const PERSIST_DELAY_MS = 1_000;
-const MAX_TIMELINE_ITEMS = 50;
+const MAX_TIMELINE_ITEMS = 200;
+// UTF-8 bytes of one chat's stored payload. A chat that outgrows the host budget would evict every
+// other row of its host.
+const MAX_TIMELINE_BYTES = 2 * 1024 * 1024;
 const MAX_CACHE_BYTES = 32 * 1024 * 1024;
 const IsoDateSchema = z.iso.datetime();
 const TimelinePositionSchema = z.strictObject({
@@ -425,6 +430,8 @@ const StoredTimelineSchema = z.strictObject({
     .optional(),
 });
 
+const StoredAccountsSchema = z.object({ accounts: z.array(AccessAccountSummarySchema) });
+
 type StoredAgent = z.infer<typeof StoredAgentSchema>;
 type StoredTimeline = z.infer<typeof StoredTimelineSchema>;
 type StoredTimelineItem = z.infer<typeof StoredTimelineItemSchema>;
@@ -437,11 +444,18 @@ interface ReplicaCacheOptions {
   clearLegacyCache?: () => Promise<void>;
 }
 
+/** A timeline within the per-chat budget, as the value to restore and as the payload to store. */
+interface EncodedTimeline {
+  stored: StoredTimeline;
+  payload: string;
+}
+
 type StructuredReplicaUpsert =
   | { serverId: string; kind: "agent"; id: string; value: Agent }
   | { serverId: string; kind: "workspace"; id: string; value: WorkspaceDescriptor }
   | { serverId: string; kind: "project"; id: string; value: ProjectDescriptor }
   | { serverId: string; kind: "timeline"; id: string; value: CachedTimeline }
+  | { serverId: string; kind: "accounts"; id: string; value: readonly AccessAccountSummary[] }
   | { serverId: string; kind: "checkpoint"; id: string; value: DirectoryCheckpoint };
 
 const DirectoryCursorSchema = z.strictObject({
@@ -951,45 +965,36 @@ function isTimelineItemStoredLosslessly(item: StreamItem): boolean {
   }
 }
 
-function serializeTimeline(timeline: CachedTimeline): StoredTimeline | null {
-  const canonicalItems = timeline.items.filter(
-    (item) => item.kind !== "user_message" || !isUnreconciledLocalUserMessage(item),
-  );
-  const start = findMountedWindowStart({
-    items: canonicalItems,
-    minMountedCount: MAX_TIMELINE_ITEMS,
-  });
-  const items = canonicalItems
-    .slice(start)
-    .map(serializeTimelineItem)
-    .filter((item) => item !== null);
+/** The range a restored copy of every item may claim, or null when the copy is for display only. */
+function storableRange(timeline: CachedTimeline, items: StreamItem[]): StoredTimeline["range"] {
   const range = timeline.range;
-  const canPersistCoverage =
-    range !== null &&
-    range.retainedRanges === undefined &&
-    items.length === canonicalItems.length &&
-    canonicalItems.every(
-      (item) =>
-        isTimelineItemStoredLosslessly(item) &&
-        item.timelineCursor?.epoch === range.epoch &&
-        item.timelineCursor.seq >= range.startSeq &&
-        item.timelineCursor.seq <= range.endSeq,
-    ) &&
-    canonicalItems.some((item) => item.timelineCursor?.seq === range.endSeq);
+  if (range === null || range.retainedRanges !== undefined) return null;
+  const covered = items.every(
+    (item) =>
+      isTimelineItemStoredLosslessly(item) &&
+      item.timelineCursor?.epoch === range.epoch &&
+      item.timelineCursor.seq >= range.startSeq &&
+      item.timelineCursor.seq <= range.endSeq,
+  );
+  if (!covered || !items.some((item) => item.timelineCursor?.seq === range.endSeq)) return null;
   return {
+    epoch: range.epoch,
+    startSeq: range.startSeq,
+    endSeq: range.endSeq,
+    ...(range.activeSegmentStartSeq !== undefined
+      ? { activeSegmentStartSeq: range.activeSegmentStartSeq }
+      : {}),
+  };
+}
+
+/** Everything a stored timeline holds except its items, which are appended as the last key. */
+function encodeTimelineEnvelope(
+  timeline: CachedTimeline,
+  coverage: Pick<StoredTimeline, "range" | "hasOlder">,
+) {
+  const fields = {
     agentId: timeline.agentId,
-    items,
-    range: canPersistCoverage
-      ? {
-          epoch: range.epoch,
-          startSeq: range.startSeq,
-          endSeq: range.endSeq,
-          ...(range.activeSegmentStartSeq !== undefined
-            ? { activeSegmentStartSeq: range.activeSegmentStartSeq }
-            : {}),
-        }
-      : null,
-    hasOlder: canPersistCoverage ? timeline.hasOlder : false,
+    ...coverage,
     ...(timeline.unsettledTurn
       ? {
           unsettledTurn: {
@@ -999,6 +1004,61 @@ function serializeTimeline(timeline: CachedTimeline): StoredTimeline | null {
         }
       : {}),
   };
+  const opening = `${JSON.stringify(fields).slice(0, -1)},"items":[`;
+  return { fields, opening, bytes: replicaPayloadBytes(`${opening}]}`) };
+}
+
+/** Encodes items from the newest back, until the row or byte budget is spent. */
+function encodeNewestItems(items: StreamItem[], maxBytes: number) {
+  const encoded: Array<{ item: StoredTimelineItem; json: string }> = [];
+  let bytes = 0;
+  let start = items.length;
+  while (start > 0 && encoded.length < MAX_TIMELINE_ITEMS) {
+    const item = serializeTimelineItem(items[start - 1]);
+    if (item) {
+      const json = JSON.stringify(item);
+      const separatorBytes = encoded.length > 0 ? 1 : 0;
+      const itemBytes = replicaPayloadBytes(json) + separatorBytes;
+      if (bytes + itemBytes > maxBytes) break;
+      encoded.push({ item, json });
+      bytes += itemBytes;
+    }
+    start -= 1;
+  }
+  return { encoded: encoded.toReversed(), bytes, reachesOldest: start === 0 };
+}
+
+function encodeTimeline(
+  envelope: ReturnType<typeof encodeTimelineEnvelope>,
+  encoded: ReturnType<typeof encodeNewestItems>["encoded"],
+): EncodedTimeline {
+  return {
+    stored: { ...envelope.fields, items: encoded.map(({ item }) => item) },
+    payload: `${envelope.opening}${encoded.map(({ json }) => json).join(",")}]}`,
+  };
+}
+
+/** Null when not even the newest item fits the per-chat budget. */
+function serializeTimeline(timeline: CachedTimeline): EncodedTimeline | null {
+  const items = timeline.items.filter(
+    (item) => item.kind !== "user_message" || !isUnreconciledLocalUserMessage(item),
+  );
+  // A copy without its oldest items claims no range, and there is history before it.
+  const trimmed = encodeTimelineEnvelope(timeline, { range: null, hasOlder: true });
+  const newest = encodeNewestItems(items, MAX_TIMELINE_BYTES - trimmed.bytes);
+  if (newest.reachesOldest) {
+    const storedEveryItem = newest.encoded.length === items.length;
+    const whole = encodeTimelineEnvelope(timeline, {
+      range: storedEveryItem ? storableRange(timeline, items) : null,
+      hasOlder: timeline.hasOlder,
+    });
+    if (whole.bytes + newest.bytes <= MAX_TIMELINE_BYTES) {
+      return encodeTimeline(whole, newest.encoded);
+    }
+  }
+  // Every item may fit beside the smaller envelope only: drop one so that envelope holds.
+  const kept = newest.reachesOldest ? newest.encoded.slice(1) : newest.encoded;
+  return kept.length > 0 ? encodeTimeline(trimmed, kept) : null;
 }
 
 function rowKey(key: Pick<ReplicaRowKey, "kind" | "id">): string {
@@ -1049,6 +1109,10 @@ function parseTimelineRow(row: ReplicaRow, agentId: string): CachedTimeline | nu
   return deserializeTimeline(stored);
 }
 
+function parseAccountsRow(row: ReplicaRow): readonly AccessAccountSummary[] {
+  return parseStoredPayload(StoredAccountsSchema, row.payload).accounts;
+}
+
 interface DirectoryReadAccumulator {
   agents: Map<string, Agent>;
   workspaces: Map<string, WorkspaceDescriptor>;
@@ -1081,7 +1145,7 @@ function dropBatchHost(batch: PendingReplicaBatch, serverId: string): void {
 }
 
 function hasBatchChangesForRead(batch: PendingReplicaBatch, read: ReplicaRead): boolean {
-  if (batch.baselines.has(read.serverId) && read.kinds.some((kind) => kind !== "timeline")) {
+  if (batch.baselines.has(read.serverId) && read.kinds.some((kind) => isDirectoryRow({ kind }))) {
     return true;
   }
   for (const row of batch.upserts.values()) {
@@ -1239,7 +1303,7 @@ export class ReplicaCache {
   }
 
   async readDirectory(serverId: string): Promise<CachedDirectory> {
-    const rows = await this.readRows(serverId, ["agent", "workspace", "project", "checkpoint"]);
+    const rows = await this.readRows(serverId, REPLICA_DIRECTORY_ROW_KINDS);
     const result: DirectoryReadAccumulator = {
       agents: new Map(),
       workspaces: new Map(),
@@ -1287,52 +1351,67 @@ export class ReplicaCache {
    *   `readTimeline()`.
    */
   readTimelineSync(serverId: string, agentId: string): CachedTimeline | null | undefined {
-    if (!this.storePrepared || typeof this.rowStore.readSync !== "function") return undefined;
-    if (!this.activeServerIds.has(serverId)) return null;
+    return this.readRowSync(
+      { serverId, kind: "timeline", id: agentId },
+      (row) => (row.kind === "timeline" ? this.parsePendingTimeline(row.value) : undefined),
+      (row) => parseTimelineRow(row, agentId) ?? undefined,
+    );
+  }
 
-    const key = pendingRowKey({ serverId, kind: "timeline", id: agentId });
-    const pendingMatch = this.readTimelineFromBatch(this.pending, key);
-    if (pendingMatch.found) return pendingMatch.value;
-
-    if (this.hostMutations.has(serverId)) return undefined;
-
-    if (this.inFlightBatch) {
-      const inFlightMatch = this.readTimelineFromBatch(this.inFlightBatch, key);
-      if (inFlightMatch.found) return inFlightMatch.value;
-    }
-
-    let rows: ReplicaRow[] | undefined;
+  /** The accounts last saved for a host, undefined when none were or they are unreadable. */
+  async readAccounts(serverId: string): Promise<readonly AccessAccountSummary[] | undefined> {
+    const [row] = await this.readRows(serverId, ["accounts"], [REPLICA_SINGLETON_ROW_ID]);
+    if (!row) return undefined;
     try {
-      rows = this.rowStore.readSync(serverId, ["timeline"], [agentId]);
+      return parseAccountsRow(row);
     } catch {
+      await this.deleteInvalidRow(row);
       return undefined;
     }
-    if (rows === undefined) return undefined;
-    const row = rows[0];
-    if (!row) return null;
+  }
+
+  /** Reads saved accounts synchronously, with the same three answers as `readTimelineSync()`. */
+  readAccountsSync(serverId: string): readonly AccessAccountSummary[] | null | undefined {
+    return this.readRowSync(
+      { serverId, kind: "accounts", id: REPLICA_SINGLETON_ROW_ID },
+      (row) => (row.kind === "accounts" ? row.value : undefined),
+      parseAccountsRow,
+    );
+  }
+
+  private readRowSync<Value>(
+    key: ReplicaRowKey,
+    readPending: (row: StructuredReplicaUpsert) => Value | null | undefined,
+    parseStored: (row: ReplicaRow) => Value | undefined,
+  ): Value | null | undefined {
+    if (!this.storePrepared || typeof this.rowStore.readSync !== "function") return undefined;
+    if (!this.activeServerIds.has(key.serverId)) return null;
+
+    const pendingKey = pendingRowKey(key);
+    if (this.pending.deletes.has(pendingKey)) return null;
+    const pending = this.pending.upserts.get(pendingKey);
+    if (pending) return readPending(pending);
+
+    if (this.hostMutations.has(key.serverId)) return undefined;
+
+    if (this.inFlightBatch?.deletes.has(pendingKey)) return null;
+    const inFlight = this.inFlightBatch?.upserts.get(pendingKey);
+    if (inFlight) return readPending(inFlight);
+
     try {
-      return parseTimelineRow(row, agentId) ?? undefined;
+      const rows = this.rowStore.readSync(key.serverId, [key.kind], [key.id]);
+      if (rows === undefined) return undefined;
+      const row = rows[0];
+      return row ? parseStored(row) : null;
     } catch {
       // Leave invalid-row deletion to the async read path.
       return undefined;
     }
   }
 
-  private readTimelineFromBatch(
-    batch: PendingReplicaBatch,
-    key: string,
-  ): { found: true; value: CachedTimeline | null | undefined } | { found: false } {
-    if (batch.deletes.has(key)) return { found: true, value: null };
-    const upsert = batch.upserts.get(key);
-    if (upsert?.kind === "timeline") {
-      return { found: true, value: this.parsePendingTimeline(upsert.value) };
-    }
-    return { found: false };
-  }
-
   private parsePendingTimeline(timeline: CachedTimeline): CachedTimeline | null | undefined {
     try {
-      return deserializeTimeline(serializeTimeline(timeline));
+      return deserializeTimeline(serializeTimeline(timeline)?.stored ?? null);
     } catch {
       return undefined;
     }
@@ -1489,13 +1568,13 @@ export class ReplicaCache {
 
   replaceDirectoryBaseline(serverId: string, directory: CachedDirectory): void {
     if (!this.activeServerIds.has(serverId)) return;
-    this.invalidateHostReads(serverId, ["agent", "workspace", "project", "checkpoint"]);
-    // Replacing the directory must not discard independently accepted timeline changes.
+    this.invalidateHostReads(serverId, REPLICA_DIRECTORY_ROW_KINDS);
+    // Replacing the directory must not discard changes accepted for rows outside it.
     for (const [key, row] of this.pending.upserts) {
-      if (row.serverId === serverId && row.kind !== "timeline") this.pending.upserts.delete(key);
+      if (row.serverId === serverId && isDirectoryRow(row)) this.pending.upserts.delete(key);
     }
     for (const [key, row] of this.pending.deletes) {
-      if (row.serverId === serverId && row.kind !== "timeline") this.pending.deletes.delete(key);
+      if (row.serverId === serverId && isDirectoryRow(row)) this.pending.deletes.delete(key);
     }
     this.pending.baselines.add(serverId);
     for (const [id, value] of directory.agents) {
@@ -1522,6 +1601,17 @@ export class ReplicaCache {
     if (!this.activeServerIds.has(serverId)) return;
     if (timeline.agentId !== agentId) throw new Error("Timeline cache key does not match payload");
     this.queueUpsert({ serverId, kind: "timeline", id: agentId, value: timeline });
+    this.schedulePersist();
+  }
+
+  commitAccounts(serverId: string, accounts: readonly AccessAccountSummary[]): void {
+    if (!this.activeServerIds.has(serverId)) return;
+    this.queueUpsert({
+      serverId,
+      kind: "accounts",
+      id: REPLICA_SINGLETON_ROW_ID,
+      value: accounts,
+    });
     this.schedulePersist();
   }
 
@@ -1687,7 +1777,7 @@ export class ReplicaCache {
     // Decided here, inside the serialized write, because eviction happens there too. A mutation
     // queued before its host was evicted would otherwise store a checkpoint without its directory.
     const isStorable = (row: ReplicaRowKey): boolean =>
-      row.kind === "timeline" ||
+      !isDirectoryRow(row) ||
       !this.invalidatedHosts.has(row.serverId) ||
       batch.baselines.has(row.serverId);
     const deletes = new Map<string, ReplicaRowKey>();
@@ -1703,10 +1793,10 @@ export class ReplicaCache {
     }
     for (const serverId of batch.baselines) {
       const replacementKeys = new Set(
-        upserts.filter((row) => row.serverId === serverId && row.kind !== "timeline").map(rowKey),
+        upserts.filter((row) => row.serverId === serverId && isDirectoryRow(row)).map(rowKey),
       );
       for (const row of this.storedRows.get(serverId)?.values() ?? []) {
-        if (row.kind !== "timeline" && !replacementKeys.has(rowKey(row))) {
+        if (isDirectoryRow(row) && !replacementKeys.has(rowKey(row))) {
           deletes.set(pendingRowKey(row), row);
         }
       }
@@ -1715,6 +1805,12 @@ export class ReplicaCache {
   }
 
   private materializeUpsert(upsert: StructuredReplicaUpsert): ReplicaRow | null {
+    const payload = this.serializeUpsert(upsert);
+    if (payload === null) return null;
+    return { serverId: upsert.serverId, kind: upsert.kind, id: upsert.id, payload };
+  }
+
+  private serializeUpsert(upsert: StructuredReplicaUpsert): string | null {
     let value: unknown;
     switch (upsert.kind) {
       case "agent":
@@ -1727,19 +1823,15 @@ export class ReplicaCache {
         value = serializeProject(upsert.value);
         break;
       case "timeline":
-        value = serializeTimeline(upsert.value);
-        if (!value) return null;
+        return serializeTimeline(upsert.value)?.payload ?? null;
+      case "accounts":
+        value = { accounts: upsert.value };
         break;
       case "checkpoint":
         value = serializeDirectoryCheckpoint(upsert.value);
         break;
     }
-    return {
-      serverId: upsert.serverId,
-      kind: upsert.kind,
-      id: upsert.id,
-      payload: JSON.stringify(value),
-    };
+    return JSON.stringify(value);
   }
 
   private restorePendingChanges(batch: PendingReplicaBatch): void {

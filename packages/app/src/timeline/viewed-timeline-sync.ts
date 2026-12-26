@@ -253,7 +253,7 @@ class TimelineReplicaOwner implements TimelineReplica {
       agentId,
       items: [...timeline.items, ...(session?.agentStreamHead.get(agentId) ?? [])],
       range: timeline.status === "synced" ? timeline.range : null,
-      hasOlder: timeline.status === "synced" && timeline.older === "available",
+      hasOlder: timeline.older === "available",
       unsettledTurn: selectAgentUnsettledTurn(session, agentId),
     });
   }

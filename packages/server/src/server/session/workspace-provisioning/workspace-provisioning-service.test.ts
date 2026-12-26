@@ -909,6 +909,37 @@ test("runInImportWorkspace unarchives a workspace for an untargeted import", asy
   expect(await workspaceRegistry.listAll()).toHaveLength(1);
 });
 
+test("failed import keeps a workspace reopened during provider cleanup", async () => {
+  const cwd = path.join(tmpDir, "reopened-during-import");
+  mkdirSync(cwd);
+  let workspaceId = "";
+  let projectId = "";
+
+  await expect(
+    provisioning.runInImportWorkspace(
+      { cwd, newWorkspace: true },
+      async (workspace, assertActive) => {
+        workspaceId = workspace.workspaceId;
+        if (!workspace.projectId) throw new Error("Expected a project workspace");
+        projectId = workspace.projectId;
+        await workspaceRegistry.archive(workspaceId, ARCHIVED_AT);
+        try {
+          await assertActive();
+        } finally {
+          // A second import reopens the workspace while the rejected session is closing.
+          await provisioning.runInImportWorkspace({ cwd }, async (reopened) => {
+            expect(reopened.workspaceId).toBe(workspaceId);
+            expect(reopened.archivedAt).toBeNull();
+          });
+        }
+      },
+    ),
+  ).rejects.toThrow("Import workspace is no longer active");
+
+  expect(await workspaceRegistry.get(workspaceId)).toMatchObject({ projectId, archivedAt: null });
+  expect(await projectRegistry.get(projectId)).toMatchObject({ projectId });
+});
+
 test("runInImportWorkspace leaves a reused workspace intact when import fails", async () => {
   const cwd = path.join(tmpDir, "failed-active-import");
   mkdirSync(cwd);

@@ -1,4 +1,8 @@
 import { expect, type Page, type WebSocketRoute } from "@playwright/test";
+import {
+  decodeTerminalStreamFrame,
+  TerminalStreamOpcode,
+} from "@getpaseo/protocol/binary-frames/terminal-wire";
 import { daemonWsRoutePattern, wsRoutePatternForPort } from "./daemon-port";
 import { createWsFrameAssembler, sendWsFrames } from "./ws-frames";
 
@@ -17,6 +21,7 @@ export interface ClientRequest {
   type?: unknown;
   requestId?: unknown;
   query?: unknown;
+  config?: unknown;
   workspaceId?: unknown;
   workspaceIds?: unknown;
   filter?: { archivedOnly?: unknown };
@@ -435,6 +440,35 @@ export async function installDaemonWebSocketGate(page: Page, options: { port?: n
   let holdingTimelineAgentId: string | null = null;
   const heldTimelineResponses: Array<() => void> = [];
   const heldTimelineResponseWaiters = new Set<() => void>();
+  let holdingTerminalReplay = false;
+  let heldTerminalReplayEnd = false;
+  const heldTerminalFrames: Array<{ browser: WebSocketRoute; frames: Array<string | Buffer> }> = [];
+  const heldTerminalReplayWaiters = new Set<() => void>();
+  const holdTerminalBinaryFrames = (
+    browser: WebSocketRoute,
+    frames: Array<string | Buffer>,
+    binary: Buffer,
+  ): boolean => {
+    if (!holdingTerminalReplay) return false;
+    const frame = decodeTerminalStreamFrame(binary);
+    if (!frame) return false;
+    const isReplayFrame =
+      frame.opcode === TerminalStreamOpcode.ReplayBegin ||
+      frame.opcode === TerminalStreamOpcode.ReplayData ||
+      frame.opcode === TerminalStreamOpcode.ReplayEnd ||
+      frame.opcode === TerminalStreamOpcode.Restore;
+    if (!isReplayFrame && heldTerminalFrames.length === 0) return false;
+    heldTerminalFrames.push({ browser, frames });
+    if (
+      frame.opcode === TerminalStreamOpcode.ReplayEnd ||
+      frame.opcode === TerminalStreamOpcode.Restore
+    ) {
+      heldTerminalReplayEnd = true;
+      for (const resolve of heldTerminalReplayWaiters) resolve();
+      heldTerminalReplayWaiters.clear();
+    }
+    return true;
+  };
   const clientRequestRoutes: ClientRequestRouteRule[] = [];
   const answeredRequestIds = new Set<string>();
   const responseWaiters = createKeyedWaiters();
@@ -858,6 +892,9 @@ export async function installDaemonWebSocketGate(page: Page, options: { port?: n
       if (!acceptingConnections) return;
       const assembled = assembleServer(raw);
       if (!assembled) return;
+      if (assembled.binary && holdTerminalBinaryFrames(ws, assembled.frames, assembled.binary)) {
+        return;
+      }
       const serverMessage = decodeSessionMessage(assembled.text)?.message ?? null;
       if (maybeDropConnectionOnServerMessage(ws, server, serverMessage)) return;
       const outbound = resolveOutboundServerMessage(assembled, serverMessage);
@@ -975,6 +1012,8 @@ export async function installDaemonWebSocketGate(page: Page, options: { port?: n
     async drop(): Promise<void> {
       blockedConnectionCountAtDrop = blockedConnectionCount;
       acceptingConnections = false;
+      heldTerminalFrames.length = 0;
+      heldTerminalReplayEnd = false;
       const sockets = Array.from(activeSockets);
       activeSockets.clear();
       await Promise.all(
@@ -1007,6 +1046,26 @@ export async function installDaemonWebSocketGate(page: Page, options: { port?: n
     releaseHeldTimelineResponses(): void {
       holdingTimelineAgentId = null;
       for (const forward of heldTimelineResponses.splice(0)) forward();
+    },
+    holdTerminalReplay(): void {
+      holdingTerminalReplay = true;
+      heldTerminalReplayEnd = false;
+      heldTerminalFrames.length = 0;
+    },
+    async waitForHeldTerminalReplay(): Promise<void> {
+      if (heldTerminalReplayEnd) return;
+      await new Promise<void>((resolve) => heldTerminalReplayWaiters.add(resolve));
+    },
+    releaseHeldTerminalReplay(): void {
+      holdingTerminalReplay = false;
+      heldTerminalReplayEnd = false;
+      for (const entry of heldTerminalFrames.splice(0)) {
+        try {
+          sendWsFrames(entry.browser, entry.frames);
+        } catch {
+          activeSockets.delete(entry.browser);
+        }
+      }
     },
     restoreFresh(): void {
       reconnectWithFreshClient = true;

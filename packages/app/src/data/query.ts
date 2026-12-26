@@ -1,14 +1,10 @@
 import {
   keepPreviousData,
   skipToken,
-  useInfiniteQuery,
   useQueries,
   useQuery,
-  type InfiniteData,
   type QueryKey,
   type QueryClient,
-  type UseInfiniteQueryOptions,
-  type UseInfiniteQueryResult,
   type UseQueryOptions,
   type UseQueryResult,
 } from "@tanstack/react-query";
@@ -25,9 +21,7 @@ type ReplicaQueryInput<TQueryFnData, TError, TData, TQueryKey extends QueryKey> 
   | "refetchOnReconnect"
   | "refetchOnWindowFocus"
   | "staleTime"
-> & {
-  pushEvent: string;
-};
+>;
 
 type FetchQueryInput<TQueryFnData, TError, TData, TQueryKey extends QueryKey> = Omit<
   UseQueryOptions<TQueryFnData, TError, TData, TQueryKey>,
@@ -80,6 +74,102 @@ export function useFetchQueries<TData>(
   return useQueries({ queries: inputs.map((input) => fetchQueryOptions(input)) });
 }
 
+type Freshness<TQueryFnData> =
+  | {
+      /**
+       * How old the data may get before a mount or a reconnect reads it again.
+       * `"untilInvalidated"` waits for a push, or the runtime's repair after a reconnect.
+       */
+      staleTimeMs: number | "untilInvalidated";
+      immutableWhen?: never;
+    }
+  | {
+      staleTimeMs?: never;
+      /** Data this accepts is never stale; anything else always is. */
+      immutableWhen: (data: TQueryFnData) => boolean;
+    };
+
+export type ReadOptions<TQueryFnData, TError, TData, TQueryKey extends QueryKey> = Omit<
+  UseQueryOptions<TQueryFnData, TError, TData, TQueryKey>,
+  "queryFn" | "staleTime"
+> & {
+  /**
+   * `list` keeps the previous key's data on screen while the next key loads. A host read keeps it
+   * only while the host stays the same.
+   */
+  dataShape: "list" | "value";
+} & Freshness<TQueryFnData>;
+
+export type LocalQueryInput<TQueryFnData, TError, TData, TQueryKey extends QueryKey> = ReadOptions<
+  TQueryFnData,
+  TError,
+  TData,
+  TQueryKey
+> & {
+  queryFn: QueryFnOption<TQueryFnData, TError, TData, TQueryKey>;
+};
+
+/** A read from this device, such as AsyncStorage or the desktop bridge. Never from a host. */
+export function useLocalQuery<
+  TQueryFnData,
+  TError = Error,
+  TData = TQueryFnData,
+  TQueryKey extends QueryKey = QueryKey,
+>(
+  input: LocalQueryInput<TQueryFnData, TError, TData, TQueryKey>,
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> {
+  return useQuery(withFreshness(input), queryClient);
+}
+
+/** Turns `ReadOptions` into the options React Query takes. */
+export function withFreshness<TQueryFnData, TError, TData, TQueryKey extends QueryKey>(
+  input: LocalQueryInput<TQueryFnData, TError, TData, TQueryKey>,
+): UseQueryOptions<TQueryFnData, TError, TData, TQueryKey> {
+  const { dataShape, staleTimeMs, immutableWhen, ...options } = input;
+  if (!immutableWhen && staleTimeMs !== "untilInvalidated" && !Number.isFinite(staleTimeMs)) {
+    throw new Error("Fetch queries must declare a finite staleTimeMs.");
+  }
+  const shaped = {
+    ...options,
+    ...(dataShape === "list" ? { placeholderData: keepPreviousData } : {}),
+  } as UseQueryOptions<TQueryFnData, TError, TData, TQueryKey>;
+
+  if (immutableWhen) {
+    return {
+      ...shaped,
+      refetchOnMount: options.refetchOnMount ?? true,
+      staleTime: (query) =>
+        query.state.data !== undefined && immutableWhen(query.state.data) ? Infinity : 0,
+    };
+  }
+  if (staleTimeMs === "untilInvalidated") {
+    const defaults = untilInvalidated<TQueryFnData, TError, TData, TQueryKey>();
+    return {
+      ...shaped,
+      ...defaults,
+      refetchOnMount: options.refetchOnMount ?? defaults.refetchOnMount,
+    };
+  }
+  return { ...shaped, refetchOnMount: options.refetchOnMount ?? "always", staleTime: staleTimeMs };
+}
+
+/**
+ * Freshness of data that something else keeps current, by push or invalidation: a mount only
+ * reads again what was marked stale while nothing observed it.
+ */
+function untilInvalidated<TQueryFnData, TError, TData, TQueryKey extends QueryKey>(): Pick<
+  UseQueryOptions<TQueryFnData, TError, TData, TQueryKey>,
+  "refetchOnMount" | "refetchOnReconnect" | "refetchOnWindowFocus" | "staleTime"
+> {
+  return {
+    refetchOnMount: (query) => query.state.isInvalidated,
+    refetchOnReconnect: false,
+    refetchOnWindowFocus: false,
+    staleTime: Infinity,
+  };
+}
+
 export function replicaQueryOptions<
   TQueryFnData,
   TError = Error,
@@ -88,24 +178,11 @@ export function replicaQueryOptions<
 >(
   input: ReplicaQueryInput<TQueryFnData, TError, TData, TQueryKey>,
 ): UseQueryOptions<TQueryFnData, TError, TData, TQueryKey> {
-  const { pushEvent, meta, ...options } = input;
   return {
-    ...options,
+    ...input,
+    ...untilInvalidated<TQueryFnData, TError, TData, TQueryKey>(),
     gcTime: Infinity,
-    meta: {
-      ...meta,
-      serverDataPolicy: {
-        class: "replica",
-        pushEvent,
-      },
-    },
-    queryFn: options.queryFn ?? skipToken,
-    // Pushes keep a replica fresh; a mount only refetches what an invalidation marked stale
-    // while nothing observed it.
-    refetchOnMount: (query) => query.state.isInvalidated,
-    refetchOnReconnect: false,
-    refetchOnWindowFocus: false,
-    staleTime: Infinity,
+    queryFn: input.queryFn ?? skipToken,
   };
 }
 
@@ -117,64 +194,5 @@ export function fetchQueryOptions<
 >(
   input: FetchQueryInput<TQueryFnData, TError, TData, TQueryKey>,
 ): UseQueryOptions<TQueryFnData, TError, TData, TQueryKey> {
-  if (!input.immutableWhen && !Number.isFinite(input.staleTimeMs)) {
-    throw new Error("Fetch queries must declare a finite staleTimeMs.");
-  }
-
-  const { dataShape, meta, staleTimeMs, immutableWhen, ...options } = input;
-  return {
-    ...options,
-    ...(dataShape === "list" ? { placeholderData: keepPreviousData } : {}),
-    meta: {
-      ...meta,
-      serverDataPolicy: {
-        class: "fetch",
-        dataShape,
-      },
-    },
-    refetchOnMount: options.refetchOnMount ?? (immutableWhen ? true : "always"),
-    staleTime: immutableWhen
-      ? (query) =>
-          query.state.data !== undefined && immutableWhen(query.state.data) ? Infinity : 0
-      : staleTimeMs,
-  };
-}
-
-type FetchInfiniteQueryInput<TPage, TQueryKey extends QueryKey, TPageParam> = Omit<
-  UseInfiniteQueryOptions<TPage, Error, InfiniteData<TPage, TPageParam>, TQueryKey, TPageParam>,
-  "initialData" | "placeholderData" | "staleTime"
-> & {
-  staleTimeMs: number;
-  /**
-   * Whether the previous key's pages may stand in for this key's while they load. Defaults to
-   * always; a list whose key also names what it lists (a workspace, a version) lets only another
-   * search of the same list stand in.
-   */
-  keepPreviousWhen?: (previousKey: TQueryKey) => boolean;
-};
-
-/**
- * A paged list read on demand. Like a `list` fetch query, the previous key's pages stand in while
- * the next key loads, so a list does not blank between searches.
- */
-export function useFetchInfiniteQuery<TPage, TQueryKey extends QueryKey, TPageParam>(
-  input: FetchInfiniteQueryInput<TPage, TQueryKey, TPageParam>,
-): UseInfiniteQueryResult<InfiniteData<TPage, TPageParam>, Error> {
-  if (!Number.isFinite(input.staleTimeMs)) {
-    throw new Error("Fetch queries must declare a finite staleTimeMs.");
-  }
-  const { meta, staleTimeMs, keepPreviousWhen, ...options } = input;
-  return useInfiniteQuery({
-    ...options,
-    placeholderData: keepPreviousWhen
-      ? (previous, previousQuery) =>
-          previousQuery && keepPreviousWhen(previousQuery.queryKey) ? previous : undefined
-      : keepPreviousData,
-    meta: {
-      ...meta,
-      serverDataPolicy: { class: "fetch", dataShape: "list" },
-    },
-    refetchOnMount: options.refetchOnMount ?? "always",
-    staleTime: staleTimeMs,
-  });
+  return withFreshness(input);
 }

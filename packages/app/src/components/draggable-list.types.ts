@@ -57,6 +57,11 @@ export interface DraggableListProps<T> {
    * passed to `renderItem` (prevents nested lists from fighting).
    */
   useDragHandle?: boolean;
+  /**
+   * Web-only: lifts the dragged row by scaling it up. Turn off for a row that fills a clipping
+   * container, where scaling would shift its edges and cut them off.
+   */
+  scaleActiveRow?: boolean;
   refreshing?: boolean;
   onRefresh?: () => void;
   /** Fill remaining space when content is smaller than container */

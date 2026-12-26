@@ -19,7 +19,7 @@ import {
   type InstanceHookAdapter,
   type InstanceHookView,
 } from "./internal/hook-adapter.js";
-import { missingRequiredSecrets } from "./internal/fields.js";
+import { missingRequiredSecrets, missingSecretsMessage } from "./internal/fields.js";
 import { createInProcessAdapter } from "./internal/in-process-adapter.js";
 import { formatSignInCommand } from "./internal/sign-in-command.js";
 import { createWorkerInstanceAdapter } from "./internal/worker-adapter.js";
@@ -98,6 +98,8 @@ export interface ProviderInstancePort {
 export interface CreateProviderInstancePortInput {
   id: string;
   baseProvider: string;
+  /** The provider's name as settings show it. Read at each use: a rename keeps the port. */
+  label: () => string;
   override: ProviderInstanceOverride;
   storage: ProviderInstanceStorage;
 }
@@ -126,7 +128,7 @@ export function createInProcessInstancePort(
 export function removeSavedInstance(
   input: Pick<CreateProviderInstancePortInput, "id" | "baseProvider" | "storage">,
 ): Promise<void> {
-  return createInProcessInstancePort({ ...input, override: {} }).cleanup();
+  return createInProcessInstancePort({ ...input, label: () => input.id, override: {} }).cleanup();
 }
 
 export interface CreateWorkerInstancePortOptions extends CreateProviderInstancePortInput {
@@ -154,7 +156,7 @@ interface ResolvedRuntime {
 
 /** The port of one instance: storage, ownership and sequencing, over hooks the adapter invokes. */
 export function createInstancePort(options: CreateInstancePortOptions): ProviderInstancePort {
-  const { id, baseProvider, adapter, override, storage } = options;
+  const { id, baseProvider, label, adapter, override, storage } = options;
   const fields = adapter.fields ?? [];
   const directoryFields = fields.filter((field) => field.type === "directory");
   const secretKeys = fields.filter((field) => field.type === "secret").map((field) => field.key);
@@ -243,9 +245,7 @@ export function createInstancePort(options: CreateInstancePortOptions): Provider
   function assertLaunchable(view: InstanceHookView): void {
     const missing = missingRequiredSecrets(fields, view.settings, view.secrets);
     if (missing.length > 0) {
-      throw new ProviderInstanceConfigurationError(
-        `Provider "${id}" is missing required secrets: ${missing.join(", ")}.`,
-      );
+      throw new ProviderInstanceConfigurationError(missingSecretsMessage(label(), missing));
     }
   }
 

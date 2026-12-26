@@ -1,9 +1,14 @@
 import { test, expect } from "../support/fixtures";
+import { installDaemonWebSocketGate } from "../support/helpers/daemon-websocket-gate";
 import {
   openAgentRoute,
   seedMockAgentWorkspace,
   type MockAgentWorkspace,
 } from "../support/helpers/mock-agent";
+import {
+  expectReconnectingToastGone,
+  expectReconnectingToastVisible,
+} from "../support/helpers/workspace-ui";
 
 // Once a year, so the heartbeat never fires on its own while the test runs.
 const NEVER_DURING_TEST = "0 0 1 1 *";
@@ -30,6 +35,7 @@ test.describe("An agent's heartbeats", () => {
       initialPrompt: "Finish this turn.",
     });
     await subject.client.waitForFinish(subject.agentId, 20_000);
+    const connection = await installDaemonWebSocketGate(page);
     await openAgentRoute(page, { workspaceId: subject.workspaceId, agentId: subject.agentId });
     await expect(page.getByTestId("composer-track-scroll")).toBeAttached({ timeout: 30_000 });
     const heartbeats = page.getByTestId("agent-heartbeats");
@@ -64,6 +70,16 @@ test.describe("An agent's heartbeats", () => {
       await panel.getByRole("button", { name: "Resume Daily probe" }).click();
       await expect(row).toContainText("next");
       await expect(panel.getByRole("button", { name: "Run now Daily probe" })).toBeVisible();
+    });
+
+    await test.step("stays on screen while the app reconnects to the host", async () => {
+      await connection.drop();
+      await connection.waitForBlockedConnection();
+      await expectReconnectingToastVisible(page);
+      await expect(heartbeats).toContainText("1 heartbeat · next");
+      connection.restore();
+      await expectReconnectingToastGone(page);
+      await expect(heartbeats).toContainText("1 heartbeat · next");
     });
 
     await test.step("goes away when the heartbeat is deleted elsewhere", async () => {

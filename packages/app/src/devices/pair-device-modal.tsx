@@ -1,9 +1,8 @@
-import { useCallback, useMemo, useState } from "react";
+import { useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-modal-sheet";
 import { PairDeviceSection } from "@/devices/pair-device-section";
-import { DaemonPasswordFormContent } from "@/devices/daemon-password-sheet";
-import { SET_PASSWORD } from "@/devices/daemon-password-form-model";
+import { useSetPasswordStep } from "@/devices/daemon-password-sheet";
 
 export interface PairDeviceModalProps {
   serverId: string;
@@ -16,50 +15,26 @@ const SNAP_POINTS: string[] = ["80%", "92%"];
 
 export function PairDeviceModal({ serverId, visible, onClose, testID }: PairDeviceModalProps) {
   const { t } = useTranslation();
-  const [step, setStep] = useState<"relay" | "password">("relay");
+  const password = useSetPasswordStep(serverId, visible);
 
-  const handleOpenPassword = useCallback(() => setStep("password"), []);
-  const handleBackToRelay = useCallback(() => setStep("relay"), []);
-  const handleDismiss = useCallback(() => setStep("relay"), []);
-
-  const header = useMemo<SheetHeader>(
-    () =>
-      step === "password"
-        ? {
-            title: t("devices.password.setTitle"),
-            back: {
-              onPress: handleBackToRelay,
-              label: t("common.actions.back"),
-            },
-          }
-        : { title: t("settings.host.pairDevices.rowTitle") },
-    [handleBackToRelay, step, t],
+  const relayHeader = useMemo<SheetHeader>(
+    () => ({ title: t("settings.host.pairDevices.rowTitle") }),
+    [t],
   );
 
   return (
     <AdaptiveModalSheet
-      header={header}
+      header={password.shown?.header ?? relayHeader}
       visible={visible}
       onClose={onClose}
-      onDismiss={handleDismiss}
+      onDismiss={password.close}
+      dismissible={password.dismissible}
       snapPoints={SNAP_POINTS}
       desktopMaxWidth={480}
       testID={testID}
     >
-      {step === "password" ? (
-        <DaemonPasswordFormContent
-          key={`${serverId}:modal-password`}
-          serverId={serverId}
-          operation={SET_PASSWORD}
-          onCancel={handleBackToRelay}
-          onCompleted={handleBackToRelay}
-        />
-      ) : (
-        <PairDeviceSection
-          serverId={serverId}
-          onClose={onClose}
-          onOpenPassword={handleOpenPassword}
-        />
+      {password.shown?.content ?? (
+        <PairDeviceSection serverId={serverId} onClose={onClose} onOpenPassword={password.open} />
       )}
     </AdaptiveModalSheet>
   );

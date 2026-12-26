@@ -43,7 +43,7 @@ import { useRetainedPanelActive } from "@/components/retained-panel";
 import { RetainedChatContent } from "./retained-chat-content";
 import { Composer } from "@/composer";
 import type { ComposerInputMode } from "@/composer/input-mode";
-import { AgentCommandsProvider } from "@/agent-commands";
+import { AgentCommandsProvider, useHandOffDraftPrompt } from "@/agent-commands";
 import {
   useComposerEditingSession,
   useComposerFullscreen,
@@ -2005,14 +2005,16 @@ function DraftComposerSection({
 }) {
   const { workspace, commands } = usePaneContext();
   const { openImportSheet, retargetCurrentTab } = commands;
+  const handOffDraftPrompt = useHandOffDraftPrompt();
   const handleCreated = useCallback(
     (agentSnapshot: Parameters<typeof normalizeAgentSnapshot>[0]) => {
       const normalized = normalizeAgentSnapshot(agentSnapshot, serverId);
       const agent = applyLegacyDaemonWorkspaceOwnership({ serverId, agent: normalized });
       getHostRuntimeStore().acceptAgentSnapshot(serverId, agent);
+      handOffDraftPrompt(agentSnapshot.id);
       retargetCurrentTab({ kind: "agent", agentId: agentSnapshot.id });
     },
-    [retargetCurrentTab, serverId],
+    [handOffDraftPrompt, retargetCurrentTab, serverId],
   );
 
   return (

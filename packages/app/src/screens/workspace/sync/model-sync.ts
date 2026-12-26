@@ -23,7 +23,7 @@ export function useObserveTerminalCreateConditions(
   const readyDirectory = canCreateNow ? directory : null;
   const directoryUnavailable = hasHydratedWorkspaces && isWorkspaceDirectoryMissing(descriptor);
   useEffect(
-    () => model.terminals.observe({ readyDirectory, directoryUnavailable }),
+    () => model.pendingCreations.observe({ readyDirectory, directoryUnavailable }),
     [model, readyDirectory, directoryUnavailable],
   );
 }

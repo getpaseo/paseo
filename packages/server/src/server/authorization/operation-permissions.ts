@@ -196,7 +196,7 @@ const INBOUND_PERMISSION = {
   "plugin.directory.install.request": "daemon.manage",
   "plugin.disable.request": "daemon.manage",
   "plugin.enable.request": "daemon.manage",
-  "plugin.list.request": "daemon.manage",
+  "plugin.list.request": ["daemon.read", "daemon.manage"],
   "plugin.logs.get.request": "daemon.manage",
   "plugin.reload.request": "daemon.manage",
   "plugin.remove.request": "daemon.manage",
@@ -513,7 +513,7 @@ const OUTBOUND_PERMISSION = {
   "plugin.directory.install.response": "daemon.manage",
   "plugin.disable.response": "daemon.manage",
   "plugin.enable.response": "daemon.manage",
-  "plugin.list.response": "daemon.manage",
+  "plugin.list.response": ["daemon.read", "daemon.manage"],
   "plugin.logs.get.response": "daemon.manage",
   "plugin.reload.response": "daemon.manage",
   "plugin.remove.response": "daemon.manage",
@@ -645,5 +645,8 @@ export function requiredPermissionForOutbound(
     (message.payload.status === "agent_created" || message.payload.status === "agent_create_failed")
   )
     return ["workspace.write", "hub.execute"];
+  // Answers import and resume, which need `workspace.write` to send.
+  if (message.type === "status" && message.payload.status === "agent_resumed")
+    return "workspace.write";
   return OUTBOUND_PERMISSION[message.type];
 }

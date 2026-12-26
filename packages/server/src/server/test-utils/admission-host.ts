@@ -2,10 +2,15 @@ import { cp, mkdir } from "node:fs/promises";
 import { request } from "node:http";
 import { connect } from "node:net";
 import path from "node:path";
-import { hashSync } from "bcryptjs";
+import { compare, hashSync } from "bcryptjs";
 import { ACCESS_PERMISSION_PRESETS, type AccessPolicy } from "@getpaseo/protocol/access";
 import { createTempDir, removeTempDir } from "../../test-utils/temp-dir.js";
 import type { DaemonAuthConfig } from "../auth.js";
+import { DaemonPasswordStore } from "../auth/daemon-password-store.js";
+import {
+  PasswordAttemptLimiter,
+  type PasswordAttemptLimiterOptions,
+} from "../auth/password-attempt-limiter.js";
 import { loadConfig } from "../config.js";
 import { loadOrCreateDaemonKeyPair } from "../daemon-keypair.js";
 import { loadPersistedConfig, savePersistedConfig } from "../persisted-config.js";
@@ -28,6 +33,49 @@ export const PASSWORD_HASH = hashPassword(PASSWORD);
 /** At the lowest bcrypt cost: these tests verify passwords hundreds of times. */
 export function hashPassword(password: string): string {
   return hashSync(password, 4);
+}
+
+/** A host password whose comparisons are counted, and whose attempt limit records its delays
+ * instead of sleeping through them. */
+export function createCountingPassword(
+  password: string,
+  options: {
+    limiter?: PasswordAttemptLimiterOptions;
+    /** Where a test holds a comparison. */
+    beforeCompare?: (candidate: string) => Promise<void>;
+    /** Writes a changed password, where a test acts during the write or fails it. */
+    persistHash?: (hash: string | null) => Promise<void>;
+  } = {},
+) {
+  const counted = { comparisons: 0, delays: [] as number[] };
+  const passwordStore = new DaemonPasswordStore({
+    initialHash: hashPassword(password),
+    persistHash: options.persistHash,
+    limiter: new PasswordAttemptLimiter({
+      ...options.limiter,
+      sleep: async (ms) => {
+        counted.delays.push(ms);
+      },
+    }),
+    comparePassword: async (candidate, hash) => {
+      await options.beforeCompare?.(candidate);
+      counted.comparisons += 1;
+      return compare(candidate, hash);
+    },
+  });
+  const auth: DaemonAuthConfig = {
+    password: passwordStore.getPasswordHash(),
+    passwordStore,
+    getPasswordHash: () => passwordStore.getPasswordHash(),
+    verifyPassword: (candidate) => passwordStore.verify(candidate),
+  };
+  return { auth, counted };
+}
+
+/** Plugins to load from directories, and the daemon version their manifests require. */
+export interface HostPlugins {
+  daemonVersion: string;
+  directories: Record<string, string>;
 }
 
 export type StoredAccess = "off" | "relay only" | "everywhere";
@@ -61,8 +109,8 @@ export interface RunningHost extends DaemonAddress {
   admissionOutcome(route: Route, credentials?: Credentials): Promise<string>;
   /** GET /api/status, returning the HTTP status. */
   httpStatus(route: "socket" | "direct", bearer?: string): Promise<number>;
-  /** Put a password hash in config.json and have the daemon reload it. */
-  reloadConfigPassword(hash: string): Promise<void>;
+  /** Put a password hash in config.json, or take it out, and have the daemon reload it. */
+  reloadConfigPassword(hash: string | null): Promise<void>;
   stop(): Promise<void>;
 }
 
@@ -81,10 +129,16 @@ export interface SeededHome {
     /** Revoked Teammate devices. Signing one in again restores it, so no two tests share one. */
     revoked: Record<Route, DeviceKey>;
     revokedForPasswordSignIn: Record<Route, DeviceKey>;
+    revokedForKeptPassword: Record<Route, DeviceKey>;
+    revokedForInvitation: Record<Route, DeviceKey>;
+    /** Devices whose whole account was revoked. */
+    revokedAccount: Record<Route, DeviceKey>;
   };
   teammate: SignedIn;
   /** One unused collaborator invitation per route, because redeeming consumes it. */
   invitations: Record<Route, string>;
+  invitationsBesideWrongPassword: Record<Route, string>;
+  invitationsForRemovedSignIn: Record<Route, string>;
 }
 
 export interface SignedIn {
@@ -108,12 +162,12 @@ export interface PasswordInputs {
 }
 
 /** Write a password hash into config.json, as an edit of the file by hand would. */
-function writeConfigPassword(paseoHome: string, hash: string): void {
+function writeConfigPassword(paseoHome: string, hash: string | null): void {
   const config = loadPersistedConfig(paseoHome);
   savePersistedConfig(paseoHome, {
     ...config,
     // A reload applies the whole file, so it must keep the relay on as `startHost` has it.
-    daemon: { ...config.daemon, auth: { password: hash }, relay: { enabled: true } },
+    daemon: { ...config.daemon, auth: hash ? { password: hash } : {}, relay: { enabled: true } },
   });
 }
 
@@ -129,8 +183,12 @@ export function createAdmissionHosts() {
     return homeRoot;
   }
 
-  async function boot(homeRoot: string, auth: DaemonAuthConfig | undefined): Promise<RunningHost> {
-    const host = await startHost(homeRoot, auth);
+  async function boot(
+    homeRoot: string,
+    auth: DaemonAuthConfig | undefined,
+    plugins?: HostPlugins,
+  ): Promise<RunningHost> {
+    const host = await startHost(homeRoot, auth, plugins);
     running.add(host);
     return host;
   }
@@ -170,6 +228,13 @@ export function createAdmissionHosts() {
   }
 
   return {
+    /** A host over an empty home. */
+    async startEmpty(setup: {
+      auth?: DaemonAuthConfig;
+      plugins?: HostPlugins;
+    }): Promise<RunningHost> {
+      return boot(await createHome(), setup.auth, setup.plugins);
+    },
     /** A host over a fresh copy of the home seeded with `stored`. */
     start(stored: StoredAccess, password: PasswordSource): Promise<SeededHost> {
       return startSeeded(stored, () => passwordAuth(password));
@@ -205,6 +270,7 @@ export function createAdmissionHosts() {
 async function startHost(
   homeRoot: string,
   auth: DaemonAuthConfig | undefined,
+  plugins: HostPlugins | undefined,
 ): Promise<RunningHost> {
   const relay = await startLocalRelayBridge();
   let daemon: TestPaseoDaemon | undefined;
@@ -235,6 +301,7 @@ async function startHost(
       relayEnabled: true,
       relayEndpoint: `127.0.0.1:${relay.port}`,
       relayUseTls: false,
+      ...(plugins ? pluginOptions(plugins) : {}),
     });
     await relay.waitForServerControl();
     const { port, paseoHome, ownerEndpoint: socketPath } = daemon;
@@ -305,6 +372,19 @@ async function startHost(
   }
 }
 
+function pluginOptions({ daemonVersion, directories }: HostPlugins) {
+  const entries = Object.entries(directories).map(([id, directory]) => [
+    id,
+    { source: "directory" as const, path: directory, enabled: true },
+  ]);
+  return { daemonVersion, pluginsEnabled: true, plugins: Object.fromEntries(entries) };
+}
+
+/** Each route gets its own: what one route's case does with it must not reach the next. */
+async function perRoute<T>(create: () => Promise<T>): Promise<Record<Route, T>> {
+  return { socket: await create(), direct: await create(), relay: await create() };
+}
+
 async function seedDevices(host: RunningHost, stored: StoredAccess): Promise<SeededHome> {
   const operator = await host.operator();
   const permissions = [...ACCESS_PERMISSION_PRESETS.collaborator];
@@ -329,13 +409,16 @@ async function seedDevices(host: RunningHost, stored: StoredAccess): Promise<See
   const owner = await signInByInvitation({ existingAccount: "owner" });
   const teammate = await signInByInvitation({ newAccount: "Teammate" });
 
-  async function revokedDevices(): Promise<Record<Route, DeviceKey>> {
-    const revoked = async () => {
-      const device = await signInByInvitation({ existingAccount: teammate.accountId });
-      await operator.revokeAccessCredential(device.credentialId);
-      return device.key;
-    };
-    return { socket: await revoked(), direct: await revoked(), relay: await revoked() };
+  async function revokedDevice(): Promise<DeviceKey> {
+    const device = await signInByInvitation({ existingAccount: teammate.accountId });
+    await operator.revokeAccessCredential(device.credentialId);
+    return device.key;
+  }
+
+  async function revokedAccountDevice(): Promise<DeviceKey> {
+    const device = await signInByInvitation({ newAccount: "Former teammate" });
+    await operator.revokeAccessAccount(device.accountId);
+    return device.key;
   }
 
   async function unusedInvitation(): Promise<string> {
@@ -347,21 +430,32 @@ async function seedDevices(host: RunningHost, stored: StoredAccess): Promise<See
     return created.token;
   }
 
-  const revoked = await revokedDevices();
-  const revokedForPasswordSignIn = await revokedDevices();
-  const invitations = {
-    socket: await unusedInvitation(),
-    direct: await unusedInvitation(),
-    relay: await unusedInvitation(),
-  };
+  const revoked = await perRoute(revokedDevice);
+  const revokedForPasswordSignIn = await perRoute(revokedDevice);
+  const revokedForKeptPassword = await perRoute(revokedDevice);
+  const revokedForInvitation = await perRoute(revokedDevice);
+  const revokedAccount = await perRoute(revokedAccountDevice);
+  const invitations = await perRoute(unusedInvitation);
+  const invitationsBesideWrongPassword = await perRoute(unusedInvitation);
+  const invitationsForRemovedSignIn = await perRoute(unusedInvitation);
 
   if (stored !== "off") {
     await operator.setAccessPolicy(STORED_ACCESS_PATCH[stored]);
   }
   return {
     homeRoot: host.homeRoot,
-    devices: { owner: owner.key, teammate: teammate.key, revoked, revokedForPasswordSignIn },
+    devices: {
+      owner: owner.key,
+      teammate: teammate.key,
+      revoked,
+      revokedForPasswordSignIn,
+      revokedForKeptPassword,
+      revokedForInvitation,
+      revokedAccount,
+    },
     teammate: { accountId: teammate.accountId, credentialId: teammate.credentialId },
     invitations,
+    invitationsBesideWrongPassword,
+    invitationsForRemovedSignIn,
   };
 }

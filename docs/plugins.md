@@ -465,10 +465,15 @@ paused; the daemon accepts clients only after configured plugins have settled an
 catalog is complete.
 
 The app retains client bundles per host in its file cache (IndexedDB on web), keyed by plugin ID
-and the daemon's SHA-256. A cold client verifies stored contents before advertising their hashes;
-missing or corrupt files request full bundles. Only the latest catalog's bundles remain. Hashing
-uses Expo's native async digest on mobile, avoiding a JavaScript hash loop on Hermes; reading and
-passing the bundle string still costs memory and time once per client lifetime.
+and a SHA-256 the app computes from the contents. The daemon's `clientBundleHash` only decides
+whether it can leave a bundle out; every catalog entry carries the app's own hash, and a bundle that
+does not match the daemon's is neither kept nor advertised under it. A cold client verifies stored
+contents before advertising their hashes; missing or corrupt files request full bundles. Only the
+latest catalog's bundles remain.
+
+A client hashes a stored file once, when it loads it, and a received bundle only when its contents
+differ from what the previous catalog held for that plugin ID. Hashing uses Expo's native async digest on mobile, avoiding a JavaScript hash loop on
+Hermes; reading and passing the bundle string still costs memory and time once per client lifetime.
 Persistence runs after catalog reconstruction without delaying installation. One write runs at a
 time; while storage is busy, only the newest pending catalog is kept. A failed write leaves the
 in-memory bundles usable, and a later catalog retries persistence.

@@ -102,8 +102,9 @@ impl NativeGhosttyTerminalSpec for GhosttyTerminalModule {
         self.with_session(session_id, |session| session.write(&data));
     }
 
-    fn replay_end(&self, session_id: String) {
+    async fn replay_end(&self, session_id: String) -> Result<(), ModuleError> {
         self.with_session(session_id, TerminalSession::replay_end);
+        Ok(())
     }
 
     fn resize(&self, session_id: String, cols: f64, rows: f64) {

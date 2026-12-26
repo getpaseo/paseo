@@ -93,6 +93,7 @@ interface SortableItemProps<T> {
   renderItem: (info: DraggableRenderItemInfo<T>) => ReactElement;
   activeId: string | null;
   useDragHandle: boolean;
+  scaleActiveRow: boolean;
 }
 
 function SortableItemInner<T>({
@@ -102,6 +103,7 @@ function SortableItemInner<T>({
   renderItem,
   activeId,
   useDragHandle,
+  scaleActiveRow,
 }: SortableItemProps<T>) {
   const {
     attributes,
@@ -132,7 +134,7 @@ function SortableItemInner<T>({
   const baseTransform = CSS.Transform.toString(
     transform && isDragging ? { ...transform, scaleX: 1, scaleY: 1 } : transform,
   );
-  const scaleTransform = isDragging ? "scale(1.02)" : "";
+  const scaleTransform = isDragging && scaleActiveRow ? "scale(1.02)" : "";
   const combinedTransform = [baseTransform, scaleTransform].filter(Boolean).join(" ");
 
   const style = useMemo(
@@ -189,6 +191,7 @@ export function DraggableList<T>({
   scrollEnabled = true,
   extraData: _extraData,
   useDragHandle = false,
+  scaleActiveRow = true,
   // simultaneousGestureRef is native-only, ignored on web
   onDragBegin,
   nestable: _nestable = false,
@@ -257,6 +260,7 @@ export function DraggableList<T>({
                     renderItem={renderItem}
                     activeId={activeId}
                     useDragHandle={useDragHandle}
+                    scaleActiveRow={scaleActiveRow}
                   />
                 );
               })}
@@ -288,6 +292,7 @@ export function DraggableList<T>({
                     renderItem={renderItem}
                     activeId={activeId}
                     useDragHandle={useDragHandle}
+                    scaleActiveRow={scaleActiveRow}
                   />
                 );
               })}
