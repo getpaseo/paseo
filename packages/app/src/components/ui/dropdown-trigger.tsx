@@ -26,6 +26,56 @@ interface DropdownTriggerProps extends Omit<DropdownMenuTriggerProps, "children"
   size?: ControlSize;
 }
 
+export interface DropdownTriggerViewProps {
+  /** The selected option's label. */
+  children: string;
+  /** Icon or swatch before the label. */
+  leading?: ReactNode;
+  size?: ControlSize;
+  disabled?: boolean;
+  pressed?: boolean;
+  testID?: string;
+}
+
+/**
+ * The visual face of `DropdownTrigger` without its own pressable wrapper, for controls such as
+ * `SelectField` that host the same trigger chrome beside a `Combobox`.
+ */
+export function DropdownTriggerView({
+  children,
+  leading,
+  size: sizeProp,
+  disabled,
+  pressed = false,
+  testID,
+}: DropdownTriggerViewProps): ReactElement {
+  const containedSize = useContainedControlSize();
+  const size = sizeProp ?? containedSize ?? "md";
+  const sizeStyle = size === "sm" ? styles.sm : styles.md;
+  const triggerStyle = useMemo(
+    () => [
+      styles.base,
+      sizeStyle,
+      pressed ? styles.pressed : null,
+      disabled ? styles.disabled : null,
+    ],
+    [disabled, pressed, sizeStyle],
+  );
+  const labelStyle = useMemo(() => [styles.label, size === "sm" && styles.labelSm], [size]);
+
+  return (
+    <View pointerEvents="none" style={triggerStyle} testID={testID}>
+      {leading}
+      <Text style={labelStyle} numberOfLines={1}>
+        {children}
+      </Text>
+      <View style={styles.chevron}>
+        <ThemedChevronDown size={controlIconSize[size]} uniProps={chevronColorMapping} />
+      </View>
+    </View>
+  );
+}
+
 /**
  * A select-style menu trigger: the selected value plus a chevron, drawn with the
  * outline Button's chrome and size scale so a dropdown and a button in the same

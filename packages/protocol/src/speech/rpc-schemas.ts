@@ -7,6 +7,7 @@ const OpenAiReadFields = {
   ...ModelFields,
   hasApiKey: z.boolean(),
   baseUrl: z.string().optional(),
+  hasCustomBaseUrl: z.boolean().optional(),
 };
 const SttReadFields = {
   language: z.string().optional(),
@@ -28,7 +29,6 @@ export const SpeechTtsSettingsSchema = z.union([
       provider: z.literal("openai"),
       ...OpenAiReadFields,
       voice: z.string().optional(),
-      hasCustomBaseUrl: z.boolean().optional(),
     })
     .passthrough(),
   z.object({ provider: z.string(), ...ModelFields }).passthrough(),

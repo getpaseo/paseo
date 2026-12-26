@@ -91,10 +91,10 @@ export function readSpeechSettings(persisted: PersistedConfig, env: NodeJS.Proce
       if (endpoint.baseUrlEnv) {
         envOverrides[`${path}.baseUrl`] = endpoint.baseUrlEnv;
       }
+      hasCustomBaseUrl = classifyOpenAiBaseUrl(endpoint.baseUrl) === "custom_compatible";
       if (kind === "stt") {
         recordOverride(`${path}.confidenceThreshold`, ["STT_CONFIDENCE_THRESHOLD"]);
       } else {
-        hasCustomBaseUrl = classifyOpenAiBaseUrl(endpoint.baseUrl) === "custom_compatible";
         recordOverride(`${path}.voice`, ["TTS_VOICE"]);
       }
     } else if (kind === "tts") {

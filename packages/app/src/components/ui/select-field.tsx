@@ -9,7 +9,12 @@ import {
 } from "react-native";
 import ChevronDown from "lucide-react-native/icons/chevron-down";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
-import { Combobox, ComboboxItem, type ComboboxOption } from "@/components/ui/combobox";
+import {
+  Combobox,
+  ComboboxItem,
+  type ComboboxDesktopPlacement,
+  type ComboboxOption,
+} from "@/components/ui/combobox";
 import {
   createControlGeometry,
   resolveControlInteractionStyles,
@@ -54,11 +59,17 @@ export interface SelectFieldProps<TValue> {
   error?: string | null;
   searchable?: boolean;
   searchPlaceholder?: string;
+  allowCustomValue?: boolean;
+  customValuePrefix?: string;
+  desktopPlacement?: ComboboxDesktopPlacement;
+  desktopMinWidth?: number;
   title?: string;
   size?: ControlSize;
   getValueKey?: (value: TValue) => string;
   renderOption?: (input: SelectFieldRenderOptionInput<TValue>) => ReactElement;
+  renderTrigger?: (props: SelectFieldTriggerProps) => ReactElement;
   triggerLeading?: ReactNode;
+  triggerAccessibilityLabel?: string;
   field?: boolean;
   testID?: string;
   triggerTestID?: string;
@@ -184,11 +195,17 @@ export function SelectField<TValue>({
   error,
   searchable = false,
   searchPlaceholder,
+  allowCustomValue = false,
+  customValuePrefix,
+  desktopPlacement,
+  desktopMinWidth,
   title,
   size = "md",
   getValueKey,
   renderOption,
+  renderTrigger,
   triggerLeading,
+  triggerAccessibilityLabel,
   field = true,
   testID,
   triggerTestID,
@@ -220,12 +237,17 @@ export function SelectField<TValue>({
     (id: string) => {
       const option = optionById.get(id);
       if (!option) {
+        if (!allowCustomValue) {
+          return;
+        }
+        onChange(id as TValue, { label: id });
+        setOpen(false);
         return;
       }
       onChange(option.value, { label: option.label, description: option.description });
       setOpen(false);
     },
-    [onChange, optionById],
+    [allowCustomValue, onChange, optionById],
   );
 
   const handlePress = useCallback(() => {
@@ -296,23 +318,28 @@ export function SelectField<TValue>({
           onBlur={handleTriggerBlur}
           disabled={disabled}
           accessibilityRole="button"
-          accessibilityLabel={`${label} (${displayLabel})`}
+          accessibilityLabel={triggerAccessibilityLabel ?? `${label} (${displayLabel})`}
           style={styles.pressable}
           testID={triggerTestID}
         >
-          {({ hovered, pressed }: PressableStateCallbackType & { hovered?: boolean }) => (
-            <SelectFieldTrigger
-              display={selectedDisplay}
-              placeholder={placeholder}
-              hovered={Boolean(hovered)}
-              focused={triggerFocused}
-              active={pressed || open}
-              disabled={disabled}
-              loading={loading}
-              leading={triggerLeading}
-              size={size}
-            />
-          )}
+          {({ hovered, pressed }: PressableStateCallbackType & { hovered?: boolean }) => {
+            const triggerProps: SelectFieldTriggerProps = {
+              display: selectedDisplay,
+              placeholder,
+              hovered: Boolean(hovered),
+              focused: triggerFocused,
+              active: pressed || open,
+              disabled,
+              loading,
+              leading: triggerLeading,
+              size,
+            };
+            return renderTrigger ? (
+              renderTrigger(triggerProps)
+            ) : (
+              <SelectFieldTrigger {...triggerProps} />
+            );
+          }}
         </Pressable>
       </View>
       <Combobox
@@ -321,6 +348,10 @@ export function SelectField<TValue>({
         onSelect={handleSelect}
         searchable={searchable}
         searchPlaceholder={searchPlaceholder}
+        allowCustomValue={allowCustomValue}
+        customValuePrefix={customValuePrefix}
+        desktopPlacement={desktopPlacement}
+        desktopMinWidth={desktopMinWidth}
         emptyText={loading && visibleOptions.length === 0 ? "Loading..." : emptyText}
         title={title ?? label}
         open={open}
