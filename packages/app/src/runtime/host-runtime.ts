@@ -126,7 +126,6 @@ import {
   mountBrowserAutomationDaemonClientHandler,
 } from "@/desktop/browser/automation/handler";
 import { schedulesQueryBaseKey } from "@/schedules/aggregated-schedules";
-import { mountHeartbeatSync } from "@/schedules/heartbeat-sync";
 import {
   applyFailedStartupSettings,
   discardFailedStartupSettings,
@@ -940,13 +939,8 @@ function createDefaultDeps(
         queryClient,
         serverId: host.serverId,
       });
-      const unmountHeartbeatSync = mountHeartbeatSync({ queryClient, serverId: host.serverId });
-      const unmountServerData = () => {
-        unmountHeartbeatSync();
-        unmountPushRouter();
-      };
       if (!browserHostRegistration) {
-        return unmountServerData;
+        return unmountPushRouter;
       }
       const unmountBrowserAutomation = mountBrowserAutomationDaemonClientHandler(
         client,
@@ -955,7 +949,7 @@ function createDefaultDeps(
       );
       return () => {
         unmountBrowserAutomation();
-        unmountServerData();
+        unmountPushRouter();
       };
     },
   };

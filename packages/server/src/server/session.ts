@@ -88,6 +88,7 @@ import {
   AgentQueueCollection,
   ArchivedAgentHead,
   ArchivedWorkspaceHead,
+  LiveHeartbeatCollection,
   serializeAgentStreamEvent,
   type AgentSnapshotPayload,
   type AgentAttachment,
@@ -318,7 +319,13 @@ import {
   type WorkspaceArchive,
   type WorkspaceArchiveFactory,
 } from "./workspace-archive/index.js";
+import type { ScheduleSummary } from "@getpaseo/protocol/schedule/types";
+import type { SyncCollectionDelta } from "@getpaseo/protocol/sync/descriptor";
 import { createArchiveHeads, listArchivedWorkspaces, type ArchiveHeads } from "./archive/index.js";
+import {
+  createLiveHeartbeatsBackend,
+  type LiveHeartbeatsBackend,
+} from "./schedule/live-heartbeats.js";
 import { renameCurrentBranch as renameCurrentBranchDefault } from "../utils/checkout-git.js";
 import { isValidCheckoutDirectoryName } from "../utils/checkout-directory-name.js";
 import {
@@ -404,6 +411,7 @@ import {
   checkInboundScope,
   createSessionScopeResolver,
   filterOutboundScope,
+  toScheduleScopeTarget,
   type SessionScopeResolver,
 } from "./session/session-scope-guard.js";
 import type { PermissionRequirement } from "./authorization/operation-permissions.js";
@@ -695,6 +703,8 @@ export interface SessionOptions {
   agentQueue?: AgentQueueBackend;
   /** The daemon's archive heads, shared by every session. A session without them builds its own. */
   archiveHeads?: ArchiveHeads;
+  /** The daemon's live heartbeats collection, shared by every session. */
+  liveHeartbeats?: LiveHeartbeatsBackend;
   /** The daemon's file observer, owned by bootstrap and shared by every session. */
   workspaceFileObserver: FileObserver;
   /** The daemon's project config store, owned by bootstrap and shared by every session. */
@@ -1165,6 +1175,8 @@ export class Session {
   private readonly ownsAgentQueue: boolean;
   private readonly archiveHeads: ArchiveHeads;
   private readonly ownsArchiveHeads: boolean;
+  private readonly liveHeartbeats: LiveHeartbeatsBackend;
+  private readonly ownsLiveHeartbeats: boolean;
   private readonly workspaceFileObserver: FileObserver;
   private readonly projectConfigStore: ProjectConfigStore;
   private readonly createAgentLifecycleDispatch: CreateAgentLifecycleDispatch;
@@ -1278,6 +1290,8 @@ export class Session {
         onError: (error, resource) =>
           this.sessionLogger.error({ err: error, resource }, "Failed to emit archive head update"),
       });
+    this.ownsLiveHeartbeats = !options.liveHeartbeats;
+    this.liveHeartbeats = this.resolveLiveHeartbeats(options);
     this.creationService = options.creationService;
     this.worktreesRoot = worktreesRoot;
     const canAccessDaemonState = () =>
@@ -1535,6 +1549,7 @@ export class Session {
       host: { emit: (msg) => this.emit(msg) },
       scheduleService,
       logger: this.sessionLogger,
+      flushLiveHeartbeats: () => this.liveHeartbeats.flush({}),
     });
     this.providerCatalogSession = new ProviderCatalogSession({
       host: {
@@ -3373,6 +3388,13 @@ export class Session {
           this.sessionLogger.error({ err: error }, "Failed to release revoked browser hosting"),
         );
     }
+    if (!this.authorization.allowsPermission("automation.manage")) {
+      void this.delivery
+        .releaseFamily(LiveHeartbeatCollection.prefix)
+        .catch((error) =>
+          this.sessionLogger.error({ err: error }, "Failed to release revoked live heartbeats"),
+        );
+    }
     // Binary plugin events skip outbound permission checks, so revocation ends disallowed streams.
     void this.delivery
       .releaseDisallowed({
@@ -4321,6 +4343,8 @@ export class Session {
         return this.handleArchivedAgentHeadSyncRequest(msg, source);
       case "workspace.archive.sync.request":
         return this.handleArchivedWorkspaceHeadSyncRequest(msg, source);
+      case "heartbeat.live.sync.request":
+        return this.handleLiveHeartbeatsSyncRequest(msg, source);
       case "agent.queue.withdraw.request":
         return this.handleAgentQueueWithdrawRequest(msg);
       case "agent.queue.promote.request":
@@ -11359,6 +11383,19 @@ export class Session {
     });
   }
 
+  private resolveLiveHeartbeats(options: SessionOptions): LiveHeartbeatsBackend {
+    if (options.liveHeartbeats) return options.liveHeartbeats;
+    const { scheduleService } = options;
+    return createLiveHeartbeatsBackend({
+      scheduleService: {
+        list: () => scheduleService.list?.() ?? Promise.resolve([]),
+        onChange: (listener) => scheduleService.onChange?.(listener) ?? (() => {}),
+      },
+      onError: (error) =>
+        this.sessionLogger.error({ err: error }, "Failed to emit live heartbeats update"),
+    });
+  }
+
   private handleAgentQueueSyncRequest(
     msg: Extract<SessionInboundMessage, { type: "agent.queue.sync.request" }>,
     source?: object,
@@ -11460,6 +11497,64 @@ export class Session {
       },
       allow: ({ workspaceId }) =>
         !this.authorization.hasScope() || this.scopeResolver.allowsWorkspaceId(workspaceId),
+    });
+  }
+
+  private handleLiveHeartbeatsSyncRequest(
+    msg: Extract<SessionInboundMessage, { type: "heartbeat.live.sync.request" }>,
+    source?: object,
+  ): Promise<void> {
+    const allowsHeartbeat = (schedule: ScheduleSummary): boolean =>
+      this.scopeResolver.allowsScheduleTargetSync(toScheduleScopeTarget(schedule.target));
+    const projectDelta = (
+      delta: SyncCollectionDelta<ScheduleSummary, null>,
+    ): SyncCollectionDelta<ScheduleSummary, null> => ({
+      ...delta,
+      upserts: delta.upserts.filter((entry) => allowsHeartbeat(entry.value)),
+      // Removals carry only `{ id, seq }` and no target; pass them through so previously
+      // visible heartbeats clear cleanly and clients ignore removals for unknown ids.
+    });
+    return handleSyncRequest({
+      resource: LiveHeartbeatCollection,
+      backend: this.liveHeartbeats,
+      delivery: this.delivery,
+      emitForSource: (message, target) => this.emitForSource(message, target),
+      request: msg,
+      sourceSocket: source,
+      authorize: () => {
+        if (!this.authorization.allowsPermission("automation.manage")) {
+          throw new SyncRefusedError(
+            "forbidden",
+            "Session is not authorized for heartbeat.live.sync.request",
+          );
+        }
+      },
+      allow: () => this.authorization.allowsPermission("automation.manage"),
+      projectResponse: (result) => {
+        if (!this.authorization.hasScope()) return result;
+        if (result.mode === "snapshot") {
+          return {
+            ...result,
+            snapshot: {
+              ...result.snapshot,
+              items: result.snapshot.items.filter((entry) => allowsHeartbeat(entry.value)),
+            },
+          };
+        }
+        return { ...result, delta: projectDelta(result.delta) };
+      },
+      projectLive: (delta) => {
+        if (!this.authorization.hasScope()) return delta;
+        const filtered = projectDelta(delta);
+        if (
+          filtered.upserts.length === 0 &&
+          filtered.removals.length === 0 &&
+          filtered.meta === undefined
+        ) {
+          return null;
+        }
+        return filtered;
+      },
     });
   }
 
@@ -12784,6 +12879,9 @@ export class Session {
     }
     if (this.ownsArchiveHeads) {
       this.archiveHeads.close();
+    }
+    if (this.ownsLiveHeartbeats) {
+      this.liveHeartbeats.close();
     }
     this.unsubscribeProjectMutations?.();
     this.unsubscribeProjectMutations = null;

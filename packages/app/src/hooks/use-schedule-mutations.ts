@@ -1,4 +1,5 @@
 import { useCallback } from "react";
+import type { SyncOptimisticHandle } from "@getpaseo/client";
 import { useMutation, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import type {
@@ -7,7 +8,12 @@ import type {
   UpdateScheduleOptions,
 } from "@getpaseo/client/internal/daemon-client";
 import type { ScheduleSummary } from "@getpaseo/protocol/schedule/types";
+import { useHostRuntimeStore } from "@/runtime/host-runtime";
 import { hostSchedulesQueryKey } from "@/schedules/aggregated-schedules";
+import {
+  optimisticDeleteLiveHeartbeat,
+  optimisticSetLiveHeartbeatStatus,
+} from "@/schedules/live-heartbeats";
 import { useSessionStore } from "@/stores/session-store";
 
 export type CreateScheduleInput = Omit<CreateScheduleOptions, "requestId">;
@@ -30,10 +36,24 @@ export interface UseScheduleMutationsResult {
 
 interface ScheduleListSnapshot {
   previous: ScheduleSummary[] | undefined;
+  overlay: SyncOptimisticHandle | null;
 }
 
-function requireClient(serverId: string, unavailableMessage: string): DaemonClient {
-  const client = useSessionStore.getState().sessions[serverId]?.client ?? null;
+function getClientForHost(
+  getRuntimeClient: (serverId: string) => DaemonClient | null,
+  serverId: string,
+): DaemonClient | null {
+  return (
+    getRuntimeClient(serverId) ?? useSessionStore.getState().sessions[serverId]?.client ?? null
+  );
+}
+
+function requireClient(
+  getRuntimeClient: (serverId: string) => DaemonClient | null,
+  serverId: string,
+  unavailableMessage: string,
+): DaemonClient {
+  const client = getClientForHost(getRuntimeClient, serverId);
   if (!client) {
     throw new Error(unavailableMessage);
   }
@@ -41,6 +61,7 @@ function requireClient(serverId: string, unavailableMessage: string): DaemonClie
 }
 
 type ScheduleListEdit = (schedules: ScheduleSummary[], id: string) => ScheduleSummary[];
+type LiveHeartbeatOverlayFactory = (client: DaemonClient, id: string) => SyncOptimisticHandle;
 
 function withStatus(status: ScheduleSummary["status"]): ScheduleListEdit {
   return (schedules, id) => {
@@ -54,10 +75,14 @@ function withStatus(status: ScheduleSummary["status"]): ScheduleListEdit {
 const withoutSchedule: ScheduleListEdit = (schedules, id) =>
   schedules.filter((schedule) => schedule.id !== id);
 
-/** Shows a change in one host's list before the host confirms it, and takes it back if refused. */
-function optimisticScheduleEdits(queryClient: QueryClient, serverId: string) {
+/** Shows a change in one host's list and live heartbeats overlay before the host confirms it. */
+function optimisticScheduleEdits(
+  queryClient: QueryClient,
+  getRuntimeClient: (serverId: string) => DaemonClient | null,
+  serverId: string,
+) {
   const queryKey = hostSchedulesQueryKey(serverId);
-  return (edit: ScheduleListEdit) => ({
+  return (edit: ScheduleListEdit, createOverlay: LiveHeartbeatOverlayFactory) => ({
     onMutate: async (id: string): Promise<ScheduleListSnapshot> => {
       await queryClient.cancelQueries({ queryKey });
       const previous = queryClient.getQueryData<ScheduleSummary[]>(queryKey);
@@ -65,10 +90,19 @@ function optimisticScheduleEdits(queryClient: QueryClient, serverId: string) {
         queryKey,
         (current) => current && edit(current, id),
       );
-      return { previous };
+      const client = getClientForHost(getRuntimeClient, serverId);
+      const overlay =
+        client?.getLastServerInfoMessage()?.features?.liveHeartbeats === true
+          ? createOverlay(client, id)
+          : null;
+      return { previous, overlay };
+    },
+    onSuccess: (_data: void, _id: string, context: ScheduleListSnapshot | undefined) => {
+      context?.overlay?.commit();
     },
     onError: (_error: Error, _id: string, context: ScheduleListSnapshot | undefined) => {
       if (context) queryClient.setQueryData(queryKey, context.previous);
+      context?.overlay?.rollback();
     },
   });
 }
@@ -79,17 +113,24 @@ export function useScheduleMutations({
   serverId: string;
 }): UseScheduleMutationsResult {
   const queryClient = useQueryClient();
+  const runtime = useHostRuntimeStore();
   const { t } = useTranslation();
+
+  const getRuntimeClient = useCallback((id: string) => runtime.getClient(id), [runtime]);
 
   const invalidate = useCallback(() => {
     void queryClient.invalidateQueries({ queryKey: hostSchedulesQueryKey(serverId) });
   }, [queryClient, serverId]);
 
-  const optimistically = optimisticScheduleEdits(queryClient, serverId);
+  const optimistically = optimisticScheduleEdits(queryClient, getRuntimeClient, serverId);
 
   const createMutation = useMutation({
     mutationFn: async (input: CreateScheduleInput): Promise<void> => {
-      const client = requireClient(serverId, t("common.errors.daemonClientUnavailable"));
+      const client = requireClient(
+        getRuntimeClient,
+        serverId,
+        t("common.errors.daemonClientUnavailable"),
+      );
       const payload = await client.scheduleCreate(input);
       if (payload.error) {
         throw new Error(payload.error);
@@ -100,7 +141,11 @@ export function useScheduleMutations({
 
   const updateMutation = useMutation({
     mutationFn: async (input: UpdateScheduleInput): Promise<void> => {
-      const client = requireClient(serverId, t("common.errors.daemonClientUnavailable"));
+      const client = requireClient(
+        getRuntimeClient,
+        serverId,
+        t("common.errors.daemonClientUnavailable"),
+      );
       const payload = await client.scheduleUpdate(input);
       if (payload.error) {
         throw new Error(payload.error);
@@ -111,43 +156,63 @@ export function useScheduleMutations({
 
   const pauseMutation = useMutation({
     mutationFn: async (id: string): Promise<void> => {
-      const client = requireClient(serverId, t("common.errors.daemonClientUnavailable"));
+      const client = requireClient(
+        getRuntimeClient,
+        serverId,
+        t("common.errors.daemonClientUnavailable"),
+      );
       const payload = await client.schedulePause({ id });
       if (payload.error) {
         throw new Error(payload.error);
       }
     },
-    ...optimistically(withStatus("paused")),
+    ...optimistically(withStatus("paused"), (client, id) =>
+      optimisticSetLiveHeartbeatStatus(client, id, "paused"),
+    ),
     onSettled: invalidate,
   });
 
   const resumeMutation = useMutation({
     mutationFn: async (id: string): Promise<void> => {
-      const client = requireClient(serverId, t("common.errors.daemonClientUnavailable"));
+      const client = requireClient(
+        getRuntimeClient,
+        serverId,
+        t("common.errors.daemonClientUnavailable"),
+      );
       const payload = await client.scheduleResume({ id });
       if (payload.error) {
         throw new Error(payload.error);
       }
     },
-    ...optimistically(withStatus("active")),
+    ...optimistically(withStatus("active"), (client, id) =>
+      optimisticSetLiveHeartbeatStatus(client, id, "active"),
+    ),
     onSettled: invalidate,
   });
 
   const deleteMutation = useMutation({
     mutationFn: async (id: string): Promise<void> => {
-      const client = requireClient(serverId, t("common.errors.daemonClientUnavailable"));
+      const client = requireClient(
+        getRuntimeClient,
+        serverId,
+        t("common.errors.daemonClientUnavailable"),
+      );
       const payload = await client.scheduleDelete({ id });
       if (payload.error) {
         throw new Error(payload.error);
       }
     },
-    ...optimistically(withoutSchedule),
+    ...optimistically(withoutSchedule, (client, id) => optimisticDeleteLiveHeartbeat(client, id)),
     onSettled: invalidate,
   });
 
   const runNowMutation = useMutation({
     mutationFn: async (id: string): Promise<void> => {
-      const client = requireClient(serverId, t("common.errors.daemonClientUnavailable"));
+      const client = requireClient(
+        getRuntimeClient,
+        serverId,
+        t("common.errors.daemonClientUnavailable"),
+      );
       const payload = await client.scheduleRunOnce({ id });
       if (payload.error) {
         throw new Error(payload.error);

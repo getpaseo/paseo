@@ -11,17 +11,21 @@ export interface ScheduleSessionOptions {
   host: ScheduleSessionHost;
   scheduleService: ScheduleService;
   logger: pino.Logger;
+  /** Flushes pending live-heartbeat sync deltas before mutation RPC responses are emitted. */
+  flushLiveHeartbeats?: () => Promise<void>;
 }
 
 export class ScheduleSession {
   private readonly host: ScheduleSessionHost;
   private readonly scheduleService: ScheduleService;
   private readonly logger: pino.Logger;
+  private readonly flushLiveHeartbeats?: () => Promise<void>;
 
   constructor(options: ScheduleSessionOptions) {
     this.host = options.host;
     this.scheduleService = options.scheduleService;
     this.logger = options.logger;
+    this.flushLiveHeartbeats = options.flushLiveHeartbeats;
   }
 
   async inspectScheduleTarget(scheduleId: string): Promise<ScheduleScopeTarget | undefined> {
@@ -91,6 +95,7 @@ export class ScheduleSession {
         expiresAt: request.expiresAt,
         runOnCreate: request.runOnCreate,
       });
+      await this.flushLiveHeartbeats?.();
       this.host.emit({
         type: "schedule/create/response",
         payload: {
@@ -163,6 +168,7 @@ export class ScheduleSession {
   ): Promise<void> {
     try {
       const schedule = await this.scheduleService.pause(request.scheduleId);
+      await this.flushLiveHeartbeats?.();
       this.host.emit({
         type: "schedule/pause/response",
         payload: {
@@ -181,6 +187,7 @@ export class ScheduleSession {
   ): Promise<void> {
     try {
       const schedule = await this.scheduleService.resume(request.scheduleId);
+      await this.flushLiveHeartbeats?.();
       this.host.emit({
         type: "schedule/resume/response",
         payload: {
@@ -199,6 +206,7 @@ export class ScheduleSession {
   ): Promise<void> {
     try {
       await this.scheduleService.delete(request.scheduleId);
+      await this.flushLiveHeartbeats?.();
       this.host.emit({
         type: "schedule/delete/response",
         payload: {
@@ -217,6 +225,7 @@ export class ScheduleSession {
   ): Promise<void> {
     try {
       const schedule = await this.scheduleService.runOnce(request.scheduleId);
+      await this.flushLiveHeartbeats?.();
       this.host.emit({
         type: "schedule/run-once/response",
         payload: {
@@ -243,6 +252,7 @@ export class ScheduleSession {
         ...(request.maxRuns !== undefined ? { maxRuns: request.maxRuns } : {}),
         ...(request.expiresAt !== undefined ? { expiresAt: request.expiresAt } : {}),
       });
+      await this.flushLiveHeartbeats?.();
       this.host.emit({
         type: "schedule/update/response",
         payload: {

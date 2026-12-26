@@ -1,19 +1,21 @@
+import type { ScheduleSummary } from "@getpaseo/protocol/schedule/types";
 import { i18n } from "@/i18n/i18next";
 import { formatTimeOfDay, localCalendarDaysBetween } from "@/utils/time";
-import type { AggregatedSchedule } from "./aggregated-schedules";
 
 /**
  * An agent's heartbeats: the schedules that send it prompts. They are part of how the agent is set
  * up, not work it is doing, so between runs the agent is idle and can be talked to.
  */
-export function selectAgentHeartbeats(
-  schedules: readonly AggregatedSchedule[],
-  target: { serverId: string; agentId: string },
-): AggregatedSchedule[] {
+export function selectAgentHeartbeats<T extends ScheduleSummary & { serverId?: string }>(
+  schedules: readonly T[],
+  target: { serverId?: string; agentId: string },
+): T[] {
   return schedules
     .filter(
       (schedule) =>
-        schedule.serverId === target.serverId &&
+        (target.serverId === undefined ||
+          schedule.serverId === undefined ||
+          schedule.serverId === target.serverId) &&
         schedule.target.type === "agent" &&
         schedule.target.agentId === target.agentId &&
         schedule.status !== "completed",
@@ -21,17 +23,32 @@ export function selectAgentHeartbeats(
     .sort(compareByNextRun);
 }
 
-function compareByNextRun(left: AggregatedSchedule, right: AggregatedSchedule): number {
+function compareByNextRun(left: ScheduleSummary, right: ScheduleSummary): number {
   const leftNext = nextRunTime(left);
   const rightNext = nextRunTime(right);
   if (leftNext !== rightNext) return leftNext - rightNext;
   return left.createdAt.localeCompare(right.createdAt);
 }
 
-function nextRunTime(schedule: AggregatedSchedule): number {
+function nextRunTime(schedule: ScheduleSummary): number {
   if (schedule.status !== "active" || !schedule.nextRunAt) return Number.POSITIVE_INFINITY;
   const time = Date.parse(schedule.nextRunAt);
   return Number.isNaN(time) ? Number.POSITIVE_INFINITY : time;
+}
+
+export function isPastHeartbeatRunTime(nextRunAt: string | null, now: Date = new Date()): boolean {
+  if (!nextRunAt) return false;
+  const time = Date.parse(nextRunAt);
+  return !Number.isNaN(time) && time <= now.getTime();
+}
+
+export function visibleHeartbeatNextRunAt(
+  nextRunAt: string | null,
+  options: { hidePast?: boolean; now?: Date } = {},
+): string | null {
+  if (!nextRunAt) return null;
+  if (options.hidePast && isPastHeartbeatRunTime(nextRunAt, options.now)) return null;
+  return nextRunAt;
 }
 
 export interface AgentHeartbeatsSummary {
@@ -44,9 +61,14 @@ export interface AgentHeartbeatsSummary {
 
 /** Expects heartbeats from {@link selectAgentHeartbeats}, which puts the soonest run first. */
 export function summarizeAgentHeartbeats(
-  heartbeats: readonly AggregatedSchedule[],
+  heartbeats: readonly ScheduleSummary[],
+  options: { hidePastNextRun?: boolean; now?: Date } = {},
 ): AgentHeartbeatsSummary {
-  const soonest = heartbeats.find((heartbeat) => Number.isFinite(nextRunTime(heartbeat)));
+  const soonest = heartbeats.find(
+    (heartbeat) =>
+      Number.isFinite(nextRunTime(heartbeat)) &&
+      (!options.hidePastNextRun || !isPastHeartbeatRunTime(heartbeat.nextRunAt, options.now)),
+  );
   return {
     count: heartbeats.length,
     paused: heartbeats.every((heartbeat) => heartbeat.status === "paused"),

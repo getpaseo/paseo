@@ -139,6 +139,11 @@ async function readScheduleFile(filePath: string): Promise<string | null> {
   }
 }
 
+export type ScheduleStoreChangeListener = (
+  schedule: StoredSchedule,
+  change: "write" | "delete",
+) => void;
+
 export class ScheduleStore {
   private readonly resolvedDir: string;
   private loaded = false;
@@ -147,13 +152,30 @@ export class ScheduleStore {
   private readonly activeIds = new Set<string>();
   private readonly scheduleMutations = new Map<string, Promise<unknown>>();
   private readonly identityMutations = new Map<string, Promise<unknown>>();
+  private readonly changeListeners = new Set<ScheduleStoreChangeListener>();
 
   constructor(
     private readonly dir: string,
     private readonly logger: Logger,
-    private readonly onChange?: (schedule: StoredSchedule, change: "write" | "delete") => void,
+    onChange?: ScheduleStoreChangeListener,
   ) {
     this.resolvedDir = resolve(dir);
+    if (onChange) {
+      this.changeListeners.add(onChange);
+    }
+  }
+
+  onChange(listener: ScheduleStoreChangeListener): () => void {
+    this.changeListeners.add(listener);
+    return () => {
+      this.changeListeners.delete(listener);
+    };
+  }
+
+  private notifyChange(schedule: StoredSchedule, change: "write" | "delete"): void {
+    for (const listener of Array.from(this.changeListeners)) {
+      listener(structuredClone(schedule), change);
+    }
   }
 
   private filePath(id: string): string {
@@ -341,7 +363,7 @@ export class ScheduleStore {
     const persisted = structuredClone(schedule);
     await writeJsonFileAtomic(filePath, persisted);
     this.trackSchedule(persisted);
-    this.onChange?.(structuredClone(persisted), "write");
+    this.notifyChange(persisted, "write");
   }
 
   async delete(
@@ -358,7 +380,7 @@ export class ScheduleStore {
       this.schedules.delete(id);
       this.activeIds.delete(id);
       if (schedule) {
-        this.onChange?.(structuredClone(schedule), "delete");
+        this.notifyChange(schedule, "delete");
       }
     });
   }

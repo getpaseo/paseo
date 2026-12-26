@@ -25,14 +25,18 @@ export function useSchedules(): UseSchedulesResult {
 }
 
 /**
- * One host's schedules, for a view beside each open agent. Heartbeat sync invalidates the list when
- * the host reports a change, so opening another agent reads the cache.
+ * One host's schedules, used as the fallback for hosts that do not advertise
+ * `features.liveHeartbeats`.
  */
-export function useHostSchedules(serverId: string): UseSchedulesResult {
+export function useHostSchedules(
+  serverId: string,
+  options: { enabled?: boolean } = {},
+): UseSchedulesResult {
+  const enabled = options.enabled ?? true;
   const hosts = useHosts();
   const host = useMemo(
-    () => hosts.filter((entry) => entry.serverId === serverId),
-    [hosts, serverId],
+    () => (enabled ? hosts.filter((entry) => entry.serverId === serverId) : []),
+    [enabled, hosts, serverId],
   );
   return useScheduleList(host, { staleTimeMs: 60_000, refetchOnMount: true });
 }

@@ -107,7 +107,10 @@ export function asPushNotifications(
 }
 
 export function asScheduleService(): SessionOptions["scheduleService"] {
-  return createStub<SessionOptions["scheduleService"]>({});
+  return createStub<SessionOptions["scheduleService"]>({
+    list: async () => [],
+    onChange: () => () => {},
+  });
 }
 
 export function asCheckoutDiffManager(stub: {

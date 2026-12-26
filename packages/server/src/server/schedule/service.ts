@@ -17,7 +17,11 @@ import { resolveCreateAgentTitles } from "../agent/create-agent-title.js";
 import { type BoundCreateAgentCommand, formatProviderModel } from "../agent/create-agent/create.js";
 import type { PersistedWorkspaceRecord } from "../workspace-registry.js";
 import type { CreatePaseoWorktreeWorkflowResult } from "../worktree-session.js";
-import { InvalidScheduleIdError, ScheduleStore } from "./store.js";
+import {
+  InvalidScheduleIdError,
+  ScheduleStore,
+  type ScheduleStoreChangeListener,
+} from "./store.js";
 
 export { InvalidScheduleIdError };
 import { computeNextRunAt, validateScheduleCadence } from "./cron.js";
@@ -495,6 +499,10 @@ export class ScheduleService {
 
   async list(): Promise<StoredSchedule[]> {
     return this.store.list();
+  }
+
+  onChange(listener: ScheduleStoreChangeListener): () => void {
+    return this.store.onChange(listener);
   }
 
   async inspect(id: string): Promise<StoredSchedule> {
