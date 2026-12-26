@@ -7,11 +7,29 @@ import {
   type TimelineSeqRange,
 } from "../../timeline-projection.js";
 
+/** Row-count and UTF-8 JSON byte cap shared by every timeline page request. */
+export interface TimelinePageBudget {
+  readonly maxRows: number;
+  readonly maxBytes: number;
+}
+
+/**
+ * Single uniform page budget enforced across SQLite and Memory for every direction
+ * (`tail`, `before`, `after`, `mergeWindow`, and provider-child transcripts).
+ * Always returns at least one whole projected row even if that row exceeds `maxBytes`.
+ */
+export const TIMELINE_PAGE_BUDGET: TimelinePageBudget = {
+  maxRows: 200,
+  maxBytes: 512 * 1024,
+};
+
 /** Lightweight row metadata inspected during page selection without hydrating row payloads. */
 export interface TimelinePageRowShape {
   readonly seqStart: number;
   readonly turnId: string | undefined;
   readonly turnTrigger: boolean;
+  /** Serialized UTF-8 JSON byte length of the projected row (including streamed text). */
+  readonly bytes: number;
 }
 
 export interface TimelineSourceRange {
@@ -23,17 +41,16 @@ export interface TimelineSourceRange {
 
 /**
  * Index-walk interface over a projected timeline, implemented by SQLite and Memory backends.
- * Page selection scans shapes and source ranges only, hydrating full rows for the chosen page.
+ * Page selection scans shapes, byte lengths, and source ranges only, hydrating full rows for
+ * the chosen page.
  */
 export interface TimelinePageSource {
   readonly hasActiveRows: boolean;
   hasSourceRanges(): boolean;
-  firstActiveSeqStart(): number;
-  nthActiveSeqStartFromEnd(n: number, atOrBefore?: number): number | undefined;
-  spanStartAtOrBefore(seqStart: number): number;
   shapesAtOrBefore(atOrBefore: number): Iterable<TimelinePageRowShape>;
   shapesAfter(afterSeq: number): Iterable<TimelinePageRowShape>;
   sourceRangesFrom(startSeq: number): Iterable<TimelineSourceRange>;
+  rowBytesAt(seqStart: number): number;
   hasActiveAnchorIn(startSeq: number, endSeq: number): boolean;
   retirementAt(seq: number): TimelineRetirement | undefined;
   retirementsInRange(startSeq: number, endSeq: number): readonly TimelineRetirement[];
@@ -64,9 +81,8 @@ function continuesShape(previous: TimelinePageRowShape, next: TimelinePageRowSha
   return continuesTimelineTurn(previous.turnId, next.turnId, next.turnTrigger);
 }
 
-function firstOf<T>(iterable: Iterable<T>): T | undefined {
-  for (const item of iterable) return item;
-  return undefined;
+function resolveEffectiveLimit(limit: number, budget: TimelinePageBudget): number {
+  return limit > 0 ? Math.min(limit, budget.maxRows) : budget.maxRows;
 }
 
 function retirementsInSpan(
@@ -78,26 +94,6 @@ function retirementsInSpan(
     source.retirementsInRange(startSeq, endSeq),
     (rangeStart, rangeEnd) => source.hasActiveAnchorIn(rangeStart, rangeEnd),
   );
-}
-
-function wholeTurnWindowStart(source: TimelinePageSource, requested: number): number {
-  let start = requested;
-  for (;;) {
-    let next: TimelinePageRowShape | undefined;
-    for (const row of source.shapesAtOrBefore(start)) {
-      if (next === undefined) {
-        next = row;
-        continue;
-      }
-      if (!continuesShape(row, next)) break;
-      start = row.seqStart;
-      next = row;
-    }
-    // Source coverage can pull in an earlier tool and therefore its entire run.
-    const covered = source.spanStartAtOrBefore(start);
-    if (covered === start) return start;
-    start = covered;
-  }
 }
 
 /** Advances only through source seqs covered without a gap from `startSeq`. */
@@ -120,24 +116,57 @@ function contiguousCoverageEnd(
   return endSeq >= startSeq ? endSeq : null;
 }
 
-function requestedWindowStart(
+interface BackwardWindowSelection {
+  first: TimelinePageRowShape;
+  last: TimelinePageRowShape;
+  count: number;
+  arrayBytes: number;
+  rowCap: number;
+}
+
+/**
+ * Walks backward strictly by row start (`seqStart <= ceiling`) without chasing updated rows across
+ * earlier history. Normal requests cap at `min(limit, R)` rows and `B` bytes; `wholeTurns: true`
+ * extends backward to the turn start best-effort inside `(R, B)`. Always takes at least 1 whole
+ * row even when that single row exceeds `B`.
+ */
+function selectBackwardWindow(
   source: TimelinePageSource,
-  limit: number,
-  atOrBefore?: number,
-): number {
-  return (
-    (limit > 0 ? source.nthActiveSeqStartFromEnd(limit, atOrBefore) : undefined) ??
-    source.firstActiveSeqStart()
-  );
+  ceiling: number,
+  input: ProjectedTimelinePageOptions,
+  budget: TimelinePageBudget,
+): BackwardWindowSelection | null {
+  const targetRows = resolveEffectiveLimit(input.limit, budget);
+  const rowCap = input.wholeTurns ? budget.maxRows : targetRows;
+  let first: TimelinePageRowShape | undefined;
+  let last: TimelinePageRowShape | undefined;
+  let count = 0;
+  let arrayBytes = 2; // "[]"
+  for (const row of source.shapesAtOrBefore(ceiling)) {
+    if (first !== undefined) {
+      if (count >= targetRows && (!input.wholeTurns || !continuesShape(row, first))) {
+        break;
+      }
+      if (count >= rowCap || arrayBytes + 1 + row.bytes > budget.maxBytes) {
+        break;
+      }
+    }
+    arrayBytes += (count === 0 ? 0 : 1) + row.bytes;
+    count += 1;
+    first = row;
+    last ??= row;
+  }
+  if (!first || !last) return null;
+  return { first, last, count, arrayBytes, rowCap };
 }
 
 function selectTail(
   source: TimelinePageSource,
   input: ProjectedTimelinePageOptions,
+  budget: TimelinePageBudget,
 ): ProjectedTimelinePageSelection {
-  const requested = requestedWindowStart(source, input.limit);
-  const covered = source.spanStartAtOrBefore(requested);
-  const start = input.wholeTurns ? wholeTurnWindowStart(source, covered) : covered;
+  const selected = selectBackwardWindow(source, input.bounds.maxSeq, input, budget)!;
+  const start = selected.first.seqStart;
   return {
     entries: source.readActiveRows({ fromSeq: start }),
     startSeq: start,
@@ -151,23 +180,38 @@ function selectTail(
 function selectAfter(
   source: TimelinePageSource,
   input: ProjectedTimelinePageOptions,
+  budget: TimelinePageBudget,
 ): ProjectedTimelinePageSelection {
   const startSeq = Math.max(input.bounds.minSeq, (input.cursorSeq ?? input.bounds.minSeq - 1) + 1);
+  const effectiveLimit = resolveEffectiveLimit(input.limit, budget);
   const anchors = new Set<number>();
   const covered: TimelineSeqRange[] = [];
   const retirements: TimelineRetirement[] = [];
+  let arrayBytes = 2; // "[]"
   for (const range of source.sourceRangesFrom(startSeq)) {
     if (range.startSeq > input.bounds.maxSeq) break;
     if (range.rowSeqStart !== null) {
-      anchors.add(range.rowSeqStart);
+      if (!anchors.has(range.rowSeqStart)) {
+        const rowBytes = source.rowBytesAt(range.rowSeqStart);
+        const itemCount = anchors.size + retirements.length;
+        const comma = anchors.size === 0 ? 0 : 1;
+        if (
+          itemCount > 0 &&
+          (itemCount >= effectiveLimit || arrayBytes + comma + rowBytes > budget.maxBytes)
+        ) {
+          break;
+        }
+        arrayBytes += comma + rowBytes;
+        anchors.add(range.rowSeqStart);
+      }
     } else {
+      // Each retirement counts toward the limit, so a page stays bounded however many it crosses.
+      if (anchors.size + retirements.length >= effectiveLimit) break;
       covered.push({ startSeq: Math.max(range.startSeq, startSeq), endSeq: range.endSeq });
       const retirement =
         range.startSeq >= startSeq ? source.retirementAt(range.startSeq) : undefined;
       if (retirement) retirements.push(retirement);
     }
-    // Each retirement counts toward the limit, so a page stays bounded however many it crosses.
-    if (input.limit > 0 && anchors.size + retirements.length >= input.limit) break;
   }
   const entries = [...anchors]
     .sort((left, right) => left - right)
@@ -192,12 +236,13 @@ function selectAfter(
 function selectBefore(
   source: TimelinePageSource,
   input: ProjectedTimelinePageOptions,
+  budget: TimelinePageBudget,
 ): ProjectedTimelinePageSelection {
   const endSeq = Math.min(input.bounds.maxSeq, (input.cursorSeq ?? input.bounds.maxSeq + 1) - 1);
-  const lastInPage =
-    endSeq >= input.bounds.minSeq ? firstOf(source.shapesAtOrBefore(endSeq)) : undefined;
+  const selected =
+    endSeq >= input.bounds.minSeq ? selectBackwardWindow(source, endSeq, input, budget) : null;
   // No active row starts by `endSeq`, as when a rewind retired everything before the cursor.
-  if (!lastInPage) {
+  if (!selected) {
     return {
       entries: [],
       startSeq: null,
@@ -207,18 +252,26 @@ function selectBefore(
       retirements: [],
     };
   }
-  const requested = requestedWindowStart(source, input.limit, endSeq);
-  const start = input.wholeTurns ? wholeTurnWindowStart(source, requested) : requested;
+  const start = selected.first.seqStart;
   let selectedEnd = endSeq;
   if (input.wholeTurns && input.mergeWindow) {
-    // Choose the window before extending right, so a prompt jump cannot lose its target turn.
-    let previous = lastInPage;
+    // Choose the backward window first so a prompt jump cannot lose its target turn, then spend
+    // remaining (R, B) budget extending right to complete that turn.
+    let previous = selected.last;
+    let count = selected.count;
+    let arrayBytes = selected.arrayBytes;
     selectedEnd = input.bounds.maxSeq;
     for (const row of source.shapesAfter(endSeq)) {
-      if (!continuesShape(previous, row)) {
+      if (
+        !continuesShape(previous, row) ||
+        count >= selected.rowCap ||
+        arrayBytes + 1 + row.bytes > budget.maxBytes
+      ) {
         selectedEnd = row.seqStart - 1;
         break;
       }
+      arrayBytes += 1 + row.bytes;
+      count += 1;
       previous = row;
     }
   }
@@ -236,6 +289,7 @@ function selectBefore(
 export function selectTimelinePage(
   source: TimelinePageSource,
   input: ProjectedTimelinePageOptions,
+  budget: TimelinePageBudget = TIMELINE_PAGE_BUDGET,
 ): ProjectedTimelinePageSelection {
   const normalized: ProjectedTimelinePageOptions = {
     ...input,
@@ -243,7 +297,7 @@ export function selectTimelinePage(
   };
   if (!source.hasActiveRows && source.hasSourceRanges()) {
     // Every row is retired. Forward pages still advance; a tail covers the whole window.
-    if (normalized.direction === "after") return selectAfter(source, normalized);
+    if (normalized.direction === "after") return selectAfter(source, normalized, budget);
     if (normalized.direction === "tail") {
       return {
         entries: [],
@@ -278,10 +332,10 @@ export function selectTimelinePage(
   }
   switch (normalized.direction) {
     case "tail":
-      return selectTail(source, normalized);
+      return selectTail(source, normalized, budget);
     case "after":
-      return selectAfter(source, normalized);
+      return selectAfter(source, normalized, budget);
     case "before":
-      return selectBefore(source, normalized);
+      return selectBefore(source, normalized, budget);
   }
 }

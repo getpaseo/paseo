@@ -43,9 +43,8 @@ export interface AgentTimelineFetchOptions {
   direction?: AgentTimelineFetchDirection;
   cursor?: AgentTimelineCursor;
   /**
-   * Number of projected items to return.
-   * - undefined: store default
-   * - 0: all rows in the selected window
+   * Maximum number of projected items to return, capped at the timeline module's page budget.
+   * - undefined or 0: one default bounded page up to `TIMELINE_PAGE_BUDGET`
    */
   limit?: number;
 }

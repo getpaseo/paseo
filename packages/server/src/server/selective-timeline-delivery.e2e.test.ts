@@ -572,11 +572,17 @@ test("a rewind reaches each client in the shape it can apply", async () => {
   expect(passive.hasTimeline(agent.id)).toBe(false);
   expect(timelineChanges(unrelated)).toEqual([]);
   expect(unrelated.hasTimeline(agent.id)).toBe(false);
-  // A client older than replacement messages gets the remaining rows under the new epoch.
+  // A client older than replacement messages gets a bounded replay of the remaining rows under
+  // the new epoch, with canonical seqStart preserved on each replayed row.
   const legacyRows = legacy.messages.filter(isAgentStream(agent.id));
   expect(
     legacyRows.map((message) => message.type === "agent_stream" && message.payload.epoch),
   ).toEqual(legacyRows.map(() => legacyEpoch));
+  expect(
+    legacyRows.every(
+      (message) => message.type === "agent_stream" && typeof message.payload.seqStart === "number",
+    ),
+  ).toBe(true);
   expect(
     legacyRows.flatMap((message) =>
       message.type === "agent_stream" &&

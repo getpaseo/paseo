@@ -150,12 +150,14 @@ export class MemoryTimelineBackend implements AgentTimelineBackend {
     const rows = entries.map((entry, index) =>
       buildSourceRow(entry, state.nextSeq + index, timestamp),
     );
+    const seqStarts: number[] = [];
     for (const row of rows) {
-      state.projection.append(row);
+      const projected = state.projection.append(row);
+      seqStarts.push(projected.seqStart);
       state.nextSeq = row.seq + 1;
       if (state.minSeq === 0) state.minSeq = row.seq;
     }
-    return { rows: rows.map(cloneRow), head: this.describe(state) };
+    return { rows: rows.map(cloneRow), seqStarts, head: this.describe(state) };
   }
 
   isRetired(scope: TimelineScope, entry: TimelineEntry): boolean {

@@ -3103,6 +3103,7 @@ export class Session {
       event: serializedEvent,
       timestamp: event.timestamp ?? new Date().toISOString(),
       ...(typeof event.seq === "number" ? { seq: event.seq } : {}),
+      ...(typeof event.seqStart === "number" ? { seqStart: event.seqStart } : {}),
       ...(typeof event.epoch === "string" ? { epoch: event.epoch } : {}),
     };
   }
@@ -7057,8 +7058,10 @@ export class Session {
       type: "agent.timeline.replacement",
       payload: { agentId, epoch: legacyEpoch },
     };
+    // Pre-v0.5.0 replay sends one atomic bounded tail page so it cannot OOM or interleave with
+    // live events across async turns while staying within its COMPAT window.
     const readActiveRows = async () =>
-      (await this.agentManager.fetchTimeline(agentId, { limit: 0 })).rows;
+      (await this.agentManager.fetchTimeline(agentId, { direction: "tail" })).rows;
 
     if (this.clientSources.size === 0 || !this.onMessageToSource) {
       if (this.appliesRewinds()) this.emit(rewind);
@@ -7128,7 +7131,14 @@ export class Session {
       this.emitForSource(
         {
           type: "agent_stream",
-          payload: { agentId, event, timestamp: row.timestamp, seq: row.seq, epoch },
+          payload: {
+            agentId,
+            event,
+            timestamp: row.timestamp,
+            seq: row.seq,
+            seqStart: row.seqStart,
+            epoch,
+          },
         },
         source,
       );
@@ -11121,17 +11131,7 @@ export class Session {
           error: null,
         },
       };
-      if (source && this.onMessageToSource) {
-        try {
-          const authorized = this.delivery.authorizeReply(response, source);
-          if (authorized) await this.onMessageToSource(source, authorized);
-        } catch (error) {
-          if (error instanceof Error && error.message === "Logical message too large") throw error;
-          return;
-        }
-      } else {
-        this.emit(response);
-      }
+      this.emitForSource(response, source);
     } catch (error) {
       this.sessionLogger.error(
         { err: error, agentId: msg.agentId },
@@ -11766,7 +11766,7 @@ export class Session {
         {
           direction,
           cursor: msg.cursor,
-          limit: msg.limit ?? (direction === "after" ? 0 : 200),
+          limit: msg.limit,
         },
       );
       const rows = timeline.rows.filter((row) => this.supportsTimelineItem(row.item, source));

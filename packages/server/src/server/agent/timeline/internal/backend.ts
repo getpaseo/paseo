@@ -159,6 +159,8 @@ export interface DeliveryEvidence {
 
 export interface TimelineBackendAppendResult {
   rows: AgentTimelineRow[];
+  /** Canonical stored row anchor (`seqStart`) corresponding to each source row in `rows`. */
+  seqStarts: number[];
   head: TimelineHead;
 }
 
