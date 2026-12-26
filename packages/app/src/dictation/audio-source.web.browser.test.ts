@@ -1,55 +1,8 @@
 import { describe, expect, it, onTestFinished, vi } from "vitest";
-import { createDeferred } from "@/test-utils/deferred";
 import { buildPcm16Wav } from "@/test-utils/pcm16-wav";
 import { installSyntheticMicrophone } from "@/test-utils/synthetic-microphone";
 import { AttemptCancelledError } from "@/utils/attempt-guard";
 import { createDictationAudioSource } from "./audio-source.web";
-
-function installTrackedMicrophone(
-  customGetUserMedia?: (cloneStream: () => MediaStream) => Promise<MediaStream>,
-) {
-  const fixtureContext = new AudioContext();
-  const { stream } = fixtureContext.createMediaStreamDestination();
-  const openedStreams: MediaStream[] = [];
-  const openedContexts: AudioContext[] = [];
-  const originalGetUserMedia = Object.getOwnPropertyDescriptor(
-    navigator.mediaDevices,
-    "getUserMedia",
-  );
-  const OriginalAudioContext = window.AudioContext;
-  const cloneStream = () => {
-    const cloned = stream.clone();
-    openedStreams.push(cloned);
-    return cloned;
-  };
-
-  Object.defineProperty(navigator.mediaDevices, "getUserMedia", {
-    configurable: true,
-    value: () =>
-      customGetUserMedia ? customGetUserMedia(cloneStream) : Promise.resolve(cloneStream()),
-  });
-  window.AudioContext = class TrackedAudioContext extends OriginalAudioContext {
-    constructor(options?: AudioContextOptions) {
-      super(options);
-      openedContexts.push(this);
-    }
-  };
-
-  onTestFinished(async () => {
-    window.AudioContext = OriginalAudioContext;
-    if (originalGetUserMedia) {
-      Object.defineProperty(navigator.mediaDevices, "getUserMedia", originalGetUserMedia);
-    } else {
-      Reflect.deleteProperty(navigator.mediaDevices, "getUserMedia");
-    }
-    for (const opened of [...openedStreams, stream]) {
-      for (const track of opened.getTracks()) track.stop();
-    }
-    await fixtureContext.close();
-  });
-
-  return { cloneStream, openedStreams, openedContexts };
-}
 
 describe("createDictationAudioSource (web)", () => {
   it("emits raw Uint8Array PCM16 segments and isolates generations, discard-during-stop, and track.ended", async () => {
@@ -64,7 +17,6 @@ describe("createDictationAudioSource (web)", () => {
       onInterruption,
     });
 
-    // Normal PCM capture + flush on non-discard stop.
     await source.start();
     mic.deliverPcmFrame();
     expect(source.getVolume()).toBeGreaterThan(0);
@@ -110,17 +62,16 @@ describe("createDictationAudioSource (web)", () => {
   });
 
   it("cancels pending getUserMedia() on non-discard stop() and releases late-resolved tracks", async () => {
-    const pendingPermission = createDeferred<MediaStream>();
-    const tracked = installTrackedMicrophone(() => pendingPermission.promise);
+    const mic = installSyntheticMicrophone();
+    const permission = mic.holdNextPermission();
     const source = createDictationAudioSource({ onPcmSegment: () => {} });
     const startPromise = source.start();
 
     await source.stop();
 
-    const lateStream = tracked.cloneStream();
-    const [track] = lateStream.getAudioTracks();
+    const [track] = permission.stream.getAudioTracks();
     expect(track.readyState).toBe("live");
-    pendingPermission.resolve(lateStream);
+    permission.release();
 
     await expect(startPromise).rejects.toThrow(AttemptCancelledError);
     expect(track.readyState).toBe("ended");
@@ -128,31 +79,31 @@ describe("createDictationAudioSource (web)", () => {
   });
 
   it("cleans up prior stream and AudioContext when start() is called while already active", async () => {
-    const tracked = installTrackedMicrophone();
+    const mic = installSyntheticMicrophone();
     const source = createDictationAudioSource({ onPcmSegment: () => {} });
 
     await source.start();
-    const firstTrack = tracked.openedStreams[0].getAudioTracks()[0];
-    const firstContext = tracked.openedContexts[0];
+    const [firstTrack] = mic.openedStreams[0].getAudioTracks();
+    const firstContext = mic.openedContexts[0];
     expect(firstTrack.readyState).toBe("live");
-
     await source.start();
-    expect(firstTrack.readyState).toBe("ended");
-    expect(firstContext.state).toBe("closed");
-    expect(tracked.openedStreams[1].getAudioTracks()[0].readyState).toBe("live");
-
+    expect([firstTrack.readyState, firstContext.state]).toEqual(["ended", "closed"]);
+    expect(mic.openedStreams[1].getAudioTracks()[0].readyState).toBe("live");
     await source.destroy();
-    expect(tracked.openedStreams[1].getAudioTracks()[0].readyState).toBe("ended");
+    expect(mic.openedStreams[1].getAudioTracks()[0].readyState).toBe("ended");
   });
 
   it("disconnects partial PCM nodes before MediaRecorder fallback and cleans up if setup throws", async () => {
-    const tracked = installTrackedMicrophone();
-    const origCreateScriptProcessor = AudioContext.prototype.createScriptProcessor;
-    const origCreateMediaStreamSource = AudioContext.prototype.createMediaStreamSource;
+    const mic = installSyntheticMicrophone();
+    const proto = Object.getPrototypeOf(
+      window.AudioContext.prototype,
+    ) as typeof AudioContext.prototype;
+    const origCreateScriptProcessor = proto.createScriptProcessor;
+    const origCreateMediaStreamSource = proto.createMediaStreamSource;
     const OriginalMediaRecorder = window.MediaRecorder;
     let disconnectedPartialSource = false;
 
-    AudioContext.prototype.createMediaStreamSource = function (stream) {
+    proto.createMediaStreamSource = function (stream) {
       const node = origCreateMediaStreamSource.call(this, stream);
       const origDisconnect = node.disconnect.bind(node);
       node.disconnect = ((...args: Parameters<AudioNode["disconnect"]>) => {
@@ -161,12 +112,12 @@ describe("createDictationAudioSource (web)", () => {
       }) as AudioNode["disconnect"];
       return node;
     };
-    AudioContext.prototype.createScriptProcessor = () => {
+    proto.createScriptProcessor = () => {
       throw new Error("ScriptProcessor unavailable");
     };
 
     const wavBytes = buildPcm16Wav({ sampleRate: 16000, samples: [1000, -1000, 2000, -2000] });
-    class FakeMediaRecorder extends EventTarget {
+    window.MediaRecorder = class FakeMediaRecorder extends EventTarget {
       mimeType = "audio/wav";
       state: RecordingState = "inactive";
       ondataavailable: ((event: BlobEvent) => void) | null = null;
@@ -178,12 +129,11 @@ describe("createDictationAudioSource (web)", () => {
         this.ondataavailable?.({ data: new Blob([wavBytes], { type: "audio/wav" }) } as BlobEvent);
         this.dispatchEvent(new Event("stop"));
       }
-    }
-    window.MediaRecorder = FakeMediaRecorder as unknown as typeof MediaRecorder;
+    } as unknown as typeof MediaRecorder;
 
     onTestFinished(() => {
-      AudioContext.prototype.createScriptProcessor = origCreateScriptProcessor;
-      AudioContext.prototype.createMediaStreamSource = origCreateMediaStreamSource;
+      proto.createScriptProcessor = origCreateScriptProcessor;
+      proto.createMediaStreamSource = origCreateMediaStreamSource;
       window.MediaRecorder = OriginalMediaRecorder;
     });
 
@@ -205,10 +155,10 @@ describe("createDictationAudioSource (web)", () => {
 
     await expect(source.start()).rejects.toThrow("Recorder start failed");
     expect(source.getVolume()).toBe(0);
-    expect(tracked.openedStreams.at(-1)!.getAudioTracks()[0].readyState).toBe("ended");
-    expect(tracked.openedContexts.at(-1)!.state).toBe("closed");
+    expect(mic.openedStreams.at(-1)!.getAudioTracks()[0].readyState).toBe("ended");
+    expect(mic.openedContexts.at(-1)!.state).toBe("closed");
 
-    AudioContext.prototype.createScriptProcessor = origCreateScriptProcessor;
+    proto.createScriptProcessor = origCreateScriptProcessor;
     await source.start();
     await source.stop();
     await source.destroy();

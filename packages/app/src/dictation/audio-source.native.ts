@@ -31,19 +31,14 @@ export function createDictationAudioSource(
   }
 
   function getOrCreateEngine(): AudioEngine {
-    if (engine) return engine;
-    engine = createEngine(
+    engine ??= createEngine(
       {
         onCaptureData: (pcm) => {
-          if (lifecycle.canDrain() && pcm.byteLength > 0) {
-            config.onPcmSegment(pcm);
-          }
+          if (lifecycle.canDrain() && pcm.byteLength > 0) config.onPcmSegment(pcm);
         },
         onVolumeLevel: (level) => lifecycle.reportVolume(level),
         onInterruption: () => {
-          if (lifecycle.beginInterruption()) {
-            config.onInterruption?.();
-          }
+          if (lifecycle.beginInterruption()) config.onInterruption?.();
         },
         onCaptureAvailabilityChange: (available) => lifecycle.reportPaused(!available),
       },
@@ -56,13 +51,9 @@ export function createDictationAudioSource(
     async start(): Promise<void> {
       if (destroyed) throw new Error("Dictation audio source has been destroyed.");
 
-      const wasActive = lifecycle.getPhase() === "active";
+      const wasActive = lifecycle.isActive();
       const attempt = lifecycle.beginStart();
-      // If re-starting while active, initiate stopCapture() immediately so a subsequent
-      // cancel cannot leave the previous native capture running.
-      if (wasActive && engine) {
-        trackEngineOp(engine.stopCapture());
-      }
+      if (wasActive && engine) trackEngineOp(engine.stopCapture());
 
       try {
         // Serialize behind any in-flight stopCapture() or cancelled-start cleanup on the
@@ -74,9 +65,7 @@ export function createDictationAudioSource(
         const startCaptureOp = (async () => {
           await activeEngine.startCapture();
           if (!lifecycle.isStartCurrent(attempt)) {
-            if (engine === activeEngine) {
-              await activeEngine.stopCapture().catch(() => undefined);
-            }
+            if (engine === activeEngine) await activeEngine.stopCapture().catch(() => undefined);
             throw new AttemptCancelledError();
           }
         })();
@@ -85,9 +74,7 @@ export function createDictationAudioSource(
         await startCaptureOp;
         lifecycle.commitStart(attempt);
       } catch (error) {
-        if (!lifecycle.isStartCurrent(attempt)) {
-          throw new AttemptCancelledError();
-        }
+        if (!lifecycle.isStartCurrent(attempt)) throw new AttemptCancelledError();
         lifecycle.failStart(attempt);
         throw error;
       }

@@ -74,11 +74,12 @@ export class CaptureLifecycle {
     return attempt ? this.activeGuard.isCurrent(attempt.activeGeneration) : true;
   }
 
-  canDrain(attempt?: CaptureAttempt): boolean {
-    if (attempt) return this.drainGuard.isCurrent(attempt.drainGeneration);
-    if (this.phase !== "active" && this.phase !== "stopping") return false;
+  canDrain(): boolean {
+    const active = this.phase === "active" || this.phase === "stopping";
     return (
-      this.currentDrainGeneration > 0 && this.drainGuard.isCurrent(this.currentDrainGeneration)
+      active &&
+      this.currentDrainGeneration > 0 &&
+      this.drainGuard.isCurrent(this.currentDrainGeneration)
     );
   }
 
@@ -129,9 +130,7 @@ export class CaptureLifecycle {
           this.drainGuard.cancel();
           this.currentDrainGeneration = 0;
         }
-        if (this.phase === "stopping" && this.pendingStops === 0) {
-          this.phase = "idle";
-        }
+        if (this.phase === "stopping" && this.pendingStops === 0) this.phase = "idle";
       },
     };
   }

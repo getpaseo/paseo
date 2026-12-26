@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import type { AudioEngineCallbacks } from "@/audio";
 import { createGpuiAudioEngine } from "@/audio/gpui-audio-engine";
 import { createNativeAudioEngine, type NativeAudioEngineDeps } from "@/audio/native-audio-engine";
 import { fakeAudioCapture, fakeTwoWayAudio } from "@/test-utils/fake-native-audio";
@@ -9,14 +10,28 @@ import type {
   DictationAudioSourceController,
 } from "./audio-source.types";
 
-function createNativeSource(
+function createNativeHarness(
   native: NativeAudioEngineDeps["native"],
   config: DictationAudioSourceConfig,
-): DictationAudioSourceController {
-  return createDictationAudioSource(config, {
-    createEngine: (callbacks, options) =>
-      createNativeAudioEngine({ native, playEncodedAudio: async () => 0 }, callbacks, options),
+) {
+  let engineCallbacks: AudioEngineCallbacks | null = null;
+  const source = createDictationAudioSource(config, {
+    createEngine: (callbacks, options) => {
+      engineCallbacks = callbacks;
+      return createNativeAudioEngine(
+        { native, playEncodedAudio: async () => 0 },
+        callbacks,
+        options,
+      );
+    },
   });
+  return {
+    source,
+    callbacks: () => {
+      if (!engineCallbacks) throw new Error("Expected engine to be created");
+      return engineCallbacks;
+    },
+  };
 }
 
 function createGpuiSource(
@@ -28,24 +43,13 @@ function createGpuiSource(
   });
 }
 
-async function stopThroughGate(
-  source: DictationAudioSourceController,
-  gate: { nextStopBegins(): Promise<void>; finishStop(): void },
-): Promise<void> {
-  const stopBegins = gate.nextStopBegins();
-  const stopPromise = source.stop();
-  await stopBegins;
-  gate.finishStop();
-  await stopPromise;
-}
-
 describe("createDictationAudioSource (native)", () => {
   it("emits raw Uint8Array PCM segments and reuses one AudioEngine until destroy()", async () => {
     const fake = fakeTwoWayAudio();
     const segments: Uint8Array[] = [];
     const volumes: number[] = [];
     const pausedStates: boolean[] = [];
-    const source = createNativeSource(fake.native, {
+    const { source } = createNativeHarness(fake.native, {
       onPcmSegment: (pcm16) => segments.push(pcm16),
       onVolumeChange: (level) => volumes.push(level),
       onPausedChange: (paused) => pausedStates.push(paused),
@@ -78,39 +82,72 @@ describe("createDictationAudioSource (native)", () => {
     expect(pausedStates.at(-1)).toBe(false);
   });
 
-  it("serializes stopCapture() -> startCapture() and drops Recording A late frames when Recording B starts", async () => {
+  it("serializes stopCapture() -> startCapture(), drains until superseded, and ignores late telemetry during stop", async () => {
     const fake = fakeTwoWayAudio({ holdStop: true });
     const segments: Uint8Array[] = [];
-    const source = createNativeSource(fake.native, {
+    const onInterruption = vi.fn();
+    const { source, callbacks } = createNativeHarness(fake.native, {
       onPcmSegment: (pcm16) => segments.push(pcm16),
+      onInterruption,
     });
 
     await source.start();
+    fake.emitVolume(0.75);
+    fake.emitInterruption("capture_paused");
+
     const stopBegins = fake.nextStopBegins();
     const stopA = source.stop();
     await stopBegins;
 
+    // During non-discard stop, late UI telemetry is ignored directly at the controller boundary
+    // while in-flight PCM drain frames still pass through.
+    callbacks().onVolumeLevel(0.95);
+    callbacks().onCaptureAvailabilityChange?.(false);
+    callbacks().onInterruption?.();
+    expect(source.getVolume()).toBe(0);
+    expect(source.isPaused()).toBe(false);
+    expect(onInterruption).not.toHaveBeenCalled();
+
+    callbacks().onCaptureData(new Uint8Array([0x0a, 0x0b]));
+    expect(segments.map((chunk) => Array.from(chunk))).toEqual([[0x0a, 0x0b]]);
+
+    // Starting Recording B while A's stop is held synchronously drops A's late drain frames
+    // and serializes the native stop before the new start.
     const startB = source.start();
-    fake.emitChunk(new Uint8Array([0xaa, 0xbb]));
-    expect(segments).toEqual([]);
-    await Promise.resolve();
-    expect(fake.isRecording()).toBe(true);
+    callbacks().onCaptureData(new Uint8Array([0xaa, 0xbb]));
+    expect(segments).toHaveLength(1);
 
     fake.finishStop();
     await Promise.all([stopA, startB]);
+    expect(fake.log).toEqual([
+      "start:begin",
+      "start:end",
+      "stop:begin",
+      "stop",
+      "start:begin",
+      "start:end",
+    ]);
 
     fake.emitChunk(new Uint8Array([0x01, 0x02]));
-    expect(segments).toHaveLength(1);
-    expect(Array.from(segments[0])).toEqual([0x01, 0x02]);
+    expect(segments.map((chunk) => Array.from(chunk))).toEqual([
+      [0x0a, 0x0b],
+      [0x01, 0x02],
+    ]);
 
-    await stopThroughGate(source, fake);
+    // Active interruption resets state and invokes onInterruption once.
+    fake.emitVolume(0.5);
+    fake.emitInterruption("blocked");
+    expect(source.getVolume()).toBe(0);
+    expect(source.isPaused()).toBe(false);
+    expect(onInterruption).toHaveBeenCalledTimes(1);
+
     await source.destroy();
   });
 
   it("rejects cancelled start() with AttemptCancelledError on both discard and non-discard stop()", async () => {
     for (const discard of [false, true]) {
       const fake = fakeTwoWayAudio({ holdStart: true });
-      const source = createNativeSource(fake.native, { onPcmSegment: () => {} });
+      const { source } = createNativeHarness(fake.native, { onPcmSegment: () => {} });
 
       const startBegins = fake.nextStartBegins();
       const startPromise = source.start();
@@ -123,36 +160,6 @@ describe("createDictationAudioSource (native)", () => {
       expect(fake.isRecording()).toBe(false);
       await source.destroy();
     }
-  });
-
-  it("ignores late volume and availability events during non-discard stop() and fires interruption once", async () => {
-    const fake = fakeTwoWayAudio({ holdStop: true });
-    const onInterruption = vi.fn();
-    const source = createNativeSource(fake.native, { onPcmSegment: () => {}, onInterruption });
-
-    await source.start();
-    fake.emitVolume(0.75);
-    fake.emitInterruption("capture_paused");
-
-    const stopBegins = fake.nextStopBegins();
-    const stopPromise = source.stop();
-    await stopBegins;
-
-    fake.emitVolume(0.95);
-    fake.emitInterruption("capture_paused");
-    expect(source.getVolume()).toBe(0);
-    expect(source.isPaused()).toBe(false);
-
-    fake.finishStop();
-    await stopPromise;
-
-    await source.start();
-    fake.emitVolume(0.5);
-    fake.emitInterruption("blocked");
-    expect(source.getVolume()).toBe(0);
-    expect(source.isPaused()).toBe(false);
-    expect(onInterruption).toHaveBeenCalledTimes(1);
-    await source.destroy();
   });
 });
 
@@ -174,9 +181,6 @@ describe("createDictationAudioSource (GPUI)", () => {
     await stopBegins;
 
     const startB = source.start();
-    await Promise.resolve();
-    expect(fake.log).toEqual(["start:begin", "start:end", "stop:begin"]);
-
     fake.finishStop();
     await Promise.all([stopA, startB]);
     expect(fake.log).toEqual([
@@ -188,7 +192,11 @@ describe("createDictationAudioSource (GPUI)", () => {
       "start:end",
     ]);
 
-    await stopThroughGate(source, fake);
+    const finalStopBegins = fake.nextStopBegins();
+    const finalStop = source.stop();
+    await finalStopBegins;
+    fake.finishStop();
+    await finalStop;
     await source.destroy();
 
     const holdStartFake = fakeAudioCapture({ holdStart: true });

@@ -18,8 +18,7 @@ describe("CaptureLifecycle", () => {
 
     lifecycle.reportVolume(0.5, attempt);
     lifecycle.reportPaused(true, attempt);
-    expect(volumes).toEqual([]);
-    expect(pausedStates).toEqual([]);
+    expect([volumes, pausedStates]).toEqual([[], []]);
 
     lifecycle.commitStart(attempt);
     expect(lifecycle.getPhase()).toBe("active");
@@ -29,13 +28,14 @@ describe("CaptureLifecycle", () => {
     lifecycle.reportVolume(0.4, attempt);
     lifecycle.reportPaused(true, attempt);
     lifecycle.reportPaused(true, attempt);
-    expect(volumes).toEqual([0.4]);
-    expect(pausedStates).toEqual([true]);
+    expect([volumes, pausedStates]).toEqual([[0.4], [true]]);
 
     const stopHandle = lifecycle.beginStop({ discard: false });
     expect(lifecycle.getPhase()).toBe("stopping");
-    expect(volumes).toEqual([0.4, 0]);
-    expect(pausedStates).toEqual([true, false]);
+    expect([volumes, pausedStates]).toEqual([
+      [0.4, 0],
+      [true, false],
+    ]);
 
     stopHandle.finish();
     expect(lifecycle.getPhase()).toBe("idle");
@@ -50,65 +50,60 @@ describe("CaptureLifecycle", () => {
     lifecycle.reportPaused(true, attempt);
 
     const stopHandle = lifecycle.beginStop({ discard: false });
-    expect(stopHandle.wasActive).toBe(true);
-    expect(stopHandle.canDrain()).toBe(true);
-    expect(lifecycle.canDrain()).toBe(true);
+    expect([stopHandle.wasActive, stopHandle.canDrain(), lifecycle.canDrain()]).toEqual([
+      true,
+      true,
+      true,
+    ]);
     expect(lifecycle.isActive(attempt)).toBe(false);
 
     lifecycle.reportVolume(0.9);
     lifecycle.reportPaused(true);
     expect(lifecycle.beginInterruption()).toBe(false);
-    expect(lifecycle.getVolume()).toBe(0);
-    expect(lifecycle.isPaused()).toBe(false);
+    expect([lifecycle.getVolume(), lifecycle.isPaused()]).toEqual([0, false]);
 
     stopHandle.finish();
-    expect(stopHandle.canDrain()).toBe(false);
-    expect(lifecycle.canDrain()).toBe(false);
+    expect([stopHandle.canDrain(), lifecycle.canDrain()]).toEqual([false, false]);
   });
 
   it("invalidates pending drain on discard or next start without clobbering the next capture", () => {
     const lifecycle = new CaptureLifecycle();
-    const attemptA = lifecycle.beginStart();
-    lifecycle.commitStart(attemptA);
+    lifecycle.commitStart(lifecycle.beginStart());
 
     const stopA = lifecycle.beginStop({ discard: false });
     const discardStop = lifecycle.beginStop({ discard: true });
-    expect(stopA.canDrain()).toBe(false);
-    expect(lifecycle.canDrain()).toBe(false);
+    expect([stopA.canDrain(), lifecycle.canDrain()]).toEqual([false, false]);
     discardStop.finish();
     expect(lifecycle.getPhase()).toBe("stopping");
     stopA.finish();
     expect(lifecycle.getPhase()).toBe("idle");
 
-    const attemptB = lifecycle.beginStart();
-    lifecycle.commitStart(attemptB);
+    lifecycle.commitStart(lifecycle.beginStart());
     const stopB = lifecycle.beginStop({ discard: false });
     const attemptC = lifecycle.beginStart();
-    expect(stopB.canDrain()).toBe(false);
-    expect(lifecycle.canDrain()).toBe(false);
+    expect([stopB.canDrain(), lifecycle.canDrain()]).toEqual([false, false]);
     lifecycle.commitStart(attemptC);
-
     stopB.finish();
     expect(lifecycle.getPhase()).toBe("active");
     expect(lifecycle.isActive(attemptC)).toBe(true);
   });
 
-  it("cancels a pending start on both discard and non-discard stop", () => {
+  it("cancels a pending start on both discard and non-discard stop and handles interruption once", () => {
     for (const discard of [false, true]) {
       const lifecycle = new CaptureLifecycle();
       const attempt = lifecycle.beginStart();
       const stopHandle = lifecycle.beginStop({ discard });
-      expect(stopHandle.cancelledPendingStart).toBe(true);
-      expect(stopHandle.wasActive).toBe(false);
-      expect(stopHandle.canDrain()).toBe(false);
+      expect([
+        stopHandle.cancelledPendingStart,
+        stopHandle.wasActive,
+        stopHandle.canDrain(),
+      ]).toEqual([true, false, false]);
       expect(() => lifecycle.assertStartCurrent(attempt)).toThrow(AttemptCancelledError);
       expect(() => lifecycle.commitStart(attempt)).toThrow(AttemptCancelledError);
       stopHandle.finish();
       expect(lifecycle.getPhase()).toBe("idle");
     }
-  });
 
-  it("handles interruption once while active and resets telemetry", () => {
     const lifecycle = new CaptureLifecycle();
     const attempt = lifecycle.beginStart();
     lifecycle.commitStart(attempt);
@@ -116,10 +111,12 @@ describe("CaptureLifecycle", () => {
     lifecycle.reportPaused(true, attempt);
 
     expect(lifecycle.beginInterruption(attempt)).toBe(true);
-    expect(lifecycle.getPhase()).toBe("idle");
-    expect(lifecycle.getVolume()).toBe(0);
-    expect(lifecycle.isPaused()).toBe(false);
-    expect(lifecycle.canDrain()).toBe(false);
+    expect([
+      lifecycle.getPhase(),
+      lifecycle.getVolume(),
+      lifecycle.isPaused(),
+      lifecycle.canDrain(),
+    ]).toEqual(["idle", 0, false, false]);
     expect(lifecycle.beginInterruption(attempt)).toBe(false);
   });
 });

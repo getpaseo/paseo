@@ -34,6 +34,9 @@ interface ActiveWebCapture {
   recorder: RecorderSession | null;
 }
 
+const int16ToUint8 = (pcm: Int16Array) =>
+  new Uint8Array(pcm.buffer, pcm.byteOffset, pcm.byteLength);
+
 function getAudioContextCtor(): typeof AudioContext | null {
   if (typeof window === "undefined") return null;
   const win = window as typeof window & { webkitAudioContext?: typeof AudioContext };
@@ -47,16 +50,6 @@ function concatInt16(a: Int16Array, b: Int16Array): Int16Array {
   out.set(a, 0);
   out.set(b, a.length);
   return out;
-}
-
-function int16ToFloat32(input: Int16Array): Float32Array {
-  const out = new Float32Array(input.length);
-  for (let i = 0; i < input.length; i += 1) out[i] = input[i] / 32768;
-  return out;
-}
-
-function int16ToUint8(pcm: Int16Array): Uint8Array {
-  return new Uint8Array(pcm.buffer, pcm.byteOffset, pcm.byteLength);
 }
 
 function ignoreErrors(fn: () => void): void {
@@ -80,24 +73,10 @@ function stopStreamTracks(stream: MediaStream): void {
   for (const track of stream.getTracks()) ignoreErrors(() => track.stop());
 }
 
-function stopMediaRecorderIfActive(recorder: MediaRecorder): void {
-  ignoreErrors(() => {
-    if (recorder.state === "recording") recorder.stop();
-  });
-}
-
 async function closeAudioContext(context: AudioContext): Promise<void> {
   try {
     await context.close();
   } catch {}
-}
-
-async function decodeAudioData(context: AudioContext, buffer: ArrayBuffer): Promise<AudioBuffer> {
-  const maybePromise = context.decodeAudioData(buffer);
-  if (maybePromise && typeof maybePromise.then === "function") return maybePromise;
-  return await new Promise<AudioBuffer>((resolve, reject) => {
-    context.decodeAudioData(buffer, resolve, reject);
-  });
 }
 
 async function requestMicrophone(): Promise<MediaStream> {
@@ -135,17 +114,18 @@ async function finalizeRecorderStoppedPromise(
 
     const parsedWav = parsePcm16Wav(arrayBuffer);
     if (parsedWav) {
-      emitPcmSegments(
-        resampleToPcm16(
-          int16ToFloat32(parsedWav.samples),
-          parsedWav.sampleRate,
-          OUTPUT_SAMPLE_RATE,
-        ),
-      );
+      const floatPcm = Float32Array.from(parsedWav.samples, (sample) => sample / 32768);
+      emitPcmSegments(resampleToPcm16(floatPcm, parsedWav.sampleRate, OUTPUT_SAMPLE_RATE));
       return;
     }
 
-    const decoded = await decodeAudioData(context, arrayBuffer);
+    const maybePromise = context.decodeAudioData(arrayBuffer);
+    const decoded =
+      maybePromise && typeof maybePromise.then === "function"
+        ? await maybePromise
+        : await new Promise<AudioBuffer>((resolve, reject) =>
+            context.decodeAudioData(arrayBuffer, resolve, reject),
+          );
     if (!shouldFlush()) return;
     emitPcmSegments(
       resampleToPcm16(decoded.getChannelData(0), decoded.sampleRate, OUTPUT_SAMPLE_RATE),
@@ -188,7 +168,9 @@ function createMediaRecorderSession(stream: MediaStream): RecorderSession {
   try {
     recorder.start();
   } catch (err) {
-    stopMediaRecorderIfActive(recorder);
+    ignoreErrors(() => {
+      if (recorder.state === "recording") recorder.stop();
+    });
     void stoppedPromise.catch(() => undefined);
     throw err;
   }
@@ -196,10 +178,35 @@ function createMediaRecorderSession(stream: MediaStream): RecorderSession {
   return { recorder, stoppedPromise };
 }
 
-function disconnectCapture(capture: ActiveWebCapture): void {
+async function disposeCapture(
+  capture: ActiveWebCapture,
+  drain?: {
+    canDrain: () => boolean;
+    emitPcmSegments: (pcm: Int16Array) => void;
+    onError: ((err: Error) => void) | undefined;
+  },
+): Promise<void> {
   capture.detachEndedListeners();
   disconnectAudioNodes(capture.processor, capture.source, capture.gain);
   stopStreamTracks(capture.stream);
+  if (capture.recorder) {
+    const { recorder, stoppedPromise } = capture.recorder;
+    ignoreErrors(() => {
+      if (recorder.state === "recording") recorder.stop();
+    });
+    if (drain) {
+      await finalizeRecorderStoppedPromise(
+        stoppedPromise,
+        capture.context,
+        drain.emitPcmSegments,
+        drain.canDrain,
+        drain.onError,
+      );
+    } else {
+      void stoppedPromise.catch(() => undefined);
+    }
+  }
+  await closeAudioContext(capture.context);
 }
 
 export function createDictationAudioSource(
@@ -241,31 +248,17 @@ export function createDictationAudioSource(
   async function stop(options?: DictationAudioSourceStopOptions): Promise<void> {
     const discard = options?.discard ?? false;
     const stopHandle = lifecycle.beginStop({ discard });
-    // Snapshot and clear active capture synchronously before any await so a fast next
-    // start() owns fresh state and cannot be clobbered when this teardown completes.
     const snapshot = activeCapture;
     activeCapture = null;
 
     try {
       if (!snapshot) return;
-
-      disconnectCapture(snapshot);
-      if (snapshot.recorder) {
-        stopMediaRecorderIfActive(snapshot.recorder.recorder);
-        if (!discard) {
-          await finalizeRecorderStoppedPromise(
-            snapshot.recorder.stoppedPromise,
-            snapshot.context,
-            emitPcmSegments,
-            () => stopHandle.canDrain(),
-            config.onError,
-          );
-        } else {
-          void snapshot.recorder.stoppedPromise.catch(() => undefined);
-        }
-      }
-
-      await closeAudioContext(snapshot.context);
+      await disposeCapture(
+        snapshot,
+        discard
+          ? undefined
+          : { canDrain: () => stopHandle.canDrain(), emitPcmSegments, onError: config.onError },
+      );
       if (stopHandle.canDrain() && snapshot.pending.length > 0) {
         config.onPcmSegment(int16ToUint8(snapshot.pending));
       }
@@ -290,20 +283,15 @@ export function createDictationAudioSource(
 
     const attempt = lifecycle.beginStart();
 
-    // Release any prior active capture cleanly before opening a new microphone.
     const prior = activeCapture;
     activeCapture = null;
     if (prior) {
-      disconnectCapture(prior);
-      if (prior.recorder) {
-        stopMediaRecorderIfActive(prior.recorder.recorder);
-        void prior.recorder.stoppedPromise.catch(() => undefined);
-      }
-      await closeAudioContext(prior.context);
+      await disposeCapture(prior);
       lifecycle.assertStartCurrent(attempt);
     }
 
     let stream: MediaStream;
+    let context: AudioContext;
     try {
       stream = await requestMicrophone();
     } catch (error) {
@@ -317,7 +305,6 @@ export function createDictationAudioSource(
       throw new AttemptCancelledError();
     }
 
-    let context: AudioContext;
     try {
       context = new AudioContextCtor();
     } catch (error) {
@@ -326,7 +313,29 @@ export function createDictationAudioSource(
       throw error;
     }
 
-    // Create PCM nodes in local variables and commit active state atomically only after connect().
+    const commitSession = (
+      nodes: {
+        source: MediaStreamAudioSourceNode | null;
+        processor: ScriptProcessorNode | null;
+        gain: GainNode | null;
+      },
+      recorder: RecorderSession | null,
+    ): ActiveWebCapture => {
+      const session: ActiveWebCapture = {
+        stream,
+        context,
+        ...nodes,
+        detachEndedListeners: () => {},
+        pending: new Int16Array(0),
+        recorder,
+      };
+      activeCapture = session;
+      lifecycle.commitStart(attempt);
+      session.detachEndedListeners = watchStreamEnded(stream, attempt);
+      return session;
+    };
+
+    // Build PCM nodes in local variables and commit active state atomically only after connect().
     let source: MediaStreamAudioSourceNode | null = null;
     let processor: ScriptProcessorNode | null = null;
     let gain: GainNode | null = null;
@@ -340,16 +349,7 @@ export function createDictationAudioSource(
       processor.connect(gain);
       gain.connect(context.destination);
 
-      const session: ActiveWebCapture = {
-        stream,
-        context,
-        source,
-        processor,
-        gain,
-        detachEndedListeners: () => {},
-        pending: new Int16Array(0),
-        recorder: null,
-      };
+      const session = commitSession({ source, processor, gain }, null);
       processor.onaudioprocess = (event) => {
         if (!lifecycle.isActive(attempt) || activeCapture !== session) return;
         const input = event.inputBuffer.getChannelData(0);
@@ -369,31 +369,16 @@ export function createDictationAudioSource(
           session.pending = session.pending.slice(CHUNK_SAMPLES);
         }
       };
-
-      activeCapture = session;
-      lifecycle.commitStart(attempt);
-      session.detachEndedListeners = watchStreamEnded(stream, attempt);
       return;
     } catch {
       disconnectAudioNodes(processor, source, gain);
     }
 
-    // Fall back to MediaRecorder when MediaStreamAudioSourceNode is unavailable.
     try {
-      const recorder = createMediaRecorderSession(stream);
-      const session: ActiveWebCapture = {
-        stream,
-        context,
-        source: null,
-        processor: null,
-        gain: null,
-        detachEndedListeners: () => {},
-        pending: new Int16Array(0),
-        recorder,
-      };
-      activeCapture = session;
-      lifecycle.commitStart(attempt);
-      session.detachEndedListeners = watchStreamEnded(stream, attempt);
+      commitSession(
+        { source: null, processor: null, gain: null },
+        createMediaRecorderSession(stream),
+      );
     } catch (error) {
       stopStreamTracks(stream);
       await closeAudioContext(context);
