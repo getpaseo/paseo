@@ -1,7 +1,15 @@
 import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { SPONSORS, SPONSOR_CONTACT_HREF, sponsorHref } from "./sponsors";
+import {
+  SPONSORS,
+  SPONSOR_CONTACT_HREF,
+  SPONSOR_TIERS,
+  sponsorHref,
+  tierAvailability,
+  type Sponsor,
+  type SponsorTier,
+} from "./sponsors";
 
 const REPO_ROOT = fileURLToPath(new URL("../../../../", import.meta.url));
 const WEBSITE_PUBLIC = fileURLToPath(new URL("../../public", import.meta.url));
@@ -16,6 +24,7 @@ const README_SPONSOR_CELLS = 3;
 
 const ACME = {
   name: "Acme",
+  tier: "standard" as const,
   url: "https://acme.dev",
   logo: { onDark: "", onLight: "" },
   description: "",
@@ -25,6 +34,12 @@ describe("sponsorHref", () => {
   it("tags a website link with the surface it is shown on", () => {
     expect(sponsorHref(ACME, "website", "docs-footer")).toBe(
       "https://acme.dev/?utm_source=paseo&utm_medium=website&utm_campaign=sponsor&utm_content=docs-footer",
+    );
+  });
+
+  it("tags the changelog rail apart from the docs", () => {
+    expect(sponsorHref(ACME, "website", "changelog-rail")).toBe(
+      "https://acme.dev/?utm_source=paseo&utm_medium=website&utm_campaign=sponsor&utm_content=changelog-rail",
     );
   });
 
@@ -50,7 +65,49 @@ function readmeSponsorCells(readme: string) {
   });
 }
 
+const TIERS: ReadonlyArray<SponsorTier> = ["gold", "standard"];
+
+function sponsorsOf(tier: SponsorTier, count: number): Sponsor[] {
+  return Array.from({ length: count }, (_, index) => ({
+    name: `${tier} ${index + 1}`,
+    tier,
+    url: `https://${tier}-${index + 1}.example`,
+    logo: { onDark: "/dark.svg", onLight: "/light.svg" },
+    description: `What ${tier} ${index + 1} makes.`,
+  }));
+}
+
+describe.each(TIERS)("tierAvailability for the %s tier", (tier) => {
+  const { spots } = SPONSOR_TIERS[tier];
+  const otherTier = tier === "gold" ? "standard" : "gold";
+
+  it.each([
+    { state: "empty", sold: 0, openSpots: spots, shouldInvite: true },
+    { state: "partly sold", sold: 1, openSpots: spots - 1, shouldInvite: true },
+    { state: "full", sold: spots, openSpots: 0, shouldInvite: false },
+  ])("answers for a $state list", ({ sold, openSpots, shouldInvite }) => {
+    const holders = sponsorsOf(tier, sold);
+    const inventory = [...sponsorsOf(otherTier, 1), ...holders];
+
+    expect(tierAvailability(inventory, tier)).toEqual({
+      sponsors: holders,
+      openSpots,
+      shouldInvite,
+    });
+  });
+});
+
 describe("SPONSORS", () => {
+  it("lists Gold sponsors first, the order every surface and README shows", () => {
+    expect(SPONSORS).toEqual(TIERS.flatMap((tier) => tierAvailability(SPONSORS, tier).sponsors));
+  });
+
+  it.each(TIERS)("never sells more %s spots than exist", (tier) => {
+    expect(tierAvailability(SPONSORS, tier).sponsors.length).toBeLessThanOrEqual(
+      SPONSOR_TIERS[tier].spots,
+    );
+  });
+
   it.each(SPONSORS)("ships both logo inks for $name", (sponsor) => {
     expect(existsSync(`${WEBSITE_PUBLIC}${sponsor.logo.onDark}`)).toBe(true);
     expect(existsSync(`${WEBSITE_PUBLIC}${sponsor.logo.onLight}`)).toBe(true);
