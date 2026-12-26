@@ -98,6 +98,7 @@ function renderComposer(first: TextReplacement) {
               client={null}
               defaultSendBehavior="interrupt"
               sendShortcut="enter"
+              muteAudioWhileDictating={false}
             />
           </ComposerKeyboardScopeProvider>
         </ToastProvider>

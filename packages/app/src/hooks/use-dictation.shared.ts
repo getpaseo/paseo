@@ -22,6 +22,7 @@ export interface UseDictationOptions {
   canStart?: () => boolean;
   canConfirm?: () => boolean;
   enableDuration?: boolean;
+  muteAudioWhileDictating: boolean;
 }
 
 export interface UseDictationResult {

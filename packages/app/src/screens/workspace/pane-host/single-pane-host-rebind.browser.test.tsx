@@ -410,7 +410,7 @@ function fakeDictationDaemon() {
 function fakeRecorder() {
   const { createMediaStreamSource, decodeAudioData } = AudioContext.prototype;
   const realRecorder = window.MediaRecorder;
-  const decodeRequested = createDeferred();
+  let decodeRequested = false;
   const decoded = createDeferred<AudioBuffer>();
   const recordings: HeldRecorder[] = [];
 
@@ -432,7 +432,7 @@ function fakeRecorder() {
     throw new Error("No stream source");
   };
   AudioContext.prototype.decodeAudioData = () => {
-    decodeRequested.resolve();
+    decodeRequested = true;
     return decoded.promise;
   };
   Object.defineProperty(window, "MediaRecorder", { configurable: true, value: HeldRecorder });
@@ -442,12 +442,11 @@ function fakeRecorder() {
   });
 
   return {
+    didDecodeAudio: () => decodeRequested,
     async handOver() {
       const [recording] = recordings;
       recording.ondataavailable?.({ data: new Blob(["compressed audio"]) });
       recording.dispatchEvent(new Event("stop"));
-      await decodeRequested.promise;
-      // One second of silence. Dictation passes it on in microtasks, all done by the next frame.
       decoded.resolve(new AudioBuffer({ length: 16_000, sampleRate: 16_000 }));
       await nextFrames();
     },
@@ -841,8 +840,9 @@ describe("a pane host that takes the next workspace in place", () => {
     expect(page.getByRole("button", { name: "Cancel dictation" }).query()).toBeNull();
 
     await expect.poll(() => daemon.cancelled).toEqual(daemon.started);
-    // The stream is cancelled, and the recorder's last audio must not open another.
+    // The stream is cancelled, and the recorder's last audio must be discarded without decoding or opening another stream.
     await recorder.handOver();
+    expect(recorder.didDecodeAudio()).toBe(false);
     expect(daemon.started).toHaveLength(1);
   });
 
