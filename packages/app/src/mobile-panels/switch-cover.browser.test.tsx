@@ -5,7 +5,7 @@ import {
   StackActions,
 } from "expo-router/react-navigation";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import React, { act, useLayoutEffect, type ReactNode } from "react";
+import React, { act, useLayoutEffect, useState, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { I18nextProvider } from "react-i18next";
 import { Keyboard, Text, View } from "react-native";
@@ -96,6 +96,7 @@ interface HarnessRuntime {
   autoLayoutWorkspace: string | null;
   controller: ReturnType<typeof useWorkspaceSwitchControllerForTest>;
   settledPanel: ReturnType<typeof useSettledMobilePanel> | null;
+  setCompact: (compact: boolean) => void;
 }
 
 let activeHarness: HarnessRuntime | null = null;
@@ -159,11 +160,13 @@ function SwitchProbe({
 }) {
   const controller = useWorkspaceSwitchControllerForTest();
   const settledPanel = useSettledMobilePanel();
+  const [compact, setCompact] = useState(true);
   if (activeHarness) {
     activeHarness.controller = controller;
     activeHarness.settledPanel = settledPanel;
+    activeHarness.setCompact = setCompact;
   }
-  useCompactSidebarBackHandler({ enabled: true, closeSidebar, backPressSource });
+  useCompactSidebarBackHandler({ enabled: compact, closeSidebar, backPressSource });
   return null;
 }
 
@@ -304,6 +307,7 @@ async function mountSwitchNavigationHarness(options?: {
     autoLayoutWorkspace: options?.autoLayoutWorkspace ?? null,
     controller: null,
     settledPanel: null,
+    setCompact: () => {},
   };
   activeHarness = runtime;
 
@@ -356,6 +360,9 @@ async function mountSwitchNavigationHarness(options?: {
     releasedLeases,
     getController: () => runtime.controller!,
     getSettledPanel: () => runtime.settledPanel!,
+    setCompact(compact: boolean) {
+      act(() => runtime.setCompact(compact));
+    },
     maskHost,
     indicatorHost,
     laidOut(workspaceId: string) {
@@ -589,7 +596,7 @@ describe("t=0 compact mobile workspace switch cover", () => {
     await expect.poll(() => getComputedStyle(h.maskHost()).opacity).toBe("0");
     await expect.poll(() => getComputedStyle(h.indicatorHost()).opacity).toBe("0");
 
-    // 3. Wait for drawer close to settle, then reopen normally: Back closes the sidebar.
+    // 3. Wait for drawer close to settle, then reopen normally: Back is no longer consumed.
     await expect
       .poll(() => usePanelStore.getState().mobilePanel.closingWorkspaceSidebar, { timeout: 2000 })
       .toBeFalsy();
@@ -597,12 +604,95 @@ describe("t=0 compact mobile workspace switch cover", () => {
       usePanelStore.getState().snapMobileAgentList();
     });
     await expect.poll(() => h.getSettledPanel().target).toBe("agent-list");
-    consumed = false;
     act(() => {
       consumed = backSource.pressBack();
     });
-    expect(consumed).toBe(true);
+    expect(consumed).toBe(false);
+    expect(h.closeSidebar).not.toHaveBeenCalled();
+  });
+});
+
+describe("Android Back in a compact workspace", () => {
+  async function mountOnChat() {
+    const backSource = createFakeBackPressSource();
+    const h = await mountSwitchNavigationHarness({ backPressSource: backSource });
+    act(() => {
+      usePanelStore.getState().showMobileAgent();
+    });
+    await expect.poll(() => h.getSettledPanel().target).toBe("agent");
+    return {
+      ...h,
+      backSource,
+      /** True when Paseo claimed the press, false when Android gets it and leaves the app. */
+      pressBack() {
+        let consumed = false;
+        act(() => {
+          consumed = backSource.pressBack();
+        });
+        return consumed;
+      },
+      panel: () => usePanelStore.getState().mobilePanel.target,
+    };
+  }
+
+  it("opens the workspace list from a chat, then leaves the app from the list", async () => {
+    const h = await mountOnChat();
+
+    expect(h.pressBack()).toBe(true);
+    await expect.poll(() => h.getSettledPanel().target).toBe("agent-list");
+
+    expect(h.pressBack()).toBe(false);
+    expect(h.panel()).toBe("agent-list");
+    expect(h.closeSidebar).not.toHaveBeenCalled();
+  });
+
+  it("leaves Back to an open file explorer", async () => {
+    const h = await mountOnChat();
+    act(() => {
+      usePanelStore.getState().showMobileFileExplorer();
+    });
+
+    expect(h.pressBack()).toBe(false);
+    expect(h.panel()).toBe("file-explorer");
+  });
+
+  it("leaves Back to Settings, and closes a list opened over it", async () => {
+    const h = await mountOnChat();
+    act(() => {
+      h.navRef.dispatch(StackActions.push("settings/[section]", { section: "general" }));
+    });
+
+    expect(h.pressBack()).toBe(false);
+    expect(h.panel()).toBe("agent");
+
+    act(() => {
+      usePanelStore.getState().showMobileAgentList();
+    });
+    await expect.poll(() => h.getSettledPanel().target).toBe("agent-list");
+    expect(h.pressBack()).toBe(true);
     expect(h.closeSidebar).toHaveBeenCalledTimes(1);
+    expect(h.panel()).toBe("agent");
+  });
+
+  it("lets an open overlay close first, also after the phone unfolds and folds again", async () => {
+    const h = await mountOnChat();
+    const closeOverlay = vi.fn(() => {
+      removeOverlay();
+      return true;
+    });
+    const removeOverlay = h.backSource.subscribe(closeOverlay);
+    h.setCompact(false);
+    h.setCompact(true);
+
+    expect(h.pressBack()).toBe(true);
+    expect(closeOverlay).toHaveBeenCalledTimes(1);
+    expect(h.panel()).toBe("agent");
+
+    h.setCompact(false);
+    expect(h.pressBack()).toBe(false);
+    h.setCompact(true);
+    expect(h.pressBack()).toBe(true);
+    expect(h.panel()).toBe("agent-list");
   });
 });
 
