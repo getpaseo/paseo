@@ -4,7 +4,7 @@ import { useHostQuery } from "@/data/host-query";
 import { useAccessStatus } from "@/devices/access/use-access-status";
 import { useRelayPairing, type RelayEnabling } from "@/devices/use-relay-pairing";
 import { useSessionStore } from "@/stores/session-store";
-import { useHostRuntimeIsConnected } from "@/runtime/host-runtime";
+import { useHostRuntimeSnapshot } from "@/runtime/host-runtime";
 import type { InviteEndpoints } from "./invite-form-model";
 import { signInRulesOf } from "@getpaseo/protocol/sign-in-status";
 
@@ -49,7 +49,9 @@ export function useInviteEndpoints(serverId: string): {
   currentAccountId: string | null;
   enableRelay: RelayEnabling;
 } {
-  const isConnected = useHostRuntimeIsConnected(serverId);
+  const runtime = useHostRuntimeSnapshot(serverId);
+  const isConnected = runtime?.connectionStatus === "online";
+  const onlineSince = Date.parse(runtime?.lastOnlineAt ?? "");
   const passwordConfigured = useSessionStore(
     (state) => state.sessions[serverId]?.serverInfo?.passwordConfigured === true,
   );
@@ -71,9 +73,12 @@ export function useInviteEndpoints(serverId: string): {
   // answer cached from the last open is never offered: the form waits for this open's read, and a
   // read that failed leaves no addresses rather than the stale ones.
   // All three are also read again while the form is open (a reconnect, a change on the host).
-  // The form keeps what it shows until that answer arrives.
+  // The form keeps what it shows until that answer arrives. The access status says who is signed
+  // in, which only a new connection changes, so only an answer from an earlier one holds it back.
+  const accessFromEarlierConnection =
+    accessQuery.isFetching && accessQuery.dataUpdatedAt < onlineSince;
   const current =
-    isConnected && !statusQuery.isFetching && !accessQuery.isFetching && !isOfferFetching;
+    isConnected && !statusQuery.isFetching && !accessFromEarlierConnection && !isOfferFetching;
   const waitingOnStatus =
     (statusQuery.isFetching && !statusQuery.isFetchedAfterMount) ||
     (accessQuery.isFetching && !accessQuery.isFetchedAfterMount);

@@ -9,6 +9,7 @@ import {
 import type { ServerInfoStatusPayload } from "@getpaseo/protocol/messages";
 import { act, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
+import { accessStatusQueryKey } from "@/data/access-status";
 import { queryClient } from "@/data/query-client";
 import { releasable } from "@/test/releasable";
 import { connectReconnectingHost } from "@/test/reconnecting-host";
@@ -108,6 +109,29 @@ describe("useInviteForm", () => {
       step: "share",
       link: expect.stringContaining("192.168.1.9:6767"),
     });
+  });
+
+  it("stays ready while the host rereads its access rules on the same connection", async () => {
+    const host = { answering: Promise.resolve() };
+    const { result } = await openFormOnHost({
+      answers: {
+        getDaemonStatus: async () =>
+          ({ requestId: "status", listen: "192.168.1.4:6767" }) as DaemonStatus,
+        getAccessStatus: async () => {
+          await host.answering;
+          return { requestId: "access", currentAccount: { id: "account-a" } } as AccessStatus;
+        },
+      },
+    });
+
+    const access = heldReply();
+    host.answering = access.answering;
+    act(() => {
+      void queryClient.invalidateQueries({ queryKey: accessStatusQueryKey("invite-form") });
+    });
+    await waitFor(() => expect(queryClient.isFetching()).toBe(1));
+    expect(result.current.state.canSubmit).toBe(true);
+    access.answer();
   });
 
   it("makes no relay invite after a reconnect until the host has sent its current offer", async () => {

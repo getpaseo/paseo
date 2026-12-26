@@ -36,8 +36,8 @@ const CONNECTION_ORDER: readonly InviteConnection[] = ["relay", "direct", "tails
 
 export interface InviteEndpoints {
   /**
-   * False while the host is away or is being asked again, when these are its earlier answers. The
-   * form still shows them and makes no invite from them.
+   * False while the host is away, or has come back and not yet answered again. The form still
+   * shows its earlier answers and makes no invite from them.
    */
   current: boolean;
   /** What a device without an invite needs. Null when the host would not say; no warning is shown then. */
