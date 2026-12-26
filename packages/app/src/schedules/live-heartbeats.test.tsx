@@ -6,6 +6,7 @@ import type { SessionOutboundMessage } from "@getpaseo/protocol/messages";
 import type { ScheduleSummary } from "@getpaseo/protocol/schedule/types";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, renderHook, waitFor } from "@testing-library/react";
+import { IDBKeyRange as FakeIDBKeyRange, indexedDB as fakeIndexedDb } from "fake-indexeddb";
 import { useEffect, type PropsWithChildren } from "react";
 import { afterEach, describe, expect, it } from "vitest";
 import { queryClient } from "@/data/query-client";
@@ -16,10 +17,11 @@ import {
   useHostRuntimeStore,
 } from "@/runtime/host-runtime";
 import { ReplicaCache } from "@/runtime/replica-cache";
-import { replicaPayloadBytes } from "@/runtime/replica-cache/payload-bytes";
-import type { ReplicaRow, ReplicaRowStore } from "@/runtime/replica-cache/row-store";
+import { REPLICA_ROW_STORE_SCHEMA_VERSION } from "@/runtime/replica-cache/row-store";
+import { createIndexedDbReplicaRowStore } from "@/runtime/replica-cache/row-store.web";
 import { subscriptionFixture } from "@/runtime/subscription-fixture";
 import { toDaemonServerInfo, useSessionStore } from "@/stores/session-store";
+import type { HostRuntimeSyncSource } from "@/sync";
 import { connectReconnectingHost } from "@/test/reconnecting-host";
 import {
   connectDaemonClient,
@@ -31,11 +33,7 @@ import {
   type SyncTestRoute,
 } from "@/test/sync-host";
 import { summarizeAgentHeartbeats } from "./agent-heartbeats";
-import {
-  createLiveHeartbeatsStore,
-  LiveHeartbeatsHost,
-  useAgentHeartbeats,
-} from "./live-heartbeats";
+import { liveHeartbeatsStoreOf, LiveHeartbeatsHost, useAgentHeartbeats } from "./live-heartbeats";
 
 const AGENT_A = "11111111-1111-4111-8111-111111111111";
 const AGENT_B = "22222222-2222-4222-8222-222222222222";
@@ -167,66 +165,30 @@ async function createRuntimeWithLiveHeartbeats(options: {
   };
 }
 
-function createMemoryReplicaRowStore(): ReplicaRowStore {
-  const rows = new Map<string, ReplicaRow>();
-  const keyOf = (r: { serverId: string; kind: string; id: string }) =>
-    `${r.serverId}\0${r.kind}\0${r.id}`;
-  const query = (serverId: string, kinds: readonly string[], ids?: readonly string[]) => {
-    const kindSet = new Set(kinds);
-    const idSet = ids ? new Set(ids) : null;
-    return Array.from(rows.values()).filter(
-      (row) => row.serverId === serverId && kindSet.has(row.kind) && (!idSet || idSet.has(row.id)),
-    );
-  };
-  return {
-    open: async () => {},
-    read: async (serverId, kinds, ids) => query(serverId, kinds, ids),
-    readSync: (serverId, kinds, ids) => query(serverId, kinds, ids),
-    readIndex: async () => {
-      const byHost = new Map<string, ReplicaRow[]>();
-      for (const row of rows.values()) {
-        const list = byHost.get(row.serverId) ?? [];
-        list.push(row);
-        byHost.set(row.serverId, list);
-      }
-      return Array.from(byHost.entries()).map(([serverId, hostRows]) => ({
-        serverId,
-        rows: hostRows.map((row) => ({
-          serverId: row.serverId,
-          kind: row.kind,
-          id: row.id,
-          bytes: replicaPayloadBytes(row.payload),
-        })),
-      }));
-    },
-    apply: async (changes) => {
-      for (const del of changes.deletes) rows.delete(keyOf(del));
-      for (const row of changes.upserts) rows.set(keyOf(row), row);
-    },
-    deleteHost: async (serverId) => {
-      for (const [key, row] of rows) {
-        if (row.serverId === serverId) rows.delete(key);
-      }
-    },
-    renameHost: async (oldServerId, newServerId) => {
-      for (const [key, row] of Array.from(rows.entries())) {
-        if (row.serverId === oldServerId) {
-          rows.delete(key);
-          const renamed = { ...row, serverId: newServerId };
-          rows.set(keyOf(renamed), renamed);
-        }
-      }
-    },
-    clear: async () => {
-      rows.clear();
-    },
-  };
+function setDocumentVisibility(state: "visible" | "hidden"): void {
+  Object.defineProperty(document, "visibilityState", {
+    configurable: true,
+    value: state,
+  });
+  document.dispatchEvent(new Event("visibilitychange"));
 }
 
 describe("LiveHeartbeatCollection app integration", () => {
-  it("hydrates cached live heartbeats from ReplicaCache before handshake", async () => {
+  it("hydrates cached live heartbeats from ReplicaCache before handshake via the production host adapter", async () => {
+    const previousIndexedDb = globalThis.indexedDB;
+    const previousIdbKeyRange = globalThis.IDBKeyRange;
+    globalThis.indexedDB = fakeIndexedDb;
+    globalThis.IDBKeyRange = FakeIDBKeyRange;
+    cleanups.push(() => {
+      globalThis.indexedDB = previousIndexedDb;
+      globalThis.IDBKeyRange = previousIdbKeyRange;
+    });
+
     const serverId = "srv-cold-hb";
-    const rowStore = createMemoryReplicaRowStore();
+    const rowStore = createIndexedDbReplicaRowStore({
+      databaseName: `live-heartbeats-cold-${crypto.randomUUID()}`,
+      schemaVersion: REPLICA_ROW_STORE_SCHEMA_VERSION,
+    });
     const cache = new ReplicaCache(rowStore, {
       appVersion: "0.23.0",
       clearLegacyCache: async () => undefined,
@@ -242,34 +204,58 @@ describe("LiveHeartbeatCollection app integration", () => {
     });
     await cache.flush();
 
-    // Fresh cache & store with NO client connected (pre-handshake).
+    // Fresh cache & runtime source with NO client connected (pre-handshake),
+    // routed through production `liveHeartbeatsStoreOf` -> `hostRuntimeSyncHost`.
     const coldCache = new ReplicaCache(rowStore, {
       appVersion: "0.23.0",
       clearLegacyCache: async () => undefined,
     });
     coldCache.setHosts([serverId]);
-    const toHydrated = (entry: Awaited<ReturnType<ReplicaCache["readSyncRow"]>>) =>
-      entry
-        ? {
-            accountId: entry.accountId,
-            persisted: { cursor: entry.cursor, state: entry.state, hasOlder: entry.hasOlder },
-          }
-        : null;
-    const store = createLiveHeartbeatsStore({
+    const runtimeSource: HostRuntimeSyncSource = {
       getClient: () => null,
       subscribe: () => () => {},
-      readCachedSyncSync: (partitionKey) => {
-        const entry = coldCache.readSyncRowSync(serverId, partitionKey);
-        return entry === undefined ? undefined : toHydrated(entry);
-      },
-      readCachedSync: async (partitionKey) =>
-        toHydrated(await coldCache.readSyncRow(serverId, partitionKey)),
-    });
+      readCachedSyncRowSync: (id, partitionKey) => coldCache.readSyncRowSync(id, partitionKey),
+      readCachedSyncRow: (id, partitionKey) => coldCache.readSyncRow(id, partitionKey),
+    };
+    const store = liveHeartbeatsStoreOf(serverId, runtimeSource);
 
     const release = store.subscribe(() => {});
     cleanups.push(release);
     await waitFor(() => expect(store.getSnapshot().status).toBe("stale"));
     expect(store.getSnapshot().data?.items).toEqual([cached]);
+  });
+
+  it("evicts removed hosts from the registry while keeping snapshots when the app hides", async () => {
+    const serverId = "srv-evict-hb";
+    const env = await createRuntimeWithLiveHeartbeats({
+      serverId,
+      initialHeartbeats: [makeHeartbeat("hb-evict", AGENT_A)],
+    });
+    cleanups.push(() => setDocumentVisibility("visible"));
+
+    const view = render(null, { wrapper: env.Wrapper });
+    const heldStore = liveHeartbeatsStoreOf(serverId, env.store);
+    await waitFor(() =>
+      expect(heartbeatIds(heldStore.getSnapshot().data?.items)).toEqual(["hb-evict"]),
+    );
+
+    // Temporarily hiding the app unsubscribes LiveHeartbeatsHost, keeping the store and stale data.
+    act(() => setDocumentVisibility("hidden"));
+    expect(liveHeartbeatsStoreOf(serverId, env.store)).toBe(heldStore);
+    expect(heldStore.getSnapshot().status).toBe("stale");
+    expect(heartbeatIds(heldStore.getSnapshot().data?.items)).toEqual(["hb-evict"]);
+    act(() => setDocumentVisibility("visible"));
+    await waitFor(() => expect(heldStore.getSnapshot().status).toBe("ready"));
+
+    // Removing the host evicts its store from the registry so a later host with the same ID
+    // starts fresh with no retained pre-handshake snapshot.
+    await act(async () => {
+      await env.store.removeHost(serverId);
+    });
+    const freshStore = liveHeartbeatsStoreOf(serverId, env.store);
+    expect(freshStore).not.toBe(heldStore);
+    expect(freshStore.getSnapshot().data).toBeNull();
+    view.unmount();
   });
 
   it("holds one host subscription across agent unmounts and switches with 0 extra sync requests", async () => {
@@ -535,7 +521,9 @@ describe("LiveHeartbeatCollection app integration", () => {
       }),
     );
 
-    const { result } = connection.render(() => useAgentHeartbeatsWithDirectory(serverId, AGENT_A));
+    let activeAgentId = AGENT_A;
+    const view = connection.render(() => useAgentHeartbeatsWithDirectory(serverId, activeAgentId));
+    const { result } = view;
     await waitFor(() => expect(scheduleListReads).toBe(1));
     await waitFor(() => expect(agentListeners.size).toBeGreaterThan(0));
     expect(result.current.heartbeats).toEqual([]);
@@ -550,18 +538,50 @@ describe("LiveHeartbeatCollection app integration", () => {
     await waitFor(() => expect(heartbeatIds(result.current.heartbeats)).toEqual(["hb-legacy"]));
     expect(scheduleListReads).toBe(2);
 
-    // Recurring heartbeat fires and finishes while waiting backgroundWork stays constant ->
-    // turn transition refreshes schedule/list so nextRunAt advances instead of staying stale.
+    // Turn start and turn completion each independently refresh schedule/list while waiting
+    // backgroundWork stays constant, so recurring nextRunAt advances at either boundary.
     hostSchedules = [
       makeHeartbeat("hb-legacy", AGENT_A, { nextRunAt: "2026-12-31T08:00:00.000Z" }),
     ];
     emitAgentUpdate({ status: "running", backgroundWork: { count: 1, runningCount: 0 } });
-    emitAgentUpdate({ status: "idle", backgroundWork: { count: 1, runningCount: 0 } });
     await waitFor(() =>
       expect(result.current.heartbeats[0]?.nextRunAt).toBe("2026-12-31T08:00:00.000Z"),
     );
 
-    // Stays visible while offline and hides past run times.
+    hostSchedules = [
+      makeHeartbeat("hb-legacy", AGENT_A, { nextRunAt: "2027-01-01T08:00:00.000Z" }),
+    ];
+    emitAgentUpdate({ status: "idle", backgroundWork: { count: 1, runningCount: 0 } });
+    await waitFor(() =>
+      expect(result.current.heartbeats[0]?.nextRunAt).toBe("2027-01-01T08:00:00.000Z"),
+    );
+
+    // Another client creates a heartbeat for Agent B while Agent B is closed; switching to Agent B
+    // within the 60s stale window refreshes the cached host list and shows B's heartbeat.
+    hostSchedules = [
+      makeHeartbeat("hb-legacy", AGENT_A, { nextRunAt: "2027-01-01T08:00:00.000Z" }),
+      makeHeartbeat("hb-legacy-b", AGENT_B, { nextRunAt: "2027-01-02T08:00:00.000Z" }),
+    ];
+    emitAgentUpdate({ id: AGENT_B, backgroundWork: { count: 1, runningCount: 0 } });
+    activeAgentId = AGENT_B;
+    view.rerender();
+    await waitFor(() => expect(heartbeatIds(result.current.heartbeats)).toEqual(["hb-legacy-b"]));
+
+    // Remote deletion of Agent B's heartbeat while Agent A is open clears B when switching back.
+    activeAgentId = AGENT_A;
+    view.rerender();
+    await waitFor(() => expect(heartbeatIds(result.current.heartbeats)).toEqual(["hb-legacy"]));
+    hostSchedules = [
+      makeHeartbeat("hb-legacy", AGENT_A, { nextRunAt: "2027-01-01T08:00:00.000Z" }),
+    ];
+    activeAgentId = AGENT_B;
+    view.rerender();
+    await waitFor(() => expect(result.current.heartbeats).toEqual([]));
+
+    // Switch back to Agent A and verify it stays visible while offline with stale flag set.
+    activeAgentId = AGENT_A;
+    view.rerender();
+    await waitFor(() => expect(heartbeatIds(result.current.heartbeats)).toEqual(["hb-legacy"]));
     await connection.disconnect();
     expect(heartbeatIds(result.current.heartbeats)).toEqual(["hb-legacy"]);
     expect(result.current.isStale).toBe(true);

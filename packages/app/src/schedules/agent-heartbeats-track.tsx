@@ -4,7 +4,14 @@ import Pause from "lucide-react-native/icons/pause";
 import Play from "lucide-react-native/icons/play";
 import RotateCw from "lucide-react-native/icons/rotate-cw";
 import type { TFunction } from "i18next";
-import { useCallback, useMemo, type ReactElement, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+  type ReactElement,
+  type ReactNode,
+} from "react";
 import { Text, View } from "react-native";
 import { useTranslation } from "react-i18next";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
@@ -17,6 +24,7 @@ import { buildSchedulesRoute } from "@/utils/host-routes";
 import { formatCadence, resolveScheduleTitle } from "@/utils/schedule-format";
 import {
   formatHeartbeatRunTime,
+  nextHeartbeatExpiryDelayMs,
   summarizeAgentHeartbeats,
   visibleHeartbeatNextRunAt,
   type AgentHeartbeatsSummary,
@@ -41,7 +49,16 @@ export function AgentHeartbeatsTrack({
 }): ReactElement | null {
   const { t } = useTranslation();
   const { heartbeats, isOnline, isStale } = useAgentHeartbeats(serverId, agentId);
+  const [expiryTick, setExpiryTick] = useState(0);
   const openSchedules = useCallback(() => router.push(buildSchedulesRoute()), []);
+
+  useEffect(() => {
+    if (!isStale) return;
+    const delayMs = nextHeartbeatExpiryDelayMs(heartbeats);
+    if (delayMs === null) return;
+    const timer = setTimeout(() => setExpiryTick((tick) => tick + 1), delayMs);
+    return () => clearTimeout(timer);
+  }, [expiryTick, heartbeats, isStale]);
 
   if (heartbeats.length === 0) return null;
 

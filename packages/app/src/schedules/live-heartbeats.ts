@@ -15,6 +15,7 @@ import {
   useHostRuntimeConnectionStatus,
   useHostRuntimeStore,
   useHosts,
+  type HostRuntimeStore,
 } from "@/runtime/host-runtime";
 import { useSessionStore, type Agent } from "@/stores/session-store";
 import {
@@ -46,18 +47,37 @@ export function createLiveHeartbeatsStore(connection: HostSyncConnection): LiveH
   });
 }
 
-const storesByRuntime = new WeakMap<HostRuntimeSyncSource, Map<string, LiveHeartbeatsStore>>();
+type LiveHeartbeatsRuntime = HostRuntimeSyncSource &
+  Partial<Pick<HostRuntimeStore, "getHosts" | "subscribeHostList">>;
 
-/** The host's shared live heartbeats store, scoped to its runtime instance. */
-export function liveHeartbeatsStoreOf(
-  serverId: string,
-  runtime: HostRuntimeSyncSource = getHostRuntimeStore(),
-): LiveHeartbeatsStore {
+const storesByRuntime = new WeakMap<LiveHeartbeatsRuntime, Map<string, LiveHeartbeatsStore>>();
+
+function ensureRuntimeStores(runtime: LiveHeartbeatsRuntime): Map<string, LiveHeartbeatsStore> {
   let stores = storesByRuntime.get(runtime);
   if (!stores) {
     stores = new Map();
     storesByRuntime.set(runtime, stores);
+    if (runtime.subscribeHostList && runtime.getHosts) {
+      const getHosts = () => runtime.getHosts!();
+      let knownHosts = new Set(getHosts().map((host) => host.serverId));
+      runtime.subscribeHostList(() => {
+        const nextHosts = new Set(getHosts().map((host) => host.serverId));
+        for (const serverId of knownHosts) {
+          if (!nextHosts.has(serverId)) stores!.delete(serverId);
+        }
+        knownHosts = nextHosts;
+      });
+    }
   }
+  return stores;
+}
+
+/** The host's shared live heartbeats store, scoped to its runtime instance. */
+export function liveHeartbeatsStoreOf(
+  serverId: string,
+  runtime: LiveHeartbeatsRuntime = getHostRuntimeStore(),
+): LiveHeartbeatsStore {
+  const stores = ensureRuntimeStores(runtime);
   let store = stores.get(serverId);
   if (!store) {
     store = createLiveHeartbeatsStore(hostRuntimeSyncHost(serverId, runtime));
@@ -132,15 +152,29 @@ export function useAgentHeartbeats(serverId: string, agentId: string): AgentHear
   const heartbeats = useMemo(() => {
     if (useLegacyFallback) {
       return legacySchedules.loadState.status === "loaded"
-        ? selectAgentHeartbeats(legacySchedules.loadState.data, { serverId, agentId })
+        ? selectAgentHeartbeats(
+            legacySchedules.loadState.data.filter((schedule) => schedule.serverId === serverId),
+            agentId,
+          )
         : [];
     }
     const items = liveSnapshot?.data?.items;
-    return items ? selectAgentHeartbeats(items, { agentId }) : [];
+    return items ? selectAgentHeartbeats(items, agentId) : [];
   }, [agentId, legacySchedules.loadState, liveSnapshot?.data?.items, serverId, useLegacyFallback]);
 
   const queryClient = useQueryClient();
   const hasHeartbeats = heartbeats.length > 0;
+
+  // COMPAT(liveHeartbeats): added in v0.23.0, remove fallback after 2027-06-26.
+  // Switching to or reopening an agent on an older daemon may read a host schedule list cached
+  // while that agent was closed and not watched; refresh the cached list when one exists.
+  useEffect(() => {
+    if (!useLegacyFallback) return;
+    const queryKey = hostSchedulesQueryKey(serverId);
+    if (queryClient.getQueryData(queryKey) !== undefined) {
+      void queryClient.invalidateQueries({ queryKey });
+    }
+  }, [agentId, queryClient, serverId, useLegacyFallback]);
 
   // COMPAT(liveHeartbeats): added in v0.23.0, remove fallback after 2027-06-26.
   // Older daemons do not push heartbeat.live updates; refresh the open composer's fallback
