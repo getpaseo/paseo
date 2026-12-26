@@ -121,6 +121,7 @@ import {
   openCompactDisplaySettings,
   openDisplaySettings,
   openTabbedSettings,
+  openLastSettingsTabLink,
   openTabbedSettingsLink,
   reloadSavedDisplaySettings,
   replaceTitle,
@@ -1159,6 +1160,12 @@ test("a settings screen link opens its tab, unavailable while the plugin is off"
 
 test.describe("compact plugin settings", () => {
   test.use({ viewport: { width: 390, height: 844 } });
+
+  test("a link to a tab past the phone's width shows that tab", async ({ page }) => {
+    await withSettingsPlugins(async () => {
+      await openLastSettingsTabLink(page);
+    });
+  });
 
   test("Back and plugin re-enable restore the settings screen", async ({ page }) => {
     await withSettingsPlugins(async ({ client }) => {
