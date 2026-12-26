@@ -8,6 +8,14 @@ export const PluginRequirementsSchema = z.object({
 });
 export type PluginRequirements = z.infer<typeof PluginRequirementsSchema>;
 
+/**
+ * How long a plugin provider may take to finish connecting, in milliseconds.
+ * Optional: plugins that omit it keep the daemon default (30s). The schema
+ * only accepts positive integers; the runtime clamps it to [1s, 300s].
+ */
+export const PluginProviderConnectTimeoutMsSchema = z.number().int().positive().optional();
+export type PluginProviderConnectTimeoutMs = z.infer<typeof PluginProviderConnectTimeoutMsSchema>;
+
 export const DirectoryPluginSourceSchema = z.object({
   source: z.literal("directory"),
   path: z.string().min(1),

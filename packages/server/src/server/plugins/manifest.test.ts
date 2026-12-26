@@ -77,6 +77,31 @@ describe("plugin manifest", () => {
     await expect(readPluginManifest(directory)).rejects.toThrow();
   });
 
+  it("reads a declared provider connect deadline", async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), "paseo-plugin-manifest-"));
+    directories.push(directory);
+    await writeFile(
+      path.join(directory, "paseo-plugin.json"),
+      JSON.stringify({ id: "slow-bridge", providerConnectTimeoutMs: 90_000 }),
+    );
+    await expect(readPluginManifest(directory)).resolves.toMatchObject({
+      providerConnectTimeoutMs: 90_000,
+    });
+  });
+
+  it.each([0, -1, 1.5, "90000"])(
+    "rejects an invalid provider connect deadline: %j",
+    async (providerConnectTimeoutMs) => {
+      const directory = await mkdtemp(path.join(tmpdir(), "paseo-plugin-manifest-"));
+      directories.push(directory);
+      await writeFile(
+        path.join(directory, "paseo-plugin.json"),
+        JSON.stringify({ id: "slow-bridge", providerConnectTimeoutMs }),
+      );
+      await expect(readPluginManifest(directory)).rejects.toThrow();
+    },
+  );
+
   it("accepts omitted metadata and empty media", async () => {
     const directory = await mkdtemp(path.join(tmpdir(), "paseo-plugin-manifest-"));
     directories.push(directory);

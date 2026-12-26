@@ -121,6 +121,9 @@ import {
 } from "./notifications.js";
 
 const REQUEST_TIMEOUT_MS = 30_000;
+// Any provider-specific connect deadline is clamped into this range.
+const MIN_PROVIDER_CONNECT_TIMEOUT_MS = 1_000;
+const MAX_PROVIDER_CONNECT_TIMEOUT_MS = 300_000;
 const WORKTREE_MANAGER_TIMEOUT_MS = 120_000;
 const TOOL_CALL_TIMEOUT_MS = 10 * 60_000;
 
@@ -354,6 +357,8 @@ interface PluginRuntimeDependencies {
   launchSlots?: LimitFunction;
   /** Compiles a built-in that ships without prebuilt bundles. */
   compileBuiltinSource?: typeof compileDirectoryPlugin;
+  /** Bounded wait for one provider connection; clamped to [1s, 300s], default 30s. */
+  providerConnectTimeoutMs?: (providerId: string) => number;
 }
 
 // Plugin processes use the most memory while initializing, and daemons run under a memory cap.
@@ -543,6 +548,7 @@ export class PluginRuntime {
   private readonly logTails = new Map<string, PluginLogTail>();
   private readonly logger: pino.Logger;
   private readonly spawnChild: () => PluginChild;
+  private readonly providerConnectTimeoutMs: (providerId: string) => number;
   private sessionHost: PluginPaseoSessionHost | null;
   private readonly listeners = new Set<(pluginId: string, error?: string) => void>();
   private readonly unexpectedExitListeners = new Set<(pluginId: string, reason: string) => void>();
@@ -562,6 +568,8 @@ export class PluginRuntime {
     });
     this.spawnChild = dependencies.spawnChild ?? (() => spawnPluginChild());
     this.launchSlots = dependencies.launchSlots ?? pLimit(DEFAULT_LAUNCH_CONCURRENCY);
+    this.providerConnectTimeoutMs =
+      dependencies.providerConnectTimeoutMs ?? (() => REQUEST_TIMEOUT_MS);
     this.sessionHost = dependencies.sessionHost ?? null;
     this.notifications = new PluginNotificationDispatcher({
       deliver: (notification) => this.requireSessionHost().sendPluginNotification(notification),
@@ -917,6 +925,20 @@ export class PluginRuntime {
     );
   }
 
+  private resolveProviderConnectTimeoutMs(providerId: string): number {
+    let requested: number;
+    try {
+      requested = this.providerConnectTimeoutMs(providerId);
+    } catch {
+      return REQUEST_TIMEOUT_MS;
+    }
+    if (!Number.isFinite(requested)) return REQUEST_TIMEOUT_MS;
+    return Math.min(
+      MAX_PROVIDER_CONNECT_TIMEOUT_MS,
+      Math.max(MIN_PROVIDER_CONNECT_TIMEOUT_MS, requested),
+    );
+  }
+
   async connectProvider(
     pluginId: string,
     providerId: string,
@@ -955,6 +977,7 @@ export class PluginRuntime {
       resolveClosed,
       rejectClosed,
     };
+    const connectTimeoutMs = this.resolveProviderConnectTimeoutMs(providerId);
     loaded.providerConnections.set(connectionId, state);
     const timeout = setTimeout(() => {
       if (state.connected) return;
@@ -962,9 +985,12 @@ export class PluginRuntime {
         loaded,
         connectionId,
         state,
-        new Error(`Plugin provider connection timed out: ${pluginId}.${providerId}`),
+        new Error(
+          `Plugin provider connection timed out: ${pluginId}.${providerId} ` +
+            `(connect deadline ${connectTimeoutMs}ms)`,
+        ),
       );
-    }, REQUEST_TIMEOUT_MS);
+    }, connectTimeoutMs);
     void send(loaded.child, {
       type: "provider.connect",
       providerId,

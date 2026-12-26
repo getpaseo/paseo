@@ -1,7 +1,11 @@
 import { readFile, stat } from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
-import { PluginIdSchema, PluginRequirementsSchema } from "@getpaseo/protocol/messages";
+import {
+  PluginIdSchema,
+  PluginProviderConnectTimeoutMsSchema,
+  PluginRequirementsSchema,
+} from "@getpaseo/protocol/messages";
 import {
   assertPluginCompatibility,
   validatePluginRequirements,
@@ -35,6 +39,7 @@ const PluginManifestSchema = z.object({
   ).optional(),
   media: z.array(z.union([PluginAssetPathSchema, z.url({ protocol: /^https$/ })])).optional(),
   requirements: PluginRequirementsSchema.strip().optional(),
+  providerConnectTimeoutMs: PluginProviderConnectTimeoutMsSchema,
   build: z.array(PluginBuildCommandSchema).min(1).optional(),
 });
 
