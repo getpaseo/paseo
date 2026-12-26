@@ -1,5 +1,6 @@
 import { copyFile, mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import {
   createMemoryDeviceKeyStore,
@@ -13,6 +14,7 @@ import { createTempDir } from "../../test-utils/temp-dir.js";
 import { resolveDaemonVersion } from "../daemon-version.js";
 import { createTestAgentClient, createTestAgentClients } from "../test-utils/fake-agent-client.js";
 import { createTestPaseoDaemon } from "../test-utils/paseo-daemon.js";
+import { BuiltinPluginLoader } from "./builtin/index.js";
 import {
   makeTestDaemonClient,
   writeProbePlugin,
@@ -23,6 +25,7 @@ import { createAttentionLog } from "./test-fixtures/attention-log.js";
 import { createImportableAgentClient } from "./test-fixtures/importable-agent-client.js";
 import { probeScheduleAccess } from "./test-fixtures/schedule-access-probe.js";
 import { probeSessionImport } from "./test-fixtures/session-import-probe.js";
+import { probeUsage } from "./test-fixtures/usage-probe.js";
 
 interface AuditRecord {
   hook: string;
@@ -1142,6 +1145,84 @@ test("listing provider sessions needs workspace.read and importing one workspace
       permissions: DAEMON_PERMISSIONS.filter((permission) => permission !== "workspace.read"),
     });
     await expect(probeAsService("from-service")).resolves.toMatchObject({ list: denied });
+  } finally {
+    await collaborator?.close().catch(() => undefined);
+    await owner.close().catch(() => undefined);
+    await daemon.close();
+  }
+}, 90_000);
+
+test("listing usage needs daemon.read in every plugin context", async () => {
+  const version = resolveDaemonVersion(import.meta.url);
+  const pluginDirectory = await writeProbePlugin({
+    id: "usage-guard",
+    version,
+    probeFile: "usage-probe.ts",
+    probeName: "probeUsage",
+    inputSchema: "z.object({})",
+  });
+  const daemon = await createTestPaseoDaemon({
+    builtinPlugins: new BuiltinPluginLoader(
+      fileURLToPath(new URL("./test-fixtures/", import.meta.url)),
+      ["usage-source"],
+    ),
+  });
+  const url = `ws://127.0.0.1:${daemon.port}/ws`;
+  const owner = makeDeviceClient({ url, version });
+  let collaborator: DaemonClient | null = null;
+
+  const ids = ["fixture:bad", "fixture:expired", "fixture:one", "fixture:throws"];
+  const statuses = ["error", "unavailable", "available", "error"];
+  const listed = {
+    list: ids.map((id, index) => `${id}=${statuses[index]}`).join(","),
+    heard: ids.join(","),
+  };
+  const denied = { list: expect.stringMatching(/not authorized|access_denied/i), heard: "" };
+
+  try {
+    await owner.connect();
+    await owner.patchDaemonConfig({ pluginsEnabled: true });
+    await owner.installDirectoryPlugin(pluginDirectory);
+
+    const invite = await owner.createAccessInvitation({
+      targetKind: "new_account",
+      targetLabel: "Usage reader",
+      targetPermissions: ["workspace.read"],
+    });
+    collaborator = makeDeviceClient({ url, version, invite: invite.token });
+    await collaborator.connect();
+    const accountId = (await collaborator.getAccessStatus()).currentAccount.id;
+    const client = createPaseoApi(collaborator);
+    const probeAsCaller = () => collaborator!.invokePluginRpc("usage-guard", "probe-caller", {});
+    const probeAsService = () => owner.invokePluginRpc("usage-guard", "probe-service", {});
+
+    // Without daemon.read, neither the client SDK nor ctx.paseo lists anything.
+    await expect(probeUsage(client)).resolves.toEqual(denied);
+    await expect(probeAsCaller()).resolves.toEqual(denied);
+
+    // daemon.read alone is enough for the client SDK.
+    await owner.updateAccessAccount({ accountId, permissions: ["daemon.read"] });
+    await expect(probeUsage(client)).resolves.toEqual(listed);
+
+    // ctx.paseo needs the same; workspace.read only lets the caller reach the probe.
+    await owner.updateAccessAccount({
+      accountId,
+      permissions: ["workspace.read", "daemon.read"],
+    });
+    await expect(probeAsCaller()).resolves.toEqual(listed);
+
+    // server.paseo starts unrestricted; every other permission together lists nothing.
+    await expect(probeAsService()).resolves.toEqual(listed);
+    await owner.updateAccessAccount({
+      accountId: "plugin:usage-guard",
+      permissions: DAEMON_PERMISSIONS.filter((permission) => permission !== "daemon.read"),
+    });
+    await expect(probeAsService()).resolves.toEqual(denied);
+    await owner.updateAccessAccount({
+      accountId: "plugin:usage-guard",
+      permissions: ["daemon.read"],
+    });
+    await expect(probeAsService()).resolves.toEqual(listed);
   } finally {
     await collaborator?.close().catch(() => undefined);
     await owner.close().catch(() => undefined);
