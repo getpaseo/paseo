@@ -24,6 +24,7 @@ export function TailEllipsisText({
   const fullText = useRef<Text>(null);
   const candidateTexts = useMemo(() => candidates.map(() => createRef<Text>()), [candidates]);
   const [fitted, setFitted] = useState({ text, shown: text });
+  const showing = fitted.text === text ? fitted.shown : text;
 
   const fit = useCallback(() => {
     const boxWidth = readLayoutWidth(box.current);
@@ -38,10 +39,13 @@ export function TailEllipsisText({
       measurements: { boxWidth, fullWidth, candidateWidths },
     });
     const shown = decision.kind === "truncated" ? decision.text : text;
-    setFitted((previous) =>
-      previous.text === text && previous.shown === shown ? previous : { text, shown },
-    );
-  }, [candidates, candidateTexts, text]);
+    // Only a change to what is shown is a state update. Setting the same state again is not free:
+    // React keeps the update queued at the urgency of this measurement, and a later render that is
+    // less urgent has to be followed by another one in the same task just to drop it.
+    if (shown !== showing) {
+      setFitted({ text, shown });
+    }
+  }, [candidates, candidateTexts, text, showing]);
   // Every commit, because a sibling can give the box more room without changing this text.
   useLayoutEffect(fit);
 
@@ -63,7 +67,7 @@ export function TailEllipsisText({
           ellipsizeMode="tail"
           testID={testID}
         >
-          {fitted.text === text ? fitted.shown : text}
+          {showing}
         </Text>
       </View>
       <View
