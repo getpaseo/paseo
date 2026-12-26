@@ -1,10 +1,9 @@
+import { execFileSync } from "node:child_process";
 import {
   chmodSync,
-  closeSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
-  openSync,
   readFileSync,
   rmSync,
   writeFileSync,
@@ -181,35 +180,19 @@ describe("probeExecutable", () => {
       }
     },
   );
-
-  // POSIX-only: file-descriptor exhaustion relies on /dev/null and POSIX fd bookkeeping.
-  // The vitest forks pool gives this file its own process, so the table is refilled
-  // and emptied inside one test without starving the rest of the suite.
   test.skipIf(isPlatform("win32"))(
-    "reports an installed binary as available when spawning fails on transient resource exhaustion",
-    async () => {
-      const fds: number[] = [];
-      try {
-        for (;;) {
-          fds.push(openSync("/dev/null", "r"));
-        }
-      } catch (error) {
-        expect((error as NodeJS.ErrnoException).code).toMatch(/^EMFILE|ENFILE$/);
-      }
-      try {
-        // The fd table is full, so spawning /bin/sh for the probe fails with EMFILE
-        // before the binary is ever reached. That failure says nothing about the
-        // binary: a daemon under memory or process pressure must not report every
-        // installed provider as unavailable.
-        const result = await probeExecutable("/bin/sh", timeoutMs);
-        expect(result).toBe(true);
-      } finally {
-        for (const fd of fds) {
-          closeSync(fd);
-        }
-      }
-      // The table is drained again: spawning recovers, and so does probing.
-      expect(await probeExecutable("/bin/sh", timeoutMs)).toBe(true);
+    "checks the executable on disk when the version probe runs out of descriptors",
+    () => {
+      // Limit only the child so the test cannot exhaust the runner's descriptors.
+      execFileSync("/bin/sh", [
+        "-c",
+        'ulimit -n 128 && exec "$@"',
+        "probe",
+        process.execPath,
+        "--import",
+        "tsx",
+        path.join(import.meta.dirname, "test-utils/probe-emfile.ts"),
+      ]);
     },
   );
 });

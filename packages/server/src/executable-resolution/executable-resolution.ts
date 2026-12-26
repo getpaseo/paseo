@@ -117,33 +117,21 @@ export async function probeExecutable(
     });
     return true;
   } catch (error) {
-    return classifyProbeError(error);
+    const err = error as NodeJS.ErrnoException & { killed?: boolean };
+    if (err.killed || typeof err.code === "number") {
+      return true;
+    }
+    // Resource exhaustion can prevent spawning even an installed CLI.
+    switch (err.code) {
+      case "EMFILE":
+      case "ENFILE":
+      case "EAGAIN":
+      case "ENOMEM":
+        return isLocalExecutable(executablePath);
+      default:
+        return false;
+    }
   }
-}
-
-function classifyProbeError(error: unknown): boolean {
-  const err = error as NodeJS.ErrnoException & {
-    killed?: boolean;
-  };
-  // Only definitive absence or brokenness is negative evidence: ENOENT proves
-  // the file is missing, EACCES and ENOEXEC prove it exists but cannot execute,
-  // and UNKNOWN is how Windows surfaces an invalid executable image (for
-  // example a corrupt or empty .exe failing CreateProcess).
-  if (
-    err.code === "ENOENT" ||
-    err.code === "EACCES" ||
-    err.code === "ENOEXEC" ||
-    err.code === "UNKNOWN"
-  ) {
-    return false;
-  }
-  // Everything else is inconclusive and treated optimistically: a numeric exit
-  // code means the binary ran, a kill means the probe timed out after spawning,
-  // and spawn-resource failures (EMFILE, ENFILE, EAGAIN, ENOMEM, ETXTBSY, ...)
-  // reflect transient machine state, not the binary. Folding those into
-  // "unavailable" makes every installed provider flap whenever the host is
-  // under load.
-  return true;
 }
 
 /**
