@@ -424,6 +424,41 @@ describe("DaemonPasswordStore", () => {
     }
   });
 
+  test("does not propagate one IP's dropped queued verification to another IP waiting on the same cold password", async () => {
+    const busySlots = gate(2);
+    const store = new DaemonPasswordStore({
+      initialHash: hashDaemonPassword("shared-secret"),
+      comparePassword: async (candidate) => {
+        if (candidate === "wrong-1" || candidate === "wrong-2") {
+          await busySlots.pass();
+          return false;
+        }
+        return candidate === "shared-secret";
+      },
+    });
+
+    // IP A submits 5 wrong passwords + the valid password before either active slot finishes.
+    const wrongA = Array.from({ length: 5 }, (_, i) =>
+      store.verify(`wrong-${i + 1}`, { sourceKey: "ip:198.51.100.1" }),
+    );
+    const validA = store.verify("shared-secret", { sourceKey: "ip:198.51.100.1" });
+    let validB!: Promise<{ ok: boolean; throttled: boolean }>;
+
+    try {
+      await busySlots.entered;
+      // IP B submits the same valid password while IP A's queued valid request is the leader.
+      validB = store.verify("shared-secret", { sourceKey: "ip:198.51.100.2" });
+    } finally {
+      busySlots.release();
+    }
+
+    await Promise.all(wrongA);
+    // IP A entered backoff after 4 failures so its queued valid request is dropped,
+    // while IP B proceeds under its own source and succeeds.
+    expect(await validA).toEqual({ ok: false, throttled: true });
+    expect(await validB).toEqual({ ok: true, throttled: false });
+  });
+
   test("reports too_many_attempts instead of incorrect_password when setPassword verification is throttled", async () => {
     const slotGate = gate(1);
     const store = new DaemonPasswordStore({

@@ -14,6 +14,12 @@ export interface PasswordAttemptLimiterOptions {
 
 export interface PasswordAttemptRunOptions {
   sourceKey?: string;
+  /**
+   * Optional key for sharing one queued or running verification across identical eligible
+   * attempts. If the leading attempt loses admission before verifying, waiters proceed under
+   * their own `sourceKey` rather than inheriting the leader's throttle.
+   */
+  coalesceKey?: string;
 }
 
 export interface PasswordVerifyResult {
@@ -26,6 +32,13 @@ interface SourceBucket {
   lastFailureAt: number;
   nextSlotAt: number;
   inProgress: boolean;
+}
+
+type CoalescedOutcome = { ran: true; ok: boolean } | { ran: false; error?: unknown };
+
+interface CoalescedAttempt {
+  generation: number;
+  promise: Promise<CoalescedOutcome>;
 }
 
 const DEFAULT_MAX_CONCURRENT = 2;
@@ -42,6 +55,14 @@ function defaultSleep(ms: number): Promise<void> {
     const timer = setTimeout(resolve, ms);
     timer.unref?.();
   });
+}
+
+function createDeferred<T>(): { promise: Promise<T>; resolve: (value: T) => void } {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((r) => {
+    resolve = r;
+  });
+  return { promise, resolve };
 }
 
 export function passwordSourceKeyForIp(address: string | undefined, fallback: string): string {
@@ -74,6 +95,8 @@ export class PasswordAttemptLimiter {
   private inFlight = 0;
   private readonly queue: Array<() => void> = [];
   private readonly buckets = new Map<string, SourceBucket>();
+  // Bounded by active + queued capacity: entries exist only while a leader holds a slot or queue entry.
+  private readonly coalesced = new Map<string, CoalescedAttempt>();
   private generation = 0;
 
   constructor(options: PasswordAttemptLimiterOptions = {}) {
@@ -93,27 +116,8 @@ export class PasswordAttemptLimiter {
 
   reset(): void {
     this.buckets.clear();
+    this.coalesced.clear();
     this.generation += 1;
-  }
-
-  isInBackoff(sourceKey?: string): boolean {
-    const key = sourceKey ?? DEFAULT_SOURCE_KEY;
-    const bucket = this.buckets.get(key);
-    if (!bucket) {
-      return false;
-    }
-    if (
-      !bucket.inProgress &&
-      bucket.consecutiveFailures > 0 &&
-      this.now() - bucket.lastFailureAt >= this.resetWindowMs
-    ) {
-      return false;
-    }
-    return this.computeBackoffMs(bucket.consecutiveFailures) > 0;
-  }
-
-  hasCapacity(): boolean {
-    return this.inFlight < this.maxConcurrent || this.queue.length < this.maxQueued;
   }
 
   async run(
@@ -121,6 +125,7 @@ export class PasswordAttemptLimiter {
     options?: PasswordAttemptRunOptions,
   ): Promise<PasswordVerifyResult> {
     const key = options?.sourceKey ?? DEFAULT_SOURCE_KEY;
+    const coalesceKey = options?.coalesceKey;
     const generationBefore = this.generation;
     const current = this.now();
     const bucket = this.getActiveBucket(key, current);
@@ -141,46 +146,124 @@ export class PasswordAttemptLimiter {
         await this.sleep(heldBucket.nextSlotAt - current);
       }
 
-      // Acquire immediately without an extra microtask yield when a slot is free so
-      // callers that coalesce in-flight comparisons can register synchronously.
-      if (this.inFlight < this.maxConcurrent) {
-        this.inFlight += 1;
-      } else {
-        if (this.queue.length >= this.maxQueued) {
-          return { ok: false, throttled: true };
-        }
-        await new Promise<void>((resolve) => {
-          this.queue.push(resolve);
-        });
-      }
-
-      try {
-        // A burst that arrived before backoff started should stop once this source enters backoff.
-        if (!heldBucket && this.generation === generationBefore) {
-          const latest = this.getActiveBucket(key, this.now());
-          if (latest && this.computeBackoffMs(latest.consecutiveFailures) > 0) {
-            return { ok: false, throttled: true };
-          }
-        }
-
-        const ok = await verify();
-        if (this.generation !== generationBefore) {
-          return { ok, throttled: false };
-        }
-        if (ok) {
-          this.buckets.delete(key);
-          return { ok: true, throttled: false };
-        }
-
-        this.recordFailure(key);
-        return { ok: false, throttled: false };
-      } finally {
-        this.releaseSlot();
-      }
+      return await this.runAfterBackoff({
+        verify,
+        key,
+        coalesceKey,
+        generationBefore,
+        heldBucket,
+      });
     } finally {
       if (heldBucket) {
         heldBucket.inProgress = false;
       }
+    }
+  }
+
+  private async runAfterBackoff(input: {
+    verify: () => Promise<boolean>;
+    key: string;
+    coalesceKey: string | undefined;
+    generationBefore: number;
+    heldBucket: SourceBucket | undefined;
+  }): Promise<PasswordVerifyResult> {
+    const { verify, key, coalesceKey, generationBefore, heldBucket } = input;
+
+    for (;;) {
+      if (coalesceKey !== undefined) {
+        const existing = this.coalesced.get(coalesceKey);
+        if (existing && existing.generation === generationBefore) {
+          const shared = await existing.promise;
+          if (shared.ran) {
+            this.recordOutcome(key, shared.ok, generationBefore);
+            return { ok: shared.ok, throttled: false };
+          }
+          if ("error" in shared) {
+            throw shared.error;
+          }
+          // Leader was dropped before verifying; proceed under this caller's own source.
+          continue;
+        }
+      }
+
+      return this.runAsLeader({ verify, key, coalesceKey, generationBefore, heldBucket });
+    }
+  }
+
+  private async runAsLeader(input: {
+    verify: () => Promise<boolean>;
+    key: string;
+    coalesceKey: string | undefined;
+    generationBefore: number;
+    heldBucket: SourceBucket | undefined;
+  }): Promise<PasswordVerifyResult> {
+    const { verify, key, coalesceKey, generationBefore, heldBucket } = input;
+
+    let waitForSlot: Promise<void> | undefined;
+    if (this.inFlight < this.maxConcurrent) {
+      this.inFlight += 1;
+    } else {
+      if (this.queue.length >= this.maxQueued) {
+        return { ok: false, throttled: true };
+      }
+      waitForSlot = new Promise<void>((resolve) => {
+        this.queue.push(resolve);
+      });
+    }
+
+    const deferred = coalesceKey !== undefined ? createDeferred<CoalescedOutcome>() : undefined;
+    const entry: CoalescedAttempt | undefined = deferred
+      ? { generation: generationBefore, promise: deferred.promise }
+      : undefined;
+    if (coalesceKey !== undefined && entry) {
+      this.coalesced.set(coalesceKey, entry);
+    }
+
+    let settled = false;
+    const finishCoalesced = (outcome: CoalescedOutcome) => {
+      if (settled) return;
+      settled = true;
+      if (coalesceKey !== undefined && entry && this.coalesced.get(coalesceKey) === entry) {
+        this.coalesced.delete(coalesceKey);
+      }
+      deferred?.resolve(outcome);
+    };
+
+    if (waitForSlot) {
+      await waitForSlot;
+    }
+
+    try {
+      // A burst that arrived before backoff started should stop once this source enters backoff.
+      if (!heldBucket && this.generation === generationBefore) {
+        const latest = this.getActiveBucket(key, this.now());
+        if (latest && this.computeBackoffMs(latest.consecutiveFailures) > 0) {
+          finishCoalesced({ ran: false });
+          return { ok: false, throttled: true };
+        }
+      }
+
+      const ok = await verify();
+      finishCoalesced({ ran: true, ok });
+      this.recordOutcome(key, ok, generationBefore);
+      return { ok, throttled: false };
+    } catch (error) {
+      finishCoalesced({ ran: false, error });
+      throw error;
+    } finally {
+      finishCoalesced({ ran: false });
+      this.releaseSlot();
+    }
+  }
+
+  private recordOutcome(key: string, ok: boolean, generationBefore: number): void {
+    if (this.generation !== generationBefore) {
+      return;
+    }
+    if (ok) {
+      this.buckets.delete(key);
+    } else {
+      this.recordFailure(key);
     }
   }
 

@@ -440,10 +440,12 @@ describe("password limiter resilience under real host load", () => {
   }, 45_000);
 
   test("cold-start distinct-IP isolation and PASEO_PASSWORD boot-time immunity under flood", async () => {
-    // 1. Cold host: hold IP A inside backoff sleep and prove IP B succeeds before IP A is released.
+    // 1. Cold host: hold IP A inside backoff sleep (fixed clock so runner pauses cannot expire the
+    // 500 ms window) and prove IP B succeeds before IP A is released.
     const sleepGate = gate(1);
     const { auth } = createCountingPassword(HOST_PASSWORD, {
       limiter: {
+        now: () => 10_000,
         sleep: () => sleepGate.pass(),
       },
     });
@@ -471,7 +473,7 @@ describe("password limiter resilience under real host load", () => {
       },
     });
     try {
-      await sleepGate.entered;
+      await sleepGate.enteredDuring(sleepingIpA.then((res) => res.status));
 
       // Another request from IP A fails fast with 429 while attempt 5 stays held in sleep.
       const throttledIpA = await fetch(`${coldHttpBase}/api/status`, {

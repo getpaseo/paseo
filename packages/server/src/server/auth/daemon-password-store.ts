@@ -50,7 +50,7 @@ export interface DaemonPasswordStoreOptions {
   comparePassword?: (candidate: string, hash: string) => Promise<boolean>;
 }
 
-export type VerifyDaemonPasswordOptions = PasswordAttemptRunOptions;
+export type VerifyDaemonPasswordOptions = Pick<PasswordAttemptRunOptions, "sourceKey">;
 
 export interface SetDaemonPasswordInput {
   password: string | null;
@@ -70,11 +70,6 @@ export type SetDaemonPasswordResult =
 
 type ChangeListener = (event: DaemonPasswordChangeEvent) => void;
 
-interface PendingColdVerification {
-  version: number;
-  promise: Promise<PasswordVerifyResult>;
-}
-
 const VERIFIED_HMAC_KEY_BYTES = 32;
 
 function normalizeHash(hash: string | undefined): string | undefined {
@@ -88,8 +83,6 @@ export class DaemonPasswordStore {
   private version = 0;
   private hmacKey: Buffer = randomBytes(VERIFIED_HMAC_KEY_BYTES);
   private verifiedDigest: Buffer | null = null;
-  // Bounded by the limiter's active + queued capacity: entries live only while cold verification is pending.
-  private readonly inFlightColdVerifications = new Map<string, PendingColdVerification>();
   private readonly managedByEnv: boolean;
   private readonly limiter: PasswordAttemptLimiter;
   private readonly persistHash: ((hash: string | null) => Promise<void>) | undefined;
@@ -159,86 +152,24 @@ export class DaemonPasswordStore {
       return { ok: true, throttled: false };
     }
 
-    const coldKey = this.resolveColdCoalesceKey(candidateDigest, options?.sourceKey);
-    if (coldKey !== undefined) {
-      const pending = this.inFlightColdVerifications.get(coldKey);
-      if (pending && pending.version === versionBefore) {
-        const shared = await pending.promise;
-        return shared.ok && this.version !== versionBefore
-          ? { ok: false, throttled: false }
-          : shared;
-      }
-    }
-
-    return this.verifyViaLimiter({
-      candidate,
-      currentHash,
-      versionBefore,
-      withinMaxBytes: candidateDigest !== undefined,
-      coldKey,
-      options,
+    const coalesceKey =
+      this.verifiedDigest === null && candidateDigest
+        ? `${versionBefore}:${candidateDigest.toString("hex")}`
+        : undefined;
+    const result = await this.limiter.run(() => this.comparePassword(candidate, currentHash), {
+      ...(options?.sourceKey ? { sourceKey: options.sourceKey } : {}),
+      ...(coalesceKey ? { coalesceKey } : {}),
     });
-  }
-
-  private async verifyViaLimiter(input: {
-    candidate: string;
-    currentHash: string;
-    versionBefore: number;
-    withinMaxBytes: boolean;
-    coldKey: string | undefined;
-    options: VerifyDaemonPasswordOptions | undefined;
-  }): Promise<PasswordVerifyResult> {
-    const { candidate, currentHash, versionBefore, withinMaxBytes, coldKey, options } = input;
-    const shouldShare = coldKey !== undefined && this.limiter.hasCapacity();
-    const runPromise = this.limiter.run(
-      () => this.comparePassword(candidate, currentHash),
-      options,
-    );
-    if (shouldShare) {
-      this.inFlightColdVerifications.set(coldKey, { version: versionBefore, promise: runPromise });
-    }
-
-    try {
-      const result = await runPromise;
-      if (!result.ok) {
-        return result;
-      }
-      if (this.version !== versionBefore) {
-        return { ok: false, throttled: false };
-      }
-      if (withinMaxBytes) {
-        this.recordVerifiedPassword(candidate);
-      }
+    if (!result.ok) {
       return result;
-    } finally {
-      if (shouldShare) {
-        const entry = this.inFlightColdVerifications.get(coldKey);
-        if (entry?.promise === runPromise) {
-          this.inFlightColdVerifications.delete(coldKey);
-        }
-      }
     }
-  }
-
-  private digestIfWithinMaxBytes(candidate: string): Buffer | undefined {
-    if (Buffer.byteLength(candidate, "utf8") > DAEMON_PASSWORD_MAX_UTF8_BYTES) {
-      return undefined;
+    if (this.version !== versionBefore) {
+      return { ok: false, throttled: false };
     }
-    return this.digestPassword(candidate);
-  }
-
-  private resolveColdCoalesceKey(
-    candidateDigest: Buffer | undefined,
-    sourceKey: string | undefined,
-  ): string | undefined {
-    if (
-      this.verifiedDigest !== null ||
-      candidateDigest === undefined ||
-      this.limiter.isInBackoff(sourceKey)
-    ) {
-      return undefined;
+    if (candidateDigest) {
+      this.recordVerifiedPassword(candidate);
     }
-    return candidateDigest.toString("hex");
+    return result;
   }
 
   async setPassword(input: SetDaemonPasswordInput): Promise<SetDaemonPasswordResult> {
@@ -398,12 +329,18 @@ export class DaemonPasswordStore {
     this.passwordHash = nextHash;
     this.version += 1;
     this.verifiedDigest = null;
-    this.inFlightColdVerifications.clear();
     this.hmacKey = randomBytes(VERIFIED_HMAC_KEY_BYTES);
     if (nextHash !== undefined && verifiedPlaintext !== undefined) {
       this.recordVerifiedPassword(verifiedPlaintext);
     }
     this.limiter.reset();
+  }
+
+  private digestIfWithinMaxBytes(candidate: string): Buffer | undefined {
+    if (Buffer.byteLength(candidate, "utf8") > DAEMON_PASSWORD_MAX_UTF8_BYTES) {
+      return undefined;
+    }
+    return this.digestPassword(candidate);
   }
 
   private digestPassword(candidate: string): Buffer {
