@@ -385,8 +385,11 @@ export class AgentRunState {
   }
 }
 
+const TURN_STREAM_QUEUE_COMPACT_THRESHOLD = 64;
+
 export class ForegroundTurnStream {
-  private readonly queue: AgentStreamEvent[] = [];
+  private queue: Array<AgentStreamEvent | undefined> = [];
+  private queueHead = 0;
   private queueResolve: (() => void) | null = null;
 
   readonly waiter: ForegroundTurnWaiter;
@@ -414,8 +417,8 @@ export class ForegroundTurnStream {
   ): AsyncGenerator<AgentStreamEvent> {
     let done = false;
     while (!done) {
-      while (this.queue.length > 0) {
-        const event = this.queue.shift()!;
+      while (this.queueHead < this.queue.length) {
+        const event = this.dequeue()!;
         yield event;
         if (isTerminalEvent(event)) {
           done = true;
@@ -423,7 +426,7 @@ export class ForegroundTurnStream {
         }
       }
 
-      if (!done && this.queue.length === 0) {
+      if (!done && this.queueHead >= this.queue.length) {
         if (this.waiter.settled) {
           break;
         }
@@ -432,6 +435,29 @@ export class ForegroundTurnStream {
         });
       }
     }
+  }
+
+  private dequeue(): AgentStreamEvent | undefined {
+    if (this.queueHead >= this.queue.length) {
+      return undefined;
+    }
+
+    const event = this.queue[this.queueHead]!;
+    this.queue[this.queueHead] = undefined;
+    this.queueHead += 1;
+
+    if (this.queueHead === this.queue.length) {
+      this.queue.length = 0;
+      this.queueHead = 0;
+    } else if (
+      this.queueHead >= TURN_STREAM_QUEUE_COMPACT_THRESHOLD &&
+      this.queueHead * 2 >= this.queue.length
+    ) {
+      this.queue = this.queue.slice(this.queueHead);
+      this.queueHead = 0;
+    }
+
+    return event;
   }
 
   private wake(): void {
