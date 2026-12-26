@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
+import { resolveKeyboardLift } from "@/keyboard/shift/internal/policy";
 import {
   resolveCenteredClearance,
   resolveComposerBottomPlacement,
+  resolveDockKeyboardTranslation,
   resolveInlineComposerCapacity,
   resolveComposerCapacity,
   updateComposerCapacity,
@@ -205,5 +207,104 @@ describe("composer viewport", () => {
         centered: false,
       }),
     ).toBe(95);
+  });
+
+  it("recomputes capacity when centered flips while preserving the keyboard reservation", () => {
+    const centeredOpen = updateComposerCapacity(undefined, {
+      height: 669,
+      bottomInset: 72,
+      safeAreaBottom: 34,
+      keyboardGap: 0,
+      centered: true,
+      keyboardShift: 260,
+    });
+    expect(centeredOpen.capacity).toBe(370);
+
+    const foldedInline = updateComposerCapacity(centeredOpen, {
+      height: 678,
+      bottomInset: 0,
+      safeAreaBottom: 34,
+      keyboardGap: 16,
+      centered: false,
+      keyboardShift: 0,
+    });
+    expect(foldedInline.keyboardReserve).toBe(260);
+    expect(foldedInline.capacity).toBe(397);
+
+    const unfoldedCentered = updateComposerCapacity(foldedInline, {
+      height: 669,
+      bottomInset: 72,
+      safeAreaBottom: 34,
+      keyboardGap: 0,
+      centered: true,
+      keyboardShift: 0,
+    });
+    expect(unfoldedCentered.keyboardReserve).toBe(260);
+    expect(unfoldedCentered.capacity).toBe(370);
+  });
+});
+
+describe("dock keyboard translation", () => {
+  it("lifts content and composer together by centered clearance in centered mode", () => {
+    const translation = resolveDockKeyboardTranslation({
+      centered: true,
+      fullscreen: false,
+      centeredClearance: 140,
+      inlineKeyboardGap: 16,
+    });
+    expect(translation.content).toEqual(translation.composer);
+    expect(translation.composer).toEqual({
+      enabled: true,
+      bottomClearance: 140,
+      keyboardGap: 0,
+    });
+    expect(resolveKeyboardLift({ shift: 120, ...translation.composer })).toBe(0);
+    expect(resolveKeyboardLift({ shift: 260, ...translation.composer })).toBe(120);
+    expect(resolveKeyboardLift({ shift: 260, ...translation.content })).toBe(120);
+  });
+
+  it("disables both translate views for centered fullscreen", () => {
+    const translation = resolveDockKeyboardTranslation({
+      centered: true,
+      fullscreen: true,
+      centeredClearance: 140,
+      inlineKeyboardGap: 16,
+    });
+    expect(translation.content.enabled).toBe(false);
+    expect(translation.composer.enabled).toBe(false);
+    expect(resolveKeyboardLift({ shift: 260, ...translation.content })).toBe(0);
+    expect(resolveKeyboardLift({ shift: 260, ...translation.composer })).toBe(0);
+  });
+
+  it("keeps the conversation lifted while disabling composer lift in inline fullscreen", () => {
+    const inline = resolveDockKeyboardTranslation({
+      centered: false,
+      fullscreen: false,
+      centeredClearance: 140,
+      inlineKeyboardGap: 16,
+    });
+    expect(inline.content).toEqual({ enabled: true, bottomClearance: 0, keyboardGap: 16 });
+    expect(inline.composer).toEqual({ enabled: true, bottomClearance: 0, keyboardGap: 16 });
+    expect(resolveKeyboardLift({ shift: 260, ...inline.content })).toBe(276);
+    expect(resolveKeyboardLift({ shift: 260, ...inline.composer })).toBe(276);
+
+    const inlineFullscreen = resolveDockKeyboardTranslation({
+      centered: false,
+      fullscreen: true,
+      centeredClearance: 140,
+      inlineKeyboardGap: 16,
+    });
+    expect(inlineFullscreen.content).toEqual({
+      enabled: true,
+      bottomClearance: 0,
+      keyboardGap: 16,
+    });
+    expect(inlineFullscreen.composer).toEqual({
+      enabled: false,
+      bottomClearance: 0,
+      keyboardGap: 16,
+    });
+    expect(resolveKeyboardLift({ shift: 260, ...inlineFullscreen.content })).toBe(276);
+    expect(resolveKeyboardLift({ shift: 260, ...inlineFullscreen.composer })).toBe(0);
   });
 });

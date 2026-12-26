@@ -88,3 +88,31 @@ export function resolveInlineComposerCapacity(
   if (capacity === undefined) return undefined;
   return compact ? capacity * 0.6 : capacity;
 }
+
+export interface DockKeyboardTranslation {
+  content: { enabled: boolean; bottomClearance: number; keyboardGap: number };
+  composer: { enabled: boolean; bottomClearance: number; keyboardGap: number };
+}
+
+/** Keyboard lift policy for the dock's shared content and composer translate views. */
+export function resolveDockKeyboardTranslation(input: {
+  centered: boolean;
+  fullscreen: boolean;
+  centeredClearance: number;
+  inlineKeyboardGap: number;
+}): DockKeyboardTranslation {
+  const bottomClearance = input.centered ? input.centeredClearance : 0;
+  const keyboardGap = input.centered ? 0 : input.inlineKeyboardGap;
+  return {
+    content: {
+      enabled: !input.centered || !input.fullscreen,
+      bottomClearance,
+      keyboardGap,
+    },
+    composer: {
+      enabled: !input.fullscreen,
+      bottomClearance,
+      keyboardGap,
+    },
+  };
+}
