@@ -1,6 +1,6 @@
 import { useMemo } from "react";
 import { useShallow } from "zustand/shallow";
-import { useHostQueries } from "@/data/query";
+import { useHostQueries } from "@/data/host-query";
 import { useHostRuntimeConnectionStatuses, useHosts } from "@/runtime/host-runtime";
 import {
   aggregateSchedules,

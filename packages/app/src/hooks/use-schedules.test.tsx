@@ -90,19 +90,31 @@ describe("useHostSchedules", () => {
   });
 });
 
-describe("pausing a heartbeat", () => {
-  it("shows it paused at once and puts it back when the host refuses", async () => {
-    const serverId = "schedules-pause";
+type ScheduleMutations = ReturnType<typeof useScheduleMutations>;
+
+describe.each([
+  ["pausing", "active", "paused", "schedulePause", (m: ScheduleMutations) => m.pauseSchedule],
+  ["resuming", "paused", "active", "scheduleResume", (m: ScheduleMutations) => m.resumeSchedule],
+  ["deleting", "active", null, "scheduleDelete", (m: ScheduleMutations) => m.deleteSchedule],
+] as const)("%s a heartbeat", (name, before, during, request, mutationOf) => {
+  it("shows the change at once and takes it back when the host refuses", async () => {
+    const serverId = `schedules-${name}`;
     let refuse = () => {};
+    let reads = 0;
     const connection = await connectReconnectingHost({
       serverId,
       answers: {
-        scheduleList: async () => ({
-          requestId: "schedules",
-          schedules: [heartbeat("first")],
-          error: null,
-        }),
-        schedulePause: () =>
+        // Only the first read answers, so nothing but the rollback can restore the list.
+        scheduleList: () => {
+          reads += 1;
+          if (reads > 1) return new Promise(() => {});
+          return Promise.resolve({
+            requestId: "schedules",
+            schedules: [{ ...heartbeat("first"), status: before }],
+            error: null,
+          });
+        },
+        [request]: () =>
           new Promise((_resolve, reject) => {
             refuse = () => reject(new Error("refused"));
           }),
@@ -114,15 +126,18 @@ describe("pausing a heartbeat", () => {
     }));
     const status = () => {
       const { loadState } = result.current.list;
-      return loadState.status === "loaded" ? loadState.data[0]?.status : null;
+      if (loadState.status !== "loaded") return undefined;
+      return loadState.data[0]?.status ?? null;
     };
-    await waitFor(() => expect(status()).toBe("active"));
+    await waitFor(() => expect(status()).toBe(before));
 
-    const paused = result.current.mutations.pauseSchedule("first");
-    const refused = expect(paused).rejects.toThrow("refused");
-    await waitFor(() => expect(status()).toBe("paused"));
+    const refused = expect(mutationOf(result.current.mutations)("first")).rejects.toThrow(
+      "refused",
+    );
+    await waitFor(() => expect(status()).toBe(during));
     refuse();
     await refused;
-    await waitFor(() => expect(status()).toBe("active"));
+
+    await waitFor(() => expect(status()).toBe(before));
   });
 });

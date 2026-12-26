@@ -3,12 +3,13 @@ import type { AgentBackgroundWorkSummary } from "@getpaseo/protocol/messages";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { useSessionStore, type Agent } from "@/stores/session-store";
 import type { ScheduleSummary } from "@getpaseo/protocol/schedule/types";
+import { hostSchedulesQueryKey } from "./aggregated-schedules";
 import { mountHeartbeatSync } from "./heartbeat-sync";
 
 const HOST = "host-a";
 const AGENT = "11111111-1111-4111-8111-111111111111";
-const HOST_LIST = ["schedules", HOST];
-const OTHER_HOST_LIST = ["schedules", "host-b"];
+const HOST_LIST = hostSchedulesQueryKey(HOST);
+const OTHER_HOST_LIST = hostSchedulesQueryKey("host-b");
 
 function agent(overrides: Partial<Agent> = {}): Agent {
   return { id: AGENT, serverId: HOST, status: "idle", ...overrides } as Agent;
@@ -31,7 +32,7 @@ describe("mountHeartbeatSync", () => {
     queryClient.setQueryData(OTHER_HOST_LIST, []);
   }
 
-  function isStale(queryKey: string[]): boolean | undefined {
+  function isStale(queryKey: readonly string[]): boolean | undefined {
     return queryClient.getQueryState(queryKey)?.isInvalidated;
   }
 

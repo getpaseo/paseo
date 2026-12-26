@@ -65,7 +65,7 @@ export async function connectReconnectingHost(input: {
         { wrapper: Providers },
       );
       unmounts.push(view.unmount);
-      return { result: view.result, renders };
+      return { result: view.result, renders, rerender: () => view.rerender() };
     },
     async disconnect() {
       act(() => connection.disconnect());
@@ -75,6 +75,19 @@ export async function connectReconnectingHost(input: {
     },
     async reconnect() {
       act(() => connection.reconnect());
+      await waitFor(() => expect(isOnline()).toBe(true));
+    },
+    /** Signs in again, as a new login does: the runtime drops its client for a new one. */
+    async replaceClient(answers: Partial<DaemonClient>) {
+      const replacement = createConnectedHostClient({ ...input, answers });
+      await act(async () => {
+        await store.upsertDirectConnection({
+          serverId: input.serverId,
+          endpoint: "127.0.0.1:1",
+          existingClient: replacement,
+        });
+      });
+      await waitFor(() => expect(store.getClient(input.serverId)).toBe(replacement));
       await waitFor(() => expect(isOnline()).toBe(true));
     },
   };
