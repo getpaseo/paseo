@@ -96,6 +96,26 @@ export class PasswordAttemptLimiter {
     this.generation += 1;
   }
 
+  isInBackoff(sourceKey?: string): boolean {
+    const key = sourceKey ?? DEFAULT_SOURCE_KEY;
+    const bucket = this.buckets.get(key);
+    if (!bucket) {
+      return false;
+    }
+    if (
+      !bucket.inProgress &&
+      bucket.consecutiveFailures > 0 &&
+      this.now() - bucket.lastFailureAt >= this.resetWindowMs
+    ) {
+      return false;
+    }
+    return this.computeBackoffMs(bucket.consecutiveFailures) > 0;
+  }
+
+  hasCapacity(): boolean {
+    return this.inFlight < this.maxConcurrent || this.queue.length < this.maxQueued;
+  }
+
   async run(
     verify: () => Promise<boolean>,
     options?: PasswordAttemptRunOptions,

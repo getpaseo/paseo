@@ -70,9 +70,9 @@ export type SetDaemonPasswordResult =
 
 type ChangeListener = (event: DaemonPasswordChangeEvent) => void;
 
-interface PendingColdCompare {
+interface PendingColdVerification {
   version: number;
-  promise: Promise<boolean>;
+  promise: Promise<PasswordVerifyResult>;
 }
 
 const VERIFIED_HMAC_KEY_BYTES = 32;
@@ -88,8 +88,8 @@ export class DaemonPasswordStore {
   private version = 0;
   private hmacKey: Buffer = randomBytes(VERIFIED_HMAC_KEY_BYTES);
   private verifiedDigest: Buffer | null = null;
-  // Bounded by the limiter's concurrency cap: entries live only while comparePassword runs.
-  private readonly inFlightColdCompares = new Map<string, PendingColdCompare>();
+  // Bounded by the limiter's active + queued capacity: entries live only while cold verification is pending.
+  private readonly inFlightColdVerifications = new Map<string, PendingColdVerification>();
   private readonly managedByEnv: boolean;
   private readonly limiter: PasswordAttemptLimiter;
   private readonly persistHash: ((hash: string | null) => Promise<void>) | undefined;
@@ -150,9 +150,7 @@ export class DaemonPasswordStore {
     }
 
     const versionBefore = this.version;
-    const withinMaxBytes = Buffer.byteLength(candidate, "utf8") <= DAEMON_PASSWORD_MAX_UTF8_BYTES;
-    const candidateDigest = withinMaxBytes ? this.digestPassword(candidate) : undefined;
-
+    const candidateDigest = this.digestIfWithinMaxBytes(candidate);
     if (
       candidateDigest &&
       this.verifiedDigest !== null &&
@@ -161,31 +159,86 @@ export class DaemonPasswordStore {
       return { ok: true, throttled: false };
     }
 
-    // On a cold host, coalesce identical candidates onto an already-running comparison for the
-    // same password version so a restart reconnect burst does not overflow the limiter queue.
-    const coldKey =
-      this.verifiedDigest === null && candidateDigest ? candidateDigest.toString("hex") : undefined;
+    const coldKey = this.resolveColdCoalesceKey(candidateDigest, options?.sourceKey);
     if (coldKey !== undefined) {
-      const pending = this.inFlightColdCompares.get(coldKey);
+      const pending = this.inFlightColdVerifications.get(coldKey);
       if (pending && pending.version === versionBefore) {
-        const matched = await pending.promise;
-        return { ok: matched && this.version === versionBefore, throttled: false };
+        const shared = await pending.promise;
+        return shared.ok && this.version !== versionBefore
+          ? { ok: false, throttled: false }
+          : shared;
       }
     }
 
-    const result = await this.limiter.run(
-      () => this.runTrackedCompare(candidate, currentHash, versionBefore, coldKey),
+    return this.verifyViaLimiter({
+      candidate,
+      currentHash,
+      versionBefore,
+      withinMaxBytes: candidateDigest !== undefined,
+      coldKey,
+      options,
+    });
+  }
+
+  private async verifyViaLimiter(input: {
+    candidate: string;
+    currentHash: string;
+    versionBefore: number;
+    withinMaxBytes: boolean;
+    coldKey: string | undefined;
+    options: VerifyDaemonPasswordOptions | undefined;
+  }): Promise<PasswordVerifyResult> {
+    const { candidate, currentHash, versionBefore, withinMaxBytes, coldKey, options } = input;
+    const shouldShare = coldKey !== undefined && this.limiter.hasCapacity();
+    const runPromise = this.limiter.run(
+      () => this.comparePassword(candidate, currentHash),
       options,
     );
-    if (result.ok) {
+    if (shouldShare) {
+      this.inFlightColdVerifications.set(coldKey, { version: versionBefore, promise: runPromise });
+    }
+
+    try {
+      const result = await runPromise;
+      if (!result.ok) {
+        return result;
+      }
       if (this.version !== versionBefore) {
         return { ok: false, throttled: false };
       }
       if (withinMaxBytes) {
         this.recordVerifiedPassword(candidate);
       }
+      return result;
+    } finally {
+      if (shouldShare) {
+        const entry = this.inFlightColdVerifications.get(coldKey);
+        if (entry?.promise === runPromise) {
+          this.inFlightColdVerifications.delete(coldKey);
+        }
+      }
     }
-    return result;
+  }
+
+  private digestIfWithinMaxBytes(candidate: string): Buffer | undefined {
+    if (Buffer.byteLength(candidate, "utf8") > DAEMON_PASSWORD_MAX_UTF8_BYTES) {
+      return undefined;
+    }
+    return this.digestPassword(candidate);
+  }
+
+  private resolveColdCoalesceKey(
+    candidateDigest: Buffer | undefined,
+    sourceKey: string | undefined,
+  ): string | undefined {
+    if (
+      this.verifiedDigest !== null ||
+      candidateDigest === undefined ||
+      this.limiter.isInBackoff(sourceKey)
+    ) {
+      return undefined;
+    }
+    return candidateDigest.toString("hex");
   }
 
   async setPassword(input: SetDaemonPasswordInput): Promise<SetDaemonPasswordResult> {
@@ -337,27 +390,6 @@ export class DaemonPasswordStore {
     return { changed: true, passwordConfigured: true, action };
   }
 
-  private async runTrackedCompare(
-    candidate: string,
-    currentHash: string,
-    versionBefore: number,
-    coldKey: string | undefined,
-  ): Promise<boolean> {
-    if (coldKey !== undefined && this.verifiedDigest === null && this.version === versionBefore) {
-      const comparePromise = this.comparePassword(candidate, currentHash);
-      this.inFlightColdCompares.set(coldKey, { version: versionBefore, promise: comparePromise });
-      try {
-        return await comparePromise;
-      } finally {
-        const entry = this.inFlightColdCompares.get(coldKey);
-        if (entry?.promise === comparePromise) {
-          this.inFlightColdCompares.delete(coldKey);
-        }
-      }
-    }
-    return this.comparePassword(candidate, currentHash);
-  }
-
   /**
    * Single state transition for every password change, removal, or reload so version bump,
    * cache/key invalidation, optional warming, and limiter reset can never drift out of sync.
@@ -366,7 +398,7 @@ export class DaemonPasswordStore {
     this.passwordHash = nextHash;
     this.version += 1;
     this.verifiedDigest = null;
-    this.inFlightColdCompares.clear();
+    this.inFlightColdVerifications.clear();
     this.hmacKey = randomBytes(VERIFIED_HMAC_KEY_BYTES);
     if (nextHash !== undefined && verifiedPlaintext !== undefined) {
       this.recordVerifiedPassword(verifiedPlaintext);

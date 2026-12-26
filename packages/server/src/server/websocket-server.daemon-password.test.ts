@@ -703,6 +703,7 @@ describe("live daemon password management and session eviction", () => {
 
   test("a device whose session is ended while its password is checked does not remove the password", async () => {
     let whileChecking = async () => {};
+    let setPasswordSettled = Promise.resolve();
     class HookedPasswordStore extends DaemonPasswordStore {
       override async verify(
         candidate: string,
@@ -710,6 +711,15 @@ describe("live daemon password management and session eviction", () => {
       ) {
         await whileChecking();
         return super.verify(candidate, options);
+      }
+
+      override setPassword(input: Parameters<DaemonPasswordStore["setPassword"]>[0]) {
+        const pending = super.setPassword(input);
+        setPasswordSettled = pending.then(
+          () => undefined,
+          () => undefined,
+        );
+        return pending;
       }
     }
     const passwordStore = new HookedPasswordStore({
@@ -744,7 +754,7 @@ describe("live daemon password management and session eviction", () => {
     await Promise.allSettled([
       device.setDaemonPassword({ password: null, currentPassword: "shared-password" }),
     ]);
-    await passwordChangesSettled(passwordStore);
+    await setPasswordSettled;
     await device.close();
 
     expect(endedSessions).toBe(1);

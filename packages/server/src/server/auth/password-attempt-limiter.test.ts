@@ -1,4 +1,5 @@
 import { describe, expect, test } from "vitest";
+import { gate } from "../test-utils/gate.js";
 import { PasswordAttemptLimiter, passwordSourceKeyForIp } from "./password-attempt-limiter.js";
 
 function createFakeClock(initialMs = 1_000) {
@@ -130,14 +131,8 @@ describe("PasswordAttemptLimiter", () => {
 
   test("does not hold bcrypt concurrency slots while sleeping for backoff", async () => {
     const clock = createFakeClock(10_000);
-    let releaseSleep!: () => void;
-    let sleepStarted!: () => void;
-    const sleepEntered = new Promise<void>((resolve) => {
-      sleepStarted = resolve;
-    });
-    const sleepGate = new Promise<void>((resolve) => {
-      releaseSleep = resolve;
-    });
+    const sleepGate = gate(1);
+    const verifyGate = gate(2);
 
     const limiter = new PasswordAttemptLimiter({
       maxConcurrent: 2,
@@ -145,8 +140,7 @@ describe("PasswordAttemptLimiter", () => {
       now: clock.now,
       sleep: async (ms) => {
         clock.delays.push(ms);
-        sleepStarted();
-        await sleepGate;
+        await sleepGate.pass();
         clock.advance(ms);
       },
     });
@@ -157,47 +151,41 @@ describe("PasswordAttemptLimiter", () => {
     }
 
     const sleepingA = limiter.run(async () => false, { sourceKey: "ip:198.51.100.1" });
-    await sleepEntered;
+    let b!: Promise<{ ok: boolean; throttled: boolean }>;
+    let c!: Promise<{ ok: boolean; throttled: boolean }>;
+    try {
+      await sleepGate.entered;
 
-    // While source A is sleeping, both concurrency slots must remain free for other sources.
-    let active = 0;
-    let maxActive = 0;
-    let releaseVerify!: () => void;
-    const verifyGate = new Promise<void>((resolve) => {
-      releaseVerify = resolve;
-    });
-    let entered = 0;
-    let bothEntered!: () => void;
-    const allEntered = new Promise<void>((resolve) => {
-      bothEntered = resolve;
-    });
+      // While source A is sleeping, both concurrency slots must remain free for other sources.
+      let active = 0;
+      let maxActive = 0;
+      const runOther = (sourceKey: string) =>
+        limiter.run(
+          async () => {
+            active += 1;
+            maxActive = Math.max(maxActive, active);
+            await verifyGate.pass();
+            active -= 1;
+            return true;
+          },
+          { sourceKey },
+        );
 
-    const runOther = (sourceKey: string) =>
-      limiter.run(
-        async () => {
-          active += 1;
-          maxActive = Math.max(maxActive, active);
-          entered += 1;
-          if (entered === 2) bothEntered();
-          await verifyGate;
-          active -= 1;
-          return true;
-        },
-        { sourceKey },
-      );
+      b = runOther("ip:198.51.100.2");
+      c = runOther("ip:198.51.100.3");
+      await verifyGate.entered;
+      expect(maxActive).toBe(2);
 
-    const b = runOther("ip:198.51.100.2");
-    const c = runOther("ip:198.51.100.3");
-    await allEntered;
-    expect(maxActive).toBe(2);
+      verifyGate.release();
+      expect(await Promise.all([b, c])).toEqual([
+        { ok: true, throttled: false },
+        { ok: true, throttled: false },
+      ]);
+    } finally {
+      verifyGate.release();
+      sleepGate.release();
+    }
 
-    releaseVerify();
-    expect(await Promise.all([b, c])).toEqual([
-      { ok: true, throttled: false },
-      { ok: true, throttled: false },
-    ]);
-
-    releaseSleep();
     expect(await sleepingA).toEqual({ ok: false, throttled: false });
   });
 
@@ -231,25 +219,13 @@ describe("PasswordAttemptLimiter", () => {
 
   test("allows one sequential waiter per cooling bucket and fails fast on concurrent retries without stacking backoff", async () => {
     const clock = createFakeClock(10_000);
-    let releaseSleep!: () => void;
-    let sleepStarted!: () => void;
-    let sleepGate!: Promise<void>;
-    const armSleepGate = () => {
-      const entered = new Promise<void>((resolve) => {
-        sleepStarted = resolve;
-      });
-      sleepGate = new Promise<void>((resolve) => {
-        releaseSleep = resolve;
-      });
-      return entered;
-    };
+    let currentGate = gate(1);
 
     const limiter = new PasswordAttemptLimiter({
       now: clock.now,
       sleep: async (ms) => {
         clock.delays.push(ms);
-        sleepStarted();
-        await sleepGate;
+        await currentGate.pass();
         clock.advance(ms);
       },
     });
@@ -258,34 +234,41 @@ describe("PasswordAttemptLimiter", () => {
       await limiter.run(async () => false, { sourceKey: "ip:198.51.100.9" });
     }
 
-    const firstSleepEntered = armSleepGate();
+    const firstGate = gate(1);
+    currentGate = firstGate;
     const firstWaiter = limiter.run(async () => false, { sourceKey: "ip:198.51.100.9" });
-    await firstSleepEntered;
+    try {
+      await firstGate.entered;
 
-    // Concurrent retries against the same cooling bucket fail fast without advancing backoff.
-    let verifyCalls = 0;
-    const failVerify = async () => {
-      verifyCalls += 1;
-      return false;
-    };
-    const concurrentRetries = await Promise.all(
-      Array.from({ length: 5 }, () => limiter.run(failVerify, { sourceKey: "ip:198.51.100.9" })),
-    );
-    expect(verifyCalls).toBe(0);
-    expect(concurrentRetries).toEqual(
-      Array.from({ length: 5 }, () => ({ ok: false, throttled: true })),
-    );
-
-    releaseSleep();
+      // Concurrent retries against the same cooling bucket fail fast without advancing backoff.
+      let verifyCalls = 0;
+      const failVerify = async () => {
+        verifyCalls += 1;
+        return false;
+      };
+      const concurrentRetries = await Promise.all(
+        Array.from({ length: 5 }, () => limiter.run(failVerify, { sourceKey: "ip:198.51.100.9" })),
+      );
+      expect(verifyCalls).toBe(0);
+      expect(concurrentRetries).toEqual(
+        Array.from({ length: 5 }, () => ({ ok: false, throttled: true })),
+      );
+    } finally {
+      firstGate.release();
+    }
     expect(await firstWaiter).toEqual({ ok: false, throttled: false });
 
     // Next sequential retry on the SAME limiter sees 1000ms (not stacked by the 5 rejected retries).
     clock.delays.length = 0;
-    const secondSleepEntered = armSleepGate();
+    const secondGate = gate(1);
+    currentGate = secondGate;
     const secondWaiter = limiter.run(async () => false, { sourceKey: "ip:198.51.100.9" });
-    await secondSleepEntered;
-    expect(clock.delays).toEqual([1000]);
-    releaseSleep();
+    try {
+      await secondGate.entered;
+      expect(clock.delays).toEqual([1000]);
+    } finally {
+      secondGate.release();
+    }
     expect(await secondWaiter).toEqual({ ok: false, throttled: false });
   });
 

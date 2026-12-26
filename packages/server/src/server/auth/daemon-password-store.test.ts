@@ -1,7 +1,8 @@
 import { describe, expect, test } from "vitest";
+import { hashDaemonPassword } from "../auth.js";
+import { gate } from "../test-utils/gate.js";
 import { DaemonPasswordError, DaemonPasswordStore } from "./daemon-password-store.js";
 import { PasswordAttemptLimiter } from "./password-attempt-limiter.js";
-import { hashDaemonPassword } from "../auth.js";
 
 describe("DaemonPasswordStore", () => {
   test("sets, changes, and removes password live and persists hash", async () => {
@@ -195,15 +196,7 @@ describe("DaemonPasswordStore", () => {
   });
 
   test("rejects stale verify results when the password rotates during comparison without poisoning fast path", async () => {
-    let releaseCompare!: () => void;
-    let compareStarted!: () => void;
-    const started = new Promise<void>((resolve) => {
-      compareStarted = resolve;
-    });
-    const gate = new Promise<void>((resolve) => {
-      releaseCompare = resolve;
-    });
-
+    const compareGate = gate(1);
     const initialHash = hashDaemonPassword("old-secret");
     const newHash = hashDaemonPassword("new-secret");
     const store = new DaemonPasswordStore({
@@ -211,8 +204,7 @@ describe("DaemonPasswordStore", () => {
       limiter: new PasswordAttemptLimiter({ sleep: async () => undefined }),
       comparePassword: async (candidate, hash) => {
         if (candidate === "old-secret" && hash === initialHash) {
-          compareStarted();
-          await gate;
+          await compareGate.pass();
           return true;
         }
         return candidate === "new-secret" && hash === newHash;
@@ -220,9 +212,12 @@ describe("DaemonPasswordStore", () => {
     });
 
     const verifyPromise = store.verify("old-secret");
-    await started;
-    store.reloadFromPersisted(newHash);
-    releaseCompare();
+    try {
+      await compareGate.entered;
+      store.reloadFromPersisted(newHash);
+    } finally {
+      compareGate.release();
+    }
 
     expect(await verifyPromise).toEqual({ ok: false, throttled: false });
     // Stale comparison must not cache the old password; the rotated password must verify cleanly.
@@ -231,15 +226,7 @@ describe("DaemonPasswordStore", () => {
   });
 
   test("rejects an in-flight setPassword mutation if reloadFromPersisted rotates the password first", async () => {
-    let releaseHash!: () => void;
-    let hashStarted!: () => void;
-    const started = new Promise<void>((resolve) => {
-      hashStarted = resolve;
-    });
-    const gate = new Promise<void>((resolve) => {
-      releaseHash = resolve;
-    });
-
+    const hashGate = gate(1);
     const persisted: Array<string | null> = [];
     const initialHash = hashDaemonPassword("old-secret");
     const recoveryHash = hashDaemonPassword("recovery-secret");
@@ -249,8 +236,7 @@ describe("DaemonPasswordStore", () => {
         persisted.push(hash);
       },
       hashPassword: async (password) => {
-        hashStarted();
-        await gate;
+        await hashGate.pass();
         return hashDaemonPassword(password);
       },
     });
@@ -260,11 +246,13 @@ describe("DaemonPasswordStore", () => {
       currentPassword: "old-secret",
       isLocalCredential: false,
     });
-    await started;
-
-    // Local recovery reloads a new password from disk before the remote mutation finishes hashing.
-    store.reloadFromPersisted(recoveryHash);
-    releaseHash();
+    try {
+      await hashGate.entered;
+      // Local recovery reloads a new password from disk before the remote mutation finishes hashing.
+      store.reloadFromPersisted(recoveryHash);
+    } finally {
+      hashGate.release();
+    }
 
     await expect(mutationPromise).rejects.toMatchObject({ code: "incorrect_password" });
     expect(persisted).toEqual([]);
@@ -391,63 +379,66 @@ describe("DaemonPasswordStore", () => {
     expect(comparisons).toBe(1);
   });
 
-  test("coalesces simultaneous cold-start verifications of the same password so a 30-device burst succeeds", async () => {
-    let releaseCompare!: () => void;
-    let compareStarted!: () => void;
-    const started = new Promise<void>((resolve) => {
-      compareStarted = resolve;
-    });
-    const gate = new Promise<void>((resolve) => {
-      releaseCompare = resolve;
-    });
-
-    let comparisons = 0;
+  test("coalesces simultaneous cold-start verifications of the same password even while both slots are busy", async () => {
+    const busySlots = gate(2);
+    const validGate = gate(1);
+    let validComparisons = 0;
     const store = new DaemonPasswordStore({
       initialHash: hashDaemonPassword("burst-secret"),
       comparePassword: async (candidate) => {
-        comparisons += 1;
-        compareStarted();
-        await gate;
-        return candidate === "burst-secret";
+        if (candidate !== "burst-secret") {
+          await busySlots.pass();
+          return false;
+        }
+        validComparisons += 1;
+        await validGate.pass();
+        return true;
       },
     });
 
-    const attempts = Array.from({ length: 30 }, (_, index) =>
-      store.verify("burst-secret", { sourceKey: `ip:198.51.100.${index + 1}` }),
-    );
-    await started;
-    releaseCompare();
+    // Occupy both bcrypt concurrency slots with two distinct wrong passwords from IP A.
+    const wrongA1 = store.verify("wrong-1", { sourceKey: "ip:198.51.100.1" });
+    const wrongA2 = store.verify("wrong-2", { sourceKey: "ip:198.51.100.1" });
+    let burst!: Promise<Array<{ ok: boolean; throttled: boolean }>>;
+    try {
+      await busySlots.entered;
 
-    const results = await Promise.all(attempts);
-    expect(comparisons).toBe(1);
-    expect(results).toEqual(Array.from({ length: 30 }, () => ({ ok: true, throttled: false })));
+      // Submit 30 identical valid logins from IP B while both slots are held.
+      burst = Promise.all(
+        Array.from({ length: 30 }, () =>
+          store.verify("burst-secret", { sourceKey: "ip:198.51.100.2" }),
+        ),
+      );
+
+      busySlots.release();
+      await validGate.entered;
+      validGate.release();
+
+      const results = await burst;
+      expect(validComparisons).toBe(1);
+      expect(results).toEqual(Array.from({ length: 30 }, () => ({ ok: true, throttled: false })));
+    } finally {
+      busySlots.release();
+      validGate.release();
+      await Promise.allSettled([wrongA1, wrongA2, burst]);
+    }
   });
 
   test("reports too_many_attempts instead of incorrect_password when setPassword verification is throttled", async () => {
-    let compareStarted!: () => void;
-    const started = new Promise<void>((resolve) => {
-      compareStarted = resolve;
-    });
-    let releaseCompare!: () => void;
-    const gate = new Promise<void>((resolve) => {
-      releaseCompare = resolve;
-    });
-
+    const slotGate = gate(1);
     const store = new DaemonPasswordStore({
       initialHash: hashDaemonPassword("secret"),
       limiter: new PasswordAttemptLimiter({ maxConcurrent: 1, maxQueued: 0 }),
       comparePassword: async () => {
-        compareStarted();
-        await gate;
+        await slotGate.pass();
         return false;
       },
     });
 
     // Explicitly wait until the single concurrency slot is held before calling setPassword.
     const holder = store.verify("wrong", { sourceKey: "other" });
-    await started;
-
     try {
+      await slotGate.entered;
       await expect(
         store.setPassword({
           password: "next-secret",
@@ -457,28 +448,19 @@ describe("DaemonPasswordStore", () => {
         }),
       ).rejects.toMatchObject({ code: "too_many_attempts" });
     } finally {
-      releaseCompare();
+      slotGate.release();
       await holder;
     }
   });
 
   test("one session's backoff sleep during setPassword does not block another owner's password change", async () => {
     let currentMs = 10_000;
-    let releaseSleep!: () => void;
-    let sleepStarted!: () => void;
-    const sleepEntered = new Promise<void>((resolve) => {
-      sleepStarted = resolve;
-    });
-    const sleepGate = new Promise<void>((resolve) => {
-      releaseSleep = resolve;
-    });
-
+    const sleepGate = gate(1);
     const store = new DaemonPasswordStore({
       limiter: new PasswordAttemptLimiter({
         now: () => currentMs,
         sleep: async (ms) => {
-          sleepStarted();
-          await sleepGate;
+          await sleepGate.pass();
           currentMs += ms;
         },
       }),
@@ -506,29 +488,32 @@ describe("DaemonPasswordStore", () => {
       isLocalCredential: false,
       sourceKey: "session:a",
     });
-    await sleepEntered;
+    try {
+      await sleepGate.entered;
 
-    // A concurrent retry from Session A fails fast instead of queuing behind its own sleep.
-    await expect(
-      store.setPassword({
-        password: "hijack",
-        currentPassword: "wrong",
-        isLocalCredential: false,
-        sourceKey: "session:a",
-      }),
-    ).rejects.toMatchObject({ code: "too_many_attempts" });
+      // A concurrent retry from Session A fails fast instead of queuing behind its own sleep.
+      await expect(
+        store.setPassword({
+          password: "hijack",
+          currentPassword: "wrong",
+          isLocalCredential: false,
+          sourceKey: "session:a",
+        }),
+      ).rejects.toMatchObject({ code: "too_many_attempts" });
 
-    // Meanwhile Session B with the right password changes the password immediately.
-    await expect(
-      store.setPassword({
-        password: "rotated-password",
-        currentPassword: "initial-password",
-        isLocalCredential: false,
-        sourceKey: "session:b",
-      }),
-    ).resolves.toEqual({ changed: true, passwordConfigured: true, action: "changed" });
+      // Meanwhile Session B with the right password changes the password immediately.
+      await expect(
+        store.setPassword({
+          password: "rotated-password",
+          currentPassword: "initial-password",
+          isLocalCredential: false,
+          sourceKey: "session:b",
+        }),
+      ).resolves.toEqual({ changed: true, passwordConfigured: true, action: "changed" });
+    } finally {
+      sleepGate.release();
+    }
 
-    releaseSleep();
     await expect(sleepingA).rejects.toMatchObject({ code: "incorrect_password" });
     expect(await store.verify("rotated-password")).toEqual({ ok: true, throttled: false });
   });

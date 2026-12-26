@@ -56,6 +56,7 @@ export function createCountingPassword(
       ...options.limiter,
       sleep: async (ms) => {
         counted.delays.push(ms);
+        await options.limiter?.sleep?.(ms);
       },
     }),
     comparePassword: async (candidate, hash) => {

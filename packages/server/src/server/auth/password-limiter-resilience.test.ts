@@ -16,6 +16,7 @@ import {
   type RunningHost,
 } from "../test-utils/admission-host.js";
 import { DaemonClient } from "../test-utils/daemon-client.js";
+import { gate } from "../test-utils/gate.js";
 
 const HOST_PASSWORD = "correct-host-password";
 const WRONG_PASSWORD = "wrong-host-password";
@@ -182,25 +183,13 @@ async function waitUntil(
 
 describe("password limiter resilience under real host load", () => {
   test("warm valid logins bypass a completely saturated slow limiter across WS, relay, HTTP, MCP, and setPassword", async () => {
-    let heldCount = 0;
-    let notifyHeld: (() => void) | undefined;
-    const bothHeld = new Promise<void>((resolve) => {
-      notifyHeld = () => {
-        if (heldCount >= 2) resolve();
-      };
-    });
-    let releaseHeld!: () => void;
-    const holdGate = new Promise<void>((resolve) => {
-      releaseHeld = resolve;
-    });
+    const slotsHeld = gate(2);
 
     const { auth } = createCountingPassword(HOST_PASSWORD, {
       limiter: { maxConcurrent: 2, maxQueued: 0 },
       beforeCompare: async (candidate) => {
         if (candidate !== HOST_PASSWORD) {
-          heldCount += 1;
-          notifyHeld?.();
-          await holdGate;
+          await slotsHeld.pass();
         }
       },
     });
@@ -225,7 +214,7 @@ describe("password limiter resilience under real host load", () => {
     const holderA = connectClient(host, "direct", { password: "wrong-a" });
     const holderB = connectClient(host, "relay", { password: "wrong-b" });
     try {
-      await bothHeld;
+      await slotsHeld.entered;
 
       // Another wrong password fails fast with 1013 because both slots are occupied and maxQueued=0.
       const throttledWrong = await connectClient(host, "direct", { password: "wrong-c" });
@@ -272,7 +261,7 @@ describe("password limiter resilience under real host load", () => {
       });
       expect(rotated.passwordConfigured).toBe(true);
     } finally {
-      releaseHeld();
+      slotsHeld.release();
       await Promise.allSettled([holderA, holderB, owner.close()]);
     }
   }, 30_000);
@@ -451,21 +440,49 @@ describe("password limiter resilience under real host load", () => {
   }, 45_000);
 
   test("cold-start distinct-IP isolation and PASEO_PASSWORD boot-time immunity under flood", async () => {
-    // 1. Cold host loaded from config.json hash (0 prior valid logins).
-    const coldHost = await startPasswordHost({ password: HOST_PASSWORD });
+    // 1. Cold host: hold IP A inside backoff sleep and prove IP B succeeds before IP A is released.
+    const sleepGate = gate(1);
+    const { auth } = createCountingPassword(HOST_PASSWORD, {
+      limiter: {
+        sleep: () => sleepGate.pass(),
+      },
+    });
+    const coldHost = await hosts.startEmpty({
+      auth,
+      trustedProxies: ["loopback"],
+    });
     const coldHttpBase = `http://127.0.0.1:${coldHost.port}`;
 
-    const ipAFlood = startHttpWrongPasswordFlood(`${coldHttpBase}/api/status`, 12, {
-      "X-Forwarded-For": "198.51.100.10",
+    // 4 wrong attempts from IP A push attempt 5 into backoff sleep.
+    for (let i = 0; i < 4; i++) {
+      const res = await fetch(`${coldHttpBase}/api/status`, {
+        headers: {
+          Authorization: `Bearer ${WRONG_PASSWORD}-${i}`,
+          "X-Forwarded-For": "198.51.100.10",
+        },
+      });
+      expect(res.status).toBe(401);
+    }
+
+    const sleepingIpA = fetch(`${coldHttpBase}/api/status`, {
+      headers: {
+        Authorization: `Bearer ${WRONG_PASSWORD}-sleep`,
+        "X-Forwarded-For": "198.51.100.10",
+      },
     });
     try {
-      await waitUntil(
-        () => ipAFlood.statuses.includes(429),
-        () => ipAFlood.errors,
-        15_000,
-      );
+      await sleepGate.entered;
 
-      // Legitimate cold-start caller from distinct IP B succeeds without waiting on IP A's backoff.
+      // Another request from IP A fails fast with 429 while attempt 5 stays held in sleep.
+      const throttledIpA = await fetch(`${coldHttpBase}/api/status`, {
+        headers: {
+          Authorization: `Bearer ${WRONG_PASSWORD}-concurrent`,
+          "X-Forwarded-For": "198.51.100.10",
+        },
+      });
+      expect(throttledIpA.status).toBe(429);
+
+      // Distinct IP B succeeds on cold start BEFORE IP A's sleep is released (proves distinct buckets).
       const resB = await fetch(`${coldHttpBase}/api/status`, {
         headers: {
           Authorization: `Bearer ${HOST_PASSWORD}`,
@@ -474,9 +491,9 @@ describe("password limiter resilience under real host load", () => {
       });
       expect(resB.status).toBe(200);
     } finally {
-      await ipAFlood.stop();
+      sleepGate.release();
     }
-    expect(ipAFlood.errors).toEqual([]);
+    expect((await sleepingIpA).status).toBe(401);
 
     // 2. Host booted with PASEO_PASSWORD is already warm at boot (0 prior logins).
     const envHost = await startPasswordHost({ envPassword: HOST_PASSWORD });
