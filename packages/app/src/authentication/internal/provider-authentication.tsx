@@ -1,5 +1,7 @@
+import type { TFunction } from "i18next";
 import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import { Text, View } from "react-native";
+import { useTranslation } from "react-i18next";
 import { StyleSheet } from "react-native-unistyles";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import Copy from "lucide-react-native/icons/copy";
@@ -18,10 +20,12 @@ import { SettingsSection } from "@/components/settings/headings/settings-section
 import { useHostFeature } from "@/runtime/host-features";
 import { useHostRuntimeClient, useHostRuntimeSnapshot } from "@/runtime/host-runtime";
 import { useIsCompactFormFactor } from "@/constants/layout";
+import { i18n } from "@/i18n/i18next";
 import { getOrCreateClientId } from "@/utils/client-id";
 import { confirmDialog } from "@/utils/confirm-dialog";
 import {
   openAuthentication,
+  PENDING,
   isActiveAttempt,
   isEnvOverrideStatus,
   canCancelAttempt,
@@ -44,12 +48,13 @@ export function ProviderAuthentication({
   serverId: string;
   entry: ProviderSnapshotEntry;
 }) {
+  const { t } = useTranslation();
   const supported = useHostFeature(serverId, "pluginAuthentication");
   const client = useHostRuntimeClient(serverId);
   const runtime = useHostRuntimeSnapshot(serverId);
   if (!entry.authentication) return null;
-  if (!client) return <Alert description="Host offline. Reconnect to manage this account." />;
-  if (!supported) return <Alert description="Update the host to manage this provider's account" />;
+  if (!client) return <Alert description={t("settings.providers.authentication.offlineAccount")} />;
+  if (!supported) return <Alert description={t("settings.providers.authentication.updateHost")} />;
   return (
     <Account
       key={`${serverId}:${runtime?.clientGeneration}:${entry.authentication.sourceId}:${entry.authentication.credentialType ?? ""}`}
@@ -71,6 +76,7 @@ function Account({
   entry: ProviderSnapshotEntry;
   link: NonNullable<ProviderSnapshotEntry["authentication"]>;
 }) {
+  const { t } = useTranslation();
   const [model, setModel] = useState<AuthenticationModel | null>(null);
   useEffect(() => {
     const key = getOrCreateClientId().then(
@@ -81,12 +87,22 @@ function Account({
       attempts: openRecoveryStore(AsyncStorage, key),
       confirmMutation: (operation) =>
         confirmDialog({
-          title: operation === "revoke" ? "Revoke account access?" : "Disconnect account?",
-          message:
+          title: i18n.t(
             operation === "revoke"
-              ? "Revokes access remotely and disconnects after confirmation."
-              : "Clears this source's saved login. Running sessions can retain credentials already issued to them.",
-          confirmLabel: operation === "revoke" ? "Revoke" : "Disconnect",
+              ? "settings.providers.authentication.revokeTitle"
+              : "settings.providers.authentication.disconnectTitle",
+          ),
+          message: i18n.t(
+            operation === "revoke"
+              ? "settings.providers.authentication.revokeMessage"
+              : "settings.providers.authentication.disconnectMessage",
+          ),
+          confirmLabel: i18n.t(
+            operation === "revoke"
+              ? "settings.providers.authentication.revoke"
+              : "settings.providers.authentication.disconnect",
+          ),
+          cancelLabel: i18n.t("common.actions.cancel"),
           destructive: true,
         }),
       openUrl: openAuthenticationUrl,
@@ -98,9 +114,18 @@ function Account({
   return model ? (
     <AccountView model={model} entry={entry} />
   ) : (
-    <Text style={styles.muted}>Checking account...</Text>
+    <Text style={styles.muted}>{t("settings.providers.authentication.checking")}</Text>
   );
 }
+const pendingLabels = {
+  [PENDING.start]: "settings.providers.authentication.attempt.starting",
+  [PENDING.submit]: "settings.providers.authentication.submitting",
+  [PENDING.cancel]: "settings.providers.authentication.cancelling",
+  [PENDING.disconnect]: "settings.providers.authentication.disconnecting",
+  [PENDING.revoke]: "settings.providers.authentication.revoking",
+  [PENDING.openLink]: "settings.providers.authentication.openingLink",
+  [PENDING.copy]: "settings.providers.authentication.copying",
+} as const;
 function AccountView({
   model,
   entry,
@@ -108,12 +133,13 @@ function AccountView({
   model: AuthenticationModel;
   entry: ProviderSnapshotEntry;
 }) {
+  const { t } = useTranslation();
   const state = useSyncExternalStore(model.subscribe, model.getState);
   const compact = useIsCompactFormFactor();
   const size = compact ? "md" : "sm";
   const disabled = !state.online || !!state.pending || state.recovering;
   return (
-    <SettingsSection title={state.source?.label ?? "Provider account"}>
+    <SettingsSection title={state.source?.label ?? t("settings.providers.authentication.title")}>
       <View style={styles.content}>
         <AccountStatus state={state} providerReady={entry.status === "ready"} />
         {state.notice &&
@@ -122,10 +148,12 @@ function AccountView({
         ) : null}
         {state.pending ? (
           <Text style={styles.muted} accessibilityLiveRegion="polite">
-            {state.pending}...
+            {t(pendingLabels[state.pending])}
           </Text>
         ) : null}
-        {state.recovering ? <Text style={styles.muted}>Restoring sign-in...</Text> : null}
+        {state.recovering ? (
+          <Text style={styles.muted}>{t("settings.providers.authentication.restoring")}</Text>
+        ) : null}
         {state.attempt &&
         (!isEnvOverrideStatus(state.source?.status) || isActiveAttempt(state.attempt)) ? (
           <AttemptView
@@ -156,29 +184,30 @@ function AccountStatus({
   state: AuthenticationState;
   providerReady: boolean;
 }) {
+  const { t } = useTranslation();
   const source = state.source;
   const envOverride = isEnvOverrideStatus(source?.status);
   const envKey = source?.status.status === "connected" ? source.status.envKey : undefined;
   return (
     <>
       <View style={styles.statusRow}>
-        <Text style={styles.text}>{accountStatus(state)}</Text>
-        {envOverride ? <StatusBadge variant="muted" label="Environment override" /> : null}
+        <Text style={styles.text}>{accountStatus(t, state)}</Text>
+        {envOverride ? (
+          <StatusBadge variant="muted" label={t("settings.providers.authentication.envOverride")} />
+        ) : null}
       </View>
       {envOverride ? (
         <Text style={styles.muted}>
           {envKey
-            ? `Clear ${envKey} in the host environment to manage sign-in here`
-            : "Clear this variable in the host environment to manage sign-in here"}
+            ? t("settings.providers.authentication.clearEnvKey", { envKey })
+            : t("settings.providers.authentication.clearEnvVariable")}
         </Text>
       ) : null}
       {providerReady && source?.status.status !== "connected" ? (
-        <Text style={styles.muted}>
-          Provider available with its effective configuration; source sign-in is optional
-        </Text>
+        <Text style={styles.muted}>{t("settings.providers.authentication.signInOptional")}</Text>
       ) : null}
       {!state.online ? (
-        <Alert description="Host offline. Reconnect to continue this sign-in." />
+        <Alert description={t("settings.providers.authentication.offlineSignIn")} />
       ) : null}
       {source && (source.status.status === "error" || source.status.status === "unavailable") ? (
         <Alert variant="error" description={source.status.message} />
@@ -193,20 +222,24 @@ function SourceControls({
   size,
   disabled,
 }: ViewProps & { source: AuthSource; state: AuthenticationState }) {
+  const { t } = useTranslation();
   if (source.status.status === "unavailable" || isEnvOverrideStatus(source.status)) return null;
-  let signInLabel = state.attempt ? "Retry sign-in" : "Sign in";
-  if (state.attempt?.state === "succeeded") signInLabel = "Sign in again";
+  let signInLabel = state.attempt
+    ? t("settings.providers.authentication.retrySignIn")
+    : t("settings.providers.authentication.signIn");
+  if (state.attempt?.state === "succeeded")
+    signInLabel = t("settings.providers.authentication.signInAgain");
   return (
     <>
       {source.methods.length > 1 ? (
         <SelectField
-          label="Sign-in method"
+          label={t("settings.providers.authentication.method")}
           value={state.methodId}
           selectedDisplay={source.methods.find((method) => method.id === state.methodId) ?? null}
           options={source.methods.map((method) => ({ ...method, value: method.id }))}
           onChange={model.selectMethod}
-          placeholder="Choose a method"
-          emptyText="No sign-in methods"
+          placeholder={t("settings.providers.authentication.chooseMethod")}
+          emptyText={t("settings.providers.authentication.noMethods")}
           searchable={false}
           disabled={disabled}
           size={size}
@@ -224,11 +257,11 @@ function SourceControls({
         {source.status.status === "connected" ? (
           <>
             <Button size={size} variant="outline" disabled={disabled} onPress={model.disconnect}>
-              Disconnect
+              {t("settings.providers.authentication.disconnect")}
             </Button>
             {source.supportsRevoke ? (
               <Button size={size} variant="outline" disabled={disabled} onPress={model.revoke}>
-                Revoke
+                {t("settings.providers.authentication.revoke")}
               </Button>
             ) : null}
           </>
@@ -269,6 +302,7 @@ function StepAction({
   disabled,
   size,
 }: ViewProps & { action: AuthStep["actions"][number] }) {
+  const { t } = useTranslation();
   const value = actionValue(action);
   const open = useCallback(() => {
     void model.openUrl(value);
@@ -288,7 +322,7 @@ function StepAction({
               {action.label}
             </Button>
             <Button size={size} variant="outline" disabled={disabled} onPress={copy}>
-              Copy link
+              {t("settings.providers.authentication.copyLink")}
             </Button>
           </View>
         </View>
@@ -301,7 +335,7 @@ function StepAction({
             {action.code}
           </Text>
           <Button size={size} variant="outline" disabled={disabled} onPress={copy}>
-            Copy code
+            {t("settings.providers.authentication.copyCode")}
           </Button>
         </View>
       );
@@ -320,7 +354,7 @@ function StepAction({
               disabled={disabled}
               onPress={copy}
             >
-              Copy command
+              {t("settings.providers.authentication.copyCommand")}
             </Button>
           </View>
         </View>
@@ -336,11 +370,12 @@ function AttemptView({
   size,
   disabled,
 }: ViewProps & { state: AuthenticationState; attempt: AuthAttempt }) {
+  const { t } = useTranslation();
   const active = isActiveAttempt(attempt);
   return (
     <View style={styles.content}>
       <Text style={styles.text} accessibilityLiveRegion="polite">
-        {attemptLabels[attempt.state]}
+        {t(`settings.providers.authentication.attempt.${attempt.state}`)}
       </Text>
       {attempt.error ? <Alert variant="error" description={attempt.error} /> : null}
       {active && attempt.step ? (
@@ -374,44 +409,41 @@ function AttemptView({
             disabled={!canCancelAttempt(state)}
             onPress={model.cancel}
           >
-            Cancel sign-in
+            {t("settings.providers.authentication.cancelSignIn")}
           </Button>
           <Button size={size} variant="outline" disabled={disabled} onPress={model.reobserve}>
-            Check sign-in status
+            {t("settings.providers.authentication.checkSignIn")}
           </Button>
         </View>
       ) : null}
     </View>
   );
 }
-const attemptLabels = {
-  starting: "Starting sign-in...",
-  waiting: "Signing in...",
-  finishing: "Finishing...",
-  succeeded: "Sign-in complete",
-  failed: "Sign-in failed",
-  cancelled: "Sign-in cancelled",
-  expired: "Sign-in expired",
-};
-function accountStatus(state: AuthenticationState) {
-  if (!state.sourcesLoaded) return "Checking account...";
+function accountStatus(t: TFunction, state: AuthenticationState) {
+  if (!state.sourcesLoaded) return t("settings.providers.authentication.checking");
   const source = state.source;
-  if (!source) return "Authentication source unavailable";
+  if (!source) return t("settings.providers.authentication.sourceUnavailable");
   switch (source.status.status) {
     case "connected":
       if (source.status.via === "env_override") {
         const via = source.status.envKey
-          ? `Connected via ${source.status.envKey}`
-          : "Connected via environment variable";
+          ? t("settings.providers.authentication.viaEnvKey", { envKey: source.status.envKey })
+          : t("settings.providers.authentication.viaEnvVariable");
         return source.status.accountLabel ? `${via} · ${source.status.accountLabel}` : via;
       }
-      return source.status.accountLabel ? `Connected · ${source.status.accountLabel}` : "Connected";
+      return source.status.accountLabel
+        ? t("settings.providers.authentication.connectedAccount", {
+            account: source.status.accountLabel,
+          })
+        : t("settings.providers.authentication.connected");
     case "sign_in_required":
-      return source.status.reason === "missing" ? "Signed out" : "Sign in again";
+      return source.status.reason === "missing"
+        ? t("settings.providers.authentication.signedOut")
+        : t("settings.providers.authentication.signInAgain");
     case "error":
-      return "Unable to check account";
+      return t("settings.providers.authentication.checkFailed");
     case "unavailable":
-      return "Authentication source unavailable";
+      return t("settings.providers.authentication.sourceUnavailable");
   }
 }
 function Answer({
@@ -420,6 +452,7 @@ function Answer({
   disabled,
   size,
 }: ViewProps & { prompt: { id: string; label: string; secret: boolean } }) {
+  const { t } = useTranslation();
   const [answer, setAnswer] = useState("");
   const submit = useCallback(() => {
     const value = answer;
@@ -438,7 +471,7 @@ function Answer({
         onChangeText={setAnswer}
       />
       <Button size={size} disabled={disabled || !answer} onPress={submit}>
-        Submit answer
+        {t("settings.providers.authentication.submit")}
       </Button>
     </Field>
   );

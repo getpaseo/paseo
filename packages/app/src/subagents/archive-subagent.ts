@@ -1,4 +1,5 @@
 import { isAgentBusy } from "@getpaseo/protocol/agent-state-bucket";
+import { i18n } from "@/i18n/i18next";
 import type { Agent } from "@/stores/session-store";
 import type { ConfirmDialogInput } from "@/utils/confirm-dialog";
 
@@ -25,21 +26,21 @@ function resolveSubagentLabel(title: Agent["title"] | null | undefined): string 
 export function resolveArchiveSubagentDialog(
   input: ResolveArchiveSubagentDialogInput,
 ): ConfirmDialogInput {
-  const subagentLabel = resolveSubagentLabel(input.title) ?? "this subagent";
+  const label = resolveSubagentLabel(input.title) ?? i18n.t("subagents.archiveFallback");
   const isRunning = isAgentBusy(input);
 
-  let message = `Remove ${subagentLabel} from the track. The subagent will be archived.`;
+  let message = i18n.t("subagents.archiveMessage", { label });
   if (isRunning) {
-    message = `${subagentLabel} is still running. Archiving it will stop the subagent and remove it from the track.`;
+    message = i18n.t("subagents.archiveRunningMessage", { label });
   } else if (input.backgroundWork?.count) {
-    message = `Archiving ${subagentLabel} will stop its background work and remove it from the track.`;
+    message = i18n.t("subagents.archiveBackgroundMessage", { label });
   }
 
   return {
-    title: isRunning ? "Archive running subagent?" : "Archive subagent?",
+    title: i18n.t(isRunning ? "subagents.archiveRunningTitle" : "subagents.archiveTitle"),
     message,
-    confirmLabel: "Archive",
-    cancelLabel: "Cancel",
+    confirmLabel: i18n.t("subagents.archiveConfirm"),
+    cancelLabel: i18n.t("common.actions.cancel"),
     destructive: true,
   };
 }

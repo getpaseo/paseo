@@ -1103,6 +1103,49 @@ describe("translation resources", () => {
     }
   });
 
+  it("localizes subagent, schedule, heartbeat and provider confirmations in every language", () => {
+    expect(en.subagents.archiveRunningTitle).toBe("Archive running subagent?");
+    expect(en.subagents.archiveFallback).toBe("this subagent");
+    expect(en.schedules.delete).toBe("Delete schedule");
+    expect(en.schedules.deleteHeartbeat).toBe("Delete heartbeat");
+    expect(en.schedules.deleteMessage).toBe('Delete "{{title}}"? This cannot be undone.');
+    expect(en.schedules.editLabel).toBe("Edit schedule {{title}}");
+    expect(en.schedules.editHeartbeatLabel).toBe("Edit heartbeat {{title}}");
+    expect(en.settings.providers.authentication.disconnectTitle).toBe("Disconnect account?");
+    expect(en.settings.providers.authentication.revokeTitle).toBe("Revoke account access?");
+
+    const english = flattenStrings(en);
+    const keys = [
+      "subagents.archiveTitle",
+      "subagents.archiveRunningTitle",
+      "subagents.archiveFallback",
+      "subagents.archiveMessage",
+      "subagents.archiveRunningMessage",
+      "subagents.archiveBackgroundMessage",
+      "subagents.archiveConfirm",
+      "schedules.delete",
+      "schedules.deleteHeartbeat",
+      "schedules.deleteMessage",
+      "schedules.deleteConfirm",
+      "schedules.editLabel",
+      "schedules.editHeartbeatLabel",
+      "schedules.actions",
+      "schedules.heartbeatActions",
+      "schedules.status.targetGone",
+      "schedules.runNow",
+      ...Object.keys(
+        flattenStrings(en.settings.providers.authentication, "settings.providers.authentication"),
+      ),
+    ];
+    for (const resource of [ar, es, fr, ja, ko, ptBR, ru, zhCN]) {
+      const translated = flattenStrings(resource);
+      for (const key of keys) {
+        expect(translated[key], key).toBeTruthy();
+        expect(translated[key], key).not.toBe(english[key]);
+      }
+    }
+  });
+
   it("localizes project removal danger zone keys across all 9 locales", () => {
     expect(en.settings.project.dangerZone).toBe("Danger zone");
     expect(en.settings.project.removeHint).toBe(

@@ -48,7 +48,10 @@ export function resolveScheduleTitle(schedule: ScheduleSummary): string {
     .split("\n")
     .map((line) => line.trim())
     .find((line) => line.length > 0);
-  return firstPromptLine || `Untitled ${scheduleProductName(schedule).toLowerCase()}`;
+  return (
+    firstPromptLine ||
+    i18n.t(schedule.target.type === "agent" ? "schedules.untitledHeartbeat" : "schedules.untitled")
+  );
 }
 
 function pluralize(value: number, noun: string): string {
