@@ -464,3 +464,106 @@ describe("math fast path invariants", () => {
     expect(rendered).toContain("$$z = 1$$");
   });
 });
+
+describe("adversarial O(N²) regression tests", () => {
+  it("handles many `<` generics, comparisons, HTML tags, and unclosed comments in linear time", () => {
+    const line =
+      "Map<string, Array<Record<K, V>>> where a < b && c < d <span>ok</span> <!-- unclosed <https://a.test/x>\n";
+    const source = `Start $x < y$\n${line.repeat(600)}End $a < b$`;
+
+    const start = performance.now();
+    const adapted = adaptMarkdownMath(source);
+    const scanned = scanMarkdownMath(source);
+    const blocks = findBlockMathSpans(source);
+    const elapsed = performance.now() - start;
+
+    expect(adapted.source).toBe(source);
+    expect(adapted.mathRanges).toHaveLength(2);
+    expect(scanned).toHaveLength(2);
+    expect(blocks).toEqual([]);
+    expect(elapsed).toBeLessThan(1000);
+  });
+
+  it("handles many unclosed backticks of distinct lengths followed by closed code spans and math", () => {
+    const distinctBackticks = Array.from(
+      { length: 120 },
+      (_, idx) => `${"`".repeat(idx + 2)} tok_${idx}`,
+    ).join(" ");
+    const source = `${distinctBackticks} \`code $not_math$\` $x + y$\n\nNext paragraph \`$skip$\` and $z^2$.`;
+
+    const start = performance.now();
+    const adapted = adaptMarkdownMath(source);
+    const scanned = scanMarkdownMath(source);
+    const blocks = findBlockMathSpans(source);
+    const elapsed = performance.now() - start;
+
+    expect(adapted.source).toBe(source);
+    expect(adapted.mathRanges).toHaveLength(2);
+    expect(scanned).toHaveLength(2);
+    expect(blocks).toEqual([]);
+    expect(elapsed).toBeLessThan(1000);
+  });
+
+  it("handles many unclosed `\\[`, `$$`, `\\(`, and `![` delimiters without quadratic rescanning", () => {
+    const unclosedBrackets = `${"unclosed \\[ x + y\n".repeat(500)}\`\`\`ts\nconst a = 1;\n\`\`\`\n\\]\n`;
+    const unclosedParens = `${"\\( unclosed ".repeat(800)}\n$a + b$\n`;
+    const unclosedDollars = `${"$$ a $$$ ".repeat(500)}\n$$x^2$$\n`;
+    const unclosedImages = `${"![alt ".repeat(800)}$k + 1$\n`;
+
+    const start = performance.now();
+    expect(scanMarkdownMath(unclosedBrackets)).toEqual([]);
+    expect(findBlockMathSpans(unclosedBrackets)).toEqual([]);
+    expect(adaptMarkdownMath(unclosedBrackets).source).toBe(unclosedBrackets);
+
+    expect(scanMarkdownMath(unclosedParens)).toHaveLength(1);
+    expect(adaptMarkdownMath(unclosedParens).mathRanges).toHaveLength(1);
+
+    expect(scanMarkdownMath(unclosedDollars)).toHaveLength(1);
+    expect(adaptMarkdownMath(unclosedDollars).mathRanges).toHaveLength(1);
+
+    expect(scanMarkdownMath(unclosedImages)).toHaveLength(1);
+    expect(adaptMarkdownMath(unclosedImages).mathRanges).toHaveLength(1);
+    const elapsed = performance.now() - start;
+
+    expect(elapsed).toBeLessThan(1000);
+  });
+
+  it("handles currency `$` prose efficiently without false math matches", () => {
+    const line = "Plan costs $10/mo, upgrade is $25.50, enterprise is $1,200, and $HOME is set.\n";
+    const source = line.repeat(1000);
+
+    const start = performance.now();
+    const adapted = adaptMarkdownMath(source);
+    const scanned = scanMarkdownMath(source);
+    const blocks = findBlockMathSpans(source);
+    const elapsed = performance.now() - start;
+
+    expect(scanned).toEqual([]);
+    expect(blocks).toEqual([]);
+    expect(adapted.mathRanges).toEqual([]);
+    expect(adapted.source).toContain("\\$10/mo");
+    expect(adapted.source).toContain("\\$HOME");
+    expect(elapsed).toBeLessThan(1000);
+  });
+
+  it("preserves exact source identity when no math spans are rewritten and handles nested math + code spans", () => {
+    const source = [
+      "Inline $x + y$ next to `` `$not_math$` `` and ![alt `$skip$`](https://example.com/img.png).",
+      "",
+      "```ts",
+      "// math keyword in code fence should not rewrite",
+      "const cost = $100;",
+      "```",
+      "",
+      "Single-line display $$a^2 + b^2 = c^2$$.",
+    ].join("\n");
+
+    const adapted = adaptMarkdownMath(source);
+    expect(adapted.source).toBe(source);
+    expect(adapted.mathRanges).toHaveLength(2);
+    expect(source.slice(adapted.mathRanges[0].start, adapted.mathRanges[0].end)).toBe("$x + y$");
+    expect(source.slice(adapted.mathRanges[1].start, adapted.mathRanges[1].end)).toBe(
+      "$$a^2 + b^2 = c^2$$",
+    );
+  });
+});

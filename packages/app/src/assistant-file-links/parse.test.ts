@@ -1,12 +1,19 @@
 import { describe, expect, it } from "vitest";
+import { isHardBlockedExternalProtocol } from "@getpaseo/protocol/link-classification";
 import { resolveFilePreviewReadTarget } from "@/file-explorer/preview-target";
+import { isAbsolutePath } from "@/utils/path";
 import { resolveWorkspaceFilePaths } from "@/workspace/file-open";
+import { ASSISTANT_FILE_EXTENSIONS } from "./extensions";
 import {
   classifyAssistantFileLink,
+  isFileLookingAssistantToken,
   normalizeInlinePathTarget,
   parseAssistantFileLink,
   parseFileProtocolUrl,
   parseInlinePathToken,
+  type AssistantFileLinkClassification,
+  type AssistantHrefParseOptions,
+  type InlinePathTarget,
 } from "./parse";
 
 describe("parseInlinePathToken", () => {
@@ -709,5 +716,455 @@ describe("opaque external URI schemes vs file:line references", () => {
         lineEnd: undefined,
       },
     });
+  });
+});
+
+describe("fast-path equivalence across 2,000 mixed tokens and edge cases", () => {
+  const FILE_PROTOCOL = "file:";
+  const INLINE_LINE_FRAGMENT = /^L([0-9]+)(?:C[0-9]+)?(?:-L?([0-9]+)(?:C[0-9]+)?)?$/i;
+  const INLINE_COLON_LINE_SUFFIX = /^(.+?):([0-9]+)(?::[0-9]+)?(?:-([0-9]+)(?::[0-9]+)?)?$/;
+  const INLINE_PAREN_LINE_SUFFIX = /^(.+?)\(([0-9]+)(?:,[0-9]+)?(?:-([0-9]+)(?:,[0-9]+)?)?\)$/;
+  const INLINE_WORD_LINE_SUFFIX = /^(.+?)\s+lines?\s+([0-9]+)(?:-([0-9]+))?$/i;
+  const OPAQUE_SCHEMES = new Set([
+    "tel:",
+    "sms:",
+    "mailto:",
+    "callto:",
+    "facetime:",
+    "facetime-audio:",
+    "geo:",
+    "urn:",
+  ]);
+
+  function refSafeDecode(value: string): string {
+    try {
+      return decodeURIComponent(value);
+    } catch {
+      return value;
+    }
+  }
+
+  function refNormalizePathToken(value: string): string | null {
+    const trimmed = value
+      .trim()
+      .replace(/^['"`]/, "")
+      .replace(/['"`]$/, "");
+    if (!trimmed) return null;
+    return trimmed.replace(/\\/g, "/");
+  }
+
+  function refParseLineFragment(
+    value: string,
+  ): Pick<InlinePathTarget, "lineStart" | "lineEnd"> | null {
+    const rawFragment = value.startsWith("#") ? value.slice(1) : value;
+    if (!rawFragment) return { lineStart: undefined, lineEnd: undefined };
+    const lineMatch = rawFragment.match(INLINE_LINE_FRAGMENT);
+    const lineStart = lineMatch?.[1] ? parseInt(lineMatch[1], 10) : undefined;
+    const lineEnd = lineMatch?.[2] ? parseInt(lineMatch[2], 10) : undefined;
+    if (
+      (lineStart !== undefined && (!Number.isFinite(lineStart) || lineStart <= 0)) ||
+      (lineEnd !== undefined && (!Number.isFinite(lineEnd) || lineEnd <= 0)) ||
+      (lineStart !== undefined && lineEnd !== undefined && lineEnd < lineStart)
+    ) {
+      return null;
+    }
+    return { lineStart, lineEnd };
+  }
+
+  function refParseInlinePathToken(value: string): InlinePathTarget | null {
+    const rawValue = value ?? "";
+    const trimmed = rawValue.trim();
+    if (!trimmed) return null;
+    const match =
+      trimmed.match(INLINE_COLON_LINE_SUFFIX) ??
+      trimmed.match(INLINE_PAREN_LINE_SUFFIX) ??
+      trimmed.match(INLINE_WORD_LINE_SUFFIX);
+    if (!match) return null;
+    const basePathRaw = match[1]?.trim();
+    if (!basePathRaw || basePathRaw.includes("://")) return null;
+    const normalizedPath = refNormalizePathToken(basePathRaw);
+    if (!normalizedPath) return null;
+    const lineStart = parseInt(match[2], 10);
+    if (!Number.isFinite(lineStart) || lineStart <= 0) return null;
+    const lineEnd = match[3] ? parseInt(match[3], 10) : undefined;
+    if (
+      lineEnd !== undefined &&
+      (!Number.isFinite(lineEnd) || lineEnd <= 0 || lineEnd < lineStart)
+    ) {
+      return null;
+    }
+    return { raw: rawValue, path: normalizedPath, lineStart, lineEnd };
+  }
+
+  function refParseFileProtocolUrl(value: string): InlinePathTarget | null {
+    const trimmed = value?.trim();
+    if (!trimmed) return null;
+    let parsedUrl: URL;
+    try {
+      parsedUrl = new URL(trimmed);
+    } catch {
+      return null;
+    }
+    if (parsedUrl.protocol !== FILE_PROTOCOL) return null;
+    const decoded = refSafeDecode(parsedUrl.pathname).replace(/\\/g, "/");
+    if (!decoded) return null;
+    const normalizedPath = /^\/[A-Za-z]:\//.test(decoded) ? decoded.slice(1) : decoded;
+    const lines = refParseLineFragment(parsedUrl.hash);
+    if (!lines) return null;
+    return { raw: value, path: normalizedPath, ...lines };
+  }
+
+  function refNormalizePathInput(value: string | undefined): string | null {
+    if (!value) return null;
+    const trimmed = value
+      .trim()
+      .replace(/^['"`]/, "")
+      .replace(/['"`]$/, "");
+    if (!trimmed) return null;
+    return trimmed.replace(/\\/g, "/").replace(/\/{2,}/g, "/");
+  }
+
+  function refNormalizeForCompare(value: string): string {
+    return /^[A-Za-z]:/.test(value) ? value.toLowerCase() : value;
+  }
+
+  function refIsPlausibleFileName(fileName: string | undefined): boolean {
+    if (!fileName) return false;
+    if (fileName.startsWith(".") && fileName.length > 1) return true;
+    const lastDot = fileName.lastIndexOf(".");
+    if (lastDot < 0) return false;
+    return ASSISTANT_FILE_EXTENSIONS.has(fileName.slice(lastDot + 1).toLowerCase());
+  }
+
+  function refIsPlausibleLocalPath(pathValue: string): boolean {
+    const normalized = refNormalizePathToken(pathValue);
+    if (!normalized) return false;
+    if (isAbsolutePath(normalized)) return true;
+    if (
+      normalized.startsWith("./") ||
+      normalized.startsWith("../") ||
+      normalized.startsWith("~/")
+    ) {
+      return true;
+    }
+    const segments = normalized.split("/").filter(Boolean);
+    const first = segments[0];
+    if (!first) return false;
+    if (segments.length > 1) {
+      return (
+        !/^[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$/.test(first) &&
+        refIsPlausibleFileName(segments[segments.length - 1])
+      );
+    }
+    return refIsPlausibleFileName(first);
+  }
+
+  function refParseLocalPathParts(
+    value: string,
+    options: Pick<AssistantHrefParseOptions, "decodeHref" | "explicitLink"> = {},
+  ): { path: string; lines: Pick<InlinePathTarget, "lineStart" | "lineEnd"> } | null {
+    const normalized = refNormalizePathToken(value);
+    if (!normalized || normalized.includes("?")) return null;
+    const hashIndex = normalized.indexOf("#");
+    const beforeHash = hashIndex >= 0 ? normalized.slice(0, hashIndex) : normalized;
+    const hash = hashIndex >= 0 ? normalized.slice(hashIndex) : "";
+    const fragmentLines = refParseLineFragment(hash);
+    if (!fragmentLines) return null;
+    const inlineTarget = refParseInlinePathToken(beforeHash);
+    if (inlineTarget) {
+      const pathPart = options.decodeHref ? refSafeDecode(inlineTarget.path) : inlineTarget.path;
+      if (!options.explicitLink && !refIsPlausibleLocalPath(pathPart)) return null;
+      return {
+        path: pathPart,
+        lines: { lineStart: inlineTarget.lineStart, lineEnd: inlineTarget.lineEnd },
+      };
+    }
+    if (!beforeHash || beforeHash.includes(":")) return null;
+    const decodedBeforeHash = options.decodeHref ? refSafeDecode(beforeHash) : beforeHash;
+    const plausiblePath = refParseInlinePathToken(decodedBeforeHash)?.path ?? decodedBeforeHash;
+    if (!options.explicitLink && !refIsPlausibleLocalPath(plausiblePath)) return null;
+    return { path: decodedBeforeHash, lines: fragmentLines };
+  }
+
+  function refIsExternalHref(value: string): boolean {
+    if (value.includes("://")) {
+      return !value.toLowerCase().startsWith(`${FILE_PROTOCOL}//`);
+    }
+    const schemeMatch = value.match(/^([A-Za-z][A-Za-z0-9+.-]*:)/);
+    if (schemeMatch) {
+      const scheme = schemeMatch[1].toLowerCase();
+      if (isHardBlockedExternalProtocol(scheme) || OPAQUE_SCHEMES.has(scheme)) return true;
+    }
+    if (refParseInlinePathToken(value)) return false;
+    return /^[A-Za-z][A-Za-z0-9+.-]*:/.test(value) && !/^[A-Za-z]:[\\/]/.test(value);
+  }
+
+  function refResolveRelativeUnderRoot(pathValue: string, workspaceRoot: string): string | null {
+    const normalizedPath = refNormalizePathToken(pathValue);
+    if (!normalizedPath || isAbsolutePath(normalizedPath)) return null;
+    const root = workspaceRoot.replace(/\/+$/, "") || "/";
+    const resolved: string[] = [];
+    for (const seg of normalizedPath.split("/")) {
+      if (!seg || seg === ".") continue;
+      if (seg === "..") {
+        if (resolved.length === 0) return null;
+        resolved.pop();
+        continue;
+      }
+      resolved.push(seg);
+    }
+    if (resolved.length === 0) return root;
+    return root === "/" ? `/${resolved.join("/")}` : `${root}/${resolved.join("/")}`;
+  }
+
+  function refParseWindowsLink(
+    trimmed: string,
+    raw: string,
+    options: AssistantHrefParseOptions,
+  ): InlinePathTarget | null {
+    const winMatch = trimmed.match(/^([A-Za-z]:[\\/][^?#]*)(#[^?]+)?$/);
+    if (!winMatch) return null;
+    const pathPart = options.decodeHref ? refSafeDecode(winMatch[1] ?? "") : (winMatch[1] ?? "");
+    const normalizedPath = refNormalizePathToken(pathPart);
+    const lines = refParseLineFragment(winMatch[2] ?? "");
+    return normalizedPath && lines ? { raw, path: normalizedPath, ...lines } : null;
+  }
+
+  function refParseRelativeLink(
+    trimmed: string,
+    options: AssistantHrefParseOptions,
+  ): InlinePathTarget | null {
+    const skipCmdVar =
+      !options.explicitLink &&
+      /^(?:[A-Za-z]:[\\/]|[\\/]{2})/.test(options.workspaceRoot ?? "") &&
+      /^%[^%\\/]+%[\\/]/.test(trimmed);
+    if (skipCmdVar) return null;
+    const parsed = refParseLocalPathParts(trimmed, options);
+    if (!parsed || isAbsolutePath(parsed.path)) return null;
+    if (parsed.path === "~" || parsed.path.startsWith("~/") || parsed.path.startsWith("~\\")) {
+      return { raw: trimmed, path: parsed.path, ...parsed.lines };
+    }
+    const root = refNormalizePathInput(options.workspaceRoot);
+    if (!root) return null;
+    const resolved = refResolveRelativeUnderRoot(parsed.path, root);
+    return resolved ? { raw: trimmed, path: resolved, ...parsed.lines } : null;
+  }
+
+  function refParseAbsoluteLink(
+    trimmed: string,
+    raw: string,
+    options: AssistantHrefParseOptions,
+  ): InlinePathTarget | null {
+    if (!isAbsolutePath(trimmed)) return null;
+    let pathPart: string;
+    let hashPart: string;
+    if (options.decodeHref) {
+      try {
+        const parsedUrl = new URL(trimmed, "http://paseo.invalid");
+        pathPart = refSafeDecode(parsedUrl.pathname);
+        hashPart = parsedUrl.hash;
+      } catch {
+        return null;
+      }
+    } else {
+      const hashIndex = trimmed.indexOf("#");
+      pathPart = hashIndex >= 0 ? trimmed.slice(0, hashIndex) : trimmed;
+      hashPart = hashIndex >= 0 ? trimmed.slice(hashIndex) : "";
+    }
+    const normalizedPath = refNormalizePathToken(pathPart);
+    if (!normalizedPath || !isAbsolutePath(normalizedPath)) return null;
+    const lines = refParseLineFragment(hashPart);
+    return lines ? { raw, path: normalizedPath, ...lines } : null;
+  }
+
+  function refParseAssistantFileLink(
+    value: string,
+    options: AssistantHrefParseOptions = {},
+  ): InlinePathTarget | null {
+    const fileUrl = refParseFileProtocolUrl(value);
+    if (fileUrl) return fileUrl;
+    const rawTrimmed = value?.trim();
+    const trimmed =
+      /^[A-Za-z]:[\\/]/.test(options.workspaceRoot?.trim() ?? "") &&
+      /^\/[A-Za-z]:[\\/]/.test(rawTrimmed)
+        ? rawTrimmed.slice(1)
+        : rawTrimmed;
+    if (!trimmed || refIsExternalHref(trimmed)) return null;
+
+    const inlineTarget = refParseInlinePathToken(trimmed);
+    if (inlineTarget) {
+      const pathPart = options.decodeHref ? refSafeDecode(inlineTarget.path) : inlineTarget.path;
+      const normalizedPath = refNormalizePathToken(pathPart);
+      if (normalizedPath && isAbsolutePath(normalizedPath)) {
+        return { ...inlineTarget, path: normalizedPath, raw: value };
+      }
+    }
+
+    return (
+      refParseWindowsLink(trimmed, value, options) ??
+      refParseRelativeLink(trimmed, options) ??
+      refParseAbsoluteLink(trimmed, value, options)
+    );
+  }
+
+  function refClassifyAssistantFileLink(
+    value: string,
+    options: AssistantHrefParseOptions = {},
+  ): AssistantFileLinkClassification | null {
+    const raw = value ?? "";
+    const trimmed = raw.trim();
+    if (!trimmed) return null;
+    if (refIsExternalHref(trimmed)) return { kind: "external", raw };
+    if (!options.explicitLink && /\s/.test(trimmed)) return null;
+    const target = refParseAssistantFileLink(trimmed, options);
+    if (!target) return null;
+    if (!options.explicitLink) {
+      const normRoot = refNormalizePathInput(options.workspaceRoot);
+      if (normRoot) {
+        const comparePath = refNormalizeForCompare(target.path);
+        const compareRoot = refNormalizeForCompare(normRoot.replace(/\/+$/, "") || "/");
+        const prefix = compareRoot === "/" ? "/" : `${compareRoot}/`;
+        if (comparePath === compareRoot || comparePath.startsWith(prefix)) {
+          const parsed = refParseLocalPathParts(trimmed, options);
+          if (parsed && !isAbsolutePath(parsed.path) && !parsed.path.includes("/")) {
+            return { kind: "ambiguousFileCandidate", target };
+          }
+        }
+      }
+    }
+    return { kind: "directFile", target };
+  }
+
+  function buildMixedTokens(count: number): string[] {
+    let state = 0x12345678;
+    const rand = () => {
+      state = (state + 0x6d2b79f5) >>> 0;
+      let t = Math.imul(state ^ (state >>> 15), 1 | state);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+    const dirs = ["src", "packages/app/src", "docs", "scripts", "tests/unit"];
+    const names = ["parse", "index", "message-renderer", "README", "Makefile", "notes", "config"];
+    const exts = ["ts", "tsx", "md", "json", "csv", "py", "rs", "css"];
+    const prose = [
+      "main",
+      "origin/main",
+      "1f7fc232b",
+      "25994904967",
+      "example.com",
+      "openai.com/path",
+      "openai.com/path.ts",
+      "npm run test -- src/parse.ts",
+      "status=200",
+      "v1.2.3",
+    ];
+    const tokens: string[] = [
+      "",
+      "   ",
+      "'",
+      "''",
+      '""dumm.md""',
+      "'src/app.ts:12'",
+      "FILE:///Users/test/project/src/app.tsx#L10-L20",
+      "f\tile:///Users/test/project/src/app.tsx#L5",
+      "file:12",
+      "file:foo.ts",
+      "C:/repo/src/app.tsx:12-20",
+      "C:\\repo\\src\\app.tsx#L4",
+      "/E:/demo/repo/docs/my%20file.md#L12",
+      "%TEMP%\\debug.md",
+      "tel:5550100",
+      "mailto:test@example.com",
+      "javascript:alert(1)",
+      "https://example.com/src/app.ts#L42",
+      "src/app.ts(12,4-20,8)",
+      "src/app.ts lines 12-20",
+      "src/app.ts#section-heading",
+      "src//nested///file.ts",
+      "src/app.ts/",
+      "foo/",
+      ".env",
+      "~",
+      "~/.paseo/plans/file-preview.md:12",
+      "docs/report.md%3A12",
+    ];
+    while (tokens.length < count) {
+      const b = rand();
+      const dir = dirs[Math.floor(rand() * dirs.length)]!;
+      const name = names[Math.floor(rand() * names.length)]!;
+      const ext = exts[Math.floor(rand() * exts.length)]!;
+      const line = 1 + Math.floor(rand() * 300);
+      const lineEnd = line + 1 + Math.floor(rand() * 20);
+      if (b < 0.3) {
+        tokens.push(prose[Math.floor(rand() * prose.length)]!);
+      } else if (b < 0.55) {
+        const s = rand();
+        if (s < 0.4) {
+          tokens.push(`${dir}/${name}.${ext}`);
+        } else if (s < 0.7) {
+          tokens.push(`${dir}/${name}.${ext}:${line}`);
+        } else if (s < 0.85) {
+          tokens.push(`${dir}/${name}.${ext}#L${line}`);
+        } else {
+          tokens.push(`${dir}/${name}.${ext}(${line},2)`);
+        }
+      } else if (b < 0.7) {
+        tokens.push(rand() < 0.6 ? `${name}.${ext}` : `${name}.${ext}:${line}`);
+      } else if (b < 0.82) {
+        tokens.push(`/Users/test/project/${dir}/${name}.${ext}${rand() < 0.5 ? `:${line}` : ""}`);
+      } else if (b < 0.9) {
+        tokens.push(`C:/repo/${dir}/${name}.${ext}${rand() < 0.5 ? `#L${line}-L${lineEnd}` : ""}`);
+      } else if (b < 0.95) {
+        tokens.push(`https://example.com/${dir}/${name}.${ext}#L${line}`);
+      } else {
+        tokens.push(`file:///Users/test/project/${dir}/${name}.${ext}#L${line}`);
+      }
+    }
+    return tokens;
+  }
+
+  it("matches baseline across 2,000 mixed tokens and all parser option modes", () => {
+    const tokens = buildMixedTokens(2_000);
+    const optionModes: AssistantHrefParseOptions[] = [
+      { workspaceRoot: "/Users/test/project" },
+      { workspaceRoot: "/Users/test/project", explicitLink: true, decodeHref: true },
+      { workspaceRoot: "E:\\demo\\repo", decodeHref: true },
+      {},
+    ];
+
+    for (const token of tokens) {
+      expect(parseFileProtocolUrl(token)).toEqual(refParseFileProtocolUrl(token));
+      expect(parseInlinePathToken(token)).toEqual(refParseInlinePathToken(token));
+    }
+
+    for (const options of optionModes) {
+      for (const token of tokens) {
+        expect(classifyAssistantFileLink(token, options)).toEqual(
+          refClassifyAssistantFileLink(token, options),
+        );
+        expect(parseAssistantFileLink(token, options)).toEqual(
+          refParseAssistantFileLink(token, options),
+        );
+      }
+    }
+  });
+
+  it("handles uppercase/mixed-case file: URLs and non-file protocols without throwing", () => {
+    expect(parseFileProtocolUrl("FILE:///Users/test/project/src/app.tsx#L10")).toEqual({
+      raw: "FILE:///Users/test/project/src/app.tsx#L10",
+      path: "/Users/test/project/src/app.tsx",
+      lineStart: 10,
+      lineEnd: undefined,
+    });
+    expect(parseFileProtocolUrl("File:///C:/repo/src/app.ts#L2-L5")).toEqual({
+      raw: "File:///C:/repo/src/app.ts#L2-L5",
+      path: "C:/repo/src/app.ts",
+      lineStart: 2,
+      lineEnd: 5,
+    });
+    expect(parseFileProtocolUrl("file.ts:12")).toBeNull();
+    expect(parseFileProtocolUrl("ftp://example.com/a.ts")).toBeNull();
+    expect(isFileLookingAssistantToken("src/app.ts:12")).toBe(true);
+    expect(isFileLookingAssistantToken("https://example.com/a.ts")).toBe(false);
   });
 });
