@@ -14,7 +14,6 @@ import { ScreenHeader } from "@/components/headers/screen-header";
 import { ScreenTitle } from "@/components/headers/screen-title";
 import { SidebarMenuToggle } from "@/components/headers/sidebar-menu-toggle";
 import { HostFilter } from "@/components/hosts/host-filter";
-import type { HostPickerHost } from "@/components/hosts/host-picker";
 import { BottomSafeAreaInset } from "@/components/ui/bottom-safe-area-inset";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { useIsCompactFormFactor } from "@/constants/layout";
@@ -105,6 +104,7 @@ function SurfaceRenderer({
   surfaceKey,
   layout,
   host,
+  selectHost,
   params,
   theme,
   focused,
@@ -115,6 +115,7 @@ function SurfaceRenderer({
   surfaceKey: string;
   layout: PluginScreenProps["layout"];
   host: PluginScreenProps["host"];
+  selectHost: (serverId: string) => void;
   params: PluginScreenParams;
   theme: PluginTheme;
 }) {
@@ -137,6 +138,7 @@ function SurfaceRenderer({
             layout={layout}
             navigation={navigation}
             params={params}
+            selectHost={selectHost}
             openScreen={openScreen}
           />
         </PluginSurfaceScope>
@@ -146,43 +148,6 @@ function SurfaceRenderer({
 }
 
 const ThemedSurfaceRenderer = withUnistyles(SurfaceRenderer);
-
-function PluginHostFilter({
-  serverId,
-  pluginId,
-  identity,
-  params,
-  hosts,
-}: {
-  serverId: string;
-  pluginId: string;
-  identity: PluginSurfaceContributionIdentity;
-  params: PluginScreenParams;
-  hosts: HostPickerHost[];
-}) {
-  const selectHost = useCallback(
-    (nextServerId: string) => {
-      // A legacy row remembers its own host; a screen's host carries to all the plugin's items.
-      rememberPluginContributionHost(
-        identity.kind === "sidebar"
-          ? legacySidebarItemHostKey(pluginId, identity.id)
-          : pluginScreensHostKey(pluginId),
-        nextServerId,
-      );
-      router.replace(buildPluginSurfaceRoute(nextServerId, pluginId, identity, params));
-    },
-    [identity, params, pluginId],
-  );
-  return (
-    <HostFilter
-      hosts={hosts}
-      selectedHost={serverId}
-      onSelectHost={selectHost}
-      includeAllHost={false}
-      triggerTestID="plugin-host-filter-trigger"
-    />
-  );
-}
 
 export function PluginSurfaceScreenView({
   serverId,
@@ -244,18 +209,35 @@ export function PluginSurfaceScreenView({
     ),
     [icon, title],
   );
+  const selectHost = useCallback(
+    (nextServerId: string) => {
+      if (nextServerId === serverId) return;
+      if (!identity || !filterHosts.some((candidate) => candidate.serverId === nextServerId)) {
+        throw new Error(`Host is unavailable for this plugin screen: ${nextServerId}`);
+      }
+      // A legacy row remembers its own host; a screen's host carries to all the plugin's items.
+      rememberPluginContributionHost(
+        identity.kind === "sidebar"
+          ? legacySidebarItemHostKey(pluginId, identity.id)
+          : pluginScreensHostKey(pluginId),
+        nextServerId,
+      );
+      router.replace(buildPluginSurfaceRoute(nextServerId, pluginId, identity, params));
+    },
+    [filterHosts, identity, params, pluginId, serverId],
+  );
   const hostFilter = useMemo(
     () =>
-      identity && filterHosts.length > 1 ? (
-        <PluginHostFilter
-          serverId={serverId}
-          pluginId={pluginId}
-          identity={identity}
-          params={params}
+      filterHosts.length > 1 ? (
+        <HostFilter
           hosts={filterHosts}
+          selectedHost={serverId}
+          onSelectHost={selectHost}
+          includeAllHost={false}
+          triggerTestID="plugin-host-filter-trigger"
         />
       ) : null,
-    [filterHosts, identity, params, pluginId, serverId],
+    [filterHosts, selectHost, serverId],
   );
   const headerRight = useMemo(
     () => (
@@ -303,6 +285,7 @@ export function PluginSurfaceScreenView({
               host={host}
               layout={layout}
               params={params}
+              selectHost={selectHost}
               focused={focused}
               uniProps={pluginThemeMapping}
             />
