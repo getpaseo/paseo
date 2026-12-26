@@ -1,4 +1,7 @@
-import { classifyOpenAiBaseUrl } from "@getpaseo/protocol/speech/openai-endpoint";
+import {
+  classifyOpenAiBaseUrl,
+  hasOpenAiBaseUrlOriginChanged,
+} from "@getpaseo/protocol/speech/openai-endpoint";
 import type { SpeechSettings, SpeechSettingsPatch } from "@getpaseo/protocol/speech/rpc-schemas";
 
 import {
@@ -21,6 +24,7 @@ interface SpeechRead {
 // semantics. The store never assembles or merges provider objects itself.
 export interface SpeechSettingsOwner {
   read(persisted: PersistedConfig): SpeechRead;
+  merge(persisted: PersistedConfig, patch: SpeechSettingsPatch): PersistedConfig;
   apply(persisted: PersistedConfig): void;
 }
 
@@ -32,6 +36,7 @@ export function createSpeechSettingsOwner(params: {
   const { paseoHome, env, speechService } = params;
   return {
     read: (persisted) => readSpeechSettings(persisted, env),
+    merge: (persisted, patch) => mergeSpeechSettingsPatch(persisted, patch, env),
     apply: (persisted) => {
       const resolved = resolveSpeechConfig({ paseoHome, env, persisted });
       speechService.reconfigure({ openaiConfig: resolved.openai, speechConfig: resolved.speech });
@@ -167,15 +172,53 @@ function mergeFields(current: Record<string, unknown> | undefined, patch: Record
   return next;
 }
 
+function optionalText(value: unknown): string | undefined {
+  return typeof value === "string" ? value : undefined;
+}
+
+function clearApiKeyOnHostChange(
+  current: Record<string, unknown> | undefined,
+  next: Record<string, unknown>,
+  patch: Record<string, unknown>,
+  kind: "stt" | "tts",
+  env: NodeJS.ProcessEnv,
+): void {
+  if (
+    next.provider !== "openai" ||
+    patch.baseUrl === undefined ||
+    patch.apiKey !== undefined ||
+    !optionalText(current?.apiKey)?.trim()
+  ) {
+    return;
+  }
+  const beforeEndpoint = resolveOpenAiEndpoint(
+    kind,
+    { apiKey: optionalText(current?.apiKey), baseUrl: optionalText(current?.baseUrl) },
+    env,
+  );
+  const afterEndpoint = resolveOpenAiEndpoint(
+    kind,
+    { apiKey: optionalText(next.apiKey), baseUrl: optionalText(next.baseUrl) },
+    env,
+  );
+  if (hasOpenAiBaseUrlOriginChanged(beforeEndpoint.baseUrl, afterEndpoint.baseUrl)) {
+    delete next.apiKey;
+  }
+}
+
 function mergeSite(
   current: Record<string, unknown> | undefined,
   patch: Record<string, unknown>,
   kind: "stt" | "tts",
+  env: NodeJS.ProcessEnv,
 ) {
   const providerChanged =
     patch.provider !== undefined && patch.provider !== (current?.provider ?? "local");
   const next = mergeFields(providerChanged ? undefined : current, patch);
   next.provider ??= "local";
+  if (!providerChanged) {
+    clearApiKeyOnHostChange(current, next, patch, kind, env);
+  }
   const site = (kind === "stt" ? SpeechSttConfigSchema : SpeechTtsConfigSchema).parse(next);
   if (site.provider === "local" && site.model !== undefined) {
     const schema = kind === "stt" ? LocalSttModelIdSchema : LocalTtsModelIdSchema;
@@ -191,19 +234,20 @@ function mergeSite(
 export function mergeSpeechSettingsPatch(
   persisted: PersistedConfig,
   patch: SpeechSettingsPatch,
+  env: NodeJS.ProcessEnv = {},
 ): PersistedConfig {
   const features = { ...persisted.features };
   if (patch.dictation) {
     const { stt, ...rest } = patch.dictation;
     const next = mergeFields(features.dictation, rest);
-    if (stt) next.stt = mergeSite(features.dictation?.stt, stt, "stt");
+    if (stt) next.stt = mergeSite(features.dictation?.stt, stt, "stt", env);
     features.dictation = PersistedConfigSchema.shape.features.unwrap().shape.dictation.parse(next);
   }
   if (patch.voiceMode) {
     const { stt, tts, llm, turnDetection, ...rest } = patch.voiceMode;
     const next = mergeFields(features.voiceMode, rest);
-    if (stt) next.stt = mergeSite(features.voiceMode?.stt, stt, "stt");
-    if (tts) next.tts = mergeSite(features.voiceMode?.tts, tts, "tts");
+    if (stt) next.stt = mergeSite(features.voiceMode?.stt, stt, "stt", env);
+    if (tts) next.tts = mergeSite(features.voiceMode?.tts, tts, "tts", env);
     if (llm) next.llm = mergeFields(features.voiceMode?.llm, llm);
     if (turnDetection)
       next.turnDetection = mergeFields(features.voiceMode?.turnDetection, turnDetection);

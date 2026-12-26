@@ -258,6 +258,18 @@ function SettingsOption<Value extends string>({
   );
 }
 
+type SettingsSelectCustomValueProps =
+  | {
+      allowCustomValue?: false;
+      customValuePrefix?: never;
+      onCustomValue?: never;
+    }
+  | {
+      allowCustomValue: true;
+      customValuePrefix?: string;
+      onCustomValue: (value: string) => void;
+    };
+
 export function SettingsSelect<Value extends string>({
   value,
   options,
@@ -266,8 +278,9 @@ export function SettingsSelect<Value extends string>({
   placeholder,
   searchable = false,
   searchPlaceholder,
-  allowCustomValue = false,
+  allowCustomValue,
   customValuePrefix,
+  onCustomValue,
   emptyText,
   beside,
   ...row
@@ -278,19 +291,19 @@ export function SettingsSelect<Value extends string>({
     placeholder?: string;
     searchable?: boolean;
     searchPlaceholder?: string;
-    allowCustomValue?: boolean;
-    customValuePrefix?: string;
     emptyText?: string;
     /**
      * A control on the select's own line, such as the key a chosen option needs. Drawn in the
      * `"paired"` layout, which keeps the line while there is nothing beside the select.
      */
     beside?: ReactNode;
-  }) {
+  } & SettingsSelectCustomValueProps) {
   const { t } = useTranslation();
   const selectedLabel =
     options.find((option) => option.value === value)?.label ?? value ?? placeholder ?? "";
+  const accessibilityLabel = `${row.label}: ${selectedLabel}`;
   const paired = row.controlLayout === "paired";
+  const alignEnd = !paired;
   const selectOptions = useMemo<SelectFieldOption<Value>[]>(
     () =>
       options.map((option) => ({
@@ -318,6 +331,9 @@ export function SettingsSelect<Value extends string>({
     () => (value !== undefined || placeholder ? { label: selectedLabel } : null),
     [placeholder, selectedLabel, value],
   );
+  const comboboxModeProps = allowCustomValue
+    ? { allowCustomValue: true as const, customValuePrefix, onCustomValue }
+    : { allowCustomValue: false as const };
   const control =
     searchable || allowCustomValue ? (
       <SelectField<Value>
@@ -332,23 +348,27 @@ export function SettingsSelect<Value extends string>({
         disabled={disabled}
         searchable={searchable}
         searchPlaceholder={searchPlaceholder}
-        allowCustomValue={allowCustomValue}
-        customValuePrefix={customValuePrefix}
-        desktopPlacement={paired ? "bottom-start" : "bottom-end"}
+        desktopPlacement={alignEnd ? "bottom-end" : "bottom-start"}
         desktopMinWidth={220}
-        triggerAccessibilityLabel={`${row.label}: ${selectedLabel}`}
+        triggerAccessibilityLabel={accessibilityLabel}
         renderTrigger={renderTrigger}
+        {...comboboxModeProps}
       />
     ) : (
       <DropdownMenu>
         <DropdownTrigger
           disabled={disabled}
           accessibilityRole="button"
-          accessibilityLabel={`${row.label}: ${selectedLabel}`}
+          accessibilityLabel={accessibilityLabel}
         >
           {selectedLabel}
         </DropdownTrigger>
-        <DropdownMenuContent side="bottom" align={paired ? "start" : "end"} width={220} scrollable>
+        <DropdownMenuContent
+          side="bottom"
+          align={alignEnd ? "end" : "start"}
+          width={220}
+          scrollable
+        >
           {options.map((option) => (
             <SettingsOption
               key={option.value}

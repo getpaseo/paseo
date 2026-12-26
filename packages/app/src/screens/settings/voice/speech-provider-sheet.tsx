@@ -375,6 +375,7 @@ function OpenAiFields({ state, model }: FormProps) {
           value={state.openAiModel}
           options={modelOptions}
           onValueChange={model.setOpenAiModel}
+          onCustomValue={model.setOpenAiModel}
           disabled={state.fields.model.readOnly}
           searchable
           searchPlaceholder={t("settings.voice.openai.modelSearchPlaceholder")}
@@ -390,6 +391,7 @@ function OpenAiFields({ state, model }: FormProps) {
             value={state.voice}
             options={voiceOptions}
             onValueChange={model.setVoice}
+            onCustomValue={model.setVoice}
             disabled={state.fields.voice.readOnly}
             searchable
             searchPlaceholder={t("settings.voice.openai.voiceSearchPlaceholder")}

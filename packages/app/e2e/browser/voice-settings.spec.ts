@@ -9,6 +9,7 @@ import {
   openSpeechSite,
   openVoiceSettings,
   providerOption,
+  readPersistedSpeechSite,
   readSpeechSite,
   resetSpeechSite,
   routeUnknownDictationProvider,
@@ -227,4 +228,7 @@ test("opens an unknown provider sheet and lets the user switch back to Local", a
   await saveSpeechSite(sheet);
   await expectSheetClosed(page);
   expect(savedPatches).toEqual([{ features: { dictation: { stt: { provider: "local" } } } }]);
+  await expect
+    .poll(() => readPersistedSpeechSite("dictation.stt"))
+    .toMatchObject({ provider: "local" });
 });

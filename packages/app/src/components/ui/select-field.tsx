@@ -45,7 +45,20 @@ export interface SelectFieldRenderOptionInput<TValue> {
   onPress: () => void;
 }
 
-export interface SelectFieldProps<TValue> {
+type SelectFieldCustomValueProps =
+  | {
+      allowCustomValue?: false;
+      customValuePrefix?: never;
+      onCustomValue?: never;
+    }
+  | {
+      /** Enables searchable combobox mode and forwards unlisted entries to `onCustomValue`. */
+      allowCustomValue: true;
+      customValuePrefix?: string;
+      onCustomValue: (value: string, display: SelectFieldDisplay) => void;
+    };
+
+export type SelectFieldProps<TValue> = {
   label: string;
   value: TValue | null;
   selectedDisplay: SelectFieldDisplay | null;
@@ -59,8 +72,6 @@ export interface SelectFieldProps<TValue> {
   error?: string | null;
   searchable?: boolean;
   searchPlaceholder?: string;
-  allowCustomValue?: boolean;
-  customValuePrefix?: string;
   desktopPlacement?: ComboboxDesktopPlacement;
   desktopMinWidth?: number;
   title?: string;
@@ -73,7 +84,7 @@ export interface SelectFieldProps<TValue> {
   field?: boolean;
   testID?: string;
   triggerTestID?: string;
-}
+} & SelectFieldCustomValueProps;
 
 export interface SelectFieldTriggerProps {
   display?: SelectFieldDisplay | null;
@@ -197,6 +208,7 @@ export function SelectField<TValue>({
   searchPlaceholder,
   allowCustomValue = false,
   customValuePrefix,
+  onCustomValue,
   desktopPlacement,
   desktopMinWidth,
   title,
@@ -233,21 +245,21 @@ export function SelectField<TValue>({
     [visibleOptions],
   );
 
+  const effectiveSearchable = searchable || allowCustomValue;
   const handleSelect = useCallback(
     (id: string) => {
       const option = optionById.get(id);
       if (!option) {
-        if (!allowCustomValue) {
-          return;
+        if (allowCustomValue && onCustomValue) {
+          onCustomValue(id, { label: id });
+          setOpen(false);
         }
-        onChange(id as TValue, { label: id });
-        setOpen(false);
         return;
       }
       onChange(option.value, { label: option.label, description: option.description });
       setOpen(false);
     },
-    [allowCustomValue, onChange, optionById],
+    [allowCustomValue, onChange, onCustomValue, optionById],
   );
 
   const handlePress = useCallback(() => {
@@ -346,7 +358,7 @@ export function SelectField<TValue>({
         options={comboboxOptions}
         value={selectedOptionId}
         onSelect={handleSelect}
-        searchable={searchable}
+        searchable={effectiveSearchable}
         searchPlaceholder={searchPlaceholder}
         allowCustomValue={allowCustomValue}
         customValuePrefix={customValuePrefix}

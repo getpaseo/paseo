@@ -1,4 +1,10 @@
-import { classifyOpenAiBaseUrl } from "@getpaseo/protocol/speech/openai-endpoint";
+import {
+  DEFAULT_CUSTOM_STT_MODEL,
+  DEFAULT_OPENAI_STT_MODEL,
+  classifyOpenAiBaseUrl,
+  getDefaultOpenAiSttModel,
+  hasOpenAiBaseUrlOriginChanged,
+} from "@getpaseo/protocol/speech/openai-endpoint";
 import type {
   LocalSpeechModel,
   SpeechSettings,
@@ -95,18 +101,13 @@ export function buildSpeechSitePatch(
 
 // OpenAI accepts free-form ids so self-hosted servers can use their own; these are the
 // presets the page offers. A saved or custom id outside the list stays selectable.
-const OPENAI_OFFICIAL_STT_MODELS = {
-  ids: ["gpt-transcribe"] as readonly string[],
-  defaultId: "gpt-transcribe",
-};
-const OPENAI_CUSTOM_STT_MODELS = {
-  ids: ["whisper-1", "gpt-transcribe"] as readonly string[],
-  defaultId: "whisper-1",
-};
-const OPENAI_TTS_MODELS = {
-  ids: ["tts-1", "tts-1-hd", "gpt-4o-mini-tts"] as readonly string[],
-  defaultId: "tts-1",
-};
+const OPENAI_OFFICIAL_STT_MODELS: readonly string[] = [DEFAULT_OPENAI_STT_MODEL];
+const OPENAI_CUSTOM_STT_MODELS: readonly string[] = [
+  DEFAULT_CUSTOM_STT_MODEL,
+  DEFAULT_OPENAI_STT_MODEL,
+];
+const OPENAI_TTS_MODELS: readonly string[] = ["tts-1", "tts-1-hd", "gpt-4o-mini-tts"];
+const DEFAULT_OPENAI_TTS_MODEL = "tts-1";
 
 const OPENAI_VOICES = ["alloy", "ash", "coral", "echo", "fable", "nova", "onyx", "sage", "shimmer"];
 const DEFAULT_OPENAI_VOICE = "alloy";
@@ -120,10 +121,10 @@ export interface OpenAiModelPresetOptions {
   isCustomBaseUrl?: boolean;
 }
 
-function getOpenAiModelPresets(
+function getOpenAiModelPresetIds(
   kind: SpeechModelKind,
   options?: OpenAiModelPresetOptions,
-): { ids: readonly string[]; defaultId: string } {
+): readonly string[] {
   if (kind === "tts") return OPENAI_TTS_MODELS;
   return options?.isCustomBaseUrl ? OPENAI_CUSTOM_STT_MODELS : OPENAI_OFFICIAL_STT_MODELS;
 }
@@ -133,7 +134,11 @@ export function resolveOpenAiModel(
   model: string | undefined,
   options?: OpenAiModelPresetOptions,
 ): string {
-  return model ?? getOpenAiModelPresets(kind, options).defaultId;
+  if (model !== undefined) return model;
+  if (kind === "tts") return DEFAULT_OPENAI_TTS_MODEL;
+  return getDefaultOpenAiSttModel(
+    options?.isCustomBaseUrl ? "custom_compatible" : "official_openai",
+  );
 }
 
 export function resolveLocalModel(input: {
@@ -152,7 +157,7 @@ export function buildOpenAiModelOptions(
   options?: OpenAiModelPresetOptions,
 ): SpeechModelOption[] {
   return withSelected(
-    getOpenAiModelPresets(kind, options).ids.map((id) => ({ value: id, label: id })),
+    getOpenAiModelPresetIds(kind, options).map((id) => ({ value: id, label: id })),
     selected,
   );
 }
@@ -197,22 +202,6 @@ export function hasCustomOpenAiBaseUrl(
   return Boolean(envOverrides[speechSiteFieldPath(siteId, "baseUrl")]);
 }
 
-function openAiBaseUrlOrigin(url: string): string | null {
-  const trimmed = url.trim();
-  if (!trimmed) {
-    return "https://api.openai.com";
-  }
-  try {
-    const parsed = new URL(trimmed);
-    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
-      return null;
-    }
-    return parsed.origin.toLowerCase();
-  } catch {
-    return null;
-  }
-}
-
 export function hasOpenAiHostChanged(
   initialBaseUrl: string,
   nextBaseUrl: string,
@@ -227,12 +216,7 @@ export function hasOpenAiHostChanged(
     // The client never receives the env URL value, so any explicit override may target a new host.
     return true;
   }
-  const initialOrigin = openAiBaseUrlOrigin(initialTrimmed);
-  const nextOrigin = openAiBaseUrlOrigin(nextTrimmed);
-  if (initialOrigin === null || nextOrigin === null) {
-    return true;
-  }
-  return initialOrigin !== nextOrigin;
+  return hasOpenAiBaseUrlOriginChanged(initialTrimmed, nextTrimmed);
 }
 
 export function validateOpenAiTtsBaseUrl(
