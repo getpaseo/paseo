@@ -6606,6 +6606,33 @@ describe("projected page rows", () => {
       expect.objectContaining({ id: "img", images: [image], timelineCursor: pos(1) }),
     ]);
   });
+
+  it("keeps a distinct in-flight live reply in head when its text prefixes the replacement tail", () => {
+    const res = processTimelineResponse({
+      ...baseTimelineInput,
+      isInitializing: true,
+      hasActiveInitDeferred: true,
+      currentTail: [],
+      currentHead: [replyRow("Done again", 11, 11, { id: "live-b", messageId: "msg-b" })],
+      currentCursor: range(1, 9),
+      payload: {
+        ...baseTimelineInput.payload,
+        direction: "tail",
+        startCursor: { seq: 10 },
+        endCursor: { seq: 10 },
+        window: { minSeq: 1, maxSeq: 10, nextSeq: 11 },
+        entries: [replyEntry(10, "Done", 10, "msg-a")],
+      },
+    });
+    expect(getAssistantTexts(res.tail)).toEqual(["Done"]);
+    expect(getAssistantTexts(res.head)).toEqual(["Done again"]);
+    expect(res.tail[0]).toMatchObject({ messageId: "msg-a", timelineCursor: pos(10) });
+    expect(res.head[0]).toMatchObject({
+      id: "live-b",
+      messageId: "msg-b",
+      timelineCursor: pos(11),
+    });
+  });
 });
 
 describe("live updates that name their row", () => {

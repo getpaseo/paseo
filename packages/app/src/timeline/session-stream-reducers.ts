@@ -471,18 +471,11 @@ function materializePage(
   units: readonly TimelineUnit[],
   loaded: readonly StreamItem[],
 ): ProjectedRow[] {
-  const pageStartSeq = units[0]?.seq ?? 0;
-  const isBefore = ({ timelineCursor: c }: StreamItem) =>
-    c?.epoch === payload.epoch && c.seq < pageStartSeq;
-  const last = mode === "after" ? loaded.findLastIndex(isBefore) : -1;
-  const lastTodo =
-    mode === "after" ? loaded.findLastIndex((i) => i.kind === "todo_list" && isBefore(i)) : -1;
   const page = {
     units,
     epoch: payload.epoch,
     reservedItemIds: new Set(loaded.map((item) => item.id)),
-    preceding:
-      mode === "after" ? loaded.filter((_, index) => index === last || index === lastTodo) : [],
+    precedingHistory: mode === "after" ? loaded : [],
   };
   if (payload.projection === "projected") return materializeProjectedUnits(page);
   // COMPAT(canonicalTimelineSeam)
@@ -587,6 +580,7 @@ function applyTimelineReplacePath(args: {
     rows: materializePage("replace", payload, units, mounted),
     loadedEndSeq: currentCursor?.epoch === payload.epoch ? currentCursor.endSeq : 0,
     isLoaded: () => true,
+    reconcilePrompts: false,
   });
   const { tail, head, acknowledgedClientMessageIds } = replaceWithCanonicalStream({
     canonical: rows,
