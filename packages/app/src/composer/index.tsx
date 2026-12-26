@@ -207,11 +207,9 @@ import { usePluginAttachmentPicker } from "@/plugins";
 import { useKeyedObject, useKeyedState } from "@/hooks/use-keyed-state";
 import { AfterWorkspaceSwitch } from "@/mobile-panels/switch-cover";
 import { resolveClientSlashCommand, type ClientSlashCommand } from "@/client-slash-commands";
+import type { WorkspaceFileComposerAttachment } from "@/attachments/types";
 import { appendWorkspaceFileAttachment } from "@/attachments/workspace-file";
-import {
-  resolveWorkspaceFileDrop,
-  type WorkspaceFileDragPayload,
-} from "@/attachments/workspace-file-drag";
+import { useWorkspaceFileDrop } from "@/attachments/workspace-file-dnd";
 
 const composerImageAttachmentPersister: Pick<
   AttachmentPersister,
@@ -1447,18 +1445,11 @@ function ComposerContentImpl({
   );
 
   const handleWorkspaceFileDropped = useCallback(
-    (payload: WorkspaceFileDragPayload) => {
-      if (!workspaceId) {
-        return;
-      }
-      const attachment = resolveWorkspaceFileDrop({ payload, serverId, workspaceId });
-      if (!attachment) {
-        return;
-      }
+    (attachment: WorkspaceFileComposerAttachment) => {
       setSelectedAttachments((current) => appendWorkspaceFileAttachment(current, attachment));
       focusInput();
     },
-    [focusInput, serverId, setSelectedAttachments, workspaceId],
+    [focusInput, setSelectedAttachments],
   );
 
   useEffect(() => {
@@ -2315,15 +2306,21 @@ function ComposerContentImpl({
   // Disable drops while submitting/uploading: the submit path clears and restores attachments,
   // so a drop in that window would be lost or land on a locked draft. `disabled` hides the
   // backdrop and rejects the drop atomically, instead of accepting a drop with no feedback.
+  // A mode without attachments refuses files by any route, not only the button.
+  const isDropDisabled = isSubmitLoadingVisible || !mode.showAttachments;
   useFileDrop(
     {
       onFiles: handleImagesDropped,
       onGenericFiles: handleGenericFilesDropped,
-      onWorkspaceFile: handleWorkspaceFileDropped,
     },
-    // A mode without attachments refuses files by any route, not only the button.
-    { disabled: isSubmitLoadingVisible || !mode.showAttachments },
+    { disabled: isDropDisabled },
   );
+  useWorkspaceFileDrop({
+    serverId,
+    workspaceId,
+    onDrop: handleWorkspaceFileDropped,
+    disabled: isDropDisabled,
+  });
 
   // Focusing the composer on a touch screen raises the on-screen keyboard over the conversation.
   const messageInputAutoFocus = autoFocus && isDesktopWebBreakpoint && hasFinePointer;

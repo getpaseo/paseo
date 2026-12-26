@@ -21,11 +21,32 @@ const WebHandleContext = createContext<WebPointerController | null>(null);
 let iframeLocks = 0;
 let iframeStyle: HTMLStyleElement | null = null;
 
+function suppressTrailingClick(): void {
+  if (typeof window === "undefined") return;
+  let active = true;
+  const cleanup = () => {
+    if (!active) return;
+    active = false;
+    window.removeEventListener("click", onClick, true);
+    window.removeEventListener("pointerdown", cleanup, true);
+    clearTimeout(timer);
+  };
+  const onClick = (event: MouseEvent) => {
+    event.preventDefault();
+    event.stopPropagation();
+    cleanup();
+  };
+  const timer = setTimeout(cleanup, 0);
+  window.addEventListener("click", onClick, true);
+  window.addEventListener("pointerdown", cleanup, true);
+}
+
 function suspendWebSurfaces(): () => void {
   const releaseBrowser = suspendBrowserSurfacePointerEvents();
   if (typeof document !== "undefined" && ++iframeLocks === 1 && !iframeStyle) {
     iframeStyle = document.createElement("style");
-    iframeStyle.textContent = "iframe { pointer-events: none !important; }";
+    iframeStyle.textContent =
+      "iframe { pointer-events: none !important; } body { user-select: none !important; -webkit-user-select: none !important; }";
     document.head.appendChild(iframeStyle);
   }
   let done = false;
@@ -37,6 +58,7 @@ function suspendWebSurfaces(): () => void {
       iframeStyle?.remove();
       iframeStyle = null;
     }
+    suppressTrailingClick();
   };
 }
 

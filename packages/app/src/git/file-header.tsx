@@ -1,7 +1,7 @@
 import { memo, type ReactElement, useCallback, useMemo, useState } from "react";
 import { Text, View, type GestureResponderEvent } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
-import { useWorkspaceFileDragSource } from "@/attachments/use-workspace-file-drag-source";
+import { WorkspaceFileDraggable } from "@/attachments/workspace-file-dnd";
 import { DiffStat } from "@/components/diff-stat";
 import { FileActionsContextMenuContent } from "@/components/file-actions-menu";
 import { FileChangeIcon } from "@/components/file-change-icon";
@@ -178,6 +178,53 @@ function FileHeaderMenu({
   );
 }
 
+function FileHeaderBody({
+  file,
+  fileName,
+  showDir,
+  showsBodyState,
+  isHovered,
+  testID,
+}: {
+  file: DiffFileHeader;
+  fileName: string;
+  showDir: boolean;
+  showsBodyState: boolean;
+  isHovered: boolean;
+  testID?: string;
+}) {
+  const nameStyle = fileHeaderNameStyle(showsBodyState, isHovered);
+  return (
+    <>
+      <View style={showDir ? styles.left : [styles.left, styles.leftTree]}>
+        {showDir ? null : (
+          <View style={styles.icon}>
+            <MaterialFileIcon fileName={fileName} size={WORKSPACE_TREE_ICON_SIZE} />
+          </View>
+        )}
+        <Text style={nameStyle} numberOfLines={1} testID={testID ? `${testID}-name` : undefined}>
+          {fileName}
+        </Text>
+        {showDir ? (
+          <Text style={styles.directory} numberOfLines={1}>
+            {directorySuffix(file.path)}
+          </Text>
+        ) : (
+          <View style={styles.directorySpacer} />
+        )}
+      </View>
+      <View style={styles.right}>
+        <DiffStat
+          additions={file.additions}
+          deletions={file.deletions}
+          testID={testID ? `${testID}-stat` : undefined}
+        />
+        <FileChangeIcon change={fileChange(file)} />
+      </View>
+    </>
+  );
+}
+
 function resolveWorkspaceFileDragInput(input: {
   file: DiffFileHeader;
   interactive: boolean;
@@ -211,9 +258,7 @@ export const FileHeader = memo(function FileHeader({
   ...actions
 }: FileHeaderProps) {
   const hover = useFileHeaderHover(interactive, onActiveChange);
-  const dragSourceRef = useWorkspaceFileDragSource(
-    resolveWorkspaceFileDragInput({ file, interactive, workspaceFileDragScope }),
-  );
+  const dragInput = resolveWorkspaceFileDragInput({ file, interactive, workspaceFileDragScope });
   const interaction = useFileHeaderInteraction({
     path: file.path,
     enabled: interactive,
@@ -251,44 +296,31 @@ export const FileHeader = memo(function FileHeader({
     [bodyVisible, isSelected, showsBodyState],
   );
   const fileName = fileNameForPath(file.path);
-  const nameStyle = fileHeaderNameStyle(showsBodyState, hover.isHovered);
-  const changeIcon = <FileChangeIcon change={fileChange(file)} />;
-  const content = (
-    <View
-      style={[styles.content, showsBodyState && styles.documentContent]}
-      testID={testID ? `${testID}-header-content` : undefined}
+  const contentStyle = canvasRendered
+    ? styles.canvasInteractionContent
+    : [styles.content, showsBodyState && styles.documentContent];
+  const contentTestID = !canvasRendered && testID ? `${testID}-header-content` : undefined;
+  const renderedContent = (
+    <WorkspaceFileDraggable
+      enabled={dragInput.enabled}
+      disabled={dragInput.disabled}
+      serverId={dragInput.serverId}
+      workspaceId={dragInput.workspaceId}
+      path={dragInput.path}
+      style={contentStyle}
+      testID={contentTestID}
     >
-      <View ref={dragSourceRef} style={showDir ? styles.left : [styles.left, styles.leftTree]}>
-        {showDir ? null : (
-          <View style={styles.icon}>
-            <MaterialFileIcon fileName={fileName} size={WORKSPACE_TREE_ICON_SIZE} />
-          </View>
-        )}
-        <Text style={nameStyle} numberOfLines={1} testID={testID ? `${testID}-name` : undefined}>
-          {fileName}
-        </Text>
-        {showDir ? (
-          <Text style={styles.directory} numberOfLines={1}>
-            {directorySuffix(file.path)}
-          </Text>
-        ) : (
-          <View style={styles.directorySpacer} />
-        )}
-      </View>
-      <View style={styles.right}>
-        <DiffStat
-          additions={file.additions}
-          deletions={file.deletions}
-          testID={testID ? `${testID}-stat` : undefined}
+      {canvasRendered ? null : (
+        <FileHeaderBody
+          file={file}
+          fileName={fileName}
+          showDir={showDir}
+          showsBodyState={showsBodyState}
+          isHovered={hover.isHovered}
+          testID={testID}
         />
-        {changeIcon}
-      </View>
-    </View>
-  );
-  const renderedContent = canvasRendered ? (
-    <View ref={dragSourceRef} style={styles.canvasInteractionContent} />
-  ) : (
-    content
+      )}
+    </WorkspaceFileDraggable>
   );
   const accessibilityLabel = fileHeaderAccessibilityLabel(canvasRendered, file);
   const handlePressIn = useCallback(
@@ -411,7 +443,7 @@ const styles = StyleSheet.create((theme) => ({
     elevation: 0,
     shadowOpacity: 0,
   },
-  canvasInteractionContent: { flex: 1, minWidth: 0 },
+  canvasInteractionContent: { flex: 1, minWidth: 0, alignSelf: "stretch" },
   left: {
     flexDirection: "row",
     alignItems: "center",
