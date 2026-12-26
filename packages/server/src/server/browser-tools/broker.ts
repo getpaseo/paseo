@@ -72,7 +72,16 @@ export class BrowserToolsBroker {
   }
 
   public registerClient(client: BrowserHostClient): () => void {
-    // The discovery ID must not allow another connection to claim this window.
+    // browserHostId is an HMAC over the instanceId (or connection id) keyed with a per-broker
+    // random secret, so callers only see an opaque, stable target id. Re-registering the same
+    // instanceId intentionally replaces the previous connection so a reconnecting window keeps
+    // its target; a different or absent instanceId gets its own registration.
+    //
+    // Threat model: the broker does not bind registrations to an authenticated principal, so a
+    // principal holding workspace.write that learned another window's instanceId could replace
+    // that window's registration. The instanceId is a per-window randomUUID sent only at
+    // registration and never exposed by listBrowserHosts; closing the gap needs binding
+    // instanceId to the session principal, which is a protocol/plumbing change.
     const browserHostId = createHmac("sha256", this.hostIdKey)
       .update(client.instanceId ? `instance:${client.instanceId}` : `connection:${client.id}`)
       .digest("hex");

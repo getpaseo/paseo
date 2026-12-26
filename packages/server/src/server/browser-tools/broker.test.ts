@@ -416,6 +416,126 @@ describe("BrowserToolsBroker", () => {
     expect(oldConnection.receivedRequests).toHaveLength(1);
   });
 
+  test("distinct instanceIds produce distinct opaque browserHostIds", () => {
+    const broker = createBroker();
+    const firstInstanceId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    const secondInstanceId = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+    broker.registerClient(new FakeBrowserHostClient("host-1", { instanceId: firstInstanceId }));
+    broker.registerClient(new FakeBrowserHostClient("host-2", { instanceId: secondInstanceId }));
+
+    const hosts = broker.listBrowserHosts();
+    expect(hosts).toHaveLength(2);
+    expect(hosts[0]!.browserHostId).not.toBe(hosts[1]!.browserHostId);
+    expect(hosts.map((host) => host.browserHostId)).not.toContain(firstInstanceId);
+    expect(hosts.map((host) => host.browserHostId)).not.toContain(secondInstanceId);
+
+    const otherBroker = createBroker();
+    otherBroker.registerClient(
+      new FakeBrowserHostClient("host-1", { instanceId: firstInstanceId }),
+    );
+    expect(otherBroker.listBrowserHosts()[0]!.browserHostId).not.toBe(hosts[0]!.browserHostId);
+  });
+
+  test("releasing the previous connection does not remove the reconnected host", async () => {
+    const broker = createBroker();
+    const identity = {
+      instanceId: "55555555-5555-4555-8555-555555555555",
+      label: "Desktop · Window 2",
+    };
+    const oldConnection = new FakeBrowserHostClient("old", identity);
+    const releaseOld = broker.registerClient(oldConnection);
+    const [target] = broker.listBrowserHosts();
+
+    const newConnection = new FakeBrowserHostClient("new", identity);
+    const releaseNew = broker.registerClient(newConnection);
+    expect(broker.listBrowserHosts()).toEqual([target]);
+
+    releaseOld();
+    expect(broker.listBrowserHosts()).toEqual([target]);
+
+    const snapshot = broker.execute({
+      command: snapshotCommand(),
+      browserHostId: target.browserHostId,
+    });
+    expect(newConnection.receivedRequests).toHaveLength(1);
+    expect(oldConnection.receivedRequests).toEqual([]);
+    newConnection.resolveLatestWith(broker, {
+      requestId: "req-1",
+      ok: true,
+      result: {
+        command: "snapshot",
+        browserId: BROWSER_ID,
+        workspaceId: "workspace-1",
+        url: "https://example.com",
+        title: "Example",
+        format: "aria-yaml",
+        snapshot: "- document",
+        truncated: false,
+        stats: { nodeCount: 1, refCount: 0, textLength: 10 },
+      },
+    });
+    await expect(snapshot).resolves.toMatchObject({ ok: true });
+
+    releaseNew();
+    expect(broker.listBrowserHosts()).toEqual([]);
+    await expect(
+      broker.execute({ command: snapshotCommand(), browserHostId: target.browserHostId }),
+    ).resolves.toMatchObject({ ok: false, error: { code: "browser_no_host" } });
+  });
+
+  test("connections without a matching instanceId cannot replace an instance host", async () => {
+    const broker = createBroker();
+    const original = new FakeBrowserHostClient("original", {
+      instanceId: "33333333-3333-4333-8333-333333333333",
+      label: "Window 1",
+    });
+    const releaseOriginal = broker.registerClient(original);
+    const [originalTarget] = broker.listBrowserHosts();
+
+    const withoutInstance = new FakeBrowserHostClient("original", { label: "No instance" });
+    const releaseWithoutInstance = broker.registerClient(withoutInstance);
+    const otherInstance = new FakeBrowserHostClient("other", {
+      instanceId: "44444444-4444-4444-8444-444444444444",
+      label: "Window 2",
+    });
+    const releaseOtherInstance = broker.registerClient(otherInstance);
+
+    expect(broker.listBrowserHosts()).toEqual([
+      originalTarget,
+      expect.objectContaining({ label: "No instance" }),
+      expect.objectContaining({ label: "Window 2" }),
+    ]);
+
+    releaseWithoutInstance();
+    releaseOtherInstance();
+    expect(broker.listBrowserHosts()).toEqual([originalTarget]);
+
+    const snapshot = broker.execute({
+      command: snapshotCommand(),
+      browserHostId: originalTarget.browserHostId,
+    });
+    expect(original.receivedRequests).toHaveLength(1);
+    expect(withoutInstance.receivedRequests).toEqual([]);
+    expect(otherInstance.receivedRequests).toEqual([]);
+    original.resolveLatestWith(broker, {
+      requestId: "req-1",
+      ok: true,
+      result: {
+        command: "snapshot",
+        browserId: BROWSER_ID,
+        workspaceId: "workspace-1",
+        url: "https://example.com",
+        title: "Example",
+        format: "aria-yaml",
+        snapshot: "- document",
+        truncated: false,
+        stats: { nodeCount: 1, refCount: 0, textLength: 10 },
+      },
+    });
+    await expect(snapshot).resolves.toMatchObject({ ok: true });
+    releaseOriginal();
+  });
+
   test("list tabs aggregates all hosts and seeds browser id affinity", async () => {
     const broker = createBroker();
     const firstHost = new FakeBrowserHostClient("host-1");
