@@ -3267,6 +3267,7 @@ export const ko: TranslationResources = {
         title: "받아쓰기",
         enabled: "받아쓰기",
         enabledHint: "입력하는 대신 메시지 상자에 말하세요",
+        muteAudio: "받아쓰기 중 오디오 음소거",
       },
       voiceMode: {
         title: "음성 모드",

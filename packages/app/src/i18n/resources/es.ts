@@ -3258,6 +3258,7 @@ export const es: TranslationResources = {
         title: "Dictado",
         enabled: "Dictado",
         enabledHint: "Habla en el cuadro de mensaje en lugar de escribir",
+        muteAudio: "Silenciar el audio durante el dictado",
       },
       voiceMode: {
         title: "Modo de voz",

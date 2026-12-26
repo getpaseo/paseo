@@ -3352,6 +3352,7 @@ export const en = {
         title: "Dictation",
         enabled: "Dictation",
         enabledHint: "Speak into the message box instead of typing",
+        muteAudio: "Mute audio while dictating",
       },
       voiceMode: {
         title: "Voice mode",

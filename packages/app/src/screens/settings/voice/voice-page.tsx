@@ -4,6 +4,7 @@ import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
 import { StyleSheet } from "react-native-unistyles";
 import type { SpeechSettingsPatch } from "@getpaseo/protocol/speech/rpc-schemas";
+import { outputMute } from "@/audio/output-mute";
 import {
   SettingsCard,
   SettingsDetailRow,
@@ -15,8 +16,10 @@ import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { Switch } from "@/components/ui/switch";
 import { useToast } from "@/contexts/toast-api-context";
 import { useDaemonConfig } from "@/hooks/use-daemon-config";
+import { useAppSettings } from "@/hooks/use-settings";
 import { useHostFeature } from "@/runtime/host-features";
 import { useHostRuntimeIsConnected } from "@/runtime/host-runtime";
+import { MuteAudioWhileDictatingRow } from "./mute-audio-row";
 import { SpeechProviderSheet } from "./speech-provider-sheet";
 import { useLocalSpeechModels } from "./use-local-speech-models";
 import {
@@ -46,6 +49,7 @@ export function HostVoicePage({ serverId }: { serverId: string }) {
   const isConnected = useHostRuntimeIsConnected(serverId);
   const supported = useHostFeature(serverId, "speechSettings");
   const { config, patchConfig } = useDaemonConfig(serverId);
+  const { settings: appSettings, updateSettings: updateAppSettings } = useAppSettings();
   const localModels = useLocalSpeechModels(serverId);
   const { refresh: refreshModels } = localModels;
   const [sheet, setSheet] = useState<OpenSheet | null>(null);
@@ -69,6 +73,14 @@ export function HostVoicePage({ serverId }: { serverId: string }) {
   const setDictationEnabled = useCallback(
     (enabled: boolean) => saveSwitch({ dictation: { enabled } }),
     [saveSwitch],
+  );
+  const setMuteAudioWhileDictating = useCallback(
+    (enabled: boolean) => {
+      updateAppSettings({ muteAudioWhileDictating: enabled }).catch((error: unknown) => {
+        toast.error(`${t("settings.voice.saveError")}: ${errorMessage(error)}`);
+      });
+    },
+    [t, toast, updateAppSettings],
   );
   const setVoiceModeEnabled = useCallback(
     (enabled: boolean) => saveSwitch({ voiceMode: { enabled } }),
@@ -126,6 +138,11 @@ export function HostVoicePage({ serverId }: { serverId: string }) {
             envVar={envOverrides["features.dictation.enabled"]}
             value={features.dictation.enabled}
             onChange={setDictationEnabled}
+          />
+          <MuteAudioWhileDictatingRow
+            isSupported={outputMute.isSupported}
+            value={appSettings.muteAudioWhileDictating}
+            onChange={setMuteAudioWhileDictating}
           />
           {siteRow("dictation.stt", t("settings.voice.sites.dictationStt"))}
         </SettingsCard>

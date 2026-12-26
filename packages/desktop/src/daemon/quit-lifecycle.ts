@@ -94,6 +94,7 @@ function createDeferredUpdateQuit(): DeferredUpdateQuit {
 export function createQuitLifecycle({
   app,
   closeTransportSessions,
+  restoreOutputMute,
   stopDesktopManagedDaemonIfNeeded,
   installAppUpdateOnQuit,
   createUpdateDeadlineSignal,
@@ -102,6 +103,7 @@ export function createQuitLifecycle({
 }: {
   app: BeforeQuitApp;
   closeTransportSessions: () => void;
+  restoreOutputMute?: () => Promise<void>;
   stopDesktopManagedDaemonIfNeeded: () => Promise<boolean>;
   installAppUpdateOnQuit: (signal: AbortSignal) => Promise<boolean>;
   createUpdateDeadlineSignal: () => AbortSignal;
@@ -128,6 +130,12 @@ export function createQuitLifecycle({
     event.preventDefault();
 
     void (async () => {
+      try {
+        await restoreOutputMute?.();
+      } catch (error) {
+        onStopError(error);
+      }
+
       try {
         await stopDesktopManagedDaemonIfNeeded();
       } catch (error) {
@@ -161,6 +169,7 @@ export function createQuitLifecycle({
     handleBeforeQuit,
     handleBeforeQuitForUpdate() {
       quittingForUpdate = true;
+      void restoreOutputMute?.().catch(onStopError);
       updateQuit.resolve();
     },
   };

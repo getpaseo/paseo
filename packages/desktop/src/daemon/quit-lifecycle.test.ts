@@ -289,4 +289,57 @@ describe("quit-lifecycle", () => {
     await waitForQuitLifecycle();
     expect(exits).toEqual([0]);
   });
+
+  it("awaits restoreOutputMute before exiting on before-quit", async () => {
+    const restoreGate = deferred<void>();
+    const events: string[] = [];
+    const quitLifecycle = createQuitLifecycle({
+      app: { exit: (code) => events.push(`exit:${code}`) },
+      closeTransportSessions: () => events.push("close-transports"),
+      restoreOutputMute: async () => {
+        events.push("restore-mute:start");
+        await restoreGate.promise;
+        events.push("restore-mute:done");
+      },
+      stopDesktopManagedDaemonIfNeeded: async () => false,
+      installAppUpdateOnQuit: async () => false,
+      createUpdateDeadlineSignal: () => new AbortController().signal,
+      onStopError: () => events.push("stop-error"),
+      onUpdateError: () => events.push("update-error"),
+    });
+
+    quitLifecycle.handleBeforeQuit({ preventDefault: () => events.push("prevent-default") });
+    await waitForQuitLifecycle();
+    expect(events).toEqual(["close-transports", "prevent-default", "restore-mute:start"]);
+
+    restoreGate.resolve();
+    await waitForQuitLifecycle();
+    expect(events).toEqual([
+      "close-transports",
+      "prevent-default",
+      "restore-mute:start",
+      "restore-mute:done",
+      "exit:0",
+    ]);
+  });
+
+  it("triggers restoreOutputMute on before-quit-for-update", async () => {
+    const events: string[] = [];
+    const quitLifecycle = createQuitLifecycle({
+      app: { exit: (code) => events.push(`exit:${code}`) },
+      closeTransportSessions: () => events.push("close-transports"),
+      restoreOutputMute: async () => {
+        events.push("restore-mute");
+      },
+      stopDesktopManagedDaemonIfNeeded: async () => false,
+      installAppUpdateOnQuit: async () => false,
+      createUpdateDeadlineSignal: () => new AbortController().signal,
+      onStopError: () => {},
+      onUpdateError: () => {},
+    });
+
+    quitLifecycle.handleBeforeQuitForUpdate();
+    await waitForQuitLifecycle();
+    expect(events).toEqual(["restore-mute"]);
+  });
 });

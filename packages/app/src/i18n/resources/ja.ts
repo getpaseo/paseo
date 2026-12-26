@@ -3226,6 +3226,7 @@ export const ja: TranslationResources = {
         title: "音声入力",
         enabled: "音声入力",
         enabledHint: "入力する代わりにメッセージ欄に話しかけます",
+        muteAudio: "音声入力中は音声をミュート",
       },
       voiceMode: {
         title: "ボイスモード",

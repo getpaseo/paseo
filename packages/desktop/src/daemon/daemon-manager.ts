@@ -39,6 +39,12 @@ import {
   createDesktopSettingsCommandHandlers,
   type DesktopCommandHandler,
 } from "../settings/desktop-settings-commands.js";
+import {
+  createOutputMuteCommandHandlers,
+  createOutputMuteController,
+  createSystemOutputMuteAdapter,
+  type OutputMuteController,
+} from "../features/output-mute/index.js";
 import type { DesktopSettings } from "../settings/desktop-settings.js";
 import { getDesktopSettingsStore } from "../settings/desktop-settings-electron.js";
 import { isRunningUnderARM64Translation } from "../system/arm64-translation.js";
@@ -495,10 +501,17 @@ async function resolveRequestedReleaseChannel(
 
 export function createDaemonCommandHandlers(options?: {
   attachments?: DesktopAttachmentManager;
+  outputMute?: OutputMuteController;
 }): Record<string, DesktopCommandHandler> {
   const attachments = options?.attachments ?? createDesktopAttachmentManager();
+  const outputMute =
+    options?.outputMute ??
+    createOutputMuteController({
+      adapter: createSystemOutputMuteAdapter({ platform: process.platform }),
+    });
   return {
     ...createDesktopSettingsCommandHandlers({ settingsStore: getDesktopSettingsStore() }),
+    ...createOutputMuteCommandHandlers({ controller: outputMute }),
     desktop_get_runtime_info: () => ({
       appVersion: resolveDesktopAppVersion(),
       runningUnderARM64Translation: isRunningUnderARM64Translation(),
@@ -581,7 +594,10 @@ export function createDaemonCommandHandlers(options?: {
   };
 }
 
-export function registerDaemonManager(options?: { attachments?: DesktopAttachmentManager }): void {
+export function registerDaemonManager(options?: {
+  attachments?: DesktopAttachmentManager;
+  outputMute?: OutputMuteController;
+}): void {
   const handlers = createDaemonCommandHandlers(options);
 
   ipcMain.handle("paseo:invoke", async (event, command: string, args?: Record<string, unknown>) => {

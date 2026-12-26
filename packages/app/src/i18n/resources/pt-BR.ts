@@ -3240,6 +3240,7 @@ export const ptBR: TranslationResources = {
         title: "Ditado",
         enabled: "Ditado",
         enabledHint: "Fale na caixa de mensagem em vez de digitar",
+        muteAudio: "Silenciar áudio durante o ditado",
       },
       voiceMode: {
         title: "Modo de voz",
