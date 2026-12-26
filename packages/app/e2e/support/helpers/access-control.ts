@@ -253,11 +253,41 @@ export async function connectInvitedDevice(
       targetPermissions: [...ACCESS_PERMISSION_PRESETS.collaborator],
     })
     .finally(() => owner.close());
+  return signInDevice(daemon, { device, invite: token });
+}
+
+/** Signs in more devices of someone who already has one, and leaves them offline. */
+export async function signInMoreDevices(
+  daemon: IsolatedHostDaemon,
+  { account, devices }: { account: string; devices: string[] },
+): Promise<void> {
+  const owner = await connectAsOwner(daemon, "cid_e2e_inviting_owner");
+  try {
+    const { accounts } = await owner.listAccessAccounts();
+    const person = accounts.find((entry) => entry.label === account);
+    if (!person) throw new Error(`Host has no account named ${account}`);
+    for (const device of devices) {
+      const { token } = await owner.createAccessInvitation({
+        targetKind: "existing_account",
+        targetAccountId: person.id,
+      });
+      const client = await signInDevice(daemon, { device, invite: token });
+      await client.close();
+    }
+  } finally {
+    await owner.close();
+  }
+}
+
+async function signInDevice(
+  daemon: IsolatedHostDaemon,
+  { device, invite }: { device: string; invite: string },
+) {
   const client = createHostClient(`127.0.0.1:${daemon.port}`, {
-    clientId: "cid_e2e_invited_device",
+    clientId: `cid_e2e_invited_${device.replace(/\W+/g, "_")}`,
     clientType: "mobile",
     clientInfo: { name: device },
-    invite: token,
+    invite,
     deviceKeyStore: createMemoryDeviceKeyStore(),
     reconnect: { enabled: false },
   });
@@ -434,16 +464,22 @@ export async function expectSignOutError(page: Page, message: string): Promise<v
   await expect(page.getByTestId("sign-out-device-error")).toContainText(message);
 }
 
-/** The sheet is still open and says the change may not have been made. */
+/** The sheet is still open and says, without scrolling, that the change may not have been made. */
 export async function expectSheetLostConnection(
   page: Page,
   sheet: SignOutSheet | "turn-on-access-control",
 ): Promise<void> {
   const error = page.getByTestId(`${sheet}-error`);
-  await expect(error).toBeVisible();
   await expect(error).toHaveText(
     "Connection lost. Paseo could not confirm that the change was made.",
   );
+  await expect(error).toBeInViewport({ ratio: 1 });
+}
+
+/** Presses again without moving the pointer, so it lands on what is under it now. */
+export async function pressAgainInPlace(page: Page): Promise<void> {
+  await page.mouse.down();
+  await page.mouse.up();
 }
 
 /** Confirms, and leaves the sheet waiting for a held answer: nothing in it may move meanwhile. */

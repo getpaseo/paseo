@@ -1,5 +1,5 @@
 import { useCallback, useMemo, useState, type ReactNode } from "react";
-import { Text } from "react-native";
+import { Text, View } from "react-native";
 import { useTranslation } from "react-i18next";
 import { StyleSheet } from "react-native-unistyles";
 import {
@@ -11,7 +11,6 @@ import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import type { SheetOutcome } from "./change-lock";
 
-const FOOTER_END_ALIGNED = { justifyContent: "flex-end" } as const;
 const SNAP_POINTS: string[] = ["72%", "92%"];
 
 export interface ConfirmChangeSheetProps<Effects> {
@@ -85,21 +84,30 @@ export function ConfirmChangeSheet<Effects>({
     [hostName, title],
   );
 
-  const footer = (
-    <>
-      <Button variant="secondary" onPress={onClose} disabled={busy} testID={`${testID}-cancel`}>
-        {t("common.actions.cancel")}
-      </Button>
-      <Button
-        variant={confirmVariant}
-        onPress={handleConfirm}
-        disabled={busy}
-        loading={busy && savingLabel !== undefined}
-        testID={`${testID}-confirm`}
-      >
-        {busy ? (savingLabel ?? confirmLabel) : confirmLabel}
-      </Button>
-    </>
+  // The footer never scrolls, so an error here is seen however long the content above it is.
+  const footer = useMemo(
+    () => (
+      <View style={styles.footer}>
+        {error ? (
+          <Alert size="sm" variant="error" description={error} testID={`${testID}-error`} />
+        ) : null}
+        <View style={styles.actions}>
+          <Button variant="secondary" onPress={onClose} disabled={busy} testID={`${testID}-cancel`}>
+            {t("common.actions.cancel")}
+          </Button>
+          <Button
+            variant={confirmVariant}
+            onPress={handleConfirm}
+            disabled={busy}
+            loading={busy && savingLabel !== undefined}
+            testID={`${testID}-confirm`}
+          >
+            {busy ? (savingLabel ?? confirmLabel) : confirmLabel}
+          </Button>
+        </View>
+      </View>
+    ),
+    [busy, confirmLabel, confirmVariant, error, handleConfirm, onClose, savingLabel, t, testID],
   );
 
   return (
@@ -109,15 +117,11 @@ export function ConfirmChangeSheet<Effects>({
       onClose={onClose}
       dismissible={!busy}
       footer={footer}
-      footerContainerStyle={FOOTER_END_ALIGNED}
       snapPoints={snapPoints}
       desktopMaxWidth={440}
       testID={`${testID}-sheet`}
     >
       {children(effects)}
-      {error ? (
-        <Alert size="sm" variant="error" description={error} testID={`${testID}-error`} />
-      ) : null}
     </AdaptiveModalSheet>
   );
 }
@@ -131,6 +135,16 @@ export function SheetIntro({ children, testID }: { children: string; testID: str
 }
 
 const styles = StyleSheet.create((theme) => ({
+  footer: {
+    flex: 1,
+    gap: theme.spacing[3],
+  },
+  actions: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "flex-end",
+    gap: theme.spacing[2],
+  },
   intro: {
     color: theme.colors.foregroundMuted,
     fontSize: theme.fontSize.base,
