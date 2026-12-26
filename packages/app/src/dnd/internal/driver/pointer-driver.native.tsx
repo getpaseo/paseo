@@ -16,6 +16,7 @@ import { scheduleOnRN } from "react-native-worklets";
 import { useContentDrag } from "@/components/ui/content-drag";
 import { supportsTouchHaptics } from "@/constants/touch-timing";
 import type { DragHandleProps } from "../../types";
+import { constrainDragPoint } from "../session";
 import {
   createNativeDragController,
   NATIVE_HOLD_SLOP_PX,
@@ -40,6 +41,8 @@ export function PointerDriverHost({
   const panRef = useRef<GestureType | undefined>(undefined);
   useLayoutEffect(() => void (setActiveRef.current = setActive), [setActive]);
 
+  const inGesture = useSharedValue(false);
+  const primaryTouchId = useSharedValue(-1);
   const panSid = useSharedValue(0);
   const armed = useSharedValue(false);
   const armedSid = useSharedValue(0);
@@ -59,6 +62,8 @@ export function PointerDriverHost({
           armedSid.value = sid;
           startX.value = x;
           startY.value = y;
+          overlayX.value = x;
+          overlayY.value = y;
           armed.value = true;
         },
       },
@@ -82,8 +87,11 @@ export function PointerDriverHost({
       .manualActivation(true)
       .onTouchesDown((e) => {
         "worklet";
+        if (inGesture.value) return;
         const t = e.changedTouches[0];
         if (!t) return;
+        inGesture.value = true;
+        primaryTouchId.value = t.id;
         const sid = panSid.value + 1;
         panSid.value = sid;
         armed.value = false;
@@ -94,7 +102,7 @@ export function PointerDriverHost({
       })
       .onTouchesMove((e, sm) => {
         "worklet";
-        const t = e.changedTouches[0];
+        const t = e.changedTouches.find((touch) => touch.id === primaryTouchId.value);
         if (!t) return;
         const sid = panSid.value;
         if (!armed.value || armedSid.value !== sid) {
@@ -111,9 +119,12 @@ export function PointerDriverHost({
           sm.activate();
         }
       })
-      .onTouchesUp((_e, sm) => {
+      .onTouchesUp((e, sm) => {
         "worklet";
+        const primaryLifted = e.changedTouches.some((touch) => touch.id === primaryTouchId.value);
+        if (!primaryLifted && e.numberOfTouches > 0) return;
         if (!activated.value) sm.fail();
+        else if (e.numberOfTouches > 0) sm.end();
       })
       .onTouchesCancelled((_e, sm) => {
         "worklet";
@@ -123,8 +134,9 @@ export function PointerDriverHost({
         "worklet";
         const sid = panSid.value;
         if (!armed.value || armedSid.value !== sid) return;
-        overlayX.value = axis === "vertical" ? startX.value : e.absoluteX;
-        overlayY.value = axis === "horizontal" ? startY.value : e.absoluteY;
+        const pt = constrainDragPoint(axis, startX.value, startY.value, e.absoluteX, e.absoluteY);
+        overlayX.value = pt.x;
+        overlayY.value = pt.y;
         scheduleOnRN(ctrl.move, sid, e.absoluteX, e.absoluteY);
       })
       .onEnd((e, ok) => {
@@ -135,6 +147,8 @@ export function PointerDriverHost({
       })
       .onFinalize(() => {
         "worklet";
+        inGesture.value = false;
+        primaryTouchId.value = -1;
         armed.value = false;
         activated.value = false;
         scheduleOnRN(ctrl.finalize, panSid.value);
@@ -148,9 +162,11 @@ export function PointerDriverHost({
     axis,
     ctrl,
     disabled,
+    inGesture,
     overlayX,
     overlayY,
     panSid,
+    primaryTouchId,
     simultaneousGestureRef,
     startX,
     startY,

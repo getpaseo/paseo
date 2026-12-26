@@ -1,6 +1,7 @@
 import React, { act, memo, useCallback, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { ScrollView, StyleSheet as RNStyleSheet, Text, View } from "react-native";
+import { PortalHost, PortalProvider } from "@gorhom/portal";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   Draggable,
@@ -27,6 +28,7 @@ const ACCEPTS_TAB = ["workspace-tab"] as const;
 const events: string[] = [];
 let previewRenders = 0;
 let siblingRenders = 0;
+let hoverMoveCount = 0;
 
 const Preview = ({ path }: { path: string }) => (
   (previewRenders += 1), (<Text testID="preview">{path}</Text>)
@@ -67,72 +69,90 @@ function Scrolled() {
   );
 }
 
+function StatefulTarget() {
+  const [pt, setPt] = useState<{ x: number; y: number; n: number } | null>(null);
+  const onMove = useCallback(
+    (c: { localPoint: { x: number; y: number } }) => {
+      hoverMoveCount += 1;
+      setPt({ x: Math.round(c.localPoint.x), y: Math.round(c.localPoint.y), n: (pt?.n ?? 0) + 1 });
+    },
+    [pt],
+  );
+  return (
+    <DropZone
+      id="outer"
+      accepts={ACCEPTS_FILE}
+      onMove={onMove}
+      onDrop={onFileDrop}
+      style={s.target}
+      testID="drop"
+    >
+      {({ isOver, canDrop }) => (
+        <View>
+          <Text testID="status">{`${canDrop}:${isOver}:${pt ? `${pt.x},${pt.y}` : "none"}`}</Text>
+          <DropZone id="outer-tab" accepts={ACCEPTS_TAB} onDrop={onOuter} style={s.inner}>
+            <DropZone
+              id="inner-tab"
+              accepts={ACCEPTS_TAB}
+              onDrop={onInner}
+              style={s.inner}
+              testID="inner"
+            >
+              <Text>In</Text>
+            </DropZone>
+          </DropZone>
+        </View>
+      )}
+    </DropZone>
+  );
+}
+
 function Scene() {
   const [draggingTab, setDraggingTab] = useState(false);
   const onTabStart = useCallback(() => setDraggingTab(true), []);
   const onTabEnd = useCallback(() => setDraggingTab(false), []);
   return (
-    <DragProvider>
-      <Sibling />
-      <View style={s.stage}>
-        <Draggable id="f" payload={FILE} handleOnly renderPreview={renderPreview} style={s.src}>
-          {({ isDragging }) => (
-            <View testID="body">
-              <DragHandle accessibilityLabel="Drag file" style={s.handle} testID="grip">
-                <Text>{isDragging ? "dragging" : "idle"}</Text>
-              </DragHandle>
-            </View>
-          )}
-        </Draggable>
-        <Draggable
-          id="t"
-          payload={TAB}
-          onDragStart={onTabStart}
-          onDragEnd={onTabEnd}
-          style={s.src2}
-          testID="tab"
-        >
-          <Text>Tab</Text>
-        </Draggable>
-        <DropZone
-          id="outer"
-          accepts={ACCEPTS_FILE}
-          onDrop={onFileDrop}
-          style={s.target}
-          testID="drop"
-        >
-          {({ isOver, canDrop }) => (
-            <View>
-              <Text testID="status">{`${canDrop}:${isOver}`}</Text>
-              <DropZone id="outer-tab" accepts={ACCEPTS_TAB} onDrop={onOuter} style={s.inner}>
-                <DropZone
-                  id="inner-tab"
-                  accepts={ACCEPTS_TAB}
-                  onDrop={onInner}
-                  style={s.inner}
-                  testID="inner"
-                >
-                  <Text>In</Text>
-                </DropZone>
-              </DropZone>
-            </View>
-          )}
-        </DropZone>
-        {draggingTab && (
-          <DropZone
-            id="split"
-            accepts={ACCEPTS_TAB}
-            priority={5}
-            onDrop={onSplit}
-            style={s.inner}
-            testID="split"
+    <PortalProvider shouldAddRootHost={false}>
+      <DragProvider>
+        <Sibling />
+        <View style={s.stage}>
+          <Draggable id="f" payload={FILE} handleOnly renderPreview={renderPreview} style={s.src}>
+            {({ isDragging }) => (
+              <View testID="body">
+                <DragHandle accessibilityLabel="Drag file" style={s.handle} testID="grip">
+                  <Text>{isDragging ? "dragging" : "idle"}</Text>
+                </DragHandle>
+              </View>
+            )}
+          </Draggable>
+          <Draggable
+            id="t"
+            payload={TAB}
+            onDragStart={onTabStart}
+            onDragEnd={onTabEnd}
+            style={s.src2}
+            testID="tab"
           >
-            <Text>Split</Text>
-          </DropZone>
-        )}
-        <Scrolled />
-      </View>
-    </DragProvider>
+            <Text>Tab</Text>
+          </Draggable>
+          <StatefulTarget />
+          {draggingTab && (
+            <DropZone
+              id="split"
+              accepts={ACCEPTS_TAB}
+              priority={5}
+              onDrop={onSplit}
+              style={s.inner}
+              testID="split"
+            >
+              <Text>Split</Text>
+            </DropZone>
+          )}
+          <Scrolled />
+        </View>
+        <PortalHost name="root" />
+      </DragProvider>
+    </PortalProvider>
   );
 }
 
@@ -141,7 +161,7 @@ document.body.appendChild(host);
 const root = createRoot(host);
 afterEach(() => {
   act(() => root.render(null));
-  events.length = previewRenders = siblingRenders = 0;
+  events.length = previewRenders = siblingRenders = hoverMoveCount = 0;
 });
 
 const fire = (t: EventTarget, type: string, x: number, y: number, pointerId: number) =>
@@ -182,7 +202,7 @@ const dragTo = (el: Element, to: { x: number; y: number }, id: number) => {
 };
 
 describe("@/dnd browser components", () => {
-  it("supports DragHandle, 0 preview/provider re-renders across 25 moves, Context depth, mid-drag mount, ScrollScope clip, and Escape", async () => {
+  it("supports DragHandle, 0 preview/provider re-renders across 25 moves, stateful onMove without looping, Context depth, mid-drag mount, ScrollScope clip, and Escape", async () => {
     act(() => root.render(<Scene />));
     dragTo(byId("body"), { x: 100, y: 40 }, 1);
     expect(previewRenders).toBe(0);
@@ -193,9 +213,7 @@ describe("@/dnd browser components", () => {
     ]);
     const gPt = startDrag(grip, 2);
     const tPt = center(byId("drop"));
-    expect(
-      document.getElementById("overlay-root")?.querySelector('[data-testid="preview"]'),
-    ).not.toBeNull();
+    expect(document.querySelector('#overlay-root [data-testid="preview"]')).not.toBeNull();
     act(() => {
       for (let i = 1; i <= 25; i += 1) {
         const k = i / 25;
@@ -208,7 +226,8 @@ describe("@/dnd browser components", () => {
         );
       }
     });
-    expect(byId("status").textContent).toBe("true:true");
+    expect(byId("status").textContent).toBe("true:true:80,60");
+    expect(hoverMoveCount).toBeLessThanOrEqual(25);
     await expect
       .poll(() => Math.round(byId("dnd-overlay-preview").getBoundingClientRect().left))
       .toBe(Math.round(tPt.x));

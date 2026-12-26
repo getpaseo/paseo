@@ -2,28 +2,31 @@ import type { ReactNode } from "react";
 import type {
   DragAxis,
   DragPayload,
-  DragPayloadMap,
   DragPointer,
-  DropAccepts,
   DropContext,
   ScrollAxis,
   WindowRect,
 } from "../types";
 
 export type MeasureRectFn = (cb: (rect: WindowRect | null) => void) => void;
-export interface DropTargetSpec {
-  id: string;
-  accepts: DropAccepts<keyof DragPayloadMap>;
-  disabled: boolean;
-  priority: number;
-  depth: number;
-  scrollContainerIds: readonly string[];
-  measure: MeasureRectFn;
+
+export interface MatchedDropHandlers {
   onEnter?: (ctx: DropContext) => void;
   onMove?: (ctx: DropContext) => void;
   onLeave?: () => void;
   onDrop: (ctx: DropContext) => void;
 }
+
+export interface DropTargetSpec {
+  id: string;
+  disabled: boolean;
+  priority: number;
+  depth: number;
+  scrollContainerIds: readonly string[];
+  measure: MeasureRectFn;
+  match: (payload: DragPayload) => MatchedDropHandlers | null;
+}
+
 export interface ScrollContainerSpec {
   id: string;
   axis: ScrollAxis;
@@ -32,26 +35,32 @@ export interface ScrollContainerSpec {
   disabled: boolean;
   parentScrollContainerIds: readonly string[];
   measure: MeasureRectFn;
-  scrollTo: (offset: number) => void;
+  scrollTo: (offset: number) => boolean;
 }
+
 export interface ActivateDragInput<P extends DragPayload = DragPayload> {
   sourceId: string;
   payload: P;
   axis?: DragAxis;
   pointer: { x: number; y: number };
+  driverOwnsOverlay?: boolean;
   renderPreview?: (payload: P) => ReactNode;
   onDragStart?: (payload: P) => void;
   onDragEnd?: (result: { payload: P; dropped: boolean }) => void;
+  onRevoke?: () => void;
 }
+
 export interface DragSessionClock {
   now: () => number;
   requestFrame: (cb: () => void) => number;
   cancelFrame: (id: number) => void;
 }
+
 export interface OverlaySnapshot {
   dragId: number;
   renderPreview: () => ReactNode;
 }
+
 type Ref = { id: string; token: number } | null;
 interface ScrollMetrics {
   offset: number;
@@ -64,27 +73,34 @@ interface ActiveState {
   sourceId: string;
   payload: DragPayload;
   axis: DragAxis;
+  driverOwnsOverlay: boolean;
   sx: number;
   sy: number;
   pointer: DragPointer;
   hovered: Ref;
   overlay: OverlaySnapshot | null;
   notifyEnd?: (dropped: boolean) => void;
+  onRevoke?: () => void;
+}
+
+export function constrainDragPoint(
+  axis: DragAxis,
+  startX: number,
+  startY: number,
+  rawX: number,
+  rawY: number,
+): DragPointer {
+  "worklet";
+  const x = axis === "vertical" ? startX : rawX;
+  const y = axis === "horizontal" ? startY : rawY;
+  return { x, y, dx: x - startX, dy: y - startY };
 }
 
 const okRect = (r: WindowRect | null | undefined): r is WindowRect =>
   Boolean(r && r.width > 0 && r.height > 0 && Number.isFinite(r.x + r.y + r.width + r.height));
 const hasPt = (r: WindowRect, x: number, y: number) =>
   x >= r.x && x <= r.x + r.width && y >= r.y && y <= r.y + r.height;
-const eligible = (spec: DropTargetSpec, p: DragPayload) =>
-  !spec.disabled &&
-  (typeof spec.accepts === "function" ? spec.accepts(p) : spec.accepts.includes(p.kind));
 const sameRef = (a: Ref, b: Ref) => Boolean(a && b && a.id === b.id && a.token === b.token);
-const mkPtr = (axis: DragAxis, sx: number, sy: number, rx: number, ry: number): DragPointer => {
-  const x = axis === "vertical" ? sx : rx;
-  const y = axis === "horizontal" ? sy : ry;
-  return { x, y, dx: x - sx, dy: y - sy };
-};
 const mkCtx = (payload: DragPayload, pointer: DragPointer, rect: WindowRect): DropContext => ({
   payload,
   pointer,
@@ -100,6 +116,14 @@ const DEFAULT_CLOCK: DragSessionClock = {
   cancelFrame: (id) =>
     typeof cancelAnimationFrame === "function" ? cancelAnimationFrame(id) : clearTimeout(id),
 };
+
+function intersectRects(a: WindowRect, b: WindowRect): WindowRect | null {
+  const x1 = Math.max(a.x, b.x);
+  const y1 = Math.max(a.y, b.y);
+  const x2 = Math.min(a.x + a.width, b.x + b.width);
+  const y2 = Math.min(a.y + a.height, b.y + b.height);
+  return x2 > x1 && y2 > y1 ? { x: x1, y: y1, width: x2 - x1, height: y2 - y1 } : null;
+}
 
 function edgeStep(ptr: DragPointer, r: WindowRect, spec: ScrollContainerSpec): number {
   const edge = spec.edgePx ?? 48;
@@ -131,6 +155,7 @@ export function createDragSession(options?: {
     string,
     { token: number; spec: ScrollContainerSpec; m: ScrollMetrics }
   >();
+  const matched = new Map<string, { token: number; handlers: MatchedDropHandlers }>();
   const snapT = new Map<string, WindowRect>();
   const snapC = new Map<string, WindowRect>();
   const inFlight = new Set<string>();
@@ -143,20 +168,48 @@ export function createDragSession(options?: {
     const e = m.get(id);
     return e && e.token === tok ? e : null;
   };
-  const getTarget = (ref: Ref) => (ref ? byTok(targets, ref.id, ref.token) : null);
+  const getMatched = (ref: Ref) => (ref ? byTok(matched, ref.id, ref.token) : null);
   const clearSnaps = () => {
     if (frameId !== null) clock.cancelFrame(frameId);
     frameId = null;
+    matched.clear();
     snapT.clear();
     snapC.clear();
     inFlight.clear();
   };
 
+  function resolveMatch(e: { token: number; spec: DropTargetSpec }): MatchedDropHandlers | null {
+    if (!active || e.spec.disabled) {
+      matched.delete(e.spec.id);
+      return null;
+    }
+    const handlers = e.spec.match(active.payload);
+    if (handlers) matched.set(e.spec.id, { token: e.token, handlers });
+    else matched.delete(e.spec.id);
+    return handlers;
+  }
+
+  function visibleContainerRect(id: string): WindowRect | null {
+    const entry = containers.get(id);
+    const own = snapC.get(id);
+    if (!entry || !okRect(own)) return null;
+    let clipped: WindowRect = own;
+    for (const pid of entry.spec.parentScrollContainerIds) {
+      const parent = snapC.get(pid);
+      if (!okRect(parent)) return null;
+      const next = intersectRects(clipped, parent);
+      if (!next) return null;
+      clipped = next;
+    }
+    return clipped;
+  }
+
   function hitTest(x: number, y: number) {
     let best: { id: string; token: number; rect: WindowRect; spec: DropTargetSpec } | null = null;
     for (const [id, rect] of snapT) {
       const e = targets.get(id);
-      if (!e || !okRect(rect) || !hasPt(rect, x, y)) continue;
+      const m = e ? byTok(matched, id, e.token) : null;
+      if (!e || !m || !okRect(rect) || !hasPt(rect, x, y)) continue;
       if (
         e.spec.scrollContainerIds.some((cid) => {
           const vp = snapC.get(cid);
@@ -183,25 +236,26 @@ export function createDragSession(options?: {
       if (containers.get(id)?.spec.parentScrollContainerIds.includes(cid)) snapC.set(id, mv(r));
   }
 
-  function evalHit() {
+  function evalHit(dispatchMove: boolean) {
     if (!active) return;
     const { payload, pointer, hovered: prev } = active;
     const hit = hitTest(pointer.x, pointer.y);
     const same = sameRef(prev, hit);
     if (prev && !same) {
       active.hovered = null;
-      getTarget(prev)?.spec.onLeave?.();
+      getMatched(prev)?.handlers.onLeave?.();
       emit(stateSubs);
     }
-    const entry = active && hit ? getTarget(hit) : null;
+    const entry = active && hit ? getMatched(hit) : null;
     if (!active || !hit || !entry) return;
     const ctx = mkCtx(payload, pointer, hit.rect);
     active.hovered = { id: hit.id, token: hit.token };
     if (!same) {
       emit(stateSubs);
-      entry.spec.onEnter?.(ctx);
+      entry.handlers.onEnter?.(ctx);
     }
-    if (active && sameRef(active.hovered, hit)) entry.spec.onMove?.(ctx);
+    if (active && sameRef(active.hovered, hit) && (dispatchMove || !same))
+      entry.handlers.onMove?.(ctx);
   }
 
   function runAutoScroll(apply: boolean): boolean {
@@ -209,14 +263,14 @@ export function createDragSession(options?: {
     const nowMs = apply ? clock.now() : 0;
     let moved = false;
     for (const { spec, m } of containers.values()) {
-      const r = spec.disabled ? undefined : snapC.get(spec.id);
+      const r = spec.disabled ? null : visibleContainerRect(spec.id);
       const step = r ? edgeStep(active.pointer, r, spec) : 0;
       const max = Math.max(0, m.content - m.viewport);
       if (!((step > 0 && m.offset < max) || (step < 0 && m.offset > 0))) continue;
       if (!apply) return true;
       const next = Math.max(0, Math.min(max, m.offset + step));
       const delta = next - m.offset;
-      if (delta === 0) continue;
+      if (delta === 0 || !spec.scrollTo(next)) continue;
       const dir: -1 | 1 = delta > 0 ? 1 : -1;
       m.echo = {
         origin: m.echo?.dir === dir ? m.echo.origin : m.offset,
@@ -226,17 +280,21 @@ export function createDragSession(options?: {
       };
       m.offset = next;
       moved = true;
-      spec.scrollTo(next);
       shiftBy(spec.id, spec.axis, delta);
     }
     return moved;
   }
 
   function scheduleScroll() {
-    if (frameId !== null || !runAutoScroll(false)) return;
+    if (!runAutoScroll(false)) {
+      if (frameId !== null) clock.cancelFrame(frameId);
+      frameId = null;
+      return;
+    }
+    if (frameId !== null) return;
     frameId = clock.requestFrame(() => {
       frameId = null;
-      if (runAutoScroll(true)) evalHit();
+      if (runAutoScroll(true)) evalHit(true);
       scheduleScroll();
     });
   }
@@ -252,13 +310,12 @@ export function createDragSession(options?: {
   }
 
   const measureTarget = (e: { token: number; spec: DropTargetSpec }) => {
-    if (!active || !eligible(e.spec, active.payload)) return;
+    if (!active || !byTok(matched, e.spec.id, e.token)) return;
     const ref = { id: e.spec.id, token: e.token };
     measureOnce(`t:${active.dragId}:${ref.id}:${ref.token}`, e.spec.measure, (rect) => {
-      const cur = rect && active ? getTarget(ref) : null;
-      if (!cur || !active || !rect || !eligible(cur.spec, active.payload)) return;
+      if (!rect || !active || !getMatched(ref)) return;
       snapT.set(ref.id, rect);
-      evalHit();
+      evalHit(false);
     });
   };
 
@@ -269,7 +326,7 @@ export function createDragSession(options?: {
       if (!byTok(containers, id, e.token)) return;
       if (rect) snapC.set(id, rect);
       else snapC.delete(id);
-      evalHit();
+      evalHit(false);
       scheduleScroll();
     });
   };
@@ -281,11 +338,13 @@ export function createDragSession(options?: {
     emit(stateSubs);
   };
 
-  function cancel() {
-    if (!active) return;
+  function cancel(dragId?: number) {
+    if (!active || (dragId !== undefined && active.dragId !== dragId)) return;
     const end = active;
+    const prevLeave = getMatched(end.hovered)?.handlers.onLeave;
     finishIdle();
-    getTarget(end.hovered)?.spec.onLeave?.();
+    end.onRevoke?.();
+    prevLeave?.();
     end.notifyEnd?.(false);
   }
 
@@ -293,10 +352,7 @@ export function createDragSession(options?: {
     getStatus: (): "idle" | "active" => (active ? "active" : "idle"),
     isDraggingSource: (id: string) => active?.sourceId === id,
     isTargetOver: (id: string) => active?.hovered?.id === id,
-    canTargetDrop: (id: string) => {
-      const e = active ? targets.get(id) : undefined;
-      return Boolean(e && active && eligible(e.spec, active.payload));
-    },
+    canTargetDrop: (id: string) => Boolean(active && matched.has(id)),
     getOverlaySnapshot: () => active?.overlay ?? null,
     setOverlayPointerListener: (fn: ((x: number, y: number) => void) | null) =>
       void (onOverlayMove = fn),
@@ -307,7 +363,7 @@ export function createDragSession(options?: {
       targets.set(spec.id, e);
       if (active) {
         snapT.delete(spec.id);
-        measureTarget(e);
+        if (resolveMatch(e)) measureTarget(e);
         emit(stateSubs);
       }
       return e.token;
@@ -315,29 +371,34 @@ export function createDragSession(options?: {
     updateTarget: (id: string, token: number, spec: DropTargetSpec) => {
       const e = byTok(targets, id, token);
       if (!e) return false;
-      const prevLeave = e.spec.onLeave;
+      const prevLeave = getMatched({ id, token })?.handlers.onLeave;
       e.spec = spec;
       if (!active) return true;
+      const handlers = resolveMatch(e);
       emit(stateSubs);
-      if (!eligible(spec, active.payload)) {
+      if (!handlers) {
         snapT.delete(id);
         if (sameRef(active.hovered, { id, token })) {
           active.hovered = null;
           prevLeave?.();
         }
-        evalHit();
-      } else if (snapT.has(id)) evalHit();
-      else measureTarget(e);
+        evalHit(false);
+      } else if (snapT.has(id)) {
+        evalHit(false);
+      } else {
+        measureTarget(e);
+      }
       return true;
     },
     unregisterTarget: (id: string, token: number) => {
       if (!byTok(targets, id, token)) return false;
       targets.delete(id);
+      matched.delete(id);
       snapT.delete(id);
       if (active && sameRef(active.hovered, { id, token })) {
         active.hovered = null;
         emit(stateSubs);
-        evalHit();
+        evalHit(false);
       }
       return true;
     },
@@ -362,7 +423,7 @@ export function createDragSession(options?: {
       if (!byTok(containers, id, token)) return false;
       containers.delete(id);
       snapC.delete(id);
-      if (active) evalHit();
+      if (active) evalHit(false);
       return true;
     },
     reportContainerScroll: (
@@ -388,7 +449,7 @@ export function createDragSession(options?: {
           m.offset = p.offset;
           if (active && delta !== 0) {
             shiftBy(id, c.spec.axis, delta);
-            evalHit();
+            evalHit(true);
           }
         }
       }
@@ -404,15 +465,18 @@ export function createDragSession(options?: {
         sourceId: input.sourceId,
         payload,
         axis: input.axis ?? "both",
+        driverOwnsOverlay: input.driverOwnsOverlay ?? false,
         sx,
         sy,
         pointer: { x: sx, y: sy, dx: 0, dy: 0 },
         hovered: null,
         overlay: renderPreview ? { dragId, renderPreview: () => renderPreview(payload) } : null,
         notifyEnd: onDragEnd ? (dropped) => onDragEnd({ payload, dropped }) : undefined,
+        onRevoke: input.onRevoke,
       };
       clearSnaps();
-      onOverlayMove?.(sx, sy);
+      targets.forEach((e) => void resolveMatch(e));
+      if (!active.driverOwnsOverlay) onOverlayMove?.(sx, sy);
       emit(overlaySubs);
       emit(stateSubs);
       input.onDragStart?.(payload);
@@ -421,27 +485,28 @@ export function createDragSession(options?: {
       targets.forEach(measureTarget);
       return dragId;
     },
-    move: (rawX: number, rawY: number) => {
-      if (!active) return;
-      active.pointer = mkPtr(active.axis, active.sx, active.sy, rawX, rawY);
-      onOverlayMove?.(active.pointer.x, active.pointer.y);
-      evalHit();
+    move: (dragId: number, rawX: number, rawY: number) => {
+      if (active?.dragId !== dragId) return;
+      active.pointer = constrainDragPoint(active.axis, active.sx, active.sy, rawX, rawY);
+      if (!active.driverOwnsOverlay) onOverlayMove?.(active.pointer.x, active.pointer.y);
+      evalHit(true);
       scheduleScroll();
     },
-    drop: (finalPoint?: { x: number; y: number }) => {
-      if (!active) return false;
+    drop: (dragId: number, finalPoint?: { x: number; y: number }) => {
+      if (active?.dragId !== dragId) return false;
       const end = active;
-      if (finalPoint) end.pointer = mkPtr(end.axis, end.sx, end.sy, finalPoint.x, finalPoint.y);
+      if (finalPoint)
+        end.pointer = constrainDragPoint(end.axis, end.sx, end.sy, finalPoint.x, finalPoint.y);
       const hit = hitTest(end.pointer.x, end.pointer.y);
-      const dropEntry = getTarget(hit);
-      const prev = getTarget(end.hovered);
+      const dropHandlers = getMatched(hit)?.handlers ?? null;
+      const prevLeave = getMatched(end.hovered)?.handlers.onLeave;
       finishIdle();
       const same = sameRef(end.hovered, hit);
-      if (prev && !same) prev.spec.onLeave?.();
-      if (dropEntry && hit) dropEntry.spec.onDrop(mkCtx(end.payload, end.pointer, hit.rect));
-      if (prev && same) prev.spec.onLeave?.();
-      end.notifyEnd?.(dropEntry !== null);
-      return dropEntry !== null;
+      if (prevLeave && !same) prevLeave();
+      if (dropHandlers && hit) dropHandlers.onDrop(mkCtx(end.payload, end.pointer, hit.rect));
+      if (prevLeave && same) prevLeave();
+      end.notifyEnd?.(dropHandlers !== null);
+      return dropHandlers !== null;
     },
     cancel,
   };

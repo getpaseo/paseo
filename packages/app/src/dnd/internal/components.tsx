@@ -32,7 +32,6 @@ import type {
   DragScrollContainerOptions,
   DraggableProps,
   DropAccepts,
-  DropContext,
   DropZoneProps,
   WindowRect,
 } from "../types";
@@ -43,6 +42,7 @@ import {
   createDragSession,
   type DragSession,
   type DropTargetSpec,
+  type MatchedDropHandlers,
   type OverlaySnapshot,
   type ScrollContainerSpec,
 } from "./session";
@@ -246,27 +246,26 @@ export function DropZone<K extends keyof DragPayloadMap>({
   const getCanDrop = useCallback(() => session.canTargetDrop(id), [id, session]);
   const isOver = useSyncExternalStore(session.subscribeState, getOver, getOver);
   const canDrop = useSyncExternalStore(session.subscribeState, getCanDrop, getCanDrop);
-  const spec = useMemo<DropTargetSpec>(() => {
-    const wrap = (fn?: (ctx: DropContext<Extract<DragPayload, { kind: K }>>) => void) =>
-      fn
-        ? (ctx: DropContext) =>
-            void (matchesAccepts(accepts, ctx.payload) && fn({ ...ctx, payload: ctx.payload }))
-        : undefined;
-    return {
+  const spec = useMemo<DropTargetSpec>(
+    () => ({
       id,
-      accepts: (p: DragPayload): p is DragPayload => matchesAccepts(accepts, p),
       disabled,
       priority,
       depth,
       scrollContainerIds: scrollIds,
       measure: (cb) => measureViewNode(viewRef.current, cb),
-      onEnter: wrap(onEnter),
-      onMove: wrap(onMove),
-      onLeave,
-      onDrop: (ctx) =>
-        void (matchesAccepts(accepts, ctx.payload) && onDrop({ ...ctx, payload: ctx.payload })),
-    };
-  }, [accepts, depth, disabled, id, onDrop, onEnter, onLeave, onMove, priority, scrollIds]);
+      match: (payload: DragPayload): MatchedDropHandlers | null => {
+        if (!matchesAccepts(accepts, payload)) return null;
+        return {
+          onEnter: onEnter ? (ctx) => onEnter({ ...ctx, payload }) : undefined,
+          onMove: onMove ? (ctx) => onMove({ ...ctx, payload }) : undefined,
+          onLeave,
+          onDrop: (ctx) => onDrop({ ...ctx, payload }),
+        };
+      },
+    }),
+    [accepts, depth, disabled, id, onDrop, onEnter, onLeave, onMove, priority, scrollIds],
+  );
   useRegistrySlot(id, spec, session.registerTarget, session.updateTarget, session.unregisterTarget);
   return (
     <View ref={viewRef} collapsable={false} style={style} testID={testID}>
@@ -319,12 +318,18 @@ export function useDragScrollContainer(
       measure: (cb) => measureViewNode(scrollRef.current, cb),
       scrollTo: (offset) => {
         const node = scrollRef.current;
-        if (typeof node?.scrollTo === "function")
+        if (!node) return false;
+        if ("scrollTo" in node && typeof node.scrollTo === "function") {
           node.scrollTo(
             axis === "vertical" ? { y: offset, animated: false } : { x: offset, animated: false },
           );
-        else if (typeof node?.scrollToOffset === "function")
+          return true;
+        }
+        if ("scrollToOffset" in node && typeof node.scrollToOffset === "function") {
           node.scrollToOffset({ offset, animated: false });
+          return true;
+        }
+        return false;
       },
     }),
     [axis, disabled, edgePx, id, maxSpeedPx, parentIds, scrollRef],

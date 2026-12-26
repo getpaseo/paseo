@@ -12,7 +12,10 @@ export const NATIVE_HOLD_MS = 180;
 export const NATIVE_HOLD_SLOP_PX = 4;
 export type TimerHandle = ReturnType<typeof setTimeout> | number;
 
-export interface DragSourceConfig extends Omit<ActivateDragInput, "sourceId" | "pointer"> {
+export interface DragSourceConfig extends Omit<
+  ActivateDragInput,
+  "sourceId" | "pointer" | "driverOwnsOverlay" | "onRevoke"
+> {
   id: string;
   disabled: boolean;
   handleOnly: boolean;
@@ -78,6 +81,7 @@ export function createWebPointerController(
   let cfg = initial;
   let phase: "idle" | "pending" | "active" = "idle";
   let pid: number | null = null;
+  let dragId: number | null = null;
   let ptype = "mouse";
   let start = { x: 0, y: 0 };
   let last = start;
@@ -89,20 +93,27 @@ export function createWebPointerController(
     cleanups.splice(0).forEach((fn) => fn());
     if (phase !== "idle") host.bindTracking(false);
     pid = null;
+    dragId = null;
     phase = "idle";
   };
   const cancel = () => {
-    const active = phase === "active";
+    const ownedDragId = dragId;
     reset();
-    if (active) session.cancel();
+    if (ownedDragId !== null) session.cancel(ownedDragId);
   };
   const arm = (x: number, y: number) => {
     if (phase !== "pending" || pid === null) return;
     timer.stop();
     phase = "active";
     cleanups.push(host.capturePointer(pid), host.suspendSurfaces());
-    session.activate({ ...cfg, sourceId: cfg.id, pointer: { x, y } });
-    if (session.getStatus() !== "active") reset();
+    const id = session.activate({
+      ...cfg,
+      sourceId: cfg.id,
+      pointer: { x, y },
+      onRevoke: reset,
+    });
+    if (phase === "active" && session.getStatus() === "active") dragId = id;
+    else reset();
   };
 
   return {
@@ -120,16 +131,18 @@ export function createWebPointerController(
       host.bindTracking(true);
       if (ptype === "touch") {
         const downId = pid;
-        timer.start(
-          () => phase === "pending" && pid === downId && arm(last.x, last.y),
-          WEB_TOUCH_HOLD_MS,
-        );
+        timer.start(() => {
+          if (phase === "pending" && pid === downId) arm(last.x, last.y);
+        }, WEB_TOUCH_HOLD_MS);
       }
     },
     onPointerMove: (s: WebPointerSample) => {
       if (s.pointerId !== pid) return;
       last = { x: s.clientX, y: s.clientY };
-      if (phase === "active") return session.move(s.clientX, s.clientY);
+      if (phase === "active") {
+        if (dragId !== null) session.move(dragId, s.clientX, s.clientY);
+        return;
+      }
       const d = Math.hypot(s.clientX - start.x, s.clientY - start.y);
       if (ptype === "touch") {
         if (d > WEB_TOUCH_SLOP_PX) reset();
@@ -137,9 +150,9 @@ export function createWebPointerController(
     },
     onPointerUp: (s: WebPointerSample) => {
       if (s.pointerId !== pid) return;
-      const active = phase === "active";
+      const ownedDragId = dragId;
       reset();
-      if (active) session.drop({ x: s.clientX, y: s.clientY });
+      if (ownedDragId !== null) session.drop(ownedDragId, { x: s.clientX, y: s.clientY });
     },
     onPointerCancel: (id: number) => void (id === pid && cancel()),
     onKeyDown: (key: string) => (key === "Escape" && phase !== "idle" ? (cancel(), true) : false),
@@ -157,6 +170,7 @@ export function createNativeDragController(
   let panId = 0;
   let pendingId: number | null = null;
   let activeId: number | null = null;
+  let activeDragId: number | null = null;
   let terminalId: number | null = null;
   let handleOrigin: { x: number; y: number } | null = null;
   const timer = makeTimer(host);
@@ -164,6 +178,12 @@ export function createNativeDragController(
   const stopHold = () => {
     timer.stop();
     pendingId = null;
+  };
+  const releaseActive = () => {
+    if (activeId === null) return;
+    activeId = null;
+    activeDragId = null;
+    host.setContentDragActive(false);
   };
   const startHold = (sid: number, x: number, y: number) => {
     stopHold();
@@ -175,11 +195,17 @@ export function createNativeDragController(
       host.triggerHaptic();
       host.setContentDragActive(true);
       host.markArmedOnUI(sid, x, y);
-      session.activate({ ...cfg, sourceId: cfg.id, pointer: { x, y } });
-      if (session.getStatus() !== "active") {
-        activeId = null;
-        host.setContentDragActive(false);
-      }
+      const id = session.activate({
+        ...cfg,
+        sourceId: cfg.id,
+        pointer: { x, y },
+        driverOwnsOverlay: true,
+        onRevoke: () => {
+          if (activeId === sid) releaseActive();
+        },
+      });
+      if (activeId === sid && session.getStatus() === "active") activeDragId = id;
+      else releaseActive();
     }, NATIVE_HOLD_MS);
   };
   const finish = (sid: number, dropAt: { x: number; y: number } | null) => {
@@ -188,10 +214,11 @@ export function createNativeDragController(
     if (terminalId === sid) return;
     terminalId = sid;
     if (activeId !== sid) return;
-    activeId = null;
-    host.setContentDragActive(false);
-    if (dropAt) session.drop(dropAt);
-    else session.cancel();
+    const ownedDragId = activeDragId;
+    releaseActive();
+    if (ownedDragId === null) return;
+    if (dropAt) session.drop(ownedDragId, dropAt);
+    else session.cancel(ownedDragId);
   };
   const dispose = () => {
     stopHold();
@@ -205,6 +232,7 @@ export function createNativeDragController(
       if (next.disabled && (pendingId !== null || activeId !== null)) dispose();
     },
     beginPanTouch: (sid: number, x: number, y: number) => {
+      if (activeId !== null) return;
       stopHold();
       panId = sid;
       if (cfg.disabled) return;
@@ -213,10 +241,9 @@ export function createNativeDragController(
     },
     onHandleTouch: (kind: "start" | "move" | "end", x = 0, y = 0) => {
       if (kind === "start") {
-        if (cfg.disabled) return;
+        if (cfg.disabled || activeId !== null) return;
         handleOrigin = { x, y };
-        if (panId > 0 && terminalId !== panId && activeId !== panId && pendingId !== panId)
-          startHold(panId, x, y);
+        if (panId > 0 && terminalId !== panId && pendingId !== panId) startHold(panId, x, y);
       } else if (
         kind === "end" ||
         (handleOrigin && Math.hypot(x - handleOrigin.x, y - handleOrigin.y) > NATIVE_HOLD_SLOP_PX)
@@ -231,7 +258,9 @@ export function createNativeDragController(
         handleOrigin = null;
       }
     },
-    move: (sid: number, x: number, y: number) => void (activeId === sid && session.move(x, y)),
+    move: (sid: number, x: number, y: number) => {
+      if (activeId === sid && activeDragId !== null) session.move(activeDragId, x, y);
+    },
     end: (sid: number, ok: boolean, x: number, y: number) => finish(sid, ok ? { x, y } : null),
     finalize: (sid: number) => finish(sid, null),
     dispose,

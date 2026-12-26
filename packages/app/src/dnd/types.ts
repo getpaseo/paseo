@@ -89,13 +89,15 @@ export interface DropZoneProps<K extends keyof DragPayloadMap = keyof DragPayloa
   children: ReactNode | ((state: { isOver: boolean; canDrop: boolean }) => ReactNode);
 }
 
-export interface ScrollableRef {
-  scrollTo?: (options: { x?: number; y?: number; animated?: boolean }) => void;
-  scrollToOffset?: (options: { offset: number; animated?: boolean }) => void;
-  measureInWindow?: (cb: (x: number, y: number, width: number, height: number) => void) => void;
-  getScrollableNode?: () => unknown;
-  getNativeScrollRef?: () => unknown;
-}
+type ScrollCapable =
+  | { scrollTo: (options: { x?: number; y?: number; animated?: boolean }) => void }
+  | { scrollToOffset: (options: { offset: number; animated?: boolean }) => void };
+type MeasureCapable =
+  | { measureInWindow: (cb: (x: number, y: number, width: number, height: number) => void) => void }
+  | { getScrollableNode: () => unknown }
+  | { getNativeScrollRef: () => unknown };
+
+export type ScrollableRef = ScrollCapable & MeasureCapable;
 
 export interface DragScrollContainerOptions {
   scrollRef: RefObject<ScrollableRef | null>;
