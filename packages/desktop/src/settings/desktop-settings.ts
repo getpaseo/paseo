@@ -316,6 +316,16 @@ export function createDesktopSettingsStore({
       const raw = await readFile(filePath, "utf8");
       document = parsePersistedDocument(JSON.parse(raw));
     } catch (error) {
+      if (error instanceof SyntaxError) {
+        // Corrupt JSON must not brick startup forever: quarantine the original
+        // bytes for inspection and fall back to defaults. I/O errors below stay
+        // fail-closed (except ENOENT and the legacy-migration recovery path).
+        const quarantinePath = `${filePath}.corrupt-${Date.now()}`;
+        await rename(filePath, quarantinePath);
+        const defaults = buildDefaultDocument();
+        await writeDocument(defaults);
+        return defaults;
+      }
       if (!recoverUnreadable && (!isNodeError(error) || error.code !== "ENOENT")) {
         throw error;
       }

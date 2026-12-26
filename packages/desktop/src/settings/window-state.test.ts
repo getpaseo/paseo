@@ -88,6 +88,31 @@ describe("window-state store", () => {
     expect(await readdir(userDataPath)).toEqual(["window-state.json"]);
   });
 
+  it("keeps the synchronous final write when it lands during an async save", async () => {
+    const userDataPath = await createTempUserDataDir();
+    directories.add(userDataPath);
+    const store = createWindowStateStore({ userDataPath });
+
+    const stale: WindowState = { x: 1, y: 1, width: 800, height: 600, isMaximized: false };
+    const finalState: WindowState = { x: 9, y: 9, width: 1024, height: 768, isMaximized: true };
+    const saving = store.save(stale);
+    // Wait until the async save has written its temp file, then land the
+    // synchronous final write before its rename can overwrite it.
+    let sawTemp = false;
+    for (let attempt = 0; attempt < 200 && !sawTemp; attempt += 1) {
+      const files = await readdir(userDataPath);
+      sawTemp = files.some((file) => file.startsWith("window-state.json.tmp."));
+      if (!sawTemp) {
+        await new Promise<void>((resolve) => setImmediate(resolve));
+      }
+    }
+    store.saveSync(finalState);
+    await saving;
+
+    expect(await store.load()).toEqual(finalState);
+    expect(await readdir(userDataPath)).toEqual(["window-state.json"]);
+  });
+
   it("returns null for corrupted JSON instead of throwing", async () => {
     const userDataPath = await createTempUserDataDir();
     directories.add(userDataPath);

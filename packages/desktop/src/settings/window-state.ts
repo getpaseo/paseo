@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { mkdirSync, renameSync, writeFileSync } from "node:fs";
-import { mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
+import { mkdir, readFile, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 
 export const MIN_WINDOW_WIDTH = 400;
@@ -211,7 +211,10 @@ export function createWindowStateStore({
           await unlink(tempPath).catch(() => undefined);
           return;
         }
-        await rename(tempPath, filePath);
+        // No await between the finalized check and this rename: saveSync cannot
+        // interleave here, so a stale async rename can never overwrite the
+        // synchronous final write.
+        renameSync(tempPath, filePath);
       }
       const queued = persistQueue.then(write, write);
       persistQueue = queued.catch(() => undefined);

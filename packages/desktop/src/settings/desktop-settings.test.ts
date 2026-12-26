@@ -441,6 +441,29 @@ describe("desktop-settings", () => {
     expect(persisted.settings.releaseChannel).toBe("nightly");
   });
 
+  it("quarantines a corrupt settings file and recovers with defaults", async () => {
+    const userDataPath = await createTempUserDataDir();
+    directories.add(userDataPath);
+    const corruptBody = "{ not valid json";
+    await writeFile(settingsFilePath(userDataPath), corruptBody);
+    const store = createDesktopSettingsStore({ userDataPath });
+
+    const settings = await store.get();
+    expect(settings).toEqual(DEFAULT_DESKTOP_SETTINGS);
+
+    const files = await readdir(userDataPath);
+    const quarantine = files.find((file) => file.startsWith("desktop-settings.json.corrupt-"));
+    expect(quarantine).toBeDefined();
+    await expect(readFile(path.join(userDataPath, quarantine!), "utf8")).resolves.toBe(corruptBody);
+    expect(files).toContain("desktop-settings.json");
+
+    const patched = await store.patch({ updates: { mode: "off" } });
+    expect(patched.updates.mode).toBe("off");
+    const reloaded = await createDesktopSettingsStore({ userDataPath }).get();
+    expect(reloaded.updates.mode).toBe("off");
+    expect(reloaded.releaseChannel).toBe("stable");
+  });
+
   it("replaces an unusable modelled value on the write path", async () => {
     const userDataPath = await createTempUserDataDir();
     directories.add(userDataPath);
