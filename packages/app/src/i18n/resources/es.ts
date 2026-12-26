@@ -2418,6 +2418,11 @@ export const es: TranslationResources = {
         removed: "Contraseña del host eliminada",
       },
     },
+    offline: {
+      reconnecting: "Reconectando al host...",
+      hostOffline: "El host está desconectado",
+      unavailable: "Conéctate a este host para administrar dispositivos",
+    },
     connected: {
       title: "Dispositivos",
       thisDevice: "Este dispositivo",

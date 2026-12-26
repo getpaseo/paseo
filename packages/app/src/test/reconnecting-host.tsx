@@ -6,6 +6,7 @@ import type { PropsWithChildren } from "react";
 import { expect, onTestFinished } from "vitest";
 import { queryClient } from "@/data/query-client";
 import { HostRuntimeStoreProvider } from "@/runtime/host-runtime";
+import { createDeferred } from "@/test-utils/deferred";
 import {
   connectHostRuntime,
   createConnectedHostClient,
@@ -13,6 +14,24 @@ import {
 } from "./connected-host";
 
 // For hook tests that take a host offline and back.
+
+/**
+ * A deferred host read whose start can be awaited before checking pending state, and whose
+ * settlement is controlled by the test.
+ */
+export function createHeldRead<T>() {
+  const started = createDeferred<void>();
+  const settled = createDeferred<T>();
+  return {
+    started: started.promise,
+    read: () => {
+      started.resolve();
+      return settled.promise;
+    },
+    resolve: settled.resolve,
+    reject: settled.reject,
+  };
+}
 
 /**
  * A host this test can disconnect and reconnect, and `render` to run a hook against it. The hook

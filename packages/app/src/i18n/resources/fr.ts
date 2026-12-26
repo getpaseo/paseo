@@ -2436,6 +2436,11 @@ export const fr: TranslationResources = {
         removed: "Mot de passe de l’hôte supprimé",
       },
     },
+    offline: {
+      reconnecting: "Reconnexion à l’hôte...",
+      hostOffline: "L’hôte est hors ligne",
+      unavailable: "Connectez-vous à cet hôte pour gérer les appareils",
+    },
     connected: {
       title: "Appareils",
       thisDevice: "Cet appareil",

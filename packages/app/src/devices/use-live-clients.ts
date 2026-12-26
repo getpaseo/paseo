@@ -1,5 +1,6 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { DaemonClientsSnapshot } from "@getpaseo/protocol/daemon-clients";
+import { useRetainedValue } from "@/hooks/use-retained-value";
 import { useHostRuntimeClient, useHostRuntimeSnapshot } from "@/runtime/host-runtime";
 import { useSessionStore } from "@/stores/session-store";
 import { canManageAccess } from "./can-manage-access";
@@ -10,22 +11,33 @@ type ConnectedClientsLoadState =
   | { status: "ready"; snapshot: DaemonClientsSnapshot }
   | { status: "error"; message: string };
 
+interface TaggedClientsLoadState {
+  serverId: string;
+  load: ConnectedClientsLoadState;
+}
+
+const LOADING_STATE: ConnectedClientsLoadState = { status: "loading" };
+
 function useConnectedClients(
   serverId: string,
   { enabled, includeInternal }: { enabled: boolean; includeInternal: boolean },
 ): ConnectedClientsLoadState {
   const client = useHostRuntimeClient(serverId);
-  const [state, setState] = useState<ConnectedClientsLoadState>({ status: "loading" });
+  const [state, setState] = useState<TaggedClientsLoadState>(() => ({
+    serverId,
+    load: LOADING_STATE,
+  }));
 
   useEffect(() => {
     if (!enabled || !client) {
-      setState({ status: "loading" });
+      setState({ serverId, load: LOADING_STATE });
       return;
     }
     let active = true;
+    setState({ serverId, load: LOADING_STATE });
     const observation = client.observeConnectedClients({ includeInternal });
     const apply = (snapshot: DaemonClientsSnapshot) => {
-      if (active) setState({ status: "ready", snapshot });
+      if (active) setState({ serverId, load: { status: "ready", snapshot } });
     };
     const unsubscribe = observation.subscribe({
       snapshot: apply,
@@ -39,16 +51,22 @@ function useConnectedClients(
       error: (err) => {
         if (!active) return;
         setState({
-          status: "error",
-          message: err instanceof Error ? err.message : String(err),
+          serverId,
+          load: {
+            status: "error",
+            message: err instanceof Error ? err.message : String(err),
+          },
         });
       },
     });
     void observation.ready.then(apply).catch((err: unknown) => {
       if (!active) return;
       setState({
-        status: "error",
-        message: err instanceof Error ? err.message : String(err),
+        serverId,
+        load: {
+          status: "error",
+          message: err instanceof Error ? err.message : String(err),
+        },
       });
     });
 
@@ -57,9 +75,9 @@ function useConnectedClients(
       unsubscribe();
       void observation.release();
     };
-  }, [client, enabled, includeInternal]);
+  }, [client, enabled, includeInternal, serverId]);
 
-  return state;
+  return state.serverId === serverId ? state.load : LOADING_STATE;
 }
 
 /**
@@ -92,11 +110,20 @@ function useSessions(
     enabled: enabled && isOnline && supported && allowed,
     includeInternal,
   });
-  return useMemo(() => {
-    if (!hasServerInfo) return { status: "loading" };
+  const live = useMemo<LiveClients>(() => {
+    if (!enabled || !hasServerInfo) return { status: "loading" };
     if (!supported) return { status: "unavailable", reason: "unsupported" };
     if (!allowed) return { status: "unavailable", reason: "forbidden" };
     if (state.status === "ready") return { status: "ready", sessions: state.snapshot.sessions };
     return state;
-  }, [allowed, hasServerInfo, state, supported]);
+  }, [allowed, enabled, hasServerInfo, state, supported]);
+  const retainedServerIdRef = useRef(serverId);
+  const serverChanged = retainedServerIdRef.current !== serverId;
+  retainedServerIdRef.current = serverId;
+  // Retain the last settled snapshot across temporary disconnects while `enabled`,
+  // and clear retention whenever the caller turns observation off or switches hosts.
+  return useRetainedValue(
+    live,
+    serverChanged || !enabled || (isOnline && live.status !== "loading"),
+  );
 }

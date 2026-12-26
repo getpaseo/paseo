@@ -25,6 +25,7 @@ export function PairDeviceModal({ serverId, visible, onClose, testID }: PairDevi
   return (
     <AdaptiveModalSheet
       header={password.shown?.header ?? relayHeader}
+      footer={password.shown?.footer}
       visible={visible}
       onClose={onClose}
       onDismiss={password.close}
