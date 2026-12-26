@@ -21,16 +21,20 @@ const IDLE_SOURCE: DragSourceConfig = {
 export function createNativeDragGroupController(session: DragSession, host: NativeDragHost) {
   const inner = createNativeDragController(session, host, IDLE_SOURCE);
   let candidate: { source: DragSourceConfig; fromHandle: boolean } | null = null;
-  let activeSourceId: string | null = null;
 
   const resetCandidate = () => {
     candidate = null;
-    activeSourceId = null;
     inner.updateConfig(IDLE_SOURCE);
   };
 
   return {
     beginPanTouch: (sid: number, x: number, y: number) => inner.beginPanTouch(sid, x, y),
+    updateSourceConfig: (source: DragSourceConfig) => {
+      if (candidate?.source.id !== source.id) return;
+      candidate = { source, fromHandle: candidate.fromHandle };
+      inner.updateConfig({ ...source, handleOnly: true });
+      if (source.disabled && !inner.isActive()) resetCandidate();
+    },
     onSourceTouch: (
       source: DragSourceConfig,
       fromHandle: boolean,
@@ -42,26 +46,20 @@ export function createNativeDragGroupController(session: DragSession, host: Nati
         if (source.disabled || inner.isActive() || (source.handleOnly && !fromHandle)) return;
         if (candidate?.fromHandle && !fromHandle) return;
         candidate = { source, fromHandle };
-        activeSourceId = source.id;
         // Group touches always wait for a row touch to identify the source, matching handleOnly.
         inner.updateConfig({ ...source, handleOnly: true });
         inner.onHandleTouch("start", x, y);
         return;
       }
-      if (!candidate || candidate.source.id !== source.id) return;
+      if (candidate?.source.id !== source.id) return;
       inner.onHandleTouch(kind, x, y);
       if (kind === "end" && !inner.isActive()) resetCandidate();
     },
     cancelSourceIfActive: (sourceId: string) => {
-      if (candidate?.source.id === sourceId && !inner.isActive()) {
-        inner.onHandleTouch("end");
-        resetCandidate();
-        return;
-      }
-      if (activeSourceId === sourceId && inner.isActive()) {
-        inner.dispose();
-        resetCandidate();
-      }
+      if (candidate?.source.id !== sourceId) return;
+      if (inner.isActive()) inner.dispose();
+      else inner.onHandleTouch("end");
+      resetCandidate();
     },
     failPendingOnScroll: (sid: number) => {
       inner.failPendingOnScroll(sid);

@@ -233,15 +233,23 @@ describe("NativeDragController", () => {
     timers.advance(200);
     expect([session.getStatus(), scrollLocked, haptics]).toEqual(["idle", false, 0]);
 
+    const updatedRowA = {
+      ...rowA,
+      payload: { kind: "sortable-item", groupId: "g", itemId: "a", index: 1 } satisfies DragPayload,
+    };
     group.onSourceTouch(rowA, true, "start", 20, 20);
     group.beginPanTouch(2, 20, 20);
-    timers.advance(179);
+    timers.advance(100);
+    // Owner updates row A's index during the 180ms hold before activation
+    group.updateSourceConfig(updatedRowA);
+    timers.advance(79);
     expect(session.getStatus()).toBe("idle");
     timers.advance(1);
     expect([session.isDraggingSource(rowA.id), scrollLocked, haptics]).toEqual([true, true, 1]);
     group.move(2, 20, 110);
     group.end(2, true, 20, 110);
     expect([session.getStatus(), scrollLocked]).toEqual(["idle", false]);
+    expect(events[0]?.payload).toEqual(updatedRowA.payload);
 
     group.beginPanTouch(3, 20, 80);
     group.onSourceTouch(rowB, true, "start", 20, 80);

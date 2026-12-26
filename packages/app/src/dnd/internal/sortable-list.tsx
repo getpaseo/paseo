@@ -80,8 +80,8 @@ interface RowRuntime {
   registerDisplacement: (key: string, sv: SharedValue<number>) => () => void;
   registerRowNode: (key: string, node: View | null) => void;
   reportLayout: (key: string, rect: SortableItemRect) => void;
-  onDragStart: (sourceId: string, itemKey: string, index: number) => void;
-  onKeyDown: (itemKey: string, index: number, key: string) => boolean;
+  onDragStart: (sourceId: string, itemKey: string) => void;
+  onKeyDown: (itemKey: string, key: string) => boolean;
   onBlur: (itemKey: string) => void;
 }
 interface RowEnv {
@@ -328,8 +328,8 @@ function SortableRowInner<T>({
     [env.groupId, index, itemKey],
   );
   const onDragStart = useCallback(
-    () => env.rt.onDragStart(sourceId, itemKey, index),
-    [env.rt, index, itemKey, sourceId],
+    () => env.rt.onDragStart(sourceId, itemKey),
+    [env.rt, itemKey, sourceId],
   );
   const renderRowPreview = useCallback((): ReactNode => {
     if (renderPreview) return renderPreview(item);
@@ -360,10 +360,10 @@ function SortableRowInner<T>({
     () => ({
       active: isKeyboardDragging,
       disabled: env.disabled,
-      onKeyDown: (key) => env.rt.onKeyDown(itemKey, index, key),
+      onKeyDown: (key) => env.rt.onKeyDown(itemKey, key),
       onBlur: () => env.rt.onBlur(itemKey),
     }),
-    [env.disabled, env.rt, index, isKeyboardDragging, itemKey],
+    [env.disabled, env.rt, isKeyboardDragging, itemKey],
   );
 
   return (
@@ -590,17 +590,39 @@ export function SortableList<T>({
       }
     };
 
-    const handleKey = (itemKey: string, index: number, key: string): boolean => {
+    const cancelKeyboard = () => {
+      if (!kb) return;
+      const res = handleSortableKey(kb, {
+        key: "Escape",
+        focusedKey: kb.activeKey,
+        focusedIndex: kb.fromIndex,
+        count: kbKeys.length,
+        axis: snap.axis,
+      });
+      kb = null;
+      kbKeys = [];
+      setKeyboardActiveKey(null);
+      indicatorStore.set(null);
+      resetDisplacements(false);
+      if (res.consumed) announcementStore.set(res.announcement);
+    };
+
+    const handleKey = (itemKey: string, key: string): boolean => {
       if (snap.disabled || activeDrag) return false;
       const keys = kb ? kbKeys : snap.keys;
+      const focusedIndex = keys.indexOf(itemKey);
       const res = handleSortableKey(kb, {
         key,
         focusedKey: itemKey,
-        focusedIndex: index,
+        focusedIndex,
         count: keys.length,
         axis: snap.axis,
       });
       if (!res.consumed) return false;
+      if (res.cancelled) {
+        cancelKeyboard();
+        return true;
+      }
       announcementStore.set(res.announcement);
       if (kb === null && res.next !== null) {
         kb = res.next;
@@ -636,23 +658,18 @@ export function SortableList<T>({
       return true;
     };
 
-    const cancelKeyboard = () => {
-      if (kb) handleKey(kb.activeKey, kb.fromIndex, "Escape");
-    };
-
     return {
       indicatorStore,
       announcementStore,
-      ownsItem: (itemId: string) => snap.keys.includes(itemId),
       syncCommitted: (next: typeof snap) => {
         snap = next;
-        if (activeDrag && !sameKeyOrder(next.keys, activeDrag.keys)) {
+        if (activeDrag && (next.disabled || !sameKeyOrder(next.keys, activeDrag.keys))) {
           activeDrag = null;
           indicatorStore.set(null);
           resetDisplacements(false);
           session.cancel();
         }
-        if (kb && !sameKeyOrder(next.keys, kbKeys)) cancelKeyboard();
+        if (kb && (next.disabled || !sameKeyOrder(next.keys, kbKeys))) cancelKeyboard();
       },
       registerDisplacement: (key: string, sv: SharedValue<number>) => {
         displacements.set(key, sv);
@@ -661,9 +678,11 @@ export function SortableList<T>({
       registerRowNode: (key: string, node: View | null) =>
         void (node ? rowNodes.set(key, node) : rowNodes.delete(key)),
       reportLayout: (key: string, rect: SortableItemRect) => void layouts.set(key, rect),
-      onDragStart: (sourceId: string, movedKey: string, fromIndex: number) => {
+      onDragStart: (sourceId: string, movedKey: string) => {
         cancelKeyboard();
         const keys = [...snap.keys];
+        const fromIndex = keys.indexOf(movedKey);
+        if (fromIndex < 0) return;
         const drag: ActiveDrag = {
           sourceId,
           movedKey,
@@ -759,12 +778,14 @@ export function SortableList<T>({
       simultaneousGestureRef,
     ],
   );
-  // Accept only drags owned by this list so external drop zones (e.g. split panes) receive
-  // cross-list payloads without being shadowed until a cross-list transfer contract lands.
+  // Match this list's originating sourceId so sibling lists with overlapping local keys never
+  // swallow drops meant for an enclosing external drop zone (e.g. split panes).
   const acceptsPayload = useCallback(
     (p: DragPayload): p is SortableItemPayload =>
-      p.kind === "sortable-item" && p.groupId === resolvedGroupId && rt.ownsItem(p.itemId),
-    [resolvedGroupId, rt],
+      p.kind === "sortable-item" &&
+      p.groupId === resolvedGroupId &&
+      session.isDraggingSource(`sortable:${listId}:${p.itemId}`),
+    [listId, resolvedGroupId, session],
   );
   const listStyle = useMemo(
     () => [axis === "horizontal" ? rnStyles.horizontalList : rnStyles.verticalList, style],

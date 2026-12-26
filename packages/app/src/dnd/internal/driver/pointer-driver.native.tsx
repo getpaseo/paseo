@@ -48,6 +48,7 @@ function GroupedPointerDriverHost({
   const sourceRef = useRef(source);
   useLayoutEffect(() => {
     sourceRef.current = source;
+    group.updateSourceConfig(source);
     if (source.disabled) group.cancelSourceIfActive(source.id);
   }, [group, source]);
   useEffect(() => () => group.cancelSourceIfActive(sourceRef.current.id), [group]);

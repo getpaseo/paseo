@@ -3,7 +3,7 @@ import { createRoot } from "react-dom/client";
 import { StyleSheet as RNStyleSheet, Text, View } from "react-native";
 import { PortalHost, PortalProvider } from "@gorhom/portal";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { DragHandle, DragProvider, SortableList } from "./index";
+import { DragHandle, DragProvider, DropZone, SortableList } from "./index";
 
 vi.stubGlobal("React", React);
 vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
@@ -24,6 +24,7 @@ const INITIAL_TABS: RowItem[] = [
   { id: "t2", label: "Tab 2", size: 120 },
   { id: "t3", label: "Tab 3", size: 90 },
 ];
+const ACCEPTS_SORTABLE = ["sortable-item"] as const;
 const s = RNStyleSheet.create({
   stage: { width: 520, padding: 16 },
   row: { flexDirection: "row", alignItems: "center", width: 320, backgroundColor: "#222" },
@@ -35,15 +36,23 @@ const s = RNStyleSheet.create({
 });
 const renderItemCalls = new Map<string, number>();
 const reorderLog: Array<{ order: string[]; movedKey: string; from: number; to: number }> = [];
-let prependOwnerRow: (() => void) | null = null;
+const paneDrops: string[] = [];
 
 const keyOf = (item: RowItem) => item.id;
+const noopReorder = () => {};
+const onPaneDrop = (ctx: { payload: { itemId: string } }) =>
+  void paneDrops.push(ctx.payload.itemId);
 const renderTabPreview = (item: RowItem) => (
   <View style={s.previewChip} testID={`preview-${item.id}`}>
     <Text>{item.label}</Text>
   </View>
 );
 const renderSlot = (slot: number) => <View style={s.indicator} testID={`indicator-slot-${slot}`} />;
+const renderSimple = ({ item }: { item: RowItem; index: number; isDragging: boolean }) => (
+  <View style={[s.row, { height: item.size }]} testID={`grp-${item.label}`}>
+    <Text>{item.label}</Text>
+  </View>
+);
 
 // Count directly at the caller's renderItem boundary (no memo wrapper hiding re-renders).
 const renderRow = ({ item, isDragging }: { item: RowItem; index: number; isDragging: boolean }) => {
@@ -59,6 +68,9 @@ const renderRow = ({ item, isDragging }: { item: RowItem; index: number; isDragg
       </DragHandle>
       <Text>{`${item.label}${isDragging ? "*" : ""}`}</Text>
       <input data-testid={`input-${item.id}`} defaultValue="" />
+      <button type="button" data-testid={`btn-${item.id}`}>
+        Act
+      </button>
     </View>
   );
 };
@@ -79,7 +91,13 @@ function VerticalScene({
   handleOnly?: boolean;
 }) {
   const [rows, setRows] = useState(INITIAL_ROWS);
-  prependOwnerRow = () => setRows((cur) => [{ id: "x", label: "Row X", size: 44 }, ...cur]);
+  const [disabled, setDisabled] = useState(false);
+  const prepend = useCallback(
+    () => setRows((cur) => [{ id: "x", label: "Row X", size: 44 }, ...cur]),
+    [],
+  );
+  const toggleDisable = useCallback(() => setDisabled((d) => !d), []);
+  const removeB = useCallback(() => setRows((cur) => cur.filter((r) => r.id !== "b")), []);
   const onReorder = useCallback(
     (next: RowItem[], movedKey: string, from: number, to: number) => {
       reorderLog.push({ order: next.map(keyOf), movedKey, from, to });
@@ -91,14 +109,57 @@ function VerticalScene({
     <PortalProvider shouldAddRootHost={false}>
       <DragProvider>
         <View style={s.stage}>
+          <button type="button" data-testid="prepend-btn" onClick={prepend}>
+            Prepend
+          </button>
+          <button type="button" data-testid="toggle-disable" onClick={toggleDisable}>
+            Toggle
+          </button>
+          <button type="button" data-testid="remove-b" onClick={removeB}>
+            RemoveB
+          </button>
           <SortableList
             data={rows}
             keyExtractor={keyOf}
             renderItem={renderRow}
             onReorder={onReorder}
             handleOnly={handleOnly}
+            disabled={disabled}
             testID="v-list"
           />
+        </View>
+        <PortalHost name="root" />
+      </DragProvider>
+    </PortalProvider>
+  );
+}
+
+const LEFT_ONLY: RowItem[] = [{ id: "a", label: "L-A", size: 44 }];
+const RIGHT_ONLY: RowItem[] = [{ id: "a", label: "R-A", size: 44 }];
+
+function OverlappingGroupScene() {
+  return (
+    <PortalProvider shouldAddRootHost={false}>
+      <DragProvider>
+        <View style={s.stage}>
+          <SortableList
+            data={LEFT_ONLY}
+            keyExtractor={keyOf}
+            renderItem={renderSimple}
+            onReorder={noopReorder}
+            groupId="shared"
+            testID="left-list"
+          />
+          <DropZone id="pane" accepts={ACCEPTS_SORTABLE} onDrop={onPaneDrop} testID="pane-zone">
+            <SortableList
+              data={RIGHT_ONLY}
+              keyExtractor={keyOf}
+              renderItem={renderSimple}
+              onReorder={noopReorder}
+              groupId="shared"
+              testID="right-list"
+            />
+          </DropZone>
         </View>
         <PortalHost name="root" />
       </DragProvider>
@@ -143,7 +204,7 @@ afterEach(() => {
   act(() => root.render(null));
   renderItemCalls.clear();
   reorderLog.length = 0;
-  prependOwnerRow = null;
+  paneDrops.length = 0;
 });
 
 const fire = (t: EventTarget, type: string, x: number, y: number, pointerId: number) =>
@@ -158,6 +219,11 @@ const fire = (t: EventTarget, type: string, x: number, y: number, pointerId: num
       clientY: y,
     }),
   );
+const pressKey = (t: EventTarget, key: string) => {
+  const evt = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true });
+  t.dispatchEvent(evt);
+  return evt;
+};
 const byId = (id: string) => {
   const el = document.querySelector(`[data-testid="${id}"]`);
   if (!(el instanceof HTMLElement)) throw new Error(`Missing data-testid="${id}"`);
@@ -177,11 +243,8 @@ const domOrder = (ids: string[], axis: "vertical" | "horizontal") =>
 describe("SortableList browser", () => {
   it("reorders variable-height vertical rows with handleOnly, 0 sibling renderItem calls across 25 flushed moves, preserved sibling state, Escape cancel, and keyboard reorder", () => {
     act(() => root.render(<VerticalScene />));
-    // Type into uncontrolled input in sibling row B to verify reorder preserves its local DOM state
-    const inputB = byId("input-b") as HTMLInputElement;
-    inputB.value = "draft-b";
+    (byId("input-b") as HTMLInputElement).value = "draft-b";
 
-    // handleOnly ignores body drag
     const bodyA = byId("body-a");
     const bs = center(bodyA);
     const bc = center(byId("body-c"));
@@ -205,20 +268,17 @@ describe("SortableList browser", () => {
     expect(
       document.querySelector('#overlay-root [data-testid="dnd-overlay-preview"]'),
     ).not.toBeNull();
-    // Flush each of 25 moves in its own act() so React cannot batch intermediate sibling renders away
     for (let i = 1; i <= 25; i += 1) {
-      act(() => {
-        fire(window, "pointermove", gs.x, gs.y + 10 + ((dropY - gs.y - 10) * i) / 25, 2);
-      });
+      act(
+        () => void fire(window, "pointermove", gs.x, gs.y + 10 + ((dropY - gs.y - 10) * i) / 25, 2),
+      );
     }
     expect(["b", "c", "d"].map((k) => renderItemCalls.get(k))).toEqual(siblingBefore);
     act(() => fire(window, "pointerup", gs.x, dropY, 2));
     expect(reorderLog).toEqual([{ order: ["b", "c", "a", "d"], movedKey: "a", from: 0, to: 2 }]);
     expect(domOrder(["a", "b", "c", "d"], "vertical")).toEqual(["b", "c", "a", "d"]);
-    // Sibling row B's uncontrolled input stayed mounted with its draft intact
     expect((byId("input-b") as HTMLInputElement).value).toBe("draft-b");
 
-    // Same-slot drop and Escape cancel do not call onReorder
     const gripB = byId("grip-b");
     const bPt = center(gripB);
     act(() => {
@@ -232,51 +292,64 @@ describe("SortableList browser", () => {
       fire(gripD, "pointerdown", dPt.x, dPt.y, 4);
       fire(window, "pointermove", dPt.x, dPt.y - 10, 4);
       fire(window, "pointermove", dPt.x, byId("sortable-row-b").getBoundingClientRect().top + 5, 4);
-      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      pressKey(window, "Escape");
     });
     expect(reorderLog).toHaveLength(1);
 
-    // Keyboard reorder: Space -> ArrowDown -> Space preserves focus and commits
     const kbGrip = byId("grip-b");
     expect(kbGrip.tabIndex).toBe(0);
-    act(() => {
-      kbGrip.focus();
-      kbGrip.dispatchEvent(new KeyboardEvent("keydown", { key: " ", bubbles: true }));
-    });
+    act(() => (kbGrip.focus(), pressKey(kbGrip, " ")));
     expect(byId("sortable-live-region").textContent).toContain("Picked up");
-    act(() =>
-      kbGrip.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true })),
-    );
-    act(() => kbGrip.dispatchEvent(new KeyboardEvent("keydown", { key: " ", bubbles: true })));
+    act(() => void pressKey(kbGrip, "ArrowDown"));
+    act(() => void pressKey(kbGrip, " "));
     expect(reorderLog[1]).toEqual({ order: ["c", "b", "a", "d"], movedKey: "b", from: 0, to: 1 });
     expect(domOrder(["a", "b", "c", "d"], "vertical")).toEqual(["c", "b", "a", "d"]);
     expect(document.activeElement).toBe(kbGrip);
   });
 
-  it("cancels safely if owner prepends a row mid-lift and never steals Space/Enter from nested inputs", () => {
+  it("ignores child Space/Enter on whole-row draggables, cancels cleanly on owner refresh or disable, and never swallows sibling drops with overlapping keys", () => {
     act(() => root.render(<VerticalScene handleOnly={false} />));
-
-    // Focusing a nested <input> inside a whole-row draggable must NOT lift on Space or Enter
-    const inputA = byId("input-a");
     act(() => {
-      inputA.focus();
-      const spaceEvt = new KeyboardEvent("keydown", { key: " ", bubbles: true, cancelable: true });
-      inputA.dispatchEvent(spaceEvt);
-      expect(spaceEvt.defaultPrevented).toBe(false);
+      byId("input-a").focus();
+      expect(pressKey(byId("input-a"), " ").defaultPrevented).toBe(false);
+      byId("btn-a").focus();
+      expect(pressKey(byId("btn-a"), "Enter").defaultPrevented).toBe(false);
     });
     expect(byId("sortable-live-region").textContent).toBe("");
 
-    // Lift B via keyboard, move toward C, then owner prepends X before drop -> cancels safely without moving A
     const gripB = byId("grip-b");
-    act(() => {
-      gripB.focus();
-      gripB.dispatchEvent(new KeyboardEvent("keydown", { key: " ", bubbles: true }));
-      gripB.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
-    });
-    act(() => prependOwnerRow?.());
-    act(() => gripB.dispatchEvent(new KeyboardEvent("keydown", { key: " ", bubbles: true })));
+    act(() => (gripB.focus(), pressKey(gripB, " ")));
+    expect(byId("sortable-live-region").textContent).toContain("Picked up item at position 2 of 4");
+    act(() => void pressKey(gripB, "ArrowDown"));
+    expect(byId("sortable-live-region").textContent).toContain("Moved to position 3 of 4");
+    act(() => byId("prepend-btn").click());
+    expect(byId("sortable-live-region").textContent).toContain("Reorder cancelled");
     expect(reorderLog).toEqual([]);
-    expect(domOrder(["x", "a", "b", "c", "d"], "vertical")).toEqual(["x", "a", "b", "c", "d"]);
+
+    act(() => (gripB.focus(), pressKey(gripB, " ")));
+    expect(byId("sortable-live-region").textContent).toContain("Picked up");
+    act(() => byId("toggle-disable").click());
+    expect(byId("sortable-live-region").textContent).toContain("Reorder cancelled");
+    act(() => byId("remove-b").click());
+    act(() => byId("toggle-disable").click());
+    const gripX = byId("grip-x");
+    act(
+      () => (
+        gripX.focus(), pressKey(gripX, " "), pressKey(gripX, "ArrowDown"), pressKey(gripX, " ")
+      ),
+    );
+    expect(reorderLog).toEqual([{ order: ["a", "x", "c", "d"], movedKey: "x", from: 0, to: 1 }]);
+
+    act(() => root.render(<OverlappingGroupScene />));
+    const lPt = center(byId("grp-L-A"));
+    const rPt = center(byId("grp-R-A"));
+    act(() => {
+      fire(byId("grp-L-A"), "pointerdown", lPt.x, lPt.y, 30);
+      fire(window, "pointermove", lPt.x + 10, lPt.y, 30);
+      fire(window, "pointermove", rPt.x, rPt.y, 30);
+      fire(window, "pointerup", rPt.x, rPt.y, 30);
+    });
+    expect(paneDrops).toEqual(["a"]);
   });
 
   it("holds optimistic order immediately on drop even before owner updates data prop", () => {
@@ -308,9 +381,16 @@ describe("SortableList browser", () => {
     });
     expect(document.querySelector('#overlay-root [data-testid="preview-t1"]')).not.toBeNull();
     for (let i = 1; i <= 25; i += 1) {
-      act(() => {
-        fire(window, "pointermove", start.x + 10 + ((dropX - start.x - 10) * i) / 25, start.y, 20);
-      });
+      act(
+        () =>
+          void fire(
+            window,
+            "pointermove",
+            start.x + 10 + ((dropX - start.x - 10) * i) / 25,
+            start.y,
+            20,
+          ),
+      );
     }
     expect(document.querySelector('[data-testid="indicator-slot-3"]')).not.toBeNull();
     expect(["t2", "t3"].map((k) => renderItemCalls.get(k))).toEqual(siblingBefore);

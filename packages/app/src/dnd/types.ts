@@ -128,13 +128,18 @@ export interface SortableListRenderItemInfo<T> {
 export interface SortableListProps<T> {
   data: readonly T[];
   keyExtractor: (item: T, index: number) => string;
+  /**
+   * Renders each row. On native Fabric in `"displace"` mode, moved rows renew their transform host
+   * on drop to prevent Reanimated's 1-frame stale-transform flash; keep state that must survive a
+   * native reorder in the list's owner keyed by row.
+   */
   renderItem: (info: SortableListRenderItemInfo<T>) => ReactElement;
   onReorder: (nextData: T[], movedKey: string, fromIndex: number, toIndex: number) => void;
   axis?: ScrollAxis;
   handleOnly?: boolean;
   /** "displace" shifts siblings smoothly (vertical lists); "indicator" draws a slot line + ghost (tab strip). */
   feedback?: SortableFeedback;
-  /** Optional shared group ID to allow dragging across sibling lists (e.g. tabs across panes). */
+  /** Optional shared group ID emitted in `"sortable-item"` payloads for external drop zones (e.g. split panes). */
   groupId?: string;
   disabled?: boolean;
   /** Optional parent gesture ref for mobile drawer/sheet arbitration (no-op on desktop/web). */
