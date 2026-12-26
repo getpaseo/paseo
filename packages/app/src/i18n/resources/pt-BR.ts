@@ -4137,6 +4137,7 @@ export const ptBR: TranslationResources = {
         removing: "Removing...",
         rename: "Renomear",
         renameNamed: "Renomear {{name}}",
+        editCommand: "Editar comando",
       },
       remove: {
         confirmTitle: "Remove {{name}}?",

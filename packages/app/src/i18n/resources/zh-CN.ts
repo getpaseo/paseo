@@ -4082,6 +4082,7 @@ export const zhCN: TranslationResources = {
         removing: "正在移除...",
         rename: "重命名",
         renameNamed: "重命名 {{name}}",
+        editCommand: "编辑命令",
       },
       remove: {
         confirmTitle: "移除 {{name}}？",

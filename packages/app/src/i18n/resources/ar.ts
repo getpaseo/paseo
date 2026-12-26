@@ -4142,6 +4142,7 @@ export const ar: TranslationResources = {
         removing: "Removing...",
         rename: "إعادة تسمية",
         renameNamed: "إعادة تسمية {{name}}",
+        editCommand: "تعديل الأمر",
       },
       remove: {
         confirmTitle: "Remove {{name}}?",

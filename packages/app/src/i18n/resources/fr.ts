@@ -4234,6 +4234,7 @@ export const fr: TranslationResources = {
         removing: "Suppression…",
         rename: "Renommer",
         renameNamed: "Renommer {{name}}",
+        editCommand: "Modifier la commande",
       },
       remove: {
         confirmTitle: "Supprimer {{name}} ?",

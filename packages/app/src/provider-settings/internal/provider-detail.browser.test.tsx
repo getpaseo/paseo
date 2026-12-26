@@ -1,5 +1,6 @@
 import type { ProviderConfigField } from "@getpaseo/protocol/provider-config";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { act, useCallback } from "react";
 import { expect, it, onTestFinished } from "vitest";
 import { page } from "vitest/browser";
 import { MutableDaemonConfigSchema } from "@getpaseo/protocol/messages";
@@ -7,6 +8,8 @@ import type { ToastApi } from "@/components/toast-host";
 import { ToastApiProvider } from "@/contexts/toast-api-context";
 import { daemonConfigQueryKey } from "@/data/daemon-config";
 import { useSessionStore } from "@/stores/session-store";
+import { ProviderCommandSheet } from "./provider-command-sheet";
+import { ProviderEditSheet, useProviderEdit } from "./provider-edit-sheet";
 import type { ProviderEntry } from "./provider-config";
 import { ProviderDetail, type ProviderDetailState } from "./provider-detail";
 import { ProviderHeaderRename, ProviderHeaderStatus } from "./provider-header";
@@ -314,7 +317,7 @@ it("opens the rename sheet on what the host holds, and saves only a named change
   await expect.element(save()).toBeDisabled();
 });
 
-it("keeps the rename sheet and what was typed when the host cannot be reached", async () => {
+it("keeps the rename sheet and what was typed until the name changes", async () => {
   renderRenameSheet();
   await nameField().fill("Client account");
 
@@ -322,6 +325,106 @@ it("keeps the rename sheet and what was typed when the host cannot be reached", 
 
   await expect.element(page.getByText("Host is not connected")).toBeVisible();
   await expect.element(nameField()).toHaveValue("Client account");
+  await nameField().fill("Client accounts");
+
+  await expect.element(page.getByText("Host is not connected")).not.toBeInTheDocument();
+});
+
+const myAgentConfig = {
+  ...config,
+  providers: {
+    "my-agent": { extends: "acp", label: "My agent", command: ["my-agent", "--acp"] },
+  },
+};
+
+/** The Edit command sheet, open, on a host that cannot be reached to write. */
+function renderCommandSheet() {
+  const queryClient = new QueryClient();
+  connectHost(queryClient, "host");
+  queryClient.setQueryData(daemonConfigQueryKey("host"), myAgentConfig);
+  const sheet = (visible: boolean) => (
+    <QueryClientProvider client={queryClient}>
+      <ProviderCommandSheet
+        serverId="host"
+        providerId="my-agent"
+        visible={visible}
+        opening={1}
+        onClose={stay}
+      />
+    </QueryClientProvider>
+  );
+  const rerender = renderInHost(sheet(true));
+  return { close: () => rerender(sheet(false)) };
+}
+
+const commandField = () => page.getByRole("textbox", { name: "Launch command", exact: true });
+const saveCommand = () => page.getByTestId("provider-command-save");
+
+it("keeps the typed command when the host cannot be reached, until it changes", async () => {
+  renderCommandSheet();
+  await commandField().fill("my-agent --acp --verbose");
+
+  await saveCommand().click();
+
+  await expect.element(page.getByText("Host is not connected")).toBeVisible();
+  await expect.element(commandField()).toHaveValue("my-agent --acp --verbose");
+  await commandField().fill("my-agent --acp --quiet");
+  await expect.element(page.getByText("Host is not connected")).not.toBeInTheDocument();
+});
+
+it("keeps the typed command while the sheet closes", async () => {
+  const sheet = renderCommandSheet();
+  await commandField().fill("my-agent --acp --verbose");
+  const field = commandField().element() as HTMLTextAreaElement;
+
+  sheet.close();
+
+  expect(field.isConnected).toBe(true);
+  expect(field.value).toBe("my-agent --acp --verbose");
+});
+
+/** An edit sheet whose write lands and whose owner leaves it on screen, as while it closes. */
+function SavedSheet({ onClose }: { onClose: () => void }) {
+  const edit = useProviderEdit({ open: () => ({}), write: () => Promise.resolve(), onClose });
+  const { save: write } = edit;
+  const submit = useCallback(() => write(null), [write]);
+  return (
+    <ProviderEditSheet
+      edit={edit}
+      title="Edit"
+      testID="provider-edit"
+      visible
+      canSave
+      onSave={submit}
+    >
+      {null}
+    </ProviderEditSheet>
+  );
+}
+
+const nextTask = () => new Promise((resolve) => setTimeout(resolve));
+
+it("keeps Save and Cancel as they were once the write lands, while the sheet closes", async () => {
+  const queryClient = new QueryClient();
+  const closed = Promise.withResolvers<void>();
+  renderInHost(
+    <QueryClientProvider client={queryClient}>
+      <SavedSheet onClose={closed.resolve} />
+    </QueryClientProvider>,
+  );
+
+  // act holds React's renders until the save has landed and its news has gone out, then commits.
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  onTestFinished(() => void Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: false }));
+  await act(async () => {
+    await page.getByTestId("provider-edit-save").click();
+    await closed.promise;
+    // The query client tells its observers in a task of its own.
+    await nextTask();
+  });
+
+  await expect.element(page.getByTestId("provider-edit-save")).toBeDisabled();
+  await expect.element(page.getByTestId("provider-edit-cancel")).toBeDisabled();
 });
 
 it("offers the pencil once the host's config says what a rename would replace", async () => {
@@ -421,7 +524,7 @@ it("changes no variable while the provider is being removed", async () => {
     .toBeDisabled();
 });
 
-it("keeps the variable sheet and what was typed when the host cannot be reached", async () => {
+it("keeps the variable sheet and what was typed until it changes", async () => {
   renderVariables(undefined);
   await addVariable().click();
   await variableName().fill("REGION");
@@ -432,4 +535,7 @@ it("keeps the variable sheet and what was typed when the host cannot be reached"
   await expect.element(page.getByText("Host is not connected")).toBeVisible();
   await expect.element(variableName()).toHaveValue("REGION");
   await expect.element(variableValue()).toHaveValue("eu");
+  await variableValue().fill("us");
+
+  await expect.element(page.getByText("Host is not connected")).not.toBeInTheDocument();
 });

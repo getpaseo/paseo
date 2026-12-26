@@ -1,17 +1,14 @@
-import { useCallback, useMemo, useState } from "react";
+import { useCallback } from "react";
 import { useTranslation } from "react-i18next";
-import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-modal-sheet";
 import { Field, FormTextInput } from "@/components/ui/form-field";
 import { useSelectOnOpen } from "@/hooks/use-select-on-open";
-import { toErrorMessage } from "@/utils/error-messages";
 import {
   openVariableDraft,
   readVariableDraft,
   type EnvironmentChange,
   type EnvironmentVariables,
 } from "./environment";
-import { FormFooter } from "./form-footer";
-import { useProviderEntryWrite } from "./provider-entry-write";
+import { ProviderEditSheet, useProviderEdit } from "./provider-edit-sheet";
 
 interface VariableSheetProps {
   visible: boolean;
@@ -38,81 +35,58 @@ function VariableForm({
   onClose,
 }: Omit<VariableSheetProps, "opening">) {
   const { t } = useTranslation();
-  // What the host held when the sheet opened.
-  const [opened] = useState(() => openVariableDraft(variables, from));
-  const [name, setName] = useState(opened.name);
-  const [value, setValue] = useState(opened.value);
+  const edit = useProviderEdit({
+    open: () => openVariableDraft(variables, from),
+    write,
+    onClose,
+  });
+  const { opened, draft, type, save } = edit;
   // Adding starts at the name; editing starts at the value, selected to be typed over.
   const adding = from === null;
   const focus = useSelectOnOpen(visible, adding ? opened.name : opened.value);
 
-  const save = useProviderEntryWrite(write, onClose);
-  const saving = save.isPending;
   const { change, nameError } = readVariableDraft({
     variables,
     from,
     opened,
-    draft: { name, value },
-    submitted: saving || save.isSuccess,
+    draft,
+    submitted: edit.saving,
   });
-  const canSave = change !== null && !saving;
-
-  const { mutate } = save;
+  const changeName = useCallback((name: string) => type({ name }), [type]);
+  const changeValue = useCallback((value: string) => type({ value }), [type]);
   const submit = useCallback(() => {
-    if (change && !saving) mutate(change);
-  }, [change, mutate, saving]);
-  const close = useCallback(() => {
-    if (!saving) onClose();
-  }, [onClose, saving]);
-
-  const header = useMemo<SheetHeader>(
-    () => ({
-      title: adding
-        ? t("settings.providers.instance.variables.add")
-        : t("settings.providers.instance.variables.edit"),
-    }),
-    [adding, t],
-  );
-  const footer = useMemo(
-    () => (
-      <FormFooter
-        submitLabel={t("common.actions.save")}
-        onCancel={close}
-        onSubmit={submit}
-        canSubmit={canSave}
-        submitting={saving}
-        cancelDisabled={saving}
-        submitTestID="provider-variable-save"
-      />
-    ),
-    [canSave, close, saving, submit, t],
-  );
+    if (change) save(change);
+  }, [change, save]);
 
   const refusals = {
     taken: t("settings.providers.instance.variables.nameTaken"),
     equals: t("settings.providers.instance.variables.nameHasEquals"),
   };
-  let error: string | null = null;
-  if (nameError) error = refusals[nameError];
-  else if (save.error) error = toErrorMessage(save.error);
 
   return (
-    <AdaptiveModalSheet
-      header={header}
-      footer={footer}
+    <ProviderEditSheet
+      edit={edit}
+      title={
+        adding
+          ? t("settings.providers.instance.variables.add")
+          : t("settings.providers.instance.variables.edit")
+      }
+      testID="provider-variable"
       visible={visible}
-      onClose={close}
-      dismissible={!saving}
-      testID="provider-variable-sheet"
+      canSave={change !== null}
+      onSave={submit}
     >
-      <Field label={t("settings.providers.instance.name")} error={error}>
+      <Field
+        label={t("settings.providers.instance.name")}
+        error={nameError ? refusals[nameError] : edit.error}
+      >
         <FormTextInput
           {...(adding ? focus : null)}
           accessibilityLabel={t("settings.providers.instance.name")}
           initialValue={opened.name}
-          onChangeText={setName}
+          onChangeText={changeName}
           onSubmitEditing={submit}
-          editable={!saving}
+          editable={!edit.saving}
           autoCapitalize="none"
           autoCorrect={false}
         />
@@ -122,9 +96,9 @@ function VariableForm({
           {...(adding ? null : focus)}
           accessibilityLabel={t("settings.providers.instance.variables.value")}
           initialValue={opened.value}
-          onChangeText={setValue}
+          onChangeText={changeValue}
           onSubmitEditing={submit}
-          editable={!saving}
+          editable={!edit.saving}
           autoCapitalize="none"
           autoCorrect={false}
           // A value can be long, or several lines written by hand. Enter saves, as in the name.
@@ -133,6 +107,6 @@ function VariableForm({
           blurOnSubmit
         />
       </Field>
-    </AdaptiveModalSheet>
+    </ProviderEditSheet>
   );
 }

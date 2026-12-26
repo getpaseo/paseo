@@ -16,6 +16,7 @@ import {
   type DetailPresence,
 } from "./detail-sections";
 import { AdvancedSection } from "./advanced-section";
+import { readCustomCommand } from "./custom-command";
 import { readMissingSecret } from "./instance-settings";
 import { useSettingValues } from "./use-setting-values";
 import {
@@ -126,11 +127,15 @@ export function useProviderDetail({
   };
 }
 
-/** A duplicate's name and description are the user's, once the host's config says what they are. */
+/**
+ * The name and description of a duplicate or a custom command provider are the user's, once the
+ * host's config says what they are. The host reports `extends` only for a duplicate.
+ */
 export function useRenamable(serverId: string, entry: ProviderEntry): boolean {
   const instances = useHostFeature(serverId, "providerInstances");
   const { config } = useDaemonConfig(serverId);
-  return instances && Boolean(entry.extends) && config !== null;
+  if (!instances || !config) return false;
+  return Boolean(entry.extends) || readCustomCommand(entry.provider, config.providers) !== null;
 }
 
 /** The parts of a provider's detail that follow from its state. */

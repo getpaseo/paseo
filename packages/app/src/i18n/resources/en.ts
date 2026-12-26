@@ -4250,6 +4250,7 @@ export const en = {
         removing: "Removing...",
         rename: "Rename",
         renameNamed: "Rename {{name}}",
+        editCommand: "Edit command",
       },
       remove: {
         confirmTitle: "Remove {{name}}?",

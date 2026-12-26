@@ -4159,6 +4159,7 @@ export const ko: TranslationResources = {
         removing: "제거 중...",
         rename: "이름 바꾸기",
         renameNamed: "{{name}} 이름 바꾸기",
+        editCommand: "명령 편집",
       },
       remove: {
         confirmTitle: "{{name}}를 제거하시겠습니까?",
