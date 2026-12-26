@@ -151,4 +151,6 @@ Revoking an account (`acc_...`) cascades automatically:
 
 The built-in `owner` account cannot be revoked.
 
+Revoking removes a device's saved sign-in. It does not block the device. The next time it connects, it is treated like a device that never signed in: where access control asks for an invitation it needs a new one, where a host password is set it needs the password (an app that saved it signs in again by itself), and where neither applies it gets in as Owner. To keep it out, the host has to ask it for something it does not have: change the host password if the device knows it, or turn access control on if the host has no password.
+
 The app also revokes its own device credential when you remove a host while connected to it, or when an invitation or the daemon password signs the app in again on a saved host. If that was your only owner device, sign back in with the daemon password or issue yourself a new invitation from the daemon's machine.

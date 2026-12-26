@@ -926,7 +926,7 @@ describe("live daemon password management and session eviction", () => {
 
   test.each([
     { password: "correct-secret", signIn: "connected", later: "connected" },
-    { password: "stale-secret", signIn: "incorrect_password", later: "credential_revoked" },
+    { password: "stale-secret", signIn: "incorrect_password", later: "password_required" },
   ])(
     "answers $signIn to a sign-in removed mid-handshake that sends $password",
     async ({ password, signIn, later }) => {

@@ -130,11 +130,15 @@ export interface SeededHome {
     revoked: Record<Route, DeviceKey>;
     revokedForPasswordSignIn: Record<Route, DeviceKey>;
     revokedForKeptPassword: Record<Route, DeviceKey>;
+    revokedForInvitation: Record<Route, DeviceKey>;
+    /** Devices whose whole account was revoked. */
+    revokedAccount: Record<Route, DeviceKey>;
   };
   teammate: SignedIn;
   /** One unused collaborator invitation per route, because redeeming consumes it. */
   invitations: Record<Route, string>;
   invitationsBesideWrongPassword: Record<Route, string>;
+  invitationsForRemovedSignIn: Record<Route, string>;
 }
 
 export interface SignedIn {
@@ -409,6 +413,15 @@ async function seedDevices(host: RunningHost, stored: StoredAccess): Promise<See
     return { socket: await revoked(), direct: await revoked(), relay: await revoked() };
   }
 
+  async function revokedAccountDevices(): Promise<Record<Route, DeviceKey>> {
+    const revoked = async () => {
+      const device = await signInByInvitation({ newAccount: "Former teammate" });
+      await operator.revokeAccessAccount(device.accountId);
+      return device.key;
+    };
+    return { socket: await revoked(), direct: await revoked(), relay: await revoked() };
+  }
+
   async function unusedInvitation(): Promise<string> {
     const created = await operator.createAccessInvitation({
       targetKind: "new_account",
@@ -421,6 +434,8 @@ async function seedDevices(host: RunningHost, stored: StoredAccess): Promise<See
   const revoked = await revokedDevices();
   const revokedForPasswordSignIn = await revokedDevices();
   const revokedForKeptPassword = await revokedDevices();
+  const revokedForInvitation = await revokedDevices();
+  const revokedAccount = await revokedAccountDevices();
   const unusedInvitations = async () => ({
     socket: await unusedInvitation(),
     direct: await unusedInvitation(),
@@ -428,6 +443,7 @@ async function seedDevices(host: RunningHost, stored: StoredAccess): Promise<See
   });
   const invitations = await unusedInvitations();
   const invitationsBesideWrongPassword = await unusedInvitations();
+  const invitationsForRemovedSignIn = await unusedInvitations();
 
   if (stored !== "off") {
     await operator.setAccessPolicy(STORED_ACCESS_PATCH[stored]);
@@ -440,9 +456,12 @@ async function seedDevices(host: RunningHost, stored: StoredAccess): Promise<See
       revoked,
       revokedForPasswordSignIn,
       revokedForKeptPassword,
+      revokedForInvitation,
+      revokedAccount,
     },
     teammate: { accountId: teammate.accountId, credentialId: teammate.credentialId },
     invitations,
     invitationsBesideWrongPassword,
+    invitationsForRemovedSignIn,
   };
 }

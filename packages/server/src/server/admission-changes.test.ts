@@ -788,9 +788,36 @@ describe("revocation", () => {
     });
     expect(accountRevoked.Invitee).toBe("closed 4401 Account revoked");
     expect(accountRevoked["Owner device"]).toBe(OPEN);
-    expect([revokedKey, revokedAccountKey]).toEqual([
-      "refused credential_revoked [device_auth, invite], closed 4401 Device access revoked",
-      "refused account_revoked [device_auth, invite], closed 4401 Account revoked",
-    ]);
+    // Connecting again, each is a device with no saved sign-in.
+    expect([revokedKey, revokedAccountKey]).toEqual([AUTH_REQUIRED, AUTH_REQUIRED]);
+  });
+
+  test("a removed saved sign-in gives the device nothing, not even once access control is on", async () => {
+    const host = await hosts.start("off", "none");
+    const operator = await host.operator();
+    const device = createDeviceKey();
+    const invited = await host.connect("direct", {
+      key: device,
+      invite: host.seed.invitations.direct,
+    });
+    await operator.revokeAccessAccount(signedIn(invited).accountId);
+
+    const back = await host.connect("direct", { key: device });
+    await operator.setAccessPolicy({ mode: "protected" });
+
+    expect({
+      cut: await invited.status(),
+      back: back.outcome,
+      afterTurningOn: await back.status(),
+      next: await host.admissionOutcome("direct", { key: device }),
+      savedSignIns: await savedSignInsOf(operator, device),
+    }).toEqual({
+      cut: "closed 4401 Account revoked",
+      back: "owner",
+      afterTurningOn: SIGN_IN_NEEDED,
+      next: AUTH_REQUIRED,
+      // Connecting stored nothing for the key.
+      savedSignIns: [],
+    });
   });
 });
