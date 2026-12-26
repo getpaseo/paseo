@@ -136,7 +136,7 @@ export class DictationTranscriptionTransport {
   private activeDictationId: string | null = null;
   private streamStarted = false;
   private nextSeq = 0;
-  private highestProgressSeq = -1;
+  private highestPartialLength = 0;
   private retryAttempt = 0;
   private finalizeRequested = false;
   private latestPartialText = "";
@@ -210,7 +210,7 @@ export class DictationTranscriptionTransport {
 
     this.reader = reader;
     this.retryAttempt = 0;
-    this.highestProgressSeq = -1;
+    this.highestPartialLength = 0;
     this.finalizeRequested = reader.isSealed();
     this.unsubscribeReader = reader.subscribe(() => this.handleReaderUpdate());
 
@@ -262,7 +262,7 @@ export class DictationTranscriptionTransport {
     if (this.reader === null || this.reader.getChunkCount() === 0) {
       this.detachReader();
       this.retryAttempt = 0;
-      this.highestProgressSeq = -1;
+      this.highestPartialLength = 0;
       this.finalizeRequested = false;
       this.setState({ kind: "idle" });
       return false;
@@ -284,7 +284,7 @@ export class DictationTranscriptionTransport {
     this.invalidateActiveStream({ cancelOnServer: true });
     this.detachReader();
     this.retryAttempt = 0;
-    this.highestProgressSeq = -1;
+    this.highestPartialLength = 0;
     this.finalizeRequested = false;
     this.setState({ kind: "idle" });
   }
@@ -407,16 +407,19 @@ export class DictationTranscriptionTransport {
     }
 
     if (event.type === "ack") {
-      // Reset retries only when server acks strictly new chunk progress, preventing infinite
-      // loops when non-blocking ack(-1) or replayed acks precede repeated STT failures.
-      if (event.ackSeq >= 0 && event.ackSeq > this.highestProgressSeq) {
-        this.highestProgressSeq = event.ackSeq;
-        this.retryAttempt = 0;
-      }
+      // Chunk acks fire on receipt before STT runs, so only non-empty partials prove
+      // transcription progress and reset the retry budget.
       return;
     }
 
     if (event.type === "partial") {
+      // Only strictly longer active transcripts prove new progress; replaying an already-seen
+      // prefix from seq 0 after a restart must not replenish the retry budget.
+      const trimmedLength = event.text.trim().length;
+      if (trimmedLength > this.highestPartialLength) {
+        this.highestPartialLength = trimmedLength;
+        this.retryAttempt = 0;
+      }
       this.latestPartialText = event.text;
       for (const listener of this.partialListeners) {
         listener(event.text);
