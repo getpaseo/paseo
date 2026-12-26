@@ -3904,6 +3904,7 @@ export const ptBR: TranslationResources = {
           "Salve configurações de agente para escolher rapidamente e para outros agentes usarem ao delegar trabalho",
         unavailable: "Conecte-se a este host para gerenciar perfis de agente",
         unsupported: "Este host executa um daemon que ainda não é compatível com perfis de agente",
+        notFound: "Este perfil não existe mais",
         emptyState:
           "Nenhum perfil ainda. Adicione um para iniciar agentes a partir de um provedor e modelo salvos.",
         addProfileTitle: "Adicionar perfil de agente",

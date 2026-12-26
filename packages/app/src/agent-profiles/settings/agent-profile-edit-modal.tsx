@@ -6,6 +6,7 @@ import type { AgentProfile } from "@getpaseo/protocol/messages";
 import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-modal-sheet";
 import { Button } from "@/components/ui/button";
 import type { AgentProfileSeed, AgentProfileValue } from "../internal/profile-form-model";
+import type { AgentProfileWriteRunner } from "../internal/use-agent-profile-actions";
 import {
   useAgentProfileFormSession,
   type AgentProfileFormSession,
@@ -24,7 +25,7 @@ export interface AgentProfileEditModalProps {
   collapsibleDefaults?: boolean;
   onClose: () => void;
   onSave: (value: AgentProfileValue) => Promise<void>;
-  onRemove?: (profileId: string) => void;
+  onRemove?: (profile: AgentProfile, run: AgentProfileWriteRunner) => void;
 }
 
 function openKey(props: AgentProfileEditModalProps): string {
@@ -138,7 +139,7 @@ function AgentProfileEditModalContent({
   onDismiss: () => void;
 }): ReactElement {
   const { t } = useTranslation();
-  const { model, state, save } = session;
+  const { model, state, save, runWrite } = session;
 
   const sheetHeader = useMemo<SheetHeader>(
     () => ({
@@ -165,8 +166,8 @@ function AgentProfileEditModalContent({
     if (!profile || !onRemove) {
       return;
     }
-    onRemove(profile.id);
-  }, [onRemove, profile]);
+    onRemove(profile, runWrite);
+  }, [onRemove, profile, runWrite]);
 
   const footer = useMemo(
     () => (
@@ -196,7 +197,7 @@ function AgentProfileEditModalContent({
             variant="default"
             onPress={handleSavePress}
             disabled={!state.canSubmit}
-            loading={state.isSubmitting}
+            loading={state.pendingWrite === "save"}
             testID="agent-profile-save-button"
           >
             {t("settings.host.agentProfiles.save")}
@@ -213,6 +214,7 @@ function AgentProfileEditModalContent({
       profile,
       state.canSubmit,
       state.isSubmitting,
+      state.pendingWrite,
       t,
     ],
   );

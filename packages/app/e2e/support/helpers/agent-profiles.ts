@@ -3,6 +3,7 @@ import type { AgentProfile } from "@getpaseo/protocol/messages";
 import { buildSettingsHostSectionRoute } from "@/utils/host-routes";
 import { gotoAppShell, openSettings } from "./app";
 import { connectDaemonClient } from "./daemon-client-loader";
+import type { ClientRequestRouteHandle, DaemonWebSocketGate } from "./daemon-websocket-gate";
 import { getServerId } from "./server-id";
 import { expectAppRoute } from "./route-assertions";
 import { openSettingsHost } from "./settings";
@@ -44,6 +45,27 @@ export async function seedAgentProfiles(profiles: AgentProfile[]): Promise<HostS
       await client.close().catch(() => undefined);
     },
   };
+}
+
+/** Removes a profile the way a second client would, through its own connection to the daemon. */
+export async function removeAgentProfileElsewhere(profileId: string): Promise<void> {
+  const client = await connectAgentProfilesClient();
+  try {
+    const current = (await client.getDaemonConfig()).config.agentProfiles ?? [];
+    await client.patchDaemonConfig({
+      agentProfiles: current.filter((profile) => profile.id !== profileId),
+    });
+  } finally {
+    await client.close().catch(() => undefined);
+  }
+}
+
+/** Keeps every host config write unanswered until released. Install the gate before navigating. */
+export function holdHostConfigWrites(gate: DaemonWebSocketGate): ClientRequestRouteHandle {
+  return gate.routeClientRequests(
+    (request) => (request.type === "set_daemon_config_request" ? "hold" : null),
+    "Config write held",
+  );
 }
 
 export async function stageLegacyFavoritesForHostMigration(
@@ -421,6 +443,40 @@ export async function expectAgentProfileNotesDraft(page: Page, notes: string): P
 
 export async function saveOpenAgentProfile(page: Page): Promise<void> {
   await saveAgentProfile(page);
+}
+
+export async function pressSaveAgentProfile(page: Page): Promise<void> {
+  await page.getByTestId("agent-profile-save-button").click();
+}
+
+/** Duplicates from the open drawer when it holds no unsaved changes, so nothing is asked. */
+export async function duplicateOpenAgentProfile(page: Page): Promise<void> {
+  await page.getByTestId("agent-profile-drawer-more").click();
+  await page.getByTestId("agent-profile-drawer-duplicate").click();
+}
+
+export async function removeOpenDrawerAgentProfileWithConfirm(page: Page): Promise<void> {
+  const answered = page.waitForEvent("dialog").then((dialog) => dialog.accept());
+  await page.getByTestId("agent-profile-drawer-more").click();
+  await page.getByTestId("agent-profile-drawer-remove").click();
+  await answered;
+}
+
+/** The open editor, drawer or sheet, shows why its last write failed and stays open. */
+export async function expectOpenAgentProfileError(page: Page, message: string): Promise<void> {
+  await expect(editSurface(page).getByTestId("agent-profile-submit-error")).toHaveText(message, {
+    timeout: 30_000,
+  });
+}
+
+export async function expectDrawerWritesLocked(page: Page): Promise<void> {
+  await expect(page.getByTestId("agent-profile-save-button")).toBeDisabled();
+  await expect(page.getByTestId("agent-profile-drawer-more")).toBeDisabled();
+}
+
+export async function expectModalWritesLocked(page: Page): Promise<void> {
+  await expect(page.getByTestId("agent-profile-save-button")).toBeDisabled();
+  await expect(page.getByTestId("agent-profile-modal-remove-button")).toBeDisabled();
 }
 
 export async function duplicateOpenAgentProfileWithConfirm(

@@ -3863,6 +3863,7 @@ export const zhCN: TranslationResources = {
         sectionDescription: "保存可快速选用的智能体设置，智能体委派工作时也可以使用这些配置",
         unavailable: "连接到这个主机以管理智能体配置",
         unsupported: "此主机运行的守护进程尚不支持智能体配置",
+        notFound: "此配置已不存在",
         emptyState: "还没有配置。添加一个以便使用保存的提供商和模型启动智能体。",
         addProfileTitle: "添加智能体配置",
         newProfile: "新建配置",

@@ -3,6 +3,10 @@ import type { AgentProfile } from "@getpaseo/protocol/messages";
 import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
 import { toErrorMessage } from "@/utils/error-messages";
 import {
+  useReportAgentProfileWriteError,
+  type AgentProfileWriteRunner,
+} from "./use-agent-profile-actions";
+import {
   openAgentProfileForm,
   type AgentProfileFormModel,
   type AgentProfileFormSnapshot,
@@ -39,6 +43,8 @@ export interface AgentProfileFormSession {
   state: AgentProfileFormState;
   isDirty: boolean;
   save: () => Promise<boolean>;
+  /** Runs this editor's other writes, under the same lock and error line as `save`. */
+  runWrite: AgentProfileWriteRunner;
 }
 
 /**
@@ -75,6 +81,7 @@ export function useAgentProfileFormSession({
   useAgentProfileFormCatalog({ serverId, model });
   useAgentProfileFormControls({ serverId, model, state });
   const mountedRef = useRef(true);
+  const reportError = useReportAgentProfileWriteError();
 
   useEffect(() => {
     mountedRef.current = true;
@@ -83,28 +90,44 @@ export function useAgentProfileFormSession({
     };
   }, []);
 
+  const runWrite = useCallback<AgentProfileWriteRunner>(
+    async (kind, write) => {
+      if (!model.startWrite(kind)) {
+        return false;
+      }
+      try {
+        await write();
+        model.finishWrite(null);
+        return true;
+      } catch (error) {
+        model.finishWrite(toErrorMessage(error));
+        // An editor that was left cannot show the failure.
+        if (!mountedRef.current) {
+          reportError(error);
+        }
+        return false;
+      }
+    },
+    [model, reportError],
+  );
+
   const save = useCallback(async (): Promise<boolean> => {
     const value = model.getState().submitValue;
     if (!value) {
       return false;
     }
-    model.setSubmitError(null);
-    model.setSubmitting(true);
-    try {
+    return runWrite("save", async () => {
       await onSave(value);
       // Only notify completion while this session is still active; switching profiles
       // mid-save unmounts this session and must not close the next editor's draft.
       if (mountedRef.current) {
         onSaved();
       }
-      return true;
-    } catch (error) {
-      model.setSubmitError(toErrorMessage(error));
-      return false;
-    } finally {
-      model.setSubmitting(false);
-    }
-  }, [model, onSave, onSaved]);
+    });
+  }, [model, onSave, onSaved, runWrite]);
 
-  return useMemo(() => ({ model, state, isDirty: state.isDirty, save }), [model, save, state]);
+  return useMemo(
+    () => ({ model, state, isDirty: state.isDirty, save, runWrite }),
+    [model, runWrite, save, state],
+  );
 }
