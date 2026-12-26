@@ -14,6 +14,12 @@ class AudioEngine {
         case draining
     }
 
+    private struct RetiredDrain {
+        let timeoutItem: DispatchWorkItem?
+        let completions: [() -> Void]
+        let deferred: Bool
+    }
+
     public private(set) var voiceIOFormat: AVAudioFormat
     public private(set) var isSessionActive = false
 
@@ -105,18 +111,9 @@ class AudioEngine {
     
     deinit {
         recordingStateLock.lock()
-        let timeoutItem = drainTimeoutWorkItem
-        drainTimeoutWorkItem = nil
-        let pendingCompletions = drainCompletions + deferredDrainCompletions
-        drainCompletions.removeAll()
-        deferredDrainCompletions.removeAll()
-        recordingState = .idle
+        let retired = retireDrainLocked(nextState: .idle, includeDeferred: true)
         recordingStateLock.unlock()
-
-        timeoutItem?.cancel()
-        for completion in pendingCompletions {
-            completion()
-        }
+        finishRetiredDrain(retired, finalizeInput: false)
 
         if let observer = engineConfigChangeObserver {
             NotificationCenter.default.removeObserver(observer)
@@ -338,6 +335,38 @@ class AudioEngine {
         input.isVoiceProcessingBypassed = bypass
     }
     
+    private func retireDrainLocked(
+        nextState: RecordingState,
+        deferIfTapActive: Bool = false,
+        includeDeferred: Bool = false
+    ) -> RetiredDrain {
+        recordingState = nextState
+        activeDrainToken &+= 1
+        let timeoutItem = drainTimeoutWorkItem
+        drainTimeoutWorkItem = nil
+        var completions = drainCompletions
+        drainCompletions.removeAll()
+        if includeDeferred {
+            completions.append(contentsOf: deferredDrainCompletions)
+            deferredDrainCompletions.removeAll()
+        }
+        if deferIfTapActive && activeInputTaps > 0 {
+            deferredDrainCompletions.append(contentsOf: completions)
+            return RetiredDrain(timeoutItem: timeoutItem, completions: [], deferred: true)
+        }
+        return RetiredDrain(timeoutItem: timeoutItem, completions: completions, deferred: false)
+    }
+
+    private func finishRetiredDrain(_ retired: RetiredDrain, finalizeInput: Bool) {
+        retired.timeoutItem?.cancel()
+        if finalizeInput && !retired.deferred {
+            finalizeStoppedInputState()
+        }
+        for completion in retired.completions {
+            completion()
+        }
+    }
+
     private func handleInputTapBuffer(_ buffer: AVAudioPCMBuffer) {
         recordingStateLock.lock()
         let state = recordingState
@@ -347,22 +376,14 @@ class AudioEngine {
             return
         }
         if state == .draining {
-            recordingState = .idle
-            activeDrainToken &+= 1
-            let timeoutItem = drainTimeoutWorkItem
-            drainTimeoutWorkItem = nil
-            let completions = drainCompletions
-            drainCompletions.removeAll()
+            let retired = retireDrainLocked(nextState: .idle)
             recordingStateLock.unlock()
 
-            timeoutItem?.cancel()
+            retired.timeoutItem?.cancel()
             if !shouldDiscard {
                 processMicrophoneBuffer(buffer)
             }
-            finalizeStoppedInputState()
-            for completion in completions {
-                completion()
-            }
+            finishRetiredDrain(retired, finalizeInput: true)
             return
         }
         if shouldDiscard {
@@ -377,20 +398,20 @@ class AudioEngine {
 
         recordingStateLock.lock()
         activeInputTaps -= 1
-        let deferred: [() -> Void]?
+        let deferred: [() -> Void]
         if activeInputTaps == 0 && !deferredDrainCompletions.isEmpty {
             deferred = deferredDrainCompletions
             deferredDrainCompletions.removeAll()
         } else {
-            deferred = nil
+            deferred = []
         }
         recordingStateLock.unlock()
 
-        if let deferred = deferred {
-            finalizeStoppedInputState()
-            for completion in deferred {
-                completion()
-            }
+        if !deferred.isEmpty {
+            finishRetiredDrain(
+                RetiredDrain(timeoutItem: nil, completions: deferred, deferred: false),
+                finalizeInput: true
+            )
         }
     }
 
@@ -400,22 +421,10 @@ class AudioEngine {
             recordingStateLock.unlock()
             return
         }
-        recordingState = .idle
-        activeDrainToken &+= 1
-        drainTimeoutWorkItem = nil
-        let completions = drainCompletions
-        drainCompletions.removeAll()
-        if activeInputTaps > 0 {
-            deferredDrainCompletions.append(contentsOf: completions)
-            recordingStateLock.unlock()
-            return
-        }
+        let retired = retireDrainLocked(nextState: .idle, deferIfTapActive: true)
         recordingStateLock.unlock()
 
-        finalizeStoppedInputState()
-        for completion in completions {
-            completion()
-        }
+        finishRetiredDrain(retired, finalizeInput: true)
     }
 
     private func finalizeStoppedInputState() {
@@ -450,10 +459,9 @@ class AudioEngine {
             return true
         case .recording:
             if !avAudioEngine.isRunning && activeInputTaps == 0 {
-                recordingState = .idle
-                activeDrainToken &+= 1
+                let retired = retireDrainLocked(nextState: .idle)
                 recordingStateLock.unlock()
-                finalizeStoppedInputState()
+                finishRetiredDrain(retired, finalizeInput: true)
                 completion()
                 return true
             }
@@ -478,23 +486,15 @@ class AudioEngine {
     @discardableResult
     func toggleRecording(_ val: Bool) -> Bool {
         recordingStateLock.lock()
-        let timeoutItem = drainTimeoutWorkItem
-        drainTimeoutWorkItem = nil
-        let orphanedCompletions = drainCompletions
-        drainCompletions.removeAll()
-        activeDrainToken &+= 1
-        recordingState = val ? .recording : .idle
+        let retired = retireDrainLocked(nextState: val ? .recording : .idle)
         recordingStateLock.unlock()
 
-        timeoutItem?.cancel()
-        if !val {
-            finalizeStoppedInputState()
-        } else {
+        if val {
             activateAudioSessionIfNeeded()
             avAudioEngine.inputNode.isVoiceProcessingInputMuted = false
-        }
-        for completion in orphanedCompletions {
-            completion()
+            finishRetiredDrain(retired, finalizeInput: false)
+        } else {
+            finishRetiredDrain(retired, finalizeInput: true)
         }
         print("Recording \(val ? "started" : "stopped")")
         

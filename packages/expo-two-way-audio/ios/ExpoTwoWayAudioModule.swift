@@ -80,18 +80,13 @@ public class ExpoTwoWayAudioModule: Module {
             return isRecording
         }
 
-        AsyncFunction("stopRecording") { (requestId: Int, promise: Promise) in
+        Function("beginStopRecording") { (requestId: Int) -> Bool in
             guard let audioEngine = self.audioEngine else {
-                promise.resolve(false)
-                return
+                return false
             }
-            let startedDrain = audioEngine.stopRecording { [weak self] in
+            return audioEngine.stopRecording { [weak self] in
                 self?.sendEvent(ON_RECORDING_CHANGE_EVENT_NAME, ["data": false])
                 self?.sendEvent(ON_RECORDING_DRAIN_COMPLETE_EVENT_NAME, ["requestId": requestId])
-                promise.resolve(true)
-            }
-            if !startedDrain {
-                promise.resolve(false)
             }
         }
 

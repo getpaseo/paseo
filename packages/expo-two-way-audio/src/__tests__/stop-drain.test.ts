@@ -5,29 +5,35 @@ type DrainListener = (event: { requestId: number }) => void;
 
 function createFakeNativeModule(
   options: {
-    hasStopRecording?: boolean;
-    stopResult?: boolean;
-    holdStopPromise?: boolean;
-    rejectStopWith?: Error;
+    hasBeginStopRecording?: boolean;
+    recordingInitially?: boolean;
+    emitSynchronouslyOnBeginStop?: boolean;
+    throwOnBeginStop?: Error;
   } = {},
 ) {
   const {
-    hasStopRecording = true,
-    stopResult = true,
-    holdStopPromise = false,
-    rejectStopWith,
+    hasBeginStopRecording = true,
+    recordingInitially = true,
+    emitSynchronouslyOnBeginStop = false,
+    throwOnBeginStop,
   } = options;
 
+  let recording = recordingInitially;
   const listeners = new Set<DrainListener>();
   const log: string[] = [];
-  let resolveStopPromise: ((didDrain: boolean) => void) | null = null;
-  let rejectStopPromise: ((error: Error) => void) | null = null;
   let lastRequestId: number | null = null;
+
+  const emitDrainComplete = (requestId: number) => {
+    for (const listener of Array.from(listeners)) {
+      listener({ requestId });
+    }
+  };
 
   const nativeModule: StopDrainNativeModule = {
     toggleRecording(value: boolean) {
+      recording = value;
       log.push(`toggleRecording(${String(value)})`);
-      return false;
+      return recording;
     },
     addListener(eventName: string, listener: DrainListener) {
       expect(eventName).toBe("onRecordingDrainComplete");
@@ -38,21 +44,22 @@ function createFakeNativeModule(
         },
       };
     },
-    ...(hasStopRecording
+    ...(hasBeginStopRecording
       ? {
-          stopRecording(requestId: number) {
+          beginStopRecording(requestId: number) {
             lastRequestId = requestId;
-            log.push(`stopRecording(${requestId})`);
-            if (rejectStopWith && !holdStopPromise) {
-              return Promise.reject(rejectStopWith);
+            log.push(`beginStopRecording(${requestId})`);
+            if (throwOnBeginStop) {
+              throw throwOnBeginStop;
             }
-            if (!holdStopPromise) {
-              return Promise.resolve(stopResult);
+            if (!recording) {
+              return false;
             }
-            return new Promise<boolean>((resolve, reject) => {
-              resolveStopPromise = resolve;
-              rejectStopPromise = reject;
-            });
+            if (emitSynchronouslyOnBeginStop) {
+              recording = false;
+              emitDrainComplete(requestId);
+            }
+            return true;
           },
         }
       : {}),
@@ -61,19 +68,10 @@ function createFakeNativeModule(
   return {
     nativeModule,
     log,
+    isRecording: () => recording,
     listenerCount: () => listeners.size,
     lastRequestId: () => lastRequestId,
-    emitDrainComplete(requestId: number) {
-      for (const listener of Array.from(listeners)) {
-        listener({ requestId });
-      }
-    },
-    resolveNativeStop(didDrain: boolean) {
-      resolveStopPromise?.(didDrain);
-    },
-    rejectNativeStop(error: Error) {
-      rejectStopPromise?.(error);
-    },
+    emitDrainComplete,
   };
 }
 
@@ -82,25 +80,25 @@ afterEach(() => {
 });
 
 describe("stopRecordingOn", () => {
-  it("waits for the ordered post-drain event marker even after the native AsyncFunction promise resolves", async () => {
-    const fake = createFakeNativeModule({ stopResult: true });
+  it("waits for the matching ordered post-drain event marker across a task boundary", async () => {
+    vi.useFakeTimers();
+    const fake = createFakeNativeModule();
     let settled = false;
 
     const stopping = (async () => {
-      await stopRecordingOn(fake.nativeModule);
+      await stopRecordingOn(fake.nativeModule, { timeoutMs: 500 });
       settled = true;
     })();
 
-    // Simulate iOS .immediate promise resolution overtaking queued sendEvent delivery.
-    await Promise.resolve();
-    await Promise.resolve();
+    // Drain microtasks and a macrotask turn while the safety timer is still held.
+    await vi.advanceTimersByTimeAsync(10);
     expect(settled).toBe(false);
     expect(fake.listenerCount()).toBe(1);
 
     // Unrelated requestId markers are ignored.
     const requestId = fake.lastRequestId()!;
     fake.emitDrainComplete(requestId + 99);
-    await Promise.resolve();
+    await vi.advanceTimersByTimeAsync(10);
     expect(settled).toBe(false);
 
     // Matching post-drain marker settles stopRecording and cleans up the listener.
@@ -110,39 +108,28 @@ describe("stopRecordingOn", () => {
     expect(fake.listenerCount()).toBe(0);
   });
 
-  it("settles when the post-drain event marker arrives before the native promise resolves", async () => {
-    const fake = createFakeNativeModule({ holdStopPromise: true });
-    let settled = false;
+  it("settles immediately if native emits onRecordingDrainComplete synchronously inside beginStopRecording", async () => {
+    vi.useFakeTimers();
+    const fake = createFakeNativeModule({ emitSynchronouslyOnBeginStop: true });
 
-    const stopping = (async () => {
-      await stopRecordingOn(fake.nativeModule);
-      settled = true;
-    })();
+    await stopRecordingOn(fake.nativeModule, { timeoutMs: 500 });
 
-    const requestId = fake.lastRequestId()!;
-    fake.emitDrainComplete(requestId);
-    await Promise.resolve();
-    expect(settled).toBe(false);
     expect(fake.listenerCount()).toBe(0);
-
-    fake.resolveNativeStop(true);
-    await stopping;
-    expect(settled).toBe(true);
-    expect(fake.listenerCount()).toBe(0);
+    expect(fake.isRecording()).toBe(false);
   });
 
   it("short-circuits immediately without waiting when native returns false (audioEngine == null or idle)", async () => {
     vi.useFakeTimers();
-    const fake = createFakeNativeModule({ stopResult: false });
+    const fake = createFakeNativeModule({ recordingInitially: false });
 
-    await stopRecordingOn(fake.nativeModule);
+    await stopRecordingOn(fake.nativeModule, { timeoutMs: 500 });
 
     expect(fake.listenerCount()).toBe(0);
-    expect(fake.log).toEqual([`stopRecording(${fake.lastRequestId()})`]);
+    expect(fake.log).toEqual([`beginStopRecording(${fake.lastRequestId()})`]);
   });
 
   it("aborts immediately without adding listeners when signal is already aborted", async () => {
-    const fake = createFakeNativeModule({ holdStopPromise: true });
+    const fake = createFakeNativeModule();
     const controller = new AbortController();
     controller.abort();
 
@@ -152,32 +139,58 @@ describe("stopRecordingOn", () => {
     expect(fake.log).toEqual(["toggleRecording(false)"]);
   });
 
-  it("aborts mid-drain, cancels native drain via toggleRecording(false), and leaks zero listeners", async () => {
-    const fake = createFakeNativeModule({ holdStopPromise: true });
-    const controller = new AbortController();
-    let settled = false;
+  it("aborts mid-drain, cancels native drain synchronously, and cannot shut down a subsequent recording", async () => {
+    vi.useFakeTimers();
+    const fake = createFakeNativeModule();
+    const controllerA = new AbortController();
+    let settledA = false;
 
-    const stopping = (async () => {
-      await stopRecordingOn(fake.nativeModule, { signal: controller.signal });
-      settled = true;
+    const stoppingA = (async () => {
+      await stopRecordingOn(fake.nativeModule, { signal: controllerA.signal, timeoutMs: 500 });
+      settledA = true;
     })();
 
+    const requestIdA = fake.lastRequestId()!;
     expect(fake.listenerCount()).toBe(1);
-    controller.abort();
 
-    await stopping;
-    expect(settled).toBe(true);
+    // Abort A and immediately start Recording B synchronously.
+    controllerA.abort();
+    await stoppingA;
+    expect(settledA).toBe(true);
     expect(fake.listenerCount()).toBe(0);
-    expect(fake.log).toEqual([`stopRecording(${fake.lastRequestId()})`, "toggleRecording(false)"]);
 
-    // Late rejection from the native promise after abort must not trigger an unhandled rejection.
-    fake.rejectNativeStop(new Error("late native failure"));
-    await Promise.resolve();
+    fake.nativeModule.toggleRecording(true);
+    expect(fake.isRecording()).toBe(true);
+
+    // A's stop already ran synchronously before B started, so B remains recording and a late
+    // drain marker for A's requestId does not settle B's stop.
+    let settledB = false;
+    const stoppingB = (async () => {
+      await stopRecordingOn(fake.nativeModule, { timeoutMs: 500 });
+      settledB = true;
+    })();
+    const requestIdB = fake.lastRequestId()!;
+    expect(requestIdB).not.toBe(requestIdA);
+
+    fake.emitDrainComplete(requestIdA);
+    await vi.advanceTimersByTimeAsync(10);
+    expect(settledB).toBe(false);
+
+    fake.emitDrainComplete(requestIdB);
+    await stoppingB;
+    expect(settledB).toBe(true);
+    expect(fake.listenerCount()).toBe(0);
+    expect(fake.log).toEqual([
+      `beginStopRecording(${requestIdA})`,
+      "toggleRecording(false)",
+      "toggleRecording(true)",
+      `beginStopRecording(${requestIdB})`,
+    ]);
   });
 
   it("enforces the bounded safety timeout and cleans up listeners if the marker never arrives", async () => {
     vi.useFakeTimers();
-    const fake = createFakeNativeModule({ stopResult: true });
+    const fake = createFakeNativeModule();
     let settled = false;
 
     const stopping = (async () => {
@@ -193,15 +206,24 @@ describe("stopRecordingOn", () => {
     await stopping;
     expect(settled).toBe(true);
     expect(fake.listenerCount()).toBe(0);
-    expect(fake.log).toEqual([`stopRecording(${fake.lastRequestId()})`, "toggleRecording(false)"]);
+    expect(fake.log).toEqual([
+      `beginStopRecording(${fake.lastRequestId()})`,
+      "toggleRecording(false)",
+    ]);
   });
 
-  it("falls back to toggleRecording(false) on older OTA native binaries without stopRecording", async () => {
-    const fake = createFakeNativeModule({ hasStopRecording: false });
+  it("falls back to toggleRecording(false) if beginStopRecording throws or is absent on older OTA binaries", async () => {
+    const otaFake = createFakeNativeModule({ hasBeginStopRecording: false });
+    await stopRecordingOn(otaFake.nativeModule);
+    expect(otaFake.listenerCount()).toBe(0);
+    expect(otaFake.log).toEqual(["toggleRecording(false)"]);
 
-    await stopRecordingOn(fake.nativeModule);
-
-    expect(fake.listenerCount()).toBe(0);
-    expect(fake.log).toEqual(["toggleRecording(false)"]);
+    const throwingFake = createFakeNativeModule({ throwOnBeginStop: new Error("native boom") });
+    await stopRecordingOn(throwingFake.nativeModule);
+    expect(throwingFake.listenerCount()).toBe(0);
+    expect(throwingFake.log).toEqual([
+      `beginStopRecording(${throwingFake.lastRequestId()})`,
+      "toggleRecording(false)",
+    ]);
   });
 });

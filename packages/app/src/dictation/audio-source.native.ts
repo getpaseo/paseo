@@ -85,8 +85,7 @@ export function createDictationAudioSource(
     async stop(options?: DictationAudioSourceStopOptions): Promise<void> {
       const stopHandle = lifecycle.beginStop(options);
       try {
-        const shouldAbortInFlightStop = stopHandle.discard && lifecycle.getPhase() === "stopping";
-        if ((stopHandle.wasActive || shouldAbortInFlightStop) && engine) {
+        if ((stopHandle.wasActive || stopHandle.shouldCancelDrain) && engine) {
           const stopPromise = engine.stopCapture({ discard: stopHandle.discard });
           trackEngineOp(stopPromise);
           await stopPromise;

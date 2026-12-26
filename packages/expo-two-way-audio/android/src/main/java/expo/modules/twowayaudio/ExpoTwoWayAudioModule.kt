@@ -57,19 +57,11 @@ class ExpoTwoWayAudioModule : Module() {
              } ?: false
          }
 
-         AsyncFunction("stopRecording") { requestId: Int, promise: Promise ->
-             val engine = audioEngine
-             if (engine == null) {
-                 promise.resolve(false)
-                 return@AsyncFunction
-             }
-             val startedDrain = engine.stopRecordingAsync {
+         Function("beginStopRecording") { requestId: Int ->
+             val engine = audioEngine ?: return@Function false
+             engine.stopRecordingAsync {
                  sendEvent(ON_RECORDING_CHANGE_EVENT, bundleOf("data" to false))
                  sendEvent(ON_RECORDING_DRAIN_COMPLETE_EVENT, bundleOf("requestId" to requestId))
-                 promise.resolve(true)
-             }
-             if (!startedDrain) {
-                 promise.resolve(false)
              }
          }
 

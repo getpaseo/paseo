@@ -1,13 +1,17 @@
 import type { EventSubscription } from "expo-modules-core";
-import type { RecordingDrainCompleteEvent } from "./events";
 
 export interface StopRecordingOptions {
   signal?: AbortSignal;
 }
 
+interface RecordingDrainCompleteEvent {
+  requestId: number;
+}
+
 export interface StopDrainNativeModule {
   toggleRecording(val: boolean): boolean;
-  stopRecording?(requestId: number): Promise<boolean>;
+  /** Synchronously transitions the current recording into async drain; returns false when idle or torn down. */
+  beginStopRecording?(requestId: number): boolean;
   addListener(
     eventName: "onRecordingDrainComplete",
     listener: (ev: RecordingDrainCompleteEvent) => void,
@@ -37,11 +41,11 @@ function stopImmediately(nativeModule: StopDrainNativeModule): void {
  * Stops native recording and waits for an ordered post-drain event marker emitted on the
  * same native event queue as `onMicrophoneData`.
  *
- * On iOS `expo-modules-core`, `AsyncFunction` promise resolution runs with `.immediate`
- * priority while `sendEvent` uses default priority, so the promise alone can overtake
- * already-queued `onMicrophoneData` events. Waiting for `onRecordingDrainComplete` (bounded
- * by `timeoutMs` and cancellable via `signal`) guarantees in-flight frames arrive first
- * without ever hanging or leaking listeners.
+ * `beginStopRecording(requestId)` runs synchronously on the native module, binding the stop
+ * to the currently active recording before JS yields so an aborted stop can never execute
+ * later against a subsequent recording. Native drains asynchronously and emits
+ * `onRecordingDrainComplete` on the same event queue after all final `onMicrophoneData`
+ * events, so JS receives every buffered frame before this promise resolves.
  */
 export function stopRecordingOn(
   nativeModule: StopDrainNativeModule,
@@ -54,9 +58,9 @@ export function stopRecordingOn(
   }
 
   // COMPAT(stopRecordingDrain): added after v0.22.4, remove after 2027-04-26 once
-  // the native binary floor includes async stopRecording. Older OTA binaries fall back
+  // the native binary floor includes beginStopRecording. Older OTA binaries fall back
   // to synchronous toggleRecording(false).
-  if (typeof nativeModule.stopRecording !== "function") {
+  if (typeof nativeModule.beginStopRecording !== "function") {
     nativeModule.toggleRecording(false);
     return Promise.resolve();
   }
@@ -70,8 +74,6 @@ export function stopRecordingOn(
   });
 
   let settled = false;
-  let markerReceived = false;
-  let nativeDone = false;
   let subscription: EventSubscription | null = null;
   let timeoutId: ReturnType<typeof setTimeout> | null = null;
 
@@ -112,12 +114,22 @@ export function stopRecordingOn(
     if (event.requestId !== requestId) {
       return;
     }
-    markerReceived = true;
-    removeListener();
-    if (nativeDone) {
-      settle();
-    }
+    settle();
   });
+
+  let startedDrain: boolean;
+  try {
+    startedDrain = nativeModule.beginStopRecording(requestId);
+  } catch {
+    stopImmediately(nativeModule);
+    settle();
+    return done;
+  }
+
+  if (!startedDrain || settled) {
+    settle();
+    return done;
+  }
 
   if (signal) {
     signal.addEventListener("abort", onAbort, { once: true });
@@ -127,29 +139,6 @@ export function stopRecordingOn(
     stopImmediately(nativeModule);
     settle();
   }, timeoutMs);
-
-  void (async () => {
-    try {
-      const didDrain = await nativeModule.stopRecording!(requestId);
-      if (settled) {
-        return;
-      }
-      if (!didDrain) {
-        settle();
-        return;
-      }
-      nativeDone = true;
-      if (markerReceived) {
-        settle();
-      }
-    } catch {
-      if (settled) {
-        return;
-      }
-      stopImmediately(nativeModule);
-      settle();
-    }
-  })();
 
   return done;
 }

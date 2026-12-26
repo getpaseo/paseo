@@ -163,7 +163,7 @@ describe("createDictationAudioSource (native)", () => {
     }
   });
 
-  it("drops in-flight frames immediately and aborts stop drain on stop({ discard: true })", async () => {
+  it("drops in-flight frames synchronously before discard settles and aborts stop drain on stop({ discard: true })", async () => {
     const fake = fakeTwoWayAudio({ holdStop: true });
     const segments: Uint8Array[] = [];
     const { source } = createNativeHarness(fake.native, {
@@ -175,17 +175,18 @@ describe("createDictationAudioSource (native)", () => {
     const drainingStop = source.stop();
     await stopBegins;
 
-    await source.stop({ discard: true });
-    await drainingStop;
-
+    const midDiscardStop = source.stop({ discard: true });
     fake.emitChunk(new Uint8Array([0xfe, 0xed]));
+    await Promise.all([midDiscardStop, drainingStop]);
+
     expect(segments).toEqual([]);
     expect(fake.isRecording()).toBe(false);
 
-    // Direct discard stop also completes without waiting on a held drain.
+    // Direct discard stop also drops frames synchronously before cleanup settles.
     await source.start();
-    await source.stop({ discard: true });
+    const directDiscardStop = source.stop({ discard: true });
     fake.emitChunk(new Uint8Array([0xde, 0xad]));
+    await directDiscardStop;
     expect(segments).toEqual([]);
     expect(fake.isRecording()).toBe(false);
     await source.destroy();

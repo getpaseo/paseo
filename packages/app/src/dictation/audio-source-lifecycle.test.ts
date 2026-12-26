@@ -71,12 +71,18 @@ describe("CaptureLifecycle", () => {
     lifecycle.commitStart(lifecycle.beginStart());
 
     const stopA = lifecycle.beginStop({ discard: false });
+    expect(stopA.shouldCancelDrain).toBe(false);
     const discardStop = lifecycle.beginStop({ discard: true });
+    expect(discardStop.shouldCancelDrain).toBe(true);
     expect([stopA.canDrain(), lifecycle.canDrain()]).toEqual([false, false]);
     discardStop.finish();
     expect(lifecycle.getPhase()).toBe("stopping");
     stopA.finish();
     expect(lifecycle.getPhase()).toBe("idle");
+
+    const idleDiscard = lifecycle.beginStop({ discard: true });
+    expect(idleDiscard.shouldCancelDrain).toBe(false);
+    idleDiscard.finish();
 
     lifecycle.commitStart(lifecycle.beginStart());
     const stopB = lifecycle.beginStop({ discard: false });
