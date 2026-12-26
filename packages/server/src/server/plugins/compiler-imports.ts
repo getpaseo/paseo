@@ -56,12 +56,13 @@ export function createPluginImportReader(directory: string) {
       return resolved ? realpathSync.native(resolved) : undefined;
     },
     read(file: string): ModuleImport[] {
-      const source = ts.createSourceFile(
-        file,
-        readFileSync(file, "utf8"),
-        ts.ScriptTarget.Latest,
-        true,
-      );
+      // The walk below reads import syntax only. It never follows parent links or
+      // visits JSDoc, so skip both: JSDoc nodes dominate the allocation of
+      // published declaration files.
+      const source = ts.createSourceFile(file, readFileSync(file, "utf8"), {
+        languageVersion: ts.ScriptTarget.Latest,
+        jsDocParsingMode: ts.JSDocParsingMode.ParseNone,
+      });
       const imports: ModuleImport[] = [];
       function add(
         node: Node | undefined,
