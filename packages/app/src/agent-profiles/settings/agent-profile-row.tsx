@@ -404,7 +404,7 @@ export function AgentProfileRow({
     [showRowAffordances],
   );
   const kebabStyle = useMemo(
-    () => [kebabStyles[layout], !showRowAffordances && styles.affordanceHidden],
+    () => [getKebabStyle(layout), !showRowAffordances && styles.affordanceHidden],
     [layout, showRowAffordances],
   );
 
@@ -435,7 +435,7 @@ export function AgentProfileRow({
       onPress={handleEdit}
       highlightStyle={styles.rowPressed}
       pressTestID={`agent-profile-row-press-${profile.id}`}
-      contentStyle={contentStyles[layout]}
+      contentStyle={getContentStyle(layout)}
       decoration={selection.mark}
       actions={
         <>
@@ -668,15 +668,26 @@ const styles = StyleSheet.create((theme) => ({
   },
 }));
 
-// The view that holds a row's content in each layout.
-const contentStyles = {
-  table: styles.columns,
-  column: styles.columnMain,
-  stacked: styles.stackedMain,
-};
+// Read style keys lazily during render so importing this module does not materialize Unistyles
+// proxies before the persisted theme loads.
+function getContentStyle(layout: AgentProfileRowLayout) {
+  switch (layout) {
+    case "table":
+      return styles.columns;
+    case "column":
+      return styles.columnMain;
+    case "stacked":
+      return styles.stackedMain;
+  }
+}
 
-const kebabStyles = {
-  table: styles.kebabSlot,
-  column: styles.kebabColumn,
-  stacked: styles.kebabStacked,
-};
+function getKebabStyle(layout: AgentProfileRowLayout) {
+  switch (layout) {
+    case "table":
+      return styles.kebabSlot;
+    case "column":
+      return styles.kebabColumn;
+    case "stacked":
+      return styles.kebabStacked;
+  }
+}
