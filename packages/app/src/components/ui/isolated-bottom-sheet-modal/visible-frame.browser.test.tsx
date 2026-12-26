@@ -12,7 +12,6 @@ vi.mock("@gorhom/bottom-sheet", async () => {
 });
 
 import { CoreRegistriesProvider } from "@/core-actions/testing";
-import { DragProvider } from "@/dnd";
 import { AdaptiveModalSheet } from "@/components/adaptive-modal-sheet";
 import { i18n } from "@/i18n/i18next";
 import { ViewportProvider } from "@/shell-layout/viewport-provider";
@@ -59,9 +58,7 @@ function SheetTestProviders({
     <I18nextProvider i18n={i18n}>
       <SafeAreaInsetsContext.Provider value={insets}>
         <ViewportProvider>
-          <CoreRegistriesProvider>
-            <DragProvider>{children}</DragProvider>
-          </CoreRegistriesProvider>
+          <CoreRegistriesProvider>{children}</CoreRegistriesProvider>
         </ViewportProvider>
       </SafeAreaInsetsContext.Provider>
     </I18nextProvider>

@@ -9,7 +9,6 @@ import { SafeAreaProvider } from "react-native-safe-area-context";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { i18n } from "@/i18n/i18next";
 import { CoreRegistriesProvider } from "@/core-actions/testing";
-import { DragProvider } from "@/dnd";
 import { RetainedPanelActivity } from "@/components/retained-panel";
 import { PortalProbe, sheetRecorder } from "@/test/recording-bottom-sheet";
 
@@ -72,20 +71,18 @@ describe("AdaptiveModalSheet lazy mount lifecycle", () => {
         <I18nextProvider i18n={i18n}>
           <SafeAreaProvider initialMetrics={SAFE_AREA}>
             <CoreRegistriesProvider>
-              <DragProvider>
-                <RetainedPanelActivity active={active}>
-                  <AdaptiveModalSheet
-                    visible={visible}
-                    onClose={handleClose}
-                    onDismiss={onDismiss}
-                    contextBridge={null}
-                    testID="test-sheet"
-                  >
-                    <Text>Body</Text>
-                  </AdaptiveModalSheet>
-                </RetainedPanelActivity>
-                <PortalProbe />
-              </DragProvider>
+              <RetainedPanelActivity active={active}>
+                <AdaptiveModalSheet
+                  visible={visible}
+                  onClose={handleClose}
+                  onDismiss={onDismiss}
+                  contextBridge={null}
+                  testID="test-sheet"
+                >
+                  <Text>Body</Text>
+                </AdaptiveModalSheet>
+              </RetainedPanelActivity>
+              <PortalProbe />
             </CoreRegistriesProvider>
           </SafeAreaProvider>
         </I18nextProvider>

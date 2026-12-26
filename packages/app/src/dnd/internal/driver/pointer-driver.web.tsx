@@ -7,15 +7,13 @@ import {
   useMemo,
   useRef,
   useState,
-  useSyncExternalStore,
   type ReactElement,
   type ReactNode,
   type RefObject,
 } from "react";
 import { View, type ViewStyle } from "react-native";
 import { suspendBrowserSurfacePointerEvents } from "@/desktop/browser/resident-webviews";
-import { useOverlayKeys, type KeyboardInputEvent } from "@/keyboard";
-import { OVERLAY_Z } from "@/lib/overlay-root";
+import { useDragEscapeOverlay } from "../escape-overlay";
 import {
   createWebPointerController,
   type DragHandleKeyboardBinding,
@@ -40,8 +38,6 @@ interface WebHandleContextValue {
 }
 
 const WebHandleContext = createContext<WebHandleContextValue | null>(null);
-const ESCAPE_OVERLAY_KEYS = ["Escape"] as const;
-const DND_ESCAPE_OVERLAY_LAYER = OVERLAY_Z.tooltip + 1000;
 // React Native's style types omit web-only cursor/touchAction; react-native-web passes them through.
 const WEB_HANDLE_STYLE = { cursor: "grab", touchAction: "none" } as unknown as ViewStyle;
 let iframeLocks = 0;
@@ -240,8 +236,17 @@ function useWebKeyboardBinding(
   }, [blurMode, ignoreTarget, liftButtonOnEnter, ref]);
 }
 
+function cancelPointerKeyDown(ctrl: WebPointerController, key: string): boolean {
+  dragEndReason = "escape";
+  try {
+    return ctrl.onKeyDown(key);
+  } finally {
+    dragEndReason = "cancel";
+  }
+}
+
 export function PointerDriverHost(props: PointerDriverHostProps): ReactElement {
-  const { source, keyboard, style, testID, session, children } = props;
+  const { source, keyboard, isDragging, style, testID, session, children } = props;
   const ref = useRef<View>(null);
   const detachRef = useRef<(() => void) | null>(null);
   const [ctrl] = useState(() => {
@@ -292,12 +297,7 @@ export function PointerDriverHost(props: PointerDriverHostProps): ReactElement {
               "keydown",
               (e) => {
                 if (!(e instanceof KeyboardEvent)) return;
-                dragEndReason = "escape";
-                try {
-                  if (c.onKeyDown(e.key)) e.preventDefault();
-                } finally {
-                  dragEndReason = "cancel";
-                }
+                if (cancelPointerKeyDown(c, e.key)) e.preventDefault();
               },
             ],
             [window, "blur", c.onBlur],
@@ -346,32 +346,11 @@ export function PointerDriverHost(props: PointerDriverHostProps): ReactElement {
     };
   }, [ctrl]);
 
-  const getDragging = useCallback(() => session.isDraggingSource(source.id), [session, source.id]);
-  const isDragging = useSyncExternalStore(session.subscribeState, getDragging, getDragging);
-  const handleEscapeOverlayKeyDown = useCallback(
-    (event: KeyboardInputEvent) => {
-      if (event.key !== "Escape") return false;
-      dragEndReason = "escape";
-      let cancelled = false;
-      try {
-        cancelled = ctrl.onKeyDown(event.key);
-      } finally {
-        dragEndReason = "cancel";
-      }
-      if (!cancelled) return false;
-      event.preventDefault();
-      event.stopPropagation();
-      return true;
-    },
-    [ctrl],
-  );
-  useOverlayKeys({
+  const cancelPointerOnEscape = useCallback(() => cancelPointerKeyDown(ctrl, "Escape"), [ctrl]);
+  useDragEscapeOverlay({
     name: "paseo/dnd-pointer-drag",
-    keys: ESCAPE_OVERLAY_KEYS,
     active: isDragging,
-    layer: DND_ESCAPE_OVERLAY_LAYER,
-    manageFocus: false,
-    onKeyDown: handleEscapeOverlayKeyDown,
+    onEscape: cancelPointerOnEscape,
   });
 
   const handleContextValue = useMemo<WebHandleContextValue>(

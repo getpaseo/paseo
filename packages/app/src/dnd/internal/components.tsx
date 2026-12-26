@@ -210,6 +210,7 @@ export function Draggable<P extends DragPayload>({
     <PointerDriverHost
       source={source}
       keyboard={handleOnly ? null : keyboard}
+      isDragging={isDragging}
       simultaneousGestureRef={simultaneousGestureRef}
       style={style}
       testID={testID}
@@ -321,11 +322,19 @@ export function DropZone<K extends keyof DragPayloadMap>({
   );
 }
 
+const NOOP_SCROLL_PROPS: DragScrollContainerBinding["scrollProps"] = {
+  onScroll: () => {},
+  onContentSizeChange: () => {},
+  onLayout: () => {},
+  scrollEventThrottle: 16,
+};
+
 export function useDragScrollContainer(
   options: DragScrollContainerOptions,
 ): DragScrollContainerBinding {
   const { scrollRef, axis, edgePx, maxSpeedPx, disabled = false } = options;
-  const { session } = useDragRuntime();
+  const runtime = useContext(DragRuntimeContext);
+  const session = runtime?.session ?? null;
   const id = useId();
   const parentIds = useContext(ScrollScopeContext);
   const chain = useMemo<readonly string[]>(() => [...parentIds, id], [id, parentIds]);
@@ -379,19 +388,34 @@ export function useDragScrollContainer(
     }),
     [axis, disabled, edgePx, id, maxSpeedPx, parentIds, scrollRef],
   );
-  const slotRef = useRegistrySlot(
-    id,
-    spec,
-    session.registerContainer,
-    session.updateContainer,
-    session.unregisterContainer,
+  const slotRef = useRef<{ id: string; token: number } | null>(null);
+  useLayoutEffect(() => {
+    if (!session) {
+      slotRef.current = null;
+      return;
+    }
+    if (slotRef.current?.id === id) {
+      session.updateContainer(id, slotRef.current.token, spec);
+      return;
+    }
+    if (slotRef.current) session.unregisterContainer(slotRef.current.id, slotRef.current.token);
+    slotRef.current = { id, token: session.registerContainer(spec) };
+  }, [id, session, spec]);
+  useLayoutEffect(
+    () => () => {
+      if (session && slotRef.current) {
+        session.unregisterContainer(slotRef.current.id, slotRef.current.token);
+      }
+      slotRef.current = null;
+    },
+    [session],
   );
   const isV = axis === "vertical";
   const report = useCallback(
     (patch: { offset?: number; contentSize?: number; viewportSize?: number }) => {
-      if (slotRef.current) session.reportContainerScroll(id, slotRef.current.token, patch);
+      if (session && slotRef.current) session.reportContainerScroll(id, slotRef.current.token, patch);
     },
-    [id, session, slotRef],
+    [id, session],
   );
   const reportScrollMetrics = useCallback(
     (metrics: { offset: number; contentSize: number; viewportSize: number }) => {
@@ -399,8 +423,9 @@ export function useDragScrollContainer(
     },
     [report],
   );
-  const scrollProps = useMemo(
-    () => ({
+  const scrollProps = useMemo(() => {
+    if (!session) return NOOP_SCROLL_PROPS;
+    return {
       onScroll: (e: NativeSyntheticEvent<NativeScrollEvent>) => {
         const { contentOffset, contentSize, layoutMeasurement } = e.nativeEvent;
         report({
@@ -413,9 +438,8 @@ export function useDragScrollContainer(
       onLayout: (e: LayoutChangeEvent) =>
         report({ viewportSize: isV ? e.nativeEvent.layout.height : e.nativeEvent.layout.width }),
       scrollEventThrottle: 16,
-    }),
-    [isV, report],
-  );
+    };
+  }, [isV, report, session]);
   return useMemo(
     () => ({ scrollProps, reportScrollMetrics, ScrollScope: scope.ScrollScope }),
     [reportScrollMetrics, scope.ScrollScope, scrollProps],

@@ -8,7 +8,6 @@ import { I18nextProvider } from "react-i18next";
 import { Dimensions, Text } from "react-native";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import { CoreRegistriesProvider } from "@/core-actions/testing";
-import { DragProvider } from "@/dnd";
 import { AdaptiveModalSheet } from "@/components/adaptive-modal-sheet";
 import { RetainedPanelActivity } from "@/components/retained-panel";
 import { i18n } from "@/i18n/i18next";
@@ -66,18 +65,6 @@ interface Mounted {
 
 const mounted: Mounted[] = [];
 
-function TestSheetProviders({ children }: { children: ReactNode }) {
-  return (
-    <I18nextProvider i18n={i18n}>
-      <SafeAreaProvider initialMetrics={SAFE_AREA}>
-        <ViewportProvider>
-          <CoreRegistriesProvider>{children}</CoreRegistriesProvider>
-        </ViewportProvider>
-      </SafeAreaProvider>
-    </I18nextProvider>
-  );
-}
-
 function mount(node: ReactNode, panelActive = true): HTMLDivElement {
   const container = document.createElement("div");
   container.style.cssText =
@@ -86,17 +73,20 @@ function mount(node: ReactNode, panelActive = true): HTMLDivElement {
   const root = createRoot(container);
   act(() =>
     root.render(
-      <TestSheetProviders>
-        <PortalProvider shouldAddRootHost={false}>
-          <DragProvider>
-            <BottomSheetModalProvider>
-              <RetainedPanelActivity active={panelActive}>{node}</RetainedPanelActivity>
-              <PortalHost name="bottom-sheet" />
-            </BottomSheetModalProvider>
-            <PortalHost name="root" />
-          </DragProvider>
-        </PortalProvider>
-      </TestSheetProviders>,
+      <I18nextProvider i18n={i18n}>
+        <SafeAreaProvider initialMetrics={SAFE_AREA}>
+          <ViewportProvider>
+            <CoreRegistriesProvider>
+              <PortalProvider>
+                <BottomSheetModalProvider>
+                  <RetainedPanelActivity active={panelActive}>{node}</RetainedPanelActivity>
+                  <PortalHost name="bottom-sheet" />
+                </BottomSheetModalProvider>
+              </PortalProvider>
+            </CoreRegistriesProvider>
+          </ViewportProvider>
+        </SafeAreaProvider>
+      </I18nextProvider>,
     ),
   );
   mounted.push({ root, container });

@@ -20,8 +20,6 @@ import Animated, {
   type SharedValue,
 } from "react-native-reanimated";
 import { StyleSheet } from "react-native-unistyles";
-import { useOverlayKeys, type KeyboardInputEvent } from "@/keyboard";
-import { OVERLAY_Z } from "@/lib/overlay-root";
 import type {
   DragAxis,
   DragEndResult,
@@ -45,6 +43,7 @@ import {
 } from "./components";
 import type { DragHandleKeyboardBinding } from "./driver/controllers";
 import { PointerDragGroup, REQUIRES_TRANSFORM_HOST_EPOCH_RESET } from "./driver/pointer-driver";
+import { useDragEscapeOverlay } from "./escape-overlay";
 import { useReorderOrderHold } from "./reorder-order-hold";
 import type { DragSession } from "./session";
 import {
@@ -55,8 +54,6 @@ import {
 import { isSortableSourceForList, sortableListTargetId, sortableSourceId } from "./sortable-math";
 
 const DISPLACE_TIMING = { duration: 150 };
-const ESCAPE_OVERLAY_KEYS = ["Escape"] as const;
-const DND_ESCAPE_OVERLAY_LAYER = OVERLAY_Z.tooltip + 1000;
 
 function writeDisplacement(cell: DisplacementCell, value: number, animate: boolean): void {
   const shared = cell as SharedValue<number>;
@@ -419,23 +416,15 @@ export function SortableList<T, K extends keyof DragPayloadMap = keyof DragPaylo
     controller.hasActiveKeyboardLift,
     controller.hasActiveKeyboardLift,
   );
-  const handleKeyboardLiftEscape = useCallback(
-    (event: KeyboardInputEvent) => {
-      if (event.key !== "Escape" || !controller.hasActiveKeyboardLift()) return false;
-      event.preventDefault();
-      event.stopPropagation();
-      controller.cancelKeyboardLift();
-      return true;
-    },
-    [controller],
-  );
-  useOverlayKeys({
+  const cancelKeyboardLiftOnEscape = useCallback(() => {
+    if (!controller.hasActiveKeyboardLift()) return false;
+    controller.cancelKeyboardLift();
+    return true;
+  }, [controller]);
+  useDragEscapeOverlay({
     name: "paseo/dnd-keyboard-reorder",
-    keys: ESCAPE_OVERLAY_KEYS,
     active: isKeyboardLifting,
-    layer: DND_ESCAPE_OVERLAY_LAYER,
-    manageFocus: false,
-    onKeyDown: handleKeyboardLiftEscape,
+    onEscape: cancelKeyboardLiftOnEscape,
   });
 
   const registerRowNode = useCallback((itemKey: string, node: unknown) => {

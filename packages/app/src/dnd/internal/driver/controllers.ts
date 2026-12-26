@@ -44,6 +44,7 @@ export interface DragSourceConfig extends Omit<
 export interface PointerDriverHostProps {
   source: DragSourceConfig;
   keyboard?: DragHandleKeyboardBinding | null;
+  isDragging: boolean;
   simultaneousGestureRef?: RefObject<GestureType | undefined>;
   style?: StyleProp<ViewStyle>;
   testID?: string;

@@ -10,7 +10,6 @@ import { page, userEvent } from "vitest/browser";
 import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-modal-sheet";
 import { AdaptiveRenameModal } from "@/components/rename-modal";
 import { CoreRegistriesProvider } from "@/core-actions/testing";
-import { DragProvider } from "@/dnd";
 import { i18n } from "@/i18n/i18next";
 import { RetainedPanelActivity } from "@/components/retained-panel";
 import { KeyboardRoot } from "@/keyboard";
@@ -59,14 +58,11 @@ function mountSheet(node: ReactNode) {
     root?.render(
       <SheetProviders>
         <KeyboardRoot>
-          <PortalProvider shouldAddRootHost={false}>
-            <DragProvider>
-              <BottomSheetModalProvider>
-                {node}
-                <PortalHost name="modal" />
-              </BottomSheetModalProvider>
-              <PortalHost name="root" />
-            </DragProvider>
+          <PortalProvider>
+            <BottomSheetModalProvider>
+              {node}
+              <PortalHost name="modal" />
+            </BottomSheetModalProvider>
           </PortalProvider>
         </KeyboardRoot>
       </SheetProviders>,

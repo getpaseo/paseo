@@ -183,7 +183,7 @@ test.describe("Agent profiles settings", () => {
         await expectAgentProfileOrder(page, ["UI work", "Deep review"]);
       });
 
-      await test.step("Escape cancels keyboard reorder while keeping desktop Settings open, and drag + keyboard reorder persist", async () => {
+      await test.step("Escape cancels keyboard reorder while keeping desktop Settings open, and keyboard and drag reorder update the list", async () => {
         const handle = agentProfileDragHandle(page, "Deep review");
         await handle.focus();
         await expect(handle).toBeFocused();
