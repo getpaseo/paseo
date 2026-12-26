@@ -88,7 +88,7 @@ const CodexItemsPageSchema = z
   .passthrough();
 
 const CodexLatestTurnPageSchema = z.object({
-  data: z.array(z.object({ status: z.unknown().optional() })),
+  data: z.array(z.object({ status: z.unknown().optional(), completedAt: z.unknown().optional() })),
 });
 
 /** Codex builds before 0.143 report no history mode; their threads are legacy. */
@@ -107,7 +107,8 @@ async function readThreadMetadata(client: CodexThreadHistoryClient, threadId: st
 
 function readHistoryStatus(
   threadStatus: unknown,
-  latestTurnStatus?: unknown,
+  latestTurn?: { status?: unknown; completedAt?: unknown },
+  latestTurnNotBefore?: number,
 ): CodexHistoryStatus | null {
   if (
     typeof threadStatus === "object" &&
@@ -117,9 +118,18 @@ function readHistoryStatus(
   ) {
     return "running";
   }
+  // Turn completion times are in Unix seconds. Ignore a recorded turn that
+  // finished before the follow-up was submitted.
+  if (
+    latestTurnNotBefore !== undefined &&
+    typeof latestTurn?.completedAt === "number" &&
+    latestTurn.completedAt < latestTurnNotBefore
+  ) {
+    return null;
+  }
   // An unloaded thread can contain an unfinished rollout. Only the runtime
   // status proves that it is still working.
-  switch (latestTurnStatus) {
+  switch (latestTurn?.status) {
     case "completed":
       return "completed";
     case "failed":
@@ -139,7 +149,7 @@ function readHistoryStatus(
 export async function readCodexThreadHistory(
   client: CodexThreadHistoryClient,
   threadId: string,
-  options?: { readLatestTurn?: boolean },
+  options?: { readLatestTurn?: boolean; latestTurnNotBefore?: number },
 ): Promise<CodexThreadHistoryRead> {
   const metadata = await readThreadMetadata(client, threadId);
   if (metadata.historyMode === "paginated") {
@@ -147,7 +157,10 @@ export async function readCodexThreadHistory(
     return {
       rows: readPaginatedHistory(client, threadId),
       status:
-        active ?? (options?.readLatestTurn ? await readLatestTurnStatus(client, threadId) : null),
+        active ??
+        (options?.readLatestTurn
+          ? await readLatestTurnStatus(client, threadId, options.latestTurnNotBefore)
+          : null),
     };
   }
   const response = await requestHistory(
@@ -162,13 +175,14 @@ export async function readCodexThreadHistory(
   const { thread } = CodexLegacyThreadReadSchema.parse(response);
   return {
     rows: readLegacyRows(thread.turns),
-    status: readHistoryStatus(thread.status, thread.turns.at(-1)?.status),
+    status: readHistoryStatus(thread.status, thread.turns.at(-1), options?.latestTurnNotBefore),
   };
 }
 
 async function readLatestTurnStatus(
   client: CodexThreadHistoryClient,
   threadId: string,
+  latestTurnNotBefore?: number,
 ): Promise<CodexHistoryStatus | null> {
   try {
     const response = await client.request("thread/turns/list", {
@@ -178,7 +192,7 @@ async function readLatestTurnStatus(
       itemsView: "notLoaded",
     });
     const page = CodexLatestTurnPageSchema.parse(response);
-    return readHistoryStatus(undefined, page.data[0]?.status);
+    return readHistoryStatus(undefined, page.data[0], latestTurnNotBefore);
   } catch {
     // Older Codex builds and stores can reject this optional probe. The
     // recorded parent outcome and the child's timeline still load normally.

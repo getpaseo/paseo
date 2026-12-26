@@ -620,7 +620,8 @@ interface CodexThreadHistory {
 interface PersistedSubAgentRoute {
   childThreadId: string;
   entry: PersistedTimelineEntry;
-  legacyCollaboration: boolean;
+  recoverStatusFromChild: boolean;
+  pendingFollowUp: CodexFollowUpSubmission | null;
 }
 
 interface CodexThreadHistoryProjection {
@@ -2138,10 +2139,22 @@ type CodexCollabAgentControl =
   | { kind: "submission"; childThreadIds: string[] }
   | { kind: "outcome"; childThreadIds: string[]; updates: CodexCollabAgentUpdate[] };
 
+interface CodexFollowUpSubmission {
+  startedAt: number | undefined;
+}
+
 interface HistoricalCodexSubAgent {
   timelineIndex: number;
-  pendingFollowUp: boolean;
+  pendingFollowUp: CodexFollowUpSubmission | null;
   legacyCollaboration: boolean;
+}
+
+function readCodexFollowUpSubmission(row: CodexHistoryRow): CodexFollowUpSubmission {
+  const timestamp =
+    normalizeProviderReplayTimestamp(toObjectRecord(row.item)?.startedAtMs) ??
+    readCodexHistoryTimestamp(row.item) ??
+    normalizeProviderReplayTimestamp(row.startedAt);
+  return { startedAt: timestamp === null ? undefined : Math.floor(Date.parse(timestamp) / 1000) };
 }
 
 function readCodexCollabAgentControl(item: unknown): CodexCollabAgentControl | null {
@@ -2204,12 +2217,13 @@ function restoreCollabAgentCallFromChildHistory(
   state: CodexSubAgentCallState,
   recorded: ToolCallTimelineItem,
   status: CodexHistoryStatus | null,
+  pendingFollowUp: boolean,
 ): void {
   // A live event received during the read is newer than the history snapshot.
   if (state.toolCall !== recorded || status === null) return;
-  // A stored child turn can predate a terminal parent outcome, such as a close.
-  // A currently active child is direct evidence that it is working again.
-  if (status !== "running" && isTerminalSubAgentStatus(recorded.status)) return;
+  // A newer submission can supersede a terminal parent outcome. Active threads
+  // also provide direct evidence that the child is working again.
+  if (!pendingFollowUp && status !== "running" && isTerminalSubAgentStatus(recorded.status)) return;
   state.toolCall =
     status === "failed"
       ? { ...recorded, status, error: { message: "Sub-agent failed" } }
@@ -2444,14 +2458,14 @@ async function threadItemToTimelineEntries(
 function updateHistoricalCollabAgentCalls(
   timeline: PersistedTimelineEntry[],
   subAgentsByThreadId: Map<string, HistoricalCodexSubAgent>,
-  item: unknown,
+  row: CodexHistoryRow,
 ): boolean {
-  const control = readCodexCollabAgentControl(item);
+  const control = readCodexCollabAgentControl(row.item);
   if (!control) return false;
   if (control.kind === "submission") {
     for (const threadId of control.childThreadIds) {
       const child = subAgentsByThreadId.get(threadId);
-      if (child) child.pendingFollowUp = true;
+      if (child) child.pendingFollowUp = readCodexFollowUpSubmission(row);
     }
     return false;
   }
@@ -2462,7 +2476,7 @@ function updateHistoricalCollabAgentCalls(
     const status = child.pendingFollowUp
       ? update.status
       : resolveCodexCollabAgentUpdate(existing.item.status, update);
-    child.pendingFollowUp = false;
+    if (isTerminalSubAgentStatus(status)) child.pendingFollowUp = null;
     const toolCall: ToolCallTimelineItem =
       status === "failed"
         ? { ...existing.item, status, error: { message: "Sub-agent failed" } }
@@ -2480,6 +2494,7 @@ async function loadCodexThreadHistoryTimeline(params: {
   threadId: string;
   cwd: string | null;
   readLatestTurn?: boolean;
+  latestTurnNotBefore?: number;
 }): Promise<CodexThreadHistoryProjection> {
   const timeline: PersistedTimelineEntry[] = [];
   const subAgentsByThreadId = new Map<string, HistoricalCodexSubAgent>();
@@ -2487,6 +2502,7 @@ async function loadCodexThreadHistoryTimeline(params: {
   try {
     const history = await readCodexThreadHistory(params.client, params.threadId, {
       readLatestTurn: params.readLatestTurn,
+      latestTurnNotBefore: params.latestTurnNotBefore,
     });
     status = history.status;
     await projectCodexThreadHistory(
@@ -2505,7 +2521,14 @@ async function loadCodexThreadHistoryTimeline(params: {
     ([childThreadId, child]): PersistedSubAgentRoute[] => {
       const entry = timeline[child.timelineIndex];
       return entry?.item.type === "tool_call" && entry.item.detail.type === "sub_agent"
-        ? [{ childThreadId, entry, legacyCollaboration: child.legacyCollaboration }]
+        ? [
+            {
+              childThreadId,
+              entry,
+              recoverStatusFromChild: child.legacyCollaboration || child.pendingFollowUp !== null,
+              pendingFollowUp: child.pendingFollowUp,
+            },
+          ]
         : [];
     },
   );
@@ -2522,19 +2545,22 @@ async function projectCodexThreadHistory(
   const { timeline, subAgentsByThreadId } = projection;
   for await (const row of params.rows) {
     const { item } = row;
-    if (updateHistoricalCollabAgentCalls(timeline, subAgentsByThreadId, item)) {
+    if (updateHistoricalCollabAgentCalls(timeline, subAgentsByThreadId, row)) {
       continue;
     }
     const historicalSubAgentActivity = readCodexSubAgentActivity(item);
     if (historicalSubAgentActivity) {
-      const existingIndex = subAgentsByThreadId.get(
-        historicalSubAgentActivity.agentThreadId,
-      )?.timelineIndex;
-      if (existingIndex !== undefined) {
+      const child = subAgentsByThreadId.get(historicalSubAgentActivity.agentThreadId);
+      if (child) {
+        if (historicalSubAgentActivity.kind === "interacted") {
+          child.pendingFollowUp = readCodexFollowUpSubmission(row);
+        } else if (historicalSubAgentActivity.kind === "interrupted") {
+          child.pendingFollowUp = null;
+        }
         const activityTimelineItem = await threadItemToTimeline(item, { cwd: params.cwd });
         updateHistoricalSubAgentActivity(
           timeline,
-          existingIndex,
+          child.timelineIndex,
           historicalSubAgentActivity.kind,
           activityTimelineItem?.type === "tool_call" &&
             activityTimelineItem.detail.type === "sub_agent"
@@ -2565,7 +2591,7 @@ async function projectCodexThreadHistory(
       for (const childThreadId of readCodexSpawnedSubAgentThreadIds(item)) {
         subAgentsByThreadId.set(childThreadId, {
           timelineIndex: timeline.length - 1,
-          pendingFollowUp: false,
+          pendingFollowUp: null,
           legacyCollaboration: historicalSubAgentActivity === null,
         });
       }
@@ -4811,15 +4837,23 @@ export class CodexAppServerAgentSession implements AgentSession {
       if (!state?.childThreadIds.has(next.route.childThreadId)) continue;
       let timeline: readonly PersistedTimelineEntry[] = [];
       try {
+        const { recoverStatusFromChild, pendingFollowUp } = next.route;
         const childHistory = await loadCodexThreadHistoryTimeline({
           client,
           threadId: next.route.childThreadId,
           cwd: this.config.cwd ?? null,
           readLatestTurn:
-            next.route.legacyCollaboration && !isTerminalSubAgentStatus(toolCall.status),
+            recoverStatusFromChild &&
+            (pendingFollowUp !== null || !isTerminalSubAgentStatus(toolCall.status)),
+          latestTurnNotBefore: pendingFollowUp?.startedAt,
         });
-        if (next.route.legacyCollaboration) {
-          restoreCollabAgentCallFromChildHistory(state, toolCall, childHistory.status);
+        if (recoverStatusFromChild) {
+          restoreCollabAgentCallFromChildHistory(
+            state,
+            toolCall,
+            childHistory.status,
+            pendingFollowUp !== null,
+          );
         }
         timeline = childHistory.timeline;
         for (const route of childHistory.subAgentRoutes) {
@@ -4839,7 +4873,7 @@ export class CodexAppServerAgentSession implements AgentSession {
     }
     // Settle nested cards before emitting the parent timelines that contain them.
     for (const { route, state } of replayed) {
-      if (route.legacyCollaboration) route.entry.item = state.toolCall;
+      if (route.recoverStatusFromChild) route.entry.item = state.toolCall;
     }
     for (const { route, state, timeline } of replayed) {
       this.emitProviderSubagentUpsert(route.childThreadId, state, state.toolCall.status);
