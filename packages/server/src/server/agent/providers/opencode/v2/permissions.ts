@@ -57,6 +57,15 @@ export class SessionPermissions {
     }
     return false;
   }
+  isQuestionOwnedBy(requestId: string, sessionID: string): boolean {
+    return this.pending.get(requestId)?.kind === "question" && this.isOwnedBy(requestId, sessionID);
+  }
+  hasPendingQuestionForSession(sessionID: string): boolean {
+    for (const requestId of this.pending.keys()) {
+      if (this.isQuestionOwnedBy(requestId, sessionID)) return true;
+    }
+    return false;
+  }
   async respondToPermission(requestId: string, response: AgentPermissionResponse) {
     this.replying.add(requestId);
     try {
