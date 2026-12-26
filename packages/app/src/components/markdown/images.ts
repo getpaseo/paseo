@@ -61,6 +61,7 @@ export function useMarkdownSource(
   context: MarkdownImageContext,
   links: {
     commandNames?: ReadonlySet<string>;
+    fileCitations?: boolean;
     forgeReferencePattern?: string;
     destinations?: MarkdownDestinations;
     /** Pass a stable array; a new one prepares the text again. */
@@ -84,7 +85,13 @@ export function useMarkdownSource(
     [isEphemeral, occurrenceKey],
   );
   const itemTimestampMs = context.itemTimestampMs ?? occurrenceContext.itemTimestampMs;
-  const { commandNames, forgeReferencePattern, destinations = "host", matcherPatterns } = links;
+  const {
+    commandNames,
+    fileCitations,
+    forgeReferencePattern,
+    destinations = "host",
+    matcherPatterns,
+  } = links;
   const httpsOnly = destinations === "https";
   const workspaceRoot = httpsOnly ? undefined : context.workspaceRoot;
   const streaming = options?.streaming === true;
@@ -93,6 +100,7 @@ export function useMarkdownSource(
       prepareMarkdownSource(text, workspaceRoot, {
         supportsSvg: isWeb,
         commandNames,
+        fileCitations,
         forgeReferencePattern,
         destinations,
         matcherPatterns,
@@ -103,6 +111,7 @@ export function useMarkdownSource(
       text,
       workspaceRoot,
       commandNames,
+      fileCitations,
       forgeReferencePattern,
       destinations,
       matcherPatterns,

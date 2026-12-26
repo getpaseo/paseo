@@ -3,6 +3,7 @@ import { classifyAssistantFileLink } from "@/assistant-file-links";
 import { ASSISTANT_FILE_EXTENSIONS } from "@/assistant-file-links/extensions";
 import { combineMarkdownPatterns, type MarkdownMatcherPattern } from "@/markdown-matchers/pattern";
 import { LRUCache } from "@/utils/lru-cache";
+import { isAbsolutePath } from "@/utils/path";
 import {
   CELL_LINE_BREAK,
   CHARACTER_REFERENCE,
@@ -262,10 +263,28 @@ const ENTITY_RUN_OR_SPOILER = new RegExp(
   String.raw`(?<!\\)(?:((?:${CHARACTER_REFERENCE})+)|\|\|)`,
   "g",
 );
+// A link immediately after ! would become a Markdown image.
+const CODEX_FILE_CITATION =
+  /(?<![!\\]):codex-file-citation\{path="([^"\r\n]+)"(?:[ \t]+purpose="[^"\r\n]*")?\}/g;
+
+function fileCitationLink(rawPath: string): string | null {
+  if (!isAbsolutePath(rawPath) || /^[\\/]{2}/.test(rawPath)) return null;
+  const path = rawPath.replace(/[\\/]+/g, "/");
+  const name = path.slice(path.lastIndexOf("/") + 1);
+  if (!name) return null;
+  // Native long press recognizes authored links by `](url`. Encode Markdown and URL
+  // delimiters in the path itself so the destination needs no angle brackets.
+  const href = path.replace(
+    /[\t %&#?()<>]/g,
+    (char) => "%" + char.charCodeAt(0).toString(16).padStart(2, "0"),
+  );
+  return `[${escapeMarkdownText(name)}](${href})`;
+}
 
 interface MarkdownSourceOptions {
   supportsSvg?: boolean;
   commandNames?: ReadonlySet<string>;
+  fileCitations?: boolean;
   /** Regex source for forge references such as `#12`; see `@/git/forge-shorthand`. */
   forgeReferencePattern?: string;
   /**
@@ -363,7 +382,10 @@ function adaptMarkdownSource(
     builtInLinkPattern,
   };
   const edits: SourceEdit[] = [];
+  const fileCitations =
+    !httpsOnly && options.fileCitations === true && source.search(CODEX_FILE_CITATION) !== -1;
   if (
+    !fileCitations &&
     !source.includes("![") &&
     !source.includes("||") &&
     !HAS_CHARACTER_REFERENCE.test(source) &&
@@ -482,7 +504,7 @@ function adaptMarkdownSource(
       edits.push({ start: start + match.index + 1, end: start + match.index + 1, text: " " });
     }
   }
-  function adaptTextNode(start: number, end: number, inTableCell: boolean) {
+  function adaptPlainText(start: number, end: number, inTableCell: boolean) {
     const slice = source.slice(start, end);
     const text = slice.replace(
       ENTITY_RUN_OR_SPOILER,
@@ -497,7 +519,26 @@ function adaptMarkdownSource(
     );
     if (text !== slice) edits.push({ start, end, text });
   }
-  function visit(node: Nodes, previous?: Nodes, inTableCell = false) {
+  interface TextContext {
+    inTableCell: boolean;
+    fileCitations: boolean;
+  }
+  function adaptTextNode(start: number, end: number, context: TextContext) {
+    let cursor = start;
+    if (context.fileCitations) {
+      for (const match of source.slice(start, end).matchAll(CODEX_FILE_CITATION)) {
+        const offset = start + match.index;
+        if (isOffsetInRanges(offset, mathRanges)) continue;
+        const text = fileCitationLink(match[1]);
+        if (!text) continue;
+        if (cursor < offset) adaptPlainText(cursor, offset, context.inTableCell);
+        cursor = offset + match[0].length;
+        edits.push({ start: offset, end: cursor, text });
+      }
+    }
+    if (cursor < end) adaptPlainText(cursor, end, context.inTableCell);
+  }
+  function visit(node: Nodes, previous: Nodes | undefined, context: TextContext) {
     const position = node.position;
     if (position?.start.offset !== undefined && position.end.offset !== undefined) {
       const start = position.start.offset;
@@ -518,14 +559,18 @@ function adaptMarkdownSource(
         if (!isOffsetInRanges(start, mathRanges)) collectImage(node, start, end);
         return;
       }
-      if (node.type === "text") adaptTextNode(start, end, inTableCell);
+      if (node.type === "text") adaptTextNode(start, end, context);
     }
-    if ("children" in node)
-      node.children.forEach((child, index) =>
-        visit(child, node.children[index - 1], inTableCell || node.type === "tableCell"),
-      );
+    if ("children" in node) {
+      const childContext = {
+        inTableCell: context.inTableCell || node.type === "tableCell",
+        fileCitations:
+          context.fileCitations && node.type !== "link" && node.type !== "linkReference",
+      };
+      node.children.forEach((child, index) => visit(child, node.children[index - 1], childContext));
+    }
   }
-  visit(getTree());
+  visit(getTree(), undefined, { inTableCell: false, fileCitations });
   return { images, ...metadata, render: createRender(source, edits, images) };
 }
 

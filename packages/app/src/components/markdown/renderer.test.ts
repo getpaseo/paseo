@@ -675,6 +675,60 @@ it("recognizes bare Unicode filenames and preserves inline-code URLs", () => {
   expect(prepared.linkRecognition.inlineCode?.test("https://example.com")).toBe(true);
 });
 
+it.each([
+  ["/tmp/example-output.txt", "/tmp/example-output.txt"],
+  ["C:/workspace/Research notes/Report.pdf", "C:/workspace/Research notes/Report.pdf"],
+  [String.raw`C:\工作 区\最终 报告.xlsx`, "C:/工作 区/最终 报告.xlsx"],
+  [String.raw`C:\\工作 区\\最终 报告.xlsx`, "C:/工作 区/最终 报告.xlsx"],
+  ["/tmp/材料/汇报 [终稿] (2) #1%20.pptx", "/tmp/材料/汇报 [终稿] (2) #1%20.pptx"],
+])("opens the complete path in a Codex citation for %s", async (path, expected) => {
+  const prepared = prepareMarkdownSource(
+    `:codex-file-citation{path="${path}" purpose="source"}`,
+    "/repo",
+    { fileCitations: true },
+  );
+  const tree = recognizeTextLinks(
+    await parseMarkdown(prepared.render(), { latexMath: false }),
+    prepared.linkRecognition.text,
+    prepared.linkRecognition.inlineCode,
+  );
+  const parts = tree.children?.[0]?.children;
+  expect(parts).toMatchObject([{ type: "Link" }]);
+  const href = String(parts?.[0]?.attributes?.url);
+  expect(classifyAssistantFileLink(href, { explicitLink: true, decodeHref: true })).toMatchObject({
+    kind: "directFile",
+    target: { path: expected },
+  });
+});
+
+it("leaves citations in code, math and link labels alone", () => {
+  const citation = ':codex-file-citation{path="/tmp/report.md" purpose="output"}';
+  const source = [
+    `\`${citation}\``,
+    `[**${citation}**](https://example.com)`,
+    `$${citation}$`,
+    `\`\`\`text\n${citation}\n\`\`\``,
+  ].join("\n\n");
+  expect(prepareMarkdownSource(source, "/repo", { fileCitations: true }).render()).toBe(source);
+});
+
+it("only adapts complete local file citations in assistant replies with host links", () => {
+  const citation = ':codex-file-citation{path="/tmp/report.md" purpose="output"}';
+  expect(prepareMarkdownSource(citation, "/repo").render()).toBe(citation);
+  expect(
+    prepareMarkdownSource(citation, "/repo", {
+      fileCitations: true,
+      destinations: "https",
+    }).render(),
+  ).toBe(citation);
+  const literal = [
+    ':codex-file-citation{path="https://example.com/report.md"}',
+    ':codex-file-citation{path="//example.com/report.md"}',
+    ':codex-file-citation{path="/tmp/研究 材料/报',
+  ].join("\n");
+  expect(prepareMarkdownSource(literal, "/repo", { fileCitations: true }).render()).toBe(literal);
+});
+
 it("keeps explicit and inline-code links distinct when their URL strings match", () => {
   const url = "/tmp/my%20file.ts";
   const prepared = prepareMarkdownSource(`[open](${url}) and \`${url}\``);
