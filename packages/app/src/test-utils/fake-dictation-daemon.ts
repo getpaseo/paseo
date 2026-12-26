@@ -1,6 +1,14 @@
+import type { ConnectionState } from "@getpaseo/client";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type { SessionOutboundMessage } from "@getpaseo/protocol/messages";
 import type { DictationClient } from "@/hooks/use-dictation.shared";
+
+export interface FakeDictationDaemonOptions {
+  connected?: boolean;
+  startDictationStream?: DictationClient["startDictationStream"];
+  sendDictationStreamChunk?: DictationClient["sendDictationStreamChunk"];
+  finishDictationStream?: DictationClient["finishDictationStream"];
+}
 
 export interface FakeDictationDaemon {
   client: DictationClient;
@@ -9,58 +17,124 @@ export interface FakeDictationDaemon {
   started: string[];
   chunkStreams: string[];
   chunks: Array<{ dictationId: string; seq: number }>;
+  chunkPayloads: Array<{ dictationId: string; seq: number; audio: string; format: string }>;
   finishing: string[];
   cancelled: string[];
+  setConnected(connected: boolean): void;
+  setConnectionState(next: ConnectionState): void;
+  emitPartial(dictationId: string, text: string): void;
+  emitStreamError(dictationId: string, error: string, retryable?: boolean): void;
+  waitFor(predicate: () => boolean): Promise<void>;
 }
 
 /** Shared in-memory dictation stream client for browser tests. */
-export function createFakeDictationDaemon(options?: {
-  finishDictationStream?: DictationClient["finishDictationStream"];
-}): FakeDictationDaemon {
-  const listeners = new Set<(message: SessionOutboundMessage) => void>();
+export function createFakeDictationDaemon(
+  options?: FakeDictationDaemonOptions,
+): FakeDictationDaemon {
+  let connectionState: ConnectionState =
+    options?.connected === false ? { status: "disconnected" } : { status: "connected" };
+  const connectionListeners = new Set<(status: ConnectionState) => void>();
+  const rawListeners = new Set<(message: SessionOutboundMessage) => void>();
+  const observers = new Set<() => void>();
+
   const started: string[] = [];
   const chunkStreams: string[] = [];
   const chunks: Array<{ dictationId: string; seq: number }> = [];
+  const chunkPayloads: Array<{ dictationId: string; seq: number; audio: string; format: string }> =
+    [];
   const finishing: string[] = [];
   const cancelled: string[] = [];
+
+  const notify = () => {
+    for (const observer of Array.from(observers)) {
+      observer();
+    }
+  };
+
+  const emitRaw = (message: SessionOutboundMessage) => {
+    for (const listener of Array.from(rawListeners)) {
+      listener(message);
+    }
+    notify();
+  };
+
+  const setConnectionState = (next: ConnectionState) => {
+    connectionState = next;
+    for (const listener of Array.from(connectionListeners)) {
+      listener(next);
+    }
+    notify();
+  };
 
   const finishDictationStream: DictationClient["finishDictationStream"] = (
     dictationId,
     finalSeq,
   ) => {
     finishing.push(dictationId);
+    notify();
     if (options?.finishDictationStream) {
       return options.finishDictationStream(dictationId, finalSeq);
     }
     return new Promise(() => {});
   };
 
-  const client = {
-    isConnected: true,
-    subscribeConnectionStatus: () => () => {},
-    on: () => () => {},
+  const startDictationStream: DictationClient["startDictationStream"] = (
+    dictationId,
+    format,
+    startOptions,
+  ) => {
+    started.push(dictationId);
+    notify();
+    if (options?.startDictationStream) {
+      return options.startDictationStream(dictationId, format, startOptions);
+    }
+    return Promise.resolve();
+  };
+
+  const sendDictationStreamChunk: DictationClient["sendDictationStreamChunk"] = (
+    dictationId,
+    seq,
+    audio,
+    format,
+  ) => {
+    chunkStreams.push(dictationId);
+    chunks.push({ dictationId, seq });
+    chunkPayloads.push({ dictationId, seq, audio, format });
+    notify();
+    if (options?.sendDictationStreamChunk) {
+      return options.sendDictationStreamChunk(dictationId, seq, audio, format);
+    }
+    queueMicrotask(() => {
+      emitRaw({ type: "dictation_stream_ack", payload: { dictationId, ackSeq: seq } });
+    });
+    return Promise.resolve();
+  };
+
+  const client: DictationClient = {
+    get isConnected() {
+      return connectionState.status === "connected";
+    },
+    subscribeConnectionStatus: (listener) => {
+      connectionListeners.add(listener);
+      listener(connectionState);
+      return () => {
+        connectionListeners.delete(listener);
+      };
+    },
     subscribeRawMessages: (listener) => {
-      listeners.add(listener);
-      return () => listeners.delete(listener);
+      rawListeners.add(listener);
+      return () => {
+        rawListeners.delete(listener);
+      };
     },
-    startDictationStream: async (dictationId) => {
-      started.push(dictationId);
-    },
-    sendDictationStreamChunk: (dictationId, seq) => {
-      chunkStreams.push(dictationId);
-      chunks.push({ dictationId, seq });
-      queueMicrotask(() => {
-        for (const listener of listeners) {
-          listener({ type: "dictation_stream_ack", payload: { dictationId, ackSeq: seq } });
-        }
-      });
-      return Promise.resolve();
-    },
+    startDictationStream,
+    sendDictationStreamChunk,
     finishDictationStream,
     cancelDictationStream: (dictationId) => {
       cancelled.push(dictationId);
+      notify();
     },
-  } satisfies DictationClient;
+  };
 
   return {
     client,
@@ -74,7 +148,35 @@ export function createFakeDictationDaemon(options?: {
     started,
     chunkStreams,
     chunks,
+    chunkPayloads,
     finishing,
     cancelled,
+    setConnected: (connected: boolean) => {
+      setConnectionState(connected ? { status: "connected" } : { status: "disconnected" });
+    },
+    setConnectionState,
+    emitPartial: (dictationId: string, text: string) => {
+      emitRaw({ type: "dictation_stream_partial", payload: { dictationId, text } });
+    },
+    emitStreamError: (dictationId: string, error: string, retryable = true) => {
+      emitRaw({
+        type: "dictation_stream_error",
+        payload: { dictationId, error, retryable },
+      });
+    },
+    waitFor: (predicate: () => boolean) => {
+      if (predicate()) {
+        return Promise.resolve();
+      }
+      return new Promise<void>((resolve) => {
+        const check = () => {
+          if (predicate()) {
+            observers.delete(check);
+            resolve();
+          }
+        };
+        observers.add(check);
+      });
+    },
   };
 }

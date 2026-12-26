@@ -13,7 +13,7 @@ import type { TFunction } from "i18next";
 import { VolumeMeter } from "./volume-meter";
 import { FOOTER_HEIGHT } from "@/constants/layout";
 import { awaitsDictationDecision, type DictationStatus } from "@/hooks/use-dictation";
-import type { DictationEmptyReason } from "@/dictation/result";
+import type { TransportEmptyReason } from "@/dictation";
 
 interface DictationControlsProps {
   volume: number;
@@ -34,7 +34,7 @@ interface DictationControlsProps {
 const EMPTY_REASON_MESSAGE_KEYS = {
   "no-audio": "message.dictation.empty.noAudio",
   "no-transcript": "message.dictation.empty.noTranscript",
-} as const satisfies Record<DictationEmptyReason, string>;
+} as const satisfies Record<TransportEmptyReason, string>;
 
 function resolveResultText(input: {
   t: TFunction;
@@ -88,14 +88,7 @@ export function DictationControls({
     () => [styles.timerText, { color: theme.colors.foreground }],
     [theme.colors.foreground],
   );
-  const cancelButtonStyle = useMemo(
-    () => [
-      styles.actionButton,
-      styles.actionButtonCancel,
-      actionsDisabled && !isFailed ? styles.buttonDisabled : undefined,
-    ],
-    [actionsDisabled, isFailed],
-  );
+  const cancelButtonStyle = useMemo(() => [styles.actionButton, styles.actionButtonCancel], []);
 
   if (!showActiveState) {
     return (
@@ -122,7 +115,7 @@ export function DictationControls({
       <View style={styles.actionGroup}>
         <Pressable
           onPress={handleCancel}
-          disabled={actionsDisabled && !isFailed}
+          disabled={false}
           accessibilityLabel={t("message.dictation.cancel")}
           style={cancelButtonStyle}
         >
@@ -203,13 +196,6 @@ export function DictationOverlay({
     ],
     [theme.colors.accent, isEmpty],
   );
-  const overlayCancelButtonStyle = useMemo(
-    () => [
-      overlayStyles.cancelButton,
-      actionsDisabled && !isFailed && overlayStyles.buttonDisabled,
-    ],
-    [actionsDisabled, isFailed],
-  );
   const overlayTimerTextStyle = useMemo(
     () => [overlayStyles.timerText, { color: theme.colors.accentForeground }],
     [theme.colors.accentForeground],
@@ -232,10 +218,10 @@ export function DictationOverlay({
     <View style={containerStyle}>
       <Pressable
         onPress={handleCancel}
-        disabled={actionsDisabled && !isFailed}
+        disabled={false}
         accessibilityRole="button"
         accessibilityLabel={t("message.dictation.cancel")}
-        style={overlayCancelButtonStyle}
+        style={overlayStyles.cancelButton}
       >
         <X size={theme.iconSize.lg} color={theme.colors.accentForeground} strokeWidth={2.5} />
       </Pressable>
@@ -436,9 +422,6 @@ const overlayStyles = StyleSheet.create((theme) => ({
     borderRadius: theme.borderRadius.full,
     alignItems: "center",
     justifyContent: "center",
-  },
-  buttonDisabled: {
-    opacity: 0.5,
   },
   loadingContainer: {
     width: OVERLAY_BUTTON_SIZE,

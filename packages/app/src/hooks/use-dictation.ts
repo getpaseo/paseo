@@ -1,35 +1,94 @@
-import { Buffer } from "buffer";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { useTranslation } from "react-i18next";
 
 import { AudioCaptureStartError, type AudioCaptureStartFailure } from "@/audio";
 import { outputMute as defaultOutputMute, type OutputMute } from "@/audio/output-mute";
-import type { DictationAudioSourceStopOptions } from "@/dictation";
+import {
+  createDaemonDictationTransportClient,
+  createDictationAudioSource as defaultCreateDictationAudioSource,
+  DictationTranscriptionTransport,
+  LocalAudioRecording,
+  type DictationAudioSourceStopOptions,
+  type DictationTransportClient,
+  type RecordingPhase,
+  type TransportEmptyReason,
+  type TransportState,
+} from "@/dictation";
 import { createDictationMuteController } from "@/dictation/audio-source-mute";
-import { DictationStreamSender } from "@/dictation/dictation-stream-sender";
-import { completeDictation } from "@/dictation/result";
 import { useDictationAudioSource } from "@/hooks/use-dictation-audio-source";
 import { generateMessageId } from "@/types/stream";
-import { AttemptGuard } from "@/utils/attempt-guard";
+import { AttemptCancelledError, AttemptGuard } from "@/utils/attempt-guard";
 import {
   DURATION_TICK_MS,
-  PCM_DICTATION_FORMAT,
   toError,
+  type DictationClient,
   type DictationStatus,
   type UseDictationOptions,
   type UseDictationResult,
 } from "./use-dictation.shared";
 
-const IDLE: DictationStatus = { kind: "idle" };
+const IDLE_STATUS: DictationStatus = { kind: "idle" };
+const RECORDING_STATUS: DictationStatus = { kind: "recording" };
+const PAUSED_STATUS: DictationStatus = { kind: "paused" };
+const UPLOADING_STATUS: DictationStatus = { kind: "uploading" };
+const FAILED_STATUS: DictationStatus = { kind: "failed" };
+const EMPTY_STATUS: Record<TransportEmptyReason, DictationStatus> = {
+  "no-audio": { kind: "empty", reason: "no-audio" },
+  "no-transcript": { kind: "empty", reason: "no-transcript" },
+};
+const IDLE_TRANSPORT_STATE: TransportState = { kind: "idle" };
+const INTERRUPTION_REASON = "Dictation was interrupted by another audio source.";
+
+function isTransportProcessingWhenStopped(kind: TransportState["kind"]): boolean {
+  return (
+    kind === "waiting_for_connection" ||
+    kind === "starting" ||
+    kind === "streaming" ||
+    kind === "retrying" ||
+    kind === "finalizing"
+  );
+}
+
+function deriveDictationStatus(input: {
+  isRecording: boolean;
+  isConfirmingAudioStop: boolean;
+  isPaused: boolean;
+  recordingPhase: RecordingPhase;
+  transportState: TransportState;
+}): DictationStatus {
+  if (input.isConfirmingAudioStop) {
+    return UPLOADING_STATUS;
+  }
+  if (input.isRecording) {
+    return input.isPaused || input.recordingPhase === "paused" ? PAUSED_STATUS : RECORDING_STATUS;
+  }
+  if (input.transportState.kind === "empty") {
+    return EMPTY_STATUS[input.transportState.reason];
+  }
+  if (
+    input.transportState.kind === "failed" ||
+    (input.recordingPhase === "stopped" && input.transportState.kind === "paused_after_retries")
+  ) {
+    return FAILED_STATUS;
+  }
+  if (
+    input.recordingPhase === "stopped" &&
+    isTransportProcessingWhenStopped(input.transportState.kind)
+  ) {
+    return UPLOADING_STATUS;
+  }
+  return IDLE_STATUS;
+}
 
 export function awaitsDictationDecision(status: DictationStatus) {
   return status.kind === "failed" || status.kind === "empty";
 }
 
 export function useDictation(
-  options: UseDictationOptions & { outputMute?: OutputMute },
+  options: UseDictationOptions & {
+    outputMute?: OutputMute;
+    createAudioSource?: typeof defaultCreateDictationAudioSource;
+  },
 ): UseDictationResult {
-  const { t } = useTranslation();
   const {
     targetKey,
     client,
@@ -42,50 +101,38 @@ export function useDictation(
     enableDuration = false,
     muteAudioWhileDictating,
     outputMute = defaultOutputMute,
+    createAudioSource = defaultCreateDictationAudioSource,
   } = options;
 
   const [isRecording, setIsRecording] = useState(false);
-  const [isProcessing, setIsProcessing] = useState(false);
+  const [isConfirmingAudioStop, setIsConfirmingAudioStop] = useState(false);
+  const [recordingPhase, setRecordingPhase] = useState<RecordingPhase>("idle");
+  const [hasBufferedAudio, setHasBufferedAudio] = useState(false);
+  const [transportState, setTransportState] = useState<TransportState>(IDLE_TRANSPORT_STATE);
   const [partialTranscript, setPartialTranscript] = useState("");
   const [duration, setDuration] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [startError, setStartError] = useState<AudioCaptureStartFailure | null>(null);
   const clearStartError = useCallback(() => setStartError(null), []);
-  const [status, setStatus] = useState<DictationStatus>(IDLE);
-  const latestPartialTranscriptRef = useRef("");
 
   const onTranscriptRef = useRef(onTranscript);
-  useEffect(() => {
-    onTranscriptRef.current = onTranscript;
-  }, [onTranscript]);
+  onTranscriptRef.current = onTranscript;
 
   const onPartialTranscriptRef = useRef(onPartialTranscript);
-  useEffect(() => {
-    onPartialTranscriptRef.current = onPartialTranscript;
-  }, [onPartialTranscript]);
+  onPartialTranscriptRef.current = onPartialTranscript;
 
   const onErrorRef = useRef(onError);
-  useEffect(() => {
-    onErrorRef.current = onError;
-  }, [onError]);
+  onErrorRef.current = onError;
 
   const onPermanentFailureRef = useRef(onPermanentFailure);
-  useEffect(() => {
-    onPermanentFailureRef.current = onPermanentFailure;
-  }, [onPermanentFailure]);
+  onPermanentFailureRef.current = onPermanentFailure;
 
   const isRecordingRef = useRef(isRecording);
-  useEffect(() => {
-    isRecordingRef.current = isRecording;
-  }, [isRecording]);
+  isRecordingRef.current = isRecording;
   const isRecordingActive = useCallback(() => isRecordingRef.current, []);
 
-  const isProcessingRef = useRef(isProcessing);
-  useEffect(() => {
-    isProcessingRef.current = isProcessing;
-  }, [isProcessing]);
-
-  // duration is used for UI only; no need to mirror into a ref.
+  const isConfirmingRef = useRef(isConfirmingAudioStop);
+  isConfirmingRef.current = isConfirmingAudioStop;
 
   const durationIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const attemptGuardRef = useRef(new AttemptGuard());
@@ -93,22 +140,40 @@ export function useDictation(
   const startGuardRef = useRef(new AttemptGuard());
   // These guard the one microphone, so they stay held across a target change until it lets go.
   const actionGateRef = useRef({ starting: false, cancelling: false });
-  // A confirm waits on the host, so each target gets a gate of its own.
+  // A confirm waits on the stop drain, so each target gets a gate of its own.
   const confirmGateRef = useRef({ busy: false });
-  // A recorder hands over its last audio as it stops, after the stream was already cancelled.
-  const discardsAudioRef = useRef(false);
 
-  const senderRef = useRef<DictationStreamSender | null>(null);
-  if (!senderRef.current) {
-    senderRef.current = new DictationStreamSender({
-      client,
-      format: PCM_DICTATION_FORMAT,
+  const recordingRef = useRef<LocalAudioRecording | null>(null);
+  if (!recordingRef.current) {
+    recordingRef.current = new LocalAudioRecording();
+  }
+
+  const lastClientSourceRef = useRef<DictationClient | null>(null);
+  const transportClientRef = useRef<DictationTransportClient | null>(null);
+  if (lastClientSourceRef.current !== client) {
+    lastClientSourceRef.current = client;
+    transportClientRef.current = client ? createDaemonDictationTransportClient(client) : null;
+  }
+
+  const transportRef = useRef<DictationTranscriptionTransport | null>(null);
+  if (!transportRef.current) {
+    transportRef.current = new DictationTranscriptionTransport({
+      client: null,
       createDictationId: generateMessageId,
     });
   }
-  useEffect(() => {
-    senderRef.current?.setClient(client);
-  }, [client]);
+
+  const isProcessingNow = useCallback(() => {
+    if (isConfirmingRef.current) {
+      return true;
+    }
+    if (isRecordingRef.current) {
+      return false;
+    }
+    const recording = recordingRef.current!;
+    const transport = transportRef.current!;
+    return recording.isSealed() && isTransportProcessingWhenStopped(transport.getState().kind);
+  }, []);
 
   const stopDurationTracking = useCallback(() => {
     if (durationIntervalRef.current) {
@@ -136,123 +201,91 @@ export function useDictation(
     }
   }, [enableDuration, stopDurationTracking]);
 
-  const reportError = useCallback(
-    (err: unknown, context?: string) => {
-      const normalized = toError(err);
-      if (normalized.name === "AttemptCancelledError") {
-        return;
-      }
-      if (context) {
-        console.error(`[useDictation] ${context}`, normalized);
-      } else {
-        console.error("[useDictation]", normalized);
-      }
-      setError(normalized.message);
-      onErrorRef.current?.(normalized);
-    },
-    [setError],
-  );
-
-  const clearTranscriptState = useCallback(() => {
-    latestPartialTranscriptRef.current = "";
-    setPartialTranscript("");
-  }, []);
-
-  const clearStreamingState = useCallback(() => {
-    senderRef.current?.clearAll();
-    clearTranscriptState();
-  }, [clearTranscriptState]);
-
-  const startNewStream = useCallback(async (reason: string) => {
-    await senderRef.current?.restartStream(reason);
-  }, []);
-
-  const ensureFinalTranscript = useCallback(async (finalSeq: number): Promise<string> => {
-    const result = await senderRef.current!.finish(finalSeq);
-    return result.text;
+  const reportError = useCallback((err: unknown, context?: string) => {
+    const normalized = toError(err);
+    if (normalized.name === "AttemptCancelledError") {
+      return;
+    }
+    if (context) {
+      console.error(`[useDictation] ${context}`, normalized);
+    } else {
+      console.error("[useDictation]", normalized);
+    }
+    setError(normalized.message);
+    onErrorRef.current?.(normalized);
   }, []);
 
   useEffect(() => {
-    if (!client) {
-      return;
-    }
-    return client.subscribeConnectionStatus((next) => {
-      if (next.status !== "connected") {
-        return;
-      }
-      if (!isRecordingRef.current) {
-        return;
-      }
-      void startNewStream("reconnect").catch((err) => {
-        reportError(err, "Failed to restart dictation stream after reconnect");
-      });
-    });
-  }, [client, reportError, startNewStream]);
-
-  useEffect(() => {
-    if (!client) {
-      return;
-    }
-    return client.on("dictation_stream_partial", (message) => {
-      if (message.type !== "dictation_stream_partial") {
-        return;
-      }
-      const activeDictationId = senderRef.current?.getDictationId();
-      if (!activeDictationId) {
-        return;
-      }
-      if (message.payload.dictationId !== activeDictationId) {
-        return;
-      }
-      const next = message.payload.text ?? "";
-      latestPartialTranscriptRef.current = next;
-      setPartialTranscript(next);
-      onPartialTranscriptRef.current?.(next, { requestId: generateMessageId() });
-    });
+    transportRef.current?.setClient(transportClientRef.current);
   }, [client]);
 
-  const handleStreamingTranscriptionSuccess = useCallback(
-    (text: string, requestId: string) => {
-      setIsProcessing(false);
-      isProcessingRef.current = false;
-      const result = completeDictation({
-        finalText: text,
-        partialText: latestPartialTranscriptRef.current,
-        recording: senderRef.current!,
-      });
-      if (result.kind === "empty") {
-        setStatus(result);
+  useEffect(() => {
+    const recording = recordingRef.current!;
+    const transport = transportRef.current!;
+
+    const syncRecording = () => {
+      setRecordingPhase(recording.getPhase());
+      setHasBufferedAudio(recording.hasBufferedAudio());
+    };
+    syncRecording();
+    const unsubscribeRecording = recording.subscribe(syncRecording);
+
+    const handleTransportState = (next: TransportState) => {
+      if (next.kind === "completed") {
+        stopDurationTracking();
+        recording.discard();
+        transport.reset();
+        isRecordingRef.current = false;
+        setIsRecording(false);
+        isConfirmingRef.current = false;
+        setIsConfirmingAudioStop(false);
+        setDuration(0);
+        setError(null);
+        setPartialTranscript("");
+        setTransportState(IDLE_TRANSPORT_STATE);
+        onTranscriptRef.current?.(next.text, { requestId: generateMessageId() });
         return;
       }
-      setDuration(0);
-      setStatus(IDLE);
-      clearTranscriptState();
-      onTranscriptRef.current?.(result.text, { requestId });
-    },
-    [clearTranscriptState],
-  );
 
-  const handleDictationFailure = useCallback(
-    (failure: unknown) => {
-      const normalized = toError(failure);
-      const failureId = generateMessageId();
-      stopDurationTracking();
-      setIsProcessing(false);
-      isProcessingRef.current = false;
-      isRecordingRef.current = false;
-      setIsRecording(false);
+      setTransportState(next.kind === "idle" ? IDLE_TRANSPORT_STATE : next);
 
-      if (senderRef.current?.hasSegments()) {
-        setStatus({ kind: "failed" });
-        onPermanentFailureRef.current?.(normalized, { requestId: failureId });
-      } else {
-        setStatus(IDLE);
+      if (next.kind === "empty") {
+        stopDurationTracking();
+        isRecordingRef.current = false;
+        setIsRecording(false);
+        return;
       }
 
-      reportError(normalized, "Failed to complete dictation");
-    },
-    [reportError, stopDurationTracking],
-  );
+      if (next.kind === "failed") {
+        stopDurationTracking();
+        isRecordingRef.current = false;
+        setIsRecording(false);
+        const failure = new Error(next.reason);
+        onPermanentFailureRef.current?.(failure, { requestId: generateMessageId() });
+        reportError(failure, "Failed to complete dictation");
+      }
+    };
+
+    const currentTransportState = transport.getState();
+    setTransportState(
+      currentTransportState.kind === "idle" ? IDLE_TRANSPORT_STATE : currentTransportState,
+    );
+    const unsubscribeTransport = transport.subscribe(handleTransportState);
+
+    const unsubscribePartial = transport.subscribePartial((text) => {
+      setPartialTranscript(text);
+      onPartialTranscriptRef.current?.(text, { requestId: generateMessageId() });
+    });
+
+    return () => {
+      unsubscribeRecording();
+      unsubscribeTransport();
+      unsubscribePartial();
+      muteControllerRef.current?.release();
+      transport.dispose();
+      recording.stopAndDiscard();
+    };
+  }, [reportError, stopDurationTracking]);
 
   const muteAudioWhileDictatingRef = useRef(muteAudioWhileDictating);
   muteAudioWhileDictatingRef.current = muteAudioWhileDictating;
@@ -265,30 +298,46 @@ export function useDictation(
     });
   }
 
-  const audio = useDictationAudioSource({
-    onPcmSegment: (pcm16) => {
-      if (discardsAudioRef.current) {
-        return;
-      }
-      senderRef.current?.enqueueSegment(
-        Buffer.from(pcm16.buffer, pcm16.byteOffset, pcm16.byteLength).toString("base64"),
-      );
-    },
-    onError: (err) => {
-      onErrorRef.current?.(err);
-    },
-    onInterruption: () => {
-      muteControllerRef.current!.handleInterruption(() => {
-        discardsAudioRef.current = true;
-        try {
-          senderRef.current?.cancel();
-        } catch {
-          // no-op
+  const audio = useDictationAudioSource(
+    {
+      onPcmSegment: (pcm16) => {
+        recordingRef.current?.append(pcm16);
+      },
+      onPausedChange: (paused) => {
+        if (paused) {
+          recordingRef.current?.pause();
+        } else {
+          recordingRef.current?.resume();
         }
-        handleDictationFailure(new Error("Dictation was interrupted by another audio source."));
-      });
+      },
+      onError: (err) => {
+        onErrorRef.current?.(err);
+      },
+      onInterruption: () => {
+        muteControllerRef.current!.handleInterruption(() => {
+          startGuardRef.current.cancel();
+          attemptGuardRef.current.cancel();
+          stopDurationTracking();
+          isRecordingRef.current = false;
+          setIsRecording(false);
+          isConfirmingRef.current = false;
+          setIsConfirmingAudioStop(false);
+
+          const recording = recordingRef.current!;
+          const transport = transportRef.current!;
+          if (recording.hasBufferedAudio()) {
+            recording.stopAndSeal();
+            transport.failCapture(INTERRUPTION_REASON, recording.asReader());
+          } else {
+            recording.stopAndDiscard();
+            transport.failCapture(INTERRUPTION_REASON);
+            reportError(new Error(INTERRUPTION_REASON), "Failed to complete dictation");
+          }
+        });
+      },
     },
-  });
+    createAudioSource,
+  );
   const { start: rawStartAudio, stop: rawStopAudio } = audio;
   const startAudio = useCallback(
     () => muteControllerRef.current!.start(rawStartAudio),
@@ -303,15 +352,21 @@ export function useDictation(
   audioStopRef.current = stopAudio;
 
   const startDictation = useCallback(async () => {
+    const recording = recordingRef.current!;
+    const transport = transportRef.current!;
+    const currentTransportKind = transport.getState().kind;
     if (
-      status.kind === "empty" ||
+      recording.getPhase() !== "idle" ||
+      recording.hasBufferedAudio() ||
+      currentTransportKind === "empty" ||
+      currentTransportKind === "failed" ||
       actionGateRef.current.starting ||
       confirmGateRef.current.busy ||
       actionGateRef.current.cancelling
     ) {
       return;
     }
-    if (isRecordingRef.current || isProcessingRef.current) {
+    if (isRecordingRef.current || isProcessingNow()) {
       return;
     }
     const startAllowed = canStart ? canStart() : true;
@@ -325,30 +380,28 @@ export function useDictation(
     setStartError(null);
     setPartialTranscript("");
     setDuration(0);
-    setIsProcessing(false);
-    setStatus({ kind: "recording" });
-    clearStreamingState();
 
-    let captureStarted = false;
+    // Start local recording before opening capture so early PCM frames are never dropped.
+    recording.start();
+
     try {
       await startAudio();
       if (!startGuardRef.current.isCurrent(startId)) {
-        discardsAudioRef.current = true;
-        await stopAudio({ discard: true });
+        await stopAudio({ discard: true }).catch(() => undefined);
         return;
       }
-      captureStarted = true;
-      discardsAudioRef.current = false;
       isRecordingRef.current = true;
       setIsRecording(true);
       if (enableDuration) {
         startDurationTracking();
       }
-      if (client?.isConnected) {
-        await startNewStream("start");
-      }
+      // Fire-and-forget: transport runs independently and can never stop or discard recording.
+      transport.attach(recording.asReader());
     } catch (err) {
-      discardsAudioRef.current = true;
+      if (!startGuardRef.current.isCurrent(startId)) {
+        return;
+      }
+      recording.stopAndDiscard();
       await stopAudio({ discard: true }).catch(() => undefined);
       if (!startGuardRef.current.isCurrent(startId)) {
         return;
@@ -356,70 +409,67 @@ export function useDictation(
       stopDurationTracking();
       isRecordingRef.current = false;
       setIsRecording(false);
-      setStatus(IDLE);
-      if (captureStarted) {
-        reportError(err, "Failed to start dictation stream");
-      } else {
-        console.error("[useDictation] Failed to start dictation capture", err);
-        setStartError(err instanceof AudioCaptureStartError ? err.reason : "startFailed");
+      if (err instanceof AttemptCancelledError) {
+        return;
       }
+      console.error("[useDictation] Failed to start dictation capture", err);
+      setStartError(err instanceof AudioCaptureStartError ? err.reason : "startFailed");
     } finally {
       actionGateRef.current.starting = false;
     }
   }, [
-    status,
-    startAudio,
-    stopAudio,
     canStart,
-    clearStreamingState,
-    client,
     enableDuration,
-    reportError,
+    isProcessingNow,
+    startAudio,
     startDurationTracking,
-    startNewStream,
+    stopAudio,
     stopDurationTracking,
   ]);
 
   const cancelDictation = useCallback(async () => {
+    startGuardRef.current.cancel();
     attemptGuardRef.current.cancel();
     if (actionGateRef.current.cancelling) {
       return;
     }
-    if (!isRecordingRef.current && !isProcessingRef.current) {
+    const recording = recordingRef.current!;
+    const transport = transportRef.current!;
+    if (
+      !isRecordingRef.current &&
+      !isProcessingNow() &&
+      recording.getPhase() === "idle" &&
+      transport.getState().kind === "idle"
+    ) {
       return;
     }
     actionGateRef.current.cancelling = true;
     stopDurationTracking();
     setDuration(0);
     setError(null);
+    setPartialTranscript("");
 
     try {
-      discardsAudioRef.current = true;
-      try {
-        senderRef.current?.cancel();
-      } catch {
-        // no-op
-      }
+      recording.stopAndDiscard();
+      transport.cancel();
       await stopAudio({ discard: true });
     } catch (err) {
       reportError(err, "Failed to cancel dictation");
     } finally {
       isRecordingRef.current = false;
       setIsRecording(false);
-      setIsProcessing(false);
-      isProcessingRef.current = false;
-      setStatus(IDLE);
-      clearStreamingState();
+      isConfirmingRef.current = false;
+      setIsConfirmingAudioStop(false);
       actionGateRef.current.cancelling = false;
     }
-  }, [stopAudio, clearStreamingState, reportError, stopDurationTracking]);
+  }, [isProcessingNow, reportError, stopAudio, stopDurationTracking]);
 
   const confirmDictation = useCallback(async () => {
     const gate = confirmGateRef.current;
     if (gate.busy) {
       return;
     }
-    if (!isRecordingRef.current || isProcessingRef.current) {
+    if (!isRecordingRef.current || isProcessingNow()) {
       return;
     }
     const confirmAllowed = canConfirm ? canConfirm() : true;
@@ -430,110 +480,92 @@ export function useDictation(
     gate.busy = true;
     setError(null);
     stopDurationTracking();
-    setIsProcessing(true);
-    isProcessingRef.current = true;
+    isConfirmingRef.current = true;
+    setIsConfirmingAudioStop(true);
 
     const attemptId = attemptGuardRef.current.next();
 
     try {
       await stopAudio();
-      attemptGuardRef.current.assertCurrent(attemptId);
-
-      setStatus({ kind: "uploading" });
-      isRecordingRef.current = false;
-      setIsRecording(false);
-
-      const finalSeq = senderRef.current?.getFinalSeq() ?? -1;
-      if (finalSeq < 0) {
-        handleStreamingTranscriptionSuccess("", generateMessageId());
+      if (!attemptGuardRef.current.isCurrent(attemptId)) {
         return;
       }
-
-      const transcriptText = await ensureFinalTranscript(finalSeq);
-      attemptGuardRef.current.assertCurrent(attemptId);
-      handleStreamingTranscriptionSuccess(transcriptText, generateMessageId());
+      isRecordingRef.current = false;
+      setIsRecording(false);
+      const recording = recordingRef.current!;
+      const transport = transportRef.current!;
+      recording.stopAndSeal();
+      transport.requestFinalizeWithFreshRetryBudget();
     } catch (err) {
       if (!attemptGuardRef.current.isCurrent(attemptId)) {
         return;
       }
-      handleDictationFailure(err);
+      isRecordingRef.current = false;
+      setIsRecording(false);
+      const normalized = toError(err);
+      const recording = recordingRef.current!;
+      const transport = transportRef.current!;
+      if (recording.hasBufferedAudio()) {
+        recording.stopAndSeal();
+        transport.failCapture(normalized.message, recording.asReader());
+      } else {
+        recording.stopAndDiscard();
+        transport.failCapture(normalized.message);
+        reportError(normalized, "Failed to complete dictation");
+      }
     } finally {
+      isConfirmingRef.current = false;
+      setIsConfirmingAudioStop(false);
       gate.busy = false;
     }
-  }, [
-    stopAudio,
-    canConfirm,
-    handleDictationFailure,
-    handleStreamingTranscriptionSuccess,
-    stopDurationTracking,
-    ensureFinalTranscript,
-  ]);
+  }, [canConfirm, isProcessingNow, reportError, stopAudio, stopDurationTracking]);
 
   const retryFailedDictation = useCallback(async () => {
-    if (!senderRef.current?.hasSegments()) {
+    const recording = recordingRef.current!;
+    const transport = transportRef.current!;
+    if (isRecordingRef.current || isProcessingNow() || !recording.hasBufferedAudio()) {
       return;
     }
     setError(null);
-    setStatus({ kind: "uploading" });
-    setIsProcessing(true);
-    isProcessingRef.current = true;
-
-    const attemptId = attemptGuardRef.current.next();
-
-    try {
-      if (!client?.isConnected) {
-        throw new Error(t("common.errors.daemonClientDisconnected"));
-      }
-      senderRef.current.resetStreamForReplay();
-      const finalSeq = senderRef.current.getFinalSeq();
-      const text = await ensureFinalTranscript(finalSeq);
-      attemptGuardRef.current.assertCurrent(attemptId);
-      handleStreamingTranscriptionSuccess(text, generateMessageId());
-    } catch (err) {
-      if (!attemptGuardRef.current.isCurrent(attemptId)) {
-        return;
-      }
-      handleDictationFailure(err);
-    }
-  }, [
-    client,
-    ensureFinalTranscript,
-    handleDictationFailure,
-    handleStreamingTranscriptionSuccess,
-    t,
-  ]);
+    transport.requestFinalizeWithFreshRetryBudget();
+  }, [isProcessingNow]);
 
   const discardFailedDictation = useCallback(() => {
-    setIsProcessing(false);
-    isProcessingRef.current = false;
+    attemptGuardRef.current.cancel();
+    stopDurationTracking();
+    recordingRef.current?.discard();
+    transportRef.current?.cancel();
+    isConfirmingRef.current = false;
+    setIsConfirmingAudioStop(false);
     setDuration(0);
-    setStatus(IDLE);
     setError(null);
-    clearStreamingState();
-  }, [clearStreamingState]);
+    setPartialTranscript("");
+  }, [stopDurationTracking]);
 
   const reset = useCallback(() => {
-    setIsRecording(false);
     isRecordingRef.current = false;
-    setIsProcessing(false);
-    isProcessingRef.current = false;
+    setIsRecording(false);
+    isConfirmingRef.current = false;
+    setIsConfirmingAudioStop(false);
     stopDurationTracking();
     setDuration(0);
     setError(null);
     setStartError(null);
-    setStatus(IDLE);
-    clearStreamingState();
-  }, [clearStreamingState, stopDurationTracking]);
+    setPartialTranscript("");
+    recordingRef.current?.stopAndDiscard();
+    transportRef.current?.cancel();
+  }, [stopDurationTracking]);
 
   // A transcript belongs to the conversation it was spoken to, so a target change drops the
   // recording, any upload in flight and whatever it had to say.
   const abandon = useCallback(() => {
+    const wasActive = isRecordingRef.current || actionGateRef.current.starting;
     startGuardRef.current.cancel();
     attemptGuardRef.current.cancel();
     confirmGateRef.current = { busy: false };
-    discardsAudioRef.current = true;
-    senderRef.current?.cancel();
-    if (isRecordingRef.current) {
+    recordingRef.current?.stopAndDiscard();
+    transportRef.current?.cancel();
+    if (wasActive) {
       void audioStopRef.current({ discard: true }).catch(() => undefined);
     }
     muteControllerRef.current?.release();
@@ -542,27 +574,34 @@ export function useDictation(
 
   useLayoutEffect(() => abandon, [abandon, targetKey]);
 
-  // The cleanup above drops the recording on unmount too, and the audio source stops itself.
-  // Only the sender and any lingering mute claim remain to release.
-  useEffect(
-    () => () => {
-      muteControllerRef.current?.release();
-      senderRef.current?.dispose();
-    },
-    [],
-  );
+  const isProcessing =
+    isConfirmingAudioStop ||
+    (!isRecording &&
+      recordingPhase === "stopped" &&
+      isTransportProcessingWhenStopped(transportState.kind));
+
+  const status = deriveDictationStatus({
+    isRecording,
+    isConfirmingAudioStop,
+    isPaused: audio.isPaused,
+    recordingPhase,
+    transportState,
+  });
 
   return {
     isRecording,
     isRecordingActive,
     isProcessing,
+    recordingPhase,
+    transportState,
+    hasBufferedAudio,
     partialTranscript,
     volume: audio.volume,
     duration,
     error,
     startError,
     clearStartError,
-    status: status.kind === "recording" && audio.isPaused ? { kind: "paused" } : status,
+    status,
     startDictation,
     cancelDictation,
     confirmDictation,
