@@ -93,8 +93,7 @@ import {
 import { openFileExplorer } from "../support/helpers/file-explorer";
 import {
   createTempGithubRepo,
-  githubDaemonAuthEnv,
-  hasGithubAuth,
+  resolveGithubDaemonAuthEnv,
 } from "../support/helpers/github-fixtures";
 import { clickNewChat } from "../support/helpers/launcher";
 import {
@@ -1408,9 +1407,11 @@ test.describe("Composer attachments", () => {
   });
 });
 
+const githubAuthEnv = resolveGithubDaemonAuthEnv();
+
 isolatedHostTest.describe("Composer GitHub attachments", () => {
-  isolatedHostTest.skip(!hasGithubAuth(), "GitHub auth not available in this environment");
-  isolatedHostTest.use({ e2eIsolatedHostEnvironment: githubDaemonAuthEnv() });
+  isolatedHostTest.skip(!githubAuthEnv, "GitHub auth not available in this environment");
+  isolatedHostTest.use({ e2eIsolatedHostEnvironment: githubAuthEnv ?? {} });
 
   isolatedHostTest(
     "attaches an issue and a pull request from the repository picker",

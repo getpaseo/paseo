@@ -1362,6 +1362,7 @@ async function main() {
       PASEO_NODE_ENV: "development",
     };
 
+    const supervisorEntry = path.join(rootDir, "packages/server/scripts/supervisor-entrypoint.ts");
     const daemonEnvFor = (name) => {
       const home = path.join(runtimeDir, `${name}-home`);
       fs.mkdirSync(home, { recursive: true });
@@ -1371,7 +1372,7 @@ async function main() {
     const localDaemon = spawnLogged(
       "local-daemon",
       process.execPath,
-      ["--import", "tsx", path.join(rootDir, "packages/server/scripts/dev-runner.ts")],
+      ["--import", "tsx", supervisorEntry, "--dev"],
       {
         cwd: rootDir,
         env: {
@@ -1390,7 +1391,7 @@ async function main() {
     const remoteDaemon = spawnLogged(
       "remote-daemon",
       process.execPath,
-      ["--import", "tsx", path.join(rootDir, "packages/server/scripts/dev-runner.ts")],
+      ["--import", "tsx", supervisorEntry, "--dev"],
       {
         cwd: rootDir,
         env: {
@@ -1407,7 +1408,7 @@ async function main() {
     const oldDaemon = spawnLogged(
       "old-daemon",
       process.execPath,
-      ["--import", "tsx", path.join(rootDir, "packages/server/scripts/dev-runner.ts")],
+      ["--import", "tsx", supervisorEntry, "--dev"],
       {
         cwd: rootDir,
         env: {
@@ -1424,7 +1425,7 @@ async function main() {
     const routedDaemon = spawnLogged(
       "routed-daemon",
       process.execPath,
-      ["--import", "tsx", path.join(rootDir, "packages/server/scripts/dev-runner.ts")],
+      ["--import", "tsx", supervisorEntry, "--dev"],
       {
         cwd: rootDir,
         env: {

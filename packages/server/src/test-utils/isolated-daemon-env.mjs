@@ -40,6 +40,8 @@ export const ISOLATED_TEST_CLEARED_ENV_KEYS = Object.freeze([
   "CURSOR_TOKEN",
   // OpenCode / Pi / OMP
   "OPENCODE_API_KEY",
+  "OPENCODE_CONFIG",
+  "OPENCODE_CONFIG_CONTENT",
   "OPENCODE_CONFIG_DIR",
   "OPENCODE_DB",
   "PI_CODING_AGENT_DIR",
@@ -75,6 +77,14 @@ export const ISOLATED_TEST_CLEARED_ENV_KEYS = Object.freeze([
   "XDG_STATE_HOME",
 ]);
 
+function isolateEnvInPlace(targetEnv, home) {
+  for (const key of ISOLATED_TEST_CLEARED_ENV_KEYS) {
+    delete targetEnv[key];
+  }
+  targetEnv.HOME = home;
+  targetEnv.USERPROFILE = home;
+}
+
 /**
  * Returns a copy of `baseEnv` pointed at a throwaway `home` directory with all
  * inherited provider login, API key, and config-dir override variables removed.
@@ -82,11 +92,7 @@ export const ISOLATED_TEST_CLEARED_ENV_KEYS = Object.freeze([
  */
 export function createIsolatedTestDaemonEnv(baseEnv, home) {
   const next = { ...baseEnv };
-  for (const key of ISOLATED_TEST_CLEARED_ENV_KEYS) {
-    delete next[key];
-  }
-  next.HOME = home;
-  next.USERPROFILE = home;
+  isolateEnvInPlace(next, home);
   return next;
 }
 
@@ -101,11 +107,7 @@ export function applyIsolatedTestHomeToProcessEnv(home, targetEnv = process.env)
   for (const key of trackedKeys) {
     previous.set(key, targetEnv[key]);
   }
-  for (const key of ISOLATED_TEST_CLEARED_ENV_KEYS) {
-    delete targetEnv[key];
-  }
-  targetEnv.HOME = home;
-  targetEnv.USERPROFILE = home;
+  isolateEnvInPlace(targetEnv, home);
 
   return () => {
     for (const [key, value] of previous) {

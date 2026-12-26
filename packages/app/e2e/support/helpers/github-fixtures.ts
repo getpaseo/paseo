@@ -28,12 +28,13 @@ function resolveGithubConfigDir(): string {
 }
 
 /**
- * Returns only the GitHub CLI auth env vars an isolated test daemon needs to
- * run `gh` in specs that explicitly exercise real GitHub repositories.
- * Leaves the daemon's throwaway HOME and cleared AI provider logins untouched.
+ * Probes `gh auth status` once and returns only the GitHub CLI auth env vars an
+ * isolated test daemon needs, or `null` when GitHub CLI auth is unavailable.
+ * Callers use the single result for both skipping and daemon configuration so
+ * collection never runs two separate probes.
  */
-export function githubDaemonAuthEnv(): Record<string, string> {
-  if (!hasGithubAuth()) return {};
+export function resolveGithubDaemonAuthEnv(): Record<string, string> | null {
+  if (!hasGithubAuth()) return null;
   const env: Record<string, string> = { GH_CONFIG_DIR: resolveGithubConfigDir() };
   if (process.env.GH_TOKEN) env.GH_TOKEN = process.env.GH_TOKEN;
   if (process.env.GITHUB_TOKEN) env.GITHUB_TOKEN = process.env.GITHUB_TOKEN;

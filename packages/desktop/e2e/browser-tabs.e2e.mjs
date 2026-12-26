@@ -1789,10 +1789,11 @@ async function main() {
       FORCE_COLOR: "0",
       NO_COLOR: "1",
     };
+    const supervisorEntry = path.join(rootDir, "packages/server/scripts/supervisor-entrypoint.ts");
     const daemon = spawnLogged(
       "daemon",
       process.execPath,
-      ["--import", "tsx", path.join(rootDir, "packages/server/scripts/dev-runner.ts")],
+      ["--import", "tsx", supervisorEntry, "--dev"],
       {
         cwd: rootDir,
         env: {
@@ -1808,7 +1809,7 @@ async function main() {
     const remoteDaemon = spawnLogged(
       "remote-daemon",
       process.execPath,
-      ["--import", "tsx", path.join(rootDir, "packages/server/scripts/dev-runner.ts")],
+      ["--import", "tsx", supervisorEntry, "--dev"],
       {
         cwd: rootDir,
         env: {

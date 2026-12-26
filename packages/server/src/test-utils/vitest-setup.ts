@@ -10,9 +10,7 @@ import { cleanupGitFixtureTemplates } from "./git-fixture.js";
 import { applyIsolatedTestHomeToProcessEnv } from "./isolated-daemon-env.mjs";
 
 function isRealOrLocalE2ETest(): boolean {
-  const workerFilepath = (globalThis as { __vitest_worker__?: { filepath?: string } })
-    .__vitest_worker__?.filepath;
-  const testPath = workerFilepath ?? expect.getState().testPath;
+  const testPath = expect.getState().testPath;
   return typeof testPath === "string" && /\.(?:real|local)\.e2e\.test\.tsx?$/u.test(testPath);
 }
 
