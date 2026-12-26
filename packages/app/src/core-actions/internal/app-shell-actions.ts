@@ -13,7 +13,7 @@ import {
   navigateToLastWorkspace,
   navigateToWorkspace,
 } from "@/stores/navigation-active-workspace-store";
-import { triggerWorkspaceSwitcherCycle } from "@/workspace-switcher";
+import { readCurrentPluginScreen, triggerWorkspaceSwitcherCycle } from "@/workspace-switcher";
 import { type AppShell, createAppShellRuns, returnFromSettings } from "./app-shell-runs";
 import { useCoreActionRuns } from "./provider";
 import { getWorkspaceSwitcherReleaseModifier } from "./workspace-keys";
@@ -115,13 +115,14 @@ export function useAppShellActions({
     },
     navigateToLastWorkspace,
     cycleWorkspaceSwitcher: (delta) => {
-      const currentWorkspace = readSelectedWorkspace();
+      const current =
+        readSelectedWorkspace() ?? readCurrentPluginScreen(getRouteLocation().pathname);
       const releaseModifier = getWorkspaceSwitcherReleaseModifier({
         delta,
         platform: getDisplayPlatform(),
         bindings,
       });
-      return triggerWorkspaceSwitcherCycle({ delta, releaseModifier, currentWorkspace });
+      return triggerWorkspaceSwitcherCycle({ delta, releaseModifier, current });
     },
     openProjectPicker: () => {
       void openProjectPicker();

@@ -1,15 +1,28 @@
 import { selectPrHintFromStatus } from "@/git/pr-hint";
+import { pluginRegistry } from "@/plugins/registry";
+import { parsePluginSurfaceRoute } from "@/plugins/routes";
+import {
+  resolvePluginScreenTitle,
+  resolvePluginSurfaceContribution,
+} from "@/plugins/surface-contribution";
 import { getHostRuntimeStore } from "@/runtime/host-runtime";
-import type { ActiveWorkspaceSelection } from "@/stores/last-workspace-selection";
 import { useSessionStore, type WorkspaceDescriptor } from "@/stores/session-store";
 import { buildProjects, type WorkspaceSummary } from "@/utils/projects";
 import { resolveWorkspaceMapKeyByIdentity } from "@/utils/workspace-identity";
 import {
   buildWorkspaceSwitcherCandidates,
   isWorkspaceCandidateEligible,
+  type SwitcherCandidate,
+  type SwitcherScreenCandidate,
   type SwitcherWorkspaceCandidate,
   type SwitcherWorkspaceProject,
 } from "./candidates";
+import {
+  isScreenLocation,
+  switcherLocationKey,
+  type SwitcherLocation,
+  type SwitcherScreenLocation,
+} from "./location";
 
 function toCandidate(input: {
   serverId: string;
@@ -22,6 +35,7 @@ function toCandidate(input: {
     ? selectPrHintFromStatus(descriptor.githubRuntime.pullRequest, descriptor.forge)
     : null;
   return {
+    kind: "workspace",
     serverId,
     workspaceId: workspace.id,
     workspaceKey: `${serverId}:${workspace.id}`,
@@ -94,7 +108,55 @@ function readLiveWorkspaceCandidates(): SwitcherWorkspaceCandidate[] {
   return candidates;
 }
 
-export function isWorkspaceCandidateStillLive(target: ActiveWorkspaceSelection): boolean {
+/** The screen as its installed plugin contributes it now, or null once the plugin or screen is gone. */
+function readScreenCandidate(location: SwitcherScreenLocation): SwitcherScreenCandidate | null {
+  const plugin = pluginRegistry
+    .getSnapshot()
+    .find(
+      (installed) => installed.serverId === location.serverId && installed.id === location.pluginId,
+    );
+  const screen = plugin?.surfaces.find((surface) => surface.id === location.screenId);
+  if (!plugin || !screen) return null;
+  return {
+    kind: "screen",
+    key: switcherLocationKey(location),
+    serverId: location.serverId,
+    pluginId: location.pluginId,
+    screenId: location.screenId,
+    params: location.params,
+    title: resolvePluginScreenTitle(screen, null, location.params, (text) =>
+      plugin.i18n.resolve(text, plugin.locale),
+    ),
+    icon: screen.icon ?? null,
+  };
+}
+
+/** The plugin screen open at `pathname`, keyed for the switcher, or null on any other route. */
+export function readCurrentPluginScreen(pathname: string): SwitcherScreenLocation | null {
+  const route = parsePluginSurfaceRoute(pathname);
+  if (!route) return null;
+  const plugin =
+    pluginRegistry
+      .getSnapshot()
+      .find(
+        (installed) => installed.serverId === route.serverId && installed.id === route.pluginId,
+      ) ?? null;
+  const screen = resolvePluginSurfaceContribution(plugin, route.identity).surface;
+  if (!screen) return null;
+  return { serverId: route.serverId, pluginId: route.pluginId, screenId: screen.id, params: {} };
+}
+
+function readScreenCandidates(locations: readonly SwitcherLocation[]): SwitcherScreenCandidate[] {
+  const candidates: SwitcherScreenCandidate[] = [];
+  for (const location of locations) {
+    if (!isScreenLocation(location)) continue;
+    const candidate = readScreenCandidate(location);
+    if (candidate) candidates.push(candidate);
+  }
+  return candidates;
+}
+
+function isWorkspaceStillLive(target: SwitcherWorkspaceCandidate): boolean {
   const workspaces = useSessionStore.getState().sessions[target.serverId]?.workspaces;
   if (!workspaces) return false;
   const mapKey = resolveWorkspaceMapKeyByIdentity({
@@ -109,15 +171,23 @@ export function isWorkspaceCandidateStillLive(target: ActiveWorkspaceSelection):
   });
 }
 
+export function isSwitcherCandidateStillLive(target: SwitcherCandidate): boolean {
+  if (target.kind === "screen") return readScreenCandidate(target) !== null;
+  return isWorkspaceStillLive(target);
+}
+
 export function readWorkspaceSwitcherCandidates(input: {
-  mru: readonly ActiveWorkspaceSelection[];
-  currentWorkspace: ActiveWorkspaceSelection | null;
+  mru: readonly SwitcherLocation[];
+  current: SwitcherLocation | null;
   limit?: number;
-}): SwitcherWorkspaceCandidate[] {
+}): SwitcherCandidate[] {
+  // MRU first: it holds the params the current screen was opened with.
+  const visited = input.current ? [...input.mru, input.current] : input.mru;
   return buildWorkspaceSwitcherCandidates({
     mru: input.mru,
-    currentWorkspace: input.currentWorkspace,
+    current: input.current,
     availableWorkspaces: readLiveWorkspaceCandidates(),
+    availableScreens: readScreenCandidates(visited),
     limit: input.limit,
   });
 }

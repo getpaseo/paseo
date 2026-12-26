@@ -1,5 +1,5 @@
-import type { ActiveWorkspaceSelection } from "@/stores/last-workspace-selection";
-import type { SwitcherWorkspaceCandidate } from "./candidates";
+import { switcherCandidateKey, type SwitcherCandidate } from "./candidates";
+import { switcherLocationKey, type SwitcherLocation } from "./location";
 
 export const WORKSPACE_SWITCHER_HOLD_DELAY_MS = 110;
 
@@ -25,7 +25,7 @@ export interface WorkspaceSwitcherSnapshot {
   readonly phase: SwitcherSessionPhase;
   readonly mode: SwitcherSessionMode;
   readonly releaseModifier: SwitcherReleaseModifier | null;
-  readonly items: readonly SwitcherWorkspaceCandidate[];
+  readonly items: readonly SwitcherCandidate[];
   readonly selectedIndex: number;
   readonly lastCloseReason: "commit" | "cancel" | null;
 }
@@ -36,12 +36,12 @@ export interface WorkspaceSwitcherSession {
   triggerCycle(input: {
     delta: 1 | -1;
     releaseModifier: SwitcherReleaseModifier | null;
-    currentWorkspace: ActiveWorkspaceSelection | null;
-    getItems: () => readonly SwitcherWorkspaceCandidate[];
+    current: SwitcherLocation | null;
+    getItems: () => readonly SwitcherCandidate[];
   }): boolean;
   openSticky(input: {
-    currentWorkspace: ActiveWorkspaceSelection | null;
-    getItems: () => readonly SwitcherWorkspaceCandidate[];
+    current: SwitcherLocation | null;
+    getItems: () => readonly SwitcherCandidate[];
   }): void;
   step(delta: 1 | -1): void;
   selectIndex(index: number): void;
@@ -76,23 +76,21 @@ const defaultScheduler: SwitcherTimerScheduler<ReturnType<typeof setTimeout>> = 
   clearTimeout: (handle) => clearTimeout(handle),
 };
 
-function matchesSelection(
-  candidate: SwitcherWorkspaceCandidate | undefined,
-  selection: ActiveWorkspaceSelection | null,
+function matchesLocation(
+  candidate: SwitcherCandidate | undefined,
+  location: SwitcherLocation | null,
 ): boolean {
-  if (!candidate || !selection) return false;
-  return (
-    candidate.serverId === selection.serverId && candidate.workspaceId === selection.workspaceId
-  );
+  if (!candidate || !location) return false;
+  return switcherCandidateKey(candidate) === switcherLocationKey(location);
 }
 
 function initialSelectedIndex(
-  items: readonly SwitcherWorkspaceCandidate[],
-  currentWorkspace: ActiveWorkspaceSelection | null,
+  items: readonly SwitcherCandidate[],
+  current: SwitcherLocation | null,
   delta: 1 | -1,
 ): number {
   if (items.length <= 1) return 0;
-  const startsOnFirst = matchesSelection(items[0], currentWorkspace);
+  const startsOnFirst = matchesLocation(items[0], current);
   if (delta > 0) {
     return startsOnFirst ? 1 : 0;
   }
@@ -129,7 +127,7 @@ function isReleaseModifierReleased(
 }
 
 export function createWorkspaceSwitcherSession<Handle = ReturnType<typeof setTimeout>>(options: {
-  onCommit: (target: SwitcherWorkspaceCandidate) => void;
+  onCommit: (target: SwitcherCandidate) => void;
   scheduler?: SwitcherTimerScheduler<Handle>;
   holdDelayMs?: number;
 }): WorkspaceSwitcherSession {
@@ -183,7 +181,7 @@ export function createWorkspaceSwitcherSession<Handle = ReturnType<typeof setTim
     });
   }
 
-  function commitTarget(target: SwitcherWorkspaceCandidate | undefined): boolean {
+  function commitTarget(target: SwitcherCandidate | undefined): boolean {
     if (!target) {
       cancel();
       return false;
@@ -214,8 +212,8 @@ export function createWorkspaceSwitcherSession<Handle = ReturnType<typeof setTim
   function triggerCycle(input: {
     delta: 1 | -1;
     releaseModifier: SwitcherReleaseModifier | null;
-    currentWorkspace: ActiveWorkspaceSelection | null;
-    getItems: () => readonly SwitcherWorkspaceCandidate[];
+    current: SwitcherLocation | null;
+    getItems: () => readonly SwitcherCandidate[];
   }): boolean {
     if (snapshot.phase !== "idle") {
       step(input.delta);
@@ -226,11 +224,11 @@ export function createWorkspaceSwitcherSession<Handle = ReturnType<typeof setTim
     if (items.length === 0) {
       return false;
     }
-    if (items.length === 1 && matchesSelection(items[0], input.currentWorkspace)) {
+    if (items.length === 1 && matchesLocation(items[0], input.current)) {
       return false;
     }
 
-    const selectedIndex = initialSelectedIndex(items, input.currentWorkspace, input.delta);
+    const selectedIndex = initialSelectedIndex(items, input.current, input.delta);
     clearHoldTimer();
 
     if (input.releaseModifier === null) {
@@ -265,12 +263,12 @@ export function createWorkspaceSwitcherSession<Handle = ReturnType<typeof setTim
   }
 
   function openSticky(input: {
-    currentWorkspace: ActiveWorkspaceSelection | null;
-    getItems: () => readonly SwitcherWorkspaceCandidate[];
+    current: SwitcherLocation | null;
+    getItems: () => readonly SwitcherCandidate[];
   }) {
     clearHoldTimer();
     const items = [...input.getItems()];
-    const selectedIndex = initialSelectedIndex(items, input.currentWorkspace, 1);
+    const selectedIndex = initialSelectedIndex(items, input.current, 1);
     setSnapshot({
       phase: "visible",
       mode: "sticky",

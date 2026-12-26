@@ -1,7 +1,7 @@
+import { navigateToPluginScreen } from "@/plugins/navigation";
 import {
   getLastWorkspaceSelection,
   navigateToWorkspace,
-  type ActiveWorkspaceSelection,
 } from "@/stores/navigation-active-workspace-store";
 import { useKeyboardShortcutsStore } from "@/stores/keyboard-shortcuts-store";
 import { workspaceMruStore } from "../mru";
@@ -11,11 +11,16 @@ import {
   type SwitcherReleaseModifier,
   type WorkspaceSwitcherSnapshot,
 } from "./session";
-import { isWorkspaceCandidateStillLive, readWorkspaceSwitcherCandidates } from "./snapshot";
+import type { SwitcherLocation } from "./location";
+import { isSwitcherCandidateStillLive, readWorkspaceSwitcherCandidates } from "./snapshot";
 
 export const workspaceSwitcherSession = createWorkspaceSwitcherSession({
   onCommit(target) {
-    if (!isWorkspaceCandidateStillLive(target)) {
+    if (!isSwitcherCandidateStillLive(target)) {
+      return;
+    }
+    if (target.kind === "screen") {
+      navigateToPluginScreen(target);
       return;
     }
     navigateToWorkspace({
@@ -28,16 +33,16 @@ export const workspaceSwitcherSession = createWorkspaceSwitcherSession({
 export function triggerWorkspaceSwitcherCycle(input: {
   delta: 1 | -1;
   releaseModifier: SwitcherReleaseModifier | null;
-  currentWorkspace: ActiveWorkspaceSelection | null;
+  current: SwitcherLocation | null;
 }): boolean {
   const started = workspaceSwitcherSession.triggerCycle({
     delta: input.delta,
     releaseModifier: input.releaseModifier,
-    currentWorkspace: input.currentWorkspace,
+    current: input.current,
     getItems: () =>
       readWorkspaceSwitcherCandidates({
         mru: workspaceMruStore.getOrder(),
-        currentWorkspace: input.currentWorkspace,
+        current: input.current,
       }),
   });
   if (started) {
@@ -48,15 +53,15 @@ export function triggerWorkspaceSwitcherCycle(input: {
 }
 
 export function openWorkspaceSwitcherSticky(
-  currentWorkspace: ActiveWorkspaceSelection | null = getLastWorkspaceSelection(),
+  current: SwitcherLocation | null = getLastWorkspaceSelection(),
 ): void {
   useKeyboardShortcutsStore.getState().resetModifiers();
   workspaceSwitcherSession.openSticky({
-    currentWorkspace,
+    current,
     getItems: () =>
       readWorkspaceSwitcherCandidates({
         mru: workspaceMruStore.getOrder(),
-        currentWorkspace,
+        current,
       }),
   });
 }

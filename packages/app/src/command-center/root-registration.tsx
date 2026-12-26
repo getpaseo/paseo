@@ -29,7 +29,7 @@ import { useKeyboardShortcutsStore } from "@/stores/keyboard-shortcuts-store";
 import { usePanelStore } from "@/stores/panel-store";
 import { useSidebarViewStore } from "@/stores/sidebar-view-store";
 import { useGetCurrentRouteLocation } from "@/navigation/route-location";
-import { openWorkspaceSwitcherSticky } from "@/workspace-switcher";
+import { openWorkspaceSwitcherSticky, readCurrentPluginScreen } from "@/workspace-switcher";
 import { clearCommandCenterFocusRestoreElement } from "@/utils/command-center-focus-restore";
 import { copyToClipboard } from "@/utils/copy-to-clipboard";
 import {
@@ -196,7 +196,10 @@ export function CommandCenterRootActions() {
         visibility: "query",
         run: () => {
           clearCommandCenterFocusRestoreElement();
-          openWorkspaceSwitcherSticky(getRouteLocation().activeWorkspace);
+          const location = getRouteLocation();
+          openWorkspaceSwitcherSticky(
+            location.activeWorkspace ?? readCurrentPluginScreen(location.pathname),
+          );
         },
         presentation: {
           kind: "action",

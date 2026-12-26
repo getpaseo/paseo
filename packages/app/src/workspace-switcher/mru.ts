@@ -5,6 +5,7 @@ import {
   WORKSPACE_MRU_STORAGE_KEY,
   type WorkspaceMruStorage,
 } from "./internal/mru-store";
+import type { SwitcherScreenLocation } from "./internal/location";
 
 const workspaceMruStorage: WorkspaceMruStorage = {
   read: () => AsyncStorage.getItem(WORKSPACE_MRU_STORAGE_KEY),
@@ -16,6 +17,10 @@ export const workspaceMruStore = createWorkspaceMruStore(workspaceMruStorage);
 
 export function recordWorkspaceVisit(selection: ActiveWorkspaceSelection): void {
   workspaceMruStore.recordVisit(selection);
+}
+
+export function recordPluginScreenVisit(location: SwitcherScreenLocation): void {
+  workspaceMruStore.recordVisit(location);
 }
 
 export function hydrateWorkspaceMru(): Promise<void> {

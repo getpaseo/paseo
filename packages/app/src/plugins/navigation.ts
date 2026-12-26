@@ -46,6 +46,16 @@ function pushPluginScreenRoute(input: {
   }
 }
 
+/** Opens a screen the app already resolved, such as a recent screen picked in the switcher. */
+export function navigateToPluginScreen(input: {
+  serverId: string;
+  pluginId: string;
+  screenId: string;
+  params: PluginScreenParams;
+}): void {
+  pushPluginScreenRoute(input);
+}
+
 export function openPluginScreen(input: {
   plugin: InstalledPlugin;
   screen: PluginOpenScreenInput;

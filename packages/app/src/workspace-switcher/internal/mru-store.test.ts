@@ -144,4 +144,34 @@ describe("workspace MRU store", () => {
       { serverId: "h", workspaceId: "ws-2" },
     ]);
   });
+
+  it("keeps plugin screen visits beside workspace visits, one entry per screen with its last params", async () => {
+    const storage = new InMemoryWorkspaceMruStorage();
+    const store = createWorkspaceMruStore(storage);
+
+    store.recordVisit({ serverId: "host-a", workspaceId: "ws-1" });
+    store.recordVisit({
+      serverId: "host-a",
+      pluginId: "notes",
+      screenId: "note",
+      params: { id: "1" },
+    });
+    store.recordVisit({ serverId: "host-a", workspaceId: "ws-2" });
+    store.recordVisit({
+      serverId: "host-a",
+      pluginId: "notes",
+      screenId: "note",
+      params: { id: "2" },
+    });
+
+    expect(store.getOrder()).toEqual([
+      { serverId: "host-a", pluginId: "notes", screenId: "note", params: { id: "2" } },
+      { serverId: "host-a", workspaceId: "ws-2" },
+      { serverId: "host-a", workspaceId: "ws-1" },
+    ]);
+
+    const reloaded = createWorkspaceMruStore(storage);
+    await reloaded.hydrate();
+    expect(reloaded.getOrder()).toEqual(store.getOrder());
+  });
 });
