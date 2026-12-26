@@ -7,10 +7,11 @@ import {
   useRef,
   useState,
   type ReactElement,
+  type ReactNode,
 } from "react";
 import { findNodeHandle, View, type PointerEvent } from "react-native";
 import type { DragHandleProps } from "../../types";
-import type { PointerDriverHostProps } from "./controllers";
+import type { PointerDragGroupProps, PointerDriverHostProps } from "./controllers";
 import {
   createGpuiPointerController,
   type GpuiCaptureHandle,
@@ -18,6 +19,14 @@ import {
   type GpuiPointerController,
   type GpuiPointerSample,
 } from "./gpui-controller";
+
+export type { PointerDragGroupProps } from "./controllers";
+
+export const REQUIRES_TRANSFORM_HOST_EPOCH_RESET: boolean = false;
+
+export function PointerDragGroup({ children }: PointerDragGroupProps): ReactNode {
+  return children;
+}
 
 const GpuiHandleContext = createContext<GpuiPointerController | null>(null);
 

@@ -570,6 +570,24 @@ describe("GPUI Metro platform rule", () => {
     ).toEqual([]);
   });
 
+  test("the GPUI dnd pointer driver never pulls in native pan, haptics, worklets, or content-drag", () => {
+    const { visited, specifiers } = walkGpuiImportGraph(
+      path.join(APP_DIR, "src/dnd/internal/driver/pointer-driver.gpui.tsx"),
+    );
+
+    expect(
+      [...visited].filter((file) => /use-native-pan|native-drag-group|content-drag/.test(file)),
+    ).toEqual([]);
+    expect(
+      [...specifiers].filter(
+        (name) =>
+          name === "expo-haptics" ||
+          name === "react-native-worklets" ||
+          name.includes("content-drag"),
+      ),
+    ).toEqual([]);
+  });
+
   // Only a bundle runs this plugin, and it rejects some export shapes that typecheck.
   test("React Native codegen accepts the terminal package's bindings", () => {
     const { transformSync } = require("@babel/core") as typeof import("@babel/core");
