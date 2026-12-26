@@ -1,7 +1,8 @@
-import { replayCursorPresentation } from "./test-utils/xterm-receiver.js";
+import { createXtermReceiver, replayCursorPresentation } from "./test-utils/xterm-receiver.js";
 import { resolveDefaultTerminalShell } from "./default-terminal-shell.js";
 import { TerminalInputModeTracker } from "@getpaseo/protocol/terminal-input-mode";
-import { createTerminalSerializer } from "./terminal-serializer.js";
+import { createHeadlessTerminalEmulator } from "./headless-terminal.js";
+import { resolveTerminalPalette } from "./terminal-palette.js";
 import { readTerminalState } from "./test-utils/terminal-state.js";
 import type { TerminalState } from "@getpaseo/protocol/messages";
 import { describe, it, expect, afterEach, vi } from "vitest";
@@ -1080,8 +1081,6 @@ describe("resize", () => {
         cwd: realpathSync(tmpdir()),
         rows: 4,
         cols: 40,
-        // The Ghostty engine decides whether growing the screen reveals history.
-        baseEnv: { ...process.env, PASEO_TERMINAL_VT_ENGINE: "ghostty" } as Record<string, string>,
         command: process.execPath,
         args: [
           "-e",
@@ -1436,37 +1435,35 @@ it.runIf(isPlatform("linux", "darwin"))(
 it.each([false, true])(
   "serializes styled Unicode, cursor presentation and modes directly (alternate=%s)",
   async (alternate) => {
-    // Exercise the serializer's input model directly. ConPTY renders program
+    // Exercise the emulator's replay serializer directly. ConPTY renders program
     // output: it consumes input modes and need not publish a hidden cursor move.
-    const terminal = new xterm.Terminal({
+    const terminal = await createHeadlessTerminalEmulator({
       rows: 4,
       cols: 16,
-      scrollback: 10000,
-      allowProposedApi: true,
+      scrollbackLines: 10000,
+      palette: resolveTerminalPalette(undefined),
+      callbacks: {
+        onWritePty: () => {},
+        onTitleChange: () => {},
+        onCommandFinished: () => {},
+      },
     });
-    const serialize = createTerminalSerializer(terminal);
-    const inputModes = new TerminalInputModeTracker();
     const content =
       Array.from({ length: 8 }, (_, i) => "normal-" + i + "\r\n").join("") +
       (alternate ? "\x1b[?1049h\x1b[H" : "") +
       "\x1b[38;2;255;128;64;4m界é🙂\x1b[0m\r\nVIEW-READY\x1b[?1h\x1b[?2004h\x1b[>1u\x1b[?9001h\x1b[?7l\x1b[?1000h\x1b[5 q\x1b[?25l";
     const output = content + "\x1b[2;7H";
-    await new Promise<void>((resolve) => terminal.write(output, resolve));
-    inputModes.feed(output);
-    const data = serialize();
+    terminal.write(output);
+    const data = terminal.serializeReplay();
+    const preamble = terminal.getInputModePreamble();
     const ansi = new TextDecoder().decode(data);
-    expect(ansi).toContain("\x1b[?25l\x1b[5 q");
     expect(ansi).not.toContain("NaN");
-    expect(terminal.buffer.normal.baseY).toBeGreaterThan(0);
-    const receiver = new xterm.Terminal({
-      rows: 4,
-      cols: 16,
-      scrollback: 10000,
-      allowProposedApi: true,
-    });
+    expect(await replayCursorPresentation(data)).toEqual({ visible: false, styles: [5] });
+    expect(terminal.getRetainedHistoryLines()).toBeGreaterThan(0);
+    const receiver = createXtermReceiver({ rows: 4, cols: 16 });
     try {
       await new Promise<void>((resolve) => receiver.write(data, resolve));
-      await new Promise<void>((resolve) => receiver.write(inputModes.getPreamble(), resolve));
+      await new Promise<void>((resolve) => receiver.write(preamble, resolve));
       expect(receiver.buffer.active.type).toBe(alternate ? "alternate" : "normal");
       const lines = Array.from({ length: receiver.buffer.active.length }, (_, i) =>
         receiver.buffer.active.getLine(i)!.translateToString(true),
@@ -1490,7 +1487,7 @@ it.each([false, true])(
         mouseTrackingMode: "vt200",
       });
       const modes = new TerminalInputModeTracker();
-      modes.feed(ansi + inputModes.getPreamble());
+      modes.feed(ansi + preamble);
       expect(modes.getState()).toMatchObject({
         kittyKeyboardFlags: 1,
         win32InputMode: true,
@@ -1509,9 +1506,17 @@ it.each([
   { name: "SGR pixels", modes: "\x1b[?1016h", wheel: "\x1b[<64;80;90M" },
   { name: "disabled SGR", modes: "\x1b[?1006h\x1b[?1006l", wheel: "\x1b[M`*%" },
 ])("preserves $name wheel reports across repeated terminal replays", async (input) => {
-  const source = new xterm.Terminal({ rows: 10, cols: 80, allowProposedApi: true });
-  const receiver = new xterm.Terminal({ rows: 10, cols: 80, allowProposedApi: true });
-  const serialize = createTerminalSerializer(source);
+  const source = await createHeadlessTerminalEmulator({
+    rows: 10,
+    cols: 80,
+    palette: resolveTerminalPalette(undefined),
+    callbacks: {
+      onWritePty: () => {},
+      onTitleChange: () => {},
+      onCommandFinished: () => {},
+    },
+  });
+  const receiver = createXtermReceiver({ rows: 10, cols: 80 });
   const wheel = {
     button: 4,
     action: 0,
@@ -1534,12 +1539,10 @@ it.each([
     }
   )._core.mouseStateService;
   try {
-    await new Promise<void>((resolve) =>
-      source.write("\x1b[?1049h\x1b[?1002h" + input.modes + "TRANSCRIPT", resolve),
-    );
+    source.write("\x1b[?1049h\x1b[?1002h" + input.modes + "TRANSCRIPT");
     for (let replay = 0; replay < 2; replay++) {
       receiver.reset();
-      await new Promise<void>((resolve) => receiver.write(serialize(), resolve));
+      await new Promise<void>((resolve) => receiver.write(source.serializeReplay(), resolve));
       expect(receiver.buffer.active.type).toBe("alternate");
       expect(receiver.modes.mouseTrackingMode).toBe("drag");
       expect(mouse.encodeMouseEvent(wheel)).toBe(input.wheel);
@@ -1648,30 +1651,21 @@ it.each(
 )(
   "replays a full-width row without losing cursor state ($alternate, pendingWrap=$pendingWrap)",
   async (input) => {
-    const source = new xterm.Terminal({
+    const source = await createHeadlessTerminalEmulator({
       rows: 4,
       cols: 16,
-      scrollback: 10000,
-      allowProposedApi: true,
+      scrollbackLines: 10000,
+      palette: resolveTerminalPalette(undefined),
+      callbacks: {
+        onWritePty: () => {},
+        onTitleChange: () => {},
+        onCommandFinished: () => {},
+      },
     });
-    const serialize = createTerminalSerializer(source);
-    const receiver = new xterm.Terminal({
-      rows: 4,
-      cols: 16,
-      scrollback: 10000,
-      allowProposedApi: true,
-    });
+    const receiver = createXtermReceiver({ rows: 4, cols: 16 });
     try {
-      await new Promise<void>((resolve) =>
-        source.write(
-          (input.alternate ? "\x1b[?1049h" : "") + "x".repeat(16) + input.position,
-          resolve,
-        ),
-      );
-      expect({ row: source.buffer.active.cursorY, col: source.buffer.active.cursorX }).toEqual(
-        input.cursor,
-      );
-      await new Promise<void>((resolve) => receiver.write(serialize(), resolve));
+      source.write((input.alternate ? "\x1b[?1049h" : "") + "x".repeat(16) + input.position);
+      await new Promise<void>((resolve) => receiver.write(source.serializeReplay(), resolve));
       expect({ row: receiver.buffer.active.cursorY, col: receiver.buffer.active.cursorX }).toEqual(
         input.cursor,
       );
