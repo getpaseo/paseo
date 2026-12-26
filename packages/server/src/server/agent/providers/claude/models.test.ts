@@ -1469,6 +1469,40 @@ describe("resolveClaudeModelCapabilities (manifest fallback)", () => {
   });
 });
 
+describe("resolveClaudeModelCapabilities (configured models)", () => {
+  const renamed = {
+    provider: "claude",
+    id: "new-gateway/claude-opus-4-8",
+    aliases: ["old-gateway/claude-opus-4-8"],
+    label: "Opus 4.8",
+    thinkingOptions: [
+      { id: "off", label: "Off" },
+      { id: "high", label: "High" },
+    ],
+  };
+
+  it("honors declared thinking options for an agent saved under an alias", () => {
+    expect(
+      resolveClaudeModelCapabilities("old-gateway/claude-opus-4-8", null, [renamed])
+        .supportsThinkingDisabled,
+    ).toBe(true);
+  });
+
+  it("prefers the model with the exact ID over one that lists it as an alias", () => {
+    const exact = {
+      provider: "claude",
+      id: "old-gateway/claude-opus-4-8",
+      label: "Opus 4.8 (old gateway)",
+      thinkingOptions: [{ id: "high", label: "High" }],
+    };
+
+    expect(
+      resolveClaudeModelCapabilities("old-gateway/claude-opus-4-8", null, [renamed, exact])
+        .supportsThinkingDisabled,
+    ).toBe(false);
+  });
+});
+
 describe("resolveDiscoveredClaudeCatalog", () => {
   it("folds version-filtered manifest rows as legacy on unrestricted built-in alias fallback and respects fast_mode_disabled_reason", () => {
     const rows = [
