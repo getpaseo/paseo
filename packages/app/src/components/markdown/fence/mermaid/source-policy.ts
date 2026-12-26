@@ -12,6 +12,30 @@
 const UNSAFE_MERMAID_SOURCE =
   /@\s*\{|url\s*\(|@import\b|themeCSS|&#|<(?!\/?(?:br|i)\s*\/?>)[a-z!/]/i;
 
+// Class and state diagrams write annotations as `<<name>>`, which the tag check reads as HTML.
+// Only Mermaid's own names are exempt, and only in the diagram type that defines them.
+const DIAGRAM_ANNOTATIONS = [
+  {
+    diagram: /^\s*classDiagram(?:-v2)?(?=\s|$)/,
+    annotation: /(?<!<)<<(?:interface|abstract|enumeration|service)>>(?!>)/gi,
+  },
+  {
+    diagram: /^\s*stateDiagram(?:-v2)?(?=\s|$)/,
+    annotation: /(?<!<)<<(?:choice|fork|join)>>(?!>)/gi,
+  },
+];
+
+// Replaced with a space so the text on either side cannot join into a new construct.
+function removeDiagramAnnotations(code: string): string {
+  if (!code.includes("<<")) return code;
+  const header = code.trimStart().replace(/^---[ \t]*\r?\n[\s\S]*?\n---[ \t]*(?=\r?\n|$)/, "");
+  const declaration = header
+    .split("\n")
+    .find((line) => line.trim() && !line.trimStart().startsWith("%%"));
+  const type = DIAGRAM_ANNOTATIONS.find(({ diagram }) => diagram.test(declaration ?? ""));
+  return type ? code.replace(type.annotation, " ") : code;
+}
+
 // Mermaid labels can contain escaped text. Decode the escape forms we care
 // about before running the denylist so disguised HTML still gets caught.
 // Invalid escape sequences fail closed and fall back to the source block.
@@ -41,10 +65,11 @@ function decodeCodePointEscape(value: number): string {
 }
 
 export function containsUnsafeMermaidSource(code: string): boolean {
-  if (UNSAFE_MERMAID_SOURCE.test(code)) {
+  const source = removeDiagramAnnotations(code);
+  if (UNSAFE_MERMAID_SOURCE.test(source)) {
     return true;
   }
-  const normalized = normalizeMermaidSource(code);
+  const normalized = normalizeMermaidSource(source);
   if (normalized === null) {
     return true;
   }
