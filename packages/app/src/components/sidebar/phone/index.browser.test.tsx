@@ -1,7 +1,9 @@
 import type { UsageReportEntry } from "@getpaseo/protocol/messages";
 import { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import AsyncStorage from "@react-native-async-storage/async-storage";
-import { PortalProvider } from "@gorhom/portal";
+import { BottomSheetModalProvider } from "@gorhom/bottom-sheet";
+import { PortalHost, PortalProvider } from "@gorhom/portal";
+import { SheetHostScope } from "@/components/ui/isolated-bottom-sheet-modal";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import React, { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -35,8 +37,11 @@ import type { HostProfile } from "@/types/host-connection";
 import { ShellLayoutProvider } from "@/shell-layout/provider";
 import { RegionSlot } from "@/shell-layout/region-slot";
 import { useShellLayout } from "@/shell-layout/provider";
-import type { ShellIntent } from "@/shell-layout/types";
+import type { ShellIntent, ViewportSnapshot } from "@/shell-layout/types";
+import { CompactViewportContext, ViewportContext } from "@/shell-layout/viewport-context";
 import { ViewportProvider } from "@/shell-layout/viewport-provider";
+import { VerticalBarSlotHost, type WindowLayout } from "@/window-layout";
+import { WindowLayoutContext } from "@/window-layout/context";
 import { usePanelStore } from "@/stores/panel-store";
 import { useSessionStore, type WorkspaceDescriptor } from "@/stores/session-store";
 import { useSidebarCollapsedSectionsStore } from "@/stores/sidebar-collapsed-sections-store";
@@ -44,6 +49,7 @@ import { useSidebarViewStore } from "@/stores/sidebar-view-store";
 import { seedSessionWorkspaces } from "@/test/seed-session";
 import { useUsageSummaryLines } from "@/usage/summary-lines";
 import { WindowChromeProvider } from "@/utils/desktop-window";
+import { catalogFixture } from "@/plugins/catalog-fixture";
 
 class FakeMediaQueryList {
   private readonly listeners = new Set<() => void>();
@@ -109,6 +115,11 @@ const COMPACT_INTENT: ShellIntent = {
   centerMinWidth: 360,
   hasTopLeftWindowControls: false,
   floatingHeaderEligible: false,
+};
+
+const HIDDEN_CHROME_INTENT: ShellIntent = {
+  ...COMPACT_INTENT,
+  chromeEnabled: false,
 };
 
 function HarnessShell({ children }: { children: ReactNode }) {
@@ -233,7 +244,7 @@ async function installUsageHost(options: {
     pluginRegistry.installCatalog(
       USAGE_HOST_ID,
       [
-        {
+        catalogFixture({
           id: "usage-test-plugin",
           requirements: { paseo: ">=0.8.0" },
           clientBundle: `(function(require) {
@@ -250,7 +261,7 @@ async function installUsageHost(options: {
               return function() {};
             }};
           })`,
-        },
+        }),
       ],
       { client, audio: { play: async () => 0 } },
     );
@@ -384,7 +395,7 @@ async function installPluginSidebarView() {
   pluginRegistry.installCatalog(
     PLUGIN_HOST_ID,
     [
-      {
+      catalogFixture({
         id: PLUGIN_ID,
         requirements: { paseo: ">=0.8.0" },
         clientBundle: `(function(require) {
@@ -468,7 +479,7 @@ async function installPluginSidebarView() {
             return function() {};
           }};
         })`,
-      },
+      }),
     ],
     { client, audio: { play: async () => 0 } },
   );
@@ -1209,5 +1220,448 @@ describe("Cold-start compact sidebar loading states", () => {
       .not.toBeNull();
     expect(container.querySelector('[data-testid="sidebar-agent-list-skeleton"]')).toBeNull();
     expect(container.querySelector('[data-testid="sidebar-project-empty-state"]')).toBeNull();
+  });
+});
+
+const DUO_FOLDED_PORTRAIT_LAYOUT: WindowLayout = {
+  bounds: { x: 0, y: 0, width: 466, height: 678 },
+  verticalBarEdge: "trailing",
+  verticalBar: { x: 396, y: 174, width: 44, height: 470 },
+  topBar: { x: 2.33, y: 26, width: 379.67, height: 44 },
+  bottomClearance: 26,
+  divisions: [],
+};
+
+const DUO_FOLDED_LANDSCAPE_LAYOUT: WindowLayout = {
+  bounds: { x: 0, y: 0, width: 678, height: 466 },
+  verticalBarEdge: "leading",
+  verticalBar: { x: 26, y: 82, width: 44, height: 350 },
+  topBar: { x: 84, y: 26, width: 576.67, height: 44 },
+  bottomClearance: 26,
+  divisions: [],
+};
+
+function makeBoundsStyles(bounds: WindowLayout["bounds"]) {
+  return {
+    rootSizeStyle: { width: bounds.width, height: bounds.height } as const,
+    harnessFillStyle: {
+      flex: 1,
+      width: bounds.width,
+      height: bounds.height,
+      position: "relative",
+    } as const,
+  };
+}
+
+function makeDuoSnapshot(layout: WindowLayout): ViewportSnapshot {
+  const isLeading = layout.verticalBarEdge === "leading";
+  const isTrailing = layout.verticalBarEdge === "trailing";
+  return {
+    width: layout.bounds.width,
+    height: layout.bounds.height,
+    safeArea: {
+      top: 26,
+      left: isLeading ? 84 : 0,
+      right: isTrailing ? 84 : 0,
+      bottom: 26,
+    },
+    topBand: null,
+    divisions: [],
+    verticalBarEdge: layout.verticalBarEdge,
+    verticalBar: layout.verticalBar,
+    occlusions: [],
+    fontScale: 1,
+    windowLayout: layout,
+  };
+}
+
+function DuoViewportProviders({
+  snapshot,
+  layout,
+  intent = COMPACT_INTENT,
+  children,
+}: {
+  snapshot: ViewportSnapshot;
+  layout: WindowLayout;
+  intent?: ShellIntent;
+  children: ReactNode;
+}) {
+  return (
+    <ViewportContext.Provider value={snapshot}>
+      <CompactViewportContext.Provider value={true}>
+        <WindowLayoutContext.Provider value={layout}>
+          <WindowChromeProvider>
+            <ShellLayoutProvider intent={intent}>
+              <MobilePanelsProvider>{children}</MobilePanelsProvider>
+            </ShellLayoutProvider>
+          </WindowChromeProvider>
+        </WindowLayoutContext.Provider>
+      </CompactViewportContext.Provider>
+    </ViewportContext.Provider>
+  );
+}
+
+function DuoLayoutProviders({
+  snapshot,
+  layout,
+  intent,
+  children,
+}: {
+  snapshot: ViewportSnapshot;
+  layout: WindowLayout;
+  intent?: ShellIntent;
+  children: ReactNode;
+}) {
+  return (
+    <AddHostProvider>
+      <SidebarCalloutProvider>
+        <PortalProvider>
+          <DuoViewportProviders snapshot={snapshot} layout={layout} intent={intent}>
+            <BottomSheetModalProvider>{children}</BottomSheetModalProvider>
+          </DuoViewportProviders>
+        </PortalProvider>
+      </SidebarCalloutProvider>
+    </AddHostProvider>
+  );
+}
+
+function DuoRootProviders({
+  queryClient,
+  snapshot,
+  rootStyle,
+  children,
+}: {
+  queryClient: QueryClient;
+  snapshot: ViewportSnapshot;
+  rootStyle: { readonly width: number; readonly height: number };
+  children: ReactNode;
+}) {
+  return (
+    <PointerCapabilitiesProvider value={pointerControl.source}>
+      <GestureHandlerRootView style={rootStyle}>
+        <SafeAreaInsetsContext.Provider value={snapshot.safeArea}>
+          <QueryClientProvider client={queryClient}>
+            <I18nextProvider i18n={i18n}>
+              <CoreActionsProvider>
+                <ToastProvider>{children}</ToastProvider>
+              </CoreActionsProvider>
+            </I18nextProvider>
+          </QueryClientProvider>
+        </SafeAreaInsetsContext.Provider>
+      </GestureHandlerRootView>
+    </PointerCapabilitiesProvider>
+  );
+}
+
+async function mountDuoCompactSidebar(options: {
+  layout: WindowLayout;
+  initialActive?: boolean;
+  initialPresentedPanel?: "agent" | "agent-list";
+}) {
+  const {
+    layout,
+    initialActive = true,
+    initialPresentedPanel = initialActive ? "agent-list" : "agent",
+  } = options;
+  pointerControl.setPointerMode("touch");
+  const store = getHostRuntimeStore() as unknown as { markHostRegistryLoaded: () => void };
+  store.markHostRegistryLoaded();
+  await page.viewport(layout.bounds.width, layout.bounds.height);
+  if (initialPresentedPanel === "agent-list") {
+    usePanelStore.getState().showMobileAgentList();
+  } else {
+    usePanelStore.getState().showMobileAgent();
+  }
+  useSidebarViewStore.setState({ hostFilters: [], projectFilters: [], groupMode: "project" });
+  useSidebarCollapsedSectionsStore.setState({ collapsedWorkspaces: false });
+
+  const snapshot = makeDuoSnapshot(layout);
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const container = document.createElement("div");
+  container.style.cssText = `position:fixed;top:0;left:0;width:${layout.bounds.width}px;height:${layout.bounds.height}px`;
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  const { rootSizeStyle, harnessFillStyle } = makeBoundsStyles(layout.bounds);
+  let setActive!: (next: boolean) => void;
+  let setChromeHidden!: (hidden: boolean) => void;
+
+  function DuoHarness() {
+    const [active, updateActive] = React.useState(initialActive);
+    setActive = updateActive;
+    const shell = useShellLayout();
+    return (
+      <SheetHostScope enabled>
+        <View style={harnessFillStyle}>
+          <RegionSlot geometry={shell.leading} testID="leading-region-slot">
+            <SidebarModelProvider active={active} keyboardNavigationActive={false}>
+              <LeftSidebar active={active} />
+            </SidebarModelProvider>
+          </RegionSlot>
+          <VerticalBarSlotHost />
+          <PortalHost name="bottom-sheet" />
+        </View>
+      </SheetHostScope>
+    );
+  }
+
+  function DuoRootHost() {
+    const [chromeHidden, updateChromeHidden] = React.useState(false);
+    setChromeHidden = updateChromeHidden;
+    return (
+      <DuoLayoutProviders
+        snapshot={snapshot}
+        layout={layout}
+        intent={chromeHidden ? HIDDEN_CHROME_INTENT : COMPACT_INTENT}
+      >
+        <DuoHarness />
+      </DuoLayoutProviders>
+    );
+  }
+
+  act(() => {
+    root.render(
+      <DuoRootProviders queryClient={queryClient} snapshot={snapshot} rootStyle={rootSizeStyle}>
+        <DuoRootHost />
+      </DuoRootProviders>,
+    );
+  });
+  mounted.push({ root, container });
+  if (initialActive) {
+    await expect
+      .poll(() => container.querySelector('[data-testid="sidebar-phone-logo"]') !== null)
+      .toBe(true);
+  }
+  return {
+    container,
+    setActive: (next: boolean) => act(() => setActive(next)),
+    setChromeHidden: (hidden: boolean) => act(() => setChromeHidden(hidden)),
+  };
+}
+
+function seedDuoLauncherCombo() {
+  const serverId = "duo-launcher-host";
+  const now = new Date("2026-12-26T10:00:00.000Z");
+  const store = getHostRuntimeStore() as unknown as TestHostRuntimeStore;
+  store.setHostsAndSync([
+    {
+      serverId,
+      label: "Duo Host",
+      appearance: defaultHostAppearance(),
+      lifecycle: {},
+      connections: [],
+      preferredConnectionId: null,
+      createdAt: "2026-09-01T00:00:00.000Z",
+      updatedAt: "2026-09-01T00:00:00.000Z",
+    },
+  ]);
+  store.markHostRegistryLoaded();
+  const session = useSessionStore.getState();
+  session.initializeSession(serverId, null, 0);
+  session.setProjects(serverId, [
+    {
+      projectId: "p-paseo",
+      projectDisplayName: "paseo",
+      projectCustomName: null,
+      projectRootPath: "/dev/paseo",
+      projectKind: "git",
+    },
+  ]);
+  seedSessionWorkspaces(
+    serverId,
+    new Map([
+      [
+        "ws-1",
+        makeColdWorkspace({
+          id: "ws-1",
+          projectId: "p-paseo",
+          projectDisplayName: "paseo",
+          projectRootPath: "/dev/paseo",
+          name: "Duo Workspace",
+          createdAt: now,
+          lastUserMessageAt: now,
+        }),
+      ],
+    ]),
+  );
+  session.setHasHydratedWorkspaces(serverId, true);
+}
+
+describe("Folded iPhone Duo phone sidebar in VerticalBarSlot", () => {
+  it("mounts all 3 bottom groups in trailing VerticalBarSlot on folded portrait, removes horizontal floating bars, and projects scrub pills left into contentArea", async () => {
+    seedDuoLauncherCombo();
+    const { container } = await mountDuoCompactSidebar({ layout: DUO_FOLDED_PORTRAIT_LAYOUT });
+
+    // No horizontal top capsule or bottom floating bar covering workspace rows.
+    expect(container.querySelector('[data-testid="sidebar-phone-top-capsule"]')).toBeNull();
+    expect(container.querySelector('[data-testid="sidebar-floating-bar"]')).toBeNull();
+    expect(container.querySelector('[data-testid="sidebar-floating-controls"]')).toBeNull();
+
+    // VerticalBarSlot is mounted on the trailing column (x=394..442) with no top navigation button.
+    const barSlot = container.querySelector<HTMLElement>('[data-testid="vertical-bar-slot"]')!;
+    expect(barSlot).not.toBeNull();
+    expect(container.querySelector('[data-testid="vertical-bar-navigation"]')).toBeNull();
+    const barRect = barSlot.getBoundingClientRect();
+    expect([Math.round(barRect.left), Math.round(barRect.width)]).toEqual([394, 48]);
+
+    // All 3 groups sit inside VerticalBarSlot stacked top-to-bottom:
+    // 1. [Display, Hosts]  2. [Search, Settings, More]  3. [+]
+    const displayBtn = barSlot.querySelector<HTMLElement>(
+      '[data-testid="sidebar-display-preferences-menu"]',
+    )!;
+    const hostsBtn = barSlot.querySelector<HTMLElement>('[data-testid="sidebar-hosts-trigger"]')!;
+    const searchBtn = barSlot.querySelector<HTMLElement>('[data-testid="sidebar-search"]')!;
+    const settingsBtn = barSlot.querySelector<HTMLElement>('[data-testid="sidebar-settings"]')!;
+    const moreBtn = barSlot.querySelector<HTMLElement>('[data-testid="sidebar-more"]')!;
+    const plusBtn = barSlot.querySelector<HTMLElement>(
+      '[data-testid="sidebar-global-new-workspace"]',
+    )!;
+    for (const btn of [displayBtn, hostsBtn, searchBtn, settingsBtn, moreBtn, plusBtn]) {
+      expect(btn).not.toBeNull();
+    }
+    const tops = [displayBtn, hostsBtn, searchBtn, settingsBtn, moreBtn, plusBtn].map(
+      (el) => el.getBoundingClientRect().top,
+    );
+    for (let i = 1; i < tops.length; i++) {
+      expect(tops[i]!).toBeGreaterThan(tops[i - 1]!);
+    }
+    const bottomGroups = barSlot.querySelector<HTMLElement>(
+      '[data-testid="vertical-bar-bottom-groups"]',
+    )!;
+    expect(Math.round(bottomGroups.getBoundingClientRect().bottom)).toBe(644);
+
+    // Top row logo sits at y=26..70 (centred on y=48).
+    const logoRect = container
+      .querySelector<HTMLElement>('[data-testid="sidebar-phone-logo"]')!
+      .getBoundingClientRect();
+    const logoCenterY = (logoRect.top + logoRect.bottom) / 2;
+    expect(Math.abs(logoCenterY - 48)).toBeLessThanOrEqual(2);
+
+    // Scrub pill stack projects left strictly inside contentArea (x <= 382, clear of system column).
+    const pillStack = container.querySelector<HTMLElement>('[data-testid="floating-pill-stack"]')!;
+    expect(pillStack).not.toBeNull();
+    const pillStackRect = pillStack.getBoundingClientRect();
+    expect(Math.round(pillStackRect.right)).toBeLessThanOrEqual(382);
+    expect(Math.round(pillStackRect.right)).toBe(366);
+
+    // Triggers mounted inside VerticalBarSlot open cleanly through bridged sidebar contexts.
+    await page.getByTestId("sidebar-more").click();
+    await expect
+      .poll(() =>
+        container.querySelector('[data-testid="sidebar-more"]')?.getAttribute("aria-expanded"),
+      )
+      .toBe("true");
+  });
+
+  it("mounts all 3 bottom groups in leading VerticalBarSlot on folded landscape and projects scrub pills right into contentArea", async () => {
+    seedDuoLauncherCombo();
+    const { container } = await mountDuoCompactSidebar({ layout: DUO_FOLDED_LANDSCAPE_LAYOUT });
+
+    expect(container.querySelector('[data-testid="sidebar-phone-top-capsule"]')).toBeNull();
+    expect(container.querySelector('[data-testid="sidebar-floating-bar"]')).toBeNull();
+    expect(container.querySelector('[data-testid="vertical-bar-navigation"]')).toBeNull();
+
+    const barSlot = container.querySelector<HTMLElement>('[data-testid="vertical-bar-slot"]')!;
+    expect(barSlot).not.toBeNull();
+    const barRect = barSlot.getBoundingClientRect();
+    expect([Math.round(barRect.left), Math.round(barRect.width)]).toEqual([24, 48]);
+
+    expect(
+      barSlot.querySelector('[data-testid="sidebar-display-preferences-menu"]'),
+    ).not.toBeNull();
+    expect(barSlot.querySelector('[data-testid="sidebar-hosts-trigger"]')).not.toBeNull();
+    expect(barSlot.querySelector('[data-testid="sidebar-search"]')).not.toBeNull();
+    expect(barSlot.querySelector('[data-testid="sidebar-settings"]')).not.toBeNull();
+    expect(barSlot.querySelector('[data-testid="sidebar-more"]')).not.toBeNull();
+    expect(barSlot.querySelector('[data-testid="sidebar-global-new-workspace"]')).not.toBeNull();
+
+    // Scrub pill stack projects right strictly inside contentArea (x >= 84, clear of leading system column).
+    const pillStack = container.querySelector<HTMLElement>('[data-testid="floating-pill-stack"]')!;
+    expect(pillStack).not.toBeNull();
+    const pillStackRect = pillStack.getBoundingClientRect();
+    expect(Math.round(pillStackRect.left)).toBeGreaterThanOrEqual(84);
+    expect(Math.round(pillStackRect.left)).toBe(100);
+  });
+
+  it("defers in-drawer phone chrome off a closed fold commit, warms it on idle for swipes, and keeps VerticalBarSlot unmounted until open", async () => {
+    const { container, setActive, setChromeHidden } = await mountDuoCompactSidebar({
+      layout: DUO_FOLDED_PORTRAIT_LAYOUT,
+      initialActive: false,
+    });
+
+    // Synchronous fold commit with closed drawer mounts zero phone top chrome, floating controls,
+    // or VerticalBarSlot.
+    expect(container.querySelector('[data-testid="sidebar-phone-logo"]')).toBeNull();
+    expect(container.querySelector('[data-testid="sidebar-floating-controls"]')).toBeNull();
+    expect(container.querySelector('[data-testid="vertical-bar-slot"]')).toBeNull();
+
+    // Once browser idle fires while still closed, in-drawer header warms up so an interactive edge
+    // swipe slides the complete drawer without a post-settle row jump, while VerticalBarSlot stays unmounted.
+    await expect
+      .poll(() => container.querySelector('[data-testid="sidebar-phone-logo"]'))
+      .not.toBeNull();
+    expect(container.querySelector('[data-testid="vertical-bar-slot"]')).toBeNull();
+
+    // Presenting the sidebar mounts VerticalBarSlot immediately.
+    act(() => {
+      usePanelStore.getState().showMobileAgentList();
+    });
+    setActive(true);
+    await expect
+      .poll(() => container.querySelector('[data-testid="vertical-bar-slot"]'))
+      .not.toBeNull();
+    expect(container.querySelector('[data-testid="sidebar-global-new-workspace"]')).not.toBeNull();
+
+    // Navigating to a chrome-hidden route unmounts the sidebar VerticalBarSlot immediately
+    // and reconciles the overlay closed so it never collides with a chrome-hidden screen's bar.
+    setChromeHidden(true);
+    setActive(false);
+    await expect
+      .poll(() => container.querySelector('[data-testid="vertical-bar-slot"]'))
+      .toBeNull();
+    setChromeHidden(false);
+    expect(container.querySelector('[data-testid="vertical-bar-slot"]')).toBeNull();
+
+    // Re-opening and closing the sidebar mounts/unmounts VerticalBarSlot while keeping in-drawer chrome warm.
+    act(() => {
+      usePanelStore.getState().showMobileAgentList();
+    });
+    setActive(true);
+    await expect
+      .poll(() => container.querySelector('[data-testid="vertical-bar-slot"]'))
+      .not.toBeNull();
+    act(() => {
+      usePanelStore.getState().showMobileAgent();
+    });
+    setActive(false);
+    await expect
+      .poll(() => container.querySelector('[data-testid="vertical-bar-slot"]'))
+      .toBeNull();
+    expect(container.querySelector('[data-testid="sidebar-phone-logo"]')).not.toBeNull();
+  });
+
+  it("keeps regular phone header and floating controls present during a slow swipe before settle", async () => {
+    const REGULAR_PHONE_LAYOUT: WindowLayout = {
+      bounds: { x: 0, y: 0, width: 390, height: 844 },
+      verticalBarEdge: "none",
+      verticalBar: null,
+      divisions: [],
+    };
+    const { container } = await mountDuoCompactSidebar({
+      layout: REGULAR_PHONE_LAYOUT,
+      initialActive: false,
+    });
+
+    // Closed fold commit skips mounting phone chrome synchronously.
+    expect(container.querySelector('[data-testid="sidebar-phone-logo"]')).toBeNull();
+    expect(container.querySelector('[data-testid="sidebar-floating-controls"]')).toBeNull();
+
+    // After browser idle (before any swipe begins, while active is still false), both top chrome
+    // and floating controls are present in the offscreen drawer so swiping reveals them immediately.
+    await expect
+      .poll(() => container.querySelector('[data-testid="sidebar-phone-logo"]'))
+      .not.toBeNull();
+    expect(container.querySelector('[data-testid="sidebar-phone-top-capsule"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="sidebar-floating-controls"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="vertical-bar-slot"]')).toBeNull();
   });
 });

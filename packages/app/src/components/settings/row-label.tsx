@@ -9,13 +9,30 @@ import { useSettingsRowLayout } from "./row-density";
  * with inline controls and rows that lead somewhere both draw it, so their labels and hints keep
  * the same distances whether or not a row carries an accessory.
  */
-export function SettingsRowTitle({ label, accessory }: { label: string; accessory?: ReactNode }) {
+export function SettingsRowTitle({
+  label,
+  accessory,
+  numberOfLines,
+}: {
+  label: string;
+  accessory?: ReactNode;
+  /** Cuts the label with an ellipsis instead of wrapping it. */
+  numberOfLines?: number;
+}) {
   const layout = useSettingsRowLayout();
   const titleStyle = useMemo(() => [layout.title, styles.title], [layout]);
-  if (!accessory) return <Text style={layout.title}>{label}</Text>;
+  if (!accessory) {
+    return (
+      <Text style={layout.title} numberOfLines={numberOfLines}>
+        {label}
+      </Text>
+    );
+  }
   return (
     <View style={styles.line}>
-      <Text style={titleStyle}>{label}</Text>
+      <Text style={titleStyle} numberOfLines={numberOfLines}>
+        {label}
+      </Text>
       <View style={styles.accessory}>{accessory}</View>
     </View>
   );

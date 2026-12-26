@@ -2,40 +2,34 @@ import { useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import { useToast } from "@/contexts/toast-context";
 import { confirmDialog } from "@/utils/confirm-dialog";
-import type { AccountView, DeviceView, InvitationView } from "./model";
-import {
-  createChangeLock,
-  removePasswordAndDisable,
-  runConfirmed,
-  runFromSheet,
-  type SheetOutcome,
-} from "./change-lock";
-import type { DisableAccessControl } from "@/devices/daemon-password-form-model";
-import { messageOf } from "@/utils/message-of";
+import type { InvitationView } from "./model";
+import { createChangeLock, runConfirmed, runFromSheet, type SheetOutcome } from "./change-lock";
 import type { DaemonAccess } from "./use-daemon-access";
+import { toErrorMessage } from "@/utils/error-messages";
 
 export interface AccessActions {
   /** The sheet that asked renders the outcome; a refusal is never a toast. */
   enableAccessControl(): Promise<SheetOutcome>;
+  disableAccessControl(): Promise<SheetOutcome>;
   /** One-way: the host keeps requiring invites over the relay from then on. */
   requireRelayInvites(): Promise<SheetOutcome>;
-  disableAccessControl(effect: { relayRequiresAuth: boolean }): Promise<void>;
-  disableAccessControlRemovingPassword: DisableAccessControl;
-  revokeDevice(device: DeviceView): Promise<void>;
-  revokeAccount(account: AccountView): Promise<void>;
+  /** Removes the saved sign-in of one device. */
+  signOutDevice(credentialId: string): Promise<SheetOutcome>;
+  /** Removes a person and the saved sign-ins of all their devices. */
+  removeAccount(accountId: string): Promise<SheetOutcome>;
   revokeInvitation(invitation: InvitationView, name: string): Promise<void>;
 }
 
 /**
- * What an owner can do on the Devices screen. Every destructive action asks first, one change runs
- * at a time, and a failure reaches the owner as a toast naming what did not happen.
+ * What can be changed on the Devices screen. Every destructive action asks first and one change runs
+ * at a time. A change asked for in a sheet shows its failure there. Revoking an invite is asked for
+ * in a dialog, so its failure is a toast.
  */
 export function useAccessActions(
   access: Pick<
     DaemonAccess,
     "setPolicy" | "revokeCredential" | "revokeAccount" | "revokeInvitation"
   >,
-  { passwordConfigured }: { passwordConfigured: boolean },
 ): AccessActions {
   const { t } = useTranslation();
   const toast = useToast();
@@ -44,85 +38,31 @@ export function useAccessActions(
   const lock = useMemo(createChangeLock, []);
 
   return useMemo<AccessActions>(() => {
-    async function attempt(failure: string, work: () => Promise<unknown>): Promise<void> {
-      try {
-        await work();
-      } catch (error) {
-        toast.error(`${failure}: ${messageOf(error)}`);
-      }
-    }
-    const confirmed = (title: string, message: string, confirmLabel: string) =>
-      confirmDialog({
-        title,
-        message,
-        confirmLabel,
-        cancelLabel: t("common.actions.cancel"),
-        destructive: true,
-      });
-    const revokeWithConfirmation = (
-      title: string,
-      message: string,
-      confirmLabel: string,
-      work: () => Promise<unknown>,
-    ) =>
-      runConfirmed(
-        lock,
-        () => confirmed(title, message, confirmLabel),
-        () => attempt(t("devices.access.revokeError"), work),
-      );
-
-    // Revoking a device or account does not change the host password, which still admits anyone who has it.
-    const revokeMessage = (message: string) =>
-      passwordConfigured ? `${message} ${t("devices.access.revokePasswordNote")}` : message;
-
     return {
       enableAccessControl: () => runFromSheet(lock, () => setPolicy({ mode: "protected" })),
+      disableAccessControl: () => runFromSheet(lock, () => setPolicy({ mode: "open" })),
       requireRelayInvites: () => runFromSheet(lock, () => setPolicy({ relayRequiresAuth: true })),
-      disableAccessControl: ({ relayRequiresAuth }) =>
+      signOutDevice: (credentialId) => runFromSheet(lock, () => revokeCredential(credentialId)),
+      removeAccount: (accountId) => runFromSheet(lock, () => revokeAccount(accountId)),
+      revokeInvitation: (invitation, name) =>
         runConfirmed(
           lock,
           () =>
-            confirmed(
-              t("devices.access.disableTitle"),
-              relayRequiresAuth
-                ? `${t("devices.access.disableMessage")} ${t("devices.access.disableRelayNote")}`
-                : t("devices.access.disableMessage"),
-              t("devices.access.disableConfirm"),
-            ),
-          () => attempt(t("devices.access.changeError"), () => setPolicy({ mode: "open" })),
-        ),
-      disableAccessControlRemovingPassword: (password) =>
-        removePasswordAndDisable(lock, password, () => setPolicy({ mode: "open" })),
-      revokeDevice: (device) =>
-        revokeWithConfirmation(
-          t("devices.access.revokeDeviceTitle", { name: device.label }),
-          revokeMessage(t("devices.access.revokeDeviceMessage")),
-          t("devices.access.revoke"),
-          () => revokeCredential(device.credentialId),
-        ),
-      revokeAccount: (account) =>
-        revokeWithConfirmation(
-          t("devices.access.revokeAccountTitle", { name: account.label }),
-          revokeMessage(t("devices.access.revokeAccountMessage")),
-          t("devices.access.revokeAccess"),
-          () => revokeAccount(account.id),
-        ),
-      revokeInvitation: (invitation, name) =>
-        revokeWithConfirmation(
-          t("devices.access.revokeInviteTitle", { name }),
-          t("devices.access.revokeInviteMessage"),
-          t("devices.access.revoke"),
-          () => revokeInvitation(invitation.id),
+            confirmDialog({
+              title: t("devices.access.revokeInviteTitle", { name }),
+              message: t("devices.access.revokeInviteMessage"),
+              confirmLabel: t("devices.access.revoke"),
+              cancelLabel: t("common.actions.cancel"),
+              destructive: true,
+            }),
+          async () => {
+            try {
+              await revokeInvitation(invitation.id);
+            } catch (error) {
+              toast.error(`${t("devices.access.revokeError")}: ${toErrorMessage(error)}`);
+            }
+          },
         ),
     };
-  }, [
-    lock,
-    passwordConfigured,
-    revokeAccount,
-    revokeCredential,
-    revokeInvitation,
-    setPolicy,
-    t,
-    toast,
-  ]);
+  }, [lock, revokeAccount, revokeCredential, revokeInvitation, setPolicy, t, toast]);
 }

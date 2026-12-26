@@ -90,8 +90,13 @@ a ShadowTree commit. What follows from that:
   pointer events, goes on a separate node.
 - Native `Animated` ignores the system Reduce Motion setting, so reduced motion is decided where a
   slide is planned (`getMobilePanelSlideStart`), for both drivers.
-- A docked panel keeps constant interpolations. A view that drops its native-driven style keeps the
-  last value the driver wrote.
+- Closed overlays rest offscreen in static layout (`left: -width` / `right: -width` inside an
+  `overflow: "hidden"` host), so both closed overlays and docked panels share `translateX = 0` and
+  `backdrop.opacity = 0` at position `0`. The native driver keeps one immutable
+  `Animated.multiply(progress, widthValue)` graph for the lifetime of `MobilePanelOverlay` and
+  never animates overlay container opacity, so `dock <-> overlay` transitions commit atomically in
+  Fabric without out-of-band native writes, dual-graph overwrites, or iOS `UIGlassEffect`
+  cold-launch breakage.
 
 ## Why one position
 
@@ -200,6 +205,12 @@ definition, no longer eligible to begin.
 - Retention order and render order are separate concerns. LRU metadata may change on every switch;
   keyed retained roots must keep a stable sibling order. Moving large retained roots triggered Fabric
   Differ failures (`addViewAt` / `removeViewAt` view reuse) on Android.
+- A workspace switch holds a cover until the destination has laid out. Mount-time work that nothing
+  on screen needs waits until the revealed frame has painted, because work started on the tick that
+  lifts the cover delays that frame: `AfterWorkspaceSwitch` for views, and for host reads
+  `useRunAfterWorkspaceSwitch` (from an effect) or `useWaitForWorkspaceSwitch` (from an async read),
+  all in `mobile-panels/switch-cover.tsx`. None re-renders the caller when a switch starts. Check what the revealed frame reads before holding a request: the header title waits on the
+  first checkout status, so only its refresh can wait.
 - `useIsMobilePanelActive` follows the settled target, not the requested target. Position at the
   canonical target's anchor is the settlement signal; animation duration and completion callbacks
   do not own activity. Cancellation publishes nothing.

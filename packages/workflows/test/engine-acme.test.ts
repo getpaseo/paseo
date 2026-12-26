@@ -62,7 +62,7 @@ function createAcmeIntegration(id = "acme"): AcmeHarness {
           conclusion: z.string(),
           failure_summary: z.string().nullable().optional(),
         }),
-        outcomes: ["green", "red", "timeout"],
+        outcomes: ["green", "red"],
         async execute(input) {
           const waitKey = `ci:${String(input["repo"])}#${String(input["pr_number"])}@${String(input["head_sha"])}`;
           return { status: "suspended", waitKey };
@@ -266,8 +266,8 @@ describe("fake acme integration end-to-end engine contract", () => {
           review: step.agent({
             auth: { acme: { connection: "acme-main" } },
             prompt: tpl`Review #${ref("inputs.pr_number")}@${ref("inputs.head_sha")}`,
+            outcomes: ["approved", "changes_requested"],
             output: z.object({
-              outcome: z.enum(["approved", "changes_requested"]),
               confidence: z.number().int(),
             }),
             on: {
@@ -279,7 +279,7 @@ describe("fake acme integration end-to-end engine contract", () => {
         publish: {
           key: tpl`review:${ref("inputs.repo")}#${ref("inputs.pr_number")}@${ref("inputs.head_sha")}`,
           payload: {
-            verdict: ref("steps.review.outputs.outcome"),
+            verdict: ref("steps.review.outcome"),
             confidence: ref("steps.review.outputs.confidence"),
           },
         },
@@ -305,15 +305,15 @@ describe("fake acme integration end-to-end engine contract", () => {
             maxLoops: 3,
             auth: { acme: { connection: "acme-main" } },
             prompt: tpl`Fix #${ref("event.issue_number")}`,
+            outcomes: ["pr_ready"],
             output: z.object({
-              outcome: z.enum(["pr_ready"]),
               pr_number: z.number().int(),
               head_sha: z.string(),
             }),
             on: {
               pr_ready: "wait_ci",
-              max_loops_exceeded: terminal.failed("too_many_loops"),
             },
+            onMaxLoopsExceeded: terminal.failed("too_many_loops"),
           }),
           wait_ci: step.integration("acme.wait_ci", {
             input: {
@@ -325,8 +325,8 @@ describe("fake acme integration end-to-end engine contract", () => {
             on: {
               green: "wait_review",
               red: "fix",
-              timeout: terminal.failed("ci_timeout"),
             },
+            onTimeout: terminal.failed("ci_timeout"),
           }),
           wait_review: step.waitWorkflow({
             workflow: "acme-review",
@@ -341,8 +341,8 @@ describe("fake acme integration end-to-end engine contract", () => {
             on: {
               approved: "merge",
               changes_requested: "fix",
-              timeout: terminal.failed("review_timeout"),
             },
+            onTimeout: terminal.failed("review_timeout"),
           }),
           merge: step.integration("acme.merge_pr", {
             auth: { acme: { connection: "acme-main" } },
@@ -350,7 +350,7 @@ describe("fake acme integration end-to-end engine contract", () => {
               repo: ref("event.repo"),
               pr_number: ref("steps.fix.outputs.pr_number"),
             },
-            on: { merged: terminal.done() },
+            on: { merged: terminal.done(), conflict: terminal.failed("merge_conflict") },
           }),
         },
       }),
@@ -361,7 +361,8 @@ describe("fake acme integration end-to-end engine contract", () => {
       if (req.workflowId === "acme-issue-to-pr" && req.stepId === "fix") {
         return {
           status: "completed",
-          output: { outcome: "pr_ready", pr_number: 55, head_sha: "sha_1" },
+          outcome: "pr_ready",
+          output: { pr_number: 55, head_sha: "sha_1" },
         };
       }
       if (req.workflowId === "acme-review") {
@@ -421,7 +422,8 @@ describe("fake acme integration end-to-end engine contract", () => {
     const reviewRun = await engine.completeAgentStep({
       runId: pendingReviewExecs[0]!.runId,
       executionId: pendingReviewExecs[0]!.executionId,
-      output: { outcome: "approved", confidence: 5 },
+      outcome: "approved",
+      output: { confidence: 5 },
     });
     expect(reviewRun.status).toBe("done");
 
@@ -446,13 +448,13 @@ describe("fake acme integration end-to-end engine contract", () => {
         steps: {
           review: step.agent({
             prompt: tpl`Review #${ref("inputs.pr_number")}`,
-            output: z.object({ outcome: z.enum(["approved"]) }),
+            outcomes: ["approved"],
             on: { approved: terminal.done() },
           }),
         },
         publish: {
           key: tpl`review:acme/widget#${ref("inputs.pr_number")}@${ref("inputs.head_sha")}`,
-          payload: { verdict: ref("steps.review.outputs.outcome") },
+          payload: { verdict: ref("steps.review.outcome") },
         },
       }),
     );
@@ -477,7 +479,7 @@ describe("fake acme integration end-to-end engine contract", () => {
 
     const runner = createFakeAgentRunner(() => {
       reviewCalls += 1;
-      return { status: "completed", output: { outcome: "approved" } };
+      return { status: "completed", outcome: "approved" };
     });
 
     const engine = createWorkflowEngine({
@@ -514,7 +516,7 @@ describe("fake acme integration end-to-end engine contract", () => {
     expect(reviewCalls).toBe(2);
   });
 
-  it("enforces maxLoops + max_loops_exceeded, native gate choices + notes, and gate timeout", async () => {
+  it("enforces maxLoops + onMaxLoopsExceeded, native gate choices + notes, and gate timeout", async () => {
     const acme = createAcmeIntegration();
     const clock = createFakeClock();
     const gates = createFakeGateSink();
@@ -529,10 +531,9 @@ describe("fake acme integration end-to-end engine contract", () => {
           fix: step.agent({
             maxLoops: 2,
             prompt: tpl`Attempt fix #${ref("event.issue_number")}`,
-            on: {
-              red: "fix",
-              max_loops_exceeded: "maintainer_gate",
-            },
+            outcomes: ["red"],
+            on: { red: "fix" },
+            onMaxLoopsExceeded: "maintainer_gate",
           }),
           maintainer_gate: step.gate({
             title: tpl`Need decision on #${ref("event.issue_number")}`,
@@ -631,7 +632,7 @@ describe("fake acme integration end-to-end engine contract", () => {
           work: step.agent({
             auth: { acme: { connection: "acme-main" } },
             prompt: "work",
-            output: z.object({ outcome: z.enum(["ok"]), required_num: z.number().int() }),
+            output: z.object({ required_num: z.number().int() }),
             on: { ok: "nap" },
           }),
           nap: step.sleep({ duration: "10m", on: { done: terminal.done() } }),
@@ -660,7 +661,7 @@ describe("fake acme integration end-to-end engine contract", () => {
     // 2. Output fails JSON Schema validation -> lease revoked
     runner.setHandler(() => ({
       status: "completed",
-      output: { outcome: "ok", required_num: "not-a-number" as unknown as number },
+      output: { required_num: "not-a-number" as unknown as number },
     }));
     const rBadOut = await engine.start({ workflowId: "acme-auth-test" });
     expect(rBadOut.status).toBe("failed");
@@ -686,7 +687,7 @@ describe("fake acme integration end-to-end engine contract", () => {
 
     runner.setHandler(() => ({
       status: "completed",
-      output: { outcome: "ok", required_num: 42 },
+      output: { required_num: 42 },
     }));
     const rResumed = await engine.resume(rPauseTarget.id);
     expect(rResumed.status).toBe("waiting");
@@ -721,7 +722,8 @@ describe("fake acme integration end-to-end engine contract", () => {
             optional_prep: step.agent({
               when: expr.not(ref("inputs.skip_first")),
               prompt: "prep",
-              on: { ok: "main", skipped: "main" },
+              on: { ok: "main" },
+              onSkipped: "main",
             }),
             main: step.agent({
               auth: { acme: { connection: "acme-main" } },
@@ -899,7 +901,7 @@ describe("fake acme integration end-to-end engine contract", () => {
         steps: {
           wait_ci: step.integration("acme.wait_ci", {
             input: { repo: "acme/widget", pr_number: 5, head_sha: "sha_p" },
-            on: { green: terminal.done("ci_green") },
+            on: { green: terminal.done("ci_green"), red: terminal.failed("ci_red") },
           }),
         },
       }),
@@ -1087,10 +1089,8 @@ function makeAuthedAgentWorkflow(
           env: { REPO: "acme/widget" },
           auth: { acme: { connection: "acme-main" } },
           prompt: "work",
-          on: {
-            ok: terminal.done(),
-            max_loops_exceeded: terminal.failed("too_many_loops"),
-          },
+          on: { ok: terminal.done() },
+          onMaxLoopsExceeded: terminal.failed("too_many_loops"),
         }),
       },
     }),
@@ -1668,5 +1668,230 @@ describe("integration auth grantSchema and mint", () => {
     await engine.start({ workflowId: "extra-grant-field" });
 
     expect(grants).toEqual([{ connection: "acme-main", duration: "1h" }]);
+  });
+});
+
+describe("cancelling a run that is already cancelled", () => {
+  const authedAgent = step.agent({
+    auth: { acme: {} },
+    prompt: "work",
+    on: { ok: terminal.done() },
+  });
+  const approval = step.gate({
+    title: "Go?",
+    choices: [{ id: "go", label: "Go" }],
+    on: { go: terminal.done() },
+  });
+
+  /** One run per subject, so a later run supersedes or queues behind the first. */
+  function createSubjectHarness(
+    work: typeof authedAgent | typeof approval = authedAgent,
+    onConflict: "cancel_previous" | "queue" = "cancel_previous",
+  ) {
+    const leases = createLeaseRecorder();
+    const clock = createFakeClock();
+    const store = createMemoryWorkflowStore();
+    const fake = createFakeAgentRunner(() => ({ status: "running" }));
+    const faults = { runnerUnreachable: false };
+    /** Every stop the engine asked for, rejected ones included. */
+    const stopRequests: string[] = [];
+    const runner: AgentRunner = {
+      start: (request) => fake.start(request),
+      async cancel(executionId, reason) {
+        stopRequests.push(executionId);
+        if (faults.runnerUnreachable) {
+          throw new Error("runner unreachable");
+        }
+        await fake.cancel(executionId, reason);
+      },
+    };
+    const subjectKey = "acme/widget#1";
+    const workflow = roundTripIR(
+      defineWorkflow({
+        id: "one-per-subject",
+        on: { "manual.run": {} },
+        subject: { key: subjectKey, onConflict },
+        initial: "work",
+        steps: { work },
+      }),
+    );
+    const createEngine = (workflows: readonly WorkflowIR[]) =>
+      createWorkflowEngine({
+        store,
+        runner,
+        gates: createFakeGateSink(),
+        integrations: [{ id: "acme", auth: leases.auth("acme") }],
+        clock,
+        workflows: [...workflows],
+      });
+    const engine = createEngine([workflow]);
+    const start = () => engine.start({ workflowId: workflow.id });
+    /** A host replacing the run in the store, without going through the engine. */
+    const supersede = () =>
+      store.acceptRun({
+        workflowId: workflow.id,
+        initialState: workflow.initial,
+        subjectKey,
+        subjectData: {},
+        inputs: {},
+        onConflict: "cancel_previous",
+        now: clock.now(),
+      });
+    return {
+      leases,
+      clock,
+      store,
+      fake,
+      faults,
+      stopRequests,
+      engine,
+      createEngine,
+      start,
+      supersede,
+    };
+  }
+
+  it("revokes the leases of a superseded run, even once its workflow is gone", async () => {
+    const { leases, clock, engine, createEngine, start, supersede } = createSubjectHarness();
+    const run = await start();
+    clock.advance(1_000);
+    await supersede();
+    const superseded = (await engine.getRun(run.id))!;
+    expect(superseded.attempts[0]?.activeLeases).toHaveLength(1);
+    clock.advance(1_000);
+
+    const redeployed = createEngine([]);
+    const cancelled = await redeployed.cancel(run.id, "cleanup");
+
+    expect(leases.active.size).toBe(0);
+    expect(cancelled.attempts[0]?.activeLeases).toEqual([]);
+    expect(cancelled.completedAt).toEqual(superseded.completedAt);
+    expect(cancelled.terminalReason).toBe("superseded_by_new_run");
+
+    const since = leases.checkpoint();
+    expect(await redeployed.cancel(run.id, "cleanup")).toEqual(cancelled);
+    expect(since().calls).toEqual([]);
+  });
+
+  it("closes the gate a superseded run left open", async () => {
+    const { store, engine, start, supersede } = createSubjectHarness(approval);
+    const run = await start();
+    await supersede();
+    expect(await store.listOpenGates({ runId: run.id })).toHaveLength(1);
+
+    await engine.cancel(run.id);
+
+    expect(await store.listOpenGates({ runId: run.id })).toEqual([]);
+  });
+
+  it("stops the agent still running without starting the next queued run", async () => {
+    const { leases, clock, store, fake, engine, start } = createSubjectHarness(
+      authedAgent,
+      "queue",
+    );
+    const run = await start();
+    const queued = await start();
+    // The status was written, and nothing else happened.
+    const stopped = await store.transitionRun({
+      runId: run.id,
+      status: "cancelled",
+      terminalReason: "host_stop",
+      now: clock.now(),
+    });
+    clock.advance(1_000);
+
+    const cancelled = await engine.cancel(run.id, "cleanup");
+
+    expect(fake.cancelled).toEqual([
+      { executionId: run.attempts[0]!.executionId, reason: "cleanup" },
+    ]);
+    expect(cancelled.attempts[0]?.status).toBe("cancelled");
+    expect(leases.active.size).toBe(0);
+    expect(cancelled.completedAt).toEqual(stopped.completedAt);
+    expect(cancelled.terminalReason).toBe("host_stop");
+    expect((await engine.getRun(queued.id))?.status).toBe("queued");
+  });
+
+  it("keeps the attempt running until the runner accepts the stop", async () => {
+    const { leases, clock, store, faults, stopRequests, engine, start } = createSubjectHarness();
+    const run = await start();
+    const { executionId } = run.attempts[0]!;
+    await store.transitionRun({ runId: run.id, status: "cancelled", now: clock.now() });
+    faults.runnerUnreachable = true;
+
+    const unstopped = await engine.cancel(run.id, "cleanup");
+
+    expect(stopRequests).toEqual([executionId]);
+    expect(unstopped.attempts[0]?.status).toBe("running");
+    expect(leases.active.size).toBe(0);
+
+    faults.runnerUnreachable = false;
+    const stopped = await engine.cancel(run.id, "cleanup");
+
+    expect(stopRequests).toEqual([executionId, executionId]);
+    expect(stopped.attempts[0]?.status).toBe("cancelled");
+  });
+
+  it("stays cancelled when an agent it could not stop then reports a failure", async () => {
+    const { clock, store, faults, engine, start } = createSubjectHarness(authedAgent, "queue");
+    const run = await start();
+    const queued = await start();
+    const cancelled = await store.transitionRun({
+      runId: run.id,
+      status: "cancelled",
+      terminalReason: "host_stop",
+      now: clock.now(),
+    });
+    faults.runnerUnreachable = true;
+    await engine.cancel(run.id);
+    clock.advance(1_000);
+
+    const after = await engine.completeAgentStep({
+      runId: run.id,
+      executionId: run.attempts[0]!.executionId,
+      error: "boom",
+    });
+
+    expect(after.status).toBe("cancelled");
+    expect(after.terminalReason).toBe("host_stop");
+    expect(after.completedAt).toEqual(cancelled.completedAt);
+    expect((await engine.getRun(queued.id))?.status).toBe("queued");
+  });
+
+  it("retries a revocation that failed during the first cancel", async () => {
+    const { leases, engine, start } = createSubjectHarness();
+    const run = await start();
+    const held = run.attempts[0]!.activeLeases;
+    leases.faults.unrevocable.add("acme");
+    await engine.cancel(run.id);
+
+    const since = leases.checkpoint();
+    const stillHeld = await engine.cancel(run.id);
+    expect(since().calls).toEqual([{ op: "revoke", leaseId: held[0]!.leaseId }]);
+    expect(stillHeld.attempts[0]?.activeLeases).toEqual(held);
+
+    leases.faults.unrevocable.delete("acme");
+    const released = await engine.cancel(run.id);
+    expect(released.attempts[0]?.activeLeases).toEqual([]);
+    expect(leases.active.size).toBe(0);
+  });
+
+  it.each([
+    ["done", { outcome: "ok" }],
+    ["failed", { error: "boom" }],
+  ] as const)("leaves a %s run untouched", async (status, completion) => {
+    const { leases, engine, start } = createSubjectHarness();
+    leases.faults.unrevocable.add("acme");
+    const run = await start();
+    const ended = await engine.completeAgentStep({
+      runId: run.id,
+      executionId: run.attempts[0]!.executionId,
+      ...completion,
+    });
+    expect(ended.status).toBe(status);
+    const since = leases.checkpoint();
+
+    expect(await engine.cancel(run.id)).toEqual(ended);
+    expect(since().calls).toEqual([]);
   });
 });

@@ -24,8 +24,8 @@ import type {
 } from "./types";
 import { useKeyPress, useResetKey } from "./plain-input";
 
-// Plain implementation: the platform text input. It ignores `tokenize` and `renderToken` and
-// cannot measure character offsets. Caret and selection keep the platform's colors.
+// Plain implementation: the platform text input. It ignores `prompt` and cannot measure
+// character offsets. Caret and selection keep the platform's colors.
 
 const LINE_MEASUREMENT_STYLE: TextStyle = {
   position: "absolute",
@@ -42,7 +42,75 @@ function endOf(text: string): PromptSelection {
   return { start: text.length, end: text.length };
 }
 
+interface EditorInstanceState {
+  generation: number;
+  documentKey: string;
+  fullscreen: boolean;
+  pristineEmpty: boolean;
+  resetKey: string;
+}
+
+function resolveNextEditorInstanceState(
+  current: EditorInstanceState,
+  props: Pick<PromptEditorProps, "documentKey" | "initialText" | "fullscreen" | "resetKey">,
+): EditorInstanceState {
+  if (props.documentKey !== current.documentKey) {
+    const canReuse =
+      current.pristineEmpty && props.initialText === "" && props.fullscreen === current.fullscreen;
+    if (canReuse) {
+      return { ...current, documentKey: props.documentKey };
+    }
+    return {
+      generation: current.generation + 1,
+      documentKey: props.documentKey,
+      fullscreen: props.fullscreen,
+      pristineEmpty: props.initialText === "",
+      resetKey: props.resetKey,
+    };
+  }
+  if (props.resetKey !== current.resetKey || props.fullscreen !== current.fullscreen) {
+    return {
+      ...current,
+      fullscreen: props.fullscreen,
+      pristineEmpty: current.pristineEmpty && props.initialText === "",
+      resetKey: props.resetKey,
+    };
+  }
+  return current;
+}
+
+// A native input refuses new text while the user is typing into it, and keeps the height of the
+// text it had. Another document therefore gets another input, except across untouched, unfocused
+// empty drafts with unchanged fullscreen, where no multiline height or IME session exists.
 export function PromptEditor(props: PromptEditorProps): ReactElement {
+  const [editorState, setEditorState] = useState<EditorInstanceState>(() => ({
+    generation: 0,
+    documentKey: props.documentKey,
+    fullscreen: props.fullscreen,
+    pristineEmpty: props.initialText === "",
+    resetKey: props.resetKey,
+  }));
+  const nextEditorState = resolveNextEditorInstanceState(editorState, props);
+  if (nextEditorState !== editorState) {
+    setEditorState(nextEditorState);
+  }
+  const markDirty = useCallback(() => {
+    setEditorState((current) =>
+      current.pristineEmpty ? { ...current, pristineEmpty: false } : current,
+    );
+  }, []);
+
+  return (
+    <DocumentEditor
+      key={nextEditorState.generation}
+      {...props}
+      resetKey={nextEditorState.resetKey}
+      onDirty={markDirty}
+    />
+  );
+}
+
+function DocumentEditor(props: PromptEditorProps & { onDirty: () => void }): ReactElement {
   const {
     ref,
     initialText,
@@ -65,6 +133,7 @@ export function PromptEditor(props: PromptEditorProps): ReactElement {
     onFocus,
     onBlur,
     onRenderedLinesChange,
+    onDirty,
     testID,
   } = props;
   const inputRef = useRef<EditingTextInputHandle | null>(null);
@@ -74,6 +143,7 @@ export function PromptEditor(props: PromptEditorProps): ReactElement {
 
   const replaceText = useCallback(
     (text: string, selection?: PromptSelection, options?: PromptReplaceOptions) => {
+      if (text !== "") onDirty();
       // Reloading the text already shown leaves the native caret, and so the snapshot, where it is.
       const reloadsShownText = selection === undefined && text === inputRef.current?.getText();
       if (!reloadsShownText) selectionRef.current = selection ?? endOf(text);
@@ -81,7 +151,7 @@ export function PromptEditor(props: PromptEditorProps): ReactElement {
       // Without a requested selection the native input keeps its own caret, as it did before the seam.
       inputRef.current?.replaceText(text, selection, options);
     },
-    [],
+    [onDirty],
   );
 
   const getSnapshot = useCallback(
@@ -92,7 +162,10 @@ export function PromptEditor(props: PromptEditorProps): ReactElement {
   useImperativeHandle(
     ref,
     (): PromptEditorHandle => ({
-      focus: () => inputRef.current?.focus(),
+      focus: () => {
+        onDirty();
+        inputRef.current?.focus();
+      },
       blur: () => inputRef.current?.blur(),
       isFocused: () => inputRef.current?.isFocused() ?? false,
       getText: () => inputRef.current?.getText() ?? "",
@@ -103,22 +176,31 @@ export function PromptEditor(props: PromptEditorProps): ReactElement {
         inputRef.current?.setSelection(selection);
       },
       reset: () => {
+        onDirty();
         selectionRef.current = endOf("");
         setMeasuredText("");
         inputRef.current?.reset();
       },
     }),
-    [getSnapshot, replaceText],
+    [getSnapshot, onDirty, replaceText],
   );
 
   useResetKey({ resetKey, initialText, replaceText });
 
+  const handleFocus = useCallback(() => {
+    // Once focused, native may queue a keystroke before JS sees it; exclude this instance from
+    // empty-to-empty reuse so switching away unmounts it and drops any late edit.
+    onDirty();
+    onFocus?.();
+  }, [onDirty, onFocus]);
+
   const handleChangeText = useCallback(
     (text: string) => {
+      onDirty();
       setMeasuredText(text);
       onChangeText(text);
     },
-    [onChangeText],
+    [onChangeText, onDirty],
   );
 
   const handleSelectionChange = useCallback(
@@ -178,6 +260,8 @@ export function PromptEditor(props: PromptEditorProps): ReactElement {
     <>
       {fullscreen || !onRenderedLinesChange ? null : (
         <Text
+          // A retained node with the same layout emits no new event for the next draft.
+          key={resetKey}
           accessible={false}
           pointerEvents="none"
           style={[textStyle, LINE_MEASUREMENT_STYLE]}
@@ -208,7 +292,7 @@ export function PromptEditor(props: PromptEditorProps): ReactElement {
         onKeyPress={onKeyPress ? handleKeyPress : undefined}
         onPasteImages={onPaste ? handlePasteImages : undefined}
         onPasteError={onPasteError}
-        onFocus={onFocus}
+        onFocus={handleFocus}
         onBlur={onBlur}
       />
     </>

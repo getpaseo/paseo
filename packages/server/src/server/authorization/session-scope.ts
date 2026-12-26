@@ -29,6 +29,8 @@ export interface WorkspaceScopeTarget {
   readonly id: string;
   readonly projectId?: string | null;
   readonly cwd?: string | null;
+  /** When two workspaces share a directory, the older one owns it. */
+  readonly createdAt?: string;
 }
 
 export interface ScopedLocationTarget {

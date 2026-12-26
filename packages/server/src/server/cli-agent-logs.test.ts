@@ -52,7 +52,7 @@ function waitForCliOutput(child: CliProcess, text: string): Promise<void> {
   });
 }
 
-test("logs --since filters history and live output through the CLI and daemon", async () => {
+test.concurrent("logs --since filters history and live output through the CLI and daemon", async () => {
   const cliHome = await mkdtemp(join(tmpdir(), "paseo-logs-cli-home-"));
   const port = 1; // Invalid dates must fail before trying this unavailable endpoint.
   const runLocalPaseo = (
@@ -296,7 +296,7 @@ test("logs --since filters history and live output through the CLI and daemon", 
   }
 }, 120_000);
 
-test("one-shot logs preserve history order across pages and exit when a page times out", async () => {
+test.concurrent("one-shot logs preserve history order across pages and exit when a page times out", async () => {
   const ctx = await createDaemonTestContext();
   try {
     const proxy = new WebSocketServer({ port: 0, host: "127.0.0.1" });

@@ -1,0 +1,248 @@
+{
+  "provenance": {
+    "package": "@earendil-works/pi-codemode",
+    "version": "1.10.0",
+    "sourceCommit": "23b38e60d3506a7fefc2b31db65e680f4d7a8350",
+    "piVersion": "1.10.0",
+    "captureDate": "2026-12-26",
+    "mode": "pi --mode rpc; offline scripted model with a local `shot` image tool"
+  },
+  "events": [
+    {
+      "type": "tool_execution_start",
+      "toolCallId": "call_parent",
+      "toolName": "codemode",
+      "args": {
+        "code": "await tools.bash({ command: \"echo hi\" });\nthrow new Error(\"boom\");"
+      }
+    },
+    {
+      "type": "tool_execution_update",
+      "toolCallId": "call_parent",
+      "toolName": "codemode",
+      "args": {
+        "code": "await tools.bash({ command: \"echo hi\" });\nthrow new Error(\"boom\");"
+      },
+      "partialResult": {
+        "content": [],
+        "details": {
+          "calls": []
+        }
+      }
+    },
+    {
+      "type": "tool_execution_start",
+      "toolCallId": "call_parent/1",
+      "toolName": "bash",
+      "args": {
+        "command": "echo hi"
+      },
+      "parentToolCallId": "call_parent"
+    },
+    {
+      "type": "tool_execution_update",
+      "toolCallId": "call_parent",
+      "toolName": "codemode",
+      "args": {
+        "code": "await tools.bash({ command: \"echo hi\" });\nthrow new Error(\"boom\");"
+      },
+      "partialResult": {
+        "content": [],
+        "details": {
+          "calls": [
+            {
+              "id": "call_parent/?",
+              "name": "bash",
+              "args": "{\"command\":\"echo hi\"}",
+              "status": "running"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "type": "tool_execution_update",
+      "toolCallId": "call_parent/1",
+      "toolName": "bash",
+      "args": {
+        "command": "echo hi"
+      },
+      "partialResult": {
+        "content": []
+      },
+      "parentToolCallId": "call_parent"
+    },
+    {
+      "type": "tool_execution_update",
+      "toolCallId": "call_parent/1",
+      "toolName": "bash",
+      "args": {
+        "command": "echo hi"
+      },
+      "partialResult": {
+        "content": [
+          {
+            "type": "text",
+            "text": "hi\n"
+          }
+        ],
+        "details": {}
+      },
+      "parentToolCallId": "call_parent"
+    },
+    {
+      "type": "tool_execution_end",
+      "toolCallId": "call_parent/1",
+      "toolName": "bash",
+      "result": {
+        "content": [
+          {
+            "type": "text",
+            "text": "hi\n"
+          }
+        ],
+        "structuredContent": {
+          "output": "hi\n",
+          "truncated": false,
+          "exit_code": 0,
+          "wall_time_seconds": 0
+        }
+      },
+      "isError": false,
+      "durationMs": 11,
+      "parentToolCallId": "call_parent"
+    },
+    {
+      "type": "tool_execution_update",
+      "toolCallId": "call_parent",
+      "toolName": "codemode",
+      "args": {
+        "code": "await tools.bash({ command: \"echo hi\" });\nthrow new Error(\"boom\");"
+      },
+      "partialResult": {
+        "content": [],
+        "details": {
+          "calls": [
+            {
+              "id": "call_parent/1",
+              "name": "bash",
+              "args": "{\"command\":\"echo hi\"}",
+              "status": "ok",
+              "durationMs": 12.543230999999992
+            }
+          ]
+        }
+      }
+    },
+    {
+      "type": "tool_execution_end",
+      "toolCallId": "call_parent",
+      "toolName": "codemode",
+      "result": {
+        "content": [
+          {
+            "type": "text",
+            "text": "Script failed\nWall time 0.2 seconds\nOutput:\n"
+          },
+          {
+            "type": "text",
+            "text": "Script error:\nError: boom\n    at <anonymous> (codemode.js:2:11)\n\nTool calls made before the failure (they are not undone): bash (ok)"
+          }
+        ],
+        "details": {
+          "calls": [
+            {
+              "id": "call_parent/1",
+              "name": "bash",
+              "args": "{\"command\":\"echo hi\"}",
+              "status": "ok",
+              "durationMs": 12.543230999999992
+            }
+          ]
+        },
+        "isError": true
+      },
+      "isError": true,
+      "durationMs": 193
+    }
+  ],
+  "messages": [
+    {
+      "role": "assistant",
+      "content": [
+        {
+          "type": "toolCall",
+          "id": "call_parent",
+          "name": "codemode",
+          "arguments": {
+            "code": "await tools.bash({ command: \"echo hi\" });\nthrow new Error(\"boom\");"
+          }
+        }
+      ],
+      "api": "scripted-api",
+      "provider": "scripted",
+      "model": "scripted",
+      "usage": {
+        "input": 1,
+        "output": 1,
+        "cacheRead": 0,
+        "cacheWrite": 0,
+        "totalTokens": 2,
+        "cost": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "total": 0
+        }
+      },
+      "stopReason": "toolUse",
+      "timestamp": 1798257948694,
+      "durationMs": 0,
+      "thinkingLevel": "off"
+    },
+    {
+      "role": "toolResult",
+      "toolCallId": "call_parent",
+      "toolName": "codemode",
+      "content": [
+        {
+          "type": "text",
+          "text": "Script failed\nWall time 0.2 seconds\nOutput:\n"
+        },
+        {
+          "type": "text",
+          "text": "Script error:\nError: boom\n    at <anonymous> (codemode.js:2:11)\n\nTool calls made before the failure (they are not undone): bash (ok)"
+        }
+      ],
+      "details": {
+        "calls": [
+          {
+            "id": "call_parent/1",
+            "name": "bash",
+            "args": "{\"command\":\"echo hi\"}",
+            "status": "ok",
+            "durationMs": 12.543230999999992
+          }
+        ]
+      },
+      "isError": true,
+      "durationMs": 193,
+      "timestamp": 1798257948893,
+      "nestedCalls": {
+        "calls": [
+          {
+            "id": "call_parent/1",
+            "name": "bash",
+            "status": "ok",
+            "arguments": {
+              "command": "echo hi"
+            },
+            "durationMs": 12
+          }
+        ],
+        "complete": true
+      }
+    }
+  ]
+}

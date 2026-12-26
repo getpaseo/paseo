@@ -43,6 +43,20 @@ describe("worktree setup commit status", () => {
     ).resolves.toBe(false);
   });
 
+  test("reads a committed config saved with a UTF-8 byte order mark", async () => {
+    const repoRoot = makeGitRepo();
+    writeFileSync(join(repoRoot, "paseo.json"), '\uFEFF{"worktree":{"setup":"npm ci"}}\n');
+    execFileSync("git", ["add", "paseo.json"], { cwd: repoRoot });
+    execFileSync("git", ["commit", "-m", "config"], { cwd: repoRoot });
+
+    await expect(
+      hasUncommittedWorktreeSetupChanges({
+        repoRoot,
+        currentConfig: { worktree: { setup: "npm ci" } },
+      }),
+    ).resolves.toBe(false);
+  });
+
   test("reports modified and staged setup as uncommitted", async () => {
     const repoRoot = makeGitRepo({ worktree: { setup: "npm ci" } });
     const currentConfig = { worktree: { setup: "npm install" } };

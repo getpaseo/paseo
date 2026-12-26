@@ -11,6 +11,7 @@ import {
 import { ScrollView, View, type CellRendererProps, type ViewStyle } from "react-native";
 import { NestableScrollContainer } from "react-native-draggable-flatlist";
 import { StyleSheet } from "react-native-unistyles";
+import { useSidebarSurface } from "@/components/sidebar-surface";
 import { EdgeFade } from "@/components/ui/edge-fade";
 import { SidebarToastClearance } from "@/components/sidebar/sidebar-toast-region";
 import { isNative } from "@/constants/platform";
@@ -107,6 +108,7 @@ export function SidebarListScroll({
   }, [scrollResetKey]);
   const bottomInsets = useSidebarListBottomInsets();
   const topScrimHeight = useContext(TopScrimHeightContext);
+  const sidebarSurface = useSidebarSurface();
   const endClearanceStyle = useMemo(() => ({ height: bottomInsets.list }), [bottomInsets.list]);
   const topScrimStyle = useMemo(
     () => (topScrimHeight > 0 ? [styles.topScrim, { height: topScrimHeight }] : null),
@@ -170,7 +172,7 @@ export function SidebarListScroll({
         <EdgeFade
           edge="top"
           solidFraction={0}
-          backdrop="surfaceSidebar"
+          backdrop={sidebarSurface}
           style={topScrimStyle}
           testID="sidebar-top-scrim"
         />

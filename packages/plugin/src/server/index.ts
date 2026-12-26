@@ -32,6 +32,7 @@ export type {
   PluginServerContext,
   PluginAgentWork,
   PluginServerContribution,
+  PluginServerHost,
   PluginSettings,
   PluginSettingsState,
   PluginSubscriptionContext,

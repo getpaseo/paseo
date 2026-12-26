@@ -11,11 +11,26 @@
 #include <react/renderer/core/ComponentDescriptor.h>
 #include <react/renderer/core/ShadowNodeFamily.h>
 #include <react/utils/ContextContainer.h>
+#include <folly/dynamic.h>
+#include <folly/json.h>
+
+#include "CountingAllocator.h"
+
+// Only AddressSanitizer and ThreadSanitizer count the heap.
+#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
+#define ENRICHED_MARKDOWN_STRESS_COUNTS_HEAP 1
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer) || __has_feature(thread_sanitizer)
+#define ENRICHED_MARKDOWN_STRESS_COUNTS_HEAP 1
+#endif
+#endif
+#ifdef ENRICHED_MARKDOWN_STRESS_COUNTS_HEAP
+// Exported by the sanitizer runtime. GCC ships no header that declares it.
+extern "C" size_t __sanitizer_get_current_allocated_bytes();
+#endif
 
 #include <atomic>
 #include <cstdio>
-#include <cstdlib>
-#include <cstring>
 #include <memory>
 #include <string>
 #include <thread>
@@ -57,9 +72,7 @@ bool snapshotHasUrl(const char* snapshotJson, const std::string& url) {
 }
 
 uint64_t snapshotContentHash(const char* snapshotJson) {
-  const std::string key = "\"contentHash\":";
-  const char* at = std::strstr(snapshotJson, key.c_str());
-  return at == nullptr ? 0 : std::strtoull(at + key.size(), nullptr, 10);
+  return folly::parseJson(snapshotJson)["contentHash"].asInt();
 }
 
 void measureFn(
@@ -84,6 +97,65 @@ void measureFn(
   }
   *outWidth = maxWidth;
   *outHeight = 20;
+}
+
+double paragraphFontSize(const std::string& snapshotJson) {
+  return folly::parseJson(snapshotJson)["style"]["paragraph"]["fontSize"].asDouble();
+}
+
+bool isSelectable(const std::string& snapshotJson) {
+  return folly::parseJson(snapshotJson)["selectable"].asBool();
+}
+
+// Builds a message's snapshot the way mounting it does, then unmounts it.
+std::string mountAndUnmount(const std::string& markdown, float fontSize, bool selectable = true) {
+  auto props = std::shared_ptr<EnrichedMarkdownTextProps>(new EnrichedMarkdownTextProps());
+  props->markdown = markdown;
+  props->markdownStyle.paragraph.fontSize = fontSize;
+  props->selectable = selectable;
+  return rngpui::markdown::serializePropsJson(
+      std::shared_ptr<const EnrichedMarkdownTextProps>(props));
+}
+
+bool unmountedPropsAreReleased() {
+  // Static: the bridge's cache gives its last block back at exit.
+  static std::atomic<int> blocks{0};
+  for (int i = 0; i < 100; ++i) {
+    auto props = std::allocate_shared<EnrichedMarkdownTextProps>(
+        CountingAllocator<EnrichedMarkdownTextProps>{&blocks});
+    props->markdown = markdownFor(1000 + i);
+    rngpui::markdown::serializePropsJson(std::shared_ptr<const EnrichedMarkdownTextProps>(props));
+  }
+  // The last one is released when the next message is built.
+  return blocks.load() <= 1;
+}
+
+bool unmountedSnapshotsStayWithinBudget() {
+#ifdef ENRICHED_MARKDOWN_STRESS_COUNTS_HEAP
+  const size_t before = __sanitizer_get_current_allocated_bytes();
+  for (int i = 0; i < 300; ++i) {
+    mountAndUnmount(std::string(256 * 1024, 'a') + std::to_string(i), 15.0f);
+  }
+  const size_t kept = __sanitizer_get_current_allocated_bytes() - before;
+  std::printf("kept after 300 unmounted 256 KiB messages: %zu bytes\n", kept);
+  return kept < 8 * 1024 * 1024;
+#else
+  return true;
+#endif
+}
+
+// A cached snapshot must never stand in for the same text under another style or option.
+bool everyChangeIsAnotherSnapshot() {
+  const std::string markdown = markdownFor(2000);
+  const std::string original = mountAndUnmount(markdown, 15.0f);
+  const std::string restyled = mountAndUnmount(markdown, 30.0f);
+  const std::string unselectable = mountAndUnmount(markdown, 15.0f, false);
+  return mountAndUnmount(markdown, 15.0f) == original &&
+      mountAndUnmount(markdown, 30.0f) == restyled &&
+      snapshotContentHash(restyled.c_str()) != snapshotContentHash(original.c_str()) &&
+      snapshotContentHash(unselectable.c_str()) != snapshotContentHash(original.c_str()) &&
+      paragraphFontSize(original) == 15 && paragraphFontSize(restyled) == 30 &&
+      isSelectable(original) && !isSelectable(unselectable);
 }
 
 struct Fixture {
@@ -165,6 +237,23 @@ int main() {
       std::fprintf(stderr, "a container measures and mounts with different snapshots\n");
       return 1;
     }
+  }
+
+  // Every cache check reports, so one failure does not hide the next.
+  bool cachesHold = true;
+  const auto expect = [&cachesHold](bool passed, const char* failure) {
+    if (!passed) {
+      std::fprintf(stderr, "%s\n", failure);
+      cachesHold = false;
+    }
+  };
+  expect(everyChangeIsAnotherSnapshot(), "a restyled message was handed another style's snapshot");
+  expect(unmountedPropsAreReleased(), "the bridge kept unmounted props allocated");
+  expect(
+      unmountedSnapshotsStayWithinBudget(),
+      "the bridge kept more than its budget of unmounted snapshots");
+  if (!cachesHold) {
+    return 1;
   }
 
   // The props are allocated apart from their control block: a make_shared block stays allocated for

@@ -1,3 +1,4 @@
+import { useDragHandleProps } from "./use-drag-handle.web";
 import {
   createContext,
   memo,
@@ -85,61 +86,6 @@ const DRAG_ACTIVATION_CONFIG = {
   touchHoldTolerance: 8,
 };
 
-function areRecordsEqual(
-  left: Record<string, unknown> | undefined,
-  right: Record<string, unknown> | undefined,
-): boolean {
-  if (left === right) return true;
-  if (!left || !right) return false;
-  const leftKeys = Object.keys(left);
-  const rightKeys = Object.keys(right);
-  if (leftKeys.length !== rightKeys.length) return false;
-  return leftKeys.every((key) => Object.is(left[key], right[key]));
-}
-
-function useShallowStableRecord(
-  value: Record<string, unknown> | undefined,
-): Record<string, unknown> | undefined {
-  const stableRef = useRef(value);
-  if (!areRecordsEqual(stableRef.current, value)) {
-    stableRef.current = value;
-  }
-  return stableRef.current;
-}
-
-function useStableListenerRecord(
-  listeners: Record<string, unknown> | undefined,
-): Record<string, unknown> | undefined {
-  const latestListenersRef = useRef(listeners);
-  latestListenersRef.current = listeners;
-  const listenerKeys = Object.keys(listeners ?? {}).sort();
-  const listenerKeySignature = listenerKeys.join("\u0000");
-  const stableListenersRef = useRef<{
-    keySignature: string;
-    listeners: Record<string, unknown> | undefined;
-  }>(undefined);
-  if (stableListenersRef.current?.keySignature !== listenerKeySignature) {
-    stableListenersRef.current = {
-      keySignature: listenerKeySignature,
-      listeners:
-        listenerKeys.length === 0
-          ? undefined
-          : Object.fromEntries(
-              listenerKeys.map((key) => [
-                key,
-                (...args: unknown[]) => {
-                  const listener = latestListenersRef.current?.[key];
-                  if (typeof listener === "function") {
-                    return Reflect.apply(listener, undefined, args);
-                  }
-                },
-              ]),
-            ),
-    };
-  }
-  return stableListenersRef.current.listeners;
-}
-
 interface SortableItemProps<T> {
   id: string;
   item: T;
@@ -147,6 +93,7 @@ interface SortableItemProps<T> {
   renderItem: (info: DraggableRenderItemInfo<T>) => ReactElement;
   activeId: string | null;
   useDragHandle: boolean;
+  scaleActiveRow: boolean;
 }
 
 function SortableItemInner<T>({
@@ -156,6 +103,7 @@ function SortableItemInner<T>({
   renderItem,
   activeId,
   useDragHandle,
+  scaleActiveRow,
 }: SortableItemProps<T>) {
   const {
     attributes,
@@ -186,7 +134,7 @@ function SortableItemInner<T>({
   const baseTransform = CSS.Transform.toString(
     transform && isDragging ? { ...transform, scaleX: 1, scaleY: 1 } : transform,
   );
-  const scaleTransform = isDragging ? "scale(1.02)" : "";
+  const scaleTransform = isDragging && scaleActiveRow ? "scale(1.02)" : "";
   const combinedTransform = [baseTransform, scaleTransform].filter(Boolean).join(" ");
 
   const style = useMemo(
@@ -198,21 +146,11 @@ function SortableItemInner<T>({
     }),
     [combinedTransform, transition, isDragging],
   );
-  const stableAttributes = useShallowStableRecord(attributes as unknown as Record<string, unknown>);
-  const stableListeners = useStableListenerRecord(
-    listeners as unknown as Record<string, unknown> | undefined,
-  );
-  const dragHandleProps = useMemo(
-    () =>
-      useDragHandle
-        ? {
-            attributes: stableAttributes,
-            listeners: stableListeners,
-            setActivatorNodeRef: setActivatorNodeRef as unknown as (node: unknown) => void,
-          }
-        : undefined,
-    [setActivatorNodeRef, stableAttributes, stableListeners, useDragHandle],
-  );
+  const dragHandleProps = useDragHandleProps(useDragHandle, {
+    attributes,
+    listeners,
+    setActivatorNodeRef,
+  });
 
   const info: DraggableRenderItemInfo<T> = {
     item,
@@ -253,6 +191,7 @@ export function DraggableList<T>({
   scrollEnabled = true,
   extraData: _extraData,
   useDragHandle = false,
+  scaleActiveRow = true,
   // simultaneousGestureRef is native-only, ignored on web
   onDragBegin,
   nestable: _nestable = false,
@@ -321,6 +260,7 @@ export function DraggableList<T>({
                     renderItem={renderItem}
                     activeId={activeId}
                     useDragHandle={useDragHandle}
+                    scaleActiveRow={scaleActiveRow}
                   />
                 );
               })}
@@ -352,6 +292,7 @@ export function DraggableList<T>({
                     renderItem={renderItem}
                     activeId={activeId}
                     useDragHandle={useDragHandle}
+                    scaleActiveRow={scaleActiveRow}
                   />
                 );
               })}
