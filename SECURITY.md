@@ -120,7 +120,9 @@ Mobile push notifications are sent directly from the daemon to Expo (`exp.host`)
 
 By default, push notifications include short previews: permission tool details, terminal names and paths, plugin notification text, and, when enabled, assistant message snippets. Desktop and web notifications stay local over the end-to-end encrypted WebSocket connection, and F-Droid builds exclude push notification services.
 
-Enable **Settings → Notifications → Hide notification previews** on mobile to strip previews, paths, and extra payload data on the daemon before sending. With this setting enabled, push servers receive only generic alerts (such as `Agent needs permission`) and routing identifiers (`serverId`, `agentId`, `terminalId`, `workspaceId`, `notificationId`, plus `pluginId` and the target `open` identifier such as `open.screenId` for plugin notifications). The daemon does the stripping, so an older daemon that does not support the setting still sends full previews; the app warns when a connected daemon is too old.
+To hide previews on every device connected to a host, run `paseo daemon config set daemon.notifications.forceHidePreviews true` on that host. This applies to existing subscriptions and older clients. By default, each device chooses whether to hide previews in **Settings → Notifications → Hide notification previews**.
+
+In either case, the daemon removes preview text, paths, and extra payload data before sending. Expo still receives the device token, a generic alert such as `Agent needs permission`, and routing identifiers (`serverId`, `agentId`, `terminalId`, `workspaceId`, `notificationId`, plus `pluginId` and the target `open` identifier such as `open.screenId` for plugin notifications). The app warns if a connected daemon is too old to honor the device setting.
 
 ## Reporting vulnerabilities
 

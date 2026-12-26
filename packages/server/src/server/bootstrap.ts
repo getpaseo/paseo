@@ -417,6 +417,7 @@ export interface PaseoDaemonConfig {
   mcpEnabled?: boolean;
   mcpInjectIntoAgents?: boolean;
   usageEnabled?: boolean;
+  forceHidePushPreviews?: boolean;
   browserToolsEnabled?: boolean;
   git?: {
     maxProcessesPerSecond: number;
@@ -621,6 +622,7 @@ function createInitialMutableDaemonConfig(config: ResolvedDaemonSettings): Mutab
       ? { catalogRefreshTimeoutMs: config.providerCatalogRefreshTimeoutMs }
       : {}),
     usage: { enabled: config.usageEnabled !== false },
+    notifications: { forceHidePreviews: config.forceHidePushPreviews ?? false },
     // COMPAT(legacyToolsConfig): added in v0.18.2, keep legacy field synced for older clients.
     browserTools: { enabled: tools.groups.browser },
     providers,

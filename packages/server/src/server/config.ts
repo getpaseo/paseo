@@ -629,6 +629,7 @@ function resolveStaticLoadConfigSettings(
     mcpEnabled,
     mcpInjectIntoAgents: tools.enabled,
     usageEnabled: resolveUsageEnabled(persisted),
+    forceHidePushPreviews: persisted.daemon?.notifications?.forceHidePreviews,
     browserToolsEnabled: tools.groups.browser,
     autoArchiveAfterMerge: persisted.daemon?.autoArchiveAfterMerge ?? false,
     appendSystemPrompt: resolveAppendSystemPrompt(persisted),
@@ -659,6 +660,7 @@ export type ResolvedDaemonSettings = Pick<
   | "mcpEnabled"
   | "mcpInjectIntoAgents"
   | "usageEnabled"
+  | "forceHidePushPreviews"
   | "browserToolsEnabled"
   | "git"
   | "autoArchiveAfterMerge"

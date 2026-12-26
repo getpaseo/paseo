@@ -45,6 +45,7 @@ export type PushNotificationSender = Pick<PushNotifications, "send">;
 export function createPushNotifications(options: {
   logger: pino.Logger;
   filePath: string;
+  forceHidePreviews?: () => boolean;
   now?: () => number;
   deliver?: (tokens: string[], payload: PushPayload) => Promise<void>;
 }): PushNotifications {
@@ -67,6 +68,7 @@ export function createPushNotifications(options: {
     },
     async send(payload, kind) {
       const subscriptions = store.getActiveSubscriptions();
+      const forceHidePreviews = options.forceHidePreviews?.();
       const fullTokens: string[] = [];
       const redactedTokens: string[] = [];
       for (const entry of subscriptions) {
@@ -76,7 +78,7 @@ export function createPushNotifications(options: {
             : LEGACY_PUSH_NOTIFICATION_PREFERENCES;
         const eligible = kind ? shouldDeliverNotification(preferences, kind) : preferences.enabled;
         if (!eligible) continue;
-        if (preferences.hidePreviews) {
+        if (forceHidePreviews || preferences.hidePreviews) {
           redactedTokens.push(entry.token);
         } else {
           fullTokens.push(entry.token);
