@@ -3372,6 +3372,11 @@ return `undefined` until recognizable if the first text is insufficient to ident
 Each replacement may set an optional plugin-local `id`; otherwise Paseo uses its index within that
 source item's output.
 
+When Collapse turns folds a finished turn, replacements fold with the rest of its work. Set
+`keepVisible: true` on a replacement that still needs the reader, such as an unanswered question,
+to keep it in the chat beside the folded summary. Paseo reads it each time the transformer runs for
+that source item, so return the item without it once the reader no longer needs it.
+
 A `user_message` item lists its images in `images`, and no other attachments. On the client that
 sent an image, its `path` is `""` until the history is loaded again, and an unknown `fileName` or
 `size` is `""` or `0`. `images` is absent on a prompt without them, so test `item.images?.length`, and check

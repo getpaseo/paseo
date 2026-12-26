@@ -133,7 +133,12 @@ function summaryRow(input: {
 
 function staysVisibleWhenCollapsed(item: StreamItem): boolean {
   const { kind } = turnSource(item);
-  return isTurnTrigger(item) || kind === "compaction" || kind === "provider_switch";
+  return (
+    isTurnTrigger(item) ||
+    kind === "compaction" ||
+    kind === "provider_switch" ||
+    (item.kind === "plugin" && item.keepVisible === true)
+  );
 }
 
 function resolveSummaryHost(item: StreamItem | undefined): StreamItem | undefined {
