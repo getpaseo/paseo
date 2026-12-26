@@ -13,7 +13,10 @@ export interface DictationAudioSource {
   isPaused: boolean;
 }
 
-export function useDictationAudioSource(config: DictationAudioSourceConfig): DictationAudioSource {
+export function useDictationAudioSource(
+  config: DictationAudioSourceConfig,
+  createSource: typeof createDictationAudioSource = createDictationAudioSource,
+): DictationAudioSource {
   const [volume, setVolume] = useState(0);
   const [isPaused, setIsPaused] = useState(false);
   const configRef = useRef(config);
@@ -24,7 +27,7 @@ export function useDictationAudioSource(config: DictationAudioSourceConfig): Dic
   const controllerRef = useRef<DictationAudioSourceController | null>(null);
   const getController = useCallback((): DictationAudioSourceController => {
     if (controllerRef.current) return controllerRef.current;
-    controllerRef.current = createDictationAudioSource({
+    controllerRef.current = createSource({
       onPcmSegment: (pcm16) => configRef.current.onPcmSegment(pcm16),
       onVolumeChange: (nextVolume) => {
         setVolume(nextVolume);
@@ -38,7 +41,7 @@ export function useDictationAudioSource(config: DictationAudioSourceConfig): Dic
       onInterruption: () => configRef.current.onInterruption?.(),
     });
     return controllerRef.current;
-  }, []);
+  }, [createSource]);
 
   useEffect(
     () => () => {
