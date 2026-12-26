@@ -1,7 +1,8 @@
-import { useCallback, useState } from "react";
+import { useCallback, useId, useState } from "react";
 import { View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { DropZone, type DragPayload, type DropContext } from "@/dnd";
+import { useRetainedPanelActive } from "./retained-panel";
 import {
   resolveSplitDropPosition,
   type SplitDropZoneHover,
@@ -17,6 +18,8 @@ export interface SplitDropZoneProps {
 }
 
 export function SplitDropZone({ paneId }: SplitDropZoneProps) {
+  const instanceId = useId();
+  const panelActive = useRetainedPanelActive();
   const tabDrag = useWorkspaceTabDrag();
   const [hoverPosition, setHoverPosition] = useState<SplitDropZonePosition | null>(null);
   const [anchor, setAnchor] = useState<View | null>(null);
@@ -68,9 +71,9 @@ export function SplitDropZone({ paneId }: SplitDropZoneProps) {
 
   return (
     <DropZone
-      id={`split-pane-drop:${paneId}`}
+      id={`split-pane-drop:${paneId}:${instanceId}`}
       accepts={accepts}
-      disabled={!tabDrag || !tabDrag.allowCrossPane}
+      disabled={!tabDrag || !tabDrag.allowCrossPane || !panelActive}
       onEnter={updateHover}
       onMove={updateHover}
       onLeave={handleLeave}

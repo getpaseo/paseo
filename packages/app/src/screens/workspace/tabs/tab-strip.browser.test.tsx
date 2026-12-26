@@ -289,14 +289,37 @@ describe("TabStrip", () => {
     expect(reorders).toEqual([{ paneId: "pane", tabIds: ["b", "a", "c"] }]);
   });
 
-  it("reorders tabs with keyboard Space, ArrowRight, Enter and cancels cleanly on Escape", async () => {
+  it("activates chip on Enter, closes from Close button on Enter/Space without lifting, and reorders on Space/Arrow/Enter/Escape", async () => {
     const reorders: Array<{ paneId: string; tabIds: string[] }> = [];
+    const onSelect = vi.fn();
+    const onClose = vi.fn();
     await renderStrip(
       ["a", "b", "c"],
-      { paneId: "pane", availableWidth: 800 },
+      { paneId: "pane", availableWidth: 800, onSelect, onClose },
       { onReorderTabsInPane: (paneId, tabIds) => reorders.push({ paneId, tabIds }) },
     );
 
+    // Focusing an unselected tab chip and pressing Enter activates it without lifting.
+    act(() => (chip("b").element() as HTMLElement).focus());
+    await userEvent.keyboard("[Enter]");
+    expect(onSelect).toHaveBeenCalledWith("b");
+    expect(
+      document.querySelector('[data-testid="workspace-tabs-scroll-insertion-indicator"]'),
+    ).toBeNull();
+
+    // Focusing the tab Close button and pressing Enter or Space closes without lifting.
+    const closeA = page.getByTestId("workspace-new-tab-close-a").element() as HTMLElement;
+    act(() => closeA.focus());
+    await userEvent.keyboard("[Enter]");
+    await userEvent.keyboard("[Space]");
+    expect(onClose).toHaveBeenCalledTimes(2);
+    expect(onClose).toHaveBeenCalledWith("a");
+    expect(
+      document.querySelector('[data-testid="workspace-tabs-scroll-insertion-indicator"]'),
+    ).toBeNull();
+    expect(reorders).toEqual([]);
+
+    // Space on the tab chip lifts it; ArrowRight previews; Escape cancels without reordering.
     act(() => (chip("a").element() as HTMLElement).focus());
     await userEvent.keyboard("[Space]");
     await userEvent.keyboard("[ArrowRight]");
@@ -313,6 +336,7 @@ describe("TabStrip", () => {
     ).toBeNull();
     expect(reorders).toEqual([]);
 
+    // Space -> ArrowRight -> Enter commits the reorder.
     await userEvent.keyboard("[Space]");
     await userEvent.keyboard("[ArrowRight]");
     await userEvent.keyboard("[Enter]");

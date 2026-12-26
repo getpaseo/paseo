@@ -8,17 +8,17 @@ import React, {
   useMemo,
   useRef,
   useState,
+  type ComponentProps,
   type ReactElement,
   type ReactNode,
   type RefObject,
 } from "react";
 import {
   Pressable,
+  ScrollView,
   Text,
   View,
   type LayoutChangeEvent,
-  type NativeScrollEvent,
-  type NativeSyntheticEvent,
   type PointerEvent as RNPointerEvent,
 } from "react-native";
 import Columns2 from "lucide-react-native/icons/columns-2";
@@ -45,6 +45,8 @@ import {
 } from "@/dnd";
 import { isNative, isWeb } from "@/constants/platform";
 import { useRevealsWithoutHover } from "@/hooks/hover-reveal";
+import { useRetainedPanelActive } from "@/components/retained-panel";
+import { withContentDrag } from "@/components/ui/content-drag";
 import { ContextMenu, ContextMenuTrigger } from "@/components/ui/context-menu";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
@@ -489,16 +491,6 @@ function TabChip({
   });
   const showCloseButton = allowCloseButton && presentation.showCloseButton;
   const showCloseControl = showCloseButton && (hovered || revealsWithoutHover || isClosingTab);
-  const closeButtonDragBlockers = isWeb
-    ? ({
-        onPointerDown: (event: { stopPropagation?: () => void }) => {
-          event.stopPropagation?.();
-        },
-        onMouseDown: (event: { stopPropagation?: () => void }) => {
-          event.stopPropagation?.();
-        },
-      } as const)
-    : undefined;
 
   const tabChipStyle = useCallback(
     () => [
@@ -560,6 +552,7 @@ function TabChip({
           <TooltipTrigger asChild triggerRefProp="triggerRef">
             <ContextMenuTrigger
               testID={`workspace-tab-${testIdentity}`}
+              enabled={!isDragging}
               style={tabChipStyle}
               onPress={handleSelect}
               accessibilityRole="button"
@@ -598,7 +591,7 @@ function TabChip({
           >
             <TrailingActionScrim backdrop={chipBackdrop} />
             <Pressable
-              {...(closeButtonDragBlockers as object | undefined)}
+              {...(CLOSE_BUTTON_DRAG_BLOCKERS as object)}
               testID={getCloseButtonTestId(tab)}
               accessibilityRole="button"
               accessibilityLabel={t("workspace.tabs.menu.close")}
@@ -655,6 +648,32 @@ function buildWorkspaceTabLayoutMetrics(input: {
   };
 }
 
+const CLOSE_BUTTON_DRAG_BLOCKERS = {
+  dataSet: { dndIgnore: "true" },
+  onPointerDown: (event: { stopPropagation?: () => void }) => {
+    event.stopPropagation?.();
+  },
+  onMouseDown: (event: { stopPropagation?: () => void }) => {
+    event.stopPropagation?.();
+  },
+  onKeyDown: (event: { stopPropagation?: () => void }) => {
+    event.stopPropagation?.();
+  },
+} as const;
+
+type OverflowTabScrollProps = Omit<
+  ComponentProps<typeof Animated.ScrollView>,
+  "scrollEnabled" | "ref"
+> & {
+  scrollEnabled?: boolean;
+};
+
+const ContentDragAnimatedScrollView = withContentDrag<OverflowTabScrollProps, ScrollView>(
+  Animated.ScrollView as React.ComponentType<
+    OverflowTabScrollProps & { ref?: React.Ref<ScrollView> }
+  >,
+);
+
 /**
  * Owns its own scroll-boundary state so transitioning back into overflow mode always starts
  * with a clean zero scroll offset instead of carrying stale shade visibility from an earlier
@@ -669,21 +688,23 @@ function OverflowTabScrollView({
   rail: WorkspaceTabRailSurface;
   children: ReactNode;
 }) {
-  const { scrollProps: dndScrollProps, ScrollScope } = useDragScrollContainer({
+  const {
+    scrollProps: dndScrollProps,
+    reportScrollMetrics,
+    ScrollScope,
+  } = useDragScrollContainer({
     scrollRef: scroll.ref as RefObject<ScrollableRef | null>,
     axis: "horizontal",
   });
   const handleScrollMetrics = useCallback(
     (offset: number, contentWidth: number, viewportWidth: number) => {
-      dndScrollProps.onScroll({
-        nativeEvent: {
-          contentOffset: { x: offset, y: 0 },
-          contentSize: { width: contentWidth, height: 0 },
-          layoutMeasurement: { width: viewportWidth, height: 0 },
-        },
-      } as NativeSyntheticEvent<NativeScrollEvent>);
+      reportScrollMetrics({
+        offset,
+        contentSize: contentWidth,
+        viewportSize: viewportWidth,
+      });
     },
-    [dndScrollProps],
+    [reportScrollMetrics],
   );
   const tabScrollBoundary = useHorizontalScrollBoundary({
     onViewportChange: scroll.onViewportChange,
@@ -707,7 +728,7 @@ function OverflowTabScrollView({
 
   return (
     <>
-      <Animated.ScrollView
+      <ContentDragAnimatedScrollView
         ref={scroll.ref}
         horizontal
         scrollEnabled
@@ -721,7 +742,7 @@ function OverflowTabScrollView({
         scrollEventThrottle={16}
       >
         <ScrollScope>{children}</ScrollScope>
-      </Animated.ScrollView>
+      </ContentDragAnimatedScrollView>
       <HorizontalScrollBoundaryShades
         visible
         backdrop={rail}
@@ -757,6 +778,7 @@ export function TabStrip({
   availableWidth: tabsContainerWidth,
 }: TabStripProps) {
   const isCompact = useIsCompactFormFactor();
+  const panelActive = useRetainedPanelActive();
   const newTabKeys = useShortcutKeys("paseo/workspace.tab.menu.open");
   const tabDrag = useWorkspaceTabDrag();
 
@@ -788,7 +810,7 @@ export function TabStrip({
     tabKeys,
   );
 
-  const dragDisabled = !paneId || !tabDrag;
+  const dragDisabled = !paneId || !tabDrag || !panelActive;
   const dragAxis = tabDrag?.allowCrossPane ? "both" : "horizontal";
 
   const getTabPayload = useMemo(() => {

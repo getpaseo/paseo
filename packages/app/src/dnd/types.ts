@@ -107,6 +107,12 @@ export interface DragScrollContainerOptions {
   disabled?: boolean;
 }
 
+export interface DragScrollMetrics {
+  offset: number;
+  contentSize: number;
+  viewportSize: number;
+}
+
 export interface DragScrollContainerBinding {
   scrollProps: {
     onScroll: (event: NativeSyntheticEvent<NativeScrollEvent>) => void;
@@ -114,6 +120,7 @@ export interface DragScrollContainerBinding {
     onLayout: (event: LayoutChangeEvent) => void;
     scrollEventThrottle: number;
   };
+  reportScrollMetrics: (metrics: DragScrollMetrics) => void;
   ScrollScope: (props: { children: ReactNode }) => ReactNode;
 }
 

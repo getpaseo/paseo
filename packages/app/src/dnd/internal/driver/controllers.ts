@@ -14,6 +14,7 @@ export interface DragHandleKeyboardBinding {
   onKeyDown: (event: DragHandleKeyEvent) => boolean;
   onBlur?: () => void;
   focusable?: boolean;
+  isLifted?: () => boolean;
 }
 
 export interface PointerDragHandleProps extends DragHandleProps {

@@ -50,7 +50,7 @@ import {
   type DisplacementCell,
   type SortableController,
 } from "./sortable-controller";
-import { sortableListTargetId, sortableSourceId } from "./sortable-math";
+import { isSortableSourceForList, sortableListTargetId, sortableSourceId } from "./sortable-math";
 
 const DISPLACE_TIMING = { duration: 150 };
 
@@ -278,6 +278,7 @@ function SortableRowInner<T>({
   const keyboardBinding = useMemo<DragHandleKeyboardBinding>(
     () => ({
       focusable: !disabled,
+      isLifted: () => controller.isKeyboardLifted(itemKey),
       onKeyDown: (event) => controller.handleKeyDown(itemKey, event),
       onBlur: () => controller.handleBlur(itemKey),
     }),
@@ -445,17 +446,15 @@ export function SortableList<T, K extends keyof DragPayloadMap = keyof DragPaylo
     [controller],
   );
 
-  const ownSourcePrefix = `sortable:${listId}:`;
   const accepts = useCallback(
     (payload: DragPayload): payload is DragPayload => {
-      const activeSourceId = session.getActiveDrag()?.sourceId;
-      if (activeSourceId?.startsWith(ownSourcePrefix)) {
+      if (isSortableSourceForList(session.getActiveDrag()?.sourceId, listId)) {
         return true;
       }
       const config = externalDropRef.current;
       return config ? matchesAccepts(config.accepts, payload) : false;
     },
-    [ownSourcePrefix, session],
+    [listId, session],
   );
 
   const handleTargetEnter = useCallback(
