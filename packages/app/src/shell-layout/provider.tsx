@@ -175,6 +175,7 @@ function useMemoizedLeadingRegion(solved: LeadingRegionGeometry): LeadingRegionG
     resizable,
     footerRowWidth,
     footerControlSize,
+    footerSizing,
   } = solved;
   return useMemo<LeadingRegionGeometry>(
     () => ({
@@ -187,6 +188,7 @@ function useMemoizedLeadingRegion(solved: LeadingRegionGeometry): LeadingRegionG
       resizable,
       footerRowWidth,
       footerControlSize,
+      footerSizing,
     }),
     [
       placement,
@@ -198,6 +200,7 @@ function useMemoizedLeadingRegion(solved: LeadingRegionGeometry): LeadingRegionG
       resizable,
       footerRowWidth,
       footerControlSize,
+      footerSizing,
     ],
   );
 }

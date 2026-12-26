@@ -381,16 +381,15 @@ function resolveLeadingFooter(input: {
     0,
     input.leadingWidth - input.leadingInsets.left - input.leadingInsets.right - leadingBorderWidth,
   );
-  const footerControlSize =
-    TOOLBAR_CONTROL_SIZES[
-      resolveSizing({
-        compact: !input.canDockSidebars,
-        touchPrimaryPointer: input.touchPrimaryPointer,
-      })
-    ];
+  const footerSizing = resolveSizing({
+    compact: !input.canDockSidebars,
+    touchPrimaryPointer: input.touchPrimaryPointer,
+  });
+  const footerControlSize = TOOLBAR_CONTROL_SIZES[footerSizing];
   return {
     footerRowWidth,
     footerControlSize,
+    footerSizing,
   };
 }
 

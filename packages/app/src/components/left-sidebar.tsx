@@ -138,7 +138,7 @@ const LEADING_GLYPH_START = SPACING[4];
 /** The top bar and every list row centre their trailing glyph this far from the inner right edge. */
 const TRAILING_GLYPH_CENTER_INSET = LIST_INSET + SIDEBAR_CONTENT_END_INSET + TRAILING_GLYPH_INSET;
 
-function footerPaddingForSizing(sizing: ControlSizing): { left: number; right: number } {
+function footerPaddingForSizing(sizing: ControlSizing) {
   return resolveSidebarFooterPadding({
     leadingGlyphStart: LEADING_GLYPH_START,
     trailingGlyphCenterInset: TRAILING_GLYPH_CENTER_INSET,
@@ -762,13 +762,11 @@ export function SidebarFooter({
       item.kind === "plugin" && isPluginSidebarFooterIcon(item.group),
   );
   const iconKeys = iconItems.map((item) => item.key);
-  const footerSizing: ControlSizing =
-    geometry.footerControlSize === TOOLBAR_CONTROL_SIZES.touch ? "touch" : "pointer";
-  const footerPadding = footerPaddingForSizing(footerSizing);
+  const footerPadding = footerPaddingForSizing(geometry.footerSizing);
   const layout = resolveSidebarFooterLayout({
     rowWidth: geometry.footerRowWidth,
     controlSize: geometry.footerControlSize,
-    rowPadding: (footerPadding.left + footerPadding.right) / 2,
+    rowPadding: footerPadding.rowPadding,
     actions: sidebarFooterActions({
       usageItemShown: footerItems.some((item) => item.kind === "builtin" && item.id === "usage"),
     }),

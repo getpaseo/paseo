@@ -199,10 +199,6 @@ describe("LeftSidebar footer glyph rails", () => {
     await expect
       .poll(() => container.querySelector('[data-testid="sidebar-footer-overflow"]'))
       .not.toBeNull();
-    // Core chrome stays inline longest; plugin icons overflow behind the caret first.
-    expect(
-      container.querySelector(`[data-testid="plugin-sidebar-footer-${plugin}-three"]`),
-    ).toBeNull();
 
     const topLeading = glyphCenterX(container, '[data-testid="menu-button"]');
     const topTrailing = glyphCenterX(container, '[data-testid="sidebar-global-new-workspace"]');
@@ -211,6 +207,13 @@ describe("LeftSidebar footer glyph rails", () => {
 
     expect(footerLeading).toBeCloseTo(topLeading, 1);
     expect(footerTrailing).toBeCloseTo(topTrailing, 1);
+
+    // Open the overflow menu and prove all three registered plugin icons actually loaded and overflowed.
+    await page.getByTestId("sidebar-footer-overflow").click();
+    await expect.element(page.getByTestId("sidebar-footer-overflow-menu")).toBeVisible();
+    for (const id of ["one", "two", "three"]) {
+      await expect.element(page.getByRole("menuitem", { name: `Plugin ${id}` })).toBeVisible();
+    }
   });
 });
 

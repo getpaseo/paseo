@@ -54,19 +54,19 @@ export interface SidebarFooterLayout<Action extends string = SidebarFooterAction
 
 /**
  * Computes the footer icon row's horizontal padding so its first and last glyphs sit on the
- * sidebar's outer glyph rails regardless of button box size.
+ * sidebar's outer glyph rails regardless of button box size. `rowPadding` is the symmetric
+ * equivalent for `resolveSidebarFooterLayout`.
  */
 export function resolveSidebarFooterPadding(input: {
   leadingGlyphStart: number;
   trailingGlyphCenterInset: number;
   glyphSize: number;
   buttonSize: number;
-}): { left: number; right: number } {
+}): { left: number; right: number; rowPadding: number } {
   const halfButton = input.buttonSize / 2;
-  return {
-    left: input.leadingGlyphStart + input.glyphSize / 2 - halfButton,
-    right: input.trailingGlyphCenterInset - halfButton,
-  };
+  const left = input.leadingGlyphStart + input.glyphSize / 2 - halfButton;
+  const right = input.trailingGlyphCenterInset - halfButton;
+  return { left, right, rowPadding: (left + right) / 2 };
 }
 
 function buildRowOrder<PluginAction extends string>(
