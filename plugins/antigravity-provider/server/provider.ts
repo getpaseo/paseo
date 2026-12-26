@@ -243,12 +243,14 @@ export function createAntigravityProvider(): ProviderRegistration {
           if (typeof input !== "object" || input === null || Array.isArray(input)) return true;
           if (input.IsDaemon === true) return false;
 
-          // agy leaves recurring schedules in progress after registering them.
-          const recurringSchedule =
+          // agy leaves recurring schedules and one-shot timers in progress after registering them.
+          const isSchedule =
             toolCall.name === "schedule" &&
-            typeof input.CronExpression === "string" &&
-            input.CronExpression.trim().length > 0;
-          return !recurringSchedule;
+            ((typeof input.CronExpression === "string" && input.CronExpression.trim().length > 0) ||
+              (typeof input.DurationSeconds === "number" &&
+                Number.isFinite(input.DurationSeconds) &&
+                input.DurationSeconds > 0));
+          return !isSchedule;
         },
         // agy takes a session/prompt sent during a turn into that turn: it answers the pending
         // prompt with end_turn and carries on under the new one.
