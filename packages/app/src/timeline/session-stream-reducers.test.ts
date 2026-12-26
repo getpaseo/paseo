@@ -3546,7 +3546,7 @@ describe("processTimelineResponse", () => {
       endSeq: 100,
       retainedRanges: [{ startSeq: 1, endSeq: 40, hasOlder: false }],
     });
-    expect(result.older).toBe("none");
+    expect(result.older).toBe("available");
     expect(result.sideEffects).not.toContainEqual(expect.objectContaining({ type: "catch_up" }));
   });
 
@@ -3938,7 +3938,7 @@ describe("processTimelineResponse", () => {
     expect(result.cursor).toBe(existingCursor);
   });
 
-  it("merges assistant chunks across the older-page prepend boundary", () => {
+  it("merges assistant chunks across the older-page prepend boundary for legacy canonical frames", () => {
     const currentTail = [
       {
         ...makeAssistantItem("newer chunk", "assistant-newer"),
@@ -3958,6 +3958,7 @@ describe("processTimelineResponse", () => {
       payload: {
         ...baseTimelineInput.payload,
         direction: "before",
+        projection: "canonical",
         epoch: "epoch-1",
         startCursor: { seq: 1 },
         endCursor: { seq: 2 },
@@ -4224,7 +4225,13 @@ describe("processTimelineResponse", () => {
         kind: "assistant_message",
         id: expect.any(String),
         status: null,
-        text: "older chunk current chunk",
+        text: "older chunk ",
+      },
+      {
+        kind: "assistant_message",
+        id: expect.any(String),
+        status: null,
+        text: "current chunk",
       },
       {
         kind: "tool_call",
@@ -6030,6 +6037,388 @@ describe("turn metrics", () => {
       { kind: "assistant_message", turnMetrics: metrics },
       { kind: "user_message", turnMetrics: undefined },
       { kind: "tool_call", turnMetrics: undefined },
+    ]);
+  });
+});
+
+describe("keyed timeline store invariants (T4)", () => {
+  it("advances coverage without inserting a ghost row when a live tool update targets an unloaded row", () => {
+    const existingTail: StreamItem[] = [
+      {
+        ...makeAssistantItem("loaded reply", "reply-50"),
+        timelineCursor: { epoch: "epoch-1", seq: 60, anchorSeq: 50 },
+      },
+    ];
+    const result = processAgentStreamEvent({
+      event: {
+        type: "timeline",
+        provider: "claude",
+        turnId: "turn-old",
+        item: {
+          type: "tool_call",
+          callId: "call-unloaded",
+          name: "Bash",
+          status: "completed",
+          detail: { type: "shell", command: "sleep 10" },
+          error: null,
+        },
+      },
+      seq: 61,
+      seqStart: 10,
+      epoch: "epoch-1",
+      currentTail: existingTail,
+      currentHead: [],
+      currentCursor: { epoch: "epoch-1", startSeq: 50, endSeq: 60 },
+      hasAuthoritativeBaseline: true,
+      timestamp: new Date(5000),
+    });
+
+    expect(result.tail).toBe(existingTail);
+    expect(result.head).toEqual([]);
+    expect(result.changedTail).toBe(false);
+    expect(result.changedHead).toBe(false);
+    expect(result.cursor).toEqual({ epoch: "epoch-1", startSeq: 50, endSeq: 61 });
+    expect(result.cursorChanged).toBe(true);
+  });
+
+  it("ignores older-anchored rows in an after catch-up page while advancing endSeq", () => {
+    const existingTail: StreamItem[] = [
+      {
+        ...makeAssistantItem("loaded reply", "reply-50"),
+        timelineCursor: { epoch: "epoch-1", seq: 60, anchorSeq: 50 },
+      },
+    ];
+    const result = processTimelineResponse({
+      ...baseTimelineInput,
+      currentTail: existingTail,
+      currentCursor: { epoch: "epoch-1", startSeq: 50, endSeq: 60 },
+      payload: {
+        ...baseTimelineInput.payload,
+        direction: "after",
+        epoch: "epoch-1",
+        startCursor: { seq: 61 },
+        endCursor: { seq: 62 },
+        entries: [
+          {
+            ...makeToolCallTimelineEntry(10, "call-unloaded", "completed", {
+              type: "shell",
+              command: "sleep 10",
+            }),
+            seqEnd: 61,
+          },
+          makeTimelineEntry(62, "brand new reply"),
+        ],
+      },
+    });
+
+    expect(getAgentToolCalls(result.tail)).toHaveLength(0);
+    expect(getAssistantTexts(result.tail)).toEqual(["loaded reply", "brand new reply"]);
+    expect(result.cursor).toEqual({ epoch: "epoch-1", startSeq: 50, endSeq: 62 });
+  });
+
+  it("accepts an overlapping older page instead of silently rejecting it", () => {
+    const currentTail: StreamItem[] = [
+      {
+        ...makeAssistantItem("reply at 5", "reply-5"),
+        timelineCursor: { epoch: "epoch-1", seq: 5, anchorSeq: 5 },
+      },
+    ];
+    const result = processTimelineResponse({
+      ...baseTimelineInput,
+      currentTail,
+      currentCursor: { epoch: "epoch-1", startSeq: 5, endSeq: 5 },
+      payload: {
+        ...baseTimelineInput.payload,
+        direction: "before",
+        epoch: "epoch-1",
+        startCursor: { seq: 1 },
+        endCursor: { seq: 5 },
+        hasOlder: false,
+        entries: [
+          makeTimelineEntry(1, "prompt", "user_message"),
+          makeTimelineEntry(3, "earlier reply", "assistant_message"),
+          makeTimelineEntry(5, "reply at 5", "assistant_message"),
+        ],
+      },
+    });
+
+    expect(getUserTexts(result.tail)).toEqual(["prompt"]);
+    expect(getAssistantTexts(result.tail)).toEqual(["earlier reply", "reply at 5"]);
+    expect(result.cursor).toEqual({ epoch: "epoch-1", startSeq: 1, endSeq: 5 });
+    expect(result.older).toBe("none");
+  });
+
+  it("never joins separate projected assistant replies at a page boundary", () => {
+    const currentTail: StreamItem[] = [
+      {
+        ...makeAssistantItem("second reply", "reply-2"),
+        turnId: "turn-1",
+        messageId: "msg-2",
+        timelineCursor: { epoch: "epoch-1", seq: 4, anchorSeq: 4 },
+      },
+    ];
+    const result = processTimelineResponse({
+      ...baseTimelineInput,
+      currentTail,
+      currentCursor: { epoch: "epoch-1", startSeq: 4, endSeq: 4 },
+      payload: {
+        ...baseTimelineInput.payload,
+        direction: "before",
+        projection: "projected",
+        epoch: "epoch-1",
+        startCursor: { seq: 1 },
+        endCursor: { seq: 3 },
+        entries: [
+          {
+            ...makeTimelineEntry(2, "first reply", "assistant_message", 3),
+            turnId: "turn-1",
+            item: { type: "assistant_message", text: "first reply", messageId: "msg-1" },
+          },
+        ],
+      },
+    });
+
+    expect(getAssistantTexts(result.tail)).toEqual(["first reply", "second reply"]);
+  });
+
+  it("mid-message connect seam contract: projected live continuation keeps newer seq without splitting or merging distinct replies", () => {
+    // 1. Connect mid-message: tail delivers projected row seqStart=5..seqEnd=7
+    const initial = processTimelineResponse({
+      ...baseTimelineInput,
+      isInitializing: true,
+      hasActiveInitDeferred: true,
+      initRequestDirection: "tail",
+      payload: {
+        ...baseTimelineInput.payload,
+        direction: "tail",
+        projection: "projected",
+        epoch: "epoch-1",
+        startCursor: { seq: 5 },
+        endCursor: { seq: 7 },
+        hasOlder: true,
+        entries: [makeTimelineEntry(5, "Hello ", "assistant_message", 7)],
+      },
+    });
+    // 2. Live chunk arrives at seq=8, continuing anchorSeq=5
+    const afterLive = processAgentStreamEvent({
+      event: makeAssistantTimelineEvent("world"),
+      seq: 8,
+      epoch: "epoch-1",
+      currentTail: initial.tail,
+      currentHead: initial.head,
+      currentCursor: initial.cursor ?? undefined,
+      hasAuthoritativeBaseline: true,
+      timestamp: new Date(4000),
+    });
+    // 3. Load older page before seq 5 (even if older daemon overlaps seq 5..7)
+    const afterOlder = processTimelineResponse({
+      ...baseTimelineInput,
+      currentTail: afterLive.tail,
+      currentHead: afterLive.head,
+      currentCursor: afterLive.cursor ?? undefined,
+      payload: {
+        ...baseTimelineInput.payload,
+        direction: "before",
+        projection: "projected",
+        epoch: "epoch-1",
+        startCursor: { seq: 1 },
+        endCursor: { seq: 7 },
+        hasOlder: false,
+        entries: [
+          makeTimelineEntry(1, "older reply", "assistant_message", 4),
+          makeTimelineEntry(5, "Hello ", "assistant_message", 7),
+        ],
+      },
+    });
+
+    expect(getAssistantTexts([...afterOlder.tail, ...afterOlder.head])).toEqual([
+      "older reply",
+      "Hello world",
+    ]);
+    expect(afterOlder.cursor).toEqual({ epoch: "epoch-1", startSeq: 1, endSeq: 8 });
+  });
+
+  it("keeps intermediate rows loadable after a prompt jump to the first prompt", () => {
+    const currentTail: StreamItem[] = [
+      {
+        ...makeAssistantItem("tail reply", "tail-80"),
+        timelineCursor: { epoch: "epoch-1", seq: 100, anchorSeq: 80 },
+      },
+    ];
+    const jumped = processTimelineResponse({
+      ...baseTimelineInput,
+      currentTail,
+      currentCursor: { epoch: "epoch-1", startSeq: 80, endSeq: 100 },
+      payload: {
+        ...baseTimelineInput.payload,
+        direction: "before",
+        mergeWindow: true,
+        epoch: "epoch-1",
+        startCursor: { seq: 1 },
+        endCursor: { seq: 10 },
+        hasOlder: false,
+        entries: [
+          makeTimelineEntry(1, "first prompt", "user_message"),
+          makeTimelineEntry(10, "first reply", "assistant_message"),
+        ],
+      },
+    });
+
+    // Rows 11..79 are still unloaded between retained [1..10] and contiguous [80..100]
+    expect(jumped.older).not.toBe("none");
+    expect(jumped.cursor).toEqual({
+      epoch: "epoch-1",
+      startSeq: 80,
+      endSeq: 100,
+      retainedRanges: [{ startSeq: 1, endSeq: 10, hasOlder: false }],
+    });
+
+    // Loading before(80) fills the middle gap [11..79] and then settles older="none"
+    const filled = processTimelineResponse({
+      ...baseTimelineInput,
+      currentTail: jumped.tail,
+      currentHead: jumped.head,
+      currentCursor: jumped.cursor ?? undefined,
+      payload: {
+        ...baseTimelineInput.payload,
+        direction: "before",
+        epoch: "epoch-1",
+        startCursor: { seq: 11 },
+        endCursor: { seq: 79 },
+        hasOlder: true,
+        entries: [makeTimelineEntry(40, "middle reply", "assistant_message")],
+      },
+    });
+
+    expect(getAssistantTexts(filled.tail)).toEqual(["first reply", "middle reply", "tail reply"]);
+    expect(filled.cursor).toEqual({ epoch: "epoch-1", startSeq: 1, endSeq: 100 });
+    expect(filled.older).toBe("none");
+  });
+
+  it("reconciles a split compaction across a page boundary without leaving a stuck spinner (#11258)", () => {
+    const currentTail: StreamItem[] = [
+      {
+        kind: "tool_call",
+        id: "agent_tool_turn:turn-1/call-2",
+        turnId: "turn-1",
+        timelineCursor: { epoch: "epoch-1", seq: 12, anchorSeq: 12 },
+        timestamp: new Date(2000),
+        payload: {
+          source: "agent",
+          data: {
+            provider: "claude",
+            callId: "call-2",
+            name: "Read",
+            status: "completed",
+            error: null,
+            detail: { type: "read", filePath: "/tmp/b.ts" },
+          },
+        },
+      },
+      {
+        kind: "compaction",
+        id: "compaction-completed-16",
+        turnId: "turn-1",
+        timelineCursor: { epoch: "epoch-1", seq: 16, anchorSeq: 16 },
+        timestamp: new Date(6000),
+        status: "completed",
+        trigger: "auto",
+        preTokens: 120_000,
+      },
+    ];
+
+    const result = processTimelineResponse({
+      ...baseTimelineInput,
+      currentTail,
+      currentCursor: { epoch: "epoch-1", startSeq: 12, endSeq: 16 },
+      payload: {
+        ...baseTimelineInput.payload,
+        direction: "before",
+        epoch: "epoch-1",
+        startCursor: { seq: 10 },
+        endCursor: { seq: 11 },
+        hasOlder: false,
+        entries: [
+          {
+            seqStart: 10,
+            seqEnd: 10,
+            provider: "claude",
+            turnId: "turn-1",
+            item: { type: "compaction", status: "loading", trigger: "auto" },
+            timestamp: new Date(1000).toISOString(),
+          },
+          makeToolCallTimelineEntry(
+            11,
+            "call-1",
+            "completed",
+            { type: "read", filePath: "/tmp/a.ts" },
+            "turn-1",
+          ),
+        ],
+      },
+    });
+
+    const compactions = result.tail.filter((item) => item.kind === "compaction");
+    expect(compactions).toHaveLength(1);
+    expect(compactions[0]).toMatchObject({
+      kind: "compaction",
+      status: "completed",
+      trigger: "auto",
+      preTokens: 120_000,
+      timelineCursor: { epoch: "epoch-1", anchorSeq: 10, seq: 16 },
+    });
+  });
+
+  it("does not steal a later turn's completed compaction for an earlier turn's abandoned loading compaction", () => {
+    const currentTail: StreamItem[] = [
+      {
+        kind: "user_message",
+        id: "user-turn-2",
+        turnId: "turn-2",
+        text: "Next prompt",
+        timelineCursor: { epoch: "epoch-1", seq: 10, anchorSeq: 10 },
+        timestamp: new Date(4000),
+      },
+      {
+        kind: "compaction",
+        id: "compaction-completed-12",
+        turnId: "turn-2",
+        timelineCursor: { epoch: "epoch-1", seq: 12, anchorSeq: 12 },
+        timestamp: new Date(5000),
+        status: "completed",
+        trigger: "auto",
+      },
+    ];
+
+    const result = processTimelineResponse({
+      ...baseTimelineInput,
+      currentTail,
+      currentCursor: { epoch: "epoch-1", startSeq: 10, endSeq: 12 },
+      payload: {
+        ...baseTimelineInput.payload,
+        direction: "before",
+        epoch: "epoch-1",
+        startCursor: { seq: 5 },
+        endCursor: { seq: 9 },
+        hasOlder: false,
+        entries: [
+          {
+            seqStart: 5,
+            seqEnd: 5,
+            provider: "claude",
+            turnId: "turn-1",
+            item: { type: "compaction", status: "loading", trigger: "auto" },
+            timestamp: new Date(1000).toISOString(),
+          },
+        ],
+      },
+    });
+
+    const compactions = result.tail.filter((item) => item.kind === "compaction");
+    expect(compactions).toHaveLength(2);
+    expect(compactions.map((c) => ({ status: c.status, turnId: c.turnId }))).toEqual([
+      { status: "loading", turnId: "turn-1" },
+      { status: "completed", turnId: "turn-2" },
     ]);
   });
 });

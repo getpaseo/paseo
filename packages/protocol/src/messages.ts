@@ -5458,6 +5458,8 @@ export const AgentStreamMessageSchema = z.object({
     timestamp: z.string(),
     // Present for timeline events. Maps 1:1 to canonical in-memory timeline rows.
     seq: z.number().int().nonnegative().optional(),
+    // Optional anchor sequence where the projected row started (emitted by T5+ daemons).
+    seqStart: z.number().int().nonnegative().optional(),
     epoch: z.string().optional(),
   }),
 });

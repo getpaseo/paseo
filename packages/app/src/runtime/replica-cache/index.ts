@@ -89,6 +89,8 @@ export interface CachedTimeline {
 
 const PERSIST_DELAY_MS = 1_000;
 const MAX_TIMELINE_ITEMS = 50;
+const MAX_CACHED_TIMELINE_ITEMS = 200;
+const MAX_CACHED_TIMELINE_BYTES = 2 * 1024 * 1024;
 const MAX_CACHE_BYTES = 32 * 1024 * 1024;
 const IsoDateSchema = z.iso.datetime();
 const TimelinePositionSchema = z.strictObject({
@@ -956,6 +958,26 @@ function isTimelineItemStoredLosslessly(item: StreamItem): boolean {
   }
 }
 
+function selectBoundedStoredTimelineItems(
+  candidates: readonly StoredTimelineItem[],
+  maxBytes: number,
+): StoredTimelineItem[] {
+  const kept: StoredTimelineItem[] = [];
+  // Account for JSON envelope overhead (`agentId`, `range`, `hasOlder`, brackets).
+  let totalBytes = 256;
+  for (let index = candidates.length - 1; index >= 0; index -= 1) {
+    const item = candidates[index]!;
+    const itemBytes = replicaPayloadBytes(JSON.stringify(item)) + 1;
+    if (totalBytes + itemBytes > maxBytes) {
+      break;
+    }
+    totalBytes += itemBytes;
+    kept.push(item);
+  }
+  kept.reverse();
+  return kept;
+}
+
 function serializeTimeline(timeline: CachedTimeline): StoredTimeline | null {
   const canonicalItems = timeline.items.filter(
     (item) => item.kind !== "user_message" || !isUnreconciledLocalUserMessage(item),
@@ -963,11 +985,16 @@ function serializeTimeline(timeline: CachedTimeline): StoredTimeline | null {
   const start = findMountedWindowStart({
     items: canonicalItems,
     minMountedCount: MAX_TIMELINE_ITEMS,
+    maxMountedCount: MAX_CACHED_TIMELINE_ITEMS,
   });
-  const items = canonicalItems
+  const candidateItems = canonicalItems
     .slice(start)
     .map(serializeTimelineItem)
     .filter((item) => item !== null);
+  const items = selectBoundedStoredTimelineItems(candidateItems, MAX_CACHED_TIMELINE_BYTES);
+  if (candidateItems.length > 0 && items.length === 0) {
+    return null;
+  }
   const range = timeline.range;
   const canPersistCoverage =
     range !== null &&
@@ -994,7 +1021,7 @@ function serializeTimeline(timeline: CachedTimeline): StoredTimeline | null {
             : {}),
         }
       : null,
-    hasOlder: canPersistCoverage ? timeline.hasOlder : false,
+    hasOlder: items.length > 0 && (timeline.hasOlder || items.length < canonicalItems.length),
     ...(timeline.unsettledTurn
       ? {
           unsettledTurn: {

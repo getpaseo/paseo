@@ -2064,4 +2064,62 @@ describe("ReplicaCache asleep agent metadata", () => {
       projects: fullCheckpoint.projects,
     });
   });
+
+  it("bounds per-chat timeline serialization so a huge single turn never wipes the host cache", async () => {
+    const storage = new MemoryStorage();
+    // 4 MiB host cap — well above the per-chat timeline cap (2 MiB), but far below 6 MiB of paged rows.
+    const cache = new ReplicaCache(storage, { ...noLegacyCleanup, maxBytes: 4 * 1024 * 1024 });
+    cache.setHosts([SERVER_ID]);
+    const dir = directory({ agents: { generation: "g", afterSeq: 1 } });
+    commitDirectory(cache, SERVER_ID, dir);
+    cache.commitTimeline(SERVER_ID, "other-agent", {
+      ...timeline("keep me"),
+      agentId: "other-agent",
+    });
+    await cache.flush();
+
+    // Build a single huge turn of 150 tool calls × 40 KiB (~6 MiB total)
+    const payloadText = "x".repeat(40 * 1024);
+    const hugeTurnItems: StreamItem[] = Array.from({ length: 150 }, (_, index) => ({
+      kind: "tool_call",
+      id: `agent_tool_turn:huge/call-${index + 1}`,
+      turnId: "huge",
+      timelineCursor: { epoch: "epoch-1", anchorSeq: index + 1, seq: index + 1 },
+      timestamp: new Date(1000 + index),
+      payload: {
+        source: "agent",
+        data: {
+          provider: "claude",
+          callId: `call-${index + 1}`,
+          name: "Bash",
+          status: "completed",
+          error: null,
+          detail: { type: "shell", command: `cmd ${index + 1}`, output: payloadText },
+        },
+      },
+    }));
+
+    cache.commitTimeline(SERVER_ID, "huge-agent", {
+      agentId: "huge-agent",
+      items: hugeTurnItems,
+      range: { epoch: "epoch-1", startSeq: 1, endSeq: 150 },
+      hasOlder: false,
+    });
+    await cache.flush();
+
+    const reader = new ReplicaCache(storage, { ...noLegacyCleanup, maxBytes: 4 * 1024 * 1024 });
+    reader.setHosts([SERVER_ID]);
+    // Host directory and sibling chat survived untouched!
+    expect((await reader.readDirectory(SERVER_ID)).agents.size).toBe(1);
+    expect((await reader.readTimeline(SERVER_ID, "other-agent"))?.items).toEqual(
+      timeline("keep me").items,
+    );
+    // Huge chat was trimmed to a bounded display-only suffix with hasOlder=true
+    const storedHuge = await reader.readTimeline(SERVER_ID, "huge-agent");
+    expect(storedHuge).toBeDefined();
+    expect(storedHuge!.items.length).toBeGreaterThan(0);
+    expect(storedHuge!.items.length).toBeLessThan(hugeTurnItems.length);
+    expect(storedHuge!.range).toBeNull();
+    expect(storedHuge!.hasOlder).toBe(true);
+  });
 });

@@ -238,8 +238,15 @@ or retry backoff. This cannot keep a mobile socket alive after the operating sys
   local submissions; it never retains two discontiguous canonical ranges.
 
 The installed tail carries `hasOlder`, so history skipped by a replacement remains reachable through
-ordinary backward pagination. A backward page is accepted only when it is adjacent to the current
-history start; a response requested from a pre-replacement range is stale and is discarded.
+ordinary backward pagination. Backward, forward, and prompt-jump pages apply through one upsert path
+keyed by `(epoch, anchorSeq)` where the newer `seq` wins: overlapping backward pages merge without
+duplicating rows, separate projected assistant replies at a page boundary are never concatenated,
+and compactions whose start and completion span two pages reconcile into one completed row within
+the same turn. A backward response from a pre-replacement range (`endSeq < startSeq - 1`) is stale
+and discarded. Prompt jumps anchor at `target.seq + 1` and keep `hasOlder` available while an
+unloaded gap remains between `retainedRanges` and `startSeq`. Live `agent_stream` events may carry
+optional `seqStart`; updates whose `seqStart` precedes the loaded range advance coverage only
+without inserting a ghost row.
 
 A plan approval keeps the original proposal's tool-call identity through resolution and provider
 history replay. The pending approval UI can hide that tool from presentation, but the client model
@@ -318,21 +325,25 @@ Removing the host from the registry is the destructive boundary: it stops the ru
 session and host-scoped setup state together.
 
 The timeline owner asks durable replica storage for an agent when that agent becomes visible. An
-accepted row paints immediately before subscription acknowledgement or timeline fetch. The stored
-range describes those exact items: `startSeq` drives older pagination and `endSeq` drives forward
-catch-up. The owner requests `after endSeq`, and requests `before startSeq` when the user loads older
-history. Code outside the owner does not distinguish cached and network timelines.
+accepted row paints immediately before subscription acknowledgement or timeline fetch, exposing its
+stored `hasOlder` on that first painted render so older-history availability does not flicker
+before host sync. The stored range describes those exact items: `startSeq` drives older
+pagination and `endSeq` drives forward catch-up. The owner requests `after endSeq`, and requests
+`before startSeq` when the user loads older history. Code outside the owner does not distinguish
+cached and network timelines.
 
 The first resume request is bounded. If it reports more newer history, fetch one latest complete-turn tail
 instead of replaying every missed page. Live gap recovery still pages forward until current.
 
-Persistence keeps the newest complete turns that reach the cache item target. The target is soft, so
-a tail page of whole turns above it is stored whole, with its range. If older items are left out, or
-the window contains a discontiguous retained range, has a live head, or includes presentation data
-the cache cannot encode losslessly, persistence drops the range and keeps a display-only tail. The
-byte budget still evicts entire cache rows. Never slice items while retaining the pre-slice range; that
-falsely certifies discarded source rows. A display-only row paints without granting synchronization
-authority, so the owner uses the ordinary bounded `tail` bootstrap.
+Persistence keeps the newest complete turns that reach the cache item target, capped by a per-chat
+row limit and UTF-8 byte ceiling so paging older history in an oversized turn never pushes a single
+chat past the 32 MiB host cache cap. If older items are left out, or the window contains a
+discontiguous retained range, has a live head, or includes presentation data the cache cannot encode
+losslessly, persistence drops the range and keeps a display-only tail (retaining `hasOlder` when
+older items exist). The byte budget still evicts entire cache rows. Never slice items while
+retaining the pre-slice range; that falsely certifies discarded source rows. A display-only row
+paints without granting synchronization authority, so the owner uses the ordinary bounded `tail`
+bootstrap.
 
 Live rows received between cache paint and catch-up stay in the separate live head and reconcile with
 the authoritative range through the existing forward-page path. The cache does not persist sync

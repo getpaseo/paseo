@@ -1107,6 +1107,8 @@ export type StreamUpdateSource = "live" | "canonical";
 
 interface StreamUpdateOptions {
   source?: StreamUpdateSource;
+  /** Entries come from a projected daemon response where assistant messages are already whole rows. */
+  projected?: boolean;
   reservedItemIds?: ReadonlySet<string>;
   timelineCursor?: TimelinePosition;
 }
@@ -1206,14 +1208,27 @@ function findExtendableAssistantIndex(
   source: StreamUpdateSource,
   messageId: string | undefined,
   turnId: string | undefined,
+  timelineCursor: TimelinePosition | undefined,
+  projected?: boolean,
 ): number {
+  if (projected) return -1;
   const lastIndex = state.length - 1;
   const last = state[lastIndex];
   if (
     last?.kind === "assistant_message" &&
+    last.turnId === turnId &&
     (messageId === undefined || last.messageId === messageId)
   ) {
-    return lastIndex;
+    const previous = last.timelineCursor;
+    if (
+      !previous ||
+      !timelineCursor ||
+      (previous.epoch === timelineCursor.epoch &&
+        (previous.seq + 1 === timelineCursor.anchorSeq ||
+          previous.anchorSeq === timelineCursor.anchorSeq))
+    ) {
+      return lastIndex;
+    }
   }
   if (source !== "live" || messageId === undefined) return -1;
   return findContinuedAssistantIndex(state, messageId, turnId);
@@ -1229,13 +1244,21 @@ function appendAssistantMessage(
   timelineCursor?: TimelinePosition,
   turnId?: string,
   history?: HistoryIndex,
+  projected?: boolean,
 ): StreamItem[] {
   const { chunk, hasContent } = normalizeChunk(text);
   if (!chunk) {
     return state;
   }
 
-  const index = findExtendableAssistantIndex(state, source, messageId, turnId);
+  const index = findExtendableAssistantIndex(
+    state,
+    source,
+    messageId,
+    turnId,
+    timelineCursor,
+    projected,
+  );
   const previous = state[index];
   if (previous?.kind === "assistant_message") {
     const updated: AssistantMessageItem = {
@@ -1966,6 +1989,7 @@ function reduceTimelineEvent(
   reservedItemIds?: ReadonlySet<string>,
   timelineCursor?: TimelinePosition,
   index?: HistoryIndex,
+  projected?: boolean,
 ): StreamItem[] {
   const item = event.item;
   switch (item.type) {
@@ -1994,6 +2018,7 @@ function reduceTimelineEvent(
         timelineCursor,
         event.turnId,
         index,
+        projected,
       );
     case "reasoning":
       return appendThought(state, item.text, timestamp, timelineCursor, event.turnId);
@@ -2083,6 +2108,7 @@ function reduceTimelineUpdate(
       options?.reservedItemIds,
       options?.timelineCursor,
       index ?? undefined,
+      options?.projected,
     ),
     event,
   );
@@ -2150,7 +2176,7 @@ export function hydrateStreamState(
     timestamp: Date;
     timelineCursor?: TimelinePosition;
   }>,
-  options?: Pick<StreamUpdateOptions, "source" | "reservedItemIds">,
+  options?: Pick<StreamUpdateOptions, "source" | "projected" | "reservedItemIds">,
 ): StreamItem[] {
   const history = { index: null };
   let hydrated: StreamItem[] = [];
