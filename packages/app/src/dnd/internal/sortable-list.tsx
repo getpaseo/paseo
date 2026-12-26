@@ -36,7 +36,6 @@ import type {
   DragAxis,
   DragPayload,
   DragPointer,
-  DropContext,
   ScrollAxis,
   SortableFeedback,
   SortableListProps,
@@ -50,18 +49,17 @@ import {
   type KeyboardReorderState,
   type SortableKeyboardBinding,
 } from "./keyboard-reorder";
-import { useReorderOrderHold } from "./reorder-order-hold";
+import { sameKeyOrder, useReorderOrderHold } from "./reorder-order-hold";
 import type { ActiveDragEvent } from "./session";
 import {
   computeDraggedSlotOffset,
   computeInsertionIndicatorOffset,
-  computeInsertionSlot,
   computeSiblingDisplacements,
-  insertionSlotToTargetIndex,
   moveArrayItem,
+  resolveSortableTarget,
   type SortableItemRect,
 } from "./sortable-math";
-import { SortablePanScope } from "./sortable-pan-scope";
+import { REQUIRES_TRANSFORM_HOST_EPOCH_RESET, SortablePanScope } from "./sortable-pan-scope";
 
 type SortableItemPayload = Extract<DragPayload, { kind: "sortable-item" }>;
 interface IndicatorSnap {
@@ -85,7 +83,6 @@ interface RowRuntime {
   onDragStart: (sourceId: string, itemKey: string, index: number) => void;
   onKeyDown: (itemKey: string, index: number, key: string) => boolean;
   onBlur: (itemKey: string) => void;
-  onFocusRestored: (itemKey: string) => void;
 }
 interface RowEnv {
   listId: string;
@@ -103,6 +100,7 @@ interface RowEnv {
 const RowEnvContext = createContext<RowEnv | null>(null);
 const DISPLACE_TIMING = { duration: 160 };
 const EDGE_CLAMP_PERP_SLOP_PX = 48;
+const NOOP_DROP = () => {};
 
 const rnStyles = RNStyleSheet.create({
   verticalList: { flexDirection: "column", position: "relative" },
@@ -254,7 +252,7 @@ const LiveAnnouncementRegion = memo(function LiveAnnouncementRegion({
   );
 });
 
-/** Bumping `key` on moved rows at drop commit avoids Fabric's 1-frame stale transform flash (H7/H8). */
+/** Bumping `key` on moved rows on native Fabric displace drops avoids 1-frame transform flash (H7/H8). */
 const SortableTransformHost = memo(function SortableTransformHost({
   itemKey,
   axis,
@@ -288,7 +286,6 @@ interface SortableRowProps<T> {
   index: number;
   transformEpoch: number;
   isKeyboardDragging: boolean;
-  shouldRestoreFocus: boolean;
   renderItem: (info: SortableListRenderItemInfo<T>) => ReactElement;
   renderPreview?: (item: T) => ReactNode;
 }
@@ -299,7 +296,6 @@ function SortableRowInner<T>({
   index,
   transformEpoch,
   isKeyboardDragging,
-  shouldRestoreFocus,
   renderItem,
   renderPreview,
 }: SortableRowProps<T>): ReactElement {
@@ -364,12 +360,10 @@ function SortableRowInner<T>({
     () => ({
       active: isKeyboardDragging,
       disabled: env.disabled,
-      shouldRestoreFocus,
-      onFocusRestored: () => env.rt.onFocusRestored(itemKey),
       onKeyDown: (key) => env.rt.onKeyDown(itemKey, index, key),
       onBlur: () => env.rt.onBlur(itemKey),
     }),
-    [env.disabled, env.rt, index, isKeyboardDragging, itemKey, shouldRestoreFocus],
+    [env.disabled, env.rt, index, isKeyboardDragging, itemKey],
   );
 
   return (
@@ -400,9 +394,10 @@ function SortableRowInner<T>({
           >
             {({ isDragging: ptrDrag }) => {
               let dragStyle: StyleProp<ViewStyle>;
-              if (ptrDrag)
+              if (ptrDrag) {
                 dragStyle =
                   env.feedback === "indicator" ? rnStyles.indicatorDrag : rnStyles.displaceDrag;
+              }
               return (
                 <View collapsable={false} style={dragStyle}>
                   {renderItem({ item, index, isDragging: ptrDrag || isKeyboardDragging })}
@@ -441,13 +436,14 @@ export function SortableList<T>({
   const listZoneId = `sortable-list:${resolvedGroupId}:${listId}`;
   const draggableAxis: DragAxis = groupId ? "both" : axis;
   const edgeSlop = groupId ? EDGE_CLAMP_PERP_SLOP_PX : Number.POSITIVE_INFINITY;
+  const bumpTransformEpochs = REQUIRES_TRANSFORM_HOST_EPOCH_RESET && feedback === "displace";
 
   const { items, displayedKeys, transformHostKeys, commitReorder } = useReorderOrderHold(
     data,
     keyExtractor,
+    bumpTransformEpochs,
   );
-  const [keyboardState, setKeyboardState] = useState<KeyboardReorderState | null>(null);
-  const [focusRestoreKey, setFocusRestoreKey] = useState<string | null>(null);
+  const [keyboardActiveKey, setKeyboardActiveKey] = useState<string | null>(null);
   const listContainerRef = useRef<View>(null);
 
   const [rt] = useState(() => {
@@ -457,7 +453,8 @@ export function SortableList<T>({
     const layouts = new Map<string, SortableItemRect>();
     const displacements = new Map<string, SharedValue<number>>();
     let activeDrag: ActiveDrag | null = null;
-    let externalRects: SortableItemRect[] | null = null;
+    let kb: KeyboardReorderState | null = null;
+    let kbKeys: readonly string[] = [];
     let kbRects: SortableItemRect[] = [];
     let snap = {
       items,
@@ -467,9 +464,9 @@ export function SortableList<T>({
       axis,
       feedback,
       disabled,
-      kb: keyboardState,
       listZoneId,
       edgeSlop,
+      bumpTransformEpochs,
     };
 
     const resetDisplacements = (animate: boolean) =>
@@ -477,11 +474,6 @@ export function SortableList<T>({
         cancelAnimation(sv);
         sv.value = animate ? withTiming(0, DISPLACE_TIMING) : 0;
       });
-    const clearKb = () => {
-      setKeyboardState(null);
-      indicatorStore.set(null);
-      resetDisplacements(false);
-    };
     const showIndicator = (slot: number, rects: readonly SortableItemRect[]) =>
       indicatorStore.set({ slot, offset: computeInsertionIndicatorOffset(slot, rects) });
     const applyDisplacements = (
@@ -492,28 +484,52 @@ export function SortableList<T>({
       withDragged: boolean,
     ) => {
       const deltas = computeSiblingDisplacements(rects, from, to);
-      if (withDragged && from >= 0 && from < deltas.length)
+      if (withDragged && from >= 0 && from < deltas.length) {
         deltas[from] = computeDraggedSlotOffset(rects, from, to);
+      }
       keys.forEach((k, i) => {
         const sv = displacements.get(k);
         if (sv) sv.value = withTiming(deltas[i] ?? 0, DISPLACE_TIMING);
       });
     };
-    const commitMoved = (movedKey: string, from: number, to: number) => {
-      const { items: cur, keys, commitReorder: hold, onReorder: notify } = snap;
-      if (from < 0 || to < 0 || from >= cur.length || to >= cur.length || from === to)
+    const commitMoved = (
+      movedKey: string,
+      from: number,
+      to: number,
+      expectedKeys: readonly string[],
+    ) => {
+      const {
+        items: cur,
+        keys,
+        commitReorder: hold,
+        onReorder: notify,
+        bumpTransformEpochs: bump,
+      } = snap;
+      if (
+        !sameKeyOrder(keys, expectedKeys) ||
+        from < 0 ||
+        to < 0 ||
+        from >= cur.length ||
+        to >= cur.length ||
+        from === to
+      ) {
         return resetDisplacements(false);
-      const lo = Math.min(from, to);
-      const hi = Math.max(from, to);
-      // Moved rows hold old transforms until React unmounts their epoch host and mounts fresh epoch+1 (H7/H8).
-      keys.forEach((k, i) => {
-        if (i >= lo && i <= hi) return;
-        const sv = displacements.get(k);
-        if (sv) {
-          cancelAnimation(sv);
-          sv.value = 0;
-        }
-      });
+      }
+      if (bump) {
+        const lo = Math.min(from, to);
+        const hi = Math.max(from, to);
+        // Native Fabric displace: moved rows hold old transforms until React unmounts their epoch host.
+        keys.forEach((k, i) => {
+          if (i >= lo && i <= hi) return;
+          const sv = displacements.get(k);
+          if (sv) {
+            cancelAnimation(sv);
+            sv.value = 0;
+          }
+        });
+      } else {
+        resetDisplacements(false);
+      }
       const nextData = moveArrayItem(cur, from, to);
       hold(from, to);
       notify(nextData, movedKey, from, to);
@@ -538,11 +554,11 @@ export function SortableList<T>({
         return;
       }
       drag.withinBounds = true;
-      const slot = computeInsertionSlot(
+      const { slot, targetIndex: next } = resolveSortableTarget(
         localCoordOf(ptr, drag.listRect, drag.rects, drag.fromIndex, a),
         drag.rects,
+        drag.fromIndex,
       );
-      const next = insertionSlotToTargetIndex(slot, drag.fromIndex, drag.rects.length);
       if (fb === "displace") {
         if (next !== drag.targetIndex) {
           drag.targetIndex = next;
@@ -562,23 +578,82 @@ export function SortableList<T>({
         (droppedId === null || droppedId === zid) &&
         (droppedId === zid || (drag.withinBounds && inPerpSlop(ptr, drag.listRect, a, slop)));
       if (!within) return resetDisplacements(false);
-      const target = insertionSlotToTargetIndex(
-        computeInsertionSlot(
-          localCoordOf(ptr, drag.listRect, drag.rects, drag.fromIndex, a),
-          drag.rects,
-        ),
+      const { targetIndex } = resolveSortableTarget(
+        localCoordOf(ptr, drag.listRect, drag.rects, drag.fromIndex, a),
+        drag.rects,
         drag.fromIndex,
-        drag.rects.length,
       );
-      if (target !== drag.fromIndex && target >= 0)
-        commitMoved(drag.movedKey, drag.fromIndex, target);
-      else resetDisplacements(false);
+      if (targetIndex !== drag.fromIndex && targetIndex >= 0) {
+        commitMoved(drag.movedKey, drag.fromIndex, targetIndex, drag.keys);
+      } else {
+        resetDisplacements(false);
+      }
+    };
+
+    const handleKey = (itemKey: string, index: number, key: string): boolean => {
+      if (snap.disabled || activeDrag) return false;
+      const keys = kb ? kbKeys : snap.keys;
+      const res = handleSortableKey(kb, {
+        key,
+        focusedKey: itemKey,
+        focusedIndex: index,
+        count: keys.length,
+        axis: snap.axis,
+      });
+      if (!res.consumed) return false;
+      announcementStore.set(res.announcement);
+      if (kb === null && res.next !== null) {
+        kb = res.next;
+        kbKeys = [...snap.keys];
+        kbRects = measure(kbKeys, (m) => void (kbRects = m)).rects;
+        setKeyboardActiveKey(kb.activeKey);
+        return true;
+      }
+      if (res.next !== null) {
+        kb = res.next;
+        if (snap.feedback === "displace") {
+          applyDisplacements(kbKeys, kbRects, kb.fromIndex, kb.targetIndex, true);
+        } else if (kb.targetIndex === kb.fromIndex) {
+          indicatorStore.set(null);
+        } else {
+          showIndicator(
+            kb.targetIndex > kb.fromIndex ? kb.targetIndex + 1 : kb.targetIndex,
+            kbRects,
+          );
+        }
+        return true;
+      }
+      const snapshotKeys = kbKeys;
+      kb = null;
+      kbKeys = [];
+      setKeyboardActiveKey(null);
+      indicatorStore.set(null);
+      if (res.commit) {
+        commitMoved(res.commit.movedKey, res.commit.fromIndex, res.commit.toIndex, snapshotKeys);
+      } else {
+        resetDisplacements(false);
+      }
+      return true;
+    };
+
+    const cancelKeyboard = () => {
+      if (kb) handleKey(kb.activeKey, kb.fromIndex, "Escape");
     };
 
     return {
       indicatorStore,
       announcementStore,
-      sync: (next: typeof snap) => void (snap = next),
+      ownsItem: (itemId: string) => snap.keys.includes(itemId),
+      syncCommitted: (next: typeof snap) => {
+        snap = next;
+        if (activeDrag && !sameKeyOrder(next.keys, activeDrag.keys)) {
+          activeDrag = null;
+          indicatorStore.set(null);
+          resetDisplacements(false);
+          session.cancel();
+        }
+        if (kb && !sameKeyOrder(next.keys, kbKeys)) cancelKeyboard();
+      },
       registerDisplacement: (key: string, sv: SharedValue<number>) => {
         displacements.set(key, sv);
         return () => void (displacements.get(key) === sv && displacements.delete(key));
@@ -587,7 +662,7 @@ export function SortableList<T>({
         void (node ? rowNodes.set(key, node) : rowNodes.delete(key)),
       reportLayout: (key: string, rect: SortableItemRect) => void layouts.set(key, rect),
       onDragStart: (sourceId: string, movedKey: string, fromIndex: number) => {
-        if (snap.kb !== null) clearKb();
+        cancelKeyboard();
         const keys = [...snap.keys];
         const drag: ActiveDrag = {
           sourceId,
@@ -621,86 +696,41 @@ export function SortableList<T>({
         activeDrag = null;
         handleDrop(drag, event.pointer, event.droppedTargetId);
       },
-      onExternalHover: (ctx: DropContext<SortableItemPayload>) => {
-        if (activeDrag) return;
-        if (!externalRects)
-          externalRects = measure(
-            snap.keys,
-            (m) => void (externalRects && (externalRects = m)),
-          ).rects;
-        if (snap.feedback === "indicator") {
-          const coord = snap.axis === "vertical" ? ctx.localPoint.y : ctx.localPoint.x;
-          showIndicator(computeInsertionSlot(coord, externalRects), externalRects);
-        }
-      },
-      clearExternalHover: () => {
-        if (!externalRects) return;
-        externalRects = null;
-        if (!activeDrag) indicatorStore.set(null);
-      },
-      onKeyDown: (itemKey: string, index: number, key: string) => {
-        const { disabled: dis, keys, kb, axis: a, feedback: fb } = snap;
-        if (dis || activeDrag) return false;
-        const res = handleSortableKey(kb, {
-          key,
-          focusedKey: itemKey,
-          focusedIndex: index,
-          count: keys.length,
-          axis: a,
-        });
-        if (!res.consumed) return false;
-        announcementStore.set(res.announcement);
-        if (kb === null && res.next !== null) {
-          kbRects = measure(keys, (m) => void (kbRects = m)).rects;
-          setKeyboardState(res.next);
-          return true;
-        }
-        if (res.next !== null) {
-          setKeyboardState(res.next);
-          if (fb === "displace")
-            applyDisplacements(keys, kbRects, res.next.fromIndex, res.next.targetIndex, true);
-          else if (res.next.targetIndex === res.next.fromIndex) indicatorStore.set(null);
-          else
-            showIndicator(
-              res.next.targetIndex > res.next.fromIndex
-                ? res.next.targetIndex + 1
-                : res.next.targetIndex,
-              kbRects,
-            );
-          return true;
-        }
-        setKeyboardState(null);
-        indicatorStore.set(null);
-        if (res.commit) {
-          setFocusRestoreKey(res.commit.movedKey);
-          commitMoved(res.commit.movedKey, res.commit.fromIndex, res.commit.toIndex);
-        } else resetDisplacements(false);
-        return true;
-      },
+      onKeyDown: handleKey,
       onBlur: (itemKey: string) => {
-        const cur = snap.kb;
-        if (!cur || cur.activeKey !== itemKey) return;
-        clearKb();
-        announcementStore.set(
-          `Reorder cancelled. Returned to position ${cur.fromIndex + 1} of ${snap.keys.length}.`,
-        );
+        if (kb && kb.activeKey === itemKey) cancelKeyboard();
       },
-      onFocusRestored: (itemKey: string) => setFocusRestoreKey((p) => (p === itemKey ? null : p)),
     };
   });
 
-  rt.sync({
-    items,
-    keys: displayedKeys,
-    onReorder,
-    commitReorder,
+  // Publish owner inputs only on commit, never mid-render.
+  useLayoutEffect(() => {
+    rt.syncCommitted({
+      items,
+      keys: displayedKeys,
+      onReorder,
+      commitReorder,
+      axis,
+      feedback,
+      disabled,
+      listZoneId,
+      edgeSlop,
+      bumpTransformEpochs,
+    });
+  }, [
     axis,
-    feedback,
+    bumpTransformEpochs,
+    commitReorder,
     disabled,
-    kb: keyboardState,
-    listZoneId,
+    displayedKeys,
     edgeSlop,
-  });
+    feedback,
+    items,
+    listZoneId,
+    onReorder,
+    rt,
+  ]);
+
   useEffect(() => session.subscribeActiveEvents(rt.onSessionEvent), [rt, session]);
 
   const rowEnv = useMemo<RowEnv>(
@@ -729,10 +759,12 @@ export function SortableList<T>({
       simultaneousGestureRef,
     ],
   );
+  // Accept only drags owned by this list so external drop zones (e.g. split panes) receive
+  // cross-list payloads without being shadowed until a cross-list transfer contract lands.
   const acceptsPayload = useCallback(
     (p: DragPayload): p is SortableItemPayload =>
-      p.kind === "sortable-item" && p.groupId === resolvedGroupId,
-    [resolvedGroupId],
+      p.kind === "sortable-item" && p.groupId === resolvedGroupId && rt.ownsItem(p.itemId),
+    [resolvedGroupId, rt],
   );
   const listStyle = useMemo(
     () => [axis === "horizontal" ? rnStyles.horizontalList : rnStyles.verticalList, style],
@@ -744,10 +776,7 @@ export function SortableList<T>({
       id={listZoneId}
       accepts={acceptsPayload}
       disabled={disabled}
-      onEnter={rt.onExternalHover}
-      onMove={rt.onExternalHover}
-      onLeave={rt.clearExternalHover}
-      onDrop={rt.clearExternalHover}
+      onDrop={NOOP_DROP}
       testID={testID}
     >
       <SortablePanScope
@@ -766,8 +795,7 @@ export function SortableList<T>({
                   itemKey={key}
                   index={index}
                   transformEpoch={transformHostKeys.get(key) ?? 0}
-                  isKeyboardDragging={keyboardState?.activeKey === key}
-                  shouldRestoreFocus={focusRestoreKey === key}
+                  isKeyboardDragging={keyboardActiveKey === key}
                   renderItem={renderItem}
                   renderPreview={renderPreview}
                 />

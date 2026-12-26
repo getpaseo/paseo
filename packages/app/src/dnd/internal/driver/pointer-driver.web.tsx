@@ -59,20 +59,14 @@ function useSortableKeyboardDom(
   enabled: boolean,
 ) {
   const kbRef = useRef(kb);
-  kbRef.current = kb;
+  useLayoutEffect(() => void (kbRef.current = kb), [kb]);
   const focusable = Boolean(enabled && kb && !kb.disabled);
-  useLayoutEffect(() => {
-    if (!focusable || !kb?.shouldRestoreFocus) return;
-    const el = ref.current;
-    if (isEl(el)) {
-      el.focus();
-      kb.onFocusRestored();
-    }
-  }, [focusable, kb, ref]);
   useEffect(() => {
     const el = ref.current;
     if (!enabled || !isEl(el)) return undefined;
     const onKeyDown = (e: KeyboardEvent) => {
+      // Only handle reorder keys when the bound handle or row itself owns focus, never child inputs/buttons.
+      if (e.target !== el) return;
       const cur = kbRef.current;
       if (cur && !cur.disabled && cur.onKeyDown(e.key)) {
         e.preventDefault();

@@ -40,17 +40,17 @@ export function insertionSlotToTargetIndex(slot: number, fromIndex: number, coun
   return clamped > fromIndex ? Math.min(clamped - 1, count - 1) : clamped;
 }
 
-export function computeTargetIndex(
+/** Single target calculation shared by move, indicator, drop, and tests. */
+export function resolveSortableTarget(
   pointerCoord: number,
   rects: readonly SortableItemRect[],
   fromIndex: number,
-): number {
-  if (rects.length === 0) return -1;
-  return insertionSlotToTargetIndex(
-    computeInsertionSlot(pointerCoord, rects),
-    fromIndex,
-    rects.length,
-  );
+): { slot: number; targetIndex: number } {
+  const slot = computeInsertionSlot(pointerCoord, rects);
+  return {
+    slot,
+    targetIndex: insertionSlotToTargetIndex(slot, fromIndex, rects.length),
+  };
 }
 
 /** Computes the pixel position along the list axis for an insertion indicator at `slot` (`0..rects.length`). */

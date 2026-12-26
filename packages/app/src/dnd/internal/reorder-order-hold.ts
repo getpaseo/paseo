@@ -10,7 +10,7 @@ export interface DroppedOrder {
 
 export interface ReorderHoldState {
   dropped: DroppedOrder | null;
-  /** Per-key epoch bumped on moved rows at drop commit so Fabric allocates fresh Animated.Views (H7/H8). */
+  /** Per-key epoch bumped on moved rows on native Fabric displace drops to avoid 1-frame transform flash. */
   transformHostKeys: ReadonlyMap<string, number>;
 }
 
@@ -18,7 +18,7 @@ export function createInitialReorderHoldState(): ReorderHoldState {
   return { dropped: null, transformHostKeys: new Map() };
 }
 
-const sameKeyOrder = (a: readonly string[], b: readonly string[]) =>
+export const sameKeyOrder = (a: readonly string[], b: readonly string[]) =>
   a.length === b.length && a.every((key, i) => key === b[i]);
 
 function bumpMovedTransformHostKeys(
@@ -41,6 +41,7 @@ export function commitOptimisticReorder(
   ownerDataKeys: readonly string[],
   fromIndex: number,
   toIndex: number,
+  bumpTransformEpochs = true,
 ): ReorderHoldState {
   if (
     fromIndex < 0 ||
@@ -52,11 +53,9 @@ export function commitOptimisticReorder(
     return state;
   }
   const nextOrder = moveArrayItem(displayedKeys, fromIndex, toIndex);
-  const transformHostKeys = bumpMovedTransformHostKeys(
-    state.transformHostKeys,
-    displayedKeys,
-    nextOrder,
-  );
+  const transformHostKeys = bumpTransformEpochs
+    ? bumpMovedTransformHostKeys(state.transformHostKeys, displayedKeys, nextOrder)
+    : state.transformHostKeys;
   const dropped = sameKeyOrder(nextOrder, ownerDataKeys)
     ? null
     : { order: nextOrder, replaces: [...ownerDataKeys] };
@@ -94,6 +93,7 @@ type HoldAction =
       ownerDataKeys: readonly string[];
       fromIndex: number;
       toIndex: number;
+      bumpTransformEpochs: boolean;
     }
   | { type: "clear" };
 
@@ -106,12 +106,14 @@ function holdReducer(state: ReorderHoldState, action: HoldAction): ReorderHoldSt
         action.ownerDataKeys,
         action.fromIndex,
         action.toIndex,
+        action.bumpTransformEpochs,
       );
 }
 
 export function useReorderOrderHold<T>(
   data: readonly T[],
   keyExtractor: (item: T, index: number) => string,
+  bumpTransformEpochs: boolean,
   timeoutMs = OPTIMISTIC_HOLD_TIMEOUT_MS,
 ) {
   const [state, dispatch] = useReducer(holdReducer, undefined, createInitialReorderHoldState);
@@ -132,8 +134,15 @@ export function useReorderOrderHold<T>(
   const displayedKeys = useMemo(() => items.map(keyExtractor), [items, keyExtractor]);
   const commitReorder = useCallback(
     (fromIndex: number, toIndex: number) =>
-      dispatch({ type: "commit", displayedKeys, ownerDataKeys: dataKeys, fromIndex, toIndex }),
-    [dataKeys, displayedKeys],
+      dispatch({
+        type: "commit",
+        displayedKeys,
+        ownerDataKeys: dataKeys,
+        fromIndex,
+        toIndex,
+        bumpTransformEpochs,
+      }),
+    [bumpTransformEpochs, dataKeys, displayedKeys],
   );
 
   return { items, displayedKeys, transformHostKeys: state.transformHostKeys, commitReorder };

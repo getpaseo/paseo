@@ -9,6 +9,8 @@ export interface SortablePanScopeProps {
   children: ReactElement;
 }
 
+export const REQUIRES_TRANSFORM_HOST_EPOCH_RESET = false;
+
 export function SortablePanScope({ children }: SortablePanScopeProps): ReactElement {
   return children;
 }

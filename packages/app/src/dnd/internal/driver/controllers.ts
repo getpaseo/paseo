@@ -54,7 +54,7 @@ export interface NativeDragHost extends TimerHost {
   disarmOnUI: () => void;
 }
 
-export function makeTimer(h: TimerHost) {
+function makeTimer(h: TimerHost) {
   let id: TimerHandle | null = null;
   const clear = h.clearTimer ?? ((t: TimerHandle) => clearTimeout(t));
   const set = h.setTimer ?? ((cb: () => void, ms: number) => setTimeout(cb, ms));
@@ -237,6 +237,7 @@ export function createNativeDragController(
   };
 
   return {
+    isActive: () => activeId !== null,
     updateConfig: (next: DragSourceConfig) => {
       cfg = next;
       if (next.disabled && (pendingId !== null || activeId !== null)) dispose();

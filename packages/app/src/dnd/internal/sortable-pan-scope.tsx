@@ -49,6 +49,8 @@ function NativeSortablePanScope({
   );
 }
 
+export const REQUIRES_TRANSFORM_HOST_EPOCH_RESET = usesTouchLongPressHold;
+
 export const SortablePanScope = usesTouchLongPressHold
   ? NativeSortablePanScope
   : PassThroughPanScope;

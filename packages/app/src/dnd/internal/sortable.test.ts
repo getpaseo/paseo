@@ -1,7 +1,4 @@
 import { describe, expect, it } from "vitest";
-import type { DragPayload } from "../types";
-import type { TimerHandle } from "./driver/controllers";
-import { createNativeDragGroupController } from "./driver/native-drag-group";
 import { handleSortableKey, type KeyboardReorderState } from "./keyboard-reorder";
 import {
   clearOptimisticHold,
@@ -9,15 +6,14 @@ import {
   createInitialReorderHoldState,
   resolveHeldItems,
 } from "./reorder-order-hold";
-import { createDragSession, type ActiveDragEvent } from "./session";
 import {
   computeDraggedSlotOffset,
   computeInsertionIndicatorOffset,
   computeInsertionSlot,
   computeSiblingDisplacements,
-  computeTargetIndex,
   insertionSlotToTargetIndex,
   moveArrayItem,
+  resolveSortableTarget,
   type SortableItemRect,
 } from "./sortable-math";
 
@@ -34,19 +30,23 @@ describe("sortable-math", () => {
     { offset: 136, size: 50 },
   ];
 
-  it("computes insertion slots and target indices from pointer vs midpoints across variable sizes", () => {
+  it("resolves slot and target index together from pointer vs midpoints across variable sizes", () => {
     expect(
       [-10, 19, 20, 99, 100, 184, 185, 244, 245, 999].map((p) =>
         computeInsertionSlot(p, variableRows),
       ),
     ).toEqual([0, 0, 1, 1, 2, 2, 3, 3, 4, 4]);
-    expect(computeInsertionSlot(50, [])).toBe(0);
-    expect([10, 99, 100, 185, 245].map((p) => computeTargetIndex(p, variableRows, 0))).toEqual([
-      0, 0, 1, 2, 3,
+    expect(resolveSortableTarget(50, [], 0)).toEqual({ slot: 0, targetIndex: -1 });
+    expect([10, 99, 100, 185, 245].map((p) => resolveSortableTarget(p, variableRows, 0))).toEqual([
+      { slot: 0, targetIndex: 0 },
+      { slot: 1, targetIndex: 0 },
+      { slot: 2, targetIndex: 1 },
+      { slot: 3, targetIndex: 2 },
+      { slot: 4, targetIndex: 3 },
     ]);
-    expect([260, 186, 184, 99, 19].map((p) => computeTargetIndex(p, variableRows, 3))).toEqual([
-      3, 3, 2, 1, 0,
-    ]);
+    expect(
+      [260, 186, 184, 99, 19].map((p) => resolveSortableTarget(p, variableRows, 3).targetIndex),
+    ).toEqual([3, 3, 2, 1, 0]);
     expect([insertionSlotToTargetIndex(0, -1, 4), insertionSlotToTargetIndex(4, -1, 4)]).toEqual([
       0, 3,
     ]);
@@ -76,11 +76,19 @@ describe("reorder-order-hold (optimistic hold + Fabric transform-host key-epoch 
   const rows = ["a", "b", "c", "d"].map((id) => ({ id }));
   const keys = ["a", "b", "c", "d"];
 
-  it("holds dropped order until owner commits, bumps moved epochs only, and handles same-slot/rapid/mismatch", () => {
+  it("holds dropped order until owner commits, bumps moved epochs only when enabled, and handles rapid/mismatch", () => {
     const initial = createInitialReorderHoldState();
-    expect(commitOptimisticReorder(initial, keys, keys, 1, 1)).toBe(initial);
+    expect(commitOptimisticReorder(initial, keys, keys, 1, 1, true)).toBe(initial);
 
-    const s1 = commitOptimisticReorder(initial, keys, keys, 0, 2);
+    // Web / indicator mode skips epoch bumps so sibling React state stays mounted
+    const noBump = commitOptimisticReorder(initial, keys, keys, 0, 2, false);
+    expect([noBump.dropped?.order, noBump.transformHostKeys.size]).toEqual([
+      ["b", "c", "a", "d"],
+      0,
+    ]);
+
+    // Native Fabric displace mode bumps moved epochs only
+    const s1 = commitOptimisticReorder(initial, keys, keys, 0, 2, true);
     expect(["a", "b", "c", "d"].map((k) => s1.transformHostKeys.get(k))).toEqual([1, 1, 1, 0]);
 
     const held = resolveHeldItems(rows, keys, s1.dropped);
@@ -101,14 +109,12 @@ describe("reorder-order-hold (optimistic hold + Fabric transform-host key-epoch 
     ]);
     expect(clearOptimisticHold(s1).transformHostKeys.get("a")).toBe(1);
 
-    // Rapid second drag before owner commits keeps replaces=owner keys; mismatch releases immediately
-    const s2 = commitOptimisticReorder(s1, ["b", "c", "a", "d"], keys, 3, 1);
+    const s2 = commitOptimisticReorder(s1, ["b", "c", "a", "d"], keys, 3, 1, true);
     expect(s2.dropped).toEqual({ order: ["b", "d", "c", "a"], replaces: keys });
     expect(["b", "d", "c", "a"].map((k) => s2.transformHostKeys.get(k))).toEqual([1, 1, 2, 2]);
     const shrunk = rows.slice(0, 3);
     expect(resolveHeldItems(shrunk, ["a", "b", "c"], s2.dropped).holdStillValid).toBe(false);
-    // Dragging back to owner's order clears hold cleanly
-    expect(commitOptimisticReorder(s1, ["b", "c", "a", "d"], keys, 2, 0).dropped).toBeNull();
+    expect(commitOptimisticReorder(s1, ["b", "c", "a", "d"], keys, 2, 0, true).dropped).toBeNull();
   });
 });
 
@@ -147,71 +153,5 @@ describe("keyboard-reorder", () => {
     const sameLift = step(null, " ", "horizontal", "t1", 1);
     const sameDrop = step(sameLift.consumed ? sameLift.next : null, " ", "horizontal", "t1", 1);
     expect(sameDrop.consumed && [sameDrop.next, sameDrop.commit]).toEqual([null, undefined]);
-  });
-});
-
-describe("NativeDragGroupController & DragSession active events", () => {
-  it("arbitrates multiple rows through one pan controller, enforces handleOnly, and emits move/drop/cancel", () => {
-    let now = 0;
-    let seq = 0;
-    const map = new Map<TimerHandle, { due: number; cb: () => void }>();
-    const advance = (ms: number) => {
-      now += ms;
-      for (const [id, e] of Array.from(map.entries())) {
-        if (e.due <= now) {
-          map.delete(id);
-          e.cb();
-        }
-      }
-    };
-    const session = createDragSession();
-    const events: ActiveDragEvent[] = [];
-    session.subscribeActiveEvents((e) => events.push(e));
-    let haptics = 0;
-    let scrollLocked = false;
-    const group = createNativeDragGroupController(session, {
-      setTimer: (cb, ms) => (map.set(++seq, { due: now + ms, cb }), seq),
-      clearTimer: (id) => void map.delete(id),
-      triggerHaptic: () => void (haptics += 1),
-      setContentDragActive: (active) => void (scrollLocked = active),
-      markArmedOnUI: () => {},
-      disarmOnUI: () => {},
-    });
-    const mkRow = (itemId: string, index: number) => ({
-      id: `sortable:list:${itemId}`,
-      payload: { kind: "sortable-item", groupId: "g", itemId, index } satisfies DragPayload,
-      disabled: false,
-      handleOnly: true,
-      axis: "vertical" as const,
-    });
-    const rowA = mkRow("a", 0);
-    const rowB = mkRow("b", 1);
-
-    group.onSourceTouch(rowA, false, "start", 20, 20);
-    group.beginPanTouch(1, 20, 20);
-    advance(200);
-    expect([session.getStatus(), scrollLocked, haptics]).toEqual(["idle", false, 0]);
-
-    group.onSourceTouch(rowA, true, "start", 20, 20);
-    group.beginPanTouch(2, 20, 20);
-    advance(179);
-    expect(session.getStatus()).toBe("idle");
-    advance(1);
-    expect([session.isDraggingSource(rowA.id), scrollLocked, haptics]).toEqual([true, true, 1]);
-    group.move(2, 20, 110);
-    group.end(2, true, 20, 110);
-    expect([session.getStatus(), scrollLocked]).toEqual(["idle", false]);
-
-    group.beginPanTouch(3, 20, 80);
-    group.onSourceTouch(rowB, true, "start", 20, 80);
-    advance(180);
-    expect([session.isDraggingSource(rowB.id), scrollLocked]).toEqual([true, true]);
-    group.finalize(3);
-    expect([session.getStatus(), scrollLocked]).toEqual(["idle", false]);
-    expect(events.map((e) => `${e.type}:${e.sourceId}`)).toEqual([
-      `move:${rowA.id}`,
-      `drop:${rowA.id}`,
-      `cancel:${rowB.id}`,
-    ]);
   });
 });

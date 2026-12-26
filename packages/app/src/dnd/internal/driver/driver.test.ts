@@ -1,11 +1,12 @@
 import { describe, expect, it } from "vitest";
 import type { DragPayload } from "../../types";
-import { createDragSession } from "../session";
+import { createDragSession, type ActiveDragEvent } from "../session";
 import {
   createNativeDragController,
   createWebPointerController,
   type TimerHandle,
 } from "./controllers";
+import { createNativeDragGroupController } from "./native-drag-group";
 
 const ITEM_1: DragPayload = { kind: "sortable-item", groupId: "g", itemId: "r1", index: 0 };
 const ITEM_2: DragPayload = { kind: "sortable-item", groupId: "g", itemId: "r2", index: 1 };
@@ -201,5 +202,57 @@ describe("NativeDragController", () => {
     expect([session.isDraggingSource("r2"), scrollLocked]).toEqual([true, true]);
     ctrl2.end(1, true, 20, 60);
     expect([session.getStatus(), scrollLocked]).toEqual(["idle", false]);
+  });
+
+  it("arbitrates grouped list rows through one pan controller via shared lifecycle and emits active events", () => {
+    const timers = fakeClockTimers();
+    const session = createDragSession();
+    const events: ActiveDragEvent[] = [];
+    session.subscribeActiveEvents((e) => events.push(e));
+    let haptics = 0;
+    let scrollLocked = false;
+    const group = createNativeDragGroupController(session, {
+      ...timers,
+      triggerHaptic: () => void (haptics += 1),
+      setContentDragActive: (active) => void (scrollLocked = active),
+      markArmedOnUI: () => {},
+      disarmOnUI: () => {},
+    });
+    const mkRow = (itemId: string, index: number) => ({
+      id: `sortable:list:${itemId}`,
+      payload: { kind: "sortable-item", groupId: "g", itemId, index } satisfies DragPayload,
+      disabled: false,
+      handleOnly: true,
+      axis: "vertical" as const,
+    });
+    const rowA = mkRow("a", 0);
+    const rowB = mkRow("b", 1);
+
+    group.onSourceTouch(rowA, false, "start", 20, 20);
+    group.beginPanTouch(1, 20, 20);
+    timers.advance(200);
+    expect([session.getStatus(), scrollLocked, haptics]).toEqual(["idle", false, 0]);
+
+    group.onSourceTouch(rowA, true, "start", 20, 20);
+    group.beginPanTouch(2, 20, 20);
+    timers.advance(179);
+    expect(session.getStatus()).toBe("idle");
+    timers.advance(1);
+    expect([session.isDraggingSource(rowA.id), scrollLocked, haptics]).toEqual([true, true, 1]);
+    group.move(2, 20, 110);
+    group.end(2, true, 20, 110);
+    expect([session.getStatus(), scrollLocked]).toEqual(["idle", false]);
+
+    group.beginPanTouch(3, 20, 80);
+    group.onSourceTouch(rowB, true, "start", 20, 80);
+    timers.advance(180);
+    expect([session.isDraggingSource(rowB.id), scrollLocked]).toEqual([true, true]);
+    group.finalize(3);
+    expect([session.getStatus(), scrollLocked]).toEqual(["idle", false]);
+    expect(events.map((e) => `${e.type}:${e.sourceId}`)).toEqual([
+      `move:${rowA.id}`,
+      `drop:${rowA.id}`,
+      `cancel:${rowB.id}`,
+    ]);
   });
 });

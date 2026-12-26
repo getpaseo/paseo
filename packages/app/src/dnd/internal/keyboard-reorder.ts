@@ -28,9 +28,6 @@ export type KeyboardReorderResult =
 export interface SortableKeyboardBinding {
   active: boolean;
   disabled: boolean;
-  /** When true, web handle/row restores DOM focus after a keyboard reorder remounts its transform host. */
-  shouldRestoreFocus: boolean;
-  onFocusRestored: () => void;
   onKeyDown: (key: string) => boolean;
   onBlur: () => void;
 }
