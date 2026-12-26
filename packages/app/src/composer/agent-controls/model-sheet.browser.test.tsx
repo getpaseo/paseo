@@ -114,10 +114,9 @@ function OuterProviders({ client, children }: { client: QueryClient; children: R
   );
 }
 
-function mount(node: ReactNode) {
+function mount(node: ReactNode, width = 360) {
   container = document.createElement("div");
-  container.style.cssText =
-    "width:360px;height:100px;display:flex;flex-direction:column;position:relative;";
+  container.style.cssText = `width:${width}px;height:100px;display:flex;flex-direction:column;position:relative;`;
   document.body.appendChild(container);
   queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   root = createRoot(container);
@@ -460,6 +459,13 @@ function shownLabels() {
   };
 }
 
+function mountTrigger(modelLabel: string, width = 360) {
+  act(() => root?.unmount());
+  container?.remove();
+  queryClient?.clear();
+  mount(<FoldedHarness providers={labelledProviders(modelLabel)} />, width);
+}
+
 const settleLayout = () => act(() => layoutDelivery(container!));
 
 // Nothing waits here, so these see what is drawn before any layout event is delivered.
@@ -477,9 +483,34 @@ describe("folded model trigger before layout events", () => {
     mount(<FoldedHarness providers={labelledProviders(label)} />);
     const first = shownLabels();
     expect(first.thinking).toBeNull();
-    expect(first.model).toMatch(/^Reasoning Preview .*\w…$/);
+    expect(first.model).toMatch(/^Reasoning Preview .*\w…\w/);
 
     await settleLayout();
     expect(shownLabels()).toEqual(first);
+  });
+
+  const FUSION_PAIRINGS = [
+    { label: "Fusion (GPT-6.2 Astra High Thinking + Claude Haiku 5.5 Medium)", sidekick: "Haiku" },
+    { label: "Fusion (GPT-6.2 Astra High Thinking + Claude Opus 5.5 Medium)", sidekick: "Opus" },
+  ] as const;
+
+  async function shownTriggerLabel(modelLabel: string): Promise<string> {
+    mountTrigger(modelLabel, 260);
+    await settleLayout();
+    await expect.poll(() => shownText("combined-model-selector-model-label") ?? "").toContain("…");
+    return shownText("combined-model-selector-model-label") ?? "";
+  }
+
+  it("keeps the sidekick readable when a long paired model name truncates", async () => {
+    const shown: string[] = [];
+    for (const pairing of FUSION_PAIRINGS) {
+      shown.push(await shownTriggerLabel(pairing.label));
+    }
+    expect(shown[0]).toContain(FUSION_PAIRINGS[0].sidekick);
+    expect(shown[1]).toContain(FUSION_PAIRINGS[1].sidekick);
+    expect(shown[0]).not.toBe(shown[1]);
+    expect(shown[0]).not.toContain("High Thinking…");
+    const label = requireTestId("combined-model-selector-model-label");
+    expect(label.scrollWidth).toBeLessThanOrEqual(label.clientWidth + 1);
   });
 });

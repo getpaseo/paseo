@@ -262,6 +262,7 @@ function ModelSheetTrigger({
             <TailEllipsisText
               text={modelLabel}
               style={styles.triggerText}
+              truncate="middle"
               testID="combined-model-selector-model-label"
             />
             {thinkingLabel && labels !== "model" ? (
