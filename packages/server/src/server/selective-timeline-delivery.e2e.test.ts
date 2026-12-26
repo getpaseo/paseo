@@ -245,6 +245,42 @@ async function createChatAtHead(connected: ConnectedClient, title: string) {
   return { agentId: agent.id, head: { epoch: page.endCursor.epoch, seq: page.endCursor.seq } };
 }
 
+async function timelineAfter(
+  connected: ConnectedClient,
+  agentId: string,
+  cursor: { epoch: string; seq: number },
+) {
+  const page = await connected.client.fetchAgentTimeline(agentId, { direction: "after", cursor });
+  return { items: page.entries.map((entry) => entry.item), head: page.endCursor ?? cursor };
+}
+
+const LAST_WORDS = { type: "error" as const, message: "Stopped before the tool call finished" };
+
+/** Reports one more row when its turn is stopped, as providers do for interrupted work. */
+class LastWordsSession extends MockLoadTestAgentSession {
+  private readonly observers = new Set<(event: AgentStreamEvent) => void>();
+  override subscribe(callback: (event: AgentStreamEvent) => void): () => void {
+    const unsubscribe = super.subscribe(callback);
+    this.observers.add(callback);
+    return () => {
+      unsubscribe();
+      this.observers.delete(callback);
+    };
+  }
+  override async interrupt(): Promise<void> {
+    for (const callback of this.observers) {
+      callback({ type: "timeline", provider: "mock", item: LAST_WORDS });
+    }
+    await super.interrupt();
+  }
+}
+
+class LastWordsProvider extends MockLoadTestAgentClient {
+  override async createSession(config: AgentSessionConfig): Promise<LastWordsSession> {
+    return new LastWordsSession({ config, sessionId: crypto.randomUUID() });
+  }
+}
+
 test("subscribing with a cursor answers whether each chat is at its head", async () => {
   await startDaemonWithMockAgents();
   const connected = await connectForFreshness("freshness-loaded");
@@ -280,6 +316,66 @@ test("subscribing with a cursor answers whether each chat is at its head", async
     text: "Arrives after the answer",
   });
   await connected.next(isAgentStream(atHead.agentId), "live row after a current answer");
+  await observation.release();
+});
+
+test("a row stored while the subscribe request is being answered reaches the client", async () => {
+  await daemon.close();
+  daemon = await createTestPaseoDaemon({
+    isDev: true,
+    agentClients: { mock: new LastWordsProvider() },
+  });
+  const setup = await connectForFreshness("freshness-setup");
+  const chats = [];
+  for (let index = 0; index < 8; index += 1) {
+    chats.push(await createChatAtHead(setup, `Chat ${index}`));
+  }
+  // The daemon compares chats in ID order, so the rest are still being compared when the first
+  // one stores its row.
+  chats.sort((a, b) => (a.agentId < b.agentId ? -1 : 1));
+  const [stopped, ...untouched] = chats;
+  await setup.client.sendMessage(stopped.agentId, "Hold a running shell tool call for 60000ms.");
+  await expect
+    .poll(async () => (await timelineAfter(setup, stopped.agentId, stopped.head)).items, {
+      timeout: 10_000,
+    })
+    .toContainEqual(expect.objectContaining({ type: "tool_call", status: "running" }));
+  const { head } = await timelineAfter(setup, stopped.agentId, stopped.head);
+
+  const connected = await connectForFreshness("freshness-stop");
+  const observation = connected.client.observeTimeline(
+    chats.map((chat) => chat.agentId),
+    {
+      cursors: {
+        ...Object.fromEntries(chats.map((chat) => [chat.agentId, chat.head])),
+        [stopped.agentId]: head,
+      },
+    },
+  );
+  const live: unknown[] = [];
+  observation.subscribe({
+    snapshot: () => {},
+    update: (message) => {
+      if (message.type === "agent_stream" && message.payload.event.type === "timeline") {
+        live.push(message.payload.event.item);
+      }
+    },
+  });
+  // Sent in the same tick, so the daemon reads both requests at once and the stopped turn stores
+  // its last row before the subscribe request is answered.
+  const stop = connected.client.cancelAgent(stopped.agentId);
+  const answer = await observation.ready;
+  await stop;
+  await connected.barrier("freshness-stop");
+
+  // The row was sent on a subscription the client did not know yet, so only a fetch delivers it.
+  expect(live).not.toContainEqual(LAST_WORDS);
+  expect(answer.timelines).toEqual({
+    ...Object.fromEntries(untouched.map((chat) => [chat.agentId, "current"])),
+    [stopped.agentId]: "behind",
+  });
+  expect(Object.keys(answer.agents ?? {})).toEqual(untouched.map((chat) => chat.agentId));
+  expect((await timelineAfter(connected, stopped.agentId, head)).items).toContainEqual(LAST_WORDS);
   await observation.release();
 });
 
