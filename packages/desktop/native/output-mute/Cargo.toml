@@ -1,0 +1,17 @@
+[package]
+name = "paseo-output-mute"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+publish = false
+description = "Stateless Windows WASAPI audio output mute helper for Paseo Electron"
+
+[dependencies]
+rn-gpui-output-mute = { git = "https://github.com/getpaseo/react-native-gpui-modules", rev = "80fbf01fb5d292bf5a0a056eec84082f201080fc" }
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"

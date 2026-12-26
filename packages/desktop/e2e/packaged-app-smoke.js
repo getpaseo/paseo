@@ -1320,6 +1320,30 @@ function assertLinuxDesktopIdentity(appPath) {
   }
 }
 
+function assertWindowsOutputMuteHelper(appPath) {
+  if (process.platform !== "win32") {
+    return;
+  }
+
+  const helperPath = path.join(appPath, "resources", "bin", "paseo-output-mute.exe");
+  assertExecutable(helperPath, "Bundled Windows output-mute helper");
+  const probe = spawnSync(helperPath, [], {
+    encoding: "utf8",
+    windowsHide: true,
+    timeout: 5_000,
+  });
+  if (probe.error) {
+    throw probe.error;
+  }
+  if (probe.status !== 2 || !/usage: paseo-output-mute/i.test(probe.stderr ?? "")) {
+    throw new Error(
+      `Bundled Windows output-mute helper usage check failed (code ${probe.status}): ${
+        probe.stderr?.trim() || probe.stdout?.trim() || "<empty>"
+      }`,
+    );
+  }
+}
+
 async function smokePackagedDesktopApp({
   appPath,
   executablePath = getExecutablePath(appPath),
@@ -1329,6 +1353,7 @@ async function smokePackagedDesktopApp({
   assertExecutable(executablePath, "Packaged app executable");
   assertLinuxDesktopIdentity(appPath);
   assertDarwinSigningAndLibraryValidation(appPath);
+  assertWindowsOutputMuteHelper(appPath);
   await smokeColdCliDaemonStart({ appPath });
 
   const userData = createTempDir("paseo-smoke-user-data-");

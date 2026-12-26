@@ -1,8 +1,10 @@
 import { execFile } from "node:child_process";
+import path from "node:path";
 
 const COMMAND_TIMEOUT_MS = 2_000;
 const WPCTL_DEFAULT_SINK = "@DEFAULT_AUDIO_SINK@";
 const PACTL_DEFAULT_SINK = "@DEFAULT_SINK@";
+const WINDOWS_HELPER_FILENAME = "paseo-output-mute.exe";
 
 const MACOS_MUTE_IF_UNMUTED_ARGS = [
   "-e",
@@ -28,6 +30,7 @@ export interface CommandResult {
   ok: boolean;
   stdout: string;
   stderr: string;
+  errorCode?: string;
 }
 
 export interface CommandOptions {
@@ -76,6 +79,7 @@ function runOsCommand(
           ok: false,
           stdout: stdout ?? "",
           stderr: stderr || nodeError.message,
+          errorCode: nodeError.code,
         });
       },
     );
@@ -253,8 +257,76 @@ function createLinuxOutputMutePlatform(
   };
 }
 
+export function resolveWindowsOutputMuteHelperPath(options: {
+  isPackaged: boolean;
+  resourcesPath: string;
+  packageRoot: string;
+  arch: string;
+}): string {
+  if (options.isPackaged) {
+    return path.join(options.resourcesPath, "bin", WINDOWS_HELPER_FILENAME);
+  }
+  return path.join(
+    options.packageRoot,
+    "native",
+    "output-mute",
+    "dist",
+    `win32-${options.arch}`,
+    WINDOWS_HELPER_FILENAME,
+  );
+}
+
+function createWindowsOutputMutePlatform(
+  runCommand: CommandRunner,
+  warn: OutputMuteLogger,
+  helperPath: string | null | undefined,
+): OutputMutePlatform {
+  let missingHelperWarned = false;
+
+  function warnMissingHelperOnce(): void {
+    if (missingHelperWarned) {
+      return;
+    }
+    missingHelperWarned = true;
+    warn("[output-mute] Windows output-mute helper not found; skipping mute", {
+      helperPath: helperPath ?? null,
+    });
+  }
+
+  return {
+    async muteIfUnmuted() {
+      if (!helperPath) {
+        warnMissingHelperOnce();
+        return null;
+      }
+      const result = await runCommand(helperPath, ["mute"], buildCommandOptions());
+      if (!result.ok) {
+        if (result.errorCode === "ENOENT") {
+          warnMissingHelperOnce();
+        } else {
+          warn("[output-mute] failed to mute audio output via Windows helper", result.stderr);
+        }
+        return null;
+      }
+      const deviceId = result.stdout.trim();
+      if (deviceId.length === 0) {
+        return null;
+      }
+      return async () => {
+        const unmuted = await runCommand(helperPath, ["unmute", deviceId], buildCommandOptions());
+        if (!unmuted.ok) {
+          throw new Error(
+            `Windows output-mute restore failed: ${unmuted.stderr || "command exited non-zero"}`,
+          );
+        }
+      };
+    },
+  };
+}
+
 export function createSystemOutputMutePlatform(options: {
   platform: NodeJS.Platform;
+  windowsHelperPath?: string | null;
   runCommand?: CommandRunner;
   warn?: OutputMuteLogger;
 }): OutputMutePlatform {
@@ -265,6 +337,8 @@ export function createSystemOutputMutePlatform(options: {
       return createMacOsOutputMutePlatform(runCommand, warn);
     case "linux":
       return createLinuxOutputMutePlatform(runCommand, warn);
+    case "win32":
+      return createWindowsOutputMutePlatform(runCommand, warn, options.windowsHelperPath);
     default:
       return NOOP_PLATFORM;
   }

@@ -2,10 +2,11 @@ import { describe, expect, it } from "vitest";
 import { createElectronOutputMute, isElectronOutputMuteSupported } from "./output-mute.electron";
 
 describe("isElectronOutputMuteSupported", () => {
-  it("supports macOS and Linux only", () => {
+  it("supports macOS, Linux, and Windows", () => {
     expect(isElectronOutputMuteSupported("darwin")).toBe(true);
     expect(isElectronOutputMuteSupported("linux")).toBe(true);
-    expect(isElectronOutputMuteSupported("win32")).toBe(false);
+    expect(isElectronOutputMuteSupported("win32")).toBe(true);
+    expect(isElectronOutputMuteSupported("freebsd")).toBe(false);
     expect(isElectronOutputMuteSupported(undefined)).toBe(false);
   });
 });
@@ -36,10 +37,25 @@ describe("createElectronOutputMute", () => {
     expect(calls).toEqual(["mute_output", "restore_output"]);
   });
 
-  it("no-ops on Windows Electron", async () => {
+  it("supports Windows Electron and sends mute_output and restore_output IPC", async () => {
     const calls: string[] = [];
     const outputMute = createElectronOutputMute({
       getPlatform: () => "win32",
+      invoke: async (command) => {
+        calls.push(command);
+      },
+    });
+
+    expect(outputMute.isSupported).toBe(true);
+    await outputMute.mute();
+    await outputMute.restore();
+    expect(calls).toEqual(["mute_output", "restore_output"]);
+  });
+
+  it("no-ops on unsupported Electron platforms", async () => {
+    const calls: string[] = [];
+    const outputMute = createElectronOutputMute({
+      getPlatform: () => "freebsd",
       invoke: async (command) => {
         calls.push(command);
       },

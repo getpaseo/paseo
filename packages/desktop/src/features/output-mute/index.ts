@@ -5,11 +5,13 @@ import {
 } from "../../window/document-lifetime.js";
 import {
   createSystemOutputMutePlatform,
+  resolveWindowsOutputMuteHelperPath,
   type OutputMuteLogger,
   type OutputMutePlatform,
   type OutputMuteRestore,
 } from "./adapters.js";
 
+export { resolveWindowsOutputMuteHelperPath };
 export type { OutputMuteLogger, OutputMutePlatform, OutputMuteRestore };
 
 export interface OutputMuteController {
@@ -99,13 +101,15 @@ export function createOutputMuteController({
 
 export function createSystemOutputMuteController({
   platform,
+  windowsHelperPath,
   warn = defaultWarn,
 }: {
   platform: NodeJS.Platform;
+  windowsHelperPath?: string | null;
   warn?: OutputMuteLogger;
 }): OutputMuteController {
   return createOutputMuteController({
-    platform: createSystemOutputMutePlatform({ platform, warn }),
+    platform: createSystemOutputMutePlatform({ platform, windowsHelperPath, warn }),
     warn,
   });
 }

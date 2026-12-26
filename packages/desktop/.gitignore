@@ -1,6 +1,8 @@
 # Build output
 dist/
 release/
+native/output-mute/dist/
+native/output-mute/target/
 
 # Dependencies
 node_modules/

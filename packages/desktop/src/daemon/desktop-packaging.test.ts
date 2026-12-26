@@ -157,6 +157,33 @@ describe("desktop packaging", () => {
     expect(config).toContain("- paseo");
   });
 
+  it("bundles the per-arch Windows output-mute helper into resources/bin", async () => {
+    const config = readFileSync(join(packageRoot, "electron-builder.yml"), "utf8");
+
+    expect(config).toContain("from: native/output-mute/dist/win32-${arch}/paseo-output-mute.exe");
+    expect(config).toContain("to: bin/paseo-output-mute.exe");
+
+    const buildScript = (await import("../../scripts/build-windows-output-mute.mjs")) as {
+      parseBuildArgs: (argv: string[]) => Array<{ arch: string; target: string }>;
+    };
+    expect(buildScript.parseBuildArgs([])).toEqual([
+      { arch: "x64", target: "x86_64-pc-windows-msvc" },
+      { arch: "arm64", target: "aarch64-pc-windows-msvc" },
+    ]);
+    expect(buildScript.parseBuildArgs(["--arch", "arm64"])).toEqual([
+      { arch: "arm64", target: "aarch64-pc-windows-msvc" },
+    ]);
+    expect(
+      buildScript.parseBuildArgs(["--arch=x64", "--target=x86_64-pc-windows-gnullvm"]),
+    ).toEqual([{ arch: "x64", target: "x86_64-pc-windows-gnullvm" }]);
+    expect(() => buildScript.parseBuildArgs(["--arch", "ia32"])).toThrow(
+      /Unsupported Windows architecture/,
+    );
+    expect(() =>
+      buildScript.parseBuildArgs(["--arch", "all", "--target", "x86_64-pc-windows-msvc"]),
+    ).toThrow(/single --arch/);
+  });
+
   // electron-builder packs production dependencies declared in package.json into
   // app.asar. Runtime code in runtime-paths.ts and bin/paseo dynamically resolves
   // these workspace packages by string, so static analysis (TypeScript, Knip) cannot

@@ -1,7 +1,11 @@
 import { EventEmitter } from "node:events";
+import { existsSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import {
   createSystemOutputMutePlatform,
+  resolveWindowsOutputMuteHelperPath,
   type CommandOptions,
   type CommandResult,
   type CommandRunner,
@@ -603,9 +607,216 @@ describe("createSystemOutputMutePlatform", () => {
     ]);
   });
 
+  it("Windows mutes via bundled helper and restores the exact pinned WASAPI endpoint ID", async () => {
+    const { warnings, warn } = createWarnRecorder();
+    const helperPath = "C:\\Program Files\\Paseo\\resources\\bin\\paseo-output-mute.exe";
+    const endpointId = "{0.0.0.00000000}.{11111111-2222-3333-4444-555555555555}";
+    const runner = createFakeRunner((_command, args) => {
+      if (args[0] === "mute") {
+        return { ok: true, stdout: `${endpointId}\r\n`, stderr: "" };
+      }
+      return { ok: true, stdout: "", stderr: "" };
+    });
+    const platform = createSystemOutputMutePlatform({
+      platform: "win32",
+      windowsHelperPath: helperPath,
+      runCommand: runner.run,
+      warn,
+    });
+
+    const restore = await platform.muteIfUnmuted();
+    expect(restore).not.toBeNull();
+    expect(formatCalls(runner.calls)).toEqual([[helperPath, "mute"]]);
+    expect(runner.calls[0]?.options.timeoutMs).toBeGreaterThan(0);
+
+    await restore?.();
+    expect(formatCalls(runner.calls.slice(1))).toEqual([[helperPath, "unmute", endpointId]]);
+    expect(warnings).toEqual([]);
+  });
+
+  it("Windows returns null without warning when output is already muted or no audio endpoint exists", async () => {
+    const { warnings, warn } = createWarnRecorder();
+    const helperPath = "C:\\Program Files\\Paseo\\resources\\bin\\paseo-output-mute.exe";
+    const runner = createFakeRunner(() => ({ ok: true, stdout: "", stderr: "" }));
+    const platform = createSystemOutputMutePlatform({
+      platform: "win32",
+      windowsHelperPath: helperPath,
+      runCommand: runner.run,
+      warn,
+    });
+
+    expect(await platform.muteIfUnmuted()).toBeNull();
+    expect(formatCalls(runner.calls)).toEqual([[helperPath, "mute"]]);
+    expect(warnings).toEqual([]);
+  });
+
+  it("Windows warns once and never wedges the controller queue when helper binary is missing", async () => {
+    const { warnings, warn } = createWarnRecorder();
+    const helperPath =
+      "C:\\dev\\paseo\\native\\output-mute\\dist\\win32-x64\\paseo-output-mute.exe";
+    const runner = createFakeRunner(() => ({
+      ok: false,
+      stdout: "",
+      stderr: "spawn ENOENT",
+      errorCode: "ENOENT",
+    }));
+    const platform = createSystemOutputMutePlatform({
+      platform: "win32",
+      windowsHelperPath: helperPath,
+      runCommand: runner.run,
+      warn,
+    });
+    const controller = createOutputMuteController({ platform, warn });
+
+    await controller.mute(1);
+    await controller.restore(1);
+    await controller.mute(2);
+    await controller.restore(2);
+
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]?.message).toContain("not found");
+    expect(formatCalls(runner.calls)).toEqual([
+      [helperPath, "mute"],
+      [helperPath, "mute"],
+    ]);
+  });
+
+  it("Windows warns once without spawning when helperPath is omitted", async () => {
+    const { warnings, warn } = createWarnRecorder();
+    const runner = createFakeRunner(() => ({ ok: true, stdout: "", stderr: "" }));
+    const platform = createSystemOutputMutePlatform({
+      platform: "win32",
+      windowsHelperPath: null,
+      runCommand: runner.run,
+      warn,
+    });
+
+    expect(await platform.muteIfUnmuted()).toBeNull();
+    expect(await platform.muteIfUnmuted()).toBeNull();
+    expect(runner.calls).toEqual([]);
+    expect(warnings).toHaveLength(1);
+  });
+
+  it("Windows logs non-zero mute and restore failures without wedging subsequent recordings", async () => {
+    const { warnings, warn } = createWarnRecorder();
+    const helperPath = "C:\\Program Files\\Paseo\\resources\\bin\\paseo-output-mute.exe";
+    const endpointId = "{0.0.0.00000000}.{speakers}";
+    let callCount = 0;
+    const runner = createFakeRunner((_command, args) => {
+      callCount += 1;
+      if (callCount === 1) {
+        return { ok: false, stdout: "", stderr: "failed to mute default audio output" };
+      }
+      if (args[0] === "mute") {
+        return { ok: true, stdout: `${endpointId}\n`, stderr: "" };
+      }
+      if (callCount === 3) {
+        return { ok: false, stdout: "", stderr: "failed to restore muted audio output" };
+      }
+      return { ok: true, stdout: "", stderr: "" };
+    });
+    const platform = createSystemOutputMutePlatform({
+      platform: "win32",
+      windowsHelperPath: helperPath,
+      runCommand: runner.run,
+      warn,
+    });
+    const controller = createOutputMuteController({ platform, warn });
+
+    // Recording 1: mute exits non-zero -> logs warning, returns null, queue stays healthy.
+    await controller.mute(1);
+    await controller.restore(1);
+    expect(warnings).toHaveLength(1);
+    expect(String(warnings[0]?.details)).toContain("failed to mute");
+
+    // Recording 2: mute succeeds, restore exits non-zero -> logs restore failure once.
+    await controller.mute(2);
+    await controller.restore(2);
+    expect(warnings).toHaveLength(2);
+    expect(String(warnings[1]?.details)).toContain("failed to restore");
+
+    // Recording 3: mute and restore both succeed cleanly.
+    await controller.mute(3);
+    await controller.restore(3);
+    expect(warnings).toHaveLength(2);
+    expect(formatCalls(runner.calls)).toEqual([
+      [helperPath, "mute"],
+      [helperPath, "mute"],
+      [helperPath, "unmute", endpointId],
+      [helperPath, "mute"],
+      [helperPath, "unmute", endpointId],
+    ]);
+  });
+
+  it("resolves Windows helper paths for packaged and local dev layouts", () => {
+    expect(
+      resolveWindowsOutputMuteHelperPath({
+        isPackaged: true,
+        resourcesPath: "/app/resources",
+        packageRoot: "/repo/packages/desktop",
+        arch: "x64",
+      }),
+    ).toBe(path.join("/app/resources", "bin", "paseo-output-mute.exe"));
+
+    expect(
+      resolveWindowsOutputMuteHelperPath({
+        isPackaged: false,
+        resourcesPath: "/unused",
+        packageRoot: "/repo/packages/desktop",
+        arch: "arm64",
+      }),
+    ).toBe(
+      path.join(
+        "/repo/packages/desktop",
+        "native",
+        "output-mute",
+        "dist",
+        "win32-arm64",
+        "paseo-output-mute.exe",
+      ),
+    );
+  });
+
+  it("runs the compiled Windows helper cleanly when present on win32", async () => {
+    if (process.platform !== "win32") {
+      return;
+    }
+    const desktopRoot = path.resolve(
+      path.dirname(fileURLToPath(import.meta.url)),
+      "..",
+      "..",
+      "..",
+    );
+    const helperPath = resolveWindowsOutputMuteHelperPath({
+      isPackaged: false,
+      resourcesPath: "",
+      packageRoot: desktopRoot,
+      arch: process.arch,
+    });
+    if (!existsSync(helperPath)) {
+      return;
+    }
+
+    const { warnings, warn } = createWarnRecorder();
+    const platform = createSystemOutputMutePlatform({
+      platform: "win32",
+      windowsHelperPath: helperPath,
+      warn,
+    });
+    const restore = await platform.muteIfUnmuted();
+    try {
+      expect(warnings).toEqual([]);
+    } finally {
+      await restore?.();
+    }
+  });
+
   it("returns null on unsupported platforms without spawning commands", async () => {
     const runner = createFakeRunner(() => ({ ok: true, stdout: "", stderr: "" }));
-    const platform = createSystemOutputMutePlatform({ platform: "win32", runCommand: runner.run });
+    const platform = createSystemOutputMutePlatform({
+      platform: "freebsd",
+      runCommand: runner.run,
+    });
 
     expect(await platform.muteIfUnmuted()).toBeNull();
     expect(runner.calls).toEqual([]);

@@ -99,6 +99,8 @@ win:
   extraResources:
     - from: bin/paseo.cmd
       to: bin/paseo.cmd
+    - from: native/output-mute/dist/win32-${arch}/paseo-output-mute.exe
+      to: bin/paseo-output-mute.exe
   target:
     - target: nsis
       arch:

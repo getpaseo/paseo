@@ -486,6 +486,23 @@ jobs:
         shell: bash
         run: npm pkg set version="$RELEASE_VERSION" && npm run version:sync-internal
 
+      - name: Cache Windows output-mute Cargo dependencies
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            packages/desktop/native/output-mute/target
+          key: desktop-output-mute-win-${{ hashFiles('packages/desktop/native/output-mute/Cargo.lock') }}
+          restore-keys: |
+            desktop-output-mute-win-
+
+      - name: Build Windows output-mute helper (x64 and arm64)
+        shell: bash
+        run: |
+          rustup target add x86_64-pc-windows-msvc aarch64-pc-windows-msvc
+          node packages/desktop/scripts/build-windows-output-mute.mjs --arch all
+
       - name: Build desktop release
         shell: bash
         env:

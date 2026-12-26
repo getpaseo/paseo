@@ -18,6 +18,7 @@
     "build": "npm --prefix ../.. run build:server:clean && npm run build:package --",
     "build:package": "npm run build:main && electron-builder --config electron-builder.yml",
     "build:main": "tsc -p tsconfig.json",
+    "build:windows-output-mute": "node ./scripts/build-windows-output-mute.mjs",
     "capture-harness": "npm run build:main && ./capture-harness/run.sh",
     "dev": "./scripts/dev.sh",
     "dev:win": "powershell ./scripts/dev.ps1",

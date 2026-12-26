@@ -8,7 +8,7 @@ type OutputMuteCommand = "mute_output" | "restore_output";
 
 export function isElectronOutputMuteSupported(platform: string | undefined): boolean {
   const normalized = platform?.toLowerCase();
-  return normalized === "darwin" || normalized === "linux";
+  return normalized === "darwin" || normalized === "linux" || normalized === "win32";
 }
 
 export function createElectronOutputMute(deps: {
