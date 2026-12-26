@@ -12,7 +12,7 @@ import type {
   StreamingTranscriptionSession,
 } from "../speech/speech-provider.js";
 import { toResolver, type Resolvable } from "../speech/provider-resolver.js";
-import { parsePcmRateFromFormat, pcm16lePeakAbs } from "../speech/audio.js";
+import { pcm16lePeakAbs } from "../speech/audio.js";
 import { readTranscriptionPromptOverride } from "./transcription-prompt.js";
 
 const PCM_CHANNELS = 1;
@@ -37,6 +37,18 @@ function parseNonNegativeNumber(value: string | undefined): number | null {
     return null;
   }
   return parsed;
+}
+
+function parseDictationInputRate(format: string): number | null {
+  const match = /(?:^|[;,\s])rate\s*=\s*([^;,\s]+)/i.exec(format);
+  if (!match) {
+    return 16000;
+  }
+  const rate = Number(match[1]);
+  if (!Number.isInteger(rate) || rate <= 0) {
+    return null;
+  }
+  return rate;
 }
 
 function convertPCMToWavBuffer(
@@ -85,7 +97,6 @@ interface DictationStreamState {
   sttReady: boolean;
   connectSettled: Promise<void>;
   resolveConnectSettled: () => void;
-  cancelled: boolean;
   failed: boolean;
   autoCommitBytes: number;
   bytesSinceCommit: number;
@@ -191,8 +202,8 @@ export class DictationStreamManager {
       return;
     }
 
-    const inputRate = parsePcmRateFromFormat(format, 16000) ?? 16000;
-    if (!Number.isFinite(inputRate) || inputRate <= 0) {
+    const inputRate = parseDictationInputRate(format);
+    if (inputRate === null) {
       this.failDictationStream(
         dictationId,
         `Invalid dictation input rate in format: ${format}`,
@@ -245,7 +256,6 @@ export class DictationStreamManager {
       sttReady: false,
       connectSettled,
       resolveConnectSettled,
-      cancelled: false,
       failed: false,
       autoCommitBytes: 0,
       bytesSinceCommit: 0,
@@ -263,7 +273,7 @@ export class DictationStreamManager {
     this.streams.set(dictationId, state);
 
     stt.on("committed", ({ segmentId }) => {
-      if (state.cancelled || state.failed || this.streams.get(dictationId) !== state) {
+      if (!this.isActiveStream(state)) {
         return;
       }
       if (state.inFlightCommitCount > 0) {
@@ -279,7 +289,7 @@ export class DictationStreamManager {
     });
 
     stt.on("transcript", ({ segmentId, transcript, isFinal }) => {
-      if (state.cancelled || state.failed || this.streams.get(dictationId) !== state) {
+      if (!this.isActiveStream(state)) {
         return;
       }
       state.transcriptsBySegmentId.set(segmentId, transcript);
@@ -306,7 +316,7 @@ export class DictationStreamManager {
 
     stt.on("error", (err) => {
       const message = err instanceof Error ? err.message : String(err);
-      if (state.cancelled || state.failed || this.streams.get(dictationId) !== state) return;
+      if (!this.isActiveStream(state)) return;
       if (state.finishRequested && isBufferTooSmallError(message)) {
         if (state.inFlightCommitCount > 0) {
           state.inFlightCommitCount -= 1;
@@ -326,24 +336,14 @@ export class DictationStreamManager {
     void this.connectStt(state);
   }
 
+  private isActiveStream(state: DictationStreamState): boolean {
+    return !state.failed && this.streams.get(state.dictationId) === state;
+  }
+
   private async connectStt(state: DictationStreamState): Promise<void> {
     try {
-      try {
-        await state.stt.connect();
-      } catch (error) {
-        if (state.cancelled || state.failed || this.streams.get(state.dictationId) !== state) {
-          return;
-        }
-        const message = error instanceof Error ? error.message : String(error);
-        this.failDictationStream(state.dictationId, message, true);
-        this.cleanupDictationStream(state.dictationId);
-        return;
-      }
-
-      if (state.cancelled || state.failed || this.streams.get(state.dictationId) !== state) {
-        // Worker-backed sessions only gain a remote session ID once connect() resolves,
-        // so an earlier close() during bootstrap was a no-op.
-        this.closeSttQuietly(state.stt);
+      await state.stt.connect();
+      if (!this.isActiveStream(state)) {
         return;
       }
 
@@ -369,16 +369,15 @@ export class DictationStreamManager {
       if (state.ackSeq > previousAckSeq) {
         this.emitDictationAck(state.dictationId, state.ackSeq);
       }
+    } catch (error) {
+      if (!this.isActiveStream(state)) {
+        return;
+      }
+      const message = error instanceof Error ? error.message : String(error);
+      this.failDictationStream(state.dictationId, message, true);
+      this.cleanupDictationStream(state.dictationId);
     } finally {
       state.resolveConnectSettled();
-    }
-  }
-
-  private closeSttQuietly(stt: StreamingTranscriptionSession): void {
-    try {
-      stt.close();
-    } catch (error) {
-      this.logger.warn({ err: error }, "Failed to close dictation STT session");
     }
   }
 
@@ -388,28 +387,29 @@ export class DictationStreamManager {
       const pcm16 = state.receivedChunks.get(seq)!;
       state.receivedChunks.delete(seq);
 
-      const resampled = state.resampler ? state.resampler.processChunk(pcm16) : pcm16;
-      if (resampled.length > 0) {
-        state.stt.appendPcm16(resampled);
-        state.debugAudioChunks.push(resampled);
-        state.bytesSinceCommit += resampled.length;
-        state.peakSinceCommit = Math.max(state.peakSinceCommit, pcm16lePeakAbs(resampled));
-        try {
+      let resampled: Buffer;
+      try {
+        resampled = state.resampler ? state.resampler.processChunk(pcm16) : pcm16;
+        if (resampled.length > 0) {
+          state.stt.appendPcm16(resampled);
+          state.debugAudioChunks.push(resampled);
+          state.bytesSinceCommit += resampled.length;
+          state.peakSinceCommit = Math.max(state.peakSinceCommit, pcm16lePeakAbs(resampled));
           this.maybeAutoCommitDictationSegment(state);
-        } catch (error) {
-          const message = error instanceof Error ? error.message : String(error);
-          void this.failAndCleanupDictationStream(state.dictationId, message, true);
-          return false;
         }
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        void this.failAndCleanupDictationStream(state.dictationId, message, true);
+        return false;
+      }
 
-        if (state.debugChunkWriter) {
-          void state.debugChunkWriter.writeChunk(seq, resampled).catch((err) => {
-            this.logger.warn(
-              { dictationId: state.dictationId, seq, err },
-              "Failed to write debug chunk",
-            );
-          });
-        }
+      if (resampled.length > 0 && state.debugChunkWriter) {
+        void state.debugChunkWriter.writeChunk(seq, resampled).catch((err) => {
+          this.logger.warn(
+            { dictationId: state.dictationId, seq, err },
+            "Failed to write debug chunk",
+          );
+        });
       }
 
       state.nextSeqToForward += 1;
@@ -426,7 +426,7 @@ export class DictationStreamManager {
     format: string;
   }): Promise<void> {
     const state = this.streams.get(params.dictationId);
-    if (!state || state.cancelled || state.failed) {
+    if (!state || !this.isActiveStream(state)) {
       this.emitUnknownStreamError(params.dictationId);
       return;
     }
@@ -465,7 +465,7 @@ export class DictationStreamManager {
 
   public async handleFinish(dictationId: string, finalSeq: number): Promise<void> {
     const state = this.streams.get(dictationId);
-    if (!state || state.cancelled || state.failed) {
+    if (!state || !this.isActiveStream(state)) {
       this.failDictationStream(dictationId, "Dictation stream not started", true);
       return;
     }
@@ -501,7 +501,7 @@ export class DictationStreamManager {
 
     if (!state.sttReady) {
       await state.connectSettled;
-      if (state.cancelled || state.failed || this.streams.get(dictationId) !== state) {
+      if (!this.isActiveStream(state)) {
         return;
       }
     }
@@ -510,7 +510,7 @@ export class DictationStreamManager {
     this.maybeFinalizeDictationStream(dictationId);
 
     const updatedState = this.streams.get(dictationId);
-    if (!updatedState || updatedState.cancelled || updatedState.failed) {
+    if (!updatedState || !this.isActiveStream(updatedState)) {
       return;
     }
 
@@ -616,10 +616,10 @@ export class DictationStreamManager {
     retryable: boolean,
   ): Promise<void> {
     const state = this.streams.get(dictationId);
-    if (!state || state.cancelled || state.failed) return;
+    if (!state || !this.isActiveStream(state)) return;
     state.failed = true;
     const debugRecordingPath = await this.maybePersistDictationStreamAudio(dictationId);
-    if (state.cancelled || this.streams.get(dictationId) !== state) return;
+    if (this.streams.get(dictationId) !== state) return;
     this.logger.warn(
       { dictationId, error, retryable, ackSeq: state.ackSeq },
       "Dictation stream failed",
@@ -653,7 +653,6 @@ export class DictationStreamManager {
     if (!state) {
       return;
     }
-    state.cancelled = true;
     state.resolveConnectSettled();
     if (state.finalTimeout) {
       clearTimeout(state.finalTimeout);
@@ -730,7 +729,7 @@ export class DictationStreamManager {
 
   private maybeSealDictationStreamFinish(dictationId: string): void {
     const state = this.streams.get(dictationId);
-    if (!state || !state.sttReady || state.cancelled || state.failed) {
+    if (!state || !state.sttReady || !this.isActiveStream(state)) {
       return;
     }
     if (!state.finishRequested || state.finalSeq === null) {
@@ -792,7 +791,7 @@ export class DictationStreamManager {
 
   private maybeFinalizeDictationStream(dictationId: string): void {
     const state = this.streams.get(dictationId);
-    if (!state || !state.sttReady || state.cancelled || state.failed) {
+    if (!state || !state.sttReady || !this.isActiveStream(state)) {
       return;
     }
 

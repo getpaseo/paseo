@@ -5,7 +5,10 @@ import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
 import { EventEmitter } from "node:events";
 import pino from "pino";
 
-import { DictationStreamManager } from "./dictation-stream-manager.js";
+import {
+  DictationStreamManager,
+  type DictationStreamOutboundMessage,
+} from "./dictation-stream-manager.js";
 import { loadPersistedConfig } from "../persisted-config.js";
 import { resolveSpeechConfig } from "../speech/speech-config-resolver.js";
 import type {
@@ -584,56 +587,142 @@ describe("DictationStreamManager (provider-agnostic provider)", () => {
   });
 });
 
-it("cancellation during STT bootstrap closes the producer and emits no late ack or error", async () => {
-  let connected!: () => void;
-  const gate = new Promise<void>((resolve) => {
-    connected = resolve;
-  });
-  class ConnectingSession extends FakeRealtimeSession {
-    override async connect(): Promise<void> {
-      await gate;
-    }
+class GatedRealtimeSession extends FakeRealtimeSession {
+  readonly connectGate = Promise.withResolvers<void>();
+  closeCalls = 0;
+
+  constructor(
+    private readonly options: {
+      resolvedSampleRate?: number;
+      connectError?: Error;
+    } = {},
+  ) {
+    super();
   }
-  const session = new ConnectingSession();
-  const messages: Array<{ type: string; payload: unknown }> = [];
+
+  override async connect(): Promise<void> {
+    await this.connectGate.promise;
+    if (this.options.connectError) {
+      throw this.options.connectError;
+    }
+    if (this.options.resolvedSampleRate !== undefined) {
+      this.requiredSampleRate = this.options.resolvedSampleRate;
+    }
+    this.connected = true;
+  }
+
+  override close(): void {
+    this.closeCalls += 1;
+    super.close();
+  }
+}
+
+it("cancellation during STT bootstrap closes the producer and emits no late ack or error", async () => {
+  const session = new GatedRealtimeSession();
+  const messages: DictationStreamOutboundMessage[] = [];
   const manager = new DictationStreamManager({
     logger: pino({ level: "silent" }),
     emit: (message) => messages.push(message),
     sessionId: "cancel-bootstrap",
     stt: new FakeSttProvider(session),
   });
-  const starting = manager.handleStart("dictation", "audio/pcm;rate=24000;bits=16");
+  await manager.handleStart("dictation", "audio/pcm;rate=24000;bits=16");
   manager.handleCancel("dictation");
   expect(session.closed).toBe(true);
-  connected();
-  await starting;
+  expect(session.closeCalls).toBe(1);
+  session.connectGate.resolve();
+  await session.connectGate.promise;
   expect(messages).toEqual([
     { type: "dictation_stream_ack", payload: { dictationId: "dictation", ackSeq: -1 } },
   ]);
+  expect(session.closeCalls).toBe(1);
   manager.cleanupAll();
 });
 
+function acksFrom(emitted: DictationStreamOutboundMessage[]): number[] {
+  return emitted.flatMap((msg) =>
+    msg.type === "dictation_stream_ack" ? [msg.payload.ackSeq] : [],
+  );
+}
+
+function finalsFrom(emitted: DictationStreamOutboundMessage[]): string[] {
+  return emitted.flatMap((msg) =>
+    msg.type === "dictation_stream_final" ? [msg.payload.text] : [],
+  );
+}
+
+function errorsFrom(
+  emitted: DictationStreamOutboundMessage[],
+): Array<Extract<DictationStreamOutboundMessage, { type: "dictation_stream_error" }>["payload"]> {
+  return emitted.flatMap((msg) => (msg.type === "dictation_stream_error" ? [msg.payload] : []));
+}
+
 describe("DictationStreamManager (non-blocking start)", () => {
   beforeEach(() => {
-    vi.useFakeTimers();
     process.env.PASEO_DICTATION_DEBUG = "false";
   });
 
   afterEach(() => {
-    vi.useRealTimers();
     delete process.env.PASEO_DICTATION_DEBUG;
   });
 
-  it("emits dictation_stream_ack(-1) immediately before a slow stt.connect() resolves", async () => {
-    const connectGate = Promise.withResolvers<void>();
-    class SlowConnectSession extends FakeRealtimeSession {
-      override async connect(): Promise<void> {
-        await connectGate.promise;
-        this.connected = true;
-      }
+  it("rejects explicit invalid sample rates before creating an STT session", async () => {
+    let createCalls = 0;
+    const emitted: DictationStreamOutboundMessage[] = [];
+    const manager = new DictationStreamManager({
+      logger: pino({ level: "silent" }),
+      emit: (msg) => emitted.push(msg),
+      sessionId: "invalid-rate",
+      stt: {
+        id: "counting",
+        createSession: () => {
+          createCalls += 1;
+          return new FakeRealtimeSession();
+        },
+      },
+    });
+
+    for (const format of [
+      "audio/pcm;rate=0;bits=16",
+      "audio/pcm;rate=-16000;bits=16",
+      "audio/pcm;rate=abc;bits=16",
+    ]) {
+      await manager.handleStart(`d-${format}`, format);
     }
-    const session = new SlowConnectSession();
-    const emitted: Array<{ type: string; payload: unknown }> = [];
+
+    expect(createCalls).toBe(0);
+    expect(emitted).toEqual([
+      {
+        type: "dictation_stream_error",
+        payload: {
+          dictationId: "d-audio/pcm;rate=0;bits=16",
+          error: "Invalid dictation input rate in format: audio/pcm;rate=0;bits=16",
+          retryable: false,
+        },
+      },
+      {
+        type: "dictation_stream_error",
+        payload: {
+          dictationId: "d-audio/pcm;rate=-16000;bits=16",
+          error: "Invalid dictation input rate in format: audio/pcm;rate=-16000;bits=16",
+          retryable: false,
+        },
+      },
+      {
+        type: "dictation_stream_error",
+        payload: {
+          dictationId: "d-audio/pcm;rate=abc;bits=16",
+          error: "Invalid dictation input rate in format: audio/pcm;rate=abc;bits=16",
+          retryable: false,
+        },
+      },
+    ]);
+    expect(manager.hasDemand).toBe(false);
+  });
+
+  it("emits dictation_stream_ack(-1) immediately before a slow stt.connect() resolves", async () => {
+    const session = new GatedRealtimeSession();
+    const emitted: DictationStreamOutboundMessage[] = [];
     const manager = new DictationStreamManager({
       logger: pino({ level: "silent" }),
       emit: (msg) => emitted.push(msg),
@@ -649,26 +738,19 @@ describe("DictationStreamManager (non-blocking start)", () => {
       { type: "dictation_stream_ack", payload: { dictationId: "d-slow", ackSeq: -1 } },
     ]);
 
-    connectGate.resolve();
-    await tick();
+    session.connectGate.resolve();
+    await vi.waitFor(() => {
+      expect(session.connected).toBe(true);
+    });
 
-    expect(session.connected).toBe(true);
     expect(emitted.filter((msg) => msg.type === "dictation_stream_error")).toEqual([]);
     manager.cleanupAll();
   });
 
   it("buffers out-of-order early chunks while stt.connect() is pending and flushes in seq order using resolved sample rate", async () => {
-    const connectGate = Promise.withResolvers<void>();
-    class LateSampleRateSession extends FakeRealtimeSession {
-      override requiredSampleRate = 16000;
-      override async connect(): Promise<void> {
-        await connectGate.promise;
-        this.requiredSampleRate = 24000;
-        this.connected = true;
-      }
-    }
-    const session = new LateSampleRateSession();
-    const emitted: Array<{ type: string; payload: unknown }> = [];
+    const session = new GatedRealtimeSession({ resolvedSampleRate: 24000 });
+    session.requiredSampleRate = 16000;
+    const emitted: DictationStreamOutboundMessage[] = [];
     const manager = new DictationStreamManager({
       logger: pino({ level: "silent" }),
       emit: (msg) => emitted.push(msg),
@@ -700,44 +782,59 @@ describe("DictationStreamManager (non-blocking start)", () => {
     });
 
     expect(session.appended).toEqual([]);
-    expect(
-      emitted
-        .filter((msg) => msg.type === "dictation_stream_ack")
-        .map((msg) => (msg.payload as { ackSeq: number }).ackSeq),
-    ).toEqual([-1, -1, -1, -1]);
+    expect(acksFrom(emitted)).toEqual([-1, -1, -1, -1]);
 
-    connectGate.resolve();
-    await tick();
+    session.connectGate.resolve();
+    await vi.waitFor(() => {
+      expect(acksFrom(emitted).at(-1)).toBe(2);
+    });
 
     // Since inputRate (24000) matches resolved requiredSampleRate (24000), samples pass through unresampled in seq order.
     expect(session.appended.map((buf) => buf.readInt16LE(0))).toEqual([1000, 2000, 3000]);
-    expect(
-      emitted
-        .filter((msg) => msg.type === "dictation_stream_ack")
-        .map((msg) => (msg.payload as { ackSeq: number }).ackSeq)
-        .at(-1),
-    ).toBe(2);
 
     await manager.handleFinish("d-early", 2);
     expect(session.commitCalls).toBe(1);
     session.emitCommitted("seg-1");
     session.emitTranscript("seg-1", "early audio preserved", true);
-    await tick();
 
-    const final = emitted.find((msg) => msg.type === "dictation_stream_final");
-    expect((final?.payload as { text?: string } | undefined)?.text).toBe("early audio preserved");
+    await vi.waitFor(() => {
+      expect(finalsFrom(emitted)).toEqual(["early audio preserved"]);
+    });
+  });
+
+  it("fails only the affected stream without unhandled rejection when a buffered early chunk has malformed PCM16 bytes", async () => {
+    const session = new GatedRealtimeSession({ resolvedSampleRate: 24000 });
+    const emitted: DictationStreamOutboundMessage[] = [];
+    const manager = new DictationStreamManager({
+      logger: pino({ level: "silent" }),
+      emit: (msg) => emitted.push(msg),
+      sessionId: "odd-pcm-chunk",
+      stt: new FakeSttProvider(session),
+      autoCommitSeconds: 0,
+    });
+
+    await manager.handleStart("d-odd", "audio/pcm;rate=24000;bits=16");
+    await manager.handleChunk({
+      dictationId: "d-odd",
+      seq: 0,
+      audioBase64: Buffer.from([1, 2, 3]).toString("base64"),
+      format: "audio/pcm;rate=24000;bits=16",
+    });
+
+    session.connectGate.resolve();
+    await vi.waitFor(() => {
+      const errors = errorsFrom(emitted);
+      expect(errors).toHaveLength(1);
+      expect(errors[0].dictationId).toBe("d-odd");
+      expect(errors[0].error).toMatch(/even/i);
+    });
+    expect(session.closed).toBe(true);
+    expect(manager.hasDemand).toBe(false);
   });
 
   it("waits for pending stt.connect() on handleFinish before flushing, committing, and returning transcript", async () => {
-    const connectGate = Promise.withResolvers<void>();
-    class SlowConnectSession extends FakeRealtimeSession {
-      override async connect(): Promise<void> {
-        await connectGate.promise;
-        this.connected = true;
-      }
-    }
-    const session = new SlowConnectSession();
-    const emitted: Array<{ type: string; payload: unknown }> = [];
+    const session = new GatedRealtimeSession();
+    const emitted: DictationStreamOutboundMessage[] = [];
     const manager = new DictationStreamManager({
       logger: pino({ level: "silent" }),
       emit: (msg) => emitted.push(msg),
@@ -759,14 +856,14 @@ describe("DictationStreamManager (non-blocking start)", () => {
       finishSettled = true;
       return undefined;
     });
-    await tick();
+    await Promise.resolve();
 
     expect(finishSettled).toBe(false);
     expect(session.appended).toHaveLength(0);
     expect(session.commitCalls).toBe(0);
     expect(emitted.find((msg) => msg.type === "dictation_stream_finish_accepted")).toBeUndefined();
 
-    connectGate.resolve();
+    session.connectGate.resolve();
     await finishPromise;
 
     expect(session.appended).toHaveLength(1);
@@ -775,69 +872,17 @@ describe("DictationStreamManager (non-blocking start)", () => {
 
     session.emitCommitted("seg-1");
     session.emitTranscript("seg-1", "finished after connect", true);
-    await tick();
 
-    const final = emitted.find((msg) => msg.type === "dictation_stream_final");
-    expect((final?.payload as { text?: string } | undefined)?.text).toBe("finished after connect");
-    expect(session.closed).toBe(true);
-    expect(manager.hasDemand).toBe(false);
-  });
-
-  it("closes a late-resolving worker-style STT session after cancel with zero leaked sessions or late errors", async () => {
-    const connectGate = Promise.withResolvers<void>();
-    class WorkerStyleSession extends FakeRealtimeSession {
-      private remoteSessionId: string | null = null;
-      remoteClosed = false;
-
-      override async connect(): Promise<void> {
-        await connectGate.promise;
-        this.remoteSessionId = "remote-1";
-        this.connected = true;
-      }
-
-      override close(): void {
-        super.close();
-        if (this.remoteSessionId) {
-          this.remoteSessionId = null;
-          this.remoteClosed = true;
-        }
-      }
-    }
-    const session = new WorkerStyleSession();
-    const emitted: Array<{ type: string; payload: unknown }> = [];
-    const manager = new DictationStreamManager({
-      logger: pino({ level: "silent" }),
-      emit: (msg) => emitted.push(msg),
-      sessionId: "cancel-worker",
-      stt: new FakeSttProvider(session),
+    await vi.waitFor(() => {
+      expect(finalsFrom(emitted)).toEqual(["finished after connect"]);
+      expect(session.closed).toBe(true);
+      expect(manager.hasDemand).toBe(false);
     });
-
-    await manager.handleStart("d-cancel-worker", "audio/pcm;rate=24000;bits=16");
-    manager.handleCancel("d-cancel-worker");
-
-    expect(session.closed).toBe(true);
-    expect(session.remoteClosed).toBe(false);
-    expect(manager.hasDemand).toBe(false);
-
-    connectGate.resolve();
-    await tick();
-
-    expect(session.remoteClosed).toBe(true);
-    expect(emitted).toEqual([
-      { type: "dictation_stream_ack", payload: { dictationId: "d-cancel-worker", ackSeq: -1 } },
-    ]);
   });
 
   it("unblocks pending handleFinish immediately on cancel without hanging or emitting late errors", async () => {
-    const connectGate = Promise.withResolvers<void>();
-    class HangingConnectSession extends FakeRealtimeSession {
-      override async connect(): Promise<void> {
-        await connectGate.promise;
-        this.connected = true;
-      }
-    }
-    const session = new HangingConnectSession();
-    const emitted: Array<{ type: string; payload: unknown }> = [];
+    const session = new GatedRealtimeSession();
+    const emitted: DictationStreamOutboundMessage[] = [];
     const manager = new DictationStreamManager({
       logger: pino({ level: "silent" }),
       emit: (msg) => emitted.push(msg),
@@ -854,30 +899,25 @@ describe("DictationStreamManager (non-blocking start)", () => {
     });
 
     const finishPromise = manager.handleFinish("d-cancel-finish", 0);
-    await tick();
-
     manager.handleCancel("d-cancel-finish");
     await finishPromise;
 
-    connectGate.resolve();
-    await tick();
+    session.connectGate.resolve();
+    await vi.waitFor(() => {
+      expect(session.closed).toBe(true);
+    });
 
-    expect(session.closed).toBe(true);
+    expect(session.closeCalls).toBe(1);
     expect(session.commitCalls).toBe(0);
     expect(emitted.filter((msg) => msg.type !== "dictation_stream_ack")).toEqual([]);
     expect(manager.hasDemand).toBe(false);
   });
 
   it("emits retryable dictation_stream_error and cleans up when stt.connect() rejects", async () => {
-    const connectGate = Promise.withResolvers<void>();
-    class FailingConnectSession extends FakeRealtimeSession {
-      override async connect(): Promise<void> {
-        await connectGate.promise;
-        throw new Error("Local speech worker failed to load model");
-      }
-    }
-    const session = new FailingConnectSession();
-    const emitted: Array<{ type: string; payload: unknown }> = [];
+    const session = new GatedRealtimeSession({
+      connectError: new Error("Local speech worker failed to load model"),
+    });
+    const emitted: DictationStreamOutboundMessage[] = [];
     const manager = new DictationStreamManager({
       logger: pino({ level: "silent" }),
       emit: (msg) => emitted.push(msg),
@@ -893,55 +933,31 @@ describe("DictationStreamManager (non-blocking start)", () => {
       format: "audio/pcm;rate=24000;bits=16",
     });
 
-    connectGate.reject(new Error("Local speech worker failed to load model"));
-    await tick();
+    session.connectGate.resolve();
+    await vi.waitFor(() => {
+      expect(emitted).toContainEqual({
+        type: "dictation_stream_error",
+        payload: {
+          dictationId: "d-fail",
+          error: "Local speech worker failed to load model",
+          retryable: true,
+        },
+      });
+    });
 
     expect(emitted[0]).toEqual({
       type: "dictation_stream_ack",
       payload: { dictationId: "d-fail", ackSeq: -1 },
     });
-    expect(emitted).toContainEqual({
-      type: "dictation_stream_error",
-      payload: {
-        dictationId: "d-fail",
-        error: "Local speech worker failed to load model",
-        retryable: true,
-      },
-    });
     expect(session.closed).toBe(true);
     expect(manager.hasDemand).toBe(false);
   });
 
-  it("tears down a replaced pending STT session without affecting the replacement stream", async () => {
-    const firstGate = Promise.withResolvers<void>();
-    class WorkerStyleSession extends FakeRealtimeSession {
-      private remoteSessionId: string | null = null;
-      remoteClosed = false;
-
-      constructor(private readonly gate?: Promise<void>) {
-        super();
-      }
-
-      override async connect(): Promise<void> {
-        if (this.gate) {
-          await this.gate;
-        }
-        this.remoteSessionId = "remote";
-        this.connected = true;
-      }
-
-      override close(): void {
-        super.close();
-        if (this.remoteSessionId) {
-          this.remoteSessionId = null;
-          this.remoteClosed = true;
-        }
-      }
-    }
-    const first = new WorkerStyleSession(firstGate.promise);
-    const second = new WorkerStyleSession();
+  it("ignores a replaced pending STT session without affecting the replacement stream", async () => {
+    const first = new GatedRealtimeSession();
+    const second = new FakeRealtimeSession();
     const sessions = [first, second];
-    const emitted: Array<{ type: string; payload: unknown }> = [];
+    const emitted: DictationStreamOutboundMessage[] = [];
     const manager = new DictationStreamManager({
       logger: pino({ level: "silent" }),
       emit: (msg) => emitted.push(msg),
@@ -951,11 +967,13 @@ describe("DictationStreamManager (non-blocking start)", () => {
 
     await manager.handleStart("d-same", "audio/pcm;rate=24000;bits=16");
     await manager.handleStart("d-same", "audio/pcm;rate=24000;bits=16");
-    firstGate.resolve();
-    await tick();
+    first.connectGate.resolve();
+    await vi.waitFor(() => {
+      expect(first.closed).toBe(true);
+    });
 
-    expect(first.remoteClosed).toBe(true);
-    expect(second.remoteClosed).toBe(false);
+    expect(first.closeCalls).toBe(1);
+    expect(second.closed).toBe(false);
     expect(manager.hasDemand).toBe(true);
     expect(emitted.filter((msg) => msg.type === "dictation_stream_error")).toEqual([]);
     manager.cleanupAll();

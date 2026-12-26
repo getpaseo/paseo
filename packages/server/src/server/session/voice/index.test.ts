@@ -79,6 +79,8 @@ test("a failed speech close reports the failure without retaining observation de
 test("closing voice source replies with retryable dictation_stream_error instead of dropping dictation stream messages", async () => {
   const sent: Array<{ source: object; message: SessionOutboundMessage; permitted: boolean }> = [];
   let activeOwner: OwnedOperation | null = null;
+  let capturedDuringStart = 0;
+  let released = false;
   class CapturingDelivery extends SessionDelivery {
     override operation(
       accepts: (message: SessionOutboundMessage) => boolean,
@@ -87,6 +89,9 @@ test("closing voice source replies with retryable dictation_stream_error instead
       const owner = super.operation(accepts, stop);
       if (!activeOwner) {
         activeOwner = owner;
+      }
+      if (!released) {
+        capturedDuringStart += 1;
       }
       return owner;
     }
@@ -104,24 +109,24 @@ test("closing voice source replies with retryable dictation_stream_error instead
 
   const startMsg = {
     type: "dictation_stream_start" as const,
-    dictationId: "d-closing",
+    dictationId: "d-start",
     format: "audio/pcm;rate=16000;bits=16",
   };
   const chunkMsg = {
     type: "dictation_stream_chunk" as const,
-    dictationId: "d-closing",
+    dictationId: "d-chunk",
     seq: 0,
     audio: "",
     format: "audio/pcm;rate=16000;bits=16",
   };
   const finishMsg = {
     type: "dictation_stream_finish" as const,
-    dictationId: "d-closing",
+    dictationId: "d-finish",
     finalSeq: 0,
   };
   const cancelMsg = {
     type: "dictation_stream_cancel" as const,
-    dictationId: "d-closing",
+    dictationId: "d-cancel",
   };
 
   // Queue messages while the source is open, then begin closing its active voice owner
@@ -132,7 +137,9 @@ test("closing voice source replies with retryable dictation_stream_error instead
     delivery.request(requester, finishMsg, () => voice.handleMessage(finishMsg)),
     delivery.request(requester, cancelMsg, () => voice.handleMessage(cancelMsg)),
   ]);
+  expect(capturedDuringStart).toBe(1);
   expect(activeOwner).not.toBeNull();
+  released = true;
   const releasing = activeOwner!.release();
   await Promise.all([pending, releasing]);
 
@@ -141,7 +148,7 @@ test("closing voice source replies with retryable dictation_stream_error instead
     {
       type: "dictation_stream_error",
       payload: {
-        dictationId: "d-closing",
+        dictationId: "d-start",
         error: "Voice session is closing",
         retryable: true,
       },
@@ -149,7 +156,7 @@ test("closing voice source replies with retryable dictation_stream_error instead
     {
       type: "dictation_stream_error",
       payload: {
-        dictationId: "d-closing",
+        dictationId: "d-chunk",
         error: "Voice session is closing",
         retryable: true,
       },
@@ -157,7 +164,7 @@ test("closing voice source replies with retryable dictation_stream_error instead
     {
       type: "dictation_stream_error",
       payload: {
-        dictationId: "d-closing",
+        dictationId: "d-finish",
         error: "Voice session is closing",
         retryable: true,
       },
