@@ -203,16 +203,12 @@ export function useDictation(
     }
   }, [enableDuration, stopDurationTracking]);
 
-  const reportError = useCallback((err: unknown, context?: string) => {
+  const reportError = useCallback((err: unknown, context: string) => {
     const normalized = toError(err);
     if (normalized.name === "AttemptCancelledError") {
       return;
     }
-    if (context) {
-      console.error(`[useDictation] ${context}`, normalized);
-    } else {
-      console.error("[useDictation]", normalized);
-    }
+    console.error(`[useDictation] ${context}`, normalized);
     setError(normalized.message);
     onErrorRef.current?.(normalized);
   }, []);
@@ -262,9 +258,11 @@ export function useDictation(
         stopDurationTracking();
         isRecordingRef.current = false;
         setIsRecording(false);
+        // The audio is kept and `status` carries the failure, so this is not an `onError`.
         const failure = new Error(next.reason);
+        console.error("[useDictation] Failed to complete dictation", failure);
+        setError(failure.message);
         onPermanentFailureRef.current?.(failure, { requestId: generateMessageId() });
-        reportError(failure, "Failed to complete dictation");
       }
     };
 
@@ -287,7 +285,7 @@ export function useDictation(
       transport.dispose();
       recording.stopAndDiscard();
     };
-  }, [reportError, stopDurationTracking]);
+  }, [stopDurationTracking]);
 
   const muteAudioWhileDictatingRef = useRef(muteAudioWhileDictating);
   muteAudioWhileDictatingRef.current = muteAudioWhileDictating;

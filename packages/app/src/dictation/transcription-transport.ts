@@ -225,7 +225,8 @@ export class DictationTranscriptionTransport {
       this.enterEmptyNoAudio();
       return;
     }
-    if (this.state.kind === "finalizing" || this.state.kind === "completed") {
+    const isFinishing = this.finalizeRequested && this.streamStarted;
+    if (isFinishing || this.state.kind === "finalizing" || this.state.kind === "completed") {
       return;
     }
 
@@ -238,7 +239,7 @@ export class DictationTranscriptionTransport {
       return;
     }
 
-    if (this.state.kind === "streaming" && this.activeDictationId !== null && this.streamStarted) {
+    if (this.activeDictationId !== null && this.streamStarted) {
       const dictationId = this.activeDictationId;
       const epoch = this.streamEpoch;
       this.setState({ kind: "finalizing" });
@@ -370,7 +371,7 @@ export class DictationTranscriptionTransport {
   }
 
   private handleReaderUpdate(): void {
-    if (this.state.kind !== "streaming" || !this.streamStarted || this.activeDictationId === null) {
+    if (this.finalizeRequested || !this.streamStarted || this.activeDictationId === null) {
       return;
     }
     void this.ensureChunksFlushed(this.activeDictationId, this.streamEpoch);
@@ -412,6 +413,7 @@ export class DictationTranscriptionTransport {
       if (event.ackSeq >= 0 && event.ackSeq > this.highestProgressSeq) {
         this.highestProgressSeq = event.ackSeq;
         this.retryAttempt = 0;
+        this.showStreamProgress();
       }
       return;
     }
@@ -474,13 +476,23 @@ export class DictationTranscriptionTransport {
     }
 
     this.streamStarted = true;
+    this.showStreamProgress();
     if (this.finalizeRequested) {
-      this.setState({ kind: "finalizing" });
       await this.finishActiveStream(dictationId, epoch);
       return;
     }
-    this.setState({ kind: "streaming" });
     await this.ensureChunksFlushed(dictationId, epoch);
+  }
+
+  /**
+   * An accepted start does not end a retry: the replay can hit the same failure again. The retry
+   * stays visible until the server takes audio past the point where the last attempt failed.
+   */
+  private showStreamProgress(): void {
+    if (!this.streamStarted || this.retryAttempt > 0) {
+      return;
+    }
+    this.setState({ kind: this.finalizeRequested ? "finalizing" : "streaming" });
   }
 
   private ensureChunksFlushed(dictationId: string, epoch: number): Promise<boolean> {
