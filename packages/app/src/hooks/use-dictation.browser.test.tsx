@@ -12,7 +12,7 @@ import { createDeferred, type Deferred } from "@/test-utils/deferred";
 import { createFakeDictationDaemon } from "@/test-utils/fake-dictation-daemon";
 
 const latestHandle: { current: UseDictationResult | null } = { current: null };
-const latestAudioSource: { current: DictationAudioSource | null; segments: string[] } = {
+const latestAudioSource: { current: DictationAudioSource | null; segments: Uint8Array[] } = {
   current: null,
   segments: [],
 };
@@ -398,7 +398,7 @@ describe("useDictation", () => {
   });
 });
 
-function recordAudioSegment(segment: string) {
+function recordAudioSegment(segment: Uint8Array) {
   latestAudioSource.segments.push(segment);
 }
 
@@ -429,6 +429,7 @@ describe("useDictationAudioSource", () => {
       await normalStop;
     });
     expect(latestAudioSource.segments).toHaveLength(1);
+    expect(latestAudioSource.segments[0]).toBeInstanceOf(Uint8Array);
 
     // Discard during an in-flight non-discard stop invalidates the pending flush.
     latestAudioSource.segments.length = 0;

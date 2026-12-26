@@ -1,3 +1,4 @@
+import { Buffer } from "buffer";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 
@@ -265,11 +266,13 @@ export function useDictation(
   }
 
   const audio = useDictationAudioSource({
-    onPcmSegment: (audioData) => {
+    onPcmSegment: (pcm16) => {
       if (discardsAudioRef.current) {
         return;
       }
-      senderRef.current?.enqueueSegment(audioData);
+      senderRef.current?.enqueueSegment(
+        Buffer.from(pcm16.buffer, pcm16.byteOffset, pcm16.byteLength).toString("base64"),
+      );
     },
     onError: (err) => {
       onErrorRef.current?.(err);

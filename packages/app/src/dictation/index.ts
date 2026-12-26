@@ -1,3 +1,10 @@
+export { createDictationAudioSource } from "./audio-source";
+export type {
+  DictationAudioSource,
+  DictationAudioSourceConfig,
+  DictationAudioSourceController,
+  DictationAudioSourceStopOptions,
+} from "./audio-source.types";
 export {
   createDaemonDictationTransportClient,
   type DaemonDictationClientSource,

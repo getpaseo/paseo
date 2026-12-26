@@ -1,23 +1,23 @@
 import { AudioCaptureStartError } from "@/audio";
 import { resampleToPcm16 } from "@/audio/pcm";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { parsePcm16Wav } from "@/utils/pcm16-wav";
 import { isElectronRuntime } from "@/desktop/host";
+import { parsePcm16Wav } from "@/utils/pcm16-wav";
 
 import type {
-  DictationAudioSource,
   DictationAudioSourceConfig,
+  DictationAudioSourceController,
   DictationAudioSourceStopOptions,
-} from "./use-dictation-audio-source.types";
+} from "./audio-source.types";
+
+const OUTPUT_SAMPLE_RATE = 16000;
+const CHUNK_SAMPLES = OUTPUT_SAMPLE_RATE; // ~1s
 
 const getAudioContextCtor = (): typeof AudioContext | null => {
   if (typeof window === "undefined") {
     return null;
   }
-  const ctor =
-    (window as typeof window & { webkitAudioContext?: typeof AudioContext }).AudioContext ||
-    (window as typeof window & { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-  return ctor ?? null;
+  const browserWindow = window as typeof window & { webkitAudioContext?: typeof AudioContext };
+  return browserWindow.AudioContext || browserWindow.webkitAudioContext || null;
 };
 
 const concatInt16 = (a: Int16Array, b: Int16Array): Int16Array => {
@@ -41,16 +41,10 @@ const int16ToFloat32 = (input: Int16Array): Float32Array => {
   return out;
 };
 
-const int16ToBase64 = (pcm: Int16Array): string => {
-  const bytes = new Uint8Array(pcm.buffer, pcm.byteOffset, pcm.byteLength);
-  let binary = "";
-  for (let i = 0; i < bytes.length; i++) {
-    binary += String.fromCharCode(bytes[i]);
-  }
-  return btoa(binary);
-};
+const int16ToPcmBytes = (pcm: Int16Array): Uint8Array =>
+  new Uint8Array(pcm.buffer, pcm.byteOffset, pcm.byteLength);
 
-interface RecorderRefs {
+interface RecorderState {
   recorder: MediaRecorder | null;
   audioChunks: Blob[];
   stoppedPromise: Promise<Blob> | null;
@@ -58,7 +52,7 @@ interface RecorderRefs {
   stoppedReject: ((error: unknown) => void) | null;
 }
 
-interface AudioSourceRefs {
+interface AudioSourceState {
   generation: number;
   stream: MediaStream | null;
   context: AudioContext | null;
@@ -69,10 +63,10 @@ interface AudioSourceRefs {
   pending: Int16Array;
   started: boolean;
   mode: "pcm" | "recorder";
-  recorder: RecorderRefs;
+  recorder: RecorderState;
 }
 
-function createEmptyAudioSourceRefs(): AudioSourceRefs {
+function createEmptyAudioSourceState(): AudioSourceState {
   return {
     generation: 0,
     stream: null,
@@ -141,15 +135,24 @@ function stopMediaRecorderIfActive(recorder: MediaRecorder | null): void {
   }
 }
 
+async function decodeAudioData(context: AudioContext, buffer: ArrayBuffer): Promise<AudioBuffer> {
+  const maybePromise = context.decodeAudioData(buffer);
+  if (maybePromise && typeof maybePromise.then === "function") {
+    return maybePromise;
+  }
+  return await new Promise<AudioBuffer>((resolve, reject) => {
+    context.decodeAudioData(buffer, resolve, reject);
+  });
+}
+
 async function finalizeRecorderStoppedPromise(input: {
   stoppedPromise: Promise<Blob>;
   context: AudioContext | null;
-  decodeAudioData: (context: AudioContext, arrayBuffer: ArrayBuffer) => Promise<AudioBuffer>;
   emitPcmSegments: (pcm: Int16Array) => void;
   shouldFlush: () => boolean;
   onError: ((err: Error) => void) | undefined;
 }): Promise<void> {
-  const { stoppedPromise, context, decodeAudioData, emitPcmSegments, shouldFlush, onError } = input;
+  const { stoppedPromise, context, emitPcmSegments, shouldFlush, onError } = input;
   try {
     const blob = await stoppedPromise;
     if (!shouldFlush()) {
@@ -162,7 +165,7 @@ async function finalizeRecorderStoppedPromise(input: {
     const parsedWav = parsePcm16Wav(arrayBuffer);
     if (parsedWav) {
       const floatPcm = int16ToFloat32(parsedWav.samples);
-      emitPcmSegments(resampleToPcm16(floatPcm, parsedWav.sampleRate, 16000));
+      emitPcmSegments(resampleToPcm16(floatPcm, parsedWav.sampleRate, OUTPUT_SAMPLE_RATE));
       return;
     }
     if (context) {
@@ -171,7 +174,7 @@ async function finalizeRecorderStoppedPromise(input: {
         return;
       }
       const floatPcm = decoded.getChannelData(0);
-      emitPcmSegments(resampleToPcm16(floatPcm, decoded.sampleRate, 16000));
+      emitPcmSegments(resampleToPcm16(floatPcm, decoded.sampleRate, OUTPUT_SAMPLE_RATE));
     }
   } catch (err) {
     onError?.(err instanceof Error ? err : new Error(String(err)));
@@ -204,141 +207,117 @@ async function requestMicrophone(): Promise<MediaStream> {
   }
 }
 
-export function useDictationAudioSource(config: DictationAudioSourceConfig): DictationAudioSource {
-  const [volume, setVolume] = useState(0);
+export function createDictationAudioSource(
+  config: DictationAudioSourceConfig,
+): DictationAudioSourceController {
+  let volume = 0;
+  let activeGeneration = 0;
+  let state = createEmptyAudioSourceState();
 
-  const onPcmSegmentRef = useRef(config.onPcmSegment);
-  const onErrorRef = useRef(config.onError);
-  const onInterruptionRef = useRef(config.onInterruption);
+  const setVolume = (next: number) => {
+    if (volume === next) {
+      return;
+    }
+    volume = next;
+    config.onVolumeChange?.(next);
+  };
 
-  useEffect(() => {
-    onPcmSegmentRef.current = config.onPcmSegment;
-    onErrorRef.current = config.onError;
-    onInterruptionRef.current = config.onInterruption;
-  }, [config.onPcmSegment, config.onError, config.onInterruption]);
-
-  const activeGenerationRef = useRef(0);
-  const refs = useRef<AudioSourceRefs>(createEmptyAudioSourceRefs());
-
-  const decodeAudioData = useCallback(
-    async (context: AudioContext, buffer: ArrayBuffer): Promise<AudioBuffer> => {
-      const maybePromise = context.decodeAudioData(buffer);
-      if (maybePromise && typeof maybePromise.then === "function") {
-        return maybePromise;
-      }
-      return await new Promise<AudioBuffer>((resolve, reject) => {
-        context.decodeAudioData(buffer, resolve, reject);
-      });
-    },
-    [],
-  );
-
-  const emitPcmSegments = useCallback((pcm: Int16Array) => {
-    const outputRate = 16000;
-    const chunkSamples = outputRate; // ~1s
+  const emitPcmSegments = (pcm: Int16Array) => {
     let pending = pcm;
-    while (pending.length >= chunkSamples) {
-      const chunk = pending.slice(0, chunkSamples);
-      pending = pending.slice(chunkSamples);
-      onPcmSegmentRef.current(int16ToBase64(chunk));
+    while (pending.length >= CHUNK_SAMPLES) {
+      const chunk = pending.slice(0, CHUNK_SAMPLES);
+      pending = pending.slice(CHUNK_SAMPLES);
+      config.onPcmSegment(int16ToPcmBytes(chunk));
     }
     if (pending.length > 0) {
-      onPcmSegmentRef.current(int16ToBase64(pending));
+      config.onPcmSegment(int16ToPcmBytes(pending));
     }
-  }, []);
+  };
 
-  const stop = useCallback(
-    async (options?: DictationAudioSourceStopOptions) => {
-      const discard = options?.discard ?? false;
-      if (discard) {
-        // Invalidate any pending finalize/close from an earlier non-discard stop()
-        // even when refs.current has already been emptied.
-        activeGenerationRef.current += 1;
-      }
-      // Snapshot and reset active refs synchronously before any await so a concurrent
-      // start() owns fresh state and cannot be clobbered when this teardown completes.
-      const snapshot = refs.current;
-      refs.current = createEmptyAudioSourceRefs();
-      setVolume(0);
+  const stop = async (options?: DictationAudioSourceStopOptions): Promise<void> => {
+    const discard = options?.discard ?? false;
+    if (discard) {
+      // Invalidate any pending finalize/close from an earlier non-discard stop()
+      // even when active state has already been emptied.
+      activeGeneration += 1;
+    }
+    // Snapshot and reset active state synchronously before any await so a concurrent
+    // start() owns fresh state and cannot be clobbered when this teardown completes.
+    const snapshot = state;
+    state = createEmptyAudioSourceState();
+    setVolume(0);
 
-      const {
-        generation,
-        processor,
-        source,
-        gain,
-        context,
-        stream,
-        detachEndedListeners,
-        pending,
-        mode,
-        recorder,
-      } = snapshot;
+    const {
+      generation,
+      processor,
+      source,
+      gain,
+      context,
+      stream,
+      detachEndedListeners,
+      pending,
+      mode,
+      recorder,
+    } = snapshot;
 
-      const shouldFlush = () =>
-        !discard && generation > 0 && generation === activeGenerationRef.current;
+    const shouldFlush = () => !discard && generation > 0 && generation === activeGeneration;
 
-      detachEndedListeners?.();
-      disconnectDictationAudioGraph({ processor, source, gain, stream });
+    detachEndedListeners?.();
+    disconnectDictationAudioGraph({ processor, source, gain, stream });
 
-      if (mode === "recorder") {
-        stopMediaRecorderIfActive(recorder.recorder);
-        if (recorder.stoppedPromise) {
-          if (!discard) {
-            await finalizeRecorderStoppedPromise({
-              stoppedPromise: recorder.stoppedPromise,
-              context,
-              decodeAudioData,
-              emitPcmSegments,
-              shouldFlush,
-              onError: onErrorRef.current,
-            });
-          } else {
-            void recorder.stoppedPromise.catch(() => undefined);
-          }
+    if (mode === "recorder") {
+      stopMediaRecorderIfActive(recorder.recorder);
+      if (recorder.stoppedPromise) {
+        if (!discard) {
+          await finalizeRecorderStoppedPromise({
+            stoppedPromise: recorder.stoppedPromise,
+            context,
+            emitPcmSegments,
+            shouldFlush,
+            onError: config.onError,
+          });
+        } else {
+          void recorder.stoppedPromise.catch(() => undefined);
         }
       }
+    }
 
-      if (context) {
-        try {
-          await context.close();
-        } catch {
-          // no-op
-        }
+    if (context) {
+      try {
+        await context.close();
+      } catch {
+        // no-op
       }
+    }
 
-      if (shouldFlush() && pending.length > 0) {
-        onPcmSegmentRef.current(int16ToBase64(pending));
+    if (shouldFlush() && pending.length > 0) {
+      config.onPcmSegment(int16ToPcmBytes(pending));
+    }
+  };
+
+  const watchStreamEnded = (stream: MediaStream, generation: number): (() => void) => {
+    const tracks = stream.getAudioTracks();
+    let handled = false;
+    const handleEnded = () => {
+      if (handled || state.generation !== generation || !state.started) {
+        return;
       }
-    },
-    [decodeAudioData, emitPcmSegments],
-  );
-
-  const watchStreamEnded = useCallback(
-    (stream: MediaStream, generation: number): (() => void) => {
-      const tracks = stream.getAudioTracks();
-      let handled = false;
-      const handleEnded = () => {
-        if (handled || refs.current.generation !== generation || !refs.current.started) {
-          return;
-        }
-        handled = true;
-        void stop({ discard: true }).catch(() => undefined);
-        onInterruptionRef.current?.();
-      };
+      handled = true;
+      void stop({ discard: true }).catch(() => undefined);
+      config.onInterruption?.();
+    };
+    for (const track of tracks) {
+      track.addEventListener("ended", handleEnded);
+    }
+    return () => {
+      handled = true;
       for (const track of tracks) {
-        track.addEventListener("ended", handleEnded);
+        track.removeEventListener("ended", handleEnded);
       }
-      return () => {
-        handled = true;
-        for (const track of tracks) {
-          track.removeEventListener("ended", handleEnded);
-        }
-      };
-    },
-    [stop],
-  );
+    };
+  };
 
-  const start = useCallback(async () => {
+  const start = async (): Promise<void> => {
     if (!window.isSecureContext && !isElectronRuntime()) {
       throw new AudioCaptureStartError(
         "insecureContext",
@@ -353,7 +332,7 @@ export function useDictationAudioSource(config: DictationAudioSourceConfig): Dic
 
     const stream = await requestMicrophone();
     const context = new AudioContextCtor();
-    const generation = (activeGenerationRef.current += 1);
+    const generation = (activeGeneration += 1);
     const detachEndedListeners = watchStreamEnded(stream, generation);
 
     try {
@@ -362,21 +341,18 @@ export function useDictationAudioSource(config: DictationAudioSourceConfig): Dic
       const gain = context.createGain();
       gain.gain.value = 0;
 
-      const outputRate = 16000;
-      const chunkSamples = outputRate; // ~1s
-
-      refs.current.generation = generation;
-      refs.current.started = true;
-      refs.current.mode = "pcm";
+      state.generation = generation;
+      state.started = true;
+      state.mode = "pcm";
 
       processor.onaudioprocess = (event) => {
-        if (!refs.current.started || refs.current.generation !== generation) {
+        if (!state.started || state.generation !== generation) {
           return;
         }
         const input = event.inputBuffer.getChannelData(0);
 
         let sumSquares = 0;
-        for (let i = 0; i < input.length; i++) {
+        for (let i = 0; i < input.length; i += 1) {
           const sample = input[i];
           sumSquares += sample * sample;
         }
@@ -384,13 +360,13 @@ export function useDictationAudioSource(config: DictationAudioSourceConfig): Dic
         const normalized = Math.min(1, Math.max(0, rms * 2));
         setVolume(normalized);
 
-        const next = resampleToPcm16(input, context.sampleRate, outputRate);
-        refs.current.pending = concatInt16(refs.current.pending, next);
+        const next = resampleToPcm16(input, context.sampleRate, OUTPUT_SAMPLE_RATE);
+        state.pending = concatInt16(state.pending, next);
 
-        while (refs.current.pending.length >= chunkSamples) {
-          const chunk = refs.current.pending.slice(0, chunkSamples);
-          refs.current.pending = refs.current.pending.slice(chunkSamples);
-          onPcmSegmentRef.current(int16ToBase64(chunk));
+        while (state.pending.length >= CHUNK_SAMPLES) {
+          const chunk = state.pending.slice(0, CHUNK_SAMPLES);
+          state.pending = state.pending.slice(CHUNK_SAMPLES);
+          config.onPcmSegment(int16ToPcmBytes(chunk));
         }
       };
 
@@ -398,8 +374,8 @@ export function useDictationAudioSource(config: DictationAudioSourceConfig): Dic
       processor.connect(gain);
       gain.connect(context.destination);
 
-      refs.current = {
-        ...refs.current,
+      state = {
+        ...state,
         generation,
         stream,
         context,
@@ -422,6 +398,8 @@ export function useDictationAudioSource(config: DictationAudioSourceConfig): Dic
         : undefined;
     if (!RecorderCtor) {
       detachEndedListeners();
+      disconnectDictationAudioGraph({ processor: null, source: null, gain: null, stream });
+      await context.close().catch(() => undefined);
       throw new Error("MediaRecorder unavailable");
     }
 
@@ -429,7 +407,7 @@ export function useDictationAudioSource(config: DictationAudioSourceConfig): Dic
       mimeType: "audio/webm;codecs=opus",
     } as MediaRecorderOptions);
 
-    const recorderRefs: RecorderRefs = {
+    const recorderState: RecorderState = {
       recorder,
       audioChunks: [],
       stoppedPromise: null,
@@ -440,38 +418,40 @@ export function useDictationAudioSource(config: DictationAudioSourceConfig): Dic
     recorder.ondataavailable = (event: BlobEvent) => {
       const data: Blob | undefined = event?.data;
       if (data) {
-        recorderRefs.audioChunks.push(data);
+        recorderState.audioChunks.push(data);
       }
     };
     recorder.addEventListener("error", (event: Event) => {
-      recorderRefs.stoppedReject?.(event);
+      recorderState.stoppedReject?.(event);
     });
     recorder.addEventListener("stop", () => {
       try {
         const blob =
-          recorderRefs.audioChunks.length > 0
-            ? new Blob(recorderRefs.audioChunks, { type: recorder.mimeType })
+          recorderState.audioChunks.length > 0
+            ? new Blob(recorderState.audioChunks, { type: recorder.mimeType })
             : new Blob([], { type: recorder.mimeType });
-        recorderRefs.stoppedResolve?.(blob);
+        recorderState.stoppedResolve?.(blob);
       } catch (err) {
-        recorderRefs.stoppedReject?.(err);
+        recorderState.stoppedReject?.(err);
       }
     });
 
-    recorderRefs.stoppedPromise = new Promise<Blob>((resolve, reject) => {
-      recorderRefs.stoppedResolve = resolve;
-      recorderRefs.stoppedReject = reject;
+    recorderState.stoppedPromise = new Promise<Blob>((resolve, reject) => {
+      recorderState.stoppedResolve = resolve;
+      recorderState.stoppedReject = reject;
     });
 
     try {
       recorder.start();
     } catch (err) {
       detachEndedListeners();
+      disconnectDictationAudioGraph({ processor: null, source: null, gain: null, stream });
+      await context.close().catch(() => undefined);
       throw err instanceof Error ? err : new Error(String(err));
     }
 
-    refs.current = {
-      ...refs.current,
+    state = {
+      ...state,
       generation,
       stream,
       context,
@@ -482,25 +462,15 @@ export function useDictationAudioSource(config: DictationAudioSourceConfig): Dic
       pending: new Int16Array(0),
       started: true,
       mode: "recorder",
-      recorder: recorderRefs,
+      recorder: recorderState,
     };
-  }, [watchStreamEnded]);
+  };
 
-  useEffect(() => {
-    return () => {
-      void stop({ discard: true }).catch((err) => {
-        onErrorRef.current?.(err instanceof Error ? err : new Error(String(err)));
-      });
-    };
-  }, [stop]);
-
-  return useMemo(
-    () => ({
-      start,
-      stop,
-      volume,
-      isPaused: false,
-    }),
-    [start, stop, volume],
-  );
+  return {
+    start,
+    stop,
+    destroy: () => stop({ discard: true }),
+    getVolume: () => volume,
+    isPaused: () => false,
+  };
 }
