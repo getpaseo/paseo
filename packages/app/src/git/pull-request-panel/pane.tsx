@@ -1,3 +1,4 @@
+import { useSidebarSurfaceStyles } from "@/components/sidebar-surface";
 import { useCallback, useMemo, useState } from "react";
 import { Image, Pressable, Text, View, type ViewStyle } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
@@ -134,10 +135,6 @@ const ADD_TO_CHAT_MENU_ICON = (
 );
 const COPY_MENU_ICON = <ThemedCopy size={14} uniProps={foregroundMutedColorMapping} />;
 const OPEN_MENU_ICON = <ThemedExternalLink size={14} uniProps={foregroundMutedColorMapping} />;
-
-function entryHeaderPressableStyle({ hovered }: { hovered?: boolean }) {
-  return [styles.entryHeaderPressable, Boolean(hovered) && styles.hoverable];
-}
 
 function kebabTriggerStyle({
   hovered = false,
@@ -812,6 +809,14 @@ function SingleActivityCard({
 }) {
   const { t } = useTranslation();
   const { activity } = entry;
+  const surfaceStyles = useSidebarSurfaceStyles();
+  const entryHeaderPressableStyle = useCallback(
+    ({ hovered }: { hovered?: boolean }) => [
+      styles.entryHeaderPressable,
+      Boolean(hovered) && surfaceStyles.hover,
+    ],
+    [surfaceStyles.hover],
+  );
   const { actionsVisible, handlePointerEnter, handlePointerLeave, setMenuOpen } =
     useRevealOnHover();
   const hasBody = activity.body.trim() !== "";
@@ -850,7 +855,7 @@ function SingleActivityCard({
 
   return (
     <View
-      style={styles.card}
+      style={[styles.card, surfaceStyles.base]}
       onPointerEnter={handlePointerEnter}
       onPointerLeave={handlePointerLeave}
       testID="pr-pane-activity-row"
@@ -902,8 +907,9 @@ function ThreadCard({
   entry: PrThreadEntry;
   collapsed: boolean;
 }) {
+  const surfaceStyles = useSidebarSurfaceStyles();
   return (
-    <View style={styles.card} testID="pr-pane-activity-row">
+    <View style={[styles.card, surfaceStyles.base]} testID="pr-pane-activity-row">
       <ThreadBlock
         thread={entry}
         collapsed={collapsed}
@@ -932,6 +938,14 @@ function ReviewCard({
   collapsedEntryIds: ReadonlySet<string>;
 }) {
   const { t } = useTranslation();
+  const surfaceStyles = useSidebarSurfaceStyles();
+  const entryHeaderPressableStyle = useCallback(
+    ({ hovered }: { hovered?: boolean }) => [
+      styles.entryHeaderPressable,
+      Boolean(hovered) && surfaceStyles.hover,
+    ],
+    [surfaceStyles.hover],
+  );
   const { review, threads } = entry;
   const { actionsVisible, handlePointerEnter, handlePointerLeave, setMenuOpen } =
     useRevealOnHover();
@@ -943,7 +957,7 @@ function ReviewCard({
 
   return (
     <View
-      style={styles.card}
+      style={[styles.card, surfaceStyles.base]}
       onPointerEnter={handlePointerEnter}
       onPointerLeave={handlePointerLeave}
       testID="pr-pane-activity-row"
@@ -1037,6 +1051,14 @@ function ThreadBlock({
   onToggleCollapsed: (entryId: string, collapsed: boolean) => void;
 }) {
   const { t } = useTranslation();
+  const surfaceStyles = useSidebarSurfaceStyles();
+  const threadHeaderPressableStyle = useCallback(
+    ({ hovered }: { hovered?: boolean }) => [
+      styles.threadHeader,
+      Boolean(hovered) && surfaceStyles.hover,
+    ],
+    [surfaceStyles.hover],
+  );
   const { actionsVisible, handlePointerEnter, handlePointerLeave, setMenuOpen } =
     useRevealOnHover();
   const handleHeaderPress = useCallback(() => {
@@ -1135,10 +1157,6 @@ function ThreadBlock({
   );
 }
 
-function threadHeaderPressableStyle({ hovered }: { hovered?: boolean }) {
-  return [styles.threadHeader, Boolean(hovered) && styles.hoverable];
-}
-
 function threadCommentStyle(contentStyle?: ViewStyle) {
   return contentStyle ? [styles.threadComment, contentStyle] : styles.threadComment;
 }
@@ -1188,9 +1206,6 @@ function ThreadComment({
 const styles = StyleSheet.create((theme) => ({
   invisible: {
     opacity: 0,
-  },
-  hoverable: {
-    backgroundColor: theme.colors.surfaceSidebarHover,
   },
   header: {
     flexDirection: "column",
@@ -1304,7 +1319,6 @@ const styles = StyleSheet.create((theme) => ({
     borderWidth: 1,
     borderColor: theme.colors.border,
     borderRadius: theme.borderRadius.lg,
-    backgroundColor: theme.colors.surfaceSidebar,
     overflow: "hidden",
   },
   entryHeaderPressable: {

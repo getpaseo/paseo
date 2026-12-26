@@ -242,6 +242,7 @@ function useMemoizedTrailingRegion(solved: TrailingRegionGeometry): TrailingRegi
     minWidth,
     containerWidth,
     tabRailWidth,
+    touchesVerticalBar,
   } = solved;
   return useMemo<TrailingRegionGeometry>(
     () => ({
@@ -255,6 +256,7 @@ function useMemoizedTrailingRegion(solved: TrailingRegionGeometry): TrailingRegi
       minWidth,
       containerWidth,
       tabRailWidth,
+      touchesVerticalBar,
     }),
     [
       placement,
@@ -267,6 +269,7 @@ function useMemoizedTrailingRegion(solved: TrailingRegionGeometry): TrailingRegi
       minWidth,
       containerWidth,
       tabRailWidth,
+      touchesVerticalBar,
     ],
   );
 }

@@ -2,6 +2,7 @@ import { useMemo, type ReactNode } from "react";
 import { View } from "react-native";
 import { useWorkspaceTabDrag } from "@/components/workspace-tab-drag-context";
 import { StyleSheet } from "react-native-unistyles";
+import { useSidebarSurfaceStyles } from "@/components/sidebar-surface";
 import { RetainedPanel } from "@/components/retained-panel";
 import { TitlebarDragSurface } from "@/components/desktop/titlebar-drag-surface";
 import { WorkspacePanelHost } from "@/screens/workspace/pane-host";
@@ -43,12 +44,13 @@ export function ExplorerSidebarDock({
   const paneState = useMemo(() => deriveWorkspacePaneState({ pane, tabs: uiTabs }), [pane, uiTabs]);
   const tabs = useMemo(() => paneState.tabs.map((tab) => tab.descriptor), [paneState.tabs]);
   const activeTabId = paneState.activeTabId;
+  const surfaceStyles = useSidebarSurfaceStyles();
   return (
     <RetainedPanel active>
       <WindowChromeRegion corners="top-right">
-        <View style={styles.dock} testID="workspace-explorer-sidebar">
+        <View style={[styles.dock, surfaceStyles.base]} testID="workspace-explorer-sidebar">
           <TitlebarDragSurface style={styles.tabRailDragSurface}>
-            <WindowChromeSafeArea placement="inline" style={styles.tabRail}>
+            <WindowChromeSafeArea placement="inline" style={[styles.tabRail, surfaceStyles.base]}>
               <View style={styles.tabRow}>
                 <WorkspaceTabs
                   host="explorer"
@@ -70,7 +72,7 @@ export function ExplorerSidebarDock({
               <View pointerEvents="none" style={styles.tabRailDivider} />
             </WindowChromeSafeArea>
           </TitlebarDragSurface>
-          <View style={styles.content}>
+          <View style={[styles.content, surfaceStyles.base]}>
             <WorkspacePanelHost
               paneId={pane.id}
               tabs={tabs}
@@ -92,7 +94,6 @@ const styles = StyleSheet.create((theme) => ({
     flex: 1,
     minWidth: 0,
     minHeight: 0,
-    backgroundColor: theme.colors.surfaceSidebar,
   },
   tabRailDragSurface: {
     position: "relative",
@@ -103,7 +104,6 @@ const styles = StyleSheet.create((theme) => ({
     flexDirection: "row",
     alignItems: "center",
     flexShrink: 0,
-    backgroundColor: theme.colors.surfaceSidebar,
   },
   tabRow: {
     flex: 1,
@@ -123,6 +123,5 @@ const styles = StyleSheet.create((theme) => ({
   content: {
     flex: 1,
     minHeight: 0,
-    backgroundColor: theme.colors.surfaceSidebar,
   },
 }));
