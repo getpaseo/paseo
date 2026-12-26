@@ -899,21 +899,20 @@
                 },
                 {
                   "type": "object",
-                  "description": "OpenAI-compatible text-to-speech server. OpenAI discontinued hosted /v1/audio/speech on api.openai.com (Jan 6, 2027), so a custom non-OpenAI baseUrl is required here or via OPENAI_TTS_BASE_URL / OPENAI_BASE_URL. Existing configs without baseUrl remain readable but TTS is marked unavailable until updated.",
                   "properties": {
                     "provider": {
                       "type": "string",
                       "const": "openai"
                     },
                     "apiKey": {
+                      "description": "Optional API key for custom OpenAI-compatible servers.",
                       "type": "string",
-                      "minLength": 1,
-                      "description": "Optional API key for custom OpenAI-compatible servers."
+                      "minLength": 1
                     },
                     "baseUrl": {
+                      "description": "Base URL of your OpenAI-compatible text-to-speech server (for example, https://your-server/v1). Must not be api.openai.com.",
                       "type": "string",
-                      "minLength": 1,
-                      "description": "Base URL of your OpenAI-compatible text-to-speech server (for example, https://your-server/v1). Must not be api.openai.com."
+                      "minLength": 1
                     },
                     "model": {
                       "type": "string",
@@ -925,7 +924,8 @@
                     }
                   },
                   "required": ["provider"],
-                  "additionalProperties": false
+                  "additionalProperties": false,
+                  "description": "OpenAI-compatible text-to-speech server. OpenAI discontinued hosted /v1/audio/speech on api.openai.com (Jan 6, 2027), so a custom non-OpenAI baseUrl is required here or via OPENAI_TTS_BASE_URL / OPENAI_BASE_URL. Existing configs without baseUrl remain readable but TTS is marked unavailable until updated."
                 }
               ]
             }
