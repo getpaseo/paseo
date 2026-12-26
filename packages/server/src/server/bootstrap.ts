@@ -240,6 +240,7 @@ import {
 } from "./auth.js";
 import { AgentMcpTokenRegistry } from "./agent/mcp-token-registry.js";
 import { DaemonPasswordStore } from "./auth/daemon-password-store.js";
+import { passwordSourceKeyForHttpRequest } from "./auth/password-attempt-limiter.js";
 import {
   isOwnerSocket,
   isUnixOwnerEndpoint,
@@ -1001,7 +1002,7 @@ async function assemblePaseoDaemon({
   });
   const daemonAuth: DaemonAuthConfig = {
     getPasswordHash: () => passwordStore.getPasswordHash(),
-    verifyPassword: (token) => passwordStore.verify(token),
+    verifyPassword: (token, options) => passwordStore.verify(token, options),
     managedByEnv: passwordStore.getStatus().managedByEnv,
     passwordStore,
     accessService,
@@ -2176,8 +2177,9 @@ async function assemblePaseoDaemon({
         queryCallerAgentId: parseQueryCallerAgentId(req.query.callerAgentId),
         resolveAgentToken: (token) => agentMcpTokens.resolve(token),
         localIpc: isOwnerSocket(req.socket),
+        sourceKey: passwordSourceKeyForHttpRequest(req),
         passwordHash: passwordStore.getPasswordHash(),
-        verifyPassword: (token) => passwordStore.verify(token),
+        verifyPassword: (token, options) => passwordStore.verify(token, options),
         accessService,
       });
       if (caller.kind === "unauthorized") {

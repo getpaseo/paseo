@@ -371,7 +371,7 @@ describe("Agent MCP per-agent capability token authentication", () => {
         password: passwordHash,
         passwordStore,
         getPasswordHash: () => passwordStore.getPasswordHash(),
-        verifyPassword: (candidate) => passwordStore.verify(candidate),
+        verifyPassword: (candidate, options) => passwordStore.verify(candidate, options),
       },
     });
     daemons.push(daemon);
@@ -409,11 +409,13 @@ describe("Agent MCP per-agent capability token authentication", () => {
     });
     await compareStartedPromise;
 
+    // Warm valid password still succeeds while a wrong attempt holds the slot,
+    // while another wrong attempt is throttled with 429 Too Many Requests.
     const throttledAttempt = await fetch(mcpUrl, {
       method: "POST",
       headers: {
         "content-type": "application/json",
-        Authorization: "Bearer owner-secret",
+        Authorization: "Bearer another-wrong",
       },
       body: MCP_INIT_BODY,
     });

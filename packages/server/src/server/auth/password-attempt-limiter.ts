@@ -5,13 +5,25 @@ export interface PasswordAttemptLimiterOptions {
   baseBackoffMs?: number;
   maxBackoffMs?: number;
   resetWindowMs?: number;
+  maxBuckets?: number;
   now?: () => number;
   sleep?: (ms: number) => Promise<void>;
+}
+
+export interface PasswordAttemptRunOptions {
+  sourceKey?: string;
 }
 
 export interface PasswordVerifyResult {
   ok: boolean;
   throttled: boolean;
+}
+
+interface SourceBucket {
+  consecutiveFailures: number;
+  lastFailureAt: number;
+  nextSlotAt: number;
+  inProgress: boolean;
 }
 
 const DEFAULT_MAX_CONCURRENT = 2;
@@ -20,6 +32,8 @@ const DEFAULT_FREE_FAILURES = 3;
 const DEFAULT_BASE_BACKOFF_MS = 500;
 const DEFAULT_MAX_BACKOFF_MS = 5_000;
 const DEFAULT_RESET_WINDOW_MS = 60_000;
+const DEFAULT_MAX_BUCKETS = 1_024;
+const DEFAULT_SOURCE_KEY = "global";
 
 function defaultSleep(ms: number): Promise<void> {
   return new Promise((resolve) => {
@@ -28,9 +42,32 @@ function defaultSleep(ms: number): Promise<void> {
   });
 }
 
+export function normalizePasswordSourceIp(address: string | undefined): string | undefined {
+  if (!address) return undefined;
+  const trimmed = address.trim().toLowerCase();
+  if (trimmed.length === 0) return undefined;
+  if (trimmed.startsWith("::ffff:")) {
+    const mapped = trimmed.slice("::ffff:".length);
+    return mapped.length > 0 ? mapped : undefined;
+  }
+  return trimmed;
+}
+
+export function passwordSourceKeyForIp(address: string | undefined, fallback: string): string {
+  const normalized = normalizePasswordSourceIp(address);
+  return normalized ? `ip:${normalized}` : fallback;
+}
+
+export function passwordSourceKeyForHttpRequest(req: {
+  ip?: string;
+  socket?: { remoteAddress?: string };
+}): string {
+  return passwordSourceKeyForIp(req.ip ?? req.socket?.remoteAddress, "http");
+}
+
 /**
- * Bounds concurrent bcrypt work and paces failed password attempts across all
- * auth surfaces without imposing a permanent lockout window.
+ * Bounds global concurrent bcrypt work and isolates failed-attempt backoff per source
+ * without holding concurrency slots during backoff sleep or imposing a permanent lockout.
  */
 export class PasswordAttemptLimiter {
   private readonly maxConcurrent: number;
@@ -39,14 +76,14 @@ export class PasswordAttemptLimiter {
   private readonly baseBackoffMs: number;
   private readonly maxBackoffMs: number;
   private readonly resetWindowMs: number;
+  private readonly maxBuckets: number;
   private readonly now: () => number;
   private readonly sleep: (ms: number) => Promise<void>;
 
   private inFlight = 0;
   private readonly queue: Array<() => void> = [];
-  private consecutiveFailures = 0;
-  private lastFailureAt = 0;
-  private nextSlotAt = 0;
+  private readonly buckets = new Map<string, SourceBucket>();
+  private generation = 0;
 
   constructor(options: PasswordAttemptLimiterOptions = {}) {
     this.maxConcurrent = Math.max(1, options.maxConcurrent ?? DEFAULT_MAX_CONCURRENT);
@@ -58,84 +95,88 @@ export class PasswordAttemptLimiter {
       options.maxBackoffMs ?? DEFAULT_MAX_BACKOFF_MS,
     );
     this.resetWindowMs = Math.max(0, options.resetWindowMs ?? DEFAULT_RESET_WINDOW_MS);
+    this.maxBuckets = Math.max(1, options.maxBuckets ?? DEFAULT_MAX_BUCKETS);
     this.now = options.now ?? Date.now;
     this.sleep = options.sleep ?? defaultSleep;
   }
 
   reset(): void {
-    this.consecutiveFailures = 0;
-    this.lastFailureAt = 0;
-    this.nextSlotAt = 0;
+    this.buckets.clear();
+    this.generation += 1;
   }
 
-  async run(verify: () => Promise<boolean>): Promise<PasswordVerifyResult> {
-    if (this.inFlight >= this.maxConcurrent) {
-      if (this.queue.length >= this.maxQueued) {
+  async run(
+    verify: () => Promise<boolean>,
+    options?: PasswordAttemptRunOptions,
+  ): Promise<PasswordVerifyResult> {
+    const key = options?.sourceKey ?? DEFAULT_SOURCE_KEY;
+    const generationBefore = this.generation;
+    const current = this.now();
+    const bucket = this.getActiveBucket(key, current);
+
+    // Once a source enters backoff, allow at most one active attempt (sleeping or verifying)
+    // and keep pacing sleep outside the global bcrypt concurrency slots.
+    let heldBucket: SourceBucket | undefined;
+    if (bucket && this.computeBackoffMs(bucket.consecutiveFailures) > 0) {
+      if (bucket.inProgress) {
         return { ok: false, throttled: true };
       }
-      await new Promise<void>((resolve) => {
-        this.queue.push(resolve);
-      });
-    } else {
-      this.inFlight += 1;
+      bucket.inProgress = true;
+      heldBucket = bucket;
     }
 
     try {
-      const waitMs = this.reservePacingDelayMs();
-      if (waitMs > 0) {
-        await this.sleep(waitMs);
+      if (heldBucket && heldBucket.nextSlotAt > current) {
+        await this.sleep(heldBucket.nextSlotAt - current);
       }
 
-      const ok = await verify();
-      if (ok) {
-        this.reset();
-        return { ok: true, throttled: false };
+      const acquired = await this.acquireSlot();
+      if (!acquired) {
+        return { ok: false, throttled: true };
       }
 
-      this.recordFailure();
-      return { ok: false, throttled: false };
+      try {
+        // A burst that arrived before backoff started should stop once this source enters backoff.
+        if (!heldBucket && this.generation === generationBefore) {
+          const latest = this.getActiveBucket(key, this.now());
+          if (latest && this.computeBackoffMs(latest.consecutiveFailures) > 0) {
+            return { ok: false, throttled: true };
+          }
+        }
+
+        const ok = await verify();
+        if (this.generation !== generationBefore) {
+          return { ok, throttled: false };
+        }
+        if (ok) {
+          this.buckets.delete(key);
+          return { ok: true, throttled: false };
+        }
+
+        this.recordFailure(key);
+        return { ok: false, throttled: false };
+      } finally {
+        this.releaseSlot();
+      }
     } finally {
-      this.releaseSlot();
+      if (heldBucket) {
+        heldBucket.inProgress = false;
+      }
     }
   }
 
-  private reservePacingDelayMs(): number {
-    const current = this.now();
-    if (this.consecutiveFailures > 0 && current - this.lastFailureAt >= this.resetWindowMs) {
-      this.reset();
-      return 0;
+  private async acquireSlot(): Promise<boolean> {
+    if (this.inFlight < this.maxConcurrent) {
+      this.inFlight += 1;
+      return true;
     }
-    if (this.nextSlotAt <= current) {
-      return 0;
+    if (this.queue.length >= this.maxQueued) {
+      return false;
     }
-    const waitMs = this.nextSlotAt - current;
-    // Space concurrent attempts while backoff is active so burst requests cannot double throughput.
-    const spacing = this.computeBackoffMs(this.consecutiveFailures);
-    if (spacing > 0) {
-      this.nextSlotAt += spacing;
-    }
-    return waitMs;
-  }
-
-  private recordFailure(): void {
-    const current = this.now();
-    if (this.consecutiveFailures > 0 && current - this.lastFailureAt >= this.resetWindowMs) {
-      this.consecutiveFailures = 0;
-    }
-    this.consecutiveFailures += 1;
-    this.lastFailureAt = current;
-    const backoffMs = this.computeBackoffMs(this.consecutiveFailures);
-    if (backoffMs > 0) {
-      this.nextSlotAt = Math.max(this.nextSlotAt, current + backoffMs);
-    }
-  }
-
-  private computeBackoffMs(failures: number): number {
-    if (failures <= this.freeFailures || this.baseBackoffMs === 0) {
-      return 0;
-    }
-    const exponent = failures - this.freeFailures - 1;
-    return Math.min(this.maxBackoffMs, this.baseBackoffMs * 2 ** exponent);
+    await new Promise<void>((resolve) => {
+      this.queue.push(resolve);
+    });
+    return true;
   }
 
   private releaseSlot(): void {
@@ -145,5 +186,83 @@ export class PasswordAttemptLimiter {
     } else {
       this.inFlight = Math.max(0, this.inFlight - 1);
     }
+  }
+
+  private getActiveBucket(key: string, current: number): SourceBucket | undefined {
+    const bucket = this.buckets.get(key);
+    if (!bucket) {
+      return undefined;
+    }
+    if (
+      !bucket.inProgress &&
+      bucket.consecutiveFailures > 0 &&
+      current - bucket.lastFailureAt >= this.resetWindowMs
+    ) {
+      this.buckets.delete(key);
+      return undefined;
+    }
+    // Refresh LRU order.
+    this.buckets.delete(key);
+    this.buckets.set(key, bucket);
+    return bucket;
+  }
+
+  private recordFailure(key: string): void {
+    const current = this.now();
+    let bucket = this.getActiveBucket(key, current);
+    if (!bucket) {
+      this.evictIfFull(current);
+      bucket = {
+        consecutiveFailures: 0,
+        lastFailureAt: 0,
+        nextSlotAt: 0,
+        inProgress: false,
+      };
+      this.buckets.set(key, bucket);
+    }
+
+    bucket.consecutiveFailures += 1;
+    bucket.lastFailureAt = current;
+    const backoffMs = this.computeBackoffMs(bucket.consecutiveFailures);
+    if (backoffMs > 0) {
+      bucket.nextSlotAt = Math.max(bucket.nextSlotAt, current + backoffMs);
+    }
+  }
+
+  private evictIfFull(current: number): void {
+    if (this.buckets.size < this.maxBuckets) {
+      return;
+    }
+
+    // Prefer pruning expired idle buckets before evicting active LRU entries.
+    for (const [candidateKey, candidate] of this.buckets) {
+      if (!candidate.inProgress && current - candidate.lastFailureAt >= this.resetWindowMs) {
+        this.buckets.delete(candidateKey);
+      }
+      if (this.buckets.size < this.maxBuckets) {
+        return;
+      }
+    }
+
+    // Evict the oldest idle bucket; fall back to the oldest entry if all are in progress.
+    for (const [candidateKey, candidate] of this.buckets) {
+      if (!candidate.inProgress) {
+        this.buckets.delete(candidateKey);
+        return;
+      }
+    }
+
+    const oldestKey = this.buckets.keys().next().value;
+    if (oldestKey !== undefined) {
+      this.buckets.delete(oldestKey);
+    }
+  }
+
+  private computeBackoffMs(failures: number): number {
+    if (failures <= this.freeFailures || this.baseBackoffMs === 0) {
+      return 0;
+    }
+    const exponent = failures - this.freeFailures - 1;
+    return Math.min(this.maxBackoffMs, this.baseBackoffMs * 2 ** exponent);
   }
 }

@@ -1,11 +1,17 @@
+import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { compare } from "bcryptjs";
 import { DAEMON_PASSWORD_MAX_UTF8_BYTES, hashDaemonPasswordAsync } from "../auth.js";
-import { PasswordAttemptLimiter, type PasswordVerifyResult } from "./password-attempt-limiter.js";
+import {
+  PasswordAttemptLimiter,
+  type PasswordAttemptRunOptions,
+  type PasswordVerifyResult,
+} from "./password-attempt-limiter.js";
 
 export type DaemonPasswordErrorCode =
   | "managed_by_env"
   | "current_password_required"
   | "incorrect_password"
+  | "too_many_attempts"
   | "invalid_password"
   | "would_lock_out_caller";
 
@@ -33,6 +39,8 @@ export interface DaemonPasswordChangeEvent {
 
 export interface DaemonPasswordStoreOptions {
   initialHash?: string;
+  /** Optional RAM-only plaintext matching `initialHash` (for `PASEO_PASSWORD` boot warmup). */
+  initialPlaintext?: string;
   managedByEnv?: boolean;
   limiter?: PasswordAttemptLimiter;
   persistHash?: (hash: string | null) => Promise<void>;
@@ -40,10 +48,13 @@ export interface DaemonPasswordStoreOptions {
   comparePassword?: (candidate: string, hash: string) => Promise<boolean>;
 }
 
+export type VerifyDaemonPasswordOptions = PasswordAttemptRunOptions;
+
 export interface SetDaemonPasswordInput {
   password: string | null;
   currentPassword?: string;
   isLocalCredential: boolean;
+  sourceKey?: string;
   /**
    * Gives the caller a way back in that does not use the password, and says whether it has one.
    * Asked as the password is about to be removed; unless it answers true, the removal is refused.
@@ -57,6 +68,8 @@ export type SetDaemonPasswordResult =
 
 type ChangeListener = (event: DaemonPasswordChangeEvent) => void;
 
+const VERIFIED_HMAC_KEY_BYTES = 32;
+
 function normalizeHash(hash: string | undefined): string | undefined {
   if (!hash) return undefined;
   const trimmed = hash.trim();
@@ -66,6 +79,8 @@ function normalizeHash(hash: string | undefined): string | undefined {
 export class DaemonPasswordStore {
   private passwordHash: string | undefined;
   private version = 0;
+  private hmacKey: Buffer = randomBytes(VERIFIED_HMAC_KEY_BYTES);
+  private verifiedDigest: Buffer | null = null;
   private readonly managedByEnv: boolean;
   private readonly limiter: PasswordAttemptLimiter;
   private readonly persistHash: ((hash: string | null) => Promise<void>) | undefined;
@@ -82,6 +97,9 @@ export class DaemonPasswordStore {
     this.hashPassword = options.hashPassword ?? hashDaemonPasswordAsync;
     this.comparePassword =
       options.comparePassword ?? ((candidate, hash) => compare(candidate, hash));
+    if (this.passwordHash && options.initialPlaintext !== undefined) {
+      this.recordVerifiedPassword(options.initialPlaintext);
+    }
   }
 
   getPasswordHash(): string | undefined {
@@ -99,15 +117,27 @@ export class DaemonPasswordStore {
     };
   }
 
-  async verify(candidate: string): Promise<PasswordVerifyResult> {
+  async verify(
+    candidate: string,
+    options?: VerifyDaemonPasswordOptions,
+  ): Promise<PasswordVerifyResult> {
     const currentHash = this.passwordHash;
     if (!currentHash) {
       return { ok: true, throttled: false };
     }
+    if (this.matchesVerifiedDigest(candidate)) {
+      return { ok: true, throttled: false };
+    }
     const versionBefore = this.version;
-    const result = await this.limiter.run(() => this.comparePassword(candidate, currentHash));
-    if (result.ok && this.version !== versionBefore) {
-      return { ok: false, throttled: false };
+    const result = await this.limiter.run(
+      () => this.comparePassword(candidate, currentHash),
+      options,
+    );
+    if (result.ok) {
+      if (this.version !== versionBefore) {
+        return { ok: false, throttled: false };
+      }
+      this.recordVerifiedPassword(candidate);
     }
     return result;
   }
@@ -143,6 +173,7 @@ export class DaemonPasswordStore {
 
     this.passwordHash = normalized;
     this.version += 1;
+    this.clearVerifiedPassword();
     this.limiter.reset();
     const configured = Boolean(normalized);
     let action: DaemonPasswordChangeEvent["action"];
@@ -191,8 +222,14 @@ export class DaemonPasswordStore {
       if (!input.currentPassword) {
         throw new DaemonPasswordError("current_password_required", "Current password is required");
       }
-      const verified = await this.verify(input.currentPassword);
+      const verified = await this.verify(
+        input.currentPassword,
+        input.sourceKey ? { sourceKey: input.sourceKey } : undefined,
+      );
       if (!verified.ok) {
+        if (verified.throttled) {
+          throw new DaemonPasswordError("too_many_attempts", "Too many password attempts");
+        }
         throw new DaemonPasswordError("incorrect_password", "Current password is incorrect");
       }
     }
@@ -216,6 +253,7 @@ export class DaemonPasswordStore {
       await this.persistHash?.(null);
       this.passwordHash = undefined;
       this.version += 1;
+      this.clearVerifiedPassword();
       this.limiter.reset();
       this.notify({
         action: "removed",
@@ -236,10 +274,38 @@ export class DaemonPasswordStore {
     await this.persistHash?.(nextHash);
     this.passwordHash = nextHash;
     this.version += 1;
+    this.clearVerifiedPassword();
+    this.recordVerifiedPassword(input.password);
     this.limiter.reset();
     const action = previousConfigured ? "changed" : "set";
     this.notify({ action, configured: true, previousConfigured, source: "mutation" });
     return { changed: true, passwordConfigured: true, action };
+  }
+
+  private digestPassword(candidate: string): Buffer {
+    return createHmac("sha256", this.hmacKey).update(candidate, "utf8").digest();
+  }
+
+  private recordVerifiedPassword(candidate: string): void {
+    if (Buffer.byteLength(candidate, "utf8") <= DAEMON_PASSWORD_MAX_UTF8_BYTES) {
+      this.verifiedDigest = this.digestPassword(candidate);
+    }
+  }
+
+  private matchesVerifiedDigest(candidate: string): boolean {
+    if (this.verifiedDigest === null) {
+      return false;
+    }
+    if (Buffer.byteLength(candidate, "utf8") > DAEMON_PASSWORD_MAX_UTF8_BYTES) {
+      return false;
+    }
+    const digest = this.digestPassword(candidate);
+    return timingSafeEqual(digest, this.verifiedDigest);
+  }
+
+  private clearVerifiedPassword(): void {
+    this.verifiedDigest = null;
+    this.hmacKey = randomBytes(VERIFIED_HMAC_KEY_BYTES);
   }
 
   private notify(event: DaemonPasswordChangeEvent): void {

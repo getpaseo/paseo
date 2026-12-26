@@ -703,10 +703,30 @@ describe("live daemon password management and session eviction", () => {
 
   test("a device whose session is ended while its password is checked does not remove the password", async () => {
     let whileChecking = async () => {};
-    const { daemon, url, passwordStore } = await startCountingDaemon("shared-password", () =>
-      whileChecking(),
-    );
+    class HookedPasswordStore extends DaemonPasswordStore {
+      override async verify(
+        candidate: string,
+        options?: Parameters<DaemonPasswordStore["verify"]>[1],
+      ) {
+        await whileChecking();
+        return super.verify(candidate, options);
+      }
+    }
+    const passwordStore = new HookedPasswordStore({
+      initialHash: hashDaemonPassword("shared-password"),
+    });
+    const daemon = await createTestPaseoDaemon({
+      relayEnabled: false,
+      lazyTerminalWorker: true,
+      auth: {
+        password: passwordStore.getPasswordHash(),
+        passwordStore,
+        getPasswordHash: () => passwordStore.getPasswordHash(),
+        verifyPassword: (candidate, options) => passwordStore.verify(candidate, options),
+      },
+    });
     daemons.push(daemon);
+    const url = `ws://127.0.0.1:${daemon.port}/ws`;
     const deviceKeyStore = createMemoryDeviceKeyStore();
     const device = new DaemonClient({
       url,
@@ -997,7 +1017,12 @@ describe("live daemon password management and session eviction", () => {
     }
     expect(counted).toEqual({ comparisons: 0, delays: [] });
 
+    // `setDaemonPassword` warmed the new password's fast path, so connecting with it needs 0 slow
+    // comparisons and sees no backoff delays; a wrong password afterward still has 0 prior failures.
     await connect("next-password");
+    expect(counted).toEqual({ comparisons: 0, delays: [] });
+
+    await expect(connect("wrong-password")).rejects.toMatchObject({ reason: "incorrect_password" });
     expect(counted).toEqual({ comparisons: 1, delays: [] });
     await admin.close();
   }, 30_000);
