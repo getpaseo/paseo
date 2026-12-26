@@ -1,6 +1,6 @@
 import type { ProviderConfigField } from "@getpaseo/protocol/provider-config";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { useCallback } from "react";
+import { act, useCallback } from "react";
 import { expect, it, onTestFinished } from "vitest";
 import { page } from "vitest/browser";
 import { MutableDaemonConfigSchema } from "@getpaseo/protocol/messages";
@@ -384,12 +384,8 @@ it("keeps the typed command while the sheet closes", async () => {
 });
 
 /** An edit sheet whose write lands and whose owner leaves it on screen, as while it closes. */
-function SavedSheet() {
-  const edit = useProviderEdit({
-    open: () => ({}),
-    write: () => Promise.resolve(),
-    onClose: stay,
-  });
+function SavedSheet({ onClose }: { onClose: () => void }) {
+  const edit = useProviderEdit({ open: () => ({}), write: () => Promise.resolve(), onClose });
   const { save: write } = edit;
   const submit = useCallback(() => write(null), [write]);
   return (
@@ -406,20 +402,26 @@ function SavedSheet() {
   );
 }
 
-const nextFrame = () => new Promise((resolve) => requestAnimationFrame(resolve));
+const nextTask = () => new Promise((resolve) => setTimeout(resolve));
 
 it("keeps Save and Cancel as they were once the write lands, while the sheet closes", async () => {
   const queryClient = new QueryClient();
+  const closed = Promise.withResolvers<void>();
   renderInHost(
     <QueryClientProvider client={queryClient}>
-      <SavedSheet />
+      <SavedSheet onClose={closed.resolve} />
     </QueryClientProvider>,
   );
 
-  await page.getByTestId("provider-edit-save").click();
-  await expect.poll(() => queryClient.isMutating()).toBe(0);
-  await nextFrame();
-  await nextFrame();
+  // act holds React's renders until the save has landed and its news has gone out, then commits.
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  onTestFinished(() => void Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: false }));
+  await act(async () => {
+    await page.getByTestId("provider-edit-save").click();
+    await closed.promise;
+    // The query client tells its observers in a task of its own.
+    await nextTask();
+  });
 
   await expect.element(page.getByTestId("provider-edit-save")).toBeDisabled();
   await expect.element(page.getByTestId("provider-edit-cancel")).toBeDisabled();
