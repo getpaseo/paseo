@@ -245,7 +245,7 @@ Paseo 全部 71 个内置工具的完整参考，分为两个作用域：
 :::entry[`get_agent_activity` — 获取整理后的 Agent 时间线摘要 {#get_agent_activity}]
 **作用域**：`both` · **分组**：`orchestration` · **权限**：`workspace.read`
 
-返回近期时间线条目的整理摘要（`{ agentId, updateCount, currentModeId, content }`）。
+返回近期时间线条目的整理摘要（`{ agentId, updateCount, currentModeId, activity }`）。
 
 | 参数       | 类型     | 必填 | 说明                                                |
 | ---------- | -------- | ---- | --------------------------------------------------- |

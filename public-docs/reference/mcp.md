@@ -245,7 +245,7 @@ Returns `{ status, snapshot }` containing lifecycle state, capabilities, backgro
 :::entry[`get_agent_activity` — Get curated agent timeline summary {#get_agent_activity}]
 **Scope**: `both` · **Group**: `orchestration` · **Permission**: `workspace.read`
 
-Returns recent timeline entries as a curated summary (`{ agentId, updateCount, currentModeId, content }`).
+Returns recent timeline entries as a curated summary (`{ agentId, updateCount, currentModeId, activity }`).
 
 | Parameter  | Type     | Required | Description                                                           |
 | ---------- | -------- | -------- | --------------------------------------------------------------------- |
