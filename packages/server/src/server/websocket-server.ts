@@ -218,8 +218,9 @@ import {
   type DaemonAuthConfig,
 } from "./auth.js";
 import {
-  DaemonPasswordStore,
+  resolveDaemonPasswordStore,
   type DaemonPasswordChangeEvent,
+  type DaemonPasswordStore,
 } from "./auth/daemon-password-store.js";
 import { isOwnerSocket } from "./owner-ipc.js";
 import {
@@ -1380,7 +1381,9 @@ export class VoiceAssistantWebSocketServer {
       self: { serverId, label: this.hostLabel, version: this.daemonVersion },
       logger: logger.child({ module: "connected-hosts" }),
     });
-    this.passwordStore = this.resolvePasswordStore(auth, daemonConfigStore);
+    this.passwordStore = resolveDaemonPasswordStore(auth, (hash) =>
+      daemonConfigStore.persistAuthPasswordHash(hash),
+    );
     this.accessService = auth?.accessService;
     this.daemonConfigStore = daemonConfigStore;
     this.bindAuthAndConfigListeners(providerSnapshotManager, speech);
@@ -4132,21 +4135,6 @@ export class VoiceAssistantWebSocketServer {
       connection.authMethod = "device_key";
     }
     this.rekeyReconnectableSession(connection);
-  }
-
-  private resolvePasswordStore(
-    auth: DaemonAuthConfig | undefined,
-    daemonConfigStore: DaemonConfigStore,
-  ): DaemonPasswordStore {
-    return (
-      auth?.passwordStore ??
-      new DaemonPasswordStore({
-        initialHash: auth?.password,
-        managedByEnv: auth?.managedByEnv === true,
-        envSeed: auth?.envSeed,
-        persistHash: (hash) => daemonConfigStore.persistAuthPasswordHash(hash),
-      })
-    );
   }
 
   private bindPasswordReloadListener(): () => void {

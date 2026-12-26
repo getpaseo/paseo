@@ -1,6 +1,7 @@
 export interface PasswordAttemptLimiterOptions {
   maxConcurrent?: number;
   maxQueued?: number;
+  maxPendingPerSource?: number;
   maxBuckets?: number;
   freeFailures?: number;
   baseBackoffMs?: number;
@@ -50,6 +51,7 @@ type BackoffGateOutcome =
 
 const DEFAULT_MAX_CONCURRENT = 2;
 const DEFAULT_MAX_QUEUED = 16;
+const DEFAULT_MAX_PENDING_PER_SOURCE = 2;
 const DEFAULT_MAX_BUCKETS = 1_024;
 const DEFAULT_FREE_FAILURES = 3;
 const DEFAULT_BASE_BACKOFF_MS = 500;
@@ -71,6 +73,7 @@ function defaultSleep(ms: number): Promise<void> {
 export class PasswordAttemptLimiter {
   private readonly maxConcurrent: number;
   private readonly maxQueued: number;
+  private readonly maxPendingPerSource: number;
   private readonly maxBuckets: number;
   private readonly freeFailures: number;
   private readonly baseBackoffMs: number;
@@ -81,6 +84,7 @@ export class PasswordAttemptLimiter {
 
   private inFlight = 0;
   private readonly queue: Array<() => void> = [];
+  private readonly pendingPerSource = new Map<string, number>();
   private readonly buckets = new Map<string, SourceBucket>();
   private readonly inFlightWork = new Map<string, PendingWork>();
   private generation = 0;
@@ -88,6 +92,10 @@ export class PasswordAttemptLimiter {
   constructor(options: PasswordAttemptLimiterOptions = {}) {
     this.maxConcurrent = Math.max(1, options.maxConcurrent ?? DEFAULT_MAX_CONCURRENT);
     this.maxQueued = Math.max(0, options.maxQueued ?? DEFAULT_MAX_QUEUED);
+    this.maxPendingPerSource = Math.max(
+      1,
+      options.maxPendingPerSource ?? DEFAULT_MAX_PENDING_PER_SOURCE,
+    );
     this.maxBuckets = Math.max(1, options.maxBuckets ?? DEFAULT_MAX_BUCKETS);
     this.freeFailures = Math.max(0, options.freeFailures ?? DEFAULT_FREE_FAILURES);
     this.baseBackoffMs = Math.max(0, options.baseBackoffMs ?? DEFAULT_BASE_BACKOFF_MS);
@@ -138,10 +146,13 @@ export class PasswordAttemptLimiter {
         work = existing;
         existing.waiters.add(waiter);
       } else {
-        if (this.inFlight >= this.maxConcurrent && this.queue.length >= this.maxQueued) {
+        if (
+          (this.pendingPerSource.get(sourceKey) ?? 0) >= this.maxPendingPerSource ||
+          (this.inFlight >= this.maxConcurrent && this.queue.length >= this.maxQueued)
+        ) {
           return { ok: false, throttled: true };
         }
-        work = this.createPendingWork(verify, waiter, generationBefore, workKey);
+        work = this.createPendingWork(verify, waiter, sourceKey, generationBefore, workKey);
       }
 
       const outcome = await work.promise;
@@ -196,6 +207,7 @@ export class PasswordAttemptLimiter {
   private createPendingWork(
     verify: () => Promise<boolean>,
     initialWaiter: WorkWaiter,
+    ownerSourceKey: string,
     generationBefore: number,
     workKey: string | undefined,
   ): PendingWork {
@@ -204,16 +216,18 @@ export class PasswordAttemptLimiter {
       started: false,
       promise: Promise.resolve({ ran: false }),
     };
+    this.pendingPerSource.set(ownerSourceKey, (this.pendingPerSource.get(ownerSourceKey) ?? 0) + 1);
     if (workKey !== undefined) {
       this.inFlightWork.set(workKey, work);
     }
-    work.promise = this.executePendingWork(work, verify, generationBefore, workKey);
+    work.promise = this.executePendingWork(work, verify, ownerSourceKey, generationBefore, workKey);
     return work;
   }
 
   private async executePendingWork(
     work: PendingWork,
     verify: () => Promise<boolean>,
+    ownerSourceKey: string,
     generationBefore: number,
     workKey: string | undefined,
   ): Promise<PendingWorkOutcome> {
@@ -250,6 +264,12 @@ export class PasswordAttemptLimiter {
       }
       return { ran: true, ok };
     } finally {
+      const remaining = (this.pendingPerSource.get(ownerSourceKey) ?? 1) - 1;
+      if (remaining > 0) {
+        this.pendingPerSource.set(ownerSourceKey, remaining);
+      } else {
+        this.pendingPerSource.delete(ownerSourceKey);
+      }
       if (workKey !== undefined && this.inFlightWork.get(workKey) === work) {
         this.inFlightWork.delete(workKey);
       }

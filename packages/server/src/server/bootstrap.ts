@@ -240,7 +240,7 @@ import {
   type DaemonAuthConfig,
 } from "./auth.js";
 import { AgentMcpTokenRegistry } from "./agent/mcp-token-registry.js";
-import { DaemonPasswordStore } from "./auth/daemon-password-store.js";
+import { resolveDaemonPasswordStore } from "./auth/daemon-password-store.js";
 import {
   isOwnerSocket,
   isUnixOwnerEndpoint,
@@ -730,21 +730,6 @@ interface PaseoDaemonAssembly {
   releaseProcessLauncher: () => Promise<void>;
 }
 
-function resolveDaemonPasswordStore(
-  auth: DaemonAuthConfig | undefined,
-  daemonConfigStore: DaemonConfigStore,
-): DaemonPasswordStore {
-  return (
-    auth?.passwordStore ??
-    new DaemonPasswordStore({
-      initialHash: auth?.password,
-      managedByEnv: auth?.managedByEnv === true,
-      envSeed: auth?.envSeed,
-      persistHash: (hash) => daemonConfigStore.persistAuthPasswordHash(hash),
-    })
-  );
-}
-
 async function assemblePaseoDaemon({
   config,
   logger,
@@ -999,7 +984,9 @@ async function assemblePaseoDaemon({
   mountWebUi(app, config, logger);
 
   let ownerListener: OwnerListener | null = null;
-  const passwordStore = resolveDaemonPasswordStore(config.auth, daemonConfigStore);
+  const passwordStore = resolveDaemonPasswordStore(config.auth, (hash) =>
+    daemonConfigStore.persistAuthPasswordHash(hash),
+  );
   daemonConfigStore.attachPasswordOwner(passwordStore);
   const accessService = new AccessService({
     database,

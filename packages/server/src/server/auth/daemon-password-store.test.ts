@@ -380,18 +380,18 @@ describe("DaemonPasswordStore", () => {
   test("warms, fast-paths, and coalesces 128-byte PASEO_PASSWORD secrets", async () => {
     const longSecret = "a".repeat(128);
     const seed = createEnvironmentPasswordSeed(longSecret);
+    expect(Object.keys(seed)).toEqual(["hash"]);
 
     // Boot-warmed env store runs 0 slow comparisons across a 30-request burst.
     let warmedCompares = 0;
     const warmStore = new DaemonPasswordStore({
-      initialHash: seed.hash,
-      managedByEnv: true,
       envSeed: seed,
       comparePassword: async (candidate, storedHash) => {
         warmedCompares += 1;
         return compare(candidate, storedHash);
       },
     });
+    expect(warmStore.getStatus()).toEqual({ configured: true, managedByEnv: true });
     const warmBurst = await Promise.all(
       Array.from({ length: 30 }, (_, i) =>
         warmStore.verify(longSecret, { sourceKey: `ip:198.51.100.${i + 1}` }),
@@ -441,7 +441,7 @@ describe("DaemonPasswordStore", () => {
         initialHash: hash,
         limiter: new PasswordAttemptLimiter({
           maxConcurrent: 2,
-          maxQueued: 16,
+          maxQueued: 1,
           sleep: async () => undefined,
         }),
         comparePassword: async (candidate, storedHash) => {
@@ -462,14 +462,17 @@ describe("DaemonPasswordStore", () => {
       const holder2 = store.verify("wrong-holder-2", { sourceKey: "ip:10.0.0.2" });
       await Promise.all([slot1.entered, slot2.entered]);
 
-      // Queue 30 valid cold logins behind the 2 held slots (would overflow maxQueued=16 without coalescing).
+      // Queue 30 valid cold logins behind the 2 held slots (fills maxQueued=1 cleanly via coalescing).
       const burstPromise = Promise.all(
         Array.from({ length: 30 }, (_, i) =>
           store.verify("cold-burst-secret", { sourceKey: sourceKeyFor(i) }),
         ),
       );
-      await Promise.resolve();
-      await Promise.resolve();
+      // Observably confirm the coalesced burst occupies the single queue slot before releasing holders.
+      expect(await store.verify("probe-overflow", { sourceKey: "ip:10.0.0.99" })).toEqual({
+        ok: false,
+        throttled: true,
+      });
 
       slot1.release();
       slot2.release();
@@ -545,6 +548,42 @@ describe("DaemonPasswordStore", () => {
     expect(await store.verify("changed-by-b")).toEqual({ ok: true, throttled: false });
   });
 
+  test("rejects stale remote setPassword queued while initial password was being set without running verify in mutationQueue", async () => {
+    const hashGate = createGate();
+    let compareCalls = 0;
+    const store = new DaemonPasswordStore({
+      hashPassword: async (password) => {
+        if (password === "first-secret") {
+          await hashGate.pass();
+        }
+        return hashDaemonPassword(password);
+      },
+      comparePassword: async () => {
+        compareCalls += 1;
+        return false;
+      },
+    });
+
+    const first = store.setPassword({ password: "first-secret", isLocalCredential: false });
+    await hashGate.entered;
+
+    // Second remote change arrives while store is still empty (carries currentPassword) -> must reject stale without verifying inside mutationQueue.
+    const staleSecond = store.setPassword({
+      password: "second-secret",
+      currentPassword: "wrong-password",
+      isLocalCredential: false,
+    });
+    hashGate.release();
+
+    await expect(first).resolves.toEqual({
+      changed: true,
+      passwordConfigured: true,
+      action: "set",
+    });
+    await expect(staleSecond).rejects.toMatchObject({ code: "incorrect_password" });
+    expect(compareCalls).toBe(0);
+  });
+
   test("keeps loadConfig() pure data so two DaemonPasswordStore instances from one config stay isolated", async () => {
     const root = await createTempDir("paseo-env-seed-", { cleanup: "manual" });
     try {
@@ -555,6 +594,7 @@ describe("DaemonPasswordStore", () => {
       const config = loadConfig(paseoHome, { env: { PASEO_PASSWORD: "env-shared-secret" } });
       expect(config.auth?.passwordStore).toBeUndefined();
       expect(config.auth?.envSeed).toBeDefined();
+      expect(Object.keys(config.auth!.envSeed!)).toEqual(["hash"]);
       expect(config.auth?.managedByEnv).toBe(true);
 
       const gateA = createGate();
@@ -562,8 +602,6 @@ describe("DaemonPasswordStore", () => {
       let comparesA = 0;
       let comparesB = 0;
       const storeA = new DaemonPasswordStore({
-        initialHash: config.auth?.password,
-        managedByEnv: config.auth?.managedByEnv,
         envSeed: config.auth?.envSeed,
         limiter: new PasswordAttemptLimiter({
           freeFailures: 0,
@@ -580,8 +618,6 @@ describe("DaemonPasswordStore", () => {
         },
       });
       const storeB = new DaemonPasswordStore({
-        initialHash: config.auth?.password,
-        managedByEnv: config.auth?.managedByEnv,
         envSeed: config.auth?.envSeed,
         limiter: new PasswordAttemptLimiter({
           freeFailures: 0,

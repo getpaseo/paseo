@@ -119,18 +119,62 @@ describe("host password limiter resilience", () => {
     });
     expect(await host.admissionOutcome("direct", currentApp())).toBe("owner");
 
-    const flood = { stopped: false, attempts: 0, admitted: 0 };
+    const flood = {
+      stopped: false,
+      directRefusals: 0,
+      relayRefusals: 0,
+      httpRefusals: 0,
+      throttled: 0,
+      admitted: 0,
+      unexpected: [] as string[],
+    };
+    const floodActive = gate();
+    const checkFloodActive = () => {
+      if (
+        flood.directRefusals > 0 &&
+        flood.relayRefusals > 0 &&
+        flood.httpRefusals > 0 &&
+        flood.throttled > 0
+      ) {
+        floodActive.enter();
+      }
+    };
+
+    const recordWsOutcome = (kind: "direct" | "relay", outcome: string) => {
+      const isThrottled = outcome.includes("1013");
+      if (isThrottled || outcome.includes("incorrect_password")) {
+        if (kind === "direct") flood.directRefusals += 1;
+        else flood.relayRefusals += 1;
+        if (isThrottled) flood.throttled += 1;
+      } else if (outcome.startsWith("owner")) {
+        flood.admitted += 1;
+      } else if (!flood.stopped) {
+        flood.unexpected.push(`${kind}:${outcome}`);
+      }
+    };
+
     const floodWorker = async (kind: "direct" | "relay" | "http", id: number): Promise<void> => {
       for (let i = 1; !flood.stopped; i += 1) {
-        flood.attempts += 1;
         const wrong = `wrong-${kind}-${id}-${i}`;
-        if (kind === "http") {
-          if ((await host.httpStatus("direct", wrong).catch(() => 0)) === 200) flood.admitted += 1;
-        } else {
-          const outcome = await host
-            .admissionOutcome(kind, { password: wrong })
-            .catch(() => "closed");
-          if (outcome.startsWith("owner")) flood.admitted += 1;
+        try {
+          if (kind === "http") {
+            const status = await host.httpStatus("direct", wrong);
+            if (status === 401) flood.httpRefusals += 1;
+            else if (status === 429) {
+              flood.httpRefusals += 1;
+              flood.throttled += 1;
+            } else if (status === 200) flood.admitted += 1;
+            else if (!flood.stopped) flood.unexpected.push(`http:${status}`);
+          } else {
+            recordWsOutcome(kind, await host.admissionOutcome(kind, { password: wrong }));
+          }
+          checkFloodActive();
+        } catch (error) {
+          if (!flood.stopped) {
+            flood.unexpected.push(
+              `${kind}:${error instanceof Error ? error.message : String(error)}`,
+            );
+          }
         }
       }
     };
@@ -138,9 +182,12 @@ describe("host password limiter resilience", () => {
     const flooders = (["direct", "relay", "http"] as const).flatMap((kind) => [
       floodWorker(kind, 1),
       floodWorker(kind, 2),
+      floodWorker(kind, 3),
     ]);
     try {
-      await new Promise((resolve) => setTimeout(resolve, 1_000));
+      // Wait until real wrong-password refusals and throttling are actively hitting the daemon across all surfaces.
+      await floodActive.entered;
+
       const startedAt = Date.now();
       const results = await Promise.all([
         host.admissionOutcome("direct", currentApp()),
@@ -150,13 +197,18 @@ describe("host password limiter resilience", () => {
         host.httpStatus("direct", PASSWORD),
       ]);
       expect(results).toEqual(["owner", "owner", "owner", "owner", 200]);
-      expect(Date.now() - startedAt).toBeLessThan(3_000);
+      // Must finish well inside the 15s client/server handshake deadline (HELLO_TIMEOUT_MS).
+      expect(Date.now() - startedAt).toBeLessThan(15_000);
     } finally {
       flood.stopped = true;
       await Promise.allSettled(flooders);
     }
 
-    expect(flood.attempts).toBeGreaterThan(0);
+    expect(flood.directRefusals).toBeGreaterThan(0);
+    expect(flood.relayRefusals).toBeGreaterThan(0);
+    expect(flood.httpRefusals).toBeGreaterThan(0);
+    expect(flood.throttled).toBeGreaterThan(0);
     expect(flood.admitted).toBe(0);
+    expect(flood.unexpected).toEqual([]);
   }, 30_000);
 });

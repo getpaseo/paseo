@@ -38,15 +38,20 @@ export interface DaemonPasswordChangeEvent {
 }
 
 /**
- * Pure immutable data derived from `PASEO_PASSWORD` at config load time.
- * Carries the bcrypt hash plus an ephemeral HMAC-SHA256 digest without retaining
- * plaintext or runtime limiter state inside configuration objects.
+ * Opaque immutable credential derived from `PASEO_PASSWORD` at config load time.
+ * Keeps its ephemeral HMAC verification material private inside this module so
+ * configuration objects hold no mutable verification state or runtime limiters.
  */
 export interface EnvironmentPasswordSeed {
   readonly hash: string;
+}
+
+interface SeedVerificationMaterial {
   readonly hmacKey: Buffer;
   readonly verifiedDigest: Buffer;
 }
+
+const SEED_MATERIAL = new WeakMap<EnvironmentPasswordSeed, SeedVerificationMaterial>();
 
 export interface DaemonPasswordStoreOptions {
   initialHash?: string;
@@ -94,7 +99,33 @@ export function createEnvironmentPasswordSeed(plaintext: string): EnvironmentPas
   const hash = hashDaemonPassword(plaintext);
   const hmacKey = randomBytes(32);
   const verifiedDigest = computePasswordDigest(hmacKey, plaintext);
-  return Object.freeze({ hash, hmacKey, verifiedDigest });
+  const seed: EnvironmentPasswordSeed = Object.freeze({ hash });
+  SEED_MATERIAL.set(seed, { hmacKey, verifiedDigest });
+  return seed;
+}
+
+export function resolveDaemonPasswordStore(
+  auth:
+    | {
+        password?: string;
+        managedByEnv?: boolean;
+        envSeed?: EnvironmentPasswordSeed;
+        passwordStore?: DaemonPasswordStore;
+      }
+    | undefined,
+  persistHash: (hash: string | null) => Promise<void>,
+): DaemonPasswordStore {
+  if (auth?.passwordStore) {
+    return auth.passwordStore;
+  }
+  if (auth?.envSeed) {
+    return new DaemonPasswordStore({ envSeed: auth.envSeed, persistHash });
+  }
+  return new DaemonPasswordStore({
+    initialHash: auth?.password,
+    managedByEnv: auth?.managedByEnv === true,
+    persistHash,
+  });
 }
 
 export class DaemonPasswordStore {
@@ -111,18 +142,19 @@ export class DaemonPasswordStore {
   private mutationQueue: Promise<unknown> = Promise.resolve();
 
   constructor(options: DaemonPasswordStoreOptions = {}) {
-    const normalizedInitial = normalizeHash(options.initialHash);
     const seed = options.envSeed;
-    const normalizedSeedHash = seed ? normalizeHash(seed.hash) : undefined;
-    this.passwordHash = normalizedInitial ?? normalizedSeedHash;
-    if (seed && this.passwordHash !== undefined && this.passwordHash === normalizedSeedHash) {
-      this.hmacKey = Buffer.from(seed.hmacKey);
-      this.verifiedDigest = Buffer.from(seed.verifiedDigest);
+    const seedMaterial = seed ? SEED_MATERIAL.get(seed) : undefined;
+    if (seed && seedMaterial) {
+      this.passwordHash = normalizeHash(seed.hash);
+      this.managedByEnv = true;
+      this.hmacKey = Buffer.from(seedMaterial.hmacKey);
+      this.verifiedDigest = Buffer.from(seedMaterial.verifiedDigest);
     } else {
+      this.passwordHash = normalizeHash(options.initialHash);
+      this.managedByEnv = options.managedByEnv === true;
       this.hmacKey = randomBytes(32);
       this.verifiedDigest = null;
     }
-    this.managedByEnv = options.managedByEnv === true;
     this.limiter = options.limiter ?? new PasswordAttemptLimiter();
     this.persistHash = options.persistHash;
     this.hashPassword = options.hashPassword ?? hashDaemonPasswordAsync;
@@ -178,15 +210,19 @@ export class DaemonPasswordStore {
   async setPassword(input: SetDaemonPasswordInput): Promise<SetDaemonPasswordResult> {
     this.assertMutableAndValidNewPassword(input.password);
 
-    // Verify current password outside mutationQueue so one session's backoff never stalls another Owner.
-    let verifiedVersion: number | undefined;
-    if (!input.isLocalCredential && Boolean(this.passwordHash) && input.currentPassword) {
-      const versionBefore = this.version;
-      await this.verifyCurrentPassword(input.currentPassword, input.sourceKey);
-      verifiedVersion = versionBefore;
+    // Capture version and verify currentPassword outside mutationQueue so no queued
+    // password change ever blocks other Owners behind backoff or bcrypt work.
+    let remoteVersionBefore: number | undefined;
+    if (!input.isLocalCredential) {
+      remoteVersionBefore = this.version;
+      if (Boolean(this.passwordHash) && input.currentPassword) {
+        await this.verifyCurrentPassword(input.currentPassword, input.sourceKey);
+      }
     }
 
-    const operation = this.mutationQueue.then(() => this.applySetPassword(input, verifiedVersion));
+    const operation = this.mutationQueue.then(() =>
+      this.applySetPassword(input, remoteVersionBefore),
+    );
     this.mutationQueue = operation.catch(() => undefined);
     return operation;
   }
@@ -283,13 +319,13 @@ export class DaemonPasswordStore {
 
   private async applySetPassword(
     input: SetDaemonPasswordInput,
-    verifiedVersion: number | undefined,
+    remoteVersionBefore: number | undefined,
   ): Promise<SetDaemonPasswordResult> {
     this.assertMutableAndValidNewPassword(input.password);
 
-    const versionBefore = verifiedVersion ?? this.version;
+    const versionBefore = remoteVersionBefore ?? this.version;
     const previousConfigured = Boolean(this.passwordHash);
-    if (verifiedVersion !== undefined && this.version !== verifiedVersion) {
+    if (remoteVersionBefore !== undefined && this.version !== remoteVersionBefore) {
       if (input.password === null && !previousConfigured) {
         return { changed: false, passwordConfigured: false };
       }
@@ -299,13 +335,8 @@ export class DaemonPasswordStore {
       );
     }
 
-    if (previousConfigured && !input.isLocalCredential) {
-      if (!input.currentPassword) {
-        throw new DaemonPasswordError("current_password_required", "Current password is required");
-      }
-      if (verifiedVersion === undefined) {
-        await this.verifyCurrentPassword(input.currentPassword, input.sourceKey);
-      }
+    if (previousConfigured && !input.isLocalCredential && !input.currentPassword) {
+      throw new DaemonPasswordError("current_password_required", "Current password is required");
     }
 
     if (input.password === null) {

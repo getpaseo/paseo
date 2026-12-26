@@ -18,12 +18,6 @@ function createFakeClock(initialMs = 1_000) {
   };
 }
 
-async function flushMicrotasks(turns = 4): Promise<void> {
-  for (let i = 0; i < turns; i += 1) {
-    await Promise.resolve();
-  }
-}
-
 describe("PasswordAttemptLimiter", () => {
   test("bounds concurrency to maxConcurrent=2 and fails fast when queue exceeds maxQueued=16", async () => {
     const limiter = new PasswordAttemptLimiter({
@@ -39,14 +33,17 @@ describe("PasswordAttemptLimiter", () => {
       new Promise<void>((resolve) => {
         resolvers.push(resolve);
       });
-    const runAttempt = () =>
-      limiter.run(async () => {
-        active += 1;
-        maxObservedActive = Math.max(maxObservedActive, active);
-        await waitOnGate();
-        active -= 1;
-        return true;
-      });
+    const runAttempt = (_: unknown, index: number) =>
+      limiter.run(
+        async () => {
+          active += 1;
+          maxObservedActive = Math.max(maxObservedActive, active);
+          await waitOnGate();
+          active -= 1;
+          return true;
+        },
+        { sourceKey: `ip:198.51.100.${index + 1}` },
+      );
 
     const promises = Array.from({ length: 20 }, runAttempt);
 
@@ -221,6 +218,56 @@ describe("PasswordAttemptLimiter", () => {
     expect(delays).toEqual([500, 1_000]);
   });
 
+  test("caps pending comparisons per source so one source cannot fill the queue before another source's first login", async () => {
+    const slot1 = gate();
+    const slot2 = gate();
+    const limiter = new PasswordAttemptLimiter({
+      maxConcurrent: 2,
+      maxQueued: 16,
+      sleep: async () => undefined,
+    });
+
+    // Source A sends 20 distinct wrong candidates before any comparison finishes.
+    const holder1 = limiter.run(
+      async () => {
+        await slot1.pass();
+        return false;
+      },
+      { sourceKey: "ip:attacker", coalesceKey: "wrong-0" },
+    );
+    const holder2 = limiter.run(
+      async () => {
+        await slot2.pass();
+        return false;
+      },
+      { sourceKey: "ip:attacker", coalesceKey: "wrong-1" },
+    );
+    await Promise.all([slot1.entered, slot2.entered]);
+
+    const fail = async () => false;
+    const extraFromAttacker = await Promise.all(
+      Array.from({ length: 18 }, (_, i) =>
+        limiter.run(fail, {
+          sourceKey: "ip:attacker",
+          coalesceKey: `wrong-${i + 2}`,
+        }),
+      ),
+    );
+    expect(extraFromAttacker.every((r) => !r.ok && r.throttled)).toBe(true);
+
+    // Another source's first valid login queues cleanly and succeeds once a slot frees up.
+    const validFromOtherIp = limiter.run(async () => true, {
+      sourceKey: "ip:legit",
+      coalesceKey: "right",
+    });
+    slot1.release();
+    slot2.release();
+
+    expect(await holder1).toEqual({ ok: false, throttled: false });
+    expect(await holder2).toEqual({ ok: false, throttled: false });
+    expect(await validFromOtherIp).toEqual({ ok: true, throttled: false });
+  });
+
   test("evicts least-recently-used source buckets when maxBuckets is exceeded", async () => {
     const clock = createFakeClock(10_000);
     const limiter = new PasswordAttemptLimiter({
@@ -243,9 +290,11 @@ describe("PasswordAttemptLimiter", () => {
     await limiter.run(async () => false, { sourceKey: "ip:1" });
     expect(clock.delays).toEqual([1_000]);
 
+    // Fail B twice: a fresh evicted bucket starts backoff at 500ms, whereas a retained bucket would advance to 1000ms.
     clock.delays.length = 0;
     await limiter.run(async () => false, { sourceKey: "ip:2" });
-    expect(clock.delays).toEqual([]);
+    await limiter.run(async () => false, { sourceKey: "ip:2" });
+    expect(clock.delays).toEqual([500]);
   });
 
   test("aborts stale callers waking from backoff sleep after reset() without clobbering fresh coalescing", async () => {
@@ -254,7 +303,8 @@ describe("PasswordAttemptLimiter", () => {
     const verifyGate = gate();
     let verifyCalls = 0;
     const limiter = new PasswordAttemptLimiter({
-      maxConcurrent: 2,
+      maxConcurrent: 1,
+      maxQueued: 0,
       freeFailures: 0,
       baseBackoffMs: 500,
       now: () => nowMs,
@@ -295,7 +345,10 @@ describe("PasswordAttemptLimiter", () => {
       },
       { sourceKey: "ip:c", coalesceKey: "same-key" },
     );
-    await flushMicrotasks();
+    // Observably confirm fresh2 registered before releasing verifyGate (unrelated probe overflows maxQueued=0).
+    expect(
+      await limiter.run(async () => true, { sourceKey: "ip:probe", coalesceKey: "other-key" }),
+    ).toEqual({ ok: false, throttled: true });
 
     verifyGate.release();
     expect(await Promise.all([fresh1, fresh2])).toEqual([
@@ -311,7 +364,7 @@ describe("PasswordAttemptLimiter", () => {
     const order: string[] = [];
     const limiter = new PasswordAttemptLimiter({
       maxConcurrent: 1,
-      maxQueued: 8,
+      maxQueued: 2,
       freeFailures: 0,
       baseBackoffMs: 500,
       now: clock.now,
@@ -352,7 +405,10 @@ describe("PasswordAttemptLimiter", () => {
       },
       { sourceKey: "ip:c", coalesceKey: "other" },
     );
-    await flushMicrotasks();
+    // Observably confirm both queued entries ("target" and "other") filled maxQueued=2 before releasing slot.
+    expect(
+      await limiter.run(async () => true, { sourceKey: "ip:probe", coalesceKey: "probe" }),
+    ).toEqual({ ok: false, throttled: true });
 
     slotGate.release();
     expect(await holder).toEqual({ ok: false, throttled: false });
@@ -363,9 +419,16 @@ describe("PasswordAttemptLimiter", () => {
     expect(order).toEqual(["holder", "target", "other-c"]);
 
     // Reverse order: IP B creates queued work first, IP A joins as follower and enters backoff.
-    limiter.reset();
+    const reverseLimiter = new PasswordAttemptLimiter({
+      maxConcurrent: 1,
+      maxQueued: 1,
+      freeFailures: 0,
+      baseBackoffMs: 500,
+      now: clock.now,
+      sleep: clock.sleep,
+    });
     const slotGate2 = gate();
-    const holder2 = limiter.run(
+    const holder2 = reverseLimiter.run(
       async () => {
         await slotGate2.pass();
         return false;
@@ -373,12 +436,17 @@ describe("PasswordAttemptLimiter", () => {
       { sourceKey: "ip:a", coalesceKey: "wrong-a2" },
     );
     await slotGate2.entered;
-    const firstB = limiter.run(async () => false, { sourceKey: "ip:b", coalesceKey: "target-2" });
-    const followerA = limiter.run(async () => false, {
+    const firstB = reverseLimiter.run(async () => false, {
+      sourceKey: "ip:b",
+      coalesceKey: "target-2",
+    });
+    const followerA = reverseLimiter.run(async () => false, {
       sourceKey: "ip:a",
       coalesceKey: "target-2",
     });
-    await flushMicrotasks();
+    expect(
+      await reverseLimiter.run(async () => true, { sourceKey: "ip:probe", coalesceKey: "probe" }),
+    ).toEqual({ ok: false, throttled: true });
 
     slotGate2.release();
     expect(await Promise.all([holder2, firstB, followerA])).toEqual([
@@ -393,7 +461,7 @@ describe("PasswordAttemptLimiter", () => {
     const slotGate = gate();
     const limiter = new PasswordAttemptLimiter({
       maxConcurrent: 1,
-      maxQueued: 8,
+      maxQueued: 1,
       freeFailures: 0,
       baseBackoffMs: 500,
       now: clock.now,
@@ -417,7 +485,9 @@ describe("PasswordAttemptLimiter", () => {
       },
       { sourceKey: "ip:a", coalesceKey: "wrong-2" },
     );
-    await flushMicrotasks();
+    expect(
+      await limiter.run(async () => true, { sourceKey: "ip:probe", coalesceKey: "probe" }),
+    ).toEqual({ ok: false, throttled: true });
 
     slotGate.release();
     expect(await Promise.all([holder, queuedA])).toEqual([
@@ -427,9 +497,13 @@ describe("PasswordAttemptLimiter", () => {
     expect(skippedCalls).toBe(0);
 
     // Thrown errors reject every coalesced waiter and release both the slot and coalesce entry.
-    limiter.reset();
+    const errorLimiter = new PasswordAttemptLimiter({
+      maxConcurrent: 1,
+      maxQueued: 0,
+      sleep: async () => undefined,
+    });
     const boomGate = gate();
-    const first = limiter.run(
+    const first = errorLimiter.run(
       async () => {
         await boomGate.pass();
         throw new Error("compare exploded");
@@ -437,14 +511,19 @@ describe("PasswordAttemptLimiter", () => {
       { sourceKey: "ip:a", coalesceKey: "boom" },
     );
     await boomGate.entered;
-    const follower = limiter.run(async () => true, { sourceKey: "ip:b", coalesceKey: "boom" });
-    await flushMicrotasks();
+    const follower = errorLimiter.run(async () => true, {
+      sourceKey: "ip:b",
+      coalesceKey: "boom",
+    });
+    expect(
+      await errorLimiter.run(async () => true, { sourceKey: "ip:probe", coalesceKey: "other" }),
+    ).toEqual({ ok: false, throttled: true });
 
     boomGate.release();
     await expect(first).rejects.toThrow("compare exploded");
     await expect(follower).rejects.toThrow("compare exploded");
-    expect(await limiter.run(async () => true, { sourceKey: "ip:c", coalesceKey: "boom" })).toEqual(
-      { ok: true, throttled: false },
-    );
+    expect(
+      await errorLimiter.run(async () => true, { sourceKey: "ip:c", coalesceKey: "boom" }),
+    ).toEqual({ ok: true, throttled: false });
   });
 });
