@@ -2678,11 +2678,15 @@ describe("plugin project management SDK boundary", () => {
 
       ${LEAKED_KEYS_HELPER}
       type Envelope = "requestId" | "projectId" | "accepted" | "error";
-      const resultIsWireFree: [Leaked<PaseoProjectRemoveResult, Envelope>] extends [never]
+      type Renamed = Awaited<ReturnType<PaseoApi["projects"]["rename"]>>;
+      type Removed = Awaited<ReturnType<PaseoApi["projects"]["remove"]>>;
+      const resultsAreWireFree: [
+        Leaked<PaseoProjectRemoveResult | Renamed | Removed, Envelope>,
+      ] extends [never]
         ? true
         : false = true;
       // @ts-expect-error control: only one variant has this key, and the check still sees it
-      const control: [Leaked<PaseoProjectRemoveResult, "blocked">] extends [never]
+      const control: [Leaked<Removed, "blocked">] extends [never]
         ? true
         : false = true;
 

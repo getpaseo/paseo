@@ -4976,26 +4976,26 @@ test("projects.add resolves to the project the host registered", async () => {
 });
 
 test.each([
-  { name: "sets a custom name", customName: "Storefront" },
-  { name: "resets to the derived name", customName: null },
-])("projects.rename $name", async ({ customName }) => {
+  { name: "returns the name the host saved", requested: "  Storefront  ", saved: "Storefront" },
+  { name: "resets to the derived name", requested: null, saved: null },
+])("projects.rename $name", async ({ requested, saved }) => {
   const { client, ws } = await connectClient(PROJECT_FEATURES);
 
-  const renamed = client.projects.rename("project_sdk", customName, { requestId: "rename-1" });
+  const renamed = client.projects.rename("project_sdk", requested, { requestId: "rename-1" });
   expect(lastSent(ws)).toEqual({
     type: "project.rename.request",
     projectId: "project_sdk",
-    customName,
+    customName: requested,
     requestId: "rename-1",
   });
   answer(ws, "project.rename.response", {
     projectId: "project_sdk",
     accepted: true,
-    customName,
+    customName: saved,
     error: null,
   });
 
-  await expect(renamed).resolves.toStrictEqual({ customName });
+  await expect(renamed).resolves.toStrictEqual({ customName: saved });
   await client.close();
 });
 
