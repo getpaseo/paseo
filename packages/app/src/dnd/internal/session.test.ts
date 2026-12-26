@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { DragPayload, DragPayloadMap, DropAccepts, DropContext, WindowRect } from "../types";
+import type { DragPayload, DropContext, WindowRect } from "../types";
 import {
   createDragSession,
   type DragSessionClock,
@@ -31,34 +31,30 @@ const deferred = () => {
   };
 };
 interface TargetOpts extends Partial<MatchedDropHandlers> {
-  accepts?: DropAccepts<keyof DragPayloadMap>;
+  matches?: (payload: DragPayload) => boolean;
   disabled?: boolean;
   priority?: number;
   depth?: number;
   scrollContainerIds?: readonly string[];
 }
+const isFilePayload = (p: DragPayload) => p.kind === "workspace-file";
+const isTabPayload = (p: DragPayload) => p.kind === "workspace-tab";
 const target = (
   id: string,
   rect: WindowRect | MeasureRectFn,
   o: TargetOpts = {},
-): DropTargetSpec => {
-  const acc = o.accepts ?? ["workspace-file"];
-  const handlers: MatchedDropHandlers = {
-    onEnter: o.onEnter,
-    onMove: o.onMove,
-    onLeave: o.onLeave,
-    onDrop: o.onDrop ?? (() => {}),
-  };
-  return {
-    id,
-    disabled: o.disabled ?? false,
-    priority: o.priority ?? 0,
-    depth: o.depth ?? 0,
-    scrollContainerIds: o.scrollContainerIds ?? [],
-    measure: typeof rect === "function" ? rect : (cb) => cb(rect),
-    match: (p) => ((typeof acc === "function" ? acc(p) : acc.includes(p.kind)) ? handlers : null),
-  };
-};
+): DropTargetSpec => ({
+  id,
+  disabled: o.disabled ?? false,
+  priority: o.priority ?? 0,
+  depth: o.depth ?? 0,
+  scrollContainerIds: o.scrollContainerIds ?? [],
+  measure: typeof rect === "function" ? rect : (cb) => cb(rect),
+  match: (p) =>
+    (o.matches ?? isFilePayload)(p)
+      ? { onEnter: o.onEnter, onMove: o.onMove, onLeave: o.onLeave, onDrop: o.onDrop ?? (() => {}) }
+      : null,
+});
 const scroller = (
   id: string,
   rect: WindowRect | MeasureRectFn,
@@ -75,13 +71,12 @@ const scroller = (
 function fakeClock(nowMs = 1_000) {
   let next = 0;
   const frames = new Map<number, () => void>();
-  const clock: DragSessionClock = {
-    now: () => nowMs,
-    requestFrame: (cb) => (frames.set(++next, cb), next),
-    cancelFrame: (id) => void frames.delete(id),
-  };
   return {
-    clock,
+    clock: {
+      now: () => nowMs,
+      requestFrame: (cb: () => void) => (frames.set(++next, cb), next),
+      cancelFrame: (id: number) => void frames.delete(id),
+    } satisfies DragSessionClock,
     advance: (ms: number) => void (nowMs += ms),
     flush: () => {
       const item = frames.entries().next();
@@ -150,9 +145,9 @@ describe("DragSession", () => {
       ++calls, p.kind === "workspace-file"
     );
     s.registerTarget(target("outer", box, { onDrop: () => drops.push("outer") }));
-    s.registerTarget(target("tab", box, { accepts: ["workspace-tab"], priority: 10, depth: 2 }));
+    s.registerTarget(target("tab", box, { matches: isTabPayload, priority: 10, depth: 2 }));
     s.registerTarget(
-      target("inner", box, { accepts: isFile, depth: 1, onDrop: () => drops.push("inner") }),
+      target("inner", box, { matches: isFile, depth: 1, onDrop: () => drops.push("inner") }),
     );
     const d1 = s.activate({ sourceId: "s", payload: FILE, pointer: { x: 50, y: 50 } });
     s.move(d1, 60, 60);
@@ -160,8 +155,7 @@ describe("DragSession", () => {
     s.drop(d1);
     expect(calls).toBe(1);
     s.registerTarget(target("prio", box, { priority: 5, onDrop: () => drops.push("prio") }));
-    const d2 = s.activate({ sourceId: "s", payload: FILE, pointer: { x: 50, y: 50 } });
-    s.drop(d2);
+    s.drop(s.activate({ sourceId: "s", payload: FILE, pointer: { x: 50, y: 50 } }));
     expect(drops).toEqual(["inner", "prio"]);
   });
 
@@ -248,13 +242,13 @@ describe("DragSession", () => {
     const lateList = deferred();
     let dropped = false;
     let moves = 0;
-    const disabledSpec = target("later", r(200, 0), { accepts: ["workspace-tab"], disabled: true });
+    const disabledSpec = target("later", r(200, 0), { matches: isTabPayload, disabled: true });
     const disabledToken = s.registerTarget(disabledSpec);
     const d = s.activate({ sourceId: "tab", payload: TAB, pointer: { x: 50, y: 50 } });
     expect(s.canTargetDrop("later")).toBe(false);
     const mkSplit = () =>
       target("split", split.measure, {
-        accepts: ["workspace-tab"],
+        matches: isTabPayload,
         priority: 1,
         scrollContainerIds: ["late-list"],
         onMove: () => void (moves += 1),

@@ -25,6 +25,8 @@ const FILE: Extract<DragPayload, { kind: "workspace-file" }> = {
 const TAB = { kind: "workspace-tab", paneId: "p1", tabId: "t1" } as const;
 const ACCEPTS_FILE = ["workspace-file"] as const;
 const ACCEPTS_TAB = ["workspace-tab"] as const;
+const isTabPayload = (p: DragPayload): p is Extract<DragPayload, { kind: "workspace-tab" }> =>
+  p.kind === "workspace-tab";
 const events: string[] = [];
 let previewRenders = 0;
 let siblingRenders = 0;
@@ -33,14 +35,12 @@ let hoverMoveCount = 0;
 const Preview = ({ path }: { path: string }) => (
   (previewRenders += 1), (<Text testID="preview">{path}</Text>)
 );
-const Sibling = memo(function Sibling() {
-  siblingRenders += 1;
-  return <View />;
-});
+const Sibling = memo(() => ((siblingRenders += 1), (<View />)));
 const renderPreview = (p: typeof FILE) => <Preview path={p.path} />;
 const onFileDrop = (c: { payload: typeof FILE }) => void events.push(`file:${c.payload.path}`);
-const logDrop = (tag: string) => () => void events.push(tag);
-const [onOuter, onInner, onSplit, onOff] = ["outer", "inner", "split", "off"].map(logDrop);
+const [onOuter, onInner, onSplit, onOff] = ["outer", "inner", "split", "off"].map(
+  (tag) => () => void events.push(tag),
+);
 
 const s = RNStyleSheet.create({
   stage: { position: "relative", width: 600, height: 400 },
@@ -93,7 +93,7 @@ function StatefulTarget() {
           <DropZone id="outer-tab" accepts={ACCEPTS_TAB} onDrop={onOuter} style={s.inner}>
             <DropZone
               id="inner-tab"
-              accepts={ACCEPTS_TAB}
+              accepts={isTabPayload}
               onDrop={onInner}
               style={s.inner}
               testID="inner"
@@ -228,14 +228,13 @@ describe("@/dnd browser components", () => {
     });
     expect(byId("status").textContent).toBe("true:true:80,60");
     expect(hoverMoveCount).toBeLessThanOrEqual(25);
-    await expect
-      .poll(() => Math.round(byId("dnd-overlay-preview").getBoundingClientRect().left))
-      .toBe(Math.round(tPt.x));
-    expect([
-      Math.round(byId("dnd-overlay-preview").getBoundingClientRect().top),
-      previewRenders,
-      siblingRenders,
-    ]).toEqual([Math.round(tPt.y), 1, 1]);
+    const previewRect = () => byId("dnd-overlay-preview").getBoundingClientRect();
+    await expect.poll(() => Math.round(previewRect().left)).toBe(Math.round(tPt.x));
+    expect([Math.round(previewRect().top), previewRenders, siblingRenders]).toEqual([
+      Math.round(tPt.y),
+      1,
+      1,
+    ]);
     act(() => fire(window, "pointerup", tPt.x, tPt.y, 2));
 
     const tab = byId("tab");

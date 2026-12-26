@@ -41,6 +41,7 @@ describe("WebPointerController", () => {
     let captures = 0;
     let suspensions = 0;
     let tracking = false;
+    const id = payload.kind === "sortable-item" ? payload.itemId : "x";
     const ctrl = createWebPointerController(
       session,
       {
@@ -49,14 +50,7 @@ describe("WebPointerController", () => {
         suspendSurfaces: () => ((suspensions += 1), () => void (suspensions -= 1)),
         bindTracking: (active) => void (tracking = active),
       },
-      {
-        id: payload.kind === "sortable-item" ? payload.itemId : "x",
-        payload,
-        disabled: false,
-        handleOnly,
-        axis: "both",
-        onDragEnd,
-      },
+      { id, payload, disabled: false, handleOnly, axis: "both", onDragEnd },
     );
     return { session, ctrl, timers, counts: () => [captures, suspensions, tracking] };
   }
@@ -84,14 +78,11 @@ describe("WebPointerController", () => {
       clientX: x,
       clientY: y,
     });
-
     env1.ctrl.onPointerDown(pt(10), false);
     env1.ctrl.onPointerMove(pt(15));
     expect([session.getStatus(), ...env1.counts()]).toEqual(["idle", 0, 0, true]);
     env1.ctrl.onPointerMove(pt(16));
     expect([session.getStatus(), ...env1.counts()]).toEqual(["active", 1, 1, true]);
-
-    // Competing second controller revokes first controller's capture/locks; lifting pointer 1 must NOT drop item 2.
     env2.ctrl.onPointerDown(pt(10, 50, 2), false);
     env2.ctrl.onPointerMove(pt(16, 50, 2));
     expect([session.isDraggingSource("r2"), ...env1.counts(), ...env2.counts()]).toEqual([
@@ -107,12 +98,16 @@ describe("WebPointerController", () => {
     expect([session.getStatus(), dropped]).toEqual(["active", []]);
     env2.ctrl.onPointerUp(pt(20, 70, 2));
     expect([session.getStatus(), dropped, ends]).toEqual(["idle", ["r2"], [false]]);
-
     env1.ctrl.onPointerDown(pt(0, 10, 3), false);
     env1.ctrl.onPointerMove(pt(6, 10, 3));
-    expect(env1.ctrl.onKeyDown("Escape")).toBe(true);
-    expect([session.getStatus(), ...env1.counts()]).toEqual(["idle", 0, 0, false]);
-
+    expect([env1.ctrl.onKeyDown("Escape"), session.getStatus(), ...env1.counts(), ends]).toEqual([
+      true,
+      "idle",
+      0,
+      0,
+      false,
+      [false, false],
+    ]);
     env1.ctrl.onPointerDown(pt(0, 10, 4), false);
     env1.ctrl.onPointerMove(pt(6, 10, 4));
     env1.ctrl.onBlur();
@@ -128,13 +123,11 @@ describe("WebPointerController", () => {
       clientX: 0,
       clientY: y,
     });
-
     env.ctrl.onPointerDown(t(1, 0), false);
     expect(env.timers.pending()).toBe(0);
     env.ctrl.onPointerDown(t(2, 0), true);
     env.ctrl.onPointerMove(t(2, 7));
     expect(env.timers.pending()).toBe(0);
-
     env.ctrl.onPointerDown(t(3, 20), true);
     env.timers.advance(179);
     expect(env.session.getStatus()).toBe("idle");
@@ -146,31 +139,38 @@ describe("WebPointerController", () => {
 });
 
 describe("NativeDragController", () => {
-  it("arms at 180ms (not 179ms), avoids dual overlay writes, ignores extra touches, and releases scroll lock on finalize", () => {
+  it("arms at 180ms (not 179ms), avoids dual overlay writes, ignores extra touches, and keeps scroll lock across handoff", () => {
     const timers = fakeClockTimers();
     const overlayWrites: Array<[number, number]> = [];
     const session = createDragSession({
       onOverlayPointerMove: (x, y) => overlayWrites.push([x, y]),
     });
     let haptics = 0;
+    let disarms1 = 0;
+    let scrollLocked = false;
     const locks: boolean[] = [];
     const armed: number[] = [];
-    const ctrl = createNativeDragController(
-      session,
-      {
-        ...timers,
-        triggerHaptic: () => void (haptics += 1),
-        setContentDragActive: (active) => locks.push(active),
-        markArmedOnUI: (sid) => armed.push(sid),
-      },
-      { id: "r1", payload: ITEM_1, disabled: false, handleOnly: true, axis: "vertical" },
-    );
-
+    const mkCtrl = (id: string, payload: DragPayload, handleOnly: boolean, onDisarm = () => {}) =>
+      createNativeDragController(
+        session,
+        {
+          ...timers,
+          triggerHaptic: () => void (haptics += 1),
+          setContentDragActive: (active) => {
+            scrollLocked = active;
+            locks.push(active);
+          },
+          markArmedOnUI: (sid: number) => void armed.push(sid),
+          disarmOnUI: onDisarm,
+        },
+        { id, payload, disabled: false, handleOnly, axis: "vertical" },
+      );
+    const ctrl = mkCtrl("r1", ITEM_1, true, () => void (disarms1 += 1));
+    const ctrl2 = mkCtrl("r2", ITEM_2, false);
     ctrl.onHandleTouch("start", 10, 10);
     ctrl.beginPanTouch(1, 10, 10);
     ctrl.failPendingOnScroll(1);
     expect([timers.pending(), session.getStatus()]).toEqual([0, "idle"]);
-
     ctrl.beginPanTouch(2, 10, 10);
     ctrl.onHandleTouch("start", 10, 10);
     timers.advance(179);
@@ -183,18 +183,23 @@ describe("NativeDragController", () => {
       "active",
       [],
     ]);
-
-    // Extra touch during active pan must not orphan activeId or leave scroll lock stuck.
     ctrl.beginPanTouch(3, 40, 40);
     ctrl.move(2, 10, 35);
     expect(overlayWrites).toEqual([]);
-
     ctrl.end(1, false, 10, 10);
     ctrl.finalize(1);
     expect(session.getStatus()).toBe("active");
-
+    ctrl2.beginPanTouch(1, 20, 20);
+    timers.advance(180);
+    expect([session.isDraggingSource("r2"), scrollLocked, disarms1, locks]).toEqual([
+      true,
+      true,
+      1,
+      [true, false, true],
+    ]);
     ctrl.finalize(2);
-    ctrl.end(2, true, 10, 50);
-    expect([session.getStatus(), locks]).toEqual(["idle", [true, false]]);
+    expect([session.isDraggingSource("r2"), scrollLocked]).toEqual([true, true]);
+    ctrl2.end(1, true, 20, 60);
+    expect([session.getStatus(), scrollLocked]).toEqual(["idle", false]);
   });
 });

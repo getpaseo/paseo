@@ -51,6 +51,7 @@ export interface NativeDragHost extends TimerHost {
   triggerHaptic: () => void;
   setContentDragActive: (active: boolean) => void;
   markArmedOnUI: (sessionId: number, startX: number, startY: number) => void;
+  disarmOnUI: () => void;
 }
 
 function makeTimer(h: TimerHost) {
@@ -171,6 +172,7 @@ export function createNativeDragController(
   let pendingId: number | null = null;
   let activeId: number | null = null;
   let activeDragId: number | null = null;
+  let scrollLocked = false;
   let terminalId: number | null = null;
   let handleOrigin: { x: number; y: number } | null = null;
   const timer = makeTimer(host);
@@ -183,7 +185,11 @@ export function createNativeDragController(
     if (activeId === null) return;
     activeId = null;
     activeDragId = null;
-    host.setContentDragActive(false);
+    host.disarmOnUI();
+    if (scrollLocked) {
+      scrollLocked = false;
+      host.setContentDragActive(false);
+    }
   };
   const startHold = (sid: number, x: number, y: number) => {
     stopHold();
@@ -192,9 +198,6 @@ export function createNativeDragController(
       if (pendingId !== sid || terminalId === sid || cfg.disabled) return;
       pendingId = null;
       activeId = sid;
-      host.triggerHaptic();
-      host.setContentDragActive(true);
-      host.markArmedOnUI(sid, x, y);
       const id = session.activate({
         ...cfg,
         sourceId: cfg.id,
@@ -204,8 +207,15 @@ export function createNativeDragController(
           if (activeId === sid) releaseActive();
         },
       });
-      if (activeId === sid && session.getStatus() === "active") activeDragId = id;
-      else releaseActive();
+      if (activeId === sid && session.getStatus() === "active") {
+        activeDragId = id;
+        scrollLocked = true;
+        host.triggerHaptic();
+        host.setContentDragActive(true);
+        host.markArmedOnUI(sid, x, y);
+      } else {
+        releaseActive();
+      }
     }, NATIVE_HOLD_MS);
   };
   const finish = (sid: number, dropAt: { x: number; y: number } | null) => {

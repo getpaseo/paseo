@@ -66,6 +66,10 @@ export function PointerDriverHost({
           overlayY.value = y;
           armed.value = true;
         },
+        disarmOnUI: () => {
+          armed.value = false;
+          activated.value = false;
+        },
       },
       source,
     ),
