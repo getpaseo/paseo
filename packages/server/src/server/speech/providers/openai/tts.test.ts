@@ -31,7 +31,7 @@ describe("OpenAITTS", () => {
     speechCreateMock.mockReset();
   });
 
-  test("passes configured baseUrl to the OpenAI client", () => {
+  test("passes configured custom baseUrl with org and project isolation", () => {
     const provider = new OpenAITTS(
       { apiKey: "sk-test", baseUrl: "https://speech.example.com/v1" },
       pino({ level: "silent" }),
@@ -41,6 +41,8 @@ describe("OpenAITTS", () => {
     expect(openAiConstructorOptionsMock).toHaveBeenCalledWith({
       apiKey: "sk-test",
       baseURL: "https://speech.example.com/v1",
+      organization: null,
+      project: null,
     });
   });
 

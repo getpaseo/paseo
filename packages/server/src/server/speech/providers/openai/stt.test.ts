@@ -21,13 +21,57 @@ vi.mock("openai", () => ({
 
 import { OpenAISTT } from "./stt.js";
 
+function stubReadableTranscription(reply: unknown) {
+  transcriptionsCreateMock.mockImplementation(async (request: { file: NodeJS.ReadableStream }) => {
+    await new Promise<void>((resolve, reject) => {
+      request.file.once("error", reject);
+      request.file.once("end", resolve);
+      request.file.resume();
+    });
+    return reply;
+  });
+}
+
+async function runSingleCommit(
+  provider: OpenAISTT,
+  options: { language?: string; prompt?: string } = {},
+) {
+  const session = provider.createSession({
+    logger: pino({ level: "silent" }),
+    language: options.language,
+    prompt: options.prompt,
+  });
+
+  const event = new Promise<{
+    transcript: string;
+    language?: string;
+    logprobs?: unknown;
+    avgLogprob?: number;
+    isLowConfidence?: boolean;
+  }>((resolve, reject) => {
+    session.on("transcript", (payload) => {
+      if (payload.isFinal) {
+        resolve(payload);
+      }
+    });
+    session.on("error", (error) => {
+      reject(error instanceof Error ? error : new Error(String(error)));
+    });
+  });
+
+  await session.connect();
+  session.appendPcm16(Buffer.from([0, 0, 0, 0]));
+  session.commit();
+  return event;
+}
+
 describe("OpenAISTT", () => {
   afterEach(() => {
     openAiConstructorOptionsMock.mockReset();
     transcriptionsCreateMock.mockReset();
   });
 
-  test("passes configured baseUrl to the OpenAI client", () => {
+  test("passes configured custom baseUrl with org and project isolation", () => {
     const provider = new OpenAISTT(
       { apiKey: "sk-test", baseUrl: "https://speech.example.com/v1" },
       pino({ level: "silent" }),
@@ -37,63 +81,42 @@ describe("OpenAISTT", () => {
     expect(openAiConstructorOptionsMock).toHaveBeenCalledWith({
       apiKey: "sk-test",
       baseURL: "https://speech.example.com/v1",
+      organization: null,
+      project: null,
     });
   });
 
   test.each([
-    { language: "pt", prompt: "Only transcribe the speaker." },
-    { language: undefined, prompt: "" },
-  ])("sends only configured transcription hints: %o", async ({ language, prompt }) => {
-    transcriptionsCreateMock.mockImplementation(
-      async (request: { file: NodeJS.ReadableStream }) => {
-        await new Promise<void>((resolve, reject) => {
-          request.file.once("error", reject);
-          request.file.once("end", resolve);
-          request.file.resume();
-        });
-        return { text: "hello" };
-      },
-    );
+    { language: "pt-BR", prompt: "Only transcribe the speaker.", expectedLanguage: "pt" },
+    { language: undefined, prompt: "", expectedLanguage: undefined },
+  ])(
+    "sends only configured transcription hints on official gpt-transcribe: %o",
+    async ({ language, prompt, expectedLanguage }) => {
+      stubReadableTranscription({ text: "hello" });
 
-    const provider = new OpenAISTT(
-      { apiKey: "sk-test", model: "gpt-4o-transcribe" },
-      pino({ level: "silent" }),
-    );
-    const session = provider.createSession({
-      logger: pino({ level: "silent" }),
-      language,
-      prompt,
-    });
+      const provider = new OpenAISTT(
+        { apiKey: "sk-test", model: "gpt-4o-transcribe" },
+        pino({ level: "silent" }),
+      );
+      const result = await runSingleCommit(provider, { language, prompt });
 
-    const transcript = new Promise<string>((resolve, reject) => {
-      session.on("transcript", (event) => {
-        if (event.isFinal) {
-          resolve(event.transcript);
-        }
-      });
-      session.on("error", (error) => {
-        reject(error instanceof Error ? error : new Error(String(error)));
-      });
-    });
-
-    await session.connect();
-    session.appendPcm16(Buffer.from([0, 0, 0, 0]));
-    session.commit();
-
-    await expect(transcript).resolves.toBe("hello");
-    expect(transcriptionsCreateMock).toHaveBeenCalledWith(
-      expect.objectContaining({
-        model: "gpt-4o-transcribe",
-        response_format: "json",
-      }),
-    );
-    const request = transcriptionsCreateMock.mock.calls[0][0];
-    if (language) {
-      expect(request.language).toBe(language);
-      expect(request.prompt).toBe(prompt);
-    } else {
+      expect(result.transcript).toBe("hello");
+      expect(transcriptionsCreateMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          model: "gpt-transcribe",
+          response_format: "json",
+          include: ["logprobs"],
+        }),
+      );
+      const request = transcriptionsCreateMock.mock.calls[0][0];
       expect(request).not.toHaveProperty("language");
-      expect(request).not.toHaveProperty("prompt");
-    }
-  });
+      if (expectedLanguage) {
+        expect(request.languages).toEqual([expectedLanguage]);
+        expect(request.prompt).toBe(prompt);
+      } else {
+        expect(request).not.toHaveProperty("languages");
+        expect(request).not.toHaveProperty("prompt");
+      }
+    },
+  );
 });
