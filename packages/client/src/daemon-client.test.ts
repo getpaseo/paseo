@@ -2927,8 +2927,18 @@ test("reports a plugin reload failure that arrives after the session RPC deadlin
       }),
     );
 
-    await expect(reload).rejects.toThrow(
-      "Request failed: Plugin failed to start: example requestType=plugin.reload.request code=handler_error",
+    await expect(reload).rejects.toMatchObject({
+      name: "DaemonRpcError",
+      message: "Request failed: Plugin failed to start: example",
+      requestType: "plugin.reload.request",
+      code: "handler_error",
+    });
+    // Logs print the stack, so it keeps which request failed and why.
+    await expect(reload).rejects.toHaveProperty(
+      "stack",
+      expect.stringMatching(
+        /^DaemonRpcError: Request failed: Plugin failed to start: example requestType=plugin\.reload\.request code=handler_error\n\s+at /,
+      ),
     );
   } finally {
     vi.useRealTimers();

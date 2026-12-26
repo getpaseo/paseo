@@ -19,10 +19,10 @@ import {
   useHostRuntimeIsConnected,
 } from "@/runtime/host-runtime";
 import { directoryFailures, directoryReader, knownIndexes, mergeDirectories } from "./directory";
-import { pluginErrorText } from "./error-text";
 import type { ListingAnswer } from "./install-target";
 import { directoryHosts, type PluginHost } from "./plugin-hosts";
 import { buildPluginListingRoute } from "./routes";
+import { toErrorMessage } from "@/utils/error-messages";
 
 // The directory changes when a maintainer publishes, not while someone browses. These queries
 // refetch on mount only once stale, so opening a plugin's page does not fetch them again.
@@ -96,7 +96,7 @@ export function useMergedPluginDirectory(hosts: readonly PluginHost[]) {
       serverId,
       pending: isPending,
       index: data,
-      error: error ? pluginErrorText(error) : undefined,
+      error: error ? toErrorMessage(error) : undefined,
     };
   });
   const indexes = useShallow(knownIndexes)(directories);

@@ -46,7 +46,6 @@ import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { resolveAgentLabel } from "@/agent-presentation";
 import {
   openArchivedWorkspace,
-  toArchiveErrorMessage,
   unarchiveWorkspace,
   useHoldArchivedWorkspaceHeads,
   useWorkspaceUnarchiving,
@@ -160,6 +159,7 @@ import {
 } from "./row-state";
 import { useWorkspaceFileSearch } from "./workspace-file-search";
 import { CommandCenterFullscreen } from "./fullscreen";
+import { toErrorMessage } from "@/utils/error-messages";
 
 const ThemedCheck = withUnistyles(Check, (theme) => ({ color: theme.colors.foreground }));
 const ThemedChevronRight = withUnistyles(ChevronRight, (theme) => ({
@@ -1285,7 +1285,7 @@ function ArchivedWorkspaceResultRow({
 
   const handleUnarchive = useCallback(() => {
     void unarchive().catch((error: unknown) => {
-      toast?.error(toArchiveErrorMessage(error));
+      toast?.error(toErrorMessage(error));
     });
   }, [toast, unarchive]);
 
@@ -1341,7 +1341,7 @@ function ArchivedAgentResultRow({
           },
         });
       } catch (error: unknown) {
-        toast?.error(toArchiveErrorMessage(error));
+        toast?.error(toErrorMessage(error));
       }
     })();
   }, [t, toast, unarchive]);

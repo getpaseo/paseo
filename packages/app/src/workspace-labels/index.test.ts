@@ -1,3 +1,4 @@
+import { DaemonRpcError } from "@getpaseo/client";
 import { describe, expect, test } from "vitest";
 import {
   buildWorkspaceLabelPickerRows,
@@ -334,13 +335,12 @@ describe("workspace label projection", () => {
     let deleteCalls = 0;
     const model = createWorkspaceLabelManagerModel({
       update: async () => {
-        // The daemon client appends the correlation it failed on to every RPC error.
-        throw Object.assign(
-          new Error(
-            "A label with that name already exists requestType=workspace.label.update.request code=label_name_taken",
-          ),
-          { requestType: "workspace.label.update.request", code: "label_name_taken" },
-        );
+        throw new DaemonRpcError({
+          requestId: "update",
+          requestType: "workspace.label.update.request",
+          code: "label_name_taken",
+          error: "A label with that name already exists",
+        });
       },
       inspectDelete: async () => ({ affectedWorkspaceCount: 7 }),
       delete: async () => {

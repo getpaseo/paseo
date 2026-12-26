@@ -14,7 +14,7 @@ import {
 } from "./invite-progress";
 import { describeInviteExpiry, type InviteExpiry } from "./model";
 import { findOpenRoutes, type SignInRules } from "@getpaseo/protocol/sign-in-status";
-import { messageOf } from "@/utils/message-of";
+import { toErrorMessage } from "@/utils/error-messages";
 
 /**
  * The `+ Pair or invite` form: who the invite is for, how they reach this host, the link that
@@ -457,7 +457,7 @@ export function openInviteForm(seed: InviteFormSeed, deps: InviteFormDeps): Invi
     } catch (error) {
       publish({
         phase: { step: "form" },
-        submitError: { kind: "failed", message: messageOf(error) },
+        submitError: { kind: "failed", message: toErrorMessage(error) },
       });
     }
   }

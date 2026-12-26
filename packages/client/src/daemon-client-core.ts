@@ -1578,17 +1578,27 @@ export class DaemonRpcError extends Error {
     code?: string;
     serverId?: string;
   }) {
-    const parts = [params.error];
-    if (params.requestType) parts.push(`requestType=${params.requestType}`);
-    if (params.code) parts.push(`code=${params.code}`);
-    super(parts.join(" "));
+    super(params.error);
     this.name = "DaemonRpcError";
     this.requestId = params.requestId;
     this.requestType = params.requestType;
     this.code = params.code;
     this.serverId = params.serverId;
     this.userMessage = params.error;
+    // `message` is what people read. Logs print the stack, so it says which request failed.
+    this.stack = stackWithRequest(this);
   }
+}
+
+function stackWithRequest(error: DaemonRpcError): string {
+  const parts = [error.message];
+  if (error.requestType) parts.push(`requestType=${error.requestType}`);
+  if (error.code) parts.push(`code=${error.code}`);
+  const stack = error.stack ?? "";
+  // V8 and Hermes open the stack with the message, JavaScriptCore with the first call frame.
+  const header = stack.indexOf(error.message);
+  const frames = header === -1 ? `\n${stack}` : stack.slice(header + error.message.length);
+  return `${error.name}: ${parts.join(" ")}${frames}`;
 }
 
 export interface RemoveProjectOptions {
