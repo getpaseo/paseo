@@ -115,6 +115,20 @@ describe("voice runtime", () => {
     });
   });
 
+  it("stops playback that is already playing when voice mode starts", async () => {
+    const adapter = createSessionAdapter();
+    const { runtime, engine } = createRuntime();
+    runtime.registerSession(adapter);
+
+    await runtime.startVoice("server-1", "agent-1");
+
+    expect(engine.stop).toHaveBeenCalled();
+    expect(engine.clearQueue).toHaveBeenCalled();
+    expect(vi.mocked(engine.stop).mock.invocationCallOrder[0]).toBeLessThan(
+      vi.mocked(engine.startCapture).mock.invocationCallOrder[0],
+    );
+  });
+
   it("streams continuous PCM chunks and waits after receiving a transcript", async () => {
     const adapter = createSessionAdapter();
     const { runtime } = createRuntime();

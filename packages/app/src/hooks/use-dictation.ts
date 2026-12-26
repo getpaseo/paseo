@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 
-import { AudioCaptureStartError, type AudioCaptureStartFailure } from "@/audio";
+import { AudioCaptureStartError, stopSharedPlayback, type AudioCaptureStartFailure } from "@/audio";
 import { DictationStreamSender } from "@/dictation/dictation-stream-sender";
 import { completeDictation } from "@/dictation/result";
 import { useDictationAudioSource } from "@/hooks/use-dictation-audio-source";
@@ -299,6 +299,8 @@ export function useDictation(options: UseDictationOptions): UseDictationResult {
 
     let captureStarted = false;
     try {
+      // The microphone records what the device plays, so silence the shared playback first.
+      stopSharedPlayback();
       await audio.start();
       if (!startGuardRef.current.isCurrent(startId)) {
         await audio.stop();
