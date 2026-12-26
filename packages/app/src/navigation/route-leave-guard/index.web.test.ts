@@ -236,6 +236,30 @@ describe("createWebPopStateGuard", () => {
     expect(fake.getIndex()).toBe(0);
   });
 
+  it("says the page stayed once the canceled traversal is undone, not before", async () => {
+    const fake = createFakeWindow([{ state: { id: "id-0" }, path: "/new" }]);
+    const guard = createWebPopStateGuard(fake.win);
+    guard.install();
+    fake.win.history.pushState({ id: "id-1" }, "", "/settings");
+    // A browser traverses some time after it is asked to.
+    const traverse = fake.win.history.go;
+    const traversals: Array<() => void> = [];
+    fake.win.history.go = (delta) => traversals.push(() => traverse(delta));
+    const pathsWhenStayed: string[] = [];
+    guard.register({
+      isDirty: () => true,
+      confirmDiscard: async () => false,
+      onStayed: () => pathsWhenStayed.push(fake.getPath()),
+    });
+
+    fake.simulateHistoryJump(-1);
+    await Promise.resolve();
+    expect(pathsWhenStayed).toEqual([]);
+    traversals.shift()?.();
+
+    expect(pathsWhenStayed).toEqual(["/settings"]);
+  });
+
   it("passes browser Back straight through when the guard is not dirty", () => {
     const fake = createFakeWindow([{ state: { id: "id-0" }, path: "/new" }]);
     const guard = createWebPopStateGuard(fake.win);
