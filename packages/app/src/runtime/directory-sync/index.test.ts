@@ -982,6 +982,96 @@ describe("DirectorySync session readiness", () => {
     directory.dispose();
   });
 
+  for (const status of ["running", "waiting"] as const) {
+    it(`verifies a cached ${status} workspace once instead of trusting its cursor`, async () => {
+      const serverId = `cached-workspace-unsent-${status}`;
+      serverIds.add(serverId);
+      const client = new FakeDirectoryClient();
+      const cachedWorkspace = normalizeWorkspaceDescriptor({
+        id: "cached-workspace",
+        projectId: "cached-project",
+        projectDisplayName: "Cached project",
+        projectRootPath: "/repo/cached",
+        workspaceDirectory: "/repo/cached",
+        projectKind: "git",
+        workspaceKind: "local_checkout",
+        name: "cached",
+        status,
+        statusEnteredAt: null,
+        activityAt: null,
+        archivingAt: null,
+        diffStat: null,
+        scripts: [],
+      });
+      const cachedProject = normalizeProjectDescriptor({
+        projectId: "cached-project",
+        projectDisplayName: "Cached project",
+        projectRootPath: "/repo/cached",
+        projectKind: "git",
+      });
+      const releaseNetwork = client.holdWorkspaceFetch();
+      const directory = new DirectorySync(
+        serverId,
+        {
+          markAgentLoading: () => undefined,
+          markAgentReady: () => undefined,
+          markAgentError: () => undefined,
+        },
+        {
+          readAgent: async () => undefined,
+          readWorkspace: async () => undefined,
+          readDirectory: async () => ({
+            agents: new Map(),
+            workspaces: new Map([[cachedWorkspace.id, cachedWorkspace]]),
+            projects: new Map([[cachedProject.projectId, cachedProject]]),
+            checkpoint: { workspaces: { generation: "g", afterSeq: 7 } },
+          }),
+          commitDirectoryMutations: () => undefined,
+        },
+      );
+      directory.connectionChanged({
+        client: client as unknown as DaemonClient,
+        status: "online",
+        source: { clientGeneration: 1, connectionEpoch: 1 },
+      });
+      const store = useSessionStore.getState();
+      store.initializeSession(serverId, client as unknown as DaemonClient, 1);
+      store.updateSessionServerInfo(serverId, {
+        serverId,
+        hostname: null,
+        version: "test",
+        features: { workspaceMultiplicity: true, directorySync: true },
+      });
+
+      const refresh = directory.refreshWorkspaces();
+      await expect.poll(() => client.fetchWorkspacesCalls).toBe(1);
+      // The daemon answers the way it does in the field: a cursor at its head leaves nothing to
+      // send, while a request without one returns the directory as the daemon holds it.
+      const sync = (
+        client.lastWorkspaceOptions as { sync?: { generation?: string; afterSeq?: number } }
+      ).sync;
+      const caughtUp = sync?.generation === "g" && sync?.afterSeq === 7;
+      releaseNetwork({
+        requestId: "workspaces",
+        entries: caughtUp ? [] : [createWorkspaceEntry("cached-workspace")],
+        emptyProjects: [],
+        pageInfo: { hasMore: false, nextCursor: null, prevCursor: null },
+        sync: {
+          generation: "g",
+          headSeq: 7,
+          mode: caughtUp ? "changes" : "snapshot",
+          removals: [],
+        },
+      });
+      await refresh;
+
+      expect(
+        useSessionStore.getState().sessions[serverId]?.workspaces.get("cached-workspace")?.status,
+      ).toBe("done");
+      directory.dispose();
+    });
+  }
+
   it("reconciles agent changes on top of the accepted cached baseline", async () => {
     const serverId = "cached-agent-changes";
     serverIds.add(serverId);
