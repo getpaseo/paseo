@@ -2879,53 +2879,67 @@ describe("OpenCode adapter startTurn error handling", () => {
       });
       await vi.waitFor(() => expect(session.getPendingPermissions()).toHaveLength(1));
 
+      const sessionId = `ses_q_reply_${order}`;
+      const questionId = `question-reply-${order}`;
+      const barrierId = `question-barrier-${order}`;
+      const emitReplyAndBarrier = () => {
+        openCode.emitEvent({
+          type: "question.replied",
+          properties: {
+            sessionID: sessionId,
+            requestID: questionId,
+            answers: [["Blue"]],
+          },
+        });
+        openCode.emitEvent({
+          type: "question.asked",
+          properties: {
+            id: barrierId,
+            sessionID: sessionId,
+            questions: [{ question: "Next?", header: "Next", options: [] }],
+          },
+        });
+      };
+
       let finishReply!: () => void;
       const replyDone = new Promise<void>((resolve) => {
         finishReply = resolve;
       });
       if (order === "before-http-resolves") {
         openCode.questionReplyImplementation = async () => {
-          openCode.emitEvent({
-            type: "question.replied",
-            properties: {
-              sessionID: `ses_q_reply_${order}`,
-              requestID: `question-reply-${order}`,
-              answers: [["Blue"]],
-            },
-          });
+          emitReplyAndBarrier();
           await replyDone;
           return {};
         };
       }
 
-      const responding = session.respondToPermission(`question-reply-${order}`, {
+      const hasPendingId = (id: string) =>
+        session.getPendingPermissions().some((request) => request.id === id);
+
+      const responding = session.respondToPermission(questionId, {
         behavior: "allow",
         updatedInput: { answers: { Color: "Blue" } },
       });
       if (order === "before-http-resolves") {
-        await vi.waitFor(() => expect(session.getPendingPermissions()).toHaveLength(1));
+        // Observing the sentinel queued after question.replied proves the early SSE event ran
+        // through the session ingress queue while the HTTP reply was still in flight.
+        await vi.waitFor(() => expect(hasPendingId(barrierId)).toBe(true));
+        expect(hasPendingId(questionId)).toBe(true);
         finishReply();
       }
       await responding;
       if (order === "after-http-resolves") {
-        openCode.emitEvent({
-          type: "question.replied",
-          properties: {
-            sessionID: `ses_q_reply_${order}`,
-            requestID: `question-reply-${order}`,
-            answers: [["Blue"]],
-          },
-        });
+        emitReplyAndBarrier();
+        await vi.waitFor(() => expect(hasPendingId(barrierId)).toBe(true));
       }
 
       const resolutions = events.filter(
-        (event) =>
-          event.type === "permission_resolved" && event.requestId === `question-reply-${order}`,
+        (event) => event.type === "permission_resolved" && event.requestId === questionId,
       );
       expect(resolutions).toHaveLength(1);
       expect(resolutions[0]).toMatchObject({
         type: "permission_resolved",
-        requestId: `question-reply-${order}`,
+        requestId: questionId,
         resolution: { behavior: "allow", updatedInput: { answers: { Color: "Blue" } } },
       });
       await session.close();
