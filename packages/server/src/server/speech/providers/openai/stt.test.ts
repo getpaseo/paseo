@@ -121,6 +121,7 @@ describe("OpenAISTT", () => {
           response_format: "json",
           include: ["logprobs"],
         }),
+        expect.anything(),
       );
       const request = transcriptionsCreateMock.mock.calls[0][0];
       expect(request).not.toHaveProperty("language");
