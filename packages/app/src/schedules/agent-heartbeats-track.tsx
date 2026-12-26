@@ -1,3 +1,4 @@
+import type { ScheduleSummary } from "@getpaseo/protocol/schedule/types";
 import { router } from "expo-router";
 import Pause from "lucide-react-native/icons/pause";
 import Play from "lucide-react-native/icons/play";
@@ -12,16 +13,15 @@ import { mutedIconColorMapping } from "@/components/ui/icon-button-chrome";
 import { ToolbarButton, paneContentToolbarIconSize } from "@/components/ui/pane-content-toolbar";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { useScheduleMutations } from "@/hooks/use-schedule-mutations";
-import { useHostSchedules } from "@/hooks/use-schedules";
 import { buildSchedulesRoute } from "@/utils/host-routes";
 import { formatCadence, resolveScheduleTitle } from "@/utils/schedule-format";
 import {
   formatHeartbeatRunTime,
-  selectAgentHeartbeats,
   summarizeAgentHeartbeats,
+  visibleHeartbeatNextRunAt,
   type AgentHeartbeatsSummary,
 } from "./agent-heartbeats";
-import type { AggregatedSchedule } from "./aggregated-schedules";
+import { useAgentHeartbeats } from "./live-heartbeats";
 
 const ThemedPause = withUnistyles(Pause);
 const ThemedPlay = withUnistyles(Play);
@@ -40,14 +40,7 @@ export function AgentHeartbeatsTrack({
   agentId: string;
 }): ReactElement | null {
   const { t } = useTranslation();
-  const { loadState } = useHostSchedules(serverId);
-  const heartbeats = useMemo(
-    () =>
-      loadState.status === "loaded"
-        ? selectAgentHeartbeats(loadState.data, { serverId, agentId })
-        : [],
-    [agentId, loadState, serverId],
-  );
+  const { heartbeats, isOnline, isStale } = useAgentHeartbeats(serverId, agentId);
   const openSchedules = useCallback(() => router.push(buildSchedulesRoute()), []);
 
   if (heartbeats.length === 0) return null;
@@ -56,7 +49,12 @@ export function AgentHeartbeatsTrack({
     <ComposerTrackPill
       testID="agent-heartbeats"
       panelTitle={t("message.agentHeartbeats.title")}
-      segments={[{ bucket: null, text: pillText(t, summarizeAgentHeartbeats(heartbeats)) }]}
+      segments={[
+        {
+          bucket: null,
+          text: pillText(t, summarizeAgentHeartbeats(heartbeats, { hidePastNextRun: isStale })),
+        },
+      ]}
     >
       <ComposerTrackActions>
         <ComposerTrackRow onPress={openSchedules} testID="agent-heartbeats-manage">
@@ -66,7 +64,13 @@ export function AgentHeartbeatsTrack({
         </ComposerTrackRow>
       </ComposerTrackActions>
       {heartbeats.map((heartbeat) => (
-        <HeartbeatRow key={heartbeat.id} heartbeat={heartbeat} />
+        <HeartbeatRow
+          key={heartbeat.id}
+          serverId={serverId}
+          heartbeat={heartbeat}
+          isOnline={isOnline}
+          isStale={isStale}
+        />
       ))}
     </ComposerTrackPill>
   );
@@ -90,14 +94,25 @@ function whenText(t: TFunction, paused: boolean, nextRunAt: string | null): stri
   });
 }
 
-function HeartbeatRow({ heartbeat }: { heartbeat: AggregatedSchedule }): ReactElement {
+function HeartbeatRow({
+  serverId,
+  heartbeat,
+  isOnline,
+  isStale,
+}: {
+  serverId: string;
+  heartbeat: ScheduleSummary;
+  isOnline: boolean;
+  isStale: boolean;
+}): ReactElement {
   const { t } = useTranslation();
   const compact = useIsCompactFormFactor();
   const { pauseSchedule, resumeSchedule, runScheduleNow, isPausing, isResuming, isRunningNow } =
-    useScheduleMutations({ serverId: heartbeat.serverId });
+    useScheduleMutations({ serverId });
   const paused = heartbeat.status === "paused";
   const title = resolveScheduleTitle(heartbeat);
-  const facts = [formatCadence(heartbeat.cadence), whenText(t, paused, heartbeat.nextRunAt)]
+  const visibleNextRunAt = visibleHeartbeatNextRunAt(heartbeat.nextRunAt, { hidePast: isStale });
+  const facts = [formatCadence(heartbeat.cadence), whenText(t, paused, visibleNextRunAt)]
     .filter(Boolean)
     .join(" · ");
   const runNow = useCallback(() => {
@@ -128,7 +143,7 @@ function HeartbeatRow({ heartbeat }: { heartbeat: AggregatedSchedule }): ReactEl
           name={runLabel}
           title={title}
           compact={compact}
-          disabled={isRunningNow}
+          disabled={isRunningNow || !isOnline}
           onPress={runNow}
         >
           <ThemedRotateCw size={iconSize} uniProps={mutedIconColorMapping} />
@@ -137,7 +152,7 @@ function HeartbeatRow({ heartbeat }: { heartbeat: AggregatedSchedule }): ReactEl
           name={toggleLabel}
           title={title}
           compact={compact}
-          disabled={isPausing || isResuming}
+          disabled={isPausing || isResuming || !isOnline}
           onPress={togglePaused}
         >
           <ToggleIcon size={iconSize} uniProps={mutedIconColorMapping} />

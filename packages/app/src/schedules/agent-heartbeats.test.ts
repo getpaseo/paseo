@@ -3,8 +3,10 @@ import { i18n } from "@/i18n/i18next";
 import type { AggregatedSchedule } from "./aggregated-schedules";
 import {
   formatHeartbeatRunTime,
+  isPastHeartbeatRunTime,
   selectAgentHeartbeats,
   summarizeAgentHeartbeats,
+  visibleHeartbeatNextRunAt,
 } from "./agent-heartbeats";
 
 const AGENT = "11111111-1111-4111-8111-111111111111";
@@ -94,6 +96,44 @@ describe("summarizeAgentHeartbeats", () => {
       count: 1,
       paused: false,
       nextRunAt: null,
+    });
+  });
+
+  it("hides past next-run timestamps when stale/offline so yesterday's time does not display", () => {
+    const now = new Date("2026-12-09T10:00:00.000Z");
+    const yesterday = "2026-12-08T08:00:00.000Z";
+    const laterToday = "2026-12-09T18:00:00.000Z";
+
+    expect(isPastHeartbeatRunTime(yesterday, now)).toBe(true);
+    expect(isPastHeartbeatRunTime(laterToday, now)).toBe(false);
+    expect(visibleHeartbeatNextRunAt(yesterday, { hidePast: true, now })).toBeNull();
+    expect(visibleHeartbeatNextRunAt(yesterday, { hidePast: false, now })).toBe(yesterday);
+    expect(visibleHeartbeatNextRunAt(laterToday, { hidePast: true, now })).toBe(laterToday);
+
+    // All past while offline -> hides nextRunAt without hiding the pill count.
+    expect(
+      summarizeAgentHeartbeats([makeHeartbeat({ nextRunAt: yesterday })], {
+        hidePastNextRun: true,
+        now,
+      }),
+    ).toEqual({
+      count: 1,
+      paused: false,
+      nextRunAt: null,
+    });
+
+    // Past + future while offline -> skips past and shows the soonest future run.
+    const selected = selectAgentHeartbeats(
+      [
+        makeHeartbeat({ id: "past", nextRunAt: yesterday }),
+        makeHeartbeat({ id: "future", nextRunAt: laterToday }),
+      ],
+      { agentId: AGENT },
+    );
+    expect(summarizeAgentHeartbeats(selected, { hidePastNextRun: true, now })).toEqual({
+      count: 2,
+      paused: false,
+      nextRunAt: laterToday,
     });
   });
 });
