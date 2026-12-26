@@ -11,14 +11,7 @@ import { AgentManager } from "../agent-manager.js";
 import { openDaemonDatabase } from "../../database/index.js";
 import { AgentStorage, agentStorageSchema } from "../agent-storage.js";
 import { buildProviderRegistry } from "../provider-registry.js";
-
-async function readAllTimelineRows(timeline: AgentTimeline, scope: { agentId: string }) {
-  const rows = [];
-  for await (const row of timeline.walkBack(scope)) {
-    rows.push(row);
-  }
-  return rows.toReversed();
-}
+import { readAllTimelineRows } from "./read-timeline.js";
 
 if (!global.gc) throw new Error("Run with --expose-gc");
 const logger = pino({ level: "silent" });

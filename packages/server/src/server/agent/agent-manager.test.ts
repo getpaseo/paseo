@@ -16728,16 +16728,14 @@ test("commits startup notices once on create and after restored history", async 
   try {
     const created = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {});
     ids.push(created.id);
-    expect((await readAllAgentTimelineRows(manager, created.id)).map((row) => row.item)).toEqual([
-      notice,
-    ]);
+    expect(await readAllAgentTimelineItems(manager, created.id)).toEqual([notice]);
     const resumed = await manager.resumeAgentFromPersistence({
       provider: "codex",
       sessionId: "existing",
       metadata: { cwd: workdir },
     });
     ids.push(resumed.id);
-    expect((await readAllAgentTimelineRows(manager, resumed.id)).map((row) => row.item)).toEqual([
+    expect(await readAllAgentTimelineItems(manager, resumed.id)).toEqual([
       history,
       limitedToolOutput,
       notice,
@@ -16770,20 +16768,14 @@ test("keeps startup notices once across reload and archive/unarchive", async () 
   try {
     const created = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {});
     agentId = created.id;
-    expect((await readAllAgentTimelineRows(manager, agentId)).map((row) => row.item)).toEqual([
-      notice,
-    ]);
+    expect(await readAllAgentTimelineItems(manager, agentId)).toEqual([notice]);
 
     await manager.reloadAgentSession(agentId);
-    expect((await readAllAgentTimelineRows(manager, agentId)).map((row) => row.item)).toEqual([
-      notice,
-    ]);
+    expect(await readAllAgentTimelineItems(manager, agentId)).toEqual([notice]);
 
     await manager.archiveAgent(agentId);
     await manager.unarchiveSnapshot(agentId);
-    expect((await readAllAgentTimelineRows(manager, agentId)).map((row) => row.item)).toEqual([
-      notice,
-    ]);
+    expect(await readAllAgentTimelineItems(manager, agentId)).toEqual([notice]);
   } finally {
     if (agentId) await manager.closeAgent(agentId);
     await storage.flush();

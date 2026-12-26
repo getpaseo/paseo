@@ -11,7 +11,7 @@ import type {
 } from "../agent-timeline-store-types.js";
 import type { ProjectedTimelineRow } from "../timeline-projection.js";
 import type { ProviderSubagentDescriptor } from "../provider-subagents/store.js";
-import type { AgentTimeline, TimelineWalkBackOptions } from "./internal/agent-timeline.js";
+import type { AgentTimeline } from "./internal/agent-timeline.js";
 import type {
   AgentTimelineBackend,
   ChildUpdatePlan,
@@ -95,79 +95,12 @@ export async function switchProvider(timeline: AgentTimeline, scope: TimelineSco
   });
 }
 
-const TEST_READ_BATCH_SIZE = 200;
-
-/**
- * Test-only helper: reads every active projected row from a sync timeline backend in order by
- * walking forward in bounded batches, without read-time item truncation.
- */
-export function readAllBackendRows(
-  backend: {
-    rowsAfter(
-      scope: TimelineScope,
-      options: { afterSeq?: number; limit: number },
-    ): ProjectedTimelineRow[];
-  },
-  scope: TimelineScope,
-): ProjectedTimelineRow[] {
-  const rows: ProjectedTimelineRow[] = [];
-  let afterSeq: number | undefined;
-  for (;;) {
-    const batch = backend.rowsAfter(scope, { afterSeq, limit: TEST_READ_BATCH_SIZE });
-    rows.push(...batch);
-    if (batch.length < TEST_READ_BATCH_SIZE) return rows;
-    afterSeq = batch[batch.length - 1]!.seqStart;
-  }
-}
-
-/**
- * Test-only helper: reads every active projected row from an `AgentTimeline` in order by walking
- * backward in bounded batches.
- */
-export async function readAllTimelineRows(
-  timeline: Pick<AgentTimeline, "walkBack">,
-  scope: TimelineScope,
-): Promise<ProjectedTimelineRow[]> {
-  const rows: ProjectedTimelineRow[] = [];
-  for await (const row of timeline.walkBack(scope, { batchSize: TEST_READ_BATCH_SIZE })) {
-    rows.push(row);
-  }
-  return rows.toReversed();
-}
-
-/**
- * Test-only helper: reads every active projected row through `AgentManager.walkTimelineBack`.
- */
-export async function readAllAgentTimelineRows(
-  manager: {
-    walkTimelineBack(
-      id: string,
-      options?: TimelineWalkBackOptions,
-    ): AsyncIterable<ProjectedTimelineRow>;
-  },
-  agentId: string,
-): Promise<ProjectedTimelineRow[]> {
-  const rows: ProjectedTimelineRow[] = [];
-  for await (const row of manager.walkTimelineBack(agentId, { batchSize: TEST_READ_BATCH_SIZE })) {
-    rows.push(row);
-  }
-  return rows.toReversed();
-}
-
-/**
- * Test-only helper: reads every active timeline item through `AgentManager.walkTimelineBack`.
- */
-export async function readAllAgentTimelineItems(
-  manager: {
-    walkTimelineBack(
-      id: string,
-      options?: TimelineWalkBackOptions,
-    ): AsyncIterable<ProjectedTimelineRow>;
-  },
-  agentId: string,
-): Promise<AgentTimelineItem[]> {
-  return (await readAllAgentTimelineRows(manager, agentId)).map((row) => row.item);
-}
+export {
+  readAllAgentTimelineItems,
+  readAllAgentTimelineRows,
+  readAllBackendRows,
+  readAllTimelineRows,
+} from "../test-utils/read-timeline.js";
 
 /**
  * Wraps a backend: defers every call by a turn of the event loop, the shape of an I/O-backed
