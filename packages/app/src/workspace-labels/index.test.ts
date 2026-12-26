@@ -193,6 +193,16 @@ describe("workspace label projection", () => {
     ]);
   });
 
+  test("picker shows a catalog color change with unchanged assignments", () => {
+    const model = createWorkspaceLabelPickerModel({ mutate: async () => {} });
+    const assigned = ["urgent"];
+    model.sync({ labels: [{ name: "Urgent", color: "red" }], assigned, online: true });
+    expect(model.snapshot().rows[0]?.color).toBe("red");
+
+    model.sync({ labels: [{ name: "Urgent", color: "sky" }], assigned, online: true });
+    expect(model.snapshot().rows).toEqual([{ name: "Urgent", color: "sky", assigned: true }]);
+  });
+
   test("picker holds one mutation per label and keeps the failure on the page", async () => {
     let resolveMutation!: () => void;
     let mutationCount = 0;
@@ -206,20 +216,24 @@ describe("workspace label projection", () => {
         if (fail) throw new Error("disk full");
       },
     });
+    const labels = [{ name: "Urgent", color: "red" }] as const;
     model.sync({
-      labels: [{ name: "Urgent", color: "red" }],
+      labels,
       assigned: [],
       online: true,
     });
+    const rows = model.snapshot().rows;
 
     // A double tap is one mutation, not an add racing a remove.
     const first = model.toggle({ name: "Urgent", color: "red" }, true);
     const repeated = model.toggle({ name: "Urgent", color: "red" }, false);
     expect(model.snapshot().pendingNames).toEqual(["urgent"]);
+    expect(model.snapshot().rows).toBe(rows);
     expect(mutationCount).toBe(1);
     resolveMutation();
     await Promise.all([first, repeated]);
     expect(model.snapshot()).toMatchObject({ pendingNames: [], error: null });
+    expect(model.snapshot().rows).toBe(rows);
 
     fail = true;
     const failed = model.toggle({ name: "Urgent", color: "red" }, true);
@@ -230,6 +244,9 @@ describe("workspace label projection", () => {
       pendingNames: [],
       rows: [{ name: "Urgent", color: "red", assigned: false }],
     });
+    model.sync({ labels, assigned: ["urgent"], online: true });
+    expect(model.snapshot().rows).not.toBe(rows);
+    expect(model.snapshot().rows[0]?.assigned).toBe(true);
   });
 
   test("manager sends one update for both fields and closes the edit only once it lands", async () => {
