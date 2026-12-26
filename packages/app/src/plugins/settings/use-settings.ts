@@ -39,7 +39,6 @@ export function useSettings<Schema extends ZodType>(
   const query = useReplicaQuery(
     {
       queryKey: key,
-      pushEvent: device ? "plugin_device_settings_saved" : "plugin_settings_changed",
       queryFn: () => (device ? local.read() : read({})),
       retry: false,
     },

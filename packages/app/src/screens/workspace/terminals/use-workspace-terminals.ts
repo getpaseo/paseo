@@ -69,7 +69,6 @@ export function useWorkspaceTerminals(input: UseWorkspaceTerminalsInput): Worksp
   const query = useReplicaQuery({
     queryKey,
     enabled: canCreateNow,
-    pushEvent: "terminals_changed",
     meta: workspaceTerminalsPushRoute({
       enabled: canCreateNow,
       serverId: normalizedServerId,

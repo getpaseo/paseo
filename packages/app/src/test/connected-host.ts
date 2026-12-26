@@ -38,6 +38,10 @@ export function createHostConnection() {
       state = { status: "disconnected", reason: "offline" };
       for (const listener of listeners) listener(state);
     },
+    reconnect() {
+      state = { status: "connected" };
+      for (const listener of listeners) listener(state);
+    },
   };
 }
 

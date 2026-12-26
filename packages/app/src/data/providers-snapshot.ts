@@ -138,7 +138,6 @@ export function providersSnapshotQuery(input: {
     queryKey: providersSnapshotQueryKey(input.serverId, cwd),
     // The content-hash cache already owns catalog and model identity.
     structuralSharing: false as const,
-    pushEvent: "providers_snapshot_update",
     queryFn: ({ signal }: { signal: AbortSignal }) =>
       fetchProvidersSnapshot({
         client: input.client(),
