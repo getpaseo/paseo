@@ -96,8 +96,13 @@ describe("vertical bar layout model", () => {
         chrome: "capsule",
         triggers: [
           { id: "host-notice", node: "host-notice", overflow: "never" },
-          { id: "tabs", node: "tabs", overflow: "allowed" },
-          { id: "explorer", node: "explorer", overflow: "allowed" },
+          { id: "tabs", node: "tabs", overflow: "allowed", overflowMenuItem: "tabs-menu" },
+          {
+            id: "explorer",
+            node: "explorer",
+            overflow: "allowed",
+            overflowMenuItem: "explorer-menu",
+          },
           { id: "more", node: "more", overflow: "never" },
         ],
       },
@@ -133,7 +138,9 @@ describe("vertical bar layout model", () => {
         {
           id: "upper",
           chrome: "capsule",
-          triggers: [{ id: "display", node: "d", overflow: "allowed" }],
+          triggers: [
+            { id: "display", node: "d", overflow: "allowed", overflowMenuItem: "display-menu" },
+          ],
         },
         {
           id: "lower",

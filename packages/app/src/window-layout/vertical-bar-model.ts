@@ -18,12 +18,25 @@ export interface VerticalBarColumn {
   readonly bottomClearance: number;
 }
 
-export interface VerticalBarTriggerItem<TNode = unknown> {
-  readonly id: string;
-  readonly node: TNode;
-  readonly overflow?: VerticalBarTriggerOverflow;
-  readonly overflowMenuItem?: TNode;
-}
+export type VerticalBarTriggerItem<TNode = unknown> =
+  | {
+      readonly id: string;
+      readonly node: TNode;
+      readonly overflow?: "never";
+      readonly overflowMenuItem?: never;
+    }
+  | {
+      readonly id: string;
+      readonly node: TNode;
+      readonly overflow: "allowed";
+      /** Required menu representation rendered inside More whenever this trigger overflows. */
+      readonly overflowMenuItem: TNode;
+    };
+
+export type VerticalBarOverflowTrigger<TNode = unknown> = Extract<
+  VerticalBarTriggerItem<TNode>,
+  { readonly overflow: "allowed" }
+>;
 
 export interface VerticalBarGroupSpec<TNode = unknown> {
   readonly id: string;
@@ -33,7 +46,7 @@ export interface VerticalBarGroupSpec<TNode = unknown> {
 
 export interface VerticalBarFitResult<TNode = unknown> {
   readonly visibleGroups: readonly VerticalBarGroupSpec<TNode>[];
-  readonly overflowedTriggers: readonly VerticalBarTriggerItem<TNode>[];
+  readonly overflowedTriggers: readonly VerticalBarOverflowTrigger<TNode>[];
 }
 
 export interface VerticalBarUseInput {
@@ -147,12 +160,15 @@ export function fitVerticalBarGroups<TNode>(
   hasNavigation: boolean,
 ): VerticalBarFitResult<TNode> {
   let current = groups.filter((group) => group.triggers.length > 0);
-  const droppedReverse: VerticalBarTriggerItem<TNode>[] = [];
+  const droppedReverse: VerticalBarOverflowTrigger<TNode>[] = [];
 
   while (measureStackedBarHeight(hasNavigation, current) > availableHeight) {
     const candidate = findLastOverflowCandidate(current);
     if (candidate === null) break;
-    droppedReverse.push(current[candidate.groupIndex].triggers[candidate.triggerIndex]);
+    const trigger = current[candidate.groupIndex].triggers[candidate.triggerIndex];
+    if (trigger.overflow === "allowed") {
+      droppedReverse.push(trigger);
+    }
     current = removeTriggerAt(current, candidate.groupIndex, candidate.triggerIndex);
   }
 

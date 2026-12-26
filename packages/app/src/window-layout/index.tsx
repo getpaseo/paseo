@@ -21,6 +21,7 @@ export {
   type VerticalBarFitResult,
   type VerticalBarGroupChrome,
   type VerticalBarGroupSpec,
+  type VerticalBarOverflowTrigger,
   type VerticalBarRegion,
   type VerticalBarTriggerItem,
   type VerticalBarTriggerOverflow,

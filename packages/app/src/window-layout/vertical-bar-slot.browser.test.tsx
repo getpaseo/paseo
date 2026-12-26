@@ -36,6 +36,7 @@ const noop = () => {};
 const TOUCH = createNativePointerCapabilitiesSource();
 const CLOSED_KB: KeyboardRawHeightState = { target: 0, reserved: 0 };
 const OPEN_KB: KeyboardRawHeightState = { target: 305, reserved: 305 };
+const TIGHT_KB: KeyboardRawHeightState = { target: 354, reserved: 354 };
 const CLOSING_KB: KeyboardRawHeightState = { target: 0, reserved: 305 };
 
 const makeTrigger = (label: string, testID: string): ReactNode => (
@@ -229,7 +230,12 @@ describe("VerticalBarSlot", () => {
         chrome: "capsule",
         triggers: [
           { id: "notice", overflow: "never", node: makeTrigger("Notice", "bar-notice") },
-          { id: "tabs", overflow: "allowed", node: makeTrigger("Tabs", "bar-tabs") },
+          {
+            id: "tabs",
+            overflow: "allowed",
+            node: makeTrigger("Tabs", "bar-tabs"),
+            overflowMenuItem: <DropdownMenuItem onSelect={noop}>Switch Tabs</DropdownMenuItem>,
+          },
           {
             id: "explorer",
             overflow: "allowed",
@@ -268,6 +274,13 @@ describe("VerticalBarSlot", () => {
     );
 
     await page.getByRole("button", { name: "Vertical bar menu", exact: true }).click();
+    await expect.element(page.getByRole("menuitem", { name: "Open Explorer" })).toBeVisible();
+
+    // Tighter 150pt height drops both Tabs and Explorer into the shared More menu in order.
+    await renderState(TIGHT_KB);
+    expect(host.querySelector('[data-testid="bar-tabs"]')).toBeNull();
+    expect(host.querySelector('[data-testid="bar-explorer"]')).toBeNull();
+    await expect.element(page.getByRole("menuitem", { name: "Switch Tabs" })).toBeVisible();
     await expect.element(page.getByRole("menuitem", { name: "Open Explorer" })).toBeVisible();
 
     await renderState(CLOSING_KB);

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, type ReactNode, type Ref } from "react";
-import { Animated, StyleSheet, View, type ViewProps } from "react-native";
+import { Animated, Platform, StyleSheet, View, type ViewProps } from "react-native";
 
 /**
  * Fabric repaints the committed transform on resize, even while the native driver owns it.
@@ -58,6 +58,14 @@ export function IosKeyboardDrivenFrame({
     const frame = requestAnimationFrame(() => enabledValue.setValue(enabled ? 1 : 0));
     return () => cancelAnimationFrame(frame);
   }, [enabled, enabledValue, translateY]);
+
+  if (Platform.OS !== "ios") {
+    return (
+      <Animated.View ref={frameRef} style={combinedStyle} {...props}>
+        {children}
+      </Animated.View>
+    );
+  }
 
   return (
     <DrivenFrame ref={frameRef} style={combinedStyle} restingTranslateY={-restingLift} {...props}>

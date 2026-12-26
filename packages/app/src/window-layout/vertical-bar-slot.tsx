@@ -18,21 +18,21 @@ import {
   resolveAvailableBarHeight,
   resolveVerticalBarColumn,
   type VerticalBarGroupSpec,
-  type VerticalBarTriggerItem,
+  type VerticalBarOverflowTrigger,
 } from "./vertical-bar-model";
 
 const VERTICAL_BAR_HOST = "vertical-bar-slot";
-const EMPTY_OVERFLOW: readonly VerticalBarTriggerItem<ReactNode>[] = [];
+const EMPTY_OVERFLOW: readonly VerticalBarOverflowTrigger<ReactNode>[] = [];
 
 const VerticalBarOverflowContext =
-  createContext<readonly VerticalBarTriggerItem<ReactNode>[]>(EMPTY_OVERFLOW);
+  createContext<readonly VerticalBarOverflowTrigger<ReactNode>[]>(EMPTY_OVERFLOW);
 
 /**
  * Reads the triggers that overflowed the enclosing `VerticalBarSlot`'s single layout fit so a
  * More menu inside the bar renders the exact dropped `overflowMenuItem` entries without repeating
  * the fit. Returns an empty array outside a `VerticalBarSlot`.
  */
-export function useVerticalBarOverflow(): readonly VerticalBarTriggerItem<ReactNode>[] {
+export function useVerticalBarOverflow(): readonly VerticalBarOverflowTrigger<ReactNode>[] {
   return useContext(VerticalBarOverflowContext);
 }
 
