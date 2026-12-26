@@ -1,26 +1,17 @@
 import { describe, expect, it } from "vitest";
+import { createDeferred, type Deferred } from "@/test-utils/deferred";
 import type { OutputMute } from "@/audio/output-mute";
 import { createDictationMuteController } from "./audio-source-mute";
 
-function deferred<T>() {
-  let resolve!: (value: T) => void;
-  let reject!: (reason?: unknown) => void;
-  const promise = new Promise<T>((res, rej) => {
-    resolve = res;
-    reject = rej;
-  });
-  return { promise, resolve, reject };
-}
-
 function createFakeOutputMute(isSupported = true): OutputMute & {
   calls: Array<"mute" | "restore">;
-  pendingMute: ReturnType<typeof deferred<void>> | null;
+  pendingMute: Deferred<void> | null;
 } {
   const calls: Array<"mute" | "restore"> = [];
   const fake = {
     isSupported,
     calls,
-    pendingMute: null as ReturnType<typeof deferred<void>> | null,
+    pendingMute: null as Deferred<void> | null,
     async mute() {
       calls.push("mute");
       if (fake.pendingMute) {
@@ -37,7 +28,7 @@ function createFakeOutputMute(isSupported = true): OutputMute & {
 describe("createDictationMuteController", () => {
   it("calls mute without awaiting it so microphone start is never delayed", async () => {
     const outputMute = createFakeOutputMute(true);
-    outputMute.pendingMute = deferred<void>();
+    outputMute.pendingMute = createDeferred<void>();
     const events: string[] = [];
     const controller = createDictationMuteController({
       outputMute,
@@ -155,7 +146,7 @@ describe("createDictationMuteController", () => {
     });
 
     await controller.start(async () => {});
-    const stopAGate = deferred<void>();
+    const stopAGate = createDeferred<void>();
     const stopA = controller.stop(() => stopAGate.promise);
 
     // abandon() releases recording A immediately while its stopMicrophone() is still pending.
@@ -183,7 +174,7 @@ describe("createDictationMuteController", () => {
       isEnabled: () => true,
     });
 
-    const startAGate = deferred<void>();
+    const startAGate = createDeferred<void>();
     const startA = controller.start(() => startAGate.promise);
 
     controller.release();

@@ -250,6 +250,11 @@ export function useDictationAudioSource(config: DictationAudioSourceConfig): Dic
   const stop = useCallback(
     async (options?: DictationAudioSourceStopOptions) => {
       const discard = options?.discard ?? false;
+      if (discard) {
+        // Invalidate any pending finalize/close from an earlier non-discard stop()
+        // even when refs.current has already been emptied.
+        activeGenerationRef.current += 1;
+      }
       // Snapshot and reset active refs synchronously before any await so a concurrent
       // start() owns fresh state and cannot be clobbered when this teardown completes.
       const snapshot = refs.current;

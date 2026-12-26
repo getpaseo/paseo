@@ -98,18 +98,32 @@ export function HostVoicePage({ serverId }: { serverId: string }) {
   }, []);
   const dismissSheet = useCallback(() => setSheet(null), []);
 
-  if (!isConnected) {
-    return <Alert size="md" variant="warning" title={t("settings.voice.offline")} />;
-  }
-  if (!supported) {
-    return <Alert size="md" variant="warning" title={t("settings.voice.updateHost")} />;
-  }
   const features = config?.features;
-  if (!features) {
+  if (!isConnected || !supported || !features) {
+    let unavailableContent: React.ReactNode;
+    if (!isConnected) {
+      unavailableContent = (
+        <Alert size="md" variant="warning" title={t("settings.voice.offline")} />
+      );
+    } else if (!supported) {
+      unavailableContent = (
+        <Alert size="md" variant="warning" title={t("settings.voice.updateHost")} />
+      );
+    } else {
+      unavailableContent = (
+        <View style={styles.loading}>
+          <LoadingSpinner size="large" color={styles.spinnerColor.color} />
+        </View>
+      );
+    }
     return (
-      <View style={styles.loading}>
-        <LoadingSpinner size="large" color={styles.spinnerColor.color} />
-      </View>
+      <HostVoiceUnavailableView
+        isSupported={outputMute.isSupported}
+        muteAudioWhileDictating={appSettings.muteAudioWhileDictating}
+        onChangeMuteAudio={setMuteAudioWhileDictating}
+      >
+        {unavailableContent}
+      </HostVoiceUnavailableView>
     );
   }
   const envOverrides = config?.envOverrides ?? EMPTY_ENV_OVERRIDES;
@@ -178,6 +192,36 @@ export function HostVoicePage({ serverId }: { serverId: string }) {
           save={save}
         />
       ) : null}
+    </View>
+  );
+}
+
+export function HostVoiceUnavailableView({
+  isSupported,
+  muteAudioWhileDictating,
+  onChangeMuteAudio,
+  children,
+}: {
+  isSupported: boolean;
+  muteAudioWhileDictating: boolean;
+  onChangeMuteAudio: (value: boolean) => void;
+  children: React.ReactNode;
+}) {
+  const { t } = useTranslation();
+  return (
+    <View testID="voice-settings">
+      {isSupported ? (
+        <SettingsSection title={t("settings.voice.dictation.title")} testID="voice-dictation">
+          <SettingsCard>
+            <MuteAudioWhileDictatingRow
+              isSupported={isSupported}
+              value={muteAudioWhileDictating}
+              onChange={onChangeMuteAudio}
+            />
+          </SettingsCard>
+        </SettingsSection>
+      ) : null}
+      {children}
     </View>
   );
 }

@@ -1,13 +1,13 @@
 import { act, cleanup, render } from "@testing-library/react";
-import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
-import type { SessionOutboundMessage } from "@getpaseo/protocol/messages";
 import { Profiler } from "react";
 import { I18nextProvider } from "react-i18next";
 import { afterEach, describe, expect, it, onTestFinished } from "vitest";
 import type { OutputMute } from "@/audio/output-mute";
-import type { DictationStreamClient } from "@/dictation/dictation-stream-sender";
 import { useDictation, type UseDictationResult } from "@/hooks/use-dictation";
+import type { DictationClient } from "@/hooks/use-dictation.shared";
 import { i18n } from "@/i18n/i18next";
+import { createDeferred, type Deferred } from "@/test-utils/deferred";
+import { createFakeDictationDaemon } from "@/test-utils/fake-dictation-daemon";
 
 const latestHandle: { current: UseDictationResult | null } = { current: null };
 
@@ -17,19 +17,6 @@ afterEach(() => {
 });
 
 const NOOP = () => {};
-
-interface VoidDeferred {
-  promise: Promise<void>;
-  resolve: () => void;
-}
-
-function deferred(): VoidDeferred {
-  let resolve!: () => void;
-  const promise = new Promise<void>((res) => {
-    resolve = res;
-  });
-  return { promise, resolve };
-}
 
 function recordCommitPhases(phases: string[]): React.ProfilerOnRenderCallback {
   return (_, phase) => {
@@ -51,47 +38,16 @@ function createFakeOutputMute(): OutputMute & { calls: Array<"mute" | "restore">
   };
 }
 
-function createConnectedDictationClient() {
-  const rawListeners = new Set<(message: SessionOutboundMessage) => void>();
-  const started: string[] = [];
-  const cancelled: string[] = [];
-  const chunks: Array<{ dictationId: string; seq: number }> = [];
-
-  const client: DictationStreamClient & {
-    subscribeConnectionStatus: (listener: (status: { status: string }) => void) => () => void;
-    on: (event: string, listener: (message: SessionOutboundMessage) => void) => () => void;
-  } = {
-    isConnected: true,
-    subscribeConnectionStatus: () => () => {},
-    on: () => () => {},
-    subscribeRawMessages: (listener) => {
-      rawListeners.add(listener);
-      return () => rawListeners.delete(listener);
-    },
-    startDictationStream: async (dictationId) => {
-      started.push(dictationId);
-    },
-    sendDictationStreamChunk: (dictationId, seq) => {
-      chunks.push({ dictationId, seq });
-    },
-    finishDictationStream: async (dictationId) => ({ dictationId, text: "" }),
-    cancelDictationStream: (dictationId) => {
-      cancelled.push(dictationId);
-    },
-  };
-
-  return {
-    client: client as unknown as DaemonClient,
-    started,
-    cancelled,
-    chunks,
-  };
-}
-
 interface CloseHandle {
   started: Promise<void>;
   release: () => void;
   settled: Promise<void>;
+}
+
+interface HeldCloseEntry {
+  gate: Deferred<void>;
+  started: Deferred<void>;
+  settled: Deferred<void>;
 }
 
 function installSyntheticMicrophone() {
@@ -104,11 +60,8 @@ function installSyntheticMicrophone() {
   const originalCreateScriptProcessor = AudioContext.prototype.createScriptProcessor;
   const originalClose = AudioContext.prototype.close;
   const tracks: MediaStreamTrack[] = [];
-  const closeQueue: Array<{
-    gate: VoidDeferred;
-    started: VoidDeferred;
-    settled: VoidDeferred;
-  }> = [];
+  const closeQueue: HeldCloseEntry[] = [];
+  const heldCloses: HeldCloseEntry[] = [];
   const unheldCloses: Array<Promise<void>> = [];
   let latestProcessor: ScriptProcessorNode | null = null;
 
@@ -143,10 +96,13 @@ function installSyntheticMicrophone() {
   };
 
   onTestFinished(async () => {
-    for (const pending of closeQueue) {
+    for (const pending of heldCloses) {
       pending.gate.resolve();
     }
-    await Promise.allSettled(unheldCloses);
+    await Promise.allSettled([
+      ...unheldCloses,
+      ...heldCloses.map((pending) => pending.settled.promise),
+    ]);
     AudioContext.prototype.createScriptProcessor = originalCreateScriptProcessor;
     AudioContext.prototype.close = originalClose;
     if (originalGetUserMedia) {
@@ -162,12 +118,13 @@ function installSyntheticMicrophone() {
 
   return {
     holdNextClose(): CloseHandle {
-      const entry = {
-        gate: deferred(),
-        started: deferred(),
-        settled: deferred(),
+      const entry: HeldCloseEntry = {
+        gate: createDeferred<void>(),
+        started: createDeferred<void>(),
+        settled: createDeferred<void>(),
       };
       closeQueue.push(entry);
+      heldCloses.push(entry);
       return {
         started: entry.started.promise,
         release: () => entry.gate.resolve(),
@@ -196,7 +153,7 @@ function DictationProbe({
   outputMute,
 }: {
   targetKey: string;
-  client?: DaemonClient | null;
+  client?: DictationClient | null;
   muteAudioWhileDictating?: boolean;
   outputMute?: OutputMute;
 }) {
@@ -288,7 +245,7 @@ describe("useDictation", () => {
   it("cancels the active stream without opening a new stream when track ends with buffered PCM", async () => {
     const mic = installSyntheticMicrophone();
     const outputMute = createFakeOutputMute();
-    const daemon = createConnectedDictationClient();
+    const daemon = createFakeDictationDaemon();
 
     render(
       <I18nextProvider i18n={i18n}>
@@ -322,10 +279,56 @@ describe("useDictation", () => {
     expect(daemon.chunks).toEqual([]);
   });
 
+  it("does not flush buffered PCM when abandoned during an in-flight confirm", async () => {
+    const mic = installSyntheticMicrophone();
+    const outputMute = createFakeOutputMute();
+    const daemon = createFakeDictationDaemon();
+
+    const view = render(
+      <I18nextProvider i18n={i18n}>
+        <DictationProbe targetKey="first" client={daemon.client} outputMute={outputMute} />
+      </I18nextProvider>,
+    );
+
+    await act(async () => {
+      await latestHandle.current!.startDictation();
+    });
+    await act(async () => {
+      mic.deliverPcmFrame();
+    });
+
+    const closeA = mic.holdNextClose();
+    let confirmPromise!: Promise<void>;
+    act(() => {
+      confirmPromise = latestHandle.current!.confirmDictation();
+    });
+    await closeA.started;
+
+    // Abandon while confirm's non-discard stop() is still awaiting AudioContext.close().
+    act(() => {
+      view.rerender(
+        <I18nextProvider i18n={i18n}>
+          <DictationProbe targetKey="second" client={daemon.client} outputMute={outputMute} />
+        </I18nextProvider>,
+      );
+    });
+    expect(outputMute.calls).toEqual(["mute", "restore"]);
+    expect(daemon.cancelled).toEqual([daemon.started[0]]);
+
+    await act(async () => {
+      closeA.release();
+      await closeA.settled;
+      await confirmPromise;
+    });
+
+    expect(daemon.chunks).toEqual([]);
+    expect(outputMute.calls).toEqual(["mute", "restore"]);
+  });
+
   it("does not flush abandoned recording PCM into a fast-started next recording or release its mute claim", async () => {
     const mic = installSyntheticMicrophone();
     const outputMute = createFakeOutputMute();
-    const daemon = createConnectedDictationClient();
+    const daemon = createFakeDictationDaemon();
 
     const view = render(
       <I18nextProvider i18n={i18n}>

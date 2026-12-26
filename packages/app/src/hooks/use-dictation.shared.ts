@@ -1,6 +1,16 @@
+import type { SessionOutboundMessage } from "@getpaseo/protocol/messages";
 import type { AudioCaptureStartFailure } from "@/audio";
+import type { DictationStreamClient } from "@/dictation/dictation-stream-sender";
 import type { DictationResult } from "@/dictation/result";
 import { i18n } from "@/i18n/i18next";
+
+export interface DictationClient extends DictationStreamClient {
+  subscribeConnectionStatus(listener: (status: { status: string }) => void): () => void;
+  on<TType extends SessionOutboundMessage["type"]>(
+    type: TType,
+    handler: (message: Extract<SessionOutboundMessage, { type: TType }>) => void,
+  ): () => void;
+}
 
 export type DictationStatus =
   | { kind: "idle" }
@@ -14,7 +24,7 @@ export type DictationStatus =
 export interface UseDictationOptions {
   /** What is being dictated to. Changing it abandons the recording or transcription in flight. */
   targetKey: string;
-  client: import("@getpaseo/client/internal/daemon-client").DaemonClient | null;
+  client: DictationClient | null;
   onTranscript: (text: string, meta: { requestId: string }) => void;
   onPartialTranscript?: (text: string, meta: { requestId: string }) => void;
   onError?: (error: Error) => void;
