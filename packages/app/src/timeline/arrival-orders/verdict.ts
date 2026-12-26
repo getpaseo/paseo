@@ -27,7 +27,8 @@ export async function judge(
   // A copy saved without its position no longer says where it starts; the chat on screen does.
   const saved = reread && { ...reread, olderBefore: reread.olderBefore ?? held.olderBefore };
   const shownWrong = !reads(held, finished);
-  const savedWrong = saved !== null && !reads(saved, finished);
+  // Every chat with rows to read back has to have saved them.
+  const savedWrong = saved ? !reads(saved, finished) : expectedRows(held, finished).length > 0;
   if (!shownWrong && !savedWrong) return null;
 
   const story = [
@@ -35,10 +36,7 @@ export async function judge(
     `  Expected: ${describeRows(expectedRows(held, finished))}`,
     `  Shown:    ${describeRows(held.rows)}`,
   ];
-  if (saved && savedWrong) {
-    const trusted = saved.synced ? "marked complete" : "not marked complete";
-    story.push(`  Saved:    ${describeRows(saved.rows)} (${trusted})`);
-  }
+  if (savedWrong) story.push(`  Saved:    ${describeSaved(saved)}`);
   return {
     length: steps.length,
     story: story.join("\n"),
@@ -59,9 +57,19 @@ export function describeRows(rows: readonly ReadableRow[]): string {
   return rows.map(({ kind, text }) => `${kind} ${JSON.stringify(text)}`).join(" | ");
 }
 
+function describeSaved(saved: HeldChat | null): string {
+  if (!saved) return "nothing";
+  const trusted = saved.synced ? "marked complete" : "not marked complete";
+  return `${describeRows(saved.rows)} (${trusted})`;
+}
+
 function reads(chat: HeldChat, finished: readonly StoredRow[]): boolean {
-  const uniqueIds = new Set(chat.rows.map((row) => row.id)).size === chat.rows.length;
-  return uniqueIds && describeRows(chat.rows) === describeRows(expectedRows(chat, finished));
+  const expected = describeRows(expectedRows(chat, finished));
+  return hasUniqueIds(chat.rows) && describeRows(chat.rows) === expected;
+}
+
+function hasUniqueIds(rows: readonly HeldRow[]): boolean {
+  return new Set(rows.map((row) => row.id)).size === rows.length;
 }
 
 /** A reply of nothing but whitespace is stored by the daemon and shown by no client. */
@@ -72,16 +80,26 @@ function isShown({ kind, text }: ReadableRow): boolean {
 /** Every held row is all or part of its own row of the history, in the history's order. */
 function holdsOnlyHistory(rows: readonly HeldRow[], finished: readonly StoredRow[]): boolean {
   let next = 0;
-  return rows.every((row) => {
+  const inOrder = rows.every((row) => {
     const found = finished.findIndex((full, index) => index >= next && isPartOf(row, full));
     next = found + 1;
     return found >= 0;
   });
+  return inOrder && hasUniqueIds(rows);
 }
 
-/** A tool row reads as its call and status, and the status may be the one it had before. */
+/** What a row can read while the daemon is still writing it. */
 function isPartOf(row: ReadableRow, full: ReadableRow): boolean {
   if (row.kind !== full.kind) return false;
-  if (row.kind === "tool") return row.text.split(" ")[0] === full.text.split(" ")[0];
-  return full.text.includes(row.text);
+  switch (row.kind) {
+    case "reply":
+    case "thought":
+      // A run of whole chunks: each chunk of an exchange is one word and the space after it.
+      return row.text.endsWith(" ") && ` ${full.text}`.includes(` ${row.text}`);
+    case "tool":
+      return row.text === full.text || row.text === full.text.replace(/completed$/, "running");
+    case "prompt":
+    case "agent message":
+      return row.text === full.text;
+  }
 }

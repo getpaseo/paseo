@@ -1,19 +1,13 @@
 import type { AgentTimelineItem } from "@getpaseo/protocol/agent-types";
 import type { AgentSnapshotPayload, SessionOutboundMessage } from "@getpaseo/protocol/messages";
-import { vi } from "vitest";
-import type {
-  TestTimelineProjection,
-  TimelineProjectionModule,
-} from "../../../../server/src/server/test-utils/timeline-projection-contract";
-import type { ProjectedTimelineForwardFetchPlan } from "../timeline-sync-plan";
+import type { TestTimelineProjection } from "../../../../server/src/server/test-utils/timeline-projection-contract";
+import { answerTimelineRead, createTestTimelineProjection } from "@/test/timeline-page";
+import {
+  type ProjectedTimelineForwardFetchPlan,
+  planTimelineTailFetch,
+} from "../timeline-sync-plan";
 import type { TimelineResponsePayload } from "../viewed-timeline-sync";
 import type { DaemonEvent, Exchange, ReadableRow } from "./exchanges";
-
-// The daemon's own rules decide which rows a page holds and how they merge. A plain import would
-// typecheck most of the server under the app's settings, which it does not pass.
-const { createTestTimelineProjection } = await vi.importActual<TimelineProjectionModule>(
-  "../../../../server/src/server/test-utils/timeline-projection",
-);
 
 export const AGENT_ID = "agent-1";
 const EPOCH = "epoch-1";
@@ -155,47 +149,23 @@ export class RecordedDaemon {
     eventCount: number,
     limit: number,
   ): TimelineResponsePayload {
-    const window = this.windowAfter(eventCount);
-    const { startSeq, endSeq, ...page } = this.histories[eventCount].selectPage({
-      ...request,
+    return answerTimelineRead({
+      history: this.histories[eventCount],
+      head: this.headAfter(eventCount),
+      request,
       limit,
-      cursorSeq: request.direction === "after" ? request.cursor.seq : undefined,
-      bounds: window,
-    });
-    return {
-      ...page,
-      requestId: "page",
+      epoch: EPOCH,
       agentId: AGENT_ID,
       agent: this.agentAfter(eventCount),
-      direction: request.direction,
-      projection: "projected",
-      epoch: EPOCH,
-      reset: false,
-      staleCursor: false,
-      gap: false,
-      window: { ...window, nextSeq: window.maxSeq + 1 },
-      startCursor: startSeq === null ? null : { epoch: EPOCH, seq: startSeq },
-      endCursor: endSeq === null ? null : { epoch: EPOCH, seq: endSeq },
-      error: null,
-    };
+    });
   }
 
   /** The finished history, read in one page. */
   finishedRows(): StoredRow[] {
-    const eventCount = this.events.length;
-    const { entries } = this.histories[eventCount].selectPage({
-      direction: "tail",
-      limit: 0,
-      bounds: this.windowAfter(eventCount),
-    });
+    const { entries } = this.page(planTimelineTailFetch(), this.events.length, 0);
     return entries.map(({ item, seqStart }) => {
       const { kind, text } = readItem(item);
       return { kind, text, seqStart };
     });
-  }
-
-  private windowAfter(eventCount: number): { minSeq: number; maxSeq: number } {
-    const maxSeq = this.headAfter(eventCount);
-    return { minSeq: Math.min(1, maxSeq), maxSeq };
   }
 }
