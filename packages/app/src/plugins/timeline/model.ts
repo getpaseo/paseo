@@ -15,6 +15,7 @@ export interface TimelineItemTransformInput {
   item: AgentTimelineItem;
   phase: "streaming" | "complete";
   sourceId: string;
+  todoActivityIndex?: number;
 }
 
 export type TimelineItemTransform = (
@@ -81,8 +82,15 @@ export function transformTimelineItem(
         const transform = transformer.transform as (input: {
           item: AgentTimelineItem;
           phase: "streaming" | "complete";
+          todoActivityIndex?: number;
         }) => PluginTimelineTransformResult | undefined;
-        const output = transform({ item: input.item, phase: input.phase });
+        const output = transform({
+          item: input.item,
+          phase: input.phase,
+          ...(input.todoActivityIndex === undefined
+            ? {}
+            : { todoActivityIndex: input.todoActivityIndex }),
+        });
         if (output === undefined) continue;
         const parsed = parseTransformResult(output);
         return parsed.items.map((transformedItem, index) => ({

@@ -759,6 +759,7 @@ function mergeRetainedLifecycleItem(
       ...advanceTimelinePosition(existing.timelineCursor, retained.timelineCursor),
       timestamp: retained.timestamp,
       items: retained.items,
+      activityIndex: 0,
     };
     return next;
   }
@@ -1227,6 +1228,7 @@ export interface TodoListItem {
   provider: AgentProvider;
   items: TodoEntry[];
   activity: TaskActivity;
+  activityIndex?: number;
 }
 
 export type StreamUpdateSource = "live" | "canonical";
@@ -1815,6 +1817,7 @@ function appendTodoList(
       ...advanceTimelinePosition(previous.timelineCursor, timelineCursor),
       items: normalizedItems,
       timestamp,
+      activityIndex: 0,
     };
     return next;
   }
@@ -1840,7 +1843,7 @@ function appendTodoList(
   }
 
   const next = [...state];
-  for (const activity of activities) {
+  for (const [activityIndex, activity] of activities.entries()) {
     const idSeed = `${provider}:${JSON.stringify(activity)}:${JSON.stringify(normalizedItems)}`;
     next.push({
       kind: "todo_list",
@@ -1850,6 +1853,7 @@ function appendTodoList(
       provider,
       items: normalizedItems,
       activity,
+      activityIndex,
     });
   }
   return next;
