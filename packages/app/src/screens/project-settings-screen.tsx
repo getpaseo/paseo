@@ -301,8 +301,10 @@ function ProjectSettingsBody({
   const refetchProjectConfig = readQuery.refetch;
   useFocusEffect(
     useCallback(() => {
-      void refetchProjectConfig();
-    }, [refetchProjectConfig]),
+      if (!isOffline) {
+        void refetchProjectConfig();
+      }
+    }, [isOffline, refetchProjectConfig]),
   );
 
   const data = readQuery.data;
@@ -487,16 +489,16 @@ function renderContent({
     );
   }
 
+  if (isOffline && !loadedConfig) {
+    return <NoEditableTarget onBackToProjects={onBackToProjects} />;
+  }
+
   if (readQuery.isError && !loadedConfig) {
     return <ReadFailureCallout kind="transport" error={readQuery.error} onReload={onReload} />;
   }
 
   if (readError && !loadedConfig) {
     return <ReadFailureCallout kind={readError.code} error={null} onReload={onReload} />;
-  }
-
-  if (isOffline && !loadedConfig) {
-    return <NoEditableTarget onBackToProjects={onBackToProjects} />;
   }
 
   if (!loadedConfig) {

@@ -149,6 +149,7 @@ export function HostVoicePage({ serverId }: { serverId: string }) {
         envOverrides,
         localModels: localModels.models,
       })}
+      disabled={isOffline}
       onOpen={openSheet}
     />
   );
@@ -340,11 +341,13 @@ function SpeechSiteRow({
   siteId,
   label,
   summary,
+  disabled = false,
   onOpen,
 }: {
   siteId: SpeechSiteId;
   label: string;
   summary: SpeechSiteSummary;
+  disabled?: boolean;
   onOpen: (siteId: SpeechSiteId) => void;
 }) {
   const { t } = useTranslation();
@@ -356,6 +359,7 @@ function SpeechSiteRow({
       hint={isDiscontinuedTts ? t("settings.voice.openai.ttsDiscontinuedShort") : undefined}
       hintStatus={isDiscontinuedTts ? "error" : undefined}
       summary={summaryLabel(t, siteId, summary)}
+      disabled={disabled}
       onPress={open}
       testID={`voice-site-${siteId}`}
     />

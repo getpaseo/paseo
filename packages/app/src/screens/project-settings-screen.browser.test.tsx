@@ -49,17 +49,27 @@ function createFakeClient(options?: {
 }): {
   connection: ReturnType<typeof createHostConnection>;
   client: DaemonClient;
-  removeProject: ReturnType<typeof vi.fn>;
-  renameProject: ReturnType<typeof vi.fn>;
-  writeProjectConfig: ReturnType<typeof vi.fn>;
+  readProjectConfig: ReturnType<typeof vi.fn<DaemonClient["readProjectConfig"]>>;
+  removeProject: ReturnType<typeof vi.fn<DaemonClient["removeProject"]>>;
+  renameProject: ReturnType<typeof vi.fn<DaemonClient["renameProject"]>>;
+  writeProjectConfig: ReturnType<typeof vi.fn<DaemonClient["writeProjectConfig"]>>;
 } {
   const connection = options?.connection ?? createHostConnection();
-  const removeProject = vi.fn(
+  const removeProject = vi.fn<DaemonClient["removeProject"]>(
     options?.removeProjectImpl ?? (async () => ({ removedWorkspaceIds: [] })),
   );
-  const renameProject = vi.fn(async () => ({ requestId: "rename-1" }));
-  const writeProjectConfig = vi.fn(async (input: { config: Record<string, unknown> }) => ({
-    ok: true as const,
+  const renameProject = vi.fn<DaemonClient["renameProject"]>(async (_projectId, customName) => ({
+    customName,
+  }));
+  const readProjectConfig = vi.fn<DaemonClient["readProjectConfig"]>(async () => ({
+    ok: true,
+    requestId: "req-1",
+    repoRoot: REPO_ROOT,
+    config: {},
+    revision: { mtimeMs: 1, size: 2 },
+  }));
+  const writeProjectConfig = vi.fn<DaemonClient["writeProjectConfig"]>(async (input) => ({
+    ok: true,
     requestId: "write-1",
     repoRoot: REPO_ROOT,
     config: input.config,
@@ -77,19 +87,20 @@ function createFakeClient(options?: {
         projects: [SEEDED_PROJECT],
         sync: { generation: "g", headSeq: 1, mode: "snapshot" as const, removals: [] },
       }),
-      readProjectConfig: vi.fn(async () => ({
-        ok: true as const,
-        requestId: "req-1",
-        repoRoot: REPO_ROOT,
-        config: {},
-        revision: { mtimeMs: 1, size: 2 },
-      })) as never,
-      writeProjectConfig: writeProjectConfig as never,
-      renameProject: renameProject as never,
-      removeProject: removeProject as never,
+      readProjectConfig,
+      writeProjectConfig,
+      renameProject,
+      removeProject,
     },
   });
-  return { connection, client, removeProject, renameProject, writeProjectConfig };
+  return {
+    connection,
+    client,
+    readProjectConfig,
+    removeProject,
+    renameProject,
+    writeProjectConfig,
+  };
 }
 
 async function seedProjectSession(input: {
@@ -647,5 +658,41 @@ describe("ProjectSettingsScreen remove project", () => {
     });
     await expect.poll(() => nextRenameProject.mock.calls.length).toBe(1);
     expect(nextRenameProject).toHaveBeenCalledWith(PROJECT_ID, "Renamed Draft");
+  });
+
+  it("shows only the connection alert and offline empty state when opening an uncached project offline", async () => {
+    await page.viewport(1280, 800);
+    const { connection, client, readProjectConfig } = createFakeClient();
+    await seedProjectSession({ client });
+    await act(async () => {
+      connection.disconnect();
+    });
+    await expect
+      .poll(() => getHostRuntimeStore().getSnapshot(SERVER_ID)?.connectionStatus)
+      .not.toBe("online");
+
+    const onBackToProjects = vi.fn();
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    act(() => {
+      root.render(
+        <Providers compact={false}>
+          <ProjectSettingsScreen
+            serverId={SERVER_ID}
+            projectId={PROJECT_ID}
+            onBackToProjects={onBackToProjects}
+          />
+        </Providers>,
+      );
+    });
+    mounted.push({ root, container });
+
+    await expect
+      .poll(() => container.querySelector('[data-testid="host-connection-error"]'))
+      .not.toBeNull();
+    expect(container.querySelector('[data-testid="project-settings-back-button"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="read-transport-callout"]')).toBeNull();
+    expect(readProjectConfig).not.toHaveBeenCalled();
   });
 });

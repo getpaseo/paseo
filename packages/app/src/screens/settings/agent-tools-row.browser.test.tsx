@@ -3,6 +3,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, describe, expect, it } from "vitest";
 import { I18nextProvider } from "react-i18next";
+import type { MutableDaemonConfig } from "@getpaseo/protocol/messages";
 import { SettingsCard } from "@/components/settings";
 import { daemonConfigQueryKey } from "@/data/daemon-config";
 import { queryClient } from "@/data/query-client";
@@ -160,9 +161,14 @@ describe("AgentToolsRow collapsible behavior", () => {
 
   it("keeps HostAgentToolsRow visible with preserved description and disabled switches across disconnect", async () => {
     const serverId = "srv-tools-offline";
-    const initialConfig = {
+    const initialConfig: MutableDaemonConfig = {
       mcp: { injectIntoAgents: true },
       browserTools: { enabled: true },
+      providers: {},
+      metadataGeneration: { providers: [] },
+      autoArchiveAfterMerge: false,
+      enableTerminalAgentHooks: false,
+      appendSystemPrompt: "",
     };
     const connection = createHostConnection();
     const client = createConnectedHostClient({
@@ -170,10 +176,10 @@ describe("AgentToolsRow collapsible behavior", () => {
       connection,
       features: { daemonToolsConfig: true },
       answers: {
-        getDaemonConfig: (async () => ({
+        getDaemonConfig: async () => ({
           requestId: "cfg-1",
           config: initialConfig,
-        })) as never,
+        }),
       },
     });
     const store = await connectHostRuntime({ serverId, client });

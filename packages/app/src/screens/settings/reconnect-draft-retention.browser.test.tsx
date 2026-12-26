@@ -8,7 +8,14 @@ import { SafeAreaInsetsContext } from "react-native-safe-area-context";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
-import type { ServerInfoStatusPayload } from "@getpaseo/protocol/messages";
+import type {
+  AgentSkillsStatus,
+  MutableDaemonConfig,
+  MutableDaemonConfigPatch,
+  ServerInfoStatusPayload,
+  TailscaleStatus,
+} from "@getpaseo/protocol/messages";
+import type { LocalSpeechModel } from "@getpaseo/protocol/speech/rpc-schemas";
 import { ActionRegistryProvider, createActionRegistry, createActionScopeStore } from "@/actions";
 import { SettingsCard } from "@/components/settings";
 import { ToastProvider } from "@/contexts/toast-context";
@@ -128,11 +135,39 @@ function isDisabled(element: HTMLElement): boolean {
   );
 }
 
+function makeDaemonConfig(overrides: Partial<MutableDaemonConfig> = {}): MutableDaemonConfig {
+  return {
+    mcp: { injectIntoAgents: true },
+    browserTools: { enabled: true },
+    providers: {},
+    metadataGeneration: { providers: [] },
+    autoArchiveAfterMerge: false,
+    enableTerminalAgentHooks: false,
+    appendSystemPrompt: "",
+    ...overrides,
+  };
+}
+
+function makeDaemonStatus(
+  serverId: string,
+  tailscale: TailscaleStatus,
+): Awaited<ReturnType<DaemonClient["getDaemonStatus"]>> {
+  return {
+    requestId: "status-1",
+    serverId,
+    pid: 1,
+    nodePath: "/usr/bin/node",
+    listen: "127.0.0.1:6767",
+    providers: [],
+    tailscale,
+  };
+}
+
 async function mountWithHost(input: {
   serverId: string;
   features?: ServerInfoStatusPayload["features"];
   answers?: Partial<DaemonClient>;
-  initialConfig?: Record<string, unknown>;
+  initialConfig?: MutableDaemonConfig;
   element: ReactNode;
 }) {
   await page.viewport(1280, 800);
@@ -190,21 +225,26 @@ async function mountWithHost(input: {
 describe("Settings reconnect view gates and draft retention", () => {
   it("keeps HostToolsPage, AgentSkillsSection, and open AppendSystemPromptRow draft across disconnect with one top banner and preserved row descriptions", async () => {
     const serverId = "srv-tools-page";
-    const initialConfig = {
+    const initialConfig = makeDaemonConfig({
       appendSystemPrompt: "Initial prompt",
       mcp: { injectIntoAgents: true },
       browserTools: { enabled: true },
-    };
-    const patchDaemonConfig = vi.fn(async (patch: Record<string, unknown>) => ({
-      requestId: "patch-1",
-      config: { ...initialConfig, ...patch },
-    }));
-    const skillsStatus = {
-      state: "installed" as const,
+    });
+    const patchDaemonConfig = vi.fn<DaemonClient["patchDaemonConfig"]>(
+      async (patch: MutableDaemonConfigPatch) => ({
+        requestId: "patch-1",
+        config: {
+          ...initialConfig,
+          appendSystemPrompt: patch.appendSystemPrompt ?? initialConfig.appendSystemPrompt,
+        },
+      }),
+    );
+    const skillsStatus: AgentSkillsStatus = {
+      state: "up-to-date",
       ops: [],
       available: ["paseo"],
       installed: ["paseo"],
-      selection: { mode: "all" as const },
+      selection: { mode: "all" },
     };
 
     const { connection } = await mountWithHost({
@@ -212,9 +252,9 @@ describe("Settings reconnect view gates and draft retention", () => {
       features: { daemonToolsConfig: true, skillManagement: true },
       initialConfig,
       answers: {
-        getDaemonConfig: (async () => ({ requestId: "cfg-1", config: initialConfig })) as never,
-        patchDaemonConfig: patchDaemonConfig as never,
-        getAgentSkillsStatus: (async () => skillsStatus) as never,
+        getDaemonConfig: async () => ({ requestId: "cfg-1", config: initialConfig }),
+        patchDaemonConfig,
+        getAgentSkillsStatus: async () => skillsStatus,
       },
       element: <HostToolsPage serverId={serverId} />,
     });
@@ -304,12 +344,12 @@ describe("Settings reconnect view gates and draft retention", () => {
 
   it("keeps HostWorkspacesPage and open MetadataInstructionsSheet draft mounted across disconnect", async () => {
     const serverId = "srv-workspaces-page";
-    const initialConfig = {
+    const initialConfig = makeDaemonConfig({
       autoArchiveAfterMerge: true,
       metadataGeneration: { providers: [], instructions: "Initial instructions" },
-    };
-    const patchDaemonConfig = vi.fn(
-      async (patch: { metadataGeneration?: { instructions?: string; providers?: unknown[] } }) => ({
+    });
+    const patchDaemonConfig = vi.fn<DaemonClient["patchDaemonConfig"]>(
+      async (patch: MutableDaemonConfigPatch) => ({
         requestId: "patch-1",
         config: {
           ...initialConfig,
@@ -326,8 +366,8 @@ describe("Settings reconnect view gates and draft retention", () => {
       features: { metadataGenerationInstructions: true },
       initialConfig,
       answers: {
-        getDaemonConfig: (async () => ({ requestId: "cfg-1", config: initialConfig })) as never,
-        patchDaemonConfig: patchDaemonConfig as never,
+        getDaemonConfig: async () => ({ requestId: "cfg-1", config: initialConfig }),
+        patchDaemonConfig,
       },
       element: <HostWorkspacesPage serverId={serverId} />,
     });
@@ -380,23 +420,28 @@ describe("Settings reconnect view gates and draft retention", () => {
 
   it("keeps HostDaemonPage runtime rows and open ResumePromptSheet draft mounted across disconnect", async () => {
     const serverId = "srv-daemon-page";
-    const initialConfig = {
+    const initialConfig = makeDaemonConfig({
       resumeOnStartup: true,
       resumePrompt: "Resume working.",
       idleRuntimeCleanup: true,
-    };
-    const patchDaemonConfig = vi.fn(async (patch: Record<string, unknown>) => ({
-      requestId: "patch-1",
-      config: { ...initialConfig, ...patch },
-    }));
+    });
+    const patchDaemonConfig = vi.fn<DaemonClient["patchDaemonConfig"]>(
+      async (patch: MutableDaemonConfigPatch) => ({
+        requestId: "patch-1",
+        config: {
+          ...initialConfig,
+          resumePrompt: patch.resumePrompt ?? initialConfig.resumePrompt,
+        },
+      }),
+    );
 
     const { connection } = await mountWithHost({
       serverId,
       features: { resumeOnStartupSetting: true, idleRuntimeCleanupSetting: true },
       initialConfig,
       answers: {
-        getDaemonConfig: (async () => ({ requestId: "cfg-1", config: initialConfig })) as never,
-        patchDaemonConfig: patchDaemonConfig as never,
+        getDaemonConfig: async () => ({ requestId: "cfg-1", config: initialConfig }),
+        patchDaemonConfig,
       },
       element: <HostDaemonPage serverId={serverId} />,
     });
@@ -455,21 +500,26 @@ describe("Settings reconnect view gates and draft retention", () => {
 
   it("keeps HostTerminalsPage and open TerminalProfileEditModal draft mounted across disconnect", async () => {
     const serverId = "srv-terminals-page";
-    const initialConfig = {
+    const initialConfig = makeDaemonConfig({
       enableTerminalAgentHooks: true,
       terminalProfiles: [{ id: "prof-1", name: "Claude", command: "claude", args: ["--resume"] }],
-    };
-    const patchDaemonConfig = vi.fn(async (patch: Record<string, unknown>) => ({
-      requestId: "patch-1",
-      config: { ...initialConfig, ...patch },
-    }));
+    });
+    const patchDaemonConfig = vi.fn<DaemonClient["patchDaemonConfig"]>(
+      async (patch: MutableDaemonConfigPatch) => ({
+        requestId: "patch-1",
+        config: {
+          ...initialConfig,
+          terminalProfiles: patch.terminalProfiles ?? initialConfig.terminalProfiles,
+        },
+      }),
+    );
 
     const { connection } = await mountWithHost({
       serverId,
       initialConfig,
       answers: {
-        getDaemonConfig: (async () => ({ requestId: "cfg-1", config: initialConfig })) as never,
-        patchDaemonConfig: patchDaemonConfig as never,
+        getDaemonConfig: async () => ({ requestId: "cfg-1", config: initialConfig }),
+        patchDaemonConfig,
       },
       element: <HostTerminalsPage serverId={serverId} />,
     });
@@ -519,7 +569,7 @@ describe("Settings reconnect view gates and draft retention", () => {
 
   it("keeps HostVoicePage cached speech settings and local models visible across disconnect with one top banner", async () => {
     const serverId = "srv-voice-page";
-    const initialConfig = {
+    const initialConfig = makeDaemonConfig({
       features: {
         dictation: { enabled: true, stt: { provider: "local", model: "whisper-base" } },
         voiceMode: {
@@ -528,8 +578,12 @@ describe("Settings reconnect view gates and draft retention", () => {
           tts: { provider: "local", model: "kokoro" },
         },
       },
-    };
-    const localModels = [
+    });
+    const patchDaemonConfig = vi.fn<DaemonClient["patchDaemonConfig"]>(async () => ({
+      requestId: "patch-1",
+      config: initialConfig,
+    }));
+    const localModels: LocalSpeechModel[] = [
       {
         id: "whisper-base",
         kind: "stt",
@@ -539,7 +593,7 @@ describe("Settings reconnect view gates and draft retention", () => {
         downloadSizeBytes: 140_000_000,
         isDefault: true,
         inUse: true,
-        status: { state: "installed" },
+        status: "installed",
       },
       {
         id: "whisper-small",
@@ -550,7 +604,7 @@ describe("Settings reconnect view gates and draft retention", () => {
         downloadSizeBytes: 460_000_000,
         isDefault: false,
         inUse: false,
-        status: { state: "available" },
+        status: "not_installed",
       },
     ];
 
@@ -559,8 +613,9 @@ describe("Settings reconnect view gates and draft retention", () => {
       features: { speechSettings: true },
       initialConfig,
       answers: {
-        getDaemonConfig: (async () => ({ requestId: "cfg-1", config: initialConfig })) as never,
-        listLocalSpeechModels: (async () => localModels) as never,
+        getDaemonConfig: async () => ({ requestId: "cfg-1", config: initialConfig }),
+        patchDaemonConfig,
+        listLocalSpeechModels: async () => localModels,
       },
       element: <HostVoicePage serverId={serverId} />,
     });
@@ -586,22 +641,31 @@ describe("Settings reconnect view gates and draft retention", () => {
     expect(isDisabled(dictationSwitch())).toBe(false);
     expect(isDisabled(voiceModeSwitch())).toBe(false);
 
-    // Open SpeechProviderSheet before disconnecting.
+    // Open SpeechProviderSheet and make a valid edit so Save starts enabled before disconnecting.
     await act(async () => {
       pressDetailRow("voice-site-dictation.stt");
     });
     await expect.poll(() => queryTestId("voice-local-models")).not.toBeNull();
     expect(isDisabled(byTestId("voice-model-download-whisper-small"))).toBe(false);
+    await act(async () => {
+      byTestId("voice-model-whisper-small").click();
+    });
+    await expect.poll(() => isDisabled(byTestId("voice-provider-save"))).toBe(false);
 
     await act(async () => {
       connection.disconnect();
     });
 
-    // Single top banner, cached settings & models stay visible, host actions disabled.
+    // Single top banner, cached settings & models stay visible, host actions & provider rows disabled.
     await expect.poll(() => queryTestId("host-connection-error")).not.toBeNull();
     expect(queryTestId("voice-offline-alert")).toBeNull();
     expect(isDisabled(dictationSwitch())).toBe(true);
     expect(isDisabled(voiceModeSwitch())).toBe(true);
+    const siteButton = byTestId("voice-site-dictation.stt").querySelector('[role="button"]');
+    if (!(siteButton instanceof HTMLElement)) {
+      throw new Error("Missing voice-site-dictation.stt button");
+    }
+    expect(isDisabled(siteButton)).toBe(true);
     expect(byTestId("voice-provider-offline-alert").getAttribute("role")).toBe("alert");
     expect(isDisabled(byTestId("voice-model-download-whisper-small"))).toBe(true);
     expect(isDisabled(byTestId("voice-provider-save"))).toBe(true);
@@ -614,12 +678,25 @@ describe("Settings reconnect view gates and draft retention", () => {
     await expect.poll(() => isDisabled(dictationSwitch())).toBe(false);
     await expect.poll(() => isDisabled(voiceModeSwitch())).toBe(false);
     await expect.poll(() => isDisabled(byTestId("voice-model-download-whisper-small"))).toBe(false);
+    await expect.poll(() => isDisabled(byTestId("voice-provider-save"))).toBe(false);
+
+    await act(async () => {
+      byTestId("voice-provider-save").click();
+    });
+    await expect.poll(() => patchDaemonConfig.mock.calls.length).toBe(1);
+    expect(patchDaemonConfig).toHaveBeenCalledWith({
+      features: {
+        dictation: {
+          stt: { provider: "local", model: "whisper-small" },
+        },
+      },
+    });
   });
 
   it("keeps TailscaleControl mounted with cached status and disabled switch across disconnect", async () => {
     const serverId = "srv-tailscale-row";
-    const tailscaleStatus = {
-      state: "on" as const,
+    const tailscaleStatus: TailscaleStatus = {
+      state: "on",
       ip: "100.64.0.10",
       address: "100.64.0.10:6767",
       disconnectsCurrentConnection: false,
@@ -629,10 +706,7 @@ describe("Settings reconnect view gates and draft retention", () => {
       serverId,
       features: { tailscale: true },
       answers: {
-        getDaemonStatus: (async () => ({
-          requestId: "status-1",
-          tailscale: tailscaleStatus,
-        })) as never,
+        getDaemonStatus: async () => makeDaemonStatus(serverId, tailscaleStatus),
       },
       element: (
         <SettingsCard>
