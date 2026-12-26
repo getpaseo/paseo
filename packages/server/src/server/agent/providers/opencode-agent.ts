@@ -3643,6 +3643,7 @@ class OpenCodeAgentSession implements AgentSession {
     Extract<Extract<AgentStreamEvent, { type: "provider_subagent" }>["event"], { type: "upsert" }>
   >();
   private readonly pendingPermissionDirectories = new Map<string, string>();
+  private readonly pendingPermissionOwners = new Map<string, string>();
   private childHydrationPromise: Promise<void> | null = null;
   private childHydrationCompleted = false;
   private readonly unrelatedSessionIds = new Set<string>();
@@ -3882,6 +3883,11 @@ class OpenCodeAgentSession implements AgentSession {
     if (this.activeForegroundTurnId !== options.expectedTurnId) {
       return { status: "unavailable" };
     }
+    // Dismissing an open question ends OpenCode's execution and drops a steer admitted into
+    // it, so let AgentManager fall back to interrupt-and-replace for a new turn.
+    if (options.clearPendingPermissions && this.hasPendingQuestionForSession()) {
+      return { status: "unavailable" };
+    }
 
     const promptId = createOpenCodeMessageId();
     const pending: OpenCodePendingSteerSubmission = {
@@ -3948,10 +3954,57 @@ class OpenCodeAgentSession implements AgentSession {
     }
   }
 
+  private hasPendingQuestionForSession(sessionId = this.sessionId): boolean {
+    for (const [requestId, request] of this.pendingPermissions) {
+      if (
+        request.kind === "question" &&
+        this.pendingPermissionOwners.get(requestId) === sessionId
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private resolvePendingPermission(
+    requestId: string,
+    resolution: AgentPermissionResponse,
+  ): AgentStreamEvent | null {
+    if (!this.pendingPermissions.delete(requestId)) {
+      return null;
+    }
+    this.pendingPermissionDirectories.delete(requestId);
+    this.pendingPermissionOwners.delete(requestId);
+    return {
+      type: "permission_resolved",
+      provider: "opencode",
+      requestId,
+      resolution,
+    };
+  }
+
+  private clearOwnPendingPermissionsOnStop(): void {
+    for (const requestId of Array.from(this.pendingPermissions.keys())) {
+      if (this.pendingPermissionOwners.get(requestId) !== this.sessionId) continue;
+      const resolved = this.resolvePendingPermission(requestId, {
+        behavior: "deny",
+        message: "Interrupted",
+      });
+      if (resolved) this.notifySubscribers(resolved, null);
+    }
+  }
+
   private async clearPendingPermissionsForSteer(): Promise<void> {
     const requestIds = Array.from(this.pendingPermissions.keys());
     for (const requestId of requestIds) {
-      if (!this.pendingPermissions.has(requestId)) continue;
+      const pending = this.pendingPermissions.get(requestId);
+      if (!pending) continue;
+      if (
+        pending.kind === "question" &&
+        this.pendingPermissionOwners.get(requestId) === this.sessionId
+      ) {
+        continue;
+      }
       await this.respondToPermission(requestId, {
         behavior: "deny",
         message: "The user answered with a message instead of approving. Their message follows.",
@@ -4780,17 +4833,8 @@ class OpenCodeAgentSession implements AgentSession {
           ) {
             continue;
           }
-          this.pendingPermissionDirectories.delete(id);
-          this.pendingPermissions.delete(id);
-          this.notifySubscribers(
-            {
-              type: "permission_resolved",
-              provider: "opencode",
-              requestId: id,
-              resolution: { behavior: "allow" },
-            },
-            null,
-          );
+          const resolved = this.resolvePendingPermission(id, { behavior: "allow" });
+          if (resolved) this.notifySubscribers(resolved, null);
         }
       }
     }
@@ -5044,6 +5088,7 @@ class OpenCodeAgentSession implements AgentSession {
     }
     // Acknowledge before leaving the stopping state so a successor run adopted
     // from the very next event cannot start ahead of the cancellation.
+    this.clearOwnPendingPermissionsOnStop();
     this.acknowledgeCancellation(stop);
     resetOpenCodeTurnTrackingState(this.createTranslationState());
     const contextWindowMaxTokens = this.resolveSelectedModelContextWindowMaxTokens();
@@ -5292,14 +5337,10 @@ class OpenCodeAgentSession implements AgentSession {
       });
     }
 
-    this.pendingPermissions.delete(requestId);
-    this.pendingPermissionDirectories.delete(requestId);
-    this.notifySubscribers({
-      type: "permission_resolved",
-      provider: "opencode",
-      requestId,
-      resolution: response,
-    });
+    const resolved = this.resolvePendingPermission(requestId, response);
+    if (resolved) {
+      this.notifySubscribers(resolved);
+    }
   }
 
   describePersistence(): AgentPersistenceHandle | null {
@@ -5721,6 +5762,38 @@ class OpenCodeAgentSession implements AgentSession {
     }
   }
 
+  private resolvePermissionEvent(event: OpenCodeEvent): AgentStreamEvent[] | null {
+    if (
+      event.type !== "question.rejected" &&
+      event.type !== "question.replied" &&
+      event.type !== "permission.replied"
+    ) {
+      return null;
+    }
+    const behavior =
+      event.type === "question.rejected" ||
+      (event.type === "permission.replied" && event.properties.reply === "reject")
+        ? "deny"
+        : "allow";
+    const resolved = this.resolvePendingPermission(event.properties.requestID, { behavior });
+    return resolved ? [resolved] : [];
+  }
+
+  private async recordPendingPermission(
+    request: AgentPermissionRequest,
+    eventSessionId: string | null,
+  ): Promise<boolean> {
+    const directory =
+      (eventSessionId ? this.childSessionCwds.get(eventSessionId) : undefined) ?? this.config.cwd;
+    if (await this.tryAutoApproveToolPermission(request, directory)) {
+      return false;
+    }
+    this.pendingPermissions.set(request.id, request);
+    this.pendingPermissionDirectories.set(request.id, directory);
+    this.pendingPermissionOwners.set(request.id, eventSessionId ?? this.sessionId);
+    return true;
+  }
+
   private async translateEvent(event: OpenCodeEvent): Promise<AgentStreamEvent[]> {
     const eventSessionId = getOpenCodeEventSessionId(event);
     const runtimeModelChanged = this.syncRuntimeModel(event, eventSessionId);
@@ -5738,6 +5811,10 @@ class OpenCodeAgentSession implements AgentSession {
       if (!this.knownChildSessionIds.has(eventSessionId)) {
         this.unrelatedSessionIds.add(eventSessionId);
       }
+    }
+    const resolvedPermission = this.resolvePermissionEvent(event);
+    if (resolvedPermission) {
+      return resolvedPermission;
     }
     const translated = translateOpenCodeEvent(event, this.createTranslationState());
     if (runtimeModelChanged)
@@ -5762,19 +5839,11 @@ class OpenCodeAgentSession implements AgentSession {
 
     for (const translatedEvent of translated) {
       this.recordProviderInternalEvent(translatedEvent);
-      if (translatedEvent.type === "permission_requested") {
-        const directory =
-          (eventSessionId ? this.childSessionCwds.get(eventSessionId) : undefined) ??
-          this.config.cwd;
-        const autoApproved = await this.tryAutoApproveToolPermission(
-          translatedEvent.request,
-          directory,
-        );
-        if (autoApproved) {
-          continue;
-        }
-        this.pendingPermissions.set(translatedEvent.request.id, translatedEvent.request);
-        this.pendingPermissionDirectories.set(translatedEvent.request.id, directory);
+      if (
+        translatedEvent.type === "permission_requested" &&
+        !(await this.recordPendingPermission(translatedEvent.request, eventSessionId))
+      ) {
+        continue;
       }
       if (translatedEvent.type === "turn_completed") {
         if (hasNormalizedOpenCodeUsage(this.accumulatedUsage)) {
