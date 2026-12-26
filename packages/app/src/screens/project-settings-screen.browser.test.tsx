@@ -244,10 +244,37 @@ async function mountProjectSettings(options?: {
   await expect
     .poll(() => container.querySelector('[data-testid="project-settings-remove-button"]'))
     .not.toBeNull();
+  const getSetupInput = () => {
+    const el = container.querySelector<HTMLElement>('[data-testid="worktree-setup-input"]');
+    const input =
+      el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement
+        ? el
+        : el?.querySelector<HTMLInputElement | HTMLTextAreaElement>("input, textarea");
+    if (!input) throw new Error("Missing worktree-setup-input");
+    return input;
+  };
+  const setSetupText = (value: string) => {
+    const input = getSetupInput();
+    const proto =
+      input instanceof HTMLTextAreaElement
+        ? HTMLTextAreaElement.prototype
+        : HTMLInputElement.prototype;
+    const setter = Object.getOwnPropertyDescriptor(proto, "value")?.set;
+    setter?.call(input, value);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  };
+  const getSaveButton = () => {
+    const button = container.querySelector<HTMLElement>('[data-testid="save-button"]');
+    if (!button) throw new Error("Missing save-button");
+    return button;
+  };
   return {
     container,
     connection,
     client,
+    getSetupInput,
+    setSetupText,
+    getSaveButton,
     readProjectConfig,
     removeProject,
     renameProject,
@@ -487,34 +514,16 @@ describe("ProjectSettingsScreen remove project", () => {
   });
 
   it("keeps ProjectConfigForm mounted and text inputs editable offline, disabling only Save and host actions until reconnect", async () => {
-    const { container, connection, writeProjectConfig } = await mountProjectSettings({
+    const {
+      container,
+      connection,
+      getSetupInput,
+      setSetupText,
+      getSaveButton,
+      writeProjectConfig,
+    } = await mountProjectSettings({
       compact: false,
     });
-
-    const getSetupInput = () => {
-      const el = container.querySelector<HTMLElement>('[data-testid="worktree-setup-input"]');
-      const input =
-        el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement
-          ? el
-          : el?.querySelector<HTMLInputElement | HTMLTextAreaElement>("input, textarea");
-      if (!input) throw new Error("Missing worktree-setup-input");
-      return input;
-    };
-    const setSetupText = (value: string) => {
-      const input = getSetupInput();
-      const proto =
-        input instanceof HTMLTextAreaElement
-          ? HTMLTextAreaElement.prototype
-          : HTMLInputElement.prototype;
-      const setter = Object.getOwnPropertyDescriptor(proto, "value")?.set;
-      setter?.call(input, value);
-      input.dispatchEvent(new Event("input", { bubbles: true }));
-    };
-    const getSaveButton = () => {
-      const button = container.querySelector<HTMLElement>('[data-testid="save-button"]');
-      if (!button) throw new Error("Missing save-button");
-      return button;
-    };
 
     await expect
       .poll(() => container.querySelector('[data-testid="worktree-setup-input"]'))
@@ -703,33 +712,15 @@ describe("ProjectSettingsScreen remove project", () => {
   });
 
   it("keeps offline edits across reconnect when the host config revision changes and detects staleness on Save", async () => {
-    const { container, connection, readProjectConfig, writeProjectConfig } =
-      await mountProjectSettings({ compact: false });
-
-    const getSetupInput = () => {
-      const el = container.querySelector<HTMLElement>('[data-testid="worktree-setup-input"]');
-      const input =
-        el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement
-          ? el
-          : el?.querySelector<HTMLInputElement | HTMLTextAreaElement>("input, textarea");
-      if (!input) throw new Error("Missing worktree-setup-input");
-      return input;
-    };
-    const setSetupText = (value: string) => {
-      const input = getSetupInput();
-      const proto =
-        input instanceof HTMLTextAreaElement
-          ? HTMLTextAreaElement.prototype
-          : HTMLInputElement.prototype;
-      const setter = Object.getOwnPropertyDescriptor(proto, "value")?.set;
-      setter?.call(input, value);
-      input.dispatchEvent(new Event("input", { bubbles: true }));
-    };
-    const getSaveButton = () => {
-      const button = container.querySelector<HTMLElement>('[data-testid="save-button"]');
-      if (!button) throw new Error("Missing save-button");
-      return button;
-    };
+    const {
+      container,
+      connection,
+      getSetupInput,
+      setSetupText,
+      getSaveButton,
+      readProjectConfig,
+      writeProjectConfig,
+    } = await mountProjectSettings({ compact: false });
 
     await expect
       .poll(() => container.querySelector('[data-testid="worktree-setup-input"]'))
@@ -815,33 +806,15 @@ describe("ProjectSettingsScreen remove project", () => {
   });
 
   it("keeps a dirty offline draft mounted alongside invalid_project_config on reconnect and recovers when retried", async () => {
-    const { container, connection, readProjectConfig, writeProjectConfig } =
-      await mountProjectSettings({ compact: false });
-
-    const getSetupInput = () => {
-      const el = container.querySelector<HTMLElement>('[data-testid="worktree-setup-input"]');
-      const input =
-        el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement
-          ? el
-          : el?.querySelector<HTMLInputElement | HTMLTextAreaElement>("input, textarea");
-      if (!input) throw new Error("Missing worktree-setup-input");
-      return input;
-    };
-    const setSetupText = (value: string) => {
-      const input = getSetupInput();
-      const proto =
-        input instanceof HTMLTextAreaElement
-          ? HTMLTextAreaElement.prototype
-          : HTMLInputElement.prototype;
-      const setter = Object.getOwnPropertyDescriptor(proto, "value")?.set;
-      setter?.call(input, value);
-      input.dispatchEvent(new Event("input", { bubbles: true }));
-    };
-    const getSaveButton = () => {
-      const button = container.querySelector<HTMLElement>('[data-testid="save-button"]');
-      if (!button) throw new Error("Missing save-button");
-      return button;
-    };
+    const {
+      container,
+      connection,
+      getSetupInput,
+      setSetupText,
+      getSaveButton,
+      readProjectConfig,
+      writeProjectConfig,
+    } = await mountProjectSettings({ compact: false });
 
     await expect
       .poll(() => container.querySelector('[data-testid="worktree-setup-input"]'))
@@ -901,34 +874,16 @@ describe("ProjectSettingsScreen remove project", () => {
   });
 
   it("keeps edits and shows a retryable error when Reload fails with a transport error", async () => {
-    const { container, readProjectConfig, writeProjectConfig } = await mountProjectSettings({
+    const {
+      container,
+      getSetupInput,
+      setSetupText,
+      getSaveButton,
+      readProjectConfig,
+      writeProjectConfig,
+    } = await mountProjectSettings({
       compact: false,
     });
-
-    const getSetupInput = () => {
-      const el = container.querySelector<HTMLElement>('[data-testid="worktree-setup-input"]');
-      const input =
-        el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement
-          ? el
-          : el?.querySelector<HTMLInputElement | HTMLTextAreaElement>("input, textarea");
-      if (!input) throw new Error("Missing worktree-setup-input");
-      return input;
-    };
-    const setSetupText = (value: string) => {
-      const input = getSetupInput();
-      const proto =
-        input instanceof HTMLTextAreaElement
-          ? HTMLTextAreaElement.prototype
-          : HTMLInputElement.prototype;
-      const setter = Object.getOwnPropertyDescriptor(proto, "value")?.set;
-      setter?.call(input, value);
-      input.dispatchEvent(new Event("input", { bubbles: true }));
-    };
-    const getSaveButton = () => {
-      const button = container.querySelector<HTMLElement>('[data-testid="save-button"]');
-      if (!button) throw new Error("Missing save-button");
-      return button;
-    };
 
     await expect
       .poll(() => container.querySelector('[data-testid="worktree-setup-input"]'))
