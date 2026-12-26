@@ -52,6 +52,20 @@ After [enabling Paseo tools](/docs/orchestration#get-started), ask an agent to d
 
 The orchestrator calls [`list_profiles`](/docs/reference/mcp#list_profiles), picks matching settings for each task, and launches the subagents. Notes guide which settings to choose; put the subagent's actual assignment in its task prompt.
 
+[`create_agent`](/docs/reference/mcp#create_agent) has no `profile` parameter. Pass the selected profile's values using this mapping:
+
+| `list_profiles` field | `create_agent` input               |
+| --------------------- | ---------------------------------- |
+| `provider` + `model`  | `provider` as `<provider>/<model>` |
+| `modeId`              | `settings.modeId`                  |
+| `thinkingOptionId`    | `settings.thinkingOptionId`        |
+| `systemPrompt`        | `settings.systemPrompt`            |
+| `options`             | `settings.features`                |
+
+Omit unset settings. If the profile has no `model`, choose one before calling `create_agent`.
+
+When host usage reporting is enabled, `usageReportIds` on matching profiles point to reports in the top-level `usage` map returned by `list_profiles`.
+
 The bundled [Paseo skill](/docs/skills#paseo-paseo-reference) instructs agents to check saved profiles and read their notes before delegating. If no profile fits, it directs the agent to inspect configured [providers](/docs/providers) and models and tell you which fallback it used.
 
 ## Use a custom mode
