@@ -1,7 +1,12 @@
 import { describe, expect, it } from "vitest";
 import type { ProviderSnapshotEntry } from "@getpaseo/protocol/agent-types";
 import type { ProviderInstallationState } from "@/components/provider-installation-section";
-import { readDetailPresence, readShownInstallation, readShownModels } from "./detail-sections";
+import {
+  readDetailPresence,
+  readDetailSections,
+  readShownInstallation,
+  readShownModels,
+} from "./detail-sections";
 
 function entry(overrides: Partial<ProviderSnapshotEntry> = {}): ProviderSnapshotEntry {
   return {
@@ -159,6 +164,53 @@ describe("provider detail installation", () => {
         installGuide: guide,
       }),
     ).toEqual(checking);
+  });
+});
+
+describe("provider detail sections and a required secret", () => {
+  const needingKey = (stored: boolean) =>
+    entry({
+      status: stored ? "ready" : "error",
+      instanceSettings: {
+        fields: [{ type: "secret", key: "apiKey", label: "API key", required: true }],
+        values: {},
+        secretStatus: { apiKey: stored },
+      },
+    });
+  const installed: ProviderInstallationState = {
+    status: "ready",
+    installation: { inspection: { status: "installed", version: "1.0.0" }, canUpdate: true },
+  };
+  const installation = {
+    state: installed,
+    updates: { status: "ready", updateCheck: { status: "current" } },
+    beforeAsking: { state: { status: "loading" }, updates: { status: "hidden" } },
+  } as const;
+  const read = (reported: ProviderSnapshotEntry, missingSecret: string | null) =>
+    readDetailSections({ entry: reported, missingSecret, installation, installGuide: null });
+
+  it("shows what the host reports while the page and the host agree", () => {
+    expect(read(needingKey(true), null)).toEqual({
+      installation: installed,
+      updates: installation.updates,
+      models: "all",
+    });
+  });
+
+  it("drops Installation and the reported models once the page lacks the secret", () => {
+    expect(read(needingKey(true), "API key")).toEqual({
+      installation: unsupported,
+      updates: { status: "hidden" },
+      models: "custom",
+    });
+  });
+
+  it("holds Installation's place while the host still waits for the secret", () => {
+    expect(read(needingKey(false), null)).toEqual({
+      installation: { status: "loading" },
+      updates: { status: "hidden" },
+      models: "custom",
+    });
   });
 });
 

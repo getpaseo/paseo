@@ -1,5 +1,10 @@
 import type { ProviderSnapshotEntry } from "@getpaseo/protocol/agent-types";
-import type { ProviderInstallationState } from "@/components/provider-installation-section";
+import type {
+  ProviderInstallationState,
+  ProviderUpdatesState,
+} from "@/components/provider-installation-section";
+import { readMissingSecret } from "./instance-settings";
+import type { ProviderInstallationRead } from "./use-provider-installation";
 
 /**
  * Which models the page lists. The provider reports its own only while it runs; custom models
@@ -47,6 +52,42 @@ export function readShownInstallation(input: {
       inspection: { status: "not_installed" },
       installUrl: installGuide,
     },
+  };
+}
+
+/**
+ * The sections of the page that come and go with a required secret. The page's own settings
+ * decide, so they change in the frame of a press; the host's snapshot follows.
+ */
+export function readDetailSections({
+  entry,
+  missingSecret,
+  installation,
+  installGuide,
+}: {
+  entry: ProviderSnapshotEntry;
+  /** The secret that the settings on screen require and do not have, or null. */
+  missingSecret: string | null;
+  installation: Pick<ProviderInstallationRead, "state" | "updates" | "beforeAsking">;
+  installGuide: string | null;
+}): {
+  installation: ProviderInstallationState;
+  updates: ProviderUpdatesState;
+  models: ShownModels;
+} {
+  let { state, updates } = installation;
+  if (missingSecret !== null) {
+    // The host will refuse to inspect the provider and stop running it.
+    state = { status: "unsupported" };
+    updates = { status: "hidden" };
+  } else if (readMissingSecret(entry.instanceSettings) !== null) {
+    ({ state, updates } = installation.beforeAsking);
+  }
+  const models = readShownModels(entry, state);
+  return {
+    installation: readShownInstallation({ entry, installation: state, installGuide }),
+    updates,
+    models: missingSecret !== null && models ? "custom" : models,
   };
 }
 

@@ -11,6 +11,7 @@ import { useHostFeature } from "@/runtime/host-features";
 import { useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import {
   readDetailPresence,
+  readDetailSections,
   readShownInstallation,
   readShownModels,
   type DetailPresence,
@@ -18,7 +19,7 @@ import {
 import { AdvancedSection } from "./advanced-section";
 import { readCustomCommand } from "./custom-command";
 import { readMissingSecret } from "./instance-settings";
-import { useSettingValues } from "./use-setting-values";
+import { useShownSettings } from "./use-shown-settings";
 import {
   useProviderConfigActions,
   useProviderSettingsWriter,
@@ -166,7 +167,6 @@ export function readProviderView({
   return {
     missingSecret,
     installation,
-    models,
     refresh,
     // The model list says when the provider was last checked; without it the status line does.
     checkedIn: models === "all" ? ("models" as const) : ("status" as const),
@@ -192,37 +192,58 @@ interface ProviderDetailProps {
 }
 
 function AccountDetail({ serverId, detail }: ProviderDetailProps) {
-  const { presence, installation } = detail;
-  const instances = useHostFeature(serverId, "providerInstances");
+  const { presence } = detail;
   if (presence.kind !== "found") return <AbsentProvider presence={presence} />;
+  return <FoundProvider serverId={serverId} detail={detail} entry={presence.entry} />;
+}
 
-  const entry = presence.entry;
+function FoundProvider({
+  serverId,
+  detail,
+  entry,
+}: ProviderDetailProps & {
+  entry: ProviderEntry;
+}) {
+  const { installation } = detail;
+  const instances = useHostFeature(serverId, "providerInstances");
   const view = readProviderView({ detail, entry, instances });
+  const settings = useShownSettings({
+    serverId,
+    providerId: entry.provider,
+    settings: entry.instanceSettings,
+  });
+  const sections = readDetailSections({
+    entry,
+    missingSecret: readMissingSecret(settings),
+    installation,
+    installGuide: readAcpProviderInstallGuide(detail.provider),
+  });
 
   return (
     <View testID="provider-detail">
-      {instances && entry.instanceSettings ? (
+      {instances && entry.instanceSettings && settings ? (
         <InstanceSettings
           serverId={serverId}
           provider={entry.provider}
           settings={entry.instanceSettings}
+          values={settings.values}
         />
       ) : null}
       {instances && entry.signInCommand ? <SignInCommand command={entry.signInCommand} /> : null}
       <ProviderAuthentication serverId={serverId} entry={entry} />
       <ProviderInstallationSection
-        state={view.installation}
-        updates={installation.updates}
+        state={sections.installation}
+        updates={sections.updates}
         action={installation.action}
       />
       {instances ? (
         <AdvancedSection serverId={serverId} provider={entry.provider} disabled={detail.removing} />
       ) : null}
-      {view.models ? (
+      {sections.models ? (
         <ProviderModels
           serverId={serverId}
           entry={entry}
-          refresh={view.checkedIn === "models" ? view.refresh : null}
+          refresh={sections.models === "all" ? view.refresh : null}
         />
       ) : null}
     </View>
@@ -244,14 +265,16 @@ function InstanceSettings({
   serverId,
   provider,
   settings,
+  values,
 }: {
   serverId: string;
   provider: string;
+  /** From the host's snapshot, which is what says whether a secret is stored. */
   settings: NonNullable<ProviderEntry["instanceSettings"]>;
+  values: Record<string, unknown>;
 }) {
   const writer = useProviderSettingsWriter(serverId, provider);
   const { config } = useDaemonConfig(serverId);
-  const values = useSettingValues({ serverId, providerId: provider, fields: settings.fields });
   // A write sends the stored record back whole, so there is nothing to edit until it has loaded.
   if (!config) return null;
   return <ProviderSettingsForm settings={settings} values={values} writer={writer} />;

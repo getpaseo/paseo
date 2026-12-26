@@ -95,5 +95,16 @@ export function hostWith(stored: Stored) {
       client,
       unavailableMessage: "Host disconnected",
     });
-  return { config, queryClient, key, sent, answers, secrets, holdSecretReplies, snapshots, writer };
+  return {
+    client,
+    config,
+    queryClient,
+    key,
+    sent,
+    answers,
+    secrets,
+    holdSecretReplies,
+    snapshots,
+    writer,
+  };
 }

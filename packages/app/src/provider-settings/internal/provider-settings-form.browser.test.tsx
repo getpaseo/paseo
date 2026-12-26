@@ -1,4 +1,4 @@
-import { useSettingValues } from "./use-setting-values";
+import { useShownSettings } from "./use-shown-settings";
 import { useQuery, QueryClientProvider, skipToken } from "@tanstack/react-query";
 import type { MutableDaemonConfig } from "@getpaseo/protocol/messages";
 import { getStringAsync } from "expo-clipboard";
@@ -348,13 +348,9 @@ function connected(initial: Record<string, unknown> = {}) {
   });
   function Connected({ writer }: { writer: ProviderSettingsWriter }) {
     const { data } = useQuery<MutableDaemonConfig>({ queryKey: host.key, queryFn: skipToken });
-    const values = useSettingValues({
-      serverId: "host",
-      providerId: "claude-work",
-      fields: settings.fields,
-    });
-    if (!data) return null;
-    return <ProviderSettingsForm settings={settings} values={values} writer={writer} />;
+    const shown = useShownSettings({ serverId: "host", providerId: "claude-work", settings });
+    if (!data || !shown) return null;
+    return <ProviderSettingsForm settings={settings} values={shown.values} writer={writer} />;
   }
   const { api, copied } = recordingToast();
   let sheet = 0;

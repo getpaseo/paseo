@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { providersSnapshotQueryKey } from "@/data/providers-snapshot";
-import { readMissingSecret, readSettingValues } from "./instance-settings";
+import {
+  pendingSecretStatus,
+  readMissingSecret,
+  readSettingValues,
+  secretWritesKey,
+} from "./instance-settings";
 import { hostWith } from "./settings-host";
 
 it("reads only declared non-secret values from accepted config", () => {
@@ -90,6 +95,33 @@ describe("a secret write", () => {
     expect(host.queryClient.getQueryData(providersSnapshotQueryKey("host"))).toMatchObject({
       generatedAt: "after the write",
     });
+  });
+});
+
+describe("secrets on their way to the host", () => {
+  it("counts a secret as stored or cleared until its write lands, keeping the value out", async () => {
+    const host = hostWith({});
+    const release = host.holdSecretReplies();
+    const shown = () =>
+      pendingSecretStatus(host.queryClient, "host", "claude-work", { token: true });
+
+    const stored = host.writer().saveSecret("apiKey", "sk-test");
+    const cleared = host.writer().saveSecret("token", null);
+
+    expect(shown()).toEqual({ apiKey: true, token: false });
+    const writes = host.queryClient
+      .getMutationCache()
+      .findAll({ mutationKey: secretWritesKey("host", "claude-work") });
+    expect(writes.map((write) => write.state.variables)).toEqual([
+      { key: "apiKey", stored: true },
+      { key: "token", stored: false },
+    ]);
+
+    release();
+    await expect.poll(() => host.snapshots.length).toBe(2);
+    for (const answer of host.snapshots) answer("after");
+    await Promise.all([stored, cleared]);
+    expect(shown()).toEqual({ token: true });
   });
 });
 

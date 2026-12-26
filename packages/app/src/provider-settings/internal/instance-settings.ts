@@ -8,7 +8,7 @@ import {
   type ProviderConfigField,
   type ProviderInstanceSettingsSnapshot,
 } from "@getpaseo/protocol/provider-config";
-import type { QueryClient } from "@tanstack/react-query";
+import { MutationObserver, type QueryClient } from "@tanstack/react-query";
 import type { GetProvidersSnapshotResponseMessage } from "@getpaseo/protocol/messages";
 import { askProviderInstallationAgain } from "@/data/provider-installation";
 import {
@@ -49,6 +49,47 @@ export function pendingSettingWrites(
     .getMutationCache()
     .findAll({ mutationKey: settingWritesKey(serverId, providerId), status: "pending" })
     .map((mutation) => mutation.state.variables as SettingWrite);
+}
+
+/** A secret on its way to the host. Only whether it stores or clears one; never the value. */
+export interface SecretWrite {
+  key: string;
+  stored: boolean;
+}
+
+/** Names the writes to one provider's secrets. */
+export function secretWritesKey(serverId: string, providerId: string) {
+  return ["provider-secrets", serverId, providerId] as const;
+}
+
+/** Which secrets will be stored once the writes still on their way to the host land. */
+export function pendingSecretStatus(
+  queryClient: QueryClient,
+  serverId: string,
+  providerId: string,
+  secretStatus: Record<string, boolean>,
+): Record<string, boolean> {
+  const shown = { ...secretStatus };
+  const writes = queryClient
+    .getMutationCache()
+    .findAll({ mutationKey: secretWritesKey(serverId, providerId), status: "pending" });
+  for (const write of writes) {
+    const { key, stored } = write.state.variables as SecretWrite;
+    shown[key] = stored;
+  }
+  return shown;
+}
+
+/** The provider's settings in the last snapshot the host sent, which a render may still trail. */
+export function cachedInstanceSettings(
+  queryClient: QueryClient,
+  serverId: string,
+  providerId: string,
+): ProviderInstanceSettingsSnapshot | undefined {
+  const snapshot = queryClient.getQueryData<GetProvidersSnapshotResponseMessage["payload"]>(
+    providersSnapshotQueryKey(serverId),
+  );
+  return snapshot?.entries.find((candidate) => candidate.provider === providerId)?.instanceSettings;
 }
 
 /**
@@ -126,12 +167,20 @@ export function createProviderSettingsWriter({
       },
     },
   );
-  const isStored = (key: string) => {
-    const snapshot = queryClient.getQueryData<GetProvidersSnapshotResponseMessage["payload"]>(
-      providersSnapshotQueryKey(serverId),
+  const isStored = (key: string) =>
+    cachedInstanceSettings(queryClient, serverId, providerId)?.secretStatus[key] === true;
+  const sendSecret = async (key: string, value: string | null, replaced: boolean) => {
+    if (!client) throw new Error(unavailableMessage);
+    const { error } = await client.setProviderInstanceSecrets(providerId, { [key]: value });
+    if (error) throw new Error(error);
+    // The answer does not update the snapshot, which is the only record of whether a secret is
+    // stored. Resolve once it has been read again, so the field never reads "Not set" meanwhile.
+    // The secret is saved either way: a failed read is repaired by the host's next push.
+    await replaceProvidersSnapshotFetch({ client, queryClient, serverId, cwd: null }).catch(
+      () => {},
     );
-    const entry = snapshot?.entries.find((candidate) => candidate.provider === providerId);
-    return entry?.instanceSettings?.secretStatus[key] === true;
+    // A replaced secret publishes the same settings as before, so nothing else would ask again.
+    if (replaced) askProviderInstallationAgain(queryClient, serverId, providerId);
   };
   return {
     saveValue: (key, value) => writeValue({ key, value }),
@@ -140,20 +189,18 @@ export function createProviderSettingsWriter({
         (write) => write.key === key,
       );
     },
-    async saveSecret(key, value) {
-      if (!client) throw new Error(unavailableMessage);
+    saveSecret(key, value) {
       // Read before the write, because the host's push can arrive ahead of its answer.
       const replaced = value !== null && isStored(key);
-      const { error } = await client.setProviderInstanceSecrets(providerId, { [key]: value });
-      if (error) throw new Error(error);
-      // The answer does not update the snapshot, which is the only record of whether a secret is
-      // stored. Resolve once it has been read again, so the field never reads "Not set" meanwhile.
-      // The secret is saved either way: a failed read is repaired by the host's next push.
-      await replaceProvidersSnapshotFetch({ client, queryClient, serverId, cwd: null }).catch(
-        () => {},
-      );
-      // A replaced secret publishes the same settings as before, so nothing else would ask again.
-      if (replaced) askProviderInstallationAgain(queryClient, serverId, providerId);
+      const write = new MutationObserver<void, Error, SecretWrite>(queryClient, {
+        mutationKey: secretWritesKey(serverId, providerId),
+        // As for the other writes: the host may be reachable while the browser reports offline.
+        networkMode: "always",
+        // The value stays out of the variables, which every reader of the cache can see.
+        mutationFn: () => sendSecret(key, value, replaced),
+        gcTime: 0,
+      });
+      return write.mutate({ key, stored: value !== null });
     },
   };
 }

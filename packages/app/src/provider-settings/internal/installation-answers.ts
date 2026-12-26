@@ -144,6 +144,36 @@ export function readInstallation(
   return { status: "ready", installation: query.data ?? null };
 }
 
+/**
+ * What Installation shows once the page needs no secret, while the host's snapshot still says it
+ * does and nothing has been asked: the host's last answer, or else its place held.
+ */
+export function readBeforeAsking(
+  queryClient: QueryClient,
+  subject: InstallationSubject,
+): { state: ProviderInstallationState; updates: ProviderUpdatesState } {
+  if (!subject.supported)
+    return { state: { status: "unsupported" }, updates: { status: "hidden" } };
+  const inspection = readLastSuccess(
+    queryClient,
+    installationQueryKey(subject.serverId, subject.provider),
+    isInspection,
+  );
+  const state: ProviderInstallationState = inspection
+    ? { status: "ready", installation: inspection.data }
+    : { status: "loading" };
+  if (!isInstalled(state)) return { state, updates: { status: "hidden" } };
+  const check = readLastSuccess(
+    queryClient,
+    updateCheckQueryKey(subject.serverId, subject.provider),
+    isConclusive,
+  );
+  const updates: ProviderUpdatesState = check
+    ? { status: "ready", updateCheck: check.data }
+    : { status: "loading" };
+  return { state, updates };
+}
+
 export function readUpdates(
   queryClient: QueryClient,
   subject: InstallationSubject,
