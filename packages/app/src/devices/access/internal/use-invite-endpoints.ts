@@ -53,7 +53,7 @@ export function useInviteEndpoints(serverId: string): {
   const passwordConfigured = useSessionStore(
     (state) => state.sessions[serverId]?.serverInfo?.passwordConfigured === true,
   );
-  const { canConfigureRelay, offer, enableRelay } = useRelayPairing(serverId);
+  const { canConfigureRelay, offer, isOfferFetching, enableRelay } = useRelayPairing(serverId);
 
   const statusQuery = useHostQuery({
     serverId,
@@ -70,9 +70,10 @@ export function useInviteEndpoints(serverId: string): {
   // The listeners change while the sheet is closed (Tailscale on Devices, a restart), so the
   // answer cached from the last open is never offered: the form waits for this open's read, and a
   // read that failed leaves no addresses rather than the stale ones.
-  // Both are also read again while the form is open (a reconnect, a change of the host's rules).
+  // All three are also read again while the form is open (a reconnect, a change on the host).
   // The form keeps what it shows until that answer arrives.
-  const current = isConnected && !statusQuery.isFetching && !accessQuery.isFetching;
+  const current =
+    isConnected && !statusQuery.isFetching && !accessQuery.isFetching && !isOfferFetching;
   const waitingOnStatus =
     (statusQuery.isFetching && !statusQuery.isFetchedAfterMount) ||
     (accessQuery.isFetching && !accessQuery.isFetchedAfterMount);

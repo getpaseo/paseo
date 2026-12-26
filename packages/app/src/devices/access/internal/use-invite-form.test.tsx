@@ -2,73 +2,145 @@
  * @vitest-environment jsdom
  */
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
+import {
+  encodeConnectionOffer,
+  parseConnectionOfferFromUrl,
+} from "@getpaseo/protocol/connection-offer";
+import type { ServerInfoStatusPayload } from "@getpaseo/protocol/messages";
 import { act, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
+import { queryClient } from "@/data/query-client";
 import { releasable } from "@/test/releasable";
 import { connectReconnectingHost } from "@/test/reconnecting-host";
 import { useInviteForm } from "./use-invite-form";
 
 type DaemonStatus = Awaited<ReturnType<DaemonClient["getDaemonStatus"]>>;
 type AccessStatus = Awaited<ReturnType<DaemonClient["getAccessStatus"]>>;
+type PairingOffer = Awaited<ReturnType<DaemonClient["getDaemonPairingOffer"]>>;
 type Invitation = Awaited<ReturnType<DaemonClient["createAccessInvitation"]>>;
 
 /** An account directory that never answers: these tests only need the form to follow one. */
-const silentDirectory = (() => ({
+const silentDirectory: DaemonClient["observeAccessAccounts"] = () => ({
   subscriptionId: "accounts",
   ready: new Promise(() => {}),
   subscribe: () => () => {},
   ...releasable(),
-})) as unknown as DaemonClient["observeAccessAccounts"];
+});
+
+/** A reply the test holds back until it calls `answer`. */
+function heldReply() {
+  let answer = () => {};
+  const answering = new Promise<void>((resolve) => {
+    answer = resolve;
+  });
+  return { answering, answer };
+}
+
+function pairingUrlOn(relayEndpoint: string): string {
+  const offer = encodeConnectionOffer({
+    v: 2,
+    serverId: "invite-form",
+    daemonPublicKeyB64: "aaaa",
+    relay: { endpoint: relayEndpoint },
+  });
+  return `https://app.paseo.sh/#offer=${offer}`;
+}
+
+/** The invite form open on a host this test can take away and bring back. */
+async function openFormOnHost(input: {
+  features?: ServerInfoStatusPayload["features"];
+  answers: Partial<DaemonClient>;
+}) {
+  const createAccessInvitation = vi.fn(
+    async () =>
+      ({
+        token: "invite-token",
+        invitation: {
+          createdAt: "2026-12-01T00:00:00.000Z",
+          expiresAt: "2026-12-01T00:10:00.000Z",
+        },
+      }) as Invitation,
+  );
+  const connection = await connectReconnectingHost({
+    serverId: "invite-form",
+    features: input.features,
+    answers: {
+      getAccessStatus: async () =>
+        ({ requestId: "access", currentAccount: { id: "account-a" } }) as AccessStatus,
+      observeAccessAccounts: silentDirectory,
+      createAccessInvitation,
+      ...input.answers,
+    },
+  });
+  const { result } = connection.render(() => useInviteForm("invite-form", null));
+  await waitFor(() => expect(result.current.state.canSubmit).toBe(true));
+  return { connection, result, createAccessInvitation };
+}
 
 describe("useInviteForm", () => {
   it("makes no invite after a reconnect until the host has said how to reach it", async () => {
     const host = { listen: "192.168.1.4:6767", answering: Promise.resolve() };
-    const createAccessInvitation = vi.fn(
-      async () =>
-        ({
-          token: "invite-token",
-          invitation: {
-            createdAt: "2026-12-01T00:00:00.000Z",
-            expiresAt: "2026-12-01T00:10:00.000Z",
-          },
-        }) as Invitation,
-    );
-    const connection = await connectReconnectingHost({
-      serverId: "invite-form",
+    const { connection, result, createAccessInvitation } = await openFormOnHost({
       answers: {
         getDaemonStatus: async () => {
           await host.answering;
           return { requestId: "status", listen: host.listen } as DaemonStatus;
         },
-        getAccessStatus: async () =>
-          ({ requestId: "access", currentAccount: { id: "account-a" } }) as AccessStatus,
-        observeAccessAccounts: silentDirectory,
-        createAccessInvitation,
       },
     });
-    const { result } = connection.render(() => useInviteForm("invite-form", null));
-    await waitFor(() => expect(result.current.state.canSubmit).toBe(true));
 
     await connection.disconnect();
     expect(result.current.state.connections).toEqual(["direct"]);
     expect(result.current.state.canSubmit).toBe(false);
 
     host.listen = "192.168.1.9:6767";
-    let answer = () => {};
-    host.answering = new Promise((resolve) => {
-      answer = resolve;
-    });
+    const status = heldReply();
+    host.answering = status.answering;
     await connection.reconnect();
     await act(() => result.current.model.submit());
     expect(createAccessInvitation).not.toHaveBeenCalled();
     expect(result.current.state.connections).toEqual(["direct"]);
 
-    answer();
+    status.answer();
     await waitFor(() => expect(result.current.state.canSubmit).toBe(true));
     await act(() => result.current.model.submit());
     expect(result.current.state).toMatchObject({
       step: "share",
       link: expect.stringContaining("192.168.1.9:6767"),
     });
+  });
+
+  it("makes no relay invite after a reconnect until the host has sent its current offer", async () => {
+    const host = { relayEndpoint: "old.relay.example:443", answering: Promise.resolve() };
+    const { connection, result, createAccessInvitation } = await openFormOnHost({
+      features: { daemonStatusRpc: true },
+      answers: {
+        getDaemonStatus: async () => ({ requestId: "status", listen: null }) as DaemonStatus,
+        getDaemonPairingOffer: async () => {
+          await host.answering;
+          const url = pairingUrlOn(host.relayEndpoint);
+          return { requestId: "offer", relayEnabled: true, url } as PairingOffer;
+        },
+      },
+    });
+    expect(result.current.state.connection).toBe("relay");
+
+    await connection.disconnect();
+    host.relayEndpoint = "new.relay.example:443";
+    const offer = heldReply();
+    host.answering = offer.answering;
+    await connection.reconnect();
+    // Everything but the held offer has answered.
+    await waitFor(() => expect(queryClient.isFetching()).toBe(1));
+    await act(() => result.current.model.submit());
+    expect(createAccessInvitation).not.toHaveBeenCalled();
+
+    offer.answer();
+    await waitFor(() => expect(result.current.state.canSubmit).toBe(true));
+    await act(() => result.current.model.submit());
+    const share = result.current.state;
+    expect(share.step).toBe("share");
+    const link = share.step === "share" ? share.link : "";
+    expect(parseConnectionOfferFromUrl(link)?.relay.endpoint).toBe("new.relay.example:443");
   });
 });

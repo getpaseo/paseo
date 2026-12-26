@@ -96,6 +96,8 @@ export function useRelayPairing(serverId: string) {
   return {
     canConfigureRelay,
     offer,
+    /** The offer is being read again, so what `offer` holds is the host's earlier answer. */
+    isOfferFetching: pairingQuery.isFetching,
     retry,
     enableRelay: { enable, isPending, error } satisfies RelayEnabling,
   };
