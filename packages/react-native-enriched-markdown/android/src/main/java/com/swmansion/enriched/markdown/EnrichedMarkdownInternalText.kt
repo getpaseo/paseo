@@ -9,6 +9,7 @@ import android.view.MotionEvent
 import com.swmansion.enriched.markdown.accessibility.AccessibilityLabels
 import com.swmansion.enriched.markdown.accessibility.AccessibleMarkdownTextView
 import com.swmansion.enriched.markdown.segments.BlockSegmentView
+import com.swmansion.enriched.markdown.spans.InlineBackgroundGeometry
 import com.swmansion.enriched.markdown.spoiler.SpoilerCapable
 import com.swmansion.enriched.markdown.spoiler.SpoilerOverlay
 import com.swmansion.enriched.markdown.spoiler.SpoilerOverlayDrawer
@@ -99,7 +100,7 @@ class EnrichedMarkdownInternalText
     }
 
     override fun onDraw(canvas: Canvas) {
-      super.onDraw(canvas)
+      InlineBackgroundGeometry.drawing(layout) { super.onDraw(canvas) }
       spoilerOverlayDrawer?.draw(canvas)
     }
 
