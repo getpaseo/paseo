@@ -199,6 +199,19 @@ describe("leaving after the page's own Save or Remove", () => {
     expect(leave).toHaveBeenCalledOnce();
   });
 
+  it("waits for history too when it finishes just after browser Back's Cancel", async () => {
+    const stayed = model.browserBack.confirmDiscard();
+    await answer(false);
+    expect(await stayed).toBe(false);
+
+    page.leaveAfterOwnAction(goBack);
+    expect(leave).not.toHaveBeenCalled();
+    model.browserBack.onStayed?.();
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(leave).toHaveBeenCalledOnce();
+  });
+
   it("leaves once however often the screen comes to the front", () => {
     model.leftFront();
     page.leaveAfterOwnAction(goBack);

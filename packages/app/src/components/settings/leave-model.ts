@@ -69,6 +69,8 @@ export function createLeaveModel(
 ): LeaveModel {
   let changes: SettingsUnsavedChanges | null = null;
   let isAsking = false;
+  /** Browser Back was canceled, and the history entry it left is still being restored. */
+  let isRestoringHistory = false;
   let isApproved = false;
   let isInFront = false;
   let ownLeave: { page: SettingsPage; leave: () => void } | null = null;
@@ -106,7 +108,7 @@ export function createLeaveModel(
     leave();
   };
   const runOwnLeave = () => {
-    if (!ownLeave || !isInFront || isAsking) return;
+    if (!ownLeave || !isInFront || isAsking || isRestoringHistory) return;
     const { leave } = ownLeave;
     ownLeave = null;
     leaveApproved(leave);
@@ -168,10 +170,14 @@ export function createLeaveModel(
         const discard = await ask();
         // The traversal is replayed as soon as this resolves, and removes the route.
         if (discard) approve();
+        // Unlike the other questions, this Cancel is over only once history is back.
+        else isRestoringHistory = true;
         return discard;
       },
-      // Unlike the other questions, this Cancel is over only once history is back.
-      onStayed: runOwnLeave,
+      onStayed: () => {
+        isRestoringHistory = false;
+        runOwnLeave();
+      },
     },
     cameToFront: () => {
       isInFront = true;

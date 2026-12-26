@@ -2,8 +2,9 @@ export interface RouteLeaveGuard {
   isDirty: () => boolean;
   confirmDiscard: () => Promise<boolean>;
   /**
-   * The traversal the guard declined has been undone. A navigation started before this collides
-   * with it, and the browser drops one of the two.
+   * Follows every `confirmDiscard` that resolved false, once the guard has finished undoing the
+   * traversal, or given up, and has none of its own pending. A navigation started before this
+   * collides with that traversal, and the browser drops one of the two.
    */
   onStayed?: () => void;
 }
