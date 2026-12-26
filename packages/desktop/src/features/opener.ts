@@ -18,6 +18,28 @@ function isAboutBlankPopup(url: string): boolean {
   return url === "" || url.trim().toLowerCase() === "about:blank";
 }
 
+// Mirrors buildBrowserPopupWebPreferences (browser-webviews/window-open.ts) minus
+// session: the main-window handler has no guest session to inherit. Omitting
+// preload and additionalArguments keeps the parent window's bridge (and its argv
+// leak) out of popups opened from trusted app content.
+function allowWithSafePopupPreferences(): WindowOpenHandlerResponse {
+  return {
+    action: "allow",
+    overrideBrowserWindowOptions: {
+      webPreferences: {
+        sandbox: true,
+        contextIsolation: true,
+        webSecurity: true,
+        nodeIntegration: false,
+        nodeIntegrationInSubFrames: false,
+        nodeIntegrationInWorker: false,
+        webviewTag: false,
+        allowRunningInsecureContent: false,
+      },
+    },
+  };
+}
+
 function isSameTrustedOrigin(url: string, trustedOrigin: string | null): boolean {
   if (trustedOrigin === null) {
     return false;
@@ -63,12 +85,12 @@ export function createExternalUrlOpener(owner: ExternalUrlOwner) {
       options?: { parentWindow?: BrowserWindow | null },
     ): WindowOpenHandlerResponse {
       if (isAboutBlankPopup(url)) {
-        return { action: "allow" };
+        return allowWithSafePopupPreferences();
       }
 
       const classified = classifyLink(url);
       if (classified.kind === "web" && postBody) {
-        return { action: "allow" };
+        return allowWithSafePopupPreferences();
       }
 
       if (classified.kind === "block") {
