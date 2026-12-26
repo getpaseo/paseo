@@ -881,17 +881,28 @@ describe("timeline write byte bounds", () => {
     database.close();
   });
 
-  it("tracks streamed byte counts incrementally without re-summing timeline_text per chunk", async () => {
+  it("tracks streamed byte counts incrementally without re-reading timeline_text per chunk", async () => {
     const raw = openTestTimelineDatabase();
-    let sumQueries = 0;
+    let textReads = 0;
+    const countTextRead = (query: string): void => {
+      if (/\bfrom\s+timeline_text\b/i.test(query)) textReads += 1;
+    };
     const instrumented: DaemonDatabase = {
       write: (fn) =>
         raw.write((sql) =>
           fn({
             ...sql,
             get: (query, ...params) => {
-              if (query.includes("SUM(octet_length(text_json)")) sumQueries += 1;
+              countTextRead(query);
               return sql.get(query, ...params);
+            },
+            all: (query, ...params) => {
+              countTextRead(query);
+              return sql.all(query, ...params);
+            },
+            iterate: (query, ...params) => {
+              countTextRead(query);
+              return sql.iterate(query, ...params);
             },
           }),
         ),
@@ -905,17 +916,18 @@ describe("timeline write byte bounds", () => {
     for (let i = 0; i < 1_000; i += 1) {
       await timeline.append(scope, [entry({ type: "assistant_message", text: "x".repeat(16) })]);
     }
-    expect(sumQueries).toBe(0);
+    expect(textReads).toBe(0);
     await timeline.close();
 
-    // A reopened backend recovers the byte count once from SQLite and caches it thereafter.
+    // A reopened backend reads timeline_text to recover once, then caches the count for later chunks.
     const reopened = new AgentTimeline(new SqliteTimelineBackend(instrumented));
     await reopened.append(scope, [entry({ type: "assistant_message", text: "y".repeat(16) })]);
-    expect(sumQueries).toBe(1);
+    expect(textReads).toBeGreaterThan(0);
+    const afterReopen = textReads;
     for (let i = 0; i < 10; i += 1) {
       await reopened.append(scope, [entry({ type: "assistant_message", text: "z".repeat(16) })]);
     }
-    expect(sumQueries).toBe(1);
+    expect(textReads).toBe(afterReopen);
     await reopened.close();
     raw.close();
   });
