@@ -44,35 +44,18 @@ beforeAll(async () => {
 
 afterAll(() => driver?.close());
 
-async function boxOf(testID: string): Promise<Box> {
+async function boxOf(testID: string, options?: { includeHidden?: boolean }): Promise<Box> {
   return vi.waitFor(
     async () => {
-      for (const match of await driver.query("testID", testID, { exact: true })) {
+      for (const match of await driver.query("testID", testID, {
+        exact: true,
+        includeHidden: options?.includeHidden,
+      })) {
         if (match.frame && match.frame.width > 0 && match.frame.height > 0) {
           return match.frame;
         }
       }
       throw new Error(`${testID} has no laid-out frame yet`);
-    },
-    { timeout: 5_000 },
-  );
-}
-
-/** Reads a node's window-space frame from the driver even when clipped outside a scroll viewport. */
-async function rawBoxOf(testID: string): Promise<Box> {
-  return vi.waitFor(
-    async () => {
-      const matches = await driver.request<Array<{ frame?: Box }>>("query", {
-        by: "testID",
-        value: testID,
-        exact: true,
-      });
-      for (const match of matches) {
-        if (match.frame && match.frame.width > 0 && match.frame.height > 0) {
-          return match.frame;
-        }
-      }
-      throw new Error(`${testID} has no laid-out window frame yet`);
     },
     { timeout: 5_000 },
   );
@@ -184,7 +167,7 @@ test.skipIf(!endpoint || !dndScene)(
     const inner = await boxOf("dnd-inner-drop");
     const scroller = await boxOf("dnd-scroll-container");
     const scrollVisible = await boxOf("dnd-scroll-visible");
-    const scrollClipped = await rawBoxOf("dnd-scroll-clipped");
+    const scrollClipped = await boxOf("dnd-scroll-clipped", { includeHidden: true });
     const before = await readTelemetry();
     const tabStart = center(tab);
 
