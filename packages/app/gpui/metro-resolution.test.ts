@@ -365,6 +365,14 @@ const CASES = [
     native: path.join(APP_DIR, "src/screens/workspace/workspace-tabs-scroll.native.ts"),
     web: path.join(APP_DIR, "src/screens/workspace/workspace-tabs-scroll.web.ts"),
   },
+  {
+    label: "dnd pointer driver",
+    origin: path.join(APP_DIR, "src/dnd/internal/components.tsx"),
+    specifier: "./driver/pointer-driver",
+    gpui: path.join(APP_DIR, "src/dnd/internal/driver/pointer-driver.gpui.tsx"),
+    native: path.join(APP_DIR, "src/dnd/internal/driver/pointer-driver.native.tsx"),
+    web: path.join(APP_DIR, "src/dnd/internal/driver/pointer-driver.web.tsx"),
+  },
 ];
 
 // The file each non-GPUI target resolves: Electron may have its own, otherwise the platform's
