@@ -1582,17 +1582,42 @@ export class DaemonRpcError extends Error {
     code?: string;
     serverId?: string;
   }) {
-    const parts = [params.error];
-    if (params.requestType) parts.push(`requestType=${params.requestType}`);
-    if (params.code) parts.push(`code=${params.code}`);
-    super(parts.join(" "));
+    super(params.error);
     this.name = "DaemonRpcError";
     this.requestId = params.requestId;
     this.requestType = params.requestType;
     this.code = params.code;
     this.serverId = params.serverId;
     this.userMessage = params.error;
+    // `message` is what people read. Logs print the stack, so it says which request failed.
+    this.stack = stackWithRequest(this);
   }
+}
+
+/**
+ * The host's sentence followed by the request it refused, for logs and diagnostic reports. People are
+ * shown `message`, which is the sentence alone.
+ */
+export function describeDaemonRpcError(error: DaemonRpcError): string {
+  return [
+    error.message,
+    error.requestType && `requestType=${error.requestType}`,
+    error.code && `code=${error.code}`,
+  ]
+    .filter(Boolean)
+    .join(" ");
+}
+
+function stackWithRequest(error: DaemonRpcError): string {
+  const stack = error.stack ?? "";
+  const header = `${error.name}: ${describeDaemonRpcError(error)}`;
+  // V8 and Hermes open the stack with the name and message, JavaScriptCore with a call frame.
+  if (!stack.startsWith(`${error.name}:`) && !stack.startsWith(`${error.name}\n`)) {
+    return `${header}\n${stack}`;
+  }
+  const messageEnd = stack.indexOf(error.message, error.name.length) + error.message.length;
+  const frames = stack.indexOf("\n", messageEnd);
+  return frames === -1 ? header : header + stack.slice(frames);
 }
 
 export interface RemoveProjectOptions {

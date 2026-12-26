@@ -9,7 +9,7 @@ import {
   useHostRuntimeStore,
 } from "@/runtime/host-runtime";
 import { useSessionStore } from "@/stores/session-store";
-import { messageOf } from "@/utils/message-of";
+import { toErrorMessage } from "@/utils/error-messages";
 
 export interface Directory {
   /** The connection this snapshot arrived on. A reconnect can sign in as another account. */
@@ -47,7 +47,7 @@ export function watchDirectory(
     if (active) publish(directory);
   };
   const fail = (cause: unknown) =>
-    emit({ epoch, snapshot: null, receivedAtMs: 0, error: messageOf(cause) });
+    emit({ epoch, snapshot: null, receivedAtMs: 0, error: toErrorMessage(cause) });
   const observation = source.observeAccessAccounts((snapshot) =>
     emit({ epoch, snapshot, receivedAtMs: Date.now(), error: null }),
   );

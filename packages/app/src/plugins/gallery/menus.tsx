@@ -49,12 +49,12 @@ import { useDaemonConfig } from "@/hooks/use-daemon-config";
 import { useHostRuntimeClient } from "@/runtime/host-runtime";
 import { pluginDisplayName } from "@/plugins/plugin-list";
 import { openExternalUrl } from "@/utils/open-external-url";
-import { pluginErrorText } from "./error-text";
 import { InstallPluginSheet } from "./install-sheet";
 import { InstalledPluginItems, UninstallItem, useInstalledActions } from "./installed-actions";
 import type { PluginChange, PluginOperationKind } from "./operations";
 import { manageableHosts, readyHosts, type PluginHost } from "./plugin-hosts";
 import type { PluginGallery } from "./use-plugin-gallery";
+import { toErrorMessage } from "@/utils/error-messages";
 
 const SUBMIT_PLUGIN_URL =
   "https://github.com/getpaseo/plugins/issues/new?template=submit-plugin.yml";
@@ -151,7 +151,7 @@ function HostPluginsItem({ host, named }: { host: PluginHost; named: boolean }) 
         : t(`settings.plugins.${title}`);
       toast.show(message, { variant: "success" });
     } catch (error) {
-      toast.error(pluginErrorText(error));
+      toast.error(toErrorMessage(error));
     }
   }, [label, named, patchConfig, pluginsEnabled, t, toast]);
   const action = pluginsEnabled ? "disableAll" : "enableAll";
@@ -409,7 +409,7 @@ export function PluginLogsSheet({
         size="sm"
         variant="error"
         title={t("settings.plugins.logs.errorTitle")}
-        description={pluginErrorText(logs.error)}
+        description={toErrorMessage(logs.error)}
       >
         <Button variant="outline" onPress={refresh}>
           {t("settings.plugins.logs.refresh")}

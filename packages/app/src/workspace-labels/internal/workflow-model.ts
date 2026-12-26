@@ -314,19 +314,8 @@ export class WorkspaceLabelManagerModel extends ObservableModel {
   }
 }
 
-/**
- * One phrasing for a failed label mutation, wherever the failure surfaces.
- *
- * The client appends the correlation it failed on — `requestType=… code=…` — to every RPC error,
- * which is what a log wants and not what a user reads under a name field. The fields are on the
- * error too, so the suffix is removed by identity rather than by guessing at the format.
- */
+/** One phrasing for a failed label mutation, wherever the failure surfaces. */
 export function workspaceLabelErrorMessage(cause: unknown): string {
-  if (!(cause instanceof Error)) return i18n.t("workspaceLabels.errors.update");
-  const { requestType, code } = cause as { requestType?: string; code?: string };
-  const message = cause.message
-    .replace(` requestType=${requestType}`, "")
-    .replace(` code=${code}`, "")
-    .trim();
+  const message = cause instanceof Error ? cause.message.trim() : "";
   return message || i18n.t("workspaceLabels.errors.update");
 }

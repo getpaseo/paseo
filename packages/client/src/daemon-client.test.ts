@@ -6,6 +6,7 @@ import {
   DaemonAuthenticationError,
   DaemonClient,
   DaemonConnectionError,
+  DaemonRpcError,
   DaemonHelloRejectedError,
   ProjectAddError,
   ProjectRemoveBlockedError,
@@ -2928,12 +2929,36 @@ test("reports a plugin reload failure that arrives after the session RPC deadlin
       }),
     );
 
-    await expect(reload).rejects.toThrow(
-      "Request failed: Plugin failed to start: example requestType=plugin.reload.request code=handler_error",
+    await expect(reload).rejects.toMatchObject({
+      name: "DaemonRpcError",
+      message: "Request failed: Plugin failed to start: example",
+      requestType: "plugin.reload.request",
+      code: "handler_error",
+    });
+    // Logs print the stack, so it keeps which request failed and why.
+    await expect(reload).rejects.toHaveProperty(
+      "stack",
+      expect.stringMatching(
+        /^DaemonRpcError: Request failed: Plugin failed to start: example requestType=plugin\.reload\.request code=handler_error\n\s+at /,
+      ),
     );
   } finally {
     vi.useRealTimers();
   }
+});
+
+// The host words these messages, so one can be empty or read like part of the error's own name.
+test.each(["Error", ""])("keeps the error's stack header whole when the host says %j", (said) => {
+  const error = new DaemonRpcError({
+    requestId: "r1",
+    requestType: "daemon.reload.request",
+    error: said,
+    code: "handler_error",
+  });
+
+  const header = `DaemonRpcError: ${said ? `${said} ` : ""}requestType=daemon.reload.request code=handler_error`;
+  expect(error.stack?.split("\n")[0]).toBe(header);
+  expect(error.stack?.split("\n")[1]).toMatch(/^\s+at /);
 });
 
 test("rejects a pending plugin reload when the connection closes", async () => {

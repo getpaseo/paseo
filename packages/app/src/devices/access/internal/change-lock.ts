@@ -1,5 +1,5 @@
 import { isDaemonConnectionLostError } from "@/hooks/open-project-launch";
-import { messageOf } from "@/utils/message-of";
+import { toErrorMessage } from "@/utils/error-messages";
 
 /** One change to the host's access settings runs at a time; a second one is told, not queued. */
 export type Exclusive = <T>(
@@ -52,6 +52,6 @@ export async function runFromSheet(
     if (isDaemonConnectionLostError(error)) {
       return { status: "connection_lost" };
     }
-    return { status: "failed", message: messageOf(error) };
+    return { status: "failed", message: toErrorMessage(error) };
   }
 }
