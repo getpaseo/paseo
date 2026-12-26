@@ -53,6 +53,8 @@ export interface ArchiveDaemon {
   idOf(workspace: string): string;
   /** Whether the workspace was archived as a background workspace. */
   isBackground(workspace: string): boolean;
+  /** Agent head reads fail with `message` until this is called with null. */
+  failAgentHeadReads(message: string | null): void;
   /** The transport a real `DaemonClient` connects through. */
   readonly syncHost: SyncTestHost<undefined>;
   close(): Promise<void>;
@@ -131,6 +133,7 @@ export function startArchiveDaemon(
   const workspaces = new Map<string, Workspace>();
   let clock = START;
   let nextId = 0;
+  let agentHeadFailure: string | null = null;
   const now = () => new Date((clock += 1_000)).toISOString();
 
   function named(name: string): Workspace {
@@ -255,7 +258,16 @@ export function startArchiveDaemon(
   const syncHost = createSyncTestHost<undefined>({
     routes: [
       syncRoute({ resource: ArchivedWorkspaceHead, backend: workspaceHead }),
-      syncRoute({ resource: ArchivedAgentHead, backend: agentHead }),
+      syncRoute({
+        resource: ArchivedAgentHead,
+        backend: {
+          ...agentHead,
+          read: (...input) =>
+            agentHeadFailure
+              ? Promise.reject(new Error(agentHeadFailure))
+              : agentHead.read(...input),
+        },
+      }),
       listRoute,
       historyRoute,
     ],
@@ -295,6 +307,9 @@ export function startArchiveDaemon(
 
   return {
     syncHost,
+    failAgentHeadReads(message) {
+      agentHeadFailure = message;
+    },
     archive: (name, archiveOptions) => archive(name, archiveOptions),
 
     async archivedTogether(entries) {
