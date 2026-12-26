@@ -2,10 +2,7 @@ import { useCallback, useMemo, type ReactNode } from "react";
 import { supportsStreamTopOverlay } from "@/agent-stream/top-overlay";
 import { useComposerTabFullscreen } from "@/composer/editing-session";
 import { useIsCompactFormFactor } from "@/constants/layout";
-import {
-  AdaptiveWorkspaceChrome,
-  type WorkspaceCompactHeaderTabs,
-} from "@/screens/workspace/adaptive-workspace-chrome";
+import type { WorkspaceCompactHeaderTabs } from "@/screens/workspace/adaptive-workspace-chrome";
 import { rendersSplitPanes, WorkspaceBody } from "@/screens/workspace/body";
 import type { useWorkspaceExplorerControls } from "@/screens/workspace/explorer-sidebar";
 import { WorkspaceCompactHeader, WorkspaceHeader } from "@/screens/workspace/header";
@@ -128,12 +125,14 @@ export function WorkspaceCenter({
     ) => (
       <WorkspaceCompactHeader
         headerVariant={headerVariant}
-        isFocused={isFocused}
+        isFocused={isFocused && gate.cover === null}
         fields={headerFields}
         paneTabs={paneTabs}
         liveTerminalIds={liveTerminalIds}
         createTerminalDisabled={isTerminalCreateActive}
         explorerAction={explorerControls.compactAction}
+        explorerLabel={explorerControls.label}
+        onToggleExplorer={explorerControls.onToggle}
         inDesktopTitlebar={explorerControls.inDesktopTitlebar}
         showWorkspaceSetup={showWorkspaceSetup}
         onOpenSetupTab={openSetupTab}
@@ -142,10 +141,13 @@ export function WorkspaceCenter({
     ),
     [
       isFocused,
+      gate.cover,
       headerFields,
       liveTerminalIds,
       isTerminalCreateActive,
       explorerControls.compactAction,
+      explorerControls.label,
+      explorerControls.onToggle,
       explorerControls.inDesktopTitlebar,
       showWorkspaceSetup,
       openSetupTab,
@@ -164,9 +166,8 @@ export function WorkspaceCenter({
     }),
     [tabs, activeTabId, commands],
   );
-  const compactHeader = renderCompactHeader(focusedPaneHeaderTabs);
   const compactHeaderLayout = resolveCompactHeaderLayout({
-    header: compactHeader,
+    header: true,
     activeTab: activeTabDescriptor,
     composerFullscreen: useComposerTabFullscreen(workspaceKey, activeTabId),
   });
@@ -182,17 +183,21 @@ export function WorkspaceCenter({
     desktopFocusModeEnabled,
     compactHeaderFloating: compactHeaderLayout.floating,
   });
+  const effectiveHeaderVariant =
+    chromeState.headerMode === "compact" ? "compact" : centerChrome.headerVariant;
+  const hideCompactHeader =
+    chromeState.headerMode === "compact" && compactHeaderLayout.header === null;
   // Renders nothing where panes own their sheets, so the column's topology never changes.
   const sheets = useMemo(() => <WorkspaceSheets key={workspaceKey} />, [workspaceKey]);
+  // Keep one stable Fragment root with WorkspaceCompactHeader at sibling index 0 so crossing
+  // compact <-> wide updates headerVariant in place without remounting header/tab-switcher state.
   const header = useMemo(() => {
-    if (chromeState.headerMode === "none") return null;
-    if (chromeState.headerMode === "compact") return compactHeaderLayout.header;
+    if (chromeState.headerMode === "none" || hideCompactHeader) return null;
     return (
-      <AdaptiveWorkspaceChrome compactHeader={compactHeader}>
-        {renderCompactHeader(focusedPaneHeaderTabs, "full")}
-        {renderMainHeader()}
-
-        {shouldRenderDesktopPaneFallback ? (
+      <>
+        {renderCompactHeader(focusedPaneHeaderTabs, effectiveHeaderVariant)}
+        {effectiveHeaderVariant === "full" ? renderMainHeader() : null}
+        {effectiveHeaderVariant === "full" && shouldRenderDesktopPaneFallback ? (
           <WorkspaceTabs
             key={workspaceKey}
             paneId={focusedPaneId}
@@ -203,14 +208,14 @@ export function WorkspaceCenter({
             availableWidth={centerChrome.tabRailWidth}
           />
         ) : null}
-      </AdaptiveWorkspaceChrome>
+      </>
     );
   }, [
     chromeState.headerMode,
-    compactHeaderLayout.header,
-    compactHeader,
+    hideCompactHeader,
     renderCompactHeader,
     focusedPaneHeaderTabs,
+    effectiveHeaderVariant,
     renderMainHeader,
     shouldRenderDesktopPaneFallback,
     focusedPaneId,

@@ -3,10 +3,11 @@ import type { StyleProp, ViewStyle } from "react-native";
 import { withUnistyles } from "react-native-unistyles";
 import { HeaderToggleButton } from "@/components/headers/header-toggle-button";
 import {
-  IconButtonChromeProvider,
   iconButtonChromeGlyphSize,
   mutedIconColorMapping,
+  useIconButtonChromeColorMapping,
 } from "@/components/ui/icon-button-chrome";
+import { ToolbarPill } from "@/components/ui/toolbar-chrome";
 import type { ShortcutKey } from "@/utils/format-shortcut";
 
 const ThemedX = withUnistyles(X);
@@ -21,9 +22,14 @@ interface SidebarCloseButtonProps {
   style?: StyleProp<ViewStyle>;
 }
 
+function SidebarCloseGlyph() {
+  const colorMapping = useIconButtonChromeColorMapping(mutedIconColorMapping);
+  return <ThemedX size={iconButtonChromeGlyphSize("large")} uniProps={colorMapping} />;
+}
+
 /**
- * The X that closes a compact sidebar overlay. It is the compact header's icon button, so the
- * sidebar's close reads like the header it covers; every compact sidebar uses it.
+ * The X that closes a compact sidebar overlay. Uses `ToolbarPill` so touch devices show a 48pt
+ * pill while pointer devices keep a bare circular icon.
  */
 export function SidebarCloseButton({
   label,
@@ -34,7 +40,7 @@ export function SidebarCloseButton({
   style,
 }: SidebarCloseButtonProps) {
   return (
-    <IconButtonChromeProvider value="header-island">
+    <ToolbarPill floating={false}>
       <HeaderToggleButton
         onPress={onPress}
         tooltipLabel={label}
@@ -48,8 +54,8 @@ export function SidebarCloseButton({
         accessibilityLabel={label}
         accessibilityState={accessibilityState}
       >
-        <ThemedX size={iconButtonChromeGlyphSize("large")} uniProps={mutedIconColorMapping} />
+        <SidebarCloseGlyph />
       </HeaderToggleButton>
-    </IconButtonChromeProvider>
+    </ToolbarPill>
   );
 }

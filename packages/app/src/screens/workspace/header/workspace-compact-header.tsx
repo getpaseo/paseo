@@ -1,11 +1,14 @@
-import { memo, useCallback, useMemo, type ReactNode } from "react";
-import { useIsCompactFormFactor } from "@/constants/layout";
+import { memo, useMemo, type ReactNode } from "react";
+import PanelRight from "lucide-react-native/icons/panel-right";
+import { withUnistyles } from "react-native-unistyles";
+import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
+import { mutedIconColorMapping } from "@/components/ui/icon-color";
 import { HostRefusalHeaderButton } from "@/hosts/host-refusal-sheet";
+import { useHostRuntimeHelloRejection } from "@/runtime/host-runtime";
 import type { WorkspaceCompactHeaderTabs } from "@/screens/workspace/adaptive-workspace-chrome";
 import {
   CompactWorkspaceHeader,
   MobileWorkspaceTabSwitcher,
-  WorkspaceWindowActions,
 } from "@/screens/workspace/compact-workspace-header";
 import { WorkspaceHeaderMenuMobile } from "@/screens/workspace/workspace-header-menu";
 import { usePanelStore } from "@/stores/panel-store";
@@ -14,8 +17,11 @@ import { useCanReopenClosedWorkspaceTab } from "@/workspace-tabs/close";
 import type { WorkspaceHeaderFields } from "./header-fields";
 import { useHeaderMenuActions, useHeaderProjectRow, useHeaderScripts } from "./use-header-bindings";
 
+const ThemedPanelRight = withUnistyles(PanelRight);
+const EXPLORER_OVERFLOW_ICON = <ThemedPanelRight size={16} uniProps={mutedIconColorMapping} />;
+
 export interface WorkspaceCompactHeaderProps {
-  /** `"full"` draws only the window actions, for layouts showing the full header. */
+  /** `"full"` draws only the vertical bar actions, for layouts showing the full header. */
   headerVariant: "compact" | "full";
   isFocused: boolean;
   fields: WorkspaceHeaderFields;
@@ -24,6 +30,8 @@ export interface WorkspaceCompactHeaderProps {
   liveTerminalIds: readonly string[];
   createTerminalDisabled: boolean;
   explorerAction: ReactNode;
+  explorerLabel?: string;
+  onToggleExplorer?: () => void;
   inDesktopTitlebar: boolean;
   showWorkspaceSetup: boolean;
   onOpenSetupTab: () => void;
@@ -31,7 +39,7 @@ export interface WorkspaceCompactHeaderProps {
 }
 
 /**
- * The compact header of the enclosing workspace. Its action slots can render in the window bar,
+ * The compact header of the enclosing workspace. Its action slots can render in the vertical bar,
  * through a portal that drops the workspace providers: pass them everything they need.
  */
 export const WorkspaceCompactHeader = memo(function WorkspaceCompactHeader({
@@ -42,6 +50,8 @@ export const WorkspaceCompactHeader = memo(function WorkspaceCompactHeader({
   liveTerminalIds,
   createTerminalDisabled,
   explorerAction,
+  explorerLabel,
+  onToggleExplorer,
   inDesktopTitlebar,
   showWorkspaceSetup,
   onOpenSetupTab,
@@ -50,7 +60,7 @@ export const WorkspaceCompactHeader = memo(function WorkspaceCompactHeader({
   const workspace = useWorkspaceRef();
   const { serverId } = workspace;
   const { commands, dialogs } = useWorkspaceScreenModel();
-  const isCompact = useIsCompactFormFactor();
+  const hasHostRefusal = useHostRuntimeHelloRejection(serverId) !== null;
   const isFocusModeEnabled = usePanelStore((state) => state.desktop.focusModeEnabled);
   const toggleFocusMode = usePanelStore((state) => state.toggleFocusMode);
   const menuActions = useHeaderMenuActions({
@@ -60,17 +70,12 @@ export const WorkspaceCompactHeader = memo(function WorkspaceCompactHeader({
   });
   const canReopenClosedTab = useCanReopenClosedWorkspaceTab(workspace.key);
   const scripts = useHeaderScripts(liveTerminalIds);
-  const renderWindowActions = useCallback(
-    (actions: ReactNode) => (
-      <WorkspaceWindowActions isFocused={isFocused} isCompact={isCompact}>
-        {actions}
-      </WorkspaceWindowActions>
-    ),
-    [isFocused, isCompact],
-  );
 
   const subtitle = useHeaderProjectRow(fields);
-  const hostNotice = useMemo(() => <HostRefusalHeaderButton serverId={serverId} />, [serverId]);
+  const hostNotice = useMemo(
+    () => (hasHostRefusal ? <HostRefusalHeaderButton serverId={serverId} /> : null),
+    [hasHostRefusal, serverId],
+  );
   const tabSwitcher = useMemo(
     () =>
       paneTabs ? (
@@ -126,10 +131,24 @@ export const WorkspaceCompactHeader = memo(function WorkspaceCompactHeader({
       commands,
     ],
   );
+  const explorerOverflowItem = useMemo(
+    () =>
+      explorerLabel && onToggleExplorer ? (
+        <DropdownMenuItem
+          testID="workspace-header-overflow-explorer"
+          leading={EXPLORER_OVERFLOW_ICON}
+          onSelect={onToggleExplorer}
+        >
+          {explorerLabel}
+        </DropdownMenuItem>
+      ) : null,
+    [explorerLabel, onToggleExplorer],
+  );
 
   return (
     <CompactWorkspaceHeader
       headerVariant={headerVariant}
+      isFocused={isFocused}
       isLoading={fields.isLoading}
       title={fields.title}
       subtitle={subtitle}
@@ -138,7 +157,7 @@ export const WorkspaceCompactHeader = memo(function WorkspaceCompactHeader({
       tabSwitcher={tabSwitcher}
       menu={menu}
       explorerAction={explorerAction}
-      renderWindowActions={renderWindowActions}
+      explorerOverflowItem={explorerOverflowItem}
     />
   );
 });

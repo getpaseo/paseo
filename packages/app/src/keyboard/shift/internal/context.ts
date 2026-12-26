@@ -5,6 +5,8 @@ import { measureInWindow } from "./measure";
 
 export interface KeyboardShiftContextValue {
   shift: SharedValue<number>;
+  /** Raw software keyboard height in window points (never bottomInset-subtracted). */
+  rawKeyboardHeight: SharedValue<number>;
   /** Space reserved at keyboard boundaries, never updated by animation frames. */
   layoutShift: SharedValue<number>;
   isMoving: SharedValue<boolean>;
@@ -18,6 +20,17 @@ export const KeyboardShiftContext = createContext<KeyboardShiftContextValue | nu
  * above are not: it changes when a keyboard motion starts and ends, never per frame.
  */
 export const KeyboardTargetShiftContext = createContext(0);
+
+/**
+ * The raw keyboard height (in window points, without subtracting bottom safe-area inset) the
+ * keyboard is at or moving to. Changes only on keyboard motion start/end boundaries.
+ */
+export const KeyboardTargetRawHeightContext = createContext(0);
+
+/** Read the target raw software keyboard height without subtracting bottom safe-area inset. */
+export function useTargetRawKeyboardHeight(): number {
+  return useContext(KeyboardTargetRawHeightContext);
+}
 
 /** How the nearest KeyboardTranslateView moves its descendants with the keyboard. */
 export interface KeyboardTranslation {

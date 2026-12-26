@@ -38,7 +38,10 @@ import {
 } from "@/components/ui/dropdown-menu";
 import {
   iconButtonChromeHang,
+  isPillIconButtonChrome,
   useIconButtonChromeGlyphSize,
+  useIconButtonChromeHitSlop,
+  useIconButtonChromeScope,
   useIconButtonChromeStyle,
 } from "@/components/ui/icon-button-chrome";
 import { foregroundIconColorMapping, mutedIconColorMapping } from "@/components/ui/icon-color";
@@ -115,19 +118,27 @@ const TRIGGER_HANG = iconButtonChromeHang("small");
 /** The ⋯ that opens a menu. */
 export function MenuTrigger({ label, testID }: { label: string; testID: string }) {
   const compact = useIsCompactFormFactor();
-  const style = useIconButtonChromeStyle({ size: "small", compact, style: styles.trigger });
+  const scope = useIconButtonChromeScope();
+  const isPill = isPillIconButtonChrome(scope);
+  const style = useIconButtonChromeStyle({
+    size: "small",
+    compact,
+    style: isPill ? undefined : styles.trigger,
+  });
+  const hitSlop = useIconButtonChromeHitSlop("small");
   const glyphSize = useIconButtonChromeGlyphSize("small", compact);
   return (
     <DropdownMenuTrigger
       accessibilityRole="button"
       accessibilityLabel={label}
+      hitSlop={hitSlop}
       style={style}
       testID={testID}
     >
       {({ hovered, open }: TriggerState) => (
         <ThemedMore
           size={glyphSize}
-          uniProps={hovered || open ? foregroundIconColorMapping : mutedIconColorMapping}
+          uniProps={isPill || hovered || open ? foregroundIconColorMapping : mutedIconColorMapping}
         />
       )}
     </DropdownMenuTrigger>

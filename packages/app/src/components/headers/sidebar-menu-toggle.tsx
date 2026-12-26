@@ -13,7 +13,10 @@ import { useEffectiveOverlay, useLeadingPresentation } from "@/shell-layout/prov
 import {
   extraMutedIconColorMapping,
   iconButtonChromeGlyphSize,
+  isPillIconButtonChrome,
   mutedIconColorMapping,
+  useIconButtonChromeColorMapping,
+  useIconButtonChromeScope,
 } from "@/components/ui/icon-button-chrome";
 
 const ThemedPanelLeft = withUnistyles(PanelLeft);
@@ -30,7 +33,13 @@ const MOBILE_MENU_LINE_SHORT_WIDTH = 8;
 const MOBILE_MENU_LINE_HEIGHT = 1.5;
 
 function MobileMenuIcon({ extraMuted }: { extraMuted: boolean }) {
-  const color = extraMuted ? styles.mobileMenuLineExtraMuted : styles.mobileMenuLineMuted;
+  const scope = useIconButtonChromeScope();
+  let color = styles.mobileMenuLineMuted;
+  if (isPillIconButtonChrome(scope)) {
+    color = styles.mobileMenuLineForeground;
+  } else if (extraMuted) {
+    color = styles.mobileMenuLineExtraMuted;
+  }
   const lineStyle = useMemo(() => [styles.mobileMenuLine, color], [color]);
   const shortLineStyle = useMemo(
     () => [styles.mobileMenuLine, styles.mobileMenuLineShort, color],
@@ -71,6 +80,9 @@ function SidebarMenuToggleButton({
     toggleAgentListForLayout({ isCompact: isMobile });
   }, [toggleAgentListForLayout, isMobile]);
 
+  const desktopIconColorMapping = useIconButtonChromeColorMapping(
+    extraMutedIdleIcon ? extraMutedIconColorMapping : mutedIconColorMapping,
+  );
   const accessibilityState = useMemo(() => ({ expanded: isOpen }), [isOpen]);
 
   return (
@@ -93,7 +105,7 @@ function SidebarMenuToggleButton({
       ) : (
         <ThemedPanelLeft
           size={iconButtonChromeGlyphSize("large")}
-          uniProps={extraMutedIdleIcon ? extraMutedIconColorMapping : mutedIconColorMapping}
+          uniProps={desktopIconColorMapping}
         />
       )}
     </HeaderToggleButton>
@@ -172,6 +184,9 @@ const styles = StyleSheet.create((theme) => ({
     width: MOBILE_MENU_LINE_WIDTH,
     height: MOBILE_MENU_LINE_HEIGHT,
     borderRadius: theme.borderRadius.full,
+  },
+  mobileMenuLineForeground: {
+    backgroundColor: theme.colors.foreground,
   },
   mobileMenuLineMuted: {
     backgroundColor: theme.colors.foregroundMuted,

@@ -51,7 +51,7 @@ export function resolveTopBand(systemTop: number, layout: WindowLayout | null): 
 }
 
 /** True when the system reports a usable vertical bar rectangle on either horizontal edge. */
-function hasUsableVerticalBar(
+export function hasUsableVerticalBar(
   layout: Pick<WindowLayout, "verticalBarEdge" | "verticalBar"> | null | undefined,
 ): boolean {
   return layout != null && layout.verticalBarEdge !== "none" && layout.verticalBar !== null;
@@ -94,20 +94,6 @@ export interface DesktopDivisionLayout {
   sidebarWidth: number;
   gap: number;
   contentWidth: number;
-}
-
-export function resolveWorkspaceActionPlacement(
-  layout: WindowLayout | null,
-): "header" | "vertical-bar" {
-  return hasUsableVerticalBar(layout) ? "vertical-bar" : "header";
-}
-
-export function resolveWorkspaceBarActions(
-  headerVariant: "compact" | "full",
-): readonly ("tab-count" | "overflow" | "explorer")[] {
-  return headerVariant === "compact"
-    ? ["tab-count", "overflow", "explorer"]
-    : ["overflow", "explorer"];
 }
 
 /** One book-like partition owns allocation; horizontal folds retain the normal flow. */

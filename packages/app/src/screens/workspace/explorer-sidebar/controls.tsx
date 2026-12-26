@@ -10,6 +10,7 @@ import {
   extraMutedIconColorMapping,
   iconButtonChromeGlyphSize,
   mutedIconColorMapping,
+  useIconButtonChromeColorMapping,
 } from "@/components/ui/icon-button-chrome";
 import { useIsCompactFormFactor, WORKSPACE_SECONDARY_HEADER_HEIGHT } from "@/constants/layout";
 import { useDesktopFocusMode } from "@/screens/workspace/use-desktop-focus-mode";
@@ -40,6 +41,9 @@ function WorkspaceExplorerToggle({
   mobile,
   style,
 }: WorkspaceExplorerToggleProps) {
+  const iconColorMapping = useIconButtonChromeColorMapping(
+    mobile ? mutedIconColorMapping : extraMutedIconColorMapping,
+  );
   return (
     <HeaderToggleButton
       testID="workspace-explorer-toggle"
@@ -53,10 +57,7 @@ function WorkspaceExplorerToggle({
       accessibilityLabel={label}
       accessibilityState={accessibilityState}
     >
-      <ThemedPanelRight
-        size={iconButtonChromeGlyphSize("large")}
-        uniProps={mobile ? mutedIconColorMapping : extraMutedIconColorMapping}
-      />
+      <ThemedPanelRight size={iconButtonChromeGlyphSize("large")} uniProps={iconColorMapping} />
     </HeaderToggleButton>
   );
 }
@@ -101,6 +102,8 @@ export function useWorkspaceExplorerControls() {
       );
       return {
         inDesktopTitlebar,
+        label: props.label,
+        onToggle,
         headerAction: headerSlot,
         compactAction: headerSlot,
         dockAction: (
@@ -124,6 +127,8 @@ export function useWorkspaceExplorerControls() {
 
     return {
       inDesktopTitlebar,
+      label: props.label,
+      onToggle,
       headerAction: compact ? null : (
         <WorkspaceExplorerToggle {...props} mobile={false} style={styles.headerAction} />
       ),

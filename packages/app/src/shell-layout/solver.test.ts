@@ -276,7 +276,6 @@ describe("solveShellLayout", () => {
     expect(layout.leading.width).toBe(465);
     expect(layout.leading.resizable).toBe(false);
     expect(layout.center.width).toBe(381);
-    expect(layout.center.chrome.actionsPlacement).toBe("vertical-bar");
     expect(layout.center.chrome.headerVariant).toBe("compact");
     // In a topBand, CompactHeader uses the titlebar height (44 on touch) instead of 8 + 56.
     expect(layout.center.chrome.headerHeight).toBe(18 + 44);
@@ -525,7 +524,7 @@ describe("solveShellLayout", () => {
     expect(foldedPortrait.trailing.insets).toEqual({ top: 26, right: 0, bottom: 26, left: 0 });
     expect(foldedPortrait.center.width).toBe(382);
     expect(foldedPortrait.center.insets).toEqual({ top: 26, right: 0, bottom: 26, left: 0 });
-    expect(foldedPortrait.center.chrome.actionsPlacement).toBe("vertical-bar");
+    expect(foldedPortrait.center.chrome.headerHeight).toBe(26 + 44);
 
     // 2. Folded landscape (678×466, leading system column x: 0..84 -> contentArea.width 594 < 600 -> phone shell)
     const foldedLandscape = solveShellLayout(
@@ -548,7 +547,7 @@ describe("solveShellLayout", () => {
     expect(foldedLandscape.trailing.insets).toEqual({ top: 26, right: 0, bottom: 26, left: 0 });
     expect(foldedLandscape.center.width).toBe(594);
     expect(foldedLandscape.center.insets).toEqual({ top: 26, right: 0, bottom: 26, left: 0 });
-    expect(foldedLandscape.center.chrome.actionsPlacement).toBe("vertical-bar");
+    expect(foldedLandscape.center.chrome.headerHeight).toBe(26 + 44);
 
     // 3. Unfolded landscape (951×669, trailing system column x: 867..951 -> contentArea.width 867 >= 600 -> wide shell)
     const unfoldedLandscape = solveShellLayout(
@@ -567,7 +566,6 @@ describe("solveShellLayout", () => {
     expect(unfoldedLandscape.leading.width).toBe(320);
     expect(unfoldedLandscape.center.width).toBe(547);
     expect(unfoldedLandscape.center.chrome.headerHeight).toBe(26 + 44);
-    expect(unfoldedLandscape.center.chrome.actionsPlacement).toBe("vertical-bar");
 
     // 4. Unfolded portrait (669×951, no vertical bar -> contentArea.width 669 >= 600 -> wide shell)
     const unfoldedPortrait = solveShellLayout(
@@ -587,6 +585,5 @@ describe("solveShellLayout", () => {
     expect(unfoldedPortrait.leading.placement).toBe("dock");
     expect(unfoldedPortrait.leading.width).toBe(269);
     expect(unfoldedPortrait.center.width).toBe(400);
-    expect(unfoldedPortrait.center.chrome.actionsPlacement).toBe("header");
   });
 });

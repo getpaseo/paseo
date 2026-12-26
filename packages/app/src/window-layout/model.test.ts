@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
+  hasUsableVerticalBar,
   resolveSafeAreaInsets,
   resolveTopBand,
-  resolveWorkspaceActionPlacement,
   type WindowLayout,
   type WindowLayoutRect,
 } from "./model";
@@ -120,8 +120,8 @@ describe("resolveSafeAreaInsets", () => {
   });
 });
 
-describe("resolveWorkspaceActionPlacement", () => {
-  it("places actions in the vertical bar for both leading and trailing bars with a non-null rect", () => {
+describe("hasUsableVerticalBar", () => {
+  it("detects both leading and trailing bars when a non-null rect is reported", () => {
     const leadingBar = layout({
       verticalBarEdge: "leading",
       verticalBar: { x: 26, y: 82, width: 44, height: 350 },
@@ -131,13 +131,11 @@ describe("resolveWorkspaceActionPlacement", () => {
       verticalBar: { x: 396, y: 174, width: 44, height: 470 },
     });
 
-    expect(resolveWorkspaceActionPlacement(leadingBar)).toBe("vertical-bar");
-    expect(resolveWorkspaceActionPlacement(trailingBar)).toBe("vertical-bar");
-    expect(resolveWorkspaceActionPlacement({ ...leadingBar, verticalBar: null })).toBe("header");
-    expect(resolveWorkspaceActionPlacement({ ...trailingBar, verticalBarEdge: "none" })).toBe(
-      "header",
-    );
-    expect(resolveWorkspaceActionPlacement(null)).toBe("header");
+    expect(hasUsableVerticalBar(leadingBar)).toBe(true);
+    expect(hasUsableVerticalBar(trailingBar)).toBe(true);
+    expect(hasUsableVerticalBar({ ...leadingBar, verticalBar: null })).toBe(false);
+    expect(hasUsableVerticalBar({ ...trailingBar, verticalBarEdge: "none" })).toBe(false);
+    expect(hasUsableVerticalBar(null)).toBe(false);
   });
 });
 

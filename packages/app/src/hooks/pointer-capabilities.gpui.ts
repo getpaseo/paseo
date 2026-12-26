@@ -19,3 +19,8 @@ export function hasFinePointer(): boolean {
 export function hasTouchPrimaryPointer(): boolean {
   return false;
 }
+
+/** Reactive hook reporting whether touch is the primary input. Always false on GPUI. */
+export function useTouchPrimaryPointer(): boolean {
+  return false;
+}

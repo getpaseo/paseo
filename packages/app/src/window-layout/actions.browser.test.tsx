@@ -3,7 +3,7 @@ import { createRoot } from "react-dom/client";
 import { PortalProvider } from "@gorhom/portal";
 import { CoreRegistriesProvider } from "@/core-actions/testing";
 import { afterEach, expect, it, vi } from "vitest";
-import { Text } from "react-native";
+import { Dimensions, Text } from "react-native";
 import { SafeAreaInsetsContext, useSafeAreaInsets } from "react-native-safe-area-context";
 import { page } from "vitest/browser";
 import {
@@ -13,18 +13,46 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { HeaderToggleButton } from "@/components/headers/header-toggle-button";
+import {
+  PointerCapabilitiesProvider,
+  type PointerCapabilitiesSource,
+} from "@/hooks/pointer-capabilities";
+import { KeyboardTargetRawHeightContext } from "@/keyboard/shift";
 import type { WindowLayout } from "./model";
 import { WindowLayoutContext } from "./context";
-import { WindowLayoutActions, WindowLayoutActionsHost } from "./actions";
+import {
+  useVerticalBarOverflowItems,
+  VerticalBarSlot,
+  VerticalBarSlotHost,
+  type VerticalBarGroup,
+} from "./vertical-bar-slot";
 import { WindowLayoutDivisionGap, WindowLayoutSurface } from "./surface";
 import { lightTheme } from "@/styles/theme";
 
 vi.stubGlobal("React", React);
+vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+
+async function setViewport(width: number, height: number) {
+  await page.viewport(width, height);
+  await expect.poll(() => Dimensions.get("window")).toMatchObject({ width, height });
+}
 const layout = { sidebarWidth: 465, gap: 21, contentWidth: 381 };
-const geometry: WindowLayout = {
-  bounds: { x: 0, y: 0, width: window.innerWidth, height: window.innerHeight },
+const TOUCH_SNAPSHOT = { finePointer: false, touchScreen: true };
+const touchPointerSource: PointerCapabilitiesSource = {
+  getSnapshot: () => TOUCH_SNAPSHOT,
+  subscribe: () => () => {},
+  hasTouchPrimaryPointer: () => true,
+};
+const foldedPortraitGeometry: WindowLayout = {
+  bounds: { x: 0, y: 0, width: 466, height: 678 },
   verticalBarEdge: "trailing",
-  verticalBar: { x: 20, y: 20, width: 44, height: 400 },
+  verticalBar: { x: 396, y: 174, width: 44, height: 470 },
+  divisions: [],
+};
+const foldedLandscapeGeometry: WindowLayout = {
+  bounds: { x: 0, y: 0, width: 678, height: 466 },
+  verticalBarEdge: "leading",
+  verticalBar: { x: 26, y: 82, width: 44, height: 350 },
   divisions: [],
 };
 const container = document.createElement("div");
@@ -82,16 +110,6 @@ it("paints the reserved division with the sidebar surface", () => {
 
 const leadingBarInsets = { top: 26, left: 84, right: 0, bottom: 26 };
 const trailingBarInsets = { top: 26, left: 0, right: 84, bottom: 26 };
-const leadingBarGeometry: WindowLayout = {
-  ...geometry,
-  verticalBarEdge: "leading",
-  verticalBar: { x: 26, y: 82, width: 44, height: 350 },
-};
-const trailingBarGeometry: WindowLayout = {
-  ...geometry,
-  verticalBarEdge: "trailing",
-  verticalBar: { x: 396, y: 174, width: 44, height: 470 },
-};
 
 it("consumes horizontal safe areas once for both leading and trailing bars and zeroes child horizontal insets", () => {
   function ChildInsetsProbe() {
@@ -100,8 +118,8 @@ it("consumes horizontal safe areas once for both leading and trailing bars and z
   }
 
   for (const [barGeometry, insets] of [
-    [leadingBarGeometry, leadingBarInsets],
-    [trailingBarGeometry, trailingBarInsets],
+    [foldedLandscapeGeometry, leadingBarInsets],
+    [foldedPortraitGeometry, trailingBarInsets],
   ] as const) {
     act(() =>
       root.render(
@@ -129,50 +147,153 @@ const explorerState = { expanded: false };
 const noKeys: [] = [];
 const noop = () => {};
 
-it("preserves circular explorer chrome and closes a portaled menu when actions become inactive", async () => {
-  async function renderActions(active: boolean) {
+function BarMoreMenu() {
+  const overflowItems = useVerticalBarOverflowItems();
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger accessibilityRole="button" accessibilityLabel="Bar menu">
+        <Text>Menu</Text>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent>
+        {overflowItems}
+        <DropdownMenuItem onSelect={noop}>Bar menu item</DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
+const sampleBottomGroups: readonly VerticalBarGroup[] = [
+  {
+    id: "actions",
+    chrome: "capsule",
+    triggers: [
+      {
+        id: "tabs",
+        overflow: "allowed",
+        node: (
+          <HeaderToggleButton
+            onPress={noop}
+            accessibilityRole="button"
+            accessibilityLabel="Tabs"
+            tooltipLabel="Tabs"
+            tooltipSide="left"
+            tooltipKeys={noKeys}
+          >
+            <Text>1</Text>
+          </HeaderToggleButton>
+        ),
+      },
+      {
+        id: "explorer",
+        overflow: "allowed",
+        overflowMenuItem: (
+          <DropdownMenuItem key="overflow-explorer" onSelect={noop}>
+            Overflow Explorer
+          </DropdownMenuItem>
+        ),
+        node: (
+          <HeaderToggleButton
+            onPress={noop}
+            accessibilityRole="button"
+            accessibilityLabel="Explorer"
+            tooltipLabel="Explorer"
+            tooltipSide="left"
+            tooltipKeys={noKeys}
+            accessibilityState={explorerState}
+          >
+            <Text>Explorer</Text>
+          </HeaderToggleButton>
+        ),
+      },
+      {
+        id: "more",
+        overflow: "never",
+        node: <BarMoreMenu />,
+      },
+    ],
+  },
+];
+
+const sampleNavigation = (
+  <HeaderToggleButton
+    onPress={noop}
+    accessibilityRole="button"
+    accessibilityLabel="Open menu"
+    tooltipLabel="Open menu"
+    tooltipSide="left"
+    tooltipKeys={noKeys}
+  >
+    <Text>M</Text>
+  </HeaderToggleButton>
+);
+
+it("centers a 48pt unclipped column on both leading and trailing bars, lifts with raw keyboard height, overflows tight bars, and hides when inactive", async () => {
+  async function renderSlot(options: {
+    active: boolean;
+    geometry?: WindowLayout;
+    rawKeyboardHeight?: number;
+  }) {
+    const barGeometry = options.geometry ?? foldedPortraitGeometry;
     await act(async () =>
       root.render(
         <CoreRegistriesProvider>
           <PortalProvider>
-            <WindowLayoutContext.Provider value={geometry}>
-              <WindowLayoutActionsHost />
-              <WindowLayoutActions active={active}>
-                <HeaderToggleButton
-                  onPress={noop}
-                  accessibilityRole="button"
-                  accessibilityLabel="Explorer"
-                  tooltipLabel="Explorer"
-                  tooltipSide="left"
-                  tooltipKeys={noKeys}
-                  accessibilityState={explorerState}
-                >
-                  <Text>Explorer</Text>
-                </HeaderToggleButton>
-                <DropdownMenu>
-                  <DropdownMenuTrigger accessibilityRole="button" accessibilityLabel="Bar menu">
-                    <Text>Menu</Text>
-                  </DropdownMenuTrigger>
-                  <DropdownMenuContent>
-                    <DropdownMenuItem onSelect={noop}>Bar menu item</DropdownMenuItem>
-                  </DropdownMenuContent>
-                </DropdownMenu>
-              </WindowLayoutActions>
-            </WindowLayoutContext.Provider>
+            <PointerCapabilitiesProvider value={touchPointerSource}>
+              <KeyboardTargetRawHeightContext.Provider value={options.rawKeyboardHeight ?? 0}>
+                <WindowLayoutContext.Provider value={barGeometry}>
+                  <VerticalBarSlotHost />
+                  <VerticalBarSlot
+                    active={options.active}
+                    navigation={sampleNavigation}
+                    bottomGroups={sampleBottomGroups}
+                  />
+                </WindowLayoutContext.Provider>
+              </KeyboardTargetRawHeightContext.Provider>
+            </PointerCapabilitiesProvider>
           </PortalProvider>
         </CoreRegistriesProvider>,
       ),
     );
   }
-  await renderActions(true);
+
+  // 1. Folded portrait (trailing edge): centered 48pt column at left = 394 (396 - 2), top = 174.
+  await setViewport(466, 678);
+  await renderSlot({ active: true, geometry: foldedPortraitGeometry });
+  const slot = container.querySelector('[data-testid="vertical-bar-slot"]') as HTMLElement;
+  expect(slot.getBoundingClientRect().left).toBe(394);
+  expect(slot.getBoundingClientRect().top).toBe(174);
+  expect(slot.getBoundingClientRect().width).toBe(48);
+
   const explorer = container.querySelector('[aria-label="Explorer"]') as HTMLElement;
   expect(getComputedStyle(explorer).borderRadius).toBe(`${lightTheme.borderRadius.full}px`);
+
+  // 2. Folded portrait with keyboard open (rawKeyboardHeight = 305 -> keyboardTop 373):
+  //    all 3 actions still fit (188 <= 199) and bottom capsule lifts cleanly to y = 234..362!
+  await renderSlot({ active: true, geometry: foldedPortraitGeometry, rawKeyboardHeight: 305 });
+  const liftedBottom = container.querySelector(
+    '[data-testid="vertical-bar-bottom"]',
+  ) as HTMLElement;
+  expect(Math.round(liftedBottom.getBoundingClientRect().bottom)).toBe(362);
+  expect(container.querySelector('[aria-label="Explorer"]')).not.toBeNull();
+
+  // 3. Folded landscape (leading edge): centered 48pt column at left = 24 (26 - 2), top = 82.
+  //    With rawKeyboardHeight = 230 (available 154pt), Explorer overflows into the More menu.
+  await setViewport(678, 466);
+  await renderSlot({ active: true, geometry: foldedLandscapeGeometry, rawKeyboardHeight: 230 });
+  const leadingSlot = container.querySelector('[data-testid="vertical-bar-slot"]') as HTMLElement;
+  expect(leadingSlot.getBoundingClientRect().left).toBe(24);
+  expect(leadingSlot.getBoundingClientRect().top).toBe(82);
+  expect(leadingSlot.getBoundingClientRect().width).toBe(48);
+  expect(container.querySelector('[aria-label="Explorer"]')).toBeNull();
+
   await page.getByRole("button", { name: "Bar menu", exact: true }).click();
+  await expect.element(page.getByRole("menuitem", { name: "Overflow Explorer" })).toBeVisible();
   await expect.element(page.getByRole("menuitem", { name: "Bar menu item" })).toBeVisible();
-  await renderActions(false);
+
+  // 4. Becoming inactive closes portaled menus and hides the bar.
+  await renderSlot({ active: false, geometry: foldedLandscapeGeometry, rawKeyboardHeight: 230 });
   await expect.poll(() => document.querySelectorAll('[role="menuitem"]').length).toBe(0);
   expect(
-    container.querySelector('[data-testid="workspace-vertical-actions"]')?.getBoundingClientRect()
-      .height,
+    container.querySelector('[data-testid="vertical-bar-slot"]')?.getBoundingClientRect().height,
   ).toBe(0);
 });

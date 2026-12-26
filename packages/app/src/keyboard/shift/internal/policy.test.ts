@@ -3,6 +3,8 @@ import {
   shouldReconcileHiddenKeyboardEnd,
   resolveKeyboardLift,
   resolveKeyboardShift,
+  resolveRawKeyboardHeight,
+  resolveRawKeyboardLift,
   reserveKeyboardLayoutShift,
 } from "./policy";
 
@@ -123,6 +125,55 @@ describe("resolveKeyboardLift", () => {
     expect(
       resolveKeyboardLift({ shift: 302, enabled: false, bottomClearance: 0, keyboardGap: 0 }),
     ).toBe(0);
+  });
+});
+
+describe("resolveRawKeyboardHeight", () => {
+  it("returns raw keyboard height without subtracting bottom safe-area inset", () => {
+    expect(
+      resolveRawKeyboardHeight({
+        rawKeyboardHeight: 305,
+        keyboardProgress: 1,
+        isIos: true,
+        iosMinHeight: 120,
+      }),
+    ).toBe(305);
+  });
+
+  it("ignores progress zero and small iOS accessory bars", () => {
+    expect(
+      resolveRawKeyboardHeight({
+        rawKeyboardHeight: 305,
+        keyboardProgress: 0,
+        isIos: true,
+        iosMinHeight: 120,
+      }),
+    ).toBe(0);
+    expect(
+      resolveRawKeyboardHeight({
+        rawKeyboardHeight: 80,
+        keyboardProgress: 1,
+        isIos: true,
+        iosMinHeight: 120,
+      }),
+    ).toBe(0);
+  });
+});
+
+describe("resolveRawKeyboardLift", () => {
+  it("lifts folded portrait vertical bar bottom groups cleanly above the keyboard without colliding with navigation", () => {
+    // Folded portrait: windowHeight 678, bar y=174 h=470 -> barBottom 644 -> bottomMargin 34.
+    // Open menu (48) + gap (12) + 3-action capsule (128) = 188 -> maxLift = 470 - 188 = 282.
+    const base = { enabled: true, bottomMargin: 34, keyboardGap: 12, maxLift: 282 };
+    expect(resolveRawKeyboardLift({ ...base, rawKeyboardHeight: 0 })).toBe(0);
+    // Keyboard still below bar's gap clearance (34 - 12 = 22) -> stays put.
+    expect(resolveRawKeyboardLift({ ...base, rawKeyboardHeight: 15 })).toBe(0);
+    // Mid-animation: exact 12pt gap above keyboard.
+    expect(resolveRawKeyboardLift({ ...base, rawKeyboardHeight: 200 })).toBe(178);
+    // Settled folded portrait keyboard (305pt -> keyboardTop 373): clamps to maxLift 282
+    // so capsule lands at y 234..362 (12pt below Open menu at 174..222, 11pt above keyboard).
+    expect(resolveRawKeyboardLift({ ...base, rawKeyboardHeight: 305 })).toBe(282);
+    expect(resolveRawKeyboardLift({ ...base, enabled: false, rawKeyboardHeight: 305 })).toBe(0);
   });
 });
 

@@ -46,9 +46,11 @@ export function createPointerCapabilitiesSource(
     subscribe(onChange) {
       finePointerQuery?.addEventListener("change", onChange);
       touchScreenQuery?.addEventListener("change", onChange);
+      touchPrimaryPointerQuery?.addEventListener("change", onChange);
       return () => {
         finePointerQuery?.removeEventListener("change", onChange);
         touchScreenQuery?.removeEventListener("change", onChange);
+        touchPrimaryPointerQuery?.removeEventListener("change", onChange);
       };
     },
   };
@@ -85,9 +87,26 @@ function getServerSnapshot(): PointerCapabilities {
   return SERVER_SNAPSHOT;
 }
 
+function getServerTouchPrimarySnapshot(): boolean {
+  return false;
+}
+
 export function usePointerCapabilities(): PointerCapabilities {
   const activeSource = useContext(PointerCapabilitiesContext);
   return useSyncExternalStore(activeSource.subscribe, activeSource.getSnapshot, getServerSnapshot);
+}
+
+/**
+ * Reactive hook reporting whether touch is the primary input. Respects `PointerCapabilitiesProvider`
+ * in tests and updates when `(pointer: coarse)` changes on web.
+ */
+export function useTouchPrimaryPointer(): boolean {
+  const activeSource = useContext(PointerCapabilitiesContext);
+  return useSyncExternalStore(
+    activeSource.subscribe,
+    activeSource.hasTouchPrimaryPointer,
+    getServerTouchPrimarySnapshot,
+  );
 }
 
 /** True when a mouse-like pointer drives the UI, read at call time. */

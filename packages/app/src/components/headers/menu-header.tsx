@@ -5,18 +5,37 @@ import { ScreenTitle } from "./screen-title";
 import { CompactHeader } from "./compact-header";
 import { SidebarMenuToggle } from "./sidebar-menu-toggle";
 import { useIsCompactFormFactor } from "@/constants/layout";
+import type { VerticalBarGroup } from "@/window-layout";
 
 interface MenuHeaderProps {
   title?: string;
   rightContent?: ReactNode;
+  barGroups?: readonly VerticalBarGroup[];
+  barActive?: boolean;
   borderless?: boolean;
   testID?: string;
 }
 
-export function MenuHeader({ title, rightContent, borderless, testID }: MenuHeaderProps) {
+export function MenuHeader({
+  title,
+  rightContent,
+  barGroups,
+  barActive,
+  borderless,
+  testID,
+}: MenuHeaderProps) {
   const isCompact = useIsCompactFormFactor();
   if (isCompact) {
-    return <CompactHeader navigation="menu" title={title} actions={rightContent} testID={testID} />;
+    return (
+      <CompactHeader
+        navigation="menu"
+        title={title}
+        actions={rightContent}
+        barGroups={barGroups}
+        barActive={barActive}
+        testID={testID}
+      />
+    );
   }
   return (
     <ScreenHeader

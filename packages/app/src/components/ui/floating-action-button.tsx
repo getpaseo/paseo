@@ -103,21 +103,28 @@ export const FloatingActionButton = forwardRef<View, FloatingActionButtonProps>(
  * Icon buttons sharing one capsule chrome, sized by its buttons. Style each with the `floating`
  * icon-button chrome: a `40×40` circle centred inside the `46px` interior with a uniform `3px`
  * concentric inset, so the buttons meet edge to edge and the end glyphs centre half a control in
- * from the chrome's ends. Pass `floating={false}` when the capsule sits inline in a header.
+ * from the chrome's ends. Pass `floating={false}` when the capsule sits inline in a header, and
+ * `orientation="vertical"` inside a side vertical bar.
  */
 export function FloatingCapsule({
   children,
   floating = true,
+  orientation = "horizontal",
   style,
   testID,
 }: {
   children: ReactNode;
   floating?: boolean;
+  orientation?: "horizontal" | "vertical";
   style?: StyleProp<ViewStyle>;
   testID?: string;
 }) {
   return (
-    <PillSurface floating={floating} style={[styles.capsule, style]} testID={testID}>
+    <PillSurface
+      floating={floating}
+      style={[orientation === "vertical" ? styles.capsuleVertical : styles.capsule, style]}
+      testID={testID}
+    >
       {children}
     </PillSurface>
   );
@@ -147,6 +154,14 @@ const styles = StyleSheet.create((theme) => ({
     paddingHorizontal: FLOATING_CAPSULE_END_INSET,
     flexDirection: "row",
     alignItems: "center",
+    justifyContent: "center",
+  },
+  capsuleVertical: {
+    width: FLOATING_CONTROL_SIZE,
+    paddingVertical: FLOATING_CAPSULE_END_INSET,
+    flexDirection: "column",
+    alignItems: "center",
+    justifyContent: "center",
   },
   labeled: {
     paddingHorizontal: theme.spacing[4],

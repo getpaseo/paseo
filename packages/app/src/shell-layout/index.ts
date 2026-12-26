@@ -36,7 +36,6 @@ export type {
   NativeWindowGeometryEvent,
   RegionGeometry,
   RegionPlacement,
-  ShellActionsPlacement,
   ShellChromeCorners,
   ShellChromeCornersLayout,
   ShellHeaderVariant,

@@ -1,10 +1,6 @@
 import { useHardwareKeyboardPresent } from "@/keyboard";
 import { LaunchScreen, useNativeSplashLaunchCommit } from "@/native-splash";
-import {
-  WindowLayoutActionsHost,
-  WindowLayoutSurface,
-  WindowLayoutDivisionGap,
-} from "@/window-layout";
+import { VerticalBarSlotHost, WindowLayoutSurface, WindowLayoutDivisionGap } from "@/window-layout";
 import { ViewportProvider } from "@/shell-layout/viewport-provider";
 import { resolveWorkspaceLayoutMode } from "@/shell-layout/layout-mode";
 import {
@@ -547,6 +543,7 @@ function AppContainer({ children, chromeEnabled: chromeEnabledOverride }: AppCon
   const surface = (
     <View style={layoutStyles.surfaceFill}>
       {workspaceChrome}
+      <VerticalBarSlotHost />
       <AddHostFlowHost />
       <HostRefusalSheetHost />
       <WorkspaceArchiveShortcutHandler />
@@ -920,7 +917,6 @@ function RootOverlayProviders({ children }: { children: ReactNode }) {
       <PortalProvider>
         <BottomSheetModalProvider>
           {children}
-          <WindowLayoutActionsHost />
           <WorkspaceTabCloseErrorToasts />
         </BottomSheetModalProvider>
       </PortalProvider>

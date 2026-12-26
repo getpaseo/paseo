@@ -9,7 +9,18 @@ import { useIsCompactFormFactor } from "@/constants/layout";
 import {
   iconButtonChromeGlyphSize,
   iconButtonChromeStyle,
+  isPillIconButtonChrome,
+  useIconButtonChromeHitSlop,
+  useIconButtonChromeScope,
+  useIconButtonChromeStyle,
 } from "@/components/ui/icon-button-chrome";
+import {
+  ToolbarCapsule,
+  ToolbarGroup,
+  ToolbarPill,
+  useToolbarStyle,
+} from "@/components/ui/toolbar-chrome";
+import { FLOATING_RAIL } from "@/components/ui/floating-control";
 import type { ZoomableViewportAction } from "./types";
 
 interface ViewportToolbarProps {
@@ -38,7 +49,8 @@ export const ViewportToolbar = React.memo(function ViewportToolbar({
   visible,
 }: ViewportToolbarProps) {
   const { t } = useTranslation();
-  const viewportActions: ResolvedViewportAction[] = [
+  const toolbarStyle = useToolbarStyle();
+  const zoomActions: ResolvedViewportAction[] = [
     {
       icon: ZoomIn,
       label: t("message.diagram.zoomIn"),
@@ -60,8 +72,41 @@ export const ViewportToolbar = React.memo(function ViewportToolbar({
       disabled: scale === 1,
       testID: "zoomable-viewport-reset",
     },
-    ...actions.map((action) => ({ ...action, disabled: false })),
   ];
+  const extraActions: ResolvedViewportAction[] = actions.map((action) => ({
+    ...action,
+    disabled: false,
+  }));
+
+  if (toolbarStyle === "pill") {
+    return (
+      <View
+        style={[styles.clusterPill, !visible && styles.clusterHidden]}
+        pointerEvents={visible ? "box-none" : "none"}
+        testID="zoomable-viewport-toolbar"
+      >
+        <ToolbarGroup orientation="horizontal">
+          <ToolbarCapsule>
+            {zoomActions.map((action) => (
+              <ViewportToolbarButton
+                key={action.label}
+                action={action}
+                disabled={action.disabled}
+                visible={visible}
+              />
+            ))}
+          </ToolbarCapsule>
+          {extraActions.map((action) => (
+            <ToolbarPill key={action.label}>
+              <ViewportToolbarButton action={action} disabled={action.disabled} visible={visible} />
+            </ToolbarPill>
+          ))}
+        </ToolbarGroup>
+      </View>
+    );
+  }
+
+  const viewportActions = [...zoomActions, ...extraActions];
 
   return (
     <View style={styles.cluster} testID="zoomable-viewport-toolbar">
@@ -88,8 +133,12 @@ function ViewportToolbarButton({
 }) {
   const Icon = action.icon;
   const isCompact = useIsCompactFormFactor();
-  const iconSize = iconButtonChromeGlyphSize("small", isCompact);
-  const buttonStyle = React.useCallback(
+  const chromeScope = useIconButtonChromeScope();
+  const isPill = isPillIconButtonChrome(chromeScope);
+  const iconSize = iconButtonChromeGlyphSize(isPill ? "large" : "small", isCompact);
+  const pillButtonStyle = useIconButtonChromeStyle({ size: "large", compact: isCompact, disabled });
+  const scopedHitSlop = useIconButtonChromeHitSlop("large");
+  const bareButtonStyle = React.useCallback(
     ({ hovered, pressed }: { hovered?: boolean; pressed: boolean }) =>
       iconButtonChromeStyle({
         size: "small",
@@ -100,18 +149,22 @@ function ViewportToolbarButton({
       }),
     [disabled, isCompact, visible],
   );
+  const bareHitSlop = isCompact ? 6 : 4;
   return (
     <Pressable
       accessibilityLabel={action.label}
       accessibilityRole="button"
       disabled={disabled}
-      hitSlop={isCompact ? 6 : 4}
+      hitSlop={isPill ? scopedHitSlop : bareHitSlop}
       onPress={action.onPress}
-      style={buttonStyle}
+      style={isPill ? pillButtonStyle : bareButtonStyle}
       testID={action.testID}
     >
       {({ hovered }) => (
-        <Icon size={iconSize} color={hovered ? styles.iconHovered.color : styles.icon.color} />
+        <Icon
+          size={iconSize}
+          color={isPill || hovered ? styles.iconHovered.color : styles.icon.color}
+        />
       )}
     </Pressable>
   );
@@ -126,6 +179,15 @@ const styles = StyleSheet.create((theme) => ({
     flexDirection: "row",
     gap: theme.spacing[1],
     pointerEvents: "box-none",
+  },
+  clusterPill: {
+    position: "absolute",
+    top: FLOATING_RAIL,
+    right: FLOATING_RAIL,
+    zIndex: 1,
+  },
+  clusterHidden: {
+    opacity: 0,
   },
   button: {
     backgroundColor: theme.colors.surface2,

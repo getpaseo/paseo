@@ -10,6 +10,9 @@ import { Button } from "@/components/ui/button";
 import { Combobox, type ComboboxOption } from "@/components/ui/combobox";
 import {
   iconButtonChromeGlyphSize,
+  isPillIconButtonChrome,
+  useIconButtonChromeHitSlop,
+  useIconButtonChromeScope,
   useIconButtonChromeStyle,
 } from "@/components/ui/icon-button-chrome";
 import { iconLineWidth, useIconStrokeWidth } from "@/components/ui/icon-stroke";
@@ -365,15 +368,19 @@ export const MobileWorkspaceTabSwitcher = memo(function MobileWorkspaceTabSwitch
   );
 
   const tabByKey = useMemo(() => new Map(tabs.map((tab) => [tab.key, tab])), [tabs]);
+  const chromeScope = useIconButtonChromeScope();
+  const isPillChrome = isPillIconButtonChrome(chromeScope);
   const triggerStyle = useIconButtonChromeStyle({ size: "large" });
+  const scopedHitSlop = useIconButtonChromeHitSlop("large");
   // The badge stands in for a header glyph, so it outlines at the line those glyphs draw.
   const iconStrokeWidth = useIconStrokeWidth();
   const badgeStyle = useMemo(
     () => [
       styles.tabCountBadge,
+      isPillChrome && styles.tabCountBadgePill,
       { borderWidth: iconLineWidth(iconButtonChromeGlyphSize("large"), iconStrokeWidth) },
     ],
-    [iconStrokeWidth],
+    [iconStrokeWidth, isPillChrome],
   );
   // The switcher stays mounted across workspaces; an open list belongs to the one it listed.
   const [isOpen, setIsOpen] = useKeyedState(workspace.key, false);
@@ -497,12 +504,14 @@ export const MobileWorkspaceTabSwitcher = memo(function MobileWorkspaceTabSwitch
         testID="workspace-tab-switcher-trigger"
         accessibilityRole="button"
         accessibilityLabel={t("workspace.tabs.switcher.trigger", { count: tabs.length })}
-        hitSlop={TAB_SWITCHER_TRIGGER_HIT_SLOP}
+        hitSlop={scopedHitSlop ?? TAB_SWITCHER_TRIGGER_HIT_SLOP}
         style={triggerStyle}
         onPress={handleOpenSwitcher}
       >
         <View style={badgeStyle}>
-          <Text style={styles.tabCountText}>{tabs.length}</Text>
+          <Text style={[styles.tabCountText, isPillChrome && styles.tabCountTextPill]}>
+            {tabs.length}
+          </Text>
         </View>
       </Pressable>
 
@@ -545,6 +554,9 @@ const styles = StyleSheet.create((theme) => ({
     borderRadius: theme.borderRadius.sm,
     borderColor: theme.colors.foregroundMuted,
   },
+  tabCountBadgePill: {
+    borderColor: theme.colors.foreground,
+  },
   // Android pads text above the ascender by default, which pushes the digit below center.
   tabCountText: {
     fontSize: 10,
@@ -555,5 +567,8 @@ const styles = StyleSheet.create((theme) => ({
     fontWeight: theme.fontWeight.medium,
     color: theme.colors.foregroundMuted,
     fontVariant: ["tabular-nums"],
+  },
+  tabCountTextPill: {
+    color: theme.colors.foreground,
   },
 }));

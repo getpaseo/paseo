@@ -24,8 +24,11 @@ import {
   extraMutedIconColorMapping,
   iconButtonChromeGlyphSize,
   iconButtonChromeStyle,
+  useIconButtonChromeColorMapping,
+  useIconButtonChromeHitSlop,
   useIconButtonChromeStyle,
 } from "@/components/ui/icon-button-chrome";
+import { useVerticalBarOverflowItems } from "@/window-layout";
 import { useArchivedAgentsMenu } from "@/archived-agents";
 import { Shortcut } from "@/components/ui/shortcut";
 import { TerminalProfileIcon } from "@/components/terminal-profile-icon";
@@ -63,12 +66,8 @@ const MENU_REOPEN_CLOSED_ICON = <ThemedRotateCcw size={16} uniProps={mutedColorM
 const MENU_ARCHIVE_ICON = <ThemedArchive size={16} uniProps={mutedColorMapping} />;
 const MENU_SETTINGS_ICON = <ThemedSettings size={16} uniProps={mutedColorMapping} />;
 function WorkspaceHeaderMenuTriggerIcon() {
-  return (
-    <ThemedEllipsis
-      size={iconButtonChromeGlyphSize("large")}
-      uniProps={extraMutedIconColorMapping}
-    />
-  );
+  const colorMapping = useIconButtonChromeColorMapping(extraMutedIconColorMapping);
+  return <ThemedEllipsis size={iconButtonChromeGlyphSize("large")} uniProps={colorMapping} />;
 }
 
 /** The ⋯ with a dot on it, for when something inside the menu needs looking at. */
@@ -298,6 +297,8 @@ export function WorkspaceHeaderMenuMobile({
   const { t } = useTranslation();
   const router = useRouter();
   const triggerStyle = useIconButtonChromeStyle({ size: "large" });
+  const scopedHitSlop = useIconButtonChromeHitSlop("large");
+  const verticalBarOverflowItems = useVerticalBarOverflowItems();
   const { config } = useDaemonConfig(serverId);
   const profiles = useMemo(
     () => resolveTerminalProfiles(config?.terminalProfiles),
@@ -343,7 +344,7 @@ export function WorkspaceHeaderMenuMobile({
       <DropdownMenuTrigger
         testID="workspace-header-menu-trigger"
         style={triggerStyle}
-        hitSlop={COMPACT_HEADER_BUTTON_HIT_SLOP}
+        hitSlop={scopedHitSlop ?? COMPACT_HEADER_BUTTON_HIT_SLOP}
         accessibilityRole="button"
         accessibilityLabel={
           scriptsMenu.needsAttention
@@ -364,6 +365,12 @@ export function WorkspaceHeaderMenuMobile({
         pages={pages}
         sheetTitle={t("workspace.header.actions.workspaceActions")}
       >
+        {verticalBarOverflowItems.length > 0 ? (
+          <>
+            {verticalBarOverflowItems}
+            <DropdownMenuSeparator />
+          </>
+        ) : null}
         {onExitFocusMode ? (
           <DropdownMenuItem onSelect={onExitFocusMode}>
             {t("workspace.tabs.actions.exitFocusMode")}

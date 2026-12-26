@@ -1,10 +1,11 @@
 import { PortalProvider } from "@gorhom/portal";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import React, { act, type ReactNode } from "react";
-import { Dimensions } from "react-native";
+import { Dimensions, Text } from "react-native";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
+import { HeaderToggleButton } from "@/components/headers/header-toggle-button";
 import { ToastProvider } from "@/contexts/toast-context";
 import { createCoreRegistries } from "@/core-actions";
 import { CoreRegistriesProvider } from "@/core-actions/testing";
@@ -12,7 +13,7 @@ import { i18n } from "@/i18n/i18next";
 import { ensurePanelsRegistered } from "@/panels/register-panels";
 import type { WorkspaceCompactHeaderTabs } from "@/screens/workspace/adaptive-workspace-chrome";
 import { usePanelStore } from "@/stores/panel-store";
-import { WindowLayoutActionsHost, type WindowLayout } from "@/window-layout";
+import { VerticalBarSlotHost, type WindowLayout } from "@/window-layout";
 import { WindowLayoutContext } from "@/window-layout/context";
 import { WorkspaceProvider, WorkspaceScreenModelProvider } from "@/workspace/context";
 import { workspaceRef, type WorkspaceRef } from "@/workspace/ref";
@@ -64,6 +65,7 @@ function draftTarget() {
 }
 
 function noop() {}
+const NO_KEYS: [] = [];
 
 const queryClient = new QueryClient();
 const core = createCoreRegistries();
@@ -88,7 +90,7 @@ afterEach(async () => {
   usePanelStore.setState(initialPanel, true);
 });
 
-/** Mirrors the app: the window action host sits above the workspace providers. */
+/** Mirrors the app: the vertical bar host sits above the workspace providers. */
 function App({
   layout,
   workspace,
@@ -104,7 +106,7 @@ function App({
         <ToastProvider>
           <PortalProvider>
             <WindowLayoutContext.Provider value={layout}>
-              <WindowLayoutActionsHost />
+              <VerticalBarSlotHost />
               <Workspace workspace={workspace}>{children}</Workspace>
             </WindowLayoutContext.Provider>
           </PortalProvider>
@@ -130,6 +132,7 @@ async function renderHeader({
   paneTabs = null as WorkspaceCompactHeaderTabs | null,
   layout = PHONE_WINDOW,
   workspace = WORKSPACE,
+  explorerAction = null as ReactNode,
 } = {}) {
   ensurePanelsRegistered();
   await act(async () =>
@@ -142,7 +145,7 @@ async function renderHeader({
           paneTabs={paneTabs}
           liveTerminalIds={NO_TERMINAL_IDS}
           createTerminalDisabled={false}
-          explorerAction={null}
+          explorerAction={explorerAction}
           inDesktopTitlebar={false}
           showWorkspaceSetup={false}
           onOpenSetupTab={noop}
@@ -159,15 +162,45 @@ async function showPanel(command: PanelCommand) {
   await act(async () => usePanelStore.getState()[command]());
 }
 
-it("draws the tab switcher in the window bar, outside the workspace providers", async () => {
+it("draws navigation at top and workspace capsule [Tabs, Explorer, More] at bottom with More last", async () => {
   await showPanel("showMobileAgent");
-  await renderHeader({ paneTabs: PANE_TABS });
+  const explorerAction = (
+    <HeaderToggleButton
+      testID="workspace-explorer-toggle"
+      onPress={noop}
+      tooltipLabel="Explorer"
+      tooltipKeys={NO_KEYS}
+      tooltipSide="left"
+      accessibilityRole="button"
+      accessibilityLabel="Explorer"
+    >
+      <Text>E</Text>
+    </HeaderToggleButton>
+  );
+  await renderHeader({ paneTabs: PANE_TABS, explorerAction });
 
-  const bar = page.getByTestId("workspace-vertical-actions");
+  const bar = page.getByTestId("vertical-bar-slot");
+  await expect.element(bar.getByTestId("menu-button")).toBeVisible();
   await expect.element(bar.getByTestId("workspace-tab-switcher-trigger")).toBeVisible();
+  await expect.element(bar.getByTestId("workspace-explorer-toggle")).toBeVisible();
+  await expect.element(bar.getByTestId("workspace-header-menu-trigger")).toBeVisible();
+
+  // Order inside the workspace capsule: Tabs -> Explorer -> More (⋯ last).
+  const group = container.querySelector(
+    '[data-testid="vertical-bar-group-workspace-actions"]',
+  ) as HTMLElement;
+  const orderedIds = [...group.querySelectorAll("[data-testid]")].map((el) =>
+    el.getAttribute("data-testid"),
+  );
+  const tabsIdx = orderedIds.indexOf("workspace-tab-switcher-trigger");
+  const explorerIdx = orderedIds.indexOf("workspace-explorer-toggle");
+  const menuIdx = orderedIds.indexOf("workspace-header-menu-trigger");
+  expect(tabsIdx).toBeGreaterThanOrEqual(0);
+  expect(explorerIdx).toBeGreaterThan(tabsIdx);
+  expect(menuIdx).toBeGreaterThan(explorerIdx);
 });
 
-it("updates window actions on panel changes without rendering the header", async () => {
+it("updates vertical bar actions on panel changes without rendering the header", async () => {
   const menu = page.getByTestId("workspace-header-menu-trigger");
   await showPanel("showMobileAgent");
   await renderHeader({ headerVariant: "full" });
@@ -198,7 +231,6 @@ it("keeps its tab switcher mounted and closed when rebound to another workspace"
   await showPanel("showMobileAgent");
   await renderHeader({ paneTabs: PANE_TABS, layout: WIDE_WINDOW });
   const switcherAction = page.getByTestId("workspace-tab-switcher-new-agent");
-  // The harness has no app layout, so the header overlaps the window bar: click the node.
   const trigger = page.getByTestId("workspace-tab-switcher-trigger");
   await act(async () => (trigger.element() as HTMLElement).click());
   await expect.element(switcherAction).toBeInTheDocument();

@@ -19,7 +19,6 @@ const TAB_SWITCHER = <button type="button">Switch tabs</button>;
 const HOST_NOTICE = <button type="button">Host notice</button>;
 const EXPLORER = <button type="button">Explorer</button>;
 const SUBTITLE = <span data-testid="slot-subtitle">Project</span>;
-const renderNoWindowActions = () => null;
 
 it("draws the title, subtitle and action slots, and only the title area while loading", async () => {
   async function renderHeader(isLoading: boolean) {
@@ -28,6 +27,7 @@ it("draws the title, subtitle and action slots, and only the title area while lo
         <PortalProvider>
           <CompactWorkspaceHeader
             headerVariant="compact"
+            isFocused
             isLoading={isLoading}
             title="Fix login"
             subtitle={SUBTITLE}
@@ -36,7 +36,6 @@ it("draws the title, subtitle and action slots, and only the title area while lo
             tabSwitcher={TAB_SWITCHER}
             menu={WORKSPACE_MENU}
             explorerAction={EXPLORER}
-            renderWindowActions={renderNoWindowActions}
           />
         </PortalProvider>,
       ),
