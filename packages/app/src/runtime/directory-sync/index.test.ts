@@ -5,7 +5,7 @@ import {
   type ReplicaSqliteConnection,
   type SqliteValue,
 } from "@/runtime/replica-cache/row-store-sqlite";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type {
   DaemonClient,
   WorkspaceLabelListPayload,
@@ -195,7 +195,25 @@ class FakeDirectoryClient {
     return subscription;
   }
 
+  private readonly eventObservations: Array<readonly SessionOutboundMessage["type"][]> = [];
+  private readonly eventObservationFailures: Error[] = [];
+
+  failNextEventObservation(error: Error): void {
+    this.eventObservationFailures.push(error);
+  }
+
+  eventObservationTypes(): string[][] {
+    return this.eventObservations.map((events) => [...events]);
+  }
+
   observeEvents(events: readonly SessionOutboundMessage["type"][]) {
+    this.eventObservations.push([...events]);
+    const failure = this.eventObservationFailures.shift();
+    if (failure) {
+      const subscription = subscriptionFixture(Promise.reject(failure), () => () => {});
+      void subscription.ready.catch(() => undefined);
+      return subscription;
+    }
     return subscriptionFixture(Promise.resolve({ events }), (receive) => {
       const stops = events.map((event) => this.on(event, receive));
       return () => stops.forEach((stop) => stop());
@@ -686,6 +704,74 @@ describe("DirectorySync session readiness", () => {
     });
     expect(lifecycle()).toBe("stopped");
     directory.dispose();
+  });
+
+  it("resubscribes the directory event feed after its bootstrap times out on the same connection", async () => {
+    vi.useFakeTimers();
+    try {
+      const serverId = "directory-events-timeout-retry";
+      const { client, directory } = createDirectory(serverId);
+      const store = useSessionStore.getState();
+      store.initializeSession(serverId, client as unknown as DaemonClient, 1);
+      store.updateSessionServerInfo(serverId, {
+        serverId,
+        hostname: null,
+        version: "test",
+        features: { workspaceMultiplicity: true },
+      });
+      client.failNextEventObservation(
+        new Error("No response to session.events.set_subscription.request after 60000ms"),
+      );
+      directory.setDemand({}, true);
+      await directory.refreshDemand();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(client.eventObservationTypes()).toEqual([
+        ["project.update"],
+        ["script_status_update"],
+      ]);
+
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(client.eventObservationTypes()).toEqual([
+        ["project.update"],
+        ["script_status_update"],
+        ["project.update"],
+      ]);
+      directory.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("resubscribes the script status feed after its bootstrap times out on the same connection", async () => {
+    vi.useFakeTimers();
+    try {
+      const serverId = "script-status-timeout-retry";
+      const { client, directory } = createDirectory(serverId);
+      useSessionStore.getState().initializeSession(serverId, client as unknown as DaemonClient, 1);
+      const workspace = normalizeWorkspaceDescriptor({
+        ...createWorkspaceEntry("workspace-1"),
+        scripts: [],
+      });
+      directory.acceptWorkspaces([workspace]);
+      const source = {};
+      client.failNextEventObservation(
+        new Error("No response to session.events.set_subscription.request after 60000ms"),
+      );
+      directory.setScriptStatusDemand(source, workspace.id);
+      expect(client.eventObservationTypes()).toEqual([["script_status_update"]]);
+
+      await vi.advanceTimersByTimeAsync(30_000);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(client.eventObservationTypes()).toEqual([
+        ["script_status_update"],
+        ["script_status_update"],
+      ]);
+      expect(client.listWorkspaceScriptsCalls).toBe(1);
+      directory.setScriptStatusDemand(source, null);
+      directory.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("subscribes to live agent updates when the directory is demanded", async () => {
