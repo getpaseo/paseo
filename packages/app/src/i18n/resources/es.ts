@@ -2011,6 +2011,7 @@ export const es: TranslationResources = {
     chooseModelForCommands: "Selecciona un modelo para ver los comandos",
   },
   loadOlderHistory: {
+    action: "Cargar anteriores",
     failed: "No se pudo cargar el historial anterior",
   },
   imageAttachmentPicker: {
@@ -2916,6 +2917,7 @@ export const es: TranslationResources = {
   },
   turnSummary: {
     details: "Ver detalles del turno",
+    partial: "Parcial",
     sentBy: "Enviado por {{name}}",
     showMore: "Mostrar más",
     showLess: "Mostrar menos",

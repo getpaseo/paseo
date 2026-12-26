@@ -1957,6 +1957,7 @@ export const zhCN: TranslationResources = {
     chooseModelForCommands: "选择模型以查看命令",
   },
   loadOlderHistory: {
+    action: "加载更早内容",
     failed: "无法加载更早历史",
   },
   imageAttachmentPicker: {
@@ -2831,6 +2832,7 @@ export const zhCN: TranslationResources = {
   },
   turnSummary: {
     details: "查看轮次详情",
+    partial: "部分",
     sentBy: "由 {{name}} 发送",
     showMore: "展开",
     showLess: "收起",

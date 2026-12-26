@@ -122,7 +122,19 @@ Source coverage still includes interleaved tool updates.
 Canonical IDs define runs. With missing IDs, human prompts, heartbeats and typed received
 agent messages each start a fallback turn. This deterministic fallback is shared by paging
 and presentation; it cannot recover historical batching or steering. An underfilled viewport
-loads older history until it fills or history is exhausted. Further history is user-driven.
+auto-loads older history until the viewport fills, history is exhausted, the leading folded
+turn is partial (cut across pages), or loaded history reaches the client auto-load budget
+(item count, recursive payload byte estimate using UTF-8 string lengths with a depth-12 cutoff,
+or consecutive remote auto-fill pages). When auto-loading stops on a cut turn, the viewport
+reveals and shows a Load earlier control above the first row. The control stays disabled while
+a painted cache is waiting for host sync so it cannot trigger a dead click. Further history is
+user-driven.
+
+In Collapse turns, every finished turn that has a reply and work folds behind a summary row
+whether or not its prompt is loaded, keyed by `turn:<turnId>` (or the reply ID when `turnId`
+is absent) so open/fold state survives older pages arriving. A leading promptless folded turn
+below unloaded history (`hasOlder`) shows plain tool counts alongside a separate Partial
+indicator.
 
 A failed catch-up or subscription reconcile retries on its own, doubling from 1s to a 30s ceiling.
 A fixed 1s retry turned a persistent daemon-side refusal — a Codex thread that already has an active
@@ -136,9 +148,8 @@ boolean, so the button reports in-flight and the callout returns to `error` when
 
 Reaching the history-start threshold loads one older page and preserves the visible content anchor.
 Cursor progress does not trigger another page. The user must leave and return to the threshold unless
-the anchored page still leaves the viewport at history start, as with short or compacted content; in
-that case pagination continues as one loading operation until the page fills the viewport or history
-is exhausted.
+the anchored page still leaves the viewport at history start and loaded history remains within the
+auto-load budget; otherwise pagination stops and leaves the Load earlier control available.
 
 ## Durable item anchors
 

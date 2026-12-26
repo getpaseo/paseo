@@ -1261,11 +1261,13 @@ export interface TurnSummaryItem {
   turnId?: string;
   timestamp: Date;
   /**
-   * The prompt the turn folds under, or its first loaded tool call when the prompt is above the
-   * loaded history. Keys the reader's expanded turns.
+   * Stable disclosure key for this turn (`turn:<turnId>` when known, else the reply's message id),
+   * invariant whether or not the turn's prompt is loaded yet.
    */
   hostId: string;
   expanded: boolean;
+  /** True when this turn sits at the start of loaded history and older rows exist above it. */
+  isPartial?: boolean;
   tools: OverviewSummary;
 }
 

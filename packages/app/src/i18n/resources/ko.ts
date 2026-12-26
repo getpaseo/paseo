@@ -1987,6 +1987,7 @@ export const ko: TranslationResources = {
     chooseModelForCommands: "명령을 보려면 모델을 선택하세요",
   },
   loadOlderHistory: {
+    action: "이전 내용 불러오기",
     failed: "이전 기록을 불러올 수 없습니다",
   },
   imageAttachmentPicker: {
@@ -2880,6 +2881,7 @@ export const ko: TranslationResources = {
   },
   turnSummary: {
     details: "턴 세부 정보 보기",
+    partial: "일부",
     sentBy: "{{name}}이(가) 보냄",
     showMore: "더 보기",
     showLess: "접기",

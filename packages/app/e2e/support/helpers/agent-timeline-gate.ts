@@ -22,6 +22,7 @@ export interface OlderTimelinePagesGate {
   getRepeatedEntryCount(): number;
   getOwnedEntryCountContaining(text: string): number;
   releasePage(pageNumber: number): void;
+  failPage(pageNumber: number): void;
 }
 
 export interface DaemonHydrationGate {
@@ -386,7 +387,35 @@ export async function holdAgentOlderTimelinePages(
   const entryKeys = new Set<string>();
   const ownedEntries = new Map<string, string>();
   const releasedPages = new Set<number>();
+  const failedPages = new Set<number>();
   const delayedForwards = new Map<number, Array<() => void>>();
+
+  const buildFailedTimelineResponse = (message: WebSocketMessage): WebSocketMessage => {
+    const envelope = parseWebSocketJson(message) as {
+      message: { payload: Record<string, unknown> };
+    };
+    return JSON.stringify({
+      ...envelope,
+      message: {
+        ...envelope.message,
+        payload: {
+          ...envelope.message.payload,
+          agent: null,
+          epoch: "",
+          reset: false,
+          staleCursor: false,
+          gap: false,
+          window: { minSeq: 0, maxSeq: 0, nextSeq: 0 },
+          startCursor: null,
+          endCursor: null,
+          hasOlder: false,
+          hasNewer: false,
+          entries: [],
+          error: "Simulated older history failure",
+        },
+      },
+    });
+  };
 
   const routePattern =
     daemonPort === undefined ? daemonWsRoutePattern() : wsRoutePatternForPort(String(daemonPort));
@@ -422,12 +451,14 @@ export async function holdAgentOlderTimelinePages(
         responseCount += 1;
         repeatedEntryCount += recordRepeatedTimelineEntries(payload, entryKeys);
         const pageNumber = responseCount;
-        if (releasedPages.has(pageNumber)) {
-          ws.send(message);
+        const deliver = () =>
+          ws.send(failedPages.has(pageNumber) ? buildFailedTimelineResponse(message) : message);
+        if (releasedPages.has(pageNumber) || failedPages.has(pageNumber)) {
+          deliver();
           return;
         }
         const forwards = delayedForwards.get(pageNumber) ?? [];
-        forwards.push(() => ws.send(message));
+        forwards.push(deliver);
         delayedForwards.set(pageNumber, forwards);
         return;
       }
@@ -442,6 +473,11 @@ export async function holdAgentOlderTimelinePages(
       [...ownedEntries.values()].filter((text) => text.includes(value)).length,
     releasePage(pageNumber) {
       releasedPages.add(pageNumber);
+      for (const forward of delayedForwards.get(pageNumber) ?? []) forward();
+      delayedForwards.delete(pageNumber);
+    },
+    failPage(pageNumber) {
+      failedPages.add(pageNumber);
       for (const forward of delayedForwards.get(pageNumber) ?? []) forward();
       delayedForwards.delete(pageNumber);
     },

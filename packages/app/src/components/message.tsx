@@ -955,7 +955,7 @@ const expandableBadgeStylesheet = StyleSheet.create((theme) => ({
   qualifier: {
     flexShrink: 0,
     maxWidth: "50%",
-    paddingLeft: theme.spacing[2],
+    paddingStart: theme.spacing[2],
   },
   iconBadge: {
     width: 22,
@@ -971,6 +971,10 @@ const expandableBadgeStylesheet = StyleSheet.create((theme) => ({
     fontSize: theme.fontSize.base,
     fontWeight: theme.fontWeight.normal,
     flexShrink: 0,
+  },
+  labelShrinkable: {
+    flexShrink: 1,
+    minWidth: 0,
   },
   labelActive: {
     color: theme.colors.foreground,
@@ -1892,10 +1896,11 @@ export const ExpandableBadge = memo(function ExpandableBadge({
   const labelStyle = useMemo(
     () => [
       expandableBadgeStylesheet.label,
+      !secondaryLabel && expandableBadgeStylesheet.labelShrinkable,
       isActive && expandableBadgeStylesheet.labelActive,
       isLoading && expandableBadgeStylesheet.labelLoading,
     ],
-    [isActive, isLoading],
+    [isActive, isLoading, secondaryLabel],
   );
 
   // The title and the qualifier share this; the title only adds its margin.

@@ -2005,6 +2005,7 @@ export const ru: TranslationResources = {
     chooseModelForCommands: "Выберите модель, чтобы увидеть команды",
   },
   loadOlderHistory: {
+    action: "Загрузить ранее",
     failed: "Не удалось загрузить старую историю.",
   },
   imageAttachmentPicker: {
@@ -2913,6 +2914,7 @@ export const ru: TranslationResources = {
   },
   turnSummary: {
     details: "Показать подробности хода",
+    partial: "Частично",
     sentBy: "Отправлено агентом {{name}}",
     showMore: "Показать больше",
     showLess: "Свернуть",

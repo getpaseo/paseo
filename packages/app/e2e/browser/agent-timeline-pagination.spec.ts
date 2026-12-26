@@ -1,14 +1,24 @@
 import { expect, test } from "../support/fixtures";
+import { chatOutlineRail, expectChatOutlinePrompts } from "../support/helpers/chat-outline";
 import { openAgentChat, openAgentRoute } from "../support/helpers/mock-agent";
 import {
   withSpokenTimeline,
   captureSpokenTimeline,
+  clickLoadEarlierHistory,
+  clickRetryOlderHistory,
+  expectCompleteTurnSummary,
+  expectLoadEarlierVisible,
+  expectPartialTurnSummary,
+  expectRetryOlderHistoryVisible,
+  expectTurnSummaryExpanded,
+  expectTurnSummaryPositionPreserved,
   reloadSpokenTimeline,
   expectSpokenTimelinePrompt,
   sendSpokenTimelinePrompt,
   expectStableHistoryStartGutter,
   expectTimelineAtHistoryStart,
   expectTimelinePromptCentered,
+  expectTimelinePromptLandedBelowTop,
   expectTimelinePromptNotMounted,
   expectTimelinePromptPositionPreserved,
   expectTimelinePromptVisible,
@@ -16,6 +26,8 @@ import {
   holdDaemonHydration,
   holdOlderHistoryPages,
   makeLoadedTimelineFitViewport,
+  openTurnSummary,
+  rememberTurnSummaryPosition,
   rememberTimelineViewport,
   rememberTimelinePromptPosition,
   reloadAgentTimelineFromPersistedReplica,
@@ -23,6 +35,7 @@ import {
   scrollTimelineToOldestLoadedEdge,
   scrollTimelineToNewestLoadedEdge,
   seedLongMockAgentTimeline,
+  seedSplitOversizedTurnTimeline,
   scrollThroughOlderHistoryPages,
   seedRealisticOlderTimeline,
   sendLiveTurnBeforeHydration,
@@ -278,6 +291,72 @@ test.describe("Agent timeline pagination", () => {
       await expectTimelinePromptVisible(page, agent.oldestPrompt);
       await scrollTimelineToNewestLoadedEdge(page);
       await expectTimelinePromptVisible(page, livePrompt);
+    } finally {
+      await agent.cleanup();
+    }
+  });
+
+  test("stops auto-loading a folded split turn, recovers via Load earlier and Retry, preserves disclosure, and supports prompt jump", async ({
+    page,
+  }) => {
+    test.setTimeout(180_000);
+    await useChatDisplay(page, "collapseTurns");
+    await page.setViewportSize({ width: 1440, height: 900 });
+    const agent = await seedSplitOversizedTurnTimeline();
+    try {
+      const history = await holdOlderHistoryPages(page, agent, { itemPagedHost: true });
+
+      await test.step("open stops auto-loading on the cut turn and renders partial summary + Load earlier", async () => {
+        await openAgentChat(page, agent);
+        await expectLoadEarlierVisible(page);
+        await expectPartialTurnSummary(page, agent.initialLoadedCommands);
+        await expectTimelinePromptNotMounted(page, agent.oversizedTurnPrompt);
+        await history.expectSettledWithRequestedPages(0);
+      });
+
+      await test.step("opening the partial turn stays expanded across a failed Load earlier and Retry", async () => {
+        await openTurnSummary(page);
+        await expectLoadEarlierVisible(page);
+        const summaryBeforeRetry = await rememberTurnSummaryPosition(page);
+
+        // Fail the next manual load and verify Retry recovery without losing disclosure.
+        history.failPage(1);
+        await clickLoadEarlierHistory(page);
+        await history.expectRequestedPages(1);
+        await expectRetryOlderHistoryVisible(page);
+        await expectTurnSummaryExpanded(page);
+
+        await clickRetryOlderHistory(page);
+        await history.expectRequestedPages(2);
+        history.releasePage(2);
+        await history.expectSettledWithRequestedPages(2);
+        await expectTurnSummaryPositionPreserved(page, summaryBeforeRetry);
+        await expectPartialTurnSummary(page, agent.afterFirstManualLoadCommands);
+        await expectTurnSummaryExpanded(page);
+        await expectLoadEarlierVisible(page);
+      });
+
+      await test.step("Load earlier completes the split turn, removes Partial, anchors scroll, and keeps disclosure open", async () => {
+        const summaryBeforeComplete = await rememberTurnSummaryPosition(page);
+        await clickLoadEarlierHistory(page);
+        await history.expectRequestedPages(3);
+
+        history.releasePage(3);
+        await history.expectSettledWithRequestedPages(3);
+        await expectTurnSummaryPositionPreserved(page, summaryBeforeComplete);
+        await expectCompleteTurnSummary(page, agent.totalCommands);
+        await expectTurnSummaryExpanded(page);
+
+        await scrollTimelineToOldestLoadedEdge(page);
+        await expectTimelinePromptVisible(page, agent.oversizedTurnPrompt);
+      });
+
+      await test.step("jumping to the oldest prompt via Chat outline lands cleanly", async () => {
+        const rail = chatOutlineRail(page);
+        await expectChatOutlinePrompts(page, 7);
+        await rail.getByRole("tab").first().click();
+        await expectTimelinePromptLandedBelowTop(page, agent.oldestPrompt);
+      });
     } finally {
       await agent.cleanup();
     }
