@@ -198,12 +198,19 @@ test.describe("Agent timeline resume", () => {
       });
 
       await test.step("display-only cached reload shows Updating messages until the overdue tail arrives", async () => {
-        await scrollTimelineUntilOlderHistoryIsReachable(page, agent.firstOlderPagePrompt);
+        // More rows than the cache stores for one chat, so it keeps a tail without coverage.
+        await agent.client.sendAgentMessage(
+          agent.agentId,
+          "Emit 205 assistant messages before synthetic user message.",
+        );
+        await agent.client.waitForFinish(agent.agentId, 15_000);
+        const newestReply = "Synthetic pre-echo message 205";
+        await expectTimelinePromptVisible(page, newestReply);
         await waitForDisplayOnlyTimelineCache(page, agent);
 
         const requests = rememberTimelineRequestCounts(gate, agent.agentId);
         await reopenWithTimelineTailUnanswered({ page, gate, agentId: agent.agentId });
-        await expectTimelinePromptVisible(page, agent.newestPrompt);
+        await expectTimelinePromptVisible(page, newestReply);
         gate.releaseHeldTimelineResponses();
         await expectCleanLoadingSurfaces(page, gate, requests);
       });

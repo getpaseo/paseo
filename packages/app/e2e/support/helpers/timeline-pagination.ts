@@ -379,7 +379,8 @@ export async function reloadAgentTimelineFromPersistedReplica(
       const timeline = cache?.hosts
         ?.flatMap((host) => host.timelines)
         .find((candidate) => candidate.agentId === agent.agentId);
-      return timeline?.items?.length === 50;
+      // The cache holds its row limit, so it dropped older rows and kept no coverage.
+      return timeline?.items?.length === 200 && timeline.range === null;
     })
     .toBe(true);
 
