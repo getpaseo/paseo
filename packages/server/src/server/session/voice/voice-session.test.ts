@@ -87,7 +87,7 @@ function createFakeHost(): FakeVoiceHost {
   };
 }
 
-function createVoiceSession(tts: TextToSpeechProvider | null = null) {
+function createVoiceSession(tts: TextToSpeechProvider | null = null, restoreDelayMs = 0) {
   let speakHandler: VoiceSpeakHandler | undefined;
   const detector = new FakeVoiceTurnDetectionSession();
   const sttSession = new FakeVoiceSttSession();
@@ -113,6 +113,7 @@ function createVoiceSession(tts: TextToSpeechProvider | null = null) {
     },
     stt,
     voice: { turnDetection },
+    restoreDelayMs,
   });
   return {
     voiceSession,
@@ -210,6 +211,37 @@ describe("VoiceSession streaming transcription", () => {
       await voiceSession.cleanup();
       await playback.catch(() => {});
     }
+  });
+
+  test("applies voice mode switches in request order when turning on is slow", async () => {
+    const { voiceSession, host } = createVoiceSession();
+    let finishReload = () => {};
+    const reloading = new Promise<void>((resolve) => {
+      finishReload = resolve;
+    });
+    const reload = vi.fn(async (agentId: string) => {
+      await reloading;
+      return { id: agentId } as unknown as ManagedAgent;
+    });
+    host.reloadAgentSession = reload;
+
+    const on = voiceSession.handleSetVoiceMode(true, VOICE_AGENT_ID, "req-on");
+    await vi.waitFor(() => expect(reload).toHaveBeenCalledTimes(1));
+    const off = voiceSession.handleSetVoiceMode(false, VOICE_AGENT_ID, "req-off");
+    await settle();
+    finishReload();
+    await Promise.all([on, off]);
+
+    const responses = host.emitted.flatMap((message) =>
+      message.type === "set_voice_mode_response"
+        ? [[message.payload.requestId, message.payload.enabled]]
+        : [],
+    );
+    expect(responses).toEqual([
+      ["req-on", true],
+      ["req-off", false],
+    ]);
+    await voiceSession.cleanup();
   });
 
   test("surfaces a refused voice-mode agent interruption", async () => {
@@ -444,6 +476,71 @@ describe("VoiceSession streaming transcription", () => {
     }
   });
 
+  test("starts listening without waiting for the agent reload and holds what is said", async () => {
+    const loadAgent = async (agentId: string) =>
+      ({ id: agentId, provider: "fast-start", config: {} }) as unknown as ManagedAgent;
+    // A first, ordinary start shows that the provider can speak.
+    const first = createVoiceSession();
+    first.host.loadAgent = loadAgent;
+    await first.voiceSession.handleSetVoiceMode(true, VOICE_AGENT_ID);
+    await first.voiceSession.cleanup();
+
+    const { voiceSession, detector, sttSession, host } = createVoiceSession();
+    let finishReload = () => {};
+    let slow = true;
+    host.loadAgent = loadAgent;
+    host.reloadAgentSession = (agentId) =>
+      new Promise((resolve) => {
+        const done = () => resolve({ id: agentId } as unknown as ManagedAgent);
+        if (slow) finishReload = done;
+        else done();
+      });
+
+    await voiceSession.handleSetVoiceMode(true, VOICE_AGENT_ID);
+    detector.emit("speech_started");
+    await settle();
+    detector.emit("speech_stopped");
+    await settle();
+    sttSession.emitCommitted({ segmentId: "segment-1", previousSegmentId: null });
+    sttSession.emitTranscript({
+      segmentId: "segment-1",
+      transcript: "said while loading",
+      isFinal: true,
+      language: "en",
+      avgLogprob: -0.1,
+      isLowConfidence: false,
+    });
+    await settle();
+    expect(host.spokenInput).toEqual([]);
+
+    finishReload();
+    await settle();
+    expect(host.spokenInput).toEqual([{ agentId: VOICE_AGENT_ID, text: "said while loading" }]);
+    slow = false;
+    await voiceSession.cleanup();
+  });
+
+  test("switching voice off and on again quickly does not reload the agent", async () => {
+    const agentId = "22222222-2222-4222-8222-222222222222";
+    const { voiceSession, host } = createVoiceSession(null, 60_000);
+    let config: Record<string, unknown> = {};
+    let reloads = 0;
+    host.loadAgent = async (id: string) =>
+      ({ id, provider: "quick-switch", config }) as unknown as ManagedAgent;
+    host.reloadAgentSession = async (id, overrides) => {
+      reloads += 1;
+      config = { ...config, ...overrides };
+      return { id } as unknown as ManagedAgent;
+    };
+
+    await voiceSession.handleSetVoiceMode(true, agentId);
+    await voiceSession.handleSetVoiceMode(false, agentId);
+    await voiceSession.handleSetVoiceMode(true, agentId);
+
+    expect(reloads).toBe(1);
+    await voiceSession.cleanup();
+  });
+
   test("rejects set_voice_mode and cleans up voice bridge when speak capability check fails", async () => {
     const events: string[] = [];
     const host = createFakeHost();
@@ -509,6 +606,7 @@ describe("VoiceSession streaming transcription", () => {
       host,
       logger: pino({ level: "silent" }),
       sessionId: "voice-disable-order-test",
+      restoreDelayMs: 0,
       sttLanguage: "en",
       tts: null,
       stt: { id: "local", createSession: vi.fn(() => new FakeVoiceSttSession()) },
@@ -530,6 +628,7 @@ describe("VoiceSession streaming transcription", () => {
     order.length = 0;
 
     await voiceSession.handleSetVoiceMode(false, VOICE_AGENT_ID, "req-off");
+    await new Promise((resolve) => setTimeout(resolve, 5));
 
     expect(order).toEqual(["unregister-speak", "unregister-ctx", `reload:${VOICE_AGENT_ID}`]);
   });
@@ -582,6 +681,7 @@ describe("VoiceSession streaming transcription", () => {
     ).toMatchObject({ behavior: "deny" });
 
     await voiceSession.handleSetVoiceMode(false, VOICE_AGENT_ID, "req-off");
+    await new Promise((resolve) => setTimeout(resolve, 5));
 
     expect(reloads[1]?.toolPolicy).toEqual(ownPolicy);
   });
