@@ -301,7 +301,7 @@ describe("CommandCenterFullscreen inverted search", () => {
     });
   });
 
-  afterEach(() => {
+  afterEach(async () => {
     useKeyboardShortcutsStore.setState({
       commandCenterOpen: false,
       commandCenterTab: "all",
@@ -311,6 +311,9 @@ describe("CommandCenterFullscreen inverted search", () => {
     useSessionStore.getState().clearSession(SERVER_ID);
     cleanup();
     queryClient.clear();
+    if (window.innerWidth !== 1280 || window.innerHeight !== 800) {
+      await page.viewport(1280, 800);
+    }
   });
 
   it("shows archived matches from the head immediately, Searching archived while pending, no No matches, and appends deep matches when the host answers", async () => {

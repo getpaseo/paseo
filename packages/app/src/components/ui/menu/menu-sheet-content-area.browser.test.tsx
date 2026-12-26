@@ -22,13 +22,16 @@ beforeEach(() => vi.stubGlobal("React", React));
 let root: Root | null = null;
 let container: HTMLDivElement | null = null;
 
-afterEach(() => {
+afterEach(async () => {
   if (root) {
     act(() => root?.unmount());
     root = null;
   }
   container?.remove();
   container = null;
+  if (window.innerWidth !== 1280 || window.innerHeight !== 800) {
+    await page.viewport(1280, 800);
+  }
   vi.unstubAllGlobals();
 });
 

@@ -38,8 +38,11 @@ const geometry: WindowLayout = {
 const container = document.createElement("div");
 document.body.appendChild(container);
 const root = createRoot(container);
-afterEach(() => {
+afterEach(async () => {
   act(() => root.render(null));
+  if (window.innerWidth !== 1280 || window.innerHeight !== 800) {
+    await page.viewport(1280, 800);
+  }
 });
 
 const statusBarInsets = { top: 24, left: 0, right: 0, bottom: 20 };

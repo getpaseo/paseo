@@ -86,9 +86,12 @@ beforeEach(async () => {
   root = createRoot(container);
 });
 
-afterEach(() => {
+afterEach(async () => {
   act(() => root.unmount());
   document.body.replaceChildren();
+  if (window.innerWidth !== 1280 || window.innerHeight !== 800) {
+    await page.viewport(1280, 800);
+  }
   vi.unstubAllGlobals();
 });
 

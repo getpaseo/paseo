@@ -71,10 +71,13 @@ function mount(node: ReactNode): void {
   mounted.push({ root, container });
 }
 
-afterEach(() => {
+afterEach(async () => {
   for (const entry of mounted.splice(0)) {
     act(() => entry.root.unmount());
     entry.container.remove();
+  }
+  if (window.innerWidth !== 1280 || window.innerHeight !== 800) {
+    await page.viewport(1280, 800);
   }
 });
 
