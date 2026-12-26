@@ -310,6 +310,7 @@ const routedToolCases = [
     name: "full page screenshot",
     toolName: "browser_screenshot",
     input: { browserId: BROWSER_ID, fullPage: true },
+    timeoutMs: 40_000,
     command: { command: "screenshot", args: { browserId: BROWSER_ID, fullPage: true } },
     payload: {
       requestId: "req-full-page",
@@ -477,6 +478,7 @@ const routedToolCases = [
   name: string;
   toolName: string;
   input: Record<string, unknown>;
+  timeoutMs?: number;
   command: BrowserToolsExecuteInput["command"];
   payload: Extract<BrowserToolsResponsePayload, { ok: true }>;
   content: PaseoToolResult["content"];
@@ -861,7 +863,7 @@ describe("registerBrowserTools", () => {
 
   test.each(routedToolCases)(
     "$name routes browser id in command args and workspace id in the envelope",
-    async ({ toolName, input, command, payload, content, structuredResult }) => {
+    async ({ toolName, input, command, payload, content, structuredResult, timeoutMs }) => {
       const harness = new BrowserToolHarness();
       harness.broker.setResponse(payload);
 
@@ -872,6 +874,7 @@ describe("registerBrowserTools", () => {
           agentId: "agent-1",
           cwd: "/repo",
           workspaceId: "wks_workspace_a",
+          ...(timeoutMs ? { timeoutMs } : {}),
           command,
         },
       ]);
