@@ -31,6 +31,7 @@ export const SpeechTtsSettingsSchema = z.union([
 
 export const SpeechSettingsSchema = z
   .object({
+    sttProviders: z.array(z.object({ id: z.string(), name: z.string() })).optional(),
     dictation: z.object({ enabled: z.boolean(), stt: SpeechSttSettingsSchema }).passthrough(),
     voiceMode: z
       .object({

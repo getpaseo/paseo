@@ -41,7 +41,7 @@ const daemonTest = metroTest.extend<
   { projectOwnership: void },
   {
     e2eDaemonConfig: Record<string, unknown> | undefined;
-    e2eDaemonEnvironment: Record<string, string>;
+    e2eDaemonEnvironment: Record<string, string | undefined>;
     e2eForkProviders: string[];
     e2eInjectPaseoTools: boolean;
     e2eWorker: void;

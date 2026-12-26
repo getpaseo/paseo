@@ -251,6 +251,68 @@ describe("createSpeechService settings changes", () => {
     initializeLocalSpeechServicesMock.mockReset();
   });
 
+  it("routes speech to the selected installation and tracks hot removal", async () => {
+    initializeLocalSpeechServicesMock.mockResolvedValue(
+      localSpeech({ dictationStt: null, defaultModelIds: [] }),
+    );
+    const speechConfig = createSpeechConfig({
+      ...nothingEnabled.providers,
+      dictationStt: { provider: "plugin:first/asr", enabled: true, explicit: true },
+      voiceStt: { provider: "plugin:second/asr", enabled: true, explicit: true },
+    });
+    const runtime = createSpeechService({ logger: pino({ level: "silent" }), speechConfig });
+    runtime.start();
+    try {
+      await runtime.ready;
+      const provider = {
+        id: "asr",
+        name: "ASR",
+        sampleRate: 16000,
+        transcribe: async (_pcm: Uint8Array, { language }: { language?: string }) =>
+          language ?? "auto",
+      };
+      runtime.setPluginSttProviders("second", [provider]);
+      expect(runtime.resolveStt()?.id).toBe("plugin:second/asr");
+      expect(runtime.getReadiness().dictation.reasonCode).toBe("stt_unavailable");
+      expect(runtime.resolveDictationStt()).toBeNull();
+      runtime.setPluginSttProviders("first", [provider]);
+      expect(runtime.resolveDictationStt()?.id).toBe("plugin:first/asr");
+      expect(runtime.getReadiness().dictation.available).toBe(true);
+      const session = runtime.resolveDictationStt()!.createSession({
+        logger: pino({ level: "silent" }),
+        language: "stale",
+      });
+      const first = Promise.withResolvers<string>();
+      const next = Promise.withResolvers<string>();
+      session.on("transcript", ({ transcript }) => first.resolve(transcript));
+      session.on("error", (error) => {
+        first.reject(error);
+        next.resolve(String(error));
+      });
+      await session.connect();
+      session.appendPcm16(Buffer.from([1, 0]));
+      // Registering another engine republishes the original registration with a new wrapper.
+      runtime.setPluginSttProviders("first", [{ ...provider }, { ...provider, id: "another" }]);
+      session.commit();
+      expect(await first.promise).toBe("en");
+      runtime.reconfigure({ speechConfig: dictationOnly });
+      expect(runtime.resolveDictationStt()).toBeNull();
+      session.appendPcm16(Buffer.from([2, 0]));
+      session.commit();
+      expect(await next.promise).toContain("plugin:first/asr");
+      session.close();
+      runtime.reconfigure({ speechConfig });
+      expect(runtime.resolveDictationStt()?.id).toBe("plugin:first/asr");
+      runtime.setPluginSttProviders("first", []);
+      expect(runtime.getReadiness().dictation.reasonCode).toBe("stt_unavailable");
+      expect(runtime.getReadiness().dictation.message).toContain("plugin:first/asr");
+      expect(runtime.resolveDictationStt()).toBeNull();
+      expect(runtime.resolveStt()?.id).toBe("plugin:second/asr");
+    } finally {
+      await runtime.stop();
+    }
+  });
+
   it("applies new providers without a restart", async () => {
     initializeLocalSpeechServicesMock.mockResolvedValue(
       localSpeech({ dictationStt: createStubStt("dictation-local"), defaultModelIds: [] }),

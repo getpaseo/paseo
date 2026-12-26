@@ -52,6 +52,7 @@ import {
   getLocalModelState,
   resolveLocalModel,
   type LocalModelState,
+  type PluginSttOption,
   type SpeechProvider,
 } from "./voice-settings";
 
@@ -60,6 +61,7 @@ const ThemedCheck = withUnistyles(Check);
 export interface SpeechProviderSheetProps extends SpeechProviderFormSnapshot {
   title: string;
   localModels: LocalSpeechModels;
+  pluginOptions: readonly PluginSttOption[];
   visible: boolean;
   onClose: () => void;
   onDismiss: () => void;
@@ -84,6 +86,7 @@ export function SpeechProviderSheet({
   site,
   envOverrides,
   localModels,
+  pluginOptions,
   visible,
   onClose,
   onDismiss,
@@ -141,16 +144,18 @@ export function SpeechProviderSheet({
       testID="voice-provider-sheet"
     >
       <SettingsCard>
-        <ProviderRow state={state} model={model} />
+        <ProviderRow state={state} model={model} pluginOptions={pluginOptions} />
       </SettingsCard>
-      {state.provider === "local" ? (
+      {state.provider !== "openai" ? (
         <>
           {state.kind === "stt" ? (
             <SettingsCard>
               <LanguageField state={state} model={model} />
             </SettingsCard>
           ) : null}
-          <LocalModelList state={state} model={model} localModels={localModels} />
+          {state.provider === "local" ? (
+            <LocalModelList state={state} model={model} localModels={localModels} />
+          ) : null}
         </>
       ) : (
         <OpenAiFields state={state} model={model} />
@@ -168,10 +173,14 @@ function setByHint(t: TFunction, source: SpeechProviderFieldSource): string | un
   return source.envVar ? t("settings.voice.setBy", { name: source.envVar }) : undefined;
 }
 
-function ProviderRow({ state, model }: FormProps) {
+function ProviderRow({
+  state,
+  model,
+  pluginOptions,
+}: FormProps & Pick<SpeechProviderSheetProps, "pluginOptions">) {
   const { t } = useTranslation();
   const source = state.fields.provider;
-  const options = useMemo(
+  const builtins = useMemo(
     () =>
       SPEECH_PROVIDERS.map((provider) => ({
         value: provider,
@@ -180,10 +189,26 @@ function ProviderRow({ state, model }: FormProps) {
       })),
     [source.readOnly, t],
   );
+  const options = useMemo(() => [...builtins, ...pluginOptions], [builtins, pluginOptions]);
+  const usePicker =
+    state.kind === "stt" && (pluginOptions.length > 0 || state.provider.startsWith("plugin:"));
+  if (usePicker) {
+    return (
+      <SettingsSelect<SpeechProvider>
+        label={t("settings.voice.provider")}
+        hint={setByHint(t, source)}
+        options={options}
+        value={state.provider}
+        onValueChange={model.setProvider}
+        disabled={source.readOnly}
+        testID="voice-provider-picker"
+      />
+    );
+  }
   return (
     <SettingsRow label={t("settings.voice.provider")} hint={setByHint(t, source)}>
       <SegmentedControl<SpeechProvider>
-        options={options}
+        options={builtins}
         value={state.provider}
         onValueChange={model.setProvider}
         testID="voice-provider-picker"

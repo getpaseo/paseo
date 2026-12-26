@@ -14,7 +14,7 @@ export interface E2EWorkerOptions {
   forkProviders?: string[];
   injectPaseoTools?: boolean;
   daemonConfig?: Record<string, unknown>;
-  environment?: Record<string, string>;
+  environment?: Record<string, string | undefined>;
 }
 
 function resolveOptionalHome(value: string | undefined): string | null {

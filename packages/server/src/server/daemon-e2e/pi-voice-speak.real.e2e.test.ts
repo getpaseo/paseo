@@ -92,6 +92,8 @@ function createFakeVoiceSpeechService(spokenTexts: string[]): SpeechService {
     }),
     onReadinessChange: () => () => {},
     reconfigure: () => {},
+    setPluginSttProviders: () => {},
+    listPluginSttProviders: () => [],
     listLocalModels: async () => [],
     downloadLocalModel: () => {},
     deleteLocalModel: async () => {},

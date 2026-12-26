@@ -1,6 +1,8 @@
 import type { Logger } from "pino";
 
 import type { PaseoOpenAIConfig, PaseoSpeechConfig } from "../bootstrap.js";
+import type { PluginSttProvider } from "../plugins/index.js";
+import { createPluginSttProvider } from "./providers/plugin-stt.js";
 import type { LocalSpeechModelId } from "./providers/local/config.js";
 import {
   LocalSpeechModelLibrary,
@@ -115,7 +117,9 @@ function buildRealtimeVoiceReadiness(params: {
       enabled: true,
       available: false,
       reasonCode: "stt_unavailable",
-      message: "Realtime voice is unavailable: speech-to-text service is not ready.",
+      message: params.providers.voiceStt.provider.startsWith("plugin:")
+        ? `Voice recognition provider ${params.providers.voiceStt.provider} is unavailable.`
+        : "Realtime voice is unavailable: speech-to-text service is not ready.",
       retryable: false,
       missingModelIds: [],
     };
@@ -160,7 +164,9 @@ function buildDictationReadiness(params: {
       enabled: true,
       available: false,
       reasonCode: "stt_unavailable",
-      message: "Dictation is unavailable: speech-to-text service is not ready.",
+      message: params.providers.dictationStt.provider.startsWith("plugin:")
+        ? `Dictation provider ${params.providers.dictationStt.provider} is unavailable.`
+        : "Dictation is unavailable: speech-to-text service is not ready.",
       retryable: false,
       missingModelIds: [],
     };
@@ -313,6 +319,8 @@ export interface SpeechServiceConfig {
 }
 
 export interface SpeechService {
+  setPluginSttProviders: (pluginId: string, providers: readonly PluginSttProvider[]) => void;
+  listPluginSttProviders: () => { id: string; name: string }[];
   resolveStt: () => SpeechToTextProvider | null;
   resolveSttLanguage: () => string;
   resolveTts: () => TextToSpeechProvider | null;
@@ -368,6 +376,7 @@ export function createSpeechService(
   let sttService: SpeechToTextProvider | null = null;
   let ttsService: TextToSpeechProvider | null = null;
   let dictationSttService: SpeechToTextProvider | null = null;
+  const pluginStt = new Map<string, PluginSttProvider>();
   let turnDetectionService: TurnDetectionProvider | null = null;
   let localModelConfig: {
     modelsDir: string;
@@ -482,6 +491,38 @@ export function createSpeechService(
         : [];
   };
 
+  function selectStt(key: "voiceStt" | "dictationStt", builtin: SpeechToTextProvider | null) {
+    const { provider: id, enabled } = providers[key];
+    if (enabled === false) return null;
+    if (!id.startsWith("plugin:")) return builtin?.id.startsWith("plugin:") ? null : builtin;
+    if (!pluginStt.has(id)) return null;
+    return createPluginSttProvider(id, () => {
+      const site = providers[key];
+      if (site.enabled === false || site.provider !== id) return undefined;
+      const provider = pluginStt.get(id);
+      if (!provider) return undefined;
+      const language = speechConfig?.sttLanguages?.[key === "voiceStt" ? "voice" : "dictation"];
+      return { provider, language };
+    });
+  }
+
+  function setPluginSttProviders(pluginId: string, registrations: readonly PluginSttProvider[]) {
+    const prefix = `plugin:${pluginId}/`;
+    for (const id of pluginStt.keys()) {
+      if (id.startsWith(prefix)) pluginStt.delete(id);
+    }
+    for (const registration of registrations) {
+      pluginStt.set(prefix + registration.id, registration);
+    }
+    if (started && !stopped) refreshPluginSelection();
+  }
+
+  function refreshPluginSelection() {
+    sttService = selectStt("voiceStt", sttService);
+    dictationSttService = selectStt("dictationStt", dictationSttService);
+    publishReadinessIfChanged();
+  }
+
   const reconcileServices = async (): Promise<void> => {
     const nextLocalSpeech = await initializeLocalSpeechServices({
       providers,
@@ -502,9 +543,9 @@ export function createSpeechService(
 
     const previousLocalCleanup = localCleanup;
     turnDetectionService = nextOpenAiSpeech.turnDetectionService;
-    sttService = nextOpenAiSpeech.sttService;
+    sttService = selectStt("voiceStt", nextOpenAiSpeech.sttService);
     ttsService = nextOpenAiSpeech.ttsService;
-    dictationSttService = nextOpenAiSpeech.dictationSttService;
+    dictationSttService = selectStt("dictationStt", nextOpenAiSpeech.dictationSttService);
     localModelConfig = nextLocalSpeech.localModelConfig;
     localVoiceTtsProvider = nextLocalSpeech.localVoiceTtsProvider;
     localCleanup = nextLocalSpeech.cleanup;
@@ -669,6 +710,8 @@ export function createSpeechService(
     if (!started || stopped) {
       return;
     }
+    // A new recording must not reach a deselected plugin while local models initialize.
+    refreshPluginSelection();
     void reconcileAndFetchMissingModels().catch((error) => {
       logger.error({ err: error }, "Speech runtime failed to apply new configuration");
     });
@@ -738,6 +781,8 @@ export function createSpeechService(
   };
 
   return {
+    setPluginSttProviders,
+    listPluginSttProviders: () => Array.from(pluginStt, ([id, { name }]) => ({ id, name })),
     resolveTurnDetection: () => turnDetectionService,
     resolveStt: () => sttService,
     resolveSttLanguage: () => speechConfig?.sttLanguages?.voice ?? "en",

@@ -766,6 +766,15 @@ export class DaemonConfigStore {
     return this.current;
   }
 
+  public refreshSpeechSettings(): Promise<void> {
+    return this.enqueue(async () => {
+      this.applyReplacement(
+        { ...this.current, ...this.readSpeech(this.lastKnownPersisted) },
+        { removedProviders: [] },
+      );
+    });
+  }
+
   private readSpeech(
     persisted: PersistedConfig,
   ): Pick<MutableDaemonConfig, "features" | "envOverrides"> {

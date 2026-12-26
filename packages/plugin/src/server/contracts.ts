@@ -10,6 +10,19 @@ import type { PluginNotifications } from "./notifications.js";
 import type { TunnelProviderRegistration } from "./tunnel.js";
 import type { WorktreeManagerRegistration } from "./worktree.js";
 
+export interface SttProviderRegistration {
+  /** A lowercase slug unique within this plugin. */
+  readonly id: string;
+  readonly name: string;
+  /** Rate in Hz at which Paseo delivers mono PCM16LE. */
+  readonly sampleRate: number;
+  /** Returns one final transcript for a committed segment. Abort discards the result. */
+  transcribe(
+    pcm16: Uint8Array,
+    context: { language?: string; prompt?: string; signal: AbortSignal },
+  ): Promise<string>;
+}
+
 export interface PluginHandlerContext {
   /** Caller-scoped Paseo API acting as the calling `Account` with its live permissions. */
   readonly paseo: PaseoApi;
@@ -110,6 +123,7 @@ export interface PluginServerContext extends PluginLifecycleRegistration {
   registerProvider(provider: ProviderRegistration): void;
   registerUsageSource(source: UsageSourceRegistration): void;
   registerWorktreeManager(manager: WorktreeManagerRegistration): () => void;
+  registerSttProvider(provider: SttProviderRegistration): () => void;
   registerTunnelProvider(provider: TunnelProviderRegistration): () => void;
   registerAccessAuthenticator(authenticator: AccessAuthenticatorRegistration): () => void;
   notifications: PluginNotifications;

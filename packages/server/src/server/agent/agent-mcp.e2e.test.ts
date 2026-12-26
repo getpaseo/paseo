@@ -1508,6 +1508,8 @@ describe("voice-only speak MCP delivery", () => {
       }),
       onReadinessChange: () => () => {},
       reconfigure: () => {},
+      setPluginSttProviders: () => {},
+      listPluginSttProviders: () => [],
       listLocalModels: async () => [],
       downloadLocalModel: () => {},
       deleteLocalModel: async () => {},
