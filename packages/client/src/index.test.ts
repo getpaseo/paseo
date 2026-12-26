@@ -347,6 +347,7 @@ test("createPaseoApi borrows daemon capabilities without exposing connection own
     "providers",
     "schedules",
     "terminals",
+    "usage",
     "workspaces",
   ]);
   expect("connect" in paseo).toBe(false);
@@ -3180,6 +3181,8 @@ test("agent timeline listPrompts returns the prompt index without the wire envel
 interface GatedSdkCall {
   /** The `server_info.features` flag an older host lacks; the call must name it. */
   feature?: string;
+  /** What that older host still advertises. */
+  olderHost?: Record<string, boolean>;
   call: (client: PaseoClient) => unknown;
 }
 
@@ -3258,6 +3261,7 @@ const requestOptionCalls: Record<string, RequestCall> = {
   "schedules.resume": { call: (c, o) => c.schedules.resume("s", o) },
   "schedules.delete": { call: (c, o) => c.schedules.delete("s", o) },
   "schedules.runOnce": { call: (c, o) => c.schedules.runOnce("s", o) },
+  "usage.list": { feature: "usageSources", call: (c, o) => c.usage.list(o) },
   "agents.listRecentProviderSessions": {
     call: (c, o) => c.agents.listRecentProviderSessions(o),
   },
@@ -3327,6 +3331,11 @@ const gatedSdkCalls: Record<string, GatedSdkCall> = {
     call: (c) => c.terminals.ref("t").subscribe(() => {}),
   },
   "providers.listUsage": { call: (c) => c.providers.listUsage() },
+  "usage.list agentId": {
+    feature: "usageSources",
+    olderHost: { providerUsageList: true },
+    call: (c) => c.usage.list({ agentId: "a" }),
+  },
   "agents.subscribeAttention": {
     feature: "explicitEventSubscriptions",
     call: (c) => c.agents.subscribeAttention(() => {}),
@@ -3374,8 +3383,8 @@ describe.each(Object.entries(lostClients))("SDK feature gates %s", (_state, crea
   );
 });
 
-const featureGatedCalls = Object.entries(gatedSdkCalls).flatMap(([name, { feature, call }]) =>
-  feature ? [{ name, feature, call }] : [],
+const featureGatedCalls = Object.entries(gatedSdkCalls).flatMap(
+  ([name, { feature, olderHost, call }]) => (feature ? [{ name, feature, olderHost, call }] : []),
 );
 const everyGatedFeature = Object.fromEntries(
   featureGatedCalls.map(({ feature }) => [feature, true]),
@@ -3383,11 +3392,12 @@ const everyGatedFeature = Object.fromEntries(
 
 test.each(featureGatedCalls)(
   "$name names the $feature feature an older host lacks and sends nothing",
-  async ({ feature, call }) => {
+  async ({ feature, olderHost, call }) => {
     const { client, ws } = await connectClient({
       ownedSubscriptions: true,
       ...everyGatedFeature,
       [feature]: false,
+      ...olderHost,
     });
     const framesBefore = ws.sent.length;
 
@@ -4137,10 +4147,24 @@ test("workspace scripts are listed, started and stopped", async () => {
   await client.close();
 });
 
-test.each(Object.entries(requestOptionCalls))(
-  "%s waits for the host as long as timeoutMs",
-  async (_name, { call }) => {
-    const { client } = await connectClient({ ...WORKSPACE_FEATURES, ...everyGatedFeature });
+const deadlineCalls = [
+  ...Object.entries(requestOptionCalls).map(([name, { call }]) => ({ name, call, host: {} })),
+  // The same call reaches an older host through another request.
+  {
+    name: "usage.list on an older host",
+    call: requestOptionCalls["usage.list"].call,
+    host: { usageSources: false, providerUsageList: true },
+  },
+];
+
+test.each(deadlineCalls)(
+  "$name waits for the host as long as timeoutMs",
+  async ({ call, host }) => {
+    const { client } = await connectClient({
+      ...WORKSPACE_FEATURES,
+      ...everyGatedFeature,
+      ...host,
+    });
     vi.useFakeTimers();
     try {
       let failure: unknown;
@@ -4781,3 +4805,142 @@ test("a failed import rejects with the host's error", async () => {
   await expect(imported).rejects.toThrow("Session not found");
   await client.close();
 });
+
+const USAGE_REPORT = {
+  id: "codex:work",
+  account: { label: "Work" },
+  fetchedAt: "2026-05-16T00:10:00.000Z",
+  sourceId: "codex",
+  sourceLabel: "Codex",
+  report: { status: "available" as const, windows: [] },
+};
+const SECOND_USAGE_REPORT = {
+  ...USAGE_REPORT,
+  id: "claude:home",
+  sourceId: "claude",
+  sourceLabel: "Claude",
+  report: { status: "not_fetched" as const },
+};
+
+test("usage.list streams each report to onReport and resolves with all of them", async () => {
+  const { client, ws } = await connectClient({ usageSources: true, providerUsageList: true });
+  const heard: string[] = [];
+
+  const listed = client.usage.list({
+    requestId: "usage-1",
+    forceRefresh: true,
+    reportIds: ["codex:work", "claude:home"],
+    onReport: (report) => {
+      heard.push(report.id);
+      throw new Error("a listener failure is not a list failure");
+    },
+  });
+  expect(lastSent(ws)).toEqual({
+    type: "usage.list_reports.request",
+    requestId: "usage-1",
+    forceRefresh: true,
+    reportIds: ["codex:work", "claude:home"],
+  });
+  answer(ws, "usage.list_reports.update", { report: USAGE_REPORT });
+  expect(heard).toEqual(["codex:work"]);
+  answer(ws, "usage.list_reports.update", { report: SECOND_USAGE_REPORT });
+  answer(ws, "usage.list_reports.response", { error: null });
+
+  await expect(listed).resolves.toStrictEqual({ reports: [USAGE_REPORT, SECOND_USAGE_REPORT] });
+  expect(heard).toEqual(["codex:work", "claude:home"]);
+  await client.close();
+});
+
+test("usage.list asks for an agent's reports and rejects with the host's error", async () => {
+  const { client, ws } = await connectClient({ usageSources: true });
+
+  const listed = client.usage.list({ agentId: "agent_sdk" });
+  expect(lastSent(ws)).toMatchObject({ type: "usage.list_reports.request", agentId: "agent_sdk" });
+  answer(ws, "usage.list_reports.response", { error: "Unknown agent: agent_sdk" });
+
+  await expect(listed).rejects.toThrow("Unknown agent: agent_sdk");
+  await client.close();
+});
+
+const LEGACY_USAGE = {
+  fetchedAt: "2026-05-16T00:10:00.000Z",
+  providers: [
+    {
+      providerId: "codex",
+      displayName: "Codex",
+      status: "available",
+      planLabel: null,
+      windows: [],
+    },
+    {
+      providerId: "claude",
+      displayName: "Claude",
+      status: "error",
+      planLabel: null,
+      windows: [],
+      error: "offline",
+    },
+  ],
+};
+
+test("usage.list reads an older host and reports each entry to onReport", async () => {
+  const { client, ws } = await connectClient({ providerUsageList: true });
+  const heard: string[] = [];
+
+  const listed = client.usage.list({
+    requestId: "usage-legacy",
+    forceRefresh: true,
+    onReport: (report) => {
+      heard.push(report.id);
+      throw new Error("a listener failure is not a list failure");
+    },
+  });
+  expect(lastSent(ws)).toEqual({
+    type: "provider.usage.list.request",
+    requestId: "usage-legacy",
+  });
+  answer(ws, "provider.usage.list.response", LEGACY_USAGE);
+
+  const { reports } = await listed;
+  expect(reports.map((report) => [report.id, report.report.status])).toEqual([
+    ["codex", "available"],
+    ["claude", "error"],
+  ]);
+  expect(heard).toEqual(["codex", "claude"]);
+  await client.close();
+});
+
+test("usage.list narrows an older host's reports to reportIds", async () => {
+  const { client, ws } = await connectClient({ providerUsageList: true });
+  const heard: string[] = [];
+
+  const listed = client.usage.list({
+    reportIds: ["claude"],
+    onReport: (report) => heard.push(report.id),
+  });
+  answer(ws, "provider.usage.list.response", LEGACY_USAGE);
+
+  expect((await listed).reports.map((report) => report.id)).toEqual(["claude"]);
+  expect(heard).toEqual(["claude"]);
+  await client.close();
+});
+
+test.each([
+  ["a current host", { usageSources: true }],
+  ["an older host", { providerUsageList: true }],
+  ["a host without usage", {}],
+] as [string, Record<string, boolean>][])(
+  "usage.list refuses agentId with reportIds on %s",
+  async (_host, features) => {
+    const { client, ws } = await connectClient(features);
+    const both = { agentId: "agent_sdk", reportIds: ["codex"] };
+    const framesBefore = ws.sent.length;
+
+    // @ts-expect-error a JavaScript caller can pass both
+    await expect(client.usage.list(both)).rejects.toThrow(
+      "agentId and reportIds cannot be combined",
+    );
+    expect(ws.sent).toHaveLength(framesBefore);
+    await client.close();
+  },
+);

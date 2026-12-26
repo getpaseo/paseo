@@ -534,8 +534,44 @@ console.log(latest?.status, latest?.error);
 | `listControls(draftConfig, options?)` | `PaseoProviderControlsResult` | 返回草稿 Agent 将显示的控件以及将使用的选项，由 daemon 根据 `config.json` 默认值和草稿自身的 `providerOptions` 解析得出。 |
 | `listFeatures(draftConfig, options?)` | `PaseoProviderFeaturesResult` | 已弃用；请改用 `listControls`。                                                                                           |
 | `diagnostic(provider)`                | 诊断结果                      | 返回人类可读的设置诊断信息。                                                                                              |
-| `listUsage(options?)`                 | `PaseoProviderUsageResult`    | 返回规范化的订阅窗口、余额和 Provider 详情。不支持时以要求更新主机的错误 reject。选项：`requestId`。                      |
+| `listUsage(options?)`                 | `PaseoProviderUsageResult`    | 已弃用；请改用 [`client.usage.list()`](#clientusage)。                                                                    |
 | `subscribe(handler)`                  | 取消订阅函数                  | 请求之后的目录更新；取消订阅会释放这项需求。                                                                              |
+
+## `client.usage` {#clientusage}
+
+读取主机上各账户的配额和余额报告，数据来自主机的[用量来源](/docs/reference/plugins#usage-sources)。需要 `daemon.read` 权限。
+
+```ts
+const { reports } = await client.usage.list();
+
+for (const entry of reports) {
+  if (entry.report.status !== "available") continue;
+  for (const window of entry.report.windows) {
+    console.log(entry.sourceLabel, window.label, window.usedPct);
+  }
+}
+```
+
+`list(options?)` 返回 `Promise<{ reports: PaseoUsageReportEntry[] }>`。全部报告到齐后 resolve；失败时以主机的错误 reject，包括主机[关闭了用量功能](/docs/reference/configuration)的情况。
+
+| 选项                     | 含义                                                                  |
+| ------------------------ | --------------------------------------------------------------------- |
+| `agentId`                | 只返回该 Agent 所用的账户。不能与 `reportIds` 同时使用。              |
+| `reportIds`              | 只返回这些 `id` 的报告。主机此前没有列出过的 ID 会被忽略。            |
+| `forceRefresh`           | 不读主机缓存，重新获取。手动刷新的用量来源只有这样才会获取。          |
+| `onReport`               | 每收到一份报告调用一次，早于 `list` resolve。回调抛出的错误会被忽略。 |
+| `requestId`、`timeoutMs` | 设置请求 ID，以及等待主机的时长。                                     |
+
+每个条目包含 `id`、`sourceId`、`sourceLabel`、`account`、`fetchedAt` 和 `report`。`report.status` 取值如下：
+
+| 状态          | 含义                                                                |
+| ------------- | ------------------------------------------------------------------- |
+| `available`   | 包含 `windows`，可能还有 `balances`、`details` 和 `planLabel`。     |
+| `unavailable` | 读不到配额。`problem.kind` 为 `expired`、`rejected` 或 `no_quota`。 |
+| `error`       | 获取失败。`error` 是错误信息。                                      |
+| `not_fetched` | 手动刷新的用量来源，daemon 启动后还没有刷新过。                     |
+
+没有用量来源功能的旧主机，会用它的 Provider 用量列表生成报告。它会忽略 `forceRefresh`；带 `agentId` 调用 `list` 会以 `HostFeatureUnsupportedError` reject。
 
 ## `client.config` {#clientconfig}
 

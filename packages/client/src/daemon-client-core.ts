@@ -1907,6 +1907,14 @@ export function supportsUsageReports(features: ServerInfoStatusPayload["features
   return features?.usageSources === true || features?.providerUsageList === true;
 }
 
+/** A usage list selects one agent's accounts or some report IDs, not both. */
+export function assertOneUsageSelector(
+  options: { agentId?: string; reportIds?: string[] } | undefined,
+): void {
+  if (options?.agentId !== undefined && options.reportIds !== undefined)
+    throw new Error("agentId and reportIds cannot be combined");
+}
+
 export class TerminalKeepUnsupportedError extends Error {
   readonly code = "TERMINALS_KEEP_UNSUPPORTED";
   // Own fields reach the CLI's JSON error output, which desktop reads.
@@ -8163,9 +8171,13 @@ export class DaemonClientCore {
     );
   }
 
-  async listProviderUsage(options?: { requestId?: string }): Promise<ProviderUsageListPayload> {
+  async listProviderUsage(options?: {
+    requestId?: string;
+    timeout?: number;
+  }): Promise<ProviderUsageListPayload> {
     return this.sendNamespacedCorrelatedSessionRequest({
       requestId: options?.requestId,
+      timeout: options?.timeout,
       message: {
         type: "provider.usage.list.request",
       },
@@ -8176,6 +8188,7 @@ export class DaemonClientCore {
     options?: {
       agentId?: string;
       requestId?: string;
+      timeout?: number;
       forceRefresh?: boolean;
       reportIds?: string[];
     },
@@ -8185,51 +8198,58 @@ export class DaemonClientCore {
     if (!supportsUsageReports(features)) {
       throw new Error("Update the host to see usage.");
     }
-    if (options?.agentId !== undefined && options.reportIds !== undefined)
-      throw new Error("agentId and reportIds cannot be combined");
+    assertOneUsageSelector(options);
     // COMPAT(providerUsageList): added in v0.1.98, remove after 2027-03-26.
     if (features?.usageSources !== true) {
       if (options?.agentId !== undefined)
         return { requestId: this.createRequestId(options.requestId), reports: [] };
       // Released hosts serve a five-minute cache and have no forceRefresh option.
-      const payload = await this.listProviderUsage({ requestId: options?.requestId });
-      return {
-        requestId: payload.requestId,
-        reports: payload.providers
-          .filter(
-            (provider) => !options?.reportIds || options.reportIds.includes(provider.providerId),
-          )
-          .map((provider) => {
-            // COMPAT(providerUsageList): added in v0.1.98, remove after 2027-03-26.
-            // 0.10 reports have no typed problems; preserve their unavailable badge and error text.
-            let report: UsageListReportsPayload["reports"][number]["report"];
-            if (provider.status === "available") {
-              report = {
-                status: "available",
-                windows: provider.windows,
-                balances: provider.balances ?? undefined,
-                details: provider.details ?? undefined,
-                planLabel: provider.planLabel ?? undefined,
-              };
-            } else if (provider.status === "error") {
-              report = { status: "error", error: provider.error ?? "" };
-            } else {
-              report = {
-                status: "unavailable",
-                problem: { kind: "no_quota", detail: provider.error ?? "" },
-              };
-            }
-            return {
-              id: provider.providerId,
-              sourceId: provider.providerId,
-              sourceLabel: provider.displayName,
-              icon: legacyUsageIcon(provider.providerId),
-              account: {},
-              fetchedAt: provider.fetchedAt ?? payload.fetchedAt,
-              report,
+      const payload = await this.listProviderUsage({
+        requestId: options?.requestId,
+        timeout: options?.timeout,
+      });
+      const legacyReports: UsageReportEntry[] = payload.providers
+        .filter(
+          (provider) => !options?.reportIds || options.reportIds.includes(provider.providerId),
+        )
+        .map((provider) => {
+          // COMPAT(providerUsageList): added in v0.1.98, remove after 2027-03-26.
+          // 0.10 reports have no typed problems; preserve their unavailable badge and error text.
+          let report: UsageListReportsPayload["reports"][number]["report"];
+          if (provider.status === "available") {
+            report = {
+              status: "available",
+              windows: provider.windows,
+              balances: provider.balances ?? undefined,
+              details: provider.details ?? undefined,
+              planLabel: provider.planLabel ?? undefined,
             };
-          }),
-      };
+          } else if (provider.status === "error") {
+            report = { status: "error", error: provider.error ?? "" };
+          } else {
+            report = {
+              status: "unavailable",
+              problem: { kind: "no_quota", detail: provider.error ?? "" },
+            };
+          }
+          return {
+            id: provider.providerId,
+            sourceId: provider.providerId,
+            sourceLabel: provider.displayName,
+            icon: legacyUsageIcon(provider.providerId),
+            account: {},
+            fetchedAt: provider.fetchedAt ?? payload.fetchedAt,
+            report,
+          };
+        });
+      for (const report of legacyReports) {
+        try {
+          onReport?.(report);
+        } catch {
+          // A streamed report's listener cannot fail the list either.
+        }
+      }
+      return { requestId: payload.requestId, reports: legacyReports };
     }
     const requestId = this.createRequestId(options?.requestId);
     const reports: UsageReportEntry[] = [];
@@ -8253,6 +8273,7 @@ export class DaemonClientCore {
     try {
       const response = await this.sendRequest({
         requestId,
+        timeout: options?.timeout,
         message: {
           type: "usage.list_reports.request",
           requestId,

@@ -536,8 +536,44 @@ Schedules stored by older clients can report a `{ type: "every", everyMs }` cade
 | `listControls(draftConfig, options?)` | `PaseoProviderControlsResult` | Returns the controls a draft agent would show and the options it would run with, resolved from `config.json` defaults and the draft's `providerOptions`. |
 | `listFeatures(draftConfig, options?)` | `PaseoProviderFeaturesResult` | Deprecated; use `listControls`.                                                                                                                          |
 | `diagnostic(provider)`                | Diagnostic result             | Returns human-readable setup diagnostics.                                                                                                                |
-| `listUsage(options?)`                 | `PaseoProviderUsageResult`    | Returns normalized subscription windows, balances, and provider details. Rejects with an update-host error when unsupported. Options: `requestId`.       |
+| `listUsage(options?)`                 | `PaseoProviderUsageResult`    | Deprecated; use [`client.usage.list()`](#clientusage).                                                                                                   |
 | `subscribe(handler)`                  | Unsubscribe function          | Requests future catalog updates; unsubscribe releases demand.                                                                                            |
+
+## `client.usage` {#clientusage}
+
+Reads quota and balance reports for the accounts on the host, from its [usage sources](/docs/reference/plugins#usage-sources). Needs the `daemon.read` permission.
+
+```ts
+const { reports } = await client.usage.list();
+
+for (const entry of reports) {
+  if (entry.report.status !== "available") continue;
+  for (const window of entry.report.windows) {
+    console.log(entry.sourceLabel, window.label, window.usedPct);
+  }
+}
+```
+
+`list(options?)` returns `Promise<{ reports: PaseoUsageReportEntry[] }>`. It resolves once every report is in, and rejects with the host's error, including when [usage is turned off](/docs/reference/configuration) on the host.
+
+| Option                   | Meaning                                                                                            |
+| ------------------------ | -------------------------------------------------------------------------------------------------- |
+| `agentId`                | Only the accounts that agent runs on. Cannot be combined with `reportIds`.                         |
+| `reportIds`              | Only the reports with these `id` values. An ID the host has not listed before is left out.         |
+| `forceRefresh`           | Fetch again instead of reading the host's cache. A manual usage source is fetched only this way.   |
+| `onReport`               | Called with each report as it arrives, before `list` resolves. An error thrown from it is ignored. |
+| `requestId`, `timeoutMs` | Set the request ID, and how long to wait for the host.                                             |
+
+Each entry has an `id`, `sourceId`, `sourceLabel`, `account`, `fetchedAt`, and a `report`. `report.status` is one of:
+
+| Status        | Meaning                                                                         |
+| ------------- | ------------------------------------------------------------------------------- |
+| `available`   | Has `windows`, and may have `balances`, `details`, and `planLabel`.             |
+| `unavailable` | No quota could be read. `problem.kind` is `expired`, `rejected`, or `no_quota`. |
+| `error`       | The fetch failed. `error` has the message.                                      |
+| `not_fetched` | A manual usage source that has not been refreshed since the daemon started.     |
+
+An older host without usage sources builds the reports from its provider usage list. It ignores `forceRefresh`, and `list` with `agentId` rejects with `HostFeatureUnsupportedError`.
 
 ## `client.config` {#clientconfig}
 
