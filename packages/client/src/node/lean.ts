@@ -24,6 +24,7 @@ export {
   type PaseoTerminal,
   type PaseoTerminalActions,
 } from "../terminals/index.js";
+export { describePluginReads, queryPluginRead, type PluginReadDescriptor } from "./plugin-reads.js";
 
 /**
  * Node host client that uses envelope-level protocol parsing instead of loading
