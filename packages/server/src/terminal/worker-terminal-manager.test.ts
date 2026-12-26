@@ -46,6 +46,7 @@ import type { TerminalState } from "@getpaseo/protocol/messages";
 import type { TerminalActivity } from "@getpaseo/protocol/terminal-activity";
 import type {
   TerminalWorkerRequest,
+  WorkerListedTerminal,
   WorkerTerminalState,
   TerminalWorkerToParentMessage,
 } from "./terminal-worker-protocol.js";
@@ -206,9 +207,22 @@ class FakeTerminalWorker extends EventEmitter {
   readonly protocolVersion = TERMINAL_WORKER_PROTOCOL_VERSION;
   readonly sentMessages: TerminalWorkerRequest[] = [];
 
+  // Given a listing, the fake answers listTerminals on receipt, as a worker does.
+  constructor(private readonly listing?: WorkerListedTerminal[]) {
+    super();
+  }
+
   send(message: TerminalWorkerRequest, callback: (error: Error | null) => void): boolean {
     this.sentMessages.push(message);
     callback(null);
+    if (message.type === "listTerminals" && this.listing) {
+      this.emitWorkerMessage({
+        type: "response",
+        requestId: message.requestId,
+        ok: true,
+        result: this.listing,
+      });
+    }
     return true;
   }
 
@@ -1693,7 +1707,21 @@ it("frees the id of a timed-out create once the worker reports that it failed", 
 // The worker answers listTerminals ahead of its create queue, so adoption misses a queued create.
 it("keeps the id of an unfinished create across a reconnect to the same worker", async () => {
   const worker = new FakeTerminalWorker();
-  const reconnected = new FakeTerminalWorker();
+  // Another terminal in the listing shows when adoption has finished.
+  const reconnected = new FakeTerminalWorker([
+    {
+      terminal: {
+        id: "terminal-b",
+        name: "Shell",
+        cwd: "/workspace",
+        workspaceId: "ws-test",
+        activity: null,
+      },
+      state: createTerminalState(),
+      activityToken: null,
+      replayPreamble: "",
+    },
+  ]);
   manager = createWorkerTerminalManager({
     requestTimeoutMs: 20,
     worker,
@@ -1702,15 +1730,7 @@ it("keeps the id of an unfinished create across a reconnect to the same worker",
   const options = { id: "terminal-a", cwd: "/workspace", workspaceId: "ws-test" };
   await expect(manager.createTerminal(options)).rejects.toThrow("request timed out");
   worker.disconnect();
-  await expect
-    .poll(() => reconnected.sentMessages[0]?.type, { timeout: 10_000 })
-    .toBe("listTerminals");
-  reconnected.emitWorkerMessage({
-    type: "response",
-    requestId: reconnected.sentMessages[0]!.requestId,
-    ok: true,
-    result: [],
-  });
+  await expect.poll(() => manager?.getTerminal("terminal-b"), { timeout: 10_000 }).toBeDefined();
 
   await expect(manager.createTerminal(options)).rejects.toThrow("terminal_id_in_use");
 

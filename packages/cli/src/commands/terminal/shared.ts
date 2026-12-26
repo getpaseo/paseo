@@ -1,4 +1,5 @@
 import type { DaemonTarget } from "../../utils/daemon-target.js";
+import type { PaseoTerminalActions } from "@getpaseo/client";
 import { createTerminalActions } from "@getpaseo/client/node/lean";
 import { connectToDaemon, getDaemonHost } from "../../utils/client.js";
 import type { CommandError, CommandOptions } from "../../output/index.js";
@@ -75,11 +76,17 @@ export function toTerminalCommandError(code: string, action: string, err: unknow
 }
 
 export async function resolveTerminalId(
-  client: Awaited<ReturnType<typeof connectTerminalClient>>["client"],
+  client: { terminals: Pick<PaseoTerminalActions, "list"> },
   idOrName: string,
 ): Promise<string | null> {
   const payload = await client.terminals.list();
   return resolveTerminalIdentifier(idOrName, payload.entries);
+}
+
+// Every new id starts with `trm_`, so those four characters alone abbreviate none of them.
+function isIdAbbreviation(query: string, id: string): boolean {
+  const variablePart = id.replace(/^trm_/, "");
+  return variablePart.startsWith(query) || (query.length > "trm_".length && id.startsWith(query));
 }
 
 function resolveTerminalIdentifier(idOrName: string, terminals: TerminalLike[]): string | null {
@@ -94,11 +101,9 @@ function resolveTerminalIdentifier(idOrName: string, terminals: TerminalLike[]):
     return exactMatch.id;
   }
 
-  // A `trm_` id is also found by the start of its random part.
-  const prefixMatches = terminals.filter((terminal) => {
-    const id = terminal.id.toLowerCase();
-    return id.startsWith(query) || id.startsWith(`trm_${query}`);
-  });
+  const prefixMatches = terminals.filter((terminal) =>
+    isIdAbbreviation(query, terminal.id.toLowerCase()),
+  );
   if (prefixMatches.length === 1 && prefixMatches[0]) {
     return prefixMatches[0].id;
   }
