@@ -1,6 +1,7 @@
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { inputSchema } from "./shared/input.js";
 import { fetchUsage, discover, discoverSession } from "./server/usage.js";
+import { createKimiCodeProvider } from "./server/provider.js";
 
 export default function contribute(server: PluginServerContext) {
   server.registerUsageSource({
@@ -13,5 +14,9 @@ export default function contribute(server: PluginServerContext) {
     discover: (scope) => (scope.kind === "global" ? discover() : discoverSession(scope)),
     fetch: fetchUsage,
   });
-  return () => {};
+  const provider = createKimiCodeProvider();
+  server.registerProvider(provider);
+  return async () => {
+    await provider.dispose();
+  };
 }
