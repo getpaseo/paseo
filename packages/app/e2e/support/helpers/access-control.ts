@@ -120,6 +120,44 @@ export function holdPasswordChange(gate: DaemonWebSocketGate): ClientRequestRout
   );
 }
 
+/** Submits a password change, drops the host mid-save, verifies the footer error, and retries after reconnect. */
+export async function changeHostPasswordAcrossDisconnect(
+  page: Page,
+  gate: DaemonWebSocketGate,
+  passwords: { current: string; next: string },
+): Promise<void> {
+  const held = holdPasswordChange(gate);
+  try {
+    await submitHostPasswordChange(page, passwords);
+    await held.waitForHeldRequest();
+    await gate.drop();
+    await expectSheetLostConnection(page, "daemon-password");
+  } finally {
+    held.remove();
+  }
+  gate.restore();
+  await expectDevicesPageOnline(page);
+  await page.getByTestId("daemon-password-submit-button").click();
+  await expectHostPasswordSheetClosed(page);
+  await expectToast(page, "Password changed.");
+}
+
+/** Holds the next invite creation request until the test releases or drops it. */
+export function holdInviteCreate(gate: DaemonWebSocketGate): ClientRequestRouteHandle {
+  return gate.routeClientRequests(
+    (request) => (request.type === "access.invitation.create.request" ? "hold" : null),
+    "The invite creation is held",
+  );
+}
+
+/** Holds the host status read that refreshes invite addresses after reconnect. */
+export function holdInviteRefresh(gate: DaemonWebSocketGate): ClientRequestRouteHandle {
+  return gate.routeClientRequests(
+    (request) => (request.type === "daemon.get_status.request" ? "hold" : null),
+    "The invite refresh is held",
+  );
+}
+
 /** The password was submitted and its form is still open, waiting for the host. */
 export async function expectSettingHostPassword(page: Page): Promise<void> {
   const submit = page.getByRole("button", { name: "Setting...", exact: true });

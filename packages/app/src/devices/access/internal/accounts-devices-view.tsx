@@ -101,11 +101,7 @@ function OfflineConnectionBanner({
     connectionStatus === "connecting"
       ? t("devices.offline.reconnecting")
       : t("devices.offline.hostOffline");
-  return (
-    <View style={settingsStyles.section}>
-      <Alert size="sm" variant="warning" title={title} testID="devices-offline-banner" />
-    </View>
-  );
+  return <Alert size="sm" variant="warning" title={title} testID="devices-offline-banner" />;
 }
 
 /** The sheet is mounted fresh for each open, so one edit never carries into the next. */
@@ -264,9 +260,15 @@ function useSignOut(input: {
  * Once loaded, the screen stays mounted across disconnects and reconnects so no open sheet
  * disappears mid-action.
  */
-export function AccountsDevicesView({ data }: { data: DevicesData }) {
+export function AccountsDevicesView({
+  data,
+  renderConnectionAlert,
+}: {
+  data: DevicesData;
+  renderConnectionAlert?: (fallback?: ReactNode) => ReactNode;
+}) {
   const { t } = useTranslation();
-  const { serverId, serverInfo, isOnline, connectionStatus, hasConnectionError } = data;
+  const { serverId, serverInfo, isOnline, connectionStatus } = data;
   const access = useDaemonAccess(serverId, isOnline && data.daemonAccounts);
   const actions = useAccessActions(access);
   // A directory that just arrived is newer than the minute tick, so a fresh invite reads its full
@@ -285,23 +287,27 @@ export function AccountsDevicesView({ data }: { data: DevicesData }) {
   const signOut = useSignOut({ serverId, model, actions, nowMs });
 
   if (model === null) {
-    if (!isOnline) {
-      return <DevicesOfflineNotice />;
-    }
     return (
       <View>
-        <AccessLoadRow state={access.state} />
+        {renderConnectionAlert?.()}
+        {isOnline ? <AccessLoadRow state={access.state} /> : <DevicesOfflineNotice />}
       </View>
     );
   }
 
   const controlsDisabled = !isOnline || liveModel === null;
 
-  let banner: ReactNode = null;
-  if (!isOnline && !hasConnectionError) {
-    banner = <OfflineConnectionBanner connectionStatus={connectionStatus} />;
-  } else if (isOnline && access.state.status === "error") {
-    banner = (
+  const offlineFallback = !isOnline ? (
+    <OfflineConnectionBanner connectionStatus={connectionStatus} />
+  ) : undefined;
+  let connectionAlert: ReactNode = null;
+  if (renderConnectionAlert) {
+    connectionAlert = renderConnectionAlert(offlineFallback);
+  } else if (offlineFallback) {
+    connectionAlert = <View style={settingsStyles.section}>{offlineFallback}</View>;
+  }
+  const accessErrorBanner =
+    isOnline && access.state.status === "error" ? (
       <View style={settingsStyles.section}>
         <Alert
           size="sm"
@@ -311,8 +317,7 @@ export function AccountsDevicesView({ data }: { data: DevicesData }) {
           testID="devices-access-error-banner"
         />
       </View>
-    );
-  }
+    ) : null;
 
   const connectivity = canManageDaemon(serverInfo?.permissions) ? (
     <TailscaleSection serverId={serverId} />
@@ -343,7 +348,6 @@ export function AccountsDevicesView({ data }: { data: DevicesData }) {
         </View>
         <DevicesAccessSection
           serverId={serverId}
-          isOnline={isOnline}
           disabled={controlsDisabled}
           serverInfo={serverInfo}
           connections={data.connections}
@@ -381,7 +385,8 @@ export function AccountsDevicesView({ data }: { data: DevicesData }) {
 
   return (
     <View>
-      {banner}
+      {connectionAlert}
+      {accessErrorBanner}
       {body}
       {editProfileSheet}
       <PairOrInviteModal

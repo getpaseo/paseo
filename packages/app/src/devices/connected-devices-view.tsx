@@ -306,36 +306,52 @@ function OutboundHostRow({ host, nowMs }: { host: HostSummary; nowMs: number }) 
   );
 }
 
-function useOutboundHosts(serverId: string, enabled: boolean): HostDirectory | null {
+type OutboundHostsLoadState =
+  | { status: "loading" }
+  | { status: "ready"; directory: HostDirectory }
+  | { status: "unavailable" };
+
+function useOutboundHosts(
+  serverId: string,
+  { isOnline, supported }: { isOnline: boolean; supported: boolean },
+): OutboundHostsLoadState {
   const client = useHostRuntimeClient(serverId);
-  const [directory, setDirectory] = useState<HostDirectory | null>(null);
+  const enabled = isOnline && supported;
+  const [state, setState] = useState<OutboundHostsLoadState>({ status: "loading" });
 
   useEffect(() => {
     if (!enabled || !client) {
-      setDirectory(null);
+      setState(isOnline && !supported ? { status: "unavailable" } : { status: "loading" });
       return;
     }
     let active = true;
+    setState({ status: "loading" });
     const observation = client.observeHosts();
-    const apply = (next: HostDirectory) => {
-      if (active) setDirectory(next);
+    const apply = (directory: HostDirectory) => {
+      if (active) setState({ status: "ready", directory });
     };
     const unsubscribe = observation.subscribe({
       snapshot: apply,
       update: (message) => {
         if (message.type === "hosts.changed") apply(message.payload.directory);
       },
+      error: () => {
+        if (active) setState({ status: "unavailable" });
+      },
     });
-    void observation.ready.then(apply).catch(() => undefined);
+    void observation.ready.then(apply).catch(() => {
+      if (active) setState({ status: "unavailable" });
+    });
 
     return () => {
       active = false;
       unsubscribe();
       void observation.release();
     };
-  }, [client, enabled]);
+  }, [client, enabled, isOnline, supported]);
 
-  return directory;
+  if (isOnline && !supported) return { status: "unavailable" };
+  return state;
 }
 
 const EMPTY_SESSIONS: readonly DaemonSessionSummary[] = [];
@@ -411,7 +427,6 @@ function ConnectedClientsCardBody({
 
 export function DevicesAccessSection({
   serverId,
-  isOnline,
   disabled,
   serverInfo,
   connections,
@@ -419,9 +434,8 @@ export function DevicesAccessSection({
   callout,
 }: {
   serverId: string;
-  isOnline: boolean;
-  /** Disables row actions while the host is away without unmounting an open password sheet. */
-  disabled?: boolean;
+  /** Disables row actions while the host is away or refreshing without unmounting an open password sheet. */
+  disabled: boolean;
   serverInfo: DaemonServerInfo | null;
   /** Every connection, for naming those a new password ends. */
   connections: LiveClients;
@@ -457,7 +471,7 @@ export function DevicesAccessSection({
     return null;
   }
 
-  const rowDisabled = (disabled ?? !isOnline) || passwordManagedByEnv;
+  const rowDisabled = disabled || passwordManagedByEnv;
 
   let passwordHint: string | undefined;
   if (passwordManagedByEnv) {
@@ -501,18 +515,11 @@ export function DevicesAccessSection({
   );
 }
 
-/** Trims a host runtime connection error so empty strings never claim a visible banner slot. */
-export function formatHostConnectionError(lastError: string | null | undefined): string | null {
-  return typeof lastError === "string" && lastError.trim().length > 0 ? lastError.trim() : null;
-}
-
 export interface DevicesData {
   serverId: string;
   nowMs: number;
   isOnline: boolean;
   connectionStatus: HostRuntimeConnectionStatus;
-  /** True while `HostConnectionError` already occupies the top connection-alert slot. */
-  hasConnectionError: boolean;
   serverInfo: DaemonServerInfo | null;
   /** `server_info.features.daemonAccounts`: the host has accounts, protection and invitations. */
   daemonAccounts: boolean;
@@ -533,30 +540,22 @@ export function useDevicesData(serverId: string): DevicesData {
   const nowMs = useMinuteTick();
   const snapshot = useHostRuntimeSnapshot(serverId);
   const connectionStatus: HostRuntimeConnectionStatus = snapshot?.connectionStatus ?? "connecting";
-  const hasConnectionError =
-    Boolean(snapshot?.helloRejection) || formatHostConnectionError(snapshot?.lastError) !== null;
   const serverInfo = useSessionStore((state) => state.sessions[serverId]?.serverInfo ?? null);
 
   const isOnline = connectionStatus === "online";
   const supportsConnectedHosts = serverInfo?.features?.connectedHosts === true;
   const daemonAccounts = serverInfo?.features?.daemonAccounts === true;
 
-  const liveClients = useLiveClients(serverId);
+  const clients = useLiveClients(serverId);
   // Kept with the page, so a sheet names who it disconnects from its first frame.
-  const liveConnections = useEveryConnection(serverId);
-  const liveOutboundDirectory = useOutboundHosts(serverId, isOnline && supportsConnectedHosts);
-
-  // Retain the last settled snapshots while the host is away or reconnecting so the page and any
-  // open sheet keep what they showed instead of flashing back to loading.
-  const clients = useRetainedValue(liveClients, isOnline && liveClients.status !== "loading");
-  const connections = useRetainedValue(
-    liveConnections,
-    isOnline && liveConnections.status !== "loading",
-  );
-  const outboundDirectory = useRetainedValue(
-    liveOutboundDirectory,
-    isOnline && liveOutboundDirectory !== null,
-  );
+  const connections = useEveryConnection(serverId);
+  const liveOutbound = useOutboundHosts(serverId, {
+    isOnline,
+    supported: supportsConnectedHosts,
+  });
+  // Retain the last settled host directory across disconnects, and clear it if a reconnect fails
+  // or reports that connected hosts are no longer supported.
+  const outbound = useRetainedValue(liveOutbound, isOnline && liveOutbound.status !== "loading");
 
   const sessions = clients.status === "ready" ? clients.sessions : EMPTY_SESSIONS;
   const { hostLinks: inboundDaemons, clients: connectedClients } = useMemo(
@@ -583,7 +582,6 @@ export function useDevicesData(serverId: string): DevicesData {
     nowMs,
     isOnline,
     connectionStatus,
-    hasConnectionError,
     serverInfo,
     daemonAccounts,
     clients,
@@ -592,7 +590,7 @@ export function useDevicesData(serverId: string): DevicesData {
     inboundDaemons,
     hostNameBySessionId,
     routedByHostSessionId,
-    outboundHosts: outboundDirectory?.hosts ?? EMPTY_HOSTS,
+    outboundHosts: outbound.status === "ready" ? outbound.directory.hosts : EMPTY_HOSTS,
   };
 }
 
@@ -637,12 +635,11 @@ export function HostsSectionIfAny({ data }: { data: DevicesData }) {
 }
 
 /** The Devices screen of a host without accounts: its password and every connected client. */
-export function LegacyDevicesView({ data, disabled }: { data: DevicesData; disabled?: boolean }) {
+export function LegacyDevicesView({ data, disabled }: { data: DevicesData; disabled: boolean }) {
   return (
     <View>
       <DevicesAccessSection
         serverId={data.serverId}
-        isOnline={data.isOnline}
         disabled={disabled}
         serverInfo={data.serverInfo}
         connections={data.connections}

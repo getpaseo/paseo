@@ -22,13 +22,7 @@ import { Button } from "@/components/ui/button";
 import { Field, FormTextInput } from "@/components/ui/form-field";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { useToast } from "@/contexts/toast-context";
-import { useRetainedValue } from "@/hooks/use-retained-value";
-import {
-  useHostMutations,
-  useHostRuntimeClient,
-  useHostRuntimeIsConnected,
-  useHosts,
-} from "@/runtime/host-runtime";
+import { useHostMutations, useHostRuntimeClient, useHosts } from "@/runtime/host-runtime";
 import { confirmDialog } from "@/utils/confirm-dialog";
 import {
   changeDaemonPassword,
@@ -344,10 +338,8 @@ function useDaemonPasswordSubmission(
 
 export function useSetPasswordStep(serverId: string, sheetVisible: boolean): SetPasswordStep {
   const { t } = useTranslation();
-  const isOnline = useHostRuntimeIsConnected(serverId);
   // Read from the moment the sheet opens, so the step has it all on its first frame.
-  const liveClients = useEveryConnection(serverId, sheetVisible);
-  const clients = useRetainedValue(liveClients, isOnline && liveClients.status !== "loading");
+  const clients = useEveryConnection(serverId, sheetVisible);
   const host = usePasswordHost(serverId, clients, sheetVisible);
   const [model, setModel] = useState<DaemonPasswordFormModel | null>(null);
   const open = useCallback(() => setModel(openDaemonPasswordForm({ mode: "set", host })), [host]);

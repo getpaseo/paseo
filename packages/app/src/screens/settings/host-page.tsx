@@ -10,7 +10,7 @@ import SquareTerminal from "lucide-react-native/icons/square-terminal";
 import Trash2 from "lucide-react-native/icons/trash";
 import type { TFunction } from "i18next";
 import { useIsFocused } from "expo-router/react-navigation";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { Alert, Text, View } from "react-native";
 import { StyleSheet, useUnistyles, withUnistyles } from "react-native-unistyles";
@@ -33,7 +33,6 @@ import {
 } from "@/screens/settings/terminal-profile-edit-modal";
 import { LocalDaemonSection } from "@/desktop/components/desktop-updates-section";
 import { ConnectedDevicesView } from "@/devices";
-import { formatHostConnectionError } from "@/devices/connected-devices-view";
 import { useActiveRefusalHost } from "@/hosts/host-refusal-sheet-state";
 import { useDaemonConfig } from "@/hooks/use-daemon-config";
 import { useIsLocalDaemon, useLocalDaemonServerId } from "@/hooks/use-is-local-daemon";
@@ -228,7 +227,14 @@ function HostStatusBadges({ serverId }: { serverId: string }) {
   );
 }
 
-export function HostConnectionError({ serverId }: { serverId: string }) {
+export function HostConnectionError({
+  serverId,
+  fallback,
+}: {
+  serverId: string;
+  /** Shown in this same slot when the host has no refusal or error to report. */
+  fallback?: ReactNode;
+}) {
   const isFocused = useIsFocused();
   useActiveRefusalHost(serverId, isFocused);
   const snapshot = useHostRuntimeSnapshot(serverId);
@@ -246,33 +252,37 @@ export function HostConnectionError({ serverId }: { serverId: string }) {
       </View>
     );
   }
-  const connectionError = formatHostConnectionError(snapshot?.lastError);
-  if (!connectionError) return null;
-  return (
-    <View style={styles.connectionError}>
-      <InlineAlert
-        size="sm"
-        variant="error"
-        title={connectionError}
-        testID="host-connection-error"
-      />
-    </View>
-  );
+  const connectionError =
+    typeof snapshot?.lastError === "string" && snapshot.lastError.trim().length > 0
+      ? snapshot.lastError.trim()
+      : null;
+  if (connectionError) {
+    return (
+      <View style={styles.connectionError}>
+        <InlineAlert
+          size="sm"
+          variant="error"
+          title={connectionError}
+          testID="host-connection-error"
+        />
+      </View>
+    );
+  }
+  return fallback ? <View style={styles.connectionError}>{fallback}</View> : null;
 }
 
 export function HostDevicesPage({ serverId }: { serverId: string }) {
   const host = useHostProfile(serverId);
+  const renderConnectionAlert = useCallback(
+    (fallback?: ReactNode) => <HostConnectionError serverId={serverId} fallback={fallback} />,
+    [serverId],
+  );
 
   if (!host) {
     return <HostNotFound />;
   }
 
-  return (
-    <View>
-      <HostConnectionError serverId={serverId} />
-      <ConnectedDevicesView serverId={serverId} />
-    </View>
-  );
+  return <ConnectedDevicesView serverId={serverId} renderConnectionAlert={renderConnectionAlert} />;
 }
 
 export function HostToolsPage({ serverId }: { serverId: string }) {

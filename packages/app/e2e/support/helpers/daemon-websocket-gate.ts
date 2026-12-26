@@ -172,28 +172,12 @@ function stripAssistantMessageId(
   return JSON.stringify(envelope);
 }
 
-function stripCanonicalSubmittedPrompts(
-  text: string | null,
-  enabled: boolean,
-  messageType: unknown,
-): string | null {
-  if (!enabled || messageType !== "status" || text === null) return null;
-  const envelope = JSON.parse(text) as {
-    message?: { payload?: { status?: unknown; features?: Record<string, unknown> } };
-    payload?: { status?: unknown; features?: Record<string, unknown> };
-  };
-  const payload = envelope.message?.payload ?? envelope.payload;
-  if (payload?.status !== "server_info" || !payload.features) return null;
-  delete payload.features.canonicalSubmittedPrompts;
-  return JSON.stringify(envelope);
-}
-
 function stripServerInfoFeatures(
   text: string | null,
-  features: readonly string[],
+  features: ReadonlySet<string>,
   messageType: unknown,
 ): string | null {
-  if (features.length === 0 || messageType !== "status" || text === null) return null;
+  if (features.size === 0 || messageType !== "status" || text === null) return null;
   const envelope = JSON.parse(text) as {
     message?: { payload?: { status?: unknown; features?: Record<string, unknown> } };
     payload?: { status?: unknown; features?: Record<string, unknown> };
@@ -461,12 +445,11 @@ export async function installDaemonWebSocketGate(
   options: { port?: number; stripServerFeatures?: readonly string[] } = {},
 ) {
   const sockets = createDroppableSockets();
-  const strippedServerFeatures = options.stripServerFeatures ?? [];
+  const strippedServerFeatures = new Set(options.stripServerFeatures ?? []);
   let reconnectWithFreshClient = false;
   let suppressAgentStream = false;
   let forceTimelineEpochReset = false;
   let stripAssistantMessageIds = false;
-  let stripCanonicalSubmittedPromptsFeature = false;
   let shellToolCommandOverride: string | null = null;
   let failingTimelineAgentId: string | null = null;
   let holdingTimelineAgentId: string | null = null;
@@ -842,13 +825,6 @@ export async function installDaemonWebSocketGate(
     const isTimelineResponse = serverMessage?.type === "fetch_agent_timeline_response";
     apply(stripAssistantMessageId(current, stripAssistantMessageIds, serverMessage?.type));
     apply(rewriteShellToolCommand(current, shellToolCommandOverride));
-    apply(
-      stripCanonicalSubmittedPrompts(
-        current,
-        stripCanonicalSubmittedPromptsFeature,
-        serverMessage?.type,
-      ),
-    );
     apply(stripServerInfoFeatures(current, strippedServerFeatures, serverMessage?.type));
     if (isTimelineResponse) {
       apply(failTimelineResponse(current, failingTimelineAgentId));
@@ -1332,7 +1308,11 @@ export async function installDaemonWebSocketGate(
       stripAssistantMessageIds = stripped;
     },
     setCanonicalSubmittedPromptsStripped(stripped: boolean): void {
-      stripCanonicalSubmittedPromptsFeature = stripped;
+      if (stripped) {
+        strippedServerFeatures.add("canonicalSubmittedPrompts");
+      } else {
+        strippedServerFeatures.delete("canonicalSubmittedPrompts");
+      }
     },
     setShellToolCommandOverride(command: string | null): void {
       shellToolCommandOverride = command;

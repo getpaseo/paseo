@@ -55,6 +55,7 @@ import {
   cancelHostPasswordSheet,
   cancelSignOut,
   changeAccessFromHostCli,
+  changeHostPasswordAcrossDisconnect,
   confirmEnableAccessControl,
   confirmHostPasswordRemoval,
   confirmRequireRelayInvites,
@@ -100,6 +101,8 @@ import {
   expectToast,
   expectToConnectAgain,
   expectWrongHostPassword,
+  holdInviteCreate,
+  holdInviteRefresh,
   holdPasswordChange,
   interceptSignOut,
   openAddDeviceForPerson,
@@ -445,20 +448,10 @@ test("a sheet stays open and says so when the connection to the host is lost", a
       await expectHostPassword(page, "On");
       await page.setViewportSize({ width: 390, height: 844 });
       await openHostPasswordSheet(page);
-      const held = holdPasswordChange(gate);
-      await submitHostPasswordChange(page, {
+      await changeHostPasswordAcrossDisconnect(page, gate, {
         current: "initial-secret-1",
         next: "rotated-secret-2",
       });
-      await held.waitForHeldRequest();
-      await gate.drop();
-      await expectSheetLostConnection(page, "daemon-password");
-      held.remove();
-      gate.restore();
-      await expectDevicesPageOnline(page);
-      await page.getByTestId("daemon-password-submit-button").click();
-      await expectHostPasswordSheetClosed(page);
-      await expectToast(page, "Password changed.");
       await setHostPasswordFromAnotherDevice(daemon, null);
       await expectHostPassword(page, "Off");
     });
@@ -466,12 +459,28 @@ test("a sheet stays open and says so when the connection to the host is lost", a
     await test.step("Add device and Edit profile survive a connection drop on a phone", async () => {
       await page.setViewportSize({ width: 390, height: 844 });
       await openAddDeviceForPerson(page, "Alex");
-      await gate.drop();
-      await gate.waitForBlockedConnection();
-      await page.getByTestId("pair-or-invite-create").click();
-      await expectSheetLostConnection(page, "pair-or-invite");
-      gate.restore();
-      await expectDevicesPageOnline(page);
+      const heldCreate = holdInviteCreate(gate);
+      try {
+        await page.getByTestId("pair-or-invite-create").click();
+        await heldCreate.waitForHeldRequest();
+        await gate.drop();
+        await expectSheetLostConnection(page, "pair-or-invite");
+      } finally {
+        heldCreate.remove();
+      }
+      // Hold the reconnect status refresh: the open sheet keeps its draft and error visible,
+      // but blocks issuing an invite until the new connection answers.
+      const heldRefresh = holdInviteRefresh(gate);
+      try {
+        gate.restore();
+        await expectDevicesPageOnline(page);
+        await heldRefresh.waitForHeldRequest();
+        await expect(page.getByTestId("pair-or-invite-sheet")).toContainText("Add device for Alex");
+        await expect(page.getByTestId("pair-or-invite-create")).toBeDisabled();
+        heldRefresh.release();
+      } finally {
+        heldRefresh.remove();
+      }
       await submitInvite(page);
       await expectPairingOffer(page, daemon);
       await closePairOrInviteSheet(page);
@@ -622,20 +631,10 @@ test("sets, changes and removes the password of a host without accounts", async 
     await openHostPasswordSheet(page);
     await expectPasswordSheetSays(page, "Everyone using the current password is signed out.");
     await test.step("Dropping the connection mid-change keeps the sheet open with an error", async () => {
-      const held = holdPasswordChange(gate);
-      await submitHostPasswordChange(page, {
+      await changeHostPasswordAcrossDisconnect(page, gate, {
         current: "correct-horse-battery",
         next: "battery-staple",
       });
-      await held.waitForHeldRequest();
-      await gate.drop();
-      await expectSheetLostConnection(page, "daemon-password");
-      held.remove();
-      gate.restore();
-      await expectDevicesPageOnline(page);
-      await page.getByTestId("daemon-password-submit-button").click();
-      await expectHostPasswordSheetClosed(page);
-      await expectToast(page, "Password changed.");
     });
 
     await openHostPasswordSheet(page);

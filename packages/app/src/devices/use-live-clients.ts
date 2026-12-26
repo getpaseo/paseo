@@ -1,5 +1,6 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { DaemonClientsSnapshot } from "@getpaseo/protocol/daemon-clients";
+import { useRetainedValue } from "@/hooks/use-retained-value";
 import { useHostRuntimeClient, useHostRuntimeSnapshot } from "@/runtime/host-runtime";
 import { useSessionStore } from "@/stores/session-store";
 import { canManageAccess } from "./can-manage-access";
@@ -92,11 +93,20 @@ function useSessions(
     enabled: enabled && isOnline && supported && allowed,
     includeInternal,
   });
-  return useMemo(() => {
-    if (!hasServerInfo) return { status: "loading" };
+  const live = useMemo<LiveClients>(() => {
+    if (!enabled || !hasServerInfo) return { status: "loading" };
     if (!supported) return { status: "unavailable", reason: "unsupported" };
     if (!allowed) return { status: "unavailable", reason: "forbidden" };
     if (state.status === "ready") return { status: "ready", sessions: state.snapshot.sessions };
     return state;
-  }, [allowed, hasServerInfo, state, supported]);
+  }, [allowed, enabled, hasServerInfo, state, supported]);
+  const retainedServerIdRef = useRef(serverId);
+  const serverChanged = retainedServerIdRef.current !== serverId;
+  retainedServerIdRef.current = serverId;
+  // Retain the last settled snapshot across temporary disconnects while `enabled`,
+  // and clear retention whenever the caller turns observation off or switches hosts.
+  return useRetainedValue(
+    live,
+    serverChanged || !enabled || (isOnline && live.status !== "loading"),
+  );
 }
