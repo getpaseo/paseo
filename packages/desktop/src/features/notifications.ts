@@ -1,5 +1,6 @@
 import path from "node:path";
 import { existsSync } from "node:fs";
+import { writeFile } from "node:fs/promises";
 import { app, BrowserWindow, Notification, ipcMain, nativeImage } from "electron";
 import { getDesktopSettingsStore } from "../settings/desktop-settings-electron.js";
 
@@ -62,14 +63,19 @@ function focusSenderWindow(sender: Electron.WebContents): BrowserWindow | null {
   return win;
 }
 
-/**
- * macOS requires a notification to have been shown at least once before
- * the app appears in System Preferences > Notifications. We fire a
- * silent no-op notification during startup to ensure registration.
- */
-export function ensureNotificationCenterRegistration(): void {
+export async function ensureNotificationCenterRegistration(): Promise<void> {
   if (process.platform !== "darwin" || !Notification.isSupported()) {
     return;
+  }
+
+  // The first notification registers the app in System Settings. Even a silent
+  // probe can display a banner, so claim the attempt once per desktop profile.
+  const marker = path.join(app.getPath("userData"), "notification-registration-attempted");
+  try {
+    await writeFile(marker, "", { flag: "wx" });
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "EEXIST") return;
+    throw error;
   }
 
   const probe = new Notification({ title: app.name, silent: true });
