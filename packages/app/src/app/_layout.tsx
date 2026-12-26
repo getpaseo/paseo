@@ -21,7 +21,8 @@ import { ComposerEditingSessionsProvider } from "@/composer/editing-session";
 import { AppSurfaceStack } from "@/components/app-surface-stack";
 import "@/styles/unistyles";
 import { BottomSheetModalProvider } from "@gorhom/bottom-sheet";
-import { PortalProvider } from "@gorhom/portal";
+import { PortalHost, PortalProvider } from "@gorhom/portal";
+import { DragProvider } from "@/dnd";
 import { LucideProvider } from "lucide-react-native/context";
 import { useNavigationContainerRef, useRouter } from "expo-router";
 import {
@@ -915,11 +916,14 @@ function RuntimeProviders({ children }: { children: ReactNode }) {
 function RootOverlayProviders({ children }: { children: ReactNode }) {
   return (
     <ToastProvider>
-      <PortalProvider>
-        <BottomSheetModalProvider>
-          {children}
-          <WorkspaceTabCloseErrorToasts />
-        </BottomSheetModalProvider>
+      <PortalProvider shouldAddRootHost={false}>
+        <DragProvider>
+          <BottomSheetModalProvider>
+            {children}
+            <WorkspaceTabCloseErrorToasts />
+          </BottomSheetModalProvider>
+          <PortalHost name="root" />
+        </DragProvider>
       </PortalProvider>
     </ToastProvider>
   );
