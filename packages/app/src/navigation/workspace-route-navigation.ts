@@ -6,6 +6,7 @@ import type {
 import { router, type Href } from "expo-router";
 import {
   applyPendingSameHostWorkspace,
+  buildPendingReplaceParamsAction,
   cancelPendingSameHostWorkspace,
   consumePendingSameHostWorkspace,
   deriveRouteLocationFromRootState,
@@ -15,13 +16,14 @@ import {
   getPendingSameHostWorkspace,
   HOST_WORKSPACE_ROUTE_NAME,
   isNavigationStateLike,
+  notifyCommittedSameHostWorkspace,
+  readLiveRouteLocation,
   ROOT_HOST_ROUTE_NAME,
   setPendingSameHostWorkspace,
   type PendingSameHostWorkspace,
   type RouteLocation,
 } from "@/navigation/route-location";
 import {
-  buildHostWorkspaceRoute,
   encodeWorkspaceIdForPathSegment,
   getHostWorkspaceOpenParamFromPathname,
   parseHostWorkspaceRouteFromPathname,
@@ -62,15 +64,6 @@ let rootNavigationRef: NavigationContainerRefWithCurrent<ReactNavigation.RootPar
 let pendingIntent: { route: string; deps: NavigateToHostWorkspaceRouteDeps } | null = null;
 const barrierByNav = new WeakMap<object, DispatchBarrier>();
 
-function buildReplaceParamsAction(pending: PendingSameHostWorkspace): NavigationAction {
-  return {
-    type: "REPLACE_PARAMS",
-    target: pending.hostStackKey,
-    source: pending.routeKey,
-    payload: { params: pending.params },
-  } as NavigationAction;
-}
-
 function flushPendingSameHostReplaceParams(
   navigation: NavigationContainerRef<ReactNavigation.RootParamList>,
 ): void {
@@ -91,7 +84,11 @@ function flushPendingSameHostReplaceParams(
     barrier.flushing = true;
   }
   try {
-    dispatchAction(buildReplaceParamsAction(pending));
+    dispatchAction(buildPendingReplaceParamsAction(pending));
+    notifyCommittedSameHostWorkspace(navigation, {
+      serverId: pending.serverId,
+      workspaceId: pending.workspaceId,
+    });
   } finally {
     if (barrier) {
       barrier.flushing = false;
@@ -164,7 +161,11 @@ function installDispatchBarrier(
       if (!hasMountedHostWorkspaceRoute(rootState, stillPending)) return;
       barrier.flushing = true;
       try {
-        originalDispatch(buildReplaceParamsAction(stillPending));
+        originalDispatch(buildPendingReplaceParamsAction(stillPending));
+        notifyCommittedSameHostWorkspace(nav, {
+          serverId: stillPending.serverId,
+          workspaceId: stillPending.workspaceId,
+        });
       } finally {
         barrier.flushing = false;
       }
@@ -242,14 +243,7 @@ export function getCurrentRouteLocation(): RouteLocation {
   if (!nav) {
     return deriveRouteLocationFromRootState(undefined);
   }
-  const rootState = nav.getRootState?.() ?? nav.getState?.();
-  const base = deriveRouteLocationFromRootState(rootState);
-  const pending = getPendingSameHostWorkspace(nav);
-  const { location, stale } = applyPendingSameHostWorkspace(rootState, base, pending);
-  if (stale) {
-    consumePendingSameHostWorkspace(nav);
-  }
-  return location;
+  return readLiveRouteLocation(nav, nav.getRootState?.() ?? nav.getState?.());
 }
 
 /**
@@ -335,14 +329,8 @@ function dispatchSameHostWorkspaceSwitch(input: {
       {
         serverId: selection.serverId,
         workspaceId: selection.workspaceId,
-        encodedWorkspaceId,
         hostStackKey: focusedWorkspace.hostStackKey,
         routeKey: focusedWorkspace.routeKey,
-        pathname: buildHostWorkspaceRoute(selection.serverId, selection.workspaceId),
-        params: {
-          serverId: selection.serverId,
-          workspaceId: encodedWorkspaceId,
-        },
       },
       () => flushPendingSameHostReplaceParams(navigation),
     );

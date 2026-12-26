@@ -4,9 +4,15 @@ import {
   unstable_scheduleCallback as scheduleTask,
   type CallbackNode,
 } from "scheduler";
-import { decodeHostRouteSegment } from "@/utils/host-routes";
+import type { NavigationAction } from "expo-router/react-navigation";
+import {
+  buildHostWorkspaceRoute,
+  decodeHostRouteSegment,
+  encodeWorkspaceIdForPathSegment,
+} from "@/utils/host-routes";
 import {
   deriveRouteLocationFromPathname,
+  deriveRouteLocationFromRootState,
   getFocusedRouteFromNavigationState,
   isNavigationStateLike,
   type RouteLocation,
@@ -29,12 +35,15 @@ export interface FocusedHostWorkspaceRoute {
   readonly open: string | undefined;
 }
 
-export interface PendingSameHostWorkspace {
+export interface PendingSameHostDestination {
   readonly serverId: string;
   readonly workspaceId: string;
-  readonly encodedWorkspaceId: string;
   readonly hostStackKey: string;
   readonly routeKey: string;
+}
+
+export interface PendingSameHostWorkspace extends PendingSameHostDestination {
+  readonly encodedWorkspaceId: string;
   readonly pathname: string;
   readonly params: {
     readonly serverId: string;
@@ -48,6 +57,9 @@ interface ContainerPendingState {
   flushGeneration: number;
   onFlush: (() => void) | null;
   readonly listeners: Set<() => void>;
+  readonly committedListeners: Set<
+    (selection: { readonly serverId: string; readonly workspaceId: string }) => void
+  >;
 }
 
 const stateByContainer = new WeakMap<object, ContainerPendingState>();
@@ -123,6 +135,7 @@ function getOrCreateState(container: object): ContainerPendingState {
       flushGeneration: 0,
       onFlush: null,
       listeners: new Set(),
+      committedListeners: new Set(),
     };
     stateByContainer.set(container, state);
   }
@@ -140,6 +153,17 @@ function cancelScheduledFlush(state: ContainerPendingState): void {
 
 function notifyListeners(state: ContainerPendingState): void {
   for (const listener of Array.from(state.listeners)) listener();
+}
+
+export function buildPendingReplaceParamsAction(
+  pending: PendingSameHostWorkspace,
+): NavigationAction {
+  return {
+    type: "REPLACE_PARAMS",
+    target: pending.hostStackKey,
+    source: pending.routeKey,
+    payload: { params: pending.params },
+  } as NavigationAction;
 }
 
 export function getPendingSameHostWorkspace(source: unknown): PendingSameHostWorkspace | null {
@@ -160,15 +184,40 @@ export function subscribePendingSameHostWorkspace(
   };
 }
 
+export function subscribeCommittedSameHostWorkspace(
+  source: unknown,
+  listener: (selection: { readonly serverId: string; readonly workspaceId: string }) => void,
+): () => void {
+  const container = resolveNavigationContainerKey(source);
+  if (!container) return () => {};
+  const state = getOrCreateState(container);
+  state.committedListeners.add(listener);
+  return () => {
+    state.committedListeners.delete(listener);
+  };
+}
+
+export function notifyCommittedSameHostWorkspace(
+  source: unknown,
+  selection: { readonly serverId: string; readonly workspaceId: string },
+): void {
+  const container = resolveNavigationContainerKey(source);
+  const state = container ? stateByContainer.get(container) : undefined;
+  if (!state) return;
+  for (const listener of Array.from(state.committedListeners)) {
+    listener(selection);
+  }
+}
+
 /**
- * Records an optimistic Case-1 same-host workspace override on `source`, notifies
- * `RouteLocationStore` synchronously, and schedules `onFlush` behind a two-stage `LowPriority`
- * barrier so React Navigation's `SyncLane` `REPLACE_PARAMS` cannot coalesce into the destination
- * workspace's `DefaultLane` commit or passive effects.
+ * Records an optimistic Case-1 same-host workspace override on `source` from a single canonical
+ * destination, notifies live `RouteLocationStore` subscribers synchronously, and schedules
+ * `onFlush` behind a two-stage `LowPriority` barrier so React Navigation's `SyncLane`
+ * `REPLACE_PARAMS` cannot coalesce into the destination workspace's `DefaultLane` commit.
  */
 export function setPendingSameHostWorkspace(
   source: unknown,
-  next: PendingSameHostWorkspace,
+  destination: PendingSameHostDestination,
   onFlush: () => void,
 ): void {
   const container = resolveNavigationContainerKey(source);
@@ -176,6 +225,19 @@ export function setPendingSameHostWorkspace(
     onFlush();
     return;
   }
+  const encodedWorkspaceId = encodeWorkspaceIdForPathSegment(destination.workspaceId);
+  const next: PendingSameHostWorkspace = {
+    serverId: destination.serverId,
+    workspaceId: destination.workspaceId,
+    hostStackKey: destination.hostStackKey,
+    routeKey: destination.routeKey,
+    encodedWorkspaceId,
+    pathname: buildHostWorkspaceRoute(destination.serverId, destination.workspaceId),
+    params: {
+      serverId: destination.serverId,
+      workspaceId: encodedWorkspaceId,
+    },
+  };
   const state = getOrCreateState(container);
   cancelScheduledFlush(state);
   state.pending = next;
@@ -242,4 +304,27 @@ export function applyPendingSameHostWorkspace(
     }),
     stale: false,
   };
+}
+
+/**
+ * Pure single-owner read of the live route location for `source`, overlaying any active non-stale
+ * pending same-host override without mutating or cancelling pending navigation state.
+ */
+export function readLiveRouteLocation(source: unknown, rawState: unknown): RouteLocation {
+  const base = deriveRouteLocationFromRootState(rawState);
+  const pending = getPendingSameHostWorkspace(source);
+  return applyPendingSameHostWorkspace(rawState, base, pending).location;
+}
+
+/**
+ * Navigation-event reconciliation: clears a pending same-host override only when committed
+ * navigation state has moved past or caught up to it.
+ */
+export function reconcilePendingSameHostWorkspace(source: unknown, rawState: unknown): void {
+  const pending = getPendingSameHostWorkspace(source);
+  if (!pending) return;
+  const base = deriveRouteLocationFromRootState(rawState);
+  if (applyPendingSameHostWorkspace(rawState, base, pending).stale) {
+    consumePendingSameHostWorkspace(source);
+  }
 }

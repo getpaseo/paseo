@@ -148,8 +148,10 @@ function createOptimisticRouteStore(initialPathname: string) {
   const store: RouteLocationStore = {
     getSnapshot: () => baseStore.getSnapshot(),
     getCurrentLocation: () => baseStore.getCurrentLocation(),
+    getCommittedActiveWorkspace: () => baseStore.getCommittedActiveWorkspace(),
     getPendingSameHostWorkspace: () => pendingWorkspace,
     subscribe: (listener) => baseStore.subscribe(listener),
+    subscribeCommitted: (listener) => baseStore.subscribeCommitted(listener),
   };
   return {
     store,

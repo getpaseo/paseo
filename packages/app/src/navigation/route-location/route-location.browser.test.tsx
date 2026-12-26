@@ -821,7 +821,7 @@ describe("RouteLocationProvider + real StackRouter integration", () => {
     app.unmount();
   });
 
-  it("P2 #1 & P2 #2: imperative reader returns null on /settings after a jump, and commit persistence fires strictly once per switch", () => {
+  it("P2 #1 & P2 #2: imperative reader returns null on /settings after a jump, and commit persistence fires strictly once per switch", async () => {
     const commitSpy = vi.fn((selection: { serverId: string; workspaceId: string }) => {
       recordCommittedWorkspaceSelection(selection);
     });
@@ -847,17 +847,19 @@ describe("RouteLocationProvider + real StackRouter integration", () => {
     expect(commitSpy).toHaveBeenCalledTimes(1);
     expect(commitSpy).toHaveBeenLastCalledWith({ serverId: "srv-1", workspaceId: "ws-1" });
 
-    // Jump to ws-2 -> persists strictly once and records MRU.
+    // Jump to ws-2 -> live location updates immediately; commit persistence fires strictly once
+    // when deferred REPLACE_PARAMS commits.
     act(() => {
       navigateToWorkspace({ serverId: "srv-1", workspaceId: "ws-2" });
     });
+    expect(getLocation().activeWorkspace).toEqual({ serverId: "srv-1", workspaceId: "ws-2" });
+    await flushScheduler();
     expect(commitSpy).toHaveBeenCalledTimes(2);
     expect(commitSpy).toHaveBeenLastCalledWith({ serverId: "srv-1", workspaceId: "ws-2" });
     expect(workspaceMruStore.getOrder()[0]).toEqual({
       serverId: "srv-1",
       workspaceId: "ws-2",
     });
-    expect(getLocation().activeWorkspace).toEqual({ serverId: "srv-1", workspaceId: "ws-2" });
 
     // Open /settings after the jump -> imperative reader returns null (no stale jumpedWorkspaceRef).
     app.pushSettings("general");
@@ -1074,7 +1076,8 @@ describe("RouteLocationProvider + real StackRouter integration", () => {
     deckEvents.length = 0;
     commitSpy.mockClear();
 
-    // Case-1 switch ws-1 -> ws-2: synchronous press task must NOT commit RootStack/RN-nav.
+    // Case-1 switch ws-1 -> ws-2: synchronous press task must NOT commit RootStack/RN-nav or
+    // record a visit before REPLACE_PARAMS actually commits.
     navigateToHostWorkspaceRoute(buildHostWorkspaceRoute("srv-1", "ws-2"));
 
     expect(rootStackRenders).toBe(0);
@@ -1084,7 +1087,7 @@ describe("RouteLocationProvider + real StackRouter integration", () => {
       serverId: "srv-1",
       workspaceId: "ws-2",
     });
-    expect(commitSpy).toHaveBeenCalledExactlyOnceWith({ serverId: "srv-1", workspaceId: "ws-2" });
+    expect(commitSpy).not.toHaveBeenCalled();
 
     // Drain UserBlockingPriority (destination render), NormalPriority (passive effects),
     // and LowPriority (deferred REPLACE_PARAMS sync).
@@ -1102,19 +1105,20 @@ describe("RouteLocationProvider + real StackRouter integration", () => {
 
     // Deck rendered ws-2 strictly once — deferred REPLACE_PARAMS did not double-render the deck.
     expect(deckRenders).toEqual(["ws-2"]);
-    // React Navigation state is now synced to ws-2, and commit observer still fired strictly once.
+    // React Navigation state is now synced to ws-2, and commit observer fired strictly once.
     expect(getCommittedRouteParams(app.navigationRef)).toMatchObject({
       serverId: "srv-1",
       workspaceId: "ws-2",
     });
-    expect(commitSpy).toHaveBeenCalledTimes(1);
+    expect(commitSpy).toHaveBeenCalledExactlyOnceWith({ serverId: "srv-1", workspaceId: "ws-2" });
 
     app.unmount();
   });
 
-  it("rapid double-tap ws-1 -> ws-2 -> ws-3 before flush skips rendering ws-2 and flushes one REPLACE_PARAMS(ws-3)", async () => {
+  it("rapid double-tap ws-1 -> ws-2 -> ws-3 and bounce-back ws-3 -> ws-2 -> ws-3 skip rendering ws-2, flush one REPLACE_PARAMS, and never record skipped visits", async () => {
     const deckRenders: (string | null)[] = [];
     const dispatchedActions: Array<{ type: string; payload?: unknown }> = [];
+    const committedSelections: Array<{ serverId: string; workspaceId: string }> = [];
 
     const app = mountRealPaseoRouter({
       initialServerId: "srv-1",
@@ -1122,9 +1126,13 @@ describe("RouteLocationProvider + real StackRouter integration", () => {
       onDeckWorkspaceRender: (workspace) => {
         deckRenders.push(workspace?.workspaceId ?? null);
       },
+      onCommitActiveWorkspace: (selection) => {
+        committedSelections.push(selection);
+      },
     });
     await flushScheduler();
     deckRenders.length = 0;
+    committedSelections.length = 0;
 
     const unsubscribeAction = app.navigationRef.addListener("__unsafe_action__", ({ data }) => {
       dispatchedActions.push(data.action as { type: string; payload?: unknown });
@@ -1135,9 +1143,9 @@ describe("RouteLocationProvider + real StackRouter integration", () => {
 
     expect(getFocusedWorkspaceSelection()).toEqual({ serverId: "srv-1", workspaceId: "ws-3" });
     expect(dispatchedActions).toEqual([]);
+    expect(committedSelections).toEqual([]);
 
     await flushScheduler();
-    unsubscribeAction();
 
     expect(deckRenders).toEqual(["ws-3"]);
     expect(dispatchedActions).toHaveLength(1);
@@ -1145,6 +1153,28 @@ describe("RouteLocationProvider + real StackRouter integration", () => {
       type: "REPLACE_PARAMS",
       payload: { params: { serverId: "srv-1", workspaceId: "ws-3" } },
     });
+    expect(getCommittedRouteParams(app.navigationRef)).toMatchObject({
+      serverId: "srv-1",
+      workspaceId: "ws-3",
+    });
+    // Skipped ws-2 never entered committed visit history.
+    expect(committedSelections).toEqual([{ serverId: "srv-1", workspaceId: "ws-3" }]);
+
+    // Bounce-back ws-3 -> ws-2 -> ws-3 before flush: cancels ws-2 with zero REPLACE_PARAMS and
+    // never records ws-2 in committed visit history.
+    dispatchedActions.length = 0;
+    committedSelections.length = 0;
+    deckRenders.length = 0;
+
+    navigateToHostWorkspaceRoute(buildHostWorkspaceRoute("srv-1", "ws-2"));
+    navigateToHostWorkspaceRoute(buildHostWorkspaceRoute("srv-1", "ws-3"));
+
+    await flushScheduler();
+    unsubscribeAction();
+
+    expect(dispatchedActions).toEqual([]);
+    expect(deckRenders).toEqual([]);
+    expect(committedSelections).toEqual([]);
     expect(getCommittedRouteParams(app.navigationRef)).toMatchObject({
       serverId: "srv-1",
       workspaceId: "ws-3",
@@ -1316,6 +1346,10 @@ describe("RouteLocationProvider + real StackRouter integration", () => {
 
       await vi.waitFor(() => {
         expect(setWorkspacePinned).toHaveBeenCalledWith("ws-2", true);
+        const renameInput = document.querySelector<HTMLInputElement>(
+          '[data-testid="workspace-rename-modal-global"] input',
+        );
+        expect(renameInput?.value).toBe("Workspace Two");
       });
       expect(startedArchiveTargets).toContain("ws-2");
       expect(startedArchiveTargets).not.toContain("ws-1");
