@@ -9,7 +9,7 @@ import {
   type QueryKey,
 } from "@tanstack/react-query";
 import { useShallow } from "zustand/shallow";
-import { useHostQuery } from "@/data/host-query";
+import { useHostQuery, type HostQueryInput } from "@/data/host-query";
 import { useFetchQuery } from "@/data/query";
 import { useHostFeature } from "@/runtime/host-features";
 import {
@@ -229,19 +229,41 @@ function toQueryState(query: {
   return { data: query.data, error: query.error, isFetching: query.isFetching };
 }
 
+/**
+ * A host's own reports: the one read behind the settings page and the sidebar, which share a cache
+ * entry and differ only in when they ask.
+ */
+function useHostReportsQuery(
+  serverId: string | null,
+  timing: Pick<
+    HostQueryInput<
+      UsageReportEntry[],
+      Error,
+      UsageReportEntry[],
+      ReturnType<typeof usageReportsQueryKey>
+    >,
+    "enabled" | "refetchOnMount" | "refetchInterval"
+  >,
+) {
+  const queryClient = useQueryClient();
+  const host = serverId ?? "";
+  return useHostQuery({
+    ...timing,
+    serverId,
+    queryKey: usageReportsQueryKey(host),
+    read: (client) => listReports(client, queryClient, host),
+    dataShape: "value",
+    staleTimeMs: REPORTS_STALE_TIME_MS,
+  });
+}
+
 /** Usage reports for one host, as shown on its settings page. */
 export function useHostUsage(serverId: string): { view: UsageView; refresh: () => void } {
   const setting = useUsageSetting(serverId);
   const queryClient = useQueryClient();
   const isConnected = useHostRuntimeIsConnected(serverId);
   const isSupported = useSessionStore((state) => supportsUsage(state.sessions[serverId]));
-  const query = useFetchQuery({
-    queryKey: usageReportsQueryKey(serverId),
-    queryFn: () => listReports(requireClient(serverId), queryClient, serverId),
-    enabled: isConnected && isSupported && setting.enabled,
-    dataShape: "value",
-    staleTimeMs: REPORTS_STALE_TIME_MS,
-  });
+  const query = useHostReportsQuery(serverId, { enabled: isSupported && setting.enabled });
   useLiveUsageReports(serverId, isConnected && isSupported && setting.enabled);
   const mutation = useMutation({
     mutationKey: [...usageReportsQueryKey(serverId), "refresh"],
@@ -282,15 +304,9 @@ export function useUsageHostReports({ serverId, shouldPoll = false }: UsageHostR
   settled: boolean;
 } {
   const setting = useUsageSetting(serverId);
-  const queryClient = useQueryClient();
   const isConnected = useHostRuntimeIsConnected(serverId ?? "");
-  const query = useHostQuery({
-    serverId,
+  const query = useHostReportsQuery(serverId, {
     enabled: setting.enabled,
-    queryKey: usageReportsQueryKey(serverId ?? ""),
-    read: (client) => listReports(client, queryClient, serverId ?? ""),
-    dataShape: "value",
-    staleTimeMs: REPORTS_STALE_TIME_MS,
     // Respect `staleTimeMs` instead of the `"always"` default so hiding and
     // reopening the sidebar does not trigger an extra fetch or reset `dataUpdatedAt`.
     refetchOnMount: true,

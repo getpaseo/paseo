@@ -920,6 +920,10 @@ for (const [name, source] of [
     "a value renamed by destructuring",
     "export function q(host) {\n  const { connectionEpoch: epoch = 0 } = host;\n  return { queryKey: ['status', epoch] };\n}\n",
   ],
+  [
+    "a parameter renamed by destructuring",
+    "export function q({ connectionEpoch: epoch }) {\n  return { queryKey: ['status', epoch] };\n}\n",
+  ],
 ]) {
   test(`${name} is reported`, () => {
     const result = lint(source, QUERY_KEY_RULE, undefined, "probe.ts");

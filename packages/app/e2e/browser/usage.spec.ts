@@ -815,6 +815,46 @@ test.describe("usage modal and settings", () => {
     await expect(page.getByRole("switch", { name: "Check usage", exact: true })).toHaveCount(0);
   });
 
+  test("the sidebar keeps the last report while its only reporting host is away", async ({
+    page,
+  }) => {
+    test.setTimeout(180_000);
+    const secondary = await startIsolatedHostDaemon(
+      `srv_usage_${randomUUID().replaceAll("-", "").slice(0, 12)}`,
+    );
+    try {
+      await seedSidebarFooterPreferences(page, [{ key: "usage", visible: true }]);
+      await installUsageReportsFixture(page, { usageSupported: false });
+      const usage = await installUsageReportsFixture(page, {
+        port: secondary.port,
+        lists: [[weeklyReport("beta", 12)]],
+      });
+      await gotoAppShell(page);
+      await addConnectedHostAndReload(page, {
+        serverId: secondary.serverId,
+        label: "Secondary box",
+        port: secondary.port,
+      });
+      await expectPinnedUsage(page, ["12% Weekly"]);
+
+      await usage.drop();
+      await usage.waitForBlockedConnection();
+      await expectPinnedUsage(page, ["12% Weekly"]);
+
+      usage.restore();
+      // A report the host pushes once it is back moves the row again.
+      await expect(async () => {
+        usage.pushReportUpdate(weeklyReport("beta", 40));
+        await expect(usageItem(page).getByTestId("sidebar-usage-pinned-value")).toHaveText(
+          ["40% Weekly"],
+          { timeout: 1_000 },
+        );
+      }).toPass({ timeout: 60_000 });
+    } finally {
+      await secondary.close();
+    }
+  });
+
   test("a host picked in the Usage modal syncs with the sidebar across reload on desktop and phone", async ({
     page,
   }) => {

@@ -1,8 +1,8 @@
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
-import { fetchAgentHistoryPage, type AgentHistoryClient } from "./agent-history-page";
 import { getHostRuntimeStore } from "@/runtime/host-runtime";
 import { hostSupportsFeature } from "@/runtime/host-features";
 import { useSessionStore } from "@/stores/session-store";
+import { buildAgentDirectoryState } from "@/utils/agent-directory-sync";
 import { workspaceHeadOf, type ArchiveCursor, type WorkspaceHeadStore } from "./head";
 import { groupArchivedWorkspaces } from "./history";
 import { fromPayload, type ArchivedWorkspace } from "./hosts";
@@ -23,7 +23,7 @@ export interface ArchiveListingHost {
 
 interface HistoryHost {
   serverId: string;
-  client: AgentHistoryClient;
+  client: Pick<DaemonClient, "fetchAgentHistory">;
 }
 
 export interface ArchiveSearchHosts {
@@ -136,12 +136,12 @@ export async function inferFromHistory(
   host: HistoryHost,
   query: string,
 ): Promise<ArchivedWorkspace[]> {
-  const page = await fetchAgentHistoryPage({
-    client: host.client,
-    serverId: host.serverId,
-    cursor: null,
+  const reply = await host.client.fetchAgentHistory({
     search: query,
+    sort: [{ key: "updated_at", direction: "desc" }],
+    page: { limit: HOST_REPLY_LIMIT },
   });
+  const { agents } = buildAgentDirectoryState({ serverId: host.serverId, entries: reply.entries });
   const sessions = useSessionStore.getState().sessions;
   const activeIds = new Map(
     Object.entries(sessions).map(([serverId, session]) => [
@@ -149,7 +149,7 @@ export async function inferFromHistory(
       new Set(session.workspaces.keys()),
     ]),
   );
-  return groupArchivedWorkspaces({ agents: page.agents, activeIds });
+  return groupArchivedWorkspaces({ agents: [...agents.values()], activeIds });
 }
 
 /**

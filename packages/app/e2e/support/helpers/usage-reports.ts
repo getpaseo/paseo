@@ -1,4 +1,4 @@
-import type { Page } from "@playwright/test";
+import type { Page, WebSocketRoute } from "@playwright/test";
 import type { UsageReportEntry } from "@getpaseo/protocol/messages";
 import { daemonWsRoutePattern, wsRoutePatternForPort } from "./daemon-port";
 import { parseWsJsonFrame } from "./ws-frames";
@@ -20,6 +20,11 @@ export interface UsageReportsFixture {
   untilUsageScopeChanges(agentId: string, action: () => Promise<unknown>): Promise<void>;
   /** Waits until all forwarded daemon RPCs and pings on the intercepted socket have settled. */
   waitForSettledTransport(): Promise<void>;
+  /** Closes the host's connections and refuses new ones until `restore`. */
+  drop(): Promise<void>;
+  /** Resolves once the app has tried to connect again since `drop`, so it knows the host is away. */
+  waitForBlockedConnection(): Promise<void>;
+  restore(): void;
 }
 
 interface UsageReportsFixtureOptions {
@@ -181,6 +186,9 @@ export async function installUsageReportsFixture(
   const usageReportSubscriptions = new Map<string, { send: (payload: string) => void }>();
   const usageReportSubCounter = createCounter();
   const inFlightRequests = new Set<string>();
+  const sockets = new Set<WebSocketRoute>();
+  let dropped = false;
+  let blocked = createCounter();
   let inFlightPings = 0;
   const settledWaiters = new Set<() => void>();
   const notifyIfSettled = () => {
@@ -209,6 +217,12 @@ export async function installUsageReportsFixture(
   const route =
     options.port === undefined ? daemonWsRoutePattern() : wsRoutePatternForPort(`${options.port}`);
   await page.routeWebSocket(route, (ws) => {
+    if (dropped) {
+      blocked.increment();
+      void ws.close({ code: 1008, reason: "Dropped by reconnect test." });
+      return;
+    }
+    sockets.add(ws);
     const server = ws.connectToServer();
     const pendingUsageSubRequestIds = new Set<string>();
     const socketSubIds = new Set<string>();
@@ -216,6 +230,7 @@ export async function installUsageReportsFixture(
     let socketPings = 0;
 
     ws.onClose(() => {
+      sockets.delete(ws);
       for (const id of socketSubIds) usageReportSubscriptions.delete(id);
       socketSubIds.clear();
       for (const id of socketRequestIds) inFlightRequests.delete(id);
@@ -391,6 +406,20 @@ export async function installUsageReportsFixture(
   });
 
   return {
+    drop: async () => {
+      dropped = true;
+      blocked = createCounter();
+      usageReportSubscriptions.clear();
+      const open = [...sockets];
+      sockets.clear();
+      await Promise.all(
+        open.map((ws) => ws.close({ code: 1008, reason: "Dropped by reconnect test." })),
+      );
+    },
+    waitForBlockedConnection: () => blocked.waitFor(1),
+    restore: () => {
+      dropped = false;
+    },
     listRequests: () => [...listRequests],
     waitForListRequests: (count) => listCounter.waitFor(count),
     waitForUsageReportSubscription: () => usageReportSubCounter.waitFor(1),

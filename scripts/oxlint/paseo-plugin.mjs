@@ -1452,7 +1452,7 @@ const noConnectionInQueryKey = {
       if (CONNECTION_STATE_NAMES.has(node.name)) return true;
       if (isPropertyName(node)) return false;
       const definition = findDefinition(node, context.sourceCode);
-      return definition?.type === "Variable" && aliases.has(definition.name);
+      return Boolean(definition) && aliases.has(definition.name);
     }
     return {
       Identifier(node) {

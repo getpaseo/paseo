@@ -4,6 +4,7 @@ import { useHostQuery } from "@/data/host-query";
 import { useAccessStatus } from "@/devices/access/use-access-status";
 import { useRelayPairing, type RelayEnabling } from "@/devices/use-relay-pairing";
 import { useSessionStore } from "@/stores/session-store";
+import { useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import type { InviteEndpoints } from "./invite-form-model";
 import { signInRulesOf } from "@getpaseo/protocol/sign-in-status";
 
@@ -39,8 +40,8 @@ function directEndpointsOf(
  * How an invitee can reach this host: its relay offer, its TCP listeners and its tailnet address.
  * Null while the host is still answering. A source that fails is the same as one the host does not
  * have, so its connection is left out of the form rather than shown broken. The answers are read
- * when the form opens and again after a reconnect, and the form keeps what it shows meanwhile; the
- * sign-in rules also follow the host while it is open.
+ * when the form opens and again after a reconnect. The form keeps what it shows meanwhile, marked
+ * as not `current`; the sign-in rules also follow the host while it is open.
  */
 export function useInviteEndpoints(serverId: string): {
   endpoints: InviteEndpoints | null;
@@ -48,6 +49,7 @@ export function useInviteEndpoints(serverId: string): {
   currentAccountId: string | null;
   enableRelay: RelayEnabling;
 } {
+  const isConnected = useHostRuntimeIsConnected(serverId);
   const passwordConfigured = useSessionStore(
     (state) => state.sessions[serverId]?.serverInfo?.passwordConfigured === true,
   );
@@ -70,6 +72,7 @@ export function useInviteEndpoints(serverId: string): {
   // read that failed leaves no addresses rather than the stale ones.
   // Both are also read again while the form is open (a reconnect, a change of the host's rules).
   // The form keeps what it shows until that answer arrives.
+  const current = isConnected && !statusQuery.isFetching && !accessQuery.isFetching;
   const waitingOnStatus =
     (statusQuery.isFetching && !statusQuery.isFetchedAfterMount) ||
     (accessQuery.isFetching && !accessQuery.isFetchedAfterMount);
@@ -82,6 +85,7 @@ export function useInviteEndpoints(serverId: string): {
     const tailscaleAddress = tailscale?.state === "on" ? (tailscale.address ?? null) : null;
     const policy = accessQuery.isError ? undefined : accessQuery.data?.policy;
     return {
+      current,
       signInRules: policy ? signInRulesOf(policy, passwordConfigured) : null,
       relayPairingUrl: relayOffer?.relayEnabled && relayOffer.url ? relayOffer.url : null,
       canEnableRelay: canConfigureRelay && relayOffer?.relayEnabled === false,
@@ -92,6 +96,7 @@ export function useInviteEndpoints(serverId: string): {
     accessQuery.data,
     accessQuery.isError,
     canConfigureRelay,
+    current,
     relayOffer,
     passwordConfigured,
     status,
