@@ -9,6 +9,7 @@ import { createProviderSnapshotManagerStub } from "../../test-utils/session-stub
 import { AgentManager } from "../agent-manager.js";
 import { TestAgentStorage as AgentStorage } from "../../test-utils/agent-storage.js";
 import type { CreatePaseoWorktreeWorkflowResult } from "../../worktree-session.js";
+import type { AgentModelDefinition } from "@getpaseo/protocol/agent-types";
 import { createAgentCommand } from "./create.js";
 import { ForegroundPromptStart } from "../agent-run-state.js";
 import type { ManagedAgent } from "../agent-manager.js";
@@ -561,4 +562,212 @@ test("session create records inline images on the first user message", async () 
   } finally {
     await removeRealAgentManagerWorkdir({ agentManager, storage, workdir });
   }
+});
+
+function fallbackModel(overrides: Partial<AgentModelDefinition>): AgentModelDefinition {
+  return {
+    provider: "opencode",
+    id: "model-a",
+    label: "Model A",
+    ...overrides,
+  } as AgentModelDefinition;
+}
+
+function createFallbackHarness(models: AgentModelDefinition[]) {
+  const snapshot = {
+    id: "agent-1",
+    provider: "opencode",
+    cwd: "/tmp/paseo-create-test",
+    runtimeInfo: null,
+  } as ManagedAgent;
+  const createAgent = vi.fn(async () => snapshot);
+  const stub = createProviderSnapshotManagerStub();
+  stub.listModels.mockResolvedValue(models);
+  const dependencies: Parameters<typeof createAgentCommand>[0] = {
+    agentManager: {
+      createAgent,
+      getAgent: vi.fn(() => snapshot),
+    } as unknown as Parameters<typeof createAgentCommand>[0]["agentManager"],
+    agentStorage: {} as Parameters<typeof createAgentCommand>[0]["agentStorage"],
+    logger: createTestLogger(),
+    providerSnapshotManager: stub.manager,
+  };
+  return { createAgent, stub, dependencies };
+}
+
+test("session create keeps the requested model and strips fallbackModels when it is available", async () => {
+  const { createAgent, stub, dependencies } = createFallbackHarness([
+    fallbackModel({ id: "model-a" }),
+    fallbackModel({ id: "model-b" }),
+  ]);
+
+  await createAgentCommand(dependencies, {
+    kind: "session",
+    config: {
+      provider: "opencode",
+      cwd: "/tmp/paseo-create-test",
+      model: "model-a",
+      fallbackModels: ["model-b"],
+    },
+    workspaceId: "ws-create-test",
+    labels: {},
+    provisionalTitle: null,
+    firstAgentContext: { attachments: [] },
+  });
+
+  expect(stub.listModels).toHaveBeenCalledWith(
+    expect.objectContaining({ provider: "opencode", cwd: "/tmp/paseo-create-test" }),
+  );
+  expect(createAgent).toHaveBeenCalledWith(
+    expect.objectContaining({ model: "model-a" }),
+    undefined,
+    expect.anything(),
+  );
+  const createdConfig = createAgent.mock.calls[0]?.[0] as Record<string, unknown>;
+  expect(createdConfig).not.toHaveProperty("fallbackModels");
+});
+
+test("session create substitutes the first available fallback when the requested model is gone", async () => {
+  const { createAgent, dependencies } = createFallbackHarness([
+    fallbackModel({
+      id: "model-b",
+      thinkingOptions: [{ id: "high", label: "High" }],
+    }),
+    fallbackModel({ id: "model-c", isDefault: true }),
+  ]);
+
+  await createAgentCommand(dependencies, {
+    kind: "session",
+    config: {
+      provider: "opencode",
+      cwd: "/tmp/paseo-create-test",
+      model: "retired-model",
+      thinkingOptionId: "high",
+      fallbackModels: ["also-retired", "model-b", "model-c"],
+    },
+    workspaceId: "ws-create-test",
+    labels: {},
+    provisionalTitle: null,
+    firstAgentContext: { attachments: [] },
+  });
+
+  expect(createAgent).toHaveBeenCalledWith(
+    expect.objectContaining({ model: "model-b", thinkingOptionId: "high" }),
+    undefined,
+    expect.anything(),
+  );
+});
+
+test("session create falls back to the provider default and drops an unoffered thinking option", async () => {
+  const { createAgent, dependencies } = createFallbackHarness([
+    fallbackModel({ id: "model-b" }),
+    fallbackModel({ id: "model-c", isDefault: true }),
+  ]);
+
+  await createAgentCommand(dependencies, {
+    kind: "session",
+    config: {
+      provider: "opencode",
+      cwd: "/tmp/paseo-create-test",
+      model: "retired-model",
+      thinkingOptionId: "high",
+      fallbackModels: ["also-retired"],
+    },
+    workspaceId: "ws-create-test",
+    labels: {},
+    provisionalTitle: null,
+    firstAgentContext: { attachments: [] },
+  });
+
+  const createdConfig = createAgent.mock.calls[0]?.[0] as Record<string, unknown>;
+  expect(createdConfig.model).toBe("model-c");
+  expect(createdConfig).not.toHaveProperty("thinkingOptionId");
+  expect(createdConfig).not.toHaveProperty("fallbackModels");
+});
+
+test("session create keeps the requested model when the model catalog cannot be loaded", async () => {
+  const { createAgent, stub, dependencies } = createFallbackHarness([]);
+  stub.listModels.mockRejectedValue(new Error("catalog unavailable"));
+
+  await createAgentCommand(dependencies, {
+    kind: "session",
+    config: {
+      provider: "opencode",
+      cwd: "/tmp/paseo-create-test",
+      model: "retired-model",
+      fallbackModels: ["model-b"],
+    },
+    workspaceId: "ws-create-test",
+    labels: {},
+    provisionalTitle: null,
+    firstAgentContext: { attachments: [] },
+  });
+
+  expect(createAgent).toHaveBeenCalledWith(
+    expect.objectContaining({ model: "retired-model" }),
+    undefined,
+    expect.anything(),
+  );
+  const createdConfig = createAgent.mock.calls[0]?.[0] as Record<string, unknown>;
+  expect(createdConfig).not.toHaveProperty("fallbackModels");
+});
+
+test("session create does not consult the catalog without a model fallback chain", async () => {
+  const { createAgent, stub, dependencies } = createFallbackHarness([
+    fallbackModel({ id: "model-b", isDefault: true }),
+  ]);
+
+  await createAgentCommand(dependencies, {
+    kind: "session",
+    config: { provider: "opencode", cwd: "/tmp/paseo-create-test", model: "model-a" },
+    workspaceId: "ws-create-test",
+    labels: {},
+    provisionalTitle: null,
+    firstAgentContext: { attachments: [] },
+  });
+
+  expect(stub.listModels).not.toHaveBeenCalled();
+  expect(createAgent).toHaveBeenCalledWith(
+    expect.objectContaining({ model: "model-a" }),
+    undefined,
+    expect.anything(),
+  );
+});
+
+test("mcp create substitutes the first available fallback model", async () => {
+  const snapshot = {
+    id: "agent-1",
+    provider: "opencode",
+    cwd: "/tmp/paseo-create-test",
+    runtimeInfo: null,
+  } as ManagedAgent;
+  const createAgent = vi.fn(async () => snapshot);
+  const stub = createProviderSnapshotManagerStub();
+  stub.listModels.mockResolvedValue([
+    fallbackModel({ id: "model-b" }),
+    fallbackModel({ id: "model-c", isDefault: true }),
+  ]);
+  const dependencies: Parameters<typeof createAgentCommand>[0] = {
+    agentManager: {
+      createAgent,
+      getAgent: vi.fn(() => snapshot),
+    } as unknown as Parameters<typeof createAgentCommand>[0]["agentManager"],
+    agentStorage: {} as Parameters<typeof createAgentCommand>[0]["agentStorage"],
+    logger: createTestLogger(),
+    providerSnapshotManager: stub.manager,
+  };
+
+  await createAgentCommand(dependencies, {
+    kind: "mcp",
+    provider: "opencode",
+    title: "fallback test",
+    cwd: "/tmp/paseo-create-test",
+    workspaceId: "ws-create-test",
+    config: { model: "retired-model", fallbackModels: ["model-b"] },
+    subscribe: false,
+  });
+
+  const createdConfig = createAgent.mock.calls[0]?.[0] as Record<string, unknown>;
+  expect(createdConfig.model).toBe("model-b");
+  expect(createdConfig).not.toHaveProperty("fallbackModels");
 });

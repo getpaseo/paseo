@@ -61,6 +61,7 @@ export interface AgentProfileUnifiedModelOption {
 export interface AgentProfileSeed {
   provider: string;
   modelId?: string;
+  fallbackModelIds?: string[];
   name?: string;
 }
 
@@ -91,6 +92,7 @@ export type AgentProfileResolutionStatus = "idle" | "pending" | "complete";
 
 export interface AgentProfileFormDisclosure {
   showModelField: boolean;
+  showFallbackModelsField: boolean;
   showModeField: boolean;
   showThinkingField: boolean;
   showControlsField: boolean;
@@ -107,6 +109,8 @@ export interface AgentProfileFormState {
   notes: string;
   provider: string;
   modelId: string;
+  /** Ordered same-provider substitutes for `modelId`; empty when unset. */
+  fallbackModelIds: string[];
   modeId: string;
   thinkingOptionId: string;
   /** The options the profile was opened with, including ones no control draws. */
@@ -175,6 +179,8 @@ export interface AgentProfileFormModel {
   setModel: (modelId: string, display: AgentProfileFormDisplay | null) => void;
   setMode: (modeId: string, display: AgentProfileFormDisplay | null) => void;
   setThinking: (thinkingOptionId: string, display: AgentProfileFormDisplay | null) => void;
+  /** Replaces the whole fallback chain; order is the order given. */
+  setFallbackModels: (modelIds: string[]) => void;
   setOption: (key: string, value: unknown) => void;
   /** Claims the editor for a write. False when another one is already running. */
   startWrite: (kind: AgentProfileWriteKind) => boolean;
@@ -358,6 +364,21 @@ function defaultThinkingOptionId(model: AgentModelDefinition | null): string {
   );
 }
 
+function normalizeFallbackModelIds(
+  candidates: readonly string[] | null | undefined,
+  primaryModelId: string,
+): string[] {
+  const fallbackModelIds: string[] = [];
+  for (const candidate of candidates ?? []) {
+    const modelId = candidate.trim();
+    if (!modelId || modelId === primaryModelId || fallbackModelIds.includes(modelId)) {
+      continue;
+    }
+    fallbackModelIds.push(modelId);
+  }
+  return fallbackModelIds;
+}
+
 function seedSelections(
   next: AgentProfileFormState,
   input: {
@@ -367,17 +388,22 @@ function seedSelections(
   },
 ): AgentProfileFormState {
   const modelId = next.modelId || defaultModelId(input.models);
+  const fallbackModelIds = normalizeFallbackModelIds(next.fallbackModelIds, modelId);
   const modeId = next.modeId || defaultModeId(input.entry, input.modes);
   const thinkingOptionId =
     next.thinkingOptionId || defaultThinkingOptionId(resolveEffectiveModel(input.models, modelId));
+  const fallbackModelIdsUnchanged =
+    fallbackModelIds.length === next.fallbackModelIds.length &&
+    fallbackModelIds.every((modelIdValue, index) => modelIdValue === next.fallbackModelIds[index]);
   if (
     modelId === next.modelId &&
+    fallbackModelIdsUnchanged &&
     modeId === next.modeId &&
     thinkingOptionId === next.thinkingOptionId
   ) {
     return next;
   }
-  return { ...next, modelId, modeId, thinkingOptionId };
+  return { ...next, modelId, fallbackModelIds, modeId, thinkingOptionId };
 }
 
 /**
@@ -471,6 +497,7 @@ function formDraftFingerprint(state: AgentProfileFormState): string {
     state.color,
     state.provider,
     state.modelId,
+    state.fallbackModelIds,
     state.modeId,
     state.thinkingOptionId,
     state.systemPrompt.trim(),
@@ -492,6 +519,7 @@ function buildSubmitValue(state: AgentProfileFormState): AgentProfileValue | nul
     ...(state.color ? { color: state.color } : {}),
     provider: state.provider,
     ...(state.modelId ? { model: state.modelId } : {}),
+    ...(state.fallbackModelIds.length ? { fallbackModels: [...state.fallbackModelIds] } : {}),
     ...(state.modeId ? { modeId: state.modeId } : {}),
     ...(state.thinkingOptionId ? { thinkingOptionId: state.thinkingOptionId } : {}),
     // Always sent, empty included: the daemon reads a write without `options` as one from an
@@ -541,6 +569,10 @@ function buildInitialState(snapshot: AgentProfileFormSnapshot): AgentProfileForm
     notes: profile.notes ?? "",
     provider,
     modelId,
+    fallbackModelIds: normalizeFallbackModelIds(
+      seed?.fallbackModelIds ?? profile.fallbackModels,
+      modelId,
+    ),
     modeId: profile.modeId ?? "",
     thinkingOptionId: profile.thinkingOptionId ?? "",
     options: { ...profile.options },
@@ -565,6 +597,7 @@ function buildInitialState(snapshot: AgentProfileFormSnapshot): AgentProfileForm
     controlsRequestKey: null,
     disclosure: {
       showModelField: false,
+      showFallbackModelsField: false,
       showModeField: false,
       showThinkingField: false,
       showControlsField: false,
@@ -758,6 +791,8 @@ export function openAgentProfileForm(snapshot: AgentProfileFormSnapshot): AgentP
     const hasProvider = Boolean(withOptions.provider);
     const disclosure: AgentProfileFormDisclosure = {
       showModelField: hasProvider && (models.length > 0 || Boolean(withOptions.modelId)),
+      showFallbackModelsField:
+        hasProvider && (models.length > 0 || withOptions.fallbackModelIds.length > 0),
       showModeField: hasProvider && (modes.length > 0 || Boolean(withOptions.modeId)),
       showThinkingField:
         hasProvider && (thinking.length > 0 || Boolean(withOptions.thinkingOptionId)),
@@ -885,6 +920,7 @@ export function openAgentProfileForm(snapshot: AgentProfileFormSnapshot): AgentP
             provider: providerId,
             providerDisplay: display,
             modelId: "",
+            fallbackModelIds: [],
             modelDisplay: null,
             modeId: "",
             modeDisplay: null,
@@ -927,6 +963,7 @@ export function openAgentProfileForm(snapshot: AgentProfileFormSnapshot): AgentP
               provider: providerId,
               providerDisplay: displays.provider,
               modelId,
+              fallbackModelIds: [],
               modelDisplay: displays.model,
               modeId: "",
               modeDisplay: null,
@@ -944,6 +981,7 @@ export function openAgentProfileForm(snapshot: AgentProfileFormSnapshot): AgentP
             ...current,
             name: nextName,
             modelId,
+            fallbackModelIds: normalizeFallbackModelIds(current.fallbackModelIds, modelId),
             modelDisplay: displays.model,
             thinkingOptionId: keepsThinking ? current.thinkingOptionId : "",
             thinkingDisplay: keepsThinking ? current.thinkingDisplay : null,
@@ -966,6 +1004,7 @@ export function openAgentProfileForm(snapshot: AgentProfileFormSnapshot): AgentP
           return {
             ...current,
             modelId,
+            fallbackModelIds: normalizeFallbackModelIds(current.fallbackModelIds, modelId),
             modelDisplay: display,
             thinkingOptionId: keepsThinking ? current.thinkingOptionId : "",
             thinkingDisplay: keepsThinking ? current.thinkingDisplay : null,
@@ -979,6 +1018,14 @@ export function openAgentProfileForm(snapshot: AgentProfileFormSnapshot): AgentP
       publish((current) => ({ ...current, thinkingOptionId, thinkingDisplay: display }), {
         userEdit: true,
       }),
+    setFallbackModels: (modelIds) =>
+      publish(
+        (current) => ({
+          ...current,
+          fallbackModelIds: normalizeFallbackModelIds(modelIds, current.modelId),
+        }),
+        { userEdit: true },
+      ),
     setOption: (key, value) =>
       publish(
         (current) => ({

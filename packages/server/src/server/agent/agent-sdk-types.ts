@@ -809,6 +809,12 @@ export interface AgentSessionConfig {
   pluginAppendSystemPrompt?: string[];
   modeId?: string;
   model?: string;
+  /**
+   * Ordered same-provider substitutes for `model`, tried in order at creation
+   * when `model` is no longer offered by the provider. Creation-only: resolved
+   * and stripped before the agent config is persisted, never stored.
+   */
+  fallbackModels?: string[];
   thinkingOptionId?: string;
   title?: string | null;
   providerOptions?: ProviderOptions;

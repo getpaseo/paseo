@@ -719,6 +719,7 @@ function toFormState(state: ScheduleFormState): FormState {
     provider: state.selectedProvider,
     modeId: state.selectedMode,
     model: state.selectedModel,
+    fallbackModels: [],
     thinkingOptionId: state.selectedThinkingOptionId,
     systemPrompt: "",
   };

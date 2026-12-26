@@ -338,6 +338,7 @@ export function buildDraftCommandTarget(input: {
   selection: ProviderSelectionState;
   cwd: string;
   effectiveModelId: string;
+  fallbackModels?: readonly string[];
   effectiveThinkingOptionId: string;
   providerOptions?: Record<string, unknown>;
 }): DraftCommandTarget {
@@ -356,6 +357,7 @@ export function buildDraftCommandTarget(input: {
       ? { modeId: input.selection.modeId }
       : {}),
     ...(input.effectiveModelId ? { model: input.effectiveModelId } : {}),
+    ...(input.fallbackModels?.length ? { fallbackModels: [...input.fallbackModels] } : {}),
     ...(input.effectiveThinkingOptionId
       ? { thinkingOptionId: input.effectiveThinkingOptionId }
       : {}),

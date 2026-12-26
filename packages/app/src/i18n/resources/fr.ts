@@ -4018,6 +4018,11 @@ export const fr: TranslationResources = {
         providerPlaceholder: "Sélectionner un fournisseur",
         noProviders: "Aucun fournisseur disponible sur cet hôte",
         modelLabel: "Modèle",
+        fallbackModelsLabel: "Modèles de secours",
+        fallbackModelsHint:
+          "Essayés dans l'ordre lorsque le modèle principal n'est plus disponible",
+        addFallbackModel: "Ajouter un modèle de secours",
+        removeFallbackModel: "Supprimer {{name}}",
         noModels: "Ce fournisseur ne propose aucun modèle",
         modeLabel: "Mode",
         noModes: "Ce fournisseur ne propose aucun mode",

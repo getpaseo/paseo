@@ -13,7 +13,13 @@ import type {
 } from "../../worktree-session.js";
 import type { AgentAttachment, FirstAgentContext } from "../../messages.js";
 import type { AgentManager, CreateAgentOptions, ManagedAgent } from "../agent-manager.js";
-import type { AgentPromptInput, AgentRunOptions, AgentSessionConfig } from "../agent-sdk-types.js";
+import {
+  filterSelectableAgentModels,
+  type AgentModelDefinition,
+  type AgentPromptInput,
+  type AgentRunOptions,
+  type AgentSessionConfig,
+} from "../agent-sdk-types.js";
 import type { AgentStorage } from "../agent-storage.js";
 import type { AgentOwner } from "../agent-owner.js";
 import type { ProviderSnapshotManager } from "../provider-snapshot-manager.js";
@@ -48,7 +54,7 @@ export interface CreateAgentCommandDependencies {
   paseoHome?: string;
   worktreesRoot?: string;
   terminalManager?: TerminalManager | null;
-  providerSnapshotManager: Pick<ProviderSnapshotManager, "resolveCreateConfig">;
+  providerSnapshotManager: Pick<ProviderSnapshotManager, "resolveCreateConfig" | "listModels">;
   createPaseoWorktree?: CreatePaseoWorktreeWorkflowFn;
   // Mints a fresh directory workspace for a cwd and returns its id.
   ensureWorkspaceForCreate?: EnsureWorkspaceForCreate;
@@ -158,6 +164,74 @@ export function formatProviderModel(provider: string, model: string | null | und
   return `${provider}/${model}`;
 }
 
+/**
+ * Creation-only model fallback: when the requested model is no longer in the
+ * provider's selectable catalog, substitute the first available entry of
+ * `fallbackModels`, else the provider default. `fallbackModels` is stripped
+ * from the returned config so it never persists into the agent's stored config.
+ * Without a fallback chain the config passes through untouched and the catalog
+ * is never consulted; an unloadable catalog keeps today's behavior (the
+ * provider surfaces its own error) and only logs a warning.
+ */
+async function resolveCreateModel(
+  dependencies: CreateAgentCommandDependencies,
+  config: AgentSessionConfig,
+): Promise<AgentSessionConfig> {
+  const { fallbackModels, ...rest } = config;
+  if (!fallbackModels || fallbackModels.length === 0) {
+    return rest;
+  }
+  let models: AgentModelDefinition[];
+  try {
+    models = filterSelectableAgentModels(
+      await dependencies.providerSnapshotManager.listModels({
+        provider: config.provider,
+        cwd: config.cwd,
+        wait: true,
+      }),
+    );
+  } catch (error) {
+    dependencies.logger.warn(
+      { err: error, provider: config.provider, requestedModel: config.model ?? null },
+      "Failed to load provider models to resolve the fallback chain; creating with the requested model",
+    );
+    return rest;
+  }
+  if (models.length === 0) {
+    return rest;
+  }
+  const byId = new Map(models.map((model) => [model.id, model]));
+  const requested = config.model ? byId.get(config.model) : undefined;
+  if (requested) {
+    return rest;
+  }
+  const fallback = fallbackModels
+    .map((modelId) => byId.get(modelId))
+    .find((model): model is AgentModelDefinition => model !== undefined);
+  const preferred = fallback ?? models.find((model) => model.isDefault) ?? models[0];
+  if (!preferred) {
+    return rest;
+  }
+  dependencies.logger.warn(
+    {
+      provider: config.provider,
+      requestedModel: config.model ?? null,
+      resolvedModel: preferred.id,
+      source: fallback ? "fallback" : "default",
+    },
+    "Requested model is unavailable; creating the agent on a substitute model",
+  );
+  const keepThinkingOptionId =
+    rest.thinkingOptionId &&
+    preferred.thinkingOptions?.some((option) => option.id === rest.thinkingOptionId);
+  const { thinkingOptionId: _droppedThinkingOptionId, ...withoutThinking } = rest;
+  return {
+    ...withoutThinking,
+    model: preferred.id,
+    ...(keepThinkingOptionId ? { thinkingOptionId: rest.thinkingOptionId } : {}),
+  };
+}
+
 function resolveProviderModel(providerValue: string): ResolvedProviderModel {
   const providerInput = providerValue.trim();
   if (providerInput.includes("/")) {
@@ -256,11 +330,11 @@ async function resolveSessionCreateAgent(
     parent: null,
     unattended: false,
   });
-  const sessionConfig: AgentSessionConfig = {
+  const sessionConfig: AgentSessionConfig = await resolveCreateModel(dependencies, {
     ...builtSessionConfig,
     modeId: resolvedCreateConfig.modeId,
     providerOptions: resolvedCreateConfig.providerOptions,
-  };
+  });
   const { prompt, uploadedImages } =
     input.resolvedPrompt ??
     (await resolveAgentPrompt({
@@ -361,15 +435,18 @@ async function resolveMcpCreateAgent(
 
   const trimmedPrompt = input.initialPrompt?.trim() ?? "";
   return {
-    config: buildMcpSessionConfig({
-      input,
-      resolvedProviderModel,
-      provider,
-      resolvedCwd: intent.cwd,
-      trimmedPrompt,
-      resolvedMode: resolvedCreateConfig.modeId,
-      resolvedProviderOptions: resolvedCreateConfig.providerOptions,
-    }),
+    config: await resolveCreateModel(
+      dependencies,
+      buildMcpSessionConfig({
+        input,
+        resolvedProviderModel,
+        provider,
+        resolvedCwd: intent.cwd,
+        trimmedPrompt,
+        resolvedMode: resolvedCreateConfig.modeId,
+        resolvedProviderOptions: resolvedCreateConfig.providerOptions,
+      }),
+    ),
     createOptions: {
       ...(Object.keys(intent.labels).length > 0 ? { labels: intent.labels } : {}),
       workspaceId: intent.workspaceId,

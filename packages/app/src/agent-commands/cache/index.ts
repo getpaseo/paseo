@@ -17,6 +17,7 @@ export interface AgentCommandsDraftConfig {
   cwd: string;
   modeId?: string;
   model?: string;
+  fallbackModels?: string[];
   thinkingOptionId?: string;
   providerOptions?: Record<string, unknown>;
 }
