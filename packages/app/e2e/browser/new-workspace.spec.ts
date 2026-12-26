@@ -3,7 +3,7 @@ import { existsSync } from "node:fs";
 import { realpath } from "node:fs/promises";
 import path from "node:path";
 import { buildHostWorkspaceRoute } from "@/utils/host-routes";
-import { expect, test } from "../support/fixtures";
+import { expect, isolatedHostTest, test } from "../support/fixtures";
 import { gotoAppShell } from "../support/helpers/app";
 import {
   archiveWorkspaceFromDaemon,
@@ -50,6 +50,7 @@ import {
   createLocalGithubPrFixture,
   cloneGithubRepoDefaultBranchOnly,
   createTempGithubRepo,
+  githubDaemonAuthEnv,
   hasGithubAuth,
   type LocalGhPrFixture,
 } from "../support/helpers/github-fixtures";
@@ -1018,43 +1019,6 @@ test.describe("New workspace flow", () => {
     }
   });
 
-  test("selected GitHub PR shows PR context in the trigger and composer", async ({ page }) => {
-    test.skip(!hasGithubAuth(), "Requires GitHub authentication (gh auth login)");
-
-    const ghRepo = await createTempGithubRepo({
-      category: "new-workspace-pr-ref",
-      prs: [{ title: "Review selected start ref", state: "open" }],
-    });
-    const pr = ghRepo.prs[0]!;
-
-    try {
-      const openedProject = await openProjectViaDaemon(client, pr.localPath);
-      localWorkspaceIds.add(openedProject.workspaceId);
-
-      await gotoAppShell(page);
-      await waitForSidebarHydration(page);
-      await openNewWorkspaceComposer(page, {
-        projectKey: openedProject.projectKey,
-        projectDisplayName: openedProject.projectDisplayName,
-      });
-      await selectWorkspaceIsolation(page, "worktree");
-      await openStartingRefPicker(page);
-      await selectGitHubPrInPicker(page, pr.number);
-
-      await expectStartingRefPickerTriggerPr(page, {
-        number: pr.number,
-        title: pr.title,
-        headRef: pr.branch,
-      });
-      await expectComposerGithubAttachmentPill(page, {
-        number: pr.number,
-        title: pr.title,
-      });
-    } finally {
-      await ghRepo.cleanup();
-    }
-  });
-
   test("pasted GitHub PR replaces a selected branch and creates its worktree", async ({
     page,
     context,
@@ -1156,50 +1120,109 @@ test.describe("New workspace flow", () => {
 
     expect(existsSync(path.join(worktree.workspaceDirectory, "pr-1.txt"))).toBe(false);
   });
+});
 
-  test("selected GitHub PR creates the worktree from the PR head even when the head branch is not fetched", async ({
-    page,
-  }) => {
-    test.skip(!hasGithubAuth(), "Requires GitHub authentication (gh auth login)");
+isolatedHostTest.describe("New workspace GitHub PR flow", () => {
+  isolatedHostTest.skip(!hasGithubAuth(), "Requires GitHub authentication (gh auth login)");
+  isolatedHostTest.describe.configure({ timeout: 240_000 });
+  isolatedHostTest.use({ e2eIsolatedHostEnvironment: githubDaemonAuthEnv() });
 
-    const ghRepo = await createTempGithubRepo({
-      category: "new-workspace-pr-worktree",
-      prs: [{ title: "Checkout PR worktree", state: "open" }],
-    });
-    const pr = ghRepo.prs[0]!;
-    const mainCheckout = await cloneGithubRepoDefaultBranchOnly(ghRepo);
-
-    try {
-      const openedProject = await openProjectViaDaemon(client, mainCheckout.path);
-      localWorkspaceIds.add(openedProject.workspaceId);
-
-      await gotoAppShell(page);
-      await waitForSidebarHydration(page);
-      await openNewWorkspaceComposer(page, {
-        projectKey: openedProject.projectKey,
-        projectDisplayName: openedProject.projectDisplayName,
+  isolatedHostTest(
+    "selected GitHub PR shows PR context in the trigger and composer",
+    async ({ page }) => {
+      const client = await connectNewWorkspaceDaemonClient();
+      const ghRepo = await createTempGithubRepo({
+        category: "new-workspace-pr-ref",
+        prs: [{ title: "Review selected start ref", state: "open" }],
       });
-      await selectWorkspaceIsolation(page, "worktree");
-      await openStartingRefPicker(page);
-      await selectGitHubPrInPicker(page, pr.number);
-      await submitNewWorkspaceWithoutPrompt(page);
+      const pr = ghRepo.prs[0]!;
+      let workspaceId: string | null = null;
 
-      const worktree = await assertNewWorkspaceSidebarAndHeader(page, {
-        serverId: getServerId(),
-        client,
-        previousWorkspaceId: openedProject.workspaceId,
-        projectDisplayName: openedProject.projectDisplayName,
-      });
-      createdWorktreeDirectories.add(worktree.workspaceDirectory);
+      try {
+        const openedProject = await openProjectViaDaemon(client, pr.localPath);
+        workspaceId = openedProject.workspaceId;
 
-      const branchInfo = await readWorktreeBranchInfo({
-        worktreePath: worktree.workspaceDirectory,
+        await gotoAppShell(page);
+        await waitForSidebarHydration(page);
+        await openNewWorkspaceComposer(page, {
+          projectKey: openedProject.projectKey,
+          projectDisplayName: openedProject.projectDisplayName,
+        });
+        await selectWorkspaceIsolation(page, "worktree");
+        await openStartingRefPicker(page);
+        await selectGitHubPrInPicker(page, pr.number);
+
+        await expectStartingRefPickerTriggerPr(page, {
+          number: pr.number,
+          title: pr.title,
+          headRef: pr.branch,
+        });
+        await expectComposerGithubAttachmentPill(page, {
+          number: pr.number,
+          title: pr.title,
+        });
+      } finally {
+        if (workspaceId) {
+          await archiveLocalWorkspaceFromDaemon(client, workspaceId).catch(() => undefined);
+        }
+        await client.close();
+        await ghRepo.cleanup();
+      }
+    },
+  );
+
+  isolatedHostTest(
+    "selected GitHub PR creates the worktree from the PR head even when the head branch is not fetched",
+    async ({ page }) => {
+      const client = await connectNewWorkspaceDaemonClient();
+      const ghRepo = await createTempGithubRepo({
+        category: "new-workspace-pr-worktree",
+        prs: [{ title: "Checkout PR worktree", state: "open" }],
       });
-      expect(branchInfo.currentBranch).toBe(pr.branch);
-      expect(existsSync(path.join(worktree.workspaceDirectory, "pr-1.txt"))).toBe(true);
-    } finally {
-      await mainCheckout.cleanup();
-      await ghRepo.cleanup();
-    }
-  });
+      const pr = ghRepo.prs[0]!;
+      const mainCheckout = await cloneGithubRepoDefaultBranchOnly(ghRepo);
+      let workspaceId: string | null = null;
+      let worktreeDirectory: string | null = null;
+
+      try {
+        const openedProject = await openProjectViaDaemon(client, mainCheckout.path);
+        workspaceId = openedProject.workspaceId;
+
+        await gotoAppShell(page);
+        await waitForSidebarHydration(page);
+        await openNewWorkspaceComposer(page, {
+          projectKey: openedProject.projectKey,
+          projectDisplayName: openedProject.projectDisplayName,
+        });
+        await selectWorkspaceIsolation(page, "worktree");
+        await openStartingRefPicker(page);
+        await selectGitHubPrInPicker(page, pr.number);
+        await submitNewWorkspaceWithoutPrompt(page);
+
+        const worktree = await assertNewWorkspaceSidebarAndHeader(page, {
+          serverId: getServerId(),
+          client,
+          previousWorkspaceId: openedProject.workspaceId,
+          projectDisplayName: openedProject.projectDisplayName,
+        });
+        worktreeDirectory = worktree.workspaceDirectory;
+
+        const branchInfo = await readWorktreeBranchInfo({
+          worktreePath: worktree.workspaceDirectory,
+        });
+        expect(branchInfo.currentBranch).toBe(pr.branch);
+        expect(existsSync(path.join(worktree.workspaceDirectory, "pr-1.txt"))).toBe(true);
+      } finally {
+        if (worktreeDirectory) {
+          await archiveWorkspaceFromDaemon(client, worktreeDirectory).catch(() => undefined);
+        }
+        if (workspaceId) {
+          await archiveLocalWorkspaceFromDaemon(client, workspaceId).catch(() => undefined);
+        }
+        await client.close();
+        await mainCheckout.cleanup();
+        await ghRepo.cleanup();
+      }
+    },
+  );
 });

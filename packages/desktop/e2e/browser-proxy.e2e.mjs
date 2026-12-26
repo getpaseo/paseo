@@ -20,6 +20,7 @@ import { createPaseoApi } from "@getpaseo/client";
 import { createHostClient } from "@getpaseo/client/node";
 import { exportPublicKey, generateKeyPair, openDaemonSecureChannel } from "@getpaseo/relay/e2ee";
 import { hideDeveloperToasts } from "../../app/e2e/support/developer-ui.mjs";
+import { createIsolatedTestDaemonEnv } from "../../server/src/test-utils/isolated-daemon-env.mjs";
 
 const scriptDir = path.dirname(fileURLToPath(import.meta.url));
 const desktopDir = path.resolve(scriptDir, "..");
@@ -1361,6 +1362,12 @@ async function main() {
       PASEO_NODE_ENV: "development",
     };
 
+    const daemonEnvFor = (name) => {
+      const home = path.join(runtimeDir, `${name}-home`);
+      fs.mkdirSync(home, { recursive: true });
+      return createIsolatedTestDaemonEnv(baseEnv, home);
+    };
+
     const localDaemon = spawnLogged(
       "local-daemon",
       process.execPath,
@@ -1368,7 +1375,7 @@ async function main() {
       {
         cwd: rootDir,
         env: {
-          ...baseEnv,
+          ...daemonEnvFor("local-daemon"),
           PASEO_HOME: localHome,
           PASEO_LISTEN: `127.0.0.1:${localDaemonPort}`,
           PASEO_SERVER_ID: "e2e-local-host",
@@ -1387,7 +1394,7 @@ async function main() {
       {
         cwd: rootDir,
         env: {
-          ...baseEnv,
+          ...daemonEnvFor("remote-daemon"),
           PASEO_HOME: remoteHome,
           PASEO_LISTEN: `127.0.0.1:${remoteDaemonPort}`,
           PASEO_SERVER_ID: "e2e-remote-host",
@@ -1404,7 +1411,7 @@ async function main() {
       {
         cwd: rootDir,
         env: {
-          ...baseEnv,
+          ...daemonEnvFor("old-daemon"),
           PASEO_HOME: oldHome,
           PASEO_LISTEN: `127.0.0.1:${oldDaemonPort}`,
           PASEO_SERVER_ID: "e2e-old-host",
@@ -1421,7 +1428,7 @@ async function main() {
       {
         cwd: rootDir,
         env: {
-          ...baseEnv,
+          ...daemonEnvFor("routed-daemon"),
           PASEO_HOME: routedHome,
           PASEO_LISTEN: `127.0.0.1:${routedDaemonPort}`,
           PASEO_SERVER_ID: "e2e-routed-host",

@@ -768,7 +768,7 @@ test.describe("Settings host page and connections", () => {
   test("direct connection sends password in URI and asks again when wrong", async ({ page }) => {
     const password = "e2e uri password";
     const daemon = await startIsolatedHostDaemon("srv_e2e_uri_password_host", {
-      environment: { ...process.env, PASEO_PASSWORD: password },
+      environment: { PASEO_PASSWORD: password },
     });
     try {
       await gotoAppShell(page);
@@ -829,7 +829,7 @@ test.describe("Settings host page and connections", () => {
   }) => {
     const password = "e2e host password";
     const daemon = await startIsolatedHostDaemon("srv_e2e_password_host", {
-      environment: { ...process.env, PASEO_PASSWORD: password },
+      environment: { PASEO_PASSWORD: password },
     });
     try {
       await seedSavedSettingsHosts(page, [

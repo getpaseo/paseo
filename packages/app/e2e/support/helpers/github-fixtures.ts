@@ -1,5 +1,6 @@
 import { execFileSync, execSync } from "node:child_process";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { homedir } from "node:os";
 import path from "node:path";
 
 export function hasGithubAuth(): boolean {
@@ -9,6 +10,34 @@ export function hasGithubAuth(): boolean {
   } catch {
     return false;
   }
+}
+
+function resolveGithubConfigDir(): string {
+  const configured = process.env.GH_CONFIG_DIR?.trim();
+  if (configured) return configured;
+
+  const xdgConfigHome = process.env.XDG_CONFIG_HOME?.trim();
+  if (xdgConfigHome) return path.join(xdgConfigHome, "gh");
+
+  if (process.platform === "win32") {
+    const appData = process.env.APPDATA?.trim();
+    if (appData) return path.join(appData, "GitHub CLI");
+  }
+
+  return path.join(homedir(), ".config", "gh");
+}
+
+/**
+ * Returns only the GitHub CLI auth env vars an isolated test daemon needs to
+ * run `gh` in specs that explicitly exercise real GitHub repositories.
+ * Leaves the daemon's throwaway HOME and cleared AI provider logins untouched.
+ */
+export function githubDaemonAuthEnv(): Record<string, string> {
+  if (!hasGithubAuth()) return {};
+  const env: Record<string, string> = { GH_CONFIG_DIR: resolveGithubConfigDir() };
+  if (process.env.GH_TOKEN) env.GH_TOKEN = process.env.GH_TOKEN;
+  if (process.env.GITHUB_TOKEN) env.GITHUB_TOKEN = process.env.GITHUB_TOKEN;
+  return env;
 }
 
 export interface PrSpec {
