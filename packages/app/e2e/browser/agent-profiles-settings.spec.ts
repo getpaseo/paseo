@@ -14,6 +14,7 @@ import {
   editAgentProfile,
   agentProfilePage,
   agentProfilePagePath,
+  agentProfileRow,
   expectAgentProfileList,
   expectAgentProfile,
   expectAgentProfileForm,
@@ -281,6 +282,35 @@ test.describe("Agent profiles settings", () => {
         await openCreateAgentProfileEditor(page);
         await expectAgentProfileNameDraft(page, "");
         await expectAppRoute(page, agentProfilePagePath(null));
+      });
+    } finally {
+      await seed.restore();
+    }
+  });
+
+  test("clicking a listed profile with a blank ID throws nothing", async ({ page }) => {
+    // The app never writes a blank ID, but the config accepts one and the list shows it.
+    const base = { provider: "mock", model: "one-minute-stream" };
+    const seed = await seedAgentProfiles([
+      { ...base, id: "", name: "Empty ID" },
+      { ...base, id: "   ", name: "Spaces ID" },
+    ]);
+    const uncaught: string[] = [];
+    page.on("pageerror", (error) => uncaught.push(error.message));
+
+    try {
+      await openAgentProfileSettings(page);
+
+      await test.step("an empty ID has no URL of its own, so the list stays", async () => {
+        await agentProfileRow(page, "Empty ID").click();
+        await expectAgentProfileList(page);
+        expect(uncaught).toEqual([]);
+      });
+
+      await test.step("a whitespace-only ID opens its own page", async () => {
+        await openAgentProfileEditor(page, "Spaces ID");
+        await expectAgentProfileNameDraft(page, "Spaces ID");
+        expect(uncaught).toEqual([]);
       });
     } finally {
       await seed.restore();

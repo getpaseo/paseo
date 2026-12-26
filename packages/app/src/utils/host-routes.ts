@@ -619,8 +619,8 @@ export function buildProviderSettingsRoute(serverId: string, providerId: string)
  * profile's path sits outside the collection that ids are appended to.
  */
 export function buildAgentProfileSettingsRoute(serverId: string, profileId: string | null) {
-  if (!serverId.trim() || profileId?.trim() === "") {
-    throw new Error("buildAgentProfileSettingsRoute requires a serverId and a profileId or null");
+  if (!serverId.trim()) {
+    throw new Error("buildAgentProfileSettingsRoute requires a serverId");
   }
   const host = `/settings/hosts/${encodeSegment(serverId)}` as const;
   if (profileId === null) {
