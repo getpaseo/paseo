@@ -5,6 +5,7 @@ import {
   type FrameCodec,
 } from "@getpaseo/protocol/frame-transport";
 import { createNodeDeflateRawCodec } from "@getpaseo/protocol/node-frame-codec";
+import { getErrorMessage } from "@getpaseo/protocol/error-utils";
 import { type WorkspaceRuntimeStore } from "./workspace-runtime-store/index.js";
 import {
   createAgentMessageDelivery,
@@ -1979,8 +1980,17 @@ export class VoiceAssistantWebSocketServer {
   ): void {
     const prepared = this.prepareJsonDelivery(sockets, message, reportRejection);
     if (!prepared) return;
-    for (const ws of prepared.sockets) {
-      this.sendFrameToClient(ws, prepared.payload, prepared.bytes, () => {
+    this.sendJsonFrames(prepared.sockets, message, prepared.payload, prepared.bytes);
+  }
+
+  private sendJsonFrames(
+    sockets: WebSocketLike[],
+    message: WSOutboundMessage,
+    payload: string,
+    bytes: number,
+  ): void {
+    for (const ws of sockets) {
+      this.sendFrameToClient(ws, payload, bytes, () => {
         this.runtimeMetrics.recordOutboundMessage(message, ws.bufferedAmount);
       });
     }
@@ -2020,10 +2030,34 @@ export class VoiceAssistantWebSocketServer {
       payload = JSON.stringify(message);
     } catch (err) {
       this.logger.warn({ err }, "ws_serialize_failed");
+      this.answerUnserializableReply(writableSockets, message, err);
       return null;
     }
 
     return { sockets: writableSockets, payload, bytes: outboundFrameByteLength(payload) };
+  }
+
+  // Dropping a reply leaves its caller waiting for the RPC timeout. These sockets were already
+  // admitted for the reply, so the error that replaces it needs no delivery check of its own.
+  private answerUnserializableReply(
+    sockets: WebSocketLike[],
+    message: WSOutboundMessage,
+    cause: unknown,
+  ): void {
+    if (message.type !== "session" || !("payload" in message.message)) return;
+    const { payload } = message.message;
+    if (!("requestId" in payload) || typeof payload.requestId !== "string") return;
+
+    const reply = wrapSessionMessage({
+      type: "rpc_error",
+      payload: {
+        requestId: payload.requestId,
+        error: `Response could not be serialized: ${getErrorMessage(cause)}`,
+        code: "response_serialization_failed",
+      },
+    });
+    const frame = JSON.stringify(reply);
+    this.sendJsonFrames(sockets, reply, frame, outboundFrameByteLength(frame));
   }
 
   private sendHelloResponse(
