@@ -96,6 +96,8 @@ Agent 可以通过 **Agent ID** 相互发送提示词，包括向同一主机上
 | `queue`     | 暂存提示词，直到当前轮次结束再送达。                                                          |
 | `interrupt` | 停止当前正在进行的轮次，并用该提示词开始新的一轮。人工 shell 运行 `paseo send` 的默认值。     |
 
+**注意**：Agent 发送的 `steer` 可以把先前由 Agent 排队的消息一并带入当前轮次。如果轮次停止或被中断时接收方还没读取这条 `steer`，它和一并带入的消息都可能丢失。对于必须送达的消息，请使用 `queue` 或 `interrupt`。
+
 响应会告诉发送方 Agent 实际发生了哪种行为。如果希望接收方另外回发一条提示词，请在消息中附上发送方的 Agent ID。
 
 ## 检查、调整或继续工作 {#check-redirect-or-continue-work}
