@@ -28,9 +28,9 @@ import {
   FLOATING_CONTROL_SIZE,
   FLOATING_GAP,
   FLOATING_RAIL,
-  floatingChrome,
 } from "@/components/ui/floating-control";
 import { useIconButtonChromeGlyphSize } from "@/components/ui/icon-button-chrome";
+import { getPillMaterial, PillSurface } from "@/components/ui/pill-surface";
 import { isWeb } from "@/constants/platform";
 import { supportsTouchHaptics } from "@/constants/touch-timing";
 import { HostBadge } from "@/hosts/host-badge";
@@ -334,27 +334,35 @@ export function FloatingPlusLauncher({
     [pillProgress0, pillProgress1, pillProgress2],
   );
 
+  const isGlass = getPillMaterial() === "glass";
   const plusButton = (
-    <GestureDetector gesture={gesture}>
-      <View
-        accessible
-        collapsable={false}
-        accessibilityRole="button"
-        accessibilityLabel={accessibilityLabel}
-        accessibilityActions={ACTIVATE_ACCESSIBILITY_ACTIONS}
-        onAccessibilityAction={handleAccessibilityAction}
-        {...webActivationProps}
-        style={styles.plusButton}
-        testID="sidebar-global-new-workspace"
-      >
-        <Animated.View pointerEvents="none" style={[rnStyles.plusPressedOverlay, plusPressedStyle]}>
-          <View style={styles.plusButtonPressedFill} />
-        </Animated.View>
-        <Animated.View style={plusGlyphStyle}>
-          <ThemedPlus size={glyphSize} uniProps={accentForegroundColorMapping} />
-        </Animated.View>
-      </View>
-    </GestureDetector>
+    <PillSurface tone="primary" style={styles.plusButtonSurface}>
+      <GestureDetector gesture={gesture}>
+        <View
+          accessible
+          collapsable={false}
+          accessibilityRole="button"
+          accessibilityLabel={accessibilityLabel}
+          accessibilityActions={ACTIVATE_ACCESSIBILITY_ACTIONS}
+          onAccessibilityAction={handleAccessibilityAction}
+          {...webActivationProps}
+          style={styles.plusButtonInner}
+          testID="sidebar-global-new-workspace"
+        >
+          {!isGlass ? (
+            <Animated.View
+              pointerEvents="none"
+              style={[rnStyles.plusPressedOverlay, plusPressedStyle]}
+            >
+              <View style={styles.plusButtonPressedFill} />
+            </Animated.View>
+          ) : null}
+          <Animated.View style={plusGlyphStyle}>
+            <ThemedPlus size={glyphSize} uniProps={accentForegroundColorMapping} />
+          </Animated.View>
+        </View>
+      </GestureDetector>
+    </PillSurface>
   );
 
   return (
@@ -448,12 +456,21 @@ const FloatingLauncherPill = memo(function FloatingLauncherPill({
     [hostBadgeMaxWidth],
   );
 
+  const isGlass = getPillMaterial() === "glass";
+
   return (
     <Animated.View pointerEvents="none" style={[rnStyles.pillMotion, motionStyle]}>
-      <View style={[styles.pillSurface, pillMaxWidthStyle]} testID={`floating-pill-${combo.key}`}>
+      <PillSurface
+        interactive={false}
+        style={[styles.pillSurface, !isGlass && styles.pillSurfaceShadow, pillMaxWidthStyle]}
+        testID={`floating-pill-${combo.key}`}
+      >
         <Animated.View
           pointerEvents="none"
-          style={[rnStyles.pillActiveOverlay, activeOverlayStyle]}
+          style={[
+            isGlass ? rnStyles.pillActiveOverlayGlass : rnStyles.pillActiveOverlay,
+            activeOverlayStyle,
+          ]}
         >
           <View style={styles.pillActiveFill} />
         </Animated.View>
@@ -473,7 +490,7 @@ const FloatingLauncherPill = memo(function FloatingLauncherPill({
             <HostBadge badge={combo.hostBadge} />
           </View>
         ) : null}
-      </View>
+      </PillSurface>
     </Animated.View>
   );
 });
@@ -508,6 +525,13 @@ const rnStyles = RNStyleSheet.create({
     right: -FLOATING_CHROME_BORDER_WIDTH,
     bottom: -FLOATING_CHROME_BORDER_WIDTH,
   },
+  pillActiveOverlayGlass: {
+    position: "absolute",
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
+  },
   plusPressedOverlay: {
     position: "absolute",
     top: -FLOATING_CHROME_BORDER_WIDTH,
@@ -522,14 +546,14 @@ const styles = StyleSheet.create((theme) => ({
     flex: 1,
     backgroundColor: theme.colorScheme === "light" ? "rgba(0, 0, 0, 0.28)" : "rgba(0, 0, 0, 0.5)",
   },
-  plusButton: {
-    ...floatingChrome(theme),
+  plusButtonSurface: {
     width: FLOATING_CONTROL_SIZE,
     height: FLOATING_CONTROL_SIZE,
+  },
+  plusButtonInner: {
+    flex: 1,
     alignItems: "center",
     justifyContent: "center",
-    backgroundColor: theme.colors.accent,
-    borderColor: theme.colors.accent,
     position: "relative",
   },
   plusButtonPressedFill: {
@@ -540,8 +564,6 @@ const styles = StyleSheet.create((theme) => ({
     borderColor: theme.colors.accentBright,
   },
   pillSurface: {
-    ...floatingChrome(theme),
-    ...theme.shadow.md,
     height: FLOATING_CONTROL_SIZE,
     paddingLeft: 14,
     paddingRight: 16,
@@ -549,6 +571,9 @@ const styles = StyleSheet.create((theme) => ({
     alignItems: "center",
     gap: theme.spacing[2],
     position: "relative",
+  },
+  pillSurfaceShadow: {
+    ...theme.shadow.md,
   },
   pillActiveFill: {
     flex: 1,

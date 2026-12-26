@@ -1,10 +1,11 @@
 import { useMemo, useState } from "react";
-import { Animated, Easing } from "react-native";
+import { Animated, Easing, Platform } from "react-native";
 import { getMobilePanelFrame } from "./model";
 import {
   createPanelPositionSink,
   PANEL_SLIDE_BEZIER,
   PANEL_SLIDE_DURATION_MS,
+  resolveNativeOverlayOpacityRange,
   type PanelPosition,
   type PanelProjection,
 } from "./position";
@@ -78,11 +79,15 @@ export function usePanelMotionStyles(
     // Hidden overlays stay laid out: collapsing them makes Android spring retained scroll offsets
     // back to zero on touch cancellation or release.
     const visibleRange = isLeft ? [-1, -EDGE, 0, 1] : [-1, 0, EDGE, 1];
-    const visibility = isLeft ? [1, 1, 0, 0] : [0, 0, 1, 1];
+    const overlayOpacity = resolveNativeOverlayOpacityRange({
+      docked,
+      isLeft,
+      platformOs: Platform.OS,
+    });
     return {
       panel: { transform: [{ translateX: interpolate(ANCHORS, translateX) }] },
       backdrop: { opacity: interpolate(ANCHORS, backdropOpacity) },
-      overlay: { opacity: interpolate(visibleRange, docked ? [1, 1, 1, 1] : visibility) },
+      overlay: { opacity: interpolate(visibleRange, [...overlayOpacity]) },
     };
   }, [docked, isLeft, value, width]);
   return { ...styles, dockedShared };

@@ -3,6 +3,7 @@ import { View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { EdgeFade, type EdgeFadeBackdrop } from "@/components/ui/edge-fade";
 import { FLOATING_CONTROL_SIZE, FLOATING_GAP, FLOATING_RAIL } from "./floating-control";
+import { getPillMaterial } from "./pill-surface";
 
 /** How far the scrim reaches above the bar's top, so rows dissolve before they reach it. */
 const SCRIM_OVERHANG = FLOATING_CONTROL_SIZE;
@@ -29,9 +30,11 @@ export function floatingBarClearance(
 }
 
 /**
- * Controls floating over the bottom of a scrolling list, over a light scrim that starts at the
- * screen's bottom edge. The list reserves `floatingBarClearance` at its end. To ride the keyboard,
- * put the bar and its list in one `KeyboardTranslateView`; the bar then keeps the same gap above it.
+ * Controls floating over the bottom of a scrolling list. On solid-pill platforms this sits over a
+ * light scrim that starts at the screen's bottom edge; on iOS Liquid Glass the scrim is omitted so
+ * glass pills refract scrolling rows cleanly without washing them out. The list reserves
+ * `floatingBarClearance` at its end. To ride the keyboard, put the bar and its list in one
+ * `KeyboardTranslateView`; the bar then keeps the same gap above it.
  */
 export function FloatingBar({
   bottomInset,
@@ -54,17 +57,20 @@ export function FloatingBar({
 }) {
   const layerStyle = styles.layer(floatingBarClearance(bottomInset, contentHeight, scrimOverhang));
   const contentStyle = styles.content(bottomInset + FLOATING_GAP);
+  const showScrim = getPillMaterial() !== "glass";
   return (
     <View style={layerStyle} pointerEvents="box-none" testID={testID}>
-      <View style={styles.scrim} pointerEvents="none">
-        <EdgeFade
-          edge="bottom"
-          solidFraction={SCRIM_SOLID_FRACTION}
-          backdrop={backdrop}
-          style={styles.fill}
-          testID={testID ? `${testID}-scrim` : undefined}
-        />
-      </View>
+      {showScrim ? (
+        <View style={styles.scrim} pointerEvents="none">
+          <EdgeFade
+            edge="bottom"
+            solidFraction={SCRIM_SOLID_FRACTION}
+            backdrop={backdrop}
+            style={styles.fill}
+            testID={testID ? `${testID}-scrim` : undefined}
+          />
+        </View>
+      ) : null}
       <View style={contentStyle} pointerEvents="box-none">
         {children}
       </View>

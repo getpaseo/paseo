@@ -3,6 +3,7 @@ import {
   arrivePanelPosition,
   createPanelPositionSink,
   PANEL_SLIDE_DURATION_MS,
+  resolveNativeOverlayOpacityRange,
   samplePanelPosition,
   type PanelPosition,
   type PanelPositionSurface,
@@ -72,5 +73,23 @@ describe("panel position", () => {
     apply({ seq: 3, from: 0, to: -1, startMs: 0 });
 
     expect(calls).toEqual(["slide -1"]);
+  });
+
+  it("keeps native overlay opacity at 1 on iOS so UIGlassEffect initializes on cold launch", () => {
+    expect(
+      resolveNativeOverlayOpacityRange({ docked: false, isLeft: true, platformOs: "ios" }),
+    ).toEqual([1, 1, 1, 1]);
+    expect(
+      resolveNativeOverlayOpacityRange({ docked: false, isLeft: false, platformOs: "ios" }),
+    ).toEqual([1, 1, 1, 1]);
+    expect(
+      resolveNativeOverlayOpacityRange({ docked: false, isLeft: true, platformOs: "android" }),
+    ).toEqual([1, 1, 0, 0]);
+    expect(
+      resolveNativeOverlayOpacityRange({ docked: false, isLeft: false, platformOs: "android" }),
+    ).toEqual([0, 0, 1, 1]);
+    expect(
+      resolveNativeOverlayOpacityRange({ docked: true, isLeft: true, platformOs: "android" }),
+    ).toEqual([1, 1, 1, 1]);
   });
 });

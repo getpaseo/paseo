@@ -48,6 +48,32 @@ export interface PanelProjection {
   docked: boolean;
 }
 
+const OPAQUE_OVERLAY = [1, 1, 1, 1] as const;
+const LEFT_OVERLAY_VISIBILITY = [1, 1, 0, 0] as const;
+const RIGHT_OVERLAY_VISIBILITY = [0, 0, 1, 1] as const;
+
+/**
+ * Opacity output range for the native overlay container across `visibleRange`.
+ * On iOS 26+, `UIGlassEffect` inside a native-driven view mounted at opacity 0 fails to
+ * initialize its glass backdrop even after the driver animates opacity back to 1. Closed
+ * overlays are already translated offscreen (and backdrop fades to 0 independently), so iOS
+ * keeps the overlay container opaque while Android keeps the zero-opacity hide.
+ */
+export function resolveNativeOverlayOpacityRange({
+  docked,
+  isLeft,
+  platformOs,
+}: {
+  docked: boolean;
+  isLeft: boolean;
+  platformOs: string;
+}): readonly [number, number, number, number] {
+  if (docked || platformOs === "ios") {
+    return OPAQUE_OVERLAY;
+  }
+  return isLeft ? LEFT_OVERLAY_VISIBILITY : RIGHT_OVERLAY_VISIBILITY;
+}
+
 /** What a platform animates. Both calls replace whatever is running. */
 export interface PanelPositionSurface {
   set(position: number): void;

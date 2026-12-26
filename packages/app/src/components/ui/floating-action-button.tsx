@@ -13,11 +13,12 @@ import { iconButtonChromeGlyphSize } from "@/components/ui/icon-button-chrome";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import {
   FLOATING_CAPSULE_END_INSET,
+  FLOATING_CHROME_BORDER_WIDTH,
   FLOATING_CONTROL_SIZE,
   FLOATING_GAP,
   FLOATING_RAIL,
-  floatingChrome,
 } from "./floating-control";
+import { getPillMaterial, PillSurface } from "./pill-surface";
 
 export { FLOATING_ACTION_BUTTON_CLEARANCE, floatingActionsClearance } from "./floating-control";
 
@@ -49,37 +50,42 @@ export const FloatingButton = forwardRef<View, FloatingButtonProps>(function Flo
   ref,
 ) {
   const isCompact = useIsCompactFormFactor();
+  const isGlass = getPillMaterial() === "glass";
   const accessibilityState = useMemo(() => ({ disabled }), [disabled]);
   const buttonStyle = useCallback(
     ({ pressed }: PressableStateCallbackType) => [
-      styles.button,
-      tone === "primary" && styles.primary,
+      styles.buttonInner,
       label && styles.labeled,
-      pressed && (tone === "primary" ? styles.primaryPressed : styles.pressed),
-      disabled && styles.disabled,
-      style,
+      !isGlass && pressed && (tone === "primary" ? styles.primaryPressed : styles.pressed),
     ],
-    [disabled, label, style, tone],
+    [isGlass, label, tone],
   );
   return (
-    <PressHighlight
-      ref={ref}
-      accessibilityRole="button"
-      accessibilityLabel={accessibilityLabel}
-      accessibilityState={accessibilityState}
+    <PillSurface
+      tone={tone}
+      interactive={!disabled}
       disabled={disabled}
-      onPress={onPress}
-      style={buttonStyle}
-      testID={testID}
+      style={[styles.buttonSurface, label && styles.labeledSurface, style]}
     >
-      <Icon
-        size={iconButtonChromeGlyphSize("floating", isCompact)}
-        color={tone === "primary" ? styles.primaryGlyph.color : styles.glyph.color}
-      />
-      {label ? (
-        <Text style={tone === "primary" ? styles.primaryLabel : styles.label}>{label}</Text>
-      ) : null}
-    </PressHighlight>
+      <PressHighlight
+        ref={ref}
+        accessibilityRole="button"
+        accessibilityLabel={accessibilityLabel}
+        accessibilityState={accessibilityState}
+        disabled={disabled}
+        onPress={onPress}
+        style={buttonStyle}
+        testID={testID}
+      >
+        <Icon
+          size={iconButtonChromeGlyphSize("floating", isCompact)}
+          color={tone === "primary" ? styles.primaryGlyph.color : styles.glyph.color}
+        />
+        {label ? (
+          <Text style={tone === "primary" ? styles.primaryLabel : styles.label}>{label}</Text>
+        ) : null}
+      </PressHighlight>
+    </PillSurface>
   );
 });
 
@@ -119,18 +125,30 @@ export function FloatingCapsule({
   style?: StyleProp<ViewStyle>;
   testID?: string;
 }) {
+  const isGlass = getPillMaterial() === "glass";
   return (
-    <View style={[styles.capsule, !floating && styles.inlineCapsule, style]} testID={testID}>
+    <PillSurface
+      floating={floating}
+      style={[styles.capsule, isGlass && styles.capsuleGlass, style]}
+      testID={testID}
+    >
       {children}
-    </View>
+    </PillSurface>
   );
 }
 
 const styles = StyleSheet.create((theme) => ({
-  button: {
-    ...floatingChrome(theme),
+  buttonSurface: {
     width: FLOATING_CONTROL_SIZE,
     height: FLOATING_CONTROL_SIZE,
+  },
+  labeledSurface: {
+    width: "auto",
+    minWidth: FLOATING_CONTROL_SIZE,
+  },
+  buttonInner: {
+    flex: 1,
+    borderRadius: theme.borderRadius.full,
     alignItems: "center",
     justifyContent: "center",
   },
@@ -139,37 +157,25 @@ const styles = StyleSheet.create((theme) => ({
     right: FLOATING_RAIL,
   },
   capsule: {
-    ...floatingChrome(theme),
     height: FLOATING_CONTROL_SIZE,
     paddingHorizontal: FLOATING_CAPSULE_END_INSET,
     flexDirection: "row",
     alignItems: "center",
   },
-  inlineCapsule: {
-    boxShadow: "none",
-    shadowOpacity: 0,
-    shadowRadius: 0,
-    shadowOffset: { width: 0, height: 0 },
-    elevation: 0,
+  capsuleGlass: {
+    // Glass omits the 1px solid hairline; add it back so end buttons stay concentric at 4px inset.
+    paddingHorizontal: FLOATING_CAPSULE_END_INSET + FLOATING_CHROME_BORDER_WIDTH,
   },
   labeled: {
-    width: "auto",
-    minWidth: FLOATING_CONTROL_SIZE,
     paddingHorizontal: theme.spacing[4],
     flexDirection: "row",
     gap: theme.spacing[2],
   },
-  primary: {
-    backgroundColor: theme.colors.accent,
-    borderColor: theme.colors.accent,
-  },
   primaryPressed: {
     backgroundColor: theme.colors.accentBright,
-    borderColor: theme.colors.accentBright,
   },
   label: { color: theme.colors.foreground, fontSize: theme.fontSize.base },
   primaryLabel: { color: theme.colors.accentForeground, fontSize: theme.fontSize.base },
-  disabled: { opacity: theme.opacity[50] },
   pressed: {
     backgroundColor: theme.colors.surface3,
   },
