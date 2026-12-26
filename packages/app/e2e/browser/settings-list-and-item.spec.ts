@@ -15,6 +15,8 @@ import {
 } from "../support/helpers/agent-profiles";
 import { seedWorkspace, type SeededWorkspace } from "../support/helpers/seed-client";
 import { expectAppRoute } from "../support/helpers/route-assertions";
+import { runCommandCenterItem } from "../support/helpers/command-center";
+import { installDaemonWebSocketGate } from "../support/helpers/daemon-websocket-gate";
 import { getServerId } from "../support/helpers/server-id";
 import { chooseProviderAction } from "../support/helpers/provider-header";
 import {
@@ -31,6 +33,8 @@ import {
   PHONE_WINDOW,
   SPLIT_WINDOW,
   backToProjectsWithConfirm,
+  confirmOpenProjectRemoval,
+  confirmOpenProviderRemoval,
   expectProjectBesideList,
   expectProjectPageAlone,
   expectProjectsListAlone,
@@ -49,16 +53,22 @@ import {
   providerRowLines,
   providerRows,
   removeOpenProject,
+  renameProjectElsewhere,
   rowHeights,
   selectSettingsSection,
   selectSettingsSectionWithConfirm,
   selectedProjectRows,
   selectedProviderRows,
+  sidebarProjectRow,
   tapOwnRowThenProjectWithConfirm,
   tapProject,
   tapProjectWithConfirm,
 } from "../support/helpers/settings-list-and-item";
-import { buildProjectSettingsRoute, buildProviderSettingsRoute } from "@/utils/host-routes";
+import {
+  buildProjectSettingsRoute,
+  buildProviderSettingsRoute,
+  buildSchedulesRoute,
+} from "@/utils/host-routes";
 
 const CLAUDE = { id: "claude", name: "Claude" };
 const CODEX = { id: "codex", name: "Codex" };
@@ -87,7 +97,20 @@ const test = base.extend<{
   manyProjects: SeededProject[];
   longNamedProject: SeededProject;
   longNamedProvider: { id: string; name: string };
+  twoAddedProviders: [{ name: string }, { name: string }];
 }>({
+  twoAddedProviders: async ({ page: _page }, provide) => {
+    const added = [
+      { id: "split-removed-first", name: "Removed first" },
+      { id: "split-removed-second", name: "Removed second" },
+    ] as const;
+    const seeds = [];
+    for (const { id, name } of added) {
+      seeds.push(await seedModelProvider({ id, label: name, models: [] }));
+    }
+    await provide([added[0], added[1]]);
+    for (const seed of seeds) await seed.restore();
+  },
   twoProjects: async ({ page: _page }, provide) => {
     const first = await seedWorkspace({ repoPrefix: "split-first-" });
     const second = await seedWorkspace({ repoPrefix: "split-second-" });
@@ -326,6 +349,49 @@ test.describe("a provider opened from the Providers list", () => {
   });
 });
 
+test.describe("removing the open provider", () => {
+  test("leaves its page only while that page is the screen in front", async ({
+    page,
+    twoAddedProviders: [first, second],
+    twoProjects: [project],
+  }) => {
+    const host = await installDaemonWebSocketGate(page);
+    await page.setViewportSize(SPLIT_WINDOW);
+    await openProviders(page);
+    await openProviderDetail(page, first.name);
+
+    await test.step("another screen over the page: nothing moves until the user is back", async () => {
+      host.holdNextServerMessage("set_daemon_config_response");
+      await confirmOpenProviderRemoval(page);
+      await host.waitForHeldServerMessage("set_daemon_config_response");
+      await runCommandCenterItem(page, "Schedules");
+      await expectAppRoute(page, buildSchedulesRoute());
+
+      host.releaseHeldServerMessage("set_daemon_config_response");
+      await renameProjectElsewhere(project, "Heard on Schedules");
+      await expect(sidebarProjectRow(page, project.key)).toContainText("Heard on Schedules");
+      await expectAppRoute(page, buildSchedulesRoute());
+
+      await page.goBack();
+      await expectProvidersListAlone(page);
+    });
+
+    await test.step("another section chosen: the user stays there", async () => {
+      await openProviderDetail(page, second.name);
+      host.holdNextServerMessage("set_daemon_config_response");
+      await confirmOpenProviderRemoval(page);
+      await host.waitForHeldServerMessage("set_daemon_config_response");
+      await selectSettingsSection(page, "projects");
+      await expectProjectsListAlone(page);
+
+      host.releaseHeldServerMessage("set_daemon_config_response");
+      await renameProjectElsewhere(project, "Heard on Projects");
+      await expect(projectRow(page, project.key)).toContainText("Heard on Projects");
+      await expectProjectsListAlone(page);
+    });
+  });
+});
+
 test.describe("a project opened from the Projects list", () => {
   test("sits beside the list on a wide window and is one Back press from it", async ({
     page,
@@ -475,6 +541,37 @@ test.describe("a project opened from the Projects list", () => {
     expect(asked).toEqual([expect.stringMatching(/remove/i)]);
     await expect(projectRows(page)).toHaveCount(1);
     await expect(projectRow(page, second.key)).toBeVisible();
+  });
+
+  test("leaves a removed project's page only while it is the screen in front", async ({
+    page,
+    twoProjects: [first, second],
+  }) => {
+    const host = await installDaemonWebSocketGate(page);
+    await page.setViewportSize(SPLIT_WINDOW);
+    await openProjects(page);
+    await openProjectSettings(page, first.name);
+
+    await test.step("Remove, then another screen before the host answers", async () => {
+      host.holdNextServerMessage("project.remove.response");
+      await confirmOpenProjectRemoval(page);
+      await host.waitForHeldServerMessage("project.remove.response");
+      await runCommandCenterItem(page, "Schedules");
+      await expectAppRoute(page, buildSchedulesRoute());
+    });
+
+    await test.step("the answer moves nothing under the user", async () => {
+      host.releaseHeldServerMessage("project.remove.response");
+      await renameProjectElsewhere(second, "Renamed while away");
+      await expect(sidebarProjectRow(page, second.key)).toContainText("Renamed while away");
+      await expectAppRoute(page, buildSchedulesRoute());
+    });
+
+    await test.step("coming back, the page leaves for Projects", async () => {
+      await page.goBack();
+      await expectProjectsListAlone(page);
+      await expect(projectRows(page)).toHaveCount(1);
+    });
   });
 
   test("keeps each row one height, so nothing moves when its page opens", async ({

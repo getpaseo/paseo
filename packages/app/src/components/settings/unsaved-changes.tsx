@@ -3,6 +3,7 @@ import {
   useCallback,
   useContext,
   useLayoutEffect,
+  useRef,
   useState,
   useSyncExternalStore,
   type ReactElement,
@@ -16,6 +17,7 @@ import {
   createLeaveModel,
   type LeaveModel,
   type SettingsLeave,
+  type SettingsPage,
   type SettingsUnsavedChanges,
 } from "./leave-model";
 
@@ -58,6 +60,7 @@ export function SettingsLeaveGuard({ children }: { children: ReactNode }): React
   useFocusEffect(
     useCallback(() => {
       const unregister = registerRouteLeaveGuard(model.browserBack);
+      model.cameToFront();
       return () => {
         unregister();
         model.leftFront();
@@ -71,6 +74,22 @@ export function SettingsLeaveGuard({ children }: { children: ReactNode }): React
 /** For whatever leaves or replaces the open page: the screen's own navigation and page actions. */
 export function useSettingsLeave(): SettingsLeave {
   return useLeaveModel();
+}
+
+/**
+ * For a page that leaves once its own Save or Remove has succeeded. Call the result with the page's
+ * way back, however late the action finishes: the module decides when it runs, and drops it once
+ * the page is gone.
+ */
+export function useLeaveAfterOwnAction(): SettingsPage["leaveAfterOwnAction"] {
+  const { openPage } = useLeaveModel();
+  const page = useRef<SettingsPage | null>(null);
+  useLayoutEffect(() => {
+    const opened = openPage();
+    page.current = opened;
+    return opened.close;
+  }, [openPage]);
+  return useCallback((leave: () => void) => page.current?.leaveAfterOwnAction(leave), []);
 }
 
 /** An item page declares its unsaved edits to the Settings screen around it. */
