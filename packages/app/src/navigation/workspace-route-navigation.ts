@@ -140,40 +140,37 @@ function installDispatchBarrier(
   // the root container ref). If a pending same-host override is still queued, either drop it when
   // the incoming action already replaced that route's params, or flush it in a microtask so the
   // underlying host stack entry still records the active workspace.
-  const unsubscribeAction =
-    typeof nav.addListener === "function"
-      ? nav.addListener("__unsafe_action__", (event) => {
-          if (barrier.flushing) return;
-          const pending = getPendingSameHostWorkspace(nav);
-          if (!pending) return;
-          const action = (event as { data?: { action?: NavigationAction } })?.data?.action;
-          if (
-            action &&
-            action.type === "REPLACE_PARAMS" &&
-            action.target === pending.hostStackKey &&
-            action.source === pending.routeKey
-          ) {
-            cancelPendingSameHostWorkspace(nav, false);
-            return;
-          }
-          queueMicrotask(() => {
-            const stillPending = consumePendingSameHostWorkspace(nav);
-            if (!stillPending) return;
-            const rootState = nav.getRootState?.() ?? nav.getState?.();
-            if (!hasMountedHostWorkspaceRoute(rootState, stillPending)) return;
-            barrier.flushing = true;
-            try {
-              originalDispatch(buildPendingReplaceParamsAction(stillPending));
-              notifyCommittedSameHostWorkspace(nav, {
-                serverId: stillPending.serverId,
-                workspaceId: stillPending.workspaceId,
-              });
-            } finally {
-              barrier.flushing = false;
-            }
-          });
-        })
-      : () => {};
+  const unsubscribeAction = nav.addListener("__unsafe_action__", (event) => {
+    if (barrier.flushing) return;
+    const pending = getPendingSameHostWorkspace(nav);
+    if (!pending) return;
+    const action = (event as { data?: { action?: NavigationAction } })?.data?.action;
+    if (
+      action &&
+      action.type === "REPLACE_PARAMS" &&
+      action.target === pending.hostStackKey &&
+      action.source === pending.routeKey
+    ) {
+      cancelPendingSameHostWorkspace(nav, false);
+      return;
+    }
+    queueMicrotask(() => {
+      const stillPending = consumePendingSameHostWorkspace(nav);
+      if (!stillPending) return;
+      const rootState = nav.getRootState?.() ?? nav.getState?.();
+      if (!hasMountedHostWorkspaceRoute(rootState, stillPending)) return;
+      barrier.flushing = true;
+      try {
+        originalDispatch(buildPendingReplaceParamsAction(stillPending));
+        notifyCommittedSameHostWorkspace(nav, {
+          serverId: stillPending.serverId,
+          workspaceId: stillPending.workspaceId,
+        });
+      } finally {
+        barrier.flushing = false;
+      }
+    });
+  });
 
   barrierByNav.set(nav, barrier);
   return barrier;

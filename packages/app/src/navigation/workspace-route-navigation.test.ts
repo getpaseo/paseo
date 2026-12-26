@@ -857,34 +857,4 @@ describe("getCurrentRouteLocation", () => {
 
     unregister();
   });
-
-  it("registers minimal stub refs whose current container omits addListener", () => {
-    const stubRef = {
-      current: {
-        getRootState: () => ({
-          index: 0,
-          routes: [
-            {
-              key: "host-1",
-              name: "h/[serverId]",
-              params: {
-                serverId: "server-1",
-                screen: "workspace/[workspaceId]/index",
-                params: { serverId: "server-1", workspaceId: "workspace-a" },
-              },
-            },
-          ],
-        }),
-      },
-      addListener: () => () => {},
-    };
-    const unregister = registerWorkspaceRouteNavigationRef(stubRef as never);
-
-    expect(getFocusedWorkspaceSelection()).toEqual({
-      serverId: "server-1",
-      workspaceId: "workspace-a",
-    });
-
-    unregister();
-  });
 });
