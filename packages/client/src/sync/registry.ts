@@ -789,12 +789,20 @@ export class SyncedStoreRegistry {
     try {
       view = await this.readDiscardingUnfoldable(partition, saved, options);
     } catch (error) {
-      // As for a subscription: what the host refuses is not ours to show again.
-      if (this.host.isRefusal(error as Error)) await this.persistence.delete(partition.key);
+      if (this.host.isRefusal(error as Error)) await this.discardRefused(partition.key, error);
       throw error;
     }
     await this.persistence.save(partition.key, view);
     return view.state;
+  }
+
+  /** What the host refuses is not ours to show again, from the cache or to a waiting subscriber. */
+  private async discardRefused(key: string, refusal: unknown): Promise<void> {
+    const entry = this.entries.get(key);
+    // A subscription that has become current since the read was sent has the newer answer.
+    if (entry?.snapshot.status === "ready") return;
+    if (entry) this.fail(entry, refusal);
+    else await this.persistence.delete(key);
   }
 
   private async readDiscardingUnfoldable(
@@ -852,8 +860,8 @@ export class SyncedStoreRegistry {
     if (refused) this.dropCommitted(entry.key);
     const status = entry.view ? "retrying" : "error";
     this.reproject(entry, { status, error: failure, loadingOlder: false });
-    if (refused) return;
     this.clearRetry(entry);
+    if (refused) return;
     const delay = entry.backoffMs;
     entry.backoffMs = Math.min(entry.backoffMs * 2, this.backoff.maxMs);
     entry.retryTimer = setTimeout(() => {

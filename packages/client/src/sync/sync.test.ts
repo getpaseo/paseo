@@ -43,6 +43,7 @@ import { OwnedSubscriptions } from "../connection/owned.js";
 import {
   createMemorySyncPersistence,
   SyncedStoreRegistry,
+  SyncRpcError,
   type SyncHost,
   type SyncPersistence,
   type SyncRequestMessage,
@@ -327,6 +328,37 @@ describe("agent queue", () => {
     refused = true;
     await expect(client.listAgentQueue("agent-1")).rejects.toThrow("Not allowed");
     expect(storage.rows.size).toBe(0);
+  });
+
+  test("a refused one-off read also takes the rows from a subscriber waiting to retry", async () => {
+    const readFailures: Error[] = [];
+    let refuseNext = false;
+    const { host, storage, client, queue } = await openQueue({
+      readFailures,
+      authorize: () => {
+        if (!refuseNext) return;
+        refuseNext = false;
+        throw new SyncRefusedError("forbidden", "Not allowed");
+      },
+    });
+
+    const status = () => queue.snapshot().status;
+
+    await playOutAMinute(async () => {
+      readFailures.push(new Error("SQLITE_BUSY: database is locked"));
+      await host.connections[0]!.drop();
+      await vi.advanceTimersByTimeAsync(10);
+      await expect.poll(status).toBe("retrying");
+
+      refuseNext = true;
+      await expect(client.listAgentQueue("agent-1")).rejects.toThrow("Not allowed");
+      expect(queue.snapshot().status).toBe("error");
+      expect(queue.snapshot().data).toBeNull();
+    });
+
+    expect(storage.rows.size).toBe(0);
+    // The first read, the failed one after reconnecting and the refused one-off: no retry.
+    expect(host.received("agent.queue.sync.request")).toHaveLength(3);
   });
 
   test("drops its items when the session loses the permission to watch them", async () => {
@@ -948,7 +980,7 @@ function createDeferredHost({ updateType: boundUpdateType }: { updateType: strin
       new Promise<SyncResponse>((resolve) => {
         requests.push({ message, resolve });
       }),
-    isRefusal: () => false,
+    isRefusal: (error) => error instanceof SyncRpcError && error.code !== undefined,
     observe: (request) => subscriptions.observe(request),
   };
   return {
@@ -1057,6 +1089,28 @@ async function startStore(options: { persistence?: SyncPersistence; first?: numb
   await expect.poll(ids).toEqual([row(first).id]);
   return { fake, store, ids, registry };
 }
+
+describe("a one-off read refused late", () => {
+  test("leaves a subscription that has become current since the read was sent", async () => {
+    const { fake, store, ids, registry } = await startStore();
+    fake.reconnect(registry);
+    const resubscribe = await fake.request(2);
+    const read = store.read();
+    const oneOff = await fake.request(3);
+
+    resubscribe.resolve(changesResponse("e1", 2, [row(2)]));
+    await expect.poll(() => store.getSnapshot().status).toBe("ready");
+    oneOff.resolve({
+      requestId: "req",
+      error: "Not allowed",
+      errorCode: "forbidden",
+    } as SyncResponse);
+
+    await expect(read).rejects.toThrow("Not allowed");
+    expect(store.getSnapshot().status).toBe("ready");
+    expect(ids()).toEqual(["r1", "r2"]);
+  });
+});
 
 describe("pending hold bound", () => {
   interface FakeItem {
