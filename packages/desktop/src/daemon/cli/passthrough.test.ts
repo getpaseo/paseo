@@ -92,6 +92,16 @@ describe("passthrough CLI", () => {
     ).toBeNull();
   });
 
+  it("opens the app when the Windows installer relaunches it after an update", () => {
+    expect(
+      parsePassthroughCliArgs({
+        argv: ["Paseo.exe", "--updated"],
+        isDefaultApp: false,
+        forceCli: false,
+      }),
+    ).toBeNull();
+  });
+
   it("opens the development app when Electron switches precede its entrypoint", () => {
     expect(
       parsePassthroughCliArgs({
