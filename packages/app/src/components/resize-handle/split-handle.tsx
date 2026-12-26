@@ -199,6 +199,7 @@ export function SplitResizeHandle({
       <ResizeHandle
         placement={direction === "horizontal" ? "column-divider" : "row-divider"}
         pressed={dragging}
+        testID={testID && `${testID}-separator`}
         highlightTestID={testID && `${testID}-highlight`}
         drag={drag}
       />

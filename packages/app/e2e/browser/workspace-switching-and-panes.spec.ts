@@ -163,7 +163,8 @@ function panes(page: Page): Locator {
 }
 
 function splitDividers(page: Page): Locator {
-  return visible(page, "workspace-split-resize-handle");
+  // The divider's web hit area lives in the overlay plane, named after the divider.
+  return visible(page, "workspace-split-resize-handle-separator");
 }
 
 async function splitPane(page: Page, split: "Split pane right" | "Split pane down"): Promise<void> {

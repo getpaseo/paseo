@@ -76,7 +76,8 @@ function isHeld(): boolean {
 
 /** Presses the handle and drags the panel's right edge to `x`. */
 async function dragTo(x: number) {
-  const handle = host.querySelector('[data-testid="handle"]');
+  // The web pointer strip sits in the overlay plane, above the app host.
+  const handle = document.querySelector('[data-testid="handle"]');
   if (!handle) throw new Error("Nothing rendered as handle");
   // Just inside the edge it moves, so the width follows the pointer by the same 2px throughout.
   const from = handle.getBoundingClientRect().right - 2;
@@ -131,7 +132,7 @@ it("writes a width inside the limit that applies at release", async () => {
 
 /** What a held handle leaves on screen: its highlight and the page's cursor. */
 function heldFeedback() {
-  const highlight = host.querySelector('[data-testid="handle-highlight"]');
+  const highlight = document.querySelector('[data-testid="handle-highlight"]');
   if (!highlight) throw new Error("Nothing rendered as highlight");
   return { highlight: getComputedStyle(highlight).opacity, cursor: document.body.style.cursor };
 }

@@ -130,7 +130,9 @@ describe("SplitLayout", () => {
     show({ root: group("columns", "horizontal", [pane("left"), pane("right")]), onResize });
     await vi.waitFor(() => expect(paneBounds("left").width).toBe(400));
 
-    const separator = dividers()[0]?.querySelector('[role="separator"]');
+    const separator = document.querySelector<HTMLElement>(
+      '[data-testid="workspace-split-resize-handle-separator"]',
+    );
     if (!separator) throw new Error("The divider has no hit area");
     await act(() =>
       userEvent.dragAndDrop(separator, container, { targetPosition: { x: 600, y: 300 } }),
@@ -161,7 +163,9 @@ describe("SplitLayout", () => {
       );
     });
     await vi.waitFor(() => expect(paneBounds("left").width).toBe(400));
-    const separator = dividers()[0]?.querySelector<HTMLElement>('[role="separator"]');
+    const separator = document.querySelector<HTMLElement>(
+      '[data-testid="workspace-split-resize-handle-separator"]',
+    );
     if (!separator) throw new Error("The divider has no hit area");
     const pointer = (type: string, target: EventTarget, clientX: number) =>
       target.dispatchEvent(

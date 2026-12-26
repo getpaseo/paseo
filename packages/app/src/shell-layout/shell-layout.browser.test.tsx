@@ -1222,7 +1222,8 @@ describe("Phase 3 persistent RegionSlot, LeftSidebar, WorkspaceCenterColumn, and
         root.render(<PersistentLeadingShell queryClient={queryClient} trailingOpen={false} />);
       });
       const find = (testId: string) => {
-        const element = container.querySelector<HTMLElement>(`[data-testid="${testId}"]`);
+        // The web pointer strip sits in the overlay plane, above the app host.
+        const element = document.querySelector<HTMLElement>(`[data-testid="${testId}"]`);
         if (!element) throw new Error(`Nothing rendered as ${testId}`);
         return element;
       };

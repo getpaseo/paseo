@@ -287,7 +287,8 @@ it("applies minWidth non-destructively across tab switches and clamps live resiz
     });
     expect(dockWidth()).toBe(480);
 
-    const separator = host.querySelector(
+    // The web pointer strip sits in the overlay plane, above the app host.
+    const separator = document.querySelector(
       '[role="separator"][data-testid="workspace-explorer-sidebar-resize-handle"]',
     );
     expect(separator).not.toBeNull();
