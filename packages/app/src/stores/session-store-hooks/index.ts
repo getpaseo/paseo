@@ -5,6 +5,7 @@ import { useSidebarOrderStore } from "@/stores/sidebar-order-store";
 import {
   composeWorkspaceStructure,
   createWorkspaceStructureSelector,
+  getHostCatalogSelector,
   selectHasHydratedWorkspaces,
   selectHydratedWorkspaceServerIds,
   selectSettledCachedDirectoryServerIds,
@@ -108,7 +109,10 @@ export function useWorkspaceStructure(
   workspaceSort?: WorkspaceSort,
 ): WorkspaceStructure {
   const selectStructure = useMemo(
-    () => createWorkspaceStructureSelector(serverIds, workspaceSort),
+    () =>
+      workspaceSort === undefined
+        ? getHostCatalogSelector(serverIds)
+        : createWorkspaceStructureSelector(serverIds, workspaceSort),
     [serverIds, workspaceSort],
   );
   const structure = useStoreWithEqualityFn(
