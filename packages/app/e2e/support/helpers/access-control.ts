@@ -470,10 +470,21 @@ export async function expectSheetLostConnection(
   sheet: SignOutSheet | "turn-on-access-control",
 ): Promise<void> {
   const error = page.getByTestId(`${sheet}-error`);
+  await expect(error).toBeVisible();
   await expect(error).toHaveText(
     "Connection lost. Paseo could not confirm that the change was made.",
   );
   await expect(error).toBeInViewport({ ratio: 1 });
+  await expect.poll(() => isUncovered(error), "nothing is painted over the error").toBe(true);
+}
+
+/** Whether a press on the middle of the element reaches it, and not something drawn over it. */
+function isUncovered(element: Locator): Promise<boolean> {
+  return element.evaluate((node) => {
+    const box = node.getBoundingClientRect();
+    const top = document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2);
+    return node.contains(top);
+  });
 }
 
 /** Presses again without moving the pointer, so it lands on what is under it now. */
