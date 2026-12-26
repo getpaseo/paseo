@@ -59,7 +59,17 @@ export interface WebPointerHost extends TimerHost {
 export interface NativeDragHost extends TimerHost {
   triggerHaptic: () => void;
   setContentDragActive: (active: boolean) => void;
-  markArmedOnUI: (sessionId: number, startX: number, startY: number, axis: DragAxis) => void;
+  canDriveOverlayOnUI?: (
+    overlayX?: SharedValue<number> | null,
+    overlayY?: SharedValue<number> | null,
+  ) => boolean;
+  markArmedOnUI: (
+    sessionId: number,
+    startX: number,
+    startY: number,
+    axis: DragAxis,
+    driveOverlay: boolean,
+  ) => void;
   disarmOnUI: () => void;
 }
 

@@ -1,15 +1,26 @@
 import { describe, expect, it } from "vitest";
+import type { SharedValue } from "react-native-reanimated";
 import type { DragAxis, DragPayload } from "../../types";
 import { createDragSession } from "../session";
 import {
   createWebPointerController,
   decideNativePanMove,
-  HORIZONTAL_CANCEL_SLOP_PX,
-  NATIVE_HOLD_SLOP_PX,
-  VERTICAL_SIMULTANEOUS_ACTIVATION_PX,
+  type NativePanMoveDecision,
   type TimerHandle,
 } from "./controllers";
-import { createNativeDragController, createNativeDragGroupController } from "./native-drag-group";
+import {
+  createNativeDragController,
+  createNativeDragGroupController,
+  stepNativePanEnd,
+  stepNativePanFinalize,
+  stepNativePanTouchesCancelled,
+  stepNativePanTouchesDown,
+  stepNativePanTouchesMove,
+  stepNativePanTouchesUp,
+  stepNativePanUpdate,
+  type NativePanWorkletState,
+  type SharedCell,
+} from "./native-drag-group";
 
 const ITEM_1: DragPayload = { kind: "sortable-item", groupId: "g", itemId: "r1", index: 0 };
 const ITEM_2: DragPayload = { kind: "sortable-item", groupId: "g", itemId: "r2", index: 1 };
@@ -243,127 +254,75 @@ describe("NativeDragController", () => {
 });
 
 describe("decideNativePanMove", () => {
-  it("fails unarmed moves past hold slop and waits within slop", () => {
-    expect(
-      decideNativePanMove({
-        dx: NATIVE_HOLD_SLOP_PX,
-        dy: 0,
-        armed: false,
-        axis: "vertical",
-        hasSimultaneous: true,
-      }),
-    ).toBe("wait");
-    expect(
-      decideNativePanMove({
-        dx: NATIVE_HOLD_SLOP_PX + 0.1,
-        dy: 0,
-        armed: false,
-        axis: "vertical",
-        hasSimultaneous: true,
-      }),
-    ).toBe("fail");
-  });
-
-  it("fails horizontal close-swipes and activates vertical drags for armed simultaneous vertical pans", () => {
-    // 1-2px touch jitter after arming stays waiting instead of activating early.
-    expect(
-      decideNativePanMove({
-        dx: 1,
-        dy: 2,
-        armed: true,
-        axis: "vertical",
-        hasSimultaneous: true,
-      }),
-    ).toBe("wait");
-
-    // Exact horizontal cancel slop boundary still waits; exceeding it fails in either direction.
-    expect(
-      decideNativePanMove({
-        dx: HORIZONTAL_CANCEL_SLOP_PX,
-        dy: 2,
-        armed: true,
-        axis: "vertical",
-        hasSimultaneous: true,
-      }),
-    ).toBe("wait");
-    expect(
-      decideNativePanMove({
-        dx: HORIZONTAL_CANCEL_SLOP_PX + 1,
-        dy: 2,
-        armed: true,
-        axis: "vertical",
-        hasSimultaneous: true,
-      }),
-    ).toBe("fail");
-    expect(
-      decideNativePanMove({
-        dx: -(HORIZONTAL_CANCEL_SLOP_PX + 1),
-        dy: 4,
-        armed: true,
-        axis: "vertical",
-        hasSimultaneous: true,
-      }),
-    ).toBe("fail");
-
-    // Diagonal 45-degree move waits rather than prematurely activating or failing.
-    expect(
-      decideNativePanMove({
-        dx: HORIZONTAL_CANCEL_SLOP_PX + 2,
-        dy: HORIZONTAL_CANCEL_SLOP_PX + 2,
-        armed: true,
-        axis: "vertical",
-        hasSimultaneous: true,
-      }),
-    ).toBe("wait");
-
-    // Vertical movement reaching threshold activates in either direction.
-    expect(
-      decideNativePanMove({
-        dx: 2,
-        dy: VERTICAL_SIMULTANEOUS_ACTIVATION_PX - 1,
-        armed: true,
-        axis: "vertical",
-        hasSimultaneous: true,
-      }),
-    ).toBe("wait");
-    expect(
-      decideNativePanMove({
-        dx: 2,
-        dy: VERTICAL_SIMULTANEOUS_ACTIVATION_PX,
-        armed: true,
-        axis: "vertical",
-        hasSimultaneous: true,
-      }),
-    ).toBe("activate");
-    expect(
-      decideNativePanMove({
-        dx: 1,
-        dy: -VERTICAL_SIMULTANEOUS_ACTIVATION_PX,
-        armed: true,
-        axis: "vertical",
-        hasSimultaneous: true,
-      }),
-    ).toBe("activate");
-
-    // Without simultaneous external gesture or on non-vertical axes, armed move activates immediately.
-    expect(
-      decideNativePanMove({
-        dx: 1,
-        dy: 0,
-        armed: true,
-        axis: "vertical",
-        hasSimultaneous: false,
-      }),
-    ).toBe("activate");
-    expect(
-      decideNativePanMove({
-        dx: 1,
-        dy: 0,
-        armed: true,
-        axis: "horizontal",
-        hasSimultaneous: true,
-      }),
-    ).toBe("activate");
+  it.each<
+    [
+      label: string,
+      input: Parameters<typeof decideNativePanMove>[0],
+      expected: NativePanMoveDecision,
+    ]
+  >([
+    [
+      "unarmed within 4px hold slop waits",
+      { dx: 4, dy: 0, armed: false, axis: "vertical", hasSimultaneous: true },
+      "wait",
+    ],
+    [
+      "unarmed past 4px hold slop fails",
+      { dx: 4.1, dy: 0, armed: false, axis: "vertical", hasSimultaneous: true },
+      "fail",
+    ],
+    [
+      "armed simultaneous vertical 1-2px jitter waits",
+      { dx: 1, dy: 2, armed: true, axis: "vertical", hasSimultaneous: true },
+      "wait",
+    ],
+    [
+      "armed simultaneous vertical at 10px horizontal waits",
+      { dx: 10, dy: 2, armed: true, axis: "vertical", hasSimultaneous: true },
+      "wait",
+    ],
+    [
+      "armed simultaneous vertical past 10px right swipe fails",
+      { dx: 11, dy: 2, armed: true, axis: "vertical", hasSimultaneous: true },
+      "fail",
+    ],
+    [
+      "armed simultaneous vertical past 10px left swipe fails",
+      { dx: -11, dy: 4, armed: true, axis: "vertical", hasSimultaneous: true },
+      "fail",
+    ],
+    [
+      "armed simultaneous vertical exact 45-degree diagonal waits",
+      { dx: 12, dy: 12, armed: true, axis: "vertical", hasSimultaneous: true },
+      "wait",
+    ],
+    [
+      "armed simultaneous vertical at 5px vertical waits",
+      { dx: 2, dy: 5, armed: true, axis: "vertical", hasSimultaneous: true },
+      "wait",
+    ],
+    [
+      "armed simultaneous vertical at 6px down activates",
+      { dx: 2, dy: 6, armed: true, axis: "vertical", hasSimultaneous: true },
+      "activate",
+    ],
+    [
+      "armed simultaneous vertical at 6px up activates",
+      { dx: 1, dy: -6, armed: true, axis: "vertical", hasSimultaneous: true },
+      "activate",
+    ],
+    [
+      "armed vertical without simultaneous gesture activates immediately",
+      { dx: 1, dy: 0, armed: true, axis: "vertical", hasSimultaneous: false },
+      "activate",
+    ],
+    [
+      "armed horizontal with simultaneous gesture activates immediately",
+      { dx: 1, dy: 0, armed: true, axis: "horizontal", hasSimultaneous: true },
+      "activate",
+    ],
+  ])("%s", (_label, input, expected) => {
+    expect(decideNativePanMove(input)).toBe(expected);
   });
 });
 
@@ -594,5 +553,295 @@ describe("NativeDragGroupController", () => {
       true,
     ]);
     expect(env.overlayWrites).toEqual([]);
+  });
+
+  it("recovers when a previous unclaimed body tap finalizes after the next handle hold begins", () => {
+    const env = setupGroup();
+
+    // Touch 1 taps the body of handleOnly Row B: pan sid=1 stays unclaimed.
+    env.group.beginPanTouch(1, 10, 50);
+
+    // Touch 2 presses Row B's handle before delayed finalize(1) drains to JS.
+    env.group.onRowTouch(env.rowB, "start", true, 30, 120, 1, "t2");
+    env.group.finalize(1);
+    expect(env.group.isIdle()).toBe(false);
+
+    // Touch 2's real pan sid=2 arrives and arms Row B at Touch 2's coordinates.
+    env.group.beginPanTouch(2, 30, 120);
+    env.timers.advance(180);
+    expect(env.session.isDraggingSource("r2")).toBe(true);
+    expect(env.armed).toEqual([{ sid: 2, x: 30, y: 120, axis: "vertical" }]);
+    env.group.end(2, true, 30, 180);
+    env.group.finalize(2);
+
+    // Same recovery when the previous unclaimed body touch scrolled before lifting.
+    env.group.beginPanTouch(3, 10, 50);
+    env.group.onRowTouch(env.rowB, "start", true, 30, 140, 1, "t3");
+    env.group.failPendingOnScroll(3);
+    env.group.finalize(3);
+    env.group.beginPanTouch(4, 30, 140);
+    env.timers.advance(180);
+    expect(env.session.isDraggingSource("r2")).toBe(true);
+    env.group.finalize(4);
+
+    // Real early lift on a handle hold that matched unclaimed sid=5 still returns to idle on touch end.
+    env.group.beginPanTouch(5, 30, 140);
+    env.group.onRowTouch(env.rowB, "start", true, 30, 140, 1, "t4");
+    env.group.finalize(5);
+    env.group.onRowTouch(env.rowB, "end", true, 0, 0, 1, "t4");
+    expect(env.group.isIdle()).toBe(true);
+    env.group.beginPanTouch(6, 5, 5);
+    env.timers.advance(180);
+    expect(env.session.getStatus()).toBe("idle");
+  });
+
+  it("keeps scroll unlocked and returns to idle when onDragStart synchronously cancels activation", () => {
+    const env = setupGroup();
+    const rowCancel = env.group.allocateRowToken();
+    env.group.upsertRow(rowCancel, {
+      session: env.session,
+      source: {
+        id: "r-cancel",
+        payload: ITEM_1,
+        disabled: false,
+        handleOnly: false,
+        axis: "vertical",
+        onDragStart: () => env.session.cancel(),
+      },
+    });
+
+    env.group.onRowTouch(rowCancel, "start", false, 10, 20);
+    env.group.beginPanTouch(1, 10, 20);
+    env.timers.advance(180);
+    expect(env.state()).toEqual({
+      haptics: 0,
+      disarms: 0,
+      scrollLocked: false,
+      idle: true,
+      status: "idle",
+    });
+    expect(env.locks).toEqual([]);
+    expect(env.armed).toEqual([]);
+  });
+});
+
+describe("Native pan worklet pipeline", () => {
+  function cell<T>(value: T): SharedCell<T> {
+    return { value };
+  }
+
+  function setupPanPipeline(options?: { initialAxis?: DragAxis; hasSimultaneous?: boolean }) {
+    const timers = fakeClockTimers();
+    const groupOverlayX = cell(0);
+    const groupOverlayY = cell(0);
+    const state: NativePanWorkletState = {
+      inGesture: cell(false),
+      primaryTouchId: cell(-1),
+      primaryX: cell(0),
+      primaryY: cell(0),
+      panSid: cell(0),
+      armed: cell(false),
+      armedSid: cell(0),
+      armedAxis: cell<DragAxis>(options?.initialAxis ?? "vertical"),
+      driveOverlayOnUI: cell(false),
+      activated: cell(false),
+      startX: cell(0),
+      startY: cell(0),
+    };
+    let scrollLocked = false;
+    const group = createNativeDragGroupController({
+      ...timers,
+      triggerHaptic: () => {},
+      setContentDragActive: (active) => void (scrollLocked = active),
+      canDriveOverlayOnUI: (x, y) =>
+        Boolean(x && y && x === (groupOverlayX as unknown) && y === (groupOverlayY as unknown)),
+      markArmedOnUI: (sid, x, y, axis, driveOverlay) => {
+        state.armedSid.value = sid;
+        state.armedAxis.value = axis;
+        state.driveOverlayOnUI.value = driveOverlay;
+        state.startX.value = x;
+        state.startY.value = y;
+        if (driveOverlay) {
+          groupOverlayX.value = x;
+          groupOverlayY.value = y;
+        }
+        state.armed.value = true;
+      },
+      disarmOnUI: () => {
+        state.armed.value = false;
+        state.driveOverlayOnUI.value = false;
+        state.activated.value = false;
+      },
+    });
+    const hasSimultaneous = options?.hasSimultaneous ?? true;
+
+    return {
+      timers,
+      state,
+      group,
+      groupOverlayX,
+      groupOverlayY,
+      isScrollLocked: () => scrollLocked,
+      touchesDown: (id: number, x: number, y: number, numberOfTouches = 1) => {
+        const started = stepNativePanTouchesDown(state, {
+          changedTouches: [{ id, absoluteX: x, absoluteY: y }],
+          numberOfTouches,
+        });
+        if (started) group.beginPanTouch(started.sid, started.x, started.y);
+      },
+      touchesMove: (id: number, x: number, y: number, numberOfTouches = 1) => {
+        const res = stepNativePanTouchesMove(
+          state,
+          { changedTouches: [{ id, absoluteX: x, absoluteY: y }], numberOfTouches },
+          hasSimultaneous,
+        );
+        if (res.action === "fail" && res.failPendingSid !== null) {
+          group.failPendingOnScroll(res.failPendingSid);
+        }
+        return res.action;
+      },
+      touchesUp: (id: number, x: number, y: number, numberOfTouches: number) =>
+        stepNativePanTouchesUp(state, {
+          changedTouches: [{ id, absoluteX: x, absoluteY: y }],
+          numberOfTouches,
+        }),
+      touchesCancelled: () => stepNativePanTouchesCancelled(state),
+      update: () => {
+        const updated = stepNativePanUpdate(state, groupOverlayX, groupOverlayY);
+        if (updated) group.move(updated.sid, updated.x, updated.y);
+      },
+      end: (ok: boolean) => {
+        const ended = stepNativePanEnd(state);
+        group.end(ended.sid, ok, ended.x, ended.y);
+      },
+      finalize: () => {
+        const sid = stepNativePanFinalize(state);
+        group.finalize(sid);
+      },
+    };
+  }
+
+  it("tracks the primary finger through active Android multi-touch movement and release", () => {
+    const env = setupPanPipeline({ hasSimultaneous: true });
+    const drops: Array<{ id: string; x: number; y: number }> = [];
+    const session = createDragSession();
+    session.registerTarget({
+      id: "list",
+      disabled: false,
+      priority: 0,
+      depth: 0,
+      scrollContainerIds: [],
+      measure: (cb) => cb({ x: 0, y: 0, width: 400, height: 600 }),
+      match: (p) =>
+        p.kind === "sortable-item"
+          ? {
+              onDrop: ({ pointer }) =>
+                void drops.push({ id: p.itemId, x: pointer.x, y: pointer.y }),
+            }
+          : null,
+    });
+    const rowA = env.group.allocateRowToken();
+    env.group.upsertRow(rowA, {
+      session,
+      overlayX: env.groupOverlayX as unknown as SharedValue<number>,
+      overlayY: env.groupOverlayY as unknown as SharedValue<number>,
+      source: { id: "r1", payload: ITEM_1, disabled: false, handleOnly: false, axis: "vertical" },
+    });
+
+    // Unarmed touch down must not clobber existing overlay coordinates.
+    env.groupOverlayX.value = 77;
+    env.groupOverlayY.value = 88;
+    env.group.onRowTouch(rowA, "start", false, 20, 100, 1, "f1");
+    env.touchesDown(1, 20, 100);
+    expect([env.groupOverlayX.value, env.groupOverlayY.value]).toEqual([77, 88]);
+
+    // Hold 180ms to arm, then move Finger 1 vertically to activate.
+    env.timers.advance(180);
+    expect([env.groupOverlayX.value, env.groupOverlayY.value, env.isScrollLocked()]).toEqual([
+      20,
+      100,
+      true,
+    ]);
+    expect(env.touchesMove(1, 20, 112)).toBe("activate");
+    env.update();
+    expect([env.groupOverlayX.value, env.groupOverlayY.value]).toEqual([20, 112]);
+
+    // Finger 2 touches down and moves far away while Finger 1 stays at (20, 112):
+    // preview and session stay locked to Finger 1 instead of averaging with Finger 2.
+    env.touchesDown(2, 300, 500, 2);
+    expect(env.touchesMove(2, 300, 550, 2)).toBe("none");
+    env.update();
+    expect([env.groupOverlayX.value, env.groupOverlayY.value]).toEqual([20, 112]);
+
+    // Finger 1 moves to (20, 180) and lifts while Finger 2 remains down:
+    // touchesUp triggers sm.end(), and drop uses Finger 1's (20, 180), not Finger 2's (300, 550).
+    env.touchesMove(1, 20, 180, 2);
+    env.update();
+    expect(env.touchesUp(1, 20, 180, 1)).toBe("end");
+    env.end(true);
+    env.finalize();
+    expect(drops).toEqual([{ id: "r1", x: 20, y: 180 }]);
+    expect(env.isScrollLocked()).toBe(false);
+  });
+
+  it("yields to horizontal close-swipe after arming, aligns armed source axis, and isolates separate provider overlays", () => {
+    const env = setupPanPipeline({ initialAxis: "vertical", hasSimultaneous: true });
+    const session1 = createDragSession();
+    const provider2Overlay: Array<[number, number]> = [];
+    const session2 = createDragSession({
+      onOverlayPointerMove: (x, y) => provider2Overlay.push([x, y]),
+    });
+    const otherOverlayX = cell(0);
+    const otherOverlayY = cell(0);
+
+    const verticalRow = env.group.allocateRowToken();
+    const horizontalRow = env.group.allocateRowToken();
+    env.group.upsertRow(verticalRow, {
+      session: session1,
+      overlayX: env.groupOverlayX as unknown as SharedValue<number>,
+      overlayY: env.groupOverlayY as unknown as SharedValue<number>,
+      source: { id: "v", payload: ITEM_1, disabled: false, handleOnly: false, axis: "vertical" },
+    });
+    env.group.upsertRow(horizontalRow, {
+      session: session2,
+      overlayX: otherOverlayX as unknown as SharedValue<number>,
+      overlayY: otherOverlayY as unknown as SharedValue<number>,
+      source: { id: "h", payload: ITEM_2, disabled: false, handleOnly: false, axis: "horizontal" },
+    });
+
+    // Armed vertical row yields to horizontal close-swipe and restores scrolling on finalize.
+    env.group.onRowTouch(verticalRow, "start", false, 50, 100);
+    env.touchesDown(1, 50, 100);
+    env.timers.advance(180);
+    expect(env.isScrollLocked()).toBe(true);
+    expect(env.touchesMove(1, 62, 102)).toBe("fail");
+    env.finalize();
+    expect([session1.getStatus(), env.isScrollLocked()]).toEqual(["idle", false]);
+
+    // Armed touch cancelled before activation fails cleanly.
+    env.group.onRowTouch(verticalRow, "start", false, 50, 100);
+    env.touchesDown(1, 50, 100);
+    env.timers.advance(180);
+    expect(env.touchesCancelled()).toBe("fail");
+    env.finalize();
+    expect([session1.getStatus(), env.isScrollLocked()]).toEqual(["idle", false]);
+
+    // Horizontal source in a vertical simultaneous group uses its own authoritative axis to activate
+    // on horizontal movement and drives its own provider's overlay without touching groupOverlayX/Y.
+    env.groupOverlayX.value = 11;
+    env.groupOverlayY.value = 22;
+    env.group.onRowTouch(horizontalRow, "start", false, 40, 80);
+    env.touchesDown(1, 40, 80);
+    env.timers.advance(180);
+    expect(env.touchesMove(1, 55, 95)).toBe("activate");
+    env.update();
+    expect([env.groupOverlayX.value, env.groupOverlayY.value]).toEqual([11, 22]);
+    expect(provider2Overlay).toEqual([
+      [40, 80],
+      [55, 80],
+    ]);
+    env.end(true);
+    env.finalize();
+    expect([session2.getStatus(), env.isScrollLocked()]).toEqual(["idle", false]);
   });
 });

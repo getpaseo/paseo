@@ -1,7 +1,9 @@
 import { createContext } from "react";
 import type { SharedValue } from "react-native-reanimated";
-import type { DragSession } from "../session";
+import type { DragAxis } from "../../types";
+import { constrainDragPoint, type DragSession } from "../session";
 import {
+  decideNativePanMove,
   makeTimer,
   NATIVE_HOLD_MS,
   NATIVE_HOLD_SLOP_PX,
@@ -9,9 +11,163 @@ import {
   type NativeDragHost,
 } from "./controllers";
 
+export interface SharedCell<T> {
+  value: T;
+}
+
+export interface NativePanTouchPoint {
+  id: number;
+  absoluteX: number;
+  absoluteY: number;
+}
+
+export interface NativePanTouchEvent {
+  changedTouches: NativePanTouchPoint[];
+  numberOfTouches: number;
+}
+
+export interface NativePanWorkletState {
+  inGesture: SharedCell<boolean>;
+  primaryTouchId: SharedCell<number>;
+  primaryX: SharedCell<number>;
+  primaryY: SharedCell<number>;
+  panSid: SharedCell<number>;
+  armed: SharedCell<boolean>;
+  armedSid: SharedCell<number>;
+  armedAxis: SharedCell<DragAxis>;
+  driveOverlayOnUI: SharedCell<boolean>;
+  activated: SharedCell<boolean>;
+  startX: SharedCell<number>;
+  startY: SharedCell<number>;
+}
+
+export function stepNativePanTouchesDown(
+  state: NativePanWorkletState,
+  event: NativePanTouchEvent,
+): { sid: number; x: number; y: number } | null {
+  "worklet";
+  if (state.inGesture.value) return null;
+  const t = event.changedTouches[0];
+  if (!t) return null;
+  state.inGesture.value = true;
+  state.primaryTouchId.value = t.id;
+  state.primaryX.value = t.absoluteX;
+  state.primaryY.value = t.absoluteY;
+  const sid = state.panSid.value + 1;
+  state.panSid.value = sid;
+  state.armed.value = false;
+  state.driveOverlayOnUI.value = false;
+  state.activated.value = false;
+  state.startX.value = t.absoluteX;
+  state.startY.value = t.absoluteY;
+  return { sid, x: t.absoluteX, y: t.absoluteY };
+}
+
+export function stepNativePanTouchesMove(
+  state: NativePanWorkletState,
+  event: NativePanTouchEvent,
+  hasSimultaneous: boolean,
+): { action: "none" } | { action: "fail"; failPendingSid: number | null } | { action: "activate" } {
+  "worklet";
+  const t = event.changedTouches.find((touch) => touch.id === state.primaryTouchId.value);
+  if (!t) return { action: "none" };
+  state.primaryX.value = t.absoluteX;
+  state.primaryY.value = t.absoluteY;
+  if (state.activated.value) return { action: "none" };
+  const sid = state.panSid.value;
+  const isArmed = state.armed.value && state.armedSid.value === sid;
+  const decision = decideNativePanMove({
+    dx: t.absoluteX - state.startX.value,
+    dy: t.absoluteY - state.startY.value,
+    armed: isArmed,
+    axis: state.armedAxis.value,
+    hasSimultaneous,
+  });
+  if (decision === "fail") {
+    if (isArmed) {
+      state.armed.value = false;
+      state.driveOverlayOnUI.value = false;
+    }
+    return { action: "fail", failPendingSid: isArmed ? null : sid };
+  }
+  if (decision === "activate") {
+    state.activated.value = true;
+    return { action: "activate" };
+  }
+  return { action: "none" };
+}
+
+export function stepNativePanTouchesUp(
+  state: NativePanWorkletState,
+  event: NativePanTouchEvent,
+): "none" | "fail" | "end" {
+  "worklet";
+  const primary = event.changedTouches.find((touch) => touch.id === state.primaryTouchId.value);
+  if (primary) {
+    state.primaryX.value = primary.absoluteX;
+    state.primaryY.value = primary.absoluteY;
+  }
+  if (!primary && event.numberOfTouches > 0) return "none";
+  if (!state.activated.value) return "fail";
+  return event.numberOfTouches > 0 ? "end" : "none";
+}
+
+export function stepNativePanTouchesCancelled(state: NativePanWorkletState): "none" | "fail" {
+  "worklet";
+  return state.activated.value ? "none" : "fail";
+}
+
+export function stepNativePanUpdate(
+  state: NativePanWorkletState,
+  overlayX: SharedCell<number> | null,
+  overlayY: SharedCell<number> | null,
+): { sid: number; x: number; y: number } | null {
+  "worklet";
+  const sid = state.panSid.value;
+  if (!state.armed.value || state.armedSid.value !== sid) return null;
+  const x = state.primaryX.value;
+  const y = state.primaryY.value;
+  if (state.driveOverlayOnUI.value && overlayX && overlayY) {
+    const pt = constrainDragPoint(
+      state.armedAxis.value,
+      state.startX.value,
+      state.startY.value,
+      x,
+      y,
+    );
+    overlayX.value = pt.x;
+    overlayY.value = pt.y;
+  }
+  return { sid, x, y };
+}
+
+export function stepNativePanEnd(state: NativePanWorkletState): {
+  sid: number;
+  x: number;
+  y: number;
+} {
+  "worklet";
+  state.armed.value = false;
+  state.driveOverlayOnUI.value = false;
+  state.activated.value = false;
+  return { sid: state.panSid.value, x: state.primaryX.value, y: state.primaryY.value };
+}
+
+export function stepNativePanFinalize(state: NativePanWorkletState): number {
+  "worklet";
+  state.inGesture.value = false;
+  state.primaryTouchId.value = -1;
+  state.armed.value = false;
+  state.driveOverlayOnUI.value = false;
+  state.activated.value = false;
+  return state.panSid.value;
+}
+
 export interface NativeGroupRowEntry {
   source: DragSourceConfig;
   session: DragSession;
+  overlayX?: SharedValue<number>;
+  overlayY?: SharedValue<number>;
 }
 
 type GroupPhase =
@@ -30,6 +186,12 @@ type GroupPhase =
       fromHandle: boolean;
       origin: { x: number; y: number };
       touchId: string | number | null;
+      claimedFromUnclaimed: boolean;
+    }
+  | {
+      status: "activating";
+      rowToken: number;
+      sid: number;
     }
   | {
       status: "active";
@@ -37,7 +199,6 @@ type GroupPhase =
       sid: number;
       dragId: number;
       session: DragSession;
-      scrollLocked: boolean;
     };
 
 export function createNativeDragGroupController(
@@ -59,14 +220,27 @@ export function createNativeDragGroupController(
     }
   };
 
+  const releasePendingBySid = (sid: number) => {
+    if (phase.status !== "pending" || phase.sid !== sid) return;
+    timer.stop();
+    if (phase.claimedFromUnclaimed) {
+      phase = {
+        status: "waiting-pan",
+        rowToken: phase.rowToken,
+        fromHandle: phase.fromHandle,
+        origin: phase.origin,
+        touchId: phase.touchId,
+      };
+    } else {
+      phase = { status: "idle" };
+    }
+  };
+
   const releaseActive = () => {
     if (phase.status !== "active") return;
-    const wasScrollLocked = phase.scrollLocked;
     phase = { status: "idle" };
     host.disarmOnUI();
-    if (wasScrollLocked) {
-      host.setContentDragActive(false);
-    }
+    host.setContentDragActive(false);
   };
 
   const startPending = (
@@ -77,10 +251,11 @@ export function createNativeDragGroupController(
     touchId: string | number | null,
     panX: number,
     panY: number,
+    claimedFromUnclaimed: boolean,
   ) => {
     timer.stop();
     unclaimedPan = null;
-    phase = { status: "pending", rowToken, sid, fromHandle, origin, touchId };
+    phase = { status: "pending", rowToken, sid, fromHandle, origin, touchId, claimedFromUnclaimed };
     timer.start(() => {
       if (phase.status !== "pending" || phase.sid !== sid || phase.rowToken !== rowToken) return;
       if (groupDisabled) {
@@ -92,33 +267,31 @@ export function createNativeDragGroupController(
         cancelPending();
         return;
       }
-      const { source, session } = entry;
-      let revoked = false;
-      phase = { status: "active", rowToken, sid, dragId: -1, session, scrollLocked: false };
+      const { source, session, overlayX, overlayY } = entry;
+      const driverOwnsOverlay = host.canDriveOverlayOnUI
+        ? host.canDriveOverlayOnUI(overlayX, overlayY)
+        : true;
+      phase = { status: "activating", rowToken, sid };
       const dragId = session.activate({
         ...source,
         sourceId: source.id,
         pointer: { x: panX, y: panY },
-        driverOwnsOverlay: true,
+        driverOwnsOverlay,
         onRevoke: () => {
-          revoked = true;
-          if (phase.status === "active" && phase.sid === sid) {
+          if (phase.status === "activating" && phase.sid === sid) {
+            phase = { status: "idle" };
+          } else if (phase.status === "active" && phase.sid === sid) {
             releaseActive();
           }
         },
       });
-      if (
-        !revoked &&
-        phase.status === "active" &&
-        phase.sid === sid &&
-        session.getStatus() === "active"
-      ) {
-        phase = { status: "active", rowToken, sid, dragId, session, scrollLocked: true };
+      if (phase.status === "activating" && phase.sid === sid && session.getStatus() === "active") {
+        phase = { status: "active", rowToken, sid, dragId, session };
         host.triggerHaptic();
         host.setContentDragActive(true);
-        host.markArmedOnUI(sid, panX, panY, source.axis);
-      } else if (phase.status === "active" && phase.sid === sid) {
-        releaseActive();
+        host.markArmedOnUI(sid, panX, panY, source.axis, driverOwnsOverlay);
+      } else if (phase.status === "activating" && phase.sid === sid) {
+        phase = { status: "idle" };
       }
     }, NATIVE_HOLD_MS);
   };
@@ -128,16 +301,18 @@ export function createNativeDragGroupController(
       unclaimedPan = null;
     }
     if (phase.status === "pending" && phase.sid === sid) {
-      cancelPending();
+      releasePendingBySid(sid);
+      return;
+    }
+    if (phase.status === "activating" && phase.sid === sid) {
+      phase = { status: "idle" };
       return;
     }
     if (phase.status === "active" && phase.sid === sid) {
       const { dragId, session } = phase;
       releaseActive();
-      if (dragId >= 0) {
-        if (dropAt) session.drop(dragId, dropAt);
-        else session.cancel(dragId);
-      }
+      if (dropAt) session.drop(dragId, dropAt);
+      else session.cancel(dragId);
     }
   };
 
@@ -147,6 +322,8 @@ export function createNativeDragGroupController(
       phase.rowToken === rowToken
     ) {
       cancelPending();
+    } else if (phase.status === "activating" && phase.rowToken === rowToken) {
+      phase = { status: "idle" };
     } else if (phase.status === "active" && phase.rowToken === rowToken) {
       finishBySid(phase.sid, null);
     }
@@ -168,7 +345,7 @@ export function createNativeDragGroupController(
     if (unclaimedPan) {
       const pan = unclaimedPan;
       unclaimedPan = null;
-      startPending(rowToken, pan.sid, fromHandle, origin, touchId, pan.x, pan.y);
+      startPending(rowToken, pan.sid, fromHandle, origin, touchId, pan.x, pan.y, true);
     } else {
       phase = { status: "waiting-pan", rowToken, fromHandle, origin, touchId };
     }
@@ -199,6 +376,8 @@ export function createNativeDragGroupController(
     unclaimedPan = null;
     if (phase.status === "waiting-pan" || phase.status === "pending") {
       cancelPending();
+    } else if (phase.status === "activating") {
+      phase = { status: "idle" };
     } else if (phase.status === "active") {
       finishBySid(phase.sid, null);
     }
@@ -240,7 +419,13 @@ export function createNativeDragGroupController(
         unclaimedPan = null;
         return;
       }
-      if (phase.status === "active" || phase.status === "pending") return;
+      if (
+        phase.status === "active" ||
+        phase.status === "activating" ||
+        phase.status === "pending"
+      ) {
+        return;
+      }
       if (phase.status === "waiting-pan") {
         const entry = rows.get(phase.rowToken);
         if (!entry || entry.source.disabled) {
@@ -248,14 +433,23 @@ export function createNativeDragGroupController(
           unclaimedPan = { sid, x, y };
           return;
         }
-        startPending(phase.rowToken, sid, phase.fromHandle, phase.origin, phase.touchId, x, y);
+        startPending(
+          phase.rowToken,
+          sid,
+          phase.fromHandle,
+          phase.origin,
+          phase.touchId,
+          x,
+          y,
+          false,
+        );
         return;
       }
       const autoToken = initial?.autoClaimRowToken?.() ?? null;
       if (autoToken !== null) {
         const entry = rows.get(autoToken);
         if (entry && !entry.source.disabled && !entry.source.handleOnly) {
-          startPending(autoToken, sid, false, { x, y }, null, x, y);
+          startPending(autoToken, sid, false, { x, y }, null, x, y, false);
           return;
         }
       }
@@ -265,12 +459,10 @@ export function createNativeDragGroupController(
       if (unclaimedPan?.sid === sid) {
         unclaimedPan = null;
       }
-      if (phase.status === "pending" && phase.sid === sid) {
-        cancelPending();
-      }
+      releasePendingBySid(sid);
     },
     move: (sid: number, x: number, y: number) => {
-      if (phase.status === "active" && phase.sid === sid && phase.dragId >= 0) {
+      if (phase.status === "active" && phase.sid === sid) {
         phase.session.move(phase.dragId, x, y);
       }
     },
@@ -286,6 +478,7 @@ export function createNativeDragController(
   session: DragSession,
   host: NativeDragHost,
   initial: DragSourceConfig,
+  overlay?: { x?: SharedValue<number>; y?: SharedValue<number> },
 ) {
   let rowToken = 0;
   const group = createNativeDragGroupController(host, {
@@ -293,13 +486,23 @@ export function createNativeDragController(
     autoClaimRowToken: () => rowToken,
   });
   rowToken = group.allocateRowToken();
-  group.upsertRow(rowToken, { source: initial, session });
+  group.upsertRow(rowToken, {
+    source: initial,
+    session,
+    overlayX: overlay?.x,
+    overlayY: overlay?.y,
+  });
 
   return {
     isIdle: group.isIdle,
     updateConfig: (next: DragSourceConfig) => {
       group.setDisabled(next.disabled);
-      group.upsertRow(rowToken, { source: next, session });
+      group.upsertRow(rowToken, {
+        source: next,
+        session,
+        overlayX: overlay?.x,
+        overlayY: overlay?.y,
+      });
     },
     beginPanTouch: group.beginPanTouch,
     onHandleTouch: (
@@ -321,7 +524,7 @@ export type NativeDragController = ReturnType<typeof createNativeDragController>
 
 export interface NativeDragGroupContextValue {
   controller: NativeDragGroupController;
-  registerOverlay: (overlayX: SharedValue<number>, overlayY: SharedValue<number>) => void;
+  bindOverlay: (overlayX: SharedValue<number>, overlayY: SharedValue<number>) => () => void;
 }
 
 export const NativeDragGroupContext = createContext<NativeDragGroupContextValue | null>(null);
