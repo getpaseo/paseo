@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import React, { act } from "react";
+import React, { act, useEffect, useLayoutEffect, type ReactElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it } from "vitest";
 import { createCoreRegistries } from "@/core-actions";
@@ -41,24 +41,47 @@ function Content() {
   return <div data-testid="workspace-content" />;
 }
 
+function stepLog() {
+  const order: string[] = [];
+  return { order, log: (step: string) => order.push(step) };
+}
+
+/** Content that logs its commit, the end of the task that committed it, and its deferred effects. */
+function LoggedContent({ log }: { log: (step: string) => void }) {
+  useLayoutEffect(() => {
+    log("commit");
+    queueMicrotask(() => log("task end"));
+  }, [log]);
+  useEffect(() => {
+    log("effects");
+  }, [log]);
+  return <Content />;
+}
+
 function render(
   gate: WorkspaceGateState,
-  input: { workspace?: typeof WORKSPACE; switchDestination?: SwitchDestination } = {},
+  input: {
+    workspace?: typeof WORKSPACE;
+    switchDestination?: SwitchDestination;
+    content?: ReactElement;
+    commit?: (update: () => void) => void;
+  } = {},
 ) {
-  const { workspace = WORKSPACE, switchDestination = null } = input;
+  const { workspace = WORKSPACE, switchDestination = null, content = <Content /> } = input;
+  const { commit = act } = input;
   if (!root) {
     container = document.createElement("div");
     Object.assign(container.style, { display: "flex", width: "400px", height: "400px" });
     document.body.append(container);
     root = createRoot(container);
   }
-  act(() =>
+  commit(() =>
     root?.render(
       <QueryClientProvider client={queryClient}>
         <CoreRegistriesProvider registries={core}>
           <WorkspaceProvider workspace={workspace}>
             <WorkspaceGate gate={gate} isFocused switchDestination={switchDestination}>
-              <Content />
+              {content}
             </WorkspaceGate>
           </WorkspaceProvider>
         </CoreRegistriesProvider>
@@ -159,6 +182,26 @@ describe("WorkspaceGate", () => {
     // Not from the layout the previous workspace left behind.
     expect(second.laidOutCount).toBe(0);
     await expect.poll(() => second.laidOutCount).toBeGreaterThan(0);
+  });
+
+  it("reports the layout after the commit, ahead of the effects that commit deferred", async () => {
+    const { order, log } = stepLog();
+    // Outside `act`, which runs the effects inside the commit's own task.
+    Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: false });
+    try {
+      render(gateState(READY), {
+        commit: (update) => update(),
+        content: <LoggedContent log={log} />,
+        switchDestination: {
+          ...switchDestinationProbe(1),
+          laidOut: () => log("laid out"),
+        },
+      });
+      await expect.poll(() => order).toContain("effects");
+    } finally {
+      Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+    }
+    expect(order.slice(0, 4)).toEqual(["commit", "task end", "laid out", "effects"]);
   });
 
   it("leaves nothing of a covered workspace behind when rebound", async () => {

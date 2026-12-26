@@ -1,6 +1,11 @@
 import { useCallback, useLayoutEffect, useMemo, useRef, type ReactNode } from "react";
 import { View, type LayoutChangeEvent } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
+import {
+  unstable_cancelCallback as cancelTask,
+  unstable_ImmediatePriority as ImmediatePriority,
+  unstable_scheduleCallback as scheduleTask,
+} from "scheduler";
 import { MenuHeader } from "@/components/headers/menu-header";
 import { isWeb } from "@/constants/platform";
 import {
@@ -40,6 +45,7 @@ function SwitchLaidOutProbe({
   const destinationRef = useRef(destination);
   destinationRef.current = destination;
   const hasLaidOutRef = useRef(false);
+  const probeRef = useRef<View>(null);
   const handleLayout = useCallback(
     (event: LayoutChangeEvent) => {
       const layout = event?.nativeEvent?.layout;
@@ -55,12 +61,31 @@ function SwitchLaidOutProbe({
   );
   useLayoutEffect(() => {
     if (isRouteFocused) destination?.measure?.("committed");
-    if (destination && isRouteFocused && hasLaidOutRef.current) {
+    if (!destination || !isRouteFocused) return;
+    if (hasLaidOutRef.current) {
       destination.laidOut();
+      return;
     }
+    // The commit has already computed the layout, but the layout event that says so is delivered by
+    // a UI frame, behind the effects of this commit and behind its mount. Report the size from the
+    // first task after this one: the views are on their way to the UI thread by then, so the cover
+    // cannot lift ahead of them.
+    const { width, height } = probeRef.current!.getBoundingClientRect();
+    if (width <= 0 && height <= 0) return;
+    const task = scheduleTask(ImmediatePriority, () => {
+      hasLaidOutRef.current = true;
+      destination.laidOut();
+    });
+    return () => cancelTask(task);
   }, [destination, isRouteFocused]);
   return (
-    <View style={styles.probe} pointerEvents="none" collapsable={false} onLayout={handleLayout} />
+    <View
+      ref={probeRef}
+      style={styles.probe}
+      pointerEvents="none"
+      collapsable={false}
+      onLayout={handleLayout}
+    />
   );
 }
 
