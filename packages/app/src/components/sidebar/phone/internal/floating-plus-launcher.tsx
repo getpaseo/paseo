@@ -96,15 +96,15 @@ function triggerSelectionHaptic(): void {
  */
 export function FloatingPlusLauncher({
   bottomSafeArea,
-  inVerticalBar = false,
+  verticalBarDirection = null,
   accessibilityLabel,
   onTapNewWorkspace,
   onBeforeNavigate,
   children,
 }: {
   bottomSafeArea: number;
-  /** True when `+` is hosted inside `VerticalBarSlot` so scrub pills project inward into `contentArea`. */
-  inVerticalBar?: boolean;
+  /** Inward direction from an active `VerticalBarSlot` (`"left"` or `"right"`), or `null` on regular phones. */
+  verticalBarDirection?: FloatingPillDirection | null;
   accessibilityLabel: string;
   onTapNewWorkspace: () => void;
   onBeforeNavigate: () => void;
@@ -114,6 +114,7 @@ export function FloatingPlusLauncher({
    */
   children?: (plusButton: ReactNode, peerDimStyle: AnimatedStyle<ViewStyle>) => ReactNode;
 }) {
+  const inVerticalBar = verticalBarDirection !== null;
   const combos = useRecentProjectCombos();
   const { width: viewportWidth, height: viewportHeight } = useViewportSnapshot();
   const contentArea = useContentArea();
@@ -148,6 +149,7 @@ export function FloatingPlusLauncher({
     contentArea.x,
     inVerticalBar,
     measurePlusButton,
+    verticalBarDirection,
     viewportHeight,
     viewportWidth,
   ]);
@@ -160,15 +162,15 @@ export function FloatingPlusLauncher({
         contentArea,
         leadingWidth,
         bottomSafeArea,
-        inVerticalBar,
+        verticalBarDirection,
         measuredButtonRect,
       }),
     [
       bottomSafeArea,
       contentArea,
-      inVerticalBar,
       leadingWidth,
       measuredButtonRect,
+      verticalBarDirection,
       viewportHeight,
       viewportWidth,
     ],

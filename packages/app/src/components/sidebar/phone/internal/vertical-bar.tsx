@@ -1,96 +1,26 @@
-import Server from "lucide-react-native/icons/server";
-import Settings from "lucide-react-native/icons/settings";
-import X from "lucide-react-native/icons/x";
-import { memo, useCallback, useMemo, useRef, useState, type ReactNode } from "react";
-import { useTranslation } from "react-i18next";
+import { memo, useCallback, useMemo, type ReactNode } from "react";
 import { View, type ViewStyle } from "react-native";
 import Animated, { type AnimatedStyle } from "react-native-reanimated";
-import { StyleSheet, withUnistyles } from "react-native-unistyles";
+import { StyleSheet } from "react-native-unistyles";
 import { SidebarDisplayPreferencesMenu } from "@/components/sidebar/display-preferences/menu";
-import { SidebarHostPicker } from "@/components/sidebar/sidebar-host-picker";
-import { useOpenNewWorkspace } from "@/components/sidebar/sidebar-nav-rows";
-import { SidebarModelStoresBridge, useSidebarModelStores } from "@/components/sidebar/workspaces";
+import { useSidebarModelPortalBridge } from "@/components/sidebar/workspaces";
+import type { PluginSidebarNavItem, SidebarPlace } from "@/sidebar-nav";
+import { useSidebarUsagePortalBridge } from "@/usage";
 import {
-  useIconButtonChromeGlyphSize,
-  useIconButtonChromeStyle,
-} from "@/components/ui/icon-button-chrome";
-import { foregroundIconColorMapping } from "@/components/ui/icon-color";
-import { ToolbarButton } from "@/components/ui/pane-content-toolbar";
-import {
-  builtinSidebarNavIcon,
-  builtinSidebarNavLabelKey,
-  type PluginSidebarNavItem,
-  type SidebarPlace,
-} from "@/sidebar-nav";
-import { useKeyboardShortcutsStore } from "@/stores/keyboard-shortcuts-store";
-import { selectPresentedMobilePanel, usePanelStore } from "@/stores/panel-store";
-import { SidebarUsageOpenerBridge, useOpenSidebarUsage } from "@/usage";
-import {
+  useVerticalBarInwardDirection,
   VerticalBarSlot,
   type VerticalBarGroupSpec,
   type VerticalBarTriggerItem,
 } from "@/window-layout";
-import { FloatingPlusLauncher } from "./floating-plus-launcher";
-import { PhoneMoreSheet, type PhoneMoreActions } from "./more-sheet";
-
-const ThemedSearch = withUnistyles(builtinSidebarNavIcon("search"));
-const ThemedServer = withUnistyles(Server);
-const ThemedSettings = withUnistyles(Settings);
-const ThemedX = withUnistyles(X);
-
-export function PhoneHostsButton({
-  onAddHost,
-  onManageHosts,
-  onOpenHostSettings,
-}: Pick<PhoneMoreActions, "onAddHost" | "onManageHosts" | "onOpenHostSettings">) {
-  const { t } = useTranslation();
-  const [open, setOpen] = useState(false);
-  const triggerRef = useRef<View | null>(null);
-  const glyphSize = useIconButtonChromeGlyphSize("floating", true);
-  const hostsLabel = t("sidebar.actions.hosts");
-  const openHosts = useCallback(() => setOpen(true), []);
-
-  return (
-    <SidebarHostPicker
-      label={hostsLabel}
-      open={open}
-      onOpenChange={setOpen}
-      anchorRef={triggerRef}
-      onAddHost={onAddHost}
-      onManageHosts={onManageHosts}
-      onOpenHostSettings={onOpenHostSettings}
-    >
-      <View ref={triggerRef} collapsable={false}>
-        <ToolbarButton
-          size="floating"
-          compact
-          label={hostsLabel}
-          onPress={openHosts}
-          testID="sidebar-hosts-trigger"
-        >
-          <ThemedServer size={glyphSize} uniProps={foregroundIconColorMapping} />
-        </ToolbarButton>
-      </View>
-    </SidebarHostPicker>
-  );
-}
-
-export function PhoneCloseButton({ onPress }: { onPress: () => void }) {
-  const { t } = useTranslation();
-  const glyphSize = useIconButtonChromeGlyphSize("floating", true);
-  return (
-    <ToolbarButton
-      size="floating"
-      compact
-      label={t("sidebar.actions.closeSidebar")}
-      onPress={onPress}
-      testID="sidebar-close"
-      nativeID="sidebar-close"
-    >
-      <ThemedX size={glyphSize} uniProps={foregroundIconColorMapping} />
-    </ToolbarButton>
-  );
-}
+import {
+  PhoneCloseButton,
+  PhoneHostsButton,
+  PhoneMoreButton,
+  PhoneNewWorkspaceLauncher,
+  PhoneSearchButton,
+  PhoneSettingsButton,
+  type PhoneMoreActions,
+} from "./floating-controls";
 
 function DimmedTrigger({
   dimStyle,
@@ -123,16 +53,8 @@ function SidebarVerticalBarSlot({
   plusButton: ReactNode;
   peerDimStyle: AnimatedStyle<ViewStyle>;
 }) {
-  const { t } = useTranslation();
-  const sidebarModelStores = useSidebarModelStores();
-  const openUsage = useOpenSidebarUsage();
-  const panelPresented = usePanelStore(
-    (state) => selectPresentedMobilePanel(state) === "agent-list",
-  );
-  const setCommandCenterOpen = useKeyboardShortcutsStore((state) => state.setCommandCenterOpen);
-  const openSearch = useCallback(() => setCommandCenterOpen(true), [setCommandCenterOpen]);
-  const capsuleButtonStyle = useIconButtonChromeStyle({ size: "floating", compact: true });
-  const glyphSize = useIconButtonChromeGlyphSize("floating", true);
+  const bridgeSidebarModel = useSidebarModelPortalBridge();
+  const bridgeSidebarUsage = useSidebarUsagePortalBridge();
 
   const bottomGroups = useMemo<readonly VerticalBarGroupSpec<ReactNode>[]>(() => {
     const displayHostsTriggers: VerticalBarTriggerItem<ReactNode>[] = [];
@@ -141,9 +63,7 @@ function SidebarVerticalBarSlot({
         id: "display-preferences",
         node: (
           <DimmedTrigger dimStyle={peerDimStyle}>
-            <SidebarModelStoresBridge stores={sidebarModelStores}>
-              <SidebarDisplayPreferencesMenu variant="capsule" />
-            </SidebarModelStoresBridge>
+            {bridgeSidebarModel(<SidebarDisplayPreferencesMenu variant="capsule" />)}
           </DimmedTrigger>
         ),
       });
@@ -185,15 +105,7 @@ function SidebarVerticalBarSlot({
             id: "search",
             node: (
               <DimmedTrigger dimStyle={peerDimStyle}>
-                <ToolbarButton
-                  size="floating"
-                  compact
-                  label={t(builtinSidebarNavLabelKey("search"))}
-                  onPress={openSearch}
-                  testID="sidebar-search"
-                >
-                  <ThemedSearch size={glyphSize} uniProps={foregroundIconColorMapping} />
-                </ToolbarButton>
+                <PhoneSearchButton />
               </DimmedTrigger>
             ),
           },
@@ -201,15 +113,7 @@ function SidebarVerticalBarSlot({
             id: "settings",
             node: (
               <DimmedTrigger dimStyle={peerDimStyle}>
-                <ToolbarButton
-                  size="floating"
-                  compact
-                  label={t("sidebar.actions.settings")}
-                  onPress={actions.onSettings}
-                  testID="sidebar-settings"
-                >
-                  <ThemedSettings size={glyphSize} uniProps={foregroundIconColorMapping} />
-                </ToolbarButton>
+                <PhoneSettingsButton onPress={actions.onSettings} />
               </DimmedTrigger>
             ),
           },
@@ -217,14 +121,7 @@ function SidebarVerticalBarSlot({
             id: "more",
             node: (
               <DimmedTrigger dimStyle={peerDimStyle}>
-                <SidebarUsageOpenerBridge openUsage={openUsage}>
-                  <PhoneMoreSheet
-                    place={more}
-                    actions={actions}
-                    triggerStyle={capsuleButtonStyle}
-                    glyphSize={glyphSize}
-                  />
-                </SidebarUsageOpenerBridge>
+                {bridgeSidebarUsage(<PhoneMoreButton place={more} actions={actions} />)}
               </DimmedTrigger>
             ),
           },
@@ -238,26 +135,16 @@ function SidebarVerticalBarSlot({
     ];
   }, [
     actions,
-    capsuleButtonStyle,
-    glyphSize,
+    bridgeSidebarModel,
+    bridgeSidebarUsage,
     more,
-    openSearch,
-    openUsage,
     peerDimStyle,
     plusButton,
     showCloseButton,
     showDisplayMenu,
-    sidebarModelStores,
-    t,
   ]);
 
-  return (
-    <VerticalBarSlot
-      active={active && panelPresented}
-      navigation={null}
-      bottomGroups={bottomGroups}
-    />
-  );
+  return <VerticalBarSlot active={active} navigation={null} bottomGroups={bottomGroups} />;
 }
 
 /**
@@ -281,8 +168,7 @@ export const PhoneSidebarVerticalBar = memo(function PhoneSidebarVerticalBar({
   actions: PhoneMoreActions;
   bottomSafeArea: number;
 }) {
-  const { t } = useTranslation();
-  const openNewWorkspace = useOpenNewWorkspace(actions.closeSidebar);
+  const verticalBarDirection = useVerticalBarInwardDirection();
 
   const renderSlot = useCallback(
     (plusButton: ReactNode, peerDimStyle: AnimatedStyle<ViewStyle>) => (
@@ -301,15 +187,13 @@ export const PhoneSidebarVerticalBar = memo(function PhoneSidebarVerticalBar({
 
   return (
     <View style={styles.overlay} pointerEvents="box-none" testID="sidebar-vertical-bar-launcher">
-      <FloatingPlusLauncher
+      <PhoneNewWorkspaceLauncher
         bottomSafeArea={bottomSafeArea}
-        inVerticalBar
-        accessibilityLabel={t(builtinSidebarNavLabelKey("new-workspace"))}
-        onTapNewWorkspace={openNewWorkspace}
-        onBeforeNavigate={actions.closeSidebar}
+        verticalBarDirection={verticalBarDirection}
+        closeSidebar={actions.closeSidebar}
       >
         {renderSlot}
-      </FloatingPlusLauncher>
+      </PhoneNewWorkspaceLauncher>
     </View>
   );
 });

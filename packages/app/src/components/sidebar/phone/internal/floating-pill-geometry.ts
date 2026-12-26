@@ -27,6 +27,9 @@ export interface FloatingButtonWindowRect {
  * Resolves where the `+` scrub launcher's pill stack and hit-test corridor project so pills always
  * land inside `contentArea`, clear of the system column on both trailing (portrait) and leading
  * (landscape) folded Duo vertical bars, while leaving regular phones unchanged.
+ *
+ * `verticalBarDirection` comes directly from `@/window-layout` (`useVerticalBarInwardDirection`);
+ * `contentArea` provides only the horizontal distances and width bounds.
  */
 export function resolveFloatingPillPlacement(input: {
   viewportWidth: number;
@@ -34,7 +37,8 @@ export function resolveFloatingPillPlacement(input: {
   contentArea: { readonly x: number; readonly width: number };
   leadingWidth: number;
   bottomSafeArea: number;
-  inVerticalBar: boolean;
+  /** Inward direction from an active vertical bar (`"left"` or `"right"`), or `null` on regular phones. */
+  verticalBarDirection: FloatingPillDirection | null;
   measuredButtonRect?: FloatingButtonWindowRect | null;
 }): FloatingPillPlacement {
   const {
@@ -43,13 +47,12 @@ export function resolveFloatingPillPlacement(input: {
     contentArea,
     leadingWidth,
     bottomSafeArea,
-    inVerticalBar,
+    verticalBarDirection,
     measuredButtonRect,
   } = input;
 
-  const trailingColumn = Math.max(0, viewportWidth - (contentArea.x + contentArea.width));
-  const direction: FloatingPillDirection =
-    inVerticalBar && contentArea.x > trailingColumn ? "right" : "left";
+  const inVerticalBar = verticalBarDirection !== null;
+  const direction: FloatingPillDirection = verticalBarDirection ?? "left";
 
   let containerWidth = viewportWidth;
   if (inVerticalBar) {
@@ -98,6 +101,7 @@ export function resolveFloatingPillPlacement(input: {
     };
   }
 
+  const trailingColumn = Math.max(0, viewportWidth - (contentArea.x + contentArea.width));
   const columnWidth = direction === "right" ? contentArea.x : trailingColumn;
   return {
     direction,

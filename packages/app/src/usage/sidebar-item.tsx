@@ -197,18 +197,19 @@ export function useOpenSidebarUsage(): () => void {
   return openUsage;
 }
 
-/** Re-provides the captured `UsageSidebarRoot` opener inside a window-root portal (`VerticalBarSlot`). */
-export function SidebarUsageOpenerBridge({
-  openUsage,
-  children,
-}: {
-  openUsage: () => void;
-  children: ReactNode;
-}) {
-  return (
-    <OpenSidebarUsageContext.Provider value={openUsage}>
-      {children}
-    </OpenSidebarUsageContext.Provider>
+/**
+ * Captures the enclosing `UsageSidebarRoot` opener into an opaque wrapper function so a portaled
+ * trigger (e.g. `VerticalBarSlot`) can open Usage without re-providing internal context values.
+ */
+export function useSidebarUsagePortalBridge(): (children: ReactNode) => ReactNode {
+  const openUsage = useOpenSidebarUsage();
+  return useCallback(
+    (children: ReactNode) => (
+      <OpenSidebarUsageContext.Provider value={openUsage}>
+        {children}
+      </OpenSidebarUsageContext.Provider>
+    ),
+    [openUsage],
   );
 }
 
@@ -344,18 +345,20 @@ interface MeasuredSummary {
  * layout reaches state; the latest width is kept aside, and a copy's report brings state up to it,
  * so the layout never rests on a width the row has left.
  */
-function initialSummaryMeasures(
-  cache: UsageMeasureCache | null,
+function applyCachedCopies(
+  measures: SummaryMeasures,
   measureKey: string,
+  cached: CachedCopyWidths | null,
+  available: number | null,
 ): SummaryMeasures {
-  if (!cache) return UNMEASURED_SUMMARY;
-  const cached = cache.getCopies(measureKey);
-  const available = cache.getAvailable();
-  if (!cached) {
-    return available === null ? UNMEASURED_SUMMARY : { ...UNMEASURED_SUMMARY, available };
+  const nextAvailable = available ?? measures.available;
+  if (!cached || isMeasured(measures, measureKey)) {
+    return nextAvailable === measures.available
+      ? measures
+      : { ...measures, available: nextAvailable };
   }
   return {
-    available,
+    available: nextAvailable,
     labels: { key: measureKey, width: cached.labels },
     compact: { key: measureKey, width: cached.compact },
     values: { key: measureKey, width: cached.values },
@@ -377,20 +380,17 @@ function useMeasuredSummary(
       ),
     [sources],
   );
+  const cachedCopies = cache?.getCopies(measureKey) ?? null;
   const [measures, setMeasures] = useState<SummaryMeasures>(() =>
-    initialSummaryMeasures(cache, measureKey),
+    applyCachedCopies(UNMEASURED_SUMMARY, measureKey, cachedCopies, cache?.getAvailable() ?? null),
   );
   const latestAvailable = useRef<number | null>(measures.available);
-  const cachedCopies = cache?.getCopies(measureKey) ?? null;
-  const resolvedMeasures: SummaryMeasures =
-    cachedCopies !== null && !isMeasured(measures, measureKey)
-      ? {
-          available: measures.available ?? cache?.getAvailable() ?? null,
-          labels: { key: measureKey, width: cachedCopies.labels },
-          compact: { key: measureKey, width: cachedCopies.compact },
-          values: { key: measureKey, width: cachedCopies.values },
-        }
-      : measures;
+  const resolvedMeasures = applyCachedCopies(
+    measures,
+    measureKey,
+    cachedCopies,
+    measures.available ?? cache?.getAvailable() ?? null,
+  );
 
   useLayoutEffect(() => {
     if (!cache || !isMeasured(measures, measureKey)) return;
@@ -405,22 +405,16 @@ function useMeasuredSummary(
   useLayoutEffect(() => {
     const width = latestAvailable.current;
     if (width === null) return;
-    setMeasures((current) => {
-      const base =
-        cachedCopies !== null && !isMeasured(current, measureKey)
-          ? {
-              available: current.available,
-              labels: { key: measureKey, width: cachedCopies.labels },
-              compact: { key: measureKey, width: cachedCopies.compact },
-              values: { key: measureKey, width: cachedCopies.values },
-            }
-          : current;
-      return reduceSummaryMeasures(base, {
-        type: "available",
-        width,
-        content: { measureKey, meterCount },
-      });
-    });
+    setMeasures((current) =>
+      reduceSummaryMeasures(
+        applyCachedCopies(current, measureKey, cachedCopies, current.available),
+        {
+          type: "available",
+          width,
+          content: { measureKey, meterCount },
+        },
+      ),
+    );
   }, [cachedCopies, measureKey, meterCount]);
 
   const onAvailableLayout = useCallback(
@@ -428,22 +422,16 @@ function useMeasuredSummary(
       const width = layoutWidth(event);
       latestAvailable.current = width;
       cache?.setAvailable(width);
-      setMeasures((current) => {
-        const base =
-          cachedCopies !== null && !isMeasured(current, measureKey)
-            ? {
-                available: current.available,
-                labels: { key: measureKey, width: cachedCopies.labels },
-                compact: { key: measureKey, width: cachedCopies.compact },
-                values: { key: measureKey, width: cachedCopies.values },
-              }
-            : current;
-        return reduceSummaryMeasures(base, {
-          type: "available",
-          width,
-          content: { measureKey, meterCount },
-        });
-      });
+      setMeasures((current) =>
+        reduceSummaryMeasures(
+          applyCachedCopies(current, measureKey, cachedCopies, current.available),
+          {
+            type: "available",
+            width,
+            content: { measureKey, meterCount },
+          },
+        ),
+      );
     },
     [cache, cachedCopies, measureKey, meterCount],
   );

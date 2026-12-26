@@ -1,4 +1,4 @@
-import { memo, useMemo, type ReactNode } from "react";
+import { memo, useEffect, useMemo, useState, type ReactNode } from "react";
 import { View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import {
@@ -19,32 +19,67 @@ import { FloatingCapsule } from "@/components/ui/floating-action-button";
 import { FLOATING_CONTROL_SIZE, FLOATING_RAIL } from "@/components/ui/floating-control";
 import { BAR_HEIGHT } from "@/constants/layout";
 import { useIsDefaultSidebarViewShown } from "@/plugins/sidebar-view";
+import { useLeadingPresentation } from "@/shell-layout";
 import { useViewportSnapshot } from "@/shell-layout/viewport-context";
 import { shownSidebarItems, useSidebarArrangement, type PluginSidebarNavItem } from "@/sidebar-nav";
+import { selectPresentedMobilePanel, usePanelStore } from "@/stores/panel-store";
 import { UsageSidebarItem, UsageSidebarRoot, useUsageInSidebar } from "@/usage";
 import { useVerticalBarUse } from "@/window-layout";
 import {
+  PhoneCloseButton,
   PhoneFloatingControls,
   phoneFloatingControlsInsets,
+  PhoneHostsButton,
   type PhoneMoreActions,
 } from "./internal/floating-controls";
 import { PhonePluginsGroup } from "./internal/plugins-group";
-import {
-  PhoneCloseButton,
-  PhoneHostsButton,
-  PhoneSidebarVerticalBar,
-} from "./internal/vertical-bar";
+import { PhoneSidebarVerticalBar } from "./internal/vertical-bar";
 
 export type { PhoneMoreActions };
 
 const NO_BOTTOM_INSETS: SidebarListBottomInsets = { list: 0, toasts: 0 };
 
 /**
+ * Defers mounting in-drawer phone chrome (`PhoneListTopView` and regular-phone `PhoneFloatingControls`)
+ * past a synchronous wide -> compact fold commit when the drawer is closed, then warms it up on idle
+ * so slow interactive edge swipes reveal the complete drawer with zero post-settle row shift.
+ * Resets whenever `enabled` returns to `false` (unfold) so the next fold stays fast.
+ */
+function useCompactDrawerChromeMounted(
+  enabled: boolean,
+  active: boolean,
+  sidebarPresented: boolean,
+): boolean {
+  const [idleReady, setIdleReady] = useState(false);
+
+  useEffect(() => {
+    if (!enabled) {
+      setIdleReady(false);
+      return;
+    }
+    if (active || sidebarPresented) {
+      setIdleReady(true);
+      return;
+    }
+    if (idleReady) return;
+    if (typeof requestIdleCallback === "function") {
+      const handle = requestIdleCallback(() => setIdleReady(true));
+      return () => cancelIdleCallback(handle);
+    }
+    const timer = setTimeout(() => setIdleReady(true), 0);
+    return () => clearTimeout(timer);
+  }, [active, enabled, idleReady, sidebarPresented]);
+
+  return enabled && (active || sidebarPresented || idleReady);
+}
+
+/**
  * The phone sidebar's chrome around its list: what leads the list (the Paseo mark, the plugin
  * items, and an optional pointer close button), and either the horizontal floating controls on
  * regular phones or `VerticalBarSlot` on folded iPhone Duo. When `enabled` is false, the wrapper
  * providers stay mounted so the sidebar list keeps its tree identity across compact <-> wide
- * transitions; when `!active`, hidden phone chrome stays unmounted to avoid fold/unfold churn.
+ * transitions; on fold with a closed drawer, hidden phone chrome defers off the fold commit and
+ * inactive `VerticalBarSlot` stays unmounted until the sidebar is presented.
  */
 export const PhoneSidebarChrome = memo(function PhoneSidebarChrome({
   enabled = true,
@@ -59,10 +94,20 @@ export const PhoneSidebarChrome = memo(function PhoneSidebarChrome({
   children: (top: ReactNode) => ReactNode;
 }) {
   const active = useRetainedPanelActive();
+  const leadingPresentation = useLeadingPresentation();
+  const overlayAllowed = leadingPresentation === "overlay";
+  const sidebarPresented = usePanelStore(
+    (state) => selectPresentedMobilePanel(state) === "agent-list",
+  );
   const { safeArea } = useViewportSnapshot();
   const barUse = useVerticalBarUse("leading");
   const controlsInVerticalBar = barUse === "everything";
-  const chromeActive = enabled && active;
+  const drawerChromeMounted = useCompactDrawerChromeMounted(
+    enabled,
+    active,
+    overlayAllowed && sidebarPresented,
+  );
+  const verticalBarActive = enabled && controlsInVerticalBar && overlayAllowed && sidebarPresented;
   const { arrangement } = useSidebarArrangement("compact");
   const isDefaultSidebarView = useIsDefaultSidebarViewShown();
   const plugins = useMemo(() => shownSidebarItems(arrangement.plugins), [arrangement.plugins]);
@@ -75,7 +120,7 @@ export const PhoneSidebarChrome = memo(function PhoneSidebarChrome({
   }, [controlsInVerticalBar, enabled, safeArea.bottom]);
   const listTop = useMemo(
     () =>
-      chromeActive ? (
+      drawerChromeMounted ? (
         <PhoneListTopView
           plugins={plugins}
           showCloseButton={showCloseButton}
@@ -83,13 +128,13 @@ export const PhoneSidebarChrome = memo(function PhoneSidebarChrome({
           actions={actions}
         />
       ) : undefined,
-    [actions, chromeActive, controlsInVerticalBar, plugins, showCloseButton],
+    [actions, controlsInVerticalBar, drawerChromeMounted, plugins, showCloseButton],
   );
   let controls: ReactNode = null;
-  if (chromeActive && controlsInVerticalBar) {
+  if (verticalBarActive) {
     controls = (
       <PhoneSidebarVerticalBar
-        active={chromeActive}
+        active
         showDisplayMenu={isDefaultSidebarView}
         showCloseButton={showCloseButton}
         more={arrangement.more}
@@ -97,7 +142,7 @@ export const PhoneSidebarChrome = memo(function PhoneSidebarChrome({
         bottomSafeArea={safeArea.bottom}
       />
     );
-  } else if (chromeActive) {
+  } else if (drawerChromeMounted && !controlsInVerticalBar) {
     controls = (
       <PhoneFloatingControls
         more={arrangement.more}

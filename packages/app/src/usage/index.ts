@@ -3,8 +3,8 @@ export { HostUsageSection } from "./host-usage-section";
 export { useUsageInSidebar } from "./in-sidebar";
 export { useHostReportsUsage } from "./queries";
 export {
-  SidebarUsageOpenerBridge,
   UsageSidebarItem,
   UsageSidebarRoot,
   useOpenSidebarUsage,
+  useSidebarUsagePortalBridge,
 } from "./sidebar-item";

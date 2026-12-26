@@ -504,8 +504,14 @@ describe("UsageSidebarRoot measurement cache across remounts", () => {
       container.querySelector('[data-testid="sidebar-usage-pinned-value"]')?.textContent,
     ).toContain("31%");
 
-    // Changing typographyKey (same invalidation axis as fontScale) misses cache and re-measures cleanly.
+    // Changing typographyKey (same invalidation axis as fontScale) misses the cache on remount,
+    // mounts hidden measurement copies, and settles cleanly once measured.
+    render(<RemountableUsage slot="hidden" />);
     render(<RemountableUsage slot="footer" typographyKey="18:mono" />);
+    expect(
+      container.querySelector('[data-testid="sidebar-usage"]')?.getAttribute("aria-busy"),
+    ).toBe("true");
+    expect(container.querySelector('[data-testid="sidebar-usage-measure"]')).not.toBeNull();
     await expect
       .poll(() =>
         container.querySelector('[data-testid="sidebar-usage"]')?.getAttribute("aria-busy"),

@@ -483,7 +483,7 @@ describe("resolveFloatingPillPlacement", () => {
         contentArea: { x: 0, width: 390 },
         leadingWidth: 390,
         bottomSafeArea: 34,
-        inVerticalBar: false,
+        verticalBarDirection: null,
       }),
     ).toEqual({
       direction: "left",
@@ -501,7 +501,7 @@ describe("resolveFloatingPillPlacement", () => {
         contentArea: { x: 0, width: 382 },
         leadingWidth: 382,
         bottomSafeArea: 26,
-        inVerticalBar: true,
+        verticalBarDirection: "left",
         measuredButtonRect: { x: 394, y: 596, width: 48, height: 48 },
       }),
     ).toEqual({
@@ -520,7 +520,7 @@ describe("resolveFloatingPillPlacement", () => {
         contentArea: { x: 84, width: 594 },
         leadingWidth: 594,
         bottomSafeArea: 26,
-        inVerticalBar: true,
+        verticalBarDirection: "right",
         measuredButtonRect: { x: 24, y: 384, width: 48, height: 48 },
       }),
     ).toEqual({
@@ -529,6 +529,19 @@ describe("resolveFloatingPillPlacement", () => {
       pillStackBottom: 94,
       maxPillWidth: 562,
     });
+  });
+
+  it("trusts the reported verticalBarDirection even when opposite content margins are wider", () => {
+    expect(
+      resolveFloatingPillPlacement({
+        viewportWidth: 678,
+        viewportHeight: 466,
+        contentArea: { x: 40, width: 500 },
+        leadingWidth: 500,
+        bottomSafeArea: 26,
+        verticalBarDirection: "right",
+      }).direction,
+    ).toBe("right");
   });
 });
 
