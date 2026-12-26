@@ -1650,6 +1650,65 @@ it("rejects createTerminal and registers nothing when the worker cannot start th
   expect(snapshots).toEqual([]);
 });
 
+// The daemon refuses the id itself: a worker started by an older Paseo would overwrite it.
+it("refuses a create for an id in use without asking the worker", async () => {
+  const worker = new FakeTerminalWorker();
+  manager = createWorkerTerminalManager({ requestTimeoutMs: 50, worker });
+  const options = { id: "terminal-a", cwd: "/workspace", workspaceId: "ws-test" };
+
+  const created = manager.createTerminal(options);
+  await expect(manager.createTerminal(options)).rejects.toThrow("terminal_id_in_use");
+
+  expect(worker.sentMessages).toHaveLength(1);
+  const request = worker.sentMessages.find((message) => message.type === "createTerminal");
+  if (!request) throw new Error("createTerminal request not sent");
+  const terminal = {
+    id: "terminal-a",
+    name: "Shell",
+    cwd: "/workspace",
+    workspaceId: "ws-test",
+    activity: null,
+  };
+  const state = createTerminalState();
+  worker.emitWorkerMessage({ type: "terminalCreated", terminal, state });
+  worker.emitWorkerMessage({
+    type: "response",
+    requestId: request.requestId,
+    ok: true,
+    result: { terminal, state },
+  });
+  const session = await created;
+
+  await expect(manager.createTerminal(options)).rejects.toThrow("terminal_id_in_use");
+
+  expect(worker.sentMessages).toHaveLength(1);
+  expect(manager.getTerminal("terminal-a")).toBe(session);
+  expect(
+    manager.validateTerminalActivityToken("terminal-a", request.options.activityToken ?? ""),
+  ).toBe("valid");
+});
+
+it("refuses an id that a draining worker's terminal holds", async () => {
+  const paseoHome = createTemporaryHome();
+  const draining = await launchDetachedWorkerWithTerminal(
+    paseoHome,
+    TERMINAL_WORKER_PROTOCOL_VERSION - 1,
+  );
+  manager = await startRealWorkerManager({ paseoHome });
+  const held = manager.getTerminal(draining.terminalId);
+
+  await expect(
+    manager.createTerminal({
+      id: draining.terminalId,
+      workspaceId: "ws-detached",
+      cwd: draining.cwd,
+    }),
+  ).rejects.toThrow("terminal_id_in_use");
+
+  expect(manager.getTerminal(draining.terminalId)).toBe(held);
+  expect(await manager.getTerminals(draining.cwd)).toEqual([held]);
+}, 30000);
+
 // The live worker records in a home, by worker pid.
 async function workerRecords(paseoHome: string): Promise<TerminalWorkerRecord[]> {
   return (await listTerminalWorkerRecords(paseoHome)).flatMap((file) =>
