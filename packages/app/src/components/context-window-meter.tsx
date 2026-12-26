@@ -21,7 +21,11 @@ import type { Theme } from "@/styles/theme";
 import { TOOLBAR_DISC_SIZE, type ToolbarRing } from "@/components/ui/control-geometry";
 import { ContextWindowDetails } from "./context-window-details";
 import { DetailsSheet } from "./details-sheet";
-import { formatContextPercentage } from "./context-window-meter.utils";
+import {
+  buildContextWindowContext,
+  contextWindowAccessibilityLabel,
+  formatContextPercentage,
+} from "./context-window-meter.utils";
 
 interface ContextWindowMeterProps {
   serverId: string;
@@ -189,11 +193,8 @@ export function ContextWindowMeter({
   const geometry = getMeterGeometry(showPercentage, toolbarRing);
 
   const context = useMemo(
-    () =>
-      percentage !== null && maxTokens !== null && usedTokens !== null
-        ? { percentage: Math.round(percentage), maxTokens, usedTokens }
-        : null,
-    [percentage, maxTokens, usedTokens],
+    () => buildContextWindowContext(maxTokens, usedTokens),
+    [maxTokens, usedTokens],
   );
   const meterColors = useCallback(
     (theme: Theme) => ({
@@ -219,14 +220,13 @@ export function ContextWindowMeter({
     />
   );
   const percentageLabel =
-    showPercentage && context ? (
+    showPercentage && context && context.percentage !== null ? (
       <Text style={styles.percentageLabel}>
         {formatContextPercentage(context.percentage, i18n.resolvedLanguage)}
       </Text>
     ) : null;
-  const accessibilityLabel = context
-    ? t("contextWindow.accessibility", { percentage: context.percentage })
-    : t("contextWindow.accessibilityNoData");
+  const accessibility = contextWindowAccessibilityLabel(context);
+  const accessibilityLabel = t(accessibility.key, accessibility.options);
 
   if (opensSheet) {
     return (

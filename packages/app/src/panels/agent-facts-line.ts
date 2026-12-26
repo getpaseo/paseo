@@ -79,21 +79,18 @@ function resolveModeLabel(modes: AgentMode[], currentModeId: string | null | und
   return mode ? formatAgentModeLabel(mode) : null;
 }
 
-/** The context meter's numbers: used of max, with the share it draws as the ring. */
+/** The context meter's numbers: used of max with the share it draws, or the used count alone. */
 function formatContextUsage(
   usedTokens: number | null | undefined,
   maxTokens: number | null | undefined,
 ): string | null {
-  if (
-    typeof usedTokens !== "number" ||
-    typeof maxTokens !== "number" ||
-    !Number.isFinite(usedTokens) ||
-    !Number.isFinite(maxTokens) ||
-    usedTokens < 0 ||
-    maxTokens <= 0
-  ) {
+  if (typeof usedTokens !== "number" || !Number.isFinite(usedTokens) || usedTokens < 0) {
     return null;
   }
+  const used = formatTokenCount(usedTokens);
+  if (typeof maxTokens !== "number" || !Number.isFinite(maxTokens) || maxTokens <= 0) {
+    return `${used} tokens used`;
+  }
   const percentage = Math.round(Math.min(100, (usedTokens / maxTokens) * 100));
-  return `${formatTokenCount(usedTokens)} / ${formatTokenCount(maxTokens)} tokens (${percentage}%)`;
+  return `${used} / ${formatTokenCount(maxTokens)} tokens (${percentage}%)`;
 }

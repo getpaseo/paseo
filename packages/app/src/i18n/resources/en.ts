@@ -2921,6 +2921,8 @@ export const en = {
   contextWindow: {
     noData: "No context data",
     accessibilityNoData: "Context window: No context data",
+    usedTokens: "{{used}} tokens used",
+    accessibilityUsed: "Context window: {{used}} tokens used",
     title: "Context window",
     used: "{{percentage}}% used",
     tokens: "{{used}} / {{max}} tokens",
