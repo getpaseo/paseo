@@ -1,6 +1,6 @@
 import { promisify } from "util";
 import { constants as fsConstants, type Dirent, realpath } from "fs";
-import { copyFile, mkdir, readdir, rm, rmdir, stat } from "fs/promises";
+import { copyFile, mkdir, readdir, readFile, rm, rmdir, stat } from "fs/promises";
 import { join, basename, dirname, isAbsolute, resolve, sep } from "path";
 import net from "node:net";
 import { createHash } from "node:crypto";
@@ -1776,16 +1776,18 @@ async function countUnpushedSubmoduleCommits(checkoutPath: string): Promise<numb
     cwd: checkoutPath,
     envOverlay: READ_ONLY_GIT_ENV,
   });
-  const counts: Promise<number>[] = [];
+  const checkoutGitDir = parseGitRevParsePath(stdout);
+  if (!checkoutGitDir) throw new Error("Git could not locate the repository of the worktree.");
+  // Find every repository before starting a count. A count that fails while the search is still
+  // running would be an unhandled rejection, and that ends the daemon.
+  const gitDirs: string[] = [];
   // Includes submodules that are not checked out, as after `git submodule deinit`.
-  const modulesPath = join(stdout.replace(/\r?\n$/, ""), "modules");
-  for await (const gitDir of storedSubmoduleRepositories(modulesPath)) {
-    counts.push(countUnpushedCommits(gitDir));
+  for await (const gitDir of storedSubmoduleRepositories(join(checkoutGitDir, "modules"))) {
+    gitDirs.push(gitDir);
   }
-  for await (const gitDir of embeddedRepositories(checkoutPath)) {
-    counts.push(countUnpushedCommits(gitDir));
-  }
-  return (await Promise.all(counts)).reduce((total, count) => total + count, 0);
+  for await (const gitDir of embeddedRepositories(checkoutPath)) gitDirs.push(gitDir);
+  const counts = await Promise.all(gitDirs.map(countUnpushedCommits));
+  return counts.reduce((total, count) => total + count, 0);
 }
 
 // A repository that was added in place keeps its Git directory in its own folder. It may be
@@ -1800,23 +1802,17 @@ async function* embeddedRepositories(checkoutPath: string): AsyncGenerator<strin
   for (const entry of stdout.split("\0")) {
     if (!entry.startsWith("160000 ")) continue;
     const path = join(checkoutPath, entry.slice(entry.indexOf("\t") + 1));
-    const gitPath = await stat(join(path, ".git")).catch(() => null);
-    if (!gitPath) continue;
-    if (gitPath.isDirectory()) yield join(path, ".git");
+    const gitPath = join(path, ".git");
+    if (!(await pathExists(gitPath))) continue;
+    if ((await stat(gitPath)).isDirectory()) yield gitPath;
     yield* embeddedRepositories(path);
   }
 }
 
 // A submodule name can contain slashes, and a submodule can have submodules of its own.
 async function* storedSubmoduleRepositories(modulesPath: string): AsyncGenerator<string> {
-  let entries: Dirent[];
-  try {
-    entries = await readdir(modulesPath, { withFileTypes: true });
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
-    throw error;
-  }
-  for (const entry of entries) {
+  if (!(await pathExists(modulesPath))) return;
+  for (const entry of await readdir(modulesPath, { withFileTypes: true })) {
     if (!entry.isDirectory()) continue;
     const path = join(modulesPath, entry.name);
     if (await pathExists(join(path, "HEAD"))) {
@@ -1828,38 +1824,59 @@ async function* storedSubmoduleRepositories(modulesPath: string): AsyncGenerator
   }
 }
 
-// These reflog entries only move to a commit that exists already. Git can fetch a pinned commit
-// that no remote branch has, as in a shallow submodule, and it must not count as made here.
+// These reflog entries only move to a commit that exists already. The others made their commit.
 const MOVES_TO_EXISTING_COMMIT = /^(?:branch|checkout|clone|fetch|reset):/i;
 
 async function countUnpushedCommits(gitDir: string): Promise<number> {
   const git = async (args: string[], options?: { input?: string; acceptExitCodes?: number[] }) => {
-    const { stdout } = await runGitCommand([`--git-dir=${gitDir}`, ...args], {
-      cwd: gitDir,
-      envOverlay: READ_ONLY_GIT_ENV,
-      ...options,
-    });
+    const { stdout } = await runGitCommand(
+      // The checkout may be gone, as after `git rm`, and Git refuses to run without it.
+      [`--git-dir=${gitDir}`, `--work-tree=${gitDir}`, ...args],
+      { cwd: gitDir, envOverlay: READ_ONLY_GIT_ENV, ...options },
+    );
     return stdout.split(/\r?\n/).filter(Boolean);
   };
-  const [fetched, reflog] = await Promise.all([
-    git(["rev-parse", "--quiet", "--verify", "FETCH_HEAD^{commit}"], { acceptExitCodes: [0, 1] }),
-    git(["log", "--walk-reflogs", "--format=%H %gs", "HEAD", "--branches"]),
-  ]);
-  // The reflog knows which commits were made here, even if a local tag has them or if nothing
-  // else points to them any more.
+  const readReflog = async (...refs: string[]) =>
+    (await git(["log", "--walk-reflogs", "--format=%H %gs", ...refs])).map((entry) => {
+      const separator = entry.indexOf(" ");
+      return { commit: entry.slice(0, separator), action: entry.slice(separator + 1) };
+    });
+
+  // HEAD has no commit yet when the submodule was added from an empty repository.
+  const head = await git(["rev-parse", "--quiet", "--verify", "HEAD"], {
+    acceptExitCodes: [0, 1],
+  });
+  const headReflog = head.length > 0 ? await readReflog("HEAD") : [];
+  const reflog = [...headReflog, ...(await readReflog("--branches", "--glob=refs/stas[h]"))];
   const madeHere = new Set(
     reflog
-      .filter((entry) => !MOVES_TO_EXISTING_COMMIT.test(entry.slice(entry.indexOf(" ") + 1)))
-      .map((entry) => entry.slice(0, entry.indexOf(" "))),
+      .filter(({ action }) => !MOVES_TO_EXISTING_COMMIT.test(action))
+      .map(({ commit }) => commit),
   );
-  const [withoutRemote, reachable] = await Promise.all([
+
+  // Git can fetch a pinned commit that no remote branch has. It must not count as made here.
+  const shallowPath = join(gitDir, "shallow");
+  const fetched = (await pathExists(shallowPath))
+    ? (await readFile(shallowPath, "utf8")).split(/\r?\n/).filter(Boolean)
+    : [];
+  // Entries expire oldest first. While the clone is still there, no commit made since is missing,
+  // so whatever was only moved to came from the remote.
+  if (headReflog.at(-1)?.action.startsWith("clone:")) {
+    fetched.push(...reflog.map(({ commit }) => commit).filter((commit) => !madeHere.has(commit)));
+  }
+
+  const lines = (commits: Iterable<string>, prefix = "") =>
+    Array.from(commits, (commit) => `${prefix}${commit}\n`).join("");
+  const [unpushed, reachable] = await Promise.all([
     git(["rev-list", "--ignore-missing", "--stdin", "--not", "--remotes"], {
-      input: Array.from(madeHere, (commit) => `${commit}\n`).join(""),
+      input: lines(madeHere),
     }),
-    // A reflog can be switched off or expire.
-    git(["rev-list", "HEAD", "--branches", "--not", "--remotes", "--tags", ...fetched]),
+    // Without a complete reflog, this finds the commits that a branch or the checkout still has.
+    git(["rev-list", "--ignore-missing", "--stdin", ...head, "--branches", "--not", "--remotes"], {
+      input: lines(fetched, "^"),
+    }),
   ]);
-  return new Set([...withoutRemote.filter((commit) => madeHere.has(commit)), ...reachable]).size;
+  return new Set([...unpushed.filter((commit) => madeHere.has(commit)), ...reachable]).size;
 }
 
 async function assertCleanWorktree(
@@ -2071,7 +2088,9 @@ async function pathExists(path: string): Promise<boolean> {
     await stat(path);
     return true;
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+    const { code } = error as NodeJS.ErrnoException;
+    // ENOTDIR: a file has taken the place of one of the parent directories.
+    if (code === "ENOENT" || code === "ENOTDIR") {
       return false;
     }
     throw error;
