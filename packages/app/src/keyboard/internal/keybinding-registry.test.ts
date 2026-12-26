@@ -742,3 +742,256 @@ describe("KeybindingRegistry capture feedback", () => {
     registry.dispose();
   });
 });
+
+describe("KeybindingRegistry indexed dispatch & edge cases", () => {
+  it("dispatches Digit wildcards for Digit1-9, Numpad1-9, and key-only digits, excluding Digit0", () => {
+    const { registry, actions, press } = createHarness();
+    const received: Array<number | undefined> = [];
+    actions.registerHandler("paseo/tab.select", (invocation) => {
+      received.push(invocation.index);
+    });
+    registry.registerBinding({
+      id: "tab-digit",
+      actionId: "paseo/tab.select",
+      combo: "Mod+Digit",
+    });
+
+    expect(press({ key: "1", code: "Digit1", metaKey: true }).handled).toBe(true);
+    expect(press({ key: "9", code: "Numpad9", metaKey: true }).handled).toBe(true);
+    expect(press({ key: "5", code: "", metaKey: true }).handled).toBe(true);
+    expect(press({ key: "0", code: "Digit0", metaKey: true }).handled).toBe(false);
+    expect(press({ key: "4", code: "Digit4", ctrlKey: true }, { isMac: false }).handled).toBe(true);
+    expect(received).toEqual([1, 9, 5, 4]);
+    registry.dispose();
+  });
+
+  it("handles Dvorak logical keys, Cyrillic code fallback, Alt rewrites, Space/Enter, and repeat:false without double dispatch", () => {
+    const { registry, actions, press } = createHarness();
+    const calls: string[] = [];
+    for (const id of [
+      "paseo/paste",
+      "paseo/dot",
+      "paseo/bold",
+      "paseo/alt-t",
+      "paseo/space",
+      "paseo/enter",
+      "paseo/no-repeat",
+      "paseo/repeat-fallback",
+    ]) {
+      actions.registerHandler(id, () => {
+        calls.push(id);
+      });
+    }
+    registry.registerBindings([
+      { id: "paste", actionId: "paseo/paste", combo: "Cmd+V" },
+      { id: "dot", actionId: "paseo/dot", combo: "Cmd+." },
+      { id: "bold", actionId: "paseo/bold", combo: "Cmd+B" },
+      { id: "alt-t", actionId: "paseo/alt-t", combo: "Alt+T" },
+      { id: "space", actionId: "paseo/space", combo: "Cmd+Space" },
+      { id: "enter", actionId: "paseo/enter", combo: "Cmd+Enter" },
+      { id: "no-repeat", actionId: "paseo/no-repeat", combo: "Cmd+R", repeat: false },
+      { id: "repeat-fallback", actionId: "paseo/repeat-fallback", combo: "Cmd+R" },
+    ]);
+
+    // Dvorak: logical 'v' on physical Period triggers Cmd+V, not Cmd+.
+    expect(press({ key: "v", code: "Period", metaKey: true }).binding?.id).toBe("paste");
+    // Cyrillic 'и' on KeyB falls back to physical KeyB once
+    expect(press({ key: "и", code: "KeyB", metaKey: true }).binding?.id).toBe("bold");
+    // macOS Option+T rewrite and plain Alt+T both trigger once
+    expect(press({ key: "†", code: "KeyT", altKey: true }).binding?.id).toBe("alt-t");
+    expect(press({ key: "t", code: "KeyT", altKey: true }).binding?.id).toBe("alt-t");
+    // Space & Enter codeFallback
+    expect(press({ key: " ", code: "Space", metaKey: true }).binding?.id).toBe("space");
+    expect(press({ key: "Enter", code: "Enter", metaKey: true }).binding?.id).toBe("enter");
+    expect(press({ key: "Enter", code: "", metaKey: true }).handled).toBe(false);
+    // repeat: false skips repeated events and falls through
+    expect(press({ key: "r", code: "KeyR", metaKey: true, repeat: false }).binding?.id).toBe(
+      "no-repeat",
+    );
+    expect(press({ key: "r", code: "KeyR", metaKey: true, repeat: true }).binding?.id).toBe(
+      "repeat-fallback",
+    );
+    expect(calls).toEqual([
+      "paseo/paste",
+      "paseo/bold",
+      "paseo/alt-t",
+      "paseo/alt-t",
+      "paseo/space",
+      "paseo/enter",
+      "paseo/no-repeat",
+      "paseo/repeat-fallback",
+    ]);
+    registry.dispose();
+  });
+
+  it("detects Digit wildcard and chord prefix conflicts in registeredAt order across platforms", () => {
+    const { registry } = createHarness();
+    registry.registerBindings([
+      { id: "d1", actionId: "a/d1", combo: "Mod+1" },
+      { id: "d-wild", actionId: "a/dwild", combo: "Mod+Digit" },
+      { id: "d0", actionId: "a/d0", combo: "Mod+0" },
+      { id: "d3-chord", actionId: "a/d3chord", combo: "Mod+3 J" },
+      { id: "cmd-b", actionId: "a/cmdb", combo: "Cmd+B" },
+      { id: "ctrl-b", actionId: "a/ctrlb", combo: "Ctrl+B" },
+      { id: "mod-b", actionId: "a/modb", combo: "Mod+B" },
+    ]);
+
+    expect(
+      registry
+        .getConflicts({ mac: true })
+        .map((c) => [c.binding.id, c.conflictingBinding.id, c.kind]),
+    ).toEqual([
+      ["d1", "d-wild", "exact"],
+      ["d-wild", "d3-chord", "prefix"],
+      ["cmd-b", "mod-b", "exact"],
+    ]);
+
+    expect(
+      registry
+        .getConflicts({ mac: false })
+        .map((c) => [c.binding.id, c.conflictingBinding.id, c.kind]),
+    ).toEqual([
+      ["d1", "d-wild", "exact"],
+      ["d-wild", "d3-chord", "prefix"],
+      ["ctrl-b", "mod-b", "exact"],
+    ]);
+
+    // Without mac option: union of both platforms without duplicates, sorted by (left, right)
+    expect(
+      registry.getConflicts().map((c) => [c.binding.id, c.conflictingBinding.id, c.kind]),
+    ).toEqual([
+      ["d1", "d-wild", "exact"],
+      ["d-wild", "d3-chord", "prefix"],
+      ["cmd-b", "mod-b", "exact"],
+      ["ctrl-b", "mod-b", "exact"],
+    ]);
+
+    // findConflictsForBinding from both Digit and literal digit perspectives
+    expect(
+      registry
+        .findConflictsForBinding("d-wild", { mac: true })
+        .map((c) => [c.conflictingBinding.id, c.kind]),
+    ).toEqual([
+      ["d1", "exact"],
+      ["d3-chord", "prefix"],
+    ]);
+    expect(
+      registry
+        .findConflictsForBinding("d3-chord", { mac: true })
+        .map((c) => [c.conflictingBinding.id, c.kind]),
+    ).toEqual([["d-wild", "prefix"]]);
+    expect(registry.findConflictsForBinding("d0")).toEqual([]);
+    expect(registry.findConflictsForBinding("mod-b").map((c) => c.conflictingBinding.id)).toEqual([
+      "cmd-b",
+      "ctrl-b",
+    ]);
+
+    // checkCapture with Digit wildcard
+    const capture = registry.checkCapture("d0", "Mod+Digit", { mac: true });
+    expect(capture.canFire).toBe(true);
+    expect(capture.conflicts.map((c) => [c.conflictingBinding.id, c.kind])).toEqual([
+      ["d1", "exact"],
+      ["d-wild", "exact"],
+      ["d3-chord", "prefix"],
+    ]);
+    registry.dispose();
+  });
+
+  it("partitions large same-key buckets by scope without missing or duplicating conflicts", () => {
+    const { registry } = createHarness();
+    const inputs = [];
+    for (let i = 0; i < 24; i += 1) {
+      inputs.push({
+        id: `scoped-${i}`,
+        actionId: `plugin/action-${i}`,
+        combo: "Cmd+E",
+        when: { scope: `scope-${i}` },
+      });
+    }
+    inputs.push(
+      {
+        id: "scoped-5-dup",
+        actionId: "plugin/action-5b",
+        combo: "Cmd+E",
+        when: { scope: "scope-5" },
+      },
+      { id: "global-1", actionId: "paseo/global-1", combo: "Cmd+E" },
+      { id: "global-2", actionId: "paseo/global-2", combo: "Cmd+E" },
+    );
+    registry.registerBindings(inputs);
+
+    const conflicts = registry.getConflicts({ mac: true });
+    // 1 same-scope pair (scoped-5 vs scoped-5-dup)
+    // + 25 * 2 (each of 25 scoped bindings vs 2 global bindings)
+    // + 1 (global-1 vs global-2) = 52
+    expect(conflicts).toHaveLength(52);
+    // Verify strictly sorted by (left.registeredAt, right.registeredAt)
+    for (let i = 1; i < conflicts.length; i += 1) {
+      const prev = conflicts[i - 1];
+      const curr = conflicts[i];
+      const ordered =
+        prev.binding.registeredAt < curr.binding.registeredAt ||
+        (prev.binding.registeredAt === curr.binding.registeredAt &&
+          prev.conflictingBinding.registeredAt < curr.conflictingBinding.registeredAt);
+      expect(ordered).toBe(true);
+    }
+    expect(
+      conflicts.some(
+        (c) => c.binding.id === "scoped-5" && c.conflictingBinding.id === "scoped-5-dup",
+      ),
+    ).toBe(true);
+    registry.dispose();
+  });
+
+  it("re-indexes dispatch, conflicts, and display keys cleanly across add, remove, and overrides", () => {
+    const { registry, runnable, press } = createHarness();
+    runnable("paseo/a");
+    runnable("paseo/b");
+    const macDesktop = { isMac: true, usesDesktopBindings: true };
+    const macWeb = { isMac: true, usesDesktopBindings: false };
+
+    const unregA = registry.registerBinding({
+      id: "a",
+      actionId: "paseo/a",
+      combo: "Cmd+U",
+      when: { desktop: true },
+    });
+    const unregB = registry.registerBinding({
+      id: "b",
+      actionId: "paseo/b",
+      combo: "Cmd+I",
+    });
+
+    // Warm all three indexes
+    expect(press({ key: "u", code: "KeyU", metaKey: true }).binding?.id).toBe("a");
+    expect(registry.getConflicts({ mac: true })).toEqual([]);
+    const keysBefore = registry.getDisplayKeys("paseo/a", macDesktop);
+    expect(keysBefore).toEqual([["mod", "U"]]);
+    expect(registry.getDisplayKeys("paseo/a", macWeb)).toBeNull();
+    // Mutating returned display keys must not pollute cache
+    keysBefore?.push(["alt", "Z"]);
+    expect(registry.getDisplayKeys("paseo/a", macDesktop)).toEqual([["mod", "U"]]);
+
+    // Override b onto Cmd+U -> creates conflict & overrides dispatch precedence
+    registry.setOverrides({ b: "Cmd+U" });
+    expect(press({ key: "u", code: "KeyU", metaKey: true }).binding?.id).toBe("b");
+    expect(press({ key: "i", code: "KeyI", metaKey: true }).handled).toBe(false);
+    expect(registry.getConflicts({ mac: true })).toHaveLength(1);
+    expect(registry.getDisplayKeys("paseo/b", macDesktop)).toEqual([["mod", "U"]]);
+
+    // Unregister a -> conflict disappears, display keys for a become null
+    unregA();
+    expect(registry.getConflicts({ mac: true })).toEqual([]);
+    expect(registry.getDisplayKeys("paseo/a", macDesktop)).toBeNull();
+    expect(press({ key: "u", code: "KeyU", metaKey: true }).binding?.id).toBe("b");
+
+    // Unassign b -> no dispatch, no display keys
+    registry.setOverrides({ b: UNASSIGNED_COMBO });
+    expect(press({ key: "u", code: "KeyU", metaKey: true }).handled).toBe(false);
+    expect(registry.getDisplayKeys("paseo/b", macDesktop)).toBeNull();
+
+    unregB();
+    expect(registry.getBindings()).toEqual([]);
+    registry.dispose();
+  });
+});
