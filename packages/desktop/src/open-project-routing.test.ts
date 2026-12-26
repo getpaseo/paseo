@@ -152,4 +152,24 @@ describe("open-project-routing", () => {
       rmSync(projectPath, { recursive: true, force: true });
     }
   });
+
+  it("ignores the NSIS --updated flag during GUI relaunch", () => {
+    const projectPath = mkdtempSync(path.join(tmpdir(), "paseo-open-project-"));
+    try {
+      expect(
+        parseOpenProjectPathFromArgv({
+          argv: ["C:\\Users\\user\\AppData\\Local\\Programs\\Paseo\\Paseo.exe", "--updated"],
+          isDefaultApp: false,
+        }),
+      ).toBeNull();
+      expect(
+        parseOpenProjectPathFromArgv({
+          argv: ["/usr/bin/Paseo", "--updated", projectPath],
+          isDefaultApp: false,
+        }),
+      ).toBe(projectPath);
+    } finally {
+      rmSync(projectPath, { recursive: true, force: true });
+    }
+  });
 });

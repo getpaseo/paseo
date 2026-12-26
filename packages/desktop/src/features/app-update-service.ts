@@ -102,6 +102,7 @@ export interface AppUpdateService {
     currentVersion: string;
     releaseChannel: AppReleaseChannel;
     signal: AbortSignal;
+    onBeforeQuit?: () => Promise<void>;
   }): Promise<boolean>;
 }
 
@@ -155,22 +156,33 @@ async function performQuitAndInstall(
   {
     targetVersion,
     onBeforeQuit,
+    signal,
     restart,
   }: {
     targetVersion: string;
     onBeforeQuit?: () => Promise<void>;
+    signal?: AbortSignal;
     restart: boolean;
   },
-): Promise<void> {
-  if (onBeforeQuit) await onBeforeQuit();
+): Promise<boolean> {
+  if (signal?.aborted) {
+    return false;
+  }
+  if (onBeforeQuit) {
+    await onBeforeQuit();
+    if (signal?.aborted) {
+      return false;
+    }
+  }
   const launch = await runtime.quitAndInstall({
     targetVersion,
-    isSilent: !restart,
+    isSilent: true,
     isForceRunAfter: restart,
   });
   if (!launch.started) {
     throw new Error(launch.errorMessage ?? "Failed to launch update installer.");
   }
+  return true;
 }
 
 function getErrorMessage(error: unknown): string {
@@ -738,11 +750,15 @@ export function createAppUpdateService(deps: AppUpdateServiceDeps): AppUpdateSer
           };
         }
       }
-      await performQuitAndInstall(deps.runtime, {
+      const started = await performQuitAndInstall(deps.runtime, {
         targetVersion: readyVersion,
         onBeforeQuit,
+        signal,
         restart,
       });
+      if (!started) {
+        return buildDeferredInstallResult(currentVersion);
+      }
 
       return {
         installed: true,
@@ -766,10 +782,12 @@ export function createAppUpdateService(deps: AppUpdateServiceDeps): AppUpdateSer
     currentVersion,
     releaseChannel,
     signal,
+    onBeforeQuit,
   }: {
     currentVersion: string;
     releaseChannel: AppReleaseChannel;
     signal: AbortSignal;
+    onBeforeQuit?: () => Promise<void>;
   }): Promise<boolean> {
     if (!deps.isPackaged() || !downloadedUpdateVersion) {
       return false;
@@ -788,7 +806,11 @@ export function createAppUpdateService(deps: AppUpdateServiceDeps): AppUpdateSer
       return false;
     }
 
-    const result = await installCachedUpdate(currentVersion, { signal, restart: false });
+    const result = await installCachedUpdate(currentVersion, {
+      onBeforeQuit,
+      signal,
+      restart: false,
+    });
     return result.installed;
   }
 

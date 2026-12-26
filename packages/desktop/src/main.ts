@@ -1330,11 +1330,15 @@ const quitLifecycle = createQuitLifecycle({
         error,
       );
     }
-    const { installAppUpdateOnQuit } = await import("./features/auto-updater.js");
+    const { installAppUpdateOnQuit, shouldStopDesktopDaemonOnQuitUpdate } =
+      await import("./features/auto-updater.js");
     return installAppUpdateOnQuit({
       currentVersion: app.getVersion(),
       releaseChannel,
       signal,
+      onBeforeQuit: shouldStopDesktopDaemonOnQuitUpdate(process.platform)
+        ? () => stopDesktopDaemonViaCli("app_update")
+        : undefined,
     });
   },
   createUpdateDeadlineSignal: () => AbortSignal.timeout(UPDATE_QUIT_DEADLINE_MS),

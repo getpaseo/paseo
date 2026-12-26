@@ -85,6 +85,7 @@ import {
   resolveStagingUserId,
   runElectronQuitAndInstall,
   shouldInstallAppUpdateOnQuit,
+  shouldStopDesktopDaemonOnQuitUpdate,
   shouldUseWindowProgressBar,
 } from "./auto-updater";
 
@@ -416,6 +417,28 @@ describe("checkForAppUpdate", () => {
     consoleError.mockRestore();
   });
 
+  it("requests a silent installer with auto-relaunch on Windows explicit updates", async () => {
+    const platformSpy = vi.spyOn(process, "platform", "get").mockReturnValue("win32");
+    try {
+      autoUpdaterMock.checkForUpdates.mockResolvedValueOnce({
+        isUpdateAvailable: true,
+        updateInfo: { version: "1.2.9" },
+      });
+      autoUpdaterMock.downloadUpdate.mockResolvedValueOnce(undefined);
+      autoUpdaterMock.quitAndInstall.mockClear();
+
+      const result = await downloadAndInstallUpdate({
+        currentVersion: "1.2.3",
+        releaseChannel: "stable",
+      });
+
+      expect(result).toMatchObject({ installed: true, version: "1.2.9" });
+      expect(autoUpdaterMock.quitAndInstall).toHaveBeenCalledWith(true, true);
+    } finally {
+      platformSpy.mockRestore();
+    }
+  });
+
   it("waits on macOS explicit installs until Squirrel reports an error or signals quit, while returning immediately on quit-time handoff", async () => {
     const updater = Object.assign(new EventEmitter(), {
       quitAndInstall: vi.fn(),
@@ -426,7 +449,7 @@ describe("checkForAppUpdate", () => {
       platform: "darwin",
       updater,
       nativeUpdater,
-      isSilent: false,
+      isSilent: true,
       isForceRunAfter: true,
     });
     expect(
@@ -446,7 +469,7 @@ describe("checkForAppUpdate", () => {
       platform: "darwin",
       updater,
       nativeUpdater,
-      isSilent: false,
+      isSilent: true,
       isForceRunAfter: true,
     });
     nativeUpdater.emit("before-quit-for-update");
@@ -471,7 +494,7 @@ describe("checkForAppUpdate", () => {
         platform: "darwin",
         updater,
         nativeUpdater,
-        isSilent: false,
+        isSilent: true,
         isForceRunAfter: true,
         timeoutMs: 10,
       }),
@@ -506,7 +529,7 @@ describe("checkForAppUpdate", () => {
     lifecycleLog.downloadRequested("1.2.5");
     lifecycleLog.quitAndInstallRequested({
       targetVersion: "1.2.5",
-      isSilent: false,
+      isSilent: true,
       isForceRunAfter: true,
     });
 
@@ -523,7 +546,7 @@ describe("checkForAppUpdate", () => {
     });
     expect(info).toHaveBeenCalledWith("[auto-updater] quitAndInstall requested", {
       targetVersion: "1.2.5",
-      isSilent: false,
+      isSilent: true,
       isForceRunAfter: true,
     });
   });
@@ -535,6 +558,14 @@ describe("shouldInstallAppUpdateOnQuit", () => {
     expect(shouldInstallAppUpdateOnQuit({ platform: "linux", isAppImage: false })).toBe(true);
     expect(shouldInstallAppUpdateOnQuit({ platform: "darwin", isAppImage: false })).toBe(true);
     expect(shouldInstallAppUpdateOnQuit({ platform: "win32", isAppImage: false })).toBe(true);
+  });
+});
+
+describe("shouldStopDesktopDaemonOnQuitUpdate", () => {
+  it("stops the built-in daemon only on Windows where surviving processes lock the install directory", () => {
+    expect(shouldStopDesktopDaemonOnQuitUpdate("win32")).toBe(true);
+    expect(shouldStopDesktopDaemonOnQuitUpdate("darwin")).toBe(false);
+    expect(shouldStopDesktopDaemonOnQuitUpdate("linux")).toBe(false);
   });
 });
 
