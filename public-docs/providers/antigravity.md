@@ -29,7 +29,10 @@ Paseo connects to `agy acp` and shows the permission modes that the CLI provides
 | Full access  | Paseo approves tool requests that offer a single **Allow once** action. Antigravity still enforces its own tool policy. |
 | Default      | Paseo shows approval requests for edits and commands that Antigravity policy requires you to approve.                   |
 | Accept edits | Antigravity approves workspace edits automatically and still asks about commands that require approval.                 |
+| Auto         | Approve edits and safe commands. Ask before irreversible actions.                                                       |
 | Plan         | Antigravity plans before it acts.                                                                                       |
+
+With `agy` 1.6.4, **Auto** can still ask for approval before running an MCP tool.
 
 Finish or stop the current turn before you switch to or from **Full access**.
 
