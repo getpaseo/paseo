@@ -14,6 +14,7 @@ import {
 } from "./invite-progress";
 import { describeInviteExpiry, type InviteExpiry } from "./model";
 import { findOpenRoutes, type SignInRules } from "@getpaseo/protocol/sign-in-status";
+import { isDaemonConnectionLostError } from "@/utils/daemon-connection-error";
 import { toErrorMessage } from "@/utils/error-messages";
 
 /**
@@ -76,7 +77,10 @@ export interface InviteFormDeps {
 }
 
 /** Why no invite came back. A failure without a message of its own is worded by the view. */
-export type InviteSubmitError = { kind: "failed"; message: string } | { kind: "noLink" };
+export type InviteSubmitError =
+  | { kind: "failed"; message: string }
+  | { kind: "connectionLost" }
+  | { kind: "noLink" };
 
 interface InviteFormFields {
   /** Waiting for the host to say how it can be reached, or who is signed in. */
@@ -467,7 +471,9 @@ export function openInviteForm(seed: InviteFormSeed, deps: InviteFormDeps): Invi
     } catch (error) {
       publish({
         phase: { step: "form" },
-        submitError: { kind: "failed", message: toErrorMessage(error) },
+        submitError: isDaemonConnectionLostError(error)
+          ? { kind: "connectionLost" }
+          : { kind: "failed", message: toErrorMessage(error) },
       });
     }
   }

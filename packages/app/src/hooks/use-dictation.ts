@@ -115,6 +115,17 @@ export function useDictation(
   const [error, setError] = useState<string | null>(null);
   const [startError, setStartError] = useState<AudioCaptureStartFailure | null>(null);
   const clearStartError = useCallback(() => setStartError(null), []);
+  const hasNonIdleStateRef = useRef(false);
+  hasNonIdleStateRef.current =
+    isRecording ||
+    isConfirmingAudioStop ||
+    recordingPhase !== "idle" ||
+    hasBufferedAudio ||
+    transportState.kind !== "idle" ||
+    partialTranscript !== "" ||
+    duration !== 0 ||
+    error !== null ||
+    startError !== null;
 
   const onTranscriptRef = useRef(onTranscript);
   onTranscriptRef.current = onTranscript;
@@ -209,6 +220,7 @@ export function useDictation(
       return;
     }
     console.error(`[useDictation] ${context}`, normalized);
+    hasNonIdleStateRef.current = true;
     setError(normalized.message);
     onErrorRef.current?.(normalized);
   }, []);
@@ -263,6 +275,7 @@ export function useDictation(
         // its audio and `status` explains it, so it is not an `onError`.
         if (next.cause === "transcription") {
           console.error("[useDictation] Failed to transcribe dictation", failure);
+          hasNonIdleStateRef.current = true;
           setError(failure.message);
         }
         onPermanentFailureRef.current?.(failure, { requestId: generateMessageId() });
@@ -378,6 +391,7 @@ export function useDictation(
     }
 
     actionGateRef.current.starting = true;
+    hasNonIdleStateRef.current = true;
     const startId = startGuardRef.current.next();
     setError(null);
     setStartError(null);
@@ -534,17 +548,24 @@ export function useDictation(
   }, [stopDurationTracking]);
 
   const reset = useCallback(() => {
+    stopDurationTracking();
+    confirmGateRef.current = { busy: false };
+    recordingRef.current?.stopAndDiscard();
+    transportRef.current?.cancel();
+    // Skip state updates when dictation is already idle: `abandon` runs from a layout-effect
+    // cleanup on every target switch, and no-op `setState` calls in commit still enqueue SyncLane
+    // updates on the composer fiber.
+    if (!hasNonIdleStateRef.current && !isRecordingRef.current) {
+      return;
+    }
+    hasNonIdleStateRef.current = false;
     isRecordingRef.current = false;
     setIsRecording(false);
-    confirmGateRef.current = { busy: false };
     setIsConfirmingAudioStop(false);
-    stopDurationTracking();
     setDuration(0);
     setError(null);
     setStartError(null);
     setPartialTranscript("");
-    recordingRef.current?.stopAndDiscard();
-    transportRef.current?.cancel();
   }, [stopDurationTracking]);
 
   // A transcript belongs to the conversation it was spoken to, so a target change drops the

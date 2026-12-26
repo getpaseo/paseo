@@ -26,6 +26,8 @@ export interface PasswordHostAccounts {
   independentHostPassword: boolean;
   /** `null` until the host has said. */
   policy: Pick<AccessPolicy, "mode" | "relayRequiresAuth"> | null;
+  /** Whether `policy` came from the host's current live connection. */
+  policyCurrent: boolean;
   accountLabel: string | null;
   /** This device's saved sign-in. `null` is none, `undefined` a host that does not say. */
   currentCredentialId: string | null | undefined;

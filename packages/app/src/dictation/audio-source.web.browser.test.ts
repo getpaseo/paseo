@@ -163,4 +163,76 @@ describe("createDictationAudioSource (web)", () => {
     await source.stop();
     await source.destroy();
   });
+
+  it("drains already-queued onaudioprocess callbacks during non-discard stop() and drops them on discard or Recording B start()", async () => {
+    const mic = installSyntheticMicrophone();
+    const segments: Uint8Array[] = [];
+    const volumes: number[] = [];
+
+    const source = createDictationAudioSource({
+      onPcmSegment: (pcm16) => segments.push(pcm16),
+      onVolumeChange: (level) => volumes.push(level),
+    });
+
+    // Positive control: queued onaudioprocess callback arriving while AudioContext.close() is
+    // pending drains into onPcmSegment, while volume telemetry remains suppressed at 0.
+    await source.start();
+    const drainClose = mic.holdNextClose();
+    const stopPromise = source.stop();
+    await drainClose.started;
+
+    expect(mic.hasAudioProcessHandler(0)).toBe(true);
+    expect(source.getVolume()).toBe(0);
+    mic.deliverPcmFrame({ processorIndex: 0, fill: 0.5 });
+    expect(source.getVolume()).toBe(0);
+    expect(volumes.at(-1) ?? 0).toBe(0);
+
+    drainClose.release();
+    await Promise.all([drainClose.settled, stopPromise]);
+    expect(mic.hasAudioProcessHandler(0)).toBe(false);
+    expect(segments).toHaveLength(1);
+    expect(segments[0].byteLength).toBeGreaterThan(0);
+
+    // Discard control: stop({ discard: true }) detaches onaudioprocess immediately and drops audio.
+    segments.length = 0;
+    await source.start();
+    const discardClose = mic.holdNextClose();
+    const discardStop = source.stop({ discard: true });
+    await discardClose.started;
+    expect(mic.hasAudioProcessHandler(1)).toBe(false);
+    discardClose.release();
+    await Promise.all([discardClose.settled, discardStop]);
+    expect(segments).toEqual([]);
+
+    // Mid-drain discard control: calling stop({ discard: true }) while non-discard stop is held
+    // drops any queued onaudioprocess frames from that session immediately.
+    await source.start();
+    const midDiscardClose = mic.holdNextClose();
+    const midStopA = source.stop();
+    await midDiscardClose.started;
+    await source.stop({ discard: true });
+    if (mic.hasAudioProcessHandler(2)) {
+      mic.deliverPcmFrame({ processorIndex: 2, fill: 0.5 });
+    }
+    midDiscardClose.release();
+    await Promise.all([midDiscardClose.settled, midStopA]);
+    expect(segments).toEqual([]);
+
+    // Recording B control: starting Recording B while Recording A's close() is held suppresses
+    // any late queued onaudioprocess callback on Recording A's processor.
+    await source.start();
+    const closeA = mic.holdNextClose();
+    const stopA = source.stop();
+    await closeA.started;
+
+    await source.start();
+    if (mic.hasAudioProcessHandler(3)) {
+      mic.deliverPcmFrame({ processorIndex: 3, fill: 0.75 });
+    }
+    closeA.release();
+    await Promise.all([closeA.settled, stopA]);
+    expect(segments).toEqual([]);
+
+    await source.destroy();
+  });
 });

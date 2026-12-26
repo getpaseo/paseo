@@ -13,8 +13,17 @@ import type { ResolvedAuthor } from "@/types/stream";
 import { navigateToAgent } from "@/utils/navigate-to-agent";
 import { isNative } from "@/constants/platform";
 import { useDisclosureHold } from "@/agent-stream/disclosure";
+import { readCurrentViewportSnapshot } from "@/shell-layout/viewport-context";
+import { applyOrDeferLayoutUpdate, useLayoutCommitDeferral } from "@/utils/layout-commit-deferral";
 import { useUserMessageExpanded } from "./expansion-context";
-import { USER_MESSAGE_COLLAPSED_HEIGHT, USER_MESSAGE_PREVIEW_HEIGHT } from "./preview-height";
+import {
+  buildPreviewOverflowCacheKey,
+  rememberMessagePreviewOverflow,
+  resolveInitialMessagePreviewOverflow,
+  resolveUserMessageTextWidth,
+  USER_MESSAGE_COLLAPSED_HEIGHT,
+  USER_MESSAGE_PREVIEW_HEIGHT,
+} from "./preview-height";
 
 // Show more and show less sit under the text they open and close.
 const TRIGGER_BELOW_CONTENT = { triggerEdge: "bottom" } as const;
@@ -25,24 +34,99 @@ const previewStyle: ViewStyle = {
   overflow: isNative ? "scroll" : "hidden",
 };
 
+function resolveMessagePreviewSeed(
+  itemId: string,
+  text: string | undefined,
+  hasAttachments: boolean,
+): { cacheKey: string | null; resetKey: string; initialOverflowing: boolean } {
+  if (text === undefined && !hasAttachments) {
+    return { cacheKey: null, resetKey: itemId, initialOverflowing: false };
+  }
+  const viewport = readCurrentViewportSnapshot();
+  const textWidth = resolveUserMessageTextWidth(viewport.width);
+  const resolvedText = text ?? "";
+  const cacheKey = buildPreviewOverflowCacheKey({
+    itemId,
+    textLength: resolvedText.length,
+    hasAttachments,
+    textWidth,
+    fontScale: viewport.fontScale,
+  });
+  const initialOverflowing = resolveInitialMessagePreviewOverflow({
+    cacheKey,
+    text: resolvedText,
+    hasAttachments,
+    textWidth,
+    fontScale: viewport.fontScale,
+  });
+  return { cacheKey, resetKey: cacheKey, initialOverflowing };
+}
+
 /** Caps a long message at the preview height, with a control to read the rest. */
-export function MessagePreview({ itemId, children }: { itemId: string; children: ReactNode }) {
+export function MessagePreview({
+  itemId,
+  text,
+  hasAttachments = false,
+  children,
+}: {
+  itemId: string;
+  /** Optional plain-text prompt content used to decide initial overflow before layout. */
+  text?: string;
+  /** Whether an attachment row renders above the text inside the preview body. */
+  hasAttachments?: boolean;
+  children: ReactNode;
+}) {
   const { t } = useTranslation();
   const { expanded, toggle: toggleExpanded } = useUserMessageExpanded(itemId);
   const bodyRef = useRef<View>(null);
-  const [overflowing, setOverflowing] = useState(false);
+  const { cacheKey, resetKey, initialOverflowing } = resolveMessagePreviewSeed(
+    itemId,
+    text,
+    hasAttachments,
+  );
+  const [overflowState, setOverflowState] = useState(() => ({
+    key: resetKey,
+    overflowing: initialOverflowing,
+  }));
+  if (overflowState.key !== resetKey) {
+    setOverflowState({ key: resetKey, overflowing: initialOverflowing });
+  }
+  const overflowing =
+    overflowState.key === resetKey ? overflowState.overflowing : initialOverflowing;
+  const overflowingRef = useRef(overflowing);
+  overflowingRef.current = overflowing;
+  const deferral = useLayoutCommitDeferral();
   // A hidden panel lays out at zero height, which says nothing about the message.
-  const applyBodyHeight = useCallback((height: number) => {
-    if (height <= 0) return;
-    setOverflowing(height > USER_MESSAGE_PREVIEW_HEIGHT);
-  }, []);
-  // Measure in the commit that mounts the body: an update from a layout effect paints with it, so
-  // the first frame already shows the fade and the control. `onLayout` only lands after paint.
+  const applyBodyHeight = useCallback(
+    (height: number, fromLayoutEffect = false): (() => void) | undefined => {
+      if (height <= 0) return undefined;
+      const nextOverflowing = height > USER_MESSAGE_PREVIEW_HEIGHT;
+      if (cacheKey) {
+        rememberMessagePreviewOverflow(cacheKey, nextOverflowing);
+      }
+      if (nextOverflowing === overflowingRef.current) return undefined;
+      if (fromLayoutEffect) {
+        return applyOrDeferLayoutUpdate(deferral, () => {
+          overflowingRef.current = nextOverflowing;
+          setOverflowState({ key: resetKey, overflowing: nextOverflowing });
+        });
+      }
+      overflowingRef.current = nextOverflowing;
+      setOverflowState({ key: resetKey, overflowing: nextOverflowing });
+      return undefined;
+    },
+    [cacheKey, deferral, resetKey],
+  );
+  // Measure in the commit that mounts the body: when the render-time estimate/cache already matches
+  // the real height, no state update fires (zero SyncLane split leak and zero flash). Otherwise
+  // `useLayoutEffect` corrects it synchronously outside split switches or defers borderline misses.
   useLayoutEffect(() => {
-    applyBodyHeight(bodyRef.current!.getBoundingClientRect().height);
+    return applyBodyHeight(bodyRef.current!.getBoundingClientRect().height, true);
   }, [applyBodyHeight]);
   const measure = useCallback(
-    (event: LayoutChangeEvent) => applyBodyHeight(event.nativeEvent.layout.height),
+    (event: LayoutChangeEvent) => {
+      applyBodyHeight(event.nativeEvent.layout.height, false);
+    },
     [applyBodyHeight],
   );
   const hold = useDisclosureHold();
@@ -57,7 +141,7 @@ export function MessagePreview({ itemId, children }: { itemId: string; children:
         {children}
       </View>
       {overflowing ? (
-        <View style={!expanded && styles.collapsedControl}>
+        <View style={!expanded && styles.collapsedControl} testID="user-message-preview-control">
           {!expanded ? (
             <EdgeFade edge="bottom" solidFraction={0} backdrop="surface3" style={styles.fade} />
           ) : null}

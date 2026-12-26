@@ -1348,8 +1348,23 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
     // Web text is DOM-owned between deferred draft publications. The action button only needs
     // this boundary, so publish empty/non-empty transitions without rerendering for every key.
     const initialHasLiveText = value.trim().length > 0;
-    const [hasLiveText, setHasLiveText] = useState(initialHasLiveText);
-    const hasLiveTextRef = useRef(initialHasLiveText);
+    const [liveTextPresence, setLiveTextPresence] = useState(() => ({
+      replacementKey: textReplacement.key,
+      hasLiveText: initialHasLiveText,
+    }));
+    const replacementHasLiveText = textReplacement.text.trim().length > 0;
+    if (liveTextPresence.replacementKey !== textReplacement.key) {
+      setLiveTextPresence({
+        replacementKey: textReplacement.key,
+        hasLiveText: replacementHasLiveText,
+      });
+    }
+    const hasLiveText =
+      liveTextPresence.replacementKey === textReplacement.key
+        ? liveTextPresence.hasLiveText
+        : replacementHasLiveText;
+    const hasLiveTextRef = useRef(hasLiveText);
+    hasLiveTextRef.current = hasLiveText;
     const rootRef = useRef<View | null>(null);
     const inputWrapperRef = useRef<View | null>(null);
     const textInputRef = useRef<PromptEditorHandle | null>(null);
@@ -1369,7 +1384,11 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       const nextHasLiveText = text.trim().length > 0;
       if (hasLiveTextRef.current === nextHasLiveText) return;
       hasLiveTextRef.current = nextHasLiveText;
-      setHasLiveText(nextHasLiveText);
+      setLiveTextPresence((current) =>
+        current.hasLiveText === nextHasLiveText
+          ? current
+          : { replacementKey: current.replacementKey, hasLiveText: nextHasLiveText },
+      );
     }, []);
 
     const readInputSnapshot = useCallback(
@@ -1389,6 +1408,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
     const retainedSelectionRef = useRef<{ start: number; end: number } | null>(null);
     // A blurred or replaced input may never report the blur.
     const forgetInputFocus = useStableEvent(() => {
+      if (!isInputFocusedRef.current) return;
       isInputFocusedRef.current = false;
       setIsInputFocused(false);
       onFocusChange?.(false);
@@ -1524,7 +1544,8 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       appliedTextReplacementKeyRef.current = textReplacement.key;
       const resetInput = shouldResetPromptInput(valueRef.current, textReplacement, isNative);
       valueRef.current = textReplacement.text;
-      updateLiveTextPresence(textReplacement.text);
+      // `hasLiveText` was already synchronized for `textReplacement.key` during render above, so
+      // this layout effect does not schedule a SyncLane state update when switching drafts.
       const retainedSelection =
         textReplacement.kind === "replace" ? null : retainedSelectionRef.current;
       // Another draft's initial text is followed by its hydrated text, which needs the caret too.

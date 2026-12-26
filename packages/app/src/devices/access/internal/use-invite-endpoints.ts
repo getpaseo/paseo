@@ -51,7 +51,6 @@ export function useInviteEndpoints(serverId: string): {
 } {
   const runtime = useHostRuntimeSnapshot(serverId);
   const isConnected = runtime?.connectionStatus === "online";
-  const onlineSince = Date.parse(runtime?.lastOnlineAt ?? "");
   const passwordConfigured = useSessionStore(
     (state) => state.sessions[serverId]?.serverInfo?.passwordConfigured === true,
   );
@@ -75,10 +74,10 @@ export function useInviteEndpoints(serverId: string): {
   // All three are also read again while the form is open (a reconnect, a change on the host).
   // The form keeps what it shows until that answer arrives. The access status says who is signed
   // in, which only a new connection changes, so only an answer from an earlier one holds it back.
-  const accessFromEarlierConnection =
-    accessQuery.isFetching && accessQuery.dataUpdatedAt < onlineSince;
-  const current =
-    isConnected && !statusQuery.isFetching && !accessFromEarlierConnection && !isOfferFetching;
+  const hasCurrentAccess =
+    accessQuery.isCurrentConnection ||
+    (!accessQuery.isFetching && accessQuery.currentConnectionError !== null);
+  const current = isConnected && !statusQuery.isFetching && hasCurrentAccess && !isOfferFetching;
   const waitingOnStatus =
     (statusQuery.isFetching && !statusQuery.isFetchedAfterMount) ||
     (accessQuery.isFetching && !accessQuery.isFetchedAfterMount);

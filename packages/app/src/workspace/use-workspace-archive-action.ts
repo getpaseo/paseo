@@ -3,24 +3,23 @@ import type { ActiveWorkspaceSelection } from "@/stores/last-workspace-selection
 import { getFocusedWorkspaceSelection } from "@/navigation/workspace-route-navigation";
 import { useSessionStore } from "@/stores/session-store";
 import { useWorkspaceFields } from "@/stores/session-store-hooks";
-import { resolveWorkspaceMapKeyByIdentity } from "@/utils/workspace-identity";
+import { selectWorkspace } from "@/stores/session-store-hooks/selectors";
 import { redirectIfArchivingActiveWorkspace } from "@/utils/sidebar-workspace-archive-redirect";
 import { useWorkspaceArchive } from "@/workspace/use-workspace-archive";
 import { isWorkspaceListed, type WorkspaceArchiveTarget } from "@/workspace/workspace-archive";
 
 // The redirect compares descriptor ids; the route's id is not guaranteed to equal one (see
 // use-global-workspace-pin-action.ts), so resolve it through the session store.
-function readActiveDescriptorSelection(): ActiveWorkspaceSelection | null {
+export function readActiveDescriptorSelection(): ActiveWorkspaceSelection | null {
   const selection = getFocusedWorkspaceSelection();
   if (!selection) {
     return null;
   }
-  const workspaces = useSessionStore.getState().sessions[selection.serverId]?.workspaces;
-  const key = resolveWorkspaceMapKeyByIdentity({
-    workspaces,
-    workspaceId: selection.workspaceId,
-  });
-  const descriptor = key ? workspaces?.get(key) : undefined;
+  const descriptor = selectWorkspace(
+    useSessionStore.getState(),
+    selection.serverId,
+    selection.workspaceId,
+  );
   return descriptor ? { serverId: selection.serverId, workspaceId: descriptor.id } : null;
 }
 

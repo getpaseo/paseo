@@ -2408,6 +2408,11 @@ export const ptBR: TranslationResources = {
         removed: "Senha do host removida",
       },
     },
+    offline: {
+      reconnecting: "Reconectando ao host...",
+      hostOffline: "O host está offline",
+      unavailable: "Conecte-se a este host para gerenciar dispositivos",
+    },
     connected: {
       title: "Dispositivos",
       thisDevice: "Este dispositivo",

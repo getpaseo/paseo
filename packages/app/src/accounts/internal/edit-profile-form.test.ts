@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { DaemonConnectionError } from "@getpaseo/client/internal/daemon-client";
 import {
   openEditProfileForm,
   type EditProfileForm,
@@ -338,5 +339,20 @@ describe("saving", () => {
     form.setName("Mo");
 
     expect(await sentBySaving(form)).toEqual(["name:Mo", `avatar:upload:${PNG_BASE64}`]);
+  });
+
+  it("reports a lost connection at submit scope and keeps changes ready to retry", async () => {
+    const form = open();
+    form.setName("Moe");
+    const droppedHost: ProfileHost = {
+      updateAccessAccount: async () => {
+        throw new DaemonConnectionError("Transport closed (code 0)");
+      },
+      setAccessAccountAvatar: async () => undefined,
+    };
+
+    expect(await form.save(droppedHost)).toBe(false);
+    expect(form.getState().error).toEqual({ scope: "submit", reason: "connectionLost" });
+    expect(form.getState().canSubmit).toBe(true);
   });
 });

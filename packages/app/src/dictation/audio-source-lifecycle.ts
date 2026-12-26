@@ -16,6 +16,7 @@ export interface CaptureStopHandle {
   readonly discard: boolean;
   readonly cancelledPendingStart: boolean;
   readonly wasActive: boolean;
+  readonly shouldCancelDrain: boolean;
   canDrain(): boolean;
   finish(): void;
 }
@@ -102,6 +103,7 @@ export class CaptureLifecycle {
     const previousPhase = this.phase;
     const cancelledPendingStart = previousPhase === "starting";
     const wasActive = previousPhase === "active";
+    const shouldCancelDrain = discard && (previousPhase === "stopping" || this.pendingStops > 0);
 
     this.activeGuard.cancel();
     this.resetTelemetry();
@@ -121,6 +123,7 @@ export class CaptureLifecycle {
       discard,
       cancelledPendingStart,
       wasActive,
+      shouldCancelDrain,
       canDrain: () => !discard && drainGeneration > 0 && this.drainGuard.isCurrent(drainGeneration),
       finish: () => {
         if (finished) return;

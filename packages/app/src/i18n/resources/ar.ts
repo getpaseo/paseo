@@ -2398,6 +2398,11 @@ export const ar: TranslationResources = {
         removed: "تمت إزالة كلمة مرور المضيف",
       },
     },
+    offline: {
+      reconnecting: "جارٍ إعادة الاتصال بالمضيف...",
+      hostOffline: "المضيف غير متصل",
+      unavailable: "اتصل بهذا المضيف لإدارة الأجهزة",
+    },
     connected: {
       title: "الأجهزة",
       thisDevice: "هذا الجهاز",

@@ -942,12 +942,6 @@ function ChatAgentContent({
   const hasHydratedHistoryBefore =
     hasAppliedAuthoritativeHistory || replicaTimelineStatus === "painted";
 
-  const focusRequest = useWorkspaceLayoutStore((state) => {
-    const request = state.focusRequest;
-    return workspace !== null && request?.workspaceKey === workspace.key && request.tabId === tabId
-      ? request
-      : null;
-  });
   const reportAttentionError = useCallback(
     (error: unknown) => {
       toastApi.error(toErrorMessage(error));
@@ -962,7 +956,8 @@ function ChatAgentContent({
     requiresAttention: agentState.requiresAttention,
     attentionReason: agentState.attentionReason,
     isScreenFocused: surfaceClearsAttention(surface, isPaneFocused),
-    focusRequest,
+    workspaceKey: workspace?.key ?? null,
+    tabId,
     onError: reportAttentionError,
   });
   const isArchivingCurrentAgent = Boolean(agentId && isArchivingAgent({ serverId, agentId }));

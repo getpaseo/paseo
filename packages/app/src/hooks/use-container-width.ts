@@ -1,4 +1,4 @@
-import { useCallback, useState } from "react";
+import { useCallback, useRef, useState } from "react";
 import type { LayoutChangeEvent } from "react-native";
 
 /**
@@ -19,9 +19,18 @@ export function useContainerWidth(): {
   width: number;
 } {
   const [width, setWidth] = useState(0);
+  const lastWidthRef = useRef(0);
   return {
     onLayout: useCallback((e: LayoutChangeEvent) => {
-      setWidth(e.nativeEvent.layout.width);
+      const nextWidth = e.nativeEvent.layout.width;
+      // Avoid queuing a no-op SyncLane update when layout reports the same width: React retains
+      // unchanged updates on the fiber queue and skips them on a lower-priority render, which
+      // forces pending passive effects to flush synchronously on the next workspace switch.
+      if (nextWidth === lastWidthRef.current) {
+        return;
+      }
+      lastWidthRef.current = nextWidth;
+      setWidth(nextWidth);
     }, []),
     width,
   };
@@ -37,7 +46,9 @@ export function useContainerWidthBelow(
   onLayout: (e: LayoutChangeEvent) => void;
   isBelow: boolean;
 } {
-  const [isBelow, setIsBelow] = useState(options?.initialIsBelow ?? true);
+  const initialIsBelow = options?.initialIsBelow ?? true;
+  const [isBelow, setIsBelow] = useState(initialIsBelow);
+  const lastIsBelowRef = useRef(initialIsBelow);
   return {
     onLayout: useCallback(
       (e: LayoutChangeEvent) => {
@@ -46,9 +57,11 @@ export function useContainerWidthBelow(
           return;
         }
         const nextIsBelow = width < threshold;
-        setIsBelow((currentIsBelow) =>
-          currentIsBelow === nextIsBelow ? currentIsBelow : nextIsBelow,
-        );
+        if (nextIsBelow === lastIsBelowRef.current) {
+          return;
+        }
+        lastIsBelowRef.current = nextIsBelow;
+        setIsBelow(nextIsBelow);
       },
       [threshold],
     ),

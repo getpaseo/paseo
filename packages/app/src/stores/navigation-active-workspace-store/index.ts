@@ -21,9 +21,13 @@ import { stripHostWorkspaceRouteEchoSearchFromBrowserUrlAfterCommit } from "@/ut
 import { navigateToHostWorkspaceRoute } from "@/navigation/workspace-route-navigation";
 import { clearSettingsSidebarVisit } from "@/navigation/settings-presentation/session";
 import { recordWorkspaceVisit } from "@/workspace-switcher/mru";
-import { useActiveWorkspaceRef, useActiveWorkspaceSelection } from "@/navigation/route-location";
+import {
+  useActiveWorkspaceRef,
+  useActiveWorkspaceSelection,
+  useDeferredActiveWorkspaceSelection,
+} from "@/navigation/route-location";
 
-export { useActiveWorkspaceRef, useActiveWorkspaceSelection };
+export { useActiveWorkspaceRef, useActiveWorkspaceSelection, useDeferredActiveWorkspaceSelection };
 export type { ActiveWorkspaceSelection } from "@/stores/last-workspace-selection";
 export type { NavigateToWorkspaceInput } from "./navigation";
 

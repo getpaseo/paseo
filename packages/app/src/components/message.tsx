@@ -496,7 +496,7 @@ export const UserMessage = memo(function UserMessage({
         {sender ? <MessageSender sender={sender} serverId={serverId} /> : null}
         <MessageAuthor serverId={serverId} author={author} />
         <View style={userMessageStylesheet.bubble}>
-          <MessagePreview itemId={itemId}>
+          <MessagePreview itemId={itemId} text={message} hasAttachments={hasAttachments}>
             <UserMessageAttachments
               images={images}
               attachments={attachments}

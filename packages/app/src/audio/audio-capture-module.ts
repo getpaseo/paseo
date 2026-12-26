@@ -120,6 +120,9 @@ export function createAudioCaptureTwoWayAudio(capture: AudioCaptureModule): TwoW
     },
     // Every engine gives back the capture it took, so there is nothing left to free here.
     tearDown() {},
+    async startRecording() {
+      throw new Error("Conversation capture is not available in the GPUI build yet.");
+    },
     async startDictation() {
       try {
         await device.run(async () => {
@@ -131,10 +134,7 @@ export function createAudioCaptureTwoWayAudio(capture: AudioCaptureModule): TwoW
       }
       return true;
     },
-    async toggleRecording(value) {
-      if (value) {
-        throw new Error("Conversation capture is not available in the GPUI build yet.");
-      }
+    async stopRecording() {
       await device
         .run(async () => {
           if (device.holders.delete(token) && device.holders.size === 0) {
@@ -142,7 +142,6 @@ export function createAudioCaptureTwoWayAudio(capture: AudioCaptureModule): TwoW
           }
         })
         .catch(() => undefined);
-      return false;
     },
     releaseAudioSession() {},
     async getMicrophonePermissionsAsync() {

@@ -2355,6 +2355,11 @@ export const zhCN: TranslationResources = {
         removed: "主机密码已移除",
       },
     },
+    offline: {
+      reconnecting: "正在重新连接到主机...",
+      hostOffline: "主机已离线",
+      unavailable: "连接到此主机以管理设备",
+    },
     connected: {
       title: "设备",
       thisDevice: "此设备",

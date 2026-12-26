@@ -166,9 +166,10 @@ export interface FakeTwoWayAudioOptions {
 /**
  * In-memory `@getpaseo/expo-two-way-audio` matching its iOS and Android modules:
  * one native engine per app, `initialize()` reuses it, `tearDown()` frees it, and
- * `toggleRecording(true)` / `startDictation()` return false while no engine exists.
- * Session handling follows iOS: recording activates the OS audio session, stopping does not
- * deactivate it, and `releaseAudioSession()` deactivates it only while nothing is recording.
+ * `startRecording()` / `startDictation()` return false while no engine exists.
+ * Session handling follows iOS: recording activates the OS audio session, stopping drains
+ * in-flight audio (unless aborted via `signal`) without deactivating the session, and
+ * `releaseAudioSession()` deactivates it only while nothing is recording.
  */
 export function fakeTwoWayAudio({
   captureAvailable = true,
@@ -207,13 +208,12 @@ export function fakeTwoWayAudio({
     return true;
   }
 
-  function completeStop(): boolean {
+  function completeStop(): void {
     if (!engine) {
-      return false;
+      return;
     }
     engine.recording = false;
     log.push("stop");
-    return false;
   }
 
   const native: NativeAudioEngineDeps["native"] = {
@@ -226,22 +226,15 @@ export function fakeTwoWayAudio({
       calls.tearDown += 1;
       engine = null;
     },
-    toggleRecording(value: boolean) {
+    startRecording() {
       if (!engine) {
         return false;
       }
-      if (value) {
-        log.push("start:begin");
-        if (holdStart) {
-          return startGate.wait().then(completeStart);
-        }
-        return completeStart();
+      log.push("start:begin");
+      if (holdStart) {
+        return startGate.wait().then(completeStart);
       }
-      log.push("stop:begin");
-      if (holdStop) {
-        return stopGate.wait().then(completeStop);
-      }
-      return completeStop();
+      return completeStart();
     },
     startDictation() {
       if (!engine || !captureAvailable) {
@@ -252,6 +245,36 @@ export function fakeTwoWayAudio({
         return startGate.wait().then(() => (captureAvailable ? completeStart() : false));
       }
       return completeStart();
+    },
+    stopRecording(options?: { signal?: AbortSignal }): Promise<void> {
+      if (!engine) {
+        return Promise.resolve();
+      }
+      const signal = options?.signal;
+      if (signal?.aborted) {
+        log.push("stop:begin");
+        completeStop();
+        return Promise.resolve();
+      }
+      log.push("stop:begin");
+      if (!holdStop) {
+        completeStop();
+        return Promise.resolve();
+      }
+      return new Promise<void>((resolve) => {
+        let settled = false;
+        const finish = () => {
+          if (settled) {
+            return;
+          }
+          settled = true;
+          signal?.removeEventListener("abort", finish);
+          completeStop();
+          resolve();
+        };
+        signal?.addEventListener("abort", finish, { once: true });
+        void stopGate.wait().then(finish);
+      });
     },
     releaseAudioSession() {
       if (engine && !engine.recording) {

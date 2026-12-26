@@ -11,7 +11,10 @@ import { i18n } from "@/i18n/i18next";
 import { KeyboardRoot } from "@/keyboard";
 import { ViewportProvider } from "@/shell-layout/viewport-provider";
 import { isShown } from "@/test/visibility";
-import type { MeasuredWidthReader } from "@/hooks/use-measured-width";
+import {
+  createStaticMeasuredWidthReader,
+  type MeasuredWidthReader,
+} from "@/hooks/use-measured-width";
 import { CompactAttachments, type AttachmentEntry } from "./index";
 
 // App sources compile against the classic JSX runtime, which expects React on the global.
@@ -370,7 +373,7 @@ async function expectStablyCollapsed(frames = 15) {
   }
 }
 
-const ROOM_700: MeasuredWidthReader = { useSelection: (select) => select(700) };
+const ROOM_700: MeasuredWidthReader = createStaticMeasuredWidthReader(700);
 
 it("keeps overflowing composer chips collapsed when type labels can wrap", async () => {
   mount(inRow(700, <CompactAttachments entries={wrappableTypeEntries(noop)} />));

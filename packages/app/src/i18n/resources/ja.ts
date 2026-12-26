@@ -2393,6 +2393,11 @@ export const ja: TranslationResources = {
         removed: "ホストのパスワードを削除しました",
       },
     },
+    offline: {
+      reconnecting: "ホストに再接続しています...",
+      hostOffline: "ホストがオフラインです",
+      unavailable: "デバイスを管理するにはこのホストに接続してください",
+    },
     connected: {
       title: "デバイス",
       thisDevice: "このデバイス",

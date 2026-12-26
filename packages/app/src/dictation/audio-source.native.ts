@@ -53,7 +53,7 @@ export function createDictationAudioSource(
 
       const wasActive = lifecycle.isActive();
       const attempt = lifecycle.beginStart();
-      if (wasActive && engine) trackEngineOp(engine.stopCapture());
+      if (wasActive && engine) trackEngineOp(engine.stopCapture({ discard: true }));
 
       try {
         // Serialize behind any in-flight stopCapture() or cancelled-start cleanup on the
@@ -65,7 +65,9 @@ export function createDictationAudioSource(
         const startCaptureOp = (async () => {
           await activeEngine.startCapture();
           if (!lifecycle.isStartCurrent(attempt)) {
-            if (engine === activeEngine) await activeEngine.stopCapture().catch(() => undefined);
+            if (engine === activeEngine) {
+              await activeEngine.stopCapture({ discard: true }).catch(() => undefined);
+            }
             throw new AttemptCancelledError();
           }
         })();
@@ -83,8 +85,8 @@ export function createDictationAudioSource(
     async stop(options?: DictationAudioSourceStopOptions): Promise<void> {
       const stopHandle = lifecycle.beginStop(options);
       try {
-        if (stopHandle.wasActive && engine) {
-          const stopPromise = engine.stopCapture();
+        if ((stopHandle.wasActive || stopHandle.shouldCancelDrain) && engine) {
+          const stopPromise = engine.stopCapture({ discard: stopHandle.discard });
           trackEngineOp(stopPromise);
           await stopPromise;
         }

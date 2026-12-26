@@ -2394,6 +2394,11 @@ export const en = {
         removed: "Host password removed",
       },
     },
+    offline: {
+      reconnecting: "Reconnecting to host...",
+      hostOffline: "Host is offline",
+      unavailable: "Connect to this host to manage devices",
+    },
     connected: {
       title: "Devices",
       thisDevice: "This device",

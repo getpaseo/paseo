@@ -3,7 +3,7 @@ import { useCommandCenterActionRunner, useCommandCenterActions } from "@/command
 import { displayKeysFor, getDisplayPlatform, useKeybindings } from "@/keyboard";
 import { useToast } from "@/contexts/toast-context";
 import { useRouteHostId } from "@/navigation/route-location";
-import { useActiveWorkspaceSelection } from "@/stores/navigation-active-workspace-store";
+import { useDeferredActiveWorkspaceSelection } from "@/stores/navigation-active-workspace-store";
 import { useSessionStore } from "@/stores/session-store";
 import { useWorkspaceExists } from "@/stores/session-store-hooks";
 import { useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
@@ -18,7 +18,7 @@ import { createPluginNavigation } from "../navigation";
 
 export function PluginCommandCenterActions() {
   const routeHostId = useRouteHostId();
-  const selection = useActiveWorkspaceSelection();
+  const selection = useDeferredActiveWorkspaceSelection();
   const serverId = selection?.serverId ?? routeHostId;
   const workspaceId = selection?.workspaceId ?? null;
   const workspaceExists = useWorkspaceExists(serverId, workspaceId);

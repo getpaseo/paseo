@@ -100,7 +100,8 @@ describe("createDictationAudioSource (native)", () => {
     await stopBegins;
 
     // During non-discard stop, late UI telemetry is ignored directly at the controller boundary
-    // while in-flight PCM drain frames still pass through.
+    // while in-flight PCM drain frames emitted from the native module still pass through.
+    fake.emitVolume(0.95);
     callbacks().onVolumeLevel(0.95);
     callbacks().onCaptureAvailabilityChange?.(false);
     callbacks().onInterruption?.();
@@ -108,13 +109,13 @@ describe("createDictationAudioSource (native)", () => {
     expect(source.isPaused()).toBe(false);
     expect(onInterruption).not.toHaveBeenCalled();
 
-    callbacks().onCaptureData(new Uint8Array([0x0a, 0x0b]));
+    fake.emitChunk(new Uint8Array([0x0a, 0x0b]));
     expect(segments.map((chunk) => Array.from(chunk))).toEqual([[0x0a, 0x0b]]);
 
     // Starting Recording B while A's stop is held synchronously drops A's late drain frames
     // and serializes the native stop before the new start.
     const startB = source.start();
-    callbacks().onCaptureData(new Uint8Array([0xaa, 0xbb]));
+    fake.emitChunk(new Uint8Array([0xaa, 0xbb]));
     expect(segments).toHaveLength(1);
 
     fake.finishStop();
@@ -160,6 +161,35 @@ describe("createDictationAudioSource (native)", () => {
       expect(fake.isRecording()).toBe(false);
       await source.destroy();
     }
+  });
+
+  it("drops in-flight frames synchronously before discard settles and aborts stop drain on stop({ discard: true })", async () => {
+    const fake = fakeTwoWayAudio({ holdStop: true });
+    const segments: Uint8Array[] = [];
+    const { source } = createNativeHarness(fake.native, {
+      onPcmSegment: (pcm16) => segments.push(pcm16),
+    });
+
+    await source.start();
+    const stopBegins = fake.nextStopBegins();
+    const drainingStop = source.stop();
+    await stopBegins;
+
+    const midDiscardStop = source.stop({ discard: true });
+    fake.emitChunk(new Uint8Array([0xfe, 0xed]));
+    await Promise.all([midDiscardStop, drainingStop]);
+
+    expect(segments).toEqual([]);
+    expect(fake.isRecording()).toBe(false);
+
+    // Direct discard stop also drops frames synchronously before cleanup settles.
+    await source.start();
+    const directDiscardStop = source.stop({ discard: true });
+    fake.emitChunk(new Uint8Array([0xde, 0xad]));
+    await directDiscardStop;
+    expect(segments).toEqual([]);
+    expect(fake.isRecording()).toBe(false);
+    await source.destroy();
   });
 });
 
