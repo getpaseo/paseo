@@ -136,6 +136,7 @@ export class DictationTranscriptionTransport {
   private activeDictationId: string | null = null;
   private streamStarted = false;
   private nextSeq = 0;
+  private highestPartialLength = 0;
   private retryAttempt = 0;
   private finalizeRequested = false;
   private latestPartialText = "";
@@ -209,6 +210,7 @@ export class DictationTranscriptionTransport {
 
     this.reader = reader;
     this.retryAttempt = 0;
+    this.highestPartialLength = 0;
     this.finalizeRequested = reader.isSealed();
     this.unsubscribeReader = reader.subscribe(() => this.handleReaderUpdate());
 
@@ -260,6 +262,7 @@ export class DictationTranscriptionTransport {
     if (this.reader === null || this.reader.getChunkCount() === 0) {
       this.detachReader();
       this.retryAttempt = 0;
+      this.highestPartialLength = 0;
       this.finalizeRequested = false;
       this.setState({ kind: "idle" });
       return false;
@@ -281,6 +284,7 @@ export class DictationTranscriptionTransport {
     this.invalidateActiveStream({ cancelOnServer: true });
     this.detachReader();
     this.retryAttempt = 0;
+    this.highestPartialLength = 0;
     this.finalizeRequested = false;
     this.setState({ kind: "idle" });
   }
@@ -409,7 +413,11 @@ export class DictationTranscriptionTransport {
     }
 
     if (event.type === "partial") {
-      if (event.text.trim().length > 0) {
+      // Only strictly longer active transcripts prove new progress; replaying an already-seen
+      // prefix from seq 0 after a restart must not replenish the retry budget.
+      const trimmedLength = event.text.trim().length;
+      if (trimmedLength > this.highestPartialLength) {
+        this.highestPartialLength = trimmedLength;
         this.retryAttempt = 0;
       }
       this.latestPartialText = event.text;
