@@ -2317,6 +2317,8 @@ export const ru: TranslationResources = {
       revokePasswordNote: "Любой, кто знает пароль хоста, по-прежнему сможет подключиться.",
       changeError: "Не удалось изменить управление доступом",
       changeBusy: "Другое изменение ещё сохраняется. Повторите попытку.",
+      changeConnectionLost:
+        "Соединение прервано. Paseo не удалось подтвердить, что изменение внесено.",
       revokeError: "Не удалось отозвать",
     },
     accessControl: {

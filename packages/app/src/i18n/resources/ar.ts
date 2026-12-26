@@ -2298,6 +2298,7 @@ export const ar: TranslationResources = {
       revokePasswordNote: "لا يزال بإمكان أي شخص لديه كلمة مرور المضيف الاتصال.",
       changeError: "تعذّر تغيير التحكم في الوصول",
       changeBusy: "لا يزال تغيير آخر قيد الحفظ. حاول مرة أخرى.",
+      changeConnectionLost: "انقطع الاتصال. لم يتمكن Paseo من تأكيد إجراء التغيير.",
       revokeError: "تعذّر الإلغاء",
     },
     accessControl: {

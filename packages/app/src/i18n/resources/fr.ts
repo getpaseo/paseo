@@ -2337,6 +2337,8 @@ export const fr: TranslationResources = {
         "Toute personne disposant du mot de passe de l'hôte peut toujours se connecter.",
       changeError: "Impossible de modifier le contrôle d'accès",
       changeBusy: "Une autre modification est en cours d’enregistrement. Réessayez.",
+      changeConnectionLost:
+        "La connexion a été interrompue. Paseo n’a pas pu confirmer que la modification a été effectuée.",
       revokeError: "Impossible de révoquer",
     },
     accessControl: {

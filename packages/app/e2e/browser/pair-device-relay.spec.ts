@@ -76,6 +76,9 @@ import {
   expectNoAccessControlSheet,
   expectNoDevices,
   expectNoSharedAccess,
+  expectPersonListed,
+  expectSheetLostConnection,
+  measurePersonActions,
   expectNoRelayInvitesOffer,
   expectNoSignInAfterRemoval,
   expectOnlyOtherConnection,
@@ -364,6 +367,83 @@ test("signs out a device, then removes its person, saying what each needs to com
     });
   } finally {
     await phone?.close();
+    await daemon.close();
+  }
+});
+
+test("a sheet stays open and says so when the connection to the host is lost", async ({ page }) => {
+  const daemon = await startIsolatedHostDaemon("pair-device-browser-sheet-offline", {
+    mutableRelay: { enabled: true },
+  });
+  let phone: Awaited<ReturnType<typeof connectInvitedDevice>> | null = null;
+  try {
+    const gate = await installDaemonWebSocketGate(page, { port: daemon.port });
+    await preparePairingHost(page, daemon);
+    phone = await connectInvitedDevice(daemon, { account: "Alex", device: "Alex's phone" });
+    await expandPerson(page, "Alex");
+
+    await test.step("Signing out a device, cut off before the host answers", async () => {
+      await openSignOutDevice(page, "Alex's phone");
+      const held = interceptSignOut(gate, "hold");
+      await confirmSignOut(page, "sign-out-device");
+      await held.waitForHeldRequest();
+      await gate.drop();
+      await expectSheetLostConnection(page, "sign-out-device");
+      held.remove();
+      gate.restore();
+      await expectPersonListed(page, "Alex");
+      await confirmSignOut(page, "sign-out-device");
+      await expectSignOutSheetClosed(page, "sign-out-device");
+    });
+
+    await test.step("Removing a person, confirmed while the host is away", async () => {
+      await expandPerson(page, "Alex");
+      await openRemovePerson(page, "Alex");
+      await gate.drop();
+      await gate.waitForBlockedConnection();
+      await confirmSignOut(page, "remove-person");
+      await expectSheetLostConnection(page, "remove-person");
+      gate.restore();
+      await expectPersonListed(page, "Alex");
+      await confirmSignOut(page, "remove-person");
+      await expectSignOutSheetClosed(page, "remove-person");
+      await expectNoSharedAccess(page);
+    });
+
+    await test.step("Turning on access control while the host is away", async () => {
+      await openEnableAccessControl(page);
+      await gate.drop();
+      await gate.waitForBlockedConnection();
+      await page.getByRole("button", { name: "Turn on", exact: true }).click();
+      await expectSheetLostConnection(page, "turn-on-access-control");
+      gate.restore();
+      await expectAccessControl(page, "off");
+      await confirmEnableAccessControl(page);
+    });
+  } finally {
+    await phone?.close();
+    await daemon.close();
+  }
+});
+
+test("a long name does not change the shape of a person's actions on a phone", async ({ page }) => {
+  const daemon = await startIsolatedHostDaemon("pair-device-browser-long-name", {
+    mutableRelay: { enabled: true },
+  });
+  const long = "Maximiliana Wolfeschlegelsteinhausenbergerdorff (Platform Team)";
+  try {
+    for (const account of ["Alex", long]) {
+      const device = await connectInvitedDevice(daemon, { account, device: "Phone" });
+      await device.close();
+    }
+    await preparePairingHost(page, daemon);
+    await page.setViewportSize({ width: 390, height: 844 });
+    await expandPerson(page, "Alex");
+    const short = await measurePersonActions(page, "Alex");
+    await expandPerson(page, long);
+    expect(await measurePersonActions(page, long)).toEqual(short);
+    expect(short.above).toBe(short.below);
+  } finally {
     await daemon.close();
   }
 });

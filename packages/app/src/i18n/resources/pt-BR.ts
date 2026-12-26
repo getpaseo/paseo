@@ -2303,6 +2303,8 @@ export const ptBR: TranslationResources = {
       revokePasswordNote: "Quem tiver a senha do host ainda pode se conectar.",
       changeError: "Não foi possível alterar o controle de acesso",
       changeBusy: "Outra alteração ainda está sendo salva. Tente novamente.",
+      changeConnectionLost:
+        "A conexão foi perdida. O Paseo não conseguiu confirmar que a alteração foi feita.",
       revokeError: "Não foi possível revogar",
     },
     accessControl: {

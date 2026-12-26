@@ -2257,6 +2257,7 @@ export const zhCN: TranslationResources = {
       revokePasswordNote: "知道主机密码的人仍然可以连接。",
       changeError: "无法更改访问控制",
       changeBusy: "另一项更改仍在保存。请重试。",
+      changeConnectionLost: "连接已断开。Paseo 无法确认更改是否已完成。",
       revokeError: "无法撤销",
     },
     accessControl: {

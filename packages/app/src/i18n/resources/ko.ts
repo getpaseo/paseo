@@ -2289,6 +2289,7 @@ export const ko: TranslationResources = {
       revokePasswordNote: "호스트 비밀번호를 아는 사람은 계속 연결할 수 있습니다.",
       changeError: "액세스 제어를 변경할 수 없습니다",
       changeBusy: "다른 변경 사항을 저장하는 중입니다. 다시 시도하세요.",
+      changeConnectionLost: "연결이 끊겼습니다. Paseo에서 변경이 적용되었는지 확인하지 못했습니다.",
       revokeError: "취소할 수 없습니다",
     },
     accessControl: {

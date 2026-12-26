@@ -121,9 +121,17 @@ export function SettingsRow({
   const hasSubtext = Boolean(hint || hintStatus || hasLinks || error);
   // A plugin may put a row beside its cards.
   const looseInCard = useIsNestedCard();
+  // Without anything to put in it, the lead would still claim width and push a wide control to a
+  // line of its own.
+  const hasLead = Boolean(label || leading || hasSubtext);
   const rowStyle = useMemo(
-    () => [layout.row, styles.adaptiveRow, looseInCard && styles.fullBleed],
-    [layout, looseInCard],
+    () => [
+      layout.row,
+      styles.adaptiveRow,
+      !hasLead && styles.controlOnly,
+      looseInCard && styles.fullBleed,
+    ],
+    [hasLead, layout, looseInCard],
   );
   const leadStyle = useMemo(
     () => [styles.lead, hasSubtext ? styles.leadHinted : styles.leadPlain],
@@ -152,21 +160,23 @@ export function SettingsRow({
 
   return (
     <View style={rowStyle} testID={testID}>
-      <View style={leadStyle}>
-        {leading ? <View style={styles.leading}>{leading}</View> : null}
-        <View style={styles.labelColumn}>
-          {label ? <SettingsRowTitle label={label} accessory={labelAccessory} /> : null}
-          <RowHint hint={hint} status={hintStatus} hintStyle={hintStyle} />
-          {hasLinks ? (
-            <View style={styles.links}>
-              {links.map((link) => (
-                <ExternalLink key={link.href} {...link} />
-              ))}
-            </View>
-          ) : null}
-          {errorBelow ? null : errorLine}
+      {hasLead ? (
+        <View style={leadStyle}>
+          {leading ? <View style={styles.leading}>{leading}</View> : null}
+          <View style={styles.labelColumn}>
+            {label ? <SettingsRowTitle label={label} accessory={labelAccessory} /> : null}
+            <RowHint hint={hint} status={hintStatus} hintStyle={hintStyle} />
+            {hasLinks ? (
+              <View style={styles.links}>
+                {links.map((link) => (
+                  <ExternalLink key={link.href} {...link} />
+                ))}
+              </View>
+            ) : null}
+            {errorBelow ? null : errorLine}
+          </View>
         </View>
-      </View>
+      ) : null}
       {children ? (
         <View style={controlStyle}>
           <ControlSizeProvider size={layout.controlSize}>{children}</ControlSizeProvider>
@@ -378,6 +388,7 @@ const styles = StyleSheet.create((theme) => ({
     columnGap: theme.spacing[3],
     rowGap: theme.spacing[3],
   },
+  controlOnly: { justifyContent: "flex-end" },
   // Atomic [leading, labelColumn] group so a leading icon never splits from its label on wrap.
   // `flexGrow: 999` vs `controlFluid`'s `flexGrow: 1` keeps inline fluid inputs at their basis
   // width on wide cards while allowing wrapped fluid inputs to fill 100% of line 2.

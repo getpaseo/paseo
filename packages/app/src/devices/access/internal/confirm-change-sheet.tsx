@@ -67,9 +67,15 @@ export function ConfirmChangeSheet<Effects>({
       onClose();
       return;
     }
-    setError(outcome.status === "busy" ? busyMessage : outcome.message);
+    if (outcome.status === "busy") {
+      setError(busyMessage);
+    } else if (outcome.status === "connection_lost") {
+      setError(t("devices.access.changeConnectionLost"));
+    } else {
+      setError(outcome.message);
+    }
     setSubmitted(null);
-  }, [busyMessage, currentEffects, onClose, onConfirm]);
+  }, [busyMessage, currentEffects, onClose, onConfirm, t]);
 
   const header = useMemo<SheetHeader>(
     () => ({

@@ -13,6 +13,7 @@ import {
 import { canManageDaemon } from "@/devices/can-manage-access";
 import { SignInStatusAlert } from "@/devices/access/sign-in-status-alert";
 import { TailscaleSection } from "@/devices/ways-to-connect";
+import { useRetainedValue } from "@/hooks/use-retained-value";
 import { useHostName } from "@/devices/use-host-name";
 import { settingsStyles } from "@/styles/settings";
 import {
@@ -232,22 +233,53 @@ function useSignOut(input: {
  * and the switches that change it. A host without accounts keeps the screen it always had.
  */
 export function AccountsDevicesView({ data }: { data: DevicesData }) {
-  const { serverId, serverInfo } = data;
+  const { serverId } = data;
   const access = useDaemonAccess(serverId, data.isOnline && data.daemonAccounts);
   const actions = useAccessActions(access);
-  const [inviteFor, setInviteFor] = useState<InviteTargetAccount | null>(null);
-  const handleCloseInvite = useCallback(() => setInviteFor(null), []);
   // A directory that just arrived is newer than the minute tick, so a fresh invite reads its full
   // time instead of a minute less.
   const nowMs = freshestNowMs(data.nowMs, access.state);
   const model = buildModel(data, access, nowMs);
+  // A host that stops answering withdraws nothing. An open sheet goes by what the host last said,
+  // and sits beside the page, which changes with the connection, to say how its change ended.
+  const confirmable = useRetainedValue(model, data.isOnline && model !== null);
+  const accessControl = useAccessControl({ serverId, model: confirmable, actions });
+  const signOut = useSignOut({ serverId, model: confirmable, actions, nowMs });
+  return (
+    <>
+      <DevicesPage
+        data={data}
+        accessState={access.state}
+        model={model}
+        nowMs={nowMs}
+        accessControl={accessControl}
+        rowActions={signOut.rowActions}
+      />
+      {accessControl.sheet}
+      {signOut.sheet}
+    </>
+  );
+}
+
+function DevicesPage({
+  data,
+  accessState,
+  model,
+  nowMs,
+  accessControl,
+  rowActions,
+}: {
+  data: DevicesData;
+  accessState: DaemonAccess["state"];
+  model: DevicesScreenModel | null;
+  nowMs: number;
+  accessControl: Pick<ReturnType<typeof useAccessControl>, "switchRow" | "relayCallout">;
+  rowActions: AccountsSectionActions;
+}) {
+  const { serverId, serverInfo } = data;
+  const [inviteFor, setInviteFor] = useState<InviteTargetAccount | null>(null);
+  const handleCloseInvite = useCallback(() => setInviteFor(null), []);
   const { editProfile, editProfileSheet } = useEditProfile(serverId, model);
-  const accessControl = useAccessControl({
-    serverId,
-    model,
-    actions,
-  });
-  const signOut = useSignOut({ serverId, model, actions, nowMs });
 
   if (!data.isOnline || model?.mode === "legacy") {
     return <LegacyDevicesView data={data} />;
@@ -255,7 +287,7 @@ export function AccountsDevicesView({ data }: { data: DevicesData }) {
   if (model === null) {
     return (
       <View>
-        <AccessLoadRow state={access.state} />
+        <AccessLoadRow state={accessState} />
       </View>
     );
   }
@@ -269,12 +301,11 @@ export function AccountsDevicesView({ data }: { data: DevicesData }) {
           serverId={serverId}
           account={model.yourAccount}
           nowMs={nowMs}
-          actions={signOut.rowActions}
+          actions={rowActions}
           onEditProfile={editProfile}
         />
         {connectivity}
         {editProfileSheet}
-        {signOut.sheet}
       </View>
     );
   }
@@ -296,7 +327,7 @@ export function AccountsDevicesView({ data }: { data: DevicesData }) {
           serverId={serverId}
           account={model.yourAccount}
           nowMs={nowMs}
-          actions={signOut.rowActions}
+          actions={rowActions}
           onEditProfile={editProfile}
         />
       ) : null}
@@ -305,7 +336,7 @@ export function AccountsDevicesView({ data }: { data: DevicesData }) {
         accounts={model.sharedAccounts}
         invitations={model.sharedInvitations}
         nowMs={nowMs}
-        actions={signOut.rowActions}
+        actions={rowActions}
         onAddDeviceForAccount={setInviteFor}
       />
       {model.otherConnections ? (
@@ -321,8 +352,6 @@ export function AccountsDevicesView({ data }: { data: DevicesData }) {
         targetAccount={inviteFor}
         onClose={handleCloseInvite}
       />
-      {accessControl.sheet}
-      {signOut.sheet}
     </View>
   );
 }

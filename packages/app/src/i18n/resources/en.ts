@@ -2293,6 +2293,7 @@ export const en = {
       revokePasswordNote: "Anyone with the host password can still connect.",
       changeError: "Unable to change access control",
       changeBusy: "Another change is still being saved. Try again.",
+      changeConnectionLost: "Connection lost. Paseo could not confirm that the change was made.",
       revokeError: "Unable to revoke",
     },
     accessControl: {

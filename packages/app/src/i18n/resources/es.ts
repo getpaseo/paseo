@@ -2319,6 +2319,8 @@ export const es: TranslationResources = {
       revokePasswordNote: "Cualquiera con la contraseña del host puede seguir conectándose.",
       changeError: "No se pudo cambiar el control de acceso",
       changeBusy: "Todavía se está guardando otro cambio. Inténtalo de nuevo.",
+      changeConnectionLost:
+        "Se perdió la conexión. Paseo no pudo confirmar que se hiciera el cambio.",
       revokeError: "No se pudo revocar",
     },
     accessControl: {

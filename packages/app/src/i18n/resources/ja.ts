@@ -2286,6 +2286,8 @@ export const ja: TranslationResources = {
       revokePasswordNote: "ホストのパスワードを知っている人は引き続き接続できます。",
       changeError: "アクセス制御を変更できませんでした",
       changeBusy: "別の変更を保存中です。もう一度お試しください。",
+      changeConnectionLost:
+        "接続が切断されました。Paseo は変更が行われたことを確認できませんでした。",
       revokeError: "取り消せませんでした",
     },
     accessControl: {

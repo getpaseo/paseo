@@ -331,6 +331,31 @@ export async function expectNoSharedAccess(page: Page): Promise<void> {
   await expect(sharedAccess(page)).toHaveCount(0);
 }
 
+/** The page lists this person again, which it does only while the host answers. */
+export async function expectPersonListed(page: Page, name: string): Promise<void> {
+  await expect(sharedAccess(page).getByText(name, { exact: true })).toBeVisible();
+}
+
+/** The height of a person's row of actions, and the space above and below its buttons. */
+export async function measurePersonActions(page: Page, name: string) {
+  const remove = page.getByRole("button", { name: `Remove ${name}`, exact: true });
+  const row = page.getByTestId(/^devices-account-actions-/).filter({ has: remove });
+  const buttons = await Promise.all([
+    row.getByRole("button", { name: "Add device", exact: true }).boundingBox(),
+    remove.boundingBox(),
+  ]);
+  const box = await row.boundingBox();
+  if (!box || !buttons[0] || !buttons[1]) throw new Error(`No actions on screen for ${name}`);
+  const [add, removal] = buttons;
+  expect(removal.y).toBe(add.y);
+  expect(removal.x + removal.width).toBeLessThanOrEqual(box.x + box.width);
+  return {
+    height: box.height,
+    above: add.y - box.y,
+    below: box.y + box.height - (add.y + add.height),
+  };
+}
+
 export async function expectNoDevices(page: Page): Promise<void> {
   await expect(sharedAccess(page).getByTestId(/^devices-device-/)).toHaveCount(0);
 }
@@ -422,6 +447,14 @@ export function interceptSignOut(
 
 export async function expectSignOutError(page: Page, message: string): Promise<void> {
   await expect(page.getByTestId("sign-out-device-error")).toContainText(message);
+}
+
+/** The sheet is still open and says the change may not have been made. */
+export async function expectSheetLostConnection(
+  page: Page,
+  sheet: SignOutSheet | "turn-on-access-control",
+): Promise<void> {
+  await expect(page.getByTestId(`${sheet}-error`)).toContainText("Connection lost.");
 }
 
 /** Confirms, and leaves the sheet waiting for a held answer: nothing in it may move meanwhile. */
