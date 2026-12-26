@@ -8,6 +8,7 @@ import {
   DaemonConnectionError,
   DaemonRpcError,
   DaemonHelloRejectedError,
+  DictationStreamError,
   ProjectAddError,
   ProjectRemoveBlockedError,
   getDaemonAuthFailureReason,
@@ -7875,12 +7876,389 @@ test("uses server-provided dictation finish timeout budget", async () => {
 
   await vi.advanceTimersByTimeAsync(5_101);
   const error = await finishError;
-  expect(error).toBeInstanceOf(Error);
-  if (error instanceof Error) {
+  expect(error).toBeInstanceOf(DictationStreamError);
+  if (error instanceof DictationStreamError) {
+    expect(error.retryable).toBe(true);
     expect(error.message).toContain("Timeout waiting for dictation finalization (5100ms)");
   }
 
   vi.useRealTimers();
+});
+
+test("startDictationStream honors custom timeoutMs and rejects with retryable DictationStreamError", async () => {
+  useHeartbeatClock();
+  const mock = createMockTransport();
+
+  const client = new DaemonClient({
+    url: "ws://test",
+    clientId: "clsk_unit_test",
+    logger: createMockLogger(),
+    reconnect: { enabled: false },
+    transportFactory: () => mock.transport,
+  });
+  clients.push(client);
+
+  const connectPromise = client.connect();
+  mock.triggerOpen();
+  await connectPromise;
+
+  let settled = false;
+  const startPromise = client.startDictationStream("dict-timeout", "pcm", { timeoutMs: 250 });
+  const startError = startPromise.then(
+    () => {
+      settled = true;
+      return null;
+    },
+    (error) => {
+      settled = true;
+      return error;
+    },
+  );
+
+  await vi.advanceTimersByTimeAsync(249);
+  expect(settled).toBe(false);
+
+  await vi.advanceTimersByTimeAsync(1);
+  const error = await startError;
+  expect(error).toBeInstanceOf(DictationStreamError);
+  expect(error).toMatchObject({
+    retryable: true,
+    cause: expect.any(DaemonConnectionError),
+  });
+
+  vi.useRealTimers();
+});
+
+test("startDictationStream defaults to 30000ms timeout when timeoutMs is omitted", async () => {
+  useHeartbeatClock();
+  const mock = createMockTransport();
+
+  const client = new DaemonClient({
+    url: "ws://test",
+    clientId: "clsk_unit_test",
+    logger: createMockLogger(),
+    reconnect: { enabled: false },
+    transportFactory: () => mock.transport,
+  });
+  clients.push(client);
+
+  const connectPromise = client.connect();
+  mock.triggerOpen();
+  await connectPromise;
+
+  let settled = false;
+  const startPromise = client.startDictationStream("dict-default-timeout", "pcm");
+  const startError = startPromise.then(
+    () => {
+      settled = true;
+      return null;
+    },
+    (error) => {
+      settled = true;
+      return error;
+    },
+  );
+
+  await vi.advanceTimersByTimeAsync(29_999);
+  expect(settled).toBe(false);
+
+  await vi.advanceTimersByTimeAsync(1);
+  const error = await startError;
+  expect(error).toBeInstanceOf(DictationStreamError);
+  expect(error).toMatchObject({ retryable: true });
+
+  vi.useRealTimers();
+});
+
+test("startDictationStream preserves dictation_stream_error metadata", async () => {
+  const mock = createMockTransport();
+
+  const client = new DaemonClient({
+    url: "ws://test",
+    clientId: "clsk_unit_test",
+    logger: createMockLogger(),
+    reconnect: { enabled: false },
+    transportFactory: () => mock.transport,
+  });
+  clients.push(client);
+
+  const connectPromise = client.connect();
+  mock.triggerOpen();
+  await connectPromise;
+
+  const nonRetryablePromise = client.startDictationStream("dict-err-1", "pcm");
+  mock.triggerMessage(
+    wrapSessionMessage({
+      type: "dictation_stream_error",
+      payload: {
+        dictationId: "dict-err-1",
+        error: "Missing STT model",
+        retryable: false,
+        reasonCode: "model_missing",
+        missingModelIds: ["sherpa-en"],
+      },
+    }),
+  );
+
+  const nonRetryable = await nonRetryablePromise.then(
+    () => null,
+    (error) => error,
+  );
+  expect(nonRetryable).toBeInstanceOf(DictationStreamError);
+  expect(nonRetryable).toMatchObject({
+    name: "DictationStreamError",
+    message: "Missing STT model",
+    retryable: false,
+    reasonCode: "model_missing",
+    missingModelIds: ["sherpa-en"],
+  });
+
+  const retryablePromise = client.startDictationStream("dict-err-2", "pcm");
+  mock.triggerMessage(
+    wrapSessionMessage({
+      type: "dictation_stream_error",
+      payload: {
+        dictationId: "dict-err-2",
+        error: "STT warming up",
+        retryable: true,
+      },
+    }),
+  );
+
+  const retryable = await retryablePromise.then(
+    () => null,
+    (error) => error,
+  );
+  expect(retryable).toBeInstanceOf(DictationStreamError);
+  expect(retryable).toMatchObject({
+    message: "STT warming up",
+    retryable: true,
+  });
+  expect((retryable as DictationStreamError).reasonCode).toBeUndefined();
+  expect((retryable as DictationStreamError).missingModelIds).toBeUndefined();
+});
+
+test("startDictationStream rejects with retryable DictationStreamError on disconnect", async () => {
+  const mock = createMockTransport();
+
+  const client = new DaemonClient({
+    url: "ws://test",
+    clientId: "clsk_unit_test",
+    logger: createMockLogger(),
+    reconnect: { enabled: false },
+    transportFactory: () => mock.transport,
+  });
+  clients.push(client);
+
+  const alreadyOfflineError = await client.startDictationStream("dict-offline", "pcm").then(
+    () => null,
+    (error) => error,
+  );
+  expect(alreadyOfflineError).toBeInstanceOf(DictationStreamError);
+  expect(alreadyOfflineError).toMatchObject({ retryable: true });
+
+  const connectPromise = client.connect();
+  mock.triggerOpen();
+  await connectPromise;
+
+  const startPromise = client.startDictationStream("dict-drop", "pcm");
+  mock.triggerClose({ code: 1006, reason: "network lost" });
+
+  const dropError = await startPromise.then(
+    () => null,
+    (error) => error,
+  );
+  expect(dropError).toBeInstanceOf(DictationStreamError);
+  expect(dropError).toMatchObject({
+    retryable: true,
+    cause: expect.any(DaemonConnectionError),
+  });
+});
+
+test("sendDictationStreamChunk surfaces async send rejections and sync disconnects", async () => {
+  const mock = createMockTransport();
+  const baseSend = mock.transport.send;
+  let rejectNext = false;
+  mock.transport.send = (frame) => {
+    if (rejectNext) {
+      rejectNext = false;
+      return Promise.reject(new Error("chunk write failed"));
+    }
+    return baseSend(frame);
+  };
+
+  const client = new DaemonClient({
+    url: "ws://test",
+    clientId: "clsk_unit_test",
+    logger: createMockLogger(),
+    reconnect: { enabled: false },
+    transportFactory: () => mock.transport,
+  });
+  clients.push(client);
+
+  // Sync throw preserves existing DictationStreamSender try/catch handling until T3.
+  expect(() => client.sendDictationStreamChunk("dict-chunk", 0, "AQID", "pcm")).toThrow(
+    DaemonConnectionError,
+  );
+
+  const connectPromise = client.connect();
+  mock.triggerOpen();
+  await connectPromise;
+
+  rejectNext = true;
+  const chunkPromise = client.sendDictationStreamChunk("dict-chunk", 0, "AQID", "pcm");
+  expect(chunkPromise).toBeInstanceOf(Promise);
+  await expect(chunkPromise).rejects.toThrow("chunk write failed");
+});
+
+test("finishDictationStream preserves dictation_stream_error metadata before and after accept", async () => {
+  const mock = createMockTransport();
+
+  const client = new DaemonClient({
+    url: "ws://test",
+    clientId: "clsk_unit_test",
+    logger: createMockLogger(),
+    reconnect: { enabled: false },
+    transportFactory: () => mock.transport,
+  });
+  clients.push(client);
+
+  const connectPromise = client.connect();
+  mock.triggerOpen();
+  await connectPromise;
+
+  const beforeAcceptPromise = client.finishDictationStream("dict-fin-1", 0);
+  mock.triggerMessage(
+    wrapSessionMessage({
+      type: "dictation_stream_error",
+      payload: {
+        dictationId: "dict-fin-1",
+        error: "Missing STT model",
+        retryable: false,
+        reasonCode: "model_missing",
+        missingModelIds: ["sherpa-en"],
+      },
+    }),
+  );
+
+  const beforeAccept = await beforeAcceptPromise.then(
+    () => null,
+    (error) => error,
+  );
+  expect(beforeAccept).toBeInstanceOf(DictationStreamError);
+  expect(beforeAccept).toMatchObject({
+    message: "Missing STT model",
+    retryable: false,
+    reasonCode: "model_missing",
+    missingModelIds: ["sherpa-en"],
+  });
+
+  const afterAcceptPromise = client.finishDictationStream("dict-fin-2", 1);
+  mock.triggerMessage(
+    wrapSessionMessage({
+      type: "dictation_stream_finish_accepted",
+      payload: {
+        dictationId: "dict-fin-2",
+        timeoutMs: 1000,
+      },
+    }),
+  );
+  mock.triggerMessage(
+    wrapSessionMessage({
+      type: "dictation_stream_error",
+      payload: {
+        dictationId: "dict-fin-2",
+        error: "Temporary decoder error",
+        retryable: true,
+        reasonCode: "decoder_busy",
+      },
+    }),
+  );
+
+  const afterAccept = await afterAcceptPromise.then(
+    () => null,
+    (error) => error,
+  );
+  expect(afterAccept).toBeInstanceOf(DictationStreamError);
+  expect(afterAccept).toMatchObject({
+    message: "Temporary decoder error",
+    retryable: true,
+    reasonCode: "decoder_busy",
+  });
+  expect((afterAccept as DictationStreamError).missingModelIds).toBeUndefined();
+});
+
+test("finishDictationStream rejects with retryable DictationStreamError on disconnect", async () => {
+  const mock = createMockTransport();
+
+  const client = new DaemonClient({
+    url: "ws://test",
+    clientId: "clsk_unit_test",
+    logger: createMockLogger(),
+    reconnect: { enabled: false },
+    transportFactory: () => mock.transport,
+  });
+  clients.push(client);
+
+  const offlineError = await client.finishDictationStream("dict-fin-offline", 0).then(
+    () => null,
+    (error) => error,
+  );
+  expect(offlineError).toBeInstanceOf(DictationStreamError);
+  expect(offlineError).toMatchObject({ retryable: true });
+
+  const connectPromise = client.connect();
+  mock.triggerOpen();
+  await connectPromise;
+
+  const beforeAcceptPromise = client.finishDictationStream("dict-fin-drop-1", 0);
+  mock.triggerClose({ code: 1006, reason: "network lost" });
+
+  const beforeAcceptError = await beforeAcceptPromise.then(
+    () => null,
+    (error) => error,
+  );
+  expect(beforeAcceptError).toBeInstanceOf(DictationStreamError);
+  expect(beforeAcceptError).toMatchObject({
+    retryable: true,
+    cause: expect.any(DaemonConnectionError),
+  });
+
+  const reconnectMock = createMockTransport();
+  const client2 = new DaemonClient({
+    url: "ws://test",
+    clientId: "clsk_unit_test_2",
+    logger: createMockLogger(),
+    reconnect: { enabled: false },
+    transportFactory: () => reconnectMock.transport,
+  });
+  clients.push(client2);
+
+  const connect2 = client2.connect();
+  reconnectMock.triggerOpen();
+  await connect2;
+
+  const afterAcceptPromise = client2.finishDictationStream("dict-fin-drop-2", 0);
+  reconnectMock.triggerMessage(
+    wrapSessionMessage({
+      type: "dictation_stream_finish_accepted",
+      payload: {
+        dictationId: "dict-fin-drop-2",
+        timeoutMs: 1000,
+      },
+    }),
+  );
+  reconnectMock.triggerClose({ code: 1006, reason: "network lost" });
+
+  const afterAcceptError = await afterAcceptPromise.then(
+    () => null,
+    (error) => error,
+  );
+  expect(afterAcceptError).toBeInstanceOf(DictationStreamError);
+  expect(afterAcceptError).toMatchObject({
+    retryable: true,
+    cause: expect.any(DaemonConnectionError),
+  });
 });
 
 test("resolves dictation finish when final arrives after finish accepted", async () => {
@@ -11805,7 +12183,7 @@ test.each([FileTransferOpcode.FileBegin, FileTransferOpcode.FileChunk, FileTrans
   },
 );
 
-test.each(["latency", "dictation start", "dictation finish"])(
+test.each(["latency", "dictation start", "dictation chunk", "dictation finish"])(
   "queued control send rejection reaches its caller (%s)",
   async (operation) => {
     const mock = createMockTransport();
@@ -11836,6 +12214,8 @@ test.each(["latency", "dictation start", "dictation finish"])(
     if (operation === "latency") result = client.measureLatency({ timeoutMs: 1000 });
     else if (operation === "dictation start")
       result = client.startDictationStream("dictation", "pcm");
+    else if (operation === "dictation chunk")
+      result = client.sendDictationStreamChunk("dictation", 0, "AQID", "pcm");
     else result = client.finishDictationStream("dictation", 0);
     const rejected = expect(result).rejects.toThrow("control capacity");
     drain();

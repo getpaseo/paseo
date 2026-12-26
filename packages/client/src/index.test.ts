@@ -5,6 +5,7 @@ import {
   AgentProviderSwitchError,
   createPaseoApi,
   createPaseoClient,
+  DictationStreamError,
   HostFeatureUnsupportedError,
 } from "./index.js";
 import {
@@ -5097,4 +5098,27 @@ test("projects.remove without timeoutMs waits until the host answers", async () 
     vi.useRealTimers();
   }
   await client.close();
+});
+
+test("re-exports DictationStreamError with structured retry metadata", () => {
+  const missingModelIds = ["sherpa-en"];
+  const error = new DictationStreamError("Model missing", {
+    retryable: false,
+    reasonCode: "model_missing",
+    missingModelIds,
+  });
+  missingModelIds.push("mutated");
+
+  expect(error).toBeInstanceOf(Error);
+  expect(error).toBeInstanceOf(DictationStreamError);
+  expect(error.name).toBe("DictationStreamError");
+  expect(error.message).toBe("Model missing");
+  expect(error.retryable).toBe(false);
+  expect(error.reasonCode).toBe("model_missing");
+  expect(error.missingModelIds).toEqual(["sherpa-en"]);
+
+  const minimal = new DictationStreamError("Temporary outage", { retryable: true });
+  expect(minimal.retryable).toBe(true);
+  expect(minimal.reasonCode).toBeUndefined();
+  expect(minimal.missingModelIds).toBeUndefined();
 });
