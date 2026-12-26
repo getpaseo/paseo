@@ -17,19 +17,24 @@ export function createAttentionLog() {
       for (const check of waiters) check();
     },
     /**
-     * Resolves once `agentId` has alerted, with every alert heard up to that one. Events arrive in
-     * order, so an alert absent from the result was never sent.
+     * Resolves once `agentId` has alerted, with every agent heard up to that one. Events arrive in
+     * order, so an alert absent from the result was never sent. Rejects on an error event, after
+     * which no alert can arrive.
      */
     through(agentId: string): Promise<string[]> {
-      return new Promise((resolve) => {
+      return new Promise((resolve, reject) => {
         const check = () => {
-          const heard = events.map((event) =>
-            event.type === "attention" ? event.agentId : event.error,
+          const failure = events.find((event) => event.type === "error");
+          const last = events.findIndex(
+            (event) => event.type === "attention" && event.agentId === agentId,
           );
-          const last = heard.indexOf(agentId);
-          if (last === -1) return;
+          if (!failure && last === -1) return;
           waiters.delete(check);
-          resolve(heard.slice(0, last + 1));
+          if (failure) reject(new Error(failure.error));
+          else {
+            const heard = events.slice(0, last + 1);
+            resolve(heard.flatMap((event) => (event.type === "attention" ? [event.agentId] : [])));
+          }
         };
         waiters.add(check);
         check();

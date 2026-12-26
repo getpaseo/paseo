@@ -945,8 +945,8 @@ export interface PaseoAgentActions {
    */
   subscribe(handler: PaseoAgentUpdateHandler): () => void;
   /**
-   * Calls `listener` when an agent finishes, fails or asks for permission. Delivers live events
-   * only: await `ready` before starting work whose outcome you must hear about. Release it by
+   * Calls `listener` with the host's attention alerts: an agent finished, failed or asks for
+   * permission. Not every turn raises one. Delivers live events only: await `ready` before starting work whose outcome you must hear about. Release it by
    * calling it, with `release()`, or by disposing the API.
    */
   subscribeAttention(

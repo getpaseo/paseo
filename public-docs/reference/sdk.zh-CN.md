@@ -99,7 +99,7 @@ toolPolicy: {
 
 ### Agent 提醒 {#agent-attention}
 
-每当某个 Agent 完成一个回合、出错或等待权限确认时，`subscribeAttention(listener)` 都会通知你。无需先列出或跟踪 Agent。调用返回值或 `release()` 即可停止。
+`subscribeAttention(listener)` 投递主机实时发出的提醒：某个 Agent 完成、出错或等待权限确认时发出。它并非每个回合一个事件：如果回合结束时该 Agent 仍在等待它启动的其他 Agent，不会发出 `finished` 提醒；已有待处理的权限请求时，新到的权限请求不会再次提醒。无需先列出或跟踪 Agent。调用返回值或 `release()` 即可停止。
 
 ```ts
 const attention = paseo.agents.subscribeAttention((event) => {
@@ -124,7 +124,7 @@ await attention.release();
 
 事件只包含实时内容。断开连接期间发出的提醒不会重放；要补齐这段时间，请读取各个 Agent 的 `requiresAttention` 和 `attentionReason`。
 
-接收事件需要 `workspace.read` 权限。只有 `daemon.read` 而没有它的调用方，订阅的 `ready` 会正常 resolve，但收不到任何事件。
+接收事件需要 `workspace.read` 或 `hub.execute` 权限。有 `daemon.read` 但两者都没有的调用方，订阅的 `ready` 会正常 resolve，但收不到任何事件。
 
 当客户端未连接，或主机不支持 `features.explicitEventSubscriptions` 时，`subscribeAttention` 会抛出错误。`paseo.dispose()` 和关闭客户端都会结束订阅。
 

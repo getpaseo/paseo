@@ -909,7 +909,16 @@ const followAsCaller = defineSubscription({
   name: "follow-as-caller",
   permissions: ["daemon.read"],
   input: z.object({}),
-  event: z.record(z.string(), z.unknown()),
+  event: z.discriminatedUnion("type", [
+    z.strictObject({ type: z.literal("following") }),
+    z.strictObject({
+      type: z.literal("attention"),
+      agentId: z.string(),
+      reason: z.enum(["finished", "error", "permission"]),
+      timestamp: z.string(),
+    }),
+    z.strictObject({ type: z.literal("error"), error: z.string() }),
+  ]),
 });
 const heardByService = defineRpc({
   name: "heard-by-service",
@@ -993,10 +1002,19 @@ export default async function contribute(server: PluginServerContext) {
     await client.agents.subscribeAttention(heardBySdk.record).ready;
     const heardByCaller = createAttentionLog();
     const follow = collaborator.observePluginRpc("attention-guard", "follow-as-caller", {});
-    await new Promise<void>((following) => {
+    await new Promise<void>((following, failed) => {
+      // Ending early fails this wait, and every later wait on what the caller hears.
+      const ended = (error: string) => {
+        heardByCaller.record({ type: "error", error });
+        failed(new Error(error));
+      };
       follow.subscribe({
         snapshot: () => undefined,
+        error: (error) => ended(String(error)),
         update: (message) => {
+          if (message.type === "plugin.rpc.closed") {
+            ended(message.payload.error ?? "The plugin closed the subscription");
+          }
           if (message.type !== "plugin.rpc.event") return;
           const event = message.payload.event as
             | Parameters<typeof heardByCaller.record>[0]
@@ -1027,9 +1045,14 @@ export default async function contribute(server: PluginServerContext) {
     await expect(heardBySdk.through(last)).resolves.toEqual([last]);
     await expect(heardByCaller.through(last)).resolves.toEqual([last]);
     await expect(heardByService(last)).resolves.toEqual({ agentIds: [first, last] });
-    expect(heardBySdk.events).toStrictEqual([
-      { type: "attention", agentId: last, reason: "finished", timestamp: expect.any(String) },
-    ]);
+    const alert = {
+      type: "attention",
+      agentId: last,
+      reason: "finished",
+      timestamp: expect.any(String),
+    };
+    expect(heardBySdk.events).toStrictEqual([alert]);
+    expect(heardByCaller.events).toStrictEqual([alert]);
   } finally {
     await collaborator?.close().catch(() => undefined);
     await owner.close().catch(() => undefined);

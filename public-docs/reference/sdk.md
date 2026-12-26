@@ -101,7 +101,7 @@ A `tool` name differs between providers (`Bash` in Claude Code, `shell` in OpenC
 
 ### Agent attention {#agent-attention}
 
-`subscribeAttention(listener)` reports each time an agent finishes a turn, fails, or waits on a permission. You do not need to list or follow agents first. Call the result, or `release()`, to stop.
+`subscribeAttention(listener)` delivers the host's live attention alerts, raised when an agent finishes, fails, or waits on a permission. It is not one event per turn: a turn that ends while the agent still waits on agents it started raises no `finished` alert, and a permission request that arrives while another is pending raises no new one. You do not need to list or follow agents first. Call the result, or `release()`, to stop.
 
 ```ts
 const attention = paseo.agents.subscribeAttention((event) => {
@@ -126,7 +126,7 @@ Agents with a parent and background agents raise no attention.
 
 Events are live only. Alerts raised while you are disconnected are not replayed; read `requiresAttention` and `attentionReason` from the agents to catch up.
 
-Delivery needs the `workspace.read` permission. A caller that has `daemon.read` without it gets a subscription whose `ready` resolves and that receives no events.
+Delivery needs the `workspace.read` or `hub.execute` permission. A caller that has `daemon.read` and neither of those gets a subscription whose `ready` resolves and that receives no events.
 
 `subscribeAttention` throws when the client is disconnected or the host does not support `features.explicitEventSubscriptions`. `paseo.dispose()` and closing the client end the subscription.
 
