@@ -5,6 +5,7 @@ import {
 } from "@getpaseo/protocol/terminal-input-mode";
 import type {
   TerminalFindResult,
+  TerminalReplayCommitResult,
   TerminalResizeEvent,
 } from "../../components/terminal-emulator-contract";
 import type {
@@ -137,7 +138,7 @@ export class TerminalSession {
     this.options.native.writeOutput(this.id, data);
   }
 
-  replay(event: TerminalReplayEvent): Promise<void> | void {
+  replay(event: TerminalReplayEvent): Promise<TerminalReplayCommitResult> | void {
     const { native } = this.options;
     if (event.type === "begin") {
       this.replaying = true;
@@ -150,10 +151,14 @@ export class TerminalSession {
       return;
     }
     this.replaying = false;
+    if (this.status === "none") return Promise.resolve("discarded");
+    const attempt = this.attempt;
     if (this.size) native.resize(this.id, this.size.cols, this.size.rows);
     const committed = native.replayEnd(this.id);
     this.reportSize({ shouldClaim: false });
-    return committed;
+    return committed.then(() =>
+      this.status !== "none" && this.attempt === attempt ? "committed" : "discarded",
+    );
   }
 
   setTheme(theme: TerminalPalette): void {

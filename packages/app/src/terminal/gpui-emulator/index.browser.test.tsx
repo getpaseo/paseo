@@ -385,27 +385,26 @@ describe("GPUI terminal emulator", () => {
     const id = terminal.host.surface().sessionId;
     terminal.host.calls.length = 0;
     const finishReplayEnd = terminal.host.holdNextReplayEnd();
-    let committed = false;
+    let result: string | undefined;
 
     act(() => {
       terminal.handle().replay({ type: "begin", cols: 120, rows: 40 });
       terminal.handle().replay({ type: "data", data: new Uint8Array([1, 2]) });
     });
     await terminal.measure(90, 30);
-    let replayEnd!: Promise<void> | void;
+    let replayEnd!: ReturnType<TerminalEmulatorHandle["replay"]>;
     act(() => {
       replayEnd = terminal.handle().replay({ type: "end" });
       terminal.handle().writeOutput(new Uint8Array([3]));
     });
     const done = (async () => {
-      await replayEnd;
-      committed = true;
+      result = (await replayEnd) ?? undefined;
     })();
     await Promise.resolve();
-    expect(committed).toBe(false);
+    expect(result).toBeUndefined();
     finishReplayEnd();
     await done;
-    expect(committed).toBe(true);
+    expect(result).toBe("committed");
 
     expect(terminal.host.calls).toEqual([
       ["replayBegin", id],
@@ -415,6 +414,23 @@ describe("GPUI terminal emulator", () => {
       ["replayEnd", id],
       ["writeOutput", id, new Uint8Array([3])],
     ]);
+  });
+
+  it("reports discarded when a session stops before replayEnd finishes", async () => {
+    const terminal = mount();
+    await terminal.render();
+    await terminal.measure(80, 24);
+    const finishReplayEnd = terminal.host.holdNextReplayEnd();
+
+    let replayEnd!: ReturnType<TerminalEmulatorHandle["replay"]>;
+    act(() => {
+      terminal.handle().replay({ type: "begin", cols: 80, rows: 24 });
+      replayEnd = terminal.handle().replay({ type: "end" });
+    });
+    await terminal.update({ streamKey: "two" });
+    finishReplayEnd();
+
+    await expect(replayEnd).resolves.toBe("discarded");
   });
 
   it("forwards input, focus, paste, copy and theme changes", async () => {

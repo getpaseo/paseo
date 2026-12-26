@@ -555,19 +555,18 @@ test("resolves replay end only after the replacement frame paints", async () => 
     cancelFrame: frameRecorder.cancelFrame,
   });
   try {
-    let committed = false;
+    let result: string | undefined;
     drain.replay({ type: "begin", rows: 4, cols: 20 });
     drain.replay({ type: "data", data: new TextEncoder().encode("fresh-prompt") });
     const done = (async () => {
-      await drain.replay({ type: "end" });
-      committed = true;
+      result = (await drain.replay({ type: "end" })) ?? undefined;
     })();
     await drain.flush();
-    expect(committed).toBe(false);
+    expect(result).toBeUndefined();
     expect(painted).toEqual([]);
     frameRecorder.frames.shift()?.();
     await done;
-    expect(committed).toBe(true);
+    expect(result).toBe("committed");
     expect(painted).toEqual(["fresh-prompt"]);
   } finally {
     drain.dispose();
@@ -575,8 +574,8 @@ test("resolves replay end only after the replacement frame paints", async () => 
   }
 });
 
-test.each(["begin", "clear"] as const)(
-  "settles a pending replay commit promise when superseded by %s",
+test.each(["begin", "clear", "dispose"] as const)(
+  "resolves a pending replay commit as discarded when superseded by %s",
   async (action) => {
     const frameRecorder = createFrameRecorder();
     const terminal = createNativeHeadlessTerminal({ rows: 4, cols: 20, scrollbackLines: 100 });
@@ -594,8 +593,9 @@ test.each(["begin", "clear"] as const)(
       drain.replay({ type: "data", data: new TextEncoder().encode("old-prompt") });
       const pending = drain.replay({ type: "end" });
       if (action === "begin") drain.replay({ type: "begin", rows: 4, cols: 20 });
-      else drain.clear();
-      await expect(pending).resolves.toBeUndefined();
+      else if (action === "clear") drain.clear();
+      else drain.dispose();
+      await expect(pending).resolves.toBe("discarded");
     } finally {
       drain.dispose();
       terminal.dispose();

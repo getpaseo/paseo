@@ -34,6 +34,7 @@ import type {
   TerminalLocalFileLinkSource,
   TerminalLocalFileLinkTarget,
   TerminalOutputData,
+  TerminalReplayCommitResult,
   TerminalResizeEvent,
 } from "@/components/terminal-emulator-contract";
 import { isFindShortcut, type FindShortcutPlatform } from "@/pane-find/find-shortcut";
@@ -118,6 +119,7 @@ interface TerminalOutputOperation {
   cols?: number;
   suppressInput?: boolean;
   onCommitted?: () => void;
+  onDiscarded?: () => void;
 }
 
 declare global {
@@ -974,7 +976,7 @@ export class TerminalEmulatorRuntime {
     onFilePaste?.(file);
   }
 
-  replay(event: TerminalReplayEvent): Promise<void> | void {
+  replay(event: TerminalReplayEvent): Promise<TerminalReplayCommitResult> | void {
     if (event.type === "begin") {
       this.replayResize ??= { shouldClaim: false };
       this.replayBegin = event;
@@ -989,12 +991,13 @@ export class TerminalEmulatorRuntime {
       this.write({ data, suppressInput: true });
     }
     if (event.type === "end") {
-      if (!this.terminal) return Promise.resolve();
-      return new Promise<void>((resolve) => {
+      if (!this.terminal) return Promise.resolve("discarded");
+      return new Promise<TerminalReplayCommitResult>((resolve) => {
         this.outputOperations.push({
           type: "fit",
           data: EMPTY_TERMINAL_OUTPUT,
-          onCommitted: resolve,
+          onCommitted: () => resolve("committed"),
+          onDiscarded: () => resolve("discarded"),
         });
         this.processOutputQueue();
       });
@@ -1143,12 +1146,14 @@ export class TerminalEmulatorRuntime {
     this.clearInFlightOutputTimeout();
     const inFlightOperation = this.inFlightOutputOperation;
     this.inFlightOutputOperation = null;
-    if (inFlightOperation?.onCommitted) {
-      inFlightOperation.onCommitted();
+    if (inFlightOperation) {
+      if (inFlightOperation.onDiscarded) inFlightOperation.onDiscarded();
+      else inFlightOperation.onCommitted?.();
     }
     const pendingOperations = this.outputOperations.splice(0, this.outputOperations.length);
     for (const operation of pendingOperations) {
-      operation.onCommitted?.();
+      if (operation.onDiscarded) operation.onDiscarded();
+      else operation.onCommitted?.();
     }
     for (const commit of Array.from(this.pendingWriteCommits)) {
       commit();

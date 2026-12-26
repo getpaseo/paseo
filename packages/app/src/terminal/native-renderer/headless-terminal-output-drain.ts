@@ -1,3 +1,4 @@
+import type { TerminalReplayCommitResult } from "@/components/terminal-emulator-contract";
 import type { TerminalViewportState } from "./headless-terminal-state";
 import { nativeTerminalPerformanceNow } from "./terminal-performance";
 
@@ -12,7 +13,9 @@ export interface NativeTerminalParseSample {
 }
 
 export interface NativeTerminalOutputDrain {
-  replay(event: import("@getpaseo/client").TerminalReplayEvent): Promise<void> | void;
+  replay(
+    event: import("@getpaseo/client").TerminalReplayEvent,
+  ): Promise<TerminalReplayCommitResult> | void;
   enqueueText(text: string): void;
   resize(): void;
   clear(): void;
@@ -67,11 +70,11 @@ export function createNativeTerminalOutputDrain(
   const chunkChars = options.chunkChars ?? NATIVE_TERMINAL_PARSE_CHUNK_CHARS;
   const chunksPerTurn = options.chunksPerTurn ?? NATIVE_TERMINAL_PARSE_CHUNKS_PER_TURN;
   const idleWaiters: Array<() => void> = [];
-  const replayCommitWaiters: Array<() => void> = [];
+  const replayCommitWaiters: Array<(result: TerminalReplayCommitResult) => void> = [];
   type Operation =
     | { type: "write"; text: string }
     | { type: "reset"; size?: { rows: number; cols: number } }
-    | { type: "restore-size"; onCommitted?: () => void };
+    | { type: "restore-size"; onSettled?: (result: TerminalReplayCommitResult) => void };
   let operations: Operation[] = [];
   let queuedChars = 0;
   let drainScheduled = false;
@@ -91,17 +94,17 @@ export function createNativeTerminalOutputDrain(
     }
   }
 
-  function flushReplayCommits(): void {
+  function flushReplayCommits(result: TerminalReplayCommitResult): void {
     while (replayCommitWaiters.length > 0) {
-      replayCommitWaiters.shift()?.();
+      replayCommitWaiters.shift()?.(result);
     }
   }
 
-  function settlePendingReplayCommits(): void {
+  function discardPendingReplayCommits(): void {
     for (const operation of operations) {
-      if (operation.type === "restore-size") operation.onCommitted?.();
+      if (operation.type === "restore-size") operation.onSettled?.("discarded");
     }
-    flushReplayCommits();
+    flushReplayCommits("discarded");
   }
 
   // A replay erases the screen first, so a frame painted before its end would flash.
@@ -118,7 +121,7 @@ export function createNativeTerminalOutputDrain(
       if (state) {
         options.onPaint(state);
       }
-      flushReplayCommits();
+      flushReplayCommits("committed");
     });
   }
 
@@ -163,7 +166,7 @@ export function createNativeTerminalOutputDrain(
           operations.shift();
           options.restoreSize();
           replaying = false;
-          if (operation.onCommitted) replayCommitWaiters.push(operation.onCommitted);
+          if (operation.onSettled) replayCommitWaiters.push(operation.onSettled);
           requestPaint();
           continue;
         }
@@ -194,13 +197,15 @@ export function createNativeTerminalOutputDrain(
   }
 
   return {
-    replay(event): Promise<void> | void {
-      if (disposed) return;
+    replay(event): Promise<TerminalReplayCommitResult> | void {
+      if (disposed) {
+        return event.type === "end" ? Promise.resolve("discarded") : undefined;
+      }
       if (event.type === "begin") {
         replaying = true;
         generation++;
         replayDecoder.decode();
-        settlePendingReplayCommits();
+        discardPendingReplayCommits();
         operations = [
           {
             type: "reset",
@@ -217,8 +222,8 @@ export function createNativeTerminalOutputDrain(
         return;
       }
       this.enqueueText(replayDecoder.decode());
-      return new Promise<void>((resolve) => {
-        operations.push({ type: "restore-size", onCommitted: resolve });
+      return new Promise<TerminalReplayCommitResult>((resolve) => {
+        operations.push({ type: "restore-size", onSettled: resolve });
         scheduleDrain();
       });
     },
@@ -240,7 +245,7 @@ export function createNativeTerminalOutputDrain(
     clear(): void {
       if (disposed) return;
       generation += 1;
-      settlePendingReplayCommits();
+      discardPendingReplayCommits();
       operations = [{ type: "restore-size" }, { type: "reset" }];
       queuedChars = 0;
       replayDecoder.decode();
@@ -262,7 +267,7 @@ export function createNativeTerminalOutputDrain(
     dispose(): void {
       disposed = true;
       generation += 1;
-      settlePendingReplayCommits();
+      discardPendingReplayCommits();
       operations = [];
       queuedChars = 0;
       cancelPendingPaint();

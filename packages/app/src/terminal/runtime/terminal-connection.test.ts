@@ -8,12 +8,12 @@ import {
 
 const ID = "terminal-1";
 const disconnected: TerminalConnectionEvent = { type: "disconnected" };
-const released = stream({ terminalId: null, isAttaching: false, exited: false, error: null });
-const attaching = stream({ terminalId: ID, isAttaching: true, exited: false, error: null });
-const attached = stream({ terminalId: ID, isAttaching: false, exited: false, error: null });
-const exited = stream({ terminalId: ID, isAttaching: false, exited: true, error: null });
-const failed = (error: string) =>
-  stream({ terminalId: ID, isAttaching: false, exited: false, error });
+const released = stream({ status: "idle" });
+const attaching = stream({ status: "attaching", terminalId: ID });
+const attached = stream({ status: "attached", terminalId: ID });
+const exited = stream({ status: "exited", terminalId: ID });
+const missing = stream({ status: "missing", terminalId: ID, error: "Terminal not found" });
+const failed = (error: string) => stream({ status: "failed", terminalId: ID, error });
 
 function stream(
   status: Extract<TerminalConnectionEvent, { type: "stream" }>["stream"],
@@ -72,7 +72,7 @@ describe("terminal connection", () => {
   });
 
   it("says nothing about a terminal that ended while the host was away or exited normally", () => {
-    const gone = [disconnected, attaching, failed("Terminal not found")];
+    const gone = [disconnected, attaching, missing];
     const silent = {
       isReconnecting: false,
       isAttaching: false,
@@ -82,7 +82,7 @@ describe("terminal connection", () => {
     expect(viewAfter(gone)).toEqual(silent);
     // Its tab can be left and shown again before it closes, which attaches once more.
     expect(viewAfter([...gone, released, attaching])).toEqual(silent);
-    expect(viewAfter([...gone, attaching, failed("Terminal not found")])).toEqual(silent);
+    expect(viewAfter([...gone, attaching, missing])).toEqual(silent);
     // Normal PTY exit in flight during reconnect or while live never flashes an error.
     expect(viewAfter([disconnected, attaching, exited])).toEqual(silent);
     expect(viewAfter([attaching, attached, exited])).toEqual(silent);
@@ -104,7 +104,7 @@ describe("terminal connection", () => {
   });
 
   it("reports every other failure and keeps the view read-only", () => {
-    expect(viewAfter([attaching, failed("Terminal not found")])).toEqual({
+    expect(viewAfter([attaching, missing])).toEqual({
       isReconnecting: false,
       isAttaching: false,
       acceptsInput: false,

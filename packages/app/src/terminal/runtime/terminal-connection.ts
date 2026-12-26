@@ -17,26 +17,27 @@ export type TerminalConnectionEvent =
 
 export const INITIAL_TERMINAL_CONNECTION: TerminalConnection = { status: "idle" };
 
-/** The host sends this text and no code. */
-const TERMINAL_NOT_FOUND = "Terminal not found";
-
 export function updateTerminalConnection(
   current: TerminalConnection,
   event: TerminalConnectionEvent,
 ): TerminalConnection {
   if (event.type === "disconnected") return { status: "reconnecting" };
 
-  const { terminalId, isAttaching, exited, error } = event.stream;
   const hostWasAway = current.status === "reconnecting" || current.status === "gone";
-  if (exited) return { status: "gone" };
-  if (error !== null) {
-    if (hostWasAway && error === TERMINAL_NOT_FOUND) return { status: "gone" };
-    return { status: "failed", error };
+  switch (event.stream.status) {
+    case "exited":
+      return { status: "gone" };
+    case "missing":
+      return hostWasAway ? { status: "gone" } : { status: "failed", error: event.stream.error };
+    case "failed":
+      return { status: "failed", error: event.stream.error };
+    case "attached":
+      return { status: "live" };
+    case "attaching":
+    case "idle":
+      // Neither letting go of a stream nor starting one brings the terminal back.
+      return hostWasAway ? current : { status: event.stream.status };
   }
-  if (terminalId !== null && !isAttaching) return { status: "live" };
-  // Neither letting go of a stream nor starting one brings the terminal back.
-  if (hostWasAway) return current;
-  return { status: isAttaching ? "attaching" : "idle" };
 }
 
 export interface TerminalConnectionView {

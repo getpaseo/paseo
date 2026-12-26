@@ -502,26 +502,32 @@ describe("terminal-emulator-runtime", () => {
 
   it("restores worker-rendered ANSI through the replay lifecycle", async () => {
     const { runtime, terminal, writeTexts, writeCallbacks } = createRuntimeWithTerminal();
-    let committed = false;
+    let result: string | undefined;
     runtime.replay({ type: "begin" });
     runtime.replay({ type: "data", data: terminalOutput("restored screen") });
     const done = (async () => {
-      await runtime.replay({ type: "end" });
-      committed = true;
+      result = (await runtime.replay({ type: "end" })) ?? undefined;
     })();
     await Promise.resolve();
-    expect(committed).toBe(false);
+    expect(result).toBeUndefined();
     writeCallbacks[0]?.();
     await done;
-    expect(committed).toBe(true);
+    expect(result).toBe("committed");
     expect(terminal.resetCalls).toBe(0);
     expect(writeTexts).toEqual(["\x1bcrestored screen"]);
   });
 
-  it("resolves replay end immediately when unmounted and drops pending begin on clear", async () => {
+  it("reports discarded on replay end when unmounted or torn down, and drops pending begin on clear", async () => {
     const unmounted = new TerminalEmulatorRuntime();
     unmounted.replay({ type: "begin" });
-    await expect(unmounted.replay({ type: "end" })).resolves.toBeUndefined();
+    await expect(unmounted.replay({ type: "end" })).resolves.toBe("discarded");
+
+    const { runtime: tornDown } = createRuntimeWithTerminal();
+    tornDown.replay({ type: "begin" });
+    tornDown.replay({ type: "data", data: terminalOutput("pending") });
+    const interrupted = tornDown.replay({ type: "end" });
+    tornDown.unmount();
+    await expect(interrupted).resolves.toBe("discarded");
 
     const { runtime, writeTexts } = createRuntimeWithTerminal();
     runtime.replay({ type: "begin" });

@@ -1,7 +1,10 @@
 import type { TerminalReplayEvent } from "@getpaseo/client";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type { SubscribeTerminalRequest } from "@getpaseo/protocol/messages";
-import type { TerminalOutputData } from "@/components/terminal-emulator-contract";
+import type {
+  TerminalOutputData,
+  TerminalReplayCommitResult,
+} from "@/components/terminal-emulator-contract";
 import { i18n } from "@/i18n/i18next";
 
 export type TerminalStreamControllerClient = Pick<
@@ -14,12 +17,13 @@ export interface TerminalStreamControllerSize {
   cols: number;
 }
 
-export interface TerminalStreamControllerStatus {
-  terminalId: string | null;
-  isAttaching: boolean;
-  exited: boolean;
-  error: string | null;
-}
+export type TerminalStreamControllerStatus =
+  | { status: "idle" }
+  | { status: "attaching"; terminalId: string }
+  | { status: "attached"; terminalId: string }
+  | { status: "exited"; terminalId: string }
+  | { status: "missing"; terminalId: string; error: string }
+  | { status: "failed"; terminalId: string; error: string };
 
 export interface TerminalStreamControllerOptions {
   client: TerminalStreamControllerClient;
@@ -28,13 +32,19 @@ export interface TerminalStreamControllerOptions {
   onExit?: (terminalId: string) => void;
   /**
    * Called for every event of a replay in one go, once its end has arrived.
-   * On `"end"`, returns a promise that resolves once the renderer commits the replay.
-   * Returning `undefined` (for example from an unmounted renderer ref) keeps attach pending.
+   * On `"end"`, returns a promise settling with `"committed"` once the renderer applied the
+   * replacement view. `"discarded"`, a rejection, or `undefined` keeps attach pending.
    */
-  onReplay?: (input: { terminalId: string; replay: TerminalReplayEvent }) => Promise<void> | void;
+  onReplay?: (input: {
+    terminalId: string;
+    replay: TerminalReplayEvent;
+  }) => Promise<TerminalReplayCommitResult> | void;
   getRestoreOptions?: () => SubscribeTerminalRequest["restore"] | undefined;
   onStatusChange?: (status: TerminalStreamControllerStatus) => void;
 }
+
+/** The host sends this text and no code. */
+const TERMINAL_NOT_FOUND = "Terminal not found";
 
 export class TerminalStreamController {
   private subscription: ReturnType<DaemonClient["observeTerminal"]> | null = null;
@@ -88,10 +98,21 @@ export class TerminalStreamController {
       completeReplay();
       return;
     }
-    let committed: Promise<void> | void = undefined;
+    let committed: Promise<TerminalReplayCommitResult> | void = undefined;
     for (const replay of events) committed = onReplay({ terminalId, replay });
-    if (committed && typeof (committed as PromiseLike<void>).then === "function") {
-      void committed.then(completeReplay, completeReplay);
+    if (
+      committed &&
+      typeof (committed as PromiseLike<TerminalReplayCommitResult>).then === "function"
+    ) {
+      void committed.then(
+        (result) => {
+          if (result === "committed") completeReplay();
+          return result;
+        },
+        () => {
+          // A rejected replay commit did not replace the view; keep attach pending.
+        },
+      );
     }
   }
 
@@ -112,12 +133,7 @@ export class TerminalStreamController {
     if (this.disposed || this.subscription !== subscription || !this.ready || this.awaitingReplay) {
       return;
     }
-    this.options.onStatusChange?.({
-      terminalId,
-      isAttaching: false,
-      exited: false,
-      error: null,
-    });
+    this.options.onStatusChange?.({ status: "attached", terminalId });
   }
 
   setTerminal(input: { terminalId: string | null }): void {
@@ -127,21 +143,11 @@ export class TerminalStreamController {
     const nextTerminalId = input.terminalId;
     this.resetSubscription();
     if (!nextTerminalId) {
-      this.options.onStatusChange?.({
-        terminalId: null,
-        isAttaching: false,
-        exited: false,
-        error: null,
-      });
+      this.options.onStatusChange?.({ status: "idle" });
       return;
     }
     this.terminalId = nextTerminalId;
-    this.options.onStatusChange?.({
-      terminalId: nextTerminalId,
-      isAttaching: true,
-      exited: false,
-      error: null,
-    });
+    this.options.onStatusChange?.({ status: "attaching", terminalId: nextTerminalId });
     let subscription: ReturnType<DaemonClient["observeTerminal"]>;
     try {
       const restore = this.options.getRestoreOptions?.();
@@ -178,13 +184,7 @@ export class TerminalStreamController {
           return;
         }
         if (payload.error) {
-          this.resetSubscription();
-          this.options.onStatusChange?.({
-            terminalId: nextTerminalId,
-            isAttaching: false,
-            exited: false,
-            error: payload.error,
-          });
+          this.failAttach(nextTerminalId, payload.error);
           return;
         }
         this.ready = true;
@@ -200,14 +200,16 @@ export class TerminalStreamController {
   }
 
   private failAttach(terminalId: string, error: unknown): void {
+    let message: string;
+    if (error instanceof Error) message = error.message;
+    else if (typeof error === "string") message = error;
+    else message = i18n.t("workspace.terminal.unableToSubscribe");
     this.resetSubscription();
-    this.options.onStatusChange?.({
-      terminalId,
-      isAttaching: false,
-      exited: false,
-      error:
-        error instanceof Error ? error.message : i18n.t("workspace.terminal.unableToSubscribe"),
-    });
+    this.options.onStatusChange?.(
+      message === TERMINAL_NOT_FOUND
+        ? { status: "missing", terminalId, error: message }
+        : { status: "failed", terminalId, error: message },
+    );
   }
 
   handleTerminalExit(input: { terminalId: string }): void {
@@ -216,12 +218,7 @@ export class TerminalStreamController {
     }
     this.options.onExit?.(input.terminalId);
     this.resetSubscription();
-    this.options.onStatusChange?.({
-      terminalId: input.terminalId,
-      isAttaching: false,
-      exited: true,
-      error: null,
-    });
+    this.options.onStatusChange?.({ status: "exited", terminalId: input.terminalId });
   }
 
   dispose(): void {
@@ -230,11 +227,6 @@ export class TerminalStreamController {
     }
     this.disposed = true;
     this.resetSubscription();
-    this.options.onStatusChange?.({
-      terminalId: null,
-      isAttaching: false,
-      exited: false,
-      error: null,
-    });
+    this.options.onStatusChange?.({ status: "idle" });
   }
 }
