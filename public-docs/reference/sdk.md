@@ -48,13 +48,15 @@ Create a new client after `close()`.
 
 ## `client.agents` {#clientagents}
 
-| Method                         | Result                 | Behavior                                                                                                     |
-| ------------------------------ | ---------------------- | ------------------------------------------------------------------------------------------------------------ |
-| `list(options?)`               | `PaseoAgentListResult` | Lists a page of agents. `scope`, `filter`, `sort`, `page`, and `subscribe` match the daemon directory query. |
-| `create(options)`              | `PaseoAgentHandle`     | Creates an agent and a fresh workspace for `cwd`. Requires `config`.                                         |
-| `ref(agentOrId)`               | `PaseoAgentHandle`     | Creates a local handle without fetching.                                                                     |
-| `subscribe(handler)`           | Unsubscribe function   | Local listener for this API instance. Requires an owned `list({ subscribe: {} })` observation.               |
-| `subscribeAttention(listener)` | Subscription           | Reports when an agent needs a person. See [agent attention](#agent-attention).                               |
+| Method                                 | Result                              | Behavior                                                                                                     |
+| -------------------------------------- | ----------------------------------- | ------------------------------------------------------------------------------------------------------------ |
+| `list(options?)`                       | `PaseoAgentListResult`              | Lists a page of agents. `scope`, `filter`, `sort`, `page`, and `subscribe` match the daemon directory query. |
+| `create(options)`                      | `PaseoAgentHandle`                  | Creates an agent and a fresh workspace for `cwd`. Requires `config`.                                         |
+| `ref(agentOrId)`                       | `PaseoAgentHandle`                  | Creates a local handle without fetching.                                                                     |
+| `subscribe(handler)`                   | Unsubscribe function                | Local listener for this API instance. Requires an owned `list({ subscribe: {} })` observation.               |
+| `subscribeAttention(listener)`         | Subscription                        | Reports when an agent needs a person. See [agent attention](#agent-attention).                               |
+| `listRecentProviderSessions(options?)` | `PaseoRecentProviderSessionsResult` | Lists provider sessions you can import. See [provider sessions](#provider-sessions).                         |
+| `import(options)`                      | `PaseoAgentHandle`                  | Imports a provider session as an agent.                                                                      |
 
 `list({ subscribe: {} })` also returns a `subscriptionId` and an owned `subscription`. Its `subscribe({ snapshot, update, error? })` callbacks receive the snapshot before scoped wire updates; `release()` ends that observation. Capable daemons assign the ID and keep observations independent. Older daemons use local IDs and their established shared delivery behavior. Plain lists create no observation. The same contract applies to workspace lists. See [Providers and events](/docs/sdk/providers-and-events).
 
@@ -129,6 +131,44 @@ Events are live only. Alerts raised while you are disconnected are not replayed;
 Delivery needs the `workspace.read` or `hub.execute` permission. A caller that has `daemon.read` and neither of those gets a subscription whose `ready` resolves and that receives no events.
 
 `subscribeAttention` throws when the client is disconnected or the host does not support `features.explicitEventSubscriptions`. `paseo.dispose()` and closing the client end the subscription.
+
+### Provider sessions {#provider-sessions}
+
+A provider saves its own sessions, including ones started outside Paseo. `listRecentProviderSessions` returns the ones no agent holds, latest activity first, and `import` turns one into an agent.
+
+```ts
+const { entries } = await paseo.agents.listRecentProviderSessions({ cwd: "/repo/app" });
+const session = entries[0];
+if (session) {
+  const agent = await paseo.agents.import({
+    providerId: session.providerId,
+    providerHandleId: session.providerHandleId,
+    cwd: session.cwd,
+  });
+}
+```
+
+| List option | Meaning                                                                                        |
+| ----------- | ---------------------------------------------------------------------------------------------- |
+| `cwd`       | Only sessions of this directory.                                                               |
+| `providers` | Only these provider IDs.                                                                       |
+| `since`     | Only sessions active at or after this ISO 8601 time.                                           |
+| `limit`     | How many to return, at most 200. Defaults to 20.                                               |
+| `query`     | Search text, ignoring case. A blank value is ignored. Requires `features.importSessionSearch`. |
+
+The result has `entries`, each with `providerId`, `providerLabel`, `providerHandleId`, `cwd`, `title`, `firstPromptPreview`, `lastPromptPreview`, and `lastActivityAt`. `filteredAlreadyImportedCount` counts the sessions left out because an agent holds them. `providerErrors` names the providers that could not list theirs. Both are absent when there is nothing to report.
+
+| Import option                    | Meaning                                                                                                            |
+| -------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| `providerId`, `providerHandleId` | Required. The session, as listed.                                                                                  |
+| `cwd`                            | Required. The session's directory, as listed.                                                                      |
+| `workspaceId`                    | Import into this workspace. Requires `features.importSessionWorkspaceTarget`.                                      |
+| `newWorkspace`                   | `true` imports into a new workspace for `cwd`. An older host ignores it and uses the workspace already open there. |
+| `labels`                         | Labels for the agent.                                                                                              |
+
+Pass `workspaceId` or `newWorkspace`, not both. With neither, the agent joins the workspace open on `cwd`, or Paseo creates one.
+
+Listing needs the `workspace.read` permission. Importing needs `workspace.write`. Both take `requestId` and `timeoutMs`.
 
 ### Agent handle {#agent-handle}
 

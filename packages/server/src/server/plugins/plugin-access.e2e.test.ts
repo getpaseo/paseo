@@ -1,5 +1,6 @@
 import { copyFile, mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import {
   createMemoryDeviceKeyStore,
@@ -16,7 +17,9 @@ import { createTestPaseoDaemon } from "../test-utils/paseo-daemon.js";
 import { makeTestDaemonClient, writeTestPlugin } from "./test-fixtures/access-e2e-harness.js";
 import { probeAgentControl } from "./test-fixtures/agent-control-probe.js";
 import { createAttentionLog } from "./test-fixtures/attention-log.js";
+import { createImportableAgentClient } from "./test-fixtures/importable-agent-client.js";
 import { probeScheduleAccess } from "./test-fixtures/schedule-access-probe.js";
+import { probeSessionImport } from "./test-fixtures/session-import-probe.js";
 
 interface AuditRecord {
   hook: string;
@@ -1053,6 +1056,136 @@ export default async function contribute(server: PluginServerContext) {
     };
     expect(heardBySdk.events).toStrictEqual([alert]);
     expect(heardByCaller.events).toStrictEqual([alert]);
+  } finally {
+    await collaborator?.close().catch(() => undefined);
+    await owner.close().catch(() => undefined);
+    await daemon.close();
+  }
+}, 90_000);
+
+test("listing provider sessions needs workspace.read and importing one workspace.write", async () => {
+  const workspaceDirectory = await createTempDir("paseo-import-workspace-");
+  const version = resolveDaemonVersion(import.meta.url);
+  const pluginDirectory = await writeTestPlugin(
+    "import-guard",
+    version,
+    `import { defineRpc } from "@getpaseo/plugin";
+import type { PluginServerContext } from "@getpaseo/plugin/server";
+import { z } from "zod";
+import { probeSessionImport } from "./server/probe";
+
+const input = z.object({ cwd: z.string(), providerHandleId: z.string(), workspaceId: z.string() });
+const outcomes = z.record(z.string(), z.string());
+const probeCaller = defineRpc({
+  name: "probe-caller",
+  permissions: ["workspace.read"],
+  input,
+  output: outcomes,
+});
+const probeService = defineRpc({
+  name: "probe-service",
+  permissions: ["daemon.manage"],
+  input,
+  output: outcomes,
+});
+
+export default function contribute(server: PluginServerContext) {
+  server.handle(probeCaller, (target, ctx) => probeSessionImport(ctx.paseo, target));
+  server.handle(probeService, (target) => probeSessionImport(server.paseo, target));
+  return () => undefined;
+}
+`,
+  );
+  await mkdir(path.join(pluginDirectory, "server"));
+  await copyFile(
+    fileURLToPath(new URL("./test-fixtures/session-import-probe.ts", import.meta.url)),
+    path.join(pluginDirectory, "server", "probe.ts"),
+  );
+
+  const handles = ["from-sdk", "from-caller", "from-service"];
+  const daemon = await createTestPaseoDaemon({
+    agentClients: {
+      ...createTestAgentClients(),
+      pi: createImportableAgentClient(
+        "pi",
+        handles.map((providerHandleId) => ({ providerHandleId, cwd: workspaceDirectory })),
+      ),
+    },
+  });
+  const url = `ws://127.0.0.1:${daemon.port}/ws`;
+  const owner = makeDeviceClient({ url, version });
+  let collaborator: DaemonClient | null = null;
+
+  const denied = expect.stringMatching(/not authorized|access_denied/i);
+
+  try {
+    await owner.connect();
+    await owner.patchDaemonConfig({ pluginsEnabled: true });
+    await owner.installDirectoryPlugin(pluginDirectory);
+    const opened = await owner.openProject(workspaceDirectory);
+    if (!opened.workspace) throw new Error(opened.error ?? "Workspace did not open");
+    const workspaceId = opened.workspace.id;
+    const target = (providerHandleId: string) => ({
+      cwd: workspaceDirectory,
+      providerHandleId,
+      workspaceId,
+    });
+
+    const invite = await owner.createAccessInvitation({
+      targetKind: "new_account",
+      targetLabel: "Importer",
+      targetPermissions: ["workspace.read"],
+    });
+    collaborator = makeDeviceClient({ url, version, invite: invite.token });
+    await collaborator.connect();
+    const accountId = (await collaborator.getAccessStatus()).currentAccount.id;
+    const client = createPaseoApi(collaborator);
+    const probeAsCaller = (handle: string) =>
+      collaborator!.invokePluginRpc("import-guard", "probe-caller", target(handle));
+    const probeAsService = (handle: string) =>
+      owner.invokePluginRpc("import-guard", "probe-service", target(handle));
+
+    // workspace.read lists but does not import, from the client SDK and from ctx.paseo.
+    const listedOnly = { list: handles.join(","), import: denied };
+    await expect(probeSessionImport(client, target("from-sdk"))).resolves.toEqual(listedOnly);
+    await expect(probeAsCaller("from-caller")).resolves.toEqual(listedOnly);
+
+    // Adding workspace.write is enough; the reply does not need daemon.read.
+    await owner.updateAccessAccount({
+      accountId,
+      permissions: ["workspace.read", "workspace.write"],
+    });
+    await expect(probeSessionImport(client, target("from-sdk"))).resolves.toEqual({
+      list: handles.join(","),
+      import: "ok",
+    });
+    await expect(probeAsCaller("from-caller")).resolves.toEqual({
+      list: "from-caller,from-service",
+      import: "ok",
+    });
+
+    // server.paseo starts unrestricted; narrowed, it is held to the same two permissions.
+    await owner.updateAccessAccount({
+      accountId: "plugin:import-guard",
+      permissions: ["workspace.read"],
+    });
+    await expect(probeAsService("from-service")).resolves.toEqual({
+      list: "from-service",
+      import: denied,
+    });
+    await owner.updateAccessAccount({
+      accountId: "plugin:import-guard",
+      permissions: ["workspace.read", "workspace.write"],
+    });
+    await expect(probeAsService("from-service")).resolves.toEqual({
+      list: "from-service",
+      import: "ok",
+    });
+
+    const imported = (await owner.fetchAgents({})).entries.map((entry) => entry.agent);
+    expect(
+      imported.map((agent) => [agent.persistence?.sessionId, agent.workspaceId]).sort(),
+    ).toEqual([...handles].sort().map((handle) => [handle, workspaceId]));
   } finally {
     await collaborator?.close().catch(() => undefined);
     await owner.close().catch(() => undefined);

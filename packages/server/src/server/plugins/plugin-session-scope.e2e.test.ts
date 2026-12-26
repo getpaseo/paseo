@@ -7,7 +7,6 @@ import { expect, test } from "vitest";
 import { createTempDir } from "../../test-utils/temp-dir.js";
 import { hashDaemonPassword } from "../auth.js";
 import { resolveDaemonVersion } from "../daemon-version.js";
-import { createTestAgentClient } from "../test-utils/fake-agent-client.js";
 import { createTestPaseoDaemon } from "../test-utils/paseo-daemon.js";
 import {
   makeOwnerIpcClient,
@@ -16,6 +15,7 @@ import {
   writeTestPlugin,
 } from "./test-fixtures/access-e2e-harness.js";
 import { createAttentionLog } from "./test-fixtures/attention-log.js";
+import { createImportableAgentClient } from "./test-fixtures/importable-agent-client.js";
 
 const VERSION = resolveDaemonVersion(import.meta.url);
 
@@ -177,7 +177,12 @@ export default function contribute(server: PluginServerContext) {
     daemonVersion: VERSION,
     pluginsEnabled: true,
     auth: { password: hashDaemonPassword("owner-pw") },
-    agentClients: { claude: createTestAgentClient("claude") },
+    agentClients: {
+      claude: createImportableAgentClient("claude", [
+        { providerHandleId: "session-a", cwd: dirA },
+        { providerHandleId: "session-b", cwd: dirB },
+      ]),
+    },
     plugins: {
       "scope-auth": { source: "directory", path: authDir, enabled: true },
       "z-scope-narrow": { source: "directory", path: narrowDir, enabled: true },
@@ -615,6 +620,33 @@ export default function contribute(server: PluginServerContext) {
     await owner.sendAgentMessage(agentA.id, "finish");
     await expect(heardByAlice.through(agentA.id)).resolves.toEqual([agentA.id]);
     await Promise.all([ownerAttentionSdk.dispose(), aliceAttentionSdk.dispose()]);
+
+    // A scoped session lists and imports only the provider sessions inside its scope.
+    const aliceImportSdk = createPaseoApi(alice);
+    const listedHandles = async (api: ReturnType<typeof createPaseoApi>) =>
+      (await api.agents.listRecentProviderSessions({ providers: ["claude"] })).entries
+        .map((entry) => entry.providerHandleId)
+        .sort();
+    expect(await listedHandles(createPaseoApi(owner))).toEqual(["session-a", "session-b"]);
+    expect(await listedHandles(aliceImportSdk)).toEqual(["session-a"]);
+    const sessionA = { providerId: "claude", providerHandleId: "session-a", cwd: dirA };
+    await expectAccessDenied(
+      aliceImportSdk.agents.import({
+        providerId: "claude",
+        providerHandleId: "session-b",
+        cwd: dirB,
+      }),
+      "agents.import cwd dirB",
+    );
+    await expectAccessDenied(
+      aliceImportSdk.agents.import({ ...sessionA, workspaceId: wsB.workspace.id }),
+      "agents.import into workspace B",
+    );
+    const importedA = await aliceImportSdk.agents.import(sessionA);
+    expect((await alice.fetchAgents({})).entries.map((a) => a.agent.id).sort()).toEqual(
+      [agentA.id, importedA.id].sort(),
+    );
+    await aliceImportSdk.dispose();
 
     // HTTP download token works while in scope, then fails with 403 after live setScope narrows it out.
     const token1 = await alice.requestDownloadToken(dirA, "hello.txt");

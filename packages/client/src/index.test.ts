@@ -3188,6 +3188,7 @@ interface RequestCall extends GatedSdkCall {
 }
 
 const SCHEDULE_AGENT_ID = "00000000-0000-4000-8000-000000000001";
+const PROVIDER_SESSION = { providerId: "codex", providerHandleId: "thread-1", cwd: "/repo/sdk" };
 
 /** Calls that take request options. Each is checked for its gate and its `timeoutMs`. */
 const requestOptionCalls: Record<string, RequestCall> = {
@@ -3257,6 +3258,18 @@ const requestOptionCalls: Record<string, RequestCall> = {
   "schedules.resume": { call: (c, o) => c.schedules.resume("s", o) },
   "schedules.delete": { call: (c, o) => c.schedules.delete("s", o) },
   "schedules.runOnce": { call: (c, o) => c.schedules.runOnce("s", o) },
+  "agents.listRecentProviderSessions": {
+    call: (c, o) => c.agents.listRecentProviderSessions(o),
+  },
+  "agents.listRecentProviderSessions query": {
+    feature: "importSessionSearch",
+    call: (c, o) => c.agents.listRecentProviderSessions({ query: "login", ...o }),
+  },
+  "agents.import": { call: (c, o) => c.agents.import({ ...PROVIDER_SESSION, ...o }) },
+  "agents.import workspaceId": {
+    feature: "importSessionWorkspaceTarget",
+    call: (c, o) => c.agents.import({ ...PROVIDER_SESSION, workspaceId: "w", ...o }),
+  },
 };
 
 const gatedSdkCalls: Record<string, GatedSdkCall> = {
@@ -4127,7 +4140,7 @@ test("workspace scripts are listed, started and stopped", async () => {
 test.each(Object.entries(requestOptionCalls))(
   "%s waits for the host as long as timeoutMs",
   async (_name, { call }) => {
-    const { client } = await connectClient(WORKSPACE_FEATURES);
+    const { client } = await connectClient({ ...WORKSPACE_FEATURES, ...everyGatedFeature });
     vi.useFakeTimers();
     try {
       let failure: unknown;
@@ -4638,5 +4651,133 @@ test("schedules run once waits for the whole run unless timeoutMs is set", async
   } finally {
     vi.useRealTimers();
   }
+  await client.close();
+});
+
+const RECENT_PROVIDER_SESSION = {
+  providerId: "codex",
+  providerLabel: "Codex",
+  providerHandleId: "thread-1",
+  cwd: "/repo/sdk",
+  title: "Fix the login",
+  firstPromptPreview: "fix the login",
+  lastPromptPreview: null,
+  lastActivityAt: "2026-05-16T00:00:00.000Z",
+};
+
+test("recent provider sessions are listed with the given filters", async () => {
+  const { client, ws } = await connectClient({ importSessionSearch: true });
+
+  const listed = client.agents.listRecentProviderSessions({
+    requestId: "sessions-1",
+    cwd: "/repo/sdk",
+    providers: ["codex"],
+    since: "2026-05-01T00:00:00.000Z",
+    limit: 5,
+    query: "  login ",
+  });
+  expect(lastSent(ws)).toStrictEqual({
+    type: "fetch_recent_provider_sessions_request",
+    requestId: "sessions-1",
+    cwd: "/repo/sdk",
+    providers: ["codex"],
+    since: "2026-05-01T00:00:00.000Z",
+    limit: 5,
+    query: "login",
+  });
+  const page = {
+    entries: [RECENT_PROVIDER_SESSION],
+    filteredAlreadyImportedCount: 2,
+    providerErrors: [{ provider: "claude", message: "Not installed" }],
+  };
+  answer(ws, "fetch_recent_provider_sessions_response", page);
+
+  await expect(listed).resolves.toStrictEqual(page);
+  await client.close();
+});
+
+test("a blank query lists everything, on a host that cannot search too", async () => {
+  const { client, ws } = await connectClient({});
+
+  const listed = client.agents.listRecentProviderSessions({ query: "   " });
+  expect(lastSent(ws)).toStrictEqual({
+    type: "fetch_recent_provider_sessions_request",
+    requestId: expect.any(String),
+  });
+  answer(ws, "fetch_recent_provider_sessions_response", { entries: [] });
+
+  await expect(listed).resolves.toStrictEqual({ entries: [] });
+  await client.close();
+});
+
+test("importing a provider session returns a handle on the agent", async () => {
+  const { client, ws } = await connectClient({ importSessionWorkspaceTarget: true });
+
+  const imported = client.agents.import({
+    ...PROVIDER_SESSION,
+    requestId: "import-1",
+    workspaceId: "workspace_sdk",
+    labels: { team: "core" },
+  });
+  expect(lastSent(ws)).toStrictEqual({
+    type: "import_agent_request",
+    requestId: "import-1",
+    ...PROVIDER_SESSION,
+    workspaceId: "workspace_sdk",
+    labels: { team: "core" },
+  });
+  answer(ws, "status", {
+    status: "agent_resumed",
+    agentId: "agent_sdk",
+    timelineSize: 0,
+    agent: createAgent({ title: "Fix the login" }),
+  });
+
+  const agent = await imported;
+  expect(agent.id).toBe("agent_sdk");
+  expect(agent.title).toBe("Fix the login");
+  const refreshed = agent.refresh();
+  await answerSnapshotRead(ws, { title: "Login fixed" });
+  await refreshed;
+  expect(agent.title).toBe("Login fixed");
+  await client.close();
+});
+
+test("an import into a new workspace needs no workspace-target support", async () => {
+  const { client, ws } = await connectClient({});
+
+  const imported = client.agents.import({ ...PROVIDER_SESSION, newWorkspace: true });
+  expect(lastSent(ws)).toMatchObject({ type: "import_agent_request", newWorkspace: true });
+  answer(ws, "status", {
+    status: "agent_resumed",
+    agentId: "agent_sdk",
+    timelineSize: 0,
+    agent: createAgent(),
+  });
+
+  await expect(imported).resolves.toMatchObject({ id: "agent_sdk" });
+  await client.close();
+});
+
+test("an import naming both workspace targets is refused on any host", async () => {
+  const { client, ws } = await connectClient({});
+  const both = { ...PROVIDER_SESSION, workspaceId: "w", newWorkspace: true as const };
+  const framesBefore = ws.sent.length;
+
+  // @ts-expect-error a JavaScript caller can pass both
+  await expect(client.agents.import(both)).rejects.toThrow(
+    "Pass workspaceId or newWorkspace, not both",
+  );
+  expect(ws.sent).toHaveLength(framesBefore);
+  await client.close();
+});
+
+test("a failed import rejects with the host's error", async () => {
+  const { client, ws } = await connectClient({});
+
+  const imported = client.agents.import(PROVIDER_SESSION);
+  answer(ws, "status", { status: "agent_create_failed", error: "Session not found" });
+
+  await expect(imported).rejects.toThrow("Session not found");
   await client.close();
 });

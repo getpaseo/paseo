@@ -48,6 +48,19 @@ export type {
   PaseoAgentAttentionEvent,
   PaseoAgentAttentionSubscription,
 } from "./agent-attention/index.js";
+import {
+  importAgentSession,
+  listRecentProviderSessions,
+  type PaseoAgentImportOptions,
+  type PaseoRecentProviderSessionsOptions,
+  type PaseoRecentProviderSessionsResult,
+} from "./agent-import/index.js";
+export type {
+  PaseoAgentImportOptions,
+  PaseoRecentProviderSession,
+  PaseoRecentProviderSessionsOptions,
+  PaseoRecentProviderSessionsResult,
+} from "./agent-import/index.js";
 import { parseProviderModel } from "./provider-model/index.js";
 import { createScheduleActions, type PaseoScheduleActions } from "./schedules/index.js";
 export type {
@@ -939,6 +952,12 @@ export interface PaseoAgentActions {
   list(options?: PaseoAgentListOptions): Promise<PaseoAgentListResult>;
   ref(agent: string | PaseoAgent): PaseoAgentHandle;
   create(options: PaseoAgentCreateOptions): Promise<PaseoAgentHandle>;
+  /** Lists provider sessions that no agent holds and `import` can bring in. */
+  listRecentProviderSessions(
+    options?: PaseoRecentProviderSessionsOptions,
+  ): Promise<PaseoRecentProviderSessionsResult>;
+  /** Imports a provider session as an agent. */
+  import(options: PaseoAgentImportOptions): Promise<PaseoAgentHandle>;
   /**
    * Local event subscription over the low-level driver's agent_update stream.
    * The returned function only removes this SDK listener.
@@ -1407,6 +1426,8 @@ export function createPaseoApi(
       list: listAgents,
       ref: (agent) => createAgentHandle(agent),
       create: (options) => createAgent(options),
+      listRecentProviderSessions: (options) => listRecentProviderSessions(daemonClient, options),
+      import: async (options) => createAgentHandle(await importAgentSession(daemonClient, options)),
       subscribe: listenAgents,
       subscribeAttention: (listener) =>
         subscribeAgentAttention({ client: daemonClient, own, listener }),

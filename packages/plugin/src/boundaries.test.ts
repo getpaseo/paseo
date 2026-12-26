@@ -2927,3 +2927,54 @@ describe("plugin agent attention SDK boundary", () => {
     ).toEqual([]);
   }, 30_000);
 });
+
+describe("plugin provider session import SDK boundary", () => {
+  it("types listing and import for client and server plugins without wire or legacy fields", () => {
+    expect(
+      typeErrors(`
+      import type {
+        PaseoAgentHandle,
+        PaseoAgentImportOptions,
+        PaseoApi,
+        PaseoRecentProviderSession,
+        PaseoRecentProviderSessionsOptions,
+        PaseoRecentProviderSessionsResult,
+      } from "@getpaseo/client";
+      import { usePaseo } from "@getpaseo/plugin/client";
+      import type { PluginHandlerContext, PluginServerContext } from "@getpaseo/plugin/server";
+
+      ${LEAKED_KEYS_HELPER}
+      type WireField = "type" | "payload" | "sessionId" | "provider";
+      type Public =
+        | PaseoAgentImportOptions
+        | PaseoRecentProviderSession
+        | PaseoRecentProviderSessionsOptions
+        | PaseoRecentProviderSessionsResult;
+      const typesAreWireFree: [Leaked<Public, WireField>] extends [never] ? true : false = true;
+      // @ts-expect-error control: only one member has this key, and the check still sees it
+      const control: [Leaked<Public, "entries">] extends [never] ? true : false = true;
+
+      const session = { providerId: "codex", providerHandleId: "thread", cwd: "/repo" };
+
+      async function bring(paseo: PaseoApi) {
+        const listed: PaseoRecentProviderSessionsResult =
+          await paseo.agents.listRecentProviderSessions({ providers: ["codex"], query: "login" });
+        const handle: PaseoAgentHandle = await paseo.agents.import(session);
+        await paseo.agents.import({ ...session, workspaceId: "wks" });
+        await paseo.agents.import({ ...session, newWorkspace: true });
+        // @ts-expect-error an import targets an existing workspace or a new one, not both
+        await paseo.agents.import({ ...session, workspaceId: "wks", newWorkspace: true });
+        // @ts-expect-error the host requires cwd
+        await paseo.agents.import({ providerId: "codex", providerHandleId: "thread" });
+        // @ts-expect-error the legacy session form is not exposed
+        await paseo.agents.import({ provider: "codex", sessionId: "thread", cwd: "/repo" });
+        return [listed.entries.map((entry) => entry.providerHandleId), handle.id];
+      }
+
+      export function contribute(server: PluginServerContext, context: PluginHandlerContext) {
+        return [bring(server.paseo), bring(context.paseo), bring(usePaseo())];
+      }
+    `),
+    ).toEqual([]);
+  }, 30_000);
+});

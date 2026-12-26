@@ -46,13 +46,15 @@ nav: TypeScript SDK API
 
 ## `client.agents` {#clientagents}
 
-| 方法                           | 结果                   | 行为                                                                                      |
-| ------------------------------ | ---------------------- | ----------------------------------------------------------------------------------------- |
-| `list(options?)`               | `PaseoAgentListResult` | 列出一页 Agent。`scope`、`filter`、`sort`、`page` 和 `subscribe` 与 daemon 目录查询一致。 |
-| `create(options)`              | `PaseoAgentHandle`     | 为 `cwd` 创建一个 Agent 和一个新的工作区。需要 `config`。                                 |
-| `ref(agentOrId)`               | `PaseoAgentHandle`     | 创建一个本地句柄，不发起请求。                                                            |
-| `subscribe(handler)`           | 取消订阅函数           | 此 API 实例的本地监听器。需要一个由你持有的 `list({ subscribe: {} })` 观察。              |
-| `subscribeAttention(listener)` | 订阅                   | 当某个 Agent 需要人处理时发出通知。见 [Agent 提醒](#agent-attention)。                    |
+| 方法                                   | 结果                                | 行为                                                                                      |
+| -------------------------------------- | ----------------------------------- | ----------------------------------------------------------------------------------------- |
+| `list(options?)`                       | `PaseoAgentListResult`              | 列出一页 Agent。`scope`、`filter`、`sort`、`page` 和 `subscribe` 与 daemon 目录查询一致。 |
+| `create(options)`                      | `PaseoAgentHandle`                  | 为 `cwd` 创建一个 Agent 和一个新的工作区。需要 `config`。                                 |
+| `ref(agentOrId)`                       | `PaseoAgentHandle`                  | 创建一个本地句柄，不发起请求。                                                            |
+| `subscribe(handler)`                   | 取消订阅函数                        | 此 API 实例的本地监听器。需要一个由你持有的 `list({ subscribe: {} })` 观察。              |
+| `subscribeAttention(listener)`         | 订阅                                | 当某个 Agent 需要人处理时发出通知。见 [Agent 提醒](#agent-attention)。                    |
+| `listRecentProviderSessions(options?)` | `PaseoRecentProviderSessionsResult` | 列出可以导入的 Provider 会话。见 [Provider 会话](#provider-sessions)。                    |
+| `import(options)`                      | `PaseoAgentHandle`                  | 把一个 Provider 会话导入为 Agent。                                                        |
 
 `list({ subscribe: {} })` 还会返回一个 `subscriptionId` 和一个由你持有的 `subscription`。它的 `subscribe({ snapshot, update, error? })` 回调会先收到快照，再收到限定范围的线上更新；`release()` 结束这次观察。支持该能力的 daemon 会分配 ID，并让各个观察相互独立。较旧的 daemon 使用本地 ID 及其既有的共享投递行为。普通的列表调用不会创建观察。工作区列表遵循同样的契约。见 [Provider 与事件](/docs/sdk/providers-and-events)。
 
@@ -127,6 +129,44 @@ await attention.release();
 接收事件需要 `workspace.read` 或 `hub.execute` 权限。有 `daemon.read` 但两者都没有的调用方，订阅的 `ready` 会正常 resolve，但收不到任何事件。
 
 当客户端未连接，或主机不支持 `features.explicitEventSubscriptions` 时，`subscribeAttention` 会抛出错误。`paseo.dispose()` 和关闭客户端都会结束订阅。
+
+### Provider 会话 {#provider-sessions}
+
+Provider 会保存自己的会话，包括在 Paseo 之外开始的会话。`listRecentProviderSessions` 返回还没有 Agent 持有的会话，最近活动的排在前面；`import` 把其中一个变成 Agent。
+
+```ts
+const { entries } = await paseo.agents.listRecentProviderSessions({ cwd: "/repo/app" });
+const session = entries[0];
+if (session) {
+  const agent = await paseo.agents.import({
+    providerId: session.providerId,
+    providerHandleId: session.providerHandleId,
+    cwd: session.cwd,
+  });
+}
+```
+
+| 列表选项    | 含义                                                                          |
+| ----------- | ----------------------------------------------------------------------------- |
+| `cwd`       | 只返回该目录的会话。                                                          |
+| `providers` | 只返回这些 Provider ID 的会话。                                               |
+| `since`     | 只返回在这个 ISO 8601 时间或之后活动过的会话。                                |
+| `limit`     | 返回条数，最多 200。默认 20。                                                 |
+| `query`     | 搜索文本，不区分大小写。空白值会被忽略。需要 `features.importSessionSearch`。 |
+
+结果包含 `entries`，每一项有 `providerId`、`providerLabel`、`providerHandleId`、`cwd`、`title`、`firstPromptPreview`、`lastPromptPreview` 和 `lastActivityAt`。`filteredAlreadyImportedCount` 是因为已有 Agent 持有而被略去的会话数。`providerErrors` 列出无法列出会话的 Provider。没有内容可报告时，这两个字段不会出现。
+
+| 导入选项                         | 含义                                                                                            |
+| -------------------------------- | ----------------------------------------------------------------------------------------------- |
+| `providerId`、`providerHandleId` | 必填。列表中给出的会话。                                                                        |
+| `cwd`                            | 必填。列表中给出的会话目录。                                                                    |
+| `workspaceId`                    | 导入到这个工作区。需要 `features.importSessionWorkspaceTarget`。                                |
+| `newWorkspace`                   | 设为 `true` 时为 `cwd` 创建一个新工作区并导入。较旧的主机会忽略它，使用该目录上已打开的工作区。 |
+| `labels`                         | Agent 的标签。                                                                                  |
+
+`workspaceId` 和 `newWorkspace` 只能传一个。两者都不传时，Agent 加入 `cwd` 上已打开的工作区；没有的话，Paseo 会创建一个。
+
+列出会话需要 `workspace.read` 权限，导入需要 `workspace.write`。两者都接受 `requestId` 和 `timeoutMs`。
 
 ### Agent 句柄 {#agent-handle}
 

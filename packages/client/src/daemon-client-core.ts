@@ -327,6 +327,8 @@ interface ImportAgentInputBase {
   /** Import into a fresh workspace for `cwd` instead of the workspace already open there. */
   newWorkspace?: boolean;
   labels?: Record<string, string>;
+  requestId?: string;
+  timeout?: number;
 }
 
 export type ImportAgentInput =
@@ -1333,6 +1335,7 @@ export type FetchRecentProviderSessionsOptions = Omit<
   "type" | "requestId"
 > & {
   requestId?: string;
+  timeout?: number;
 };
 export type FetchRecentProviderSessionEntry = FetchRecentProviderSessionsPayload["entries"][number];
 type FetchWorkspacesPayload = Extract<
@@ -3717,7 +3720,7 @@ export class DaemonClientCore {
     return this.sendRequest({
       requestId: resolvedRequestId,
       message,
-      timeout: RECENT_PROVIDER_SESSIONS_TIMEOUT_MS,
+      timeout: options?.timeout ?? RECENT_PROVIDER_SESSIONS_TIMEOUT_MS,
       options: { skipQueue: true },
       select: (msg) => {
         if (msg.type !== "fetch_recent_provider_sessions_response") {
@@ -4837,7 +4840,7 @@ export class DaemonClientCore {
   }
 
   async importAgent(input: ImportAgentInput): Promise<AgentSnapshotPayload> {
-    const requestId = this.createRequestId();
+    const requestId = this.createRequestId(input.requestId);
     const message = this.codec.parseInbound({
       type: "import_agent_request",
       requestId,
@@ -4853,6 +4856,7 @@ export class DaemonClientCore {
     const status = await this.sendRequest({
       requestId,
       message,
+      timeout: input.timeout,
       options: { skipQueue: true },
       select: (msg) => {
         if (msg.type !== "status") {
