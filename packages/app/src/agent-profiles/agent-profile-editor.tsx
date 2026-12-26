@@ -15,11 +15,9 @@ import {
   type AgentProfileSeed,
   type AgentProfileValue,
 } from "./internal/profile-form-model";
-import {
-  useAgentProfileActions,
-  type AgentProfileWriteRunner,
-} from "./internal/use-agent-profile-actions";
+import { useAgentProfileActions } from "./internal/use-agent-profile-actions";
 import { useAgentProfiles } from "./internal/use-agent-profiles";
+import type { AgentProfileFormSession } from "./internal/use-profile-form-model";
 
 const PROFILE_SAVED_TOAST_DURATION_MS = 6000;
 
@@ -199,15 +197,15 @@ export function useAgentProfileEditor(
   );
 
   const handleRemove = useCallback(
-    (profile: AgentProfile, run: AgentProfileWriteRunner) => {
-      const remove = async () => {
-        if (await actions.confirmRemove(profile, run)) {
+    (profile: AgentProfile, remove: AgentProfileFormSession["remove"]) => {
+      const removeThenClose = async () => {
+        if ((await actions.confirmRemove(profile)) && (await remove())) {
           setRequest((current) =>
             current?.mode === "edit" && current.profile.id === profile.id ? null : current,
           );
         }
       };
-      void remove();
+      void removeThenClose();
     },
     [actions, setRequest],
   );

@@ -36,6 +36,8 @@ import {
   removeAgentProfile,
   removeAgentProfileElsewhere,
   removeOpenDrawerAgentProfileWithConfirm,
+  renameAgentProfileElsewhere,
+  expectDrawerWritesOpen,
   saveOpenAgentProfile,
   seedAgentProfiles,
   stageLegacyFavoritesForHostMigration,
@@ -294,9 +296,16 @@ test.describe("Agent profiles settings", () => {
       await openAgentProfileEditor(page, "UI work");
       await fillAgentProfileName(page, "Draft name");
 
+      await test.step("Remove asks with the name the profile has now", async () => {
+        await renameAgentProfileElsewhere(removed.id, "UI polish");
+        await expect(agentProfileRow(page, "UI polish")).toBeVisible();
+        const asked = await removeOpenDrawerAgentProfileWithConfirm(page, "dismiss");
+        expect(asked).toContain('Remove "UI polish"?');
+      });
+
       await test.step("removing it elsewhere leaves the editor and its draft", async () => {
         await removeAgentProfileElsewhere(removed.id);
-        await expect(agentProfileRow(page, "UI work")).toHaveCount(0);
+        await expect(agentProfileRow(page, "UI polish")).toHaveCount(0);
         await expectAgentProfileNameDraft(page, "Draft name");
       });
 
@@ -304,11 +313,12 @@ test.describe("Agent profiles settings", () => {
         await pressSaveAgentProfile(page);
         await expectOpenAgentProfileError(page, PROFILE_GONE);
         await expectAgentProfileNameDraft(page, "Draft name");
+        await expectDrawerWritesOpen(page);
         await expectHostAgentProfiles([kept]);
       });
 
       await test.step("Remove closes the editor with nothing to report", async () => {
-        await removeOpenDrawerAgentProfileWithConfirm(page);
+        await removeOpenDrawerAgentProfileWithConfirm(page, "accept");
         await expect(page.getByTestId("agent-profile-drawer")).toHaveCount(0);
         await expect(page.getByTestId("app-toast-message")).toHaveCount(0);
         await expectHostAgentProfiles([kept]);
@@ -321,6 +331,7 @@ test.describe("Agent profiles settings", () => {
         await duplicateOpenAgentProfile(page);
         await expectOpenAgentProfileError(page, PROFILE_GONE);
         await expectAgentProfileNameDraft(page, "Deep review");
+        await expectDrawerWritesOpen(page);
         await expectHostAgentProfiles([]);
       });
     } finally {
@@ -358,7 +369,7 @@ test.describe("Agent profiles settings", () => {
 
       await test.step("Remove locks the editor until it closes", async () => {
         const held = holdHostConfigWrites(gate);
-        await removeOpenDrawerAgentProfileWithConfirm(page);
+        await removeOpenDrawerAgentProfileWithConfirm(page, "accept");
         await held.waitForHeldRequest();
         await expectDrawerWritesLocked(page);
         held.remove();

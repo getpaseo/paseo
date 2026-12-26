@@ -34,10 +34,12 @@ import type { AgentProfileListUpdater } from "../internal/profile-write-queue";
 import {
   useAgentProfileActions,
   useReportAgentProfileWriteError,
-  type AgentProfileWriteRunner,
 } from "../internal/use-agent-profile-actions";
 import { useAgentProfiles } from "../internal/use-agent-profiles";
-import { useAgentProfileFormSession } from "../internal/use-profile-form-model";
+import {
+  useAgentProfileFormSession,
+  type AgentProfileFormSession,
+} from "../internal/use-profile-form-model";
 import { AGENT_PROFILE_DRAWER_WIDTH, AgentProfileDrawer } from "./agent-profile-drawer";
 import { AgentProfileEditModal } from "./agent-profile-edit-modal";
 import {
@@ -238,7 +240,6 @@ interface DiscardApprovalTicket {
 function useAgentProfileRosterActions({
   serverId,
   profiles,
-  mutateProfiles,
   confirmReplaceDraft,
   editTarget,
   applyDelayedEditTarget,
@@ -246,7 +247,6 @@ function useAgentProfileRosterActions({
 }: {
   serverId: string;
   profiles: AgentProfile[] | null | undefined;
-  mutateProfiles: (updater: AgentProfileListUpdater) => Promise<AgentProfile[]>;
   confirmReplaceDraft: (action: (ticket: DiscardApprovalTicket) => void) => void;
   editTarget: EditTarget | null;
   applyDelayedEditTarget: (
@@ -267,34 +267,27 @@ function useAgentProfileRosterActions({
   );
 
   // A write started from the list has no editor to show why it failed.
-  const runFromList = useCallback<AgentProfileWriteRunner>(
-    async (_kind, write) => {
+  const writeFromList = useCallback(
+    async <T,>(write: () => Promise<T>): Promise<T | null> => {
       try {
-        await write();
-        return true;
+        return await write();
       } catch (error) {
         reportError(error);
-        return false;
+        return null;
       }
     },
     [reportError],
   );
 
-  const persistMutation = useCallback(
-    async (updater: AgentProfileListUpdater): Promise<void> => {
-      try {
-        await mutateProfiles(updater);
-      } catch (error) {
-        reportError(error);
-      }
-    },
-    [mutateProfiles, reportError],
+  const reorder = useCallback(
+    (updater: AgentProfileListUpdater) => void writeFromList(() => actions.reorder(updater)),
+    [actions, writeFromList],
   );
 
   const handleDragEnd = useCallback(
     (reordered: AgentProfile[]) => {
       const orderedIds = reordered.map((entry) => entry.id);
-      void persistMutation((current) => {
+      reorder((current) => {
         const byId = new Map(current.map((entry) => [entry.id, entry]));
         const next: AgentProfile[] = [];
         for (const id of orderedIds) {
@@ -310,12 +303,12 @@ function useAgentProfileRosterActions({
         return next;
       });
     },
-    [persistMutation],
+    [reorder],
   );
 
   const reorderByOffset = useCallback(
     (id: string, offset: -1 | 1) => {
-      void persistMutation((current) => {
+      reorder((current) => {
         const index = current.findIndex((entry) => entry.id === id);
         const target = index + offset;
         if (index < 0 || target < 0 || target >= current.length) {
@@ -327,7 +320,7 @@ function useAgentProfileRosterActions({
         return next;
       });
     },
-    [persistMutation],
+    [reorder],
   );
 
   const handleMoveUp = useCallback((id: string) => reorderByOffset(id, -1), [reorderByOffset]);
@@ -335,7 +328,7 @@ function useAgentProfileRosterActions({
 
   const handleMoveToTop = useCallback(
     (id: string) => {
-      void persistMutation((current) => {
+      reorder((current) => {
         const index = current.findIndex((entry) => entry.id === id);
         if (index <= 0) {
           return current;
@@ -346,17 +339,14 @@ function useAgentProfileRosterActions({
         return next;
       });
     },
-    [persistMutation],
+    [reorder],
   );
 
-  const handleDuplicate = useCallback(
-    (id: string, run: AgentProfileWriteRunner = runFromList) => {
-      const duplicate = async (ticket: DiscardApprovalTicket) => {
-        let copyId = "";
-        const written = await run("duplicate", async () => {
-          copyId = await actions.duplicate(id);
-        });
-        if (written) {
+  const duplicateThenOpen = useCallback(
+    (duplicate: AgentProfileFormSession["duplicate"]) => {
+      const copy = async (ticket: DiscardApprovalTicket) => {
+        const copyId = await duplicate();
+        if (copyId !== null) {
           // Only open the copy if no newer editor session or draft edit happened since confirmation.
           applyDelayedEditTarget(
             ticket.token,
@@ -365,19 +355,24 @@ function useAgentProfileRosterActions({
           );
         }
       };
-      confirmReplaceDraft((ticket) => void duplicate(ticket));
+      confirmReplaceDraft((ticket) => void copy(ticket));
     },
-    [actions, applyDelayedEditTarget, confirmReplaceDraft, runFromList],
+    [applyDelayedEditTarget, confirmReplaceDraft],
   );
 
-  const removeProfile = useCallback(
-    (profile: AgentProfile, run: AgentProfileWriteRunner) => {
-      const remove = async () => {
-        if (await actions.confirmRemove(profile, run)) {
+  const handleDuplicate = useCallback(
+    (id: string) => duplicateThenOpen(() => writeFromList(() => actions.duplicate(id))),
+    [actions, duplicateThenOpen, writeFromList],
+  );
+
+  const removeThenClose = useCallback(
+    (profile: AgentProfile, remove: AgentProfileFormSession["remove"]) => {
+      const run = async () => {
+        if ((await actions.confirmRemove(profile)) && (await remove())) {
           closeIfEditingProfile(profile.id);
         }
       };
-      void remove();
+      void run();
     },
     [actions, closeIfEditingProfile],
   );
@@ -385,11 +380,18 @@ function useAgentProfileRosterActions({
   const handleRemove = useCallback(
     (id: string) => {
       const profile = profiles?.find((entry) => entry.id === id);
-      if (profile) {
-        removeProfile(profile, runFromList);
+      if (!profile) {
+        return;
       }
+      removeThenClose(profile, async () => {
+        const removed = await writeFromList(async () => {
+          await actions.remove(id);
+          return true;
+        });
+        return removed ?? false;
+      });
     },
-    [profiles, removeProfile, runFromList],
+    [actions, profiles, removeThenClose, writeFromList],
   );
 
   return {
@@ -400,7 +402,8 @@ function useAgentProfileRosterActions({
     handleMoveToTop,
     handleDuplicate,
     handleRemove,
-    removeProfile,
+    duplicateThenOpen,
+    removeThenClose,
   };
 }
 
@@ -516,8 +519,8 @@ function AgentProfileEditorHost({
   onClose: () => void;
   onSaved: (savedToken: number) => void;
   onSave: (value: AgentProfileValue) => Promise<void>;
-  onDuplicate: (profileId: string, run: AgentProfileWriteRunner) => void;
-  onRemove: (profile: AgentProfile, run: AgentProfileWriteRunner) => void;
+  onDuplicate: (duplicate: AgentProfileFormSession["duplicate"]) => void;
+  onRemove: (profile: AgentProfile, remove: AgentProfileFormSession["remove"]) => void;
 }): ReactElement {
   const { t } = useTranslation();
   const handleSaved = useCallback(() => onSaved(sessionToken), [onSaved, sessionToken]);
@@ -599,7 +602,7 @@ export function AgentProfilesPage({
   const { t } = useTranslation();
   const isCompact = useIsCompactFormFactor();
   const isConnected = useHostRuntimeIsConnected(serverId);
-  const { profiles, isSupported, mutateProfiles } = useAgentProfiles(serverId);
+  const { profiles, isSupported } = useAgentProfiles(serverId);
   const { entries } = useProvidersSnapshot(serverId, { cwd: null });
   const [editorState, setEditorState] = useState<{ target: EditTarget | null; token: number }>({
     target: null,
@@ -749,11 +752,11 @@ export function AgentProfilesPage({
     handleMoveToTop,
     handleDuplicate,
     handleRemove,
-    removeProfile,
+    duplicateThenOpen,
+    removeThenClose,
   } = useAgentProfileRosterActions({
     serverId,
     profiles,
-    mutateProfiles,
     confirmReplaceDraft,
     editTarget,
     applyDelayedEditTarget,
@@ -918,8 +921,8 @@ export function AgentProfilesPage({
           onClose={handleEditClose}
           onSaved={handleSavedClose}
           onSave={handleSave}
-          onDuplicate={handleDuplicate}
-          onRemove={removeProfile}
+          onDuplicate={duplicateThenOpen}
+          onRemove={removeThenClose}
         />
       ) : null}
     </View>

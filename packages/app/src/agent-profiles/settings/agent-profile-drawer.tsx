@@ -27,7 +27,6 @@ import { OverlayLayerProvider, useOverlayLayer } from "@/lib/overlay-root";
 import { ICON_SIZE, type Theme } from "@/styles/theme";
 import { WindowChromeRegion, WindowChromeSafeArea } from "@/utils/desktop-window";
 import type { AgentProfileSeed, AgentProfileValue } from "../internal/profile-form-model";
-import type { AgentProfileWriteRunner } from "../internal/use-agent-profile-actions";
 import {
   useAgentProfileFormSession,
   type AgentProfileFormSession,
@@ -63,8 +62,8 @@ export interface AgentProfileDrawerProps {
   onStepNext?: () => void;
   onClose: () => void;
   onSave: (value: AgentProfileValue) => Promise<void>;
-  onDuplicate?: (profileId: string, run: AgentProfileWriteRunner) => void;
-  onRemove?: (profile: AgentProfile, run: AgentProfileWriteRunner) => void;
+  onDuplicate?: (duplicate: AgentProfileFormSession["duplicate"]) => void;
+  onRemove?: (profile: AgentProfile, remove: AgentProfileFormSession["remove"]) => void;
 }
 
 /**
@@ -302,7 +301,7 @@ function AgentProfileDrawerContent({
   onRemove,
 }: AgentProfileDrawerProps & { session: AgentProfileFormSession }): ReactElement {
   const { t } = useTranslation();
-  const { model, state, save, runWrite } = session;
+  const { model, state, save, duplicate, remove } = session;
   const drawerLayer = useOverlayLayer("floating");
 
   const handleOverlayKeyDown = useCallback(
@@ -341,15 +340,15 @@ function AgentProfileDrawerContent({
 
   const handleDuplicate = useCallback(() => {
     if (profile && onDuplicate) {
-      onDuplicate(profile.id, runWrite);
+      onDuplicate(duplicate);
     }
-  }, [onDuplicate, profile, runWrite]);
+  }, [duplicate, onDuplicate, profile]);
 
   const handleRemove = useCallback(() => {
     if (profile && onRemove) {
-      onRemove(profile, runWrite);
+      onRemove(profile, remove);
     }
-  }, [onRemove, profile, runWrite]);
+  }, [onRemove, profile, remove]);
 
   const handleBackdropPress = useCallback(() => {
     if (!state.isSubmitting) {

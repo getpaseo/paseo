@@ -47,17 +47,29 @@ export async function seedAgentProfiles(profiles: AgentProfile[]): Promise<HostS
   };
 }
 
-/** Removes a profile the way a second client would, through its own connection to the daemon. */
-export async function removeAgentProfileElsewhere(profileId: string): Promise<void> {
+/** Changes the host's profiles the way a second client would, over its own connection. */
+async function changeAgentProfilesElsewhere(
+  change: (current: AgentProfile[]) => AgentProfile[],
+): Promise<void> {
   const client = await connectAgentProfilesClient();
   try {
     const current = (await client.getDaemonConfig()).config.agentProfiles ?? [];
-    await client.patchDaemonConfig({
-      agentProfiles: current.filter((profile) => profile.id !== profileId),
-    });
+    await client.patchDaemonConfig({ agentProfiles: change(current) });
   } finally {
     await client.close().catch(() => undefined);
   }
+}
+
+export async function removeAgentProfileElsewhere(profileId: string): Promise<void> {
+  await changeAgentProfilesElsewhere((current) =>
+    current.filter((profile) => profile.id !== profileId),
+  );
+}
+
+export async function renameAgentProfileElsewhere(profileId: string, name: string): Promise<void> {
+  await changeAgentProfilesElsewhere((current) =>
+    current.map((profile) => (profile.id === profileId ? { ...profile, name } : profile)),
+  );
 }
 
 /** Keeps every host config write unanswered until released. Install the gate before navigating. */
@@ -376,7 +388,7 @@ async function fillAgentProfileForm(page: Page, draft: AgentProfileDraft): Promi
 }
 
 async function saveAgentProfile(page: Page): Promise<void> {
-  await page.getByTestId("agent-profile-save-button").click();
+  await pressSaveAgentProfile(page);
   await expect(editSurface(page)).toHaveCount(0, { timeout: 30_000 });
 }
 
@@ -455,11 +467,19 @@ export async function duplicateOpenAgentProfile(page: Page): Promise<void> {
   await page.getByTestId("agent-profile-drawer-duplicate").click();
 }
 
-export async function removeOpenDrawerAgentProfileWithConfirm(page: Page): Promise<void> {
-  const answered = page.waitForEvent("dialog").then((dialog) => dialog.accept());
+/** Answers the drawer's Remove question and resolves with what it asked. */
+export async function removeOpenDrawerAgentProfileWithConfirm(
+  page: Page,
+  decision: "accept" | "dismiss",
+): Promise<string> {
+  const asked = page.waitForEvent("dialog").then(async (dialog) => {
+    const message = dialog.message();
+    await (decision === "accept" ? dialog.accept() : dialog.dismiss());
+    return message;
+  });
   await page.getByTestId("agent-profile-drawer-more").click();
   await page.getByTestId("agent-profile-drawer-remove").click();
-  await answered;
+  return asked;
 }
 
 /** The open editor, drawer or sheet, shows why its last write failed and stays open. */
@@ -467,6 +487,11 @@ export async function expectOpenAgentProfileError(page: Page, message: string): 
   await expect(editSurface(page).getByTestId("agent-profile-submit-error")).toHaveText(message, {
     timeout: 30_000,
   });
+}
+
+export async function expectDrawerWritesOpen(page: Page): Promise<void> {
+  await expect(page.getByTestId("agent-profile-save-button")).toBeEnabled();
+  await expect(page.getByTestId("agent-profile-drawer-more")).toBeEnabled();
 }
 
 export async function expectDrawerWritesLocked(page: Page): Promise<void> {
@@ -483,10 +508,7 @@ export async function duplicateOpenAgentProfileWithConfirm(
   page: Page,
   decision: "accept" | "dismiss",
 ): Promise<void> {
-  await answerDiscardQuestion(page, decision, async () => {
-    await page.getByTestId("agent-profile-drawer-more").click();
-    await page.getByTestId("agent-profile-drawer-duplicate").click();
-  });
+  await answerDiscardQuestion(page, decision, () => duplicateOpenAgentProfile(page));
 }
 
 export async function openEditProfileFromModelRow(
