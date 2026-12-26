@@ -2044,20 +2044,21 @@ export class VoiceAssistantWebSocketServer {
     message: WSOutboundMessage,
     cause: unknown,
   ): void {
-    if (message.type !== "session" || !("payload" in message.message)) return;
-    const { payload } = message.message;
-    if (!("requestId" in payload) || typeof payload.requestId !== "string") return;
-
-    const reply = wrapSessionMessage({
-      type: "rpc_error",
-      payload: {
-        requestId: payload.requestId,
-        error: `Response could not be serialized: ${getErrorMessage(cause)}`,
-        code: "response_serialization_failed",
-      },
-    });
-    const frame = JSON.stringify(reply);
-    this.sendJsonFrames(sockets, reply, frame, outboundFrameByteLength(frame));
+    if (message.type !== "session") return;
+    for (const ws of sockets) {
+      const request = this.sessions.get(ws)?.session.delivery.repliedRequest(message.message);
+      if (!request) continue;
+      const reply = wrapSessionMessage({
+        type: "rpc_error",
+        payload: {
+          ...request,
+          error: `Response could not be serialized: ${getErrorMessage(cause)}`,
+          code: "response_serialization_failed",
+        },
+      });
+      const frame = JSON.stringify(reply);
+      this.sendJsonFrames([ws], reply, frame, outboundFrameByteLength(frame));
+    }
   }
 
   private sendHelloResponse(
