@@ -10,6 +10,7 @@ import {
   expectCommandCenterTabs,
   openCommandCenterWithShortcut,
 } from "./command-center";
+import type { installDaemonWebSocketGate } from "./daemon-websocket-gate";
 import type { SeedDaemonClient } from "./seed-client";
 import { seedSubagent } from "./subagents";
 
@@ -61,9 +62,28 @@ function menuItem(page: Page, name: string | RegExp): Locator {
 }
 
 /** Opens the workspace header menu and its Archived agents page or flyout. */
-export async function openArchivedAgentsMenu(page: Page): Promise<void> {
-  await page.getByTestId("workspace-header-menu-trigger").filter({ visible: true }).click();
-  await menuItem(page, new RegExp(`^${LIST_TITLE}`)).click();
+export async function openArchivedAgentsMenu(
+  page: Page,
+  options?: { timeout: number },
+): Promise<void> {
+  await page.getByTestId("workspace-header-menu-trigger").filter({ visible: true }).click(options);
+  await menuItem(page, new RegExp(`^${LIST_TITLE}`)).click(options);
+}
+
+/**
+ * For after a reconnect, when the header can remount and close its menu at no set moment: opens
+ * the menu until it lists exactly these agents.
+ */
+export async function reopenArchivedAgentsMenu(
+  page: Page,
+  titles: readonly string[],
+): Promise<void> {
+  const attempt = { timeout: 2_000 };
+  await expect(async () => {
+    await page.keyboard.press("Escape");
+    await openArchivedAgentsMenu(page, attempt);
+    await expectArchivedAgentsMenu(page, titles, attempt);
+  }).toPass({ timeout: 60_000 });
 }
 
 export async function closeHeaderMenu(page: Page): Promise<void> {
@@ -75,9 +95,10 @@ export async function closeHeaderMenu(page: Page): Promise<void> {
 export async function expectArchivedAgentsMenu(
   page: Page,
   titles: readonly string[],
+  options: { timeout: number } = { timeout: 30_000 },
 ): Promise<void> {
   const rows = page.locator('[data-testid^="archived-agents-menu-agent-"]:visible');
-  await expect(rows).toHaveCount(titles.length, { timeout: 30_000 });
+  await expect(rows).toHaveCount(titles.length, options);
   for (const [index, title] of titles.entries()) {
     await expect(rows.nth(index)).toContainText(title);
   }
@@ -154,4 +175,52 @@ export async function scrollArchivedAgentsUntil(panel: Locator, agentId: string)
     });
     await expect(target).toBeAttached({ timeout: 1_000 });
   }).toPass({ timeout: 30_000 });
+}
+
+const REFRESH_REQUEST = "agent.archive.sync.request";
+
+/** The client waits 1s, then 2s, then 4s, so the third failure leaves time to look. */
+const FAILED_REFRESHES = 3;
+
+/**
+ * Drops the connection and, once it is back, has the host fail the open workspace's archived
+ * agents refresh with a temporary error, several tries running. The try after that stays
+ * unanswered until `recover`. `sawLoadError` says whether the menu ever reported a failure.
+ */
+export async function reconnectWithFailingArchivedAgents(
+  page: Page,
+  gate: Awaited<ReturnType<typeof installDaemonWebSocketGate>>,
+) {
+  await page.evaluate(() => {
+    new MutationObserver(() => {
+      if (document.querySelector('[data-testid="archived-agents-menu-error"]')) {
+        document.body.dataset.sawArchivedAgentsError = "true";
+      }
+    }).observe(document.body, { childList: true, subtree: true });
+  });
+  await gate.drop();
+  const failures = Array.from({ length: FAILED_REFRESHES }, () =>
+    gate.replyToNextClientRequest(
+      (request) => request.type === REFRESH_REQUEST,
+      () => ({
+        type: "agent.archive.sync.response",
+        payload: { error: "SQLITE_BUSY: database is locked" },
+      }),
+    ),
+  );
+  const next = gate.routeClientRequests(
+    (request) => (request.type === REFRESH_REQUEST ? "hold" : null),
+    "Archived agents refresh held",
+  );
+  gate.restore();
+  await failures[FAILED_REFRESHES - 1].wait();
+  return {
+    sawLoadError: () =>
+      page.evaluate(() => document.body.dataset.sawArchivedAgentsError === "true"),
+    async recover() {
+      await next.waitForHeldRequest();
+      next.remove();
+      next.release();
+    },
+  };
 }

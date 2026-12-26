@@ -7909,6 +7909,7 @@ describe("agent.queue RPCs and live updates in Session", () => {
         expect(findByType(messages, "agent.queue.sync.response")?.payload).toEqual({
           requestId: `bad-${index}`,
           error: expect.any(String),
+          errorCode: "not_found",
         });
       }
     } finally {
@@ -8239,6 +8240,7 @@ describe("agent.queue RPCs and live updates in Session", () => {
       expect(findByType(subscribedMessages, "agent.queue.sync.response")?.payload).toEqual({
         requestId: "sub-internal",
         error: "Unknown agent 'internal-1'",
+        errorCode: "not_found",
       });
       await agentMessages.enqueue({
         recipientId: "internal-1",

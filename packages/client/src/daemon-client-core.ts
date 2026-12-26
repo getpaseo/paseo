@@ -60,6 +60,7 @@ import {
   SyncRpcError,
   type SyncStore,
 } from "./sync/index.js";
+import { UnexplainedSyncRefusal } from "./sync/registry.js";
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
 import type { z } from "zod";
 import type { SessionEventSubscription, WSOutboundMessage } from "@getpaseo/protocol/messages";
@@ -5173,6 +5174,20 @@ export class DaemonClientCore {
     return this.sync(AgentQueueCollection, { agentId });
   }
 
+  /** Marks the answers to a subscribe that end it although the sync handler named no reason. */
+  private syncAnswerError(error: unknown): unknown {
+    // The host's permission gate answers before the sync handler runs.
+    if (error instanceof DaemonRpcError && error.code === "access_denied") {
+      return new SyncRpcError(error.message, "forbidden", { cause: error });
+    }
+    // COMPAT(syncErrorCodes): added in v0.23.0, remove gate after 2027-06-26. An older host marks
+    // no refusal, so any error it answers with has to count as one.
+    if (error instanceof SyncRpcError && this.hostFeatures()?.syncErrorCodes !== true) {
+      return new UnexplainedSyncRefusal(error.message, undefined, { cause: error });
+    }
+    return error;
+  }
+
   // A failed subscription request that is not a host answer means the connection is unusable.
   private observeSync<T extends { subscriptionId: string }>(
     request: (accept: (value: T) => void) => Promise<T>,
@@ -5188,7 +5203,7 @@ export class DaemonClientCore {
             !(error instanceof DaemonRpcError) &&
             !(error instanceof SyncRpcError) &&
             this.isConnected;
-          throw error;
+          throw this.syncAnswerError(error);
         }
       },
       undefined,
