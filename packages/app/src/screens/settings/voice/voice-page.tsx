@@ -142,24 +142,26 @@ export function HostVoicePage({ serverId }: { serverId: string }) {
   );
   const sheetSite = sheet ? getSpeechSite(features, sheet.siteId) : null;
 
+  const dictationSummary = summarizeSpeechSite({
+    siteId: "dictation.stt",
+    site: getSpeechSite(features, "dictation.stt"),
+    envOverrides,
+    localModels: localModels.models,
+  });
+
   return (
     <View testID="voice-settings">
       <SettingsSection title={t("settings.voice.dictation.title")} testID="voice-dictation">
-        <SettingsCard>
-          <FeatureSwitchRow
-            label={t("settings.voice.dictation.enabled")}
-            hint={t("settings.voice.dictation.enabledHint")}
-            envVar={envOverrides["features.dictation.enabled"]}
-            value={features.dictation.enabled}
-            onChange={setDictationEnabled}
-          />
-          <MuteAudioWhileDictatingRow
-            isSupported={outputMute.isSupported}
-            value={appSettings.muteAudioWhileDictating}
-            onChange={setMuteAudioWhileDictating}
-          />
-          {siteRow("dictation.stt", t("settings.voice.sites.dictationStt"))}
-        </SettingsCard>
+        <VoiceDictationCard
+          dictationEnabled={features.dictation.enabled}
+          dictationEnvVar={envOverrides["features.dictation.enabled"]}
+          onChangeDictation={setDictationEnabled}
+          isMuteAudioSupported={outputMute.isSupported}
+          muteAudioWhileDictating={appSettings.muteAudioWhileDictating}
+          onChangeMuteAudio={setMuteAudioWhileDictating}
+          sttSummary={dictationSummary}
+          onOpenStt={openSheet}
+        />
       </SettingsSection>
       <SettingsSection
         title={t("settings.voice.voiceMode.title")}
@@ -196,6 +198,48 @@ export function HostVoicePage({ serverId }: { serverId: string }) {
   );
 }
 
+export function VoiceDictationCard({
+  dictationEnabled,
+  dictationEnvVar,
+  onChangeDictation,
+  isMuteAudioSupported,
+  muteAudioWhileDictating,
+  onChangeMuteAudio,
+  sttSummary,
+  onOpenStt,
+}: {
+  dictationEnabled: boolean;
+  dictationEnvVar: string | undefined;
+  onChangeDictation: (value: boolean) => void;
+  isMuteAudioSupported: boolean;
+  muteAudioWhileDictating: boolean;
+  onChangeMuteAudio: (value: boolean) => void;
+  sttSummary: SpeechSiteSummary;
+  onOpenStt: (siteId: SpeechSiteId) => void;
+}) {
+  const { t } = useTranslation();
+  return (
+    <SettingsCard testID="voice-dictation-card">
+      <FeatureSwitchRow
+        label={t("settings.voice.dictation.enabled")}
+        hint={t("settings.voice.dictation.enabledHint")}
+        envVar={dictationEnvVar}
+        value={dictationEnabled}
+        onChange={onChangeDictation}
+      />
+      {isMuteAudioSupported ? (
+        <MuteAudioWhileDictatingRow value={muteAudioWhileDictating} onChange={onChangeMuteAudio} />
+      ) : null}
+      <SpeechSiteRow
+        siteId="dictation.stt"
+        label={t("settings.voice.sites.dictationStt")}
+        summary={sttSummary}
+        onOpen={onOpenStt}
+      />
+    </SettingsCard>
+  );
+}
+
 export function HostVoiceUnavailableView({
   isSupported,
   muteAudioWhileDictating,
@@ -214,7 +258,6 @@ export function HostVoiceUnavailableView({
         <SettingsSection title={t("settings.voice.dictation.title")} testID="voice-dictation">
           <SettingsCard>
             <MuteAudioWhileDictatingRow
-              isSupported={isSupported}
               value={muteAudioWhileDictating}
               onChange={onChangeMuteAudio}
             />
