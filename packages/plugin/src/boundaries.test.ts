@@ -2848,3 +2848,46 @@ describe("plugin schedules SDK boundary", () => {
     ).toEqual([]);
   }, 30_000);
 });
+
+describe("plugin agent attention SDK boundary", () => {
+  it("types attention events for client and server plugins without notification or wire fields", () => {
+    expect(
+      typeErrors(`
+      import type {
+        PaseoAgentAttentionEvent,
+        PaseoAgentAttentionSubscription,
+        PaseoApi,
+      } from "@getpaseo/client";
+      import { usePaseo } from "@getpaseo/plugin/client";
+      import type { PluginHandlerContext, PluginServerContext } from "@getpaseo/plugin/server";
+
+      ${LEAKED_KEYS_HELPER}
+      type WireField = "shouldNotify" | "notification" | "subscriptionId" | "payload";
+      const eventIsWireFree: [Leaked<PaseoAgentAttentionEvent, WireField>] extends [never]
+        ? true
+        : false = true;
+      // @ts-expect-error control: only one variant has this key, and the check still sees it
+      const control: [Leaked<PaseoAgentAttentionEvent, "agentId">] extends [never]
+        ? true
+        : false = true;
+
+      async function watch(paseo: PaseoApi) {
+        const subscription: PaseoAgentAttentionSubscription = paseo.agents.subscribeAttention(
+          (event) => {
+            if (event.type === "error") return event.error.trim();
+            const reason: "finished" | "error" | "permission" = event.reason;
+            return [event.agentId, event.timestamp, reason];
+          },
+        );
+        await subscription.ready;
+        await subscription.release();
+        subscription();
+      }
+
+      export function contribute(server: PluginServerContext, context: PluginHandlerContext) {
+        return [watch(server.paseo), watch(context.paseo), watch(usePaseo())];
+      }
+    `),
+    ).toEqual([]);
+  }, 30_000);
+});

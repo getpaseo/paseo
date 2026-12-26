@@ -15,6 +15,7 @@ import {
   waitForCondition,
   writeTestPlugin,
 } from "./test-fixtures/access-e2e-harness.js";
+import { createAttentionLog } from "./test-fixtures/attention-log.js";
 
 const VERSION = resolveDaemonVersion(import.meta.url);
 
@@ -598,6 +599,22 @@ export default function contribute(server: PluginServerContext) {
     expect(
       legacyFrames.filter((f) => f.includes(projectBId) || f.includes("Secret B Renamed")),
     ).toEqual([]);
+
+    // A scoped session hears attention only for its own agents. B finishes first, so its alert
+    // would arrive ahead of A's.
+    const ownerAttentionSdk = createPaseoApi(owner);
+    const aliceAttentionSdk = createPaseoApi(alice);
+    const heardByOwner = createAttentionLog();
+    const heardByAlice = createAttentionLog();
+    await Promise.all([
+      ownerAttentionSdk.agents.subscribeAttention(heardByOwner.record).ready,
+      aliceAttentionSdk.agents.subscribeAttention(heardByAlice.record).ready,
+    ]);
+    await owner.sendAgentMessage(agentB.id, "finish");
+    await heardByOwner.through(agentB.id);
+    await owner.sendAgentMessage(agentA.id, "finish");
+    await expect(heardByAlice.through(agentA.id)).resolves.toEqual([agentA.id]);
+    await Promise.all([ownerAttentionSdk.dispose(), aliceAttentionSdk.dispose()]);
 
     // HTTP download token works while in scope, then fails with 403 after live setScope narrows it out.
     const token1 = await alice.requestDownloadToken(dirA, "hello.txt");
