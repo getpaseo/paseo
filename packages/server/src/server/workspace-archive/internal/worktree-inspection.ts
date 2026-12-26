@@ -4,7 +4,7 @@ import { join, resolve } from "node:path";
 import type { WorkspaceArchiveWarning } from "@getpaseo/protocol/messages";
 
 import { runGitCommand } from "../../../utils/run-git-command.js";
-import { readWorktreeStatuses } from "../../../utils/worktree.js";
+import { readWorktreeRisks } from "../../../utils/worktree.js";
 
 const READ_ONLY_GIT_ENV = {
   GIT_OPTIONAL_LOCKS: "0",
@@ -164,14 +164,31 @@ export async function inspectWorktreeUncommittedChanges(
     throw new Error("Git could not check the worktree for uncommitted changes.");
   }
 
-  const changes = await readWorktreeStatuses(worktreePath)
-    .then((checkouts) => Promise.all(checkouts.map(countUncommittedChanges)))
+  const { changes, submoduleCommits } = await readWorktreeRisks(worktreePath, {
+    includeNestedWorktrees: true,
+  })
+    .then(async ({ statuses, unpushedSubmoduleCommits }) => ({
+      changes: await Promise.all(statuses.map(countUncommittedChanges)),
+      submoduleCommits: unpushedSubmoduleCommits,
+    }))
     .catch(() => {
       throw new Error("Git could not check the worktree for uncommitted changes.");
     });
 
   if (options?.signal?.aborted) {
     return [];
+  }
+
+  const warnings: WorkspaceArchiveWarning[] = [];
+  if (submoduleCommits > 0) {
+    warnings.push({
+      code: "worktree.unpushed_submodule_commits",
+      params: { count: submoduleCommits },
+      message:
+        submoduleCommits === 1
+          ? "1 unpushed commit in a submodule will be deleted."
+          : `${submoduleCommits} unpushed commits in submodules will be deleted.`,
+    });
   }
 
   let files = 0;
@@ -183,7 +200,7 @@ export async function inspectWorktreeUncommittedChanges(
     deletions += change.deletions;
   }
   if (files === 0) {
-    return [];
+    return warnings;
   }
 
   const message =
@@ -191,11 +208,10 @@ export async function inspectWorktreeUncommittedChanges(
       ? "1 file has uncommitted changes that will be deleted."
       : `${files} files have uncommitted changes that will be deleted.`;
 
-  return [
-    {
-      code: "worktree.uncommitted_changes",
-      params: { files, additions, deletions },
-      message,
-    },
-  ];
+  warnings.unshift({
+    code: "worktree.uncommitted_changes",
+    params: { files, additions, deletions },
+    message,
+  });
+  return warnings;
 }
