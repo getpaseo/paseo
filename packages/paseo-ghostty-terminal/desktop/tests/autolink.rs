@@ -67,14 +67,16 @@ fn one_package_registers_a_view_and_a_binary_module() {
 
     assert!(call("replayBegin", vec![session("a")]).is_empty());
     assert!(call("replayData", vec![session("a"), bytes(b"\x1b[?1049h")]).is_empty());
-    let end = module
-        .clone()
-        .call_promise(index("replayEnd"), vec![session("a")])
-        .unwrap();
+    let end_module = module.clone();
+    let end_index = index("replayEnd");
     let (done, finished) = mpsc::channel();
     queue.post(Box::new(move || {
         Box::pin(async move {
-            end.await.unwrap();
+            end_module
+                .call_promise(end_index, vec![session("a")])
+                .unwrap()
+                .await
+                .unwrap();
             done.send(()).unwrap();
         })
     }));
