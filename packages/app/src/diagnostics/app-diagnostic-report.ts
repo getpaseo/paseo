@@ -1,4 +1,5 @@
 import { DaemonRpcError } from "@getpaseo/client";
+import { describeDaemonRpcError } from "@getpaseo/client/internal/daemon-client";
 import { RELAY_ROUTE_ID_PATTERN } from "@getpaseo/protocol/connection-offer";
 import type { ServerInfoStatusPayload } from "@getpaseo/protocol/messages";
 import type { HostRuntimeSnapshot } from "@/runtime/host-runtime";
@@ -21,11 +22,7 @@ export function formatDiagnosticSection(title: string, entries: DiagnosticEntry[
 
 /** A report also says which request the host refused; `message` is only what the host said. */
 export function formatDiagnosticError(error: unknown): string {
-  if (!(error instanceof DaemonRpcError)) return toErrorMessage(error);
-  const parts = [error.message];
-  if (error.requestType) parts.push(`requestType=${error.requestType}`);
-  if (error.code) parts.push(`code=${error.code}`);
-  return parts.join(" ");
+  return error instanceof DaemonRpcError ? describeDaemonRpcError(error) : toErrorMessage(error);
 }
 
 export function formatAppDiagnosticHeader(input: {

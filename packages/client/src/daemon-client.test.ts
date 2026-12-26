@@ -6,6 +6,7 @@ import {
   DaemonAuthenticationError,
   DaemonClient,
   DaemonConnectionError,
+  DaemonRpcError,
   DaemonHelloRejectedError,
   ProjectRemoveBlockedError,
   getDaemonAuthFailureReason,
@@ -2943,6 +2944,20 @@ test("reports a plugin reload failure that arrives after the session RPC deadlin
   } finally {
     vi.useRealTimers();
   }
+});
+
+// The host words these messages, so one can be empty or read like part of the error's own name.
+test.each(["Error", ""])("keeps the error's stack header whole when the host says %j", (said) => {
+  const error = new DaemonRpcError({
+    requestId: "r1",
+    requestType: "daemon.reload.request",
+    error: said,
+    code: "handler_error",
+  });
+
+  const header = `DaemonRpcError: ${said ? `${said} ` : ""}requestType=daemon.reload.request code=handler_error`;
+  expect(error.stack?.split("\n")[0]).toBe(header);
+  expect(error.stack?.split("\n")[1]).toMatch(/^\s+at /);
 });
 
 test("rejects a pending plugin reload when the connection closes", async () => {

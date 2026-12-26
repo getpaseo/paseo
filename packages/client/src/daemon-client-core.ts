@@ -1590,15 +1590,30 @@ export class DaemonRpcError extends Error {
   }
 }
 
+/**
+ * The host's sentence followed by the request it refused, for logs and diagnostic reports. People are
+ * shown `message`, which is the sentence alone.
+ */
+export function describeDaemonRpcError(error: DaemonRpcError): string {
+  return [
+    error.message,
+    error.requestType && `requestType=${error.requestType}`,
+    error.code && `code=${error.code}`,
+  ]
+    .filter(Boolean)
+    .join(" ");
+}
+
 function stackWithRequest(error: DaemonRpcError): string {
-  const parts = [error.message];
-  if (error.requestType) parts.push(`requestType=${error.requestType}`);
-  if (error.code) parts.push(`code=${error.code}`);
   const stack = error.stack ?? "";
-  // V8 and Hermes open the stack with the message, JavaScriptCore with the first call frame.
-  const header = stack.indexOf(error.message);
-  const frames = header === -1 ? `\n${stack}` : stack.slice(header + error.message.length);
-  return `${error.name}: ${parts.join(" ")}${frames}`;
+  const header = `${error.name}: ${describeDaemonRpcError(error)}`;
+  // V8 and Hermes open the stack with the name and message, JavaScriptCore with a call frame.
+  if (!stack.startsWith(`${error.name}:`) && !stack.startsWith(`${error.name}\n`)) {
+    return `${header}\n${stack}`;
+  }
+  const messageEnd = stack.indexOf(error.message, error.name.length) + error.message.length;
+  const frames = stack.indexOf("\n", messageEnd);
+  return frames === -1 ? header : header + stack.slice(frames);
 }
 
 export interface RemoveProjectOptions {
