@@ -1444,6 +1444,11 @@ test.describe("sidebar usage item and polling", () => {
     await page.setViewportSize(COMPACT);
     await expect(usageItem(page)).toHaveCount(0);
     const requestsBeforeHiding = usage.listRequests();
+    // Advance past the compact drawer's 50ms requestIdleCallback warmup before jumping 5 minutes.
+    // When the fold completes in <50ms, Playwright's fastForward clamps both the 50ms idle callback
+    // and TanStack Query's 5-minute gcTime to the same tick and runs gcTime first (lower timer ID),
+    // evicting cached reports right before the offscreen UsageSidebarItem mounts.
+    await fastForwardUsageClock(page, usage, 50);
     await fastForwardUsageClock(page, usage, 5 * 60_000);
     expect(usage.listRequests()).toEqual(requestsBeforeHiding);
 
