@@ -4,15 +4,17 @@ import { I18nextProvider } from "react-i18next";
 import { afterEach, describe, expect, it } from "vitest";
 import type { OutputMute } from "@/audio/output-mute";
 import { useDictation, type UseDictationResult } from "@/hooks/use-dictation";
-import { useDictationAudioSource } from "@/hooks/use-dictation-audio-source";
-import type { DictationAudioSource } from "@/hooks/use-dictation-audio-source.types";
+import {
+  type DictationAudioSource,
+  useDictationAudioSource,
+} from "@/hooks/use-dictation-audio-source";
 import type { DictationClient } from "@/hooks/use-dictation.shared";
 import { i18n } from "@/i18n/i18next";
 import { createFakeDictationDaemon } from "@/test-utils/fake-dictation-daemon";
 import { installSyntheticMicrophone } from "@/test-utils/synthetic-microphone";
 
 const latestHandle: { current: UseDictationResult | null } = { current: null };
-const latestAudioSource: { current: DictationAudioSource | null; segments: string[] } = {
+const latestAudioSource: { current: DictationAudioSource | null; segments: Uint8Array[] } = {
   current: null,
   segments: [],
 };
@@ -287,7 +289,7 @@ describe("useDictation", () => {
   });
 });
 
-function recordAudioSegment(segment: string) {
+function recordAudioSegment(segment: Uint8Array) {
   latestAudioSource.segments.push(segment);
 }
 
@@ -318,6 +320,8 @@ describe("useDictationAudioSource", () => {
       await normalStop;
     });
     expect(latestAudioSource.segments).toHaveLength(1);
+    expect(latestAudioSource.segments[0]).toBeInstanceOf(Uint8Array);
+    expect(latestAudioSource.segments[0].byteLength).toBeGreaterThan(0);
 
     // Discard during an in-flight non-discard stop invalidates the pending flush.
     latestAudioSource.segments.length = 0;

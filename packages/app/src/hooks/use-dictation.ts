@@ -1,13 +1,14 @@
+import { Buffer } from "buffer";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import { AudioCaptureStartError, type AudioCaptureStartFailure } from "@/audio";
 import { outputMute as defaultOutputMute, type OutputMute } from "@/audio/output-mute";
+import type { DictationAudioSourceStopOptions } from "@/dictation";
 import { createDictationMuteController } from "@/dictation/audio-source-mute";
 import { DictationStreamSender } from "@/dictation/dictation-stream-sender";
 import { completeDictation } from "@/dictation/result";
 import { useDictationAudioSource } from "@/hooks/use-dictation-audio-source";
-import type { DictationAudioSourceStopOptions } from "@/hooks/use-dictation-audio-source.types";
 import { generateMessageId } from "@/types/stream";
 import { AttemptGuard } from "@/utils/attempt-guard";
 import {
@@ -265,11 +266,13 @@ export function useDictation(
   }
 
   const audio = useDictationAudioSource({
-    onPcmSegment: (audioData) => {
+    onPcmSegment: (pcm16) => {
       if (discardsAudioRef.current) {
         return;
       }
-      senderRef.current?.enqueueSegment(audioData);
+      senderRef.current?.enqueueSegment(
+        Buffer.from(pcm16.buffer, pcm16.byteOffset, pcm16.byteLength).toString("base64"),
+      );
     },
     onError: (err) => {
       onErrorRef.current?.(err);
