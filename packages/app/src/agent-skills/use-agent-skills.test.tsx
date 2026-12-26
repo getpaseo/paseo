@@ -15,10 +15,23 @@ vi.mock("@/runtime/host-features", () => ({
   useHostFeature: (_serverId: string, feature: string) =>
     feature === "skillManagement" && runtime.supported,
 }));
-vi.mock("@/runtime/host-runtime", () => ({
-  useHostRuntimeClient: (serverId: string) => runtime.clients.get(serverId) ?? null,
-  useHostRuntimeIsConnected: () => runtime.connected,
-}));
+vi.mock("@/runtime/host-runtime", () => {
+  const store = {
+    subscribe: () => () => {},
+    getClient: (serverId: string) => runtime.clients.get(serverId) ?? null,
+    getSnapshot: (serverId: string) => ({
+      serverId,
+      client: runtime.clients.get(serverId) ?? null,
+      connectionStatus: runtime.connected ? ("online" as const) : ("offline" as const),
+    }),
+  };
+  return {
+    useHostRuntimeClient: (serverId: string) => runtime.clients.get(serverId) ?? null,
+    useHostRuntimeIsConnected: () => runtime.connected,
+    useHostRuntimeConnectionStatus: () => (runtime.connected ? "online" : "offline"),
+    useHostRuntimeStore: () => store,
+  };
+});
 vi.mock("@/contexts/toast-context", () => ({
   useToast: () => ({ error: vi.fn() }),
 }));
