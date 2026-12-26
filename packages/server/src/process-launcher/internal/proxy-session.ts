@@ -653,9 +653,6 @@ export class ProxySession {
   }
 
   private handleAttachTimeout(entry: SessionEntry, attachTimeoutMs: number): void {
-    this.clearEntryTimers(entry);
-    this.entries.delete(entry.id);
-
     const missingFds = entry.handle.missingAttachFds;
     this.options.logger?.warn?.(
       {
@@ -680,8 +677,6 @@ export class ProxySession {
       entry.payload.command,
     );
     entry.handle.failBeforeSpawn(error);
-    this.updateHelperRef();
-    this.maybeCloseRetired();
   }
 
   private handleSpawnTimeout(entry: SessionEntry): void {
@@ -825,14 +820,7 @@ export class ProxySession {
 
     for (const entry of entriesToFail) {
       this.clearEntryTimers(entry);
-      if (entry.handle.phase === "exited" || entry.handle.phase === "closed") {
-        continue;
-      }
-      if (entry.handle.phase === "spawning") {
-        entry.handle.failBeforeSpawn(crashError);
-      } else {
-        entry.handle.failAfterHelperCrash(crashError);
-      }
+      entry.handle.handleHelperLost(crashError);
     }
   }
 
@@ -921,14 +909,7 @@ export class ProxySession {
     }
 
     for (const entry of remainingEntries) {
-      if (entry.handle.phase === "exited" || entry.handle.phase === "closed") {
-        continue;
-      }
-      if (entry.handle.phase === "spawning") {
-        entry.handle.failBeforeSpawn(closeError);
-      } else {
-        entry.handle.failAfterHelperCrash(closeError);
-      }
+      entry.handle.handleHelperLost(closeError);
     }
 
     await this.cleanupSocketDir();

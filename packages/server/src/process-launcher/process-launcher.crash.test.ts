@@ -5,29 +5,118 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, test } from "vitest";
 import { createProcessLauncher, type ProcessLauncher } from "./index.js";
+import { SOCKET_HEADER_BYTE_LENGTH, TOKEN_BYTE_LENGTH } from "./internal/protocol.js";
 import { isProcessGoneOrZombie, waitUntil } from "./internal/test-helpers.js";
 
 const isLinux = process.platform === "linux";
 
-async function stallEventLoopInCheckPhase(
-  minDurationMs: number,
-  readyFilePath: string,
-  maxDurationMs = minDurationMs + 5_000,
-): Promise<void> {
+interface CheckPhaseStallOptions {
+  readonly minDurationMs: number;
+  readonly releaseFilePath: string;
+  readonly completedFilePath: string;
+  readonly maxDurationMs?: number;
+}
+
+async function stallEventLoopInCheckPhase(options: CheckPhaseStallOptions): Promise<void> {
+  const maxDurationMs = options.maxDurationMs ?? options.minDurationMs + 5_000;
   // Run the synchronous stall in libuv's check phase (setImmediate) so the next
   // tick starts with uv__update_time -> uv__run_timers BEFORE uv__io_poll, matching
   // real daemon stalls during I/O or check callbacks.
   await new Promise<void>((resolve) => {
     setImmediate(() => {
+      // Unblock the helper only after the daemon is already inside the stall so
+      // queued frames cannot arrive before the stall starts.
+      fs.writeFileSync(options.releaseFilePath, "1");
       const startedAt = Date.now();
-      const minEnd = startedAt + minDurationMs;
+      const minEnd = startedAt + options.minDurationMs;
       const maxEnd = startedAt + maxDurationMs;
-      while (Date.now() < minEnd || (!fs.existsSync(readyFilePath) && Date.now() < maxEnd)) {
+      while (
+        Date.now() < minEnd ||
+        (!fs.existsSync(options.completedFilePath) && Date.now() < maxEnd)
+      ) {
         // Intentional synchronous stall to test libuv timer-vs-poll ordering.
       }
       resolve();
     });
   });
+  expect(fs.existsSync(options.completedFilePath)).toBe(true);
+}
+
+/**
+ * Builds a custom helper script sharing one protocol-derived stdio header encoder
+ * and file-gated synchronization helper so fixture scenarios do not duplicate frame layout.
+ */
+function buildTestHelperScript(body: string): string {
+  return `
+    const cp = require("node:child_process");
+    const fs = require("node:fs");
+    const net = require("node:net");
+    const TOKEN_BYTES = ${TOKEN_BYTE_LENGTH};
+    const HEADER_BYTES = ${SOCKET_HEADER_BYTE_LENGTH};
+    let socketPath = null;
+    let token = null;
+
+    function encodeValidHeader(id, fd) {
+      const header = Buffer.allocUnsafe(HEADER_BYTES);
+      token.copy(header, 0, 0, TOKEN_BYTES);
+      header.writeUInt32BE(id, TOKEN_BYTES);
+      header.writeUInt32BE(fd, TOKEN_BYTES + 4);
+      return header;
+    }
+
+    function connectRawSocket() {
+      return new Promise((resolve, reject) => {
+        const socket = net.createConnection(socketPath);
+        socket.pause();
+        const fail = (err) => {
+          socket.destroy();
+          reject(err);
+        };
+        socket.once("error", fail);
+        socket.once("connect", () => {
+          socket.off("error", fail);
+          resolve(socket);
+        });
+      });
+    }
+
+    function writeHeaderAndConfigure(socket, header) {
+      return new Promise((resolve, reject) => {
+        socket.write(header, (err) => {
+          if (err) {
+            socket.destroy();
+            reject(err);
+            return;
+          }
+          socket.on("error", () => {});
+          if (socket._handle && typeof socket._handle.setBlocking === "function") {
+            socket._handle.setBlocking(true);
+          }
+          resolve(socket);
+        });
+      });
+    }
+
+    async function connectStdioSocket(id, fd, headerOverride) {
+      const socket = await connectRawSocket();
+      return writeHeaderAndConfigure(socket, headerOverride ?? encodeValidHeader(id, fd));
+    }
+
+    function waitForFile(filePath) {
+      return new Promise((resolve) => {
+        const check = () => {
+          if (fs.existsSync(filePath)) {
+            resolve();
+            return;
+          }
+          setTimeout(check, 10);
+        };
+        check();
+      });
+    }
+
+    ${body}
+  `;
 }
 
 describe.runIf(isLinux)("ProcessLauncher crash recovery & fault tolerance", () => {
@@ -442,29 +531,12 @@ describe.runIf(isLinux)("ProcessLauncher crash recovery & fault tolerance", () =
   test("survives daemon event-loop stall exceeding headerReadTimeoutMs after socket accept without dropping socket or rotating helper", async () => {
     const markerDir = makeTempDir("pl-header-stall-");
     const connectedFile = path.join(markerDir, "connected");
+    const releaseFile = path.join(markerDir, "release");
     const headerWrittenFile = path.join(markerDir, "header-written");
 
-    // Custom helper: connects stdout/stderr Unix sockets first, signals "connected",
-    // then delays 150ms before writing the 24-byte headers and spawning the child.
-    // The daemon accepts the sockets, stalls synchronously past HEADER_READ_TIMEOUT_MS (5000ms)
-    // while the helper writes the 24-byte headers into the kernel buffer, and then wakes up.
-    const helperScript = `
-      const cp = require("node:child_process");
-      const fs = require("node:fs");
-      const net = require("node:net");
-      let socketPath = null;
-      let token = null;
-
-      function writeHeader(socket, id, fd) {
-        return new Promise((resolve, reject) => {
-          const header = Buffer.allocUnsafe(24);
-          token.copy(header, 0, 0, 16);
-          header.writeUInt32BE(id, 16);
-          header.writeUInt32BE(fd, 20);
-          socket.write(header, (err) => (err ? reject(err) : resolve()));
-        });
-      }
-
+    // Connects stdio sockets first, signals "connected", and waits on releaseFile
+    // (written from inside the daemon's synchronous stall) before writing headers.
+    const helperScript = buildTestHelperScript(`
       process.on("message", async (msg) => {
         if (!msg || typeof msg !== "object") return;
         if (msg.type === "init") {
@@ -479,27 +551,15 @@ describe.runIf(isLinux)("ProcessLauncher crash recovery & fault tolerance", () =
         if (msg.type === "spawn") {
           const fds = [0, 1, 2].filter((fd) => msg.stdio[fd] === "pipe");
           const sockets = await Promise.all(
-            fds.map(
-              (fd) =>
-                new Promise((resolve, reject) => {
-                  const s = net.createConnection(socketPath);
-                  s.pause();
-                  s.once("error", reject);
-                  s.once("connect", () => resolve({ fd, socket: s }));
-                }),
-            ),
+            fds.map(async (fd) => ({ fd, socket: await connectRawSocket() })),
           );
           fs.writeFileSync(${JSON.stringify(connectedFile)}, "1");
-          await new Promise((r) => setTimeout(r, 150));
+          await waitForFile(${JSON.stringify(releaseFile)});
 
           const stdio = ["ignore", "ignore", "ignore"];
           try {
             for (const item of sockets) {
-              await writeHeader(item.socket, msg.id, item.fd);
-              item.socket.on("error", () => {});
-              if (item.socket._handle && typeof item.socket._handle.setBlocking === "function") {
-                item.socket._handle.setBlocking(true);
-              }
+              await writeHeaderAndConfigure(item.socket, encodeValidHeader(msg.id, item.fd));
               stdio[item.fd] = item.socket;
             }
           } catch (err) {
@@ -528,7 +588,7 @@ describe.runIf(isLinux)("ProcessLauncher crash recovery & fault tolerance", () =
           });
         }
       });
-    `;
+    `);
 
     const warnings: Array<{ fields: Record<string, unknown>; message: string }> = [];
     const launcher = createProcessLauncher({
@@ -547,10 +607,17 @@ describe.runIf(isLinux)("ProcessLauncher crash recovery & fault tolerance", () =
     const execPromise = launcher.execFile("sh", ["-c", "echo post-accept-stall-ok"]);
 
     await waitUntil(() => fs.existsSync(connectedFile), 5_000, "helper to connect stdio sockets");
-    // Give net.Server one turn to accept the connected sockets and arm headerTimer before stalling.
-    await new Promise<void>((resolve) => setTimeout(resolve, 40));
+    // Let net.Server run multiple poll turns to accept both sockets and arm headerTimer;
+    // the helper cannot send headers until releaseFile is written inside the stall.
+    for (let turn = 0; turn < 5; turn += 1) {
+      await new Promise<void>((resolve) => setTimeout(resolve, 10));
+    }
 
-    await stallEventLoopInCheckPhase(5_250, headerWrittenFile);
+    await stallEventLoopInCheckPhase({
+      minDurationMs: 5_250,
+      releaseFilePath: releaseFile,
+      completedFilePath: headerWrittenFile,
+    });
 
     const result = await Promise.race([
       execPromise,
@@ -571,26 +638,25 @@ describe.runIf(isLinux)("ProcessLauncher crash recovery & fault tolerance", () =
   test("survives daemon event-loop stall exceeding responseTimeoutMs during helper startup (readyTimer)", async () => {
     const markerDir = makeTempDir("pl-ready-stall-");
     const initReceivedFile = path.join(markerDir, "init-received");
+    const releaseFile = path.join(markerDir, "release");
     const readySentFile = path.join(markerDir, "ready-sent");
     const responseTimeoutMs = 1_500;
 
-    const helperScript = `
-      const fs = require("node:fs");
-      process.on("message", (msg) => {
+    const helperScript = buildTestHelperScript(`
+      process.on("message", async (msg) => {
         if (!msg || typeof msg !== "object") return;
         if (msg.type === "init") {
           fs.writeFileSync(${JSON.stringify(initReceivedFile)}, "1");
-          setTimeout(() => {
-            process.send({ type: "ready", pid: process.pid });
-            fs.writeFileSync(${JSON.stringify(readySentFile)}, "1");
-          }, 80);
+          await waitForFile(${JSON.stringify(releaseFile)});
+          process.send({ type: "ready", pid: process.pid });
+          fs.writeFileSync(${JSON.stringify(readySentFile)}, "1");
           return;
         }
         if (msg.type === "close") {
           process.exit(0);
         }
       });
-    `;
+    `);
 
     const warnings: Array<{ fields: Record<string, unknown>; message: string }> = [];
     const launcher = createProcessLauncher({
@@ -608,8 +674,14 @@ describe.runIf(isLinux)("ProcessLauncher crash recovery & fault tolerance", () =
 
     const startPromise = launcher.start();
     await waitUntil(() => fs.existsSync(initReceivedFile), 5_000, "helper to receive init");
+    // Confirm daemon has armed readyTimer and has not become ready before the stall begins.
+    expect(launcher.helperPid).toBeNull();
 
-    await stallEventLoopInCheckPhase(responseTimeoutMs + 250, readySentFile);
+    await stallEventLoopInCheckPhase({
+      minDurationMs: responseTimeoutMs + 250,
+      releaseFilePath: releaseFile,
+      completedFilePath: readySentFile,
+    });
 
     await expect(startPromise).resolves.toBeUndefined();
     expect(launcher.helperPid).not.toBeNull();
@@ -618,48 +690,14 @@ describe.runIf(isLinux)("ProcessLauncher crash recovery & fault tolerance", () =
 
   test("survives daemon event-loop stall exceeding attachTimeoutMs before socket accept (two-hop setImmediate)", async () => {
     const markerDir = makeTempDir("pl-pre-accept-stall-");
-    const spawnedSentFile = path.join(markerDir, "spawned-sent");
+    const releaseFile = path.join(markerDir, "release");
     const socketsConnectedFile = path.join(markerDir, "sockets-connected");
     const responseTimeoutMs = 1_500;
 
-    // Custom helper: sends IPC "spawned" BEFORE connecting stdio sockets so the daemon
-    // enters Phase B (attachTimer). After a brief delay (while the daemon is stalled in
-    // check phase), the helper connects stdout/stderr, writes 24-byte headers, spawns the
-    // child, and sends "exit". On wakeup, tick 1 accepts the sockets and tick 2 reads
-    // their 24-byte headers before two-hop setImmediate can expire.
-    const helperScript = `
-      const cp = require("node:child_process");
-      const fs = require("node:fs");
-      const net = require("node:net");
-      let socketPath = null;
-      let token = null;
-
-      function connectAndWriteHeader(id, fd) {
-        return new Promise((resolve, reject) => {
-          const socket = net.createConnection(socketPath);
-          socket.pause();
-          socket.once("error", reject);
-          socket.once("connect", () => {
-            const header = Buffer.allocUnsafe(24);
-            token.copy(header, 0, 0, 16);
-            header.writeUInt32BE(id, 16);
-            header.writeUInt32BE(fd, 20);
-            socket.write(header, (err) => {
-              if (err) {
-                socket.destroy();
-                reject(err);
-                return;
-              }
-              socket.on("error", () => {});
-              if (socket._handle && typeof socket._handle.setBlocking === "function") {
-                socket._handle.setBlocking(true);
-              }
-              resolve(socket);
-            });
-          });
-        });
-      }
-
+    // Sends IPC "spawned" before connecting stdio sockets, then waits on releaseFile
+    // (written from inside the daemon stall) so attachTimer is guaranteed armed before
+    // the stall begins and sockets connect only during the stall.
+    const helperScript = buildTestHelperScript(`
       process.on("message", async (msg) => {
         if (!msg || typeof msg !== "object") return;
         if (msg.type === "init") {
@@ -672,16 +710,14 @@ describe.runIf(isLinux)("ProcessLauncher crash recovery & fault tolerance", () =
           process.exit(0);
         }
         if (msg.type === "spawn") {
-          // Send "spawned" first so daemon arms attachTimer while sockets are not yet connected.
           process.send({ type: "spawned", id: msg.id, pid: process.pid });
-          fs.writeFileSync(${JSON.stringify(spawnedSentFile)}, "1");
-          await new Promise((r) => setTimeout(r, 150));
+          await waitForFile(${JSON.stringify(releaseFile)});
 
           const fds = [0, 1, 2].filter((fd) => msg.stdio[fd] === "pipe");
           const stdio = ["ignore", "ignore", "ignore"];
           const opened = [];
           for (const fd of fds) {
-            const s = await connectAndWriteHeader(msg.id, fd);
+            const s = await connectStdioSocket(msg.id, fd);
             opened.push(s);
             stdio[fd] = s;
           }
@@ -699,7 +735,7 @@ describe.runIf(isLinux)("ProcessLauncher crash recovery & fault tolerance", () =
           });
         }
       });
-    `;
+    `);
 
     const warnings: Array<{ fields: Record<string, unknown>; message: string }> = [];
     const launcher = createProcessLauncher({
@@ -716,14 +752,43 @@ describe.runIf(isLinux)("ProcessLauncher crash recovery & fault tolerance", () =
     await launcher.start();
 
     const helperPidBefore = launcher.helperPid!;
-    const execPromise = launcher.execFile("sh", ["-c", "echo pre-accept-stall-ok"]);
+    const child = launcher.spawn("sh", ["-c", "echo pre-accept-stall-ok"], {
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    let spawnFired = false;
+    child.once("spawn", () => {
+      spawnFired = true;
+    });
+    const outputPromise = new Promise<{ stdout: string; stderr: string; code: number | null }>(
+      (resolve, reject) => {
+        const stdoutChunks: Buffer[] = [];
+        const stderrChunks: Buffer[] = [];
+        child.stdout?.on("data", (chunk: Buffer) => stdoutChunks.push(chunk));
+        child.stderr?.on("data", (chunk: Buffer) => stderrChunks.push(chunk));
+        child.once("error", reject);
+        child.once("close", (code) =>
+          resolve({
+            stdout: Buffer.concat(stdoutChunks).toString("utf8"),
+            stderr: Buffer.concat(stderrChunks).toString("utf8"),
+            code,
+          }),
+        );
+      },
+    );
 
-    await waitUntil(() => fs.existsSync(spawnedSentFile), 5_000, "helper to send spawned IPC");
-    await new Promise<void>((resolve) => setTimeout(resolve, 40));
+    // Daemon-side precondition: IPC "spawned" processed (pid set, attachTimer armed),
+    // but stdio sockets have not attached yet (spawn event has not fired).
+    await waitUntil(() => child.pid !== undefined, 5_000, "daemon to process spawned IPC");
+    expect(spawnFired).toBe(false);
 
-    await stallEventLoopInCheckPhase(responseTimeoutMs + 250, socketsConnectedFile);
+    await stallEventLoopInCheckPhase({
+      minDurationMs: responseTimeoutMs + 250,
+      releaseFilePath: releaseFile,
+      completedFilePath: socketsConnectedFile,
+    });
 
-    const result = await execPromise;
+    const result = await outputPromise;
+    expect(result.code).toBe(0);
     expect(result.stdout.trim()).toBe("pre-accept-stall-ok");
     expect(result.stderr).toBe("");
     expect(launcher.helperPid).toBe(helperPidBefore);
@@ -735,41 +800,29 @@ describe.runIf(isLinux)("ProcessLauncher crash recovery & fault tolerance", () =
     // Live decoy process whose PID is reported as an already-exited child to prove
     // neither attach-timeout nor helper-crash kills an already-exited (reused) PID.
     const decoy = nodeSpawn("sleep", ["60"], { stdio: "ignore" });
+    const decoyClosed = new Promise<void>((resolve) => {
+      decoy.once("close", () => resolve());
+    });
     const decoyPid = decoy.pid!;
     expect(decoyPid).toBeGreaterThan(0);
 
-    try {
-      // Custom helper controlled by the first arg ("missing" | "truncated" | "invalid-token"):
-      // connects fd=1 validly, handles fd=2 according to the mode, reports spawned + exit
-      // with decoyPid so knownExit becomes true while fd=2 never attaches.
-      const faultyHelperScript = `
-        const net = require("node:net");
-        let socketPath = null;
-        let token = null;
+    // Obtain a real already-exited PID for the early 50ms execFile timeout case so a
+    // pre-spawn pendingKill cannot race with decoyPid.
+    const exitedChild = nodeSpawn("sh", ["-c", "true"], { stdio: "ignore" });
+    const harmlessExitedPid = exitedChild.pid!;
+    await new Promise<void>((resolve) => exitedChild.once("close", () => resolve()));
 
-        function connectWithHeader(headerBuf, closeImmediately) {
-          return new Promise((resolve) => {
-            const s = net.createConnection(socketPath);
-            s.on("error", () => {});
-            s.once("connect", () => {
-              s.write(headerBuf, () => {
-                if (closeImmediately) {
-                  s.end();
-                } else {
-                  setTimeout(() => s.destroy(), 50);
-                }
-                resolve();
-              });
+    try {
+      const faultyHelperScript = buildTestHelperScript(`
+        async function sendFaultySocket(headerBuf) {
+          const socket = await connectRawSocket();
+          await new Promise((resolve) => {
+            socket.on("error", () => {});
+            socket.write(headerBuf, () => {
+              socket.end();
+              resolve();
             });
           });
-        }
-
-        function validHeader(id, fd) {
-          const buf = Buffer.allocUnsafe(24);
-          token.copy(buf, 0, 0, 16);
-          buf.writeUInt32BE(id, 16);
-          buf.writeUInt32BE(fd, 20);
-          return buf;
         }
 
         process.on("message", async (msg) => {
@@ -785,20 +838,41 @@ describe.runIf(isLinux)("ProcessLauncher crash recovery & fault tolerance", () =
           }
           if (msg.type === "spawn") {
             const mode = msg.args[0] || "missing";
-            // Always connect fd=1 cleanly so staged sibling socket cleanup is exercised.
-            await connectWithHeader(validHeader(msg.id, 1), true);
-            if (mode === "truncated") {
-              await connectWithHeader(Buffer.alloc(10, 0x41), true);
-            } else if (mode === "invalid-token") {
-              const bad = validHeader(msg.id, 2);
-              bad[0] ^= 0xff;
-              await connectWithHeader(bad, true);
+            if (mode === "ipc-barrier") {
+              // Healthy probe command used as a FIFO IPC barrier to prove prior "exit"
+              // frames on this IPC channel were already processed by the daemon.
+              const fds = [0, 1, 2].filter((fd) => msg.stdio[fd] === "pipe");
+              const stdio = ["ignore", "ignore", "ignore"];
+              const opened = [];
+              for (const fd of fds) {
+                const s = await connectStdioSocket(msg.id, fd);
+                opened.push(s);
+                stdio[fd] = s;
+              }
+              const child = cp.spawn("sh", ["-c", "true"], { cwd: msg.cwd, env: msg.env, stdio });
+              for (const s of opened) s.destroy();
+              process.send({ type: "spawned", id: msg.id, pid: child.pid });
+              child.once("exit", (code, signal) => {
+                process.send({ type: "exit", id: msg.id, code, signal });
+              });
+              return;
             }
-            process.send({ type: "spawned", id: msg.id, pid: ${decoyPid} });
+
+            // Connect fd=1 cleanly so staged sibling socket cleanup is always exercised.
+            await sendFaultySocket(encodeValidHeader(msg.id, 1));
+            if (mode === "truncated" || mode === "short-timeout") {
+              await sendFaultySocket(Buffer.alloc(10, 0x41));
+            } else if (mode === "invalid-token") {
+              const bad = encodeValidHeader(msg.id, 2);
+              bad[0] ^= 0xff;
+              await sendFaultySocket(bad);
+            }
+            const reportedPid = mode === "short-timeout" ? ${harmlessExitedPid} : ${decoyPid};
+            process.send({ type: "spawned", id: msg.id, pid: reportedPid });
             process.send({ type: "exit", id: msg.id, code: 0, signal: null });
           }
         });
-      `;
+      `);
 
       const warnings: Array<{ fields: Record<string, unknown>; message: string }> = [];
       const launcher = createProcessLauncher({
@@ -822,7 +896,7 @@ describe.runIf(isLinux)("ProcessLauncher crash recovery & fault tolerance", () =
         });
         const events: string[] = [];
         let capturedError: NodeJS.ErrnoException | null = null;
-        const settled = new Promise<void>((resolve, reject) => {
+        await new Promise<void>((resolve, reject) => {
           const guard = setTimeout(
             () => reject(new Error(`spawn(${variant}) hung past attachTimeoutMs`)),
             responseTimeoutMs + 2_500,
@@ -839,17 +913,17 @@ describe.runIf(isLinux)("ProcessLauncher crash recovery & fault tolerance", () =
             resolve();
           });
         });
-        await settled;
         expect(events).toEqual(["error", "close"]);
         expect(capturedError?.code).toBe("ETIMEDOUT");
       }
 
-      // 2) execFile with long 30s timeout and short 50ms timeout both reject promptly.
+      // 2) execFile with long 30s timeout (stale decoy PID) and short 50ms early timeout
+      //    (separate harmless PID so early pre-spawn SIGKILL cannot race with decoyPid).
       const longTimeoutPromise = launcher.execFile("fake-cmd", ["missing"], {
         timeout: 30_000,
         killSignal: "SIGKILL",
       });
-      const shortTimeoutPromise = launcher.execFile("fake-cmd", ["truncated"], {
+      const shortTimeoutPromise = launcher.execFile("fake-cmd", ["short-timeout"], {
         timeout: 50,
         killSignal: "SIGKILL",
       });
@@ -899,10 +973,6 @@ describe.runIf(isLinux)("ProcessLauncher crash recovery & fault tolerance", () =
       const crashChild = launcher.spawn("fake-cmd", ["missing"], {
         stdio: ["ignore", "pipe", "pipe"],
       });
-      await waitUntil(() => crashChild.pid === decoyPid, 3_000, "crashChild to receive spawned");
-      // Give the immediately-following IPC "exit" message a turn to arrive before killing helper.
-      await new Promise<void>((resolve) => setTimeout(resolve, 40));
-
       const crashEvents: string[] = [];
       const crashSettled = new Promise<void>((resolve, reject) => {
         const guard = setTimeout(
@@ -916,6 +986,12 @@ describe.runIf(isLinux)("ProcessLauncher crash recovery & fault tolerance", () =
           resolve();
         });
       });
+
+      await waitUntil(() => crashChild.pid === decoyPid, 3_000, "crashChild to receive spawned");
+      // Strict FIFO IPC barrier: completing a subsequent command on the same helper
+      // proves the daemon already processed crashChild's earlier IPC "exit" frame.
+      await launcher.execFile("fake-cmd", ["ipc-barrier"]);
+
       process.kill(launcher.helperPid!, "SIGKILL");
       await crashSettled;
       expect(crashEvents).toEqual(["error", "close"]);
@@ -932,12 +1008,14 @@ describe.runIf(isLinux)("ProcessLauncher crash recovery & fault tolerance", () =
       ).toBe(true);
       expect(warnings.some((w) => w.message.includes("rejected invalid header"))).toBe(true);
     } finally {
-      try {
-        process.kill(decoyPid, "SIGKILL");
-      } catch {
-        // Ignore if already exited.
+      if (!isProcessGoneOrZombie(decoyPid)) {
+        try {
+          process.kill(decoyPid, "SIGKILL");
+        } catch {
+          // Ignore if already exited.
+        }
       }
-      await new Promise<void>((resolve) => decoy.once("close", () => resolve()));
+      await decoyClosed;
     }
   });
 
@@ -945,14 +1023,8 @@ describe.runIf(isLinux)("ProcessLauncher crash recovery & fault tolerance", () =
     const responseTimeoutMs = 1_200;
     const childPidFile = path.join(makeTempDir("pl-live-missing-"), "child.pid");
 
-    const helperScript = `
-      const cp = require("node:child_process");
-      const fs = require("node:fs");
-      const net = require("node:net");
-      let socketPath = null;
-      let token = null;
-
-      process.on("message", (msg) => {
+    const helperScript = buildTestHelperScript(`
+      process.on("message", async (msg) => {
         if (!msg || typeof msg !== "object") return;
         if (msg.type === "init") {
           socketPath = msg.socketPath;
@@ -965,31 +1037,22 @@ describe.runIf(isLinux)("ProcessLauncher crash recovery & fault tolerance", () =
         }
         if (msg.type === "spawn") {
           // Connect only fd=1; intentionally drop fd=2 while spawning a live sleep child.
-          const s = net.createConnection(socketPath);
-          s.on("error", () => {});
-          s.once("connect", () => {
-            const header = Buffer.allocUnsafe(24);
-            token.copy(header, 0, 0, 16);
-            header.writeUInt32BE(msg.id, 16);
-            header.writeUInt32BE(1, 20);
-            s.write(header, () => {
-              const child = cp.spawn(msg.command, msg.args, {
-                cwd: msg.cwd,
-                env: msg.env,
-                stdio: ["ignore", s, "ignore"],
-                detached: msg.detached,
-              });
-              s.destroy();
-              fs.writeFileSync(${JSON.stringify(childPidFile)}, String(child.pid));
-              process.send({ type: "spawned", id: msg.id, pid: child.pid });
-              child.once("exit", (code, signal) => {
-                process.send({ type: "exit", id: msg.id, code, signal });
-              });
-            });
+          const s = await connectStdioSocket(msg.id, 1);
+          const child = cp.spawn(msg.command, msg.args, {
+            cwd: msg.cwd,
+            env: msg.env,
+            stdio: ["ignore", s, "ignore"],
+            detached: msg.detached,
+          });
+          s.destroy();
+          fs.writeFileSync(${JSON.stringify(childPidFile)}, String(child.pid));
+          process.send({ type: "spawned", id: msg.id, pid: child.pid });
+          child.once("exit", (code, signal) => {
+            process.send({ type: "exit", id: msg.id, code, signal });
           });
         }
       });
-    `;
+    `);
 
     const warnings: Array<{ fields: Record<string, unknown>; message: string }> = [];
     const launcher = createProcessLauncher({
@@ -1054,7 +1117,13 @@ describe.runIf(isLinux)("ProcessLauncher crash recovery & fault tolerance", () =
         ),
       ).toBe(true);
     } finally {
-      if (livePid > 0) {
+      if (livePid === 0 && fs.existsSync(childPidFile)) {
+        const parsed = Number(fs.readFileSync(childPidFile, "utf8").trim());
+        if (Number.isInteger(parsed) && parsed > 0) {
+          livePid = parsed;
+        }
+      }
+      if (livePid > 0 && !isProcessGoneOrZombie(livePid)) {
         try {
           process.kill(-livePid, "SIGKILL");
         } catch {
@@ -1077,40 +1146,7 @@ describe.runIf(isLinux)("ProcessLauncher crash recovery & fault tolerance", () =
     // socket_error after we delete helper #1's socket dir, retiring helper #1 and
     // rotating to helper #2. Helper #1 must drain its wedged entry at attachTimeoutMs
     // and exit cleanly instead of leaking forever.
-    const helperScript = `
-      const cp = require("node:child_process");
-      const net = require("node:net");
-      let socketPath = null;
-      let token = null;
-
-      function connectStdio(id, fd) {
-        return new Promise((resolve, reject) => {
-          const s = net.createConnection(socketPath);
-          s.pause();
-          let done = false;
-          const fail = (err) => {
-            if (done) return;
-            done = true;
-            s.destroy();
-            reject(err);
-          };
-          s.once("error", fail);
-          s.once("connect", () => {
-            const header = Buffer.allocUnsafe(24);
-            token.copy(header, 0, 0, 16);
-            header.writeUInt32BE(id, 16);
-            header.writeUInt32BE(fd, 20);
-            s.write(header, (err) => {
-              if (err) return fail(err);
-              done = true;
-              s.off("error", fail);
-              s.on("error", () => {});
-              resolve(s);
-            });
-          });
-        });
-      }
-
+    const helperScript = buildTestHelperScript(`
       process.on("message", async (msg) => {
         if (!msg || typeof msg !== "object") return;
         if (msg.type === "init") {
@@ -1124,7 +1160,7 @@ describe.runIf(isLinux)("ProcessLauncher crash recovery & fault tolerance", () =
         }
         if (msg.type === "spawn") {
           if (msg.args[0] === "wedge") {
-            const s1 = await connectStdio(msg.id, 1);
+            const s1 = await connectStdioSocket(msg.id, 1);
             s1.end();
             process.send({ type: "spawned", id: msg.id, pid: process.pid });
             process.send({ type: "exit", id: msg.id, code: 0, signal: null });
@@ -1135,7 +1171,7 @@ describe.runIf(isLinux)("ProcessLauncher crash recovery & fault tolerance", () =
           const opened = [];
           try {
             for (const fd of fds) {
-              const s = await connectStdio(msg.id, fd);
+              const s = await connectStdioSocket(msg.id, fd);
               opened.push(s);
               stdio[fd] = s;
             }
@@ -1162,7 +1198,7 @@ describe.runIf(isLinux)("ProcessLauncher crash recovery & fault tolerance", () =
           });
         }
       });
-    `;
+    `);
 
     const launcher = createProcessLauncher({
       mode: "proxy",

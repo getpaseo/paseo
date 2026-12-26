@@ -277,7 +277,14 @@ export class ProxiedChildProcess extends EventEmitter {
     this.closeWithFailure(error, resolvedCode, resolvedSignal);
   }
 
-  failAfterHelperCrash(error: NodeJS.ErrnoException): void {
+  handleHelperLost(error: NodeJS.ErrnoException): void {
+    if (this.lifecyclePhase === "exited" || this.lifecyclePhase === "closed") {
+      return;
+    }
+    if (this.lifecyclePhase === "spawning") {
+      this.failBeforeSpawn(error);
+      return;
+    }
     const willBeKilled = this.killed || (this.pid !== undefined && !this.knownExit);
     const closeSignal = willBeKilled ? (this.signalCode ?? "SIGKILL") : this.signalCode;
     this.closeWithFailure(error, this.exitCode, closeSignal);
