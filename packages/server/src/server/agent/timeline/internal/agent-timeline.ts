@@ -320,14 +320,19 @@ export class AgentTimeline {
   reconcileProviderHistory(
     scope: TimelineScope,
     entries: readonly TimelineEntry[],
-    options?: { publish?: (commits: TimelineCommit[]) => void },
+    options?: {
+      publish?: (commits: TimelineCommit[]) => void;
+      validate?: (head: TimelineHead) => void;
+    },
   ): Promise<TimelineReconcileResult> {
     return this.run(scope, async () => {
       const head = await this.requireHead(scope);
       if (head.rewind) return { kind: "rewind_open" };
       if (head.providerSwitch) return { kind: "provider_switch_open" };
+      const promptRows = await this.backendFor(scope).promptRows(scope);
+      options?.validate?.(head);
       const plan = planProviderHistory({
-        promptRows: await this.backendFor(scope).promptRows(scope),
+        promptRows,
         provider: entries.map(withProviderMessageId),
         activeSegmentStartSeq: head.activeSegmentStartSeq,
       });

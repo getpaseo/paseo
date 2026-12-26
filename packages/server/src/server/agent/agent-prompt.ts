@@ -49,6 +49,10 @@ export class AgentModeUnavailableError extends Error {}
 export class AgentTurnStartRejectedError extends Error {}
 
 export interface StartAgentRunOptions {
+  /** Guard an idle send against a writer swap during dispatch. */
+  checkTarget?: () => void;
+  beforeTurn?: () => void | Promise<void>;
+  releaseUndelivered?: () => void;
   idleOnly?: boolean;
   /** Skip plugin-reload lifecycle checks when caller already holds the agent lifecycle lock. */
   skipPluginReload?: boolean;
@@ -168,9 +172,14 @@ async function steerOrReplaceActiveRun(
   }
   const submissionOptions = toSubmissionOptions(options.runOptions, options);
   const steerOptions =
-    submissionOptions || options.clearPendingPermissions || options.replaceRunning === false
+    submissionOptions ||
+    options.beforeTurn ||
+    options.clearPendingPermissions ||
+    options.replaceRunning === false
       ? {
           ...submissionOptions,
+          beforeTurn: options.beforeTurn,
+          releaseUndelivered: options.releaseUndelivered,
           ...(options.clearPendingPermissions ? { clearPendingPermissions: true } : {}),
           ...(options.replaceRunning === false ? { allowReplace: false } : {}),
         }
@@ -203,8 +212,18 @@ async function startOrReplaceRun(
   iterator: AsyncGenerator<import("./agent-sdk-types.js").AgentStreamEvent>;
   replaced: boolean;
 }> {
-  const submissionOptions = toSubmissionOptions(options?.runOptions, options ?? {});
+  const metadata = toSubmissionOptions(options?.runOptions, options ?? {});
+  const submissionOptions =
+    options?.beforeTurn || options?.checkTarget
+      ? {
+          ...metadata,
+          beforeTurn: options.beforeTurn,
+          checkTarget: options.checkTarget,
+          releaseUndelivered: options.releaseUndelivered,
+        }
+      : metadata;
   const replaced = Boolean(options?.replaceRunning && agentManager.hasInFlightRun(agentId));
+  options?.checkTarget?.();
   const iterator = replaced
     ? await agentManager.replaceAgentRun(agentId, prompt, submissionOptions, promptStart)
     : agentManager.streamAgent(agentId, prompt, submissionOptions, promptStart);
@@ -275,11 +294,14 @@ export async function startAgentRun(
   // in-flight turn — replaceAgentRun would interrupt the running turn. The
   // intercept lives at this layer so it covers every prompt entrypoint.
   const admit = options?.admit;
-  const admitCommand = admit
-    ? () => {
-        if (!admit()) throw new Error("Queued agent message was withdrawn");
-      }
-    : undefined;
+  const admitCommand =
+    admit || options?.checkTarget || options?.beforeTurn
+      ? () => {
+          if (admit?.() === false) throw new Error("Queued agent message was withdrawn");
+          options?.checkTarget?.();
+          return options?.beforeTurn?.();
+        }
+      : undefined;
   if (
     await agentManager.tryRunOutOfBand(
       agentId,
@@ -316,6 +338,7 @@ async function startAgentRunInner(
   promptStart: ForegroundPromptStart,
 ): Promise<PromptDispatchResult> {
   const snapshot = agentManager.getAgent(agentId);
+  options?.checkTarget?.();
   const steered = options?.idleOnly
     ? null
     : await steerOrReplaceActiveRun(agentManager, agentId, prompt, options, promptStart);
@@ -405,7 +428,8 @@ export interface SendPromptToAgentParams {
   idleOnly?: boolean;
   admit?: StartAgentRunOptions["admit"];
   /** Awaited after the agent is loaded and its mode is set, before the prompt is handed to a run. */
-  beforeDispatch?: () => Promise<void>;
+  beforeDispatch?: () => void | Promise<void>;
+  releaseUndelivered?: () => void;
   onDispatch?: StartAgentRunOptions["onDispatch"];
   agentManager: AgentManager;
   agentStorage: AgentStorage;
@@ -667,13 +691,26 @@ export async function sendPreparedPromptToAgent(
     }
   }
 
-  await params.beforeDispatch?.();
+  // History reads can fail safely before the receipt becomes pending.
+  const checkTarget = await params.agentManager.prepareHistoryForSend(params.agentId);
+  // Only defer direct delivery receipts. Queued provider switches apply settings here.
+  const beforeTurn =
+    !params.idleOnly &&
+    !params.admit &&
+    params.agentManager.getAgent(params.agentId)?.session?.prepareHistoryForSend
+      ? params.beforeDispatch
+      : undefined;
+  if (!beforeTurn) await params.beforeDispatch?.();
+  checkTarget?.();
   if (!params.idleOnly && params.admit?.() === false) {
     throw new Error("Queued agent message was withdrawn");
   }
   return await startAgentRun(params.agentManager, params.agentId, params.prompt, params.logger, {
+    checkTarget,
+    releaseUndelivered: beforeTurn ? params.releaseUndelivered : undefined,
+    beforeTurn,
     replaceRunning: params.replaceRunning ?? !params.idleOnly,
-    idleOnly: params.idleOnly,
+    idleOnly: checkTarget && beforeTurn ? true : params.idleOnly,
     admit: params.admit,
     onDispatch: params.onDispatch,
     activeTurnBehavior: params.activeTurnBehavior,

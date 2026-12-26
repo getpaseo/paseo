@@ -4461,6 +4461,55 @@ describe("Codex app-server provider", () => {
     appServer.assertNoErrors();
   });
 
+  test("keys send history by the resumed writer, not the persisted thread id", async () => {
+    let loaded = false;
+    const first = createFakeCodexAppServer({
+      "thread/loaded/list": () => ({ data: loaded ? ["saved-thread"] : [] }),
+    });
+    const second = createFakeCodexAppServer();
+    let child = first.child;
+    const session = new CodexAppServerAgentSession(
+      createConfig(),
+      { sessionId: "saved-thread" },
+      createTestLogger(),
+      async () => child,
+    );
+    try {
+      const writer = await session.prepareHistoryForSend();
+      expect(writer?.()).toBe(true);
+      loaded = true;
+      expect(await session.prepareHistoryForSend()).toBe(writer);
+      loaded = false;
+      const [a, b] = await Promise.all([
+        session.prepareHistoryForSend(),
+        session.prepareHistoryForSend(),
+      ]);
+      expect(a).toBe(b);
+      expect(a?.()).toBe(true);
+      expect(writer?.()).toBe(false);
+      expect(first.requests().filter((r) => r.method === "thread/resume")).toHaveLength(2);
+      first.disconnect();
+      child = second.child;
+      await expect.poll(() => a?.()).toBe(false);
+      const replacement = await session.prepareHistoryForSend();
+      expect(replacement).not.toBe(writer);
+      expect(replacement?.()).toBe(true);
+      expect(writer?.()).toBe(false);
+      await expect(
+        session.startTurn("stale", undefined, () => {
+          if (!writer?.()) throw new Error("writer changed");
+        }),
+      ).rejects.toThrow("writer changed");
+      expect(second.requests().some((r) => r.method === "turn/start")).toBe(false);
+      for (const server of [first, second]) {
+        expect(server.requests().filter((r) => r.method === "thread/items/list")).toHaveLength(0);
+        server.assertNoErrors();
+      }
+    } finally {
+      await session.close();
+    }
+  });
+
   test("resumes a Codex thread without asking for its turns", async () => {
     const appServer = createFakeCodexAppServer();
     const provider = createProviderWithFakeAppServer(appServer);
@@ -4819,6 +4868,32 @@ describe("Codex app-server provider", () => {
       { method: "thread/read", params: { threadId: "missing-thread-id" } },
     ]);
     appServer.assertNoErrors();
+  });
+
+  test("a rewind retires the resumed writer before the next send", async () => {
+    const appServer = createFakeCodexAppServer({
+      "thread/loaded/list": () => ({ data: ["thread-1", "forked-thread"] }),
+    });
+    const session = new CodexAppServerAgentSession(
+      createConfig(),
+      { sessionId: "thread-1" },
+      createTestLogger(),
+      async () => appServer.child,
+    );
+    try {
+      const writer = await session.prepareHistoryForSend();
+      expect(writer?.()).toBe(true);
+      await session.startTurn("first");
+      emitCodexUserMessage(appServer, { id: "first", text: "first", turnId: "turn-first" });
+      appServer.completeTurn();
+      await expect.poll(() => session.canStopRuntime()).toBe(true);
+      await session.revertConversation({ messageId: "first" });
+      expect(writer?.()).toBe(false);
+      expect(await session.prepareHistoryForSend()).toBeUndefined();
+      appServer.assertNoErrors();
+    } finally {
+      await session.close();
+    }
   });
 
   test("rewinds the conversation to a freshly emitted Codex user message id", async () => {

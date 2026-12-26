@@ -12046,7 +12046,7 @@ export class Session {
       }
       let switchQueued = false;
       const identity = this.promptIdentity(this.accessSession?.promptAuthor());
-      const send = async (beforeDispatch: () => Promise<void>): Promise<"queued" | void> => {
+      const send = async (beforeDispatch: () => void): Promise<"queued" | void> => {
         await this.enforceAgentMessagePolicy({
           agentId,
           text: msg.text,
@@ -12081,7 +12081,7 @@ export class Session {
               authorsByMessageId: joined.authorsByMessageId,
               caller: identity?.caller,
               messageId: msg.messageId,
-              beforeDispatch,
+              beforeDispatch: async () => beforeDispatch(),
             }),
         );
         if (switched.disposition === "queued") {
@@ -12318,7 +12318,10 @@ export class Session {
           this.handleAgentRunError(agentId, error, "Failed to dispatch queued agent message");
         });
       };
-      const send = async (beforeDispatch: () => Promise<void>): Promise<"queued" | void> => {
+      const send = async (
+        beforeDispatch: () => void,
+        releaseUndelivered?: () => void,
+      ): Promise<"queued" | void> => {
         await this.enforceAgentMessagePolicy({
           agentId,
           text: msg.text,
@@ -12344,6 +12347,7 @@ export class Session {
           sessionMode: msg.sessionMode,
           clearPendingPermissions: true,
           beforeDispatch,
+          releaseUndelivered,
           logger: this.sessionLogger,
         });
         if (result.disposition === "queued") {
