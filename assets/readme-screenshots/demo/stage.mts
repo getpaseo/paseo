@@ -239,7 +239,7 @@ async function main(): Promise<void> {
     ).id,
   });
   setClock(120);
-  const dotfiles = await macbook.checkout(dotfilesProject, "skills / dotfiles", dotfilesRepo);
+  const dotfiles = await macbook.checkout(dotfilesProject, "skills / dotfiles");
   done.push({
     host: macbook,
     id: (

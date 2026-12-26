@@ -10,6 +10,11 @@ export interface DemoWorkspace {
   cwd: string;
 }
 
+export interface DemoProject {
+  id: string;
+  directory: string;
+}
+
 export type DemoHost = Awaited<ReturnType<typeof startDemoHost>>;
 
 export async function startDemoHost<Provider extends string>(options: {
@@ -55,19 +60,23 @@ export async function startDemoHost<Provider extends string>(options: {
     port: daemon.port,
     paseoHome: daemon.paseoHome,
 
-    async addProject(directory: string): Promise<string> {
+    async addProject(directory: string): Promise<DemoProject> {
       const { project, error } = await client.addProject(directory);
       if (!project) throw new Error(`Could not add ${directory}: ${error}`);
-      return project.projectId;
+      return { id: project.projectId, directory };
     },
 
     /** Opens a workspace on a new branch from `main`. */
-    async worktree(projectId: string, title: string, branchName: string): Promise<DemoWorkspace> {
+    async worktree(
+      project: DemoProject,
+      title: string,
+      branchName: string,
+    ): Promise<DemoWorkspace> {
       const { workspace, error } = await client.createWorkspace({
         title,
         source: {
           kind: "worktree",
-          projectId,
+          projectId: project.id,
           action: "branch-off",
           baseBranch: "main",
           branchName,
@@ -78,13 +87,13 @@ export async function startDemoHost<Provider extends string>(options: {
     },
 
     /** Opens a workspace on the project's own checkout. */
-    async checkout(projectId: string, title: string, directory: string): Promise<DemoWorkspace> {
+    async checkout(project: DemoProject, title: string): Promise<DemoWorkspace> {
       const { workspace, error } = await client.createWorkspace({
         title,
-        source: { kind: "directory", path: directory, projectId },
+        source: { kind: "directory", path: project.directory, projectId: project.id },
       });
       if (!workspace) throw new Error(`No workspace for ${title}: ${error}`);
-      return { id: workspace.id, cwd: directory };
+      return { id: workspace.id, cwd: project.directory };
     },
 
     /** Starts an agent that replays the script. */

@@ -91,21 +91,21 @@ const repository = (repo) => ({
 
 const rateLimit = { limit: 5000, remaining: 4900, resetAt: time(-50) };
 
+/** Starts each workspace's part of a batch query. */
+const BATCH_ALIAS = /\b(?:t|origin)\d+\s*:\s*repository\s*\(/;
+
 /** The daemon asks about many workspaces in one query, with one `tN` alias per workspace. */
 function batch(query) {
   const data = { rateLimit };
-  const parts = query
-    .replace(/\s+/g, " ")
-    .split(/(?=\b(?:t|origin)\d+: ?repository ?\()/)
-    .slice(1);
+  const parts = query.split(new RegExp(`(?=${BATCH_ALIAS.source})`)).slice(1);
   for (const part of parts) {
     const alias = part.match(/^\w+/)[0];
-    const owner = part.match(/\bowner: ?"([^"]+)"/)?.[1];
-    const name = part.match(/\bname: ?"([^"]+)"/)?.[1];
+    const owner = part.match(/\bowner\s*:\s*"([^"]+)"/)?.[1];
+    const name = part.match(/\bname\s*:\s*"([^"]+)"/)?.[1];
     const repo = `${owner}/${name}`;
     const requests = REPOS[repo] ?? [];
-    const branch = part.match(/\bheadRefName: ?"([^"]+)"/)?.[1];
-    const number = Number(part.match(/\bpullRequest ?\(number: ?(\d+)/)?.[1]);
+    const branch = part.match(/\bheadRefName\s*:\s*"([^"]+)"/)?.[1];
+    const number = Number(part.match(/\bpullRequest\s*\(\s*number\s*:\s*(\d+)/)?.[1]);
     if (!owner || !name || (alias.startsWith("t") && !branch && !number)) unanswered(part);
     data[alias] = repository(repo);
     if (branch) {
@@ -168,7 +168,7 @@ if (args[0] === "--version") {
       graphql: { limit: 5000, remaining: 4900, reset: Math.floor(Date.now() / 1000) + 3000 },
     },
   });
-} else if (command === "api graphql" && /\bt\d+: repository/.test(text)) {
+} else if (command === "api graphql" && BATCH_ALIAS.test(text)) {
   print(batch(field("query")));
 } else if (command === "api graphql" && field("number")) {
   const repo = `${field("owner")}/${field("name")}`;

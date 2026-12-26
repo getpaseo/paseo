@@ -101,11 +101,7 @@ async function main(): Promise<void> {
       ],
     },
   });
-  const dotfilesWorkspace = await host.checkout(
-    dotfiles,
-    "Add a tmux status line",
-    path.join(codeRoot, "dotfiles"),
-  );
+  const dotfilesWorkspace = await host.checkout(dotfiles, "Add a tmux status line");
   const tmuxAgent = await agent({
     provider: "claude",
     workspace: dotfilesWorkspace,
