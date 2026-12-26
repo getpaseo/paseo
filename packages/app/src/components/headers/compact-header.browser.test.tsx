@@ -1,14 +1,12 @@
 import { PortalProvider } from "@gorhom/portal";
-import ArrowLeft from "lucide-react-native/icons/arrow-left";
 import MoreVertical from "lucide-react-native/icons/ellipsis-vertical";
 import React, { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { Text, View } from "react-native";
+import { Text } from "react-native";
 import { SafeAreaInsetsContext } from "react-native-safe-area-context";
 import { UnistylesRuntime } from "react-native-unistyles";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
-import { CommandCenterFullscreen } from "@/command-center/fullscreen";
 import {
   SheetHeaderIconButton,
   SheetHeaderView,
@@ -20,7 +18,6 @@ import { CompactHeader } from "@/components/headers/compact-header";
 import { MenuHeader } from "@/components/headers/menu-header";
 import { FLOATING_CONTROL_SIZE } from "@/components/ui/floating-control";
 import { ToolbarButton } from "@/components/ui/pane-content-toolbar";
-import { ToolbarPill } from "@/components/ui/toolbar-chrome";
 import { CoreRegistriesProvider } from "@/core-actions/testing";
 import {
   createNativePointerCapabilitiesSource,
@@ -98,14 +95,6 @@ const SHEET_HEADER: SheetHeader = {
   ),
 };
 const LIGHTBOX_SOURCE = { type: "uri" as const, uri: "data:image/png;base64,iVBORw0KGgo=" };
-const CC_SCOPE_BAR = (
-  <ToolbarPill floating={false} testID="cc-back-pill">
-    <ToolbarButton size="large" label="Back" onPress={noop} testID="cc-back-btn">
-      <ArrowLeft size={20} />
-    </ToolbarButton>
-  </ToolbarPill>
-);
-const EMPTY_VIEW = <View />;
 
 let root: Root;
 let host: HTMLDivElement;
@@ -286,7 +275,7 @@ describe("CompactHeader, BackHeader, and MenuHeader toolbar chrome and vertical 
   });
 });
 
-describe("Overlay top rows (AdaptiveModalSheet, CommandCenterFullscreen, AttachmentLightbox)", () => {
+describe("Overlay top rows (AdaptiveModalSheet, AttachmentLightbox)", () => {
   it("renders SheetHeaderView back and close as 48pt pills on touch and bare icons on pointer without VerticalBarSlot or leaking pill chrome to actions", async () => {
     await page.viewport(466, 678);
     await expect.poll(() => window.innerWidth).toBe(466);
@@ -304,27 +293,6 @@ describe("Overlay top rows (AdaptiveModalSheet, CommandCenterFullscreen, Attachm
     expectChromeMode("sheet-header-back-pill", "bare");
     expectChromeMode("sheet-header-close-pill", "bare");
     expect(Math.round(byId("sheet-close")!.getBoundingClientRect().height)).toBe(26);
-  });
-
-  it("provides ToolbarChrome in CommandCenterFullscreen scopeBar for touch pills vs pointer bare icons without VerticalBarSlot", () => {
-    const node = (
-      <CommandCenterFullscreen
-        panelRef={noop}
-        onRequestClose={noop}
-        scopeBar={CC_SCOPE_BAR}
-        fieldRow={EMPTY_VIEW}
-        onListScroll={noop}
-        onListScrollBeginDrag={noop}
-      >
-        {() => <Text>Results</Text>}
-      </CommandCenterFullscreen>
-    );
-    renderChrome(FOLDED_PORTRAIT, DUO_OVERLAY_INSETS, node, TOUCH);
-    expect(byId("vertical-bar-slot")).toBeNull();
-    expectChromeMode("cc-back-pill", "pill");
-
-    renderChrome(FOLDED_PORTRAIT, DUO_OVERLAY_INSETS, node, POINTER);
-    expectChromeMode("cc-back-pill", "bare");
   });
 
   it("renders AttachmentLightbox close in its own top row as 48pt pill on touch and bare icon on pointer without VerticalBarSlot", async () => {

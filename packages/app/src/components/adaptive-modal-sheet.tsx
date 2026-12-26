@@ -188,14 +188,10 @@ const styles = StyleSheet.create((theme) => ({
     alignItems: "center",
     gap: theme.spacing[2],
     flexShrink: 0,
+  },
+  headerTrailingHang: {
     marginVertical: HEADER_BUTTON_HANG,
     marginRight: HEADER_BUTTON_HANG,
-  },
-  headerTrailingPill: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: theme.spacing[2],
-    flexShrink: 0,
   },
   // Without a header the close button floats over the card's top-right corner.
   floatingClose: {
@@ -536,11 +532,10 @@ export function SheetHeaderView({
             {header.subtitle}
           </View>
           <View
-            style={
-              toolbarStyle === "pill" && showCloseButton
-                ? styles.headerTrailingPill
-                : styles.headerTrailing
-            }
+            style={[
+              styles.headerTrailing,
+              !(toolbarStyle === "pill" && showCloseButton) && styles.headerTrailingHang,
+            ]}
           >
             {header.actions}
             {showCloseButton ? (
@@ -593,7 +588,11 @@ export function InlineHeaderView({ header }: { header: SheetHeader }) {
             <Text style={styles.inlineTitle} numberOfLines={1} testID={header.titleTestID}>
               {header.title}
             </Text>
-            {header.actions ? <View style={styles.headerTrailing}>{header.actions}</View> : null}
+            {header.actions ? (
+              <View style={[styles.headerTrailing, styles.headerTrailingHang]}>
+                {header.actions}
+              </View>
+            ) : null}
           </View>
         </IconButtonChromeProvider>
       ) : null}
