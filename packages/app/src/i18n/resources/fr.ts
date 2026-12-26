@@ -1,5 +1,6 @@
 import { en, type TranslationResources } from "./en";
 import { mcpServer } from "./mcp-server";
+import { paseoToolActions } from "./paseo-tool-actions";
 import { pluginSettings } from "./plugin-settings";
 
 export const fr: TranslationResources = {
@@ -2968,6 +2969,7 @@ export const fr: TranslationResources = {
       one: "{{count}} appel à Paseo",
       other: "{{count}} appels à Paseo",
     },
+    paseoActions: paseoToolActions.fr,
     and: "et",
   },
   renameModal: {

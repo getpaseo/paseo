@@ -1,5 +1,6 @@
 import { type TranslationResources } from "./en";
 import { mcpServer } from "./mcp-server";
+import { paseoToolActions } from "./paseo-tool-actions";
 import { pluginSettings } from "./plugin-settings";
 
 export const zhCN: TranslationResources = {
@@ -2860,6 +2861,7 @@ export const zhCN: TranslationResources = {
       one: "调用了 Paseo {{count}} 次",
       other: "调用了 Paseo {{count}} 次",
     },
+    paseoActions: paseoToolActions["zh-CN"],
     and: "并",
   },
   renameModal: {

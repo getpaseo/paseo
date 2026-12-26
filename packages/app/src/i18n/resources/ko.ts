@@ -1,5 +1,6 @@
 import { en, type TranslationResources } from "./en";
 import { mcpServer } from "./mcp-server";
+import { paseoToolActions } from "./paseo-tool-actions";
 import { pluginSettings } from "./plugin-settings";
 
 export const ko: TranslationResources = {
@@ -2909,6 +2910,7 @@ export const ko: TranslationResources = {
       one: "Paseo를 {{count}}회 호출함",
       other: "Paseo를 {{count}}회 호출함",
     },
+    paseoActions: paseoToolActions.ko,
     and: "그리고",
   },
   renameModal: {
