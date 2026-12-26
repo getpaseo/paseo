@@ -135,6 +135,13 @@ export interface ScheduleRunOncePayload {
   error: string | null;
 }
 
+export interface ScheduleStartPayload {
+  requestId: string;
+  scheduleId: string;
+  runId: string | null;
+  error: string | null;
+}
+
 export interface UpdateScheduleNewAgentConfig {
   provider?: string;
   model?: string | null;
@@ -163,11 +170,13 @@ export interface ScheduleDaemonClient {
   scheduleCreate(input: CreateScheduleInput): Promise<ScheduleCreatePayload>;
   scheduleList(): Promise<ScheduleListPayload>;
   scheduleInspect(input: { id: string }): Promise<ScheduleInspectPayload>;
-  scheduleLogs(input: { id: string }): Promise<ScheduleLogsPayload>;
+  scheduleLogs(input: { id: string; runId?: string }): Promise<ScheduleLogsPayload>;
   schedulePause(input: { id: string }): Promise<SchedulePausePayload>;
   scheduleResume(input: { id: string }): Promise<ScheduleResumePayload>;
   scheduleDelete(input: { id: string }): Promise<ScheduleDeletePayload>;
   scheduleRunOnce(input: { id: string }): Promise<ScheduleRunOncePayload>;
+  scheduleStartSupported(): boolean;
+  scheduleStart(input: { id: string }): Promise<ScheduleStartPayload>;
   scheduleUpdate(input: UpdateScheduleInput): Promise<ScheduleUpdatePayload>;
   close(): Promise<void>;
 }
