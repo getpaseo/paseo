@@ -21,6 +21,7 @@ import type {
 } from "./contract.js";
 
 export type PiExtensionOutput<T> = T & {
+  subagents: ProviderSubagentInputEvent[];
   events: AgentStreamEvent[];
   hydration: Promise<AgentStreamEvent[]>;
 };
@@ -128,9 +129,7 @@ export class PiExtensionHost {
     for (const { id, adapter } of this.sessions) {
       const mapping = this.safe(id, "mapToolCall", () => adapter.mapToolCall?.(call));
       if (mapping) {
-        if (mapping.subagents?.length && call.rowCallId && call.rowCallId !== call.callId) {
-          this.launchRows.set(call.callId, call.rowCallId);
-        }
+        this.rememberLaunchRow(call, mapping);
         const prepared = this.safe(id, "prepare", () => this.prepare(id, mapping));
         if (prepared) return prepared;
       }
@@ -168,16 +167,13 @@ export class PiExtensionHost {
     id: string,
     mapping: T,
   ): PiExtensionOutput<T> {
+    const subagents = (mapping.subagents ?? []).map((event) => this.launchedByRow(event));
     const events: AgentStreamEvent[] = [
       ...("timeline" in mapping ? (mapping.timeline ?? []) : []).map(
         (item): AgentStreamEvent => ({ type: "timeline", provider: "pi", item }),
       ),
-      ...(mapping.subagents ?? []).map(
-        (event): AgentStreamEvent => ({
-          type: "provider_subagent",
-          provider: "pi",
-          event: this.launchedByRow(event),
-        }),
+      ...subagents.map(
+        (event): AgentStreamEvent => ({ type: "provider_subagent", provider: "pi", event }),
       ),
     ];
     const hydration = (
@@ -189,7 +185,15 @@ export class PiExtensionHost {
       );
       return [];
     });
-    return { ...mapping, events, hydration };
+    return { ...mapping, subagents, events, hydration };
+  }
+
+  private rememberLaunchRow(call: PiExtensionToolCall, mapping: PiExtensionToolMapping): void {
+    if (!call.rowCallId || call.rowCallId === call.callId) return;
+    const launched = mapping.subagents?.some(
+      (event) => event.type === "upsert" && event.toolCallId === call.callId,
+    );
+    if (launched) this.launchRows.set(call.callId, call.rowCallId);
   }
 
   /** A rewind removes the children of the rows it retires, so a child names a call that has a row. */
