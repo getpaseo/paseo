@@ -105,6 +105,18 @@ export function mergeTimeIntervals(intervals: readonly TimeInterval[]): [number,
   return merged;
 }
 
+function metricsEqual(left: readonly AgentMetric[], right: readonly AgentMetric[]): boolean {
+  if (left.length !== right.length) return false;
+  for (let i = 0; i < left.length; i += 1) {
+    const a = left[i];
+    const b = right[i];
+    if (a.label !== b.label || a.value !== b.value || a.tone !== b.tone) {
+      return false;
+    }
+  }
+  return true;
+}
+
 /**
  * Reports session metrics only when they change, for providers that recompute
  * them after every event.
@@ -113,11 +125,14 @@ export function createSessionMetricsReporter(
   report: (metrics: AgentMetric[]) => void,
 ): (metrics: AgentMetric[]) => void {
   // A session starts with nothing reported, so an empty first report is not news.
-  let reported = "[]";
+  let reported: AgentMetric[] = [];
   return (metrics) => {
-    const key = JSON.stringify(metrics);
-    if (key === reported) return;
-    reported = key;
+    if (metricsEqual(metrics, reported)) return;
+    reported = metrics.map((metric) => ({
+      label: metric.label,
+      value: metric.value,
+      ...(metric.tone !== undefined ? { tone: metric.tone } : {}),
+    }));
     report(metrics);
   };
 }

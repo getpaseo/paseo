@@ -59,6 +59,83 @@ interface RecoveryState {
   flushedDigestUrls: string[];
 }
 
+function isJsonOmittedValue(value: unknown): boolean {
+  const type = typeof value;
+  return type === "undefined" || type === "function" || type === "symbol";
+}
+
+function isJsonNull(value: unknown): boolean {
+  return value === null || (typeof value === "number" && !Number.isFinite(value));
+}
+
+function areJsonArraysEqual(arrA: unknown[], arrB: unknown[]): boolean {
+  if (arrA.length !== arrB.length) {
+    return false;
+  }
+  for (let i = 0; i < arrA.length; i += 1) {
+    const valueA = isJsonOmittedValue(arrA[i]) ? null : arrA[i];
+    const valueB = isJsonOmittedValue(arrB[i]) ? null : arrB[i];
+    if (!areJsonValuesEqual(valueA, valueB)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function areJsonObjectsEqual(
+  objA: Record<string, unknown>,
+  objB: Record<string, unknown>,
+): boolean {
+  let countA = 0;
+  for (const key in objA) {
+    if (!Object.hasOwn(objA, key)) {
+      continue;
+    }
+    const valueA = objA[key];
+    if (isJsonOmittedValue(valueA)) {
+      continue;
+    }
+    countA += 1;
+    if (!Object.hasOwn(objB, key)) {
+      return false;
+    }
+    const valueB = objB[key];
+    if (isJsonOmittedValue(valueB) || !areJsonValuesEqual(valueA, valueB)) {
+      return false;
+    }
+  }
+  let countB = 0;
+  for (const key in objB) {
+    if (!Object.hasOwn(objB, key) || isJsonOmittedValue(objB[key])) {
+      continue;
+    }
+    countB += 1;
+    if (countB > countA) {
+      return false;
+    }
+  }
+  return countA === countB;
+}
+
+function areJsonValuesEqual(a: unknown, b: unknown): boolean {
+  if (a === b) {
+    return true;
+  }
+  if (isJsonNull(a) && isJsonNull(b)) {
+    return true;
+  }
+  if (a === null || b === null || typeof a !== "object" || typeof b !== "object") {
+    return false;
+  }
+  const aIsArray = Array.isArray(a);
+  if (aIsArray !== Array.isArray(b)) {
+    return false;
+  }
+  return aIsArray
+    ? areJsonArraysEqual(a as unknown[], b as unknown[])
+    : areJsonObjectsEqual(a as Record<string, unknown>, b as Record<string, unknown>);
+}
+
 interface Observation {
   stale: boolean;
   ready: Promise<ChangeRequestSnapshot>;
@@ -604,7 +681,7 @@ export function createChangeRequestWatches(deps: Dependencies) {
           const { changes, seenActivity, activityUpdatedAt } = describeUpdate(group, snapshot);
           const { activity: _activity, ...status } = snapshot;
           if (!changes.length) {
-            if (JSON.stringify(status) !== JSON.stringify(group.snapshot)) {
+            if (!areJsonValuesEqual(status, group.snapshot)) {
               await commit({ updates: [{ ...group, snapshot: status }] });
             }
             observation.stale = false;

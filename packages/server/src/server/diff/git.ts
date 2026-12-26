@@ -18,6 +18,12 @@ import type { DiffEntry, DiffBody } from "@getpaseo/protocol/binary-frames/index
 import { runGitCommand, type GitCommandOptions } from "../../utils/run-git-command.js";
 import { parseDiff, highlightDiffWithFileContent } from "../utils/diff-highlighter.js";
 
+function encodeKeyPart(value: string | null | undefined): string {
+  if (value === null) return "N";
+  if (value === undefined) return "U";
+  return `S${value.length}:${value}`;
+}
+
 export type Compare = Omit<DiffSubscribeRequest, "type" | "requestId"> & {
   checkoutBase?: { compare: CheckoutDiffCompare; paseoHome: string };
 };
@@ -246,21 +252,15 @@ async function readComparisonList(
     literalContent,
   });
   for (const file of files) {
+    const identity = gitInputs.identities.get(file.entry.path) ?? null;
+    const oldIdentity = gitInputs.identities.get(file.entry.oldPath ?? file.entry.path) ?? null;
     if (compare.head.kind === "worktree") {
       const input = worktreeInputs.get(file.entry.path);
       if (!input) throw new Error(`Missing worktree identity for ${file.entry.path}`);
-      file.identity = JSON.stringify([
-        input.oldMode,
-        input.oldBlob,
-        gitInputs.identities.get(file.entry.path) ?? null,
-        gitInputs.identities.get(file.entry.oldPath ?? file.entry.path) ?? null,
-      ]);
+      file.identity = `${encodeKeyPart(input.oldMode)}\0${encodeKeyPart(input.oldBlob)}\0${encodeKeyPart(identity)}\0${encodeKeyPart(oldIdentity)}`;
       continue;
     }
-    file.identity += JSON.stringify([
-      gitInputs.identities.get(file.entry.path),
-      gitInputs.identities.get(file.entry.oldPath ?? file.entry.path),
-    ]);
+    file.identity += `\0${encodeKeyPart(identity)}\0${encodeKeyPart(oldIdentity)}`;
   }
   const metrics = { highlightCalls: 0 };
   const patches = new Patches(args, options, files);
