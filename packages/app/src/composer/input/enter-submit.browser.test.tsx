@@ -204,3 +204,66 @@ describe("MessageInput Enter-to-send across compact and desktop/touch capabiliti
     expect(submitted[0]?.text).toBe("electron narrow");
   });
 });
+
+describe("MessageInput paste of a headerless email table", () => {
+  beforeEach(() => {
+    delete window.paseoDesktop;
+  });
+
+  afterEach(() => {
+    cleanup();
+    delete window.paseoDesktop;
+  });
+
+  it("inserts readable text with the link instead of the table markup", async () => {
+    const composer = renderComposer({ onSubmit: () => {} });
+    const textbox = page.getByRole("textbox", { name: "Message agent..." });
+    await textbox.click();
+    const input = textbox.element();
+    const clipboardData = new DataTransfer();
+    clipboardData.setData(
+      "text/html",
+      '<table style="width:544px"><tbody><tr><td>Workflow failed</td></tr><tr><td><a href="https://example.com/run">View run</a></td></tr></tbody></table>',
+    );
+    clipboardData.setData("text/plain", "Workflow failed\nView run");
+    const pasted = input.dispatchEvent(
+      new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData }),
+    );
+    expect(pasted).toBe(false);
+    await expect.poll(composer.draft).toBe("Workflow failed\n[View run](https://example.com/run)");
+  });
+});
+
+describe("MessageInput paste of a full page", () => {
+  beforeEach(() => {
+    delete window.paseoDesktop;
+  });
+
+  afterEach(() => {
+    cleanup();
+    delete window.paseoDesktop;
+  });
+
+  it("inserts the plain text of a page-sized clipboard copy", async () => {
+    const composer = renderComposer({ onSubmit: () => {} });
+    const textbox = page.getByRole("textbox", { name: "Message agent..." });
+    await textbox.click();
+    const input = textbox.element();
+    const nav = Array.from(
+      { length: 114 },
+      (_, index) => `<a href="https://example.com/${index}">nav ${index}</a>`,
+    ).join(" ");
+    const plain = "Skip to content\nNone selected\nPage text";
+    const clipboardData = new DataTransfer();
+    clipboardData.setData(
+      "text/html",
+      `<nav>${nav}</nav><main>${"Page text ".repeat(25_000)}</main>`,
+    );
+    clipboardData.setData("text/plain", plain);
+    const pasted = input.dispatchEvent(
+      new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData }),
+    );
+    expect(pasted).toBe(false);
+    await expect.poll(composer.draft).toBe(plain);
+  });
+});
