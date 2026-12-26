@@ -1,6 +1,5 @@
 import { copyFile, mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 import { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import {
   createMemoryDeviceKeyStore,
@@ -14,7 +13,11 @@ import { createTempDir } from "../../test-utils/temp-dir.js";
 import { resolveDaemonVersion } from "../daemon-version.js";
 import { createTestAgentClient, createTestAgentClients } from "../test-utils/fake-agent-client.js";
 import { createTestPaseoDaemon } from "../test-utils/paseo-daemon.js";
-import { makeTestDaemonClient, writeTestPlugin } from "./test-fixtures/access-e2e-harness.js";
+import {
+  makeTestDaemonClient,
+  writeProbePlugin,
+  writeTestPlugin,
+} from "./test-fixtures/access-e2e-harness.js";
 import { probeAgentControl } from "./test-fixtures/agent-control-probe.js";
 import { createAttentionLog } from "./test-fixtures/attention-log.js";
 import { createImportableAgentClient } from "./test-fixtures/importable-agent-client.js";
@@ -757,41 +760,13 @@ export default function contribute(server: PluginServerContext) {
 test("paseo.schedules needs automation.manage in every plugin context", async () => {
   const workspaceDirectory = await createTempDir("paseo-schedules-workspace-");
   const version = resolveDaemonVersion(import.meta.url);
-  const pluginDirectory = await writeTestPlugin(
-    "schedule-guard",
+  const pluginDirectory = await writeProbePlugin({
+    id: "schedule-guard",
     version,
-    `import { defineRpc } from "@getpaseo/plugin";
-import type { PluginServerContext } from "@getpaseo/plugin/server";
-import { z } from "zod";
-import { probeScheduleAccess } from "./server/probe";
-
-const input = z.object({ scheduleId: z.string(), agentId: z.string() });
-const outcomes = z.record(z.string(), z.string());
-const probeCaller = defineRpc({
-  name: "probe-caller",
-  permissions: ["workspace.read"],
-  input,
-  output: outcomes,
-});
-const probeService = defineRpc({
-  name: "probe-service",
-  permissions: ["daemon.manage"],
-  input,
-  output: outcomes,
-});
-
-export default function contribute(server: PluginServerContext) {
-  server.handle(probeCaller, (target, ctx) => probeScheduleAccess(ctx.paseo, target));
-  server.handle(probeService, (target) => probeScheduleAccess(server.paseo, target));
-  return () => undefined;
-}
-`,
-  );
-  await mkdir(path.join(pluginDirectory, "server"));
-  await copyFile(
-    new URL("./test-fixtures/schedule-access-probe.ts", import.meta.url),
-    path.join(pluginDirectory, "server", "probe.ts"),
-  );
+    probeFile: "schedule-access-probe.ts",
+    probeName: "probeScheduleAccess",
+    inputSchema: "z.object({ scheduleId: z.string(), agentId: z.string() })",
+  });
 
   const daemon = await createTestPaseoDaemon({
     agentClients: { ...createTestAgentClients(), pi: createTestAgentClient("pi") },
@@ -1066,41 +1041,14 @@ export default async function contribute(server: PluginServerContext) {
 test("listing provider sessions needs workspace.read and importing one workspace.write", async () => {
   const workspaceDirectory = await createTempDir("paseo-import-workspace-");
   const version = resolveDaemonVersion(import.meta.url);
-  const pluginDirectory = await writeTestPlugin(
-    "import-guard",
+  const pluginDirectory = await writeProbePlugin({
+    id: "import-guard",
     version,
-    `import { defineRpc } from "@getpaseo/plugin";
-import type { PluginServerContext } from "@getpaseo/plugin/server";
-import { z } from "zod";
-import { probeSessionImport } from "./server/probe";
-
-const input = z.object({ cwd: z.string(), providerHandleId: z.string(), workspaceId: z.string() });
-const outcomes = z.record(z.string(), z.string());
-const probeCaller = defineRpc({
-  name: "probe-caller",
-  permissions: ["workspace.read"],
-  input,
-  output: outcomes,
-});
-const probeService = defineRpc({
-  name: "probe-service",
-  permissions: ["daemon.manage"],
-  input,
-  output: outcomes,
-});
-
-export default function contribute(server: PluginServerContext) {
-  server.handle(probeCaller, (target, ctx) => probeSessionImport(ctx.paseo, target));
-  server.handle(probeService, (target) => probeSessionImport(server.paseo, target));
-  return () => undefined;
-}
-`,
-  );
-  await mkdir(path.join(pluginDirectory, "server"));
-  await copyFile(
-    fileURLToPath(new URL("./test-fixtures/session-import-probe.ts", import.meta.url)),
-    path.join(pluginDirectory, "server", "probe.ts"),
-  );
+    probeFile: "session-import-probe.ts",
+    probeName: "probeSessionImport",
+    inputSchema:
+      "z.object({ cwd: z.string(), providerHandleId: z.string(), workspaceId: z.string() })",
+  });
 
   const handles = ["from-sdk", "from-caller", "from-service"];
   const daemon = await createTestPaseoDaemon({
@@ -1146,7 +1094,8 @@ export default function contribute(server: PluginServerContext) {
       owner.invokePluginRpc("import-guard", "probe-service", target(handle));
 
     // workspace.read lists but does not import, from the client SDK and from ctx.paseo.
-    const listedOnly = { list: handles.join(","), import: denied };
+    const everyHandle = [...handles].sort().join(",");
+    const listedOnly = { list: everyHandle, import: denied };
     await expect(probeSessionImport(client, target("from-sdk"))).resolves.toEqual(listedOnly);
     await expect(probeAsCaller("from-caller")).resolves.toEqual(listedOnly);
 
@@ -1156,7 +1105,7 @@ export default function contribute(server: PluginServerContext) {
       permissions: ["workspace.read", "workspace.write"],
     });
     await expect(probeSessionImport(client, target("from-sdk"))).resolves.toEqual({
-      list: handles.join(","),
+      list: everyHandle,
       import: "ok",
     });
     await expect(probeAsCaller("from-caller")).resolves.toEqual({
@@ -1186,6 +1135,13 @@ export default function contribute(server: PluginServerContext) {
     expect(
       imported.map((agent) => [agent.persistence?.sessionId, agent.workspaceId]).sort(),
     ).toEqual([...handles].sort().map((handle) => [handle, workspaceId]));
+
+    // Every other permission, workspace.write included, lists nothing.
+    await owner.updateAccessAccount({
+      accountId: "plugin:import-guard",
+      permissions: DAEMON_PERMISSIONS.filter((permission) => permission !== "workspace.read"),
+    });
+    await expect(probeAsService("from-service")).resolves.toMatchObject({ list: denied });
   } finally {
     await collaborator?.close().catch(() => undefined);
     await owner.close().catch(() => undefined);

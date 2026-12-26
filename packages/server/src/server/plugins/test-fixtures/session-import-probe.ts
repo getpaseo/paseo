@@ -22,7 +22,10 @@ export async function probeSessionImport(
         cwd,
         providers: ["pi"],
       });
-      return entries.map((entry) => entry.providerHandleId).join(",");
+      return entries
+        .map((entry) => entry.providerHandleId)
+        .sort()
+        .join(",");
     }),
     import: await outcome(async () => {
       await paseo.agents.import({
