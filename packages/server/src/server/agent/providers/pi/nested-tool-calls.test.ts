@@ -239,9 +239,10 @@ test("a subagent started inside a script reports its output from the script's ro
   const nested = await playPiEvents(insideScript(events));
   const direct = subagents(await playPiEvents(events));
   expect(direct.length).toBeGreaterThan(0);
-  expect(subagents(nested)).toEqual(
-    direct.map((event) => (event.type === "upsert" ? { ...event, toolCallId: PARENT_ID } : event)),
+  const fromScript = direct.map((event) =>
+    event.type === "upsert" ? Object.assign({}, event, { toolCallId: PARENT_ID }) : event,
   );
+  expect(subagents(nested)).toEqual(fromScript);
   expect(timelineRows(nested).filter((row) => row.type === "tool_call")).toHaveLength(1);
 });
 
