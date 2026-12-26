@@ -2,6 +2,7 @@
  * @vitest-environment jsdom
  */
 import { formatSyncPartitionKey, LiveHeartbeatCollection } from "@getpaseo/client";
+import type { SessionOutboundMessage } from "@getpaseo/protocol/messages";
 import type { ScheduleSummary } from "@getpaseo/protocol/schedule/types";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, renderHook, waitFor } from "@testing-library/react";
@@ -22,6 +23,7 @@ import {
   settle,
   syncRequests,
   syncRoute,
+  type SyncTestRoute,
 } from "@/test/sync-host";
 import { summarizeAgentHeartbeats } from "./agent-heartbeats";
 import {
@@ -85,6 +87,7 @@ async function createRuntimeWithLiveHeartbeats(options: {
   serverId: string;
   initialHeartbeats: ScheduleSummary[];
   features?: Record<string, boolean>;
+  extraRoutes?: SyncTestRoute<undefined>[];
 }) {
   let heartbeats = [...options.initialHeartbeats];
   const backend = createMemoryCollectionBackend({
@@ -92,7 +95,10 @@ async function createRuntimeWithLiveHeartbeats(options: {
     read: async () => ({ items: heartbeats, meta: null }),
   });
   const host = createSyncTestHost({
-    routes: [syncRoute({ resource: LiveHeartbeatCollection, backend })],
+    routes: [
+      syncRoute({ resource: LiveHeartbeatCollection, backend }),
+      ...(options.extraRoutes ?? []),
+    ],
     features: { liveHeartbeats: true, ...options.features },
   });
   const client = await connectDaemonClient(host, undefined);
@@ -265,16 +271,16 @@ describe("LiveHeartbeatCollection app integration", () => {
       ],
     });
 
-    let latest: ReturnType<typeof useAgentHeartbeats> | null = null;
+    const latest: { current: ReturnType<typeof useAgentHeartbeats> | null } = { current: null };
     function PillConsumer({ agentId }: { agentId: string }) {
-      latest = useAgentHeartbeats(serverId, agentId);
+      latest.current = useAgentHeartbeats(serverId, agentId);
       return null;
     }
 
     const view = render(<PillConsumer key={AGENT_A} agentId={AGENT_A} />, {
       wrapper: env.Wrapper,
     });
-    await waitFor(() => expect(heartbeatIds(latest?.heartbeats)).toEqual(["hb-a"]));
+    await waitFor(() => expect(heartbeatIds(latest.current?.heartbeats)).toEqual(["hb-a"]));
     expect(syncRequests(env.host, LiveHeartbeatCollection.prefix)).toHaveLength(1);
 
     // Unmount Agent A's pill completely (no pill mounted) while LiveHeartbeatsHost stays mounted,
@@ -283,9 +289,9 @@ describe("LiveHeartbeatCollection app integration", () => {
     await act(settle);
     view.rerender(<PillConsumer key={AGENT_B} agentId={AGENT_B} />);
     await act(settle);
-    expect(heartbeatIds(latest?.heartbeats)).toEqual(["hb-b"]);
-    expect(latest!.heartbeats[0]?.status).toBe("paused");
-    expect(summarizeAgentHeartbeats(latest!.heartbeats)).toEqual({
+    expect(heartbeatIds(latest.current?.heartbeats)).toEqual(["hb-b"]);
+    expect(latest.current?.heartbeats[0]?.status).toBe("paused");
+    expect(summarizeAgentHeartbeats(latest.current?.heartbeats ?? [])).toEqual({
       count: 1,
       paused: true,
       nextRunAt: null,
@@ -294,7 +300,7 @@ describe("LiveHeartbeatCollection app integration", () => {
     // Switch back to Agent A -> still 1 total sync request (0 extra requests on switch!).
     view.rerender(<PillConsumer key={AGENT_A} agentId={AGENT_A} />);
     await act(settle);
-    expect(heartbeatIds(latest?.heartbeats)).toEqual(["hb-a"]);
+    expect(heartbeatIds(latest.current?.heartbeats)).toEqual(["hb-a"]);
     expect(syncRequests(env.host, LiveHeartbeatCollection.prefix)).toHaveLength(1);
   });
 
@@ -330,30 +336,33 @@ describe("LiveHeartbeatCollection app integration", () => {
     ).toBeNull();
   });
 
-  it("applies optimistic pause, resume, and delete overlays and rolls back on failure", async () => {
+  it("applies optimistic pause, resume, and delete overlays, releases settled overlays, and rolls back on failure", async () => {
     const serverId = "srv-optimistic-hb";
+    let pendingReply: ((message: SessionOutboundMessage) => void) | null = null;
+    let pendingRequestId = "";
+    const holdRoute = (
+      requestType: "schedule/pause" | "schedule/resume" | "schedule/delete",
+    ): SyncTestRoute<undefined> => ({
+      requestType,
+      handle: ({ request, respond }) =>
+        new Promise<void>((resolve) => {
+          pendingRequestId = (request as { requestId: string }).requestId;
+          pendingReply = (message) => {
+            respond(message);
+            resolve();
+          };
+        }),
+    });
+
     const env = await createRuntimeWithLiveHeartbeats({
       serverId,
       initialHeartbeats: [makeHeartbeat("hb-1", AGENT_A, { status: "active" })],
+      extraRoutes: [
+        holdRoute("schedule/pause"),
+        holdRoute("schedule/resume"),
+        holdRoute("schedule/delete"),
+      ],
     });
-
-    let resolveMutation: (() => void) | null = null;
-    let rejectMutation: ((err: Error) => void) | null = null;
-    const deferRpc = () =>
-      new Promise<{ requestId: string; schedule: ScheduleSummary | null; error: string | null }>(
-        (resolve, reject) => {
-          resolveMutation = () => resolve({ requestId: "r", schedule: null, error: null });
-          rejectMutation = reject;
-        },
-      );
-
-    env.client.schedulePause = () => deferRpc();
-    env.client.scheduleResume = () => deferRpc();
-    env.client.scheduleDelete = () =>
-      new Promise((resolve, reject) => {
-        resolveMutation = () => resolve({ requestId: "r", scheduleId: "hb-1", error: null });
-        rejectMutation = reject;
-      });
 
     const view = renderHook(
       () => ({
@@ -364,46 +373,74 @@ describe("LiveHeartbeatCollection app integration", () => {
     );
     await waitFor(() => expect(view.result.current.state.heartbeats[0]?.status).toBe("active"));
 
-    // Optimistic pause -> immediately shows paused, rolls back when refused.
+    // Optimistic pause -> immediately shows paused, rolls back when refused via transport.
     const failedPause = expect(view.result.current.mutations.pauseSchedule("hb-1")).rejects.toThrow(
       "denied",
     );
     await waitFor(() => expect(view.result.current.state.heartbeats[0]?.status).toBe("paused"));
-    rejectMutation!(new Error("denied"));
+    await waitFor(() => expect(pendingReply).not.toBeNull());
+    pendingReply!({
+      type: "schedule/pause/response",
+      payload: { requestId: pendingRequestId, schedule: null, error: "denied" },
+    });
+    pendingReply = null;
     await failedPause;
     await waitFor(() => expect(view.result.current.state.heartbeats[0]?.status).toBe("active"));
 
-    // Optimistic pause -> succeeds & settles when daemon updates.
+    // Optimistic pause -> succeeds & settles; verify an independent daemon-side resume updates
+    // the pill (proving the pause overlay was genuinely dropped and did not stay stuck).
+    const pausedSchedule = makeHeartbeat("hb-1", AGENT_A, { status: "paused", nextRunAt: null });
     const okPause = view.result.current.mutations.pauseSchedule("hb-1");
     await waitFor(() => expect(view.result.current.state.heartbeats[0]?.status).toBe("paused"));
-    await env.setHeartbeats([
-      makeHeartbeat("hb-1", AGENT_A, { status: "paused", nextRunAt: null }),
-    ]);
-    resolveMutation!();
+    await waitFor(() => expect(pendingReply).not.toBeNull());
+    await env.setHeartbeats([pausedSchedule]);
+    pendingReply!({
+      type: "schedule/pause/response",
+      payload: { requestId: pendingRequestId, schedule: pausedSchedule, error: null },
+    });
+    pendingReply = null;
     await okPause;
     await waitFor(() => expect(view.result.current.state.heartbeats[0]?.status).toBe("paused"));
 
-    // Optimistic resume -> immediately shows active.
+    // Independent daemon-side resume with NO local mutation -> pill follows authoritative active state.
+    const activeSchedule = makeHeartbeat("hb-1", AGENT_A, { status: "active" });
+    await env.setHeartbeats([activeSchedule]);
+    await waitFor(() => expect(view.result.current.state.heartbeats[0]?.status).toBe("active"));
+
+    // Independent daemon-side pause -> local optimistic resume settles cleanly.
+    await env.setHeartbeats([pausedSchedule]);
+    await waitFor(() => expect(view.result.current.state.heartbeats[0]?.status).toBe("paused"));
     const okResume = view.result.current.mutations.resumeSchedule("hb-1");
     await waitFor(() => expect(view.result.current.state.heartbeats[0]?.status).toBe("active"));
-    await env.setHeartbeats([makeHeartbeat("hb-1", AGENT_A, { status: "active" })]);
-    resolveMutation!();
+    await waitFor(() => expect(pendingReply).not.toBeNull());
+    await env.setHeartbeats([activeSchedule]);
+    pendingReply!({
+      type: "schedule/resume/response",
+      payload: { requestId: pendingRequestId, schedule: activeSchedule, error: null },
+    });
+    pendingReply = null;
     await okResume;
     await waitFor(() => expect(view.result.current.state.heartbeats[0]?.status).toBe("active"));
 
-    // Optimistic delete -> immediately clears, rolls back on error.
+    // Optimistic delete -> immediately clears, rolls back on refusal.
     const failedDelete = expect(
       view.result.current.mutations.deleteSchedule("hb-1"),
     ).rejects.toThrow("busy");
     await waitFor(() => expect(view.result.current.state.heartbeats).toHaveLength(0));
-    rejectMutation!(new Error("busy"));
+    await waitFor(() => expect(pendingReply).not.toBeNull());
+    pendingReply!({
+      type: "schedule/delete/response",
+      payload: { requestId: pendingRequestId, scheduleId: "hb-1", error: "busy" },
+    });
+    pendingReply = null;
     await failedDelete;
     await waitFor(() => expect(view.result.current.state.heartbeats).toHaveLength(1));
   });
 
-  it("falls back to schedule/list on old daemons without features.liveHeartbeats", async () => {
+  it("falls back to schedule/list on old daemons and refreshes an open composer on external heartbeat changes", async () => {
     const serverId = "srv-old-daemon-hb";
     let scheduleListReads = 0;
+    let hostSchedules: ScheduleSummary[] = [];
     const connection = await connectReconnectingHost({
       serverId,
       features: { ownedSubscriptions: true },
@@ -411,8 +448,8 @@ describe("LiveHeartbeatCollection app integration", () => {
         scheduleList: async () => {
           scheduleListReads += 1;
           return {
-            requestId: "list-1",
-            schedules: [makeHeartbeat("hb-legacy", AGENT_A)],
+            requestId: `list-${scheduleListReads}`,
+            schedules: hostSchedules,
             error: null,
           };
         },
@@ -431,13 +468,39 @@ describe("LiveHeartbeatCollection app integration", () => {
     );
 
     const { result } = connection.render(() => useAgentHeartbeats(serverId, AGENT_A));
-    await waitFor(() => expect(heartbeatIds(result.current.heartbeats)).toEqual(["hb-legacy"]));
-    expect(scheduleListReads).toBe(1);
+    await waitFor(() => expect(scheduleListReads).toBe(1));
+    expect(result.current.heartbeats).toEqual([]);
     expect(result.current.isStale).toBe(false);
+
+    // Another client creates a heartbeat while the composer stays mounted -> daemon pushes updated
+    // agent backgroundWork -> fallback refreshes schedule/list and the pill appears.
+    hostSchedules = [makeHeartbeat("hb-legacy", AGENT_A)];
+    act(() => {
+      const store = useSessionStore.getState();
+      const session = store.sessions[serverId];
+      if (!session) throw new Error("expected session");
+      const nextAgents = new Map(session.agents);
+      nextAgents.set(AGENT_A, {
+        id: AGENT_A,
+        serverId,
+        provider: "codex",
+        cwd: "/tmp",
+        status: "idle",
+        createdAt: new Date("2026-12-01T00:00:00.000Z"),
+        updatedAt: new Date("2026-12-01T00:00:00.000Z"),
+        lastUserMessageAt: null,
+        backgroundWork: { count: 1, runningCount: 0 },
+      } as never);
+      useSessionStore.setState({
+        sessions: { ...store.sessions, [serverId]: { ...session, agents: nextAgents } },
+      });
+    });
+    await waitFor(() => expect(heartbeatIds(result.current.heartbeats)).toEqual(["hb-legacy"]));
+    expect(scheduleListReads).toBe(2);
 
     // Stays visible while offline and hides past run times.
     await connection.disconnect();
-    expect(result.current.heartbeats.map((h) => h.id)).toEqual(["hb-legacy"]);
+    expect(heartbeatIds(result.current.heartbeats)).toEqual(["hb-legacy"]);
     expect(result.current.isStale).toBe(true);
   });
 });

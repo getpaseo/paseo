@@ -1,6 +1,7 @@
 import type pino from "pino";
 import type { SessionInboundMessage, SessionOutboundMessage } from "../../messages.js";
 import type { ScheduleService } from "../../schedule/service.js";
+import { toScheduleSummary } from "../../schedule/store.js";
 import { toScheduleScopeTarget, type ScheduleScopeTarget } from "../session-scope-guard.js";
 
 export interface ScheduleSessionHost {
@@ -35,16 +36,6 @@ export class ScheduleSession {
     } catch {
       return undefined;
     }
-  }
-
-  private toScheduleSummary(
-    schedule: Awaited<ReturnType<ScheduleService["inspect"]>>,
-  ): Extract<
-    SessionOutboundMessage,
-    { type: "schedule/list/response" }
-  >["payload"]["schedules"][number] {
-    const { runs: _runs, ...summary } = schedule;
-    return summary;
   }
 
   private emitScheduleRpcError(
@@ -100,7 +91,7 @@ export class ScheduleSession {
         type: "schedule/create/response",
         payload: {
           requestId: request.requestId,
-          schedule: this.toScheduleSummary(schedule),
+          schedule: toScheduleSummary(schedule),
           error: null,
         },
       });
@@ -118,7 +109,7 @@ export class ScheduleSession {
         type: "schedule/list/response",
         payload: {
           requestId: request.requestId,
-          schedules: schedules.map((schedule) => this.toScheduleSummary(schedule)),
+          schedules: schedules.map((schedule) => toScheduleSummary(schedule)),
           error: null,
         },
       });
@@ -173,7 +164,7 @@ export class ScheduleSession {
         type: "schedule/pause/response",
         payload: {
           requestId: request.requestId,
-          schedule: this.toScheduleSummary(schedule),
+          schedule: toScheduleSummary(schedule),
           error: null,
         },
       });
@@ -192,7 +183,7 @@ export class ScheduleSession {
         type: "schedule/resume/response",
         payload: {
           requestId: request.requestId,
-          schedule: this.toScheduleSummary(schedule),
+          schedule: toScheduleSummary(schedule),
           error: null,
         },
       });

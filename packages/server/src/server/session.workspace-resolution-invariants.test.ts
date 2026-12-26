@@ -187,7 +187,11 @@ function createHarness(input: {
       },
     }),
     filesystem: { isDirectory: async () => true, ensureDirectory: async () => {} },
-    scheduleService: createStub<SessionOptions["scheduleService"]>({}),
+    scheduleService: createStub<SessionOptions["scheduleService"]>({
+      list: async () => [],
+      listLiveAgentHeartbeats: async () => [],
+      onChange: () => () => {},
+    }),
     checkoutDiffManager: createStub<SessionOptions["checkoutDiffManager"]>({
       subscribe: async () => ({
         initial: { cwd: "/tmp", files: [], error: null },

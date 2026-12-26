@@ -320,7 +320,6 @@ import {
   type WorkspaceArchiveFactory,
 } from "./workspace-archive/index.js";
 import type { ScheduleSummary } from "@getpaseo/protocol/schedule/types";
-import type { SyncCollectionDelta } from "@getpaseo/protocol/sync/descriptor";
 import { createArchiveHeads, listArchivedWorkspaces, type ArchiveHeads } from "./archive/index.js";
 import {
   createLiveHeartbeatsBackend,
@@ -11385,12 +11384,8 @@ export class Session {
 
   private resolveLiveHeartbeats(options: SessionOptions): LiveHeartbeatsBackend {
     if (options.liveHeartbeats) return options.liveHeartbeats;
-    const { scheduleService } = options;
     return createLiveHeartbeatsBackend({
-      scheduleService: {
-        list: () => scheduleService.list?.() ?? Promise.resolve([]),
-        onChange: (listener) => scheduleService.onChange?.(listener) ?? (() => {}),
-      },
+      scheduleService: options.scheduleService,
       onError: (error) =>
         this.sessionLogger.error({ err: error }, "Failed to emit live heartbeats update"),
     });
@@ -11504,16 +11499,30 @@ export class Session {
     msg: Extract<SessionInboundMessage, { type: "heartbeat.live.sync.request" }>,
     source?: object,
   ): Promise<void> {
-    const allowsHeartbeat = (schedule: ScheduleSummary): boolean =>
+    const visibleIds = new Set<string>();
+    const allowsHeartbeatSync = (schedule: ScheduleSummary): boolean =>
       this.scopeResolver.allowsScheduleTargetSync(toScheduleScopeTarget(schedule.target));
-    const projectDelta = (
-      delta: SyncCollectionDelta<ScheduleSummary, null>,
-    ): SyncCollectionDelta<ScheduleSummary, null> => ({
-      ...delta,
-      upserts: delta.upserts.filter((entry) => allowsHeartbeat(entry.value)),
-      // Removals carry only `{ id, seq }` and no target; pass them through so previously
-      // visible heartbeats clear cleanly and clients ignore removals for unknown ids.
-    });
+    const allowsHeartbeatAsync = (schedule: ScheduleSummary): Promise<boolean> =>
+      this.scopeResolver.allowsScheduleTarget(toScheduleScopeTarget(schedule.target));
+    const allowsRemovalAsync = async (scheduleId: string): Promise<boolean> => {
+      if (visibleIds.delete(scheduleId)) return true;
+      const agentId = this.liveHeartbeats.agentIdFor(scheduleId);
+      if (!agentId) return false;
+      return this.scopeResolver.allowsScheduleTarget({ type: "agent", agentId });
+    };
+    const allowsRemovalSync = (scheduleId: string): boolean => {
+      if (visibleIds.delete(scheduleId)) return true;
+      const agentId = this.liveHeartbeats.agentIdFor(scheduleId);
+      if (!agentId) return false;
+      return this.scopeResolver.allowsScheduleTargetSync({ type: "agent", agentId });
+    };
+    const filterAsync = async <T>(
+      items: readonly T[],
+      predicate: (item: T) => Promise<boolean>,
+    ): Promise<T[]> => {
+      const checks = await Promise.all(items.map(predicate));
+      return items.filter((_, index) => checks[index]);
+    };
     return handleSyncRequest({
       resource: LiveHeartbeatCollection,
       backend: this.liveHeartbeats,
@@ -11530,30 +11539,31 @@ export class Session {
         }
       },
       allow: () => this.authorization.allowsPermission("automation.manage"),
-      projectResponse: (result) => {
+      projectResponse: async (result) => {
         if (!this.authorization.hasScope()) return result;
         if (result.mode === "snapshot") {
-          return {
-            ...result,
-            snapshot: {
-              ...result.snapshot,
-              items: result.snapshot.items.filter((entry) => allowsHeartbeat(entry.value)),
-            },
-          };
+          const items = await filterAsync(result.snapshot.items, (entry) =>
+            allowsHeartbeatAsync(entry.value),
+          );
+          for (const entry of items) visibleIds.add(entry.value.id);
+          return { ...result, snapshot: { ...result.snapshot, items } };
         }
-        return { ...result, delta: projectDelta(result.delta) };
+        const [upserts, removals] = await Promise.all([
+          filterAsync(result.delta.upserts, (entry) => allowsHeartbeatAsync(entry.value)),
+          filterAsync(result.delta.removals, (entry) => allowsRemovalAsync(entry.id)),
+        ]);
+        for (const entry of upserts) visibleIds.add(entry.value.id);
+        return { ...result, delta: { ...result.delta, upserts, removals } };
       },
       projectLive: (delta) => {
         if (!this.authorization.hasScope()) return delta;
-        const filtered = projectDelta(delta);
-        if (
-          filtered.upserts.length === 0 &&
-          filtered.removals.length === 0 &&
-          filtered.meta === undefined
-        ) {
+        const upserts = delta.upserts.filter((entry) => allowsHeartbeatSync(entry.value));
+        for (const entry of upserts) visibleIds.add(entry.value.id);
+        const removals = delta.removals.filter((entry) => allowsRemovalSync(entry.id));
+        if (upserts.length === 0 && removals.length === 0 && delta.meta === undefined) {
           return null;
         }
-        return filtered;
+        return { ...delta, upserts, removals };
       },
     });
   }

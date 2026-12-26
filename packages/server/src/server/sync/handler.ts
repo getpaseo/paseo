@@ -61,7 +61,7 @@ export interface HandleSyncRequestOptions<TArgs, TSnapshot, TDelta, TLive, TPage
   /** Hides what this session may not see from a read result. Sequences stay unchanged. */
   projectResponse?: (
     result: SyncReadResult<TSnapshot, TDelta>,
-  ) => SyncReadResult<TSnapshot, TDelta>;
+  ) => SyncReadResult<TSnapshot, TDelta> | Promise<SyncReadResult<TSnapshot, TDelta>>;
   /** Hides a live event from this session; `null` drops it without advancing `prevSeq`. */
   projectLive?: (event: TLive) => TLive | null;
 }
@@ -90,7 +90,7 @@ export async function handleSyncRequest<TArgs, TSnapshot, TDelta, TLive, TPage>(
 
     if (!request.subscribe) {
       const result = await backend.read(request.args, request.sync, request.page);
-      respond(toPayload(projectResponse(result)));
+      respond(toPayload(await projectResponse(result)));
       return;
     }
 
@@ -105,7 +105,9 @@ export async function handleSyncRequest<TArgs, TSnapshot, TDelta, TLive, TPage>(
     const relay = createLiveRelay(owner, resource.updateType, options.projectLive);
     detach = backend.subscribe(request.args, relay.receive);
 
-    const result = projectResponse(await backend.read(request.args, request.sync, request.page));
+    const result = await projectResponse(
+      await backend.read(request.args, request.sync, request.page),
+    );
     if (owner.signal.aborted) {
       await owner.release();
       return;

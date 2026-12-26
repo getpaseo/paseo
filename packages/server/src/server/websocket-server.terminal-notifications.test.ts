@@ -181,7 +181,10 @@ function createServer(
     undefined,
     undefined,
     workspaceRegistry,
-    createStub<ScheduleService>({}),
+    createStub<ScheduleService>({
+      listLiveAgentHeartbeats: async () => [],
+      onChange: () => () => {},
+    }),
     createStub<CheckoutDiffManager>({
       subscribe: vi.fn(),
       scheduleRefreshForCwd: vi.fn(),

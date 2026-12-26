@@ -281,7 +281,11 @@ function createSessionForWireCompatTest(options?: {
       options?.workspaceRegistry ??
       (new EmptyWorkspaceRegistry() as unknown as SessionOptions["workspaceRegistry"]),
     directorySync: options?.directorySync,
-    scheduleService: {} as SessionOptions["scheduleService"],
+    scheduleService: {
+      list: async () => [],
+      listLiveAgentHeartbeats: async () => [],
+      onChange: () => () => {},
+    } as unknown as SessionOptions["scheduleService"],
     checkoutDiffManager: {
       async scheduleRefreshForCwd() {},
       onWorkspaceStateMayHaveChanged() {},

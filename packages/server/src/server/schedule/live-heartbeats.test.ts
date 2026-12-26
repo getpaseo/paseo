@@ -142,7 +142,8 @@ describe("createLiveHeartbeatsBackend", () => {
       runner: async () => ({ agentId: AGENT_A, output: "done" }),
     });
     await service.start();
-    const listSpy = vi.spyOn(service, "list");
+    const listSpy = vi.spyOn(service, "listLiveAgentHeartbeats");
+    const fullListSpy = vi.spyOn(service, "list");
     const backend = createLiveHeartbeatsBackend({ scheduleService: service });
     const frames: SyncLiveFrame<SyncCollectionDelta<ScheduleSummary, null>>[] = [];
     const unsubscribe = backend.subscribe({}, (frame) => frames.push(frame));
@@ -165,6 +166,7 @@ describe("createLiveHeartbeatsBackend", () => {
       await service.delete(newAgent.id);
       await backend.flush({});
       expect(listSpy.mock.calls.length).toBe(readsAfterInitial);
+      expect(fullListSpy).not.toHaveBeenCalled();
       expect(frames).toHaveLength(0);
 
       // Creating an agent heartbeat updates both syncHeartbeat and liveHeartbeats.
@@ -416,6 +418,8 @@ describe("Session heartbeat.live authorization and scope filtering", () => {
       const syncResponse = findByType(messages, "heartbeat.live.sync.response");
       expect(syncResponse?.payload.error).toBeNull();
       expect(syncResponse?.payload.snapshot?.items.map((item) => item.value.id)).toEqual([hbA.id]);
+      const initialSync = syncResponse?.payload.sync;
+      expect(initialSync).toBeDefined();
 
       const updates = () =>
         messages.filter(
@@ -436,18 +440,38 @@ describe("Session heartbeat.live authorization and scope filtering", () => {
       expect(updates()).toHaveLength(1);
       expect(updates()[0]!.payload.event.upserts.map((entry) => entry.value.id)).toEqual([hbA.id]);
 
+      // Deleting out-of-scope heartbeat B emits NO frame (neither ID nor removal leaked on wire).
+      await service.delete(hbB.id);
+      await liveHeartbeats.flush({});
+      expect(updates()).toHaveLength(1);
+
       // Deleting in-scope heartbeat A emits its removal delta.
       await service.delete(hbA.id);
       await liveHeartbeats.flush({});
       expect(updates()).toHaveLength(2);
       expect(updates()[1]!.payload.event.removals.map((entry) => entry.id)).toEqual([hbA.id]);
 
-      // Deleting out-of-scope heartbeat B passes the removal through safely (no upserts leaked).
-      await service.delete(hbB.id);
-      await liveHeartbeats.flush({});
-      expect(updates()).toHaveLength(3);
-      expect(updates()[2]!.payload.event.upserts).toEqual([]);
-      expect(updates()[2]!.payload.event.removals.map((entry) => entry.id)).toEqual([hbB.id]);
+      // Resumed catch-up from the initial cursor delivers ONLY hbA's removal and never leaks hbB.
+      await session.handleMessage(
+        {
+          type: "heartbeat.live.sync.request",
+          requestId: "req-resume",
+          args: {},
+          sync: { epoch: initialSync!.epoch, afterSeq: initialSync!.headSeq },
+        },
+        source,
+      );
+      const resumeResponse = messages.find(
+        (
+          message,
+        ): message is Extract<SessionOutboundMessage, { type: "heartbeat.live.sync.response" }> =>
+          message.type === "heartbeat.live.sync.response" &&
+          message.payload.requestId === "req-resume",
+      );
+      expect(resumeResponse?.payload.error).toBeNull();
+      expect(resumeResponse?.payload.sync?.mode).toBe("changes");
+      expect(resumeResponse?.payload.delta?.upserts).toEqual([]);
+      expect(resumeResponse?.payload.delta?.removals.map((entry) => entry.id)).toEqual([hbA.id]);
     } finally {
       await session.cleanup();
       liveHeartbeats.close();

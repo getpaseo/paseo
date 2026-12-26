@@ -320,7 +320,10 @@ function createVoiceAssistantWebSocketServer(params: {
     undefined,
     undefined,
     undefined,
-    createStub<ScheduleService>({}),
+    createStub<ScheduleService>({
+      listLiveAgentHeartbeats: async () => [],
+      onChange: () => () => {},
+    }),
     createStub<CheckoutDiffManager>({
       subscribe: () => {},
       scheduleRefreshForCwd: () => {},

@@ -4,7 +4,7 @@ import {
   type SyncOptimisticHandle,
 } from "@getpaseo/client";
 import type { ScheduleSummary } from "@getpaseo/protocol/schedule/types";
-import { useEffect, useMemo, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import { useAppVisible } from "@/hooks/use-app-visible";
 import { useHostSchedules } from "@/hooks/use-schedules";
 import { useHostFeatureAvailability } from "@/runtime/host-features";
@@ -14,6 +14,7 @@ import {
   useHostRuntimeStore,
   useHosts,
 } from "@/runtime/host-runtime";
+import { useSessionStore } from "@/stores/session-store";
 import {
   createHostSyncStore,
   hostRuntimeSyncHost,
@@ -125,6 +126,39 @@ export function useAgentHeartbeats(serverId: string, agentId: string): AgentHear
   );
   const legacySchedules = useHostSchedules(serverId, { enabled: useLegacyFallback });
 
+  // COMPAT(liveHeartbeats): added in v0.23.0, remove fallback after 2027-06-26.
+  // Older daemons do not push heartbeat.live updates; refresh the open composer's fallback
+  // schedule list when this agent's waiting background work count changes.
+  const waitingBackgroundWork = useSessionStore((state) => {
+    if (!useLegacyFallback) return 0;
+    const session = state.sessions[serverId];
+    const work = (session?.agents.get(agentId) ?? session?.agentDetails.get(agentId))
+      ?.backgroundWork;
+    return work ? work.count - (work.runningCount ?? work.count) : 0;
+  });
+  const previousWaitingWork = useRef<{
+    serverId: string;
+    agentId: string;
+    count: number;
+  } | null>(null);
+  const legacyRefetch = legacySchedules.refetch;
+  useEffect(() => {
+    if (!useLegacyFallback) {
+      previousWaitingWork.current = null;
+      return;
+    }
+    const previous = previousWaitingWork.current;
+    previousWaitingWork.current = { serverId, agentId, count: waitingBackgroundWork };
+    if (
+      previous &&
+      previous.serverId === serverId &&
+      previous.agentId === agentId &&
+      previous.count !== waitingBackgroundWork
+    ) {
+      legacyRefetch();
+    }
+  }, [agentId, legacyRefetch, serverId, useLegacyFallback, waitingBackgroundWork]);
+
   const heartbeats = useMemo(() => {
     if (useLegacyFallback) {
       return legacySchedules.loadState.status === "loaded"
@@ -139,25 +173,35 @@ export function useAgentHeartbeats(serverId: string, agentId: string): AgentHear
   return { heartbeats, isOnline, isStale };
 }
 
+/** Shared optimistic status transition applied consistently across query and sync caches. */
+export function applyScheduleStatusTransition(
+  schedule: ScheduleSummary,
+  status: "active" | "paused",
+  pausedAt: string | null,
+): ScheduleSummary {
+  return {
+    ...schedule,
+    status,
+    pausedAt,
+    // Pausing clears nextRunAt on the host; resuming waits for the host's computed nextRunAt.
+    nextRunAt: null,
+  };
+}
+
 /** Shows a pause or resume immediately in the live heartbeats collection until settled or rolled back. */
 export function optimisticSetLiveHeartbeatStatus(
   client: Pick<SyncClient, "sync">,
   id: string,
   status: "active" | "paused",
+  pausedAt: string | null = status === "paused" ? new Date().toISOString() : null,
 ): SyncOptimisticHandle {
-  const pausedAt = status === "paused" ? new Date().toISOString() : null;
   return client.sync(LiveHeartbeatCollection, {}).optimistic({
     key: id,
     apply: (state) => {
       const existing = state?.byId.get(id);
       if (!state || !existing) return state;
       if (existing.status === status) return state;
-      const updated: ScheduleSummary = {
-        ...existing,
-        status,
-        pausedAt,
-        nextRunAt: null,
-      };
+      const updated = applyScheduleStatusTransition(existing, status, pausedAt);
       const byId = new Map(state.byId);
       byId.set(id, updated);
       return {

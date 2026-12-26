@@ -30,6 +30,7 @@ import type {
   CreateScheduleInput,
   ScheduleExecutionResult,
   ScheduleRun,
+  ScheduleSummary,
   ScheduleTarget,
   StoredSchedule,
   UpdateScheduleInput,
@@ -499,6 +500,10 @@ export class ScheduleService {
 
   async list(): Promise<StoredSchedule[]> {
     return this.store.list();
+  }
+
+  async listLiveAgentHeartbeats(): Promise<ScheduleSummary[]> {
+    return this.store.listLiveAgentHeartbeats();
   }
 
   onChange(listener: ScheduleStoreChangeListener): () => void {

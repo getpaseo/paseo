@@ -200,6 +200,10 @@ describe("snapshot mutation ownership boundary", () => {
         logger: createStub<SessionOptions["logger"]>(logger),
         downloadTokenStore: createStub<SessionOptions["downloadTokenStore"]>({}),
         pushNotifications: createStub<SessionOptions["pushNotifications"]>({}),
+        scheduleService: createStub<SessionOptions["scheduleService"]>({
+          listLiveAgentHeartbeats: async () => [],
+          onChange: () => () => {},
+        }),
         paseoHome: "/tmp/paseo-test",
         projectIconStore: new ProjectIconStore({ paseoHome: "/tmp/paseo-test" }),
         agentManager: createStub<SessionOptions["agentManager"]>({

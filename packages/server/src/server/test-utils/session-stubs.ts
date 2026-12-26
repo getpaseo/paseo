@@ -108,7 +108,7 @@ export function asPushNotifications(
 
 export function asScheduleService(): SessionOptions["scheduleService"] {
   return createStub<SessionOptions["scheduleService"]>({
-    list: async () => [],
+    listLiveAgentHeartbeats: async () => [],
     onChange: () => () => {},
   });
 }

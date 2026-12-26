@@ -11,6 +11,7 @@ import type { ScheduleSummary } from "@getpaseo/protocol/schedule/types";
 import { useHostRuntimeStore } from "@/runtime/host-runtime";
 import { hostSchedulesQueryKey } from "@/schedules/aggregated-schedules";
 import {
+  applyScheduleStatusTransition,
   optimisticDeleteLiveHeartbeat,
   optimisticSetLiveHeartbeatStatus,
 } from "@/schedules/live-heartbeats";
@@ -60,20 +61,21 @@ function requireClient(
   return client;
 }
 
-type ScheduleListEdit = (schedules: ScheduleSummary[], id: string) => ScheduleSummary[];
-type LiveHeartbeatOverlayFactory = (client: DaemonClient, id: string) => SyncOptimisticHandle;
+type ScheduleMutationEdit = { kind: "status"; status: "active" | "paused" } | { kind: "delete" };
 
-function withStatus(status: ScheduleSummary["status"]): ScheduleListEdit {
-  return (schedules, id) => {
-    const pausedAt = status === "paused" ? new Date().toISOString() : null;
-    return schedules.map((schedule) =>
-      schedule.id === id ? { ...schedule, status, pausedAt } : schedule,
-    );
-  };
+function applyQueryScheduleEdit(
+  schedules: ScheduleSummary[],
+  id: string,
+  edit: ScheduleMutationEdit,
+  pausedAt: string | null,
+): ScheduleSummary[] {
+  if (edit.kind === "delete") {
+    return schedules.filter((schedule) => schedule.id !== id);
+  }
+  return schedules.map((schedule) =>
+    schedule.id === id ? applyScheduleStatusTransition(schedule, edit.status, pausedAt) : schedule,
+  );
 }
-
-const withoutSchedule: ScheduleListEdit = (schedules, id) =>
-  schedules.filter((schedule) => schedule.id !== id);
 
 /** Shows a change in one host's list and live heartbeats overlay before the host confirms it. */
 function optimisticScheduleEdits(
@@ -82,19 +84,24 @@ function optimisticScheduleEdits(
   serverId: string,
 ) {
   const queryKey = hostSchedulesQueryKey(serverId);
-  return (edit: ScheduleListEdit, createOverlay: LiveHeartbeatOverlayFactory) => ({
+  return (edit: ScheduleMutationEdit) => ({
     onMutate: async (id: string): Promise<ScheduleListSnapshot> => {
       await queryClient.cancelQueries({ queryKey });
       const previous = queryClient.getQueryData<ScheduleSummary[]>(queryKey);
+      const pausedAt =
+        edit.kind === "status" && edit.status === "paused" ? new Date().toISOString() : null;
       queryClient.setQueryData<ScheduleSummary[]>(
         queryKey,
-        (current) => current && edit(current, id),
+        (current) => current && applyQueryScheduleEdit(current, id, edit, pausedAt),
       );
       const client = getClientForHost(getRuntimeClient, serverId);
-      const overlay =
-        client?.getLastServerInfoMessage()?.features?.liveHeartbeats === true
-          ? createOverlay(client, id)
-          : null;
+      let overlay: SyncOptimisticHandle | null = null;
+      if (client?.getLastServerInfoMessage()?.features?.liveHeartbeats === true) {
+        overlay =
+          edit.kind === "delete"
+            ? optimisticDeleteLiveHeartbeat(client, id)
+            : optimisticSetLiveHeartbeatStatus(client, id, edit.status, pausedAt);
+      }
       return { previous, overlay };
     },
     onSuccess: (_data: void, _id: string, context: ScheduleListSnapshot | undefined) => {
@@ -166,9 +173,7 @@ export function useScheduleMutations({
         throw new Error(payload.error);
       }
     },
-    ...optimistically(withStatus("paused"), (client, id) =>
-      optimisticSetLiveHeartbeatStatus(client, id, "paused"),
-    ),
+    ...optimistically({ kind: "status", status: "paused" }),
     onSettled: invalidate,
   });
 
@@ -184,9 +189,7 @@ export function useScheduleMutations({
         throw new Error(payload.error);
       }
     },
-    ...optimistically(withStatus("active"), (client, id) =>
-      optimisticSetLiveHeartbeatStatus(client, id, "active"),
-    ),
+    ...optimistically({ kind: "status", status: "active" }),
     onSettled: invalidate,
   });
 
@@ -202,7 +205,7 @@ export function useScheduleMutations({
         throw new Error(payload.error);
       }
     },
-    ...optimistically(withoutSchedule, (client, id) => optimisticDeleteLiveHeartbeat(client, id)),
+    ...optimistically({ kind: "delete" }),
     onSettled: invalidate,
   });
 
