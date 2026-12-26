@@ -299,12 +299,37 @@ Events do not include history. After `subscription_restored`, call `list()` agai
 
 ## `client.projects` {#clientprojects}
 
-| Method               | Result                   | Behavior                                                                                       |
-| -------------------- | ------------------------ | ---------------------------------------------------------------------------------------------- |
-| `list(options?)`     | `PaseoProjectListResult` | Lists every registered project, including projects with no active workspaces.                  |
-| `subscribe(handler)` | Unsubscribe function     | Requests future project updates; unsubscribe releases demand. `list()` supplies initial state. |
+| Method                                    | Result                     | Behavior                                                                                       |
+| ----------------------------------------- | -------------------------- | ---------------------------------------------------------------------------------------------- |
+| `list(options?)`                          | `PaseoProjectListResult`   | Lists every registered project, including projects with no active workspaces.                  |
+| `subscribe(handler)`                      | Unsubscribe function       | Requests future project updates; unsubscribe releases demand. `list()` supplies initial state. |
+| `add(cwd, options?)`                      | `PaseoProject`             | Registers a directory on the host as a project.                                                |
+| `rename(projectId, customName, options?)` | `{ customName }`           | Sets a custom name. `null` returns to the name Paseo derives.                                  |
+| `remove(projectId, options?)`             | `PaseoProjectRemoveResult` | Removes the project and archives its workspaces.                                               |
 
 See [Providers and events](/docs/sdk/providers-and-events#follow-provider-catalog-changes) for explicit event observation and cleanup.
+
+```ts
+const project = await paseo.projects.add("/Users/me/dev/storefront");
+await paseo.projects.rename(project.projectId, "Storefront");
+
+const result = await paseo.projects.remove(project.projectId);
+if (result.status === "blocked") {
+  for (const { workspaceId, warnings } of result.blocked) {
+    console.warn(workspaceId, warnings.map((warning) => warning.message).join(" "));
+  }
+  console.warn("Already archived:", result.removedWorkspaceIds);
+}
+```
+
+`remove` takes `{ force?, requestId?, timeoutMs? }` and resolves to one of two results:
+
+- `{ status: "removed", removedWorkspaceIds }`.
+- `{ status: "blocked", blocked, removedWorkspaceIds }` when a workspace has warnings. The project is kept. `blocked` lists each workspace with its `PaseoArchiveWarning[]`, the same warnings as [workspace archive](#workspace-archive). `removedWorkspaceIds` is usually empty; a warning raised while the removal is under way leaves those workspaces archived.
+
+With `force: true`, Paseo skips the checks, including plugin checks, and removes the project. `remove` has no deadline unless `timeoutMs` is set.
+
+`add`, `rename`, and `remove` need the `workspace.manage` permission and accept `requestId` and `timeoutMs`.
 
 ## `client.workspaces` {#clientworkspaces}
 

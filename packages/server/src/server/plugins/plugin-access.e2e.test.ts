@@ -5,6 +5,7 @@ import { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import {
   createMemoryDeviceKeyStore,
   createPaseoApi,
+  createPaseoClient,
   generateDeviceKeypair,
 } from "@getpaseo/client";
 import { DAEMON_PERMISSIONS } from "@getpaseo/protocol/daemon-permissions";
@@ -12,6 +13,7 @@ import { CLIENT_CAPS } from "@getpaseo/protocol/client-capabilities";
 import { expect, test } from "vitest";
 import { createTempDir } from "../../test-utils/temp-dir.js";
 import { resolveDaemonVersion } from "../daemon-version.js";
+import { gate } from "../test-utils/gate.js";
 import { createTestAgentClient, createTestAgentClients } from "../test-utils/fake-agent-client.js";
 import { createTestPaseoDaemon } from "../test-utils/paseo-daemon.js";
 import { BuiltinPluginLoader } from "./builtin/index.js";
@@ -23,6 +25,7 @@ import {
 import { probeAgentControl } from "./test-fixtures/agent-control-probe.js";
 import { createAttentionLog } from "./test-fixtures/attention-log.js";
 import { createImportableAgentClient } from "./test-fixtures/importable-agent-client.js";
+import { probeProjectWrites } from "./test-fixtures/project-write-probe.js";
 import { probeScheduleAccess } from "./test-fixtures/schedule-access-probe.js";
 import { probeSessionImport } from "./test-fixtures/session-import-probe.js";
 import { probeUsage } from "./test-fixtures/usage-probe.js";
@@ -1225,6 +1228,114 @@ test("listing usage needs daemon.read in every plugin context", async () => {
     await expect(probeAsService()).resolves.toEqual(listed);
   } finally {
     await collaborator?.close().catch(() => undefined);
+    await owner.close().catch(() => undefined);
+    await daemon.close();
+  }
+}, 90_000);
+
+test("writing projects needs workspace.manage in every plugin context", async () => {
+  const workspaceDirectory = await createTempDir("paseo-projects-workspace-");
+  const newDirectory = await createTempDir("paseo-projects-new-");
+  const version = resolveDaemonVersion(import.meta.url);
+  const pluginDirectory = await writeProbePlugin({
+    id: "project-guard",
+    version,
+    probeFile: "project-write-probe.ts",
+    probeName: "probeProjectWrites",
+    inputSchema: "z.object({ directory: z.string(), projectId: z.string() })",
+  });
+
+  const heldTurn = gate();
+  const daemon = await createTestPaseoDaemon({
+    agentClients: {
+      ...createTestAgentClients(),
+      pi: createTestAgentClient("pi", { beforeTurnComplete: () => heldTurn.pass() }),
+    },
+  });
+  const url = `ws://127.0.0.1:${daemon.port}/ws`;
+  const owner = makeDeviceClient({ url, version });
+  const ownerSdk = createPaseoClient({ url, appVersion: version, reconnect: { enabled: false } });
+  let collaborator: DaemonClient | null = null;
+
+  const denied = expect.stringMatching(/not authorized|access_denied/i);
+  const refused = { add: denied, rename: denied, remove: denied };
+  const allowed = { add: "ok", rename: "ok", remove: "removed" };
+  const everyOtherPermission = DAEMON_PERMISSIONS.filter(
+    (permission) => permission !== "workspace.manage",
+  );
+
+  try {
+    await owner.connect();
+    await owner.patchDaemonConfig({ pluginsEnabled: true });
+    await owner.installDirectoryPlugin(pluginDirectory);
+    const opened = await owner.openProject(workspaceDirectory);
+    if (!opened.workspace) throw new Error(opened.error ?? "Workspace did not open");
+    const { id: workspaceId, projectId } = opened.workspace;
+
+    const invite = await owner.createAccessInvitation({
+      targetKind: "new_account",
+      targetLabel: "Project manager",
+      targetPermissions: everyOtherPermission,
+    });
+    collaborator = makeDeviceClient({ url, version, invite: invite.token });
+    await collaborator.connect();
+    const accountId = (await collaborator.getAccessStatus()).currentAccount.id;
+    const client = createPaseoApi(collaborator);
+    const target = { directory: newDirectory, projectId };
+    const probeAsCaller = () =>
+      collaborator!.invokePluginRpc("project-guard", "probe-caller", target);
+    const probeAsService = () => owner.invokePluginRpc("project-guard", "probe-service", target);
+    const grant = (id: string, permissions: (typeof DAEMON_PERMISSIONS)[number][]) =>
+      owner.updateAccessAccount({ accountId: id, permissions });
+
+    // Every other permission together writes nothing, from the client SDK, ctx.paseo and a
+    // narrowed server.paseo.
+    await grant("plugin:project-guard", everyOtherPermission);
+    await expect(probeProjectWrites(client, target)).resolves.toEqual(refused);
+    await expect(probeAsCaller()).resolves.toEqual(refused);
+    await expect(probeAsService()).resolves.toEqual(refused);
+    expect((await owner.listProjects()).projects).toEqual([
+      expect.objectContaining({ projectId, projectCustomName: null }),
+    ]);
+
+    // workspace.manage is enough; workspace.read only lets the caller reach the probe.
+    await grant(accountId, ["workspace.manage"]);
+    await expect(probeProjectWrites(client, target)).resolves.toEqual(allowed);
+    await grant(accountId, ["workspace.read", "workspace.manage"]);
+    await expect(probeAsCaller()).resolves.toEqual(allowed);
+    await grant("plugin:project-guard", ["workspace.manage"]);
+    await expect(probeAsService()).resolves.toEqual(allowed);
+
+    // A project with a running agent is kept, and every context gets the warnings as a result.
+    const busy = await owner.createAgent({
+      workspaceId,
+      config: { provider: "pi", model: "test", cwd: workspaceDirectory },
+      initialPrompt: "Keep working",
+    });
+    await heldTurn.entered;
+    const busyTarget = { directory: workspaceDirectory, projectId };
+    const blocked = { add: "ok", rename: "ok", remove: "blocked by agents.running, 0 archived" };
+    await ownerSdk.connect();
+    await expect(probeProjectWrites(ownerSdk, busyTarget)).resolves.toEqual(blocked);
+    await expect(
+      collaborator.invokePluginRpc("project-guard", "probe-caller", busyTarget),
+    ).resolves.toEqual(blocked);
+    await expect(
+      owner.invokePluginRpc("project-guard", "probe-service", busyTarget),
+    ).resolves.toEqual(blocked);
+
+    await expect(ownerSdk.projects.remove(projectId, { force: true })).resolves.toEqual({
+      status: "removed",
+      removedWorkspaceIds: [workspaceId],
+    });
+    heldTurn.release();
+    await expect(owner.fetchAgent(busy.id)).resolves.toMatchObject({
+      agent: { archivedAt: expect.any(String) },
+    });
+  } finally {
+    heldTurn.release();
+    await collaborator?.close().catch(() => undefined);
+    await ownerSdk.close().catch(() => undefined);
     await owner.close().catch(() => undefined);
     await daemon.close();
   }

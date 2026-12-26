@@ -1594,6 +1594,8 @@ export class DaemonRpcError extends Error {
 export interface RemoveProjectOptions {
   force?: boolean;
   requestId?: string;
+  /** Waits without a deadline when omitted. */
+  timeout?: number;
 }
 
 export class ProjectRemoveBlockedError extends Error {
@@ -3979,9 +3981,10 @@ export class DaemonClientCore {
     });
   }
 
-  async addProject(cwd: string, requestId?: string): Promise<ProjectAddPayload> {
+  async addProject(cwd: string, requestId?: string, timeout?: number): Promise<ProjectAddPayload> {
     return this.sendCorrelatedSessionRequest({
       requestId,
+      timeout,
       message: {
         type: "project.add.request",
         cwd,
@@ -4586,9 +4589,11 @@ export class DaemonClientCore {
     projectId: string,
     customName: string | null,
     requestId?: string,
+    timeout?: number,
   ): Promise<{ customName: string | null }> {
     const payload = await this.sendCorrelatedSessionRequest({
       requestId,
+      timeout,
       message: {
         type: "project.rename.request",
         projectId,
@@ -4631,7 +4636,7 @@ export class DaemonClientCore {
       },
       // Project removal archives each active workspace and may run teardown/manager disposal,
       // each bounded on the daemon; wait for the terminal response or transport disconnect.
-      timeout: 0,
+      timeout: options.timeout ?? 0,
     });
     if (!payload.accepted) {
       if (payload.blocked && payload.blocked.length > 0) {

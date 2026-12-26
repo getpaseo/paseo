@@ -462,6 +462,23 @@ export default function contribute(server: PluginServerContext) {
     expect(await alice.invokePluginRpc("scope-auth", "list-via-ctx", {})).toMatchObject({
       scheduleIds: [ownerSchedA.schedule!.id],
     });
+    // SDK project writes obey the same scope.
+    const aliceProjectSdk = createPaseoApi(alice);
+    const { projects } = aliceProjectSdk;
+    await expectAccessDenied(projects.add(dirB), "projects.add dirB");
+    await expectAccessDenied(projects.rename(projectBId, "Hacked"), "projects.rename B");
+    await expectAccessDenied(projects.remove(projectBId), "projects.remove B");
+    await expectAccessDenied(
+      projects.remove(projectBId, { force: true }),
+      "projects.remove B with force",
+    );
+    await expect(projects.rename(projectAId, null)).resolves.toEqual({ customName: null });
+    expect((await owner.listProjects()).projects).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ projectId: projectBId, projectCustomName: null }),
+      ]),
+    );
+    await aliceProjectSdk.dispose();
     // Controlled HOME ensures omitted-cwd directory suggestions always find a known out-of-scope match.
     const prevHome = process.env.HOME;
     const controlledHome = path.join(root, "fake-home");
