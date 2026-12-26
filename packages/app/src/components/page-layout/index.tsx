@@ -36,6 +36,8 @@ interface PageLayoutProps {
   testID?: string;
   titleTestID?: string;
   descriptionTestID?: string;
+  /** Cuts the description to one line, for a column too narrow to hold it. */
+  descriptionLines?: 1;
   /** Controls for the whole page: right of the title on desktop, in the back header on compact. */
   actions?: ReactNode;
   /** `wide` for pages that lay content out in a grid, such as a gallery. Defaults to a reading column. */
@@ -59,6 +61,7 @@ export function PageLayout({
   testID,
   titleTestID,
   descriptionTestID,
+  descriptionLines,
   actions,
   width = "default",
   scroll,
@@ -77,11 +80,16 @@ export function PageLayout({
         actions={actions}
         testID={titleTestID}
         descriptionTestID={descriptionTestID}
+        descriptionLines={descriptionLines}
       />
     );
   } else if (description) {
     pageHeader = (
-      <Text style={styles.compactDescription} testID={descriptionTestID}>
+      <Text
+        style={styles.compactDescription}
+        numberOfLines={descriptionLines}
+        testID={descriptionTestID}
+      >
         {description}
       </Text>
     );
@@ -137,6 +145,7 @@ interface PageTitleProps {
   testID?: string;
   titleTestID?: string;
   descriptionTestID?: string;
+  descriptionLines?: 1;
 }
 
 /**
@@ -154,6 +163,7 @@ export function PageTitle({
   testID,
   titleTestID = "page-title",
   descriptionTestID,
+  descriptionLines,
 }: PageTitleProps) {
   return (
     <View style={styles.titleBlock}>
@@ -191,7 +201,11 @@ export function PageTitle({
       </View>
       {status ? <View style={styles.status}>{status}</View> : null}
       {description ? (
-        <Text style={styles.description} testID={descriptionTestID}>
+        <Text
+          style={styles.description}
+          numberOfLines={descriptionLines}
+          testID={descriptionTestID}
+        >
           {description}
         </Text>
       ) : null}

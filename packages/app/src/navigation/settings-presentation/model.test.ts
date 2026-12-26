@@ -197,6 +197,21 @@ describe("Settings sidebar presentation", () => {
     settings.enterRoute({ key: "app", pathname: "/settings/hosts/host/projects/far" }, "host");
     expect(settings.attachScroll("projects:host", "far").isPlaced).toBe(false);
   });
+
+  it("remembers list search per list across Settings routes and resets on leaving Settings", () => {
+    const settings = createSettingsPresentation();
+    settings.enterRoute({ key: "list", pathname: "/settings/hosts/host/agent-profiles" }, "host");
+    settings.rememberSearch("agent-profiles:host", "Deep");
+    settings.enterRoute(
+      { key: "item", pathname: "/settings/hosts/host/agent-profiles/deep" },
+      "host",
+    );
+    expect(settings.store.getState().searches["agent-profiles:host"]).toBe("Deep");
+    expect(settings.store.getState().searches["agent-profiles:other"]).toBeUndefined();
+
+    settings.enterRoute({ key: "workspace", pathname: "/h/host/workspace/workspace" }, "host");
+    expect(settings.store.getState().searches).toEqual({});
+  });
 });
 
 describe("Settings sidebar visit", () => {

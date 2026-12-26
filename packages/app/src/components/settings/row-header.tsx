@@ -218,7 +218,7 @@ export function SettingsRowHeader({
 }
 
 /** Whether the row is pointed at or dragged, and the handlers that track the pointer. */
-function useRowPointer(dragging = false) {
+export function useRowPointer(dragging = false) {
   const [pointerOver, setPointerOver] = useState(false);
   const onPointerEnter = useCallback(() => setPointerOver(true), []);
   const onPointerLeave = useCallback(() => setPointerOver(false), []);
@@ -248,7 +248,7 @@ function RowGrip({ handle, shown }: { handle: SettingsRowHandle | undefined; sho
 const CURRENT_ROW = { "aria-current": "true" } as const;
 
 /** How a row says it is the selected one, to the eye and to assistive tech. */
-function useRowSelection(selected: boolean, accessibilityState: AccessibilityState | undefined) {
+export function useRowSelection(selected: boolean, accessibilityState?: AccessibilityState) {
   return useMemo(
     () =>
       selected

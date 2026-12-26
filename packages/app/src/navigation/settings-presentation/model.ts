@@ -13,6 +13,8 @@ type ScrollPlacement = { offset: number } | { awaitingRowOf: string };
 interface SettingsSelectionState {
   selectedServerId: string | null;
   sidebarWorkspace: ActiveWorkspaceSelection | null;
+  /** What is typed in the search of each list, by the list's name. */
+  searches: Readonly<Record<string, string>>;
 }
 
 export function selectSettingsSidebarWorkspace(
@@ -25,6 +27,7 @@ export function createSettingsPresentation() {
   const store = createStore<SettingsSelectionState>(() => ({
     selectedServerId: null,
     sidebarWorkspace: null,
+    searches: {},
   }));
   const enteredRoutes = new Map<string, string>();
   let inSettings = false;
@@ -100,11 +103,16 @@ export function createSettingsPresentation() {
     };
   }
 
+  function rememberSearch(key: string, text: string): void {
+    store.setState({ searches: { ...store.getState().searches, [key]: text } });
+  }
+
   function enterRoute(entry: SettingsRouteEntry | null, workspaceServerId: string | null) {
     if (!entry || !isSettingsPathname(entry.pathname)) {
       clearSidebarVisit();
       scrollPlacements.clear();
       scrollOwners.clear();
+      store.setState({ searches: {} });
       inSettings = false;
       enteredRoutes.clear();
       return;
@@ -133,6 +141,7 @@ export function createSettingsPresentation() {
     enterRoute,
     selectHost,
     attachScroll,
+    rememberSearch,
     beginSidebarVisit,
     clearSidebarVisit,
     getSidebarWorkspace,
