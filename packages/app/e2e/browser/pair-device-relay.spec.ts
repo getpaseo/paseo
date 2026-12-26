@@ -53,10 +53,12 @@ import {
 import {
   cancelAccessControlSheet,
   cancelHostPasswordSheet,
+  cancelSignOut,
   changeAccessFromHostCli,
   confirmEnableAccessControl,
   confirmHostPasswordRemoval,
   confirmRequireRelayInvites,
+  confirmSignOut,
   connectInvitedDevice,
   disableAccessControl,
   enableAccessControl,
@@ -66,10 +68,16 @@ import {
   expectDisconnectedByAccessControl,
   expectDisconnectedConnection,
   expectDisconnectedByPassword,
+  expectDisconnectedBySignOut,
   expectHostPassword,
   expectHostPasswordSheetClosed,
   expectSettingHostPassword,
+  expandPerson,
   expectNoAccessControlSheet,
+  expectNoDevices,
+  expectNoSharedAccess,
+  expectPersonListed,
+  expectSheetLostConnection,
   expectNoRelayInvitesOffer,
   expectNoSignInAfterRemoval,
   expectOnlyOtherConnection,
@@ -79,17 +87,26 @@ import {
   expectSignInAfterChange,
   expectSignInAfterRemoval,
   expectSignInStatus,
+  expectSignOutError,
+  expectSignOutHoldsStill,
+  expectSignOutSaysOnly,
+  expectSignOutSheetClosed,
   expectStaysSignedIn,
   expectThisDeviceListedOnce,
   expectToast,
+  expectToConnectAgain,
   expectWrongHostPassword,
   holdPasswordChange,
+  interceptSignOut,
   openEnableAccessControl,
   openHostPasswordSheet,
+  openRemovePerson,
   openRequireRelayInvites,
+  openSignOutDevice,
   openTurnOffAccessControl,
   setHostPasswordFromAnotherDevice,
   startRemovingHostPassword,
+  submitEnableAccessControl,
   submitHostPasswordChange,
   submitNewHostPassword,
 } from "../support/helpers/access-control";
@@ -295,6 +312,151 @@ test("requires relay invites once, and a password leaves access control as it wa
     await enableAccessControl(page);
   } finally {
     await Promise.all(others.map((other) => other.close()));
+    await daemon.close();
+  }
+});
+
+test("signs out a device, then removes its person, saying what each needs to come back", async ({
+  page,
+}) => {
+  const daemon = await startIsolatedHostDaemon("pair-device-browser-sign-out", {
+    mutableRelay: { enabled: true },
+  });
+  let phone: Awaited<ReturnType<typeof connectInvitedDevice>> | null = null;
+  try {
+    const gate = await installDaemonWebSocketGate(page, { port: daemon.port });
+    await preparePairingHost(page, daemon);
+    phone = await connectInvitedDevice(daemon, { account: "Alex", device: "Alex's phone" });
+    await expandPerson(page, "Alex");
+
+    await test.step("A host that lets everyone in cuts nobody off", async () => {
+      await openRemovePerson(page, "Alex");
+      await expectToConnectAgain(page, "remove-person", "No sign-in required");
+      await expectDisconnectedBySignOut(page, "remove-person", []);
+      await cancelSignOut(page, "remove-person");
+    });
+
+    await enableAccessControl(page);
+    await test.step("A refused sign-out leaves the sheet open with the reason", async () => {
+      await openSignOutDevice(page, "Alex's phone");
+      await expectToConnectAgain(page, "sign-out-device", "Invite required");
+      await expectDisconnectedBySignOut(page, "sign-out-device", ["Alex's phone"]);
+      const refused = interceptSignOut(gate, "refuse");
+      await confirmSignOut(page, "sign-out-device");
+      await expectSignOutError(page, "The host refused");
+      refused.remove();
+      await cancelSignOut(page, "sign-out-device");
+    });
+
+    await test.step("The sheet holds still until the host answers", async () => {
+      await openSignOutDevice(page, "Alex's phone");
+      const held = interceptSignOut(gate, "hold");
+      await expectSignOutHoldsStill(page, held);
+      held.release();
+      await expectSignOutSheetClosed(page, "sign-out-device");
+      await expectNoDevices(page);
+      await expect.poll(() => phone?.getConnectionState().status).not.toBe("connected");
+    });
+
+    await test.step("Removing the person takes them off the page", async () => {
+      await openRemovePerson(page, "Alex");
+      await expectDisconnectedBySignOut(page, "remove-person", []);
+      await confirmSignOut(page, "remove-person");
+      await expectSignOutSheetClosed(page, "remove-person");
+      await expectNoSharedAccess(page);
+    });
+  } finally {
+    await phone?.close();
+    await daemon.close();
+  }
+});
+
+test("a sheet stays open and says so when the connection to the host is lost", async ({ page }) => {
+  test.setTimeout(120_000);
+  const daemon = await startIsolatedHostDaemon("pair-device-browser-sheet-offline", {
+    mutableRelay: { enabled: true },
+  });
+  let phone: Awaited<ReturnType<typeof connectInvitedDevice>> | null = null;
+  try {
+    const gate = await installDaemonWebSocketGate(page, { port: daemon.port });
+    await preparePairingHost(page, daemon);
+    phone = await connectInvitedDevice(daemon, { account: "Alex", device: "Alex's phone" });
+    await expandPerson(page, "Alex");
+
+    await test.step("Signing out a device, cut off before the host answers", async () => {
+      await openSignOutDevice(page, "Alex's phone");
+      const held = interceptSignOut(gate, "hold");
+      await confirmSignOut(page, "sign-out-device");
+      await held.waitForHeldRequest();
+      await gate.drop();
+      await expectSheetLostConnection(page, "sign-out-device");
+      held.remove();
+      gate.restore();
+      await expectPersonListed(page, "Alex");
+      await confirmSignOut(page, "sign-out-device");
+      await expectSignOutSheetClosed(page, "sign-out-device");
+    });
+
+    await test.step("Removing a person, confirmed while the host is away", async () => {
+      await expandPerson(page, "Alex");
+      await openRemovePerson(page, "Alex");
+      await gate.drop();
+      await gate.waitForBlockedConnection();
+      await confirmSignOut(page, "remove-person");
+      await expectSheetLostConnection(page, "remove-person");
+      gate.restore();
+      await expectPersonListed(page, "Alex");
+      await confirmSignOut(page, "remove-person");
+      await expectSignOutSheetClosed(page, "remove-person");
+      await expectNoSharedAccess(page);
+    });
+
+    await test.step("Turning on access control while the host is away", async () => {
+      await openEnableAccessControl(page);
+      await gate.drop();
+      await gate.waitForBlockedConnection();
+      await submitEnableAccessControl(page);
+      await expectSheetLostConnection(page, "turn-on-access-control");
+      gate.restore();
+      await expectAccessControl(page, "off");
+      await confirmEnableAccessControl(page);
+    });
+  } finally {
+    await phone?.close();
+    await daemon.close();
+  }
+});
+
+test("signing out does not offer a way back on a host that refuses the device for good", async ({
+  page,
+}) => {
+  const daemon = await startIsolatedHostDaemon("pair-device-browser-sign-out-older-host", {
+    mutableRelay: { enabled: true },
+  });
+  let phone: Awaited<ReturnType<typeof connectInvitedDevice>> | null = null;
+  try {
+    phone = await connectInvitedDevice(daemon, { account: "Alex", device: "Alex's phone" });
+    await stripServerFeature(page, {
+      port: String(daemon.port),
+      feature: "independentHostPassword",
+    });
+    await preparePairingHost(page, daemon);
+    await expandPerson(page, "Alex");
+    await openSignOutDevice(page, "Alex's phone");
+    await expectSignOutSaysOnly(
+      page,
+      "sign-out-device",
+      "This device disconnects and loses its access.",
+    );
+    await cancelSignOut(page, "sign-out-device");
+    await openRemovePerson(page, "Alex");
+    await expectSignOutSaysOnly(
+      page,
+      "remove-person",
+      "All of their devices disconnect and lose their access.",
+    );
+  } finally {
+    await phone?.close();
     await daemon.close();
   }
 });

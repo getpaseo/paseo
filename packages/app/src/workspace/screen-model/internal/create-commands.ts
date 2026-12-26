@@ -23,10 +23,28 @@ export interface WorkspaceCreateCommands {
 export function createWorkspaceCreateCommands(
   context: WorkspaceCommandContext,
 ): WorkspaceCreateCommands {
-  const { host, commands, terminals } = context;
+  const { host, commands, pendingCreations } = context;
 
-  function createTerminal(input: WorkspaceTerminalCreateRequest): void {
-    terminals.request(input);
+  function createTerminal({ profile, destination }: WorkspaceTerminalCreateRequest): void {
+    const creationId = pendingCreations.start({
+      ...(profile ? { profile } : {}),
+      onCreated(terminalId) {
+        const target = { kind: "terminal", terminalId } as const;
+        if (destination.kind === "replace") {
+          commands.tabs.replace(destination.tabId, target);
+          return;
+        }
+        commands.tabs.open(target, { placement: paneLocalPlacement(destination.paneId) });
+      },
+      // The tab opens only once the host answers, so there is no tab to show a failure in.
+      onFailed(failure, failedId) {
+        host.terminals.notify(failure);
+        pendingCreations.cancel(failedId);
+      },
+    });
+    if (creationId && pendingCreations.get(creationId)?.phase === "waiting") {
+      host.terminals.notify({ kind: "queued" });
+    }
   }
 
   return {

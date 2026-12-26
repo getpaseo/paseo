@@ -77,3 +77,50 @@ export async function copySignInCommand(page: Page): Promise<string> {
   await expect(page.getByText("Copied command", { exact: true })).toBeVisible();
   return page.evaluate(() => navigator.clipboard.readText());
 }
+
+interface Variable {
+  name: string;
+  value: string;
+}
+
+/** Fills the open variable sheet, saves it and waits for it to close. */
+async function saveVariable(page: Page, variable: Variable): Promise<void> {
+  const name = page.getByRole("textbox", { name: "Name", exact: true });
+  await name.fill(variable.name);
+  await page.getByRole("textbox", { name: "Value", exact: true }).fill(variable.value);
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(name).toHaveCount(0);
+}
+
+export async function addVariable(page: Page, variable: Variable): Promise<void> {
+  await page.getByRole("button", { name: "Add variable", exact: true }).click();
+  await saveVariable(page, variable);
+}
+
+async function chooseVariableAction(page: Page, name: string, action: string): Promise<void> {
+  await page.getByRole("button", { name: `${name} actions`, exact: true }).click();
+  await page.getByRole("menuitem", { name: action, exact: true }).click();
+}
+
+export async function editVariable(page: Page, name: string, next: Variable): Promise<void> {
+  await chooseVariableAction(page, name, "Edit");
+  await saveVariable(page, next);
+}
+
+export async function removeVariable(page: Page, name: string): Promise<void> {
+  page.once("dialog", (dialog) => {
+    void (dialog.message().includes(name) ? dialog.accept() : dialog.dismiss());
+  });
+  await chooseVariableAction(page, name, "Remove");
+  await expectNoVariable(page, name);
+}
+
+export async function expectVariable(page: Page, variable: Variable): Promise<void> {
+  const row = page.getByTestId(`provider-variable-row-${variable.name}`);
+  await expect(row.getByText(variable.name, { exact: true })).toBeVisible();
+  await expect(row.getByText(variable.value, { exact: true })).toBeVisible();
+}
+
+export async function expectNoVariable(page: Page, name: string): Promise<void> {
+  await expect(page.getByTestId(`provider-variable-row-${name}`)).toHaveCount(0);
+}

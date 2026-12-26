@@ -160,8 +160,9 @@ timeline state; the response is compared with the local authoritative range firs
 
 A chat with a cached cursor asks the daemon first. The `agent.timeline.set_subscription.request`
 that attaches the chat carries its `{ epoch, seq }`, and the response answers `current` or `behind`
-per chat. The daemon attaches before it compares, so an entry committed in between arrives live or
-counts as behind. `current` means the agent is loaded, the epoch matches, and the cursor is at the
+per chat. The daemon attaches before it compares, and the client drops messages for a subscription
+until the response names it. A chat the daemon sent anything about before the response therefore
+answers `behind`, even if its cursor matched when it was compared. `current` means the agent is loaded, the epoch matches, and the cursor is at the
 head; it completes catch-up with no fetch. The response carries the agent row for each `current`
 chat, because the timeline fetch is also what refreshes that row and the replica cache stores only
 part of it. `behind`, or no entry, runs the bounded catch-up. The subscribe handler never loads an
@@ -377,6 +378,11 @@ its completion advances `seqEnd`, followed by a merged assistant message. The ap
 `sourceSeqRanges` to replace overlapping assistant and reasoning projections before applying the
 remaining page through the existing stream reducer. It must not append full projected text to a
 live prefix.
+
+The daemon stores a compaction as two rows, `loading` and `completed`, with no shared id, so the two
+can arrive on different pages. The client joins a completion to the nearest earlier start in the same
+turn and the same contiguous loaded range. A start with no completion stays open; an interrupted or
+failed attempt never gets one.
 
 Every path that sends a message to an agent — composer send, dictation accept-and-send, queued
 send-now, and the host runtime's automatic queue drain — goes through

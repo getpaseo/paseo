@@ -136,7 +136,7 @@ function ColorCell({
 /**
  * Compact clickable icon+color tile that opens the appearance popover without
  * requiring a separate labeled field box. Used inline beside the Name input
- * and in the inspector drawer header.
+ * and in the profile page header.
  */
 export function AgentProfileIconButton({
   label,

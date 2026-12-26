@@ -1,5 +1,6 @@
 import path from "node:path";
 import { expect, type Locator, type Page } from "@playwright/test";
+import { chooseProviderAction } from "./provider-header";
 import { chooseProviderKind, openAddProvider, type AddProviderEntry } from "./settings";
 
 const ACP_ECHO = path.resolve(
@@ -55,4 +56,34 @@ export async function readListedProviders(page: Page): Promise<string[]> {
 
 export function launchCommandField(surface: Locator): Locator {
   return surface.getByRole("textbox", { name: "Launch command", exact: true });
+}
+
+/** The command of the echo agent, as the open page's Advanced section writes it. */
+export function shownCommand(page: Page): Locator {
+  return page.getByTestId("provider-advanced").getByText("acp-echo-fixture.cjs");
+}
+
+export function editCommandSheet(page: Page): Locator {
+  return page.getByTestId("provider-command-sheet");
+}
+
+/** Edit command, from the menu in the open provider's header. */
+export async function openEditCommand(page: Page): Promise<Locator> {
+  await chooseProviderAction(page, "Edit command");
+  const sheet = editCommandSheet(page);
+  await expect(launchCommandField(sheet)).toBeVisible();
+  return sheet;
+}
+
+export function saveCommandButton(page: Page): Locator {
+  return page.getByTestId("provider-command-save");
+}
+
+export function cancelCommandButton(page: Page): Locator {
+  return page.getByTestId("provider-command-cancel");
+}
+
+export async function cancelEditCommand(page: Page): Promise<void> {
+  await cancelCommandButton(page).click();
+  await expect(editCommandSheet(page)).toHaveCount(0);
 }

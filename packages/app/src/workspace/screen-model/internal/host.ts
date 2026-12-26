@@ -15,7 +15,7 @@ import type {
 } from "@/workspace-tabs/open-beside";
 import type { ProviderCommandProviders } from "@/utils/provider-command-templates";
 import type { WorkspaceCommands } from "./commands";
-import type { TerminalCreateQueue } from "./terminal-create-queue";
+import type { PendingCreations } from "./pending-creations";
 
 /** Layout store slice consumed by workspace commands. */
 export type WorkspaceLayoutStoreSnapshot = Pick<
@@ -57,7 +57,7 @@ export type WorkspaceTabLaunchDestination =
   | { kind: "open"; paneId?: string }
   | { kind: "replace"; tabId: string };
 
-/** A request to create a terminal, from a command to the workspace's terminal queue. */
+/** A command's request to create a terminal and where its tab goes. */
 export interface WorkspaceTerminalCreateRequest {
   profile?: TerminalProfile;
   destination: WorkspaceTabLaunchDestination;
@@ -148,6 +148,8 @@ export interface WorkspaceHostPort {
     ): Promise<WorkspaceCreatedTerminal | null>;
     /** Adds a created terminal to the cached terminal list of `target.directory` and refreshes it. */
     cacheCreated(input: WorkspaceTerminalTarget & { terminal: WorkspaceCreatedTerminal }): void;
+    /** Stops a terminal. Rejects with an Error whose message is ready to show the user. */
+    kill(input: { serverId: string; terminalId: string }): Promise<void>;
     /** Tells the user how a terminal create is going. */
     notify(notice: WorkspaceTerminalNotice): void;
   };
@@ -217,6 +219,6 @@ export interface WorkspaceCommandContext {
   serverId: string;
   host: WorkspaceHostPort;
   commands: Pick<WorkspaceCommands, "tabs" | "panes">;
-  terminals: Pick<TerminalCreateQueue, "request">;
+  pendingCreations: Pick<PendingCreations, "start" | "get" | "cancel">;
   live(): WorkspaceScreenLive | null;
 }

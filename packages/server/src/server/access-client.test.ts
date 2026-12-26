@@ -208,7 +208,7 @@ describe("DaemonClient <-> AccessService end-to-end", () => {
       "metadata",
     );
 
-    // Revoke Alice's credential -> Alice disconnects and reconnect is stopped by account/credential rejection
+    // Revoke Alice's credential -> Alice disconnects, redials, and is asked for an invite
     expect(aliceEntry?.credentials).toHaveLength(1);
     const aliceCredId = aliceEntry!.credentials![0]!.id;
 
@@ -226,9 +226,9 @@ describe("DaemonClient <-> AccessService end-to-end", () => {
     await aliceDisconnectPromise;
     await expect
       .poll(() => aliceReconnectClient.helloRejection?.reason, { timeout: 10_000 })
-      .toBe("credential_revoked");
+      .toBe("auth_required");
 
-    // Fresh attempt with the revoked credential receives credential_revoked and stops reconnects
+    // A fresh attempt with that key is a device with no saved sign-in, and stops reconnects
     const rejectedClient = new DaemonClient({
       url: wsUrl,
       clientId: "cid_alice_revoked_cred",
@@ -238,7 +238,7 @@ describe("DaemonClient <-> AccessService end-to-end", () => {
     clients.push(rejectedClient);
     const err = await rejectedClient.connect().catch((caught: unknown) => caught);
     expect(err).toBeInstanceOf(DaemonHelloRejectedError);
-    expect((err as DaemonHelloRejectedError).reason).toBe("credential_revoked");
+    expect((err as DaemonHelloRejectedError).reason).toBe("auth_required");
 
     // Revoke Alice's account too
     const accRevoke = await ownerClient.revokeAccessAccount(aliceAccountId!);
@@ -360,7 +360,7 @@ describe("DaemonClient <-> AccessService end-to-end", () => {
     expect(accepts.getLastServerInfoMessage()?.currentAccount?.label).toBe("Alice");
   });
 
-  test("a spent invite and a revoked device are each named, and only the device may fall back to a password", async () => {
+  test("a spent invite is named, and a signed-out device is asked for the password", async () => {
     const { open, owner, invite } = await inviteAliceToProtectedDaemon();
     const refusalOf = (client: DaemonClient) =>
       client.connect().then(
@@ -382,9 +382,9 @@ describe("DaemonClient <-> AccessService end-to-end", () => {
 
     await owner.revokeAccessCredential(credentialId!);
     expect(await refusalOf(open({ deviceKeyStore: aliceKeys }))).toMatchObject({
-      reason: "credential_revoked",
-      accepts: ["password", "device_auth", "invite"],
-      message: "Device access revoked",
+      reason: "password_required",
+      accepts: ["password"],
+      message: "Password required",
     });
   });
 

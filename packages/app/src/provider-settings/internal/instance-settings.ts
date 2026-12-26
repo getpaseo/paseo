@@ -8,14 +8,14 @@ import {
   type ProviderConfigField,
   type ProviderInstanceSettingsSnapshot,
 } from "@getpaseo/protocol/provider-config";
-import { MutationObserver, type QueryClient } from "@tanstack/react-query";
+import type { QueryClient } from "@tanstack/react-query";
 import type { GetProvidersSnapshotResponseMessage } from "@getpaseo/protocol/messages";
 import { askProviderInstallationAgain } from "@/data/provider-installation";
 import {
   providersSnapshotQueryKey,
   replaceProvidersSnapshotFetch,
 } from "@/data/providers-snapshot";
-import { daemonConfigQueryKey, patchDaemonConfig } from "@/data/daemon-config";
+import { createProviderEntryWriter, type ProviderWriteHost } from "./provider-entry-write";
 
 export type SettingValue = string | boolean | DirectoryFieldValue;
 
@@ -100,17 +100,11 @@ export interface ProviderSettingsWriter {
   isSaving: (key: string) => boolean;
 }
 
-export interface ProviderSettingsWriterDeps {
-  serverId: string;
-  providerId: string;
-  /** Holds the host's config as last answered. */
-  queryClient: QueryClient;
+export interface ProviderSettingsWriterDeps extends ProviderWriteHost {
   client: Pick<
     DaemonClient,
     "patchDaemonConfig" | "setProviderInstanceSecrets" | "getProvidersSnapshot"
   > | null;
-  /** Said when there is no host to write to, or its config has not loaded. */
-  unavailableMessage: string;
 }
 
 export function createProviderSettingsWriter({
@@ -120,10 +114,18 @@ export function createProviderSettingsWriter({
   client,
   unavailableMessage,
 }: ProviderSettingsWriterDeps): ProviderSettingsWriter {
-  // The host replaces `instanceSettings` whole, so a write sends every stored value. The scope runs
-  // writes for one host and provider one at a time, across every form that makes them, so each
-  // reads what the one before it stored.
-  const scope = { id: `provider-settings:${serverId}:${providerId}` };
+  // The host replaces `instanceSettings` whole, so a write sends every stored value.
+  const writeValue = createProviderEntryWriter<SettingWrite>(
+    { serverId, providerId, queryClient, client, unavailableMessage },
+    {
+      kind: "provider-settings",
+      mutationKey: settingWritesKey(serverId, providerId),
+      buildPatch: (stored, { key, value }) => {
+        const { [key]: _previous, ...others } = stored?.instanceSettings ?? {};
+        return { instanceSettings: value === undefined ? others : { ...others, [key]: value } };
+      },
+    },
+  );
   const isStored = (key: string) => {
     const snapshot = queryClient.getQueryData<GetProvidersSnapshotResponseMessage["payload"]>(
       providersSnapshotQueryKey(serverId),
@@ -132,32 +134,7 @@ export function createProviderSettingsWriter({
     return entry?.instanceSettings?.secretStatus[key] === true;
   };
   return {
-    saveValue(key, value) {
-      const write = new MutationObserver<void, Error, SettingWrite>(queryClient, {
-        mutationKey: settingWritesKey(serverId, providerId),
-        scope,
-        // The host may be on this machine or the local network while the browser reports offline.
-        networkMode: "always",
-        mutationFn: async (next) => {
-          const config = queryClient.getQueryData<MutableDaemonConfig>(
-            daemonConfigQueryKey(serverId),
-          );
-          // Without the stored record, the write would erase every other setting.
-          if (!client || !config) throw new Error(unavailableMessage);
-          const { [key]: _previous, ...others } =
-            config.providers?.[providerId]?.instanceSettings ?? {};
-          const instanceSettings =
-            next.value === undefined ? others : { ...others, [key]: next.value };
-          await patchDaemonConfig({
-            client,
-            queryClient,
-            serverId,
-            patch: { providers: { [providerId]: { instanceSettings } } },
-          });
-        },
-      });
-      return write.mutate({ key, value });
-    },
+    saveValue: (key, value) => writeValue({ key, value }),
     isSaving(key) {
       return pendingSettingWrites(queryClient, serverId, providerId).some(
         (write) => write.key === key,

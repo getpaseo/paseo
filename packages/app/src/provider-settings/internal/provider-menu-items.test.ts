@@ -19,6 +19,7 @@ const diagnostic = { kind: "diagnostic" };
 const docs = { kind: "docs", url: docsUrl };
 const remove = { kind: "remove" };
 const rename = { kind: "rename" };
+const editCommand = { kind: "editCommand" };
 const copyOf = (baseId: string) => ({ kind: "duplicate", baseId });
 
 describe("provider menu items", () => {
@@ -37,14 +38,25 @@ describe("provider menu items", () => {
     ).toEqual([checkAgain, copyOf("claude"), rename, diagnostic, docs, remove]);
   });
 
-  it("offers a registry provider no copy and no docs", () => {
+  it("offers a registry provider no copy, no docs and no Edit command", () => {
     expect(
       read({
         entry: { provider: "junie" },
-        configured: { junie: { extends: "acp" } },
+        configured: { junie: { extends: "acp", command: ["junie", "--acp"] } },
         removable: true,
       }),
     ).toEqual([checkAgain, diagnostic, remove]);
+  });
+
+  it("offers a custom command provider Edit command after Rename", () => {
+    expect(
+      read({
+        entry: { provider: "my-agent" },
+        configured: { "my-agent": { extends: "acp", command: ["my-agent", "--acp"] } },
+        removable: true,
+        renamable: true,
+      }),
+    ).toEqual([checkAgain, rename, editCommand, diagnostic, remove]);
   });
 
   it("offers Rename before a copy can be offered", () => {

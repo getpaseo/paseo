@@ -883,6 +883,10 @@ export class AccessStore {
     return inserted;
   }
 
+  /**
+   * The saved sign-in a device key holds. A removed one, signed out or gone with its account, is
+   * none: the device gets the answer a device without one gets.
+   */
   resolveCredentialByPublicKey(publicKeyB64: string): ResolvedDeviceCredential | null {
     const nowIso = this.now().toISOString();
     return this.database.write((sql) => {
@@ -891,13 +895,11 @@ export class AccessStore {
           "FROM device_credentials WHERE public_key_b64 = ?",
         publicKeyB64,
       );
-      if (!credRow) return null;
+      if (!credRow || credRow.revoked_at !== null) return null;
       const accountRow = sql.get<AccountRow>(`${SELECT_ACCOUNTS} WHERE id = ?`, credRow.account_id);
-      if (!accountRow) return null;
-      if (credRow.revoked_at === null && accountRow.revoked_at === null) {
-        sql.run("UPDATE device_credentials SET last_used_at = ? WHERE id = ?", nowIso, credRow.id);
-        credRow.last_used_at = nowIso;
-      }
+      if (!accountRow || accountRow.revoked_at !== null) return null;
+      sql.run("UPDATE device_credentials SET last_used_at = ? WHERE id = ?", nowIso, credRow.id);
+      credRow.last_used_at = nowIso;
       return {
         credential: toCredentialSummary(credRow),
         account: toResolvedAccount(accountRow),

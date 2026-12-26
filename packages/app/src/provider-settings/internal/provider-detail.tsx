@@ -1,4 +1,4 @@
-import { useCallback, useState } from "react";
+import { useCallback } from "react";
 import { useIsMutating, useMutation } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { View } from "react-native";
@@ -16,6 +16,7 @@ import {
   type DetailPresence,
 } from "./detail-sections";
 import { AdvancedSection } from "./advanced-section";
+import { readCustomCommand } from "./custom-command";
 import { readMissingSecret } from "./instance-settings";
 import { useSettingValues } from "./use-setting-values";
 import {
@@ -28,6 +29,7 @@ import { ProviderNotice } from "./provider-notice";
 import type { ProviderRefresh } from "./provider-refresh";
 import { useProviderRemoval } from "./provider-removal";
 import { ProviderSettingsForm } from "./provider-settings-form";
+import { useSheetOpening } from "./sheet-opening";
 import { SignInCommand } from "./sign-in-command";
 import {
   useProviderInstallation,
@@ -79,15 +81,8 @@ export function useProviderDetail({
   const { canRemove, remove, setEnabled, isToggling } = useProviderConfigActions(serverId);
   const listed = Boolean(entries?.some((entry) => entry.provider === provider));
   const removing = useProviderRemoval({ serverId, providerId: provider, listed });
-  const [renameSheet, setRenameSheet] = useState({ visible: false, opening: 0 });
-  const startRenaming = useCallback(
-    () => setRenameSheet(({ opening }) => ({ visible: true, opening: opening + 1 })),
-    [],
-  );
-  const stopRenaming = useCallback(
-    () => setRenameSheet(({ opening }) => ({ visible: false, opening })),
-    [],
-  );
+  const renameSheet = useSheetOpening();
+  const { open: startRenaming, close: stopRenaming } = renameSheet;
   const presence = readDetailPresence({ provider, connected, entries, error, removing });
   const shown = presence.kind === "found" ? presence.entry : null;
   const label = shown?.label ?? provider;
@@ -126,17 +121,21 @@ export function useProviderDetail({
     installation,
     checking,
     checkAgain,
-    renameSheet,
+    renameSheet: { visible: renameSheet.visible, opening: renameSheet.opening },
     startRenaming,
     stopRenaming,
   };
 }
 
-/** A duplicate's name and description are the user's, once the host's config says what they are. */
+/**
+ * The name and description of a duplicate or a custom command provider are the user's, once the
+ * host's config says what they are. The host reports `extends` only for a duplicate.
+ */
 export function useRenamable(serverId: string, entry: ProviderEntry): boolean {
   const instances = useHostFeature(serverId, "providerInstances");
   const { config } = useDaemonConfig(serverId);
-  return instances && Boolean(entry.extends) && config !== null;
+  if (!instances || !config) return false;
+  return Boolean(entry.extends) || readCustomCommand(entry.provider, config.providers) !== null;
 }
 
 /** The parts of a provider's detail that follow from its state. */
@@ -216,7 +215,9 @@ function AccountDetail({ serverId, detail }: ProviderDetailProps) {
         updates={installation.updates}
         action={installation.action}
       />
-      {instances ? <AdvancedSection serverId={serverId} provider={entry.provider} /> : null}
+      {instances ? (
+        <AdvancedSection serverId={serverId} provider={entry.provider} disabled={detail.removing} />
+      ) : null}
       {view.models ? (
         <ProviderModels
           serverId={serverId}

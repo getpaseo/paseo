@@ -245,6 +245,7 @@ export function ProviderModels({
               <ScrollView
                 // Android scrolls a ScrollView nested in the page or the sheet only with this flag.
                 nestedScrollEnabled
+                keyboardShouldPersistTaps="handled"
                 style={[
                   styles.discoveredList,
                   curating && settingsStyles.rowBorder,

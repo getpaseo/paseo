@@ -2290,6 +2290,7 @@ export const fr: TranslationResources = {
       passwordOrInviteRequiredHint:
         "Toute personne disposant de l’un ou de l’autre peut se connecter",
       afterChange: "Après cette modification",
+      toConnectAgain: "Pour se reconnecter",
     },
     access: {
       title: "Accès",
@@ -2316,7 +2317,10 @@ export const fr: TranslationResources = {
       deviceCount_other: "{{count}} appareils",
       online: "En ligne",
       revoke: "Révoquer",
-      revokeAccess: "Révoquer l'accès",
+      signOut: "Déconnecter",
+      signOutTitle: "Déconnecter {{name}}",
+      remove: "Retirer",
+      removeTitle: "Retirer {{name}}",
       addDevice: "Ajouter un appareil",
       inviteExpiresMinutes: "L'invitation expire dans {{count}} min",
       inviteExpiresHours: "L'invitation expire dans {{count}} h",
@@ -2325,15 +2329,16 @@ export const fr: TranslationResources = {
       loading: "Chargement de l'accès...",
       loadError: "Impossible de charger l'accès",
       otherConnectionsTitle: "Autres connexions",
-      revokeDeviceTitle: "Révoquer {{name}} ?",
       revokeDeviceMessage: "Cet appareil est déconnecté et perd son accès.",
-      revokeAccountTitle: "Révoquer l'accès de {{name}} ?",
       revokeAccountMessage: "Tous ses appareils sont déconnectés et perdent leur accès.",
       revokeInviteTitle: "Révoquer l'invitation de {{name}} ?",
       revokeInviteMessage: "Le lien d'invitation cesse de fonctionner.",
       revokePasswordNote:
         "Toute personne disposant du mot de passe de l'hôte peut toujours se connecter.",
       changeError: "Impossible de modifier le contrôle d'accès",
+      changeBusy: "Une autre modification est en cours d’enregistrement. Réessayez.",
+      changeConnectionLost:
+        "La connexion a été interrompue. Paseo n’a pas pu confirmer que la modification a été effectuée.",
       revokeError: "Impossible de révoquer",
     },
     accessControl: {
@@ -3993,10 +3998,12 @@ export const fr: TranslationResources = {
       },
       agentProfiles: {
         sectionTitle: "Profils d’agent",
+        backToProfiles: "Retour aux profils d’agent",
         sectionDescription:
           "Enregistrez des réglages d’agent à sélectionner rapidement et utilisables par les agents pour déléguer du travail",
         unavailable: "Connectez-vous à cet hôte pour gérer les profils d’agent",
         unsupported: "Le daemon de cet hôte ne prend pas encore en charge les profils d’agent",
+        notFound: "Ce profil n’existe plus",
         emptyState:
           "Aucun profil pour le moment. Ajoutez-en un pour démarrer des agents avec un fournisseur et un modèle enregistrés.",
         addProfileTitle: "Ajouter un profil d’agent",
@@ -4179,6 +4186,7 @@ export const fr: TranslationResources = {
       },
       providerDetails: "Détails du fournisseur {{name}}",
       enableProvider: "Activer {{name}}",
+      reorderProvider: "Réorganiser {{name}}",
       unavailable: "Connectez-vous à cet hôte pour voir les fournisseurs",
       loading: "Chargement…",
       addErrorTitle: "Impossible d’ajouter le fournisseur",
@@ -4211,11 +4219,19 @@ export const fr: TranslationResources = {
         base: "Fournisseur",
         create: "Créer",
         advanced: "Avancé",
-        advancedHint: "Lu depuis config.json",
         launchCommand: "Commande de lancement",
         defaultValue: "Par défaut",
         environment: "Variables d'environnement",
-        none: "Aucune",
+        variables: {
+          add: "Ajouter une variable",
+          edit: "Modifier la variable",
+          value: "Valeur",
+          nameTaken: "Une variable porte déjà ce nom",
+          nameHasEquals: "Un nom ne peut pas contenir =",
+          empty: "Vide",
+          editItem: "Modifier",
+          removeMessage: "Les nouveaux agents ne recevront pas cette variable",
+        },
         needsField: "Il manque : {{field}}",
         removeMessageWithoutFolder:
           "Cette action supprime le fournisseur et ses clés enregistrées. Elle est irréversible.",
@@ -4226,6 +4242,7 @@ export const fr: TranslationResources = {
         removing: "Suppression…",
         rename: "Renommer",
         renameNamed: "Renommer {{name}}",
+        editCommand: "Modifier la commande",
       },
       remove: {
         confirmTitle: "Supprimer {{name}} ?",

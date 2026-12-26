@@ -83,6 +83,12 @@ export interface AccessAdmission {
   provenDevice?: ProvenDeviceIdentity;
 }
 
+/** An admission a saved sign-in gives: it always names the account and the sign-in. */
+interface SignInAdmission extends AccessAdmission {
+  accountId: string;
+  credentialId: string;
+}
+
 export type AccessHttpAdmissionResult =
   | { ok: true; accountId: "owner" }
   | { ok: false; status: 401 | 429; throttled: boolean };
@@ -502,7 +508,7 @@ export class AccessService {
   private buildDeviceAdmission(
     signIn: Pick<ResolvedDeviceCredential, "account" | "credential">,
     provenDevice: ProvenDeviceIdentity,
-  ): AccessAdmission {
+  ): SignInAdmission {
     return {
       principalId: signIn.account.id,
       accountId: signIn.account.id,
@@ -611,7 +617,7 @@ export class AccessService {
     if (hello.invite !== undefined) return this.redeemInvite(evidence, hello.invite);
 
     const signIn = provenDevice ? this.findSignIn(provenDevice) : null;
-    if (signIn?.kind === "admitted") return signIn;
+    if (signIn) return { kind: "admitted", admission: signIn };
 
     if (this.hasHostPassword() && sentPassword) {
       const password = asked.password ?? (await this.judgeHostPassword(evidence));
@@ -621,7 +627,6 @@ export class AccessService {
         provenDevice,
       });
     }
-    if (signIn) return signIn;
     if (this.hasHostPassword()) {
       return {
         kind: "rejected",
@@ -713,27 +718,9 @@ export class AccessService {
     return policy.mode === "protected" || (policy.relayRequiresAuth && transport === "relay");
   }
 
-  /** The sign-in stored for a device key, admitted or refused because it was removed. */
-  private findSignIn(provenDevice: ProvenDeviceIdentity): AccessHelloResolution | null {
+  private findSignIn(provenDevice: ProvenDeviceIdentity): SignInAdmission | null {
     const signIn = this.store.resolveCredentialByPublicKey(provenDevice.publicKeyB64);
-    if (!signIn) return null;
-    if (signIn.account.revokedAt !== null) {
-      return {
-        kind: "rejected",
-        reason: "account_revoked",
-        message: "Account has been revoked",
-        authMethod: "device_key",
-      };
-    }
-    if (signIn.credential.revokedAt !== null) {
-      return {
-        kind: "rejected",
-        reason: "credential_revoked",
-        message: "Device credential has been revoked",
-        authMethod: "device_key",
-      };
-    }
-    return { kind: "admitted", admission: this.buildDeviceAdmission(signIn, provenDevice) };
+    return signIn ? this.buildDeviceAdmission(signIn, provenDevice) : null;
   }
 
   private challengeDevice(
@@ -937,10 +924,10 @@ export class AccessService {
       return { kind: "locked_out" };
     }
     const signIn = this.findSignIn(provenDevice);
-    if (signIn?.kind === "admitted" && signIn.admission.credentialId) {
+    if (signIn) {
       // A key that has since joined another account is not this caller's way back in.
-      if (signIn.admission.accountId !== caller.accountId) return { kind: "locked_out" };
-      return { kind: "signed_in", credentialId: signIn.admission.credentialId, stored: false };
+      if (signIn.accountId !== caller.accountId) return { kind: "locked_out" };
+      return { kind: "signed_in", credentialId: signIn.credentialId, stored: false };
     }
     return { kind: "signed_in", credentialId: this.saveOwnerSignIn(provenDevice).id, stored: true };
   }

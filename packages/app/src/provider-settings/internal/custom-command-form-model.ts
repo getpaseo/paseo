@@ -1,4 +1,9 @@
-import { readLaunchCommand, type LaunchCommandProblem } from "./command-line";
+import {
+  submitCommand,
+  typeCommand,
+  type CommandField,
+  type LaunchCommandProblem,
+} from "./command-line";
 import type { NewCustomCommand } from "./custom-command";
 
 /**
@@ -36,18 +41,17 @@ export interface CustomCommandFormModel {
 
 interface Inputs extends CustomCommandFormHost {
   name: string;
-  command: string;
-  problem: LaunchCommandProblem | null;
+  command: CommandField;
 }
 
 export function openCustomCommandForm(host: CustomCommandFormHost): CustomCommandFormModel {
   const listeners = new Set<() => void>();
-  let inputs: Inputs = { creating: host.creating, name: "", command: "", problem: null };
+  let inputs: Inputs = { creating: host.creating, name: "", command: typeCommand("") };
 
   function derive(): CustomCommandFormState {
-    const { creating, name, command, problem } = inputs;
-    const canCreate = name.trim() !== "" && command.trim() !== "" && !creating;
-    return { creating, canCreate, problem };
+    const { creating, name, command } = inputs;
+    const canCreate = name.trim() !== "" && command.text.trim() !== "" && !creating;
+    return { creating, canCreate, problem: command.problem };
   }
 
   let state = derive();
@@ -70,15 +74,15 @@ export function openCustomCommandForm(host: CustomCommandFormHost): CustomComman
       if (creating !== inputs.creating) publish({ creating });
     },
     setName: (name) => publish({ name }),
-    setCommand: (command) => publish({ command, problem: null }),
+    setCommand: (text) => publish({ command: typeCommand(text) }),
     async submit(add) {
-      const launch = readLaunchCommand(inputs.command);
-      if (!state.canCreate || launch.status === "empty") return null;
-      if (launch.status === "invalid") {
-        publish({ problem: launch.problem });
+      if (!state.canCreate) return null;
+      const { field, argv } = submitCommand(inputs.command);
+      if (!argv) {
+        publish({ command: field });
         return null;
       }
-      return add({ name: inputs.name, command: launch.argv });
+      return add({ name: inputs.name, command: argv });
     },
   };
 }

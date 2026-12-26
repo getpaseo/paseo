@@ -2382,6 +2382,8 @@ import { Markdown } from "@getpaseo/plugin/client/ui";
 | `workspace` | `WorkspaceRef \| string` | 可选。内容所属的工作区。                                 |
 
 宿主提供主题、文本选择、代码块、表格、图表和链接处理。
+当所在界面提供工作区上下文时，工作区文件链接和图片会使用该上下文。主机的
+[Markdown 匹配器](#markdown-matchers)也作用于它。
 
 相对文件链接、相对图片以及 `#12` 这类代码托管引用需要依据某个工作区解析。在工作区内部（例如工作区面板中），
 `Markdown` 使用当前工作区。在插件屏幕、设置屏幕或侧边栏项目中，或者需要使用另一个工作区时，请传入
@@ -3910,6 +3912,95 @@ Paseo 负责。它不会等待 `onSubmit`，也不会显示进行中的状态；
 
 优先级依次是内置客户端命令、插件命令、Provider 命令。优先级较低的冲突命令会被省略。内置别名也会占用
 它们的名称。插件之间发生冲突时，按稳定的目录顺序排在前面的插件胜出。Composer 中有附件时，命令不会运行。
+
+## Markdown 匹配器 {#markdown-matchers}
+
+注册一个匹配器，让 Markdown 中的文本可以点按，例如 Agent 回复里的 `INC-4821`。它作用于插件所在主机的
+Markdown：Agent 消息、计划和问题、Markdown 文件预览、拉取请求面板，以及你自己的
+[`<Markdown>`](#markdown)。参见 [Markdown 匹配器示例](https://github.com/getpaseo/paseo/tree/main/plugin-examples/markdown-matcher)。
+
+```ts
+client.addMarkdownMatcher({
+  id: "incident",
+  pattern: /\bINC-\d{3,8}\b/,
+  style: { color: "statusWarning", backgroundColor: "surface2" },
+  onPress({ match, context, openScreen }) {
+    openScreen({ screenId: "incident", params: { incident: match.text, from: context } });
+  },
+});
+```
+
+| 字段      | 是否必填 | 含义                                                      |
+| --------- | -------- | --------------------------------------------------------- |
+| `id`      | 是       | 在插件内唯一。小写字母、数字和 `-`，以字母开头。          |
+| `pattern` | 是       | 符合[下述限制](#matcher-patterns)的 `RegExp`。            |
+| `style`   | 否       | `color`、`backgroundColor` 和 `underline`。省略时像链接。 |
+| `onPress` | 是       | 接收点按上下文。可以返回 Promise。                        |
+
+`addMarkdownMatcher` 返回一个移除函数。
+
+### 匹配出现在哪里 {#where-matches-appear}
+
+- 匹配器只读正文。它跳过行内代码、代码块、链接、图片和数学公式，匹配也不能跨越格式标记，例如
+  `ENG-**12**`。
+- Paseo 自己的链接优先，例如 URL、文件路径和 `#123` 引用。
+- 两个匹配器命中同一段文本时，按插件 ID 排在前面的插件胜出，其次是先注册的匹配器。请先注册范围更窄的
+  模式。
+- 匹配归哪个匹配器只由匹配到的文本决定，因此环视无法区分两个匹配器。先注册 `(?<=@)INC-\d+`
+  再注册 `INC-\d+` 时，前者也会处理并设置纯文本 `INC-1` 的样式。
+- 回复仍在流式输出时，位于末尾的匹配在更多文本到达之前不响应点按。
+- 长按和右键点击匹配不会打开链接菜单。
+
+### 匹配样式 {#match-style}
+
+不设置 `style` 时，匹配看起来像链接。设置任何 `style` 都会去掉链接颜色和下划线：匹配沿用周围文字的颜色，
+再加上你设置的内容。
+
+`color` 和 `backgroundColor` 接受[主题颜色名称](#theme-and-layout)，例如 `accent` 或
+`statusWarning`，因此会跟随用户的主题。`underline` 是布尔值。
+
+### 点按上下文 {#press-context}
+
+`onPress` 接收 `match.text`，以及与 [Command Center 条目](#command-center-items)相同的上下文。上下文
+取决于文本显示的位置：
+
+| `context`     | 文本所在位置                     | 额外提供                                |
+| ------------- | -------------------------------- | --------------------------------------- |
+| `"agent"`     | Agent 的聊天                     | `workspace`、`agent`、`workspaceLayout` |
+| `"workspace"` | 工作区视图，例如文件预览         | `workspace`、`workspaceLayout`          |
+| `"global"`    | 工作区之外的插件屏幕或侧边栏视图 | 无                                      |
+
+[`<Markdown workspace>`](#markdown) 无论绘制在哪里，位置都取自它指定的工作区：上下文是该工作区的
+`"workspace"`；当周围的 Agent 属于该工作区时是 `"agent"`。指向另一个宿主的 `WorkspaceRef` 使用那个
+宿主的匹配器。
+
+`openScreen` 和 `openSettings` 会先关闭匹配所在的弹出框、弹窗、面板或紧凑布局下的侧边栏。
+
+读取 `workspace` 或 `agent` 之前先检查 `context`。要打开 URL，请在 `onPress` 中直接调用
+[`openExternalUrl`](#external-links-and-workspace-browsers)。如果 `onPress` 抛出异常或返回被拒绝的
+Promise，Paseo 会用 toast 显示错误消息。
+
+### 匹配器模式 {#matcher-patterns}
+
+同一个模式要在网页、桌面、iOS 和 Android 上运行，所以只能使用各平台理解一致且能快速匹配的写法。
+其他写法会在注册时抛出异常，错误消息会说明要改什么。
+
+|      | 支持                                                                                                | 不支持                                                      |
+| ---- | --------------------------------------------------------------------------------------------------- | ----------------------------------------------------------- |
+| 标志 | `i`（仅限 ASCII 字母）、`g`（忽略）                                                                 | `m`、`s`、`u`、`v`、`y`、`d`                                |
+| 字符 | 字面量、`\d`、`\w`、`[A-Z0-9_-]` 这样的字符类                                                       | `.`、`\s`、`\D`、`\W`、`\S`、`[^…]`、`\p{…}`                |
+| 边界 | `\b`、`\B`，以及针对单个字符或字符类的前瞻或后顾，例如 `(?<![\w-])`                                 | `^`、`$`、更长的环视                                        |
+| 重复 | 字符或字符类上的 `?`、`*`、`+` 和 `{n,m}`，次数最多 64。分组上的 `?`、`{n}` 和 `{n,m}`，次数最多 16 | 惰性重复、分组上的 `*`、`+` 或 `{n,}`、重复分组嵌套重复分组 |
+| 分组 | `(…)` 和 `(?:…)`，整个模式最多 32 个分支                                                            | 反向引用、空分支、可能匹配空文本的模式                      |
+
+为了让匹配保持快速：
+
+- 以 `\b`、后顾或固定字符开头：用 `\bENG-\d+`，不要用 `\d+-ENG`。
+- 不要让无上限的重复进入它同样能匹配的文本：`\b\w+\d+` 会被拒绝。
+- 开头是 `\b` 或 `\B` 时，下一项要么一定是单词字符，要么一定不是：用 `\b[A-Z]`，不要用 `\b[A-Z.]`。
+
+Markdown 匹配器推出之前的应用没有 `addMarkdownMatcher`。请把 [`requirements.app`](#requirements)
+设为包含它的版本，或在调用前检查 `client.addMarkdownMatcher`。
 
 ## 标题栏按钮 {#header-buttons}
 

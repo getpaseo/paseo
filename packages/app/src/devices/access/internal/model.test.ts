@@ -11,10 +11,12 @@ import {
   describeInviteExpiry,
   describeSignedInAccount,
   type AccessSnapshot,
+  type AccountView,
   type DevicesScreenInput,
   type DevicesScreenModel,
 } from "./model";
 import type { AccessControlEffects } from "./access-control-effects";
+import type { SignOutEffects } from "./sign-out-effects";
 import { account, credential } from "./test-fixtures";
 import type { LiveClients } from "@/devices/live-clients";
 
@@ -354,7 +356,7 @@ describe("service accounts", () => {
 describe("what the caller may change", () => {
   const sam = account("sam", [credential("sam-phone", "sam")]);
 
-  it("lets the built-in owner extend and revoke any shared account", () => {
+  it("lets the built-in owner extend and remove any shared account", () => {
     const model = protectedModel({
       access: snapshot({
         accounts: [account("owner", [], { permissions: OWNER_PERMISSIONS }), sam],
@@ -362,10 +364,10 @@ describe("what the caller may change", () => {
     });
     expect(model.sharedAccounts[0]).toMatchObject({
       canAddDevice: true,
-      canRevokeAccount: true,
-      devices: [{ canRevoke: true }],
+      removal: expect.any(Object),
+      devices: [{ signOut: expect.any(Object) }],
     });
-    expect(model.yourAccount).toMatchObject({ canAddDevice: false, canRevokeAccount: false });
+    expect(model.yourAccount).toMatchObject({ canAddDevice: false, removal: null });
   });
 
   it("never offers a change to the built-in owner to another owner", () => {
@@ -379,7 +381,7 @@ describe("what the caller may change", () => {
           permissions: OWNER_PERMISSIONS,
         },
         accounts: [
-          // Not this device's key, so only the account restriction can hide Revoke.
+          // Not this device's key, so only the account restriction can hide Sign out.
           account("owner", [credential("laptop", "owner", { publicKeyB64: "key-laptop" })], {
             permissions: OWNER_PERMISSIONS,
           }),
@@ -393,8 +395,8 @@ describe("what the caller may change", () => {
     expect(model.sharedAccounts[0]).toMatchObject({
       id: "owner",
       canAddDevice: false,
-      canRevokeAccount: false,
-      devices: [{ isThisDevice: false, canRevoke: false }],
+      removal: null,
+      devices: [{ isThisDevice: false, signOut: null }],
     });
     expect(model.sharedInvitations[0].canRevoke).toBe(false);
   });
@@ -425,11 +427,11 @@ describe("what the caller may change", () => {
     ],
     ["until this device's key is known", { deviceKey: { status: "loading" } }, []],
   ] satisfies [string, Partial<DevicesScreenInput>, DaemonSessionSummary[]][])(
-    "cannot revoke the device in use %s",
+    "cannot sign out the device in use %s",
     (_name, input, sessions) => {
       const device = protectedModel({ ...input, connections: ready(...sessions) }).yourAccount
         .devices[0];
-      expect(device.canRevoke).toBe(false);
+      expect(device.signOut).toBeNull();
     },
   );
 });
@@ -466,7 +468,7 @@ describe("this device", () => {
       access: snapshot({ accounts }),
       ...overrides,
     }).yourAccount;
-    expect(devices.map((device) => device.canRevoke)).toEqual([true, true]);
+    expect(devices.map((device) => device.signOut !== null)).toEqual([true, true]);
   });
 });
 
@@ -882,6 +884,167 @@ describe("requiring invites over the relay", () => {
         .requireRelayInvites,
     ).toBeNull();
   });
+});
+
+describe("signing out a device and removing a person", () => {
+  const alex = account(
+    "alex",
+    [credential("pixel", "alex"), credential("macbook", "alex"), credential("ipad", "alex")],
+    { label: "Alex" },
+  );
+  const accounts = [
+    account("owner", [credential("mac", "owner")], { permissions: OWNER_PERMISSIONS }),
+    alex,
+  ];
+  const CONNECTIONS = ready(
+    session("pixel", { credentialId: "pixel", transport: "relay" }),
+    session("macbook", { credentialId: "macbook", transport: "tailscale" }),
+  );
+  const PROTECTED = { mode: "protected", relayRequiresAuth: true } as const;
+
+  function alexOn(
+    policy: AccessSnapshot["policy"],
+    overrides: Partial<DevicesScreenInput> = {},
+    entry: AccessAccountEntry = alex,
+  ) {
+    const model = build({
+      access: snapshot({ policy, accounts: [accounts[0], entry] }),
+      independentHostPassword: true,
+      connections: CONNECTIONS,
+      ...overrides,
+    });
+    if (model.mode !== "owner_open" && model.mode !== "owner_protected") throw new Error();
+    return model.sharedAccounts[0];
+  }
+
+  /** Each device a sheet lists, and how its row says it is or was connected. */
+  function listed(effects: SignOutEffects | null) {
+    if (effects?.kind !== "may_return") throw new Error("expected a sheet with a status");
+    return effects.lockedOut.map(
+      ({ label, transport, presence }) => `${label}, ${transport ?? "last seen"}, ${presence}`,
+    );
+  }
+
+  function signOutOf(person: AccountView, credentialId: string) {
+    const device = person.devices.find((entry) => entry.credentialId === credentialId);
+    if (!device) throw new Error(`no device ${credentialId}`);
+    return device.signOut;
+  }
+
+  it("lists every device that goes when access control asks for an invite on every route", () => {
+    const person = alexOn(PROTECTED);
+    expect(person.removal).toMatchObject({ signInAfter: "invite_required" });
+    expect(listed(person.removal)).toEqual([
+      "pixel device, relay, online",
+      "macbook device, tailscale, online",
+      "ipad device, last seen, offline",
+    ]);
+    expect(signOutOf(person, "macbook")).toMatchObject({ signInAfter: "invite_required" });
+    expect(listed(signOutOf(person, "macbook"))).toEqual(["macbook device, tailscale, online"]);
+    expect(listed(signOutOf(person, "ipad"))).toEqual(["ipad device, last seen, offline"]);
+  });
+
+  it("leaves out a device on the host machine, which the host always lets in", () => {
+    const person = alexOn(PROTECTED, {
+      connections: ready(
+        session("pixel", { credentialId: "pixel", transport: "local_ipc" }),
+        session("macbook", { credentialId: "macbook", transport: "local" }),
+      ),
+    });
+    expect(listed(signOutOf(person, "pixel"))).toEqual([]);
+    expect(listed(person.removal)).toEqual([
+      "macbook device, local, online",
+      "ipad device, last seen, offline",
+    ]);
+  });
+
+  it("goes by the open connections of a device that also has one the host still keeps", () => {
+    const dropped = (transport: DaemonSessionSummary["transport"]) =>
+      session(`dropped-${transport}`, { credentialId: "pixel", transport, socketCount: 0 });
+    const open = (transport: DaemonSessionSummary["transport"]) =>
+      session(`open-${transport}`, { credentialId: "pixel", transport });
+    const pixelWith = (...sessions: DaemonSessionSummary[]) =>
+      listed(signOutOf(alexOn(PROTECTED, { connections: ready(...sessions) }), "pixel"));
+
+    expect(pixelWith(dropped("relay"))).toEqual(["pixel device, relay, offline"]);
+    expect(pixelWith(dropped("local_ipc"), open("relay"))).toEqual(["pixel device, relay, online"]);
+    expect(pixelWith(dropped("relay"), open("local_ipc"))).toEqual([]);
+  });
+
+  // A device on the relay may also know a direct address, which the host cannot see. It comes back
+  // that way with nothing, so naming it as kept out would be wrong.
+  it.each([
+    ["without a password or invites", OPEN, false, "not_required"],
+    ["with invites on the relay only", RELAY_INVITE_ONLY, false, "not_required_on_direct"],
+    ["with a password", OPEN, true, "password_or_invite_required"],
+    ["with a password and relay invites", RELAY_INVITE_ONLY, true, "password_or_invite_required"],
+    ["with a password and access control", PROTECTED, true, "password_or_invite_required"],
+  ] as const)("lists nobody on a host %s", (_name, policy, passwordConfigured, signInAfter) => {
+    const person = alexOn(policy, { passwordConfigured });
+    for (const effects of [person.removal, signOutOf(person, "pixel")]) {
+      expect(effects).toEqual({ kind: "may_return", signInAfter, lockedOut: [] });
+    }
+  });
+
+  it("removes a person who has no devices", () => {
+    const person = alexOn(PROTECTED, {}, account("alex", [], { label: "Alex" }));
+    expect(person.removal).toMatchObject({ signInAfter: "invite_required", lockedOut: [] });
+  });
+
+  it.each([
+    ["loading", { status: "loading" }],
+    ["error", { status: "error", message: "timeout" }],
+  ] satisfies [string, LiveClients][])(
+    "lists the devices before the connections are known (%s)",
+    (_status, connections) => {
+      expect(listed(alexOn(PROTECTED, { connections }).removal)).toEqual([
+        "pixel device, last seen, unknown",
+        "macbook device, last seen, unknown",
+        "ipad device, last seen, unknown",
+      ]);
+    },
+  );
+
+  it("tells a collaborator, who cannot see connections, about their own other device", () => {
+    const own = account("sam", [credential("sam-mac", "sam"), credential("sam-phone", "sam")]);
+    const signOutOn = (policy: AccessSnapshot["policy"]) => {
+      const model = build({
+        serverPermissions: COLLABORATOR_PERMISSIONS,
+        access: snapshot({
+          policy,
+          currentAccount: {
+            id: "sam",
+            service: false,
+            label: "Sam",
+            avatarRevision: null,
+            permissions: COLLABORATOR_PERMISSIONS,
+          },
+          accounts: [own],
+        }),
+        independentHostPassword: true,
+        currentCredentialId: "sam-mac",
+        connections: { status: "unavailable", reason: "forbidden" },
+      });
+      if (model.mode !== "collaborator") throw new Error(`got ${model.mode}`);
+      return signOutOf(model.yourAccount, "sam-phone");
+    };
+    expect(signOutOn(PROTECTED)).toMatchObject({ signInAfter: "invite_required" });
+    expect(listed(signOutOn(PROTECTED))).toEqual(["sam-phone device, last seen, unknown"]);
+    expect(signOutOn(RELAY_INVITE_ONLY)).toMatchObject({
+      signInAfter: "not_required_on_direct",
+      lockedOut: [],
+    });
+  });
+
+  it.each([true, false])(
+    "does not say a device can come back on a host that refuses it for good (password: %s)",
+    (passwordConfigured) => {
+      const person = alexOn(PROTECTED, { independentHostPassword: false, passwordConfigured });
+      const refused = { kind: "refused", passwordStillAdmits: passwordConfigured };
+      expect(person.removal).toEqual(refused);
+      expect(signOutOf(person, "pixel")).toEqual(refused);
+    },
+  );
 });
 
 describe("the signed-in account on the host page", () => {

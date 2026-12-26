@@ -1,4 +1,4 @@
-import { rm, writeFile } from "node:fs/promises";
+import { readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { Dialog, Locator } from "@playwright/test";
 import { expect, test, type Page } from "../support/fixtures";
@@ -6,12 +6,19 @@ import { openCompactModelPage, openModelPicker } from "../support/helpers/agent-
 import { gotoAppShell, openSettings } from "../support/helpers/app";
 import { expectComposerVisible } from "../support/helpers/composer";
 import {
+  cancelCommandButton,
+  cancelEditCommand,
   createCustomCommandButton,
   echoAgentCommand,
+  editCommandSheet,
   expectProviderPage,
   fillCustomCommand,
+  launchCommandField,
   openCustomCommand,
+  openEditCommand,
   readListedProviders,
+  saveCommandButton,
+  shownCommand,
 } from "../support/helpers/custom-command";
 import { openCustomModels, removeCustomModel } from "../support/helpers/custom-models";
 import { connectDaemonClient } from "../support/helpers/daemon-client-loader";
@@ -73,15 +80,39 @@ import {
   renamePencil,
   saveRename,
 } from "../support/helpers/provider-header";
+import {
+  dragHandle,
+  dragHandles,
+  dragProvider,
+  expectDragHandleHidden,
+  expectConfigWrites,
+  expectDragHandleShown,
+  expectListedOrder,
+  expectPickerProviderOrder,
+  listedLast,
+  listedProviderNames,
+  movedTo,
+  placesOf,
+  recordConfigWrites,
+  refuseNextConfigWrite,
+  seedReorderableProviders,
+  touchDragProvider,
+  withPluginProvider,
+} from "../support/helpers/provider-order";
 import { scrollOwner } from "../support/helpers/scroll-owner";
 import {
+  addVariable,
   chooseProviderSetting,
   chooseProviderToCopy,
   copySignInCommand,
   createDuplicate,
+  editVariable,
+  expectNoVariable,
+  expectVariable,
   openDuplicateProvider,
   readConfiguredProvider,
   readHomeFile,
+  removeVariable,
   saveProviderText,
   submitDuplicate,
 } from "../support/helpers/provider-instances";
@@ -118,6 +149,7 @@ import {
   SPLIT_WINDOW,
   expectProviderBesideList,
   expectProvidersListAlone,
+  leaveSettings,
   openProviders,
 } from "../support/helpers/settings-list-and-item";
 import { expectPencilTouchTarget, pressTextBelowPencil } from "../support/helpers/title-pencil";
@@ -161,6 +193,13 @@ const PLUGIN_PROVIDER = {
   pluginId: "provider-direct-example",
 } as const;
 
+const DRAGGABLE = [
+  { id: "drag-alpha", name: "Drag Alpha" },
+  { id: "drag-bravo", name: "Drag Bravo" },
+  { id: "drag-charlie", name: "Drag Charlie" },
+] as const;
+// A plugin may register an ID with a dot; config.json refuses one.
+const DOTTED_PROVIDER = { id: "vendor.agent", name: "Vendor agent" } as const;
 const INSTANCE_ID = "claude-work";
 const CUSTOM_COMMAND_ID = "my-agent";
 const INSTANCE_SECRET = "sk-e2e-instance-secret";
@@ -484,7 +523,10 @@ test.describe("Provider settings, catalog, and removal", () => {
 
         await openProviderDetail(page, CUSTOM_PROVIDER.name);
         await expectInstallOpensGuide(page, CUSTOM_PROVIDER.installGuide);
-        await expectProviderActions(page, { offers: ["Remove"], withholds: ["Duplicate", "Docs"] });
+        await expectProviderActions(page, {
+          offers: ["Remove"],
+          withholds: ["Duplicate", "Docs", "Rename", "Edit command"],
+        });
         await watchForMissingNotice(page);
         gate.holdNextServerMessage(CONFIG_RESPONSE);
         await clickRemoveProviderAndAcceptWarning(page, {
@@ -551,7 +593,10 @@ test.describe("Provider settings, catalog, and removal", () => {
         });
         await expect(pluginProviderRow).toBeVisible();
         await openProviderDetail(page, PLUGIN_PROVIDER.name);
-        await expectProviderActions(page, { offers: ["Duplicate"], withholds: ["Remove"] });
+        await expectProviderActions(page, {
+          offers: ["Duplicate"],
+          withholds: ["Remove", "Rename", "Edit command"],
+        });
         await leaveProviderDetail(page);
 
         // The provider survives a removeProviders patch pointed at it: the
@@ -732,6 +777,36 @@ test("duplicates a provider, configures it, renames it and deletes it", async ({
       expect(await readHomeFile("config.json")).not.toContain(INSTANCE_SECRET);
     });
 
+    await test.step("adds, edits and removes environment variables", async () => {
+      const proxy = { name: "HTTPS_PROXY", value: "http://proxy.example.test:8080" };
+      const zone = { name: "ZONE", value: "us" };
+      await addVariable(page, proxy);
+      await addVariable(page, { name: "REGION", value: "eu" });
+      await editVariable(page, "REGION", zone);
+      await expectNoVariable(page, "REGION");
+      await removeVariable(page, proxy.name);
+      await expect
+        .poll(() => readConfiguredProvider(INSTANCE_ID))
+        .toHaveProperty("env", { ZONE: "us" });
+      // A browser that reports no network still reaches a daemon on this machine.
+      await page.evaluate(() => window.dispatchEvent(new Event("offline")));
+      await addVariable(page, proxy);
+      await removeVariable(page, zone.name);
+      await addVariable(page, zone);
+      await page.evaluate(() => window.dispatchEvent(new Event("online")));
+
+      await page.reload();
+
+      await expectVariable(page, zone);
+      await expectVariable(page, proxy);
+      const configured = await readConfiguredProvider(INSTANCE_ID);
+      expect(configured).toHaveProperty("env", { ZONE: "us", HTTPS_PROXY: proxy.value });
+      expect(configured).toMatchObject({
+        label: "Client account",
+        instanceSettings: { credentialSource: "api_key" },
+      });
+    });
+
     await test.step("shows the new name on the list's row and keeps both fields", async () => {
       await leaveProviderDetail(page);
       await openProviderDetail(page, "Client account");
@@ -761,12 +836,40 @@ test("duplicates a provider, configures it, renames it and deletes it", async ({
   }
 });
 
-test("adds a custom command provider and runs an agent on it", async ({ page }) => {
-  test.setTimeout(120_000);
+test("adds a custom command provider, runs an agent on it and replaces its command", async ({
+  page,
+}) => {
+  test.setTimeout(180_000);
   const gate = await installDaemonWebSocketGate(page);
   const workspace = await seedWorkspace({ repoPrefix: "custom-command-" });
-  // The space in this path is what the quotes are for.
-  const agentCommand = echoAgentCommand(path.join(workspace.repoPath, "agent runs.log"));
+  // The space in these paths is what the quotes are for.
+  const firstLog = path.join(workspace.repoPath, "first runs.log");
+  const secondLog = path.join(workspace.repoPath, "second runs.log");
+  const first = echoAgentCommand(firstLog);
+  const second = echoAgentCommand(secondLog);
+  const firstRuns = () => readFile(firstLog, "utf8");
+  // The command Advanced shows, then that text with the second log's name in it.
+  let shown = "";
+  let edited = "";
+  const startAgent = async (prompt: string) => {
+    const agent = await workspace.client.createAgent({
+      provider: CUSTOM_COMMAND_ID,
+      cwd: workspace.repoPath,
+      workspaceId: workspace.workspaceId,
+      title: prompt,
+      initialPrompt: prompt,
+    });
+    await openAgentRoute(page, { workspaceId: workspace.workspaceId, agentId: agent.id });
+    await expect(page.getByText(`echo: ${prompt}`, { exact: true })).toBeVisible({
+      timeout: 30_000,
+    });
+  };
+  const commandProblems = (typed: string) => [
+    [`${typed} "--acp`, "Close the quote"],
+    [`${typed} ""`, "Remove the empty quotes"],
+    ["~/bin/my-agent --acp", "Use the full path. ~ is not expanded"],
+    ["API_KEY=abc my-agent", "Start with the program, not NAME=value"],
+  ];
   let writes = 0;
   gate.routeClientRequests((request) => {
     if (request.type === "set_daemon_config_request") writes += 1;
@@ -788,12 +891,7 @@ test("adds a custom command provider and runs an agent on it", async ({ page }) 
     });
 
     await test.step("says what is wrong with a command and writes nothing", async () => {
-      for (const [command, problem] of [
-        [`${agentCommand.typed} "--acp`, "Close the quote"],
-        [`${agentCommand.typed} ""`, "Remove the empty quotes"],
-        ["~/bin/my-agent --acp", "Use the full path. ~ is not expanded"],
-        ["API_KEY=abc my-agent", "Start with the program, not NAME=value"],
-      ]) {
+      for (const [command, problem] of commandProblems(first.typed)) {
         await fillCustomCommand(page, { command });
         await createCustomCommandButton(page).click();
         await expect(page.getByText(problem, { exact: true })).toBeVisible();
@@ -802,25 +900,24 @@ test("adds a custom command provider and runs an agent on it", async ({ page }) 
     });
 
     await test.step("adds the provider and opens its page", async () => {
-      await fillCustomCommand(page, { command: agentCommand.typed });
+      await fillCustomCommand(page, { command: first.typed });
       await createCustomCommandButton(page).click();
       await expectProviderPage(page, "My agent");
       expect(await readConfiguredProvider(CUSTOM_COMMAND_ID)).toEqual({
         extends: "acp",
         label: "My agent",
-        command: agentCommand.argv,
+        command: first.argv,
       });
       await expectProviderActions(page, {
-        offers: ["Remove"],
-        withholds: ["Duplicate", "Rename"],
+        offers: ["Rename", "Edit command", "Remove"],
+        withholds: ["Duplicate"],
       });
     });
 
     await test.step("shows the command with the quotes it needs", async () => {
-      const advanced = page.getByTestId("provider-advanced");
-      await advanced.getByRole("button", { name: /^Advanced/ }).click();
-      // Only the run log: the other two paths are this machine's and may need no quotes.
-      await expect(advanced).toContainText(` "${agentCommand.argv[2]}"`);
+      await expect(shownCommand(page)).toContainText(`"${firstLog}"`);
+      shown = await shownCommand(page).innerText();
+      edited = shown.replace("first runs.log", "second runs.log");
     });
 
     await test.step("lists it after the providers that were there", async () => {
@@ -828,18 +925,94 @@ test("adds a custom command provider and runs an agent on it", async ({ page }) 
       await expect.poll(() => readListedProviders(page)).toEqual([...listed, CUSTOM_COMMAND_ID]);
     });
 
+    await test.step("renames it, on its page and in the list", async () => {
+      await openProviderDetail(page, "My agent");
+      await openRenameByPencil(page, "My agent");
+      await fillRenameFields(page, { name: "My helper", description: "" });
+      await saveRename(page);
+      await expectProviderPage(page, "My helper");
+      await leaveProviderDetail(page);
+      await expect(providerListRow(page, "My helper")).toBeVisible();
+      await openProviderDetail(page, "My helper");
+    });
+
     await test.step("starts an agent on it", async () => {
-      const agent = await workspace.client.createAgent({
-        provider: CUSTOM_COMMAND_ID,
-        cwd: workspace.repoPath,
-        workspaceId: workspace.workspaceId,
-        title: "Custom command",
-        initialPrompt: "hello",
+      await startAgent("hello");
+      await gotoProviderPage(page, getServerId(), CUSTOM_COMMAND_ID);
+      await expectProviderPage(page, "My helper");
+    });
+
+    await test.step("opens Edit command on the command as Advanced writes it", async () => {
+      const sheet = await openEditCommand(page);
+      await expect(launchCommandField(sheet)).toHaveValue(shown);
+      await expect(saveCommandButton(page)).toBeDisabled();
+      await launchCommandField(sheet).fill("   ");
+      await expect(saveCommandButton(page)).toBeDisabled();
+    });
+
+    await test.step("refuses what Add provider refuses, and writes nothing", async () => {
+      const sheet = editCommandSheet(page);
+      const writesBefore = writes;
+      for (const [command, problem] of commandProblems(edited)) {
+        await launchCommandField(sheet).fill(command);
+        await saveCommandButton(page).click();
+        await expect(sheet.getByText(problem, { exact: true })).toBeVisible();
+        await expect(launchCommandField(sheet)).toHaveValue(command);
+      }
+      expect(writes).toBe(writesBefore);
+      await launchCommandField(sheet).fill(edited);
+      await expect(sheet.getByText("Start with the program")).toHaveCount(0);
+      await cancelEditCommand(page);
+      expect(await readConfiguredProvider(CUSTOM_COMMAND_ID)).toMatchObject({
+        command: first.argv,
       });
-      await openAgentRoute(page, { workspaceId: workspace.workspaceId, agentId: agent.id });
-      await expect(page.getByText("echo: hello", { exact: true })).toBeVisible({
-        timeout: 30_000,
+    });
+
+    await test.step("says why a save failed, until the command changes", async () => {
+      const refusal = gate.routeClientRequests(
+        (request) => (request.type === "set_daemon_config_request" ? "refuse" : null),
+        "Command not saved",
+      );
+      const sheet = await openEditCommand(page);
+      await launchCommandField(sheet).fill(edited);
+      await saveCommandButton(page).click();
+      await expect(sheet.getByText("Command not saved")).toBeVisible();
+      await expect(launchCommandField(sheet)).toHaveValue(edited);
+      await launchCommandField(sheet).fill(`${edited} --verbose`);
+      await expect(sheet.getByText("Command not saved")).toHaveCount(0);
+      refusal.remove();
+      await cancelEditCommand(page);
+    });
+
+    await test.step("stays open while it saves", async () => {
+      const sheet = await openEditCommand(page);
+      await launchCommandField(sheet).fill(edited);
+      gate.holdNextServerMessage(CONFIG_RESPONSE);
+      await saveCommandButton(page).click();
+      await gate.waitForHeldServerMessage(CONFIG_RESPONSE);
+      await expect(cancelCommandButton(page)).toBeDisabled();
+      await expect(saveCommandButton(page)).toBeDisabled();
+      await expect(launchCommandField(sheet)).not.toBeEditable();
+      await page.keyboard.press("Escape");
+      await expect(launchCommandField(sheet)).toHaveValue(edited);
+      gate.releaseHeldServerMessage(CONFIG_RESPONSE);
+      await expect(editCommandSheet(page)).toHaveCount(0);
+    });
+
+    await test.step("shows the new command", async () => {
+      await expect(shownCommand(page)).toHaveText(edited);
+      expect(await readConfiguredProvider(CUSTOM_COMMAND_ID)).toEqual({
+        extends: "acp",
+        label: "My helper",
+        command: second.argv,
       });
+    });
+
+    await test.step("runs the new command for the next agent", async () => {
+      const runsBefore = await firstRuns();
+      await startAgent("again");
+      expect(await readFile(secondLog, "utf8")).not.toBe("");
+      expect(await firstRuns()).toBe(runsBefore);
     });
   } finally {
     await workspace.client
@@ -901,8 +1074,13 @@ test("acts on a provider from the menu on its row in the list", async ({ page })
 
       await providerListRow(page, "Codex").focus();
       await page.keyboard.press("Tab");
+      await expect(dragHandle(page, "Codex")).toBeFocused();
+      await expectDragHandleShown(page, "Codex");
+      await page.keyboard.press("Tab");
       await expect(rowMenuButton(page, "Codex")).toBeFocused();
       await expectRowMenuShown(page, "Codex");
+      await page.keyboard.press("Shift+Tab");
+      await expect(dragHandle(page, "Codex")).toBeFocused();
       await page.keyboard.press("Shift+Tab");
       await expect(providerListRow(page, "Codex")).toBeFocused();
       await expectRowMenuShown(page, "Codex");
@@ -915,6 +1093,7 @@ test("acts on a provider from the menu on its row in the list", async ({ page })
       expect(items).toEqual(await readHeaderMenuItems(page));
       expect(items).toContain("Duplicate");
       expect(items).not.toContain("Remove");
+      expect(items).not.toContain("Edit command");
     });
 
     await test.step("lists what the page's header lists, for a custom command", async () => {
@@ -922,7 +1101,15 @@ test("acts on a provider from the menu on its row in the list", async ({ page })
       await expectProviderBesideList(page, ROW_CUSTOM);
       const items = await readRowMenuItems(page, ROW_CUSTOM.name);
       expect(items).toEqual(await readHeaderMenuItems(page));
-      expect(items).toContain("Remove");
+      expect(items).toEqual(expect.arrayContaining(["Rename", "Edit command", "Remove"]));
+    });
+
+    await test.step("edits one provider's command over another's page", async () => {
+      await providerListRow(page, "Claude").click();
+      await chooseRowAction(page, ROW_CUSTOM.name, "Edit command");
+      await expect(launchCommandField(editCommandSheet(page))).toHaveValue(ROW_CUSTOM.command);
+      await cancelEditCommand(page);
+      await expectProviderBesideList(page, { id: "claude", name: "Claude" });
     });
 
     await test.step("opens one provider's diagnostic over another's page", async () => {
@@ -970,6 +1157,7 @@ test("acts on a provider from the menu on its row in the list", async ({ page })
       const items = await readRowMenuItems(page, ROW_COPY.name);
       expect(items).toEqual(await readHeaderMenuItems(page));
       expect(items).toEqual(expect.arrayContaining(["Rename", "Remove"]));
+      expect(items).not.toContain("Edit command");
     });
 
     await test.step("renames from the row, on the row and the page", async () => {
@@ -1028,6 +1216,182 @@ test("acts on a provider from the menu on its row in the list", async ({ page })
       .catch(() => undefined);
     await client.close().catch(() => undefined);
   }
+});
+
+test.describe("reordering providers by dragging their rows", () => {
+  let seeded: Awaited<ReturnType<typeof seedReorderableProviders>>;
+
+  test.beforeEach(async () => {
+    seeded = await seedReorderableProviders([...DRAGGABLE]);
+  });
+
+  test.afterEach(async () => {
+    await seeded.restore();
+  });
+
+  test("moves a provider up and down, one write a drop, everywhere providers are listed", async ({
+    page,
+    withWorkspace,
+  }) => {
+    test.setTimeout(180_000);
+    const gate = await installDaemonWebSocketGate(page);
+    const writes = recordConfigWrites(gate);
+    await page.setViewportSize(PAGES_WINDOW);
+    const workspace = await withWorkspace({ prefix: "provider-order-" });
+    await gotoWorkspace(page, workspace.workspaceId);
+    await clickNewChat(page);
+    await expectComposerVisible(page);
+    await openModelPicker(page);
+    await expectPickerProviderOrder(page, [...DRAGGABLE]);
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("model-picker")).toHaveCount(0);
+
+    await openSettings(page);
+    await openSettingsHostSection(page, getServerId(), "providers");
+    const [alpha, , charlie] = DRAGGABLE;
+    await expect(providerListRow(page, charlie.name)).toBeVisible();
+    const registered = await listedProviderNames(page);
+    const top = registered[0]!;
+    const raised = movedTo(registered, charlie.name, top);
+
+    await test.step("shows the handle on the row pointed at", async () => {
+      await expectDragHandleHidden(page, charlie.name);
+      await providerListRow(page, charlie.name).hover();
+      await expectDragHandleShown(page, charlie.name);
+      await expectDragHandleHidden(page, alpha.name);
+    });
+
+    await test.step("shows the new order on drop, before the host answers", async () => {
+      gate.holdNextClientRequest("set_daemon_config_request");
+      await dragProvider(page, charlie.name, top);
+      await gate.waitForHeldClientRequest();
+      await expectListedOrder(page, raised);
+      gate.releaseHeldClientRequest();
+      await seeded.expectSavedPlace(charlie.id, raised.indexOf(charlie.name));
+      await expectListedOrder(page, raised);
+    });
+
+    await test.step("writes every provider's place in one write", async () => {
+      const ids = await readListedProviders(page);
+      expect(writes).toEqual([placesOf(ids)]);
+    });
+
+    const lowered = movedTo(raised, charlie.name, alpha.name);
+    await test.step("drags it back down", async () => {
+      await dragProvider(page, charlie.name, alpha.name);
+      await expectListedOrder(page, lowered);
+      await expectConfigWrites(writes, 2);
+    });
+
+    await test.step("lists the model picker in the same order", async () => {
+      await dragProvider(page, charlie.name, top);
+      await expectConfigWrites(writes, 3);
+      await leaveSettings(page);
+      await openModelPicker(page);
+      await expectPickerProviderOrder(page, [charlie, DRAGGABLE[0], DRAGGABLE[1]]);
+      await page.keyboard.press("Escape");
+    });
+
+    await test.step("keeps the order through a reload", async () => {
+      await page.reload();
+      await openProviders(page);
+      await expectListedOrder(page, raised);
+    });
+  });
+
+  test("keeps the open provider page and its selection through a drag", async ({ page }) => {
+    await page.setViewportSize(SPLIT_WINDOW);
+    await openProviders(page);
+    const codex = { id: "codex", name: "Codex" };
+    await providerListRow(page, codex.name).click();
+    await expectProviderBesideList(page, codex);
+    const registered = await listedProviderNames(page);
+
+    await dragProvider(page, "Claude", codex.name);
+    const passed = movedTo(registered, "Claude", codex.name);
+    await expectListedOrder(page, passed);
+    await expectProviderBesideList(page, codex);
+
+    await dragProvider(page, codex.name, DRAGGABLE[2].name);
+    const lowered = movedTo(passed, codex.name, DRAGGABLE[2].name);
+    await expectListedOrder(page, lowered);
+    await expectProviderBesideList(page, codex);
+    await seeded.expectSavedPlace(codex.id, lowered.indexOf(codex.name));
+  });
+
+  test("offers no handle on a host that does not apply a provider order", async ({ page }) => {
+    await stripServerFeature(page, { port: getE2EDaemonPort(), feature: "providerOrder" });
+    await openProviders(page);
+    await providerListRow(page, "Claude").hover();
+    await expectRowMenuShown(page, "Claude");
+    await expect(dragHandles(page)).toHaveCount(0);
+  });
+
+  test("puts the list back and says why when the host refuses the write", async ({ page }) => {
+    const gate = await installDaemonWebSocketGate(page);
+    await openProviders(page);
+    await expect(providerListRow(page, DRAGGABLE[2].name)).toBeVisible();
+    const registered = await listedProviderNames(page);
+
+    refuseNextConfigWrite(gate, "The config file is read-only");
+    await dragProvider(page, DRAGGABLE[2].name, "Claude");
+    await expect(page.getByText("The config file is read-only")).toBeVisible();
+    await expectListedOrder(page, registered);
+
+    await dragProvider(page, DRAGGABLE[2].name, "Claude");
+    const raised = movedTo(registered, DRAGGABLE[2].name, "Claude");
+    await expectListedOrder(page, raised);
+    await seeded.expectSavedPlace(DRAGGABLE[2].id, raised.indexOf(DRAGGABLE[2].name));
+  });
+
+  test("reorders the others around a provider whose ID the config cannot hold", async ({
+    page,
+  }) => {
+    test.setTimeout(120_000);
+    await withPluginProvider(DOTTED_PROVIDER, async () => {
+      const gate = await installDaemonWebSocketGate(page);
+      const writes = recordConfigWrites(gate);
+      await openProviders(page);
+      await expect(providerListRow(page, DOTTED_PROVIDER.name)).toBeVisible();
+      const registered = await listedProviderNames(page);
+      const raised = movedTo(registered, DRAGGABLE[2].name, "Claude");
+
+      await dragProvider(page, DRAGGABLE[2].name, "Claude");
+      await expectConfigWrites(writes, 1);
+      expect(Object.keys(writes[0]!)).not.toContain(DOTTED_PROVIDER.id);
+
+      // The host lists it after every provider that has a place.
+      const kept = listedLast(raised, DOTTED_PROVIDER.name);
+      await expectListedOrder(page, kept);
+      await page.reload();
+      await openProviders(page);
+      await expectListedOrder(page, kept);
+    });
+  });
+});
+
+test.describe("reordering providers by touch at 390", () => {
+  test.use({ viewport: MOBILE_VIEWPORT, hasTouch: true, isMobile: true });
+
+  test("shows the handle on every row and drags by it", async ({ page }) => {
+    const seeded = await seedReorderableProviders([...DRAGGABLE]);
+    try {
+      await gotoAppShell(page);
+      await page.goto(buildSettingsHostSectionRoute(getServerId(), "providers"));
+      await expectDragHandleShown(page, "Claude");
+      await expectRowMenuShown(page, "Claude");
+      const registered = await listedProviderNames(page);
+
+      await touchDragProvider(page, "Claude", "Codex");
+
+      const passed = movedTo(registered, "Claude", "Codex");
+      await expectListedOrder(page, passed);
+      await expectProvidersListAlone(page);
+      await seeded.expectSavedPlace("claude", passed.indexOf("Claude"));
+    } finally {
+      await seeded.restore();
+    }
+  });
 });
 
 test.describe("the menu on a provider's row, by touch at 390", () => {
@@ -1174,7 +1538,6 @@ test("Create never writes onto a provider that exists", async ({ page }) => {
       // The page shows theirs, though this app never heard the change.
       await expectProviderActions(page, { offers: ["Remove"], withholds: [] });
       const advanced = page.getByTestId("provider-advanced");
-      await advanced.getByRole("button", { name: /^Advanced/ }).click();
       await expect(advanced.getByText("their-junie", { exact: true })).toBeVisible();
     });
   } finally {
