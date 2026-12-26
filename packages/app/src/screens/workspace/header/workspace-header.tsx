@@ -1,5 +1,5 @@
 import { Fragment, memo, useMemo, type ReactNode } from "react";
-import { useWindowDimensions, View } from "react-native";
+import { View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import {
   SidebarMenuToggle,
@@ -10,7 +10,7 @@ import { useIsCompactFormFactor } from "@/constants/layout";
 import { isWeb } from "@/constants/platform";
 import { WorkspaceActions as WorkspaceGitActions } from "@/git/workspace-actions";
 import { useHostRefusalHeaderAction } from "@/hosts/host-refusal-sheet";
-import { PluginHeaderButtons, usePluginHeaderButtonCount } from "@/plugins";
+import { PluginHeaderButtons, useWidePluginHeaderButtonsMaxWidth } from "@/plugins";
 import { WorkspaceScriptsButton } from "@/screens/workspace/scripts";
 import {
   WorkspaceHeaderMenuDesktop,
@@ -61,10 +61,9 @@ export const WorkspaceHeader = memo(function WorkspaceHeader({
   const isFocusModeEnabled = usePanelStore((state) => state.desktop.focusModeEnabled);
   const actionsInBar = useVerticalBarUse("center") !== "nothing";
   const centerChrome = useCenterChromeLayout();
-  const { width: windowWidth } = useWindowDimensions();
   const leadingSlot = useWideSidebarMenuToggleSlot();
   const topBandTrailingObstructionWidth = useOwnedTopBandTrailingObstructionWidth();
-  const pluginButtonCount = usePluginHeaderButtonCount(serverId, workspaceId);
+  const pluginButtonsMaxWidth = useWidePluginHeaderButtonsMaxWidth(serverId, workspaceId);
   const descriptor = useWorkspace(serverId, workspaceId);
   const workspaceDirectory = getWorkspaceDirectory(descriptor);
   const activeFile = useActiveFileLocation(activeTab);
@@ -80,11 +79,10 @@ export const WorkspaceHeader = memo(function WorkspaceHeader({
   const collapseAccessories = shouldCollapseWideWorkspaceAccessories({
     toolbarStyle: isWideTouchPill ? "pill" : "bare-icon",
     centerWidth: centerChrome.width,
-    windowWidth,
     topRightObstructionWidth: topBandTrailingObstructionWidth,
     leadingSlot: isWideTouchPill ? leadingSlot : "hidden",
     actionsInVerticalBar: actionsInBar,
-    pluginButtonCount,
+    pluginButtonsMaxWidth,
     hasHostNotice: hostNotice !== null,
     hasOpenInEditor: isWeb && Boolean(workspaceDirectory),
   });

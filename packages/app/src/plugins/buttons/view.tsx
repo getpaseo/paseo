@@ -33,7 +33,12 @@ import {
 import { Tooltip, TooltipTrigger, TooltipContent } from "@/components/ui/tooltip";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { HEADER_CONTROL_HEIGHT } from "@/components/ui/control-geometry";
-import { PLUGIN_HEADER_BUTTON_MAX_WIDTH, resolvePluginHeaderButtonLimit } from "./layout";
+import {
+  measureWidePluginHeaderButtonsMaxWidth,
+  partitionPluginHeaderButtons,
+  PLUGIN_HEADER_BUTTON_MAX_WIDTH,
+  PLUGIN_HEADER_WIDE_GAP,
+} from "./layout";
 import {
   iconButtonChromeStyle,
   type IconButtonChromeState,
@@ -680,8 +685,11 @@ export function usePluginWorkspaceMenu(serverId: string, workspaceId: string): P
   return useMemo(() => buttonsMenu(entries), [entries]);
 }
 
-export function usePluginHeaderButtonCount(serverId: string, workspaceId: string): number {
-  return useButtons(serverId, workspaceId, null).length;
+/** Worst-case inline width of `PluginHeaderButtons` for this workspace on wide layouts. */
+export function useWidePluginHeaderButtonsMaxWidth(serverId: string, workspaceId: string): number {
+  const count = useButtons(serverId, workspaceId, null).length;
+  const { width } = useWindowDimensions();
+  return measureWidePluginHeaderButtonsMaxWidth(count, width);
 }
 
 export function PluginHeaderButtons({
@@ -697,9 +705,7 @@ export function PluginHeaderButtons({
   const hosts = useHosts();
   const { t } = useTranslation();
   const hostLabel = hosts.find((host) => host.serverId === serverId)?.label ?? serverId;
-  const limit = resolvePluginHeaderButtonLimit(compact, width);
-  const visible = entries.slice(0, limit);
-  const overflow = entries.slice(limit);
+  const { visible, overflow } = partitionPluginHeaderButtons(entries, compact, width);
   const overflowStyle = useCallback(
     (state: IconButtonChromeState) => headerButtonStyle(compact, state),
     [compact],
@@ -748,7 +754,7 @@ const styles = StyleSheet.create((theme) => ({
     gap: theme.spacing[1],
   },
   headerButtonsWide: {
-    gap: theme.spacing[2],
+    gap: PLUGIN_HEADER_WIDE_GAP,
   },
   headerButton: {
     height: HEADER_CONTROL_HEIGHT,
