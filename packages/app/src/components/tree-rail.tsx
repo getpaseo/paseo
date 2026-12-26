@@ -1,19 +1,12 @@
 import type { ReactNode } from "react";
-import { Children, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Children, useCallback, useRef } from "react";
 import { View, useWindowDimensions } from "react-native";
-import { Gesture } from "react-native-gesture-handler";
-import Animated, { runOnJS, useAnimatedStyle, useSharedValue } from "react-native-reanimated";
-import { scheduleOnRN } from "react-native-worklets";
+import { useSharedValue } from "react-native-reanimated";
 import { StyleSheet } from "react-native-unistyles";
-import {
-  SIDEBAR_RESIZE_ACTIVATION_OFFSET,
-  SIDEBAR_RESIZE_FAIL_OFFSET,
-} from "@/components/sidebar-resize-handle-layout";
-import { SidebarResizeHandle } from "@/components/sidebar-resize-handle";
-import {
-  acceptTreeRailContainerMeasurement,
-  resolveVisibleTreeRailWidth,
-} from "@/components/tree-rail-layout";
+import { useEdgeResize } from "@/components/resize-handle";
+import { resolveVisibleTreeRailWidth } from "@/components/tree-rail-layout";
+import { useMeasuredWidth } from "@/hooks/use-measured-width";
+import { ResizableDockFrame } from "@/shell-layout/resizable-dock-frame";
 import { usePanelStore } from "@/stores/panel-store";
 
 export interface TreeRailProps {
@@ -39,80 +32,64 @@ export function TreeRail({ children, testID, width, onWidthChange, minimumWidth 
   const setSharedWidth = usePanelStore((state) => state.setTreeRailWidth);
   const requestedWidth = width ?? sharedWidth;
   const { width: viewportWidth } = useWindowDimensions();
-  const [containerWidth, setContainerWidth] = useState(viewportWidth);
-  const visibleWidth = resolveVisibleTreeRailWidth(requestedWidth, containerWidth, minimumWidth);
-  const startWidthRef = useRef(visibleWidth);
-  const resizeWidth = useSharedValue(visibleWidth);
-  const [resizePressed, setResizePressed] = useState(false);
-  const showResizeGrip = useCallback(() => setResizePressed(true), []);
-  const hideResizeGrip = useCallback(() => setResizePressed(false), []);
-
-  useEffect(() => {
-    resizeWidth.value = visibleWidth;
-  }, [resizeWidth, visibleWidth]);
-
-  const resizeGesture = useMemo(
-    () =>
-      Gesture.Pan()
-        .hitSlop({ left: 8, right: 8, top: 0, bottom: 0 })
-        .onBegin(() => scheduleOnRN(showResizeGrip))
-        .activeOffsetX([-SIDEBAR_RESIZE_ACTIVATION_OFFSET, SIDEBAR_RESIZE_ACTIVATION_OFFSET])
-        .failOffsetY([-SIDEBAR_RESIZE_FAIL_OFFSET, SIDEBAR_RESIZE_FAIL_OFFSET])
-        .onStart((event) => {
-          startWidthRef.current = visibleWidth + event.translationX;
-          resizeWidth.value = visibleWidth;
-        })
-        .onUpdate((event) => {
-          resizeWidth.value = resolveVisibleTreeRailWidth(
-            startWidthRef.current - event.translationX,
-            containerWidth,
-            minimumWidth,
-          );
-        })
-        .onEnd(() => runOnJS(onWidthChange ?? setSharedWidth)(resizeWidth.value))
-        .onFinalize(() => scheduleOnRN(hideResizeGrip)),
-    [
-      containerWidth,
-      hideResizeGrip,
-      onWidthChange,
-      minimumWidth,
-      resizeWidth,
-      setSharedWidth,
-      showResizeGrip,
-      visibleWidth,
-    ],
+  // The container resizes on every step of a sidebar drag. The rail re-renders only when that
+  // changes the width it shows.
+  const containerRef = useRef<View>(null);
+  const containerWidth = useSharedValue(viewportWidth);
+  const shareContainerWidth = useCallback(
+    (measured: number) => {
+      containerWidth.value = measured;
+    },
+    [containerWidth],
   );
-  const railWidthStyle = useAnimatedStyle(() => ({ width: resizeWidth.value }));
-  const handleLayout = useCallback(
-    (event: { nativeEvent: { layout: { width: number } } }) =>
-      setContainerWidth((currentWidth) =>
-        acceptTreeRailContainerMeasurement(currentWidth, event.nativeEvent.layout.width),
-      ),
-    [],
+  const measuredContainer = useMeasuredWidth(containerRef, {
+    initialWidth: viewportWidth,
+    onWidthChange: shareContainerWidth,
+  });
+  const visibleWidth = measuredContainer.useSelection((measured) =>
+    resolveVisibleTreeRailWidth(requestedWidth, measured ?? viewportWidth, minimumWidth),
   );
+  const clampRailWidth = useCallback(
+    (draggedWidth: number) => {
+      "worklet";
+      return resolveVisibleTreeRailWidth(draggedWidth, containerWidth.value, minimumWidth);
+    },
+    [containerWidth, minimumWidth],
+  );
+  const resize = useEdgeResize({
+    edge: "left",
+    width: visibleWidth,
+    enabled: true,
+    clampWidth: clampRailWidth,
+    onResize: onWidthChange ?? setSharedWidth,
+  });
 
   return (
-    <View style={styles.container} testID={testID} onLayout={handleLayout}>
+    <View
+      ref={containerRef}
+      style={styles.container}
+      testID={testID}
+      onLayout={measuredContainer.onLayout}
+    >
       <View style={styles.content} testID={testID ? `${testID}-content` : undefined}>
         {content}
       </View>
-      <Animated.View
-        style={[styles.rail, railWidthStyle]}
-        testID={testID ? `${testID}-tree` : undefined}
-      >
-        <SidebarResizeHandle
-          edge="left"
-          gesture={resizeGesture}
-          pressed={resizePressed}
-          testID={testID ? `${testID}-resize-handle` : "tree-rail-resize-handle"}
-        />
-        {tree}
-      </Animated.View>
+      <View style={styles.rail} testID={testID ? `${testID}-tree` : undefined}>
+        <ResizableDockFrame
+          docked
+          resize={resize}
+          resizeHandleTestID={testID ? `${testID}-resize-handle` : "tree-rail-resize-handle"}
+          divider
+          scrollbarOnEdge
+        >
+          {tree}
+        </ResizableDockFrame>
+      </View>
     </View>
   );
 }
 
-const styles = StyleSheet.create((theme) => ({
+const styles = StyleSheet.create({
   container: {
     flex: 1,
     minHeight: 0,
@@ -123,9 +100,6 @@ const styles = StyleSheet.create((theme) => ({
     minWidth: 0,
   },
   rail: {
-    position: "relative",
     flexShrink: 0,
-    borderLeftWidth: 1,
-    borderLeftColor: theme.colors.border,
   },
-}));
+});

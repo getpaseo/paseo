@@ -2,7 +2,7 @@
 title: Custom providers
 description: Configure custom providers, alternative endpoints, multiple provider profiles, custom binaries, and ACP agents in ~/.paseo/config.json.
 nav: Custom providers
-order: 131
+order: 132
 category: Features
 ---
 

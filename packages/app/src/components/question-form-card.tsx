@@ -755,7 +755,6 @@ const styles = StyleSheet.create((theme) => ({
   },
   optionPreviewText: {
     lineHeight: 20,
-    ...(isWeb ? { whiteSpace: "pre-wrap", overflowWrap: "break-word" } : null),
   },
   selectionControl: {
     width: 18,

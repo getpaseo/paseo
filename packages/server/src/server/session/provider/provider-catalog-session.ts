@@ -577,6 +577,27 @@ export class ProviderCatalogSession {
     }
   }
 
+  async handleProviderInstanceSecretsSetRequest(
+    msg: Extract<SessionInboundMessage, { type: "provider.instance.secrets.set.request" }>,
+  ): Promise<void> {
+    const response = { provider: msg.provider, requestId: msg.requestId };
+    try {
+      const secretStatus = await this.providerSnapshotManager.setInstanceSecrets(
+        msg.provider,
+        msg.secrets,
+      );
+      this.host.emit({
+        type: "provider.instance.secrets.set.response",
+        payload: { ...response, secretStatus, error: null },
+      });
+    } catch (error) {
+      this.host.emit({
+        type: "provider.instance.secrets.set.response",
+        payload: { ...response, secretStatus: null, error: getErrorMessage(error) },
+      });
+    }
+  }
+
   async handleUpdateProviderRequest(
     msg: Extract<SessionInboundMessage, { type: "provider.installation.update.request" }>,
   ): Promise<void> {

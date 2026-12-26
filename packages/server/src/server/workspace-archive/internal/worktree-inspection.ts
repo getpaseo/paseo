@@ -4,6 +4,7 @@ import { join, resolve } from "node:path";
 import type { WorkspaceArchiveWarning } from "@getpaseo/protocol/messages";
 
 import { runGitCommand } from "../../../utils/run-git-command.js";
+import { readWorktreeStatuses } from "../../../utils/worktree.js";
 
 const READ_ONLY_GIT_ENV = {
   GIT_OPTIONAL_LOCKS: "0",
@@ -127,6 +128,28 @@ async function computeTrackedShortstat(
   }
 }
 
+async function countUncommittedChanges({
+  checkoutPath,
+  status,
+}: {
+  checkoutPath: string;
+  status: string;
+}): Promise<{ files: number; additions: number; deletions: number }> {
+  const { files, untrackedFiles } = parsePorcelainZStatus(status);
+  if (files === 0) {
+    return { files, additions: 0, deletions: 0 };
+  }
+  const [tracked, untrackedAdditions] = await Promise.all([
+    computeTrackedShortstat(checkoutPath),
+    countUntrackedLines(checkoutPath, untrackedFiles),
+  ]);
+  return {
+    files,
+    additions: tracked.additions + untrackedAdditions,
+    deletions: tracked.deletions,
+  };
+}
+
 export async function inspectWorktreeUncommittedChanges(
   worktreePath: string,
   options?: { signal?: AbortSignal },
@@ -141,30 +164,28 @@ export async function inspectWorktreeUncommittedChanges(
     throw new Error("Git could not check the worktree for uncommitted changes.");
   }
 
-  const status = await runGitCommand(
-    ["status", "--porcelain", "-z", "--untracked-files=all", "--ignore-submodules=none"],
-    { cwd: worktreePath, envOverlay: READ_ONLY_GIT_ENV },
-  ).catch(() => {
-    throw new Error("Git could not check the worktree for uncommitted changes.");
-  });
+  const changes = await readWorktreeStatuses(worktreePath)
+    .then((checkouts) => Promise.all(checkouts.map(countUncommittedChanges)))
+    .catch(() => {
+      throw new Error("Git could not check the worktree for uncommitted changes.");
+    });
 
   if (options?.signal?.aborted) {
     return [];
   }
 
-  const parsed = parsePorcelainZStatus(status.stdout);
-  if (parsed.files === 0) {
+  let files = 0;
+  let additions = 0;
+  let deletions = 0;
+  for (const change of changes) {
+    files += change.files;
+    additions += change.additions;
+    deletions += change.deletions;
+  }
+  if (files === 0) {
     return [];
   }
 
-  const [tracked, untrackedAdditions] = await Promise.all([
-    computeTrackedShortstat(worktreePath),
-    countUntrackedLines(worktreePath, parsed.untrackedFiles),
-  ]);
-
-  const files = parsed.files;
-  const additions = tracked.additions + untrackedAdditions;
-  const deletions = tracked.deletions;
   const message =
     files === 1
       ? "1 file has uncommitted changes that will be deleted."

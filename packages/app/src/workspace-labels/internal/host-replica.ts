@@ -6,17 +6,16 @@ import type { SessionOutboundMessage } from "@getpaseo/protocol/messages";
 type WorkspaceLabelUpdate = Extract<SessionOutboundMessage, { type: "workspace.label.update" }>;
 
 export class HostWorkspaceLabelReplica {
-  private labels = new Map<string, WorkspaceLabelDefinition>();
+  private readonly labels = new Map<string, WorkspaceLabelDefinition>();
+  private publishedLabels: readonly WorkspaceLabelDefinition[] | undefined;
   private cursor: { generation: string; afterSeq: number } | undefined;
 
-  snapshot(): {
-    labels: WorkspaceLabelDefinition[];
-    cursor?: { generation: string; afterSeq: number };
-  } {
-    return {
-      labels: [...this.labels.values()],
-      ...(this.cursor ? { cursor: this.cursor } : {}),
-    };
+  readLabels(): readonly WorkspaceLabelDefinition[] {
+    return (this.publishedLabels ??= [...this.labels.values()]);
+  }
+
+  readCursor() {
+    return this.cursor;
   }
 
   applyList(payload: WorkspaceLabelListPayload): void {
@@ -24,6 +23,9 @@ export class HostWorkspaceLabelReplica {
     for (const removal of payload.sync.removals)
       this.labels.delete(workspaceLabelKey(removal.name));
     for (const label of payload.labels) this.labels.set(workspaceLabelKey(label.name), label);
+    if (payload.sync.mode === "snapshot" || payload.labels.length || payload.sync.removals.length) {
+      this.publishedLabels = undefined;
+    }
     this.cursor = { generation: payload.sync.generation, afterSeq: payload.sync.headSeq };
   }
 
@@ -42,6 +44,7 @@ export class HostWorkspaceLabelReplica {
       if (update.previousName) this.labels.delete(workspaceLabelKey(update.previousName));
       this.labels.set(workspaceLabelKey(update.label.name), update.label);
     }
+    this.publishedLabels = undefined;
     this.cursor = { generation: update.generation, afterSeq: update.seq };
     return true;
   }

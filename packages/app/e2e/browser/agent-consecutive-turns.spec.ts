@@ -12,7 +12,7 @@ import {
 import { clickNewChat, gotoWorkspace } from "../support/helpers/launcher";
 import { seedWorkspace } from "../support/helpers/seed-client";
 import {
-  openAgentRoute,
+  openAgentChat,
   seedMockAgentWorkspace,
   type MockAgentWorkspace,
 } from "../support/helpers/mock-agent";
@@ -739,7 +739,7 @@ async function recordDelayedRunningTransition(
   releaseOrder: RunningReleaseOrder,
 ): Promise<{ frames: TurnFrame[]; checkpoints: ActivityCheckpoint[] }> {
   const gate = await installDaemonWebSocketGate(page);
-  await openAgentRoute(page, { workspaceId: agent.workspaceId, agentId: agent.agentId });
+  await openAgentChat(page, { workspaceId: agent.workspaceId, agentId: agent.agentId });
   await expectAgentIdle(page);
   await expect(page.getByRole("button", { name: "Copy turn" })).toHaveCount(1);
 
@@ -873,7 +873,7 @@ test("keeps a submitted message height stable when its canonical echo arrives", 
   streamingAgent,
 }) => {
   const gate = await installDaemonWebSocketGate(page);
-  await openAgentRoute(page, {
+  await openAgentChat(page, {
     workspaceId: streamingAgent.workspaceId,
     agentId: streamingAgent.agentId,
   });

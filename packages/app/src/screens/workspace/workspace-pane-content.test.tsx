@@ -6,16 +6,25 @@ import React, { useEffect } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { workspaceRef } from "@/workspace/ref";
+import { WorkspaceScreenModelProvider } from "@/workspace/context";
+import { createTestWorkspaceScreenModel } from "@/workspace/screen-model/testing";
+import type { WorkspaceTabTarget } from "@/workspace-tabs/model";
 import {
-  buildWorkspacePaneContentModel,
   WorkspacePaneContent,
+  type WorkspacePaneContentProps,
 } from "@/screens/workspace/workspace-pane-content";
 import type { WorkspaceTabDescriptor } from "@/screens/workspace/workspace-tabs-types";
-import { usePaneContext, usePaneFocus, type PaneContextValue } from "@/panels/pane-context";
+import {
+  usePaneContext,
+  usePaneFocus,
+  usePaneTarget,
+  type PaneContextValue,
+} from "@/panels/pane-context";
 import { definePanel, registerPanel } from "@/panels/panel-registry";
 
 interface ProbeSnapshot {
   paneContextValue: PaneContextValue;
+  target: WorkspaceTabTarget;
   focus: ReturnType<typeof usePaneFocus>;
 }
 
@@ -25,8 +34,9 @@ const unmountCount = vi.fn();
 
 function ProbePanel() {
   const paneContextValue = usePaneContext();
+  const target = usePaneTarget();
   const focus = usePaneFocus();
-  snapshots.push({ paneContextValue, focus });
+  snapshots.push({ paneContextValue, target, focus });
 
   useEffect(() => {
     mountCount();
@@ -57,20 +67,22 @@ const agentTab: WorkspaceTabDescriptor = {
   target: { kind: "agent", agentId: "agent-a" },
 };
 
-function buildContent(tab: WorkspaceTabDescriptor = agentTab, host: "main" | "explorer" = "main") {
-  return buildWorkspacePaneContentModel({
-    tab,
-    workspace: workspaceRef("server-a", "workspace-a"),
-    host,
-    onOpenTab: vi.fn(),
-    onOpenPreferredTarget: vi.fn(),
-    onOpenTargetToSide: vi.fn(),
-    onCloseCurrentTab: vi.fn(),
-    onRetargetCurrentTab: vi.fn(),
-    onSetCurrentTabState: vi.fn(),
-    onOpenWorkspaceFile: vi.fn(),
-    onOpenImportSheet: vi.fn(),
-  });
+const model = createTestWorkspaceScreenModel(workspaceRef("server-a", "workspace-a"));
+
+function paneContent(props: Partial<WorkspacePaneContentProps> = {}) {
+  return (
+    <WorkspaceScreenModelProvider model={model}>
+      <WorkspacePaneContent
+        tab={agentTab}
+        panelRevision={0}
+        paneId="pane-a"
+        host="main"
+        isPaneFocused
+        isWorkspaceFocused
+        {...props}
+      />
+    </WorkspaceScreenModelProvider>
+  );
 }
 
 describe("WorkspacePaneContent", () => {
@@ -95,17 +107,12 @@ describe("WorkspacePaneContent", () => {
     container = document.createElement("div");
     document.body.appendChild(container);
     root = createRoot(container);
-    const content = buildContent();
 
     act(() => {
-      root?.render(
-        <WorkspacePaneContent content={content} isPaneFocused={false} isWorkspaceFocused={true} />,
-      );
+      root?.render(paneContent({ isPaneFocused: false }));
     });
     act(() => {
-      root?.render(
-        <WorkspacePaneContent content={content} isPaneFocused isWorkspaceFocused={true} />,
-      );
+      root?.render(paneContent());
     });
 
     expect(mountCount).toHaveBeenCalledTimes(1);
@@ -132,13 +139,7 @@ describe("WorkspacePaneContent", () => {
     root = createRoot(container);
 
     act(() => {
-      root?.render(
-        <WorkspacePaneContent
-          content={buildContent(agentTab, "explorer")}
-          isPaneFocused
-          isWorkspaceFocused
-        />,
-      );
+      root?.render(paneContent({ host: "explorer" }));
     });
 
     expect(snapshots[0]?.paneContextValue.host).toBe("explorer");
@@ -149,35 +150,32 @@ describe("WorkspacePaneContent", () => {
     document.body.appendChild(container);
     root = createRoot(container);
 
-    const draftContent = buildContent({
+    const draftTab: WorkspaceTabDescriptor = {
       key: "draft-a",
       tabId: "draft-a",
       kind: "draft",
       target: { kind: "draft", draftId: "draft-a" },
-    });
-    const agentContent = buildContent({
+    };
+    const retargeted: WorkspaceTabDescriptor = {
       key: "draft-a",
       tabId: "draft-a",
       kind: "agent",
       target: { kind: "agent", agentId: "agent-a" },
-    });
+    };
 
     act(() => {
-      root?.render(
-        <WorkspacePaneContent content={draftContent} isPaneFocused isWorkspaceFocused={true} />,
-      );
+      root?.render(paneContent({ tab: draftTab }));
     });
     act(() => {
-      root?.render(
-        <WorkspacePaneContent content={agentContent} isPaneFocused isWorkspaceFocused={true} />,
-      );
+      root?.render(paneContent({ tab: retargeted }));
     });
 
     expect(mountCount).toHaveBeenCalledTimes(1);
     expect(unmountCount).not.toHaveBeenCalled();
     expect(snapshots).toHaveLength(2);
     expect(snapshots[1]?.paneContextValue.tabId).toBe("draft-a");
-    expect(snapshots[1]?.paneContextValue.target).toEqual({
+    expect(snapshots[1]?.paneContextValue).toBe(snapshots[0]?.paneContextValue);
+    expect(snapshots[1]?.target).toEqual({
       kind: "agent",
       agentId: "agent-a",
     });

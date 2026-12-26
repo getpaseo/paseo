@@ -266,6 +266,17 @@ export function resolveGlyphRailOffset(input: {
   return -inkInset;
 }
 
+// A new document already mounts its own native input. Hydrating the same empty
+// text has no multiline sizing to discard. An explicit clear still resets history.
+export function shouldResetPromptInput(
+  liveText: string,
+  replacement: TextReplacement,
+  native: boolean,
+): boolean {
+  if (replacement.kind === "initial" || replacement.text !== "") return false;
+  return replacement.kind === "replace" || !native || liveText !== "";
+}
+
 export function resolveComposerSurfaceText(
   liveText: string,
   replacement: TextReplacement,

@@ -55,7 +55,7 @@ vi.mock("./session.js", () => ({
   },
 }));
 
-import { createTestProjectConfigResources } from "./test-utils/session-stubs.js";
+import { createTestServerResources } from "./test-utils/session-stubs.js";
 import { VoiceAssistantWebSocketServer } from "./websocket-server.js";
 
 interface WebSocketServerInternals {
@@ -132,7 +132,7 @@ function createServer(
     "/tmp/paseo-test",
     createStub<DaemonConfigStore>(daemonConfigStore),
     null,
-    { allowedOrigins: new Set(), ...createTestProjectConfigResources() },
+    { allowedOrigins: new Set(), ...createTestServerResources() },
     createWorkspaceAutoNameStub(),
     createWorkspaceRuntimeStore(),
     undefined,

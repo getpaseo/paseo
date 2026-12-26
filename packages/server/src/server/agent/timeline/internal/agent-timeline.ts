@@ -1,12 +1,16 @@
 import { TimelineDeliveryHistory, type TimelineDelivery } from "../../timeline-delivery.js";
 import { randomUUID } from "node:crypto";
+import { setImmediate } from "node:timers/promises";
 import type {
   AgentMetric,
   AgentPersistenceHandle,
   AgentTimelineItem,
   ConversationRewindCut,
 } from "../../agent-sdk-types.js";
-import { limitAgentTimelineItemContent } from "../../agent-timeline-content.js";
+import {
+  limitAgentTimelineItemContent,
+  limitAgentTimelineText,
+} from "../../agent-timeline-content.js";
 import type {
   AgentTimelineFetchOptions,
   AgentTimelineFetchResult,
@@ -17,6 +21,8 @@ import type { ProviderSubagentDescriptor } from "../../provider-subagents/store.
 import type {
   AgentTimelineBackend,
   ChildUpdatePlan,
+  DeliveryEvidence,
+  DeliveryKeys,
   TimelineChild,
   TimelineEntry,
   TimelineHead,
@@ -26,11 +32,21 @@ import type {
   TimelineScope,
   TimelineSeed,
 } from "./backend.js";
-import { UnknownTimelineError } from "./backend.js";
+import { toTimelinePrompt, UnknownTimelineError, type PromptTimelineRow } from "./backend.js";
 import { MemoryTimelineBackend } from "./memory-backend.js";
 import { planProviderHistory } from "./provider-history.js";
+import {
+  TIMELINE_SEARCH_PAGE_SIZE,
+  createTimelineSearchPattern,
+  matchTimelineSearchRow,
+  type TimelineSearchLocation,
+} from "./search.js";
+
+export type { TimelineSearchLocation } from "./search.js";
 
 export type {
+  DeliveryEvidence,
+  DeliveryKeys,
   TimelineChild,
   TimelineEntry,
   TimelineHead,
@@ -43,7 +59,7 @@ export type { TimelineRetirement } from "../../timeline-projection.js";
 
 export interface TimelinePrompts {
   head: TimelineHead;
-  rows: ProjectedTimelineRow[];
+  rows: PromptTimelineRow[];
 }
 
 export interface TimelineCommit {
@@ -88,7 +104,6 @@ export type TimelineRewindVerdict =
   /** No rewind with this id is open. */
   | { kind: "absent" };
 
-/** Another rewind is open on the history; it must settle first. */
 /** The timeline was closed for shutdown; it takes no more operations. */
 export class TimelineClosedError extends Error {
   constructor() {
@@ -96,6 +111,41 @@ export class TimelineClosedError extends Error {
     this.name = "TimelineClosedError";
   }
 }
+
+/** The timeline's epoch or retirement count changed during a multi-batch walk. */
+export class TimelineHistoryChangedError extends Error {
+  constructor(message = "History changed while reading timeline") {
+    super(message);
+    this.name = "TimelineHistoryChangedError";
+  }
+}
+
+export interface TimelineWalkBackOptions {
+  /** Start strictly before this row anchor (`seqStart < beforeSeq`). Omit to start from the newest row. */
+  beforeSeq?: number;
+  /** Number of rows per backend batch. Defaults to 200. */
+  batchSize?: number;
+  /**
+   * When supplied, every step (including the first) checks that the history still matches this
+   * epoch and retirement count. When omitted, the first step captures the current head.
+   */
+  expected?: Pick<TimelineHead, "epoch" | "retirementCount">;
+}
+
+export interface TimelineSearchOptions {
+  query: string;
+  cursor?: number;
+  batchSize?: number;
+}
+
+export interface TimelineSearchResult {
+  epoch: string;
+  retirementCount: number;
+  locations: TimelineSearchLocation[];
+  nextCursor: number | null;
+}
+
+const DEFAULT_WALK_BATCH_SIZE = 200;
 
 export class TimelineRewindPendingError extends Error {
   constructor(readonly intent: TimelineRewindIntent) {
@@ -277,9 +327,8 @@ export class AgentTimeline {
       if (head.rewind) return { kind: "rewind_open" };
       if (head.providerSwitch) return { kind: "provider_switch_open" };
       const plan = planProviderHistory({
-        rows: await this.backendFor(scope).readRows(scope),
-        prompts: await this.prompts(scope),
-        provider: entries.map(providerHistoryEntry),
+        promptRows: await this.backendFor(scope).promptRows(scope),
+        provider: entries.map(withProviderMessageId),
         activeSegmentStartSeq: head.activeSegmentStartSeq,
       });
       if (plan.kind !== "append") return plan;
@@ -434,12 +483,19 @@ export class AgentTimeline {
     providerMessageId: string,
     options?: { providerPromptText?: string },
   ): Promise<AgentTimelineRow | null> {
+    const boundedOptions =
+      options?.providerPromptText !== undefined
+        ? {
+            ...options,
+            providerPromptText: limitAgentTimelineText(options.providerPromptText),
+          }
+        : options;
     return this.run(scope, () =>
       this.backendFor(scope).attachProviderMessageId(
         scope,
         clientMessageId,
         providerMessageId,
-        options,
+        boundedOptions,
       ),
     );
   }
@@ -469,6 +525,80 @@ export class AgentTimeline {
     return this.run(scope, () => this.backendFor(scope).fetch(scope, options));
   }
 
+  /**
+   * Streams active projected rows newest-first in bounded batches, bounding each item's content
+   * on read and rejecting with `TimelineHistoryChangedError` if the epoch or retirement count
+   * changes between batches.
+   */
+  walkBack(
+    scope: TimelineScope,
+    options: TimelineWalkBackOptions = {},
+  ): AsyncGenerator<ProjectedTimelineRow, void, undefined> {
+    return this.walk(scope, "backward", {
+      cursorSeq: options.beforeSeq,
+      batchSize: options.batchSize,
+      expected: options.expected,
+    });
+  }
+
+  /**
+   * Searches active projected user and assistant messages forward from `cursor`
+   * (`seqStart > cursor`) in bounded batches. Rejects with `TimelineHistoryChangedError`
+   * if history changes mid-search.
+   */
+  async search(
+    scope: TimelineScope,
+    options: TimelineSearchOptions,
+  ): Promise<TimelineSearchResult> {
+    const head = await this.run(scope, () => this.requireHead(scope));
+    const locations: TimelineSearchLocation[] = [];
+    if (!options.query.trim()) {
+      return {
+        epoch: head.epoch,
+        retirementCount: head.retirementCount,
+        locations,
+        nextCursor: null,
+      };
+    }
+    const pattern = createTimelineSearchPattern(options.query);
+    let nextCursor: number | null = null;
+    let lastYield = performance.now();
+    try {
+      for await (const entry of this.walkForward(scope, {
+        afterSeq: options.cursor,
+        batchSize: options.batchSize,
+        expected: head,
+      })) {
+        const match = matchTimelineSearchRow(entry, pattern);
+        if (match) {
+          if (locations.length === TIMELINE_SEARCH_PAGE_SIZE) {
+            nextCursor = locations[TIMELINE_SEARCH_PAGE_SIZE - 1]!.seq;
+            break;
+          }
+          locations.push(match);
+        }
+        if (performance.now() - lastYield >= 8) {
+          await setImmediate();
+          lastYield = performance.now();
+        }
+      }
+      await this.run(scope, async () => {
+        assertSameHistoryHead(await this.requireHead(scope), head);
+      });
+    } catch (error) {
+      if (error instanceof TimelineHistoryChangedError) {
+        throw new TimelineHistoryChangedError("History changed; search again");
+      }
+      throw error;
+    }
+    return {
+      epoch: head.epoch,
+      retirementCount: head.retirementCount,
+      locations,
+      nextCursor,
+    };
+  }
+
   readRows(scope: TimelineScope): Promise<ProjectedTimelineRow[]> {
     return this.run(scope, () => this.backendFor(scope).readRows(scope));
   }
@@ -479,6 +609,11 @@ export class AgentTimeline {
       head: await this.requireHead(scope),
       rows: await this.backendFor(scope).promptRows(scope),
     }));
+  }
+
+  /** What the history shows of messages sent to the agent, to tell which ones reached it. */
+  findDeliveryEvidence(scope: TimelineScope, keys: DeliveryKeys): Promise<DeliveryEvidence> {
+    return this.run(scope, () => this.backendFor(scope).findDeliveryEvidence(scope, keys));
   }
 
   lastItem(scope: TimelineScope): Promise<AgentTimelineItem | null> {
@@ -748,6 +883,57 @@ export class AgentTimeline {
     }
   }
 
+  private walkForward(
+    scope: TimelineScope,
+    options: {
+      afterSeq?: number;
+      batchSize?: number;
+      expected?: Pick<TimelineHead, "epoch" | "retirementCount">;
+    } = {},
+  ): AsyncGenerator<ProjectedTimelineRow, void, undefined> {
+    return this.walk(scope, "forward", {
+      cursorSeq: options.afterSeq,
+      batchSize: options.batchSize,
+      expected: options.expected,
+    });
+  }
+
+  private async *walk(
+    scope: TimelineScope,
+    direction: "backward" | "forward",
+    options: {
+      cursorSeq?: number;
+      batchSize?: number;
+      expected?: Pick<TimelineHead, "epoch" | "retirementCount">;
+    } = {},
+  ): AsyncGenerator<ProjectedTimelineRow, void, undefined> {
+    const batchSize = normalizeWalkBatchSize(options.batchSize);
+    let pinned: Pick<TimelineHead, "epoch" | "retirementCount"> | null = options.expected
+      ? { epoch: options.expected.epoch, retirementCount: options.expected.retirementCount }
+      : null;
+    let cursorSeq = options.cursorSeq;
+    for (;;) {
+      const batch = await this.run(scope, async () => {
+        const head = await this.requireHead(scope);
+        if (pinned === null) {
+          pinned = { epoch: head.epoch, retirementCount: head.retirementCount };
+        } else {
+          assertSameHistoryHead(head, pinned);
+        }
+        const backend = this.backendFor(scope);
+        return direction === "backward"
+          ? await backend.rowsBefore(scope, { beforeSeq: cursorSeq, limit: batchSize })
+          : await backend.rowsAfter(scope, { afterSeq: cursorSeq, limit: batchSize });
+      });
+      if (batch.length === 0) return;
+      for (const row of batch) {
+        yield boundProjectedRow(row);
+      }
+      if (batch.length < batchSize) return;
+      cursorSeq = batch[batch.length - 1]!.seqStart;
+    }
+  }
+
   private async commit(
     scope: TimelineScope,
     entries: readonly TimelineEntry[],
@@ -801,17 +987,52 @@ export class AgentTimeline {
 
 function settledOperation(): void {}
 
+function assertSameHistoryHead(
+  head: TimelineHead,
+  expected: Pick<TimelineHead, "epoch" | "retirementCount">,
+): void {
+  if (head.epoch !== expected.epoch || head.retirementCount !== expected.retirementCount) {
+    throw new TimelineHistoryChangedError();
+  }
+}
+
+function normalizeWalkBatchSize(batchSize: number | undefined): number {
+  if (batchSize === undefined) return DEFAULT_WALK_BATCH_SIZE;
+  const normalized = Math.floor(batchSize);
+  if (!Number.isFinite(normalized) || normalized < 1) {
+    throw new RangeError(`Timeline walk batchSize must be a positive integer, got ${batchSize}`);
+  }
+  return normalized;
+}
+
+function boundProjectedRow(row: ProjectedTimelineRow): ProjectedTimelineRow {
+  const item = limitAgentTimelineItemContent(row.item);
+  return item === row.item ? row : { ...row, item };
+}
+
 function boundEntry(entry: TimelineEntry): TimelineEntry {
-  return { ...entry, item: limitAgentTimelineItemContent(entry.item) };
+  const item = limitAgentTimelineItemContent(entry.item);
+  if (entry.providerPromptText === undefined) {
+    return item === entry.item ? entry : { ...entry, item };
+  }
+  const providerPromptText = limitAgentTimelineText(entry.providerPromptText);
+  if (item === entry.item && providerPromptText === entry.providerPromptText) {
+    return entry;
+  }
+  return { ...entry, item, providerPromptText };
 }
 
 /** Replay proves delivery even when the provider includes Paseo's original client ID. */
-function providerHistoryEntry(entry: TimelineEntry): TimelineEntry {
+function withProviderMessageId(entry: TimelineEntry): TimelineEntry {
   const { item } = entry;
   const providerMessageId =
     entry.providerMessageId ??
     (item.type === "user_message" && item.clientMessageId ? item.messageId : undefined);
-  return boundEntry({ ...entry, ...(providerMessageId ? { providerMessageId } : {}) });
+  return { ...entry, ...(providerMessageId ? { providerMessageId } : {}) };
+}
+
+function providerHistoryEntry(entry: TimelineEntry): TimelineEntry {
+  return boundEntry(withProviderMessageId(entry));
 }
 
 interface PublishFailure {
@@ -829,6 +1050,18 @@ function publishCommitted<T>(
   } catch (error) {
     return { error };
   }
+}
+
+// A queued batch has several display anchors but one provider prompt.
+function providerGroups(prompts: readonly TimelinePrompt[]) {
+  const groups: { id: string | undefined; first: number; last: number }[] = [];
+  for (const [index, prompt] of prompts.entries()) {
+    const id = prompt.providerMessageId ?? prompt.messageId;
+    const previous = groups.at(-1);
+    if (previous && id !== undefined && previous.id === id) previous.last = index;
+    else groups.push({ id, first: index, last: index });
+  }
+  return groups;
 }
 
 /**
@@ -849,10 +1082,8 @@ function resolveRetireFromSeq(
     retireFromSeq = prompts[0]?.seqStart;
   } else {
     const retainedId = cut.retainedMessageId;
-    const retained = prompts.findIndex(
-      (prompt) => (prompt.providerMessageId ?? prompt.messageId) === retainedId,
-    );
-    retireFromSeq = retained < 0 ? undefined : prompts[retained + 1]?.seqStart;
+    const retained = providerGroups(prompts).findLast((group) => group.id === retainedId);
+    retireFromSeq = retained ? prompts[retained.last + 1]?.seqStart : undefined;
   }
   return retireFromSeq !== undefined && retireFromSeq <= intent.targetSeq ? retireFromSeq : null;
 }
@@ -868,7 +1099,8 @@ function judgeRewindEvidence(
   providerPromptIds: readonly string[],
 ): TimelineRewindVerdict {
   const known = prompts.filter((prompt) => !prompt.submitted || prompt.providerMessageId);
-  const keys = known.map((prompt) => prompt.providerMessageId ?? prompt.messageId);
+  const groups = providerGroups(known);
+  const keys = groups.map((group) => group.id);
   if (providerPromptIds.length === 0) {
     return { kind: "unknown", reason: "The provider history has no prompts" };
   }
@@ -877,7 +1109,8 @@ function judgeRewindEvidence(
     return { kind: "unknown", reason: "The provider history differs from Paseo's" };
   }
   if (providerPromptIds.length === keys.length) return { kind: "unchanged" };
-  const target = known.findIndex((prompt) => prompt.messageId === intent.messageId);
+  const index = known.findIndex((prompt) => prompt.messageId === intent.messageId);
+  const target = groups.findIndex((group) => group.first <= index && index <= group.last);
   if (target < 0 || providerPromptIds.length > target) {
     return { kind: "unknown", reason: "The provider history ends after the rewind target" };
   }
@@ -943,14 +1176,4 @@ function sizeKey(scope: TimelineScope): string {
 
 function submittedPromptId(item: AgentTimelineItem): string | null {
   return item.type === "user_message" && item.clientMessageId ? item.clientMessageId : null;
-}
-
-function toTimelinePrompt(row: ProjectedTimelineRow): TimelinePrompt {
-  const item = row.item as Extract<AgentTimelineItem, { type: "user_message" }>;
-  return {
-    seqStart: row.seqStart,
-    messageId: item.messageId,
-    providerMessageId: row.providerMessageId,
-    submitted: item.clientMessageId !== undefined,
-  };
 }

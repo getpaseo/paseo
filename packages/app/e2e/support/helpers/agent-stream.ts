@@ -2,6 +2,16 @@ import { expect, type Page } from "@playwright/test";
 import { readScrollMetrics, waitForContentGrowth, expectNearBottom } from "./agent-bottom-anchor";
 import { agentStopButton } from "./composer";
 
+/**
+ * Waits until the agent's chat shows its history, or that it has none. A cold chat shows its
+ * composer before that.
+ */
+export async function expectChatLoaded(page: Page, agentId: string): Promise<void> {
+  await expect(page.getByTestId(`agent-chat-${agentId}`)).toHaveAttribute("aria-busy", "false", {
+    timeout: 60_000,
+  });
+}
+
 export async function awaitAssistantMessage(page: Page, hasText?: string | RegExp): Promise<void> {
   const messages = page.getByTestId("assistant-message");
   const target = hasText === undefined ? messages.first() : messages.filter({ hasText }).first();

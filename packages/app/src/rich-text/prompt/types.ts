@@ -1,4 +1,6 @@
 import type { Ref } from "react";
+import type { TextProps } from "react-native";
+import type { PromptLanguage } from "../internal/grammar";
 
 /** UTF-16 offsets into the prompt string. */
 export interface PromptSelection {
@@ -87,6 +89,11 @@ export interface PromptEditorProps {
   initialText: string;
   /** Changing the key reloads `initialText` and clears undo history. */
   resetKey: string;
+  /**
+   * Another key is another document: it shows `initialText`, and nothing typed into the previous
+   * one reaches `onChangeText`. The editor may replace its input, so focus does not carry over.
+   */
+  documentKey: string;
   placeholder: string;
   accessibilityLabel: string;
   editable: boolean;
@@ -126,4 +133,21 @@ export interface PromptEditorProps {
    */
   onRenderedLinesChange?(lines: number): void;
   testID?: string;
+  /**
+   * What the text means: the files, commands and skills shown as pills. A pill always reads back as
+   * its exact source text. Omit to show the prompt as plain text, as the native text input always
+   * does. A new identity reads the current text again without adding an undo step.
+   */
+  prompt?: PromptLanguage;
 }
+
+/** A sent prompt, shown read-only. */
+export type PromptTextProps = Pick<TextProps, "style" | "testID"> & {
+  /** The prompt exactly as sent. */
+  source: string;
+  /**
+   * What the text means: the files, commands and skills shown as pills. The end of `source`
+   * completes a command name. Native platforms show `source` as written.
+   */
+  prompt: PromptLanguage;
+};

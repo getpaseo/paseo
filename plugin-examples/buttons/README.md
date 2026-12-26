@@ -36,7 +36,7 @@ The browser regression installs this exact directory in an isolated daemon and e
 layouts, updates, and cleanup:
 
 ```sh
-npm run test:e2e --workspace=@getpaseo/app -- e2e/browser/plugin-button-example.spec.ts
+npm run test:e2e --workspace=@getpaseo/app -- e2e/browser/plugin-composer-and-chat.spec.ts -g "button author example"
 ```
 
 The captures use Chromium at desktop and phone widths; native iOS and Android were not exercised.

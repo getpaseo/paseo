@@ -4,7 +4,7 @@ import { afterEach, describe, expect, onTestFinished, test, vi } from "vitest";
 
 import type { AgentMetric, AgentStreamEvent } from "../../agent-sdk-types.js";
 import { PiRpcAgentClient } from "./agent.js";
-import { PiFirstTokenTimer, piReplyStep, piSessionMetrics } from "./metrics.js";
+import { PiFirstTokenTimer, piReplayedTurns, piReplyStep, piSessionMetrics } from "./metrics.js";
 import type { PiAgentMessage } from "./rpc-types.js";
 import { FakePi } from "./test-utils/fake-pi.js";
 
@@ -94,6 +94,42 @@ describe("Pi reply steps", () => {
   test("other messages are not steps", () => {
     expect(piReplyStep(user("hi", 1))).toBeNull();
   });
+
+  test.each([NaN, Infinity, -1])("rejects invalid counts and timing %s", (invalid) => {
+    const usage = { input: 10, output: 20, cacheRead: 30, cacheWrite: 40 };
+    expect(
+      piReplyStep(reply({ usage: { ...usage, input: invalid }, timestamp: invalid }), 123),
+    ).toMatchObject({ tokens: null, costUsd: null, endedAt: null, ttftMs: 123 });
+    expect(
+      piReplyStep(reply({ usage: { ...usage, cost: { total: invalid } }, durationMs: invalid })),
+    ).toMatchObject({ tokens: usage, costUsd: null, durationMs: null, endedAt: null });
+  });
+  test("keeps zero cost and falls back from an empty response model", () => {
+    expect(
+      piReplyStep(
+        reply({
+          responseModel: "",
+          usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: { total: 0 } },
+        }),
+      ),
+    ).toMatchObject({ model: "claude-sonnet", costUsd: 0 });
+  });
+  test("ignores malformed replay timing", () => {
+    const turns = piReplayedTurns();
+    expect(
+      turns.observe({ role: "user", content: "bad", timestamp: "nope" } as PiAgentMessage),
+    ).toEqual([]);
+    expect(
+      turns.observe(reply({ stopReason: "toolUse", timestamp: 10_000, durationMs: 1_000 })),
+    ).toEqual([]);
+    // durationMs > timestamp should be treated as missing tool timing
+    expect(turns.observe(toolResult("t1", { timestamp: 100, durationMs: 200 }))).toEqual([]);
+    expect(turns.observe(reply({ timestamp: 12_000, durationMs: 1_000 }))).toEqual([]);
+    const completed = turns.end();
+    expect(completed.length).toBeGreaterThan(0);
+    expect(value(completed, "Tool time")).toBeUndefined();
+    expect(value(completed, "Elapsed")).toBeUndefined();
+  });
 });
 
 describe("Pi first token timer", () => {
@@ -152,6 +188,33 @@ describe("Pi session metrics", () => {
 describe("Pi metrics through the session", () => {
   afterEach(() => {
     vi.useRealTimers();
+  });
+
+  test("counts the time a script and its nested calls overlap once", async () => {
+    vi.useFakeTimers({ toFake: ["Date"], now: 100_000 });
+    onTestFinished(() => void vi.useRealTimers());
+    const pi = new FakePi();
+    const session = await createClient(pi).createSession({ provider: "pi", cwd: tmpdir() });
+    onTestFinished(() => session.close());
+    const events: AgentStreamEvent[] = [];
+    session.subscribe((event) => events.push(event));
+    await session.startTurn("Run a script");
+    const runtime = pi.latestSession();
+    const script = { toolCallId: "a", toolName: "codemode" };
+    const nested = { toolCallId: "a/1", toolName: "bash", parentToolCallId: "a" };
+
+    runtime.emit({ type: "tool_execution_start", ...script, args: { code: "run()" } });
+    vi.setSystemTime(101_000);
+    runtime.emit({ type: "tool_execution_start", ...nested, args: { command: "ls" } });
+    vi.setSystemTime(103_000);
+    runtime.emit({ type: "tool_execution_end", ...nested, result: {} });
+    vi.setSystemTime(104_000);
+    runtime.emit({ type: "tool_execution_end", ...script, result: {} });
+    runtime.emit({ type: "message_end", message: reply() });
+    runtime.finishTurn(reply());
+
+    await expect.poll(() => firstEvent(events, "turn_completed") !== undefined).toBe(true);
+    expect(value(firstEvent(events, "turn_completed")?.metrics, "Tool time")).toBe("4.0s");
   });
 
   test("a completed turn carries its metrics and the session reports its totals", async () => {

@@ -5,7 +5,7 @@ import {
   type Server as TcpServer,
 } from "node:net";
 import { afterEach, describe, expect, test, vi } from "vitest";
-import { WebSocket, WebSocketServer, type RawData } from "ws";
+import { WebSocket, type RawData } from "ws";
 import { createMemoryDeviceKeyStore } from "@getpaseo/client";
 import { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { buildRelayWebSocketUrl } from "@getpaseo/protocol/daemon-endpoints";
@@ -22,6 +22,7 @@ import {
   type Transport as RelayClientTransport,
 } from "@getpaseo/relay/e2ee";
 import { loadOrCreateDaemonKeyPair } from "./daemon-keypair.js";
+import { startLocalRelayBridge, type LocalRelayBridge } from "./test-utils/local-relay.js";
 import {
   WSOutboundMessageSchema,
   WSTunnelHandshakeResponseSchema,
@@ -46,7 +47,7 @@ interface TunnelClientHandle {
 let daemon: TestPaseoDaemon | undefined;
 const httpServers: HttpServer[] = [];
 const tcpServers: TcpServer[] = [];
-const wsServers: WebSocketServer[] = [];
+const relays: LocalRelayBridge[] = [];
 const openWebSockets: WebSocket[] = [];
 const daemonClients: DaemonClient[] = [];
 
@@ -77,12 +78,7 @@ afterEach(async () => {
           server.close(() => resolve());
         }),
     ),
-    ...wsServers.splice(0).map(
-      (server) =>
-        new Promise<void>((resolve) => {
-          server.close(() => resolve());
-        }),
-    ),
+    ...relays.splice(0).map((relay) => relay.close()),
   ]);
 });
 
@@ -125,105 +121,11 @@ async function startLocalHalfCloseTcpTarget(): Promise<{ port: number }> {
   return { port: (server.address() as AddressInfo).port };
 }
 
-async function startLocalRelayBridge(): Promise<{
-  port: number;
-  waitForServerControl: () => Promise<void>;
-}> {
-  const server = createHttpServer();
-  const wss = new WebSocketServer({ server, path: "/ws" });
-  httpServers.push(server);
-  wsServers.push(wss);
-
-  let controlSocket: WebSocket | null = null;
-  let resolveControlReady!: () => void;
-  const controlReady = new Promise<void>((resolve) => {
-    resolveControlReady = resolve;
-  });
-
-  let nextConnectionSeq = 0;
-  const clientSockets = new Map<string, WebSocket>();
-  const pendingClientMessages = new Map<string, Array<{ data: RawData; isBinary: boolean }>>();
-
-  wss.on("connection", (ws, req) => {
-    openWebSockets.push(ws);
-    const url = new URL(req.url ?? "/ws", "http://127.0.0.1");
-    const role = url.searchParams.get("role");
-    const connectionId = url.searchParams.get("connectionId");
-
-    if (role === "server" && !connectionId) {
-      controlSocket = ws;
-      ws.send(JSON.stringify({ type: "sync", connectionIds: [] }));
-      resolveControlReady();
-      return;
-    }
-
-    if (role === "client") {
-      const id = `conn-${++nextConnectionSeq}`;
-      clientSockets.set(id, ws);
-      const buffered: Array<{ data: RawData; isBinary: boolean }> = [];
-      pendingClientMessages.set(id, buffered);
-      ws.on("message", (data, isBinary) => {
-        const queue = pendingClientMessages.get(id);
-        if (queue) {
-          queue.push({ data, isBinary });
-        }
-      });
-      controlSocket?.send(JSON.stringify({ type: "connected", connectionId: id }));
-      return;
-    }
-
-    if (role === "server" && connectionId) {
-      const clientWs = clientSockets.get(connectionId);
-      if (!clientWs) {
-        ws.close(1008, "Unknown connectionId");
-        return;
-      }
-      const queued = pendingClientMessages.get(connectionId) ?? [];
-      pendingClientMessages.delete(connectionId);
-
-      // Forward queued client messages to server data socket.
-      for (const item of queued) {
-        if (ws.readyState === WebSocket.OPEN) {
-          ws.send(item.data, { binary: item.isBinary });
-        }
-      }
-
-      // Bridge live traffic transparently without decrypting (untrusted relay).
-      clientWs.removeAllListeners("message");
-      clientWs.on("message", (data, isBinary) => {
-        if (ws.readyState === WebSocket.OPEN) {
-          ws.send(data, { binary: isBinary });
-        }
-      });
-      ws.on("message", (data, isBinary) => {
-        if (clientWs.readyState === WebSocket.OPEN) {
-          clientWs.send(data, { binary: isBinary });
-        }
-      });
-      clientWs.on("close", (code, reason) => {
-        if (ws.readyState === WebSocket.OPEN) ws.close(code, reason.toString());
-      });
-      ws.on("close", (code, reason) => {
-        if (clientWs.readyState === WebSocket.OPEN) clientWs.close(code, reason.toString());
-      });
-    }
-  });
-
-  await new Promise<void>((resolve, reject) => {
-    server.once("error", reject);
-    server.listen(0, "127.0.0.1", () => resolve());
-  });
-
-  return {
-    port: (server.address() as AddressInfo).port,
-    waitForServerControl: () => controlReady,
-  };
-}
-
 async function connectDirectDaemonClient(
   port: number,
   clientId: string,
   options?: Partial<ConstructorParameters<typeof DaemonClient>[0]>,
+  onSocket?: (socket: WebSocket) => void,
 ): Promise<DaemonClient> {
   const client = new DaemonClient({
     url: `ws://127.0.0.1:${port}/ws`,
@@ -232,6 +134,7 @@ async function connectDirectDaemonClient(
     webSocketFactory: (url) => {
       const ws = new WebSocket(url);
       openWebSockets.push(ws);
+      onSocket?.(ws);
       return ws as unknown as NonNullable<
         ConstructorParameters<typeof DaemonClient>[0]["webSocketFactory"]
       > extends (u: string) => infer R
@@ -242,6 +145,23 @@ async function connectDirectDaemonClient(
   daemonClients.push(client);
   await client.connect();
   return client;
+}
+
+/** A client together with the socket it connected on, for a test that has to drop that socket. */
+async function connectDirectDaemonClientWithSocket(
+  port: number,
+  clientId: string,
+  options?: Partial<ConstructorParameters<typeof DaemonClient>[0]>,
+): Promise<{ client: DaemonClient; socket: WebSocket }> {
+  const sockets: WebSocket[] = [];
+  const client = await connectDirectDaemonClient(port, clientId, options, (opened) => {
+    sockets.push(opened);
+  });
+  const [socket] = sockets;
+  if (!socket) {
+    throw new Error(`${clientId} connected without opening a socket`);
+  }
+  return { client, socket };
 }
 
 type DirectTunnelHandle = TunnelClientHandle & {
@@ -544,18 +464,29 @@ async function expectTunnelServes(
 }
 
 describe("WebSocketServer network tunnel E2E", () => {
-  test(
-    "turning protection on closes the tunnels opened without credentials after their control session is gone",
-    async () => {
+  test.each([
+    {
+      action: "turning access control on",
+      closeOpenAccess: (admin: DaemonClient) => admin.setAccessPolicy({ mode: "protected" }),
+    },
+    {
+      action: "setting a password",
+      closeOpenAccess: (admin: DaemonClient) =>
+        admin.setDaemonPassword({ password: "correct horse battery" }),
+    },
+  ])(
+    "$action closes the tunnels opened without credentials after their control session is gone",
+    async ({ closeOpenAccess }) => {
       daemon = await createTestPaseoDaemon();
       const admin = await connectDirectDaemonClient(daemon.port, "tunnel-open-mode-admin", {
         deviceKeyStore: createMemoryDeviceKeyStore(),
         reconnect: { enabled: false },
       });
-      const opener = await connectDirectDaemonClient(daemon.port, "tunnel-open-mode-opener", {
-        reconnect: { enabled: false },
-      });
-      const openerSocket = openWebSockets[openWebSockets.length - 1]!;
+      const { client: opener, socket: openerSocket } = await connectDirectDaemonClientWithSocket(
+        daemon.port,
+        "tunnel-open-mode-opener",
+        { reconnect: { enabled: false } },
+      );
       const openerSessionId = await currentSessionId(opener);
       const { ticket } = await opener.createNetworkTunnelTicket();
       const httpTarget = await startLocalHttpTarget();
@@ -568,11 +499,9 @@ describe("WebSocketServer network tunnel E2E", () => {
       });
       await expectTunnelServes(tunnel, httpTarget.port);
 
-      await admin.setAccessPolicy({ mode: "protected" });
+      await closeOpenAccess(admin);
 
-      expect(await Promise.race([tunnel.closed, pause(3_000).then(() => "open" as const)])).toBe(
-        4401,
-      );
+      await expect(tunnel.closed).resolves.toBe(4401);
     },
     TEST_TIMEOUT_MS,
   );
@@ -590,14 +519,14 @@ describe("WebSocketServer network tunnel E2E", () => {
         targetKind: "existing_account",
         targetAccountId: "owner",
       });
-      const pairedDevice = await connectDirectDaemonClient(daemon.port, "tunnel-paired-device", {
-        deviceKeyStore: createMemoryDeviceKeyStore(),
-        deviceLabel: "Paired device",
-        invite: invitation.token,
-        serverId: daemon.daemon.getServerId(),
-        reconnect: { enabled: false },
-      });
-      const pairedSocket = openWebSockets[openWebSockets.length - 1]!;
+      const { client: pairedDevice, socket: pairedSocket } =
+        await connectDirectDaemonClientWithSocket(daemon.port, "tunnel-paired-device", {
+          deviceKeyStore: createMemoryDeviceKeyStore(),
+          deviceLabel: "Paired device",
+          invite: invitation.token,
+          serverId: daemon.daemon.getServerId(),
+          reconnect: { enabled: false },
+        });
       const { ticket } = await pairedDevice.createNetworkTunnelTicket();
 
       const httpTarget = await startLocalHttpTarget();
@@ -631,12 +560,15 @@ describe("WebSocketServer network tunnel E2E", () => {
     "revoking the credential a device enrolled when protection came on closes the tunnel it opened before",
     async () => {
       daemon = await createTestPaseoDaemon();
-      const device = await connectDirectDaemonClient(daemon.port, "tunnel-enrolling-device", {
-        deviceKeyStore: createMemoryDeviceKeyStore(),
-        deviceLabel: "Enrolling device",
-        reconnect: { enabled: false },
-      });
-      const deviceSocket = openWebSockets[openWebSockets.length - 1]!;
+      const { client: device, socket: deviceSocket } = await connectDirectDaemonClientWithSocket(
+        daemon.port,
+        "tunnel-enrolling-device",
+        {
+          deviceKeyStore: createMemoryDeviceKeyStore(),
+          deviceLabel: "Enrolling device",
+          reconnect: { enabled: false },
+        },
+      );
       const deviceSessionId = await currentSessionId(device);
       // Opened under the open policy, so the tunnel is admitted without a credential.
       const { ticket } = await device.createNetworkTunnelTicket();
@@ -680,6 +612,7 @@ describe("WebSocketServer network tunnel E2E", () => {
     "a tunnel ticket issued without authentication is refused over the relay once the relay requires it",
     async () => {
       const relay = await startLocalRelayBridge();
+      relays.push(relay);
       daemon = await createTestPaseoDaemon({
         relayEnabled: true,
         relayEndpoint: `127.0.0.1:${relay.port}`,
@@ -874,6 +807,7 @@ describe("WebSocketServer network tunnel E2E", () => {
       const httpTarget = await startLocalHttpTarget();
       const tcpTarget = await startLocalHalfCloseTcpTarget();
       const relay = await startLocalRelayBridge();
+      relays.push(relay);
 
       daemon = await createTestPaseoDaemon({
         relayEnabled: true,

@@ -2,6 +2,7 @@ import { $, ProcessPromise } from "zx";
 import { join } from "node:path";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { envWithoutPaseo } from "./daemon-env.ts";
 
 const cliHome = mkdtempSync(join(tmpdir(), "paseo-test-cli-os-home-"));
 process.once("exit", () => rmSync(cliHome, { recursive: true, force: true }));
@@ -17,9 +18,7 @@ export function runLocalPaseo(
   return $({
     cwd,
     env: {
-      ...Object.fromEntries(
-        Object.entries(process.env).filter(([key]) => !key.startsWith("PASEO_")),
-      ),
+      ...envWithoutPaseo(),
       ...env,
       HOME: cliHome,
       USERPROFILE: cliHome,

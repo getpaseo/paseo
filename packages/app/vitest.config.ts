@@ -183,6 +183,7 @@ export default defineConfig({
           include: [
             "src/**/*.{test,spec}.{ts,tsx}",
             "modules/**/*.{test,spec}.{ts,tsx}",
+            "bundler/**/*.{test,spec}.{ts,tsx}",
             "plugins/**/*.{test,spec}.{ts,tsx}",
             "native-release-version.test.ts",
             "app.config.test.ts",
@@ -203,6 +204,15 @@ export default defineConfig({
             {
               find: /^@legendapp\/list\/react-native$/,
               replacement: path.resolve(rootNodeModules, "@legendapp/list/react-native.mjs"),
+            },
+            // The same for the draggable list: its patch changes the source Metro loads, not the
+            // built `lib/module` copy.
+            {
+              find: /^react-native-draggable-flatlist$/,
+              replacement: path.resolve(
+                rootNodeModules,
+                "react-native-draggable-flatlist/src/index.tsx",
+              ),
             },
           ],
         },
@@ -301,10 +311,14 @@ export default defineConfig({
       "katex",
     ],
     exclude: [
+      // Native only, and faked by the one test that loads the native text input. Bundling it fails
+      // on its imports of React Native internals.
+      "@mattermost/react-native-paste-input",
       "react-native-enriched-markdown",
       "react-native-reanimated",
       "react-native-gesture-handler",
       "react-native-keyboard-controller",
+      "react-native-draggable-flatlist",
     ],
   },
   // babel-preset-expo compiles JSX with the automatic runtime, so app modules don't import React.

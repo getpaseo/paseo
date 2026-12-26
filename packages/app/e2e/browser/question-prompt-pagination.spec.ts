@@ -8,7 +8,7 @@ import { buildSeededHost } from "../support/helpers/daemon-registry";
 import { killProcessTree } from "../support/helpers/spawn-node";
 import {
   buildAgentRoute,
-  openAgentRoute,
+  openAgentChat,
   seedMockAgentWorkspace,
 } from "../support/helpers/mock-agent";
 import {
@@ -53,7 +53,7 @@ async function openLinkedQuestions(page: Page, context: BrowserContext) {
     title: "Question option links e2e",
     initialPrompt: "Emit synthetic questions with links.",
   });
-  await openAgentRoute(page, session);
+  await openAgentChat(page, session);
   await waitForQuestionPrompt(page, 120_000);
   return { session, card: page.getByTestId("question-form-card").first() };
 }
@@ -208,7 +208,7 @@ test.describe("Question prompt pagination", () => {
     });
 
     try {
-      await openAgentRoute(page, session);
+      await openAgentChat(page, session);
       await waitForQuestionPrompt(page, 120_000);
 
       const card = page.getByTestId("question-form-card").first();
@@ -252,7 +252,7 @@ test.describe("Question prompt pagination", () => {
     });
 
     try {
-      await openAgentRoute(page, session);
+      await openAgentChat(page, session);
       await waitForQuestionPrompt(page, 120_000);
 
       await expectCurrentQuestion(page, {
@@ -312,7 +312,7 @@ test.describe("Question prompt pagination", () => {
     });
 
     try {
-      await openAgentRoute(page, session);
+      await openAgentChat(page, session);
       await waitForQuestionPrompt(page, 120_000);
 
       await expectCurrentQuestion(page, {

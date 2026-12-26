@@ -43,8 +43,9 @@ export type ForkAgentSource = Pick<
 /**
  * Boundary marking where the forked context should stop. Omit it entirely to
  * fork the whole timeline *up to now* — including a partially streamed
- * in-flight turn. `selectForkContextRows` projects the full timeline when
- * neither field is present, which is what makes mid-run forking work.
+ * in-flight turn. `buildAgentForkContextAttachment` walks back from the newest
+ * timeline row when neither field is present, which is what makes mid-run
+ * forking work.
  */
 export type ForkAgentBoundary = Pick<
   AgentForkContextOptions,

@@ -6,8 +6,13 @@ import {
   areEquivalentPaths,
   isPathInsideRoot,
   normalizePathForIdentityAsync,
+  selfAndAncestors,
 } from "../../../utils/path.js";
-import type { PersistedWorkspaceRecord } from "../../workspace-registry.js";
+import {
+  compareWorkspaceAge,
+  type PersistedWorkspaceRecord,
+  type WorkspaceRegistry,
+} from "../../workspace-registry.js";
 
 const fallbackRealpath = promisify(realpathCallback);
 
@@ -22,6 +27,44 @@ async function resolveSavedPath(path: string): Promise<string> {
     }
     throw error;
   }
+}
+
+type CheckoutRegistry = Pick<WorkspaceRegistry, "listActive" | "listNearDirectories">;
+
+async function readCandidates(
+  registry: CheckoutRegistry,
+  cwd: string,
+  options?: { oldestPerPlace: boolean },
+): Promise<PersistedWorkspaceRecord[]> {
+  const resolved = await resolveSavedPath(cwd).catch(() => cwd);
+  const directories = new Set([cwd, resolved].flatMap(selfAndAncestors));
+  const [active, saved] = await Promise.all([
+    registry.listActive(),
+    registry.listNearDirectories([...directories], options),
+  ]);
+  const byId = new Map([...active, ...saved].map((record) => [record.workspaceId, record]));
+  return [...byId.values()].sort(compareWorkspaceAge);
+}
+
+/**
+ * Every record that can own the checkout at `cwd`, oldest first: each active one, and any saved at
+ * `cwd`, its resolved path, or a directory above either, through links.
+ */
+export async function listCheckoutCandidates(
+  registry: CheckoutRegistry,
+  cwd: string,
+): Promise<PersistedWorkspaceRecord[]> {
+  return readCandidates(registry, cwd);
+}
+
+/** The workspace whose checkout holds `cwd`, if any. */
+export async function findCheckoutWorkspace(
+  registry: CheckoutRegistry,
+  cwd: string,
+): Promise<PersistedWorkspaceRecord | undefined> {
+  // The match takes the oldest record at a place, so the younger ones need not be read.
+  const workspaces = await readCandidates(registry, cwd, { oldestPerPlace: true });
+  return findCheckoutMatchingWorkspace({ normalizedCwd: cwd, workspaces });
 }
 
 interface CheckoutScan<T> {

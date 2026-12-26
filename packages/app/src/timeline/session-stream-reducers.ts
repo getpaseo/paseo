@@ -4,6 +4,7 @@ import { selectAgentTimelineState, useSessionStore } from "@/stores/session-stor
 import {
   advanceTimelinePosition,
   type AssistantMessageItem,
+  type StreamEventPosition,
   type StreamItem,
   type TimelinePosition,
   type TodoEntry,
@@ -18,6 +19,7 @@ import {
   isAgentToolCallItem,
   mergeAgentToolCallItem,
   normalizeChunk,
+  reconcileSplitCompactions,
   replaceWithCanonicalStream,
   reduceStreamUpdate,
   streamTimelineItemIdentity,
@@ -1070,6 +1072,7 @@ function applyCanonicalForwardUnit(params: {
   head: StreamItem[];
   unit: TimelineUnit;
   epoch: string;
+  contiguousFromSeq?: number;
 }): { tail: StreamItem[]; head: StreamItem[]; acknowledgedClientMessageIds: string[] } {
   const { event, timestamp, seq, seqEnd } = params.unit;
   const timelineCursor: TimelinePosition = { epoch: params.epoch, seq: seqEnd, anchorSeq: seq };
@@ -1088,11 +1091,13 @@ function applyCanonicalForwardUnit(params: {
       acknowledgedClientMessageIds: applied.acknowledgedClientMessageIds ?? [],
     };
   }
+  const { contiguousFromSeq } = params;
   if (params.head.length === 0) {
     return {
       tail: reduceStreamUpdate(params.tail, event, timestamp, {
         source: "canonical",
         timelineCursor,
+        contiguousFromSeq,
       }),
       head: params.head,
       acknowledgedClientMessageIds: [],
@@ -1135,6 +1140,7 @@ function applyCanonicalForwardUnit(params: {
     timestamp,
     source: "canonical",
     timelineCursor,
+    contiguousFromSeq,
   });
   return {
     tail: applied.tail,
@@ -1148,6 +1154,7 @@ function applyAcceptedForwardTimelineUnits(params: {
   epoch: string;
   currentTail: StreamItem[];
   currentHead: StreamItem[];
+  currentStartSeq: number | undefined;
   currentEndSeq: number | undefined;
 }): { tail: StreamItem[]; head: StreamItem[]; acknowledgedClientMessageIds: string[] } {
   const reconciled = reconcileOverlappingProjectedStreamItems({
@@ -1167,6 +1174,7 @@ function applyAcceptedForwardTimelineUnits(params: {
       head,
       unit,
       epoch: params.epoch,
+      contiguousFromSeq: params.currentStartSeq,
     });
     tail = applied.tail;
     head = applied.head;
@@ -1267,6 +1275,7 @@ function applyAcceptedTimelinePage(input: {
       epoch: payload.epoch,
       currentTail,
       currentHead,
+      currentStartSeq: currentCursor?.startSeq,
       currentEndSeq: currentCursor?.endSeq,
     });
   }
@@ -1429,6 +1438,17 @@ function isNewOrStreamingThought(
   if ((current.turnId ?? null) !== input.openTurnId) return false;
   const position = current.timelineCursor;
   return position?.epoch === cursor.epoch && position.seq === cursor.seq;
+}
+
+// A compaction can load its completion and its start from different pages.
+function pairSplitCompactions(result: TimelinePathResult): TimelinePathResult {
+  const { cursor } = result;
+  if (!cursor) return result;
+  const lanes = reconcileSplitCompactions(
+    { tail: result.tail, head: result.head },
+    { epoch: cursor.epoch, ranges: [cursor, ...(cursor.retainedRanges ?? [])] },
+  );
+  return { ...result, ...lanes };
 }
 
 // A reset, prompt jump or forward page can all end in an open snapshot.
@@ -1602,7 +1622,9 @@ export function processTimelineResponse(
     });
   }
 
-  if (!discard) timelineResult = resumeOpenThought(timelineResult, input);
+  if (!discard) {
+    timelineResult = resumeOpenThought(pairSplitCompactions(timelineResult), input);
+  }
   const nextTail = stampTimelineTurnMetrics(timelineResult.tail, payload.epoch, pageEntries);
   const nextHead = stampTimelineTurnMetrics(timelineResult.head, payload.epoch, pageEntries);
   const { cursor: nextCursor, cursorChanged } = mergeResponseActiveSegmentCursor(
@@ -1659,6 +1681,8 @@ export function processTimelineResponse(
 export interface ProcessAgentStreamEventInput {
   event: AgentStreamEventPayload | TimelineRewindEvent;
   seq: number | undefined;
+  /** Where the row this event updates starts. Absent when the host does not say. */
+  seqStart?: number;
   epoch: string | undefined;
   currentTail: StreamItem[];
   currentHead: StreamItem[];
@@ -1682,6 +1706,8 @@ export interface ProcessAgentStreamEventOutput {
 export interface AgentStreamReducerEvent {
   event: AgentStreamEventPayload | TimelineRewindEvent;
   seq: number | undefined;
+  /** Where the row this event updates starts. Absent when the host does not say. */
+  seqStart?: number;
   epoch: string | undefined;
   timestamp: Date;
 }
@@ -1861,6 +1887,21 @@ function processTimelineRewind(
   };
 }
 
+function isSeqLoaded(cursor: TimelineCursor | null | undefined, seq: number): boolean {
+  if (!cursor) return false;
+  return [cursor, ...(cursor.retainedRanges ?? [])].some(
+    (range) => range.startSeq <= seq && seq <= range.endSeq,
+  );
+}
+
+/** A start without a full position cannot be matched, so the row is inferred. */
+function readLivePosition(input: ProcessAgentStreamEventInput): StreamEventPosition {
+  const { event, seq, seqStart, epoch } = input;
+  if (event.type !== "timeline" || seq === undefined || epoch === undefined) return {};
+  if (seqStart === undefined) return { timelineCursor: { epoch, seq, anchorSeq: seq } };
+  return { timelineCursor: { epoch, seq, anchorSeq: seqStart }, anchored: true };
+}
+
 export function processAgentStreamEvent(
   input: ProcessAgentStreamEventInput,
 ): ProcessAgentStreamEventOutput {
@@ -1883,10 +1924,7 @@ export function processAgentStreamEvent(
     currentCursor,
     hasAuthoritativeBaseline,
   });
-  const timelineCursor =
-    event.type === "timeline" && seq !== undefined && epoch !== undefined
-      ? { epoch, seq, anchorSeq: seq }
-      : undefined;
+  const position = readLivePosition(input);
   // ------------------------------------------------------------------
   // Apply stream event to tail/head
   // ------------------------------------------------------------------
@@ -1906,7 +1944,7 @@ export function processAgentStreamEvent(
         event,
         timestamp,
         source: "live",
-        timelineCursor,
+        ...position,
         unmatchedUserMessageInsert: "head",
       });
     } else {
@@ -1914,7 +1952,7 @@ export function processAgentStreamEvent(
       // directly keeps consecutive reasoning chunks in the same row.
       const overlay = reduceStreamUpdate(currentHead, event, timestamp, {
         source: "live",
-        timelineCursor,
+        ...position,
       });
       streamResult = {
         tail: currentTail,
@@ -1930,7 +1968,10 @@ export function processAgentStreamEvent(
       event,
       timestamp,
       source: "live",
-      timelineCursor,
+      ...position,
+      contiguousFromSeq: currentCursor?.startSeq,
+      isSeqLoaded: (anchorSeq) =>
+        currentCursor?.epoch !== epoch || isSeqLoaded(currentCursor, anchorSeq),
     });
   }
   const { tail, head, changedTail, changedHead } = streamResult;
@@ -1988,6 +2029,7 @@ export function processAgentStreamEvents(
     const result = processAgentStreamEvent({
       event: reducerEvent.event,
       seq: reducerEvent.seq,
+      seqStart: reducerEvent.seqStart,
       epoch: reducerEvent.epoch,
       currentTail: tail,
       currentHead: head,

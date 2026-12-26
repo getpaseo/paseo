@@ -13,7 +13,7 @@ namespace facebook::react {
 JSI_EXPORT extern const char EnrichedMarkdownComponentName[];
 JSI_EXPORT extern const char EnrichedMarkdownTextComponentName[];
 
-template <const char* ComponentName, typename PropsT, typename EventEmitterT, bool IsContainer>
+template <const char* ComponentName, typename PropsT, typename EventEmitterT>
 class EnrichedMarkdownConcreteShadowNode final
     : public ConcreteViewShadowNode<ComponentName, PropsT, EventEmitterT> {
 public:
@@ -29,8 +29,10 @@ public:
   Size measureContent(
       const LayoutContext& /*layoutContext*/,
       const LayoutConstraints& layoutConstraints) const override {
-    return rngpui::markdown::measureMarkdown(
-        this->getConcreteProps(), IsContainer, layoutConstraints);
+    // Not getConcreteSharedProps(): it returns a reference to the temporary its own
+    // static_pointer_cast creates, so the bridge would read a dead stack slot.
+    const auto props = std::static_pointer_cast<const PropsT>(this->getProps());
+    return rngpui::markdown::measureMarkdown(props, layoutConstraints);
   }
 
 protected:
@@ -44,13 +46,11 @@ protected:
 using EnrichedMarkdownShadowNode = EnrichedMarkdownConcreteShadowNode<
     EnrichedMarkdownComponentName,
     EnrichedMarkdownProps,
-    EnrichedMarkdownEventEmitter,
-    true>;
+    EnrichedMarkdownEventEmitter>;
 
 using EnrichedMarkdownTextShadowNode = EnrichedMarkdownConcreteShadowNode<
     EnrichedMarkdownTextComponentName,
     EnrichedMarkdownTextProps,
-    EnrichedMarkdownTextEventEmitter,
-    false>;
+    EnrichedMarkdownTextEventEmitter>;
 
 } // namespace facebook::react

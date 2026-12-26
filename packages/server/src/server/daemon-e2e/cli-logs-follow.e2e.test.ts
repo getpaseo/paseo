@@ -1,11 +1,12 @@
 import { execFile, spawn } from "node:child_process";
 import { promisify } from "node:util";
 import { once } from "node:events";
-import { mkdir, mkdtemp } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { mkdir } from "node:fs/promises";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, test } from "vitest";
 import { WebSocket, WebSocketServer } from "ws";
+import { createTempDir } from "../../test-utils/temp-dir.js";
 import { createTestPaseoDaemon, type TestPaseoDaemon } from "../test-utils/paseo-daemon.js";
 import { DaemonClient } from "../test-utils/daemon-client.js";
 
@@ -238,8 +239,7 @@ test.each([
 ])(
   "logs --follow $label keeps history, live items and notices on their channels",
   async ({ flags }) => {
-    await mkdir(".artifacts", { recursive: true });
-    const paseoHomeRoot = await mkdtemp(resolve(".artifacts/logs-follow-json-"));
+    const paseoHomeRoot = await createTempDir("logs-follow-json-");
     const workDir = join(paseoHomeRoot, "static");
     await mkdir(workDir);
     const daemon = await createTestPaseoDaemon({ paseoHomeRoot, workDir });
@@ -324,8 +324,7 @@ test.each([
 ])(
   "logs --follow $label exits when stdout closes before saved history is written",
   async ({ command, flags }) => {
-    await mkdir(".artifacts", { recursive: true });
-    const paseoHomeRoot = await mkdtemp(resolve(".artifacts/logs-follow-closed-"));
+    const paseoHomeRoot = await createTempDir("logs-follow-closed-");
     const workDir = join(paseoHomeRoot, "static");
     await mkdir(workDir);
     const daemon = await createTestPaseoDaemon({ paseoHomeRoot, workDir });
@@ -380,8 +379,7 @@ test.each([
 test.skipIf(process.platform === "win32")(
   "logs --follow stops on SIGINT while subscription startup is waiting",
   async () => {
-    await mkdir(".artifacts", { recursive: true });
-    const paseoHomeRoot = await mkdtemp(resolve(".artifacts/logs-follow-startup-"));
+    const paseoHomeRoot = await createTempDir("logs-follow-startup-");
     const workDir = join(paseoHomeRoot, "static");
     await mkdir(workDir);
     const daemon = await createTestPaseoDaemon({ paseoHomeRoot, workDir });

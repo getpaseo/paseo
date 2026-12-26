@@ -1,4 +1,3 @@
-import type { UserMessageAuthor } from "@getpaseo/protocol/agent-types";
 import type { AgentAttachment, QueuedProviderSwitch } from "@getpaseo/protocol/messages";
 import type { DaemonDatabase, SchemaModule, WriteSql } from "../../../database/index.js";
 import type { AgentPromptSource } from "../envelope.js";
@@ -9,6 +8,7 @@ import {
   type EnqueueStoreResult,
   type PersistedQueuedMessage,
   type PromoteStoreResult,
+  type QueuedMessageSender,
   type QueuedMessageState,
   type QueuedMessageUrgency,
   type WithdrawStoreResult,
@@ -114,7 +114,7 @@ function deserializeRow(row: QueueItemRow): PersistedQueuedMessage {
     state: row.state,
   };
   if (row.author_json !== null) {
-    record.author = JSON.parse(row.author_json) as UserMessageAuthor;
+    record.author = JSON.parse(row.author_json) as QueuedMessageSender;
   }
   if (row.session_mode_json !== null) {
     record.sessionMode = decodeText(row.session_mode_json);

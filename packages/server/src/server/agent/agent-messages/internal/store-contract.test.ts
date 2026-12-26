@@ -88,19 +88,29 @@ const adapters: AdapterFactory[] = [
 ];
 
 describe.each(adapters)("AgentMessageQueueStore contract ($name)", (adapter) => {
-  test("keeps the author a person's message carries, through dispatch and revert", async () => {
+  test("persists unified human and service sender metadata in author_json through dispatch and revert", async () => {
     const { store } = await adapter.create();
-    const alex = { accountId: "acct_alex", label: "Alex", avatarRevision: "custom:abc" };
-    const owner = { accountId: "owner", label: "Owner", avatarRevision: null };
+    const alex = {
+      accountId: "acct_alex",
+      label: "Alex",
+      avatarRevision: "custom:abc",
+      origin: { sessionId: "sess-1", transport: "direct" as const },
+      permissionCeiling: ["workspace.read" as const, "workspace.write" as const],
+    };
+    const pluginService = {
+      accountId: "plugin:guard",
+      service: true,
+      origin: { sessionId: "sess-2", transport: "plugin" as const },
+    };
 
     await store.enqueue(makeInput({ id: "m1", author: alex }));
-    await store.enqueue(makeInput({ id: "m2", author: owner }));
+    await store.enqueue(makeInput({ id: "m2", author: pluginService }));
     await store.enqueue(makeInput({ id: "m3" }));
     await store.markDispatching("agent-1", ["m1"], "2026-11-30T07:00:01.000Z");
     await store.revertDispatching("agent-1", ["m1"]);
 
     const items = await store.listAll();
-    expect(items.map((item) => item.author)).toEqual([alex, owner, undefined]);
+    expect(items.map((item) => item.author)).toEqual([alex, pluginService, undefined]);
     expect("author" in items[2]!).toBe(false);
   });
 

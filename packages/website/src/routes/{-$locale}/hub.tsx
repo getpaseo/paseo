@@ -71,7 +71,7 @@ function Hub() {
     <div className="min-h-screen bg-background">
       <PageHeaderBand />
       <main>
-        <ChapterBand spacing="hero" ruled={false} ticks={false} framed={false}>
+        <ChapterBand spacing="hero" ruled={false} framed={false}>
           <HubHero />
         </ChapterBand>
 
@@ -504,7 +504,7 @@ function PlanCard({
 }) {
   return (
     <article
-      className={`flex flex-col p-6 first:rounded-t-[inherit] last:rounded-b-[inherit] md:p-7 md:first:rounded-tr-none md:first:rounded-bl-[inherit] md:last:rounded-tr-[inherit] md:last:rounded-bl-none ${featured ? "bg-brand-green/[0.08]" : "bg-background"}`}
+      className={`flex flex-col p-6 first:rounded-t-[inherit] last:rounded-b-[inherit] md:p-7 md:first:rounded-tr-none md:first:rounded-bl-[inherit] md:last:rounded-tr-[inherit] md:last:rounded-bl-none ${featured ? "bg-emphasis/[0.08]" : "bg-background"}`}
     >
       <h3 className="text-lg font-medium text-foreground">{name}</h3>
       <div className="relative mt-5 flex items-end gap-2">

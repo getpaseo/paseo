@@ -268,6 +268,15 @@ export function parseRawStep(line: string): RawTranscriptStep | null {
   }
 }
 
+/** The planner tool calls of a step; entries that are not objects are dropped at this boundary. */
+export function parseRawToolCalls(step: RawTranscriptStep): RawTranscriptToolCall[] {
+  if (!Array.isArray(step.tool_calls)) return [];
+  return step.tool_calls.filter(
+    (entry): entry is RawTranscriptToolCall =>
+      typeof entry === "object" && entry !== null && !Array.isArray(entry),
+  );
+}
+
 function toJsonValue(value: unknown): JsonValue {
   if (
     value === null ||

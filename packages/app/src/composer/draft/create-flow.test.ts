@@ -181,6 +181,66 @@ describe("useDraftAgentCreateFlow", () => {
     expect(requestCount).toBe(2);
   });
 
+  it("dismisses a failure that reached a tab remounted during the create", async () => {
+    let failRequest!: (error: Error) => void;
+    const createRequest = vi.fn(
+      () =>
+        new Promise<never>((_resolve, reject) => {
+          failRequest = reject;
+        }),
+    );
+    const renderFlow = (initialAttempt?: DraftCreateAttempt) =>
+      renderHook(() =>
+        useDraftAgentCreateFlow({
+          draftId: "draft-dismiss",
+          getPendingServerId: () => "server-1",
+          initialAttempt,
+          buildDraftAgent: () => ({}),
+          createRequest,
+          onCreateSuccess: () => undefined,
+        }),
+      );
+    const submit = async (flow: ReturnType<typeof renderFlow>, text: string) => {
+      let rejection!: Promise<unknown>;
+      await act(async () => {
+        rejection = flow.result.current
+          .handleCreateFromInput({ text, attachments: [], cwd: "/repo" })
+          .catch(String);
+      });
+      return { rejection };
+    };
+
+    const first = renderFlow();
+    const original = await submit(first, "build this");
+    first.unmount();
+    const remounted = renderFlow({
+      clientMessageId: "draft-dismiss:initial-message",
+      text: "build this",
+      timestamp: new Date(0),
+    });
+    expect(remounted.result.current.isSubmitting).toBe(true);
+    await act(async () => {
+      failRequest(new Error("Provider unavailable"));
+      await original.rejection;
+    });
+    expect(remounted.result.current.formErrorMessage).toBe("Provider unavailable");
+
+    act(() => remounted.result.current.dismissFormError());
+    expect(remounted.result.current.formErrorMessage).toBe("");
+    expect(remounted.result.current.isSubmitting).toBe(false);
+
+    const retry = await submit(remounted, "try again");
+    expect(createRequest).toHaveBeenCalledTimes(2);
+    await act(async () => {
+      failRequest(new Error("Provider still unavailable"));
+      await retry.rejection;
+    });
+    expect(remounted.result.current.formErrorMessage).toBe("Provider still unavailable");
+
+    await submit(remounted, "");
+    expect(remounted.result.current.formErrorMessage).toBe("Initial prompt is required");
+  });
+
   it("allows retrying an empty prompt when the draft still has context attachments", async () => {
     const attachment = {
       kind: "chat_history",

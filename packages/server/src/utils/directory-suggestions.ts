@@ -1,4 +1,5 @@
 import path from "node:path";
+import { LRUCache } from "lru-cache";
 import { scorePathMatch, type MatchScore } from "@getpaseo/protocol/search/text-match";
 import { isPathInsideRoot } from "./path.js";
 import { runGitCommand } from "./run-git-command.js";
@@ -106,7 +107,6 @@ interface RankFields {
 }
 
 interface DirectoryListCacheEntry {
-  expiresAt: number;
   modifiedAtMs: number;
   changedAtMs: number;
   entries: RawChildEntry[];
@@ -122,7 +122,8 @@ const MAX_LIMIT = 100;
 const DEFAULT_MAX_DEPTH = 12;
 const DEFAULT_MAX_ENTRIES_SCANNED = 20_000;
 const DIRECTORY_LIST_CACHE_TTL_MS = 8_000;
-const DIRECTORY_LIST_CACHE_MAX_ENTRIES = 4_000;
+const DIRECTORY_LIST_CACHE_MAX_DIRECTORIES = 4_000;
+const DIRECTORY_LIST_CACHE_MAX_CHILDREN = 200_000;
 const GIT_IGNORED_PATHS_CACHE_TTL_MS = 8_000;
 const GIT_IGNORED_PATHS_CACHE_MAX_ENTRIES = 256;
 // Windows does not reliably update directory mtime/ctime when children change,
@@ -160,7 +161,12 @@ const IGNORED_DIRECTORY_NAMES = new Set([
   "__pycache__",
   ".git",
 ]);
-const directoryListCache = new Map<string, DirectoryListCacheEntry>();
+const directoryListCache = new LRUCache<string, DirectoryListCacheEntry>({
+  max: DIRECTORY_LIST_CACHE_MAX_DIRECTORIES,
+  maxSize: DIRECTORY_LIST_CACHE_MAX_CHILDREN,
+  sizeCalculation: (listing) => listing.entries.length + 1,
+  ttl: DIRECTORY_LIST_CACHE_TTL_MS,
+});
 const gitIgnoredPathsCache = new Map<string, GitIgnoredPathsCacheEntry>();
 
 // Discovery and retrieval filter differently, on purpose. Discovery — anything that ranks or
@@ -238,7 +244,7 @@ async function runSearch({
 
 function collectResults({ input, exact }: SearchProgress): DirectorySuggestionEntry[] {
   if (!input) return [];
-  const results = sortAndFormat(input.found, input.root, input.pathFormat).slice(0, input.limit);
+  const results = input.found.map((entry) => formatEntry(entry, input.root, input.pathFormat));
   return exact
     ? [exact, ...results.filter((entry) => !sameEntry(entry, exact))].slice(0, input.limit)
     : results;
@@ -411,9 +417,24 @@ async function searchChildren(input: SearchInput): Promise<RankedEntry[]> {
       visiblePath: path.join(visibleParent, entry.name),
       depth: 1,
     };
-    if (shouldSuggest(candidate, input)) ranked.push(rank(candidate, input));
+    const scored = rankSuggestion(candidate, input);
+    if (scored) insertRankedEntry(ranked, scored, input.limit);
   }
   return ranked;
+}
+
+function insertRankedEntry(ranked: RankedEntry[], candidate: RankedEntry, limit: number): void {
+  if (ranked.length === limit && compareRank(candidate, ranked[limit - 1]!) >= 0) return;
+  if (ranked.some((entry) => sameEntry(entry, candidate))) return;
+  let low = 0;
+  let high = ranked.length;
+  while (low < high) {
+    const middle = (low + high) >>> 1;
+    if (compareRank(candidate, ranked[middle]!) < 0) high = middle;
+    else low = middle + 1;
+  }
+  ranked.splice(low, 0, candidate);
+  if (ranked.length > limit) ranked.pop();
 }
 
 async function searchTree(
@@ -422,19 +443,32 @@ async function searchTree(
 ): Promise<RankedEntry[]> {
   if (!(input.maxEntriesScanned > 0)) return [];
   const visited = new Set<string>([start.resolvedPath]);
-  const branches = walkChildren({ parent: start, depth: 1, input, visited });
+  const entries = walkChildren({ parent: start, depth: 1, input, visited });
   const ranked = input.found;
   let scanned = 0;
   const threshold = input.confidentResultScanThreshold;
-  for await (const entry of roundRobin(branches)) {
-    scanned += 1;
-    if (shouldSuggest(entry, input)) ranked.push(rank(entry, input));
+  // A nested suffix can start in any directory. Wide sibling folders should not
+  // exhaust the search budget before we reach that directory.
+  const countDirectoriesOnly =
+    input.matchMode === "suffix" && input.plan.parentPart && !resolvesTypedPath(input);
+  const maxConfidentFuzzyScore =
+    (input.plan.normalizedQuery || input.plan.searchTerm).length *
+    MAX_CONFIDENT_FUZZY_SKIPS_PER_CHARACTER;
+  let foundConfidentMatch = false;
+  for await (const entry of entries) {
+    if (!countDirectoriesOnly || entry.kind === "directory") scanned += 1;
+    const scored = rankSuggestion(entry, input);
+    if (scored) {
+      // A match can meet the scan threshold even if it misses the ranked result limit.
+      foundConfidentMatch ||=
+        scored.matchTier < 4 ||
+        (scored.matchTier === 4 && scored.fuzzyScore <= maxConfidentFuzzyScore);
+      insertRankedEntry(ranked, scored, input.limit);
+    }
     if (
       input.signal.aborted ||
       scanned >= input.maxEntriesScanned ||
-      (threshold &&
-        scanned >= threshold &&
-        hasConfidentResult(ranked, input.plan.normalizedQuery || input.plan.searchTerm))
+      (threshold && scanned >= threshold && foundConfidentMatch)
     )
       break;
   }
@@ -446,47 +480,46 @@ async function* walkBranch(
   input: SearchInput,
   visited: Set<string>,
 ): AsyncGenerator<TraversedEntry> {
-  yield entry;
-  if (
-    entry.kind !== "directory" ||
-    visited.has(entry.resolvedPath) ||
-    entry.depth >= input.maxDepth
-  )
-    return;
+  if (visited.has(entry.resolvedPath)) return;
   visited.add(entry.resolvedPath);
-  yield* roundRobin(walkChildren({ parent: entry, depth: entry.depth + 1, input, visited }));
+  yield* walkChildren({
+    parent: entry,
+    depth: entry.depth + 1,
+    input,
+    visited,
+  });
 }
 
-// Create a child's path and iterator only when its branch gets a turn. Eagerly constructing every
-// sibling's subtree retained hundreds of thousands of unvisited children beyond the scan budget.
 async function* walkChildren({
   parent,
   depth,
   input,
   visited,
-}: WalkChildrenOptions): AsyncGenerator<AsyncGenerator<TraversedEntry>> {
+}: WalkChildrenOptions): AsyncGenerator<TraversedEntry> {
+  // Visit siblings first. Only directories can contribute another turn.
+  let active: AsyncGenerator<TraversedEntry>[] = [];
   for await (const child of readChildren(parent.resolvedPath, input)) {
     if (!staysInsideRoot(child, input.root) || !shouldDiscover(child, input)) continue;
-    yield walkBranch(
-      { ...child, visiblePath: path.join(parent.visiblePath, child.name), depth },
-      input,
-      visited,
-    );
+    const entry = {
+      ...child,
+      visiblePath: path.join(parent.visiblePath, child.name),
+      depth,
+    };
+    yield entry;
+    if (entry.kind === "directory" && depth < input.maxDepth) {
+      active.push(walkBranch(entry, input, visited));
+    }
   }
-}
 
-async function* roundRobin<T>(branches: AsyncIterable<AsyncGenerator<T>>): AsyncGenerator<T> {
-  let active: AsyncIterable<AsyncGenerator<T>> | Array<AsyncGenerator<T>> = branches;
-  while (true) {
-    const nextRound: Array<AsyncGenerator<T>> = [];
-    for await (const branch of active) {
+  while (active.length) {
+    const nextRound: AsyncGenerator<TraversedEntry>[] = [];
+    for (const branch of active) {
       const next = await branch.next();
       if (!next.done) {
         nextRound.push(branch);
         yield next.value;
       }
     }
-    if (!nextRound.length) return;
     active = nextRound;
   }
 }
@@ -540,14 +573,22 @@ function isGitIgnoredPath(absolutePath: string, input: SearchInput): boolean {
   return false;
 }
 
-function shouldSuggest(entry: TraversedEntry, input: SearchInput): boolean {
-  if (entry.name.startsWith(".")) return false;
-  if (entry.kind === "directory" && !input.includeDirectories) return false;
-  if (entry.kind === "file" && !input.includeFiles) return false;
-  if (!input.plan.normalizedQuery) return true;
-  if (input.matchMode === "suffix")
-    return suffixMatches(entry.visiblePath, input.root, input.plan.normalizedQuery);
-  return rank(entry, input).matchTier !== NO_MATCH_TIER;
+function rankSuggestion(entry: TraversedEntry, input: SearchInput): RankedEntry | null {
+  if (entry.name.startsWith(".")) return null;
+  if (entry.kind === "directory" && !input.includeDirectories) return null;
+  if (entry.kind === "file" && !input.includeFiles) return null;
+  const query = input.plan.normalizedQuery;
+  if (
+    query &&
+    input.matchMode === "suffix" &&
+    !suffixMatches(entry.visiblePath, input.root, query)
+  ) {
+    return null;
+  }
+  const ranked = rank(entry, input);
+  return query && input.matchMode !== "suffix" && ranked.matchTier === NO_MATCH_TIER
+    ? null
+    : ranked;
 }
 
 function rank(entry: TraversedEntry, input: SearchInput): RankedEntry {
@@ -664,20 +705,6 @@ function rankSegmentMatch(input: {
   return null;
 }
 
-function sortAndFormat(
-  entries: RankedEntry[],
-  root: string,
-  format: DirectorySuggestionPathFormat,
-): DirectorySuggestionEntry[] {
-  const unique = new Map<string, RankedEntry>();
-  for (const entry of entries) {
-    const key = `${entry.kind}:${entry.path}`;
-    const existing = unique.get(key);
-    if (!existing || compareRank(entry, existing) < 0) unique.set(key, entry);
-  }
-  return [...unique.values()].sort(compareRank).map((entry) => formatEntry(entry, root, format));
-}
-
 function formatEntry(
   entry: DirectorySuggestionEntry,
   root: string,
@@ -704,13 +731,6 @@ function compareRank(left: RankedEntry, right: RankedEntry): number {
 function compareKinds(left: DirectorySuggestionKind, right: DirectorySuggestionKind): number {
   if (left === right) return 0;
   return left === "directory" ? -1 : 1;
-}
-
-function hasConfidentResult(entries: RankedEntry[], query: string): boolean {
-  const maxFuzzyScore = query.length * MAX_CONFIDENT_FUZZY_SKIPS_PER_CHARACTER;
-  return entries.some(
-    (entry) => entry.matchTier < 4 || (entry.matchTier === 4 && entry.fuzzyScore <= maxFuzzyScore),
-  );
 }
 
 function suffixMatches(visiblePath: string, root: string, query: string): boolean {
@@ -820,6 +840,26 @@ async function resolveDirectory(inputPath: string): Promise<string | null> {
   return info?.kind === "directory" ? resolved : null;
 }
 
+const sortedListings = new WeakMap<Promise<FilesystemEntry[]>, Promise<RawChildEntry[] | null>>();
+
+function sortSharedListing(listing: Promise<FilesystemEntry[]>): Promise<RawChildEntry[] | null> {
+  let sorted = sortedListings.get(listing);
+  if (!sorted) {
+    sorted = listing.then(
+      (entries) =>
+        entries
+          .filter((entry): entry is RawChildEntry => entry.kind !== "other")
+          .sort((left, right) => left.name.localeCompare(right.name)),
+      (error: unknown) =>
+        error instanceof StalledFilesystemCallError || error instanceof FilesystemWorkerError
+          ? null
+          : [],
+    );
+    sortedListings.set(listing, sorted);
+  }
+  return sorted;
+}
+
 async function* readChildren(directory: string, input: SearchInput): AsyncGenerator<ChildEntry> {
   if (input.signal.aborted) return;
   const directoryInfo = await stat(directory).catch(() => null);
@@ -831,7 +871,6 @@ async function* readChildren(directory: string, input: SearchInput): AsyncGenera
   let rawEntries: RawChildEntry[];
   if (
     cached &&
-    cached.expiresAt > Date.now() &&
     cached.modifiedAtMs === directoryInfo.mtimeMs &&
     cached.changedAtMs === directoryInfo.ctimeMs
   ) {
@@ -839,26 +878,20 @@ async function* readChildren(directory: string, input: SearchInput): AsyncGenera
   } else {
     // A listing with no answer is unknown, not empty, so it is not cached and the folder is read
     // again next time.
-    const listing = await readdir(directory, {
-      read: input.readDirectory,
-      timeoutMs: input.readTimeoutMs,
-    }).catch((error: unknown) =>
-      error instanceof StalledFilesystemCallError || error instanceof FilesystemWorkerError
-        ? null
-        : ([] as FilesystemEntry[]),
+    const listing = await sortSharedListing(
+      readdir(directory, {
+        read: input.readDirectory,
+        timeoutMs: input.readTimeoutMs,
+      }),
     );
     if (!listing) return;
-    rawEntries = listing
-      .filter((entry): entry is RawChildEntry => entry.kind !== "other")
-      .sort((left, right) => left.name.localeCompare(right.name));
+    rawEntries = listing;
     if (CAN_VALIDATE_DIRECTORY_CACHE_FROM_METADATA) {
       directoryListCache.set(directory, {
-        expiresAt: Date.now() + DIRECTORY_LIST_CACHE_TTL_MS,
         modifiedAtMs: directoryInfo.mtimeMs,
         changedAtMs: directoryInfo.ctimeMs,
         entries: rawEntries,
       });
-      pruneCache();
     }
   }
 
@@ -924,16 +957,6 @@ async function resolveChild(directory: string, entry: RawChildEntry): Promise<Ch
 
 function getEntryKind(info: FilesystemInfo | null): DirectorySuggestionKind | null {
   return info?.kind === "directory" || info?.kind === "file" ? info.kind : null;
-}
-
-// Reads already reject stale entries by expiry and by directory metadata, so this only has to
-// bound the map. Sweeping it for expired keys would cost a full pass on every cache miss.
-function pruneCache(): void {
-  while (directoryListCache.size > DIRECTORY_LIST_CACHE_MAX_ENTRIES) {
-    const key = directoryListCache.keys().next().value;
-    if (!key) return;
-    directoryListCache.delete(key);
-  }
 }
 
 function normalizeLimit(limit: number | undefined): number {

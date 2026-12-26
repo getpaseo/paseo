@@ -25,7 +25,10 @@ export class PluginSessionSocket {
   private readonly listeners = new Map<SocketEvent, Set<SocketListener>>();
   private readonly onceListeners = new Map<SocketEvent, Set<SocketListener>>();
 
-  constructor(private readonly child: PluginProcessSender) {}
+  constructor(
+    private readonly child: PluginProcessSender,
+    private readonly callScopeId?: string,
+  ) {}
 
   send(data: string | Uint8Array | ArrayBuffer, callback?: (error?: Error) => void): void {
     if (this.readyState !== 1) {
@@ -37,7 +40,12 @@ export class PluginSessionSocket {
     this.bufferedAmount += byteLength;
     try {
       this.child.send(
-        { type: "paseo_frame", data: frame, isBinary: typeof frame !== "string" },
+        {
+          type: "paseo_frame",
+          data: frame,
+          isBinary: typeof frame !== "string",
+          ...(this.callScopeId === undefined ? {} : { callScopeId: this.callScopeId }),
+        },
         (error) => {
           this.bufferedAmount = Math.max(0, this.bufferedAmount - byteLength);
           callback?.(error ?? undefined);
@@ -59,7 +67,13 @@ export class PluginSessionSocket {
     this.readyState = 3;
     // Node reports a failed send to the callback, or else as an "error" event on the child,
     // which nothing handles. The child may already be gone; local cleanup still has to run.
-    this.child.send({ type: "paseo_close" }, () => undefined);
+    this.child.send(
+      {
+        type: "paseo_close",
+        ...(this.callScopeId === undefined ? {} : { callScopeId: this.callScopeId }),
+      },
+      () => undefined,
+    );
     this.emit("close", code, reason);
   }
 

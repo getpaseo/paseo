@@ -3,6 +3,7 @@ import { lstat, open, realpath, rename, rm, stat, writeFile } from "node:fs/prom
 import { join, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import pLimit from "p-limit";
+import { parseConfigText } from "../server/daemon-config-layout.js";
 import { withTimeout } from "./promise-timeout.js";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { randomUUID } from "node:crypto";
@@ -178,6 +179,7 @@ interface Snapshot {
 }
 
 interface WatchedRoot {
+  retry?: NodeJS.Timeout;
   status: "starting" | "ready" | "failed";
   listeners: Set<() => void>;
   unsubscribe: (() => void) | null;
@@ -352,6 +354,7 @@ export class ProjectConfigStore {
   private releaseWatch(options: { root: string; entry: WatchedRoot }): void {
     const { root, entry } = options;
     entry.released = true;
+    clearTimeout(entry.retry);
     entry.listeners.clear();
     if (this.watches.get(root) === entry) {
       this.watches.delete(root);
@@ -361,7 +364,10 @@ export class ProjectConfigStore {
     unsubscribe?.();
   }
 
-  private async startWatch(options: { root: string; entry: WatchedRoot }): Promise<void> {
+  private async startWatch(
+    options: { root: string; entry: WatchedRoot },
+    delay = 1000,
+  ): Promise<void> {
     const { root, entry } = options;
     let subscription: { initial: FileVersion; unsubscribe: () => void };
     try {
@@ -375,7 +381,15 @@ export class ProjectConfigStore {
     } catch (error) {
       if (!entry.released && !this.disposed && this.watches.get(root) === entry) {
         entry.status = "failed";
-        this.logger?.warn({ err: error, cwd: root }, "Failed to observe paseo.json");
+        const missing = (error as NodeJS.ErrnoException)?.code === "ENOENT";
+        if (!missing || !entry.retry) {
+          this.logger?.warn({ err: error, cwd: root }, "Failed to observe paseo.json");
+        }
+        if (missing) {
+          entry.retry = setTimeout(() => {
+            void this.startWatch(options, Math.min(delay * 2, 30_000));
+          }, delay).unref();
+        }
       }
       return;
     }
@@ -385,6 +399,8 @@ export class ProjectConfigStore {
       return;
     }
 
+    entry.retry = undefined;
+    entry.status = "starting";
     entry.unsubscribe = subscription.unsubscribe;
     await this.reloadWatchedRoot({ root, entry });
 
@@ -645,7 +661,7 @@ export class ProjectConfigStore {
         );
       }
       try {
-        return { ok: true, json: JSON.parse(bytes.toString("utf8", 0, length)) };
+        return { ok: true, json: parseConfigText(bytes.toString("utf8", 0, length)) };
       } catch (error) {
         return { ok: false, error };
       }

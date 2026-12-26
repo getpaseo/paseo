@@ -7,18 +7,14 @@ import {
   type ViewStyle,
 } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
-import type { ITheme } from "@xterm/xterm";
+import type { TerminalTheme } from "../../components/terminal-emulator-contract";
 
 import {
   PaseoTerminalView,
   type PaseoTerminalCellMetrics,
   type PaseoTerminalTheme,
 } from "../../../modules/paseo-terminal";
-import {
-  createTerminalCellStyleResolver,
-  DEFAULT_TERMINAL_THEME,
-  NATIVE_TERMINAL_SELECTION_COLORS,
-} from "./colors";
+import { createTerminalCellStyleResolver, NATIVE_TERMINAL_SELECTION_COLORS } from "./colors";
 import { resolveNativeTerminalFontFamily } from "./font.native";
 import type { TerminalViewportState } from "./headless-terminal-state";
 import {
@@ -32,7 +28,7 @@ const DEFAULT_FONT_SIZE = 12;
 
 export interface TerminalGridViewProps {
   state: TerminalViewportState;
-  xtermTheme?: ITheme;
+  terminalTheme: TerminalTheme;
   fontFamily?: string;
   fontSize?: number;
   style?: StyleProp<ViewStyle>;
@@ -56,7 +52,7 @@ function resolveVisibleCols(input: {
 
 export function TerminalGridView({
   state,
-  xtermTheme = DEFAULT_TERMINAL_THEME,
+  terminalTheme,
   fontFamily,
   fontSize = DEFAULT_FONT_SIZE,
   style,
@@ -71,7 +67,7 @@ export function TerminalGridView({
     () => resolveNativeTerminalFontFamily(fontFamily),
     [fontFamily],
   );
-  const resolver = useMemo(() => createTerminalCellStyleResolver(xtermTheme), [xtermTheme]);
+  const resolver = useMemo(() => createTerminalCellStyleResolver(terminalTheme), [terminalTheme]);
   const theme = useMemo<PaseoTerminalTheme>(
     () => ({
       background: resolver.backgroundColor,

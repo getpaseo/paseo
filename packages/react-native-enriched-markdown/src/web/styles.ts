@@ -300,7 +300,6 @@ function codeStyle(style: MarkdownStyleInternal): CSSProperties {
     borderRadius: 3,
     padding: '1px 4px',
     direction: 'ltr',
-    unicodeBidi: 'embed',
   };
 }
 

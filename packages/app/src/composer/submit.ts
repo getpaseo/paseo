@@ -114,7 +114,9 @@ export async function submitAgentInput<TAttachment>(
         input.setUserInput(trimmedMessage);
         input.setAttachments(attachments);
       }
-      input.setSendError(describeSendError(error, input.failedToSendMessage));
+      if (!(error instanceof SubmitErrorShownByCaller)) {
+        input.setSendError(describeSendError(error, input.failedToSendMessage));
+      }
       input.setIsProcessing(false);
       return "failed";
     }
@@ -124,6 +126,12 @@ export async function submitAgentInput<TAttachment>(
     }
   }
 }
+
+/**
+ * A rejection whose message the caller already shows through the composer's `error` prop. The
+ * composer restores the draft and keeps no copy of the message.
+ */
+export class SubmitErrorShownByCaller extends Error {}
 
 function describeSendError(error: unknown, fallback?: string): string {
   if (error instanceof DaemonConnectionError && error.code === "DAEMON_CONNECTION_LOST") {

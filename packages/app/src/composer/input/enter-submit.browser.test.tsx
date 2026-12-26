@@ -42,6 +42,7 @@ const NO_HARDWARE_KEYBOARD: HardwareKeyboardPresenceSource = createHardwareKeybo
 const EMPTY_REPLACEMENT: TextReplacement = {
   kind: "initial",
   key: "initial:0",
+  documentKey: "initial",
   text: "",
 };
 

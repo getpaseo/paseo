@@ -5,7 +5,7 @@ import {
 } from "@getpaseo/protocol/notification-preferences";
 import type { ServerInfoStatusPayload, SessionOutboundMessage } from "@getpaseo/protocol/messages";
 import type { ConnectionState } from "@getpaseo/client/internal/daemon-client";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { createFakeDesktopBridge, createInMemoryKeyValueStorage } from "@/hooks/use-settings/fakes";
 import {
   APP_SETTINGS_QUERY_KEY,
@@ -291,6 +291,36 @@ describe("startSubscription push notification preferences sync", () => {
       preferencesProvided: true,
       preferences: DEFAULT_NOTIFICATION_PREFERENCES,
     });
+
+    stop();
+  });
+
+  it("re-registers the push token when only hidePreviews changes", async () => {
+    const fake = createFakePushClient({
+      isConnected: true,
+      pushNotificationPreferences: true,
+    });
+    const { queryClient, settingsDeps } = makeSettingsEnv();
+
+    const stop = startSubscription({
+      client: fake.client,
+      serverId: "srv-test",
+      queryClient,
+      settingsDeps,
+      resolveToken: async () => "ExponentPushToken[device-1]",
+    });
+
+    await vi.waitFor(() => expect(fake.registrations).toHaveLength(1));
+
+    await saveAppSettings({
+      queryClient,
+      deps: settingsDeps,
+      updates: { notifications: { ...DEFAULT_NOTIFICATION_PREFERENCES, hidePreviews: true } },
+    });
+
+    expect(
+      fake.registrations.map((registration) => registration.preferences?.hidePreviews),
+    ).toEqual([false, true]);
 
     stop();
   });

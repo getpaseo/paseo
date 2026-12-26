@@ -1,11 +1,9 @@
 import type { QueryClient } from "@tanstack/react-query";
 import { isAgentTurnRunning } from "@getpaseo/protocol/agent-state-bucket";
+import { listChangedAgents } from "@/stores/session-agent-index";
 import { useSessionStore, type Agent } from "@/stores/session-store";
-import {
-  isScheduleListForHost,
-  schedulesQueryBaseKey,
-  type FetchAggregatedSchedulesState,
-} from "./aggregated-schedules";
+import type { ScheduleSummary } from "@getpaseo/protocol/schedule/types";
+import { hostSchedulesQueryKey } from "./aggregated-schedules";
 
 /**
  * Keeps a host's schedule list current for its agents' heartbeats. The host does not push schedule
@@ -23,18 +21,16 @@ export function mountHeartbeatSync({
   queryClient: QueryClient;
 }): () => void {
   return useSessionStore.subscribe((state, previous) => {
-    const agents = state.sessions[serverId]?.agents;
-    const before = previous.sessions[serverId]?.agents;
-    if (!agents || agents === before) return;
+    const session = state.sessions[serverId];
+    const before = previous.sessions[serverId];
+    if (!session || session.agents === before?.agents) return;
 
     let heartbeatAgents: Set<string> | null = null;
     const hasHeartbeat = (agentId: string) => {
       heartbeatAgents ??= cachedHeartbeatAgents(queryClient, serverId);
       return heartbeatAgents.has(agentId);
     };
-    const changed = [...agents.values()].some((agent) => {
-      const old = before?.get(agent.id);
-      if (agent === old) return false;
+    const changed = listChangedAgents(session, before).some(({ agent, previous: old }) => {
       if (waitingWork(agent) !== waitingWork(old)) return true;
       return (
         old !== undefined &&
@@ -43,9 +39,7 @@ export function mountHeartbeatSync({
       );
     });
     if (!changed) return;
-    void queryClient.invalidateQueries({
-      predicate: (query) => isScheduleListForHost(query.queryKey, serverId),
-    });
+    void queryClient.invalidateQueries({ queryKey: hostSchedulesQueryKey(serverId) });
   });
 }
 
@@ -56,17 +50,10 @@ function waitingWork(agent: Agent | undefined): number {
 }
 
 function cachedHeartbeatAgents(queryClient: QueryClient, serverId: string): Set<string> {
-  const lists = queryClient.getQueriesData<FetchAggregatedSchedulesState>({
-    queryKey: schedulesQueryBaseKey,
-  });
+  const schedules = queryClient.getQueryData<ScheduleSummary[]>(hostSchedulesQueryKey(serverId));
   const agentIds = new Set<string>();
-  for (const [, list] of lists) {
-    if (list?.status !== "loaded") continue;
-    for (const schedule of list.data) {
-      if (schedule.serverId === serverId && schedule.target.type === "agent") {
-        agentIds.add(schedule.target.agentId);
-      }
-    }
+  for (const schedule of schedules ?? []) {
+    if (schedule.target.type === "agent") agentIds.add(schedule.target.agentId);
   }
   return agentIds;
 }

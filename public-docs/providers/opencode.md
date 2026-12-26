@@ -2,7 +2,7 @@
 title: OpenCode
 description: Install OpenCode and run it in Paseo.
 nav: OpenCode
-order: 129
+order: 130
 category: Features
 ---
 
@@ -36,7 +36,28 @@ Paseo shows OpenCode agents as modes.
 | Build | Allows edits and tool execution.                |
 | Plan  | Read-only planning. OpenCode avoids file edits. |
 
-Primary agents that you define in OpenCode appear in the same list.
+OpenCode v1 lists visible agents with mode `primary` or `all`. OpenCode v2 lists all visible agents except those with mode `subagent`.
+
+## Add a global coordinator
+
+For OpenCode v1, create `~/.config/opencode/agents/coordinator.md` as the user who runs the Paseo daemon.
+
+```markdown
+---
+description: Coordinate reviews and summarize findings
+mode: primary
+permission:
+  edit: deny
+  task: deny
+  bash: ask
+---
+
+Summarize findings and delegate edits instead of modifying files directly.
+```
+
+Run `opencode debug agent coordinator` outside your project. Check that the mode is `primary`, edits and native subagents are disabled, and `bash` asks for approval for every command. Review the arguments before approving. Even `git diff` can write a file with `--output`.
+
+Follow the [profile instructions](/docs/agent-profiles#use-a-custom-mode) to keep shell approval enabled for both direct launches and delegation.
 
 ## See also
 

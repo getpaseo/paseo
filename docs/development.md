@@ -53,6 +53,7 @@ than downloading a published desktop release.
 
 `PASEO_HOME` is the directory that holds runtime state (agents, worktrees, workspace config, sockets, daemon log). Resolution rules:
 
+- An empty or whitespace-only value counts as unset.
 - The **server itself** (e.g. when launched by the desktop app or `npm run start`) defaults to `~/.paseo` (see `packages/server/src/server/paseo-home.ts`).
 - **Repo dev scripts** default to `$ROOT/.dev/paseo-home`, where `$ROOT` is the current checkout or worktree root. This keeps all dev state scoped to the checkout instead of the packaged desktop app.
 - **`npm run cli -- ...`** runs through the same dev-home wrapper as the dev scripts, so the in-repo CLI automatically targets the current checkout's `.dev/paseo-home` and configured dev daemon endpoint.
@@ -677,27 +678,24 @@ default; pass `--server <server-id>` when targeting another server.
 
 ## Agent state
 
-Agent data lives at:
-
-```
-$PASEO_HOME/agents/{cwd-with-dashes}/{agent-id}.json
-```
+Agent records live in the `agents` table of `$PASEO_HOME/paseo.db`. See
+[data-model.md](data-model.md#1-agent-record).
 
 Find an agent by ID:
 
 ```bash
-find $PASEO_HOME/agents -name "{agent-id}.json"
+sqlite3 -readonly $PASEO_HOME/paseo.db "SELECT record_json FROM agents WHERE id = '{agent-id}'"
 ```
 
 Find by content:
 
 ```bash
-rg -l "some title text" $PASEO_HOME/agents/
+sqlite3 -readonly $PASEO_HOME/paseo.db "SELECT id FROM agents WHERE record_json LIKE '%some title text%'"
 ```
 
 ## Provider session files
 
-Get the session ID from the agent JSON (`persistence.sessionId`), then:
+Get the session ID from the agent record (`persistence.sessionId`), then:
 
 **Claude:**
 

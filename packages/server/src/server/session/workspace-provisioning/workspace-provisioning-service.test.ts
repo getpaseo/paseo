@@ -18,7 +18,6 @@ import {
 } from "../../test-utils/workspace-git-service-stub.js";
 import {
   FileBackedProjectRegistry,
-  FileBackedWorkspaceRegistry,
   type PersistedProjectRecord,
   type PersistedWorkspaceRecord,
   type WorkspaceMutationContext,
@@ -32,6 +31,12 @@ import {
   WorkspaceProvisioningError,
   type WorkspaceProvisioningService,
 } from "./workspace-provisioning-service.js";
+import { SqliteWorkspaceRegistry } from "../../sqlite-workspace-registry.js";
+import type { DaemonDatabase } from "../../database/index.js";
+import {
+  createTestWorkspaceRegistry,
+  openTestWorkspaceDatabase,
+} from "../../test-utils/workspace-registry.js";
 
 // Real file-backed registries + a fake git-service port (the only dependency that
 // shells out to git in production). No module mocks — the service is exercised
@@ -55,7 +60,8 @@ let gitRoots: Set<string>;
 let gitBranches: Map<string, string | null>;
 let checkoutFailure: Error | null;
 let restoredMergedChangeRequestUrl: string | null;
-let workspaceRegistry: FileBackedWorkspaceRegistry;
+let workspaceDatabase: DaemonDatabase;
+let workspaceRegistry: SqliteWorkspaceRegistry;
 let projectRegistry: FileBackedProjectRegistry;
 let provisioning: WorkspaceProvisioningService;
 
@@ -110,10 +116,12 @@ beforeEach(async () => {
   gitBranches = new Map();
   checkoutFailure = null;
   restoredMergedChangeRequestUrl = null;
-  workspaceRegistry = new FileBackedWorkspaceRegistry(
-    path.join(tmpDir, "projects", "workspaces.json"),
+  workspaceDatabase = openTestWorkspaceDatabase();
+  workspaceRegistry = createTestWorkspaceRegistry({
+    paseoHome: tmpDir,
     logger,
-  );
+    database: workspaceDatabase,
+  });
   projectRegistry = new FileBackedProjectRegistry(
     path.join(tmpDir, "projects", "projects.json"),
     logger,
@@ -261,10 +269,11 @@ test("workspace parentage survives reload and parent archive without changing pl
   expect(child).toMatchObject({ parentWorkspaceId: parent.workspaceId, cwd });
   expect(grandchild).toMatchObject({ parentWorkspaceId: child.workspaceId });
   await workspaceRegistry.archive(parent.workspaceId, ARCHIVED_AT);
-  const reloaded = new FileBackedWorkspaceRegistry(
-    path.join(tmpDir, "projects", "workspaces.json"),
+  const reloaded = createTestWorkspaceRegistry({
+    paseoHome: tmpDir,
     logger,
-  );
+    database: workspaceDatabase,
+  });
   await reloaded.initialize();
   expect(await reloaded.get(child.workspaceId)).toMatchObject({
     parentWorkspaceId: parent.workspaceId,
@@ -351,10 +360,11 @@ test("background workspace creation preserves hooks, inheritance and durable vis
   expect(visible.background).toBe(false);
   expect(human.background).toBe(false);
   expect(events).toEqual(Array(4).fill("workspace.create.after"));
-  const reloaded = new FileBackedWorkspaceRegistry(
-    path.join(tmpDir, "projects", "workspaces.json"),
+  const reloaded = createTestWorkspaceRegistry({
+    paseoHome: tmpDir,
     logger,
-  );
+    database: workspaceDatabase,
+  });
   await reloaded.initialize();
   expect((await reloaded.get(child.workspaceId))?.background).toBe(true);
 });
@@ -544,8 +554,15 @@ test("uses one workspace snapshot when reopening an archived workspace", async (
   let reads = 0;
   const snapshotRegistry: WorkspaceRegistry = {
     initialize: () => workspaceRegistry.initialize(),
-    existsOnDisk: () => workspaceRegistry.existsOnDisk(),
-    listAll: async () => (reads++ === 0 ? archived : []),
+    hasPersistedState: () => workspaceRegistry.hasPersistedState(),
+    listAll: () => workspaceRegistry.listAll(),
+    countAll: () => workspaceRegistry.countAll(),
+    listArchived: (query) => workspaceRegistry.listArchived(query),
+    listUntrusted: () => workspaceRegistry.listUntrusted(),
+    listByDirectories: async () => (reads++ === 0 ? archived : []),
+    listNearDirectories: (directories, options) =>
+      workspaceRegistry.listNearDirectories(directories, options),
+    peekNearDirectories: (directories) => workspaceRegistry.peekNearDirectories(directories),
     listActive: () => workspaceRegistry.listActive(),
     get: (workspaceId) => workspaceRegistry.get(workspaceId),
     upsert: (workspace) => workspaceRegistry.upsert(workspace),
@@ -890,6 +907,37 @@ test("runInImportWorkspace unarchives a workspace for an untargeted import", asy
     archivedAt: null,
   });
   expect(await workspaceRegistry.listAll()).toHaveLength(1);
+});
+
+test("failed import keeps a workspace reopened during provider cleanup", async () => {
+  const cwd = path.join(tmpDir, "reopened-during-import");
+  mkdirSync(cwd);
+  let workspaceId = "";
+  let projectId = "";
+
+  await expect(
+    provisioning.runInImportWorkspace(
+      { cwd, newWorkspace: true },
+      async (workspace, assertActive) => {
+        workspaceId = workspace.workspaceId;
+        if (!workspace.projectId) throw new Error("Expected a project workspace");
+        projectId = workspace.projectId;
+        await workspaceRegistry.archive(workspaceId, ARCHIVED_AT);
+        try {
+          await assertActive();
+        } finally {
+          // A second import reopens the workspace while the rejected session is closing.
+          await provisioning.runInImportWorkspace({ cwd }, async (reopened) => {
+            expect(reopened.workspaceId).toBe(workspaceId);
+            expect(reopened.archivedAt).toBeNull();
+          });
+        }
+      },
+    ),
+  ).rejects.toThrow("Import workspace is no longer active");
+
+  expect(await workspaceRegistry.get(workspaceId)).toMatchObject({ projectId, archivedAt: null });
+  expect(await projectRegistry.get(projectId)).toMatchObject({ projectId });
 });
 
 test("runInImportWorkspace leaves a reused workspace intact when import fails", async () => {
@@ -1296,7 +1344,7 @@ test("a failed workspace unarchive write keeps agents archived and permits retry
   await workspaceRegistry.archive(workspace.workspaceId, ARCHIVED_AT);
   const archived = (await workspaceRegistry.get(workspace.workspaceId))!;
 
-  class FailingWorkspaceRegistry extends FileBackedWorkspaceRegistry {
+  class FailingWorkspaceRegistry extends SqliteWorkspaceRegistry {
     failWrites = true;
     override async upsert(
       record: PersistedWorkspaceRecord,
@@ -1306,10 +1354,11 @@ test("a failed workspace unarchive write keeps agents archived and permits retry
       await super.upsert(record, context);
     }
   }
-  const registry = new FailingWorkspaceRegistry(
-    path.join(tmpDir, "projects", "workspaces.json"),
+  const registry = new FailingWorkspaceRegistry({
+    database: workspaceDatabase,
+    paseoHome: tmpDir,
     logger,
-  );
+  });
   await registry.initialize();
   let agentArchived = true;
   const recovery = createWorkspaceProvisioningService({

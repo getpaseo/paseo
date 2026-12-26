@@ -4,7 +4,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
 import { SidebarSectionHeader } from "@/components/sidebar/sidebar-section-header";
 import { CompactViewportContext } from "@/shell-layout/viewport-context";
-import { DEFAULT_SIDEBAR_WIDTH } from "@/stores/panel-store";
 
 // App sources compile against the classic JSX runtime, which expects React on the global.
 beforeEach(() => {
@@ -29,16 +28,13 @@ afterEach(() => {
 
 async function mountHeader(props: {
   collapsed: boolean;
-  chevron?: "afterTitle" | "trailing";
   compact?: boolean;
+  onToggle?: () => void;
   testID: string;
 }): Promise<HTMLDivElement> {
   const compact = props.compact ?? false;
   await page.viewport(compact ? 390 : 1280, compact ? 844 : 800);
   const container = document.createElement("div");
-  container.style.width = compact ? "390px" : `${DEFAULT_SIDEBAR_WIDTH}px`;
-  container.style.paddingInline = "8px";
-  container.style.boxSizing = "border-box";
   document.body.appendChild(container);
   const root = createRoot(container);
   act(() =>
@@ -47,10 +43,9 @@ async function mountHeader(props: {
         <SidebarSectionHeader
           title="Workspaces"
           collapsed={props.collapsed}
-          onToggle={noop}
+          onToggle={props.onToggle ?? noop}
           ruled={false}
           showRule={false}
-          chevron={props.chevron}
           testID={props.testID}
         />
       </CompactViewportContext.Provider>,
@@ -60,48 +55,29 @@ async function mountHeader(props: {
   return container;
 }
 
-function centerY(rect: DOMRect): number {
-  return rect.top + rect.height / 2;
-}
-
-describe("SidebarSectionHeader chevron alignment", () => {
-  it("applies the +1pt optical vertical nudge to the afterTitle chevron for both ChevronDown and ChevronRight", async () => {
+describe("SidebarSectionHeader fold indicator", () => {
+  it("reveals the fold chevron on pointer hover for expanded and collapsed states and toggles on click", async () => {
     for (const [collapsed, expectedIcon] of [
       [false, "ChevronDown"],
       [true, "ChevronRight"],
     ] as const) {
+      const onToggle = vi.fn();
       const testID = `header-${collapsed ? "collapsed" : "expanded"}`;
-      const container = await mountHeader({ collapsed, testID });
+      const container = await mountHeader({ collapsed, onToggle, testID });
+
+      expect(container.querySelector(`[data-testid="${testID}-chevron"]`)).toBeNull();
 
       await page.getByTestId(testID).hover();
-
-      const title = container.querySelector<HTMLElement>(`[data-testid="${testID}-title"]`);
-      const chevron = container.querySelector<HTMLElement>(`[data-testid="${testID}-chevron"]`);
-      expect(title).not.toBeNull();
+      const chevron = container.querySelector(`[data-testid="${testID}-chevron"]`);
       expect(chevron).not.toBeNull();
       expect(chevron!.querySelector("[data-icon]")?.getAttribute("data-icon")).toBe(expectedIcon);
 
-      const titleRect = title!.getBoundingClientRect();
-      const chevronRect = chevron!.getBoundingClientRect();
-      expect(centerY(chevronRect) - centerY(titleRect)).toBeCloseTo(1, 2);
+      await page.getByTestId(testID).click();
+      expect(onToggle).toHaveBeenCalledTimes(1);
     }
   });
 
-  it("keeps the trailing SidebarGroupChevron geometrically centered without the afterTitle nudge", async () => {
-    const testID = "header-trailing";
-    const container = await mountHeader({ collapsed: true, chevron: "trailing", testID });
-
-    const title = container.querySelector<HTMLElement>(`[data-testid="${testID}-title"]`);
-    const chevron = container.querySelector<HTMLElement>(`[data-testid="${testID}-chevron"]`);
-    expect(title).not.toBeNull();
-    expect(chevron).not.toBeNull();
-
-    const titleRect = title!.getBoundingClientRect();
-    const chevronRect = chevron!.getBoundingClientRect();
-    expect(centerY(chevronRect) - centerY(titleRect)).toBeCloseTo(0, 2);
-  });
-
-  it("renders the afterTitle chevron inline and visible without hover on compact touch layouts", async () => {
+  it("shows the fold chevron without hover on compact touch layouts", async () => {
     for (const [collapsed, expectedIcon] of [
       [false, "ChevronDown"],
       [true, "ChevronRight"],
@@ -109,18 +85,9 @@ describe("SidebarSectionHeader chevron alignment", () => {
       const testID = `header-compact-${collapsed ? "collapsed" : "expanded"}`;
       const container = await mountHeader({ collapsed, compact: true, testID });
 
-      const title = container.querySelector<HTMLElement>(`[data-testid="${testID}-title"]`);
-      const chevron = container.querySelector<HTMLElement>(`[data-testid="${testID}-chevron"]`);
-      expect(title).not.toBeNull();
+      const chevron = container.querySelector(`[data-testid="${testID}-chevron"]`);
       expect(chevron).not.toBeNull();
       expect(chevron!.querySelector("[data-icon]")?.getAttribute("data-icon")).toBe(expectedIcon);
-
-      const titleRect = title!.getBoundingClientRect();
-      const chevronRect = chevron!.getBoundingClientRect();
-      // Inline after title rather than pushed to the trailing 368px rail.
-      expect(chevronRect.left).toBeGreaterThanOrEqual(titleRect.right);
-      expect(chevronRect.right).toBeLessThan(titleRect.right + 40);
-      expect(centerY(chevronRect) - centerY(titleRect)).toBeCloseTo(1, 2);
     }
   });
 });

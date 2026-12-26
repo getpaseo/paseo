@@ -110,7 +110,7 @@ export interface LatestArchivedAgents {
   agents: readonly ArchivedAgent[];
   /** The host has not answered for this workspace yet. */
   pending: boolean;
-  /** Why the host did not answer. */
+  /** Why there is no list from the host. A head kept through a failed refresh reports none. */
   error: string | null;
 }
 
@@ -144,8 +144,8 @@ export function useLatestArchivedAgents(
   const view = snapshot.data ? viewOf(workspace, snapshot.data) : null;
   return {
     agents: view ? view.agents.slice(0, limit) : NO_AGENTS,
-    pending: snapshot.status === "loading",
-    error: snapshot.error ? toErrorMessage(snapshot.error) : null,
+    pending: !view && snapshot.status !== "error",
+    error: snapshot.status === "error" ? toErrorMessage(snapshot.error) : null,
   };
 }
 

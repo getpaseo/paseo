@@ -4,6 +4,7 @@ import path from "node:path";
 import {
   createFileDeviceKeyStore,
   createLeanHostClient,
+  getDaemonHelloRejection,
   parseHostTarget,
   type DaemonClientCore,
 } from "@getpaseo/client/node/lean";
@@ -56,8 +57,9 @@ export function buildDaemonConnectionCommandError(options: ConnectOptions & { er
   if (options.target.kind === "endpoint")
     message = message.replaceAll(options.target.host, describeDaemonTarget(options.target));
   let code = "DAEMON_UNREACHABLE";
+  const rejection = getDaemonHelloRejection(error);
   if (typeof error === "object" && error !== null && "code" in error) code = String(error.code);
-  else if (Object.hasOwn(HELLO_REJECTION_CODES, message)) code = HELLO_REJECTION_CODES[message]!;
+  else if (rejection) code = HELLO_REJECTION_CODES[rejection.reason] ?? code;
   return {
     code,
     message: message.startsWith("Cannot connect to daemon at ")
@@ -67,15 +69,17 @@ export function buildDaemonConnectionCommandError(options: ConnectOptions & { er
   };
 }
 
-// The client words each hello rejection; these are the ones a CLI user can act on.
+// The hello rejection reasons a CLI user can act on.
 const HELLO_REJECTION_CODES: Readonly<Record<string, string>> = {
-  "Password required": "AUTH_REQUIRED",
-  "Incorrect password": "AUTH_FAILED",
-  "Authentication required": "PAIRING_REQUIRED",
-  "Device credential rejected": "PAIRING_REQUIRED",
-  "Invalid invite": "INVITE_REJECTED",
-  "Invite expired": "INVITE_REJECTED",
-  "Account revoked": "ACCOUNT_REVOKED",
+  password_required: "AUTH_REQUIRED",
+  incorrect_password: "AUTH_FAILED",
+  auth_required: "PAIRING_REQUIRED",
+  invalid_credential: "PAIRING_REQUIRED",
+  credential_revoked: "PAIRING_REQUIRED",
+  invalid_invite: "INVITE_REJECTED",
+  invite_expired: "INVITE_REJECTED",
+  invite_used: "INVITE_REJECTED",
+  account_revoked: "ACCOUNT_REVOKED",
 };
 
 function describeConnectionRemedy(code: string, target: DaemonTarget, message: string): string {
@@ -243,12 +247,16 @@ async function connectSelectedDaemon(options: ConnectOptions): Promise<DaemonCli
     ...(legacyLocalCredential ? { legacyLocalCredential } : {}),
     // Owner IPC admits without a key; password-only CLI commands stay stateless instead of
     // silently enrolling a lasting device key, while invite and key-auth flows use the key store.
+    // An invite enrolls a new key, so one home can move to another account on a host.
     ...(shouldAttachCliDeviceKeyStore({
       hasOwnerEndpoint: Boolean(target.ownerEndpoint),
       password,
       invite,
     })
-      ? { deviceKeyStore: createFileDeviceKeyStore({ paseoHome: home }) }
+      ? {
+          deviceKeyStore: createFileDeviceKeyStore({ paseoHome: home }),
+          deviceAuthMode: "enroll" as const,
+        }
       : {}),
     connectTimeoutMs: timeout,
     reconnect: { enabled: false },

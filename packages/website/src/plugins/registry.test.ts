@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { createServer, type ServerResponse } from "node:http";
+import type { PluginRegistryIndex } from "@getpaseo/protocol/plugin-registry";
 import { describe, expect, it } from "vitest";
 import { getTranslator } from "~/i18n";
 import { pageMeta } from "~/meta";
@@ -24,10 +25,12 @@ import {
 import { readInstallCounts, recordInstall } from "./installs";
 import {
   handlePluginRegistryRequest,
-  loadPluginCount,
+  loadInstallCounts,
+  loadPluginShowcase,
   loadRegistryIndex,
   loadRegistryPlugin,
 } from "./published";
+import { memoryKv } from "../memory-kv.fixture";
 const plugin: Plugin = {
   id: "acme/example",
   name: "Example",
@@ -51,14 +54,7 @@ const plugin: Plugin = {
 };
 describe("plugin registry", () => {
   it("loads a directory and a detail from a static HTTP registry", async () => {
-    const index = {
-      schemaVersion: 1,
-      registry: { name: "Internal", url: "https://example.test" },
-      categories: [],
-      plugins: [plugin],
-      featured: [plugin.id],
-      generatedAt: "2026-10-03",
-    };
+    const index = registryIndex({ featured: [plugin.id] });
     const detail = { ...plugin, readme: "# Example" };
     const server = createServer((request, response) => {
       const value = request.url === "/index.json" ? index : detail;
@@ -254,14 +250,7 @@ describe("plugin registry", () => {
       `plugins:index:v1:${base}`,
       JSON.stringify({
         fetchedAt: Date.now(),
-        value: {
-          schemaVersion: 1,
-          registry: { name: "Internal", url: base },
-          categories: [],
-          plugins: [plugin],
-          featured: [],
-          generatedAt: "2026-10-03",
-        },
+        value: registryIndex(),
       }),
     );
     const response = await handlePluginRegistryRequest(
@@ -476,14 +465,10 @@ describe("plugin registry", () => {
 
   it("includes dynamic index.categories in sitemap-plugins.xml", async () => {
     const cache = memoryKv();
-    const index = {
-      schemaVersion: 1,
-      registry: { name: "Test", url: "https://registry.example.test" },
+    const index = registryIndex({
       categories: [{ slug: "workflows", label: "Workflows" }],
       plugins: [{ ...plugin, categories: ["workflows"] }],
-      featured: [],
-      generatedAt: "2026-10-03",
-    };
+    });
     await cache.put(
       "plugins:index:v1:https://registry.example.test",
       JSON.stringify({ fetchedAt: Date.now(), value: index }),
@@ -524,75 +509,129 @@ describe("plugin registry", () => {
     expect(at("javascript:alert(1)")).toBeUndefined();
   });
 
-  it("reads the listed plugin count from the registry index and falls back to null on errors", async () => {
-    const context = { cache: seededIndex(), waitUntil: () => undefined };
-    expect(await loadPluginCount("https://registry.example.test", context)).toBe(1);
-
-    const server = createServer((_request, response) => {
-      response.statusCode = 503;
-      response.end("unavailable");
+  it("shows the first four featured plugins in the registry's order, with their own installs", async () => {
+    const installs = { ada: 1, bea: 2, cat: 3, dot: 4, eve: 5 };
+    const index = registryIndex({
+      plugins: Object.keys(installs).map(listedBy),
+      featured: ["eve", "gone", "bea", "dot", "ada", "cat"].map((owner) => `${owner}/example`),
     });
-    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-    const address = server.address();
-    if (!address || typeof address === "string") throw new Error("Expected numeric port");
+    const context = { cache: memoryKv(), waitUntil: () => undefined };
+    for (const [owner, total] of Object.entries(installs)) {
+      for (let install = 0; install < total; install += 1) {
+        await recordInstall(context.cache, `${owner}/example`, new Date());
+      }
+    }
+    const registry = await startRegistry((response) => response.end(JSON.stringify(index)));
     try {
-      const count = await loadPluginCount(`http://127.0.0.1:${address.port}`, {
-        cache: memoryKv(),
-        waitUntil: () => undefined,
-      });
-      expect(count).toBeNull();
+      await loadInstallCounts(registry.base, context);
+      const showcase = await loadPluginShowcase(registry.base, context);
+      expect(showcase?.featured).toEqual([
+        { plugin: withoutRegistryCount(listedBy("eve")), installs: 5 },
+        { plugin: withoutRegistryCount(listedBy("bea")), installs: 2 },
+        { plugin: withoutRegistryCount(listedBy("dot")), installs: 4 },
+        { plugin: withoutRegistryCount(listedBy("ada")), installs: 1 },
+      ]);
     } finally {
-      server.close();
+      await registry.stop();
     }
   });
 
-  it("returns a cold landing-page count before the registry responds and warms the shared index", async () => {
-    const index = {
-      schemaVersion: 1,
-      registry: { name: "Test", url: "https://registry.example.test" },
-      categories: [],
-      plugins: [plugin],
-      featured: [],
-      generatedAt: "2026-10-03",
-    };
-    const server = createServer();
-    const requested = new Promise<ServerResponse>((resolve) => {
-      server.once("request", (_request, response) => resolve(response));
+  it("lists the featured plugins without installs until the counts are cached", async () => {
+    const index = registryIndex({ featured: [plugin.id] });
+    const context = { cache: memoryKv(), waitUntil: () => undefined };
+    const registry = await startRegistry((response) => response.end(JSON.stringify(index)));
+    try {
+      await loadRegistryIndex(registry.base, context);
+      const showcase = await loadPluginShowcase(registry.base, context);
+      expect(showcase?.featured).toEqual([
+        { plugin: withoutRegistryCount(plugin), installs: null },
+      ]);
+    } finally {
+      await registry.stop();
+    }
+  });
+
+  it("keeps the landing-page showcase empty while the registry fails, and asks again next time", async () => {
+    let requests = 0;
+    const registry = await startRegistry((response) => {
+      requests += 1;
+      response.statusCode = 503;
+      response.end("unavailable");
     });
-    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-    const address = server.address();
-    if (!address || typeof address === "string") throw new Error("Expected numeric port");
-    const base = `http://127.0.0.1:${address.port}`;
+    const cache = memoryKv();
+    const pending: Promise<unknown>[] = [];
+    const context = {
+      cache,
+      waitUntil: (promise: Promise<unknown>) => pending.push(promise),
+    };
+    try {
+      expect(await loadPluginShowcase(registry.base, context)).toBeNull();
+      await Promise.all(pending);
+      expect(requests).toBe(1);
+      expect(cache.values.size).toBe(0);
+      expect(await loadPluginShowcase(registry.base, context)).toBeNull();
+      await Promise.all(pending);
+      expect(requests).toBe(2);
+    } finally {
+      await registry.stop();
+    }
+  });
+
+  it("returns a cold landing-page showcase before the registry responds and warms the shared index", async () => {
+    const index = registryIndex();
+    let onRequest: (response: ServerResponse) => void = () => undefined;
+    const requested = new Promise<ServerResponse>((resolve) => {
+      onRequest = resolve;
+    });
+    const registry = await startRegistry((response) => onRequest(response));
     const pending: Promise<unknown>[] = [];
     const context = {
       cache: memoryKv(),
       waitUntil: (promise: Promise<unknown>) => pending.push(promise),
     };
-    const count = loadPluginCount(base, context);
+    const showcase = loadPluginShowcase(registry.base, context);
     try {
-      expect(await Promise.race([count, requested.then(() => "waiting on registry")])).toBeNull();
+      expect(
+        await Promise.race([showcase, requested.then(() => "waiting on registry")]),
+      ).toBeNull();
       const response = await requested;
       response.end(JSON.stringify(index));
       await Promise.all(pending);
-      expect(await loadPluginCount(base, context)).toBe(1);
+      expect((await loadPluginShowcase(registry.base, context))?.count).toBe(1);
     } finally {
-      server.closeAllConnections();
-      await new Promise<void>((resolve) => server.close(() => resolve()));
+      await registry.stop();
     }
   });
 });
 
+function listedBy(owner: string): Plugin {
+  return { ...plugin, id: `${owner}/example` };
+}
+
+function withoutRegistryCount({ installs: _registryCount, ...listing }: Plugin) {
+  return listing;
+}
+
+/** What a registry's index file holds. It lists `plugin` and features nothing unless told otherwise. */
+function registryIndex({
+  categories = [],
+  plugins = [plugin],
+  featured = [],
+}: Partial<Pick<PluginRegistryIndex, "categories" | "plugins" | "featured">> = {}) {
+  return {
+    schemaVersion: 1,
+    registry: { name: "Test", url: "https://registry.example.test" },
+    categories,
+    plugins,
+    featured,
+    generatedAt: "2026-10-03",
+  };
+}
+
 /** A cache holding a fresh registry index with `plugin`, so no request reaches the registry. */
 function seededIndex(): KVNamespace {
   const cache = memoryKv();
-  const index = {
-    schemaVersion: 1,
-    registry: { name: "Test", url: "https://registry.example.test" },
-    categories: [],
-    plugins: [plugin],
-    featured: [],
-    generatedAt: "2026-10-03",
-  };
+  const index = registryIndex({ featured: [plugin.id] });
   void cache.put(
     "plugins:index:v1:https://registry.example.test",
     JSON.stringify({ fetchedAt: Date.now(), value: index }),
@@ -600,23 +639,19 @@ function seededIndex(): KVNamespace {
   return cache;
 }
 
-/** In-memory stand-in for the website KV namespace, covering the calls the counter makes. */
-function memoryKv(now = Date.now): KVNamespace & { values: Map<string, string> } {
-  const values = new Map<string, string>();
-  const expiresAt = new Map<string, number>();
-  const kv = {
-    values,
-    get: async (key: string, options?: { type?: string }) => {
-      if (now() >= (expiresAt.get(key) ?? Infinity)) values.delete(key);
-      const value = values.get(key) ?? null;
-      return options?.type === "json" && value !== null ? JSON.parse(value) : value;
-    },
-    put: async (key: string, value: string, options?: { expirationTtl?: number }) => {
-      values.set(key, value);
-      expiresAt.set(key, options?.expirationTtl ? now() + options.expirationTtl * 1000 : Infinity);
+/** A plugin registry on its own port, answering every request with `answer`. */
+async function startRegistry(answer: (response: ServerResponse) => void) {
+  const server = createServer((_request, response) => answer(response));
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address();
+  if (!address || typeof address === "string") throw new Error("Expected numeric port");
+  return {
+    base: `http://127.0.0.1:${address.port}`,
+    stop: async () => {
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
     },
   };
-  return kv as unknown as KVNamespace & { values: Map<string, string> };
 }
 
 async function resolvePlugin(

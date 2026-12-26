@@ -19,6 +19,7 @@ import { join } from "path";
 import { fileURLToPath } from "url";
 import { ChildProcess, spawn } from "child_process";
 import { readDaemonInstance } from "@getpaseo/server/daemon-control";
+import { envWithoutPaseo, TEST_DAEMON_ENV_DEFAULTS } from "./daemon-env.ts";
 
 export interface TestDaemonContext {
   /** Available local port for test daemon (never 6767) */
@@ -37,12 +38,6 @@ export interface TestDaemonContext {
   stop: () => Promise<void>;
 }
 
-const TEST_DAEMON_ENV_DEFAULTS: Record<string, string> = {
-  PASEO_RELAY_ENABLED: "false",
-  PASEO_LOCAL_SPEECH_AUTO_DOWNLOAD: process.env.PASEO_LOCAL_SPEECH_AUTO_DOWNLOAD ?? "0",
-  PASEO_DICTATION_ENABLED: process.env.PASEO_DICTATION_ENABLED ?? "0",
-  PASEO_VOICE_MODE_ENABLED: process.env.PASEO_VOICE_MODE_ENABLED ?? "0",
-};
 const TEST_DAEMON_HOST = "127.0.0.1";
 const TSX_ENTRY = fileURLToPath(import.meta.resolve("tsx/cli"));
 
@@ -177,15 +172,7 @@ async function probeDaemonReady(
 ): Promise<boolean> {
   try {
     const { exitCode } = await runPaseoCli(
-      {
-        port,
-        wsUrl: `ws://${TEST_DAEMON_HOST}:${port}`,
-        paseoHome,
-        workDir: "",
-        process: null,
-        isReady: false,
-        stop: async () => {},
-      },
+      { paseoHome, workDir: "" },
       viaHome
         ? ["agent", "ls", "--home", paseoHome]
         : ["agent", "ls", "--host", `${TEST_DAEMON_HOST}:${port}`],
@@ -259,11 +246,7 @@ export async function startTestDaemon(options?: {
   const daemonProcess = spawn(process.execPath, [TSX_ENTRY, cliSrcPath, "daemon", "run"], {
     cwd: options?.cwd,
     env: {
-      ...Object.fromEntries(
-        Object.entries(options?.baseEnv ?? process.env).filter(
-          ([key]) => !key.startsWith("PASEO_"),
-        ),
-      ),
+      ...envWithoutPaseo(options?.baseEnv),
       ...TEST_DAEMON_ENV_DEFAULTS,
       PASEO_HOME: paseoHome,
       PASEO_LISTEN: `${TEST_DAEMON_HOST}:${requestedPort}`,
@@ -356,7 +339,7 @@ export async function startTestDaemon(options?: {
  * to point at the test daemon.
  */
 export async function runPaseoCli(
-  ctx: TestDaemonContext,
+  ctx: Pick<TestDaemonContext, "paseoHome" | "workDir">,
   args: string[],
   options?: {
     timeout?: number;
@@ -379,9 +362,7 @@ export async function runPaseoCli(
   return new Promise((resolve, reject) => {
     const proc = spawn(process.execPath, [TSX_ENTRY, cliSrcPath, ...args], {
       env: {
-        ...Object.fromEntries(
-          Object.entries(process.env).filter(([key]) => !key.startsWith("PASEO_")),
-        ),
+        ...envWithoutPaseo(),
         ...TEST_DAEMON_ENV_DEFAULTS,
         PASEO_HOME: ctx.paseoHome,
         ...options?.env,

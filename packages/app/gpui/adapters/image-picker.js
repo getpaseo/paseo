@@ -1,4 +1,5 @@
 import { dialog, promises } from "@react-native-gpui/fs";
+import { pathToFileUri } from "./file-uri";
 // Desktop access is granted for each selection by the system file dialog.
 export const PermissionStatus = {
   GRANTED: "granted",
@@ -18,7 +19,7 @@ export async function launchImageLibraryAsync(options = {}) {
     canceled: !paths.length,
     assets: await Promise.all(
       paths.map(async (path) => ({
-        uri: `file://${path}`,
+        uri: pathToFileUri(path),
         fileName: path.split("/").at(-1),
         fileSize: (await promises.stat(path)).size,
         mimeType: /\.png$/i.test(path) ? "image/png" : "image/jpeg",

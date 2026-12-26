@@ -1,121 +1,231 @@
 #!/usr/bin/env npx tsx
 
 /**
- * Regression: `paseo daemon stop` must only act on daemon ownership state and
- * must not discover/kill processes via home-scoped `ps` command heuristics.
+ * Regressions: `paseo daemon stop` acts on the selected home's ownership record,
+ * and on nothing else.
+ *
+ * - no record: a daemon-like process is not discovered by `ps` heuristics
+ * - a lock left behind by a reboot: the process that inherited the PID is not signalled
+ * - a dead owner: a reachable worker the home does not own is left running
+ * - a live owner, forced: its whole tree dies, including detached process groups
+ *
+ * Each case has its own PASEO_HOME.
  */
 
 import assert from "node:assert";
-import { spawn, type ChildProcess } from "node:child_process";
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { spawn } from "node:child_process";
+import { existsSync } from "node:fs";
+import { mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { tmpdir, uptime } from "node:os";
 import { join } from "node:path";
-import { $ } from "zx";
+import { connectToDaemon } from "../src/utils/client.js";
+import { envWithoutPaseo, isolatedDaemonEnv, removeDaemonHome } from "./helpers/daemon-env.ts";
+import { runLocalPaseo } from "./helpers/local-cli.ts";
+import { getAvailablePort } from "./helpers/network.ts";
+import { isProcessRunning, terminateChild, waitUntil } from "./helpers/process.ts";
 
-$.verbose = false;
-
-const testEnv = {
-  PASEO_LOCAL_SPEECH_AUTO_DOWNLOAD: process.env.PASEO_LOCAL_SPEECH_AUTO_DOWNLOAD ?? "0",
-  PASEO_DICTATION_ENABLED: process.env.PASEO_DICTATION_ENABLED ?? "0",
-  PASEO_VOICE_MODE_ENABLED: process.env.PASEO_VOICE_MODE_ENABLED ?? "0",
-};
-
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
-function isProcessRunning(pid: number): boolean {
-  if (!Number.isInteger(pid) || pid <= 0) {
-    return false;
-  }
-
+async function withHome(name: string, run: (home: string) => Promise<void>): Promise<void> {
+  console.log(`Case: ${name}`);
+  const home = await mkdtemp(join(tmpdir(), "paseo-stop-ownership-"));
   try {
-    process.kill(pid, 0);
-    return true;
-  } catch {
-    return false;
+    await run(home);
+    console.log(`✓ ${name}\n`);
+  } finally {
+    await removeDaemonHome(home);
   }
 }
 
-async function waitForRunning(pid: number, timeoutMs: number): Promise<void> {
-  const deadline = Date.now() + timeoutMs;
-  async function poll(): Promise<void> {
-    if (isProcessRunning(pid)) return;
-    if (Date.now() >= deadline) {
-      throw new Error(`Process ${pid} did not become running in time`);
-    }
-    await sleep(50);
-    return poll();
-  }
-  return poll();
+async function paseo(home: string, args: string[]) {
+  const result = await runLocalPaseo([...args, "--home", home, "--json"], { PASEO_HOME: home });
+  assert.strictEqual(
+    result.exitCode,
+    0,
+    `paseo ${args.join(" ")} failed:\nstdout:\n${result.stdout}\nstderr:\n${result.stderr}`,
+  );
+  return JSON.parse(result.stdout);
 }
 
-console.log("=== Daemon Stop Ownership Regression ===\n");
+async function writeLock(home: string, lock: Record<string, unknown>): Promise<void> {
+  await writeFile(
+    join(home, "paseo.pid"),
+    JSON.stringify({
+      startedAt: new Date().toISOString(),
+      hostname: "fixture",
+      uid: process.getuid?.() ?? 0,
+      listen: "127.0.0.1:1",
+      ...lock,
+    }),
+  );
+}
 
-const paseoHome = await mkdtemp(join(tmpdir(), "paseo-stop-ownership-"));
-let decoyProcess: ChildProcess | null = null;
-
-try {
-  console.log("Test 1: start decoy process with daemon-like command markers");
-
-  decoyProcess = spawn(
+// A process stop must leave alone. It records a SIGTERM rather than dying of it, so a late
+// delivery cannot slip past the assertion.
+function spawnBystander(home: string, args: string[] = []) {
+  const signalMarker = join(home, "bystander-signalled");
+  const child = spawn(
     process.execPath,
     [
       "-e",
-      // Keep the process alive long enough for stop command assertions.
-      "setInterval(() => {}, 1000)",
-      "supervisor-entrypoint.ts",
+      `process.on("SIGTERM", () => require("node:fs").writeFileSync(${JSON.stringify(signalMarker)}, "SIGTERM"));` +
+        `setTimeout(() => {}, 120_000);`,
+      ...args,
     ],
-    {
-      env: {
-        ...process.env,
-        PASEO_HOME: paseoHome,
-      },
-      stdio: "ignore",
-      detached: process.platform !== "win32",
+    { env: { ...envWithoutPaseo(), PASEO_HOME: home }, stdio: "ignore" },
+  );
+  const { pid } = child;
+  assert(pid, "bystander process should have a pid");
+  return {
+    pid,
+    assertUntouched() {
+      assert.strictEqual(existsSync(signalMarker), false, "stop must not signal the bystander");
+      assert(isProcessRunning(pid), "the bystander should survive stop");
+      assert.strictEqual(child.exitCode, null);
+      assert.strictEqual(child.signalCode, null);
     },
-  );
-  decoyProcess.unref();
-
-  const decoyPid = decoyProcess.pid;
-  assert(Number.isInteger(decoyPid) && (decoyPid ?? 0) > 0, "decoy pid should exist");
-  await waitForRunning(decoyPid!, 5000);
-  console.log(`✓ decoy process started (${decoyPid})\n`);
-
-  console.log("Test 2: daemon stop should report not_running and leave decoy untouched");
-
-  const stopResult =
-    await $`PASEO_HOME=${paseoHome} PASEO_LOCAL_SPEECH_AUTO_DOWNLOAD=${testEnv.PASEO_LOCAL_SPEECH_AUTO_DOWNLOAD} PASEO_DICTATION_ENABLED=${testEnv.PASEO_DICTATION_ENABLED} PASEO_VOICE_MODE_ENABLED=${testEnv.PASEO_VOICE_MODE_ENABLED} npx paseo daemon stop --home ${paseoHome} --json`.nothrow();
-  assert.strictEqual(stopResult.exitCode, 0, `stop should succeed: ${stopResult.stderr}`);
-
-  const parsed = JSON.parse(stopResult.stdout) as { action?: unknown };
-  assert.strictEqual(
-    parsed.action,
-    "not_running",
-    `stop should not target decoy process: ${stopResult.stdout}`,
-  );
-  assert(isProcessRunning(decoyPid!), "decoy process must remain alive after stop");
-
-  console.log("✓ stop is ownership-driven and does not kill decoy process\n");
-} finally {
-  if (decoyProcess?.pid && isProcessRunning(decoyProcess.pid)) {
-    try {
-      process.kill(decoyProcess.pid, "SIGTERM");
-    } catch {
-      // ignore
-    }
-    await sleep(100);
-    if (isProcessRunning(decoyProcess.pid)) {
-      try {
-        process.kill(decoyProcess.pid, "SIGKILL");
-      } catch {
-        // ignore
-      }
-    }
-  }
-
-  await $`PASEO_HOME=${paseoHome} npx paseo daemon stop --home ${paseoHome} --force`.nothrow();
-  await rm(paseoHome, { recursive: true, force: true });
+    kill: () => void child.kill("SIGKILL"),
+  };
 }
 
-console.log("=== Daemon stop ownership regression test passed ===");
+console.log("=== Daemon Stop Ownership Regressions ===\n");
+
+await withHome("a daemon-like process without an ownership record is left alone", async (home) => {
+  const decoy = spawnBystander(home, ["supervisor-entrypoint.ts"]);
+  try {
+    assert.strictEqual((await paseo(home, ["daemon", "stop"])).action, "not_running");
+    decoy.assertUntouched();
+  } finally {
+    decoy.kill();
+  }
+});
+
+await withHome("a lock left behind by a reboot reads as stopped", async (home) => {
+  // Stands in for the process that inherits the supervisor's PID after a reboot.
+  const bystander = spawnBystander(home);
+  try {
+    await writeLock(home, {
+      pid: bystander.pid,
+      startedAt: new Date(Date.now() - uptime() * 1000 - 60 * 60_000).toISOString(),
+      desktopManaged: true,
+      heartbeat: true,
+    });
+    const status = await paseo(home, ["daemon", "status"]);
+    assert.strictEqual(status.localDaemon, "stopped");
+    assert.strictEqual(status.pid, null, "status should not report the reused pid as the daemon");
+    await paseo(home, ["daemon", "stop"]);
+    bystander.assertUntouched();
+  } finally {
+    bystander.kill();
+  }
+});
+
+await withHome("a dead owner's reachable worker is left running", async (home) => {
+  const host = `127.0.0.1:${await getAvailablePort()}`;
+  let stalePid = 999_999;
+  while (isProcessRunning(stalePid)) stalePid--;
+  await writeLock(home, { pid: stalePid, listen: host });
+
+  const worker = spawn(
+    process.execPath,
+    ["--import", "tsx", "../server/src/server/daemon-worker.ts"],
+    {
+      cwd: join(import.meta.dirname, ".."),
+      env: isolatedDaemonEnv({ paseoHome: home, listen: host }),
+      stdio: "ignore",
+    },
+  );
+  try {
+    await waitUntil(
+      async () => {
+        try {
+          const client = await connectToDaemon({
+            target: { kind: "endpoint", host },
+            timeout: 500,
+          });
+          await client.close();
+          return true;
+        } catch {
+          return false;
+        }
+      },
+      "unowned worker did not become reachable in time",
+      120_000,
+    );
+    const status = await paseo(home, ["daemon", "status"]);
+    assert.strictEqual(status.pid, null, "status should not claim a dead owner is running");
+
+    const stop = await paseo(home, ["daemon", "stop"]);
+    assert.strictEqual(stop.action, "not_running");
+    assert.strictEqual(stop.pid, stalePid);
+    assert(isProcessRunning(worker.pid), "stop must not contact the stale endpoint");
+    assert.strictEqual(existsSync(join(home, "paseo.pid")), false, "stale pid file is removed");
+  } finally {
+    await terminateChild(worker);
+  }
+});
+
+// Windows has no separate process groups to escape a group kill.
+if (process.platform !== "win32") {
+  await withHome("forced stop kills the owner and its detached descendant", async (home) => {
+    const childPidPath = join(home, "descendant.pid");
+    // Both ignore SIGTERM. The child leaves the owner's process group but keeps its PPID.
+    const descendant = `
+      process.on("SIGTERM", () => {});
+      require("node:fs").writeFileSync(${JSON.stringify(childPidPath)}, String(process.pid));
+      setTimeout(() => {}, 120_000);
+    `;
+    const owner = spawn(
+      process.execPath,
+      [
+        "-e",
+        `
+          const { spawn } = require("node:child_process");
+          process.on("SIGTERM", () => {});
+          spawn(process.execPath, ["-e", ${JSON.stringify(descendant)}], {
+            detached: true,
+            stdio: "ignore",
+          }).unref();
+          setInterval(() => {}, 1000);
+        `,
+      ],
+      { stdio: "ignore" },
+    );
+    let descendantPid: number | null = null;
+    try {
+      assert(owner.pid, "owner pid should exist");
+      await writeLock(home, { pid: owner.pid });
+      await waitUntil(
+        async () => {
+          descendantPid = Number(await readFile(childPidPath, "utf-8").catch(() => "")) || null;
+          return isProcessRunning(descendantPid);
+        },
+        "owner descendant did not become running in time",
+        5_000,
+      );
+
+      const stop = await paseo(home, [
+        "daemon",
+        "stop",
+        "--timeout",
+        "1",
+        "--force",
+        "--kill-timeout",
+        "2",
+      ]);
+      assert.deepStrictEqual(
+        { action: stop.action, forced: stop.forced, usedLifecycleRpc: stop.usedLifecycleRpc },
+        { action: "stopped", forced: true, usedLifecycleRpc: false },
+      );
+      await waitUntil(
+        () => !isProcessRunning(owner.pid) && !isProcessRunning(descendantPid),
+        `owner (${owner.pid}) or descendant (${descendantPid}) survived forced stop`,
+        5_000,
+      );
+    } finally {
+      for (const pid of [owner.pid, descendantPid]) {
+        if (pid && isProcessRunning(pid)) process.kill(pid, "SIGKILL");
+      }
+    }
+  });
+}
+
+console.log("=== Daemon stop ownership regression tests passed ===");

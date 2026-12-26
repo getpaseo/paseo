@@ -4,6 +4,8 @@ import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { verifyAsciiBundle } from "../../../scripts/gpui.mjs";
+
 const gpuiDir = fileURLToPath(new URL(".", import.meta.url));
 export const DEFAULT_CANONICAL_ICNS_PATH = path.resolve(gpuiDir, "../../desktop/assets/icon.icns");
 export const DEFAULT_CLI_ICON_PNG_PATH = path.join(
@@ -128,6 +130,31 @@ export function verifyMacosAppIcon(
   return { bundledIconPath, hasAssetsCar };
 }
 
+function readExecutableEntitlements(executable) {
+  const xml = execFileSync("codesign", ["-d", "--entitlements", "-", "--xml", executable]);
+  if (xml.length === 0) return {};
+  return JSON.parse(
+    execFileSync("plutil", ["-convert", "json", "-o", "-", "--", "-"], { input: xml }),
+  );
+}
+
+/**
+ * Dictation records from the microphone. Without the usage string the system refuses the
+ * microphone without asking, and a hardened-runtime app also needs the audio-input entitlement.
+ */
+export function verifyMacosMicrophoneAccess(info, entitlements) {
+  assert.ok(
+    typeof info.NSMicrophoneUsageDescription === "string" &&
+      info.NSMicrophoneUsageDescription.trim().length > 0,
+    "Info.plist must declare a non-empty NSMicrophoneUsageDescription",
+  );
+  assert.equal(
+    entitlements["com.apple.security.device.audio-input"],
+    true,
+    "The app must be signed with the com.apple.security.device.audio-input entitlement",
+  );
+}
+
 function version(value) {
   const parts = value.split(".").map(Number);
   return (parts[0] * 256 + (parts[1] ?? 0)) * 256 + (parts[2] ?? 0);
@@ -147,34 +174,25 @@ export function verifyMacosPackage(appPath, options = {}) {
     : [];
 
   verifyMacosAppIcon(app, { info, ...options });
+  verifyAsciiBundle(path.join(contents, "Resources", "index.bundle"));
 
   execFileSync("codesign", ["--verify", "--deep", "--strict", app], { stdio: "inherit" });
   const signature = spawnSync("codesign", ["-dvvv", executable], { encoding: "utf8" });
   assert.equal(signature.status, 0, signature.stderr);
+  const entitlements = readExecutableEntitlements(executable);
   if (
     signature.stderr.includes("Signature=adhoc") &&
     /flags=[^\n]*\bruntime\b/.test(signature.stderr) &&
     libraries.length > 0
   ) {
-    const entitlements = execFileSync("codesign", [
-      "-d",
-      "--entitlements",
-      "-",
-      "--xml",
-      executable,
-    ]);
-    assert.ok(entitlements.length > 0, "Ad-hoc app has no library-validation entitlement");
-    const values = JSON.parse(
-      execFileSync("plutil", ["-convert", "json", "-o", "-", "--", "-"], {
-        input: entitlements,
-      }),
-    );
     assert.equal(
-      values["com.apple.security.cs.disable-library-validation"],
+      entitlements["com.apple.security.cs.disable-library-validation"],
       true,
       "Ad-hoc app cannot satisfy Team ID library validation on a Mac with SIP enabled",
     );
   }
+
+  verifyMacosMicrophoneAccess(info, entitlements);
 
   assert.ok(info.LSMinimumSystemVersion, "The app must declare its minimum macOS version");
   for (const binary of [executable, ...libraries]) {
@@ -190,7 +208,7 @@ export function verifyMacosPackage(appPath, options = {}) {
   }
 
   console.log(
-    `PASS: bundle icon, signatures, ad-hoc library loading policy, and macOS deployment targets: ${app}`,
+    `PASS: bundle icon, pure-ASCII JS bundle, signatures, ad-hoc library loading policy, microphone access, and macOS deployment targets: ${app}`,
   );
 }
 

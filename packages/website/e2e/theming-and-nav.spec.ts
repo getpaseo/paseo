@@ -99,8 +99,8 @@ test.describe("light and dark theming", () => {
     await test.step("updates dynamically when OS preference changes to dark", async () => {
       await page.emulateMedia({ colorScheme: "dark" });
       await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
-      await expect(page.locator('meta[name="theme-color"]')).toHaveAttribute("content", "#101615");
-      await expect(page.locator("body")).toHaveCSS("background-color", "rgb(16, 22, 21)");
+      await expect(page.locator('meta[name="theme-color"]')).toHaveAttribute("content", "#000000");
+      await expect(page.locator("body")).toHaveCSS("background-color", "rgb(0, 0, 0)");
     });
   });
 
@@ -330,3 +330,16 @@ for (const viewport of [
     });
   });
 }
+
+test("names every homepage section after its heading", async ({ page }) => {
+  await page.goto("/");
+  await waitForHydration(page);
+  const main = page.getByRole("main");
+  const titles = await main.getByRole("heading", { level: 2 }).allInnerTexts();
+  expect(titles).not.toHaveLength(0);
+  await expect(main.getByRole("region")).toHaveCount(titles.length);
+  for (const name of titles) {
+    const section = main.getByRole("region", { name, exact: true });
+    await expect(section.getByRole("heading", { level: 2, name, exact: true })).toHaveCount(1);
+  }
+});

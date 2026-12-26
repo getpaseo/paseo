@@ -9,7 +9,7 @@ import {
   publishCurrentViewportSnapshot,
   ViewportContext,
 } from "./viewport-context";
-import { buildViewportSnapshotFromWeb, isCompactViewportWidth } from "./viewport-model";
+import { buildViewportSnapshotFromWeb, isPhoneShell } from "./viewport-model";
 
 export function ViewportProvider({ children }: { children: ReactNode }) {
   const { width, height, fontScale } = useWindowDimensions();
@@ -43,7 +43,7 @@ export function ViewportProvider({ children }: { children: ReactNode }) {
     };
   }, [snapshot]);
 
-  const isCompact = isCompactViewportWidth(snapshot.width);
+  const isCompact = isPhoneShell(snapshot);
 
   return (
     <ViewportContext.Provider value={snapshot}>

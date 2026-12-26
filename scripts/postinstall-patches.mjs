@@ -11,7 +11,8 @@ const patchedPackages = [
   // Wait 1000 ms (react-navigation#13217) instead of 100 ms for browser popstate after
   // history.go(n), and track the target entry id + replacement path so a late popstate settles
   // in place instead of triggering the user-Back resetRoot listener (#9189, expo/expo#50374).
-  // Remove when the installed expo-router includes this fix.
+  // The navigation store also replays immediate writes at the next layout flush. Keep that
+  // hunk until useSyncState marks only batched writes as pending. Retire each fix independently.
   {
     nodeModulesPath: "node_modules/expo-router",
     patchPrefix: "expo-router+",
@@ -122,6 +123,8 @@ const patchedPackages = [
   // keeps a dismissing modal's status through its final onChange(-1), so a modal with
   // enableDismissOnClose=false that unmounts while presented still leaves the portal, and removes
   // the portal of a modal that unmounts before its opening animation starts.
+  // Uses overflow: "clip" on web so browser/Playwright scrollIntoView cannot scroll the hosting
+  // container and shift a bottom sheet's drag handle up over its backdrop.
   // Dimensions subscription cleanup: https://github.com/gorhom/react-native-bottom-sheet/issues/2734
   // and https://github.com/gorhom/react-native-bottom-sheet/pull/2751. Remove the useAnimatedLayout
   // hunks once an installed release includes the cleanup; retain the other local hunks.
@@ -160,6 +163,13 @@ const patchedPackages = [
   {
     nodeModulesPath: "node_modules/@mattermost/react-native-paste-input",
     patchPrefix: "@mattermost+react-native-paste-input+",
+  },
+  // GPUI's V8 has no streams, and the highlight engine extends TransformStream as soon as it is
+  // imported. Paseo pushes code into the tokenizer and never pipes through it. Remove when GPUI
+  // provides TransformStream or the engine no longer requires it at import.
+  {
+    nodeModulesPath: "node_modules/@pierre/highlights",
+    patchPrefix: "@pierre+highlights+",
   },
   // Backport of https://github.com/mermaid-js/mermaid/pull/8459 (lexer half): a flowchart label
   // with an "@" parses. The patch header has the details. Remove when the app uses mermaid 12.

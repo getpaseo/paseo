@@ -3,28 +3,18 @@ import { useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import { View, type TextStyle } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
-import type { HighlightToken } from "@getpaseo/highlight/themes";
 import { isWeb } from "@/constants/platform";
 import { CODE_SURFACE_DATASET } from "@/styles/code-surface";
 import { syntaxTokenStyleFor } from "@/styles/syntax-token-styles";
 import { DEFAULT_MONO_FONT_STACK } from "@/styles/theme";
 import { inlineUnistylesStyle } from "@/styles/unistyles-inline-style";
-import { tokenizeToLines, useHighlightEngine } from "@/utils/highlight-cache";
-import { CHANGED_LINE_INDICES, PREVIEW_AFTER, PREVIEW_BEFORE } from "./preview-snippet";
-
-// Snippets are TypeScript; the cache keys grammar selection off the extension.
-const PREVIEW_EXTENSION = "ts";
+import { buildPreviewRows, type PreviewRowType } from "./preview-rows";
 
 // GitHub diff tints, matching git/diff-pane.tsx (addLineContainer /
 // removeLineContainer). Hardcoded rgba is the documented diff exception to the
 // "no raw hex outside the palette" rule (docs/design.md §13).
 const REMOVED_TINT = "rgba(248, 81, 73, 0.1)";
 const ADDED_TINT = "rgba(46, 160, 67, 0.15)";
-
-// Zero-width space keeps blank lines at full line height.
-const ZERO_WIDTH = "​";
-
-type RowType = "context" | "add" | "remove";
 
 interface PreviewOverrides {
   contentFontSize?: number;
@@ -71,78 +61,12 @@ function buildContentOverride(overrides: PreviewOverrides | undefined): TextStyl
   return inlineUnistylesStyle({ fontSize, lineHeight: Math.round(fontSize * 1.4) });
 }
 
-interface KeyedToken {
-  key: string;
-  style: string | null;
-  text: string;
-}
-
-interface UnifiedRow {
-  key: string;
-  type: RowType;
-  marker: string;
-  tokens: KeyedToken[] | null;
-  fallbackText: string;
-}
-
-function makeRow(
-  key: string,
-  type: RowType,
-  marker: string,
-  text: string,
-  raw: HighlightToken[] | null,
-): UnifiedRow {
-  const tokens =
-    raw && raw.length > 0
-      ? raw.map((token, index) => ({
-          key: `${key}-${index}`,
-          style: token.style,
-          text: token.text,
-        }))
-      : null;
-  return { key, type, marker, tokens, fallbackText: text.length > 0 ? text : ZERO_WIDTH };
-}
-
-function tokenizePreviewLines({
-  lines,
-  highlightLoaded,
-}: {
-  lines: readonly string[];
-  highlightLoaded: boolean;
-}): ReturnType<typeof tokenizeToLines> {
-  if (!highlightLoaded) return null;
-  return tokenizeToLines(lines.join("\n"), PREVIEW_EXTENSION);
-}
-
-// Interleave the before/after snippet into a single unified diff: unchanged lines
-// appear once as context; a changed line emits a "-" removed row (from BEFORE)
-// followed by a "+" added row (from AFTER). Tokens are precomputed with stable
-// keys so the renderer never keys off an array index.
-function buildUnifiedRows({ highlightLoaded }: { highlightLoaded: boolean }): UnifiedRow[] {
-  const beforeLines = tokenizePreviewLines({ lines: PREVIEW_BEFORE, highlightLoaded });
-  const afterLines = tokenizePreviewLines({ lines: PREVIEW_AFTER, highlightLoaded });
-  const rows: UnifiedRow[] = [];
-  for (let index = 0; index < PREVIEW_BEFORE.length; index += 1) {
-    if (CHANGED_LINE_INDICES.has(index)) {
-      rows.push(
-        makeRow(`r-${index}`, "remove", "- ", PREVIEW_BEFORE[index], beforeLines?.[index] ?? null),
-      );
-      rows.push(
-        makeRow(`a-${index}`, "add", "+ ", PREVIEW_AFTER[index], afterLines?.[index] ?? null),
-      );
-    } else {
-      rows.push(
-        makeRow(`c-${index}`, "context", "  ", PREVIEW_BEFORE[index], beforeLines?.[index] ?? null),
-      );
-    }
-  }
-  return rows;
-}
+const PREVIEW_ROWS = buildPreviewRows();
 
 // Marker color follows the diff stat tokens; a single style ref per type keeps it
 // off the new-array-as-prop path. The marker is a child of the code <Text>, so it
 // inherits the mono font + (draft) size and only overrides its color.
-function markerStyle(type: RowType) {
+function markerStyle(type: PreviewRowType) {
   if (type === "add") return styles.markerAdd;
   if (type === "remove") return styles.markerRemove;
   return styles.markerContext;
@@ -155,8 +79,6 @@ function markerStyle(type: RowType) {
 // inline styles for live-while-typing feedback on the code font.
 export function AppearancePreview({ overrides }: AppearancePreviewProps) {
   const { t } = useTranslation();
-  const highlightLoaded = useHighlightEngine() !== null;
-  const rows = useMemo(() => buildUnifiedRows({ highlightLoaded }), [highlightLoaded]);
   const contentOverride = useMemo(() => buildContentOverride(overrides), [overrides]);
   const codeOverride = useMemo(() => buildCodeOverride(overrides), [overrides]);
   const contentStyle = useMemo(() => [styles.contentSample, contentOverride], [contentOverride]);
@@ -164,7 +86,7 @@ export function AppearancePreview({ overrides }: AppearancePreviewProps) {
   const addRowStyle = useMemo(() => [styles.row, styles.addRow], []);
   const removeRowStyle = useMemo(() => [styles.row, styles.removeRow], []);
 
-  function rowStyle(type: RowType) {
+  function rowStyle(type: PreviewRowType) {
     if (type === "add") return addRowStyle;
     if (type === "remove") return removeRowStyle;
     return styles.row;
@@ -178,20 +100,18 @@ export function AppearancePreview({ overrides }: AppearancePreviewProps) {
       style={styles.card}
     >
       <Text style={contentStyle}>{t("settings.appearance.syntax.previewContent")}</Text>
-      {rows.map((row) => (
+      {PREVIEW_ROWS.map((row) => (
         <View key={row.key} style={rowStyle(row.type)}>
           <Text style={codeStyle}>
             <Text style={markerStyle(row.type)}>{row.marker}</Text>
-            {row.tokens
-              ? row.tokens.map((token) => (
-                  <Text
-                    key={token.key}
-                    style={token.style ? syntaxTokenStyleFor(token.style) : undefined}
-                  >
-                    {token.text}
-                  </Text>
-                ))
-              : row.fallbackText}
+            {row.tokens.map((token) => (
+              <Text
+                key={token.key}
+                style={token.style ? syntaxTokenStyleFor(token.style) : undefined}
+              >
+                {token.text}
+              </Text>
+            ))}
           </Text>
         </View>
       ))}

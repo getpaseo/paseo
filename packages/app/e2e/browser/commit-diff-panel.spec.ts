@@ -3,6 +3,7 @@ import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { ElementHandle, Locator, Page } from "@playwright/test";
 import { test, expect } from "../support/fixtures";
+import { scrollOwner } from "../support/helpers/scroll-owner";
 import { openChangesTreePanel } from "../support/helpers/workspace-tabs";
 
 const COMMIT_SUBJECT = "Show commit timestamps";
@@ -52,9 +53,7 @@ test("long workspace history scrolls without crowding out changed files", async 
   await page.screenshot({ path: test.info().outputPath("commits-and-changed-files.png") });
 
   const sidebarWidth = await panel.evaluate((element) => element.getBoundingClientRect().width);
-  const resizeHandle = page
-    .getByTestId("workspace-explorer-sidebar-resize-handle")
-    .getByRole("separator");
+  const resizeHandle = page.getByTestId("workspace-explorer-sidebar-resize-handle");
   const handleBox = await resizeHandle.boundingBox();
   if (!handleBox) throw new Error("Explorer sidebar resize handle has no bounds");
   const handleX = handleBox.x + handleBox.width / 2;
@@ -279,19 +278,6 @@ async function createLongHistory(repoPath: string) {
       stdio: "ignore",
     });
   }
-}
-
-/** Find the nearest scroll viewport, never a different scrolling ancestor. */
-async function scrollOwner(content: Locator): Promise<ElementHandle<HTMLElement>> {
-  return content.evaluateHandle((element) => {
-    let owner: HTMLElement | null =
-      element instanceof HTMLElement ? element : element.parentElement;
-    while (owner) {
-      if (/^(auto|scroll)$/.test(getComputedStyle(owner).overflowY)) return owner;
-      owner = owner.parentElement;
-    }
-    throw new Error("Content has no vertical scroll owner");
-  });
 }
 
 async function wheelDown(page: Page, owner: ElementHandle<HTMLElement>, delta: number) {

@@ -107,10 +107,10 @@ Keep generated screenshots, recordings, and run logs outside the repository.
 
 ## Stacked adaptive sheets
 
-`stacked-pairing.ad` opens the welcome screen's pairing sheet and then the root-mounted host
-confirmation. It first types without tapping the input to verify autofocus, then cancels the
-confirmation, closes and reopens the underlying sheet, confirms again,
-and completes the password retry. `stacked-settings.ad` checks the same return and retry through
+`stacked-pairing.ad` opens the pairing sheet from the welcome screen's Connect manually sheet, and
+then the root-mounted host confirmation. It first types without tapping the input to verify
+autofocus, then cancels the confirmation, goes back to the methods and reopens the pairing sheet,
+confirms again, and completes the password retry. `stacked-settings.ad` checks the same return and retry through
 Settings → add host → Direct connection → URI. Run both on phones and tablets so both the
 bottom sheet and centered dialog are exercised.
 
