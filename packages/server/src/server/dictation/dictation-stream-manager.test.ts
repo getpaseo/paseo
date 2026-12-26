@@ -5,6 +5,7 @@ import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
 import { EventEmitter } from "node:events";
 import { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import pino from "pino";
+import { WSInboundMessageSchema } from "../messages.js";
 
 import {
   DictationStreamManager,
@@ -1437,30 +1438,20 @@ describe("DictationStreamManager (progress-resetting watchdog and debug audio ga
       transportFactory: () => ({
         send(raw: string | Uint8Array | ArrayBuffer) {
           if (typeof raw !== "string") return;
-          const parsed = JSON.parse(raw) as {
-            type: string;
-            message?: {
-              type: string;
-              dictationId?: string;
-              format?: string;
-              seq?: number;
-              audio?: string;
-              finalSeq?: number;
-            };
-          };
-          const msg = parsed.message;
-          if (!msg) return;
+          const envelope = WSInboundMessageSchema.parse(JSON.parse(raw));
+          if (envelope.type !== "session") return;
+          const msg = envelope.message;
           if (msg.type === "dictation_stream_start") {
-            void manager.handleStart(msg.dictationId!, msg.format!);
+            void manager.handleStart(msg.dictationId, msg.format);
           } else if (msg.type === "dictation_stream_chunk") {
             void manager.handleChunk({
-              dictationId: msg.dictationId!,
-              seq: msg.seq!,
-              audioBase64: msg.audio!,
-              format: msg.format!,
+              dictationId: msg.dictationId,
+              seq: msg.seq,
+              audioBase64: msg.audio,
+              format: msg.format,
             });
           } else if (msg.type === "dictation_stream_finish") {
-            void manager.handleFinish(msg.dictationId!, msg.finalSeq!);
+            void manager.handleFinish(msg.dictationId, msg.finalSeq);
           }
         },
         close() {},
