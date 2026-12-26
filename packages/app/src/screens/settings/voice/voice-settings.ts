@@ -150,8 +150,59 @@ function withSelected(options: SpeechModelOption[], selected: string): SpeechMod
 // What a page row says about a site before it is opened.
 export type SpeechSiteSummary =
   | { kind: "local"; model: string | null }
-  | { kind: "openai"; model: string; missingKey: boolean }
+  | { kind: "openai"; model: string; missingKey: boolean; discontinuedTts: boolean }
   | { kind: "unknown"; provider: string };
+
+export type TtsBaseUrlError = "required" | "discontinued" | "invalid";
+
+export function classifyOpenAiBaseUrl(
+  url: string | undefined,
+): "official_openai" | "custom_compatible" {
+  const trimmed = url?.trim();
+  if (!trimmed) return "official_openai";
+  try {
+    return new URL(trimmed).hostname.toLowerCase() === "api.openai.com"
+      ? "official_openai"
+      : "custom_compatible";
+  } catch {
+    return "custom_compatible";
+  }
+}
+
+export function hasCustomTtsBaseUrl(
+  site: { baseUrl?: string },
+  envOverrides: Record<string, string>,
+  siteId: SpeechSiteId,
+): boolean {
+  const siteBaseUrl = site.baseUrl?.trim();
+  if (siteBaseUrl) {
+    return classifyOpenAiBaseUrl(siteBaseUrl) === "custom_compatible";
+  }
+  return Boolean(envOverrides[speechSiteFieldPath(siteId, "baseUrl")]);
+}
+
+export function validateOpenAiTtsBaseUrl(
+  baseUrl: string,
+  hasEnvBaseUrl: boolean,
+): TtsBaseUrlError | null {
+  const trimmed = baseUrl.trim();
+  if (!trimmed) {
+    return hasEnvBaseUrl ? null : "required";
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return "invalid";
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    return "invalid";
+  }
+  if (parsed.hostname.toLowerCase() === "api.openai.com") {
+    return "discontinued";
+  }
+  return null;
+}
 
 export function summarizeSpeechSite(input: {
   siteId: SpeechSiteId;
@@ -167,10 +218,19 @@ export function summarizeSpeechSite(input: {
       return { kind: "local", model: model?.label ?? site.model ?? null };
     }
     case "openai":
+      if (kind === "tts") {
+        return {
+          kind: "openai",
+          model: resolveOpenAiModel(kind, site.model),
+          missingKey: false,
+          discontinuedTts: !hasCustomTtsBaseUrl(site, input.envOverrides, siteId),
+        };
+      }
       return {
         kind: "openai",
         model: resolveOpenAiModel(kind, site.model),
         missingKey: !site.hasApiKey && !input.envOverrides[speechSiteFieldPath(siteId, "apiKey")],
+        discontinuedTts: false,
       };
     case "unknown":
       return { kind: "unknown", provider: site.id };

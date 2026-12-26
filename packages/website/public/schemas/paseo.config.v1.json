@@ -899,6 +899,7 @@
                 },
                 {
                   "type": "object",
+                  "description": "OpenAI-compatible text-to-speech server. OpenAI discontinued hosted /v1/audio/speech on api.openai.com (Jan 6, 2027), so a custom non-OpenAI baseUrl is required here or via OPENAI_TTS_BASE_URL / OPENAI_BASE_URL. Existing configs without baseUrl remain readable but TTS is marked unavailable until updated.",
                   "properties": {
                     "provider": {
                       "type": "string",
@@ -906,11 +907,13 @@
                     },
                     "apiKey": {
                       "type": "string",
-                      "minLength": 1
+                      "minLength": 1,
+                      "description": "Optional API key for custom OpenAI-compatible servers."
                     },
                     "baseUrl": {
                       "type": "string",
-                      "minLength": 1
+                      "minLength": 1,
+                      "description": "Base URL of your OpenAI-compatible text-to-speech server (for example, https://your-server/v1). Must not be api.openai.com."
                     },
                     "model": {
                       "type": "string",

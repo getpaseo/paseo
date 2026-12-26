@@ -150,6 +150,7 @@ describe("speech provider form", () => {
   it("keeps the input and allows a retry after a failed save", async () => {
     const form = open({ siteId: "voiceMode.tts" });
     form.setProvider("openai");
+    form.setBaseUrl("https://speech.example/v1");
     form.setApiKey("sk-test");
     form.setVoice("nova");
     const failure = new Error("disk full");
@@ -162,13 +163,117 @@ describe("speech provider form", () => {
     expect(result).toEqual({ status: "failed", error: failure });
     expect(form.getState()).toMatchObject({
       provider: "openai",
+      baseUrl: "https://speech.example/v1",
       apiKey: "sk-test",
       voice: "nova",
       saving: false,
       canSave: true,
     });
     expect(await savedPatch(form)).toEqual({
-      voiceMode: { tts: { provider: "openai", apiKey: "sk-test", voice: "nova" } },
+      voiceMode: {
+        tts: {
+          provider: "openai",
+          baseUrl: "https://speech.example/v1",
+          apiKey: "sk-test",
+          voice: "nova",
+        },
+      },
+    });
+  });
+
+  it("requires a custom non-OpenAI base URL for Speaking and allows keyless saves", async () => {
+    const form = open({
+      siteId: "voiceMode.tts",
+      site: { provider: "openai", hasApiKey: true },
+    });
+    expect(form.getState()).toMatchObject({
+      isDiscontinuedTts: true,
+      baseUrlError: "required",
+      canSave: false,
+    });
+
+    form.setBaseUrl("https://api.openai.com/v1");
+    expect(form.getState()).toMatchObject({
+      isDiscontinuedTts: true,
+      baseUrlError: "discontinued",
+      showBaseUrlError: true,
+      canSave: false,
+    });
+
+    form.setBaseUrl("not-a-url");
+    expect(form.getState()).toMatchObject({
+      baseUrlError: "invalid",
+      showBaseUrlError: true,
+      canSave: false,
+    });
+
+    form.setBaseUrl("");
+    expect(form.getState()).toMatchObject({
+      baseUrlError: "required",
+      showBaseUrlError: true,
+      canSave: false,
+    });
+
+    form.setBaseUrl("http://127.0.0.1:8880/v1");
+    expect(form.getState()).toMatchObject({
+      isDiscontinuedTts: false,
+      baseUrlError: null,
+      showBaseUrlError: false,
+      canSave: true,
+    });
+    expect(await savedPatch(form)).toEqual({
+      voiceMode: { tts: { provider: "openai", baseUrl: "http://127.0.0.1:8880/v1" } },
+    });
+  });
+
+  it("allows editing a custom Speaking site without an API key when env provides the base URL", async () => {
+    const form = open({
+      siteId: "voiceMode.tts",
+      site: { provider: "openai", hasApiKey: false },
+      envOverrides: { "features.voiceMode.tts.baseUrl": "OPENAI_TTS_BASE_URL" },
+    });
+    expect(form.getState()).toMatchObject({
+      isDiscontinuedTts: false,
+      baseUrlError: null,
+      canSave: false,
+    });
+
+    form.setVoice("nova");
+    expect(form.getState().canSave).toBe(true);
+    expect(await savedPatch(form)).toEqual({
+      voiceMode: { tts: { provider: "openai", voice: "nova" } },
+    });
+  });
+
+  it("flags a legacy Speaking site with explicit api.openai.com baseUrl", () => {
+    const form = open({
+      siteId: "voiceMode.tts",
+      site: { provider: "openai", hasApiKey: false, baseUrl: "https://api.openai.com/v1" },
+    });
+    expect(form.getState()).toMatchObject({
+      isDiscontinuedTts: true,
+      baseUrlError: "discontinued",
+      showBaseUrlError: true,
+      canSave: false,
+    });
+  });
+
+  it("switches a legacy Speaking site from OpenAI-compatible to Local", async () => {
+    const form = open({
+      siteId: "voiceMode.tts",
+      site: { provider: "openai", hasApiKey: true },
+    });
+    expect(form.getState().canSave).toBe(false);
+
+    form.setProvider("local");
+    expect(form.getState()).toMatchObject({
+      provider: "local",
+      isDiscontinuedTts: false,
+      baseUrlError: null,
+      canSave: true,
+    });
+    expect(await savedPatch(form)).toEqual({
+      voiceMode: { tts: { provider: "local" } },
     });
   });
 });

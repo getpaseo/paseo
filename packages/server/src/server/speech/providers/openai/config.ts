@@ -124,6 +124,15 @@ export function isOpenAiEndpointUsable(
   return target.endpointKind === "custom_compatible" || target.apiKey !== undefined;
 }
 
+export function isOpenAiTtsEndpointUsable(
+  site: { apiKey?: string; baseUrl?: string } | undefined,
+): boolean {
+  if (!site) {
+    return false;
+  }
+  return resolveOpenAiClientTarget(site).endpointKind === "custom_compatible";
+}
+
 export function createOpenAiClient(target: OpenAiClientTarget): OpenAI {
   if (target.endpointKind === "custom_compatible") {
     // Never forward host OPENAI_ORG_ID or OPENAI_PROJECT_ID to third-party servers.
@@ -213,7 +222,8 @@ function resolveTts(
 ): Partial<TTSConfig> | undefined {
   const config = site?.provider === "openai" ? site : undefined;
   const endpoint = resolveOpenAiEndpoint("tts", config, env);
-  if (!isOpenAiEndpointUsable(endpoint)) {
+  // OpenAI discontinued hosted /v1/audio/speech on api.openai.com (Jan 6, 2027).
+  if (!isOpenAiTtsEndpointUsable(endpoint)) {
     return undefined;
   }
   return {

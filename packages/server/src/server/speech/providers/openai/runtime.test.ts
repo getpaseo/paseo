@@ -40,7 +40,7 @@ describe("initializeOpenAiSpeechServices", () => {
       openaiConfig: {
         stt: { apiKey: "sk-test" },
         dictationStt: { apiKey: "sk-test" },
-        tts: { apiKey: "sk-test" },
+        tts: { apiKey: "sk-test", baseUrl: "https://tts.example/v1" },
       },
       existing: {
         turnDetectionService: null,
@@ -54,6 +54,43 @@ describe("initializeOpenAiSpeechServices", () => {
     expect(services.sttService).toBeInstanceOf(OpenAISTT);
     expect(services.dictationSttService).toBeInstanceOf(OpenAISTT);
     expect(services.ttsService).toBeInstanceOf(OpenAITTS);
+    expect(services.ttsService?.id).toBe("openai");
+  });
+
+  test("refuses to construct OpenAITTS for official api.openai.com and logs discontinued warning", () => {
+    const { logger, lines } = createCapturingLogger();
+    const providers = {
+      dictationStt: { provider: "local", explicit: false },
+      voiceTurnDetection: { provider: "local", explicit: false, enabled: false },
+      voiceStt: { provider: "local", explicit: false },
+      voiceTts: { provider: "openai", explicit: true },
+    } as const;
+
+    for (const openaiConfig of [
+      undefined,
+      { tts: { apiKey: "sk-test" } },
+      { tts: { apiKey: "sk-test", baseUrl: "https://api.openai.com/v1" } },
+    ]) {
+      lines.length = 0;
+      expect(getOpenAiSpeechAvailability(openaiConfig).tts).toBe(false);
+      validateOpenAiCredentialRequirements({ providers, openaiConfig, logger });
+      expect(lines).toHaveLength(1);
+      expect(lines[0]).toContain("Jan 6, 2027");
+      expect(lines[0]).toContain("OpenAI-compatible");
+
+      const services = initializeOpenAiSpeechServices({
+        providers,
+        openaiConfig,
+        existing: {
+          turnDetectionService: null,
+          sttService: null,
+          ttsService: null,
+          dictationSttService: null,
+        },
+        logger,
+      });
+      expect(services.ttsService).toBeNull();
+    }
   });
 
   test("treats keyless custom baseUrl as available and initializes services without warning", () => {

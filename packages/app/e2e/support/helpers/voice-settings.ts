@@ -38,7 +38,10 @@ export async function openSpeechSite(page: Page, label: SpeechSiteLabel): Promis
   return sheet;
 }
 
-export function providerOption(sheet: Locator, provider: "Local" | "OpenAI"): Locator {
+export function providerOption(
+  sheet: Locator,
+  provider: "Local" | "OpenAI" | "OpenAI-compatible",
+): Locator {
   return sheet.getByRole("button", { name: provider, exact: true });
 }
 
@@ -71,15 +74,22 @@ export async function readSpeechSite(siteId: SpeechSiteId): Promise<Record<strin
   }
 }
 
-/** Puts a speech site back to the default provider so later tests start from a known state. */
-export async function resetSpeechSite(siteId: SpeechSiteId): Promise<void> {
+export async function seedSpeechSite(
+  siteId: SpeechSiteId,
+  patch: Record<string, unknown>,
+): Promise<void> {
   const client = await connectNewWorkspaceDaemonClient({ ownProjects: false });
   try {
     const [feature, site] = siteId.split(".");
-    await client.patchDaemonConfig({ features: { [feature]: { [site]: { provider: "local" } } } });
+    await client.patchDaemonConfig({ features: { [feature]: { [site]: patch } } });
   } finally {
     await client.close().catch(() => undefined);
   }
+}
+
+/** Puts a speech site back to the default provider so later tests start from a known state. */
+export async function resetSpeechSite(siteId: SpeechSiteId): Promise<void> {
+  await seedSpeechSite(siteId, { provider: "local" });
 }
 
 /** Makes the daemon's config file unreadable for the duration of `run`. */

@@ -18,6 +18,8 @@ vi.mock("./providers/local/runtime.js", () => ({
 }));
 
 vi.mock("./providers/openai/runtime.js", () => ({
+  OPENAI_TTS_DISCONTINUED_MESSAGE:
+    "OpenAI discontinued Text-to-Speech on Jan 6, 2027. Switch to Local or set an OpenAI-compatible server URL.",
   getOpenAiSpeechAvailability: () => ({ configured: false }),
   initializeOpenAiSpeechServices: (args: {
     existing: {
@@ -166,6 +168,94 @@ describe("createSpeechService readiness", () => {
     expect(readiness.dictation.reasonCode).toBe("disabled");
     expect(readiness.voiceFeature.available).toBe(true);
     expect(readiness.voiceFeature.reasonCode).toBe("ready");
+
+    await runtime.stop();
+  });
+
+  it("marks realtime voice tts_unavailable with actionable discontinued message for official OpenAI TTS", async () => {
+    const voiceStt = createStubStt("local");
+    const turnDetection = createStubTurnDetection("local");
+
+    initializeLocalSpeechServicesMock.mockResolvedValue({
+      turnDetectionService: turnDetection,
+      sttService: voiceStt,
+      ttsService: null,
+      dictationSttService: null,
+      localVoiceTtsProvider: null,
+      localModelConfig: null,
+      availability: {
+        configured: false,
+        modelsDir: null,
+      },
+      cleanup: () => {},
+    });
+
+    const runtime = createSpeechService({
+      logger: pino({ level: "silent" }),
+      speechConfig: createSpeechConfig({
+        dictationStt: { provider: "local", enabled: false, explicit: true },
+        voiceTurnDetection: { provider: "local", enabled: true, explicit: true },
+        voiceStt: { provider: "local", enabled: true, explicit: true },
+        voiceTts: { provider: "openai", enabled: true, explicit: true },
+      }),
+    });
+    runtime.start();
+    await runtime.ready;
+
+    const readiness = runtime.getReadiness();
+    expect(readiness.realtimeVoice.available).toBe(false);
+    expect(readiness.realtimeVoice.reasonCode).toBe("tts_unavailable");
+    expect(readiness.realtimeVoice.message).toContain("Jan 6, 2027");
+    expect(readiness.realtimeVoice.message).toContain("OpenAI-compatible");
+
+    await runtime.stop();
+  });
+
+  it("uses TextToSpeechProvider.id when logging effective providers", async () => {
+    const voiceStt = createStubStt("local");
+    const voiceTts = createStubTts("custom-plugin-tts");
+    const turnDetection = createStubTurnDetection("local");
+    const logLines: string[] = [];
+
+    initializeLocalSpeechServicesMock.mockResolvedValue({
+      turnDetectionService: turnDetection,
+      sttService: voiceStt,
+      ttsService: voiceTts,
+      dictationSttService: null,
+      localVoiceTtsProvider: null,
+      localModelConfig: null,
+      availability: {
+        configured: false,
+        modelsDir: null,
+      },
+      cleanup: () => {},
+    });
+
+    const runtime = createSpeechService({
+      logger: pino(
+        { level: "info" },
+        {
+          write(chunk: string) {
+            logLines.push(chunk);
+          },
+        },
+      ),
+      speechConfig: createSpeechConfig({
+        dictationStt: { provider: "local", enabled: false, explicit: true },
+        voiceTurnDetection: { provider: "local", enabled: true, explicit: true },
+        voiceStt: { provider: "local", enabled: true, explicit: true },
+        voiceTts: { provider: "openai", enabled: true, explicit: true },
+      }),
+    });
+    runtime.start();
+    await runtime.ready;
+
+    const completionLine = logLines
+      .map(
+        (line) => JSON.parse(line) as { msg?: string; effectiveProviders?: { voiceTts?: string } },
+      )
+      .find((entry) => entry.msg === "Speech provider reconciliation completed");
+    expect(completionLine?.effectiveProviders?.voiceTts).toBe("custom-plugin-tts");
 
     await runtime.stop();
   });
