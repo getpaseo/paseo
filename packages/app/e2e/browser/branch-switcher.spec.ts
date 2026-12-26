@@ -1,4 +1,5 @@
-import { writeFile, unlink } from "node:fs/promises";
+import { execFileSync } from "node:child_process";
+import { readdir, readFile, rm, writeFile, unlink } from "node:fs/promises";
 import path from "node:path";
 import { expect, test, type Page } from "../support/fixtures";
 import { daemonWsRoutePattern } from "../support/helpers/daemon-port";
@@ -190,6 +191,55 @@ test.describe("Branch switcher", () => {
         )
         .toBe("dev");
     } finally {
+      await workspace.cleanup();
+    }
+  });
+
+  test("restoring stashed changes keeps to this branch while another worktree stashes", async ({
+    page,
+  }) => {
+    test.setTimeout(90_000);
+    const workspace = await seedWorkspace({
+      repoPrefix: "branch-stash-",
+      repo: { branches: ["main", "dev"] },
+    });
+    const agentWorktree = `${workspace.repoPath}-agent`;
+    const git = (cwd: string, ...args: string[]) =>
+      execFileSync("git", args, { cwd, stdio: "pipe" });
+
+    try {
+      git(workspace.repoPath, "worktree", "add", "-b", "agent", agentWorktree);
+      await gotoAppShell(page);
+      await waitForSidebarHydration(page);
+      await switchWorkspaceViaSidebar({
+        page,
+        serverId: getServerId(),
+        workspaceId: workspace.workspaceId,
+      });
+      await openChangesPanel(page);
+      await expectWorkspaceBranch(page, "main");
+
+      await writeFile(path.join(workspace.repoPath, "mine.txt"), "my work\n");
+      await expect(page.getByRole("button", { name: "Commit", exact: true })).toBeVisible({
+        timeout: 30_000,
+      });
+      page.once("dialog", (dialog) => dialog.accept());
+      await switchBranchFromChangesPanel(page, { from: "main", to: "dev" });
+      await expectWorkspaceBranch(page, "dev");
+
+      page.once("dialog", async (dialog) => {
+        expect(dialog.message()).toContain("Restore stashed changes?");
+        await writeFile(path.join(agentWorktree, "agent.txt"), "agent work\n");
+        git(agentWorktree, "stash", "push", "--include-untracked");
+        await dialog.accept();
+      });
+      await switchBranchFromChangesPanel(page, { from: "dev", to: "main" });
+
+      await expect(page.getByText("Stashed changes restored")).toBeVisible({ timeout: 30_000 });
+      expect(await readFile(path.join(workspace.repoPath, "mine.txt"), "utf8")).toBe("my work\n");
+      expect(await readdir(workspace.repoPath)).not.toContain("agent.txt");
+    } finally {
+      await rm(agentWorktree, { recursive: true, force: true });
       await workspace.cleanup();
     }
   });
