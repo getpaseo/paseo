@@ -116,12 +116,46 @@ function contiguousCoverageEnd(
   return endSeq >= startSeq ? endSeq : null;
 }
 
+/**
+ * Shared row-count and serialized JSON array byte meter used across backward selection,
+ * prompt-jump right-extension, and forward catch-up. Enforces the 1-item progress floor.
+ */
+class PageBudgetMeter {
+  private arrayBytes = 2; // "[]"
+  private rowCount = 0;
+
+  constructor(
+    private readonly budget: TimelinePageBudget,
+    private readonly rowCap: number,
+  ) {}
+
+  get rows(): number {
+    return this.rowCount;
+  }
+
+  hasItemCapacity(otherItems = 0): boolean {
+    return this.rowCount + otherItems < this.rowCap;
+  }
+
+  tryAdmitRow(bytes: number, otherItems = 0): boolean {
+    const comma = this.rowCount === 0 ? 0 : 1;
+    const totalItems = this.rowCount + otherItems;
+    if (
+      totalItems > 0 &&
+      (totalItems >= this.rowCap || this.arrayBytes + comma + bytes > this.budget.maxBytes)
+    ) {
+      return false;
+    }
+    this.arrayBytes += comma + bytes;
+    this.rowCount += 1;
+    return true;
+  }
+}
+
 interface BackwardWindowSelection {
   first: TimelinePageRowShape;
   last: TimelinePageRowShape;
-  count: number;
-  arrayBytes: number;
-  rowCap: number;
+  meter: PageBudgetMeter;
 }
 
 /**
@@ -137,27 +171,23 @@ function selectBackwardWindow(
   budget: TimelinePageBudget,
 ): BackwardWindowSelection | null {
   const targetRows = resolveEffectiveLimit(input.limit, budget);
-  const rowCap = input.wholeTurns ? budget.maxRows : targetRows;
+  const meter = new PageBudgetMeter(budget, input.wholeTurns ? budget.maxRows : targetRows);
   let first: TimelinePageRowShape | undefined;
   let last: TimelinePageRowShape | undefined;
-  let count = 0;
-  let arrayBytes = 2; // "[]"
   for (const row of source.shapesAtOrBefore(ceiling)) {
-    if (first !== undefined) {
-      if (count >= targetRows && (!input.wholeTurns || !continuesShape(row, first))) {
-        break;
-      }
-      if (count >= rowCap || arrayBytes + 1 + row.bytes > budget.maxBytes) {
-        break;
-      }
+    if (
+      first !== undefined &&
+      meter.rows >= targetRows &&
+      (!input.wholeTurns || !continuesShape(row, first))
+    ) {
+      break;
     }
-    arrayBytes += (count === 0 ? 0 : 1) + row.bytes;
-    count += 1;
+    if (!meter.tryAdmitRow(row.bytes)) break;
     first = row;
     last ??= row;
   }
   if (!first || !last) return null;
-  return { first, last, count, arrayBytes, rowCap };
+  return { first, last, meter };
 }
 
 function selectTail(
@@ -183,30 +213,20 @@ function selectAfter(
   budget: TimelinePageBudget,
 ): ProjectedTimelinePageSelection {
   const startSeq = Math.max(input.bounds.minSeq, (input.cursorSeq ?? input.bounds.minSeq - 1) + 1);
-  const effectiveLimit = resolveEffectiveLimit(input.limit, budget);
+  const meter = new PageBudgetMeter(budget, resolveEffectiveLimit(input.limit, budget));
   const anchors = new Set<number>();
   const covered: TimelineSeqRange[] = [];
   const retirements: TimelineRetirement[] = [];
-  let arrayBytes = 2; // "[]"
   for (const range of source.sourceRangesFrom(startSeq)) {
     if (range.startSeq > input.bounds.maxSeq) break;
     if (range.rowSeqStart !== null) {
       if (!anchors.has(range.rowSeqStart)) {
-        const rowBytes = source.rowBytesAt(range.rowSeqStart);
-        const itemCount = anchors.size + retirements.length;
-        const comma = anchors.size === 0 ? 0 : 1;
-        if (
-          itemCount > 0 &&
-          (itemCount >= effectiveLimit || arrayBytes + comma + rowBytes > budget.maxBytes)
-        ) {
-          break;
-        }
-        arrayBytes += comma + rowBytes;
+        if (!meter.tryAdmitRow(source.rowBytesAt(range.rowSeqStart), retirements.length)) break;
         anchors.add(range.rowSeqStart);
       }
     } else {
       // Each retirement counts toward the limit, so a page stays bounded however many it crosses.
-      if (anchors.size + retirements.length >= effectiveLimit) break;
+      if (!meter.hasItemCapacity(retirements.length)) break;
       covered.push({ startSeq: Math.max(range.startSeq, startSeq), endSeq: range.endSeq });
       const retirement =
         range.startSeq >= startSeq ? source.retirementAt(range.startSeq) : undefined;
@@ -258,20 +278,12 @@ function selectBefore(
     // Choose the backward window first so a prompt jump cannot lose its target turn, then spend
     // remaining (R, B) budget extending right to complete that turn.
     let previous = selected.last;
-    let count = selected.count;
-    let arrayBytes = selected.arrayBytes;
     selectedEnd = input.bounds.maxSeq;
     for (const row of source.shapesAfter(endSeq)) {
-      if (
-        !continuesShape(previous, row) ||
-        count >= selected.rowCap ||
-        arrayBytes + 1 + row.bytes > budget.maxBytes
-      ) {
+      if (!continuesShape(previous, row) || !selected.meter.tryAdmitRow(row.bytes)) {
         selectedEnd = row.seqStart - 1;
         break;
       }
-      arrayBytes += 1 + row.bytes;
-      count += 1;
       previous = row;
     }
   }

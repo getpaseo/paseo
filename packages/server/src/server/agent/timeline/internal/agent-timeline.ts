@@ -938,14 +938,11 @@ export class AgentTimeline {
     scope: TimelineScope,
     entries: readonly TimelineEntry[],
   ): Promise<TimelineCommit[]> {
-    const { rows, seqStarts, head } = await this.backendFor(scope).append(
-      scope,
-      entries.map(boundEntry),
-    );
+    const { committed, head } = await this.backendFor(scope).append(scope, entries.map(boundEntry));
     this.track(scope, head);
-    return rows.map((row, index) => ({
+    return committed.map(({ row, seqStart }) => ({
       row,
-      seqStart: seqStarts[index]!,
+      seqStart,
       epoch: head.epoch,
       retirementCount: head.retirementCount,
     }));

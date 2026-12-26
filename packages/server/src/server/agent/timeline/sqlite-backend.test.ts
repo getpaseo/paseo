@@ -1243,20 +1243,26 @@ describe("timeline write byte bounds", () => {
     const hydratedText = new Set<number>();
     const unrecognizedQueries: string[] = [];
     const database = new CountingDatabase(raw, (query, params, rows) => {
-      // Ignore `octet_length(r.row)` / `octet_length(t.text_json)` size metadata queries, which
-      // read SQLite record headers without hydrating row JSON or text payloads into JavaScript.
-      if (/\bselect\b[^]*,\s*row\b[^]*\bfrom\s+timeline_rows\b/i.test(query)) {
-        for (const row of rows) {
+      // Inspect returned records for payload columns (`row`, `text_json`), regardless of SQL
+      // table qualifiers or column order. Metadata-only scans (`octet_length(...) AS bytes`) return
+      // no payload columns; any unexpected payload read records an extra anchor or unrecognized query.
+      for (const row of rows) {
+        if (typeof row !== "object" || row === null) continue;
+        if (Object.hasOwn(row, "row")) {
           const anchor = (row as { seq_start?: unknown }).seq_start;
           if (typeof anchor === "number") hydratedRows.add(anchor);
           else unrecognizedQueries.push(query);
         }
-      }
-      if (/\bselect\s+text_json\b[^]*\bfrom\s+timeline_text\b/i.test(query)) {
-        if (/\bseq_start\s*=\s*\?/i.test(query) && typeof params[1] === "number") {
-          hydratedText.add(params[1]);
-        } else {
-          unrecognizedQueries.push(query);
+        if (Object.hasOwn(row, "text_json")) {
+          const recordAnchor = (row as { seq_start?: unknown }).seq_start;
+          let anchor: number | undefined;
+          if (typeof recordAnchor === "number") {
+            anchor = recordAnchor;
+          } else if (/\bseq_start\s*=\s*\?/i.test(query) && typeof params[1] === "number") {
+            anchor = params[1];
+          }
+          if (anchor !== undefined) hydratedText.add(anchor);
+          else unrecognizedQueries.push(query);
         }
       }
     });
@@ -1551,6 +1557,10 @@ describe("timeline write byte bounds", () => {
     const tail = sqlite.fetch(singleScope, { direction: "tail", limit: 40, wholeTurns: true });
     expect(tail.rows.map((r) => r.seqStart)).toEqual([2]);
     expect(tail.hasOlder).toBe(true);
+    // Served item content is still capped on read by `limitAgentTimelineItemContent` (<= 256 KiB).
+    expect(Buffer.byteLength(JSON.stringify(tail.rows[0]!.item), "utf8")).toBeLessThanOrEqual(
+      256 * 1024,
+    );
 
     const before = sqlite.fetch(singleScope, {
       direction: "before",

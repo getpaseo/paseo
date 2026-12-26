@@ -304,17 +304,16 @@ export class SqliteTimelineBackend implements AgentTimelineBackend {
   append(scope: TimelineScope, entries: readonly TimelineEntry[]): TimelineBackendAppendResult {
     return this.writeWithTextBudget(scope, (sql, record, textBudgetState) => {
       const timestamp = new Date().toISOString();
-      const seqStarts: number[] = [];
-      const rows = entries.map((entry) => {
+      const committed = entries.map((entry) => {
         const row = buildSourceRow(entry, record.next_seq, timestamp);
-        seqStarts.push(foldSourceRow(sql, record, row, textBudgetState));
+        const seqStart = foldSourceRow(sql, record, row, textBudgetState);
         record.next_seq = row.seq + 1;
         if (record.min_seq === 0) record.min_seq = row.seq;
-        return row;
+        return { row, seqStart };
       });
       saveScopeCounters(sql, record);
       // The rows are built for this call, so the caller can own them.
-      return { rows, seqStarts, head: describe(record) };
+      return { committed, head: describe(record) };
     });
   }
 

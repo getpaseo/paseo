@@ -147,17 +147,14 @@ export class MemoryTimelineBackend implements AgentTimelineBackend {
   append(scope: TimelineScope, entries: readonly TimelineEntry[]): TimelineBackendAppendResult {
     const state = this.requireState(scope);
     const timestamp = new Date().toISOString();
-    const rows = entries.map((entry, index) =>
-      buildSourceRow(entry, state.nextSeq + index, timestamp),
-    );
-    const seqStarts: number[] = [];
-    for (const row of rows) {
+    const committed = entries.map((entry) => {
+      const row = buildSourceRow(entry, state.nextSeq, timestamp);
       const projected = state.projection.append(row);
-      seqStarts.push(projected.seqStart);
       state.nextSeq = row.seq + 1;
       if (state.minSeq === 0) state.minSeq = row.seq;
-    }
-    return { rows: rows.map(cloneRow), seqStarts, head: this.describe(state) };
+      return { row: cloneRow(row), seqStart: projected.seqStart };
+    });
+    return { committed, head: this.describe(state) };
   }
 
   isRetired(scope: TimelineScope, entry: TimelineEntry): boolean {
