@@ -3540,6 +3540,7 @@ export const ptBR: TranslationResources = {
         },
         moveUp: "Mover para cima",
         moveDown: "Mover para baixo",
+        reorderItem: "Reordenar {{name}}",
       },
       fonts: {
         title: "Fontes",

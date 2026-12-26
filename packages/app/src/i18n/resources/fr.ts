@@ -3629,6 +3629,7 @@ export const fr: TranslationResources = {
         },
         moveUp: "Monter",
         moveDown: "Descendre",
+        reorderItem: "Réorganiser {{name}}",
       },
       fonts: {
         title: "Polices",

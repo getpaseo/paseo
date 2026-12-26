@@ -3552,6 +3552,7 @@ export const ar: TranslationResources = {
         },
         moveUp: "نقل لأعلى",
         moveDown: "نقل لأسفل",
+        reorderItem: "إعادة ترتيب {{name}}",
       },
       fonts: {
         title: "الخطوط",
