@@ -20,7 +20,7 @@ export interface HtmlFrameDocument {
 }
 
 /**
- * doctype, CSP meta (first element), viewport, base style, host bootstrap, then the page verbatim.
+ * doctype, CSP meta (first element), storage stand-in, viewport, base style, host bootstrap, then the page verbatim.
  * See html-preview-csp.ts for why the page's own doctype is left in place.
  */
 export function buildHtmlFrameDocument(input: HtmlFrameDocumentInput): HtmlFrameDocument {

@@ -102,9 +102,31 @@ function mountMenuAbovePill(body: ReactNode): void {
   act(() => element("pill").click());
 }
 
+function mountMenuWithPressHandler(onPress: () => void, onOpenChange: (open: boolean) => void) {
+  mount(
+    <MenuRoot onOpenChange={onOpenChange}>
+      <MenuTrigger accessibilityRole="button" accessibilityLabel="Open menu" onPress={onPress}>
+        <Text>Open menu</Text>
+      </MenuTrigger>
+    </MenuRoot>,
+  );
+}
+
 describe("anchored menu surface on web", () => {
   beforeEach(async () => {
     await page.viewport(1280, 900);
+  });
+
+  it("calls the trigger's press handler before opening the menu", async () => {
+    const events: string[] = [];
+    mountMenuWithPressHandler(
+      () => events.push("press"),
+      (open) => events.push(open ? "open" : "close"),
+    );
+
+    await page.getByRole("button", { name: "Open menu" }).click();
+
+    expect(events).toEqual(["press", "open"]);
   });
 
   it.each([GROWS_BEFORE_CLEANUP_MS, GROWS_AFTER_CLEANUP_MS])(

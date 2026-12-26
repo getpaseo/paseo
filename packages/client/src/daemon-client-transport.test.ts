@@ -3,6 +3,7 @@ import { describe, expect, test, vi } from "vitest";
 import { WebSocketServer, type WebSocket as ServerSocket } from "ws";
 import { exportPublicKey, generateKeyPair } from "@getpaseo/relay/e2ee";
 import { DaemonClient, DaemonConnectionError } from "./daemon-client.js";
+import { createHostChannelTransport } from "./hosts/index.js";
 import { defaultWebSocketFactory } from "./daemon-client-websocket-transport.js";
 import {
   createEncryptedTransport,
@@ -318,4 +319,41 @@ describe("abandoned connections close their WebSocket", () => {
       await daemon.stop();
     }
   });
+});
+
+describe("relay route", () => {
+  const relayUrl = "wss://relay.test/ws?serverId=srv&role=client&v=2";
+  const directUrl = "ws://127.0.0.1:6767/ws";
+  const client = (url: string) => new DaemonClient({ url, clientId: "cid_route" });
+
+  test("a client knows whether its own connection crosses a relay", () => {
+    expect(client(relayUrl).isRelayed).toBe(true);
+    expect(client(directUrl).isRelayed).toBe(false);
+  });
+
+  test.each([
+    { originUrl: relayUrl, relayed: true },
+    { originUrl: directUrl, relayed: false },
+  ])(
+    "a client routed through another host takes that host's answer: $relayed",
+    async ({ originUrl, relayed }) => {
+      const routed = new DaemonClient({
+        url: "ws://routed-host/ws",
+        clientId: "cid_routed",
+        reconnect: { enabled: false },
+        transportFactory: createHostChannelTransport(
+          client(originUrl),
+          "srv_target",
+          "scope",
+          null,
+        ),
+      });
+      const connecting = routed.connect().catch(() => undefined);
+
+      expect(routed.isRelayed).toBe(relayed);
+
+      await routed.close();
+      await connecting;
+    },
+  );
 });

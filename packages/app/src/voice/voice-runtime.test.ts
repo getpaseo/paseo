@@ -475,6 +475,103 @@ describe("voice runtime", () => {
     expect(vi.mocked(adapter.audioPlayed).mock.calls.flat()).not.toContain("chunk-1");
   });
 
+  it("keeps the composer in voice mode until cleanup completes", async () => {
+    const { runtime } = createRuntime();
+    runtime.registerSession(createSessionAdapter());
+    await runtime.startVoice("server-1", "agent-1");
+
+    const stopping = runtime.stopVoice();
+    expect(runtime.isVoiceModeForAgent("server-1", "agent-1")).toBe(true);
+    await stopping;
+    expect(runtime.isVoiceModeForAgent("server-1", "agent-1")).toBe(false);
+  });
+
+  it("clears speech telemetry as soon as shutdown begins", async () => {
+    const { runtime } = createRuntime();
+    runtime.registerSession(createSessionAdapter());
+    await runtime.startVoice("server-1", "agent-1");
+    runtime.onServerSpeechStateChanged("server-1", true);
+
+    const stopping = runtime.stopVoice();
+    runtime.onServerSpeechStateChanged("server-1", false);
+    runtime.handleCaptureVolume(0.7);
+    expect(runtime.getTelemetrySnapshot()).toMatchObject({
+      isSpeaking: false,
+      segmentDuration: 0,
+      volume: 0,
+    });
+    await stopping;
+  });
+
+  it("ignores reconnect completion during shutdown", async () => {
+    const { runtime } = createRuntime();
+    const adapter = createSessionAdapter();
+    runtime.registerSession(adapter);
+    await runtime.startVoice("server-1", "agent-1");
+    const reconnect = Promise.withResolvers<void>();
+    const disable = Promise.withResolvers<void>();
+    adapter.setVoiceMode = (enabled) => (enabled ? reconnect.promise : disable.promise);
+    runtime.updateSessionConnection("server-1", false);
+    runtime.updateSessionConnection("server-1", true);
+
+    const stopping = runtime.stopVoice();
+    reconnect.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    runtime.handleCapturePcm(new Uint8Array(32));
+    expect(adapter.sendVoiceAudioChunk).not.toHaveBeenCalled();
+    expect(runtime.getSnapshot().isVoiceSwitching).toBe(true);
+    disable.resolve();
+    await stopping;
+  });
+
+  it("acknowledges audio without playing it during shutdown", async () => {
+    const { runtime, engine } = createRuntime();
+    const adapter = createSessionAdapter();
+    runtime.registerSession(adapter);
+    await runtime.startVoice("server-1", "agent-1");
+
+    const stopping = runtime.stopVoice();
+    runtime.handleAudioOutput(
+      "server-1",
+      createAudioPayload({
+        id: "late",
+        groupId: "group",
+        chunkIndex: 0,
+        isLastChunk: false,
+      }),
+    );
+    await stopping;
+    expect(adapter.audioPlayed).toHaveBeenCalledWith("late");
+    expect(engine.play).not.toHaveBeenCalled();
+
+    await runtime.startVoice("server-1", "agent-1");
+    runtime.handleAudioOutput(
+      "server-1",
+      createAudioPayload({
+        id: "next",
+        groupId: "next",
+        chunkIndex: 0,
+        isLastChunk: true,
+      }),
+    );
+    await vi.waitFor(() => expect(adapter.audioPlayed).toHaveBeenCalledWith("next"));
+  });
+
+  it("keeps the thinking tone silent when events arrive during shutdown", async () => {
+    const { runtime, engine } = createRuntime();
+    runtime.registerSession(createSessionAdapter());
+    await runtime.startVoice("server-1", "agent-1");
+
+    const stopping = runtime.stopVoice();
+    runtime.onTranscriptionResult("server-1", "hello");
+    runtime.onTurnEvent("server-1", "agent-1", "turn_started");
+    await stopping;
+
+    expect(runtime.getSnapshot().phase).toBe("disabled");
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(engine.play).not.toHaveBeenCalled();
+  });
+
   it("authoritatively stops and suppresses later voice audio", async () => {
     const adapter = createSessionAdapter();
     const { runtime, engine } = createRuntime();

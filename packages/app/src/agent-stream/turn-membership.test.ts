@@ -1,9 +1,10 @@
 import { describe, expect, it } from "vitest";
-import type { StreamItem } from "@/types/stream";
+import type { AgentToolCallItem, StreamItem } from "@/types/stream";
 import { buildAgentStreamRenderModel } from "./model";
+import { findMountedWindowStart } from "./history-window";
 import { layoutStream } from "./layout";
 import { resolveStreamRenderStrategy } from "./strategy-resolver";
-import { continuesTurn } from "./turn-membership";
+import { continuesRuntimeTurn, continuesTurn } from "./turn-membership";
 
 function at(second: number): Date {
   return new Date(`2026-01-01T00:00:${second.toString().padStart(2, "0")}.000Z`);
@@ -17,7 +18,7 @@ function assistant(id: string, second: number, turnId: string): StreamItem {
   return { kind: "assistant_message", id, text: id, timestamp: at(second), turnId };
 }
 
-function runningTool(id: string, second: number, turnId: string): StreamItem {
+function runningTool(id: string, second: number, turnId: string): AgentToolCallItem {
   return {
     kind: "tool_call",
     id,
@@ -67,11 +68,26 @@ function completedFooterIds(layout: ReturnType<typeof layoutFor>["layout"]): str
 }
 
 describe("canonical turn membership", () => {
+  it("keeps the original prompt in cached history when a raw peer message shares its turn", () => {
+    const peer = runningTool("peer", 3, "turn");
+    peer.payload.data.name = "agent_message";
+    peer.payload.data.agentMessage = {
+      event: "message",
+      sender: { id: "sender" },
+      text: "Follow up",
+    };
+    const items = [
+      user("prompt", 1, "turn"),
+      assistant("reply", 2, "turn"),
+      peer,
+      assistant("done", 4, "turn"),
+    ];
+    expect(findMountedWindowStart({ items, minMountedCount: 2 })).toBe(0);
+  });
+
   it("uses trigger fallback for missing IDs without pretending to recover batching", () => {
     const previous = assistant("reply", 1, "first");
     const trigger = runningTool("heartbeat", 2, "first");
-    if (trigger.kind !== "tool_call" || trigger.payload.source !== "agent")
-      throw new Error("Expected agent tool");
     trigger.payload.data.name = "heartbeat";
     expect(continuesTurn(previous, trigger)).toBe(true);
     delete trigger.turnId;
@@ -80,6 +96,23 @@ describe("canonical turn membership", () => {
     expect(continuesTurn(previous, trigger)).toBe(false);
     trigger.payload.data.name = "agent_finished";
     expect(continuesTurn(previous, trigger)).toBe(false);
+  });
+
+  it("waits for work after a heartbeat and keeps its footer above a steer", () => {
+    const trigger = runningTool("delivery", 1, "same");
+    trigger.payload.data.name = "heartbeat";
+    expect(completedFooterIds(layoutFor([trigger], false).layout)).toEqual([]);
+    const thought: StreamItem = {
+      kind: "thought",
+      id: "work",
+      text: "done",
+      status: "ready",
+      timestamp: at(5),
+      turnId: "same",
+    };
+    const { layout, model } = layoutFor([trigger, thought, user("steer", 6, "same")], true);
+    expect(completedFooterIds(layout)).toEqual(["work"]);
+    expect(model.turnTiming.byItemId.get("work")?.durationMs).toBe(4000);
   });
 
   it("stops tagged traversal at every mismatching turn ID", () => {
@@ -114,6 +147,28 @@ describe("canonical turn membership", () => {
     });
   });
 
+  it("splits visual turns on every user_message even when runtime turnId matches", () => {
+    const previous = assistant("reply", 1, "turn-1");
+    const steeredUser = user("follow-up", 2, "turn-1");
+    expect(continuesTurn(previous, steeredUser)).toBe(false);
+    expect(continuesRuntimeTurn(previous, steeredUser)).toBe(true);
+    expect(continuesTurn(steeredUser, assistant("reply-2", 3, "turn-1"))).toBe(true);
+  });
+
+  it("renders no footer between consecutive user messages with no agent work", () => {
+    const items = [
+      user("first", 1, "turn-1"),
+      user("second", 2, "turn-1"),
+      assistant("reply", 4, "turn-1"),
+    ];
+    const completed = layoutFor(items, false);
+    expect(completedFooterIds(completed.layout)).toEqual(["reply"]);
+    expect(completed.model.turnTiming.byItemId.get("reply")).toMatchObject({
+      completedAt: at(4),
+      durationMs: 2000,
+    });
+  });
+
   it.each([
     [
       "Claude",
@@ -122,6 +177,8 @@ describe("canonical turn membership", () => {
         runningTool("sleep", 2, turnId),
         user("hello", 3, turnId),
       ],
+      "sleep",
+      1000,
     ],
     [
       "Codex",
@@ -131,20 +188,36 @@ describe("canonical turn membership", () => {
         runningTool("sleep", 3, turnId),
         user("hello", 4, turnId),
       ],
+      "preface",
+      2000,
     ],
-  ] as const)("keeps %s-shaped active steers in one visible turn", (_provider, build) => {
-    const turnId = "turn-1";
-    const active = layoutFor(build(turnId), true);
+  ] as const)(
+    "splits %s-shaped active steers into separate visual turns with per-prompt footers and copy",
+    (_provider, build, firstFooterId, firstDurationMs) => {
+      const turnId = "turn-1";
+      const active = layoutFor(build(turnId), true);
 
-    expect(completedFooterIds(active.layout)).toEqual([]);
-    expect(active.model.turnTiming.runningStartedAt).toEqual(at(1));
+      expect(completedFooterIds(active.layout)).toEqual([firstFooterId]);
+      expect(active.model.turnTiming.runningStartedAt).toEqual(at(1));
 
-    const completedItems = [...build(turnId), assistant("done", 9, turnId)];
-    const completed = layoutFor(completedItems, false);
-    expect(completedFooterIds(completed.layout)).toEqual(["done"]);
-    expect(completed.model.turnTiming.byItemId.get("done")).toMatchObject({
-      completedAt: at(9),
-      durationMs: 8000,
-    });
-  });
+      const completedItems = [...build(turnId), assistant("done", 9, turnId)];
+      const completed = layoutFor(completedItems, false);
+      expect(completedFooterIds(completed.layout)).toEqual([firstFooterId, "done"]);
+      expect(completed.model.turnTiming.byItemId.get(firstFooterId)).toMatchObject({
+        durationMs: firstDurationMs,
+      });
+      const secondUserAt = build(turnId).at(-1)!.timestamp;
+      expect(completed.model.turnTiming.byItemId.get("done")).toMatchObject({
+        completedAt: at(9),
+        durationMs: at(9).getTime() - secondUserAt.getTime(),
+      });
+
+      const strategy = resolveStreamRenderStrategy({ platform: "web", isMobileBreakpoint: false });
+      const copiedSecond = strategy.collectAssistantResponseContent(
+        completedItems,
+        completedItems.length - 1,
+      );
+      expect(copiedSecond).toBe("done");
+    },
+  );
 });

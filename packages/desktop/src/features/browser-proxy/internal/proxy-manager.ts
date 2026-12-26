@@ -15,7 +15,7 @@ import {
 import { TunnelMuxClient } from "./tunnel-mux.js";
 import type { HostTransportSpec } from "@getpaseo/protocol/host-target";
 import { targetsEqual } from "./target.js";
-import { openTunnelWireConnection, type TunnelWireConnection } from "./tunnel-transport.js";
+import type { TunnelWireConnection } from "./tunnel-transport.js";
 
 export type BrowserProxyStatus = "idle" | "connecting" | "ready" | "reconnecting" | "error";
 
@@ -112,7 +112,10 @@ export function createBrowserProxyManager(deps: BrowserProxyManagerDeps): Browse
   const verifySocketOwner = deps.verifySocketOwner ?? createOsSocketOwnerVerifier();
   const openTunnelWire =
     deps.openTunnelWire ??
-    ((input) => openTunnelWireConnection({ target: input.target, ticket: input.ticket }));
+    (async (input) => {
+      const { openTunnelWireConnection } = await import("./tunnel-transport.js");
+      return openTunnelWireConnection({ target: input.target, ticket: input.ticket });
+    });
 
   const entriesByServerId = new Map<string, HostProxyEntry>();
   const allowedPartitions = new Set<string>();

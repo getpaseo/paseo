@@ -47,6 +47,34 @@ run:
 `,
 );
 
+const workflowV2Trigger = trigger(
+  "triage-v2",
+  `version: 2
+name: triage-v2
+on:
+  manual.run: {}
+inputs:
+  severity:
+    type: string
+    required: true
+    choices: [low, high]
+initial: triage
+states:
+  triage:
+    kind: agent
+    target:
+      daemon: devbox
+      cwd: /workspace/app
+    agent:
+      provider: codex
+    prompt: "Triage \${{ inputs.severity }}"
+    on:
+      ok:
+        terminal: done
+`,
+  "workflow_v2",
+);
+
 describe("Hub manual run", () => {
   it("starts a trigger by name with the stored login and nothing else to type", async () => {
     const hub = await startHub();
@@ -591,6 +619,213 @@ legacy_multistep:
 
     assert.deepEqual(hub.dispatches(), []);
   });
+
+  it("lists, validates inputs for, and dispatches workflow_v2 triggers alongside v1 and unknown formats", async () => {
+    const hub = await startHub({
+      triggers: [
+        deployTrigger,
+        workflowV2Trigger,
+        trigger(
+          "gh-v2",
+          "version: 2\nname: gh-v2\non:\n  github.issues.opened: {}\ninitial: s\nstates: {}\n",
+          "workflow_v2",
+        ),
+        trigger("future-v3", "version: 3\nsteps: []\n", "workflow_v3"),
+      ],
+    });
+    const cli = harness({
+      login: { origin: hub.origin, credential: "stored-secret" },
+      interactive: true,
+      answers: ["triage-v2", "high"],
+    });
+
+    await cli.run(undefined, undefined);
+
+    assert.deepEqual(cli.asked, [
+      { message: "Which trigger?", options: ["deploy", "triage-v2"] },
+      { message: "severity", options: ["low", "high"] },
+    ]);
+    assert.deepEqual(
+      hub.dispatches().map(({ trigger: name, input }) => ({ name, input })),
+      [{ name: "triage-v2", input: "severity=high" }],
+    );
+
+    await rejectsWith(
+      cli.run("triage-v2", undefined, { input: ["severty=high"] }),
+      "HUB_RUN_INPUT",
+      /Trigger "triage-v2" has no input "severty"/u,
+    );
+
+    await cli.run("future-v3", undefined, { input: ["mode=fast"] });
+    assert.equal(
+      cli.progress.at(-1),
+      'Input names were not checked: no readable organization trigger "future-v3".',
+    );
+    assert.deepEqual(hub.dispatches().at(-1)?.trigger, "future-v3");
+    assert.deepEqual(hub.dispatches().at(-1)?.input, "mode=fast");
+  });
+
+  it("explains when a workflow_v2 trigger has no manual.run event", async () => {
+    const hub = await startHub({
+      triggers: [
+        trigger(
+          "gh-v2",
+          "version: 2\nname: gh-v2\non:\n  github.issues.opened: {}\ninitial: s\nstates: {}\n",
+          "workflow_v2",
+        ),
+      ],
+      run: problem(404, "trigger_not_found", "Trigger not found"),
+    });
+    const cli = harness({ login: { origin: hub.origin, credential: "stored-secret" } });
+
+    const error = await rejectsWith(
+      cli.run("gh-v2", undefined),
+      "HUB_TRIGGER_NOT_FOUND",
+      /Trigger "gh-v2" has no manual\.run event/u,
+    );
+
+    assert.equal(error.details, "Add `manual.run: {}` under `on` and deploy it.");
+  });
+
+  it.each([
+    "queued",
+    "running",
+    "waiting",
+    "paused",
+    "succeeded",
+    "failed",
+    "timed_out",
+    "cancelled",
+    "future_status",
+  ])("parses manual run workflowStatus %s", async (workflowStatus) => {
+    const hub = await startHub({
+      triggers: [workflowV2Trigger],
+      run: {
+        status: 200,
+        body: {
+          ...dispatched("build-42"),
+          configuredTriggerName: "triage-v2",
+          workflowStatus,
+        },
+      },
+    });
+    const cli = harness({ login: { origin: hub.origin, credential: "stored-secret" } });
+
+    const result = await cli.run("triage-v2", undefined, {
+      input: ["severity=low"],
+      deliveryKey: "build-42",
+    });
+
+    assert.equal(result.data.workflowStatus, workflowStatus);
+  });
+
+  it("reads workflow_v2 inputs that use null defaults or null choices", async () => {
+    const hub = await startHub({
+      triggers: [
+        trigger(
+          "nullable-v2",
+          `version: 2
+name: nullable-v2
+on:
+  manual.run: {}
+inputs:
+  notes:
+    type: string
+    required: true
+    default: null
+  env:
+    type: string
+    required: true
+    choices: [staging, null]
+initial: run
+states:
+  run:
+    kind: agent
+    target:
+      daemon: devbox
+      cwd: /workspace/app
+    agent:
+      provider: codex
+    prompt: "Run"
+`,
+          "workflow_v2",
+        ),
+        trigger(
+          "null-only-choice-v2",
+          `version: 2
+name: null-only-choice-v2
+on:
+  manual.run: {}
+inputs:
+  only_null:
+    type: string
+    required: true
+    choices: [null]
+initial: run
+states:
+  run:
+    kind: agent
+    target:
+      daemon: devbox
+      cwd: /workspace/app
+    agent:
+      provider: codex
+    prompt: "Run"
+`,
+          "workflow_v2",
+        ),
+      ],
+    });
+    const cli = harness({
+      login: { origin: hub.origin, credential: "stored-secret" },
+      interactive: true,
+      answers: ["nullable-v2", "staging"],
+    });
+
+    await cli.run(undefined, undefined);
+
+    assert.deepEqual(cli.asked, [
+      { message: "Which trigger?", options: ["null-only-choice-v2", "nullable-v2"] },
+      { message: "env", options: ["staging"] },
+    ]);
+    assert.deepEqual(
+      hub.dispatches().map(({ trigger: name, input }) => ({ name, input })),
+      [{ name: "nullable-v2", input: "env=staging" }],
+    );
+
+    const error = await rejectsWith(
+      cli.run("nullable-v2", undefined, { input: ["unknown=x"] }),
+      "HUB_RUN_INPUT",
+      /Trigger "nullable-v2" has no input "unknown"/u,
+    );
+    assert.equal(
+      error.details,
+      [
+        'Inputs of "nullable-v2":',
+        "  -i notes=<text>   default null",
+        "  -i env=<staging>  required",
+      ].join("\n"),
+    );
+
+    const nullOnlyError = await rejectsWith(
+      cli.run("null-only-choice-v2", undefined, { input: ["unknown=x"] }),
+      "HUB_RUN_INPUT",
+      /Trigger "null-only-choice-v2" has no input "unknown"/u,
+    );
+    assert.equal(
+      nullOnlyError.details,
+      [
+        'Inputs of "null-only-choice-v2":',
+        "  only_null  only allows null (cannot be passed with --input)",
+      ].join("\n"),
+    );
+
+    await rejectsWith(
+      cli.run("null-only-choice-v2", undefined),
+      "HUB_RUN_INPUT",
+      /only allows null/u,
+    );
+  });
 });
 
 const runId = "f83dc934-02a0-4849-8de7-699110be24ed";
@@ -605,12 +840,12 @@ function dispatched(deliveryKey: string) {
   };
 }
 
-function trigger(name: string, yaml: string) {
+function trigger(name: string, yaml: string, format = "single_run") {
   return {
     id: "a50e05af-4f20-4c8f-8dcc-58e5ea360663",
     name,
     enabled: true,
-    format: "single_run" as "single_run" | "legacy_multistep",
+    format,
     yaml,
   };
 }

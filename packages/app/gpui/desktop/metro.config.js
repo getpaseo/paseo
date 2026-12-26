@@ -1,11 +1,13 @@
 const path = require("node:path");
 const { makeMetroConfig } = require("@react-native-gpui/core/metro.config");
+const { applyInlineRequires } = require("../../bundler/inline-requires.cjs");
 const projectRoot = path.resolve(__dirname, "..");
 process.env.EXPO_ROUTER_APP_ROOT = path.resolve(projectRoot, "../src/app");
 const config = makeMetroConfig({ projectRoot });
 const resolveRequest = config.resolver.resolveRequest;
 config.watchFolders.push(path.resolve(projectRoot, "../../.."));
 config.transformer.unstable_allowRequireContext = true;
+applyInlineRequires(config);
 config.resolver.disableHierarchicalLookup = false;
 config.resolver.blockList = /[/\\]gpui[/\\]desktop[/\\](target|build|autolink)[/\\]/;
 // Metro loops over sourceExts outside platform suffixes, so listing gpui.<ext>
@@ -26,6 +28,7 @@ const nativePackages = [
 
 const adapters = {
   "expo-keep-awake": "keep-awake.js",
+  "expo-image": "expo-image.js",
   "expo-image-picker": "image-picker.js",
   "expo-image-manipulator": "image-manipulator.js",
   "expo-sharing": "sharing.js",

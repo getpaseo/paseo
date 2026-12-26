@@ -2,7 +2,7 @@ import { Children, useCallback, useMemo, useState, type ReactNode } from "react"
 import { ScrollView, View, type LayoutChangeEvent } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { ResizeHandle } from "@/components/resize-handle";
+import { SplitResizeHandle } from "@/components/resize-handle";
 
 /** Most of the pane the overview may take before it scrolls, until the user drags the separator. */
 const DEFAULT_OVERVIEW_SHARE = 0.5;
@@ -64,6 +64,7 @@ export function PullRequestPaneSplit({ children, activityOpen }: PullRequestPane
 
   // The overview stops at its content height, so a drag starts from where the separator is
   // drawn rather than from the share the overview may grow to.
+  const readSplitHeight = useCallback(() => splitHeight, [splitHeight]);
   const separatorSizes = useMemo(() => {
     const share = splitHeight > 0 ? overviewHeight / splitHeight : DEFAULT_OVERVIEW_SHARE;
     return [share, 1 - share];
@@ -94,13 +95,13 @@ export function PullRequestPaneSplit({ children, activityOpen }: PullRequestPane
           {overview}
         </ScrollView>
         {activityOpen ? (
-          <ResizeHandle
+          <SplitResizeHandle
             testID="pr-pane-split-handle"
             direction="vertical"
             groupId={SPLIT_GROUP_ID}
             index={0}
             sizes={separatorSizes}
-            containerSize={splitHeight}
+            readContainerSize={readSplitHeight}
             onPreviewResizeSplit={handlePreviewResize}
             onResizeSplit={handleResize}
           />

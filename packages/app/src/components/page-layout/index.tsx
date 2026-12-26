@@ -1,7 +1,13 @@
 import { AppearanceText as Text } from "@/appearance/text";
 import ChevronRight from "lucide-react-native/icons/chevron-right";
-import { useMemo, type ReactNode } from "react";
-import { Platform, ScrollView, View, type PressableStateCallbackType } from "react-native";
+import { useMemo, type ReactNode, type Ref } from "react";
+import {
+  Platform,
+  ScrollView,
+  View,
+  type PressableStateCallbackType,
+  type ScrollViewProps,
+} from "react-native";
 import { KeyboardAwareScrollView } from "react-native-keyboard-controller";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
@@ -9,16 +15,17 @@ import { BackHeader } from "@/components/headers/back-header";
 import { MenuHeader } from "@/components/headers/menu-header";
 import { PressHighlight } from "@/components/ui/press-highlight";
 import { withContentDrag } from "@/components/ui/content-drag";
+import { TITLE_GAP } from "@/components/ui/control-geometry";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { ICON_SIZE, SPACING, type Theme } from "@/styles/theme";
 
 export const PAGE_LAYOUT_WIDE_MAX_WIDTH = 1080;
 
 // Rows on a page drag to reorder, so the page stops scrolling while a drag holds the touch.
-const PageScrollView =
-  Platform.OS === "android"
-    ? withContentDrag(KeyboardAwareScrollView)
-    : withContentDrag(ScrollView);
+// Typed as the `ScrollView` both are, so a caller can hold a ref to either.
+const PageScrollView = (
+  Platform.OS === "android" ? withContentDrag(KeyboardAwareScrollView) : withContentDrag(ScrollView)
+) as ReturnType<typeof withContentDrag<ScrollViewProps & { bottomOffset?: number }, ScrollView>>;
 
 interface PageLayoutProps {
   title?: string;
@@ -33,6 +40,10 @@ interface PageLayoutProps {
   actions?: ReactNode;
   /** `wide` for pages that lay content out in a grid, such as a gallery. Defaults to a reading column. */
   width?: "default" | "wide";
+  /** For a caller that restores where the page was scrolled to. */
+  scroll?: Pick<ScrollViewProps, "onScroll" | "onContentSizeChange" | "scrollEventThrottle"> & {
+    ref: Ref<ScrollView>;
+  };
   children: ReactNode;
 }
 
@@ -50,6 +61,7 @@ export function PageLayout({
   descriptionTestID,
   actions,
   width = "default",
+  scroll,
   children,
 }: PageLayoutProps) {
   const isCompact = useIsCompactFormFactor();
@@ -83,6 +95,7 @@ export function PageLayout({
         <MenuHeader borderless />
       )}
       <PageScrollView
+        {...scroll}
         // Leave room for field borders and padding around the focused native input.
         {...(Platform.OS === "android" ? { bottomOffset: SPACING[4] } : {})}
         style={styles.scroll}
@@ -118,6 +131,8 @@ interface PageTitleProps {
   adornment?: ReactNode;
   /** Controls for the whole page, drawn at the trailing edge. */
   actions?: ReactNode;
+  /** A line under the title saying how the thing the page is about is doing. */
+  status?: ReactNode;
   testID?: string;
   titleTestID?: string;
   descriptionTestID?: string;
@@ -134,6 +149,7 @@ export function PageTitle({
   description,
   adornment,
   actions,
+  status,
   testID,
   titleTestID = "page-title",
   descriptionTestID,
@@ -156,10 +172,13 @@ export function PageTitle({
               )}
             </PressHighlight>
           ) : null}
+          {/* A View does not shrink, so a long title truncates instead of squeezing the glyphs. */}
           {parent && title !== undefined ? (
-            <ThemedChevronRight size={ICON_SIZE.lg} uniProps={separatorColor} />
+            <View testID="title-chevron">
+              <ThemedChevronRight size={ICON_SIZE.lg} uniProps={separatorColor} />
+            </View>
           ) : null}
-          {icon}
+          {icon ? <View testID="title-icon">{icon}</View> : null}
           {title !== undefined ? (
             <Text style={[styles.title, styles.titleLeaf]} numberOfLines={1} testID={titleTestID}>
               {title}
@@ -169,6 +188,7 @@ export function PageTitle({
         </View>
         {actions}
       </View>
+      {status ? <View style={styles.status}>{status}</View> : null}
       {description ? (
         <Text style={styles.description} testID={descriptionTestID}>
           {description}
@@ -212,6 +232,10 @@ const styles = StyleSheet.create((theme) => ({
     justifyContent: "space-between",
     gap: theme.spacing[4],
   },
+  status: {
+    marginLeft: theme.spacing[1],
+    marginTop: theme.spacing[1],
+  },
   description: {
     marginLeft: theme.spacing[1],
     marginTop: theme.spacing[1.5],
@@ -230,7 +254,7 @@ const styles = StyleSheet.create((theme) => ({
     marginLeft: theme.spacing[1],
     flexDirection: "row",
     alignItems: "center",
-    gap: theme.spacing[2],
+    gap: TITLE_GAP,
     flexShrink: 1,
     minWidth: 0,
   },

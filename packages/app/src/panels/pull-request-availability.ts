@@ -1,4 +1,4 @@
-import { usePullRequestData } from "@/panels/pull-request";
+import { usePullRequestData } from "@/panels/pull-request/data";
 
 export function usePullRequestPanelAvailability(input: {
   serverId: string;

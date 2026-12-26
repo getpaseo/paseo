@@ -1,4 +1,4 @@
-import { FILE_UPLOAD_MAX_BYTES } from "@/attachments/upload-limit";
+import { assertUploadSize } from "@/attachments/upload-limit";
 import { prepareTerminalPath } from "../drop/terminal-path";
 
 /** File bytes from a paste or drop gesture, before they become a file on the host. */
@@ -8,15 +8,10 @@ export interface TerminalFile {
   bytes: Uint8Array;
 }
 
-/** A file over the upload limit; the pane words it for the user. */
-export class TerminalFileTooLargeError extends Error {
-  constructor(readonly fileName: string) {
-    super(`${fileName} exceeds the upload limit`);
-  }
-}
-
 /** The pane's host and terminal: where a file is stored and where its path is pasted. */
 export interface TerminalFilePasteTarget {
+  /** Largest file the host connection carries, or null for no limit. */
+  maxUploadBytes: number | null;
   /** Stores the file on the host and returns its host path. */
   upload(file: TerminalFile): Promise<string>;
   paste(text: string): void;
@@ -69,9 +64,11 @@ export class TerminalFilePasteQueue {
       if (!file || !isCurrent()) {
         return;
       }
-      if (file.bytes.byteLength > FILE_UPLOAD_MAX_BYTES) {
-        throw new TerminalFileTooLargeError(file.fileName);
-      }
+      assertUploadSize({
+        fileName: file.fileName,
+        size: file.bytes.byteLength,
+        maxBytes: target.maxUploadBytes,
+      });
       this.setUploading(true);
       const path = await target.upload({ ...file, fileName: toShellSafeFileName(file.fileName) });
       if (isCurrent()) {

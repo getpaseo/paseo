@@ -1,6 +1,8 @@
 import type { FetchRecentProviderSessionEntry } from "@getpaseo/client/internal/daemon-client";
 import type { AgentProvider } from "@getpaseo/protocol/agent-types";
+import { isWindowsPath, normalizeWorkspacePath } from "@/utils/workspace-identity";
 import { i18n } from "@/i18n/i18next";
+import { isSameWorkspacePath } from "@/utils/workspace-identity";
 
 export const PER_PROVIDER_LIMIT = 15;
 export const ALL_FILTER_VALUE = "__all__";
@@ -186,19 +188,31 @@ export function resolveDirectoryLabel(
   directory: string,
   projects: ReadonlyArray<DirectoryProject>,
 ): DirectoryLabel {
-  const normalized = withoutTrailingSlash(directory);
+  const windows = isWindowsPath(directory);
+  const labelPath = (path: string) => {
+    if (!windows) return withoutTrailingSlash(path);
+    // Collapse internal separators but preserve the leading // of UNC paths.
+    const normalized = normalizeWorkspacePath(path) ?? path;
+    return withoutTrailingSlash(normalized.replace(/([^/])\/{2,}/g, "$1/"));
+  };
+  const normalized = labelPath(directory);
   let bestRoot: string | null = null;
   let bestName: string | null = null;
   for (const project of projects) {
-    const root = withoutTrailingSlash(project.rootPath);
+    if (windows && !isWindowsPath(project.rootPath)) continue;
+    const root = labelPath(project.rootPath);
     if (!root) continue;
     if (bestRoot !== null && root.length <= bestRoot.length) continue;
-    if (normalized !== root && !normalized.startsWith(`${root}/`)) continue;
+    if (normalized.length < root.length) continue;
+    if (normalized.length > root.length && normalized[root.length] !== "/") continue;
+    // Check the boundary before case conversion, which can change string length.
+    const prefix = normalized.slice(0, root.length);
+    if (windows ? prefix.toLowerCase() !== root.toLowerCase() : prefix !== root) continue;
     bestRoot = root;
     bestName = project.name;
   }
   if (bestRoot === null || bestName === null) {
-    return { name: normalized };
+    return { name: withoutTrailingSlash(directory) };
   }
   const relative = normalized.slice(bestRoot.length + 1);
   return relative ? { name: bestName, detail: relative } : { name: bestName };
@@ -244,8 +258,7 @@ export function resolveImportTarget(input: {
   // workspace's directory with realpaths resolved, which the client cannot do.
   // "Show all" drops that guarantee, so each row is compared by path instead.
   const belongsToWorkspace =
-    input.isScopedListing ||
-    withoutTrailingSlash(input.entryCwd) === withoutTrailingSlash(input.workspaceCwd);
+    input.isScopedListing || isSameWorkspacePath(input.entryCwd, input.workspaceCwd);
   return belongsToWorkspace
     ? { workspaceId: input.workspaceId, crossWorkspace: false }
     : { crossWorkspace: true };

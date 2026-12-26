@@ -55,7 +55,7 @@ export const PhoneFloatingControls = memo(function PhoneFloatingControls({
   scrimOverhang,
 }: {
   /** The More sheet's place. */
-  more: SidebarPlace<PluginSidebarNavItem>;
+  more: SidebarPlace<PluginSidebarNavItem<"footer">>;
   actions: PhoneMoreActions;
   bottomSafeArea: number;
   /** How far the bottom scrim overhangs above the controls; defaults to `FloatingBar`'s overhang. */

@@ -14,9 +14,11 @@ import {
 } from "@/shell-layout/provider";
 import { RegionSlot } from "@/shell-layout/region-slot";
 import type { ShellIntent } from "@/shell-layout/types";
-import { AddHostProvider, AddHostFlowHost } from "@/hosts/add-host";
+import { AddHostProvider, AddHostFlowHost, useOpenAddHost } from "@/hosts/add-host";
+import { onLinkOpened } from "@/hosts/opened-links";
+import { isImportableConnectionLink } from "@/components/direct-connection-host";
 import { HostRefusalSheetHost } from "@/hosts/host-refusal-sheet";
-import { useActiveWorkspaceExplorerIntent } from "@/screens/workspace/explorer-sidebar/active-panel-min-width";
+import { useActiveWorkspaceExplorerIntent } from "@/shell-layout/use-active-workspace-explorer-intent";
 import { useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
 import { useUsageInSidebar } from "@/usage";
 import { ComposerEditingSessionsProvider } from "@/composer/editing-session";
@@ -25,8 +27,7 @@ import "@/styles/unistyles";
 import { BottomSheetModalProvider } from "@gorhom/bottom-sheet";
 import { PortalProvider } from "@gorhom/portal";
 import { LucideProvider } from "lucide-react-native/context";
-import * as Linking from "expo-linking";
-import { useNavigationContainerRef, usePathname, useRouter } from "expo-router";
+import { useNavigationContainerRef, useRouter } from "expo-router";
 import {
   createContext,
   type ReactNode,
@@ -64,12 +65,13 @@ import { AppearanceStyleBoundary } from "@/components/appearance-style-boundary"
 import { LeftSidebar } from "@/components/left-sidebar";
 import { WindowSidebarMenuToggle } from "@/components/headers/sidebar-menu-toggle";
 import { DesktopWindowControls } from "@/components/desktop/window-controls";
-import { SidebarModelProvider } from "@/components/sidebar/sidebar-model";
+import { SidebarModelProvider } from "@/components/sidebar/workspaces/model";
 import { WorkspacePinShortcutHandler } from "@/components/workspace-pin-shortcut-handler";
 import { WorkspaceArchiveShortcutHandler } from "@/components/workspace-archive-shortcut-handler";
 import { WorkspaceRenameHost } from "@/components/workspace-rename-host";
 import { WorkspaceArchiveUndoShortcutHost } from "@/workspace/archive-undo";
 import { WorkspaceExplorerOpenGesture } from "@/mobile-panels/explorer-open-gesture";
+import { WorkspaceSwitchDeck } from "@/mobile-panels/switch-cover";
 import { ProviderSettingsHost } from "@/components/provider-settings-host";
 import { WorkspaceSetupDialog } from "@/components/workspace-setup-dialog";
 import { WorkspaceShortcutTargetsSubscriber } from "@/components/workspace-shortcut-targets-subscriber";
@@ -78,6 +80,7 @@ import { HostChooserModal, useHostChooser } from "@/hosts/host-chooser";
 import { HostConfirmationSheet } from "@/hosts/host-confirmation-sheet";
 import { ExternalProtocolPromptSheet } from "@/external-protocol";
 import { PluginExecutionApprovalSheet } from "@/plugins/execution-approval/sheet";
+import { McpServerApprovalPrompts } from "@/mcp-server";
 import {
   HEADER_INNER_HEIGHT,
   SETTINGS_DESKTOP_SPLIT_MIN_WIDTH,
@@ -100,13 +103,21 @@ import {
 } from "@/navigation/host-runtime-bootstrap";
 import { registerWorkspaceRouteNavigationRef } from "@/navigation/workspace-route-navigation";
 import {
-  isSettingsPathname,
+  RouteLocationProvider,
+  useAppChromeRouteSlice,
+  useIsSettingsRootRoute,
+  useIsSettingsRoute,
+  useIsWorkspaceRoute,
+} from "@/navigation/route-location";
+import { recordCommittedWorkspaceSelection } from "@/stores/navigation-active-workspace-store";
+import {
   resolveSettingsSidebarGesturesEnabled,
   useSettingsRouteEntry,
 } from "@/navigation/settings-presentation";
 import { AppRootStack } from "@/navigation/root-stack";
 import { shouldUseDesktopDaemon } from "@/desktop/daemon/desktop-daemon";
 import { AgentNavigationListener } from "@/desktop/agent-navigation";
+import { EditCommandListener } from "@/desktop/edit-command-listener";
 import { LegacyAgentSkillsMigration } from "@/agent-skills/legacy-migration";
 import { legacyFavoriteProfileMigration } from "@/agent-profiles/migration";
 import { listenToDesktopEvent } from "@/desktop/electron/events";
@@ -141,7 +152,11 @@ import {
   useHosts,
 } from "@/runtime/host-runtime";
 import { getDaemonStartService } from "@/runtime/daemon-start-service";
-import { usePanelStore, type LeftSidebarPresentation } from "@/stores/panel-store";
+import {
+  selectPresentedMobilePanel,
+  usePanelStore,
+  type LeftSidebarPresentation,
+} from "@/stores/panel-store";
 import { flushDraftPersistStorage } from "@/stores/draft-store";
 import { getNextThemePreference } from "@/styles/theme";
 import { iconStrokeWidthForLayout } from "@/components/ui/control-geometry";
@@ -154,11 +169,7 @@ import {
   WindowChromeRegion,
   WindowChromeSafeArea,
 } from "@/utils/desktop-window";
-import {
-  buildNewWorkspaceRoute,
-  parseHostWorkspaceRouteFromPathname,
-  parseServerIdFromPathname,
-} from "@/utils/host-routes";
+import { buildNewWorkspaceRoute } from "@/utils/host-routes";
 import { NotificationOpenRouter } from "@/notification-open/react";
 import { ensureOsNotificationPermission } from "@/utils/os-notifications";
 
@@ -398,15 +409,17 @@ function AppShellLayoutProvider({
   chromeEnabled: boolean;
   children: ReactNode;
 }) {
-  const pathname = usePathname();
-  const isWorkspaceRoute = parseHostWorkspaceRouteFromPathname(pathname) !== null;
-  const isSettingsRoute = pathname.includes("/settings");
+  const isCompactLayout = useIsCompactFormFactor();
+  const isWorkspaceRoute = useIsWorkspaceRoute();
+  const isSettingsRoute = useIsSettingsRoute();
   const isFocusModeEnabled = usePanelStore((state) => state.desktop.focusModeEnabled);
   const isWorkspaceFocusModeEnabled = isWorkspaceRoute && isFocusModeEnabled;
   const leadingWantedDocked = usePanelStore((state) => state.desktop.agentListOpen);
   const leadingPreferredWidth = usePanelStore((state) => state.sidebarWidth);
-  const mobilePanelTarget = usePanelStore((state) => state.mobilePanel.target);
-  const explorerIntent = useActiveWorkspaceExplorerIntent({ enabled: isWorkspaceRoute });
+  const mobilePanelTarget = usePanelStore(selectPresentedMobilePanel);
+  const explorerIntent = useActiveWorkspaceExplorerIntent({
+    enabled: isWorkspaceRoute && !isCompactLayout,
+  });
   const hasTopLeftWindowControls = useHasWindowChromeObstruction("top-left");
   const { inSidebar: leadingUsageItemShown } = useUsageInSidebar();
   const hasMountedSidebar = useLatchedBoolean(chromeEnabled);
@@ -472,17 +485,18 @@ function AppContainer({ children, chromeEnabled: chromeEnabledOverride }: AppCon
   }, [settings.theme, updateSettings]);
 
   useCompactWebViewportZoomLock(isCompactLayout);
-  const pathname = usePathname();
-  const isWorkspaceRoute = parseHostWorkspaceRouteFromPathname(pathname) !== null;
+  const isWorkspaceRoute = useIsWorkspaceRoute();
+  const isSettingsRoute = useIsSettingsRoute();
+  const isSettingsRootRoute = useIsSettingsRootRoute();
   const isWorkspaceFocusModeEnabled = isWorkspaceRoute && isFocusModeEnabled;
   const chromeEnabled = chromeEnabledOverride ?? daemons.length > 0;
   const hasMountedSidebar = useLatchedBoolean(chromeEnabled);
   const toggleAgentList = isCompactLayout ? toggleMobileAgentList : toggleDesktopAgentList;
-  // TODO: stop matching pathname here as a branch. `chromeEnabled` should not
+  // TODO: stop matching route here as a branch. `chromeEnabled` should not
   // conflate workspace/project-specific chrome (sidebar, mobile gesture) with
   // global concerns like keyboard shortcuts. Split those out so settings (and
   // other non-workspace routes) don't need a special-case to keep shortcuts alive.
-  const keyboardShortcutsEnabled = chromeEnabled || pathname.startsWith("/settings");
+  const keyboardShortcutsEnabled = chromeEnabled || isSettingsRoute;
 
   useAppShellActions({ isMobile: isCompactLayout, toggleAgentList, cycleTheme });
   useCoreKeyboardShortcuts({
@@ -522,7 +536,7 @@ function AppContainer({ children, chromeEnabled: chromeEnabledOverride }: AppCon
       />
       <WorkspaceExplorerOpenGesture enabled={chromeEnabled && isCompactLayout}>
         <WindowChromeRegion corners={contentCorners}>
-          <View style={flexStyle}>{children}</View>
+          <WorkspaceSwitchDeck>{children}</WorkspaceSwitchDeck>
         </WindowChromeRegion>
       </WorkspaceExplorerOpenGesture>
     </WindowLayoutSurface>
@@ -572,6 +586,7 @@ function AppContainer({ children, chromeEnabled: chromeEnabledOverride }: AppCon
         <HostConfirmationSheet />
         <ExternalProtocolPromptSheet />
         <PluginExecutionApprovalSheet />
+        <McpServerApprovalPrompts />
         <ProviderSettingsHost />
         <WorkspaceSetupDialog />
         <KeyboardShortcutsDialog />
@@ -586,13 +601,14 @@ function AppContainer({ children, chromeEnabled: chromeEnabledOverride }: AppCon
     </View>
   );
 
+  const sidebarGesturesEnabled = resolveSettingsSidebarGesturesEnabled({
+    presentation: sidebarPresentation,
+    isSettingsRoute,
+    isSettingsRoot: isSettingsRootRoute,
+  });
+
   return (
-    <AppContainerLifetime
-      sidebarGesturesEnabled={resolveSettingsSidebarGesturesEnabled({
-        presentation: sidebarPresentation,
-        pathname,
-      })}
-    >
+    <AppContainerLifetime sidebarGesturesEnabled={sidebarGesturesEnabled}>
       <SheetHostScope enabled={isCompactLayout}>{surface}</SheetHostScope>
     </AppContainerLifetime>
   );
@@ -706,36 +722,19 @@ function DesktopWindowControlsSync() {
 
 function OfferLinkListener() {
   const router = useRouter();
+  const openAddHost = useOpenAddHost();
 
-  useEffect(() => {
-    let cancelled = false;
-    const handleUrl = async (url: string | null) => {
-      if (!url) return;
-      if (!url.includes("#offer=") && !url.includes("#connect=") && !url.startsWith("relay://"))
-        return;
-      try {
-        const result = await getHostRuntimeStore().importConnectionLink(url, "openProject");
-        if (!cancelled && result.status === "connected") {
-          router.replace(buildNewWorkspaceRoute({ serverId: result.serverId }));
-        }
-      } catch (error) {
-        console.warn("[OfferLinkListener] Pairing link failed", error);
-      }
-    };
-
-    void Linking.getInitialURL()
-      .then((url) => handleUrl(url))
-      .catch(() => undefined);
-
-    const subscription = Linking.addEventListener("url", (event) => {
-      void handleUrl(event.url);
-    });
-
-    return () => {
-      cancelled = true;
-      subscription.remove();
-    };
-  }, [router]);
+  useEffect(
+    () =>
+      onLinkOpened((url) => {
+        if (!isImportableConnectionLink(url)) return;
+        openAddHost({
+          openedLink: url,
+          onAdded: (serverId) => router.replace(buildNewWorkspaceRoute({ serverId })),
+        });
+      }),
+    [openAddHost, router],
+  );
 
   return null;
 }
@@ -866,21 +865,15 @@ function AppShell() {
   useEffect(() => {
     if (getDesktopHost()) void ensureOsNotificationPermission();
   }, []);
-  const pathname = usePathname();
+  const { routeServerId, isAppWide, isSettings } = useAppChromeRouteSlice();
   const hosts = useHosts();
   const storeReady = useStoreReady();
   const isCompactLayout = useIsCompactFormFactor();
-  const routeServerId = useMemo(() => parseServerIdFromPathname(pathname), [pathname]);
   const routeHasKnownHost =
     routeServerId !== null && hosts.some((host) => host.serverId === routeServerId);
-  const isCompactSettingsRoute =
-    isCompactLayout && hosts.length > 0 && isSettingsPathname(pathname);
+  const isCompactSettingsRoute = isCompactLayout && hosts.length > 0 && isSettings;
   const shouldShowAppChrome =
-    storeReady &&
-    (pathname === "/new" ||
-      pathname === "/schedules" ||
-      isCompactSettingsRoute ||
-      routeHasKnownHost);
+    storeReady && (isAppWide || isCompactSettingsRoute || routeHasKnownHost);
   return (
     <AppShellLayoutProvider chromeEnabled={shouldShowAppChrome}>
       <MobilePanelsProvider>
@@ -888,6 +881,7 @@ function AppShell() {
         <HorizontalScrollProvider>
           <OpenProjectListener />
           <AgentNavigationListener />
+          <EditCommandListener />
           <AppContainer chromeEnabled={shouldShowAppChrome}>
             <WorkspaceRouteNavigationBridge />
             <RootStack />
@@ -994,7 +988,11 @@ export default function RootLayout() {
     return () => subscription.remove();
   }, []);
 
-  return <RootAppTree />;
+  return (
+    <RouteLocationProvider onCommitActiveWorkspace={recordCommittedWorkspaceSelection}>
+      <RootAppTree />
+    </RouteLocationProvider>
+  );
 }
 
 const layoutStyles = StyleSheet.create((theme) => ({

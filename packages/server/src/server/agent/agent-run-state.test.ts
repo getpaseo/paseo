@@ -92,6 +92,37 @@ describe("notificationOnly tracking", () => {
     expect(runs.wasTurnNotificationOnly("agent-1", "turn-1")).toBe(false);
     expect(runs.wasTurnNotificationOnly("agent-201", "turn-201")).toBe(true);
   });
+
+  test("tracks notification-only source agent IDs even when provider omits turnId", () => {
+    const runs = new AgentRunState();
+
+    const run = runs.createPendingRun("b", {
+      notificationOnly: true,
+      notificationOnlySources: ["a"],
+    });
+    expect(runs.isRunTriggeredOnlyByNotificationFrom("b", new Set(["a"]))).toBe(true);
+    expect(runs.isRunTriggeredOnlyByNotificationFrom("b", new Set(["c"]))).toBe(false);
+
+    runs.settleForegroundStart(run, { status: "started", turnId: undefined });
+    runs.settleTerminalRun("b", undefined, "synthetic-turn-1");
+
+    expect(runs.wasTurnTriggeredOnlyByNotificationFrom("b", "synthetic-turn-1", "a")).toBe(true);
+    expect(runs.wasTurnTriggeredOnlyByNotificationFrom("b", "synthetic-turn-1", "c")).toBe(false);
+  });
+
+  test("does not treat a turn coalescing notifications from multiple agents as triggered solely by one of them", () => {
+    const runs = new AgentRunState();
+    const run = runs.createPendingRun("t", {
+      notificationOnly: true,
+      notificationOnlySources: ["s", "x"],
+    });
+
+    runs.settleForegroundStart(run, { status: "started", turnId: "turn-multi" });
+    runs.settleTerminalRun("t", "turn-multi");
+
+    expect(runs.wasTurnTriggeredOnlyByNotificationFrom("t", "turn-multi", "s")).toBe(false);
+    expect(runs.wasTurnTriggeredOnlyByNotificationFrom("t", "turn-multi", "x")).toBe(false);
+  });
 });
 
 describe("ForegroundPromptStart", () => {

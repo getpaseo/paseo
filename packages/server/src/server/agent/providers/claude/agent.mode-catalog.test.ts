@@ -15,7 +15,7 @@ test.each(hostedEnvironments)(
       logger: createTestLogger(),
       runtimeSettings: { env },
       resolveVersion: async () => "2.1.263",
-      discoverModels: async () => [],
+      discoverModels: async () => ({ models: [] }),
     });
 
     const catalog = await client.fetchCatalog({ cwd: process.cwd() });

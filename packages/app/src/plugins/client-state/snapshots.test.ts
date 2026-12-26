@@ -92,7 +92,7 @@ describe("sidebar entity snapshots", () => {
     const second = createPluginWorkspaceSnapshot(workspace, "host-2");
     expect(first.ref).not.toBe(second.ref);
     expect(first.ref.hostId).toBe("host-1");
-    expect(first.project.id).toBe(workspace.projectId);
+    expect(first.project?.id).toBe(workspace.projectId);
     expect(Object.isFrozen(first.labels)).toBe(true);
     expect(createPluginWorkspaceSnapshot(workspace, "host-1")).toBe(first);
     expect(createPluginAgentSnapshot(agent, workspace.id).workspace).toBe(first.ref);
@@ -117,7 +117,7 @@ describe("sidebar entity snapshots", () => {
     ).toBe(after);
   });
 
-  it("carries the background work count the host publishes for the agent", () => {
+  it("carries the running background work count the host publishes for the agent", () => {
     // Round-trip through the wire payload, the way the app receives each agent update.
     const published = (backgroundWork: Agent["backgroundWork"]) =>
       createPluginAgentSnapshot(
@@ -127,7 +127,62 @@ describe("sidebar entity snapshots", () => {
     expect(published(undefined)).toEqual({ count: 0 });
     expect(published({ count: 2 })).toEqual({ count: 2 });
     expect(published({ count: 0 })).toEqual({ count: 0 });
+    // Heartbeats are non-running background work and must not inflate the plugin count.
+    expect(published({ count: 1, runningCount: 0, heartbeatCount: 1 })).toEqual({ count: 0 });
+    expect(published({ count: 2, runningCount: 1, heartbeatCount: 1 })).toEqual({ count: 1 });
     expect(Object.isFrozen(published({ count: 1 }))).toBe(true);
+  });
+
+  it("carries deeply frozen usage, session metrics and pending permissions", () => {
+    const published: Pick<Agent, "lastUsage" | "sessionMetrics" | "pendingPermissions"> = {
+      lastUsage: { inputTokens: 1200, outputTokens: 300, contextWindowUsedTokens: 1500 },
+      sessionMetrics: [{ label: "Fast mode", value: "On", tone: "ok" }],
+      pendingPermissions: [
+        {
+          id: "permission-1",
+          provider: "codex",
+          name: "shell",
+          kind: "tool",
+          input: { command: "ls" },
+          actions: [{ id: "allow", label: "Allow", behavior: "allow" }],
+        },
+      ],
+    };
+    // Round-trip through the wire payload, the way the app receives each agent update.
+    const source = normalizeAgentSnapshot(
+      { ...projectAgentSnapshot(agent), ...published },
+      agent.serverId,
+    );
+    const snapshot = createPluginAgentSnapshot(source, workspace.id);
+    expect(createPluginAgentSnapshot(source, workspace.id)).toBe(snapshot);
+
+    expect(snapshot).toMatchObject(published);
+    const [metric] = snapshot.sessionMetrics;
+    const [permission] = snapshot.pendingPermissions;
+    for (const value of [
+      snapshot.lastUsage,
+      snapshot.sessionMetrics,
+      metric,
+      snapshot.pendingPermissions,
+      permission,
+      permission?.input,
+      permission?.actions,
+      permission?.actions?.[0],
+    ]) {
+      expect(Object.isFrozen(value)).toBe(true);
+    }
+    expect(Object.isFrozen(source.lastUsage)).toBe(false);
+    expect(Object.isFrozen(source.sessionMetrics?.[0])).toBe(false);
+    expect(Object.isFrozen(source.pendingPermissions[0]?.input)).toBe(false);
+  });
+
+  it("gives an agent that reported nothing null usage and empty frozen lists", () => {
+    const snapshot = createPluginAgentSnapshot(agent, workspace.id);
+    expect(snapshot.lastUsage).toBeNull();
+    expect(snapshot.sessionMetrics).toEqual([]);
+    expect(snapshot.pendingPermissions).toEqual([]);
+    expect(Object.isFrozen(snapshot.sessionMetrics)).toBe(true);
+    expect(Object.isFrozen(snapshot.pendingPermissions)).toBe(true);
   });
 
   it("marks a background agent", () => {
@@ -145,6 +200,26 @@ describe("sidebar entity snapshots", () => {
     );
     expect(parent.parentWorkspace).toBeNull();
     expect(child.parentWorkspace).toBe(parent.ref);
+  });
+
+  it("gives a workspace with no project a null project and null project fields", () => {
+    const snapshot = createPluginWorkspaceSnapshot(
+      {
+        ...workspace,
+        id: "scratch",
+        projectId: null,
+        projectDisplayName: null,
+        projectRootPath: null,
+        projectKind: null,
+        workspaceKind: "directory",
+      },
+      "host-1",
+    );
+    expect(snapshot.project).toBeNull();
+    expect(snapshot.projectId).toBeNull();
+    expect(snapshot.projectDisplayName).toBeNull();
+    expect(snapshot.projectRootPath).toBeNull();
+    expect(snapshot.projectKind).toBeNull();
   });
 
   it("carries deeply frozen workspace metadata through descriptor normalization", () => {

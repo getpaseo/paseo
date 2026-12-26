@@ -1,4 +1,4 @@
-import { z } from "zod";
+import { isRecord } from "./record.js";
 import type { AgentMetric } from "../../agent-sdk-types.js";
 import {
   type MeasuredStep,
@@ -10,40 +10,20 @@ import type { PiAgentMessage, PiSessionStats } from "./rpc-types.js";
 
 // Fields Pi records on a message that only metrics read. Each one falls back on its
 // own: a value of an unexpected shape should cost that metric, not the message.
-const count = z.number().nonnegative().optional().catch(undefined);
-const label = z.string().min(1).optional().catch(undefined);
+function nonnegativeCount(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : undefined;
+}
 
-const PiUsageSchema = z.object({
-  input: z.number().nonnegative(),
-  /** Reasoning included: Pi reports reasoning as a part of output. */
-  output: z.number().nonnegative(),
-  cacheRead: z.number().nonnegative(),
-  cacheWrite: z.number().nonnegative(),
-  cost: z.object({ total: z.number().nonnegative() }).optional().catch(undefined),
-});
-
-const PiReplyMetricsSchema = z.object({
-  model: label,
-  /** The model the provider reports it served. */
-  responseModel: label,
-  thinkingLevel: label,
-  usage: PiUsageSchema.optional().catch(undefined),
-  /** When the request was sent. */
-  timestamp: count,
-  /** From `timestamp` to the end of the response. */
-  durationMs: count,
-  stopReason: label,
-  errorMessage: z.string().nullable().optional().catch(undefined),
-});
-
-const PiTimedMessageSchema = z.object({ timestamp: count, durationMs: count });
+function nonEmptyLabel(value: unknown): string | undefined {
+  return typeof value === "string" && value.length > 0 ? value : undefined;
+}
 
 const UNFINISHED_STOP_REASONS = new Set(["toolUse", "error", "aborted"]);
 
-function modelName(reply: z.infer<typeof PiReplyMetricsSchema>): string | null {
-  const model = reply.responseModel ?? reply.model;
+function modelName(raw: Record<string, unknown>): string | null {
+  const model = nonEmptyLabel(raw.responseModel) ?? nonEmptyLabel(raw.model);
   if (!model) return null;
-  const level = reply.thinkingLevel;
+  const level = nonEmptyLabel(raw.thinkingLevel);
   return level && level !== "off" ? `${model} (${level})` : model;
 }
 
@@ -53,25 +33,37 @@ export function piReplyStep(
   ttftMs: number | null = null,
 ): MeasuredStep | null {
   if (message.role !== "assistant") return null;
-  const reply = PiReplyMetricsSchema.parse(message);
-  const usage = reply.usage;
+  const raw = message as Record<string, unknown>;
+  let tokens: MeasuredStep["tokens"] = null;
+  let costUsd: number | null = null;
+  const rawUsage = raw.usage;
+  if (isRecord(rawUsage)) {
+    const input = nonnegativeCount(rawUsage.input);
+    const output = nonnegativeCount(rawUsage.output);
+    const cacheRead = nonnegativeCount(rawUsage.cacheRead);
+    const cacheWrite = nonnegativeCount(rawUsage.cacheWrite);
+    if (
+      input !== undefined &&
+      output !== undefined &&
+      cacheRead !== undefined &&
+      cacheWrite !== undefined
+    ) {
+      tokens = { input, output, cacheRead, cacheWrite };
+      const rawCost = rawUsage.cost;
+      if (isRecord(rawCost)) {
+        costUsd = nonnegativeCount(rawCost.total) ?? null;
+      }
+    }
+  }
+  const timestamp = nonnegativeCount(raw.timestamp);
+  const durationMs = nonnegativeCount(raw.durationMs);
   return {
-    model: modelName(reply),
-    tokens: usage
-      ? {
-          input: usage.input,
-          output: usage.output,
-          cacheRead: usage.cacheRead,
-          cacheWrite: usage.cacheWrite,
-        }
-      : null,
-    costUsd: usage?.cost?.total ?? null,
-    durationMs: reply.durationMs ?? null,
+    model: modelName(raw),
+    tokens,
+    costUsd,
+    durationMs: durationMs ?? null,
     ttftMs,
-    endedAt:
-      reply.timestamp !== undefined && reply.durationMs !== undefined
-        ? reply.timestamp + reply.durationMs
-        : null,
+    endedAt: timestamp !== undefined && durationMs !== undefined ? timestamp + durationMs : null,
   };
 }
 
@@ -83,7 +75,7 @@ function isFinalReply(message: PiAgentMessage): boolean {
 const reader: TurnMessageReader<PiAgentMessage> = {
   prompt: (message) =>
     message.role === "user"
-      ? { startedAt: PiTimedMessageSchema.parse(message).timestamp ?? null }
+      ? { startedAt: nonnegativeCount((message as Record<string, unknown>).timestamp) ?? null }
       : null,
   reply: (message) => {
     const step = piReplyStep(message);
@@ -98,7 +90,9 @@ const reader: TurnMessageReader<PiAgentMessage> = {
   // A tool result is stamped when the tool finished.
   toolRun: (message) => {
     if (message.role !== "toolResult") return undefined;
-    const { timestamp, durationMs } = PiTimedMessageSchema.parse(message);
+    const raw = message as Record<string, unknown>;
+    const timestamp = nonnegativeCount(raw.timestamp);
+    const durationMs = nonnegativeCount(raw.durationMs);
     if (timestamp === undefined || durationMs === undefined || durationMs > timestamp) return null;
     return [timestamp - durationMs, timestamp];
   },

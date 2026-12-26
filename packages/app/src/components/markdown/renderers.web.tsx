@@ -14,7 +14,7 @@ import {
   type LinkRendererProps,
   type MarkdownRenderers,
 } from "react-native-enriched-markdown";
-import { StyleSheet, withUnistyles } from "react-native-unistyles";
+import { StyleSheet } from "react-native-unistyles";
 import { buildInternalLinkRoute } from "@getpaseo/protocol/internal-link";
 import { classifyLink } from "@getpaseo/protocol/link-classification";
 import { isExternalHref, parseFileProtocolUrl } from "@/assistant-file-links/parse";
@@ -26,28 +26,17 @@ import {
 import { getIsElectron } from "@/constants/platform";
 import { useForgeShorthand } from "@/git/forge-shorthand";
 import { Tooltip, TooltipTrigger, TooltipContent } from "@/components/ui/tooltip";
-import { HighlightedCodeBlock } from "@/components/highlighted-code-block";
-import type { Theme } from "@/styles/theme";
 import { useStableEvent } from "@/hooks/use-stable-event";
 import { useOpenLinkMenu } from "./link-menu";
-import { MermaidFence } from "./fence/mermaid";
+import { FencedCodeBlock, useRenderedCodeFence } from "./fence";
 import { isRecognizedLink, markdownLinkSource } from "./source";
 import { PENDING_MARKDOWN_LINK } from "./streaming";
 import { MarkdownStreamingContext } from "./streaming-context";
 import { WebBlockquote } from "./quote-block.web";
 
-const ThemedCodeBlock = withUnistyles(HighlightedCodeBlock);
-const codeStyle = (theme: Theme) => ({
-  inheritedStyles: {
-    color: theme.colors.foreground,
-    fontFamily: theme.fontFamily.mono,
-    fontSize: theme.fontSize.code,
-  },
-  textStyle: { backgroundColor: theme.colors.surface2, padding: 12, borderRadius: 8 },
-});
-function WebCodeBlock({ code, language }: CodeBlockRendererProps) {
-  if (language?.toLowerCase() === "mermaid") return <MermaidFence code={code} />;
-  return <ThemedCodeBlock code={code} language={language} uniProps={codeStyle} />;
+function WebCodeBlock({ code, language, endsDocument }: CodeBlockRendererProps) {
+  const rendered = useRenderedCodeFence({ code, language, endsDocument });
+  return rendered ?? <FencedCodeBlock code={code} language={language} />;
 }
 
 // The library styles links inline, so a stylesheet :hover rule cannot underline them.

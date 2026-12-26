@@ -1,4 +1,5 @@
 import { DaemonClient } from "./test-utils/daemon-client.js";
+import { CLIENT_CAPS } from "@getpaseo/protocol/client-capabilities";
 import { execFileSync } from "node:child_process";
 import {
   existsSync,
@@ -349,6 +350,39 @@ test.skipIf(process.platform === "win32")(
   60000,
 );
 
+test("an undone archive starts without the setup history from before the archive", async () => {
+  const tempRoot = mkdtempSync(path.join(tmpdir(), "workspace-archive-undo-setup-"));
+  tempRoots.push(tempRoot);
+  const repoDir = path.join(tempRoot, "repo");
+  execFileSync("git", ["init", "-b", "main", repoDir], { stdio: "pipe" });
+  git(repoDir, ["config", "user.email", "test@getpaseo.local"]);
+  git(repoDir, ["config", "user.name", "Paseo Test"]);
+  writeFileSync(
+    path.join(repoDir, "paseo.json"),
+    JSON.stringify({ worktree: { setup: ["echo ready"] } }),
+  );
+  git(repoDir, ["add", "paseo.json"]);
+  git(repoDir, ["-c", "commit.gpgsign=false", "commit", "-m", "setup"]);
+  const created = await ctx.client.createWorkspace({
+    source: { kind: "worktree", cwd: repoDir, worktreeSlug: "undo-setup", baseBranch: "main" },
+  });
+  const workspaceId = created.workspace?.id;
+  if (!workspaceId) throw new Error(created.error ?? "Failed to create worktree workspace");
+  await expect
+    .poll(async () => (await ctx.client.fetchWorkspaceSetupStatus(workspaceId)).snapshot?.status, {
+      timeout: 20000,
+    })
+    .toBe("completed");
+
+  expect((await ctx.client.archiveWorkspace(workspaceId)).error).toBeNull();
+  await ctx.client.undoWorkspaceArchive(workspaceId);
+
+  expect({
+    workspaceActive: await isWorkspaceActive(workspaceId),
+    setup: (await ctx.client.fetchWorkspaceSetupStatus(workspaceId)).snapshot,
+  }).toEqual({ workspaceActive: true, setup: null });
+}, 60000);
+
 test("an undo on a workspace that was never archived leaves it as it was", async () => {
   const repo = createRepoWithGatedTeardown();
   repo.releaseTeardown();
@@ -651,3 +685,54 @@ test.skipIf(process.platform === "win32")(
   },
   60000,
 );
+
+test("archiving a projectless managed workspace removes its empty directory and restoring recreates it", async () => {
+  const client = new DaemonClient({
+    url: `ws://127.0.0.1:${ctx.daemon.port}/ws`,
+    capabilities: { [CLIENT_CAPS.projectlessWorkspaces]: true },
+  });
+  await client.connect();
+  try {
+    const created = await client.createWorkspace({
+      source: { kind: "managed_directory" },
+      title: "Standalone restore",
+    });
+    const workspace = created.workspace!;
+    expect(workspace.projectId).toBeNull();
+    expect(existsSync(workspace.workspaceDirectory)).toBe(true);
+
+    const agent = await client.createAgent({
+      ...getFullAccessConfig("codex"),
+      cwd: workspace.workspaceDirectory,
+      workspaceId: workspace.id,
+      title: "Standalone agent",
+    });
+
+    await client.archiveWorkspace(workspace.id);
+    expect(
+      (await client.fetchWorkspaces()).entries.some((entry) => entry.id === workspace.id),
+    ).toBe(false);
+    expect(
+      (await client.fetchAgents({ filter: { includeArchived: true } })).entries.find(
+        (entry) => entry.agent.id === agent.id,
+      )?.agent.archivedAt,
+    ).toEqual(expect.any(String));
+    // Legacy client without projectlessWorkspaces capability still omits it.
+    expect(await isWorkspaceActive(workspace.id)).toBe(false);
+    // Nothing was written into the folder, so archiving removed it.
+    expect(existsSync(workspace.workspaceDirectory)).toBe(false);
+
+    await client.restoreWorkspace(workspace.id);
+    expect(
+      (await client.fetchWorkspaces()).entries.some((entry) => entry.id === workspace.id),
+    ).toBe(true);
+    expect(
+      (await client.fetchAgents({ filter: { includeArchived: true } })).entries.find(
+        (entry) => entry.agent.id === agent.id,
+      )?.agent.archivedAt,
+    ).toBeNull();
+    expect(existsSync(workspace.workspaceDirectory)).toBe(true);
+  } finally {
+    await client.close();
+  }
+}, 60000);

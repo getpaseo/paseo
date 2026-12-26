@@ -113,6 +113,30 @@ describe("workspace source of truth consumption", () => {
     });
   });
 
+  it("shows no project line for a workspace that belongs to no project", () => {
+    expect(
+      resolveWorkspaceHeaderRenderState({
+        workspace: createWorkspaceDescriptor({
+          projectId: null,
+          projectDisplayName: null,
+          projectRootPath: null,
+          projectKind: null,
+          workspaceKind: "directory",
+          workspaceDirectory: "/home/me/.paseo/workspaces/scratch",
+          name: "scratch",
+        }),
+        checkoutState: { kind: "ready", checkout: { isGit: true, currentBranch: "main" } },
+      }),
+    ).toEqual({
+      kind: "ready",
+      title: "scratch",
+      subtitle: null,
+      isSubtitleDistinct: false,
+      isGitCheckout: true,
+      currentBranchName: "main",
+    });
+  });
+
   it("renders known non-git workspace identity while checkout status is pending", () => {
     expect(
       resolveWorkspaceHeaderRenderState({

@@ -1,3 +1,5 @@
+import type { DaemonPermission } from "@getpaseo/protocol/daemon-permissions";
+
 /** Receives a plugin subscription's events once its owner attached. */
 export interface PluginSubscriptionSink {
   event(event: unknown): void;
@@ -9,6 +11,8 @@ export interface PluginSubscriptionSink {
 export interface PluginRuntimeSubscription {
   /** Resolves when the plugin acknowledged; rejects when it refused. */
   readonly ready: Promise<void>;
+  /** Permissions resolved atomically for this subscription contract at start time. */
+  readonly requiredPermissions: readonly DaemonPermission[];
   /** Delivers what arrived so far, then everything that follows. */
   attach(sink: PluginSubscriptionSink): void;
   release(): void;
@@ -24,6 +28,8 @@ export class BufferedPluginSubscription {
   private sink: PluginSubscriptionSink | null = null;
   private pending: Pending[] = [];
   private ended = false;
+
+  constructor(readonly callScopeId?: string) {}
 
   attach(sink: PluginSubscriptionSink): void {
     if (this.sink) throw new Error("Plugin subscription is already attached");

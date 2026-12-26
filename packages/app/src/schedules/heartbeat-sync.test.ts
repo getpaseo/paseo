@@ -81,6 +81,29 @@ describe("mountHeartbeatSync", () => {
     expect(isStale(HOST_LIST)).toBe(true);
   });
 
+  it("finds the one agent with a heartbeat among many workspaces", () => {
+    const turn = { phase: "idle", cancellationRequestId: null } as const;
+    const inWorkspace = (index: number, status: Agent["status"] = "idle") =>
+      agent({
+        id: `agent-${index}`,
+        workspaceId: `ws-${index % 60}`,
+        pendingPermissions: [],
+        turn,
+        status,
+      });
+    const many = Array.from({ length: 3000 }, (_, index) => inWorkspace(index));
+    useSessionStore
+      .getState()
+      .setAgents(HOST, new Map(many.map((entry) => [entry.id, entry] as const)));
+    cacheScheduleList([heartbeatFor("agent-1234")]);
+
+    receiveAgent(inWorkspace(1235, "running"));
+    expect(isStale(HOST_LIST)).toBe(false);
+
+    receiveAgent(inWorkspace(1234, "running"));
+    expect(isStale(HOST_LIST)).toBe(true);
+  });
+
   it("leaves the list alone for work and turns that cannot change a heartbeat", () => {
     cacheScheduleList([heartbeatFor("someone-else")]);
 

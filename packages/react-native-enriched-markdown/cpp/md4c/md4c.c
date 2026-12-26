@@ -3638,8 +3638,9 @@ md_collect_marks(MD_CTX* ctx, const MD_LINE* lines, MD_SIZE n_lines, int table_m
                         flags &= ~MD_MARK_POTENTIAL_CLOSER;
                     if(flags != 0)
                         ADD_MARK(ch, off, off + 1, flags);
-                } else if(tmp - off <= 2  &&  (ctx->parser.flags & MD_FLAG_STRIKETHROUGH)) {
-                    /* Strikethrough: standard GFM left/right-flanking rules. */
+                } else if(tmp - off == 2  &&  (ctx->parser.flags & MD_FLAG_STRIKETHROUGH)) {
+                    /* Strikethrough: double-tilde delimiters only, with standard
+                     * GFM left/right-flanking rules. */
                     unsigned flags = MD_MARK_POTENTIAL_OPENER | MD_MARK_POTENTIAL_CLOSER;
 
                     if(off > line->beg  &&  !ISUNICODEWHITESPACEBEFORE(off)  &&  !ISUNICODEPUNCTBEFORE(off))
@@ -3647,8 +3648,7 @@ md_collect_marks(MD_CTX* ctx, const MD_LINE* lines, MD_SIZE n_lines, int table_m
                     if(tmp < line->end  &&  !ISUNICODEWHITESPACE(tmp)  &&  !ISUNICODEPUNCT(tmp))
                         flags &= ~MD_MARK_POTENTIAL_CLOSER;
                     /* An opener needs text after it and a closer text before it, so a
-                     * tilde with whitespace on both sides, as in "10:00 ~ 12:00", stays
-                     * literal. */
+                     * tilde run with whitespace on both sides stays literal. */
                     if(tmp >= line->end  ||  ISUNICODEWHITESPACE(tmp))
                         flags &= ~MD_MARK_POTENTIAL_OPENER;
                     if(off == line->beg  ||  ISUNICODEWHITESPACEBEFORE(off))
@@ -4267,9 +4267,9 @@ md_analyze_tilde(MD_CTX* ctx, int mark_index)
     MD_MARK* mark = &ctx->marks[mark_index];
     MD_MARKSTACK* stack = md_opener_stack(ctx, mark_index);
 
-    /* We attempt to be Github Flavored Markdown compatible here. GFM accepts
-     * only tildes sequences of length 1 and 2, and the length of the opener
-     * and closer has to match. */
+    /* Strikethrough requires double-tilde delimiters ("~~") to avoid false
+     * positives on single-tilde prose such as (~€1,100/mo) or ~/path; single
+     * tildes only reach here when MD_FLAG_SUBSCRIPTS is enabled. */
 
     if((mark->flags & MD_MARK_POTENTIAL_CLOSER)  &&  stack->top >= 0) {
         int opener_index = stack->top;

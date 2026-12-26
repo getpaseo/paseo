@@ -24,16 +24,19 @@ describe("native headless terminal state", () => {
 
     expect(terminal.getInputModeState()).toEqual({
       applicationCursorKeys: false,
+      encodeWheel: null,
       bracketedPaste: false,
     });
     await terminal.write("\x1b[?1h");
     expect(terminal.getInputModeState()).toEqual({
       applicationCursorKeys: true,
+      encodeWheel: null,
       bracketedPaste: false,
     });
     await terminal.write("\x1b[?1l");
     expect(terminal.getInputModeState()).toEqual({
       applicationCursorKeys: false,
+      encodeWheel: null,
       bracketedPaste: false,
     });
   });
@@ -43,16 +46,19 @@ describe("native headless terminal state", () => {
 
     expect(terminal.getInputModeState()).toEqual({
       applicationCursorKeys: false,
+      encodeWheel: null,
       bracketedPaste: false,
     });
     await terminal.write("\x1b[?2004h");
     expect(terminal.getInputModeState()).toEqual({
       applicationCursorKeys: false,
+      encodeWheel: null,
       bracketedPaste: true,
     });
     await terminal.write("\x1b[?2004l");
     expect(terminal.getInputModeState()).toEqual({
       applicationCursorKeys: false,
+      encodeWheel: null,
       bracketedPaste: false,
     });
   });
@@ -207,4 +213,20 @@ describe("native headless terminal state", () => {
     ]);
     expect(terminal.getViewportState().cursor.col).toBe(3);
   });
+});
+
+test("only sends legacy wheel coordinates that survive UTF-8 transport", async () => {
+  const terminal = createNativeHeadlessTerminal({ rows: 5, cols: 100 });
+  await terminal.write("\x1b[?1000h");
+  const { encodeWheel } = terminal.getInputModeState();
+  const wheel = (x: number) =>
+    encodeWheel?.({
+      direction: "up",
+      point: { x, y: 0 },
+      viewport: { cols: 100, rows: 5 },
+      metrics: { cellWidth: 10, cellHeight: 10 },
+    });
+  expect(wheel(940)).toBe("\x1b[M\x60\x7f!");
+  expect(wheel(950)).toBe("");
+  terminal.dispose();
 });

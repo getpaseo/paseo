@@ -35,7 +35,7 @@ The relay sees only: IP addresses, timing, message sizes, session IDs, and the p
 The daemon requires a valid cryptographic handshake before processing any commands. A compromised relay cannot:
 
 - **Impersonate the daemon to your phone** — Without the daemon's secret key, it cannot derive the shared key, so any traffic it injects fails authenticated decryption on the phone
-- **Open a session without pairing** — The daemon's public key is carried only in the pairing offer and is never sent to the relay. With a daemon password configured, the daemon also rejects any relay client that does not send the right password inside the encrypted channel.
+- **Open a session without pairing** — The daemon's public key is carried only in the pairing offer and is never sent to the relay. With a daemon password configured, a relay client also needs the password, an invitation, or a saved sign-in, sent inside the encrypted channel.
 - **Read your traffic** — After the handshake every message is encrypted: ChaCha20-Poly1305 in protected mode, XSalsa20-Poly1305 (NaCl box) in legacy mode
 - **Forge messages** — Both constructions are authenticated encryption; a tampered message is rejected in either mode
 - **Replay old messages** — In protected mode the daemon contributes a fresh ephemeral key to every session and every record carries a strictly increasing counter, so a recorded session cannot be replayed into a new one and a duplicated, reordered, or reflected record closes the session. Legacy mode has neither property: it uses random nonces, and a daemon configured to admit legacy clients accepts a recorded legacy transcript (hello, credentials, commands) as a new session. Protected mode is required by default (`daemon.relay.requireProtectedSecurity: true`); set it to `false` only if you still need to connect with an older client.
@@ -44,7 +44,7 @@ The daemon requires a valid cryptographic handshake before processing any comman
 
 The QR code or pairing link is the trust anchor. It contains the daemon's public key, which is required to establish the encrypted connection. Treat it like a password — don't share it publicly.
 
-When a daemon password is configured, relay clients send it in the encrypted `hello` message, so the relay never sees it. The daemon rejects a relay client that sends a wrong password or none, so a leaked pairing link alone does not grant access to a password-protected daemon.
+When a daemon password is configured, relay clients send it in the encrypted `hello` message, so the relay never sees it. The daemon rejects a relay client that has no saved sign-in or invitation and sends a wrong password or none, so a leaked pairing link alone does not grant access to a password-protected daemon.
 
 The app binds each saved host to one daemon key. If you open a pairing link for a saved host with a different key, the app shows a "Host identity changed" warning. The warning displays both the saved key fingerprint and the new one.
 
@@ -56,13 +56,15 @@ You will see this warning once after you reset Paseo on a host. If you did not r
 
 By default, the daemon binds to `127.0.0.1`. With no password configured, anything that can reach the daemon socket can control the daemon. Loopback is reachable by other users on the machine and by some forwarding tools.
 
-The daemon supports an optional shared-secret password (set via `auth.password` in `config.json` or the `PASEO_PASSWORD` env var; stored bcrypt-hashed). WebSocket clients send the password in `hello`; the daemon sends no session data before admission. Direct connections still accept bearer headers and WebSocket bearer subprotocols for older clients. HTTP stays bearer-header based. Health (`GET /api/health`) and CORS preflight (`OPTIONS`) are exempt; `/api/files/download` and `/mcp/agents` use their own capability tokens.
+The daemon supports an optional shared-secret password (set via `auth.password` in `config.json` or the `PASEO_PASSWORD` env var; stored bcrypt-hashed). WebSocket clients send the password in `hello`; the daemon sends no session data before admission. Direct connections still accept bearer headers and WebSocket bearer subprotocols for older clients, and judge that password with the `hello` that follows, in the [admission order](docs/permissions.md#admission-order). HTTP stays bearer-header based. Health (`GET /api/health`) and CORS preflight (`OPTIONS`) are exempt; `/api/files/download` uses download tokens. `/_internal/mcp/agents` requires an agent capability token or an owner credential, even without a configured password.
 
-The daemon writes a new `$PASEO_HOME/local-credential` on every run with mode `0600` and removes it on shutdown. The CLI and desktop main process read it only for the daemon whose PID lock `listen` matches their connection target. A same-user process can read this credential, so the password protects against network clients and other OS users, not processes running as the daemon user. Protect `$PASEO_HOME` accordingly. Relay traffic remains end-to-end encrypted independently of password admission.
+The CLI and desktop use a separate owner endpoint for the local daemon, published as `ownerEndpoint` in `$PASEO_HOME/paseo.pid`. A supervisor up to v0.21.6 that keeps running across an upgrade drops that field, so the worker also writes it to the mode `0600` `$PASEO_HOME/worker-owner-endpoint.json`; clients read it only while `paseo.pid` lacks `ownerEndpoint` and the record names the same supervisor PID and server ID, was written during the current boot, and its worker PID is still in use. On Unix, the daemon creates a mode `0600` socket inside a `0700` user-owned runtime directory (`$XDG_RUNTIME_DIR/paseo/` or `os.tmpdir()/paseo-<uid>/`). On Windows, it creates a fresh per-run 128-bit random named pipe using Node/libuv's default pipe DACL (`readableAll: false`, `writableAll: false`), which grants Full Control only to the current user, `Administrators`, and `SYSTEM` and denies write/connect access (`ERROR_ACCESS_DENIED`) from other local users; the random pipe name prevents pre-startup squatting and the server never writes bytes before receiving a client request. Processes with access to this endpoint have owner permissions without the daemon password. Keep the home private and never forward this endpoint.
+
+The configured password applies to network connections including localhost, browser sessions, explicit CLI network targets and reverse proxies. Relay encryption is independent of password admission. The daemon no longer accepts a local credential file token.
 
 Connected clients act with the permissions of the daemon user. Through the daemon file API, a client can access any regular file the daemon user can read outside `$PASEO_HOME`. Workspace paths are a UI convenience, so they do not restrict which files a client can open.
 
-To protect daemon secrets, the file API refuses secret files inside `$PASEO_HOME` for every client, including owners. This blocks reads, writes, directory listings, watches, downloads, and path suggestions for `local-credential`, `daemon-keypair.json`, `hub-relationship.json`, `hub-credentials.json`, `hosts.json`, and `terminal-worker/`. The daemon resolves `..` and symlinks before checking the path, so it also refuses links from a workspace into those files.
+To protect daemon secrets, the file API refuses secret files inside `$PASEO_HOME` for every client, including owners. This blocks reads, writes, directory listings, watches, downloads, and path suggestions for legacy `local-credential` files, `daemon-keypair.json`, `hub-relationship.json`, `hub-credentials.json`, `hosts.json`, and `terminal-worker/`. The daemon resolves `..` and symlinks before checking the path, so it also refuses links from a workspace into those files.
 
 Clients with owner permissions (`daemon.manage` and `access.manage`) can still access non-secret files inside `$PASEO_HOME`, such as `config.json` and `daemon.log`. For scoped clients without those permissions, the file API refuses all of `$PASEO_HOME` except five user-content folders:
 
@@ -96,7 +98,7 @@ Paseo validates the `Host` header on every HTTP request and every WebSocket upgr
 
 Previewing an `.html` file in the file pane renders it as a page, so markup an agent wrote — or markup that arrived with a repo you cloned — executes when you open it. The preview is built to contain that, not to trust it.
 
-The document loads with an opaque origin and a policy that permits inline script and style and refuses everything else: no remote script, font, image, or media; no `fetch`, XHR, WebSocket, or beacon; no form posts; no plugins; no nested frames. It has no access to Paseo's DOM, and storage and cookie APIs throw inside it rather than returning anything. It cannot navigate the top window, and it cannot open popups. It cannot read any file but itself.
+The document loads with an opaque origin and a policy that permits inline script and style and refuses everything else: no remote script, font, image, or media; no `fetch`, XHR, WebSocket, or beacon; no form posts; no plugins; no nested frames. It has no access to Paseo's DOM, `localStorage` and `sessionStorage` are an in-memory stand-in that is never saved and never shared with Paseo or another document, and cookie APIs throw. The same stand-in and policy apply to every sandboxed HTML document Paseo renders, including plugin HTML frames, not only the file preview. It cannot navigate the top window, and it cannot open popups. It cannot read any file but itself.
 
 One gap remains on web and desktop: a sandboxed document may navigate _itself_, and no CSP directive in current browsers prevents that. `navigate-to` was dropped from CSP Level 3 and is not enforced, and `<meta http-equiv="refresh">` needs no script at all. A hostile page can therefore reach a server by navigating away, carrying data available inside the preview, such as its own contents, browser and device properties, user input inside the page, and your IP address. It cannot read Paseo, another file, storage, or cookies.
 
@@ -111,6 +113,14 @@ Paseo wraps agent CLIs (Claude Code, Codex, OpenCode) but does not manage their 
 ## Forge host trust
 
 Paseo only talks to a forge host that is either a known cloud host or one the forge CLI is already authenticated to. It never probes or routes credentials to an unauthenticated, remote-derived host.
+
+## Mobile push notifications
+
+Mobile push notifications are sent directly from the daemon to Expo (`exp.host`), which delivers them through Apple Push Notification service (APNs) or Google Firebase Cloud Messaging (FCM). They do not travel through the end-to-end encrypted relay, and their contents are visible to Expo and Apple or Google push servers.
+
+By default, push notifications include short previews: permission tool details, terminal names and paths, plugin notification text, and, when enabled, assistant message snippets. Desktop and web notifications stay local over the end-to-end encrypted WebSocket connection, and F-Droid builds exclude push notification services.
+
+Enable **Settings → Notifications → Hide notification previews** on mobile to strip previews, paths, and extra payload data on the daemon before sending. With this setting enabled, push servers receive only generic alerts (such as `Agent needs permission`) and routing identifiers (`serverId`, `agentId`, `terminalId`, `workspaceId`, `notificationId`, plus `pluginId` and the target `open` identifier such as `open.screenId` for plugin notifications). The daemon does the stripping, so an older daemon that does not support the setting still sends full previews; the app warns when a connected daemon is too old.
 
 ## Reporting vulnerabilities
 

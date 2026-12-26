@@ -134,6 +134,8 @@ try {
   assert.equal(owned.pid, captured.pid);
   assert.equal(owned.ownedByDesktop, true);
   assert.equal(owned.listen, `127.0.0.1:${port}`);
+  assert.ok(captured.ownerEndpoint);
+  assert.equal(owned.ownerEndpoint, captured.ownerEndpoint);
   assert.equal(
     JSON.parse(await readFile(path.join(home, "config.json"), "utf8")).features.webUi.enabled,
     true,

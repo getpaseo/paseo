@@ -7,7 +7,11 @@ import { PUBLISH_WORKSPACES } from "./publish-release-packages.mjs";
 import {
   compareReleaseVersions,
   computeNextReleaseVersion,
+  computeNightlyVersion,
+  getNightlyBuildInfo,
   getReleaseInfoFromSourceTag,
+  isNightlyReleaseTag,
+  nightlyReleaseTag,
   parseReleaseVersion,
 } from "./release-version-utils.mjs";
 
@@ -36,6 +40,9 @@ test("parses beta release metadata", () => {
     isPrerelease: true,
     isBeta: true,
     betaNumber: 1,
+    isNightly: false,
+    nightlyDate: null,
+    nightlyBuild: null,
   });
 });
 
@@ -55,8 +62,120 @@ test("emits beta release info from tags", () => {
   });
 });
 
-test("rejects non-beta prerelease versions", () => {
+test("rejects prerelease versions other than beta and nightly", () => {
   assert.throws(() => parseReleaseVersion("0.1.60-canary.1"), /Expected beta prerelease versions/);
+  assert.throws(() => parseReleaseVersion("0.1.60-nightly.2026121.1"), /Expected beta/);
+  assert.throws(() => parseReleaseVersion("0.1.60-nightly.20261214.0"), /Expected beta/);
+});
+
+test("parses nightly versions", () => {
+  const parsed = parseReleaseVersion("0.21.3-nightly.20261214.2");
+  assert.equal(parsed.isNightly, true);
+  assert.equal(parsed.isBeta, false);
+  assert.equal(parsed.nightlyDate, "20261214");
+  assert.equal(parsed.nightlyBuild, 2);
+  assert.equal(parsed.baseVersion, "0.21.3");
+});
+
+test("orders nightlies by date and build, before the stable release they lead to", () => {
+  const ascending = [
+    "0.21.2",
+    "0.21.3-nightly.20261214.1",
+    "0.21.3-nightly.20261214.2",
+    "0.21.3-nightly.20261214.10",
+    "0.21.3-nightly.20261215.1",
+    "0.21.3",
+    "0.21.4-nightly.20261216.1",
+  ];
+  for (let index = 1; index < ascending.length; index += 1) {
+    assert.equal(compareReleaseVersions(ascending[index], ascending[index - 1]), 1);
+    assert.equal(compareReleaseVersions(ascending[index - 1], ascending[index]), -1);
+  }
+});
+
+test("names the next nightly after the latest stable release", () => {
+  const monday = new Date("2026-12-14T23:30:00.000Z");
+  assert.equal(
+    computeNightlyVersion({ stableVersion: "0.21.2", date: monday, publishedVersions: [] }),
+    "0.21.3-nightly.20261214.1",
+  );
+  assert.equal(
+    computeNightlyVersion({
+      stableVersion: "0.21.2",
+      date: monday,
+      publishedVersions: ["0.21.3-nightly.20261213.4", "0.21.3-nightly.20261214.1"],
+    }),
+    "0.21.3-nightly.20261214.2",
+  );
+  // A Stable shipped earlier that day starts a new patch line but still increments N
+  // so same-day mobile build numbers (YYYYMMDDNN) never collide across base versions.
+  assert.equal(
+    computeNightlyVersion({
+      stableVersion: "0.21.3",
+      date: monday,
+      publishedVersions: ["0.21.3-nightly.20261214.1"],
+    }),
+    "0.21.4-nightly.20261214.2",
+  );
+  assert.equal(
+    computeNightlyVersion({
+      stableVersion: "0.21.3",
+      date: new Date("2026-12-15T05:00:00.000Z"),
+      publishedVersions: ["0.21.3-nightly.20261214.1", "0.21.4-nightly.20261214.2"],
+    }),
+    "0.21.4-nightly.20261215.1",
+  );
+  assert.throws(
+    () =>
+      computeNightlyVersion({
+        stableVersion: "0.22.0-beta.1",
+        date: monday,
+        publishedVersions: [],
+      }),
+    /follow a stable release/,
+  );
+});
+
+test("refuses to treat a nightly tag as a release source", () => {
+  assert.throws(
+    () => getReleaseInfoFromSourceTag("v0.21.3-nightly.20261214.1"),
+    /never released from a tag/,
+  );
+});
+
+test("emits nightly build info in the same shape as tagged release info", () => {
+  const version = "0.21.4-nightly.20261216.1";
+  const tag = nightlyReleaseTag(version);
+  assert.equal(tag, `v${version}`);
+  assert.equal(isNightlyReleaseTag(tag), true);
+  assert.equal(isNightlyReleaseTag(version), false);
+  assert.equal(isNightlyReleaseTag("v0.21.4"), false);
+  assert.equal(isNightlyReleaseTag("v0.21.4-beta.1"), false);
+
+  const info = getNightlyBuildInfo(version);
+  assert.deepEqual(info, {
+    sourceTag: tag,
+    releaseTag: tag,
+    version,
+    baseVersion: "0.21.4",
+    prerelease: "nightly.20261216.1",
+    isPrerelease: true,
+    isBeta: false,
+    betaNumber: null,
+    releaseType: "prerelease",
+    releaseChannel: "nightly",
+    isSmokeTag: false,
+  });
+  assert.deepEqual(
+    Object.keys(info).sort(),
+    Object.keys(getReleaseInfoFromSourceTag("v0.21.4")).sort(),
+  );
+  assert.throws(() => getNightlyBuildInfo("0.21.4"), /not a Nightly version/);
+  assert.throws(() => getNightlyBuildInfo("0.21.4-beta.1"), /not a Nightly version/);
+  assert.throws(
+    () => getNightlyBuildInfo("0.21.4-nightly.20261216.0"),
+    /Unsupported release version/,
+  );
 });
 
 test("compares stable and beta release versions in semver order", () => {
@@ -141,6 +260,8 @@ const ignoredPackageDirs = new Set([
 
 const pinnedReleaseTarballUrl =
   /^https:\/\/github\.com\/[^/]+\/[^/]+\/releases\/download\/[^/#?\s]+\/[^/#?\s]+\.tgz$/;
+const approvedZodAotTarballUrl =
+  "https://github.com/getpaseo/zod-aot/releases/download/v0.21.9-paseo.1/zod-aot-0.21.9-paseo.1.tgz";
 
 function findPackageManifests(dir, results = []) {
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
@@ -156,6 +277,7 @@ function findPackageManifests(dir, results = []) {
 
 function isAllowedDependencySpec({
   relativePath,
+  section,
   manifest,
   name,
   version,
@@ -184,6 +306,16 @@ function isAllowedDependencySpec({
 
   // packages/app/gpui consumes exact immutable release tarballs for react-native-gpui/reanimated forks.
   if (relativePath === "packages/app/gpui/package.json" && pinnedReleaseTarballUrl.test(version)) {
+    return true;
+  }
+
+  // Temporary fork pin for zod-aot devDependency until upstream PRs #330-#332 ship.
+  if (
+    relativePath === "packages/protocol/package.json" &&
+    section === "devDependencies" &&
+    name === "zod-aot" &&
+    version === approvedZodAotTarballUrl
+  ) {
     return true;
   }
 
@@ -246,6 +378,7 @@ test("all root, workspace, and package dependencies use exact pinned versions", 
         if (
           !isAllowedDependencySpec({
             relativePath,
+            section,
             manifest,
             name,
             version,

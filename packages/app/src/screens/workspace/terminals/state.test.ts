@@ -3,7 +3,6 @@ import {
   collectKnownTerminalIds,
   collectScriptTerminalIds,
   collectStandaloneTerminalIds,
-  reconcilePendingScriptTerminals,
   removeTerminalFromPayload,
   upsertCreatedTerminalPayload,
   type ListTerminalsPayload,
@@ -19,31 +18,8 @@ function createdTerminal(id: string): NonNullable<CreateTerminalResponse["payloa
 }
 
 describe("workspace terminal state", () => {
-  it("keeps pending script terminals until they appear or a fresher list arrives", () => {
-    const pending = new Map([
-      ["older-than-list", 10],
-      ["now-live", 20],
-      ["still-pending", 30],
-    ]);
-
-    const reconciled = reconcilePendingScriptTerminals(["now-live"], 20)(pending);
-
-    expect(reconciled).toEqual(new Map([["still-pending", 30]]));
-  });
-
-  it("returns the same pending map when reconciliation changes nothing", () => {
-    const pending = new Map([["still-pending", 30]]);
-
-    const reconciled = reconcilePendingScriptTerminals([], 20)(pending);
-
-    expect(reconciled).toBe(pending);
-  });
-
   it("combines live and pending terminal ids without duplicating script terminals", () => {
-    const pendingScriptTerminalIds = new Map([
-      ["script-pending", 10],
-      ["terminal-1", 10],
-    ]);
+    const pendingScriptTerminalIds = new Set(["script-pending", "terminal-1"]);
 
     expect(
       collectKnownTerminalIds({

@@ -3,18 +3,24 @@ import type { ActiveWorkspaceSelection } from "@/stores/last-workspace-selection
 
 export const DEFAULT_WORKSPACE_SWITCHER_LIMIT = 5;
 
+export interface SwitcherWorkspaceProject {
+  viewKey: string;
+  name: string;
+  /** The host's project ID. */
+  id: string;
+  repoRoot: string;
+  customIconRevision?: string | null;
+  iconRevision?: string;
+}
+
 export interface SwitcherWorkspaceCandidate {
   serverId: string;
   workspaceId: string;
   workspaceKey: string;
   name: string;
   title: string;
-  projectViewKey: string;
-  projectName: string;
-  projectId: string;
-  repoRoot: string;
-  customIconRevision?: string | null;
-  iconRevision?: string;
+  /** Null for a workspace that belongs to no project. */
+  project: SwitcherWorkspaceProject | null;
   currentBranch: string | null;
   prHint: PrHint | null;
   changeRequestNumber: number | null;

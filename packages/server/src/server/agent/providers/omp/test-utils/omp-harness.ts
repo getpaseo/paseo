@@ -99,6 +99,20 @@ export class OmpHarness {
     this.omp.failNextSubagentSubscription("events", error);
   }
 
+  failEventFilter(error: Error): void {
+    this.omp.queueSessionSetup((session) => {
+      session.eventFilterError = error;
+    });
+  }
+
+  eventFilterRequests() {
+    return this.omp.latestSession().eventFilterRequests;
+  }
+
+  waitForEventFilters(count: number): Promise<void> {
+    return this.omp.latestSession().waitForEventFilters(count);
+  }
+
   async start(
     config: Partial<AgentSessionConfig> = {},
     paseoTools?: PaseoToolCatalog,
@@ -297,6 +311,36 @@ export class OmpHarness {
     runtime.streamAssistantText(output);
     runtime.state = { ...runtime.state, isStreaming: true, isCompacting: false };
     runtime.finishTurn(undefined, { isTerminal: false });
+    return { completion };
+  }
+
+  async startAcceptedPrompt(input: string): Promise<{ outcome: Promise<string> }> {
+    const session = this.requireSession();
+    const promptStarted = this.omp.latestSession().nextPrompt();
+    const outcome = session.run(input).then(
+      () => "resolved",
+      (error: unknown) => String(error),
+    );
+    await promptStarted;
+    const runtime = this.omp.latestSession();
+    runtime.beginTurn();
+    runtime.acceptPrompt(input, "user-1");
+    return { outcome };
+  }
+
+  startUnansweredPrompt(input: string): Promise<unknown> {
+    return this.requireSession().run(input);
+  }
+
+  async startPromptWithoutFinalResponse(input: string): Promise<{ completion: Promise<unknown> }> {
+    const session = this.requireSession();
+    const promptStarted = this.omp.latestSession().nextPrompt();
+    const completion = session.run(input);
+    await promptStarted;
+    const runtime = this.omp.latestSession();
+    runtime.beginTurn();
+    runtime.acceptPrompt(input, "user-1");
+    runtime.emit({ type: "agent_end", messages: [] });
     return { completion };
   }
 

@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import { isRealpathInsideRoot } from "../utils/path.js";
 
 import type {
   ProjectCheckoutLitePayload,
@@ -114,6 +115,29 @@ export function initialWorkspacePlacement(
  * workspace directory, so the recorded placement stands. Only a directory that
  * is there can show that a worktree stopped being one.
  */
+function normalizeCheckoutForWorkspace(
+  workspace: PersistedWorkspaceRecord,
+  checkout: ProjectCheckoutLitePayload,
+): ProjectCheckoutLitePayload {
+  if (!workspace.isPaseoOwnedDirectory || !checkout.isGit) return checkout;
+  if (!checkout.worktreeRoot || !isRealpathInsideRoot(workspace.cwd, checkout.worktreeRoot)) {
+    return {
+      cwd: workspace.cwd,
+      isGit: false,
+      currentBranch: null,
+      remoteUrl: null,
+      worktreeRoot: null,
+      isPaseoOwnedWorktree: false,
+      mainRepoRoot: null,
+    };
+  }
+  return {
+    ...checkout,
+    isPaseoOwnedWorktree: false,
+    mainRepoRoot: null,
+  };
+}
+
 export function reconcileWorkspacePlacement(input: {
   workspace: PersistedWorkspaceRecord;
   checkout: ProjectCheckoutLitePayload | null;
@@ -123,7 +147,7 @@ export function reconcileWorkspacePlacement(input: {
   const observed = initialWorkspacePlacement({
     source: "checkout",
     cwd: input.workspace.cwd,
-    checkout: input.checkout,
+    checkout: normalizeCheckoutForWorkspace(input.workspace, input.checkout),
   });
   const fields: Partial<MutableWorkspacePlacement> = {};
   if (input.workspace.kind !== observed.kind) fields.kind = observed.kind;

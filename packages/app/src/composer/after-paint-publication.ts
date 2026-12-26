@@ -1,29 +1,4 @@
-export interface AfterPaintScheduler {
-  schedule: (callback: () => void) => () => void;
-}
-
-export const browserAfterPaintScheduler: AfterPaintScheduler = {
-  schedule: (callback) => {
-    if (typeof window === "undefined" || typeof window.requestAnimationFrame !== "function") {
-      let cancelled = false;
-      queueMicrotask(() => {
-        if (!cancelled) callback();
-      });
-      return () => {
-        cancelled = true;
-      };
-    }
-
-    let timeoutId: number | null = null;
-    const frameId = window.requestAnimationFrame(() => {
-      timeoutId = window.setTimeout(callback, 0);
-    });
-    return () => {
-      window.cancelAnimationFrame(frameId);
-      if (timeoutId !== null) window.clearTimeout(timeoutId);
-    };
-  },
-};
+import { afterPaintScheduler, type AfterPaintScheduler } from "@/utils/after-paint-scheduler";
 
 export class AfterPaintPublication<T> {
   private pending: T | null = null;
@@ -31,7 +6,7 @@ export class AfterPaintPublication<T> {
 
   constructor(
     private readonly publish: (value: T) => void,
-    private readonly scheduler: AfterPaintScheduler = browserAfterPaintScheduler,
+    private readonly scheduler: AfterPaintScheduler = afterPaintScheduler,
   ) {}
 
   stage(value: T): void {

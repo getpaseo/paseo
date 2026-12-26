@@ -38,7 +38,9 @@ function mount(summary: RowSummary, options: { enabled?: boolean; label?: string
         icon={ICON}
         summary={summary}
         enabled={options.enabled ?? true}
-        toggling={false}
+        busy={false}
+        checking={false}
+        menu={undefined}
         onOpen={onOpen}
         onToggle={onToggle}
       />,
@@ -105,14 +107,14 @@ describe("provider row", () => {
     expect(row.opener().contains(toggle)).toBe(false);
     // Dispatched in one act, so the test ends before the Switch's animation runs a frame.
     act(() => pressEnter(toggle));
-    expect(row.onToggle).toHaveBeenCalledWith("claude", false);
+    expect(row.onToggle).toHaveBeenCalledWith(false);
     expect(row.onOpen).not.toHaveBeenCalled();
   });
 
   it("toggles the provider from the switch without opening it", () => {
     const row = mount({ kind: "ready", version: null, models: 3 });
     act(() => row.toggle()?.click());
-    expect(row.onToggle).toHaveBeenCalledWith("claude", false);
+    expect(row.onToggle).toHaveBeenCalledWith(false);
     expect(row.onOpen).not.toHaveBeenCalled();
   });
 
@@ -122,9 +124,9 @@ describe("provider row", () => {
     expect(row.view.getByText("Claude").closest("[aria-hidden]")).not.toBeNull();
   });
 
-  it("says an update is available after the version", () => {
+  it("says an update is available before the version, so a narrow row cuts the version", () => {
     const row = mount({ kind: "updateAvailable", version: "2.1.321" });
-    expect(row.view.getByText("2.1.321 · Update available")).toBeTruthy();
+    expect(row.view.getByText("Update available · 2.1.321")).toBeTruthy();
   });
 
   it("names the target while an update runs, or says Updating... without one", () => {
@@ -137,6 +139,13 @@ describe("provider row", () => {
   it("shows the error in the hint", () => {
     const row = mount({ kind: "failing", message: "opencode exited with code 1" });
     expect(row.view.getByText("opencode exited with code 1")).toBeTruthy();
+    expect(row.toggle()).not.toBeNull();
+  });
+
+  it("asks for an unset required key without the error tone", () => {
+    const row = mount({ kind: "secretRequired", field: "API key" });
+    expect(row.view.getByText("Needs API key")).toBeTruthy();
+    expect(row.view.queryByTestId("settings-row-error-dot")).toBeNull();
     expect(row.toggle()).not.toBeNull();
   });
 

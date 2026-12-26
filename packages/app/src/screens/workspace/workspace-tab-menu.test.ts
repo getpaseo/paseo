@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
   buildWorkspaceDesktopTabActions,
   buildWorkspaceTabMenuEntries,
+  getCloseButtonTestId,
 } from "@/screens/workspace/workspace-tab-menu";
 import type { WorkspaceTabDescriptor } from "@/screens/workspace/workspace-tabs-types";
 
@@ -259,6 +260,17 @@ describe("buildWorkspaceTabMenuEntries", () => {
   });
 
   it("uses a Changes close id for the working diff tab", () => {
+    const closeButtonTestId = getCloseButtonTestId({
+      key: "working_diff_abc",
+      tabId: "working_diff_abc",
+      kind: "working_diff",
+      target: { kind: "working_diff", focusPath: "src/example.ts", focusRequestId: 1 },
+    });
+
+    expect(closeButtonTestId).toMatch(/^workspace-working-diff-close-/);
+  });
+
+  it("offers no file actions on the working diff tab", () => {
     const actions = buildWorkspaceDesktopTabActions({
       tab: {
         key: "working_diff_abc",
@@ -283,7 +295,6 @@ describe("buildWorkspaceTabMenuEntries", () => {
       onCloseOtherTabs: vi.fn(),
     });
 
-    expect(actions.closeButtonTestId).toMatch(/^workspace-working-diff-close-/);
     expect(actions.menuEntries).not.toContainEqual(
       expect.objectContaining({ kind: "file-actions" }),
     );

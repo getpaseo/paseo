@@ -7,7 +7,11 @@ import { resolveSpawnInvocation, terminateProcessWith, withWindowsChildEnv } fro
 
 const roots: string[] = [];
 afterEach(async () => {
-  await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
+  await Promise.all(
+    roots
+      .splice(0)
+      .map((root) => rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })),
+  );
 });
 
 async function writeArgumentReader(): Promise<string> {
@@ -286,7 +290,7 @@ test.runIf(process.platform === "win32")(
     const first = await execCommand("paseo-recover", [script, "ok"], { env, shell: false });
     expect(JSON.parse(first.stdout)).toEqual(["ok"]);
 
-    await rm(exeInB);
+    await rm(exeInB, { maxRetries: 10, retryDelay: 100 });
     const recovered = await execCommand("paseo-recover", [script, "recovered"], {
       env,
       shell: false,

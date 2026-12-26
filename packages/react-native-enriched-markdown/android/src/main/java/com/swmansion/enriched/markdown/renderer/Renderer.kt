@@ -7,6 +7,8 @@ import com.swmansion.enriched.markdown.parser.MarkdownASTNode
 import com.swmansion.enriched.markdown.spans.ImageSpan
 import com.swmansion.enriched.markdown.spans.MarginBottomSpan
 import com.swmansion.enriched.markdown.styles.StyleConfig
+import com.swmansion.enriched.markdown.utils.text.LocalImageAsyncLoader
+import com.swmansion.enriched.markdown.utils.text.LocalImageLoader
 
 class Renderer {
   private var cachedFactory: RendererFactory? = null
@@ -14,6 +16,7 @@ class Renderer {
   private var cachedContext: Context? = null
   private var cachedOnLatexError: LatexErrorReporter? = null
   private var cachedMeasureOnly: Boolean = false
+  private var cachedLocalImageLoader: LocalImageAsyncLoader = LocalImageLoader.defaultAsyncLoader
 
   private val collectedImageSpans = mutableListOf<ImageSpan>()
   private var lastElementMarginBottom: Float = 0f
@@ -24,11 +27,22 @@ class Renderer {
     onLatexError: LatexErrorReporter? = null,
     measureOnly: Boolean = false,
   ) {
+    configure(style, context, onLatexError, measureOnly, LocalImageLoader.defaultAsyncLoader)
+  }
+
+  internal fun configure(
+    style: StyleConfig,
+    context: Context,
+    onLatexError: LatexErrorReporter?,
+    measureOnly: Boolean,
+    localImageLoader: LocalImageAsyncLoader,
+  ) {
     if (
       cachedStyle === style &&
       cachedContext === context &&
       cachedOnLatexError === onLatexError &&
-      cachedMeasureOnly == measureOnly
+      cachedMeasureOnly == measureOnly &&
+      cachedLocalImageLoader === localImageLoader
     ) {
       return
     }
@@ -37,9 +51,10 @@ class Renderer {
     cachedContext = context
     cachedOnLatexError = onLatexError
     cachedMeasureOnly = measureOnly
+    cachedLocalImageLoader = localImageLoader
     cachedFactory =
       RendererFactory(
-        RendererConfig(style, onLatexError, measureOnly),
+        RendererConfig(style, onLatexError, measureOnly, localImageLoader),
         context,
       ) { span -> reportImageSpan(span) }
   }

@@ -1,11 +1,11 @@
 import { router } from "expo-router";
 import { useCallback, useMemo, useRef } from "react";
 import { View, type StyleProp, type ViewStyle } from "react-native";
+import { useGetCurrentRouteLocation } from "@/navigation/route-location";
 import { PluginSidebarItem } from "@/plugins/sidebar-items";
 import { canCreateWorktreeForProjectKind } from "@/projects/host-projects";
 import { selectHostFeature } from "@/runtime/host-features";
 import { shownSidebarItems, useSidebarArrangement } from "@/sidebar-nav";
-import { useActiveWorkspaceSelection } from "@/stores/navigation-active-workspace-store";
 import { useSessionStore } from "@/stores/session-store";
 import { selectWorkspace } from "@/stores/session-store-hooks/selectors";
 import { buildNewWorkspaceRoute } from "@/utils/host-routes";
@@ -61,41 +61,48 @@ export function resolveOpenNewWorkspaceRoute(
   }
 
   const activeWorkspace = selectWorkspace(sessionState, serverId, workspaceId);
+  // The next workspace starts where the active one is: with no project when it has none.
+  if (activeWorkspace?.projectId === null) {
+    const noProject = selectHostFeature(sessionState, serverId, "projectlessWorkspaces");
+    return buildNewWorkspaceRoute({ serverId, noProject });
+  }
+  if (!activeWorkspace?.projectId || !activeWorkspace.projectRootPath) {
+    return buildNewWorkspaceRoute({ serverId });
+  }
   const supportsWorkspaceMultiplicity = selectHostFeature(
     sessionState,
     serverId,
     "workspaceMultiplicity",
   );
-  const canUseActiveWorkspaceContext = Boolean(
-    activeWorkspace &&
-    (supportsWorkspaceMultiplicity || canCreateWorktreeForProjectKind(activeWorkspace.projectKind)),
-  );
-
-  return buildNewWorkspaceRoute(
-    activeWorkspace && canUseActiveWorkspaceContext
-      ? {
-          serverId,
-          sourceDirectory: activeWorkspace.projectRootPath,
-          projectId: activeWorkspace.projectId,
-        }
-      : { serverId },
-  );
+  if (
+    !supportsWorkspaceMultiplicity &&
+    !canCreateWorktreeForProjectKind(activeWorkspace.projectKind)
+  ) {
+    return buildNewWorkspaceRoute({ serverId });
+  }
+  return buildNewWorkspaceRoute({
+    serverId,
+    sourceDirectory: activeWorkspace.projectRootPath,
+    projectId: activeWorkspace.projectId,
+  });
 }
 
-/** Opens New workspace, in the active workspace's project when its host can make another one. */
+/**
+ * Opens New workspace in the active workspace's project when its host can make another one, or
+ * with no project when the active workspace has none.
+ */
 export function useOpenNewWorkspace(onBeforeNavigate?: () => void): () => void {
-  const activeWorkspaceSelection = useActiveWorkspaceSelection();
-  const activeWorkspaceServerId = activeWorkspaceSelection?.serverId ?? null;
-  const activeWorkspaceId = activeWorkspaceSelection?.workspaceId ?? null;
+  const getRouteLocation = useGetCurrentRouteLocation();
 
   return useCallback(() => {
     onBeforeNavigate?.();
+    const activeWorkspaceSelection = getRouteLocation().activeWorkspace;
     router.navigate(
       resolveOpenNewWorkspaceRoute(
         useSessionStore.getState(),
-        activeWorkspaceServerId,
-        activeWorkspaceId,
+        activeWorkspaceSelection?.serverId ?? null,
+        activeWorkspaceSelection?.workspaceId ?? null,
       ),
     );
-  }, [activeWorkspaceId, activeWorkspaceServerId, onBeforeNavigate]);
+  }, [getRouteLocation, onBeforeNavigate]);
 }

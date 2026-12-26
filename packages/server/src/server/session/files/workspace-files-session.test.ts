@@ -24,12 +24,17 @@ import {
   type WorkspaceFilesSessionHost,
 } from "./workspace-files-session.js";
 import { DownloadTokenStore } from "../../file-download/token-store.js";
+import { FileObserver } from "../../file-explorer/observer.js";
 import { DaemonStateGuard } from "../../daemon-state-guard.js";
 import type { SessionOutboundMessage } from "../../messages.js";
 
 const tempDirs: string[] = [];
+const fileObservers: FileObserver[] = [];
 
 afterEach(() => {
+  for (const observer of fileObservers.splice(0)) {
+    observer.dispose();
+  }
   for (const dir of tempDirs.splice(0)) {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -60,8 +65,11 @@ function makeSubsystem(
       await options.emitBinary?.(frame);
     },
     hasBinaryChannel: () => hasBinary,
+    retainWorkspaceDemand: () => () => {},
   };
   const paseoHome = options.paseoHome ?? makeDir("workspace-files-home-");
+  const fileObserver = new FileObserver();
+  fileObservers.push(fileObserver);
   const subsystem = new WorkspaceFilesSession({
     host,
     downloadTokenStore: new DownloadTokenStore({ ttlMs: 60_000 }),
@@ -71,6 +79,7 @@ function makeSubsystem(
       worktreesRoot: options.worktreesRoot,
       canAccessDaemonState: options.canAccessDaemonState,
     }),
+    fileObserver,
     logger: pino({ level: "silent" }),
   });
   return {

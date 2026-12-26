@@ -163,7 +163,9 @@ function applyProviderPreferenceUpdates(
     next.thinkingByModel = nextThinkingByModel;
   }
   if (nextOptions !== undefined) {
-    next.options = nextOptions;
+    next.options = Object.fromEntries(
+      Object.entries(nextOptions).filter(([, value]) => value !== null),
+    );
   }
 
   return next;

@@ -22,6 +22,7 @@ export const OMP_THINKING_OPTIONS: ReadonlyArray<{
   { id: "high", label: "High", description: "Deeper reasoning" },
   { id: "xhigh", label: "XHigh", description: "Extra-high reasoning" },
   { id: "max", label: "Max", description: "Maximum reasoning" },
+  { id: "persistent", label: "Persistent", description: "Long-running reasoning" },
 ] as const;
 
 function mapThinkingOption(
@@ -62,20 +63,14 @@ function resolveOmpThinkingConfig(model: OmpModel): {
   if (!model.reasoning) {
     return { thinkingOptions: undefined, defaultThinkingOptionId: undefined };
   }
-  const efforts = model.thinking?.efforts;
-  if (!efforts || efforts.length === 0) {
-    // Older omp versions don't report per-model thinking config; expose the full set.
-    return {
-      thinkingOptions: OMP_THINKING_OPTIONS.map((option) => mapThinkingOption(option)),
-      defaultThinkingOptionId: DEFAULT_OMP_THINKING_LEVEL,
-    };
-  }
-  const effortSet = new Set(efforts);
-  const filtered = OMP_THINKING_OPTIONS.filter((option) => effortSet.has(option.id));
+  const efforts = new Set(model.thinking?.efforts);
+  const filtered = OMP_THINKING_OPTIONS.filter((option) => efforts.has(option.id));
   if (filtered.length === 0) {
-    // All reported efforts are unrecognized; fall back to the full set with the standard default.
+    // Older versions omit efforts. Persistent requires explicit model support.
     return {
-      thinkingOptions: OMP_THINKING_OPTIONS.map((option) => mapThinkingOption(option)),
+      thinkingOptions: OMP_THINKING_OPTIONS.filter((option) => option.id !== "persistent").map(
+        (option) => mapThinkingOption(option),
+      ),
       defaultThinkingOptionId: DEFAULT_OMP_THINKING_LEVEL,
     };
   }

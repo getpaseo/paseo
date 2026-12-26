@@ -481,13 +481,40 @@ export function createMemoryWorkflowStore(): WorkflowStore {
       attempt.executionId = executionId;
     },
 
-    async suspendStepAttempt(attemptId: string, wait: StepWaitSpec): Promise<void> {
+    async suspendStepAttempt(
+      attemptId: string,
+      wait: StepWaitSpec,
+      now: Date,
+    ): Promise<StepAttemptRecord | undefined> {
       const attempt = attemptsById.get(attemptId);
-      if (attempt === undefined) {
-        throw new Error(`attempt "${attemptId}" not found`);
+      const run = attempt === undefined ? undefined : runs.get(attempt.runId);
+      if (
+        attempt?.status !== "running" ||
+        (run?.status !== "waiting" && run?.status !== "running")
+      ) {
+        return undefined;
       }
+      run.status = "waiting";
+      run.currentState = attempt.stepId;
+      run.updatedAt = new Date(now.getTime());
       attempt.status = "waiting";
       attempt.wait = structuredClone(wait);
+      return cloneAttempt(attempt);
+    },
+
+    async resumeStepAttempt(attemptId: string): Promise<StepAttemptRecord | undefined> {
+      const attempt = attemptsById.get(attemptId);
+      const run = attempt === undefined ? undefined : runs.get(attempt.runId);
+      if (
+        attempt?.status !== "waiting" ||
+        (run?.status !== "waiting" && run?.status !== "running")
+      ) {
+        return undefined;
+      }
+      run.status = "running";
+      attempt.status = "running";
+      attempt.wait = undefined;
+      return cloneAttempt(attempt);
     },
 
     async completeStepAttempt(input: CompleteStepAttemptInput): Promise<WorkflowRunSnapshot> {
@@ -696,6 +723,15 @@ export function createMemoryWorkflowStore(): WorkflowStore {
         return undefined;
       }
       gate.status = "expired";
+      return cloneGate(gate);
+    },
+
+    async cancelGate(gateId: string): Promise<WorkflowGateRecord | undefined> {
+      const gate = gates.get(gateId);
+      if (gate === undefined || gate.status !== "open") {
+        return undefined;
+      }
+      gate.status = "cancelled";
       return cloneGate(gate);
     },
 

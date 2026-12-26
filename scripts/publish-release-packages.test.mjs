@@ -29,7 +29,7 @@ function fail(stderr = "", status = 1, stdout = "") {
   return { status, stdout, stderr };
 }
 
-test("publishes all workspaces in dependency order, waits for propagation, and advances beta dist-tag on stable", async () => {
+test("publishes all workspaces to latest in dependency order and never touches the retired beta dist-tag", async () => {
   const calls = [];
   const published = new Set();
 
@@ -50,12 +50,6 @@ test("publishes all workspaces in dependency order, waits for propagation, and a
           published.add(`${pkg}@0.17.0`);
           return ok();
         }
-        if (args[0] === "view" && args[2] === "dist-tags") {
-          return ok(JSON.stringify({ latest: "0.16.2", beta: "0.17.0-beta.2" }));
-        }
-        if (args[0] === "dist-tag" && args[1] === "add") {
-          return ok();
-        }
         throw new Error(`Unexpected npm args: ${args.join(" ")}`);
       },
     },
@@ -66,41 +60,35 @@ test("publishes all workspaces in dependency order, waits for propagation, and a
     .map((args) => args.find((arg) => arg.startsWith("--workspace=")).slice("--workspace=".length));
   assert.deepEqual(publishOrder, PUBLISH_WORKSPACES);
 
-  const betaTagUpdates = calls
-    .filter((args) => args[0] === "dist-tag" && args[1] === "add")
-    .map((args) => [args[2], args[3]]);
-  assert.deepEqual(
-    betaTagUpdates,
-    PUBLISH_WORKSPACES.map((pkg) => [`${pkg}@0.17.0`, "beta"]),
-  );
+  assert.ok(calls.filter((args) => args[0] === "publish").every((args) => !args.includes("--tag")));
 });
 
 test("skips already-published packages cleanly so partial failures can be rerun", async () => {
   const published = new Set([
-    "@getpaseo/highlight@0.17.0-beta.2",
-    "@getpaseo/relay@0.17.0-beta.2",
-    "@getpaseo/protocol@0.17.0-beta.2",
+    "@getpaseo/highlight@0.17.1-nightly.20261214.2",
+    "@getpaseo/relay@0.17.1-nightly.20261214.2",
+    "@getpaseo/protocol@0.17.1-nightly.20261214.2",
   ]);
   const publishTargets = [];
 
   await publishReleasePackages(
-    { version: "0.17.0-beta.2", beta: true, dryRun: false },
+    { version: "0.17.1-nightly.20261214.2", nightly: true, dryRun: false },
     {
       sleep: noSleep,
       runNpm(args) {
         if (args[0] === "view" && args[2] === "dist-tags") return ok("{}");
         if (args[0] === "view" && args[2] === "version") {
           return published.has(args[1])
-            ? ok(JSON.stringify("0.17.0-beta.2"))
+            ? ok(JSON.stringify("0.17.1-nightly.20261214.2"))
             : fail("npm error code E404");
         }
         if (args[0] === "publish") {
-          assert.ok(args.includes("--tag") && args.includes("beta"));
+          assert.ok(args.includes("--tag") && args.includes("nightly"));
           const pkg = args
             .find((arg) => arg.startsWith("--workspace="))
             .slice("--workspace=".length);
           publishTargets.push(pkg);
-          published.add(`${pkg}@0.17.0-beta.2`);
+          published.add(`${pkg}@0.17.1-nightly.20261214.2`);
           return ok();
         }
         throw new Error(`Unexpected npm args: ${args.join(" ")}`);
@@ -122,7 +110,7 @@ test("retries transient publish errors, waits for delayed registry propagation, 
   const published = new Set();
 
   await publishReleasePackages(
-    { version: "0.17.0-beta.2", beta: true, dryRun: false },
+    { version: "0.17.1-nightly.20261214.2", nightly: true, dryRun: false },
     {
       sleep: noSleep,
       runNpm(args) {
@@ -135,10 +123,10 @@ test("retries transient publish errors, waits for delayed registry propagation, 
           const count = (visibilityChecks.get(spec) ?? 0) + 1;
           visibilityChecks.set(spec, count);
           // Simulate npm CDN lag on @getpaseo/server for 2 polls before becoming visible.
-          if (spec === "@getpaseo/server@0.17.0-beta.2" && count < 3) {
+          if (spec === "@getpaseo/server@0.17.1-nightly.20261214.2" && count < 3) {
             return fail("npm error code E404");
           }
-          return ok(JSON.stringify("0.17.0-beta.2"));
+          return ok(JSON.stringify("0.17.1-nightly.20261214.2"));
         }
         if (args[0] === "publish") {
           const pkg = args
@@ -151,15 +139,15 @@ test("retries transient publish errors, waits for delayed registry propagation, 
           }
           if (pkg === "@getpaseo/server" && count === 1) {
             // Timed out after npm accepted the tarball.
-            published.add(`${pkg}@0.17.0-beta.2`);
+            published.add(`${pkg}@0.17.1-nightly.20261214.2`);
             return fail("npm error code ETIMEDOUT");
           }
           if (pkg === "@getpaseo/server" && count === 2) {
             return fail(
-              "npm error code E403\nYou cannot publish over the previously published versions: 0.17.0-beta.2.",
+              "npm error code E403\nYou cannot publish over the previously published versions: 0.17.1-nightly.20261214.2.",
             );
           }
-          published.add(`${pkg}@0.17.0-beta.2`);
+          published.add(`${pkg}@0.17.1-nightly.20261214.2`);
           return ok();
         }
         throw new Error(`Unexpected npm args: ${args.join(" ")}`);
@@ -169,7 +157,7 @@ test("retries transient publish errors, waits for delayed registry propagation, 
 
   assert.equal(attempts.get("@getpaseo/client"), 2);
   assert.equal(attempts.get("@getpaseo/server"), 2);
-  assert.equal(visibilityChecks.get("@getpaseo/server@0.17.0-beta.2"), 3);
+  assert.equal(visibilityChecks.get("@getpaseo/server@0.17.1-nightly.20261214.2"), 3);
 });
 
 test("does not retry deterministic npm auth errors", async () => {
@@ -178,7 +166,7 @@ test("does not retry deterministic npm auth errors", async () => {
   await assert.rejects(
     () =>
       publishReleasePackages(
-        { version: "0.17.0-beta.2", beta: true, dryRun: false },
+        { version: "0.17.1-nightly.20261214.2", nightly: true, dryRun: false },
         {
           sleep: noSleep,
           runNpm(args) {
@@ -197,50 +185,14 @@ test("does not retry deterministic npm auth errors", async () => {
   assert.equal(publishAttempts, 1);
 });
 
-test("leaves beta dist-tag untouched when a stable hotfix is older than the active beta", async () => {
-  const calls = [];
-  const published = new Set();
-
-  await publishReleasePackages(
-    { version: "0.16.3", beta: false, dryRun: false },
-    {
-      sleep: noSleep,
-      runNpm(args) {
-        calls.push(args);
-        if (args[0] === "view" && args[2] === "version") {
-          return published.has(args[1])
-            ? ok(JSON.stringify("0.16.3"))
-            : fail("npm error code E404");
-        }
-        if (args[0] === "publish") {
-          const pkg = args
-            .find((arg) => arg.startsWith("--workspace="))
-            .slice("--workspace=".length);
-          published.add(`${pkg}@0.16.3`);
-          return ok();
-        }
-        if (args[0] === "view" && args[2] === "dist-tags") {
-          return ok(JSON.stringify({ latest: "0.16.2", beta: "0.17.0-beta.1" }));
-        }
-        throw new Error(`Unexpected npm args: ${args.join(" ")}`);
-      },
-    },
-  );
-
-  assert.equal(
-    calls.some((args) => args[0] === "dist-tag"),
-    false,
-  );
-});
-
 test("rejects channel and version mismatches", async () => {
   await assert.rejects(
     () =>
       publishReleasePackages(
-        { version: "0.17.0-beta.2", beta: false, dryRun: true },
+        { version: "0.17.0-beta.2", dryRun: true },
         { runNpm: () => ok(), sleep: noSleep },
       ),
-    /prerelease.*--beta/i,
+    /prerelease.*latest/i,
   );
 
   await assert.rejects(
@@ -249,11 +201,29 @@ test("rejects channel and version mismatches", async () => {
         { version: "0.17.0", beta: true, dryRun: true },
         { runNpm: () => ok(), sleep: noSleep },
       ),
-    /stable.*--beta/i,
+    /Beta publication is retired/i,
+  );
+
+  await assert.rejects(
+    () =>
+      publishReleasePackages(
+        { version: "0.17.1-nightly.20261214.1", dryRun: true },
+        { runNpm: () => ok(), sleep: noSleep },
+      ),
+    /prerelease.*latest/i,
+  );
+
+  await assert.rejects(
+    () =>
+      publishReleasePackages(
+        { version: "0.17.0", nightly: true, dryRun: true },
+        { runNpm: () => ok(), sleep: noSleep },
+      ),
+    /Expected a nightly version/i,
   );
 });
 
-test("dry-run skips registry queries, propagation polling, and dist-tag sync", async () => {
+test("dry-run skips registry queries and propagation polling", async () => {
   const calls = [];
 
   await publishReleasePackages(
@@ -293,7 +263,7 @@ test("inherits TTY stdin/stdout for interactive publish and dist-tag OTP prompts
   ]);
 });
 
-test("marks publish and dist-tag invocations interactive and forwards --otp when supplied", async () => {
+test("marks publish invocations interactive and forwards --otp when supplied", async () => {
   const recorded = [];
   const published = new Set();
 
@@ -314,9 +284,6 @@ test("marks publish and dist-tag invocations interactive and forwards --otp when
             .slice("--workspace=".length);
           published.add(`${pkg}@0.17.0`);
           return ok();
-        }
-        if (args[0] === "view" && args[2] === "dist-tags") {
-          return ok(JSON.stringify({ latest: "0.16.2", beta: "0.17.0-beta.2" }));
         }
         return ok();
       },
@@ -345,10 +312,10 @@ test("published workspaces identify their repository and directory", () => {
   }
 });
 
-test("tagged releases select the channel and reject a mismatched tag", async () => {
+test("a tagged release publishes Stable and refuses Beta tags and mismatched tags", async () => {
   const calls = [];
   await publishReleasePackages(
-    { version: "0.17.0-beta.2", tag: "v0.17.0-beta.2", dryRun: true },
+    { version: "0.17.0", tag: "v0.17.0", dryRun: true },
     {
       runNpm: (args) => {
         calls.push(args);
@@ -357,7 +324,16 @@ test("tagged releases select the channel and reject a mismatched tag", async () 
       sleep: noSleep,
     },
   );
-  assert.ok(calls.every((args) => args.includes("beta")));
+  assert.equal(calls.length, PUBLISH_WORKSPACES.length);
+  assert.ok(calls.every((args) => !args.includes("--tag")));
+  await assert.rejects(
+    () =>
+      publishReleasePackages(
+        { version: "0.17.0-beta.2", tag: "v0.17.0-beta.2", dryRun: true },
+        { runNpm: () => ok(), sleep: noSleep },
+      ),
+    /prerelease.*latest/i,
+  );
   await assert.rejects(
     () =>
       publishReleasePackages(
@@ -368,12 +344,61 @@ test("tagged releases select the channel and reject a mismatched tag", async () 
   );
 });
 
-test("refuses an older beta retry before it can move any newer beta tag backward", async () => {
+test("a Nightly publishes every workspace under the nightly dist-tag only", async () => {
+  const version = "0.17.1-nightly.20261214.1";
+  const calls = [];
+  const published = new Set();
+  await publishReleasePackages(
+    { version, nightly: true },
+    {
+      sleep: noSleep,
+      runNpm(args) {
+        calls.push(args);
+        if (args[0] === "view" && args[2] === "dist-tags") {
+          return ok(JSON.stringify({ latest: "0.17.0", nightly: "0.17.1-nightly.20261213.1" }));
+        }
+        if (args[0] === "view") {
+          return published.has(args[1]) ? ok(JSON.stringify(version)) : fail("E404");
+        }
+        if (args[0] === "publish") {
+          published.add(`${args[1].slice("--workspace=".length)}@${version}`);
+          return ok();
+        }
+        throw new Error(`Unexpected npm args: ${args.join(" ")}`);
+      },
+    },
+  );
+  const publishes = calls.filter((args) => args[0] === "publish");
+  assert.deepEqual(
+    publishes.map((args) => args[1].slice("--workspace=".length)),
+    PUBLISH_WORKSPACES,
+  );
+  for (const args of publishes) {
+    assert.deepEqual(args.slice(args.indexOf("--tag"), args.indexOf("--tag") + 2), [
+      "--tag",
+      "nightly",
+    ]);
+  }
+  assert.equal(
+    calls.some((args) => args[0] === "dist-tag"),
+    false,
+  );
+  await assert.rejects(
+    () =>
+      publishReleasePackages(
+        { version, nightly: true, tag: `v${version}`, dryRun: true },
+        { runNpm: () => ok(), sleep: noSleep },
+      ),
+    /neither --beta nor --tag/,
+  );
+});
+
+test("refuses a late Nightly retry before it can move a newer nightly tag backward", async () => {
   const calls = [];
   await assert.rejects(
     () =>
       publishReleasePackages(
-        { version: "0.17.0-beta.1", beta: true },
+        { version: "0.17.1-nightly.20261214.1", nightly: true },
         {
           sleep: noSleep,
           runNpm(args) {
@@ -381,14 +406,17 @@ test("refuses an older beta retry before it can move any newer beta tag backward
             if (args[0] === "view" && args[2] === "dist-tags")
               return ok(
                 JSON.stringify({
-                  beta: args[1] === "@getpaseo/client" ? "0.17.0-beta.2" : "0.17.0-beta.1",
+                  nightly:
+                    args[1] === "@getpaseo/client"
+                      ? "0.17.1-nightly.20261214.2"
+                      : "0.17.1-nightly.20261214.1",
                 }),
               );
             throw new Error("must not publish");
           },
         },
       ),
-    /newer.*beta/i,
+    /newer nightly/i,
   );
   assert.ok(calls.every((args) => args[0] === "view"));
 });
@@ -531,7 +559,7 @@ test("publishes the whole wave before checking visibility through extended lag",
   const published = new Set();
   const checks = new Map();
   await publishReleasePackages(
-    { version: "0.17.0-beta.2", beta: true },
+    { version: "0.17.1-nightly.20261214.2", nightly: true },
     {
       sleep: noSleep,
       runNpm(args) {
@@ -544,7 +572,7 @@ test("publishes the whole wave before checking visibility through extended lag",
           if (published.size < 7) return fail("E404");
           const count = (checks.get(args[1]) ?? 0) + 1;
           checks.set(args[1], count);
-          return count > 15 ? ok(JSON.stringify("0.17.0-beta.2")) : fail("E404");
+          return count > 15 ? ok(JSON.stringify("0.17.1-nightly.20261214.2")) : fail("E404");
         }
         throw new Error("unexpected call");
       },
@@ -554,9 +582,8 @@ test("publishes the whole wave before checking visibility through extended lag",
   assert.equal(checks.size, 7);
 });
 
-test("surfaces successful publish and dist-tag notices and retries indexing errors", async () => {
+test("surfaces successful publish notices", async () => {
   const published = new Set();
-  const attempts = new Map();
   let stderr = "";
   await publishReleasePackages(
     { version: "0.17.0" },
@@ -566,22 +593,13 @@ test("surfaces successful publish and dist-tag notices and retries indexing erro
         stderr += chunk;
       },
       runNpm(args) {
-        if (args[0] === "view" && args[2] === "dist-tags") return ok("{}");
         if (args[0] === "view") return published.has(args[1]) ? ok('"0.17.0"') : fail("E404");
-        if (args[0] === "publish") {
-          published.add(`${args[1].slice(12)}@0.17.0`);
-          return { ...ok(), stderr: "Signed provenance statement\n" };
-        }
-        const count = (attempts.get(args[2]) ?? 0) + 1;
-        attempts.set(args[2], count);
-        if (count < 3) return fail(count === 1 ? "E404" : "E409");
-        return { ...ok(), stderr: "dist-tag notice\n" };
+        published.add(`${args[1].slice(12)}@0.17.0`);
+        return { ...ok(), stderr: "Signed provenance statement\n" };
       },
     },
   );
   assert.match(stderr, /Signed provenance statement/);
-  assert.match(stderr, /dist-tag notice/);
-  assert.deepEqual([...attempts.values()], Array(7).fill(3));
 });
 
 test("final visibility checks run concurrently and exhaust the configured window", async () => {
@@ -652,31 +670,96 @@ test("visibility timeout includes time spent in registry requests", async () => 
   assert.ok(checks < 121);
 });
 
-test("dist-tag retry deadline includes time spent in npm", async () => {
+test("default visibility wait succeeds past 10 minutes within the 20-minute window", async () => {
   let time = 0;
-  let attempts = 0;
+  const published = new Set();
+
+  await publishReleasePackages(
+    { version: "0.17.1-nightly.20261214.2", nightly: true },
+    {
+      now: () => time,
+      sleep: async (ms) => {
+        time += ms;
+      },
+      checkVersion: async (pkg, version) => {
+        if (!published.has(`${pkg}@${version}`)) return fail("E404");
+        if (pkg === "@getpaseo/server" && time < 615_000) return fail("E404");
+        return ok(JSON.stringify(version));
+      },
+      runNpm(args) {
+        if (args[0] === "view" && args[2] === "dist-tags") return ok("{}");
+        if (args[0] === "publish") {
+          const pkg = args
+            .find((arg) => arg.startsWith("--workspace="))
+            .slice("--workspace=".length);
+          published.add(`${pkg}@0.17.1-nightly.20261214.2`);
+          return ok();
+        }
+        throw new Error(`Unexpected npm args: ${args.join(" ")}`);
+      },
+    },
+  );
+
+  assert.equal(time, 615_000);
+});
+
+test("default visibility wait times out at 20 minutes with aligned poll count", async () => {
+  let time = 0;
+  let published = false;
+  let checks = 0;
+
   await assert.rejects(
     () =>
       publishReleasePackages(
-        { version: "0.17.0" },
+        {
+          version: "0.17.0-canary.123",
+          canarySuffix: "canary.123",
+          package: "@getpaseo/highlight",
+        },
         {
           now: () => time,
           sleep: async (ms) => {
             time += ms;
           },
-          checkVersion: async () => fail("E404"),
-          runNpm(args, options) {
-            if (args[0] === "view") return ok("{}");
-            if (args[0] === "publish") return ok();
-            attempts++;
-            assert.ok(options.timeout <= 600_000 - time);
-            time += Math.min(75_000, options.timeout);
-            return fail("E503");
+          checkVersion: async () => {
+            if (published) checks++;
+            return fail("E404");
+          },
+          runNpm() {
+            published = true;
+            return ok();
           },
         },
       ),
-    /Failed to move beta dist-tag/,
+    /visibility timeout/,
   );
-  assert.ok(attempts < 121);
-  assert.equal(time, 600_000);
+  assert.equal(time, 1_200_000);
+  assert.equal(checks, 240);
+
+  let nonAdvancingChecks = 0;
+  let nonAdvancingPublished = false;
+  await assert.rejects(
+    () =>
+      publishReleasePackages(
+        {
+          version: "0.17.0-canary.123",
+          canarySuffix: "canary.123",
+          package: "@getpaseo/highlight",
+        },
+        {
+          now: () => 0,
+          sleep: noSleep,
+          checkVersion: async () => {
+            if (nonAdvancingPublished) nonAdvancingChecks++;
+            return fail("E404");
+          },
+          runNpm() {
+            nonAdvancingPublished = true;
+            return ok();
+          },
+        },
+      ),
+    /after 241 checks or the visibility timeout/,
+  );
+  assert.equal(nonAdvancingChecks, 241);
 });

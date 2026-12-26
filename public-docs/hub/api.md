@@ -110,7 +110,7 @@ Each call replaces any previous secret immediately and shows the new secret only
 
 `POST /api/v1/manual-runs` (`runs:dispatch`) starts a configured `manual.run` trigger. `actor` must match that trigger's `filters.from_users` allowlist (or `*` when omitted).
 
-From a terminal or CI, use [`paseo hub run`](/docs/cli#hub) instead of calling the endpoint yourself:
+From a terminal or CI, use [`paseo hub run`](/docs/reference/cli#paseo-hub) instead of calling the endpoint yourself:
 
 ```bash
 paseo hub run manual-task "investigate the failed sync"

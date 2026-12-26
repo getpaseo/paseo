@@ -7,6 +7,7 @@ import {
   selectSettingsHost,
 } from "../support/helpers/settings";
 import { test } from "../support/fixtures";
+import { closeRelayPairing, openRelayPairingFromSetup } from "../support/helpers/onboarding";
 import { startTailscaleTestDaemon } from "../support/helpers/tailscale-daemon";
 import { startIsolatedHostDaemon } from "../support/helpers/isolated-host-daemon";
 import {
@@ -27,15 +28,75 @@ import {
   expectTailscaleUpdateRequired,
   expectCompletePairingQr,
   expectConnectedClientRow,
-  expectRelayConsent,
   expandConnectedClientRow,
+  cancelPairOrInviteSheet,
+  chooseSomeoneElseAsCollaborator,
+  expectOpenRouteWarning,
+  expectNoOpenRouteWarning,
+  expectInviteFormReady,
+  expectPendingInviteFor,
+  expectOwnPendingInvite,
+  revokeOwnPendingInvite,
+  expectHostHasNoInvitations,
+  closePairOrInviteSheet,
+  submitInvite,
+  enableRelayInPairOrInvite,
+  expectRelayOffInPairOrInvite,
   openDevicesPage,
-  openPairDeviceModal,
+  openPasswordStepOfPairing,
+  openRelayPairing,
+  goBackInSheet,
+  expectPairingSaysPasswordProtected,
+  openPairOrInviteSheet,
   preparePairingHost,
-  returnFromRelayToWaysToConnect,
 } from "../support/helpers/pair-device";
+import {
+  cancelAccessControlSheet,
+  cancelHostPasswordSheet,
+  changeAccessFromHostCli,
+  confirmEnableAccessControl,
+  confirmHostPasswordRemoval,
+  confirmRequireRelayInvites,
+  connectInvitedDevice,
+  disableAccessControl,
+  enableAccessControl,
+  expectAccessControl,
+  expectConnection,
+  expectAccessControlSheetSays,
+  expectDisconnectedByAccessControl,
+  expectDisconnectedConnection,
+  expectDisconnectedByPassword,
+  expectHostPassword,
+  expectHostPasswordSheetClosed,
+  expectSettingHostPassword,
+  expectNoAccessControlSheet,
+  expectNoRelayInvitesOffer,
+  expectNoSignInAfterRemoval,
+  expectOnlyOtherConnection,
+  expectPasswordSheetOpensOnWhatItDoes,
+  expectPasswordSheetSays,
+  expectRemovalOpensHost,
+  expectSignInAfterChange,
+  expectSignInAfterRemoval,
+  expectSignInStatus,
+  expectStaysSignedIn,
+  expectThisDeviceListedOnce,
+  expectToast,
+  expectWrongHostPassword,
+  holdPasswordChange,
+  openEnableAccessControl,
+  openHostPasswordSheet,
+  openRequireRelayInvites,
+  openTurnOffAccessControl,
+  setHostPasswordFromAnotherDevice,
+  startRemovingHostPassword,
+  submitHostPasswordChange,
+  submitNewHostPassword,
+} from "../support/helpers/access-control";
+import { installDaemonWebSocketGate } from "../support/helpers/daemon-websocket-gate";
+import { stripServerFeature } from "../support/helpers/server-features";
 
-test("lists connected clients with scopes and navigates Pair a device → Relay → Back", async ({
+test("lists connected clients with scopes and creates a relay invite from Pair or invite", async ({
   page,
 }) => {
   const daemon = await startIsolatedHostDaemon("pair-device-connected-clients", {
@@ -64,15 +125,16 @@ test("lists connected clients with scopes and navigates Pair a device → Relay 
     await expect(card.getByText("daemon.read", { exact: true })).toBeVisible();
     await expect(card.getByText("workspace.read", { exact: true })).toBeVisible();
 
-    await openPairDeviceModal(page);
-    await expectPairingOffer(page);
-    await returnFromRelayToWaysToConnect(page);
+    await openPairOrInviteSheet(page);
+    await submitInvite(page);
+    await expectPairingOffer(page, daemon);
+    await closePairOrInviteSheet(page);
 
     await test.step("keeps the pairing QR code inside its compact tile", async () => {
-      await page.keyboard.press("Escape");
       await page.setViewportSize({ width: 320, height: 568 });
-      await openPairDeviceModal(page);
-      await expectPairingOffer(page);
+      await openPairOrInviteSheet(page);
+      await submitInvite(page);
+      await expectPairingOffer(page, daemon);
       await expectCompletePairingQr(page);
     });
   } finally {
@@ -81,14 +143,447 @@ test("lists connected clients with scopes and navigates Pair a device → Relay 
   }
 });
 
-test("opens relay consent in browser web", async ({ page }) => {
+test("warns before inviting a collaborator while access control is off, then lists the invite", async ({
+  page,
+}) => {
+  const daemon = await startIsolatedHostDaemon("pair-device-browser-open-invite", {
+    mutableRelay: { enabled: true },
+  });
+  try {
+    await preparePairingHost(page, daemon);
+    await openPairOrInviteSheet(page);
+    await chooseSomeoneElseAsCollaborator(page, "Alex");
+    await expectOpenRouteWarning(page);
+    await submitInvite(page);
+    await closePairOrInviteSheet(page);
+    await expectPendingInviteFor(page, "Alex", "Collaborator");
+  } finally {
+    await daemon.close();
+  }
+});
+
+test("lists a My device invite under Your account on an open host, and revokes it there", async ({
+  page,
+}) => {
+  const daemon = await startIsolatedHostDaemon("pair-device-browser-own-invite", {
+    mutableRelay: { enabled: true },
+  });
+  try {
+    await preparePairingHost(page, daemon);
+    await openPairOrInviteSheet(page);
+    await submitInvite(page);
+    await closePairOrInviteSheet(page);
+    await expectOwnPendingInvite(page);
+    await revokeOwnPendingInvite(page);
+    await expectHostHasNoInvitations(daemon);
+  } finally {
+    await daemon.close();
+  }
+});
+
+/** A connection a host lets in only while it asks for nothing. */
+function connectionWithoutSignIn(port: number, clientType: "mobile" | "cli" | "mcp", name = "") {
+  return createHostClient(`127.0.0.1:${port}`, {
+    clientId: `cid_e2e_without_sign_in_${clientType}_${name}`,
+    clientType,
+    ...(name ? { clientInfo: { name } } : {}),
+    reconnect: { enabled: false },
+  });
+}
+
+test("requires relay invites once, and a password leaves access control as it was", async ({
+  page,
+}) => {
+  // One journey through every state of the host password takes most of the default minute.
+  test.setTimeout(120_000);
+  const daemon = await startIsolatedHostDaemon("pair-device-browser-access-control", {
+    mutableRelay: { enabled: true },
+  });
+  const others = [
+    connectionWithoutSignIn(daemon.port, "mobile", "Test Phone"),
+    connectionWithoutSignIn(daemon.port, "cli"),
+    connectionWithoutSignIn(daemon.port, "mcp"),
+  ];
+  try {
+    await preparePairingHost(page, daemon);
+    await expectAccessControl(page, "off");
+    await expectSignInStatus(page, "No sign-in required");
+    await test.step("Requiring relay invites signs this browser in", async () => {
+      await openRequireRelayInvites(page);
+      await expectAccessControlSheetSays(
+        page,
+        "This can't be undone. This device signs in as Owner.",
+      );
+      await expectSignInAfterChange(page, "No sign-in required on direct connections");
+      await confirmRequireRelayInvites(page);
+    });
+    await expectSignInStatus(page, "No sign-in required on direct connections");
+    await expectThisDeviceListedOnce(page);
+
+    await Promise.all(others.map((other) => other.connect()));
+    others.push(await connectInvitedDevice(daemon, { account: "Alex", device: "Alex's phone" }));
+    await test.step("Turning access control on names who stays and every connection the host ends", async () => {
+      await openEnableAccessControl(page);
+      await expectAccessControlSheetSays(page, "You stay signed in.");
+      await expectSignInAfterChange(page, "Invite required");
+      await expectStaysSignedIn(page, [{ name: "Alex's phone", how: "Signed in as Alex" }]);
+      await expectDisconnectedByAccessControl(page, ["Test Phone", "CLI", "MCP"]);
+      await cancelAccessControlSheet(page);
+      await expectOnlyOtherConnection(page, "Test Phone");
+    });
+    await test.step("Setting a password names the same connections, and ends them", async () => {
+      await openHostPasswordSheet(page);
+      await expectPasswordSheetSays(page, "Anyone with this password gets full control.");
+      await expectDisconnectedByPassword(page, ["Test Phone", "CLI", "MCP"]);
+      await submitNewHostPassword(page, "correct-horse-battery");
+      await expectHostPasswordSheetClosed(page);
+      await expectToast(page, "Password set. Disconnected 3 other devices.");
+    });
+    await expectHostPassword(page, "On");
+    await expectAccessControl(page, "off");
+    await expectSignInStatus(page, "Host password or invite required");
+    await expectThisDeviceListedOnce(page);
+
+    await test.step("Changing it asks for the right current password", async () => {
+      await openHostPasswordSheet(page);
+      await expectPasswordSheetSays(page, "Everyone using the current password is signed out.");
+      await submitHostPasswordChange(page, { current: "wrong", next: "battery-staple" });
+      await expectWrongHostPassword(page);
+      await submitHostPasswordChange(page, {
+        current: "correct-horse-battery",
+        next: "battery-staple",
+      });
+      await expectHostPasswordSheetClosed(page);
+      await expectToast(page, "Password changed.");
+    });
+
+    await test.step("Removing it says what a new device needs afterwards", async () => {
+      await openHostPasswordSheet(page);
+      await startRemovingHostPassword(page);
+      await expectPasswordSheetSays(
+        page,
+        "Everyone using the password over the relay is signed out. You stay signed in.",
+      );
+      await expectSignInAfterRemoval(page, "No sign-in required on direct connections");
+      await confirmHostPasswordRemoval(page, "wrong");
+      await expectWrongHostPassword(page);
+      await confirmHostPasswordRemoval(page, "battery-staple");
+      await expectHostPasswordSheetClosed(page);
+      await expectToast(page, "Host password removed");
+    });
+    await expectHostPassword(page, "Off");
+    await expectAccessControl(page, "off");
+    await expectSignInStatus(page, "No sign-in required on direct connections");
+    await test.step("Turning access control off keeps the relay invite-only", async () => {
+      await enableAccessControl(page);
+      await expectSignInStatus(page, "Invite required");
+      await openTurnOffAccessControl(page);
+      await expectSignInAfterChange(page, "Invite required over the relay");
+      await cancelAccessControlSheet(page);
+      await expectAccessControl(page, "on");
+      await disableAccessControl(page);
+      await expectNoRelayInvitesOffer(page);
+    });
+    await test.step("A command that just finished is not said to be reconnecting", async () => {
+      const command = connectionWithoutSignIn(daemon.port, "cli", "Finished command");
+      await command.connect();
+      await command.close();
+      await openEnableAccessControl(page);
+      await expectDisconnectedConnection(page, { name: "Finished command", how: "Local" });
+      await cancelAccessControlSheet(page);
+    });
+    await enableAccessControl(page);
+  } finally {
+    await Promise.all(others.map((other) => other.close()));
+    await daemon.close();
+  }
+});
+
+test("setting a password opens on what it does, above a list of devices taller than a phone", async ({
+  page,
+}) => {
+  const daemon = await startIsolatedHostDaemon("pair-device-browser-password-phone", {
+    mutableRelay: { enabled: true },
+  });
+  const others = ["Ana", "Ben", "Cleo", "Dev"].map((name) =>
+    createHostClient(`127.0.0.1:${daemon.port}`, {
+      clientId: `cid_e2e_password_${name}`,
+      clientType: "mobile",
+      clientInfo: { name, platform: "ios" },
+      reconnect: { enabled: false },
+    }),
+  );
+  try {
+    await Promise.all(others.map((other) => other.connect()));
+    await preparePairingHost(page, daemon);
+    await page.setViewportSize({ width: 390, height: 844 });
+    await openHostPasswordSheet(page);
+    await expectDisconnectedByPassword(page, ["Ana", "Ben", "Cleo", "Dev"]);
+    await expectPasswordSheetOpensOnWhatItDoes(page);
+  } finally {
+    await Promise.all(others.map((other) => other.close()));
+    await daemon.close();
+  }
+});
+
+test("sets, changes and removes the password of a host without accounts", async ({ page }) => {
+  const daemon = await startIsolatedHostDaemon("pair-device-browser-password-legacy", {
+    mutableRelay: { enabled: true },
+  });
+  try {
+    await stripServerFeature(page, { port: String(daemon.port), feature: "daemonAccounts" });
+    await openDevicesPage(page, daemon);
+    await test.step("Setting it from the sheet that pairs a device", async () => {
+      await openRelayPairing(page);
+      await openPasswordStepOfPairing(page);
+      await expectPasswordSheetSays(page, "Anyone with this password gets full control.");
+      await submitNewHostPassword(page, "correct-horse-battery");
+      await expectPairingSaysPasswordProtected(page);
+      await closeRelayPairing(page.getByTestId("devices-relay-pairing"));
+    });
+    await expectHostPassword(page, "On");
+
+    await openHostPasswordSheet(page);
+    await expectPasswordSheetSays(page, "Everyone using the current password is signed out.");
+    await submitHostPasswordChange(page, {
+      current: "correct-horse-battery",
+      next: "battery-staple",
+    });
+    await expectHostPasswordSheetClosed(page);
+    await expectToast(page, "Password changed.");
+
+    await openHostPasswordSheet(page);
+    await startRemovingHostPassword(page);
+    await expectRemovalOpensHost(page);
+    await expectNoSignInAfterRemoval(page);
+    await confirmHostPasswordRemoval(page, "battery-staple");
+    await expectHostPasswordSheetClosed(page);
+    await expectHostPassword(page, "Off");
+  } finally {
+    await daemon.close();
+  }
+});
+
+test("an open Devices page follows access changes made on the host and from another device", async ({
+  page,
+}) => {
+  const daemon = await startIsolatedHostDaemon("pair-device-browser-access-elsewhere", {
+    mutableRelay: { enabled: true },
+  });
+  try {
+    const gate = await installDaemonWebSocketGate(page, { port: daemon.port });
+    await preparePairingHost(page, daemon);
+    await expectSignInStatus(page, "No sign-in required");
+    const connections = gate.getClientRequestCount("hello");
+    expect(connections).toBeGreaterThan(0);
+
+    await test.step("Requiring relay invites on the host, under an open confirmation", async () => {
+      await openEnableAccessControl(page);
+      await expectAccessControlSheetSays(
+        page,
+        "This device signs in as Owner. If you turn access control off later, relay connections will still need an invite.",
+      );
+      await changeAccessFromHostCli(daemon, "require-relay-invites");
+      await expectAccessControlSheetSays(page, "This device signs in as Owner.");
+      await cancelAccessControlSheet(page);
+      await expectSignInStatus(page, "No sign-in required on direct connections");
+      await expectNoRelayInvitesOffer(page);
+    });
+
+    // Turned on from this browser, which saves its sign-in and keeps it connected from here on.
+    await enableAccessControl(page);
+    await expectSignInStatus(page, "Invite required");
+
+    await test.step("Turning access control off on the host, under an open confirmation", async () => {
+      await openTurnOffAccessControl(page);
+      await changeAccessFromHostCli(daemon, "disable");
+      await expectNoAccessControlSheet(page);
+      await expectAccessControl(page, "off");
+      await expectSignInStatus(page, "No sign-in required on direct connections");
+    });
+
+    await test.step("Turning access control on on the host, under an open confirmation", async () => {
+      await openEnableAccessControl(page);
+      await changeAccessFromHostCli(daemon, "enable");
+      await expectNoAccessControlSheet(page);
+      await expectAccessControl(page, "on");
+      await expectSignInStatus(page, "Invite required");
+    });
+
+    await test.step("Turning it off again does not bring the confirmation back", async () => {
+      await changeAccessFromHostCli(daemon, "disable");
+      await expectAccessControl(page, "off");
+      await expectNoAccessControlSheet(page);
+      await changeAccessFromHostCli(daemon, "enable");
+      await expectAccessControl(page, "on");
+    });
+
+    await test.step("Setting and removing the host password from another device", async () => {
+      await setHostPasswordFromAnotherDevice(daemon, "correct-horse-battery");
+      await expectHostPassword(page, "On");
+      await expectAccessControl(page, "on");
+      await expectSignInStatus(page, "Host password or invite required");
+
+      await setHostPasswordFromAnotherDevice(daemon, null);
+      await expectHostPassword(page, "Off");
+      await expectSignInStatus(page, "Invite required");
+    });
+
+    expect(gate.getClientRequestCount("hello")).toBe(connections);
+  } finally {
+    await daemon.close();
+  }
+});
+
+test("the host password sheet keeps saying what was submitted until the host answers", async ({
+  page,
+}) => {
+  const daemon = await startIsolatedHostDaemon("pair-device-browser-password-held", {
+    mutableRelay: { enabled: true },
+  });
+  const already = connectionWithoutSignIn(daemon.port, "mobile", "Ana");
+  const later = connectionWithoutSignIn(daemon.port, "mobile", "Ben");
+  try {
+    await already.connect();
+    const gate = await installDaemonWebSocketGate(page, { port: daemon.port });
+    await preparePairingHost(page, daemon);
+    const passwordChange = holdPasswordChange(gate);
+    await openHostPasswordSheet(page);
+    await expectDisconnectedByPassword(page, ["Ana"]);
+    await submitNewHostPassword(page, "correct-horse-battery");
+    await passwordChange.waitForHeldRequest();
+
+    await later.connect();
+    await expectConnection(page, "Ben");
+    await expectDisconnectedByPassword(page, ["Ana"]);
+
+    passwordChange.release();
+    await expectHostPasswordSheetClosed(page);
+    await expectHostPassword(page, "On");
+  } finally {
+    await Promise.all([already.close(), later.close()]);
+    await daemon.close();
+  }
+});
+
+test("a pairing sheet stays on its password step until the host answers", async ({ page }) => {
+  const daemon = await startIsolatedHostDaemon("pair-device-browser-password-step", {
+    mutableRelay: { enabled: true },
+  });
+  try {
+    const gate = await installDaemonWebSocketGate(page, { port: daemon.port });
+    await openSetupMobileStep(page, daemon);
+    const passwordChange = holdPasswordChange(gate);
+    const pairing = await openRelayPairingFromSetup(page);
+    await openPasswordStepOfPairing(pairing);
+    await submitNewHostPassword(page, "correct-horse-battery");
+    await passwordChange.waitForHeldRequest();
+
+    await goBackInSheet(pairing);
+    await page.keyboard.press("Escape");
+    await expectSettingHostPassword(page);
+
+    passwordChange.release();
+    await expectPairingSaysPasswordProtected(pairing);
+    await expectToast(page, "Password set.");
+    await closeRelayPairing(pairing);
+  } finally {
+    await daemon.close();
+  }
+});
+
+test("an open invite form follows an access change without going back to loading", async ({
+  page,
+}) => {
+  const daemon = await startIsolatedHostDaemon("pair-device-browser-invite-elsewhere", {
+    mutableRelay: { enabled: true },
+  });
+  try {
+    const gate = await installDaemonWebSocketGate(page, { port: daemon.port });
+    await preparePairingHost(page, daemon);
+    await openPairOrInviteSheet(page);
+    await chooseSomeoneElseAsCollaborator(page, "Alex");
+    await expectOpenRouteWarning(page);
+
+    const accessRead = gate.routeClientRequests(
+      (request) => (request.type === "access.status.get.request" ? "hold" : null),
+      "The access status read is held",
+    );
+    await changeAccessFromHostCli(daemon, "require-relay-invites");
+    await accessRead.waitForHeldRequest();
+    await expectInviteFormReady(page, "Alex");
+
+    accessRead.release();
+    await expectNoOpenRouteWarning(page);
+    await expectInviteFormReady(page, "Alex");
+  } finally {
+    await daemon.close();
+  }
+});
+
+test("leaves access control to the owner on a host with a password", async ({ page }) => {
+  const daemon = await startIsolatedHostDaemon("pair-device-browser-independent-password", {
+    mutableRelay: { enabled: true },
+  });
+  try {
+    await preparePairingHost(page, daemon);
+    await openHostPasswordSheet(page);
+    await submitNewHostPassword(page, "correct-horse-battery");
+    await expectHostPasswordSheetClosed(page);
+    await expectSignInStatus(page, "Host password or invite required");
+    await expectNoRelayInvitesOffer(page);
+    await expectAccessControl(page, "off");
+    await test.step("Without access control, removing the password opens the host", async () => {
+      await openHostPasswordSheet(page);
+      await expectPasswordSheetSays(page, "Everyone using the current password is signed out.");
+      await startRemovingHostPassword(page);
+      await expectSignInAfterRemoval(page, "No sign-in required");
+      await cancelHostPasswordSheet(page);
+    });
+
+    await test.step("Turning it on says the relay stays invite-only", async () => {
+      await openEnableAccessControl(page);
+      await expectAccessControlSheetSays(
+        page,
+        "This device signs in as Owner. If you turn access control off and remove the host password later, relay connections will still need an invite.",
+      );
+      await expectSignInAfterChange(page, "Host password or invite required");
+      await confirmEnableAccessControl(page);
+    });
+    await expectSignInStatus(page, "Host password or invite required");
+    await test.step("With it, removing the password signs out everyone who uses it", async () => {
+      await openHostPasswordSheet(page);
+      await startRemovingHostPassword(page);
+      await expectPasswordSheetSays(page, "Everyone using the password is signed out.");
+      await expectSignInAfterRemoval(page, "Invite required");
+      await cancelHostPasswordSheet(page);
+    });
+    await test.step("Turning it off does not open a host that has a password", async () => {
+      await openTurnOffAccessControl(page);
+      await expectSignInAfterChange(page, "Host password or invite required");
+      await cancelAccessControlSheet(page);
+    });
+    await disableAccessControl(page);
+  } finally {
+    await daemon.close();
+  }
+});
+
+test("turns relay on from Pair or invite and creates an invite", async ({ page }) => {
   const daemon = await startIsolatedHostDaemon("pair-device-browser-relay-off", {
     mutableRelay: { enabled: false },
   });
   try {
     await preparePairingHost(page, daemon);
-    await openPairDeviceModal(page);
-    await expectRelayConsent(page);
+    await openPairOrInviteSheet(page);
+    await expectRelayOffInPairOrInvite(page);
+    await cancelPairOrInviteSheet(page);
+
+    await openPairOrInviteSheet(page);
+    await enableRelayInPairOrInvite(page);
+    await submitInvite(page);
+    await expectPairingOffer(page, daemon);
+    await closePairOrInviteSheet(page);
   } finally {
     await daemon.close();
   }

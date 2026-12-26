@@ -9,6 +9,24 @@ import {
 import { FakeCreateAgentPreferenceStorage } from "./test-utils/fake-preference-storage";
 
 describe("create agent preferences", () => {
+  it("forgets a cleared Codex option without losing other preferences", () => {
+    const next = mergeProviderPreferences({
+      preferences: {
+        providerPreferences: {
+          codex: { options: { sandbox_mode: "read-only", plan_mode: false } },
+          claude: { options: { fast_mode: true } },
+        },
+      },
+      provider: "codex",
+      updates: { options: { sandbox_mode: null } },
+    });
+
+    expect(next.providerPreferences).toEqual({
+      codex: { options: { plan_mode: false } },
+      claude: { options: { fast_mode: true } },
+    });
+  });
+
   it("keeps the selected mode after saving model and thinking", async () => {
     const storage = new FakeCreateAgentPreferenceStorage();
     const preferences = new CreateAgentPreferencesService(storage);

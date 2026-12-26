@@ -27,6 +27,7 @@ import {
   readPaseoWorktreeMetadata,
 } from "../utils/worktree-metadata.js";
 import { validateBeforeRequest, validateBeforeResult } from "./plugins/lifecycle/index.js";
+import { createTestProjectConfigStore } from "../test-utils/project-config-store.js";
 import {
   deletePaseoWorktree,
   createWorktree,
@@ -39,6 +40,7 @@ import { MissingCheckoutTargetError } from "./resolve-worktree-creation-intent.j
 import { createWorktreeCore as createCoreWorktree } from "./worktree-core.js";
 import { isPlatform } from "../test-utils/platform.js";
 import { createWithWorktrunk } from "../../../../plugin-examples/worktrunk/server/wt.js";
+import { withUntrustedPullRefHead } from "./test-utils/untrusted-pull-ref-forge.js";
 
 function createGitHubServiceStub(): ForgeService {
   return {
@@ -68,6 +70,7 @@ function createGitHubServiceStub(): ForgeService {
       headRepositorySshUrl: null,
       headRepositoryUrl: null,
       isCrossRepository: false,
+      headTrust: { trusted: true },
     }),
     defaultCheckoutRefs: ({ changeRequestNumber }) => [
       { remoteName: "origin", remoteRef: `refs/pull/${changeRequestNumber}/head` },
@@ -829,6 +832,7 @@ describe.skipIf(isPlatform("win32"))("worktree-core POSIX-only", () => {
           headRepositorySshUrl: remoteDir,
           headRepositoryUrl: remoteDir,
           isCrossRepository: false,
+          headTrust: { trusted: true },
         }),
       };
 
@@ -866,6 +870,7 @@ describe.skipIf(isPlatform("win32"))("worktree-core POSIX-only", () => {
           headRepositorySshUrl: null,
           headRepositoryUrl: null,
           isCrossRepository: false,
+          headTrust: { trusted: true },
         }),
       };
 
@@ -917,6 +922,7 @@ describe.skipIf(isPlatform("win32"))("worktree-core POSIX-only", () => {
           headRepositorySshUrl: null,
           headRepositoryUrl: null,
           isCrossRepository: false,
+          headTrust: { trusted: true },
         }),
       };
 
@@ -1009,6 +1015,7 @@ describe.skipIf(isPlatform("win32"))("worktree-core POSIX-only", () => {
           headRepositorySshUrl: null,
           headRepositoryUrl: null,
           isCrossRepository: true,
+          headTrust: { trusted: false, headRepository: "unknown repository" },
         }),
       };
 
@@ -1037,21 +1044,12 @@ describe.skipIf(isPlatform("win32"))("worktree-core POSIX-only", () => {
         second.worktree.worktreePath,
         `branch.${second.worktree.branchName}.pushRemote`,
       );
-      const pushRefspec = getGitConfigValue(
-        second.worktree.worktreePath,
-        "remote.paseo-pr-14.push",
-      );
-      const pushRemoteUrl = getGitConfigValue(
-        second.worktree.worktreePath,
-        "remote.paseo-pr-14.url",
-      );
       const metadata = await readPaseoWorktreeMetadata(second.worktree.worktreePath);
       const facts = await getCheckoutSnapshotFacts(second.worktree.worktreePath, { paseoHome });
 
       expect(second.worktree.branchName).toBe("feature/gitlab-mr-1");
       expect(pushRemote).toBeNull();
-      expect(pushRefspec).toBeNull();
-      expect(pushRemoteUrl).toBeNull();
+      expect(git(repoDir, "remote")).not.toMatch(/^paseo-pr-/m);
       expect(metadata?.changeRequestLookupTarget).toEqual({
         headRef: "feature/gitlab-mr",
         changeRequestNumber: 14,
@@ -1077,6 +1075,7 @@ describe.skipIf(isPlatform("win32"))("worktree-core POSIX-only", () => {
           headRepositorySshUrl: remoteDir,
           headRepositoryUrl: remoteDir,
           isCrossRepository: false,
+          headTrust: { trusted: true },
         }),
       };
 
@@ -1121,6 +1120,7 @@ describe.skipIf(isPlatform("win32"))("worktree-core POSIX-only", () => {
           headRepositorySshUrl: remoteDir,
           headRepositoryUrl: remoteDir,
           isCrossRepository: false,
+          headTrust: { trusted: true },
         }),
       };
 
@@ -1221,6 +1221,47 @@ printf 'setup' > "$repo-pr-checkout/.worktrunk-setup"
       },
     );
 
+    test("keeps renamed PR worktrees pushing to their own repositories when PR numbers match", async () => {
+      const { tempDir, repoDir, remoteDir, paseoHome } = createSameRepoGitHubPrRemoteRepo();
+      cleanupPaths.push(tempDir);
+      const headRef = "daemon-shutdown-diagnostics";
+      const prRef = "refs/pull/1790/head";
+      const upstreamDir = path.join(tempDir, "upstream.git");
+      git(repoDir, "clone", "--bare", remoteDir, upstreamDir);
+      git(repoDir, `--git-dir=${upstreamDir}`, "update-ref", prRef, "main");
+      git(repoDir, `--git-dir=${upstreamDir}`, "update-ref", `refs/heads/${headRef}`, "main");
+      git(repoDir, "remote", "add", "upstream", upstreamDir);
+      git(repoDir, "branch", headRef);
+
+      const worktrees = [];
+      for (const remoteName of ["origin", "upstream"]) {
+        worktrees.push(
+          await createWorktree({
+            cwd: repoDir,
+            paseoHome,
+            worktreeSlug: `${remoteName}-pr-1790`,
+            source: {
+              kind: "checkout-change-request",
+              forge: "github",
+              changeRequestNumber: 1790,
+              baseRefName: "main",
+              headRef,
+              checkoutRefs: [{ remoteName, remoteRef: prRef }],
+              trackOriginHead: true,
+            },
+          }),
+        );
+      }
+
+      const [fork, upstream] = worktrees;
+      expect(git(fork.worktreePath, "push", "--dry-run", "--porcelain")).toContain(
+        `To ${remoteDir}`,
+      );
+      expect(git(upstream.worktreePath, "push", "--dry-run", "--porcelain")).toContain(
+        `To ${upstreamDir}`,
+      );
+    });
+
     test("pushes a deduplicated same-repo GitHub PR branch to the PR head", async () => {
       const { tempDir, repoDir, remoteDir, paseoHome } = createSameRepoGitHubPrRemoteRepo();
       cleanupPaths.push(tempDir);
@@ -1242,6 +1283,7 @@ printf 'setup' > "$repo-pr-checkout/.worktrunk-setup"
           headRepositorySshUrl: remoteDir,
           headRepositoryUrl: remoteDir,
           isCrossRepository: false,
+          headTrust: { trusted: true },
         }),
       };
 
@@ -1290,13 +1332,13 @@ printf 'setup' > "$repo-pr-checkout/.worktrunk-setup"
       )
         .toString()
         .trim();
-      const pushRefspec = execFileSync("git", ["config", "remote.paseo-pr-1790.push"], {
+      const pushRefspec = execFileSync("git", ["config", `remote.${pushRemote}.push`], {
         cwd: second.worktree.worktreePath,
         stdio: "pipe",
       })
         .toString()
         .trim();
-      const pushRemoteUrl = execFileSync("git", ["config", "remote.paseo-pr-1790.url"], {
+      const pushRemoteUrl = execFileSync("git", ["config", `remote.${pushRemote}.url`], {
         cwd: second.worktree.worktreePath,
         stdio: "pipe",
       })
@@ -1333,7 +1375,6 @@ printf 'setup' > "$repo-pr-checkout/.worktrunk-setup"
       expect(getBranchUpstream(second.worktree.worktreePath)).toBe(
         "origin/daemon-shutdown-diagnostics",
       );
-      expect(pushRemote).toBe("paseo-pr-1790");
       expect(pushRefspec).toBe("HEAD:refs/heads/daemon-shutdown-diagnostics");
       expect(pushRemoteUrl).toBe(remoteDir);
       expect(remotePrHead).toBe(localHead);
@@ -1361,6 +1402,7 @@ printf 'setup' > "$repo-pr-checkout/.worktrunk-setup"
           headRepositorySshUrl: remoteDir,
           headRepositoryUrl: remoteDir,
           isCrossRepository: false,
+          headTrust: { trusted: true },
         }),
       };
 
@@ -1420,6 +1462,7 @@ printf 'setup' > "$repo-pr-checkout/.worktrunk-setup"
           headRepositorySshUrl: headRemoteDir,
           headRepositoryUrl: headRemoteDir,
           isCrossRepository: true,
+          headTrust: { trusted: false, headRepository: "therainisme/therainisme" },
         }),
       };
 
@@ -1448,7 +1491,12 @@ printf 'setup' > "$repo-pr-checkout/.worktrunk-setup"
         .trim();
       const readme = readFileSync(path.join(result.worktree.worktreePath, "README.md"), "utf8");
       const cleanStatus = await getCheckoutStatus(result.worktree.worktreePath, { paseoHome });
-      const pushRefspec = execFileSync("git", ["config", "remote.paseo-pr-526.push"], {
+      const pushRemote = git(
+        result.worktree.worktreePath,
+        "config",
+        `branch.${result.worktree.branchName}.pushRemote`,
+      );
+      const pushRefspec = execFileSync("git", ["config", `remote.${pushRemote}.push`], {
         cwd: result.worktree.worktreePath,
         stdio: "pipe",
       })
@@ -1493,12 +1541,18 @@ printf 'setup' > "$repo-pr-checkout/.worktrunk-setup"
         checkoutRefs: [{ remoteName: "origin", remoteRef: "refs/pull/526/head" }],
         localBranchName: "therainisme/main",
         pushRemoteUrl: headRemoteDir,
+        untrustedSource: {
+          kind: "change_request",
+          forge: "github",
+          number: 526,
+          headRepository: "therainisme/therainisme",
+        },
       });
       expect(result.worktree.branchName).toBe("therainisme/main");
       expect(path.basename(result.worktree.worktreePath)).toBe("therainisme-main");
       expect(worktreeBranch).toBe("therainisme/main");
       expect(readme.replace(/\r\n/g, "\n")).toBe("fork pr main branch\n");
-      expect(getBranchUpstream(result.worktree.worktreePath)).toBe("paseo-pr-526/main");
+      expect(getBranchUpstream(result.worktree.worktreePath)).toBe(`${pushRemote}/main`);
       expect(pushRefspec).toBe("HEAD:refs/heads/main");
       expect(cleanStatus).toMatchObject({
         isGit: true,
@@ -1525,6 +1579,7 @@ printf 'setup' > "$repo-pr-checkout/.worktrunk-setup"
           headRepositorySshUrl: headRemoteDir,
           headRepositoryUrl: headRemoteDir,
           isCrossRepository: true,
+          headTrust: { trusted: false, headRepository: "therainisme/therainisme" },
         }),
       };
 
@@ -1548,7 +1603,7 @@ printf 'setup' > "$repo-pr-checkout/.worktrunk-setup"
       )
         .toString()
         .trim();
-      const pushRefspec = execFileSync("git", ["config", "remote.paseo-pr-526.push"], {
+      const pushRefspec = execFileSync("git", ["config", `remote.${pushRemote}.push`], {
         cwd: result.worktree.worktreePath,
         stdio: "pipe",
       })
@@ -1583,7 +1638,7 @@ printf 'setup' > "$repo-pr-checkout/.worktrunk-setup"
         .trim();
       const trackedPrRemoteHead = execFileSync(
         "git",
-        ["rev-parse", "refs/remotes/paseo-pr-526/main"],
+        ["rev-parse", `refs/remotes/${pushRemote}/main`],
         {
           cwd: result.worktree.worktreePath,
           stdio: "pipe",
@@ -1595,8 +1650,7 @@ printf 'setup' > "$repo-pr-checkout/.worktrunk-setup"
 
       expect(result.worktree.branchName).toBe("therainisme/main");
       expect(upstreamBeforePush).toBeNull();
-      expect(getBranchUpstream(result.worktree.worktreePath)).toBe("paseo-pr-526/main");
-      expect(pushRemote).toBe("paseo-pr-526");
+      expect(getBranchUpstream(result.worktree.worktreePath)).toBe(`${pushRemote}/main`);
       expect(pushRefspec).toBe("HEAD:refs/heads/main");
       expect(remotePrHead).toBe(localHead);
       expect(trackedPrRemoteHead).toBe(localHead);
@@ -1621,6 +1675,7 @@ printf 'setup' > "$repo-pr-checkout/.worktrunk-setup"
           headRepositorySshUrl: headRemoteDir,
           headRepositoryUrl: headRemoteDir,
           isCrossRepository: true,
+          headTrust: { trusted: false, headRepository: "therainisme/therainisme" },
         }),
       };
 
@@ -1649,8 +1704,13 @@ printf 'setup' > "$repo-pr-checkout/.worktrunk-setup"
 
       expect(first.worktree.branchName).toBe("therainisme/main");
       expect(second.worktree.branchName).toBe("therainisme/main-1");
-      expect(getBranchUpstream(first.worktree.worktreePath)).toBe("paseo-pr-526/main");
-      expect(getBranchUpstream(second.worktree.worktreePath)).toBe("paseo-pr-526/main");
+      const pushRemote = git(
+        first.worktree.worktreePath,
+        "config",
+        `branch.${first.worktree.branchName}.pushRemote`,
+      );
+      expect(getBranchUpstream(first.worktree.worktreePath)).toBe(`${pushRemote}/main`);
+      expect(getBranchUpstream(second.worktree.worktreePath)).toBe(`${pushRemote}/main`);
     });
 
     test("rejects and rolls back a managed fork PR checkout whose HEAD is behind the current PR head", async () => {
@@ -1669,6 +1729,7 @@ printf 'setup' > "$repo-pr-checkout/.worktrunk-setup"
           headRepositorySshUrl: headRemoteDir,
           headRepositoryUrl: headRemoteDir,
           isCrossRepository: true,
+          headTrust: { trusted: false, headRepository: "therainisme/therainisme" },
         }),
       };
 
@@ -1713,6 +1774,7 @@ printf 'setup' > "$repo-pr-checkout/.worktrunk-setup"
           headRepositorySshUrl: headRemoteDir,
           headRepositoryUrl: headRemoteDir,
           isCrossRepository: true,
+          headTrust: { trusted: false, headRepository: "therainisme/therainisme" },
         }),
       };
 
@@ -1760,6 +1822,7 @@ printf 'setup' > "$repo-pr-checkout/.worktrunk-setup"
           headRepositorySshUrl: headRemoteDir,
           headRepositoryUrl: headRemoteDir,
           isCrossRepository: true,
+          headTrust: { trusted: false, headRepository: "therainisme/therainisme" },
         }),
       };
 
@@ -1844,6 +1907,7 @@ printf '{"action":"created","path":"%s","branch":"%s","created_branch":true}\\n'
           headRepositorySshUrl: headRemoteDir,
           headRepositoryUrl: headRemoteDir,
           isCrossRepository: true,
+          headTrust: { trusted: false, headRepository: "therainisme/therainisme" },
         }),
       };
 
@@ -2064,6 +2128,7 @@ exit 1
           headRepositorySshUrl: headRemoteDir,
           headRepositoryUrl: headRemoteDir,
           isCrossRepository: true,
+          headTrust: { trusted: false, headRepository: "therainisme/therainisme" },
         }),
       };
 
@@ -2198,6 +2263,7 @@ exit 1
           headRepositorySshUrl: remoteDir,
           headRepositoryUrl: remoteDir,
           isCrossRepository: false,
+          headTrust: { trusted: true },
         }),
       };
 
@@ -2262,6 +2328,7 @@ exit 1
           headRepositorySshUrl: remoteDir,
           headRepositoryUrl: remoteDir,
           isCrossRepository: false,
+          headTrust: { trusted: true },
           // As the GitHub service lists them: origin first, then upstream.
           checkoutRefs: [
             { remoteName: "origin", remoteRef: "refs/pull/1790/head" },
@@ -2297,7 +2364,7 @@ exit 1
       });
     });
 
-    test("checks out the base repository's pull request when the fork has its own pull request with that number", async () => {
+    function createBasePrCheckout(managed: boolean) {
       const { tempDir, repoDir, paseoHome } = createGitRepo();
       cleanupPaths.push(tempDir);
       // A fork clone: origin is the fork, upstream is the base repository, and both have a
@@ -2327,6 +2394,13 @@ exit 1
           "refs/pull/42/head",
           pullRequestHeads[name],
         ]);
+        git(
+          repoDir,
+          `--git-dir=${bareDir}`,
+          "update-ref",
+          "refs/heads/feature/base-pr",
+          pullRequestHeads[name],
+        );
       }
       const remotes = [
         { name: "origin", url: "https://github.com/someone/paseo.git", dir: "fork.git" },
@@ -2366,6 +2440,24 @@ exit 1
         resolveGhPath: async () => "/usr/bin/gh",
       });
 
+      const deps: Parameters<typeof createCoreWorktree>[1] = createCoreDeps({ github });
+      if (managed) {
+        deps.worktreeManagers = {
+          hasWorktreeManager: () => true,
+          createWorktree: async (request) => {
+            const managedPath = path.join(tempDir, "managed-base-pr");
+            expect(request.headSha).toBe(pullRequestHeads.base);
+            git(repoDir, "worktree", "add", "-b", "feature/base-pr", managedPath, request.headSha!);
+            return { pluginId: "test-manager", path: managedPath };
+          },
+          removeWorktree: async () => null,
+        };
+      }
+      return { repoDir, paseoHome, tempDir, deps, pullRequestHeads };
+    }
+
+    test.each([false, true])("tracks the base PR from a fork (managed: %s)", async (managed) => {
+      const { repoDir, paseoHome, tempDir, deps, pullRequestHeads } = createBasePrCheckout(managed);
       const result = await createCoreWorktree(
         {
           cwd: repoDir,
@@ -2373,11 +2465,31 @@ exit 1
           checkoutSource: { kind: "change_request", forge: "github", number: 42 },
           paseoHome,
         },
-        createCoreDeps({ github }),
+        deps,
       );
 
       expect(result.worktree.branchName).toBe("feature/base-pr");
       expect(git(result.worktree.worktreePath, "rev-parse", "HEAD")).toBe(pullRequestHeads.base);
+      expect(getBranchUpstream(result.worktree.worktreePath)).toBe("upstream/feature/base-pr");
+
+      const baseRemote = `--git-dir=${path.join(tempDir, "base.git")}`;
+      const nextHead = git(
+        repoDir,
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@test.com",
+        baseRemote,
+        "commit-tree",
+        "main^{tree}",
+        "-p",
+        pullRequestHeads.base,
+        "-m",
+        "Update base pull request",
+      );
+      git(repoDir, baseRemote, "update-ref", "refs/heads/feature/base-pr", nextHead);
+      git(result.worktree.worktreePath, "pull", "--ff-only");
+      expect(git(result.worktree.worktreePath, "rev-parse", "HEAD")).toBe(nextHead);
     });
 
     test("branches off a fork pull request's head without checking it out", async () => {
@@ -2416,6 +2528,7 @@ exit 1
           headRepositorySshUrl: headRemoteDir,
           headRepositoryUrl: headRemoteDir,
           isCrossRepository: true,
+          headTrust: { trusted: false, headRepository: "therainisme/therainisme" },
         }),
       };
 
@@ -2455,6 +2568,12 @@ exit 1
         baseBranch: "refs/remotes/origin/main",
         startPoint: "refs/paseo/change-requests/526",
         branchName: "follow-up",
+        untrustedSource: {
+          kind: "change_request",
+          forge: "github",
+          number: 526,
+          headRepository: "therainisme/therainisme",
+        },
       });
       expect(git(repoDir, "rev-parse", "refs/remotes/origin/main")).toBe(upstreamMain);
       expect(result.worktree.comparisonBaseRef).toBe("refs/remotes/origin/main");
@@ -2465,9 +2584,9 @@ exit 1
         "main",
       );
       expect(git(repoDir, "branch", "--list", "therainisme/main")).toBe("");
-      expect(getGitConfigValue(repoDir, "remote.paseo-pr-526.url")).toBeNull();
+      expect(git(repoDir, "remote")).not.toMatch(/^paseo-pr-/m);
       // Base branch pickers list remote-tracking refs; the fork's head is not one of them.
-      expect(git(repoDir, "for-each-ref", "refs/remotes/paseo-pr-526")).toBe("");
+      expect(git(repoDir, "for-each-ref", "refs/remotes")).not.toContain("refs/remotes/paseo-pr-");
     });
 
     test("branches off a fork pull request in a clone that calls the base repository upstream", async () => {
@@ -2487,6 +2606,7 @@ exit 1
           headRepositorySshUrl: headRemoteDir,
           headRepositoryUrl: headRemoteDir,
           isCrossRepository: true,
+          headTrust: { trusted: false, headRepository: "therainisme/therainisme" },
           // As the GitHub service lists them: origin first, then upstream.
           checkoutRefs: [
             { remoteName: "origin", remoteRef: "refs/pull/526/head" },
@@ -2512,6 +2632,12 @@ exit 1
         baseBranch: "refs/remotes/upstream/main",
         startPoint: "refs/paseo/change-requests/526",
         branchName: "follow-up",
+        untrustedSource: {
+          kind: "change_request",
+          forge: "github",
+          number: 526,
+          headRepository: "therainisme/therainisme",
+        },
       });
       expect(result.worktree.comparisonBaseRef).toBe("refs/remotes/upstream/main");
     });
@@ -2532,6 +2658,7 @@ exit 1
           headRepositorySshUrl: headRemoteDir,
           headRepositoryUrl: headRemoteDir,
           isCrossRepository: true,
+          headTrust: { trusted: false, headRepository: "therainisme/therainisme" },
           checkoutRefs: [
             { remoteName: "origin", remoteRef: "refs/pull/526/head" },
             { remoteName: "upstream", remoteRef: "refs/pull/526/head" },
@@ -2629,6 +2756,7 @@ exit 1
           headRepositorySshUrl: null,
           headRepositoryUrl: null,
           isCrossRepository: false,
+          headTrust: { trusted: true },
         }),
         getPullRequestHeadRef: async ({ cwd, number }) => {
           headRefLookups.push({ cwd, number });
@@ -2678,6 +2806,7 @@ exit 1
           headRepositorySshUrl: headRemoteDir,
           headRepositoryUrl: headRemoteDir,
           isCrossRepository: true,
+          headTrust: { trusted: false, headRepository: "therainisme/therainisme" },
           checkoutRefs: [{ remoteName: "origin", remoteRef: "refs/pull/526/head" }],
         }),
       };
@@ -2706,7 +2835,9 @@ exit 1
       );
       expect(branchConfig ? JSON.parse(branchConfig) : null).toEqual(expectedSource);
 
-      const remoteConfig = getGitConfigValue(repoDir, "remote.paseo-pr-526.paseoUntrustedSource");
+      const forkRemote = git(repoDir, "config", "branch.therainisme/fork-feature.remote").trim();
+      expect(forkRemote).toMatch(/^paseo-pr-526-[a-f0-9]{64}$/);
+      const remoteConfig = getGitConfigValue(repoDir, `remote.${forkRemote}.paseoUntrustedSource`);
       expect(remoteConfig ? JSON.parse(remoteConfig) : null).toEqual(expectedSource);
 
       // Delete the PR worktree while keeping the local fork branch and synthetic PR remote.
@@ -2715,6 +2846,7 @@ exit 1
         worktreePath: prWorktree.worktree.worktreePath,
         paseoHome,
         untrusted: true,
+        projectConfigStore: createTestProjectConfigStore(),
       });
 
       // 1. Subsequent checkout-branch targeting the retained fork branch preserves untrustedSource.
@@ -2790,12 +2922,12 @@ exit 1
       );
       expect(fromExistingBranchName.untrustedSource).toEqual(expectedSource);
 
-      // 4. Branch-off from explicit refs/remotes/paseo-pr-526/fork-feature preserves untrustedSource.
+      // 4. Branch-off from the explicit fork remote ref preserves untrustedSource.
       const fromPrRemote = await createCoreWorktree(
         {
           cwd: repoDir,
           action: "branch-off",
-          refName: "paseo-pr-526/fork-feature",
+          refName: `${forkRemote}/fork-feature`,
           branchName: "from-pr-remote",
           worktreeSlug: "from-pr-remote",
           paseoHome,
@@ -2833,26 +2965,30 @@ exit 1
       expect(ordinaryCheckout.untrustedSource).toBeUndefined();
       expect(getGitConfigValue(repoDir, "branch.ordinary-branch.paseoUntrustedSource")).toBeNull();
 
-      // 7. Branches tracking an unmarked legacy paseo-pr-* fork remote still carry untrustedSource.
-      git(repoDir, "branch", "legacy-fork-branch", "main");
-      git(repoDir, "config", "--", "branch.legacy-fork-branch.remote", "paseo-pr-526");
-      git(repoDir, "config", "--", "branch.legacy-fork-branch.merge", "refs/heads/fork-feature");
-      git(repoDir, "config", "--unset", "remote.paseo-pr-526.paseoUntrustedSource");
-      const legacyCheckout = await createCoreWorktree(
-        {
-          cwd: repoDir,
-          action: "checkout",
-          refName: "legacy-fork-branch",
-          worktreeSlug: "legacy-fork-checkout",
-          paseoHome,
-        },
-        createCoreDeps({ github }),
-      );
-      expect(legacyCheckout.untrustedSource).toMatchObject({
-        kind: "change_request",
-        number: 526,
-      });
+      // Both legacy and hashed fork remotes can lack an explicit marker.
+      git(repoDir, "config", "--unset", `remote.${forkRemote}.paseoUntrustedSource`);
+      git(repoDir, "remote", "add", "paseo-pr-526", headRemoteDir);
+      for (const [index, remote] of ["paseo-pr-526", forkRemote].entries()) {
+        const branch = `unmarked-${index}`;
+        git(repoDir, "branch", branch, "main");
+        git(repoDir, "config", "--", `branch.${branch}.remote`, remote);
+        git(repoDir, "config", "--", `branch.${branch}.merge`, "refs/heads/fork-feature");
 
+        const checkout = await createCoreWorktree(
+          {
+            cwd: repoDir,
+            action: "checkout",
+            refName: branch,
+            worktreeSlug: branch,
+            paseoHome,
+          },
+          createCoreDeps({ github }),
+        );
+        expect(checkout.untrustedSource).toMatchObject({
+          kind: "change_request",
+          number: 526,
+        });
+      }
       // 8. Corrupted provenance config fails explicitly instead of silently falling back to trusted.
       git(repoDir, "branch", "corrupt-provenance-branch", "main");
       git(
@@ -2882,6 +3018,7 @@ exit 1
         worktreePath: rechecked.worktree.worktreePath,
         paseoHome,
         untrusted: true,
+        projectConfigStore: createTestProjectConfigStore(),
       });
       git(repoDir, "branch", "-D", "therainisme/fork-feature");
       expect(
@@ -2901,6 +3038,113 @@ exit 1
       expect(recreatedTrusted.untrustedSource).toBeUndefined();
     });
 
+    test("keeps an untrusted pull-ref head of the base repository untrusted in later worktrees", async () => {
+      const { tempDir, repoDir, paseoHome } = createGitHubPrRemoteRepo();
+      cleanupPaths.push(tempDir);
+      const deps = createCoreDeps({
+        forge: { forge: "gitea", service: withUntrustedPullRefHead(createGitHubServiceStub()) },
+      });
+      const checkoutSource = { kind: "change_request" as const, forge: "gitea", number: 123 };
+      const expectedSource = { ...checkoutSource, headRepository: "owner/repo" };
+
+      const checkout = await createCoreWorktree(
+        { cwd: repoDir, action: "checkout", checkoutSource, paseoHome },
+        deps,
+      );
+      expect(checkout.worktree.branchName).toBe("pr-123");
+      expect(checkout.untrustedSource).toEqual(expectedSource);
+      expect(
+        (await readPaseoWorktreeMetadata(checkout.worktree.worktreePath))?.untrustedSource,
+      ).toEqual(expectedSource);
+      const branchConfig = getGitConfigValue(repoDir, "branch.pr-123.paseoUntrustedSource");
+      expect(branchConfig ? JSON.parse(branchConfig) : null).toEqual(expectedSource);
+      expect(git(repoDir, "remote")).not.toMatch(/^paseo-pr-/m);
+
+      const rechecked = await createCoreWorktree(
+        {
+          cwd: repoDir,
+          action: "checkout",
+          refName: "pr-123",
+          worktreeSlug: "rechecked",
+          paseoHome,
+        },
+        deps,
+      );
+      expect(rechecked.untrustedSource).toEqual(expectedSource);
+
+      const fromLocalBranch = await createCoreWorktree(
+        {
+          cwd: repoDir,
+          action: "branch-off",
+          refName: "pr-123",
+          branchName: "from-local-branch",
+          worktreeSlug: "from-local-branch",
+          paseoHome,
+        },
+        deps,
+      );
+      expect(fromLocalBranch.untrustedSource).toEqual(expectedSource);
+
+      const fromChangeRequest = await createCoreWorktree(
+        {
+          cwd: repoDir,
+          action: "branch-off",
+          checkoutSource,
+          branchName: "from-change-request",
+          worktreeSlug: "from-change-request",
+          paseoHome,
+        },
+        deps,
+      );
+      expect(fromChangeRequest.untrustedSource).toEqual(expectedSource);
+      expect(
+        (await readPaseoWorktreeMetadata(fromChangeRequest.worktree.worktreePath))?.untrustedSource,
+      ).toEqual(expectedSource);
+    });
+
+    test("keeps the trust verdict out of before hooks and applies it to a rewritten request", async () => {
+      const { tempDir, repoDir, paseoHome } = createGitHubPrRemoteRepo();
+      cleanupPaths.push(tempDir);
+      const requests: unknown[] = [];
+
+      const result = await createCoreWorktree(
+        { cwd: repoDir, action: "checkout", githubPrNumber: 123, paseoHome },
+        {
+          ...createCoreDeps({
+            forge: { forge: "gitea", service: withUntrustedPullRefHead(createGitHubServiceStub()) },
+          }),
+          lifecycle: {
+            before: async (name, request) => {
+              requests.push(request);
+              const { repoRoot, sourceCheckout, path: worktreePath } = request;
+              return validateBeforeResult(name, validateBeforeRequest(name, request), {
+                kind: "branch-off",
+                repoRoot,
+                sourceCheckout,
+                path: worktreePath,
+                slug: "rewritten",
+                branch: "rewritten",
+                baseRef: "main",
+              });
+            },
+          },
+        },
+      );
+
+      expect(requests).toHaveLength(1);
+      expect(requests[0]).not.toHaveProperty("untrustedSource");
+      expect(result.intent.kind).toBe("branch-off");
+      expect(result.untrustedSource).toEqual({
+        kind: "change_request",
+        forge: "gitea",
+        number: 123,
+        headRepository: "owner/repo",
+      });
+      expect(
+        (await readPaseoWorktreeMetadata(result.worktree.worktreePath))?.untrustedSource,
+      ).toEqual(result.untrustedSource);
+    });
+
     test("does not record untrusted provenance on same-repo PR checkouts", async () => {
       const { tempDir, repoDir, remoteDir, paseoHome } = createSameRepoGitHubPrRemoteRepo();
       cleanupPaths.push(tempDir);
@@ -2914,6 +3158,7 @@ exit 1
           headRepositorySshUrl: remoteDir,
           headRepositoryUrl: remoteDir,
           isCrossRepository: false,
+          headTrust: { trusted: true },
         }),
       };
 

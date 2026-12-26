@@ -64,7 +64,7 @@ describe("projectTimelineRows", () => {
     });
   });
 
-  test("keeps one assistant message whole when a steering user message lands mid-stream", () => {
+  test("keeps assistant chunks separate across a steering user message so reload matches live view", () => {
     const rows: AgentTimelineRow[] = [
       {
         seq: 1,
@@ -86,8 +86,9 @@ describe("projectTimelineRows", () => {
     const projected = projectTimelineRows({ rows, mode: "projected" });
 
     expect(projected.map((entry) => entry.item)).toEqual([
-      { type: "assistant_message", text: "with the uncommitted changes.", messageId: "msg-1" },
+      { type: "assistant_message", text: "with the uncommit", messageId: "msg-1" },
       { type: "user_message", text: "keep going" },
+      { type: "assistant_message", text: "ted changes.", messageId: "msg-1" },
     ]);
   });
 

@@ -1,6 +1,6 @@
 "use strict";
 
-import { useState, useEffect } from 'react';
+import { Children, useState, useEffect } from 'react';
 import { extractNodeText } from "../utils.js";
 import { listItemStyle, checkedTaskTextStyle } from "../styles.js";
 import { jsx as _jsx, jsxs as _jsxs } from "react/jsx-runtime";
@@ -64,16 +64,14 @@ function ListItemRenderer({
       text: taskText
     });
   };
-  const hasNestedList = node.children?.some(isNestedList);
   const checkedStyle = isTask && isChecked ? checkedTaskTextStyle(style) : undefined;
-  const inlineNode = hasNestedList ? {
-    ...node,
-    children: node.children?.filter(child => !isNestedList(child))
-  } : node;
-  const nestedNode = hasNestedList ? {
-    ...node,
-    children: node.children?.filter(isNestedList)
-  } : null;
+
+  // A leading paragraph shares the marker's line. Everything after it, including a paragraph
+  // written below a nested list, follows in the order it was written.
+  const startsWithNestedList = node.children?.[0] !== undefined && isNestedList(node.children[0]);
+  const [lead, ...rest] = Children.toArray(renderChildren(node));
+  const marked = startsWithNestedList ? undefined : lead;
+  const below = startsWithNestedList ? [lead, ...rest] : rest;
   return /*#__PURE__*/_jsxs("li", {
     style: listItemStyle(style, isTask, (index ?? 0) === 0),
     children: [/*#__PURE__*/_jsxs("span", {
@@ -86,8 +84,8 @@ function ListItemRenderer({
         "aria-disabled": capabilities.enableTaskListItemToggle ? undefined : true,
         style: capabilities.enableTaskListItemToggle ? styles.taskCheckbox : styles.taskCheckboxDisabled,
         "aria-label": `Task: ${taskText}`
-      }), renderChildren(inlineNode)]
-    }), nestedNode && renderChildren(nestedNode)]
+      }), marked]
+    }), below]
   });
 }
 export const listRenderers = {

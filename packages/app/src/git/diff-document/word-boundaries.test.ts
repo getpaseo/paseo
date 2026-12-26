@@ -58,7 +58,7 @@ describe("diff word boundaries", () => {
 
   it("classifies leading graphemes with CodeMirror character categories", () => {
     const categorize = EditorState.create({ doc: "" }).charCategorizer(0);
-    const clusters = ["a", "1", "_", "中", "👨‍👩‍👧‍👦", "\u0301", "\ufe0f", "\u00a0"];
+    const clusters = ["a", "1", "_", "中", "ⓐ", "👨‍👩‍👧‍👦", "\u0301", "\ufe0f", "\u00a0", " \u0301"];
     for (const cluster of clusters) {
       const isWord = categorize(cluster) === CharCategory.Word;
       expect(wordRangeAtOffset(`${cluster}x`, 0)).toEqual({
@@ -66,5 +66,16 @@ describe("diff word boundaries", () => {
         end: isWord ? cluster.length + 1 : cluster.length,
       });
     }
+
+    // Circled letters stay part of the surrounding word; combining marks after spaces break spaces.
+    const circled = "ⓐbc";
+    const circledState = EditorState.create({ doc: circled });
+    expect(wordRangeAtOffset(circled, 0)).toEqual({
+      start: circledState.wordAt(0)!.from,
+      end: circledState.wordAt(0)!.to,
+    });
+
+    const spacedCombining = "  \u0301x";
+    expect(wordRangeAtOffset(spacedCombining, 1)).toEqual({ start: 1, end: 3 });
   });
 });

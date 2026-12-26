@@ -52,10 +52,10 @@ export class WorkspaceLabelSequence {
     }
   }
 
-  synchronize(
-    catalog: readonly WorkspaceLabelDefinition[],
+  async synchronize(
+    readSnapshot: () => Promise<WorkspaceLabelDefinition[]>,
     cursor?: WorkspaceLabelCursor,
-  ): WorkspaceLabelSync {
+  ): Promise<WorkspaceLabelSync> {
     const oldestSeq = this.journal[0]?.seq ?? this.headSeq + 1;
     const canCatchUp =
       cursor?.generation === this.generation &&
@@ -63,7 +63,7 @@ export class WorkspaceLabelSequence {
       cursor.afterSeq >= oldestSeq - 1;
     if (!canCatchUp) {
       return {
-        labels: catalog.map((label) => ({ ...label })),
+        labels: await readSnapshot(),
         sync: {
           mode: "snapshot",
           generation: this.generation,
@@ -76,23 +76,31 @@ export class WorkspaceLabelSequence {
     const changes = this.journal.filter((entry) => entry.seq > cursor.afterSeq);
     const upserts = new Map<string, WorkspaceLabelDefinition>();
     const removals = new Map<string, { name: string; seq: number }>();
+    // A catch-up delta is the net effect of every change after the cursor. A label that was
+    // created and removed in the same window never reaches the client, so its removal is
+    // dropped. An edit writes an upsert too, but when its definition existed before the cursor
+    // (a recolour, a case change, or a rename) the client holds it, so a later removal must stay.
+    const existedAtCursor = new Set<string>();
     for (const entry of changes) {
       if (entry.change.kind === "remove") {
         const key = entry.change.name.toLowerCase();
-        const wasCreatedDuringCatchUp = upserts.delete(key);
+        const wasCreatedDuringCatchUp = upserts.delete(key) && !existedAtCursor.has(key);
         if (!wasCreatedDuringCatchUp) {
           removals.set(key, { name: entry.change.name, seq: entry.seq });
+          existedAtCursor.add(key);
         }
         continue;
       }
       if (entry.change.previousName) {
         const previousKey = entry.change.previousName.toLowerCase();
-        const wasCreatedDuringCatchUp = upserts.delete(previousKey);
+        const wasCreatedDuringCatchUp =
+          upserts.delete(previousKey) && !existedAtCursor.has(previousKey);
         if (!wasCreatedDuringCatchUp) {
           removals.set(previousKey, {
             name: entry.change.previousName,
             seq: entry.seq,
           });
+          existedAtCursor.add(previousKey);
         }
       }
       removals.delete(entry.change.label.name.toLowerCase());

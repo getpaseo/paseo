@@ -80,7 +80,9 @@ function createApp(options: { enabled: boolean; distDir: string | null }): expre
     }),
   );
   app.get("/api/health", (_req, res) => res.json({ ok: true }));
-  app.get("/mcp/agents", (_req, res) => res.json({ mcp: true }));
+  app.get("/mcp", (_req, res) => res.json({ mcp: true }));
+  app.get("/mcp/test", (_req, res) => res.json({ mcp: true }));
+  app.get("/_internal/mcp/agents", (_req, res) => res.json({ mcp: true }));
   return app;
 }
 
@@ -178,7 +180,7 @@ describe("daemon web UI route module", () => {
 
   test.each([
     "/.well-known/oauth-protected-resource",
-    "/.well-known/oauth-protected-resource/mcp/agents",
+    "/.well-known/oauth-protected-resource/_internal/mcp/agents",
     "/.well-known/oauth-authorization-server",
     "/.well-known/openid-configuration",
   ])("returns a JSON 404 instead of the SPA for missing %s", async (requestPath) => {
@@ -238,6 +240,47 @@ describe("daemon web UI route module", () => {
     expect(res.body).toBe("console.log('gzip');");
   });
 
+  test.each([
+    ["br;q=0, gzip", "gzip"],
+    ["br;Q=0, gzip", "gzip"],
+    ["br;q=0.2, gzip;q=0.8", "gzip"],
+    ["gzip, deflate, br", "br"],
+    ["br;q=0, *;q=0.5", "gzip"],
+    ["gzip;q=0", undefined],
+    ["identity, br;q=0.5", undefined],
+    ["x-brotli", undefined],
+  ])("negotiates a static asset for Accept-Encoding: %s", async (header, expected) => {
+    const app = createApp({ enabled: true, distDir });
+    const res = await request(app, "GET", "/_expo/static/js/web/index-abc123def4567890.js", {
+      "accept-encoding": header,
+    });
+
+    expect(res.status).toBe(200);
+    expect(res.headers["content-encoding"]).toBe(expected);
+    expect(res.headers.vary).toBe("Accept-Encoding");
+  });
+
+  test("serves an available gzip asset when the preferred Brotli file is missing", async () => {
+    await writeFile(path.join(distDir, "styles.css.gz"), "compressed css");
+    const app = createApp({ enabled: true, distDir });
+    const res = await request(app, "GET", "/styles.css", {
+      "accept-encoding": "br, gzip;q=0.8, identity;q=0",
+    });
+
+    expect(res.headers["content-encoding"]).toBe("gzip");
+    expect(res.body).toBe("compressed css");
+  });
+
+  test("rejects a static asset request when every available encoding is excluded", async () => {
+    const app = createApp({ enabled: true, distDir });
+    const res = await request(app, "HEAD", "/styles.css", {
+      "accept-encoding": "gzip, identity;q=0",
+    });
+
+    expect(res.status).toBe(406);
+    expect(res.headers.vary).toBe("Accept-Encoding");
+  });
+
   test("falls back to uncompressed asset when no encoding is accepted", async () => {
     const app = createApp({ enabled: true, distDir });
 
@@ -245,6 +288,7 @@ describe("daemon web UI route module", () => {
 
     expect(res.status).toBe(200);
     expect(res.headers["content-encoding"]).toBeUndefined();
+    expect(res.headers.vary).toBe("Accept-Encoding");
     expect(res.body).toBe("console.log('uncompressed');");
   });
 
@@ -257,10 +301,10 @@ describe("daemon web UI route module", () => {
     expect(res.body).toBe('{"ok":true}');
   });
 
-  test("does not catch /mcp/* paths", async () => {
+  test.each(["/mcp", "/mcp/test", "/_internal/mcp/agents"])("does not catch %s", async (route) => {
     const app = createApp({ enabled: true, distDir });
 
-    const res = await request(app, "GET", "/mcp/agents");
+    const res = await request(app, "GET", route);
 
     expect(res.status).toBe(200);
     expect(res.body).toBe('{"mcp":true}');

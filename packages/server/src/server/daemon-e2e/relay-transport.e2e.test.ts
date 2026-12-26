@@ -335,7 +335,7 @@ async function waitForCapturedLog(
 
 (shouldRunRelayE2e ? describe : describe.skip)("Relay transport (E2EE) - daemon E2E", () => {
   let relayPort: number;
-  let relayProcess: ChildProcess | null = null;
+  let localRelay: { child: ChildProcess; closed: Promise<void> } | null = null;
   let relayStdoutLines: string[] = [];
   // PASEO_RELAY_E2E_PORT points at an already-running relay (for example the
   // Elixir relay) so the same daemon/client exchanges run against both.
@@ -364,7 +364,7 @@ async function waitForCapturedLog(
     if (options.useLocalRelay !== false) {
       relayArgs.push("--var", "PASEO_RELAY_UPSTREAM:");
     }
-    relayProcess = spawn(
+    const relayProcess = spawn(
       process.execPath,
       [
         "--experimental-vm-modules",
@@ -378,6 +378,12 @@ async function waitForCapturedLog(
         detached: false,
       },
     );
+
+    // Wrangler can exit while esbuild still writes to the inherited pipes.
+    localRelay = {
+      child: relayProcess,
+      closed: new Promise<void>((resolve) => relayProcess.once("close", () => resolve())),
+    };
 
     relayProcess.stdout?.on("data", (data: Buffer) => {
       const lines = data
@@ -406,13 +412,12 @@ async function waitForCapturedLog(
   };
 
   const stopRelay = async () => {
-    if (!relayProcess) return;
-    const process = relayProcess;
-    relayProcess = null;
-    if (process.exitCode !== null || process.signalCode !== null) return;
-    const exited = once(process, "exit");
-    process.kill("SIGTERM");
-    await withTimeout(exited, 10000, "Local relay did not stop");
+    if (!localRelay) return;
+    const { child, closed } = localRelay;
+    localRelay = null;
+    if (child.exitCode === null && child.signalCode === null) child.kill("SIGTERM");
+    await withTimeout(closed, 10000, "Local relay did not stop");
+    expect(child.stderr?.closed).toBe(true);
   };
 
   // Needs to stop and restart the relay, which only the spawned wrangler relay allows.

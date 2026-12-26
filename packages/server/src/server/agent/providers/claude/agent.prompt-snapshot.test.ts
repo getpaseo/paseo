@@ -20,6 +20,8 @@ interface Harness {
   userMessageIds: string[];
   /** Session id Claude Code reports for a launch; defaults to the one Paseo asked for. */
   reportSessionId: (launch: Launch) => string;
+  /** Make the next launch fail while resolving the Claude binary inside buildOptions. */
+  failNextBinaryResolution: boolean;
   /** Make the next launch fail inside the query factory. */
   failNextLaunch: boolean;
   /** Make the next launch fail while applying its flag settings, after the query started. */
@@ -29,11 +31,12 @@ interface Harness {
 }
 
 /** A Claude query that stays open and answers every prompt, like a running Claude Code process. */
-function createHarness(harnessOptions: { resolveVersion?: () => Promise<string> } = {}): Harness {
+function createHarness(): Harness {
   const harness = {
     launches: [] as Launch[],
     userMessageIds: [] as string[],
     reportSessionId: (launch: Launch) => launch.resume ?? launch.sessionId ?? "session-1",
+    failNextBinaryResolution: false,
     failNextLaunch: false,
     failNextFlagSettings: false,
     rewindSdk: new FakeClaudeSdk(),
@@ -133,9 +136,14 @@ function createHarness(harnessOptions: { resolveVersion?: () => Promise<string> 
   harness.client = new ClaudeAgentClient({
     logger: createTestLogger(),
     queryFactory: queryFactory as never,
-    resolveBinary: async () => "/test/claude/bin",
+    resolveBinary: async () => {
+      if (harness.failNextBinaryResolution) {
+        harness.failNextBinaryResolution = false;
+        throw new Error("Claude Code binary not found");
+      }
+      return "/test/claude/bin";
+    },
     rewindSdk: harness.rewindSdk,
-    ...(harnessOptions.resolveVersion ? { resolveVersion: harnessOptions.resolveVersion } : {}),
   });
   return harness;
 }
@@ -349,13 +357,14 @@ describe("Claude prompt snapshot on resume", () => {
     expect(launchPrompts(harness)).toEqual([kept("Plugin A"), kept("Plugin A")]);
   });
 
-  test("a launch that fails the MCP version check leaves the receipt as it was", async () => {
-    // Claude Code older than the MCP-over-initialize minimum, so the MCP check rejects the launch.
-    const harness = createHarness({ resolveVersion: async () => "1.0.0" });
+  test("a launch that fails while preparing options leaves the receipt as it was", async () => {
+    const harness = createHarness();
     const first = await createAndRun(harness, { plugin: ["Plugin A"] });
     await failThenReturnToA(harness, first, {
-      overrides: { mcpServers: { probe: { type: "stdio", command: "probe-mcp" } } },
-      error: /MCP servers/,
+      arm: () => {
+        harness.failNextBinaryResolution = true;
+      },
+      error: "Claude Code binary not found",
     });
     expect(launchPrompts(harness)).toEqual([kept("Plugin A"), kept("Plugin A")]);
   });

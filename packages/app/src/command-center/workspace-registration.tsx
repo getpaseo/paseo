@@ -15,6 +15,7 @@ import GitCompareArrows from "lucide-react-native/icons/git-compare-arrows";
 import GitPullRequest from "lucide-react-native/icons/git-pull-request";
 import Globe from "lucide-react-native/icons/globe";
 import ListChecks from "lucide-react-native/icons/list-checks";
+import Maximize from "lucide-react-native/icons/maximize";
 import Move from "lucide-react-native/icons/move";
 import PanelRight from "lucide-react-native/icons/panel-right";
 import Pencil from "lucide-react-native/icons/pencil";
@@ -33,7 +34,7 @@ import { useGitActionRunner, useGitActions } from "@/git/use-actions";
 import { useWorkspaceClipboardActions } from "@/hooks/use-workspace-clipboard-actions";
 import { useToast } from "@/contexts/toast-context";
 import { useHostFeature } from "@/runtime/host-features";
-import { useActiveWorkspaceSelection } from "@/stores/navigation-active-workspace-store";
+import { useOffscreenWorkspaceSelection } from "@/mobile-panels/offscreen-workspace";
 import { useWorkspaceDirectory, useWorkspaceFields } from "@/stores/session-store-hooks";
 import {
   collectAllTabs,
@@ -78,6 +79,7 @@ const WORKSPACE_COMMAND_CENTER_ICONS = {
   copy: getCommandCenterIcon(Copy),
   focusPane: getCommandCenterIcon(Focus),
   moveTab: getCommandCenterIcon(Move),
+  maximizePane: getCommandCenterIcon(Maximize),
   focusMode: getCommandCenterIcon(ArrowDownToLine),
   explorerSidebar: getCommandCenterIcon(PanelRight),
   // Workspace management action icons
@@ -184,7 +186,7 @@ export function useWorkspaceCommandCenterActions(): void {
   const actionRegistry = useCommandCenterActionRunner();
   const bindings = useKeybindings();
   const { t } = useTranslation();
-  const selection = useActiveWorkspaceSelection();
+  const selection = useOffscreenWorkspaceSelection();
   const serverId = selection?.serverId ?? null;
   const workspaceId = selection?.workspaceId ?? null;
   const workspaceKey =
@@ -294,6 +296,7 @@ export function useWorkspaceCommandCenterActions(): void {
           moveTabRight: t("settings.shortcuts.help.moveTabRight"),
           moveTabUp: t("settings.shortcuts.help.moveTabUp"),
           moveTabDown: t("settings.shortcuts.help.moveTabDown"),
+          toggleMaximizePane: t("settings.shortcuts.help.toggleMaximizePane"),
           closePane: t("settings.shortcuts.help.closePane"),
           toggleFocusMode: t("settings.shortcuts.help.toggleFocusMode"),
           toggleExplorerSidebar: t("workspace.tabs.explorerSidebar.toggle"),
@@ -315,6 +318,7 @@ export function useWorkspaceCommandCenterActions(): void {
         shortcutKeys,
         capabilities: {
           canSplitPanes: supportsDesktopPaneSplits() && !isCompact,
+          canMaximizePane: actionRegistry.canDispatch("paseo/workspace.pane.maximize.toggle"),
           canOpenBrowserTabs: getIsElectron(),
           isGit,
           canPin,

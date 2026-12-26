@@ -1,5 +1,7 @@
 import {
+  Fragment,
   memo,
+  type ReactNode,
   useCallback,
   useEffect,
   useId,
@@ -10,6 +12,7 @@ import {
 } from "react";
 import { Text, View } from "react-native";
 import { useTranslation } from "react-i18next";
+import { NoProjectFolderIcon } from "@/components/icons/no-project-folder-icon";
 import GitBranch from "lucide-react-native/icons/git-branch";
 import GitPullRequest from "lucide-react-native/icons/git-pull-request";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
@@ -66,9 +69,11 @@ const SWITCHER_OVERLAY_KEYS = [
 ] as const;
 
 const PROJECT_ICON_SIZE = 22;
+const NO_PROJECT_ICON_SIZE = 16;
 const META_ICON_SIZE = HOST_BADGE_ICON_SIZE;
 
 const ThemedGitBranch = withUnistyles(GitBranch);
+const ThemedNoProjectFolderIcon = withUnistyles(NoProjectFolderIcon);
 const ThemedGitPullRequest = withUnistyles(GitPullRequest);
 const mutedIconMapping = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
 
@@ -189,17 +194,19 @@ export function WorkspaceSwitcherHud() {
     const seen = new Set<string>();
     const targets = [];
     for (const item of snapshot.items) {
-      const key = `${item.projectViewKey}:${item.serverId}:${item.projectId}`;
+      const project = item.project;
+      if (!project) continue;
+      const key = `${project.viewKey}:${item.serverId}:${project.id}`;
       if (seen.has(key)) continue;
       seen.add(key);
       const target = createProjectIconTarget({
-        projectViewKey: item.projectViewKey,
+        projectViewKey: project.viewKey,
         placement: {
           serverId: item.serverId,
-          projectId: item.projectId,
-          iconWorkingDir: item.repoRoot,
-          customIconRevision: item.customIconRevision,
-          iconRevision: item.iconRevision,
+          projectId: project.id,
+          iconWorkingDir: project.repoRoot,
+          customIconRevision: project.customIconRevision,
+          iconRevision: project.iconRevision,
         },
       });
       if (target) targets.push(target);
@@ -273,7 +280,11 @@ export function WorkspaceSwitcherHud() {
                     selected={index === snapshot.selectedIndex}
                     showKeycap={shortcutsAvailable}
                     workspaceTitleSource={workspaceTitleSource}
-                    iconDataUri={iconDataByProjectViewKey.get(item.projectViewKey) ?? null}
+                    iconDataUri={
+                      item.project
+                        ? (iconDataByProjectViewKey.get(item.project.viewKey) ?? null)
+                        : null
+                    }
                     hostBadge={hostBadgeByServerId.get(item.serverId) ?? null}
                     onCommit={commitIndex}
                   />
@@ -381,9 +392,6 @@ const WorkspaceSwitcherRow = memo(function WorkspaceSwitcherRow({
 
   const primaryLabel =
     workspaceTitleSource === "branch" ? (item.currentBranch ?? item.title) : item.title;
-  const initial = projectIconPlaceholderLabelFromDisplayName(item.projectName)
-    .charAt(0)
-    .toUpperCase();
   let backdrop: SurfaceBackdrop = "surface0";
   let rowStateStyle = null;
   if (selected) {
@@ -419,13 +427,7 @@ const WorkspaceSwitcherRow = memo(function WorkspaceSwitcherRow({
       >
         <View style={styles.leadingSlot}>
           <StatusIcon statusBucket={statusBucket} size={PROJECT_ICON_SIZE} backdrop={backdrop}>
-            <ProjectIconView
-              iconDataUri={iconDataUri}
-              initial={initial}
-              projectViewKey={item.projectViewKey}
-              size={PROJECT_ICON_SIZE}
-              textStyle={styles.projectIconFallbackText}
-            />
+            <SwitcherRowProjectIcon project={item.project} iconDataUri={iconDataUri} />
           </StatusIcon>
         </View>
 
@@ -433,43 +435,13 @@ const WorkspaceSwitcherRow = memo(function WorkspaceSwitcherRow({
           <Text style={styles.rowTitle} numberOfLines={1}>
             {primaryLabel}
           </Text>
-          <View style={styles.metaRow}>
-            <Text style={styles.metaText} numberOfLines={1}>
-              {item.projectName}
-            </Text>
-            {showBranch && item.currentBranch ? (
-              <>
-                <Text style={styles.metaSeparator}>·</Text>
-                <View style={styles.metaItem}>
-                  <ThemedGitBranch size={META_ICON_SIZE} uniProps={mutedIconMapping} />
-                  <Text style={styles.metaBranchText} numberOfLines={1}>
-                    {item.currentBranch}
-                  </Text>
-                </View>
-              </>
-            ) : null}
-            {prNumber !== null ? (
-              <>
-                <Text style={styles.metaSeparator}>·</Text>
-                <View style={styles.metaPrItem}>
-                  {item.prHint ? (
-                    <PullRequestStateIcon state={item.prHint.state} size={META_ICON_SIZE} />
-                  ) : (
-                    <ThemedGitPullRequest size={META_ICON_SIZE} uniProps={mutedIconMapping} />
-                  )}
-                  <Text style={styles.metaPrText} numberOfLines={1}>
-                    #{prNumber}
-                  </Text>
-                </View>
-              </>
-            ) : null}
-            {hostBadge ? (
-              <>
-                <Text style={styles.metaSeparator}>·</Text>
-                <HostBadge badge={hostBadge} />
-              </>
-            ) : null}
-          </View>
+          <SwitcherRowMeta
+            projectName={item.project?.name ?? null}
+            branch={showBranch ? item.currentBranch : null}
+            prNumber={prNumber}
+            prHint={item.prHint}
+            hostBadge={hostBadge}
+          />
         </View>
 
         <View style={styles.trailingSlot}>
@@ -490,7 +462,109 @@ const WorkspaceSwitcherRow = memo(function WorkspaceSwitcherRow({
   );
 });
 
+function SwitcherRowProjectIcon({
+  project,
+  iconDataUri,
+}: {
+  project: SwitcherWorkspaceCandidate["project"];
+  iconDataUri: string | null;
+}) {
+  if (!project) {
+    // The glyph the sidebar's No project group leads with.
+    return (
+      <View style={styles.noProjectIcon} testID="workspace-switcher-no-project-icon">
+        <ThemedNoProjectFolderIcon size={NO_PROJECT_ICON_SIZE} uniProps={mutedIconMapping} />
+      </View>
+    );
+  }
+  return (
+    <ProjectIconView
+      iconDataUri={iconDataUri}
+      initial={projectIconPlaceholderLabelFromDisplayName(project.name).charAt(0).toUpperCase()}
+      projectViewKey={project.viewKey}
+      size={PROJECT_ICON_SIZE}
+      textStyle={styles.projectIconFallbackText}
+    />
+  );
+}
+
+// Project, branch, pull request and host, each shown only when known, with a dot between them.
+function SwitcherRowMeta({
+  projectName,
+  branch,
+  prNumber,
+  prHint,
+  hostBadge,
+}: {
+  projectName: string | null;
+  branch: string | null;
+  prNumber: number | null;
+  prHint: SwitcherWorkspaceCandidate["prHint"];
+  hostBadge: HostBadgeModel | null;
+}) {
+  const parts: { key: string; node: ReactNode }[] = [];
+  if (projectName) {
+    parts.push({
+      key: "project",
+      node: (
+        <Text style={styles.metaText} numberOfLines={1}>
+          {projectName}
+        </Text>
+      ),
+    });
+  }
+  if (branch) {
+    parts.push({
+      key: "branch",
+      node: (
+        <View style={styles.metaItem}>
+          <ThemedGitBranch size={META_ICON_SIZE} uniProps={mutedIconMapping} />
+          <Text style={styles.metaBranchText} numberOfLines={1}>
+            {branch}
+          </Text>
+        </View>
+      ),
+    });
+  }
+  if (prNumber !== null) {
+    parts.push({
+      key: "pr",
+      node: (
+        <View style={styles.metaPrItem}>
+          {prHint ? (
+            <PullRequestStateIcon state={prHint.state} size={META_ICON_SIZE} />
+          ) : (
+            <ThemedGitPullRequest size={META_ICON_SIZE} uniProps={mutedIconMapping} />
+          )}
+          <Text style={styles.metaPrText} numberOfLines={1}>
+            #{prNumber}
+          </Text>
+        </View>
+      ),
+    });
+  }
+  if (hostBadge) {
+    parts.push({ key: "host", node: <HostBadge badge={hostBadge} /> });
+  }
+  return (
+    <View style={styles.metaRow}>
+      {parts.map((part, index) => (
+        <Fragment key={part.key}>
+          {index > 0 ? <Text style={styles.metaSeparator}>·</Text> : null}
+          {part.node}
+        </Fragment>
+      ))}
+    </View>
+  );
+}
+
 const styles = StyleSheet.create((theme) => ({
+  noProjectIcon: {
+    width: PROJECT_ICON_SIZE,
+    height: PROJECT_ICON_SIZE,
+    alignItems: "center",
+    justifyContent: "center",
+  },
   overlay: {
     flex: 1,
     justifyContent: "center",

@@ -356,7 +356,7 @@ describe("host badge visibility via shouldShowSidebarHostLabels", () => {
       "leads@dev",
       "paseo@dev",
     ]);
-    expect(shouldShowSidebarHostLabels(projects)).toBe(true);
+    expect(shouldShowSidebarHostLabels({ projects, unownedWorkspaces: [] })).toBe(true);
   });
 
   it("omits host badges when all projects live on a single host", () => {
@@ -378,8 +378,10 @@ describe("host badge visibility via shouldShowSidebarHostLabels", () => {
       }),
     ];
 
-    expect(shouldShowSidebarHostLabels([])).toBe(false);
-    expect(shouldShowSidebarHostLabels(singleHostProjects)).toBe(false);
+    expect(shouldShowSidebarHostLabels({ projects: [], unownedWorkspaces: [] })).toBe(false);
+    expect(
+      shouldShowSidebarHostLabels({ projects: singleHostProjects, unownedWorkspaces: [] }),
+    ).toBe(false);
   });
 });
 
@@ -431,6 +433,34 @@ describe("hitTestFloatingPill", () => {
 });
 
 describe("createRecentProjectWorkspacesSelector", () => {
+  it("leaves out workspaces that belong to no project", () => {
+    const selector = createRecentProjectWorkspacesSelector(["srv-dev"]);
+    const wsMap = new Map<string, WorkspaceDescriptor>([
+      [
+        "scratch",
+        {
+          id: "scratch",
+          projectId: null,
+          projectDisplayName: null,
+          projectRootPath: null,
+          workspaceDirectory: "/home/me/.paseo/workspaces/scratch",
+          projectKind: null,
+          workspaceKind: "directory",
+          name: "scratch",
+          status: "done",
+          statusEnteredAt: new Date(1000),
+          createdAt: new Date(1000),
+          lastUserMessageAt: new Date(2000),
+          archivingAt: null,
+          diffStat: null,
+          scripts: [],
+        },
+      ],
+    ]);
+
+    expect(selector({ sessions: { "srv-dev": { workspaces: wsMap } } })).toEqual([]);
+  });
+
   it("returns the cached array reference when workspace maps have not changed", () => {
     const selector = createRecentProjectWorkspacesSelector(["srv-dev"]);
     const wsMap = new Map<string, WorkspaceDescriptor>([

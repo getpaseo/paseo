@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { ChangeRequestSnapshot } from "./change-request-source.js";
+import { parseOptionalTime } from "./forge-service.js";
 
 const PAGE_SIZE = 100;
 // GitHub charges GraphQL points for requested nested connections, even on quiet PRs.
@@ -55,6 +56,9 @@ const failedStates = new Set([
   "TIMED_OUT",
   "ACTION_REQUIRED",
   "STARTUP_FAILURE",
+  // GitHub counts a cancelled run as failing, and GitHub Actions reports a job that exceeded
+  // its timeout as cancelled.
+  "CANCELLED",
 ]);
 const checkUrlSchema = z.url({ protocol: /^https?$/ });
 const checkSchema = z
@@ -66,6 +70,11 @@ const checkSchema = z
       status: z.string(),
       conclusion: z.string().nullable(),
       detailsUrl: z.string().nullish(),
+      startedAt: z.string().nullish(),
+      completedAt: z.string().nullish(),
+      checkSuite: z
+        .object({ workflowRun: z.object({ databaseId: z.number().nullish() }).nullish() })
+        .nullish(),
     }),
     z.object({
       __typename: z.literal("StatusContext"),
@@ -73,25 +82,43 @@ const checkSchema = z
       context: z.string(),
       targetUrl: z.string().nullish(),
       state: z.string(),
+      createdAt: z.string().nullish(),
     }),
   ])
-  .transform((check): ChangeRequestSnapshot["checks"][number] => {
+  .transform((check) => {
     if (check.__typename === "CheckRun") {
       const status = check.status === "COMPLETED" ? check.conclusion : "PENDING";
       return {
-        id: check.id,
-        name: check.name,
-        state: checkState(status),
-        url: checkUrlSchema.safeParse(check.detailsUrl).data,
+        recency: githubCheckRunRecency(check),
+        check: {
+          id: check.id,
+          name: check.name,
+          state: checkState(status),
+          url: checkUrlSchema.safeParse(check.detailsUrl).data,
+        },
       };
     }
     return {
-      id: check.id,
-      name: check.context,
-      state: checkState(check.state),
-      url: checkUrlSchema.safeParse(check.targetUrl).data,
+      recency: parseOptionalTime(check.createdAt),
+      check: {
+        id: check.id,
+        name: check.context,
+        state: checkState(check.state),
+        url: checkUrlSchema.safeParse(check.targetUrl).data,
+      },
     };
   });
+
+/** Orders runs of one check name; the newest run is the one GitHub requires to pass. */
+export function githubCheckRunRecency(run: {
+  startedAt?: string | null;
+  completedAt?: string | null;
+  checkSuite?: { workflowRun?: { databaseId?: number | null } | null } | null;
+}): number {
+  const workflowRunId = run.checkSuite?.workflowRun?.databaseId;
+  if (typeof workflowRunId === "number") return workflowRunId;
+  return parseOptionalTime(run.completedAt ?? run.startedAt);
+}
 
 function checkState(status: string | null): ChangeRequestSnapshot["checksState"] {
   if (status === "SUCCESS") return "passed";
@@ -100,9 +127,29 @@ function checkState(status: string | null): ChangeRequestSnapshot["checksState"]
   return "neutral";
 }
 
-const activitySchema = z.object({ id: z.string(), url: z.string().url() });
-const reviewSchema = activitySchema.extend({ submittedAt: z.string().nullable() });
-const inlineSchema = activitySchema.extend({ publishedAt: z.string().nullable() });
+function overallChecksState(
+  checks: ChangeRequestSnapshot["checks"],
+): ChangeRequestSnapshot["checksState"] {
+  if (!checks.length) return "neutral";
+  if (checks.some((check) => check.state === "failed")) return "failed";
+  if (checks.some((check) => check.state === "pending")) return "pending";
+  return "passed";
+}
+
+const activitySchema = z.object({
+  id: z.string(),
+  url: z.string().url(),
+});
+const editableActivitySchema = activitySchema.extend({
+  lastEditedAt: z.string().nullable(),
+});
+const commentSchema = editableActivitySchema.extend({
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+const reviewSchema = editableActivitySchema.extend({ submittedAt: z.string().nullable() });
+const inlineSchema = editableActivitySchema.extend({ publishedAt: z.string().nullable() });
+const mergeQueueRemovalSchema = z.object({ id: z.string(), reason: z.string().nullable() });
 const prStates = { OPEN: "open", CLOSED: "closed", MERGED: "merged" } as const;
 const prSchema = z.object({
   state: z.enum(["OPEN", "CLOSED", "MERGED"]),
@@ -112,7 +159,14 @@ const prSchema = z.object({
   comments: pageSchema,
   reviews: pageSchema,
   reviewThreads: pageSchema,
+  timelineItems: z.object({ nodes: z.array(mergeQueueRemovalSchema) }),
 });
+
+// Merge queue checks run on a queue branch, so their failures never reach the head commit's
+// rollup. A removal is the only signal; a poll never sees more than a few new ones.
+const mergeQueueRemovals = `timelineItems(last: 10, itemTypes: [REMOVED_FROM_MERGE_QUEUE_EVENT]) {
+    nodes { ... on RemovedFromMergeQueueEvent { id reason } }
+  }`;
 
 function connection(name: string, fields: string, cursor?: string, size = PAGE_SIZE) {
   return `${name}(first: ${size}${cursor ? `, after: ${JSON.stringify(cursor)}` : ""}) {
@@ -122,9 +176,9 @@ function connection(name: string, fields: string, cursor?: string, size = PAGE_S
 }
 
 function conversation(cursor?: string) {
-  return `comments(last: ${PAGE_SIZE}${cursor ? `, before: ${JSON.stringify(cursor)}` : ""}) {
+  return `comments(last: ${PAGE_SIZE}, orderBy: { field: UPDATED_AT, direction: ASC }${cursor ? `, before: ${JSON.stringify(cursor)}` : ""}) {
     pageInfo { hasNextPage: hasPreviousPage endCursor: startCursor }
-    nodes { id url }
+    nodes { id url createdAt updatedAt lastEditedAt }
   }`;
 }
 
@@ -155,21 +209,21 @@ interface ReadOptions {
   batchSize: number;
   firstBatchSize: number;
   onChecks(url: string, headSha: string, contexts: unknown[]): void;
-  knownActivity(url: string): ReadonlySet<string> | undefined;
   isObserved(url: string): boolean;
+  knownActivityRevisions(url: string): Readonly<Record<string, string>> | undefined;
 }
 
 const pullRequestResult = z
   .object({ pullRequest: z.unknown() })
   .transform((result) => result.pullRequest);
 const threadResult = z.object({ comments: pageSchema });
-const reviewFields = "id url submittedAt";
-const inlineFields = "id url publishedAt";
+const reviewFields = "id url submittedAt lastEditedAt";
+const inlineFields = "id url publishedAt lastEditedAt";
 const threadFields = `id ${connection("comments", inlineFields, undefined, 10)}`;
 
 export async function readGitHubChangeRequests(
   urls: string[],
-  { read, batchSize, firstBatchSize, onChecks, knownActivity, isObserved }: ReadOptions,
+  { read, batchSize, firstBatchSize, onChecks, isObserved, knownActivityRevisions }: ReadOptions,
 ): Promise<Map<string, ChangeRequestSnapshot | Error>> {
   const snapshots = new Map<string, ChangeRequestSnapshot>();
   const failed = new Map<string, Error>();
@@ -223,6 +277,7 @@ export async function readGitHubChangeRequests(
         ${conversation()}
         ${connection("reviews", reviewFields)}
         ${connection("reviewThreads", threadFields, undefined, REVIEW_THREAD_PAGE_SIZE)}
+        ${mergeQueueRemovals}
       `,
       ),
       accept(result) {
@@ -231,18 +286,33 @@ export async function readGitHubChangeRequests(
         const snapshot: ChangeRequestSnapshot = {
           state: prStates[pr.state],
           headSha: pr.headRefOid,
-          checksState: checkState(pr.statusCheckRollup?.state ?? null),
+          checksState: "neutral",
           checks: [],
           reviewDecision: pr.reviewDecision,
-          activity: [],
+          activity: pr.timelineItems.nodes
+            // The queue also records a removal when it merges the PR; the state change reports that.
+            .filter(({ reason }) => reason !== "merged")
+            .map(({ id, reason }) => ({
+              id,
+              url,
+              kind: "merge queue removal",
+              message: `Removed from the merge queue${reason ? ` (${reason})` : ""}.`,
+            })),
         };
         snapshots.set(url, snapshot);
         if (pr.statusCheckRollup) {
+          // GitHub's rollup state also counts runs that a newer run of the same check replaced.
+          const latestRuns = new Map<string, z.infer<typeof checkSchema>>();
           schedulePages(
             url,
             pr.statusCheckRollup.contexts,
             (nodes) => {
-              snapshot.checks.push(...z.array(checkSchema).parse(nodes));
+              for (const run of z.array(checkSchema).parse(nodes)) {
+                const latest = latestRuns.get(run.check.name);
+                if (!latest || run.recency > latest.recency) latestRuns.set(run.check.name, run);
+              }
+              snapshot.checks = [...latestRuns.values()].map(({ check }) => check);
+              snapshot.checksState = overallChecksState(snapshot.checks);
             },
             (cursor) =>
               pullRequest(
@@ -264,26 +334,43 @@ export async function readGitHubChangeRequests(
             },
           );
         }
-        const seen = knownActivity(url);
+        const revisions = knownActivityRevisions(url);
+        let committedUpdate: string | undefined;
         schedulePages(
           url,
           pr.comments,
           (nodes) => {
-            const comments = z.array(activitySchema).parse(nodes);
-            for (const item of comments) {
-              if (!seen?.has(item.id)) snapshot.activity.push({ ...item, kind: "comment" });
+            const comments = z.array(commentSchema).parse(nodes);
+            for (const { createdAt, lastEditedAt, updatedAt: _updatedAt, ...item } of comments) {
+              snapshot.activity.push({
+                ...item,
+                updatedAt: lastEditedAt ?? createdAt,
+                kind: "comment",
+              });
             }
-            // Walk recent comments first and stop when reaching the committed baseline.
-            return !comments.some(({ id }) => seen?.has(id));
+            // Walk from newest to oldest. Finish reading all comments that
+            // share the committed timestamp, even if they span pages.
+            // Stop only when a comment's stored edit revision still matches GitHub's updatedAt
+            // so a non-edit updatedAt bump never cuts off older edits ahead of it.
+            for (const { id, updatedAt } of comments.toReversed()) {
+              if (committedUpdate === undefined && revisions?.[id] === updatedAt) {
+                committedUpdate = updatedAt;
+              }
+              if (committedUpdate !== undefined && updatedAt < committedUpdate) return false;
+            }
           },
           (cursor) => pullRequest(url, conversation(cursor)),
           (value) =>
             z.object({ comments: pageSchema }).parse(pullRequestResult.parse(value)).comments,
         );
         schedulePullRequestPages(url, "reviews", reviewFields, pr.reviews, (nodes) => {
-          for (const item of z.array(reviewSchema).parse(nodes)) {
-            if (item.submittedAt)
-              snapshot.activity.push({ id: item.id, url: item.url, kind: "review" });
+          for (const { submittedAt, lastEditedAt, ...item } of z.array(reviewSchema).parse(nodes)) {
+            if (submittedAt)
+              snapshot.activity.push({
+                ...item,
+                updatedAt: lastEditedAt ?? submittedAt,
+                kind: "review",
+              });
           }
         });
         schedulePullRequestPages(
@@ -302,11 +389,13 @@ export async function readGitHubChangeRequests(
                 url,
                 comments,
                 (inlineNodes) => {
-                  for (const item of z.array(inlineSchema).parse(inlineNodes)) {
-                    if (item.publishedAt)
+                  for (const { publishedAt, lastEditedAt, ...item } of z
+                    .array(inlineSchema)
+                    .parse(inlineNodes)) {
+                    if (publishedAt)
                       snapshot.activity.push({
-                        id: item.id,
-                        url: item.url,
+                        ...item,
+                        updatedAt: lastEditedAt ?? publishedAt,
                         kind: "inline comment",
                       });
                   }

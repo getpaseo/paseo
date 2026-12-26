@@ -1,9 +1,19 @@
 import type { ChildProcess } from "node:child_process";
+import { setProcessSpawnBackend } from "@getpaseo/plugin/internal/process-backend";
 import {
   spawnProcess as spawnCli,
   execCommand as execCli,
   type SpawnProcessOptions as CliSpawnOptions,
 } from "@getpaseo/plugin/server";
+import {
+  invalidateExecutableCache,
+  isExecutableLaunchFailure,
+} from "../executable-resolution/cache.js";
+import {
+  createProcessLauncher,
+  type ProcessLauncher,
+  type ProcessLauncherLogger,
+} from "../process-launcher/index.js";
 import {
   createExternalCommandProcessEnv,
   createPaseoInternalEnv,
@@ -13,6 +23,85 @@ import {
 } from "../server/paseo-env.js";
 
 export { stripAppImageRuntimeEnv, stripLinuxDesktopRuntimeEnv };
+
+export interface AcquireDaemonProcessLauncherOptions {
+  readonly socketBaseDir?: string;
+  readonly logger?: ProcessLauncherLogger;
+}
+
+interface ActiveLauncherLease {
+  readonly launcher: ProcessLauncher;
+  readonly startPromise: Promise<void>;
+  refCount: number;
+}
+
+let activeLauncherLease: ActiveLauncherLease | null = null;
+
+/**
+ * Acquires a ref-counted lease on the daemon's `ProcessLauncher` and binds it as
+ * the process spawn backend for `@getpaseo/plugin/server` (no-op in direct mode).
+ *
+ * When multiple daemons run concurrently in one Node process (such as multi-daemon
+ * E2E tests), they share the active launcher instance and the first lease's
+ * `socketBaseDir` and `logger` options win until all leases have been released.
+ *
+ * Returns an idempotent release callback that unbinds and closes the launcher once
+ * the final daemon in this process stops.
+ */
+export async function acquireDaemonProcessLauncher(
+  options?: AcquireDaemonProcessLauncherOptions,
+): Promise<() => Promise<void>> {
+  let lease = activeLauncherLease;
+  if (lease === null) {
+    const launcher = createProcessLauncher({
+      mode: "auto",
+      socketBaseDir: options?.socketBaseDir,
+      logger: options?.logger,
+    });
+    if (launcher.mode === "direct") {
+      return async () => {};
+    }
+
+    const startPromise = (async () => {
+      await launcher.start();
+      if (activeLauncherLease?.launcher === launcher && launcher.helperPid !== null) {
+        setProcessSpawnBackend(launcher);
+      }
+    })();
+    lease = { launcher, startPromise, refCount: 1 };
+    activeLauncherLease = lease;
+  } else {
+    lease.refCount += 1;
+  }
+
+  const leasedLauncher = lease.launcher;
+  let released = false;
+  const release = async (): Promise<void> => {
+    if (released) {
+      return;
+    }
+    released = true;
+    if (!activeLauncherLease || activeLauncherLease.launcher !== leasedLauncher) {
+      return;
+    }
+    activeLauncherLease.refCount -= 1;
+    if (activeLauncherLease.refCount > 0) {
+      return;
+    }
+    activeLauncherLease = null;
+    setProcessSpawnBackend(null);
+    await leasedLauncher.close();
+  };
+
+  try {
+    await lease.startPromise;
+  } catch (error) {
+    await release();
+    throw error;
+  }
+
+  return release;
+}
 
 interface ExternalEnvOptions {
   baseEnv?: ProcessEnvRecord;
@@ -38,6 +127,30 @@ interface ExecCommandResult {
   stderr: string;
 }
 
+export function waitForSpawnedPid(
+  child: Pick<ChildProcess, "pid" | "once" | "off">,
+): Promise<number | null> {
+  if (typeof child.pid === "number") {
+    return Promise.resolve(child.pid);
+  }
+  return new Promise<number | null>((resolve) => {
+    const cleanup = (): void => {
+      child.off("spawn", onSettled);
+      child.off("error", onSettled);
+      child.off("exit", onSettled);
+      child.off("close", onSettled);
+    };
+    const onSettled = (): void => {
+      cleanup();
+      resolve(typeof child.pid === "number" ? child.pid : null);
+    };
+    child.once("spawn", onSettled);
+    child.once("error", onSettled);
+    child.once("exit", onSettled);
+    child.once("close", onSettled);
+  });
+}
+
 export function spawnProcess(
   command: string,
   args: string[],
@@ -54,11 +167,17 @@ export function spawnProcess(
           ...(envOverlay ? [envOverlay] : []),
         );
 
-  return spawnCli(command, args, {
+  const child = spawnCli(command, args, {
     ...spawnOptions,
     env: childEnv,
     signal: options?.signal,
   });
+  child.once("error", (error) => {
+    if (isExecutableLaunchFailure(error)) {
+      invalidateExecutableCache(command);
+    }
+  });
+  return child;
 }
 
 export async function execCommand(
@@ -77,14 +196,21 @@ export async function execCommand(
           ...(envOverlay ? [envOverlay] : []),
         );
 
-  return execCli(command, args, {
-    cwd: options?.cwd,
-    env: childEnv,
-    shell: options?.shell,
-    encoding: options?.encoding ?? "utf8",
-    signal: options?.signal,
-    killSignal: options?.killSignal,
-    timeout: options?.timeout,
-    maxBuffer: options?.maxBuffer,
-  }) as Promise<ExecCommandResult>;
+  try {
+    return (await execCli(command, args, {
+      cwd: options?.cwd,
+      env: childEnv,
+      shell: options?.shell,
+      encoding: options?.encoding ?? "utf8",
+      signal: options?.signal,
+      killSignal: options?.killSignal,
+      timeout: options?.timeout,
+      maxBuffer: options?.maxBuffer,
+    })) as ExecCommandResult;
+  } catch (error) {
+    if (isExecutableLaunchFailure(error)) {
+      invalidateExecutableCache(command);
+    }
+    throw error;
+  }
 }

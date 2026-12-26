@@ -1,13 +1,45 @@
-import type {
-  BrowserAutomationErrorCode,
-  BrowserAutomationExecuteResponse,
+import { z } from "zod";
+import {
+  BrowserAutomationErrorCodeSchema,
+  BrowserAutomationErrorSchema,
+  BrowserAutomationListTabsResultSchema,
+  BrowserAutomationNewTabResultSchema,
+  BrowserAutomationTabInfoSchema,
+  type BrowserAutomationErrorCode,
+  type BrowserAutomationExecuteResponse,
 } from "@getpaseo/protocol/browser-automation/rpc-schemas";
 
-export interface BrowserHostTarget {
-  readonly browserHostId: string;
-  readonly label: string;
-  readonly canOpenTabs: boolean;
-}
+export const BrowserHostTargetSchema = z.object({
+  browserHostId: z.string(),
+  label: z.string(),
+  canOpenTabs: z.boolean(),
+});
+
+export type BrowserHostTarget = z.infer<typeof BrowserHostTargetSchema>;
+
+export const BrowserToolsListTabsResultSchema = BrowserAutomationListTabsResultSchema.extend({
+  tabs: z.array(
+    BrowserAutomationTabInfoSchema.extend({
+      browserHost: BrowserHostTargetSchema,
+    }),
+  ),
+});
+
+export const BrowserToolsNewTabResultSchema = BrowserAutomationNewTabResultSchema.extend({
+  browserHost: BrowserHostTargetSchema,
+});
+
+export const BrowserToolsErrorCodeSchema = z.enum([
+  ...BrowserAutomationErrorCodeSchema.options,
+  "browser_host_ambiguous",
+]);
+
+export const BrowserToolsErrorSchema = BrowserAutomationErrorSchema.extend({
+  code: BrowserToolsErrorCodeSchema,
+  browserHosts: z.array(BrowserHostTargetSchema).optional(),
+});
+
+export type BrowserToolsErrorPayload = z.infer<typeof BrowserToolsErrorSchema>;
 
 type BrowserHostResponse = BrowserAutomationExecuteResponse["payload"];
 type BrowserHostSuccess = Extract<BrowserHostResponse, { ok: true }>;
@@ -16,19 +48,14 @@ type NewTabResult = Extract<BrowserHostResult, { command: "new_tab" }>;
 type ListTabsResult = Extract<BrowserHostResult, { command: "list_tabs" }>;
 type BrowserHostFailure = Extract<BrowserHostResponse, { ok: false }>;
 
-export type BrowserToolsErrorPayload = Omit<BrowserHostFailure["error"], "code"> & {
-  code: BrowserAutomationErrorCode | "browser_host_ambiguous";
-  browserHosts?: BrowserHostTarget[];
-};
+export type BrowserToolsResult =
+  | Exclude<BrowserHostResult, NewTabResult | ListTabsResult>
+  | z.infer<typeof BrowserToolsNewTabResultSchema>
+  | z.infer<typeof BrowserToolsListTabsResultSchema>;
 
 export type BrowserToolsResponsePayload =
   | (Omit<BrowserHostSuccess, "result"> & {
-      result:
-        | Exclude<BrowserHostResult, NewTabResult | ListTabsResult>
-        | (NewTabResult & { browserHost: BrowserHostTarget })
-        | (Omit<ListTabsResult, "tabs"> & {
-            tabs: (ListTabsResult["tabs"][number] & { browserHost: BrowserHostTarget })[];
-          });
+      result: BrowserToolsResult;
     })
   | (Omit<BrowserHostFailure, "error"> & { error: BrowserToolsErrorPayload });
 

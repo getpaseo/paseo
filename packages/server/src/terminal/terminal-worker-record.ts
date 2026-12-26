@@ -1,4 +1,4 @@
-import { readdir, readFile, rm } from "node:fs/promises";
+import { access, readdir, readFile, rm } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import path from "node:path";
 import { z } from "zod";
@@ -14,7 +14,8 @@ const TerminalWorkerTerminalEntrySchema = z.object({
 });
 
 // The birth time and command line workers up to 0.15.1 recorded about themselves. Still read
-// from their records, never written, and never consulted: the socket identifies a worker.
+// from their records and consulted as an additional birth-time guard when a live worker's
+// socket is refused; never written by new workers.
 const LegacyTerminalWorkerIdentitySchema = z.object({
   startedAt: z.string().min(1),
   commandLine: z.string().min(1),
@@ -113,11 +114,12 @@ export async function readTerminalWorkerRecord(recordPath: string): Promise<Term
   return TerminalWorkerRecordSchema.parse(JSON.parse(await readRecordFile(recordPath)));
 }
 
-// A worker rewrites its record by renaming a new file over it. On Windows an open() that races
-// that rename fails with EPERM (or EBUSY) for a moment, so such an error is retried for a short
-// window before the record counts as unreadable. Reads and retries yield so daemon status and
-// cleanup never block unrelated requests while another process holds the record open.
-const TRANSIENT_READ_ERRORS = new Set(["EPERM", "EBUSY", "EACCES"]);
+// A worker rewrites its record by renaming a new file over it, and deletes it as it exits. On
+// Windows a file call that races either one fails with EPERM (or EBUSY) for a moment.
+const TRANSIENT_RECORD_ERRORS = new Set(["EPERM", "EBUSY", "EACCES"]);
+// A read is retried for a short window before the record counts as unreadable. Reads and retries
+// yield so daemon status and cleanup never block unrelated requests while another process holds
+// the record open.
 const TRANSIENT_READ_WINDOW_MS = 250;
 const TRANSIENT_READ_PAUSE_MS = 10;
 
@@ -128,10 +130,39 @@ async function readRecordFile(recordPath: string): Promise<string> {
       return await readFile(recordPath, "utf8");
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code;
-      if (!code || !TRANSIENT_READ_ERRORS.has(code) || Date.now() >= deadline) throw error;
+      if (!code || !TRANSIENT_RECORD_ERRORS.has(code) || Date.now() >= deadline) throw error;
       await delay(TRANSIENT_READ_PAUSE_MS);
     }
   }
+}
+
+const RECORD_REMOVAL_PAUSE_MS = 100;
+
+/**
+ * Waits for a worker to delete its record, which it does as it exits. False when the record is
+ * still there at the deadline; a transient error counts as still there.
+ */
+export async function waitForTerminalWorkerRecordRemoval(input: {
+  recordPath: string;
+  timeoutMs: number;
+  checkRecordAccess?: (recordPath: string) => Promise<void>;
+}): Promise<boolean> {
+  const { recordPath, timeoutMs, checkRecordAccess = access } = input;
+  const deadline = Date.now() + timeoutMs;
+  while (
+    await checkRecordAccess(recordPath).then(
+      () => true,
+      (error: NodeJS.ErrnoException) => {
+        if (error.code === "ENOENT") return false;
+        if (error.code && TRANSIENT_RECORD_ERRORS.has(error.code)) return true;
+        throw error;
+      },
+    )
+  ) {
+    if (Date.now() >= deadline) return false;
+    await delay(RECORD_REMOVAL_PAUSE_MS);
+  }
+  return true;
 }
 
 const RECORD_ID_PATTERN = /^[A-Za-z0-9-]+$/;

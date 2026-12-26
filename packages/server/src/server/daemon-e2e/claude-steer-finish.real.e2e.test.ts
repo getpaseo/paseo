@@ -11,7 +11,7 @@ import { parseAgentMessage } from "../agent/agent-messages/index.js";
 import { DaemonClient } from "../test-utils/daemon-client.js";
 import { createTestAgentClients } from "../test-utils/fake-agent-client.js";
 import { createTestPaseoDaemon } from "../test-utils/paseo-daemon.js";
-import { readLocalCredential } from "../local-credential.js";
+import { ownerRequest } from "../test-utils/owner-request.js";
 import { canRunRealProvider, createRealProviderClients } from "./real-provider-test-config.js";
 
 const CallToolResultSchema = z.object({
@@ -20,19 +20,19 @@ const CallToolResultSchema = z.object({
 
 async function callAgentTool(
   port: number,
-  paseoHome: string,
+  ownerEndpoint: string,
   callerAgentId: string,
   name: string,
   args: Record<string, unknown>,
 ) {
-  const url = new URL(`http://127.0.0.1:${port}/mcp/agents`);
+  const url = new URL(`http://127.0.0.1:${port}/_internal/mcp/agents`);
   url.searchParams.set("callerAgentId", callerAgentId);
-  const token = readLocalCredential(paseoHome)!;
+  const requestInit = ownerRequest(ownerEndpoint);
   const mcp = new Client({ name: "claude-steer-finish-test", version: "1.0.0" });
   try {
     await mcp.connect(
       new StreamableHTTPClientTransport(url, {
-        requestInit: { headers: { Authorization: `Bearer ${token}` } },
+        requestInit,
       }),
     );
     return await mcp.callTool({ name, arguments: args });
@@ -91,14 +91,20 @@ test("notifies the parent after a Claude steer runs in its own turn", async ({ s
       title: "Finish caller",
       modeId: "full-access",
     });
-    const created = await callAgentTool(daemon.port, daemon.paseoHome, caller.id, "create_agent", {
-      relationship: { kind: "subagent" },
-      workspace: { kind: "current" },
-      provider: "claude/haiku",
-      title: "Claude child",
-      settings: { modeId: "bypassPermissions" },
-      initialPrompt: "Reply with exactly FIRST_DONE. Use no tools.",
-    });
+    const created = await callAgentTool(
+      daemon.port,
+      daemon.ownerEndpoint!,
+      caller.id,
+      "create_agent",
+      {
+        relationship: { kind: "subagent" },
+        workspace: { kind: "current" },
+        provider: "claude/haiku",
+        title: "Claude child",
+        settings: { modeId: "bypassPermissions" },
+        initialPrompt: "Reply with exactly FIRST_DONE. Use no tools.",
+      },
+    );
     const childId = CallToolResultSchema.parse(created).structuredContent.agentId;
     await vi.waitFor(
       () => {
@@ -110,7 +116,7 @@ test("notifies the parent after a Claude steer runs in its own turn", async ({ s
 
     const steer = await callAgentTool(
       daemon.port,
-      daemon.paseoHome,
+      daemon.ownerEndpoint!,
       caller.id,
       "send_agent_prompt",
       {

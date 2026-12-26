@@ -14,6 +14,7 @@ async function runWorker(
   const workerPath = path.join(home, "worker.mjs");
   const runnerPath = path.join(home, "runner.mjs");
   const eventsPath = path.join(home, "events.jsonl");
+  const readyPath = path.join(home, "ready.jsonl");
   const spawnRecordPath = path.join(home, "spawn-options.jsonl");
   const supervisor = new URL("./supervisor.ts", import.meta.url).href;
   await writeFile(workerPath, worker);
@@ -49,9 +50,10 @@ async function runWorker(
         recordSpawn("fork", forkOptions);
         return realFork(modulePath, args, forkOptions);
       },
-      onWorkerReady: async ({ listen }) => {
+      onWorkerReady: async (ready) => {
         await new Promise(resolve => setTimeout(resolve, ${publicationDelay}));
-        await record(listen);
+        await appendFile(${JSON.stringify(readyPath)}, JSON.stringify(ready) + "\\n");
+        await record(ready.listen);
       },
       onWorkerExit: () => record(null),
     });
@@ -85,6 +87,7 @@ async function runWorker(
       });
     });
     const events = await readFile(eventsPath, "utf8").catch(() => "");
+    const readyRecords = await readFile(readyPath, "utf8").catch(() => "");
     const spawnRecords = await readFile(spawnRecordPath, "utf8").catch(() => "");
     return {
       code,
@@ -94,6 +97,14 @@ async function runWorker(
         .split("\n")
         .filter(Boolean)
         .map((line) => JSON.parse(line)),
+      readyPayloads: readyRecords
+        .trim()
+        .split("\n")
+        .filter(Boolean)
+        .map(
+          (line) =>
+            JSON.parse(line) as { listen: string; serverId: string; ownerEndpoint?: string },
+        ),
       spawnOptions: spawnRecords
         .trim()
         .split("\n")
@@ -201,3 +212,45 @@ test.each([
     ]);
   },
 );
+
+test("forwards worker-reported ownerEndpoint in paseo:ready without fabricating one when absent", async () => {
+  const withOwner = await runWorker(`
+    process.on("message", message => {
+      if (message.type === "paseo:graceful-shutdown") process.exit(0);
+    });
+    process.send({
+      type: "paseo:ready",
+      listen: "127.0.0.1:6767",
+      serverId: "srv_test",
+      ownerEndpoint: "/run/user/1000/paseo/owner-0123456789abcdef.sock",
+    });
+    process.send({ type: "paseo:shutdown", reason: "done" });
+  `);
+  expect(withOwner.code).toBe(0);
+  expect(withOwner.readyPayloads).toEqual([
+    {
+      listen: "127.0.0.1:6767",
+      serverId: "srv_test",
+      ownerEndpoint: "/run/user/1000/paseo/owner-0123456789abcdef.sock",
+    },
+  ]);
+
+  const withoutOwner = await runWorker(`
+    process.on("message", message => {
+      if (message.type === "paseo:graceful-shutdown") process.exit(0);
+    });
+    process.send({
+      type: "paseo:ready",
+      listen: "127.0.0.1:6767",
+      serverId: "srv_test",
+    });
+    process.send({ type: "paseo:shutdown", reason: "done" });
+  `);
+  expect(withoutOwner.code).toBe(0);
+  expect(withoutOwner.readyPayloads).toEqual([
+    {
+      listen: "127.0.0.1:6767",
+      serverId: "srv_test",
+    },
+  ]);
+});

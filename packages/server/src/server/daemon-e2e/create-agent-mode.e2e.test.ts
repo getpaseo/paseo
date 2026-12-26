@@ -1,17 +1,22 @@
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { expect, test } from "vitest";
+import { createTempDir } from "../../test-utils/temp-dir.js";
 import { BuiltinPluginLoader } from "../plugins/builtin/index.js";
 import { createDaemonTestContext } from "../test-utils/index.js";
-import { readLocalCredential } from "../local-credential.js";
+import { ownerRequest } from "../test-utils/owner-request.js";
 
 test("an attended MCP caller can discover and supply a cross-provider child mode", async () => {
-  const artifacts = path.join(process.cwd(), ".artifacts");
-  await mkdir(artifacts, { recursive: true });
-  const root = await mkdtemp(path.join(artifacts, "create-agent-mode-"));
-  const ctx = await createDaemonTestContext({ paseoHomeRoot: root, mcpEnabled: true });
+  const root = await createTempDir("create-agent-mode-");
+  const workDir = await createTempDir("create-agent-mode-work-");
+  const ctx = await createDaemonTestContext({
+    paseoHomeRoot: root,
+    workDir,
+    cleanup: false,
+    mcpEnabled: true,
+  });
   const mcp = new Client({ name: "mode-contract-test", version: "1" });
   try {
     const parent = await ctx.client.createAgent({
@@ -20,11 +25,13 @@ test("an attended MCP caller can discover and supply a cross-provider child mode
       modeId: "auto",
       title: "Attended parent",
     });
-    const localToken = readLocalCredential(ctx.daemon.paseoHome)!;
+    const localRequest = ownerRequest(ctx.daemon.ownerEndpoint!);
     await mcp.connect(
       new StreamableHTTPClientTransport(
-        new URL(`http://127.0.0.1:${ctx.daemon.port}/mcp/agents?callerAgentId=${parent.id}`),
-        { requestInit: { headers: { Authorization: `Bearer ${localToken}` } } },
+        new URL(
+          `http://127.0.0.1:${ctx.daemon.port}/_internal/mcp/agents?callerAgentId=${parent.id}`,
+        ),
+        { requestInit: localRequest },
       ),
     );
     const { tools } = await mcp.listTools();
@@ -66,7 +73,6 @@ test("an attended MCP caller can discover and supply a cross-provider child mode
   } finally {
     await mcp.close();
     await ctx.cleanup();
-    await rm(root, { recursive: true, force: true });
   }
 }, 30_000);
 
@@ -110,11 +116,13 @@ async function connectAgentMcp(
   callerAgentId: string,
 ): Promise<Client> {
   const mcp = new Client({ name: "agent-caller-policy-test", version: "1" });
-  const localToken = readLocalCredential(daemon.paseoHome)!;
+  const localRequest = ownerRequest(daemon.ownerEndpoint!);
   await mcp.connect(
     new StreamableHTTPClientTransport(
-      new URL(`http://127.0.0.1:${daemon.port}/mcp/agents?callerAgentId=${callerAgentId}`),
-      { requestInit: { headers: { Authorization: `Bearer ${localToken}` } } },
+      new URL(
+        `http://127.0.0.1:${daemon.port}/_internal/mcp/agents?callerAgentId=${callerAgentId}`,
+      ),
+      { requestInit: localRequest },
     ),
   );
   return mcp;
@@ -126,13 +134,14 @@ async function callTool(mcp: Client, name: string, args: Record<string, unknown>
 }
 
 test("a constrained caller creates Antigravity agents in any mode the harness allows", async () => {
-  const artifacts = path.join(process.cwd(), ".artifacts");
-  await mkdir(artifacts, { recursive: true });
-  const root = await mkdtemp(path.join(artifacts, "antigravity-create-mode-"));
+  const root = await createTempDir("antigravity-create-mode-");
+  const workDir = await createTempDir("antigravity-create-mode-work-");
   const agy = path.join(root, "agy.cjs");
   await writeFile(agy, FAKE_AGY);
   const ctx = await createDaemonTestContext({
     paseoHomeRoot: root,
+    workDir,
+    cleanup: false,
     mcpEnabled: true,
     builtinPlugins: new BuiltinPluginLoader(undefined, ["antigravity-provider"]),
     providerOverrides: { antigravity: { command: [process.execPath, agy, "acp"] } },
@@ -167,47 +176,50 @@ test("a constrained caller creates Antigravity agents in any mode the harness al
     );
 
     // agy's plan mode can still edit and run commands once approved, so it ranks with default.
-    const { agentId } = created as { agentId: string };
-    const availableModes = (await ctx.client.fetchAgent(agentId))?.agent.availableModes;
-    expect(availableModes).toEqual([
-      expect.objectContaining({ id: "default", permissionTier: "safe", icon: "Shield" }),
-      expect.objectContaining({
-        id: "accept-edits",
-        permissionTier: "moderate",
-        icon: "ShieldPlus",
-      }),
-      expect.objectContaining({
-        id: "auto",
-        permissionTier: "dangerous",
-        isUnattended: false,
-        icon: "ShieldAlert",
-      }),
-      expect.objectContaining({ id: "plan", permissionTier: "safe", icon: "ShieldEllipsis" }),
-      expect.objectContaining({
+    // `permissionTier` stays daemon/MCP-internal (ProviderModeSchema), while wire AgentModeSchema
+    // strips it and preserves UI/unattended fields (`id`, `icon`, `colorTier`, `isUnattended`).
+    const { agentId, availableModes: createdModes } = created as {
+      agentId: string;
+      availableModes: unknown[];
+    };
+    const expectedModes = [
+      { id: "default", permissionTier: "safe", icon: "Shield" },
+      { id: "accept-edits", permissionTier: "moderate", icon: "ShieldPlus" },
+      { id: "auto", permissionTier: "dangerous", isUnattended: false, icon: "ShieldAlert" },
+      { id: "plan", permissionTier: "safe", icon: "ShieldEllipsis" },
+      {
         id: "full-access",
         permissionTier: "dangerous",
         colorTier: "dangerous",
         isUnattended: true,
         icon: "ShieldOff",
-      }),
-    ]);
+      },
+    ];
+    expect(createdModes).toEqual(expectedModes.map((mode) => expect.objectContaining(mode)));
+
+    const availableModes = (await ctx.client.fetchAgent(agentId))?.agent.availableModes;
+    expect(availableModes).toEqual(
+      expectedModes.map(({ permissionTier: _permissionTier, ...wireMode }) =>
+        expect.objectContaining(wireMode),
+      ),
+    );
     expect(availableModes?.find((mode) => mode.id === "auto")?.colorTier).toBeUndefined();
+    expect(availableModes?.some((mode) => "permissionTier" in mode)).toBe(false);
   } finally {
     await mcp?.close();
     await ctx.cleanup();
-    await rm(root, { recursive: true, force: true });
   }
 }, 60_000);
 
 test("a resumed Antigravity agent cannot raise its own mode after a daemon restart", async () => {
-  const artifacts = path.join(process.cwd(), ".artifacts");
-  await mkdir(artifacts, { recursive: true });
-  const root = await mkdtemp(path.join(artifacts, "antigravity-restart-self-mode-"));
+  const root = await createTempDir("antigravity-restart-self-mode-");
+  const workDir = await createTempDir("antigravity-restart-self-mode-work-");
   const agy = path.join(root, "agy.cjs");
   await writeFile(agy, FAKE_AGY);
   const startDaemon = () =>
     createDaemonTestContext({
       paseoHomeRoot: root,
+      workDir,
       cleanup: false,
       mcpEnabled: true,
       builtinPlugins: new BuiltinPluginLoader(undefined, ["antigravity-provider"]),
@@ -283,6 +295,5 @@ test("a resumed Antigravity agent cannot raise its own mode after a daemon resta
     await Promise.all(clients.map((client) => client.close()));
     await ctx1?.cleanup();
     await ctx2?.cleanup();
-    await rm(root, { recursive: true, force: true });
   }
 }, 60_000);

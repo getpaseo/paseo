@@ -73,4 +73,85 @@ describe("provider subagent protocol", () => {
       }),
     ).toMatchObject({ payload: { subagents: [{ id: "child-1" }] } });
   });
+
+  test("accepts provider subagent archive request/response, includeArchived, and timeline descriptor", () => {
+    expect(
+      SessionInboundMessageSchema.parse({
+        type: "agent.provider_subagents.list.request",
+        parentAgentId: "parent-1",
+        requestId: "req-list",
+        includeArchived: true,
+      }),
+    ).toMatchObject({ includeArchived: true });
+
+    expect(
+      SessionInboundMessageSchema.parse({
+        type: "agent.provider_subagents.archive.request",
+        parentAgentId: "parent-1",
+        subagentIds: ["child-1"],
+        parentSubagentId: null,
+        requestId: "req-archive",
+      }),
+    ).toMatchObject({
+      parentAgentId: "parent-1",
+      subagentIds: ["child-1"],
+      parentSubagentId: null,
+    });
+
+    expect(
+      SessionOutboundMessageSchema.parse({
+        type: "agent.provider_subagents.archive.response",
+        payload: {
+          requestId: "req-archive",
+          parentAgentId: "parent-1",
+          archived: [{ subagentId: "child-1", archivedAt: "2026-12-16T00:00:00.000Z" }],
+          skippedIds: ["child-2"],
+          error: null,
+        },
+      }),
+    ).toMatchObject({
+      payload: {
+        archived: [{ subagentId: "child-1", archivedAt: "2026-12-16T00:00:00.000Z" }],
+        skippedIds: ["child-2"],
+      },
+    });
+
+    const descriptor = {
+      id: "child-1",
+      parentAgentId: "parent-1",
+      provider: "claude",
+      title: "Explore",
+      description: null,
+      status: "completed",
+      createdAt: "2026-12-16T00:00:00.000Z",
+      updatedAt: "2026-12-16T00:01:00.000Z",
+      toolCallId: null,
+      archivedAt: "2026-12-16T00:02:00.000Z",
+    };
+
+    expect(
+      SessionOutboundMessageSchema.parse({
+        type: "agent.provider_subagents.timeline.get.response",
+        payload: {
+          requestId: "req-tl",
+          parentAgentId: "parent-1",
+          subagentId: "child-1",
+          provider: "claude",
+          direction: "tail",
+          epoch: "e1",
+          reset: false,
+          staleCursor: false,
+          gap: false,
+          window: { minSeq: 0, maxSeq: 0, nextSeq: 1 },
+          hasOlder: false,
+          hasNewer: false,
+          descriptor,
+          rows: [],
+          error: null,
+        },
+      }),
+    ).toMatchObject({
+      payload: { descriptor: { id: "child-1", archivedAt: "2026-12-16T00:02:00.000Z" } },
+    });
+  });
 });

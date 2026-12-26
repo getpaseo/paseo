@@ -1,4 +1,10 @@
-import { getBlockingColdCache, type WebsiteCacheContext } from "./github-cache";
+import { FETCH_TIMEOUT_MS, getBlockingColdCache, type WebsiteCacheContext } from "./github-cache";
+import {
+  fetchNightlyRecordForVersion,
+  isNightlyRelease,
+  type NightlyRelease,
+  selectNightlyRelease,
+} from "./nightly-release";
 
 interface GitHubAsset {
   name: string;
@@ -20,8 +26,8 @@ export interface ReleaseInfo {
 
 export interface ReleaseChannels {
   stable: ReleaseInfo;
-  /** The newest prerelease, or null when stable has caught up with it. */
-  beta: ReleaseInfo | null;
+  /** Null until the first Nightly publishes, or while its record cannot be read. */
+  nightly: NightlyRelease | null;
 }
 
 const LINUX_APPIMAGE_ASSET_PATTERN =
@@ -33,8 +39,9 @@ const REQUIRED_ASSET_PATTERNS = [
   /Paseo-Setup-.*\.exe$/,
 ];
 
-const GITHUB_RELEASES_URL = "https://api.github.com/repos/getpaseo/paseo/releases?per_page=10";
-const RELEASE_CACHE_KEY = "github-release:v2";
+const GITHUB_RELEASES_URL = "https://api.github.com/repos/getpaseo/paseo/releases?per_page=20";
+const RELEASE_CACHE_KEY = "github-release:v5";
+const RELEASE_CACHE_MAX_STALE_MS = 60 * 60 * 1000;
 const ANDROID_RELEASE_CACHE_KEY = "github-android-release:v1";
 
 function hasRequiredAssets(release: GitHubRelease): boolean {
@@ -66,12 +73,16 @@ function versionFromTag(tag: string): string {
   return tag.replace(/^v/, "");
 }
 
-async function fetchGitHubReleases(): Promise<GitHubRelease[]> {
-  const response = await fetch(GITHUB_RELEASES_URL, {
+async function fetchGitHubReleases(
+  fetchGitHub: typeof fetch,
+  signal: AbortSignal,
+): Promise<GitHubRelease[]> {
+  const response = await fetchGitHub(GITHUB_RELEASES_URL, {
     headers: {
       Accept: "application/vnd.github+json",
       "User-Agent": "paseo-website",
     },
+    signal,
     cf: {
       cacheEverything: true,
       cacheTtl: 60,
@@ -98,43 +109,47 @@ function toReleaseInfo(release: GitHubRelease): ReleaseInfo | null {
   };
 }
 
-function coreVersion(version: string): number[] {
-  return version.split("-")[0].split(".").map(Number);
-}
-
-/**
- * A beta is only worth offering while its core version is ahead of stable.
- * Promotion ships the same core as a stable release, which retires the beta
- * channel until the next beta line opens.
- */
-function leadsStable(betaVersion: string, stableVersion: string): boolean {
-  const beta = coreVersion(betaVersion);
-  const stable = coreVersion(stableVersion);
-  for (let index = 0; index < Math.max(beta.length, stable.length); index++) {
-    const betaPart = beta[index] ?? 0;
-    const stablePart = stable[index] ?? 0;
-    if (betaPart !== stablePart) return betaPart > stablePart;
-  }
-  return false;
-}
-
-export function selectReleaseChannels(releases: GitHubRelease[]): ReleaseChannels {
+export function selectStableRelease(releases: GitHubRelease[]): ReleaseInfo {
   const stable = releases
     .filter((release) => !release.prerelease)
     .map(toReleaseInfo)
     .find((release) => release !== null);
   if (!stable) throw new Error("no ready GitHub release found");
-
-  const beta = releases
-    .filter((release) => release.prerelease)
-    .map(toReleaseInfo)
-    .find((release) => release !== null);
-
-  return { stable, beta: beta && leadsStable(beta.version, stable.version) ? beta : null };
+  return stable;
 }
 
-async function fetchReleaseChannels(): Promise<ReleaseChannels> {
-  return selectReleaseChannels(await fetchGitHubReleases());
+async function fetchNightlyRecordOrNull(
+  version: string,
+  fetchGitHub: typeof fetch,
+  signal: AbortSignal,
+): Promise<NightlyRelease | null> {
+  try {
+    return await fetchNightlyRecordForVersion(version, fetchGitHub, signal);
+  } catch (error) {
+    console.warn("Nightly record unavailable", error);
+    return null;
+  }
+}
+
+async function fetchReleaseChannels(fetchGitHub: typeof fetch): Promise<ReleaseChannels> {
+  // One deadline for both requests: a page on a cold cache waits this long at most.
+  const signal = AbortSignal.timeout(FETCH_TIMEOUT_MS);
+  const releases = await fetchGitHubReleases(fetchGitHub, signal);
+  const stable = selectStableRelease(releases);
+  const baseNightly = selectNightlyRelease(releases);
+  if (!baseNightly) {
+    return { stable, nightly: null };
+  }
+  const hasRecord = releases.some(
+    (release) =>
+      release.tag_name === `v${baseNightly.newest}` &&
+      release.assets.some((asset) => asset.name === "nightly.json"),
+  );
+  let record: NightlyRelease | null = null;
+  if (hasRecord) {
+    record = await fetchNightlyRecordOrNull(baseNightly.newest, fetchGitHub, signal);
+  }
+  return { stable, nightly: selectNightlyRelease(releases, record) };
 }
 
 export function getLatestAndroidVersionFromReleases(releases: GitHubRelease[]): string {
@@ -151,7 +166,8 @@ export function getLatestAndroidVersionFromReleases(releases: GitHubRelease[]): 
 }
 
 async function fetchLatestAndroidVersion(): Promise<string> {
-  return getLatestAndroidVersionFromReleases(await fetchGitHubReleases());
+  const releases = await fetchGitHubReleases(fetch, AbortSignal.timeout(FETCH_TIMEOUT_MS));
+  return getLatestAndroidVersionFromReleases(releases);
 }
 
 function isAndroidVersion(value: unknown): value is string {
@@ -185,16 +201,29 @@ function isReleaseInfo(value: unknown): value is ReleaseInfo {
 function isReleaseChannels(value: unknown): value is ReleaseChannels {
   if (typeof value !== "object" || value === null) return false;
   const record = value as Record<string, unknown>;
-  return isReleaseInfo(record.stable) && (record.beta === null || isReleaseInfo(record.beta));
+  return (
+    isReleaseInfo(record.stable) && (record.nightly === null || isNightlyRelease(record.nightly))
+  );
 }
 
-export async function getReleaseChannels(context: WebsiteCacheContext): Promise<ReleaseChannels> {
-  return getBlockingColdCache({
-    context,
-    key: RELEASE_CACHE_KEY,
-    isValue: isReleaseChannels,
-    fetchFresh: fetchReleaseChannels,
-  });
+/** Null while GitHub cannot say what the latest release is and nothing is cached. */
+export async function getReleaseChannels(
+  context: WebsiteCacheContext,
+  fetchGitHub: typeof fetch = fetch,
+): Promise<ReleaseChannels | null> {
+  try {
+    return await getBlockingColdCache({
+      context,
+      key: RELEASE_CACHE_KEY,
+      isValue: isReleaseChannels,
+      fetchFresh: () => fetchReleaseChannels(fetchGitHub),
+      maxStaleMs: RELEASE_CACHE_MAX_STALE_MS,
+      cooldownOnFailure: true,
+    });
+  } catch (error) {
+    console.warn("Release metadata unavailable", error);
+    return null;
+  }
 }
 
 export async function getLatestAndroidVersion(context: WebsiteCacheContext): Promise<string> {
@@ -203,5 +232,6 @@ export async function getLatestAndroidVersion(context: WebsiteCacheContext): Pro
     key: ANDROID_RELEASE_CACHE_KEY,
     isValue: isAndroidVersion,
     fetchFresh: fetchLatestAndroidVersion,
+    cooldownOnFailure: true,
   });
 }

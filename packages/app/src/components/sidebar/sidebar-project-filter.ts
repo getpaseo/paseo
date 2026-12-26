@@ -34,7 +34,10 @@ export function filterWorkspacesByProjects(input: {
   const { workspaces, projectFilters } = input;
   if (projectFilters.length === 0) return [...workspaces];
   const included = new Set(projectFilters);
-  return workspaces.filter((workspace) => included.has(workspace.projectViewKey));
+  // A workspace with no project is in no project the filter can name.
+  return workspaces.filter(
+    (workspace) => workspace.projectViewKey !== null && included.has(workspace.projectViewKey),
+  );
 }
 
 const EMPTY_PROJECT_FILTERS: readonly string[] = [];

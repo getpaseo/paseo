@@ -60,6 +60,7 @@ function fixture(modern: boolean) {
   const client = new CreationClient({
     supports: (feature) => (feature === "creationLifecycle" ? modern : true),
     requestId: () => "generated-key",
+    requireHost: () => {},
     request: async (kind, input) => {
       requests.push({ kind, input });
       return result;

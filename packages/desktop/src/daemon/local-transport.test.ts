@@ -5,6 +5,7 @@ import {
   createLocalTransportManager,
   LOCAL_TRANSPORT_SETUP_TIMEOUT_MS,
   parseTransportTarget,
+  resolveLocalTransportSocketPath,
   resolveSshFailureDetail,
   type TransportEndpoint,
   type TransportEventPayload,
@@ -227,5 +228,55 @@ describe("local transport session lifecycle", () => {
     expect(endpoint.close).toHaveBeenCalledTimes(1);
     expect(createWebSocket).not.toHaveBeenCalled();
     expect(events).toEqual([]);
+  });
+
+  it("refreshes a rotated Windows owner pipe from paseo.pid on reconnect without falling back to TCP", async () => {
+    const oldPipe = "\\\\.\\pipe\\paseo-owner-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const newPipe = "\\\\.\\pipe\\paseo-owner-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+
+    expect(
+      parseTransportTarget({
+        transportType: "pipe",
+        transportPath: oldPipe,
+        serverId: "srv_local",
+      }),
+    ).toEqual({
+      transportType: "pipe",
+      transportPath: oldPipe,
+      serverId: "srv_local",
+    });
+
+    // Matching daemon identity follows the newly published random owner pipe.
+    await expect(
+      resolveLocalTransportSocketPath(
+        { transportType: "pipe", transportPath: oldPipe, serverId: "srv_local" },
+        async () => ({ serverId: "srv_local", ownerEndpoint: newPipe }),
+      ),
+    ).resolves.toBe(newPipe);
+
+    // Different daemon identity keeps the originally requested pipe.
+    await expect(
+      resolveLocalTransportSocketPath(
+        { transportType: "pipe", transportPath: oldPipe, serverId: "srv_other" },
+        async () => ({ serverId: "srv_local", ownerEndpoint: newPipe }),
+      ),
+    ).resolves.toBe(oldPipe);
+
+    // Non-owner custom pipes are dialed verbatim.
+    const customPipe = "\\\\.\\pipe\\custom-paseo";
+    await expect(
+      resolveLocalTransportSocketPath(
+        { transportType: "pipe", transportPath: customPipe, serverId: "srv_local" },
+        async () => ({ serverId: "srv_local", ownerEndpoint: newPipe }),
+      ),
+    ).resolves.toBe(customPipe);
+
+    // Stopped daemon or missing ownerEndpoint keeps the pipe path instead of falling back.
+    await expect(
+      resolveLocalTransportSocketPath(
+        { transportType: "pipe", transportPath: oldPipe, serverId: "srv_local" },
+        async () => null,
+      ),
+    ).resolves.toBe(oldPipe);
   });
 });

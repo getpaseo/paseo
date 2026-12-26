@@ -926,9 +926,19 @@ function buildGlobExtraFields(output: ParsedToolGlobOutput): Record<string, unkn
   };
 }
 
+// A string is a search tool's output as printed, for providers that send no structured results.
+type ParsedToolSearchOutput =
+  | string
+  | ParsedToolGrepOutput
+  | ParsedToolGlobOutput
+  | ParsedToolWebSearchOutput;
+
 function buildSearchToolDetailOutputFields(
-  output?: ParsedToolGrepOutput | ParsedToolGlobOutput | ParsedToolWebSearchOutput | null,
+  output?: ParsedToolSearchOutput | null,
 ): Record<string, unknown> {
+  if (typeof output === "string") {
+    return output ? { content: output } : {};
+  }
   if (isParsedToolGrepOutput(output)) {
     return buildGrepExtraFields(output);
   }
@@ -943,7 +953,7 @@ function buildSearchToolDetailOutputFields(
 
 export function toSearchToolDetail(params: {
   input: ParsedToolSearchInput | null;
-  output?: ParsedToolGrepOutput | ParsedToolGlobOutput | ParsedToolWebSearchOutput | null;
+  output?: ParsedToolSearchOutput | null;
   toolName?: "search" | "grep" | "glob" | "web_search";
 }): ToolCallDetail | undefined {
   const { input, output, toolName } = params;
@@ -1083,4 +1093,8 @@ export function parseKnownToolDetail<Envelope extends ToolDetailEnvelope>(
   }
   const awaiting = branches.safeParse({ ...envelope, input: null });
   return awaiting.success && awaiting.data ? awaiting.data : undefined;
+}
+
+export function isWebUrl(value: string): boolean {
+  return /^https?:\/\//i.test(value);
 }

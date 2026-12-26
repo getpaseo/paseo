@@ -1,4 +1,5 @@
 import { getParentAddressFromLabels } from "@getpaseo/protocol/agent-labels";
+import { countedBackgroundWork } from "@getpaseo/protocol/agent-state-bucket";
 import { i18n } from "@/i18n/i18next";
 import type {
   PluginAgentSnapshot,
@@ -43,7 +44,7 @@ export function createPluginWorkspaceSnapshot(
   const snapshot = Object.freeze({
     ref: entityRefs.workspace(hostId, workspace.id),
     hostId,
-    project: entityRefs.project(hostId, workspace.projectId),
+    project: workspace.projectId ? entityRefs.project(hostId, workspace.projectId) : null,
     pinnedAt: workspace.pinnedAt ?? null,
     labels: Object.freeze([...(workspace.labels ?? [])]),
     background: workspace.background ?? false,
@@ -90,7 +91,7 @@ export function createPluginAgentSnapshot(agent: Agent, workspaceId: string): Pl
     workspaceId,
     provider: agent.provider,
     status: agent.status,
-    backgroundWork: Object.freeze({ count: agent.backgroundWork?.count ?? 0 }),
+    backgroundWork: Object.freeze({ count: countedBackgroundWork(agent.backgroundWork) }),
     background: agent.background ?? false,
     createdAt: agent.createdAt.toISOString(),
     updatedAt: agent.updatedAt.toISOString(),
@@ -105,6 +106,11 @@ export function createPluginAgentSnapshot(agent: Agent, workspaceId: string): Pl
     parentAgentId: agent.parentAgentId,
     labels: Object.freeze({ ...agent.labels }),
     metadata: cloneAndFreeze(agent.metadata ?? {}),
+    lastUsage: agent.lastUsage ? Object.freeze({ ...agent.lastUsage }) : null,
+    sessionMetrics: Object.freeze(
+      (agent.sessionMetrics ?? []).map((metric) => Object.freeze({ ...metric })),
+    ),
+    pendingPermissions: cloneAndFreeze(agent.pendingPermissions),
   });
   const byWorkspace = agentSnapshots.get(agent) ?? new Map<string, PluginAgentSnapshot>();
   byWorkspace.set(workspaceId, snapshot);

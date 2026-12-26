@@ -5,6 +5,7 @@ import { flushSync } from "react-dom";
 import { createRoot, type Root } from "react-dom/client";
 import { Modal } from "react-native";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { cdp } from "vitest/browser";
 import { hasOpenDomPopover, keyBelongsToDomPopover } from "@/keyboard/internal/dom-popover";
 import { createRegistriesRoot } from "@/core-actions/testing";
 import {
@@ -206,6 +207,34 @@ describe("useOverlayRegistration in the browser", () => {
     });
     await nextFrame();
   }
+
+  function focusTemporaryOpener() {
+    const button = document.body.appendChild(document.createElement("button"));
+    button.focus();
+    return new WeakRef(button);
+  }
+
+  async function expectOpenerReleased(previous: WeakRef<HTMLButtonElement>) {
+    expect(document.activeElement).toBe(previous.deref());
+    previous.deref()?.remove();
+    await nextFrame();
+    await cdp().send("HeapProfiler.collectGarbage");
+    expect(previous.deref()).toBeUndefined();
+  }
+
+  it("releases the opener after restoring focus on close", async () => {
+    const previous = focusTemporaryOpener();
+    await renderHarness(true, true);
+    expect(document.activeElement).not.toBe(previous.deref());
+    await renderHarness(false, false);
+    await expectOpenerReleased(previous);
+  });
+
+  it("does not retain the focused element while a keys-only overlay is open", async () => {
+    const previous = focusTemporaryOpener();
+    flushSync(() => root.render(<LayerHarness active child />));
+    await expectOpenerReleased(previous);
+  });
 
   it("skips focus restoration for active scope detach but restores focus when closing", async () => {
     await renderHarness(true, true);

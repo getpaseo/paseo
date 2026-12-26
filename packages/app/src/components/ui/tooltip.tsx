@@ -271,19 +271,20 @@ export function Tooltip({
     onOpenChange,
   });
 
-  const active = useRetainedPanelActive();
   // Where nothing hovers, a press opens the tooltip instead.
   const opensOnPress = useRevealsWithoutHover();
   // A touch fires compatibility mouse events around its tap, which would close the tooltip the tap
   // just opened.
   const { finePointer: opensOnHover } = usePointerCapabilities();
-  const enabled = active && (opensOnPress ? enabledOnMobile : enabledOnDesktop);
+  const enabledForInput = opensOnPress ? enabledOnMobile : enabledOnDesktop;
+  const panelActive = useRetainedPanelActive({ subscribe: enabledForInput });
+  const enabled = enabledForInput && panelActive;
 
-  // Remove the portal in the inactive commit, before the retained chat freezes.
-  // Closing also prevents the tooltip from returning when its panel is shown again.
+  // Close when disabled (including when a retained panel goes inactive) so the portal unmounts
+  // immediately and does not reappear when the tooltip is re-enabled.
   useEffect(() => {
-    if (!active && isOpen) setIsOpen(false);
-  }, [active, isOpen, setIsOpen]);
+    if (!enabled && isOpen) setIsOpen(false);
+  }, [enabled, isOpen, setIsOpen]);
 
   const measureTrigger = useCallback(() => {
     const element = triggerRef.current;

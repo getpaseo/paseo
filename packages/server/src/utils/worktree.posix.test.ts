@@ -5,23 +5,24 @@ import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import {
   createWorktree as createWorktreePrimitive,
   deriveWorktreeProjectHash,
-  deletePaseoWorktree,
+  deletePaseoWorktree as deletePaseoWorktreePrimitive,
   InvalidGitBranchNameError,
   getScriptConfigs,
-  getWorktreeSetupCommands,
-  getWorktreeTerminalSpecs,
-  getWorktreeTeardownCommands,
+  getWorktreeSetupCommands as getWorktreeSetupCommandsPrimitive,
+  getWorktreeTerminalSpecs as getWorktreeTerminalSpecsPrimitive,
+  getWorktreeTeardownCommands as getWorktreeTeardownCommandsPrimitive,
   isServiceScript,
   isPaseoOwnedWorktreeCwd,
   listGitWorktrees,
   listPaseoWorktrees,
-  readPaseoConfig,
   resolveWorktreeRuntimeEnv,
   type WorktreeSetupCommandProgressEvent,
-  runWorktreeSetupCommands,
+  runWorktreeSetupCommands as runWorktreeSetupCommandsPrimitive,
   type CreateWorktreeOptions,
+  type DeletePaseoWorktreeOptions,
   type WorktreeConfig,
 } from "./worktree";
+import { createTestProjectConfigStore } from "../test-utils/project-config-store.js";
 import type { PaseoConfig } from "@getpaseo/protocol/paseo-config-schema";
 import {
   getPaseoWorktreeMetadataPath,
@@ -58,8 +59,49 @@ import { tmpdir } from "os";
 import net from "node:net";
 
 async function loadConfigForTest(repoRoot: string): Promise<PaseoConfig | null> {
-  const result = await readPaseoConfig(repoRoot);
+  const result = await createTestProjectConfigStore().read(repoRoot);
   return result.ok ? result.config : null;
+}
+
+function getWorktreeSetupCommands(repoRoot: string) {
+  return getWorktreeSetupCommandsPrimitive({
+    repoRoot,
+    projectConfigStore: createTestProjectConfigStore(),
+  });
+}
+
+function getWorktreeTeardownCommands(repoRoot: string) {
+  return getWorktreeTeardownCommandsPrimitive({
+    repoRoot,
+    projectConfigStore: createTestProjectConfigStore(),
+  });
+}
+
+function getWorktreeTerminalSpecs(repoRoot: string) {
+  return getWorktreeTerminalSpecsPrimitive({
+    repoRoot,
+    projectConfigStore: createTestProjectConfigStore(),
+  });
+}
+
+function runWorktreeSetupCommands(
+  options: Omit<Parameters<typeof runWorktreeSetupCommandsPrimitive>[0], "projectConfigStore">,
+) {
+  return runWorktreeSetupCommandsPrimitive({
+    ...options,
+    projectConfigStore: createTestProjectConfigStore(),
+  });
+}
+
+function deletePaseoWorktree(
+  options: Omit<DeletePaseoWorktreeOptions, "projectConfigStore"> & {
+    projectConfigStore?: DeletePaseoWorktreeOptions["projectConfigStore"];
+  },
+) {
+  return deletePaseoWorktreePrimitive({
+    ...options,
+    projectConfigStore: options.projectConfigStore ?? createTestProjectConfigStore(),
+  });
 }
 
 interface LegacyCreateWorktreeTestOptions {

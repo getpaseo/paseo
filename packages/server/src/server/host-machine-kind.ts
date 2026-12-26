@@ -1,6 +1,8 @@
 import { execFile } from "node:child_process";
 import { access, readFile } from "node:fs/promises";
 import { promisify } from "node:util";
+import { execCommand } from "../utils/spawn.js";
+import { windowsPowerShellPath } from "./managed-processes/managed-processes.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -89,6 +91,15 @@ const LAPTOP_CHASSIS_TYPES = new Set([8, 9, 10, 11, 14, 30, 31, 32]);
 const DESKTOP_CHASSIS_TYPES = new Set([3, 4, 5, 6, 7, 13, 15, 16]);
 const SERVER_CHASSIS_TYPES = new Set([17, 23, 25, 28, 29]);
 
+function classifyChassisType(value: string | null): HostMachineKind | null {
+  const chassis = Number.parseInt(value?.trim() ?? "", 10);
+  if (LAPTOP_CHASSIS_TYPES.has(chassis)) return "laptop";
+  if (chassis === 35) return "mini";
+  if (DESKTOP_CHASSIS_TYPES.has(chassis)) return "desktop";
+  if (SERVER_CHASSIS_TYPES.has(chassis)) return "server";
+  return null;
+}
+
 export function classifyLinuxMachine(input: LinuxMachineProbeInput): HostMachineKind | null {
   if (input.hasContainerMarker) {
     return "container";
@@ -113,15 +124,7 @@ export function classifyLinuxMachine(input: LinuxMachineProbeInput): HostMachine
     return "cloud";
   }
 
-  const chassis = Number.parseInt(input.chassisType?.trim() ?? "", 10);
-  if (Number.isInteger(chassis)) {
-    if (LAPTOP_CHASSIS_TYPES.has(chassis)) return "laptop";
-    if (chassis === 35) return "mini";
-    if (DESKTOP_CHASSIS_TYPES.has(chassis)) return "desktop";
-    if (SERVER_CHASSIS_TYPES.has(chassis)) return "server";
-  }
-
-  return null;
+  return classifyChassisType(input.chassisType);
 }
 
 async function fileExists(path: string): Promise<boolean> {
@@ -151,43 +154,98 @@ export function parseMacIoregProductName(output: string): string | null {
   return modelMatch?.[1]?.trim() ?? null;
 }
 
-async function readMacModel(): Promise<string | null> {
-  // Apple Silicon Macs report generic "Mac15,6" in sysctl hw.model, while IOPlatformExpertDevice
-  // exposes the human product name ("MacBook Pro", "Mac mini", "Mac Studio", etc.).
-  try {
-    const { stdout } = await execFileAsync(
-      "/usr/sbin/ioreg",
-      ["-rd1", "-c", "IOPlatformExpertDevice"],
-      {
+interface MacProbeOptions {
+  encoding: "utf8";
+  timeout: number;
+}
+
+interface MacProbeResult {
+  stdout: string;
+}
+
+type RunMacProbe = (
+  file: string,
+  args: string[],
+  options: MacProbeOptions,
+) => Promise<MacProbeResult>;
+
+async function detectMacMachineKind(runProbe: RunMacProbe): Promise<HostMachineKind | null> {
+  // On Apple Silicon the expert node can return a generic identifier while
+  // the IOPlatformDevice product node carries the product name (issue #10997).
+  const probes: string[][] = [
+    ["-rd1", "-c", "IOPlatformExpertDevice"],
+    ["-r", "-c", "IOPlatformDevice", "-k", "product-name", "-d", "1"],
+  ];
+  for (const args of probes) {
+    try {
+      const { stdout } = await runProbe("/usr/sbin/ioreg", args, {
         encoding: "utf8",
         timeout: PROBE_TIMEOUT_MS,
-      },
-    );
-    const parsed = parseMacIoregProductName(stdout);
-    if (parsed && classifyMacModel(parsed)) {
-      return parsed;
+      });
+      const kind = classifyMacModel(parseMacIoregProductName(stdout));
+      if (kind) return kind;
+    } catch {
+      // Try the next probe.
     }
-  } catch {
-    // Fall back to sysctl below.
   }
 
   try {
-    const { stdout } = await execFileAsync("/usr/sbin/sysctl", ["-n", "hw.model"], {
+    const { stdout } = await runProbe("/usr/sbin/sysctl", ["-n", "hw.model"], {
       encoding: "utf8",
       timeout: PROBE_TIMEOUT_MS,
     });
-    const trimmed = stdout.trim();
-    return trimmed || null;
+    return classifyMacModel(stdout);
   } catch {
     return null;
   }
 }
 
-export async function detectHostMachineKind(
-  platform: NodeJS.Platform = process.platform,
+type RunWindowsProbe = () => Promise<{ stdout: string }>;
+
+function queryWindowsChassisTypes(): Promise<{ stdout: string }> {
+  return execCommand(
+    windowsPowerShellPath(),
+    [
+      "-NoProfile",
+      "-NonInteractive",
+      "-Command",
+      "(Get-CimInstance Win32_SystemEnclosure -ErrorAction Stop).ChassisTypes",
+    ],
+    { timeout: PROBE_TIMEOUT_MS },
+  );
+}
+
+async function detectWindowsMachineKind(
+  runProbe: RunWindowsProbe,
 ): Promise<HostMachineKind | null> {
+  try {
+    const { stdout } = await runProbe();
+    for (const chassisType of stdout.split("\n")) {
+      const kind = classifyChassisType(chassisType);
+      if (kind) return kind;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+interface DetectHostMachineKindOptions {
+  platform?: NodeJS.Platform;
+  runMacProbe?: RunMacProbe;
+  runWindowsProbe?: RunWindowsProbe;
+}
+
+export async function detectHostMachineKind({
+  platform = process.platform,
+  runMacProbe = execFileAsync,
+  runWindowsProbe = queryWindowsChassisTypes,
+}: DetectHostMachineKindOptions = {}): Promise<HostMachineKind | null> {
   if (platform === "darwin") {
-    return classifyMacModel(await readMacModel());
+    return detectMacMachineKind(runMacProbe);
+  }
+  if (platform === "win32") {
+    return detectWindowsMachineKind(runWindowsProbe);
   }
   if (platform === "linux") {
     const [

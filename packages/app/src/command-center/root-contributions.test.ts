@@ -130,13 +130,13 @@ describe("theme command center contribution", () => {
         icon: ThemeTriggerIcon,
         options: [
           {
-            key: "built-in:auto",
-            id: "auto",
+            key: "built-in:system",
+            id: "system",
             label: "System",
-            keywords: ["auto", "system"],
+            keywords: ["system"],
             icon: ThemeOptionIcon,
             selected: false,
-            select: () => selectedIds.push("auto"),
+            select: () => selectedIds.push("system"),
           },
           {
             key: "built-in:dark",
@@ -200,7 +200,7 @@ describe("theme command center contribution", () => {
         testId: item.presentation.testId,
       })),
     ).toEqual([
-      { id: "themes:built-in:auto", selected: false, testId: "command-center-theme-auto" },
+      { id: "themes:built-in:system", selected: false, testId: "command-center-theme-system" },
       { id: "themes:built-in:dark", selected: true, testId: "command-center-theme-dark" },
       {
         id: "themes:built-in:pureBlack",

@@ -7,6 +7,7 @@ import {
   type TerminalStreamControllerClient,
   type TerminalStreamControllerStatus,
 } from "./terminal-stream-controller";
+import { releasable } from "@/test/releasable";
 
 function terminalOutput(text: string): Uint8Array {
   return new TextEncoder().encode(text);
@@ -57,7 +58,6 @@ class FakeTerminalStreamClient implements TerminalStreamControllerClient {
           error: null,
           requestId: subscriptionId,
         });
-    let released = false;
     return {
       subscriptionId,
       ready,
@@ -67,12 +67,10 @@ class FakeTerminalStreamClient implements TerminalStreamControllerClient {
           this.updates.delete(observer.update);
         };
       },
-      release: async () => {
-        if (released) return;
-        released = true;
+      ...releasable(() => {
         this.listeners.delete(listener);
         this.unsubscribeCalls.push(terminalId);
-      },
+      }),
     };
   };
 

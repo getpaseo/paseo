@@ -1,6 +1,7 @@
 package com.swmansion.enriched.markdown.styles
 
 import com.facebook.react.bridge.ReadableMap
+import com.swmansion.enriched.markdown.BuildConfig
 
 data class CodeBlockStyle(
   override val fontSize: Float,
@@ -18,23 +19,16 @@ data class CodeBlockStyle(
   val syntaxColors: List<Int>,
 ) : BaseBlockStyle {
   companion object {
+    // In role order, the order of HighlightTokenType, whose values index this list. Two roles are
+    // styled under another key because their names are reserved in generated native code.
     private val SYNTAX_COLOR_KEYS =
-      listOf(
-        "keyword",
-        "operatorColor",
-        "punctuation",
-        "string",
-        "number",
-        "constant",
-        "comment",
-        "function",
-        "type",
-        "variable",
-        "property",
-        "tag",
-        "attribute",
-        "embedded",
-      )
+      BuildConfig.CODE_HIGHLIGHT_ROLES.map { role ->
+        when (role) {
+          "class" -> "classColor"
+          "operator" -> "operatorColor"
+          else -> role
+        }
+      }
 
     fun fromReadableMap(
       map: ReadableMap,
@@ -57,7 +51,7 @@ data class CodeBlockStyle(
       val syntaxMap = map.getMap("syntaxColors")
       val syntaxColors =
         SYNTAX_COLOR_KEYS.map { key ->
-          syntaxMap?.let { parser.parseOptionalColor(it, key) } ?: color
+          syntaxMap?.let { parser.parseOptionalColor(it, key)?.takeIf { parsed -> parsed != 0 } } ?: color
         }
 
       return CodeBlockStyle(

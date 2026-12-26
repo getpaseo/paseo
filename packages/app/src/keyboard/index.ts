@@ -3,15 +3,20 @@ export type { KeyboardInputEvent } from "./internal/overlays";
 export {
   dispatchTopOverlayKeyDown,
   hasActiveOverlay,
+  hasFocusManagingOverlay,
   getTopOverlayKeys,
   getTopOverlayLayer,
   subscribeOverlays,
 } from "./internal/overlay-dispatch";
+export { getFocusedEditor } from "./focus-scope";
 export { hasFocusedTextInput, registerFocusedTextInput } from "./internal/focused-text-input";
 export { useKeyboardFocusSurface } from "./internal/use-focus-surface";
 export { KeyboardRoot } from "./internal/keyboard-root";
-export { subscribeHardwareKeyboard } from "./internal/sources/hardware";
-export type { HardwareKeyboardEvent } from "./internal/sources/hardware";
+export {
+  subscribeHardwareKeyboard,
+  subscribeHardwareKeyboardClaimedShortcuts,
+} from "./internal/sources/hardware";
+export type { ClaimedShortcut, HardwareKeyboardEvent } from "./internal/sources/hardware";
 export {
   hasSoftwareKeyboard,
   usesDesktopBindings,
