@@ -1,6 +1,6 @@
 import { expect, type Locator, type TestInfo, type Page } from "@playwright/test";
 import { seedMockAgentWorkspace, type MockAgentWorkspace } from "./mock-agent";
-import { readReplicaCache } from "./replica-cache-storage";
+import { waitForDisplayOnlyTimelineCache } from "./replica-cache-storage";
 import {
   delayAgentBootstrapTailResponse,
   delayAgentOlderTimelineResponse,
@@ -373,16 +373,10 @@ export async function reloadAgentTimelineFromPersistedReplica(
   page: Page,
   agent: LongTimelineAgent,
 ): Promise<void> {
-  await expect
-    .poll(async () => {
-      const cache = await readReplicaCache(page);
-      const timeline = cache?.hosts
-        ?.flatMap((host) => host.timelines)
-        .find((candidate) => candidate.agentId === agent.agentId);
-      // The cache holds its row limit, so it dropped older rows and kept no coverage.
-      return timeline?.items?.length === 200 && timeline.range === null;
-    })
-    .toBe(true);
+  await waitForDisplayOnlyTimelineCache(page, {
+    agentId: agent.agentId,
+    newestText: agent.newestPrompt,
+  });
 
   await page.reload();
   await expectTimelinePromptVisible(page, agent.newestPrompt);
@@ -691,9 +685,14 @@ export async function scrollTimelineUntilOlderHistoryIsReachable(
     }
     const previousHeight = await readTimelineViewport(page);
     await userScrollsTimelineToHistoryStart(page);
+    // The last page can grow the chat before its oldest row renders, leaving nothing more to load.
     await expect
-      .poll(async () => (await readTimelineViewport(page)).scrollHeight)
-      .toBeGreaterThan(previousHeight.scrollHeight);
+      .poll(
+        async () =>
+          (await prompt.count()) > 0 ||
+          (await readTimelineViewport(page)).scrollHeight > previousHeight.scrollHeight,
+      )
+      .toBe(true);
     await waitForTimelineGeometryToSettle(page);
   }
   await expect(prompt).toBeVisible();

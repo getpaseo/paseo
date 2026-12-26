@@ -21,6 +21,7 @@ interface ReplicaCacheHostRecord {
   timelines: Array<{
     agentId?: string;
     items?: Array<Record<string, unknown>>;
+    hasOlder?: boolean;
     range?: {
       endSeq?: number;
       epoch?: string;
@@ -120,6 +121,34 @@ export async function readReplicaCache(page: Page): Promise<ReplicaCacheRecord |
     storeName: STORE_NAME,
   });
   return rows.length > 0 ? assembleCache(rows) : null;
+}
+
+/**
+ * Waits until a chat's stored copy is display-only: its newest rows without coverage, with older
+ * history known.
+ */
+export async function waitForDisplayOnlyTimelineCache(
+  page: Page,
+  chat: { agentId: string; newestText: string },
+): Promise<void> {
+  await expect
+    .poll(
+      async () => {
+        const cache = await readReplicaCache(page);
+        const timeline = cache?.hosts
+          ?.flatMap((host) => host.timelines)
+          .find((entry) => entry.agentId === chat.agentId);
+        return timeline
+          ? {
+              range: timeline.range,
+              hasOlder: timeline.hasOlder,
+              hasNewestRow: timeline.items?.some((item) => item.text === chat.newestText),
+            }
+          : null;
+      },
+      { timeout: 15_000 },
+    )
+    .toEqual({ range: null, hasOlder: true, hasNewestRow: true });
 }
 
 export async function waitForWorkspaceInReplicaCache(

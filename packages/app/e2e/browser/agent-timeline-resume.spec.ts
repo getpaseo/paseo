@@ -31,12 +31,12 @@ import {
   seedStreamingReplyAgent,
   sendPromptWhileDisconnected,
   stopStreamingReply,
-  waitForDisplayOnlyTimelineCache,
   waitForResumeAnswer,
   reopenAppWatchingForUpdatingToast,
   watchColdAndReloadLoadingSurfaces,
   watchForUpdatingToast,
 } from "../support/helpers/timeline-resume";
+import { waitForDisplayOnlyTimelineCache } from "../support/helpers/replica-cache-storage";
 
 test.describe("Agent timeline resume", () => {
   test("a long disconnected run lands as one latest-tail update", async ({ page }) => {
@@ -206,7 +206,10 @@ test.describe("Agent timeline resume", () => {
         await agent.client.waitForFinish(agent.agentId, 15_000);
         const newestReply = "Synthetic pre-echo message 205";
         await expectTimelinePromptVisible(page, newestReply);
-        await waitForDisplayOnlyTimelineCache(page, agent);
+        await waitForDisplayOnlyTimelineCache(page, {
+          agentId: agent.agentId,
+          newestText: newestReply,
+        });
 
         const requests = rememberTimelineRequestCounts(gate, agent.agentId);
         await reopenWithTimelineTailUnanswered({ page, gate, agentId: agent.agentId });

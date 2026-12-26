@@ -1,9 +1,12 @@
 // @vitest-environment jsdom
 
-import { renderHook } from "@testing-library/react";
+import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
+import { act, renderHook, waitFor } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import type { ToastApi, ToastShowOptions } from "@/components/toast-host";
+import { getHostRuntimeStore } from "@/runtime/host-runtime";
 import { useSessionStore, type AgentTimelineCursorState } from "@/stores/session-store";
+import { createConnectedHostClient } from "@/test/connected-host";
 import { TIMELINE_FETCH_PAGE_SIZE } from "@/timeline/timeline-fetch-policy";
 import {
   loadOlderAgentHistory,
@@ -200,26 +203,55 @@ describe("loadOlderAgentHistory", () => {
 });
 
 describe("useLoadOlderAgentHistory", () => {
-  it("offers a cached chat's older history, with no way to fetch it before sync", async () => {
-    useSessionStore.getState().initializeSession("host", null);
-    useSessionStore.getState().applyAgentTimelineResponseState("host", agentId, {
-      items: [{ kind: "assistant_message", id: "cached", text: "cached", timestamp: new Date(1) }],
-      head: [],
-      range: someCursor,
-      older: "available",
-      newer: false,
-      synchronized: false,
-      acknowledgedClientMessageIds: [],
+  it("offers a cached chat's older history, and fetches it only once synced", async () => {
+    const serverId = "older-history-host";
+    const requests: Parameters<DaemonClient["fetchAgentTimeline"]>[] = [];
+    const client = createConnectedHostClient({
+      serverId,
+      answers: {
+        fetchAgentTimeline: async (...request) => {
+          requests.push(request);
+          throw new Error("request recorded");
+        },
+      },
     });
-
-    const { result, unmount } = renderHook(() =>
-      useLoadOlderAgentHistory({ serverId: "host", agentId }),
-    );
+    const runtime = getHostRuntimeStore();
+    await runtime.upsertDirectConnection({
+      serverId,
+      endpoint: "localhost:1",
+      existingClient: client,
+    });
+    await waitFor(() => {
+      expect(useSessionStore.getState().sessions[serverId]?.hasRestoredCachedDirectory).toBe(true);
+    });
+    const applyTimeline = (synchronized: boolean) =>
+      useSessionStore.getState().applyAgentTimelineResponseState(serverId, agentId, {
+        items: [{ kind: "assistant_message", id: "row", text: "row", timestamp: new Date(1) }],
+        head: [],
+        range: someCursor,
+        older: "available",
+        newer: false,
+        synchronized,
+        acknowledgedClientMessageIds: [],
+      });
+    applyTimeline(false);
+    const { result, unmount } = renderHook(() => useLoadOlderAgentHistory({ serverId, agentId }));
 
     expect(result.current.hasOlder).toBe(true);
     expect(result.current.progressKey).toBeNull();
-    expect(await result.current.loadOlder()).toBe(false);
+    await act(() => result.current.loadOlder());
+    expect(requests).toEqual([]);
+
+    act(() => applyTimeline(true));
+    await act(() => result.current.loadOlder());
+    expect(requests).toEqual([
+      [
+        agentId,
+        expect.objectContaining({ direction: "before", cursor: { epoch: "epoch-1", seq: 10 } }),
+      ],
+    ]);
+
     unmount();
-    useSessionStore.getState().clearSession("host");
+    await runtime.removeHost(serverId);
   });
 });
