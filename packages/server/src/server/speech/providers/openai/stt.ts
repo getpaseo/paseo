@@ -91,6 +91,10 @@ function isLogprobTokenArray(value: unknown): value is LogprobToken[] {
   return Array.isArray(value) && value.every((entry) => isLogprobToken(entry));
 }
 
+function isAudioTooShortError(message: string): boolean {
+  return /audio file is too short|minimum audio length/i.test(message);
+}
+
 const OPENAI_STT_SAMPLE_RATE = 16000;
 // 10 min at 16 kHz mono PCM16 is ~19.2 MB (+44 B WAV header), safely under OpenAI's 25 MB limit.
 const OPENAI_STT_AUTO_COMMIT_SECONDS = 600;
@@ -123,7 +127,7 @@ export class OpenAISTT implements SpeechToTextProvider {
     let connected = false;
     let segmentId = v4();
     let previousSegmentId: string | null = null;
-    let pcm16: Buffer = Buffer.alloc(0);
+    let pcmChunks: Buffer[] = [];
     const transcribeAudio = this.transcribeAudioInternal.bind(this);
 
     const convertPCMToWavBuffer = (pcmBuffer: Buffer): Buffer => {
@@ -164,7 +168,9 @@ export class OpenAISTT implements SpeechToTextProvider {
           emitter.emit("error", new Error("STT session not connected"));
           return;
         }
-        pcm16 = pcm16.length === 0 ? chunk : Buffer.concat([pcm16, chunk]);
+        if (chunk.length > 0) {
+          pcmChunks.push(chunk);
+        }
       },
       commit() {
         if (!connected) {
@@ -174,10 +180,17 @@ export class OpenAISTT implements SpeechToTextProvider {
 
         const committedId = segmentId;
         const prev = previousSegmentId;
-        const committedPcm16 = pcm16;
+        let committedPcm16: Buffer;
+        if (pcmChunks.length === 0) {
+          committedPcm16 = Buffer.alloc(0);
+        } else if (pcmChunks.length === 1) {
+          committedPcm16 = pcmChunks[0]!;
+        } else {
+          committedPcm16 = Buffer.concat(pcmChunks);
+        }
         previousSegmentId = committedId;
         segmentId = v4();
-        pcm16 = Buffer.alloc(0);
+        pcmChunks = [];
         emitter.emit("committed", { segmentId: committedId, previousSegmentId: prev });
 
         void (async () => {
@@ -213,17 +226,32 @@ export class OpenAISTT implements SpeechToTextProvider {
               isLowConfidence: result.isLowConfidence,
             });
           } catch (err) {
+            const message = err instanceof Error ? err.message : String(err);
+            if (isAudioTooShortError(message)) {
+              logger.debug(
+                { segmentId: committedId, bytes: committedPcm16.length, error: message },
+                "Ignoring too-short OpenAI audio segment",
+              );
+              emitter.emit("transcript", {
+                segmentId: committedId,
+                transcript: "",
+                isFinal: true,
+                language: params.language,
+                isLowConfidence: true,
+              });
+              return;
+            }
             emitter.emit("error", err);
           }
         })();
       },
       clear() {
-        pcm16 = Buffer.alloc(0);
+        pcmChunks = [];
         segmentId = v4();
       },
       close() {
         connected = false;
-        pcm16 = Buffer.alloc(0);
+        pcmChunks = [];
       },
       on(event: string, handler: (...args: never[]) => void) {
         emitter.on(event, handler as (...args: unknown[]) => void);

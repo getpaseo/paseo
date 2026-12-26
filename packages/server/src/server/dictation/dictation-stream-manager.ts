@@ -109,7 +109,6 @@ interface DictationStreamState {
   committedSegmentIds: string[];
   transcriptsBySegmentId: Map<string, string>;
   finalTranscriptSegmentIds: Set<string>;
-  inFlightCommitCount: number;
   pendingCommitByteQueue: number[];
   committedBytesBySegmentId: Map<string, number>;
   awaitingFinalCommit: boolean;
@@ -277,7 +276,6 @@ export class DictationStreamManager {
       committedSegmentIds: [],
       transcriptsBySegmentId: new Map(),
       finalTranscriptSegmentIds: new Set(),
-      inFlightCommitCount: 0,
       pendingCommitByteQueue: [],
       committedBytesBySegmentId: new Map(),
       awaitingFinalCommit: false,
@@ -295,9 +293,6 @@ export class DictationStreamManager {
         return;
       }
       this.resetFinalizationInactivityWatchdog(state);
-      if (state.inFlightCommitCount > 0) {
-        state.inFlightCommitCount -= 1;
-      }
       const committedBytes = state.pendingCommitByteQueue.shift();
       if (committedBytes !== undefined) {
         state.committedBytesBySegmentId.set(segmentId, committedBytes);
@@ -343,22 +338,8 @@ export class DictationStreamManager {
       const message = err instanceof Error ? err.message : String(err);
       if (!this.isActiveStream(state)) return;
       if (state.finishRequested && isBufferTooSmallError(message)) {
-        if (state.inFlightCommitCount > 0) {
-          state.inFlightCommitCount -= 1;
+        if (state.pendingCommitByteQueue.length > 0) {
           state.pendingCommitByteQueue.shift();
-        } else {
-          // Batch HTTP providers (e.g. OpenAI) emit `committed` synchronously before
-          // rejecting a < 0.1s trailing WAV; drop that unfinalized segment so finalization
-          // emits prior transcripts instead of hanging until timeout.
-          const trailingIndex = state.committedSegmentIds.findLastIndex(
-            (id) => !state.finalTranscriptSegmentIds.has(id),
-          );
-          if (trailingIndex !== -1) {
-            const [droppedSegmentId] = state.committedSegmentIds.splice(trailingIndex, 1);
-            if (droppedSegmentId !== undefined) {
-              state.committedBytesBySegmentId.delete(droppedSegmentId);
-            }
-          }
         }
         if (state.awaitingFinalCommit) {
           state.awaitingFinalCommit = false;
@@ -772,7 +753,7 @@ export class DictationStreamManager {
     const pendingCommittedSegments = state.committedSegmentIds.reduce((count, segmentId) => {
       return state.finalTranscriptSegmentIds.has(segmentId) ? count : count + 1;
     }, 0);
-    const pendingSegments = pendingCommittedSegments + state.inFlightCommitCount;
+    const pendingSegments = pendingCommittedSegments + state.pendingCommitByteQueue.length;
     let pendingCommittedBytes = 0;
     for (const bytes of state.pendingCommitByteQueue) {
       pendingCommittedBytes += bytes;
@@ -825,12 +806,10 @@ export class DictationStreamManager {
     const commitBytes = state.bytesSinceCommit;
     state.bytesSinceCommit = 0;
     state.peakSinceCommit = 0;
-    state.inFlightCommitCount += 1;
     state.pendingCommitByteQueue.push(commitBytes);
     try {
       state.stt.commit();
     } catch (error) {
-      state.inFlightCommitCount -= 1;
       state.pendingCommitByteQueue.pop();
       state.bytesSinceCommit = commitBytes;
       throw error;
@@ -914,7 +893,7 @@ export class DictationStreamManager {
     if (state.awaitingFinalCommit) {
       return;
     }
-    if (state.inFlightCommitCount > 0) {
+    if (state.pendingCommitByteQueue.length > 0) {
       return;
     }
 
@@ -1004,5 +983,5 @@ export class DictationStreamManager {
 }
 
 function isBufferTooSmallError(message: string): boolean {
-  return /buffer too small|audio file is too short|minimum audio length/i.test(message);
+  return /buffer too small/i.test(message);
 }

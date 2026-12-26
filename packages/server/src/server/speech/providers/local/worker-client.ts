@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import type pino from "pino";
 
 import { decodePcm16AudioInput } from "../../audio.js";
+import { LOCAL_STT_AUTO_COMMIT_SECONDS } from "./config.js";
 import type {
   SpeechStreamResult,
   SpeechToTextProvider,
@@ -1012,8 +1013,6 @@ export class WorkerBackedTurnDetectionProvider implements TurnDetectionProvider 
     return new WorkerBackedTurnDetectionSession(this.client);
   }
 }
-
-const LOCAL_STT_AUTO_COMMIT_SECONDS = 15;
 
 class WorkerBackedTranscriptionSession
   extends EventEmitter

@@ -15,17 +15,21 @@ import {
   pcm16lePeakAbs,
   pcm16leToFloat32,
 } from "../../../audio.js";
+import { LOCAL_STT_AUTO_COMMIT_SECONDS } from "../config.js";
 import { SherpaOfflineRecognizerEngine } from "./sherpa-offline-recognizer.js";
 
-const SHERPA_AUTO_COMMIT_SECONDS = 15;
+export type SherpaParakeetEngine = Pick<
+  SherpaOfflineRecognizerEngine,
+  "sampleRate" | "createStream" | "acceptWaveform" | "recognizer"
+>;
 
 export interface SherpaParakeetSttConfig {
-  engine: SherpaOfflineRecognizerEngine;
+  engine: SherpaParakeetEngine;
   silencePeakThreshold?: number;
 }
 
 export class SherpaOnnxParakeetSTT implements SpeechToTextProvider {
-  private readonly engine: SherpaOfflineRecognizerEngine;
+  private readonly engine: SherpaParakeetEngine;
   private readonly silencePeakThreshold: number;
   private readonly logger: pino.Logger;
   public readonly id = "local" as const;
@@ -51,7 +55,7 @@ export class SherpaOnnxParakeetSTT implements SpeechToTextProvider {
 
     return {
       requiredSampleRate,
-      preferredAutoCommitSeconds: SHERPA_AUTO_COMMIT_SECONDS,
+      preferredAutoCommitSeconds: LOCAL_STT_AUTO_COMMIT_SECONDS,
       async connect() {
         connected = true;
       },

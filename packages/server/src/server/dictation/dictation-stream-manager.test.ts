@@ -144,79 +144,6 @@ describe("DictationStreamManager (finish buffer-too-small tolerance)", () => {
     expect((final?.payload as { text?: string } | undefined)?.text).toBe("hello world");
     expect(session.closed).toBe(true);
   });
-
-  it("treats OpenAI too-short error on a committed trailing segment as benign and returns prior transcript", async () => {
-    const session = new FakeRealtimeSession();
-    session.requiredSampleRate = 16000;
-    const emitted: DictationStreamOutboundMessage[] = [];
-    const manager = new DictationStreamManager({
-      logger: pino({ level: "silent" }),
-      emit: (msg) => emitted.push(msg),
-      sessionId: "s1",
-      stt: new FakeSttProvider(session),
-      autoCommitSeconds: 15,
-    });
-
-    await manager.handleStart("d-short-tail", "audio/pcm;rate=16000;bits=16");
-    await manager.handleChunk({
-      dictationId: "d-short-tail",
-      seq: 0,
-      audioBase64: buildPcmBase64(2000, 16000 * 15),
-      format: "audio/pcm;rate=16000;bits=16",
-    });
-    expect(session.commitCalls).toBe(1);
-    session.emitCommitted("seg-1");
-    session.emitTranscript("seg-1", "hello world", true);
-
-    // 50ms tail after the 15s boundary
-    await manager.handleChunk({
-      dictationId: "d-short-tail",
-      seq: 1,
-      audioBase64: buildPcmBase64(2000, 800),
-      format: "audio/pcm;rate=16000;bits=16",
-    });
-    await manager.handleFinish("d-short-tail", 1);
-    expect(session.commitCalls).toBe(2);
-
-    // OpenAISTT emits committed synchronously before the HTTP upload fails with 400
-    session.emitCommitted("seg-2");
-    session.emitError(
-      "STT transcription failed: 400 Audio file is too short. Minimum audio length is 0.1 seconds.",
-    );
-    await tick();
-
-    expect(errorsFrom(emitted)).toEqual([]);
-    expect(finalsFrom(emitted)).toEqual(["hello world"]);
-    expect(session.closed).toBe(true);
-  });
-
-  it("treats OpenAI minimum audio length error when committed was not emitted yet", async () => {
-    const session = new FakeRealtimeSession();
-    session.requiredSampleRate = 16000;
-    const emitted: DictationStreamOutboundMessage[] = [];
-    const manager = new DictationStreamManager({
-      logger: pino({ level: "silent" }),
-      emit: (msg) => emitted.push(msg),
-      sessionId: "s1",
-      stt: new FakeSttProvider(session),
-      autoCommitSeconds: 0,
-    });
-
-    await manager.handleStart("d-min-len", "audio/pcm;rate=16000;bits=16");
-    await manager.handleChunk({
-      dictationId: "d-min-len",
-      seq: 0,
-      audioBase64: buildPcmBase64(2000, 800),
-      format: "audio/pcm;rate=16000;bits=16",
-    });
-    await manager.handleFinish("d-min-len", 0);
-    session.emitError("Audio length does not meet minimum audio length");
-    await tick();
-
-    expect(errorsFrom(emitted)).toEqual([]);
-    expect(finalsFrom(emitted)).toEqual([""]);
-    expect(session.closed).toBe(true);
-  });
 });
 
 describe("DictationStreamManager (provider-preferred auto-commit window)", () => {
@@ -350,8 +277,15 @@ describe("DictationStreamManager (provider-preferred auto-commit window)", () =>
     manager.cleanupAll();
   });
 
-  it("scales finish timeout and inactivity watchdog for a large single batch commit", async () => {
-    const session = new FakeRealtimeSession();
+  it("scales finish timeout and inactivity watchdog when committed fires synchronously before the transcript", async () => {
+    class SyncCommitAsyncTranscriptSession extends FakeRealtimeSession {
+      override commit(): void {
+        this.commitCalls += 1;
+        this.emitCommitted(`seg-${this.commitCalls}`);
+      }
+    }
+
+    const session = new SyncCommitAsyncTranscriptSession();
     session.requiredSampleRate = 16000;
     session.preferredAutoCommitSeconds = 600;
     const emitted: DictationStreamOutboundMessage[] = [];
@@ -371,19 +305,19 @@ describe("DictationStreamManager (provider-preferred auto-commit window)", () =>
     });
 
     await manager.handleFinish("d-batch-120s", 0);
+    expect(session.commitCalls).toBe(1);
     const finishAccepted = emitted.find((msg) => msg.type === "dictation_stream_finish_accepted");
     const timeoutMs =
       finishAccepted?.type === "dictation_stream_finish_accepted"
         ? finishAccepted.payload.timeoutMs
         : 0;
-    // 10_000 base + 15_000 (1 segment) + 120 * 1_500 (audio duration) = 205_000ms (> 90s idle default)
+    // 10_000 base + 15_000 (1 committed segment) + 120 * 1_500 (audio duration) = 205_000ms (> 90s idle default)
     expect(timeoutMs).toBeGreaterThanOrEqual(205_000);
 
-    // Must NOT time out at 90s while the single HTTP upload is still in flight
+    // Must NOT time out at 90s while the single HTTP upload is still in flight after sync commit
     await vi.advanceTimersByTimeAsync(150_000);
     expect(errorsFrom(emitted)).toEqual([]);
 
-    session.emitCommitted("seg-1");
     session.emitTranscript("seg-1", "two minute dictation", true);
     await tick();
 
