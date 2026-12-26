@@ -44,7 +44,8 @@ export class SherpaOnnxParakeetSTT implements SpeechToTextProvider {
     let connected = false;
     let segmentId = uuidv4();
     let previousSegmentId: string | null = null;
-    let pcm16: Buffer = Buffer.alloc(0);
+    const pcmChunks: Buffer[] = [];
+    let pcmByteLength = 0;
 
     return {
       requiredSampleRate,
@@ -56,7 +57,10 @@ export class SherpaOnnxParakeetSTT implements SpeechToTextProvider {
           emitter.emit("error", new Error("STT session not connected"));
           return;
         }
-        pcm16 = pcm16.length === 0 ? chunk : Buffer.concat([pcm16, chunk]);
+        if (chunk.length > 0) {
+          pcmChunks.push(chunk);
+          pcmByteLength += chunk.length;
+        }
       },
       commit: () => {
         if (!connected) {
@@ -66,10 +70,18 @@ export class SherpaOnnxParakeetSTT implements SpeechToTextProvider {
 
         const committedId = segmentId;
         const prev = previousSegmentId;
-        const committedPcm16 = pcm16;
+        let committedPcm16: Buffer;
+        if (pcmByteLength === 0) {
+          committedPcm16 = Buffer.alloc(0);
+        } else if (pcmChunks.length === 1) {
+          committedPcm16 = pcmChunks[0]!;
+        } else {
+          committedPcm16 = Buffer.concat(pcmChunks, pcmByteLength);
+        }
         previousSegmentId = committedId;
         segmentId = uuidv4();
-        pcm16 = Buffer.alloc(0);
+        pcmChunks.length = 0;
+        pcmByteLength = 0;
         emitter.emit("committed", { segmentId: committedId, previousSegmentId: prev });
 
         void (async () => {
@@ -95,12 +107,14 @@ export class SherpaOnnxParakeetSTT implements SpeechToTextProvider {
         })();
       },
       clear() {
-        pcm16 = Buffer.alloc(0);
+        pcmChunks.length = 0;
+        pcmByteLength = 0;
         segmentId = uuidv4();
       },
       close() {
         connected = false;
-        pcm16 = Buffer.alloc(0);
+        pcmChunks.length = 0;
+        pcmByteLength = 0;
       },
       on(event: "committed" | "transcript" | "error", handler: (payload: never) => void) {
         emitter.on(event, handler as (...args: unknown[]) => void);
