@@ -4,11 +4,7 @@ import {
   MIN_WORKSPACE_BODY_WIDTH,
   resolveExplorerSidebarWidth,
 } from "@/components/explorer-sidebar-layout";
-import {
-  controlSizingForLayout,
-  resolveControlSizing,
-  TOOLBAR_CONTROL_SIZES,
-} from "@/components/ui/control-geometry";
+import { controlSizingForLayout, resolveControlSizing } from "@/components/ui/control-geometry";
 import {
   resolveToolbarStyle,
   resolveWideTopRowClearance,
@@ -407,10 +403,8 @@ function resolveLeadingFooter(input: {
     compact: !input.canDockSidebars,
     touchPrimaryPointer: input.touchPrimaryPointer,
   });
-  const footerControlSize = TOOLBAR_CONTROL_SIZES[footerSizing];
   return {
     footerRowWidth,
-    footerControlSize,
     footerSizing,
   };
 }
