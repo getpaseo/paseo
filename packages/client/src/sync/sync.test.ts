@@ -463,21 +463,166 @@ describe("agent queue", () => {
     expect(again.snapshot().data?.items.map((item) => item.id)).toEqual(["m1"]);
   });
 
-  test("replaces a saved queue it can no longer fold onto with a fresh snapshot", async () => {
+  test("survives JSON persistence with byId Map and per-item seqs intact across reload", async () => {
+    const storage = jsonPersistence();
+    const fake = createDeferredHost({ updateType: TestDirectory.updateType });
+    const first = new SyncedStoreRegistry({ host: fake.host, persistence: storage.persistence });
+    const firstStore = first.store(TestDirectory, {});
+    cleanups.push(
+      firstStore.subscribe(() => {}),
+      () => first.clear(),
+    );
+    (await fake.request(1)).resolve({
+      requestId: "req-1",
+      subscriptionId: "sub-1",
+      sync: { mode: "snapshot", epoch: "e1", headSeq: 5 },
+      snapshot: {
+        items: [
+          { seq: 5, value: { id: "a", title: "Alpha v5", provider: "claude" } },
+          { seq: 3, value: { id: "b", title: "Beta v3", provider: "codex" } },
+        ],
+        meta: null,
+      },
+      error: null,
+    });
+    await expect.poll(() => firstStore.getSnapshot().status).toBe("ready");
+    first.clear();
+
+    // Cold reload through JSON-only persistence: Map and private seq versions must survive.
+    const second = new SyncedStoreRegistry({ host: fake.host, persistence: storage.persistence });
+    const secondStore = second.store(TestDirectory, {});
+    cleanups.push(
+      secondStore.subscribe(() => {}),
+      () => second.clear(),
+    );
+    expect(secondStore.getSnapshot().status).toBe("stale");
+    expect(secondStore.getSnapshot().data?.byId).toBeInstanceOf(Map);
+    expect(secondStore.getSnapshot().data?.byId.get("a")?.title).toBe("Alpha v5");
+
+    const catchUp = await fake.request(2);
+    expect(catchUp.message.sync).toEqual({ epoch: "e1", afterSeq: 5 });
+    // Send a delta with an older seq (2) for "a" (already at seq 5) and a newer removal for "b".
+    catchUp.resolve({
+      requestId: "req-2",
+      subscriptionId: "sub-2",
+      sync: { mode: "changes", epoch: "e1", headSeq: 6 },
+      delta: {
+        upserts: [{ seq: 2, value: { id: "a", title: "Stale v2", provider: "claude" } }],
+        removals: [{ id: "b", seq: 6 }],
+      },
+      error: null,
+    });
+    await expect.poll(() => secondStore.getSnapshot().status).toBe("ready");
+    expect(secondStore.getSnapshot().data?.items.map((item) => `${item.id}:${item.title}`)).toEqual(
+      ["a:Alpha v5"],
+    );
+    expect(storage.deleted).toEqual([]);
+  });
+
+  test("replaces a saved queue it can no longer hydrate with a fresh snapshot", async () => {
     const { host, storage, client } = await openQueue();
     await client.close();
-    // JSON keeps no Map, so the saved state cannot take the changes the daemon sends next.
+    // Corrupt the stored snapshot so hydration fails and the client falls back to a fresh snapshot.
+    const key = JSON.stringify([AgentQueueCollection.prefix, "agent-1"]);
+    const saved = JSON.parse(storage.rows.get(key)!) as PersistedSyncState<unknown>;
+    storage.rows.set(key, JSON.stringify({ ...saved, state: null }));
+
     const returning = await connect(host, undefined, { persistence: storage.persistence });
 
     const queue = watch(returning.agentQueue("agent-1"));
     await queue.ready();
 
     expect(queue.snapshot().data?.items.map((item) => item.id)).toEqual(["m1"]);
-    expect(storage.deleted).toHaveLength(1);
+    expect(storage.deleted).toEqual([key]);
     const cursors = host
       .received("agent.queue.sync.request")
       .map((request) => "sync" in request && request.sync !== undefined);
-    expect(cursors).toEqual([false, true, false]);
+    expect(cursors).toEqual([false, false]);
+  });
+
+  test("paints stale and requests a fresh snapshot when hydrated with a stripped cursor", async () => {
+    const storage = jsonPersistence();
+    const fake = createDeferredHost({ updateType: TestDirectory.updateType });
+    const key = JSON.stringify([TestDirectory.prefix, "foreground"]);
+    storage.rows.set(
+      key,
+      JSON.stringify({
+        cursor: { epoch: "", afterSeq: 0 },
+        hasOlder: false,
+        state: {
+          items: [{ seq: 2, value: { id: "a", title: "Cached Alpha", provider: "claude" } }],
+          meta: null,
+        },
+      }),
+    );
+
+    const registry = new SyncedStoreRegistry({ host: fake.host, persistence: storage.persistence });
+    const store = registry.store(TestDirectory, {});
+    cleanups.push(
+      store.subscribe(() => {}),
+      () => registry.clear(),
+    );
+
+    expect(store.getSnapshot().status).toBe("stale");
+    expect(store.getSnapshot().data?.items.map((item) => item.title)).toEqual(["Cached Alpha"]);
+    const request = await fake.request(1);
+    expect(request.message.sync).toBeUndefined();
+
+    request.resolve({
+      requestId: "req-1",
+      subscriptionId: "sub-1",
+      sync: { mode: "snapshot", epoch: "e2", headSeq: 1 },
+      snapshot: {
+        items: [{ seq: 1, value: { id: "a", title: "Fresh Alpha", provider: "claude" } }],
+        meta: null,
+      },
+      error: null,
+    });
+    await expect.poll(() => store.getSnapshot().status).toBe("ready");
+    expect(store.getSnapshot().data?.items.map((item) => item.title)).toEqual(["Fresh Alpha"]);
+  });
+
+  test("dropPartition clears cached view, deletes persisted copy, and restarts active subscription without cursor", async () => {
+    const storage = jsonPersistence();
+    const fake = createDeferredHost({ updateType: TestDirectory.updateType });
+    const key = JSON.stringify([TestDirectory.prefix, "foreground"]);
+    const registry = new SyncedStoreRegistry({ host: fake.host, persistence: storage.persistence });
+    const store = registry.store(TestDirectory, {});
+    cleanups.push(
+      store.subscribe(() => {}),
+      () => registry.clear(),
+    );
+
+    (await fake.request(1)).resolve({
+      requestId: "req-1",
+      subscriptionId: "sub-1",
+      sync: { mode: "snapshot", epoch: "e1", headSeq: 1 },
+      snapshot: {
+        items: [{ seq: 1, value: { id: "a", title: "Alice item", provider: "claude" } }],
+        meta: null,
+      },
+      error: null,
+    });
+    await expect.poll(() => store.getSnapshot().status).toBe("ready");
+
+    registry.dropPartition(key);
+    expect(store.getSnapshot()).toMatchObject({ status: "loading", data: null });
+    expect(storage.deleted).toContain(key);
+
+    const restart = await fake.request(2);
+    expect(restart.message.sync).toBeUndefined();
+    restart.resolve({
+      requestId: "req-2",
+      subscriptionId: "sub-2",
+      sync: { mode: "snapshot", epoch: "e1", headSeq: 1 },
+      snapshot: {
+        items: [{ seq: 1, value: { id: "b", title: "Bob item", provider: "codex" } }],
+        meta: null,
+      },
+      error: null,
+    });
+    await expect.poll(() => store.getSnapshot().status).toBe("ready");
+    expect(store.getSnapshot().data?.items.map((item) => item.title)).toEqual(["Bob item"]);
   });
 
   test("keeps FIFO order and held state live, and catches up with changes after a reconnect", async () => {
@@ -893,10 +1038,12 @@ describe("optimistic overlays", () => {
     expect(second.snapshot().data?.items.map((item) => item.id)).toEqual(["a", "b"]);
     expect(first.snapshot().pending).toEqual(new Set(["b"]));
 
-    // Persistence only keeps authoritative server state, never optimistic overlays.
+    // Persistence only keeps authoritative server state as a wire snapshot, never optimistic overlays.
     const persisted = await persistence.load(JSON.stringify([TestDirectory.prefix, "foreground"]));
     expect(
-      (persisted?.state as { items: DirectoryAgent[] } | undefined)?.items.map((item) => item.id),
+      (persisted?.state as { items: Array<{ value: DirectoryAgent }> } | undefined)?.items.map(
+        (item) => item.value.id,
+      ),
     ).toEqual(["a"]);
 
     pending.rollback();

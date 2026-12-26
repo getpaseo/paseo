@@ -411,6 +411,37 @@ export class SyncedStoreRegistry {
     for (const entry of Array.from(this.entries.values())) this.teardown(entry);
   }
 
+  /**
+   * Drops one partition's cached view and persisted copy, restarting its subscription from
+   * scratch when listeners remain (for example after an account switch on handshake).
+   */
+  dropPartition(key: string): void {
+    const entry = this.entries.get(key);
+    if (!entry) {
+      void this.persistence.delete(key);
+      return;
+    }
+    const sub = entry.sub;
+    entry.sub = null;
+    entry.unobserve?.();
+    entry.unobserve = null;
+    entry.pending = null;
+    entry.catchUpInFlight = null;
+    entry.generation += 1;
+    entry.hydrated = false;
+    this.clearRetry(entry);
+    this.dropCommitted(entry.key);
+    this.discardView(entry);
+    void sub?.release().catch(() => undefined);
+    this.reproject(entry, {
+      status: "loading",
+      hasOlder: false,
+      loadingOlder: false,
+      error: null,
+    });
+    if (entry.listeners.size > 0) this.start(entry);
+  }
+
   private collectionReducer(resource: SyncDescriptor): AnyReducer {
     if (resource.kind !== "collection") {
       throw new Error(`Synced stream '${resource.prefix}' needs a reducer`);
@@ -484,7 +515,27 @@ export class SyncedStoreRegistry {
 
   private hydrate(entry: Entry, persisted: PersistedSyncState<unknown> | null): void {
     if (!persisted) return;
-    entry.view = { ...persisted };
+    let state: unknown;
+    try {
+      state = entry.reducer.toSnapshot
+        ? entry.reducer.applySnapshot(persisted.state, {
+            mode: "snapshot",
+            epoch: persisted.cursor.epoch,
+            headSeq: persisted.cursor.afterSeq,
+            hasOlder: persisted.hasOlder,
+            ...(persisted.startSeq !== undefined ? { startSeq: persisted.startSeq } : {}),
+          })
+        : persisted.state;
+    } catch {
+      void this.persistence.delete(entry.key);
+      return;
+    }
+    entry.view = {
+      cursor: persisted.cursor,
+      state,
+      hasOlder: persisted.hasOlder,
+      ...(persisted.startSeq !== undefined ? { startSeq: persisted.startSeq } : {}),
+    };
     entry.hydrated = true;
     this.reproject(entry, { status: "stale", hasOlder: persisted.hasOlder });
   }
@@ -878,11 +929,12 @@ export class SyncedStoreRegistry {
     requestOptions?: SyncRequestOptions,
   ): Promise<SyncResponse> {
     const page = options.page ?? defaultPage(partition, view);
+    const hasCursor = view !== null && view.cursor.epoch.length > 0;
     const message: SyncRequestMessage = {
       type: partition.resource.requestType,
       args: partition.args,
       ...(options.subscribe ? { subscribe: {} } : {}),
-      ...(view ? { sync: view.cursor } : {}),
+      ...(hasCursor ? { sync: view.cursor } : {}),
       ...(page ? { page } : {}),
     };
     return this.host
@@ -906,7 +958,13 @@ export class SyncedStoreRegistry {
     entry.view = view;
     this.pruneCommitted(entry.key, view.state, reconciledSeq);
     this.reproject(entry, { ...patch, hasOlder: view.hasOlder });
-    void this.persistence.save(entry.key, view);
+    const persisted: PersistedSyncState<unknown> = {
+      cursor: view.cursor,
+      state: entry.reducer.toSnapshot ? entry.reducer.toSnapshot(view.state) : view.state,
+      hasOlder: view.hasOlder,
+      ...(view.startSeq !== undefined ? { startSeq: view.startSeq } : {}),
+    };
+    void this.persistence.save(entry.key, persisted);
   }
 
   private snapshotOf(key: string): SyncSnapshot<unknown> {
@@ -1122,7 +1180,9 @@ function requireMeta(partition: Partition, payload: SyncResponse): SyncResponseM
 function defaultPage(partition: Partition, view: SyncView | null): SyncPageRequest | undefined {
   if (partition.resource.kind !== "stream") return undefined;
   const limit = partition.pageSize !== undefined ? { limit: partition.pageSize } : {};
-  if (view) return { direction: "after", cursor: view.cursor.afterSeq, ...limit };
+  if (view && view.cursor.epoch.length > 0) {
+    return { direction: "after", cursor: view.cursor.afterSeq, ...limit };
+  }
   // Without a page size the host picks how much of the tail to send.
   return partition.pageSize !== undefined ? { direction: "tail", ...limit } : undefined;
 }
