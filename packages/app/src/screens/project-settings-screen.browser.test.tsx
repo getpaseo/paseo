@@ -1,6 +1,6 @@
 import React, { act, useCallback, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { PortalProvider } from "@gorhom/portal";
 import { NavigationContainer } from "expo-router/react-navigation";
 import { I18nextProvider } from "react-i18next";
@@ -8,18 +8,20 @@ import { SafeAreaInsetsContext } from "react-native-safe-area-context";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
+import { ActionRegistryProvider, createActionRegistry, createActionScopeStore } from "@/actions";
 import { SettingsLeaveGuard } from "@/components/settings/unsaved-changes";
 import { ToastProvider } from "@/contexts/toast-context";
-import { defaultHostAppearance } from "@/hosts/appearance";
+import { queryClient } from "@/data/query-client";
+import { AddHostProvider } from "@/hosts/add-host";
 import { i18n } from "@/i18n/i18next";
 import { createRealStack } from "@/navigation/route-location/testing";
-import { getHostRuntimeStore, type HostRuntimeController } from "@/runtime/host-runtime";
+import { getHostRuntimeStore } from "@/runtime/host-runtime";
 import ProjectSettingsScreen from "@/screens/project-settings-screen";
 import { CompactViewportContext } from "@/shell-layout/viewport-context";
 import { ViewportProvider } from "@/shell-layout/viewport-provider";
 import { useSessionStore, type Agent, type WorkspaceDescriptor } from "@/stores/session-store";
+import { createConnectedHostClient, createHostConnection } from "@/test/connected-host";
 import { seedSessionWorkspaces } from "@/test/seed-session";
-import type { HostProfile } from "@/types/host-connection";
 
 beforeEach(() => {
   vi.stubGlobal("React", React);
@@ -31,20 +33,6 @@ const PROJECT_ID = "prj-settings-1";
 const REPO_ROOT = "/repo/paseo";
 const ZERO_INSETS = { top: 0, right: 0, bottom: 0, left: 0 };
 
-function makeHost(): HostProfile {
-  const now = "2026-12-10T00:00:00.000Z";
-  return {
-    serverId: SERVER_ID,
-    label: "Local",
-    appearance: defaultHostAppearance(),
-    lifecycle: {},
-    connections: [],
-    preferredConnectionId: null,
-    createdAt: now,
-    updatedAt: now,
-  };
-}
-
 const SEEDED_PROJECT = {
   projectId: PROJECT_ID,
   projectKey: PROJECT_ID,
@@ -55,62 +43,71 @@ const SEEDED_PROJECT = {
 };
 
 function createFakeClient(options?: {
+  connection?: ReturnType<typeof createHostConnection>;
+  projectRemoveSupported?: boolean;
   removeProjectImpl?: (projectId: string) => Promise<{ removedWorkspaceIds: string[] }>;
 }): {
+  connection: ReturnType<typeof createHostConnection>;
   client: DaemonClient;
   removeProject: ReturnType<typeof vi.fn>;
+  renameProject: ReturnType<typeof vi.fn>;
+  writeProjectConfig: ReturnType<typeof vi.fn>;
 } {
+  const connection = options?.connection ?? createHostConnection();
   const removeProject = vi.fn(
     options?.removeProjectImpl ?? (async () => ({ removedWorkspaceIds: [] })),
   );
-  const client = {
-    isConnected: true,
-    getLastServerInfoMessage: () => null,
-    supportsBackgroundWorkspaces: () => false,
-    on: () => () => {},
-    subscribeRawMessages: () => () => {},
-    observeEvents: () => ({ subscribe: () => () => {}, release: async () => {} }),
-    listLabels: async () => ({ labels: [] }),
-    listProjects: async () => ({ projects: [SEEDED_PROJECT] }),
-    listWorkspaces: async () => ({ workspaces: [] }),
-    fetchWorkspaces: async () => ({ workspaces: [] }),
-    fetchAgents: async () => ({ agents: [] }),
-    readProjectConfig: vi.fn(async () => ({
-      ok: true,
-      requestId: "req-1",
-      repoRoot: REPO_ROOT,
-      config: {},
-      revision: { mtimeMs: 1, size: 2 },
-    })),
-    writeProjectConfig: vi.fn(),
-    removeProject,
-  } as unknown as DaemonClient;
-  return { client, removeProject };
+  const renameProject = vi.fn(async () => ({ requestId: "rename-1" }));
+  const writeProjectConfig = vi.fn(async (input: { config: Record<string, unknown> }) => ({
+    ok: true as const,
+    requestId: "write-1",
+    repoRoot: REPO_ROOT,
+    config: input.config,
+    revision: { mtimeMs: 2, size: 3 },
+  }));
+  const client = createConnectedHostClient({
+    serverId: SERVER_ID,
+    connection,
+    features: {
+      projectRemove: options?.projectRemoveSupported ?? true,
+    },
+    answers: {
+      listProjects: async () => ({
+        requestId: "projects",
+        projects: [SEEDED_PROJECT],
+        sync: { generation: "g", headSeq: 1, mode: "snapshot" as const, removals: [] },
+      }),
+      readProjectConfig: vi.fn(async () => ({
+        ok: true as const,
+        requestId: "req-1",
+        repoRoot: REPO_ROOT,
+        config: {},
+        revision: { mtimeMs: 1, size: 2 },
+      })) as never,
+      writeProjectConfig: writeProjectConfig as never,
+      renameProject: renameProject as never,
+      removeProject: removeProject as never,
+    },
+  });
+  return { connection, client, removeProject, renameProject, writeProjectConfig };
 }
 
-function seedProjectSession(input: {
+async function seedProjectSession(input: {
   client: DaemonClient;
   projectRemoveSupported?: boolean;
-}): void {
-  const runtime = getHostRuntimeStore() as unknown as {
-    setHostsAndSync: (hosts: HostProfile[]) => void;
-    acceptProjectSnapshot: (serverId: string, project: typeof SEEDED_PROJECT) => void;
-    controllers: Map<string, HostRuntimeController>;
-  };
+}): Promise<void> {
+  const runtime = getHostRuntimeStore();
+  await runtime.upsertDirectConnection({
+    serverId: SERVER_ID,
+    endpoint: "127.0.0.1:1",
+    existingClient: input.client,
+  });
+  await expect.poll(() => runtime.getSnapshot(SERVER_ID)?.connectionStatus).toBe("online");
   act(() => {
-    runtime.setHostsAndSync([makeHost()]);
-    const controller = runtime.controllers.get(SERVER_ID) as unknown as {
-      updateSnapshot: (patch: Record<string, unknown>) => void;
-    };
-    controller?.updateSnapshot({
-      connectionStatus: "online",
-      client: input.client,
-    });
-    useSessionStore.getState().initializeSession(SERVER_ID, input.client, 1);
     useSessionStore.getState().updateSessionServerInfo(SERVER_ID, {
       serverId: SERVER_ID,
       hostname: "localhost",
-      version: "0.20.3",
+      version: "0.23.0",
       features: {
         projectRemove: input.projectRemoveSupported ?? true,
       },
@@ -137,11 +134,17 @@ function SettingsRoute({ children }: { children: ReactNode }) {
   );
 }
 
-function ViewportProviders({ children }: { children: ReactNode }) {
+function ViewportProviders({
+  compact = true,
+  children,
+}: {
+  compact?: boolean;
+  children: ReactNode;
+}) {
   return (
     <SafeAreaInsetsContext.Provider value={ZERO_INSETS}>
       <ViewportProvider>
-        <CompactViewportContext.Provider value={true}>
+        <CompactViewportContext.Provider value={compact}>
           <PortalProvider>{children}</PortalProvider>
         </CompactViewportContext.Provider>
       </ViewportProvider>
@@ -149,17 +152,26 @@ function ViewportProviders({ children }: { children: ReactNode }) {
   );
 }
 
-function Providers({ queryClient, children }: { queryClient: QueryClient; children: ReactNode }) {
+function Providers({ compact = true, children }: { compact?: boolean; children: ReactNode }) {
+  const [registries] = React.useState(() => {
+    const scopes = createActionScopeStore();
+    const actions = createActionRegistry({ scopes });
+    return { scopes, actions };
+  });
   return (
-    <QueryClientProvider client={queryClient}>
-      <I18nextProvider i18n={i18n}>
-        <ToastProvider>
-          <ViewportProviders>
-            <SettingsRoute>{children}</SettingsRoute>
-          </ViewportProviders>
-        </ToastProvider>
-      </I18nextProvider>
-    </QueryClientProvider>
+    <ActionRegistryProvider actions={registries.actions} scopes={registries.scopes}>
+      <QueryClientProvider client={queryClient}>
+        <I18nextProvider i18n={i18n}>
+          <ToastProvider>
+            <ViewportProviders compact={compact}>
+              <AddHostProvider>
+                <SettingsRoute>{children}</SettingsRoute>
+              </AddHostProvider>
+            </ViewportProviders>
+          </ToastProvider>
+        </I18nextProvider>
+      </QueryClientProvider>
+    </ActionRegistryProvider>
   );
 }
 
@@ -170,38 +182,40 @@ interface Mounted {
 
 const mounted: Mounted[] = [];
 
-afterEach(() => {
+afterEach(async () => {
   vi.restoreAllMocks();
   for (const entry of mounted.splice(0)) {
     act(() => entry.root.unmount());
     entry.container.remove();
   }
+  await getHostRuntimeStore().removeHost(SERVER_ID);
   act(() => {
-    const runtime = getHostRuntimeStore() as unknown as {
-      setHostsAndSync: (hosts: HostProfile[]) => void;
-    };
-    runtime.setHostsAndSync([]);
     useSessionStore.getState().clearSession(SERVER_ID);
   });
+  queryClient.clear();
 });
 
 async function mountProjectSettings(options?: {
   removeProjectImpl?: (projectId: string) => Promise<{ removedWorkspaceIds: string[] }>;
   projectRemoveSupported?: boolean;
+  compact?: boolean;
 }) {
-  await page.viewport(390, 844);
-  const { client, removeProject } = createFakeClient({
-    removeProjectImpl: options?.removeProjectImpl,
-  });
-  seedProjectSession({ client, projectRemoveSupported: options?.projectRemoveSupported });
+  const compact = options?.compact ?? true;
+  await page.viewport(compact ? 390 : 1280, compact ? 844 : 800);
+  const { connection, client, removeProject, renameProject, writeProjectConfig } = createFakeClient(
+    {
+      removeProjectImpl: options?.removeProjectImpl,
+      projectRemoveSupported: options?.projectRemoveSupported,
+    },
+  );
+  await seedProjectSession({ client, projectRemoveSupported: options?.projectRemoveSupported });
   const onBackToProjects = vi.fn();
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const container = document.createElement("div");
   document.body.appendChild(container);
   const root = createRoot(container);
   act(() => {
     root.render(
-      <Providers queryClient={queryClient}>
+      <Providers compact={compact}>
         <ProjectSettingsScreen
           serverId={SERVER_ID}
           projectId={PROJECT_ID}
@@ -216,7 +230,11 @@ async function mountProjectSettings(options?: {
     .not.toBeNull();
   return {
     container,
+    connection,
+    client,
     removeProject,
+    renameProject,
+    writeProjectConfig,
     onBackToProjects,
     unmount: () => {
       act(() => root.unmount());
@@ -224,7 +242,7 @@ async function mountProjectSettings(options?: {
     renderWithProject: (nextProjectId: string) => {
       act(() => {
         root.render(
-          <Providers queryClient={queryClient}>
+          <Providers compact={compact}>
             <ProjectSettingsScreen
               serverId={SERVER_ID}
               projectId={nextProjectId}
@@ -449,5 +467,185 @@ describe("ProjectSettingsScreen remove project", () => {
     });
 
     expect(onBackToProjects).not.toHaveBeenCalled();
+  });
+
+  it("keeps ProjectConfigForm mounted and text inputs editable offline, disabling only Save and host actions until reconnect", async () => {
+    const { container, connection, writeProjectConfig } = await mountProjectSettings({
+      compact: false,
+    });
+
+    const getSetupInput = () => {
+      const el = container.querySelector<HTMLElement>('[data-testid="worktree-setup-input"]');
+      const input =
+        el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement
+          ? el
+          : el?.querySelector<HTMLInputElement | HTMLTextAreaElement>("input, textarea");
+      if (!input) throw new Error("Missing worktree-setup-input");
+      return input;
+    };
+    const setSetupText = (value: string) => {
+      const input = getSetupInput();
+      const proto =
+        input instanceof HTMLTextAreaElement
+          ? HTMLTextAreaElement.prototype
+          : HTMLInputElement.prototype;
+      const setter = Object.getOwnPropertyDescriptor(proto, "value")?.set;
+      setter?.call(input, value);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    };
+    const getSaveButton = () => {
+      const button = container.querySelector<HTMLElement>('[data-testid="save-button"]');
+      if (!button) throw new Error("Missing save-button");
+      return button;
+    };
+
+    await expect
+      .poll(() => container.querySelector('[data-testid="worktree-setup-input"]'))
+      .not.toBeNull();
+    expect(getSaveButton().getAttribute("aria-disabled")).not.toBe("true");
+
+    await act(async () => {
+      connection.disconnect();
+    });
+
+    // Form stays mounted (not flipped to NoProject), single top connection alert shows,
+    // and host actions are disabled.
+    await expect
+      .poll(() => container.querySelector('[data-testid="host-connection-error"]'))
+      .not.toBeNull();
+    expect(container.querySelector('[data-testid="project-settings-offline-alert"]')).toBeNull();
+    expect(container.textContent).not.toContain("This project isn't editable on this host.");
+    expect(getSaveButton().getAttribute("aria-disabled")).toBe("true");
+    expect(
+      container
+        .querySelector<HTMLElement>('[data-testid="project-edit-button"]')
+        ?.getAttribute("aria-disabled"),
+    ).toBe("true");
+    expect(
+      container
+        .querySelector<HTMLElement>('[data-testid="project-settings-remove-button"]')
+        ?.getAttribute("aria-disabled"),
+    ).toBe("true");
+
+    // Text inputs stay editable offline so the user can continue drafting.
+    expect(getSetupInput().readOnly).toBe(false);
+    expect(getSetupInput().disabled).toBe(false);
+    await act(async () => {
+      setSetupText("npm ci\nnpm run build");
+    });
+    expect(getSetupInput().value).toBe("npm ci\nnpm run build");
+
+    await act(async () => {
+      connection.reconnect();
+    });
+    await expect.poll(() => getSaveButton().getAttribute("aria-disabled")).not.toBe("true");
+    expect(getSetupInput().value).toBe("npm ci\nnpm run build");
+
+    await act(async () => {
+      getSaveButton().click();
+    });
+    await expect.poll(() => writeProjectConfig.mock.calls.length).toBe(1);
+    expect(writeProjectConfig).toHaveBeenCalledWith(
+      expect.objectContaining({
+        repoRoot: REPO_ROOT,
+        config: expect.objectContaining({
+          worktree: { setup: ["npm ci", "npm run build"] },
+        }),
+      }),
+    );
+  });
+
+  it("keeps an open ProjectEditSheet draft across offline disconnect and null client swap, and saves on reconnect", async () => {
+    const { container, connection, client, renameProject } = await mountProjectSettings({
+      compact: false,
+    });
+
+    const editButton = container.querySelector<HTMLElement>('[data-testid="project-edit-button"]');
+    if (!editButton) throw new Error("Missing project-edit-button");
+    await act(async () => {
+      editButton.click();
+    });
+
+    const getNameInput = () => {
+      const el = document.querySelector<HTMLElement>('[data-testid="project-edit-name"]');
+      const input =
+        el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement
+          ? el
+          : el?.querySelector<HTMLInputElement | HTMLTextAreaElement>("input, textarea");
+      if (!input) throw new Error("Missing project-edit-name input");
+      return input;
+    };
+    const setName = (value: string) => {
+      const input = getNameInput();
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+      setter?.call(input, value);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    };
+    const getSaveButton = () => {
+      const button = document.querySelector<HTMLElement>('[data-testid="project-edit-save"]');
+      if (!button) throw new Error("Missing project-edit-save button");
+      return button;
+    };
+
+    await expect
+      .poll(() => document.querySelector('[data-testid="project-edit-name"]'))
+      .not.toBeNull();
+    await act(async () => {
+      setName("Renamed Draft");
+    });
+
+    // Disconnect with retained client: warning alert shows, Save disabled, draft intact.
+    await act(async () => {
+      connection.disconnect();
+    });
+    await expect
+      .poll(() => document.querySelector('[data-testid="project-edit-offline-alert"]'))
+      .not.toBeNull();
+    expect(getNameInput().value).toBe("Renamed Draft");
+    expect(getSaveButton().getAttribute("aria-disabled")).toBe("true");
+    await act(async () => {
+      getSaveButton().click();
+    });
+    expect(renameProject).not.toHaveBeenCalled();
+
+    // Real null-client drop via hello rejection: ProjectEditSheet stays mounted with draft intact.
+    const runtime = getHostRuntimeStore();
+    Object.defineProperty(client, "helloRejection", {
+      value: {
+        code: "auth_required",
+        reason: "Password required",
+        retryable: false,
+        accepts: ["password"],
+      },
+      configurable: true,
+    });
+    await act(async () => {
+      connection.disconnect();
+    });
+    await expect.poll(() => runtime.getClient(SERVER_ID)).toBeNull();
+    expect(getNameInput().value).toBe("Renamed Draft");
+    expect(getSaveButton().getAttribute("aria-disabled")).toBe("true");
+
+    // Reconnect with a fresh client: same draft saves through the new client.
+    const nextConnection = createHostConnection();
+    const { client: replacementClient, renameProject: nextRenameProject } = createFakeClient({
+      connection: nextConnection,
+    });
+    await act(async () => {
+      await runtime.upsertDirectConnection({
+        serverId: SERVER_ID,
+        endpoint: "127.0.0.1:1",
+        existingClient: replacementClient,
+      });
+    });
+    await expect.poll(() => runtime.getSnapshot(SERVER_ID)?.connectionStatus).toBe("online");
+    await expect.poll(() => getSaveButton().getAttribute("aria-disabled")).not.toBe("true");
+    expect(getNameInput().value).toBe("Renamed Draft");
+
+    await act(async () => {
+      getSaveButton().click();
+    });
+    await expect.poll(() => nextRenameProject.mock.calls.length).toBe(1);
+    expect(nextRenameProject).toHaveBeenCalledWith(PROJECT_ID, "Renamed Draft");
   });
 });

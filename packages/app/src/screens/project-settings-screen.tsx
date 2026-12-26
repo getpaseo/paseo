@@ -47,6 +47,7 @@ import { createProjectIconTarget } from "@/projects/icon-target";
 import { useRemoveProject } from "@/projects/use-remove-project";
 import { useHostRuntimeClient, useHostRuntimeSnapshot } from "@/runtime/host-runtime";
 import { useHostFeature } from "@/runtime/host-features";
+import { HostOfflineConnectionBanner } from "@/screens/settings/host-page";
 import { useToast } from "@/contexts/toast-context";
 import { confirmDialog } from "@/utils/confirm-dialog";
 import {
@@ -111,7 +112,7 @@ interface ActiveProjectTarget {
   key: string;
   project: ProjectSummary;
   selectedHost: ProjectHostEntry;
-  client: DaemonClient;
+  client: DaemonClient | null;
 }
 
 export default function ProjectSettingsScreen({
@@ -132,17 +133,17 @@ export default function ProjectSettingsScreen({
       selectedSnapshot?.connectionStatus === "error");
 
   const client = useHostRuntimeClient(serverId);
-  const canEdit =
-    selectedHost?.isOnline === true &&
+  const hasValidTarget =
+    selectedHost !== undefined &&
     selectedHost.serverId.trim().length > 0 &&
     selectedHost.repoRoot.trim().length > 0;
   const targetKey = `${serverId}:${projectId}`;
   const liveTarget = useMemo<ActiveProjectTarget | null>(
     () =>
-      project && selectedHost && client && canEdit
+      project && selectedHost && hasValidTarget
         ? { key: targetKey, project, selectedHost, client }
         : null,
-    [canEdit, client, project, selectedHost, targetKey],
+    [client, hasValidTarget, project, selectedHost, targetKey],
   );
   // Snapshot the target only while a removal is active or unwinding so live project-list
   // updates never flash NoProject before navigation settles, without double-rendering on updates.
@@ -258,7 +259,7 @@ function useProjectsParent(onPress: () => void): PageTitleParent {
 interface ProjectSettingsBodyProps {
   project: ProjectSummary;
   selectedHost: ProjectHostEntry;
-  client: DaemonClient;
+  client: DaemonClient | null;
   isHostGone: boolean;
   isRemoving: boolean;
   onRemoveProject: () => void;
@@ -275,6 +276,7 @@ function ProjectSettingsBody({
   onBackToProjects,
 }: ProjectSettingsBodyProps) {
   const { t } = useTranslation();
+  const isOffline = !selectedHost.isOnline || isHostGone || !client;
   const [isEditSheetOpen, setIsEditSheetOpen] = useState(false);
   const [editSessionId, setEditSessionId] = useState(0);
   const openEditSheet = useCallback(() => {
@@ -354,10 +356,11 @@ function ProjectSettingsBody({
       <TitleEditButton
         label={t("settings.project.edit.title")}
         onPress={openEditSheet}
+        disabled={isOffline}
         testID="project-edit-button"
       />
     ),
-    [openEditSheet, t],
+    [isOffline, openEditSheet, t],
   );
 
   return (
@@ -378,8 +381,16 @@ function ProjectSettingsBody({
         projectId={selectedHost.projectId}
         projectViewKey={project.viewKey}
         client={client}
+        isOffline={isOffline}
         supportsCustomIcon={supportsCustomIcon}
         snapshot={editSnapshot}
+      />
+
+      <HostOfflineConnectionBanner
+        serverId={selectedHost.serverId}
+        showFallback={isOffline && Boolean(loadedConfig)}
+        title={t("workspace.terminal.hostDisconnected")}
+        testID="project-settings-offline-alert"
       />
 
       {renderContent({
@@ -392,18 +403,26 @@ function ProjectSettingsBody({
         queryKey,
         client,
         onReload: handleReload,
-        isHostGone,
+        isOffline,
         onBackToProjects,
       })}
 
-      {!readQuery.isLoading && !isHostGone ? (
-        <ProjectDangerZone removing={isRemoving} onRemove={onRemoveProject} />
+      {!readQuery.isLoading && (!isOffline || Boolean(loadedConfig)) ? (
+        <ProjectDangerZone removing={isRemoving} disabled={isOffline} onRemove={onRemoveProject} />
       ) : null}
     </View>
   );
 }
 
-function ProjectDangerZone({ removing, onRemove }: { removing: boolean; onRemove: () => void }) {
+function ProjectDangerZone({
+  removing,
+  disabled,
+  onRemove,
+}: {
+  removing: boolean;
+  disabled: boolean;
+  onRemove: () => void;
+}) {
   const { t } = useTranslation();
   return (
     <SettingsSection
@@ -420,7 +439,7 @@ function ProjectDangerZone({ removing, onRemove }: { removing: boolean; onRemove
             variant="outline"
             onPress={onRemove}
             loading={removing}
-            disabled={removing}
+            disabled={removing || disabled}
             testID="project-settings-remove-button"
           >
             {removing
@@ -441,9 +460,9 @@ interface RenderContentInput {
   readError: ProjectConfigRpcError | null;
   selectedHost: ProjectHostEntry;
   queryKey: readonly [string, string, string];
-  client: DaemonClient;
+  client: DaemonClient | null;
   onReload: () => void;
-  isHostGone: boolean;
+  isOffline: boolean;
   onBackToProjects: () => void;
 }
 
@@ -457,10 +476,10 @@ function renderContent({
   queryKey,
   client,
   onReload,
-  isHostGone,
+  isOffline,
   onBackToProjects,
 }: RenderContentInput) {
-  if (readQuery.isLoading) {
+  if (readQuery.isLoading && !loadedConfig) {
     return (
       <View style={styles.centered}>
         <LoadingSpinner color={ResolveSpinnerColor()} />
@@ -468,15 +487,15 @@ function renderContent({
     );
   }
 
-  if (readQuery.isError) {
+  if (readQuery.isError && !loadedConfig) {
     return <ReadFailureCallout kind="transport" error={readQuery.error} onReload={onReload} />;
   }
 
-  if (readError) {
+  if (readError && !loadedConfig) {
     return <ReadFailureCallout kind={readError.code} error={null} onReload={onReload} />;
   }
 
-  if (isHostGone) {
+  if (isOffline && !loadedConfig) {
     return <NoEditableTarget onBackToProjects={onBackToProjects} />;
   }
 
@@ -498,6 +517,7 @@ function renderContent({
       repoRoot={selectedHost.repoRoot}
       queryKey={queryKey}
       client={client}
+      isOffline={isOffline}
       onReload={onReload}
     />
   );
@@ -578,7 +598,8 @@ interface ProjectConfigFormProps {
   hasUncommittedWorktreeSetupChanges: boolean;
   repoRoot: string;
   queryKey: readonly [string, string, string];
-  client: DaemonClient;
+  client: DaemonClient | null;
+  isOffline: boolean;
   onReload: () => void;
 }
 
@@ -589,6 +610,7 @@ function ProjectConfigForm({
   repoRoot,
   queryKey,
   client,
+  isOffline,
   onReload,
 }: ProjectConfigFormProps) {
   const { t } = useTranslation();
@@ -612,6 +634,9 @@ function ProjectConfigForm({
       config: PaseoConfigRaw;
       expectedRevision: PaseoConfigRevision | null;
     }) => {
+      if (!client || isOffline) {
+        throw new Error(t("workspace.terminal.hostDisconnected"));
+      }
       return client.writeProjectConfig({
         repoRoot,
         config: input.config,
@@ -794,7 +819,7 @@ function ProjectConfigForm({
 
   const isStale = writeError?.code === "stale_project_config";
   const isWriteFailed = writeError?.code === "write_failed";
-  const saveDisabled = saveMutation.isPending || isStale || hasInvalidScripts;
+  const saveDisabled = isOffline || saveMutation.isPending || isStale || hasInvalidScripts;
 
   return (
     <View>
@@ -898,7 +923,12 @@ function ProjectConfigForm({
             title={t("settings.project.writeFailures.staleTitle")}
             description={t("settings.project.writeFailures.staleDescription")}
           >
-            <Button testID="stale-callout-action-0" onPress={handleReload} variant="outline">
+            <Button
+              testID="stale-callout-action-0"
+              onPress={handleReload}
+              disabled={isOffline}
+              variant="outline"
+            >
               {t("settings.project.actions.reload")}
             </Button>
           </Alert>
@@ -914,10 +944,20 @@ function ProjectConfigForm({
             title={t("settings.project.writeFailures.failedTitle")}
             description={t("settings.project.writeFailures.failedDescription")}
           >
-            <Button testID="write-failed-callout-action-0" onPress={handleSave} variant="outline">
+            <Button
+              testID="write-failed-callout-action-0"
+              onPress={handleSave}
+              disabled={isOffline || saveMutation.isPending}
+              variant="outline"
+            >
               {t("settings.project.actions.tryAgain")}
             </Button>
-            <Button testID="write-failed-callout-action-1" onPress={handleReload} variant="outline">
+            <Button
+              testID="write-failed-callout-action-1"
+              onPress={handleReload}
+              disabled={isOffline}
+              variant="outline"
+            >
               {t("settings.project.actions.reload")}
             </Button>
           </Alert>
