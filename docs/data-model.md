@@ -284,17 +284,19 @@ unique per `(subscriber_agent_id, target_agent_id, COALESCE(target_server_id, ''
 
 ### Access
 
-The `access` module stores who may connect. `access_policy` holds the one policy row (open or
-protected, and whether relay connections require authentication). The relay requirement is a
-one-way latch, and a daemon password makes the effective policy protected whatever the row says.
-`accounts` holds the owner and
-invited accounts with their permissions, `service` flag, plugin `metadata` and avatar revision.
-Version 2 replaced the `kind` column, so a daemon that only knows version 1 refuses the file.
-`device_credentials` holds each
-account's device public keys, never a secret, and `pairing_invitations` holds the SHA-256 hash of
-each single-use invitation token with its target and expiry. Revoking sets `revoked_at` and keeps
-the row. Avatar images live in `accounts/avatars/` because the database stores only their
-revision. See [permissions.md](permissions.md).
+The `access` module stores who may connect. `access_policy` holds the one policy row (`open` or
+`protected`, and whether invite-only relay is on). Invite-only relay only ever turns on, and a host
+password is stored separately in `config.json` without changing the policy row. `accounts` holds
+the owner and invited accounts with their permissions, `service` flag, plugin `metadata`, and avatar
+revision. Version 2 replaced the `kind` column, so a daemon that only knows version 1 refuses the
+file. `device_credentials` holds each account's saved sign-in public keys, never a secret, and
+`pairing_invitations` holds the SHA-256 hash of each single-use invite token with its target and
+expiry. Signing a device out or revoking an account sets `revoked_at` and keeps the row. Avatar
+images live in `accounts/avatars/` because the database stores only their revision. Downgrading to
+Stable `v0.22.4` keeps a host password enforced, while access control and invite-only relay do not
+exist in `v0.22.4` so a host without a password accepts connections without an invite while
+`v0.22.4` runs; nothing is lost on disk and settings return on upgrade. See
+[permissions.md](permissions.md).
 
 ### MCP Server tokens
 

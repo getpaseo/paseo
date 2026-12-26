@@ -627,6 +627,8 @@ export async function expectSignOutHoldsStill(page: Page, held: ClientRequestRou
   const before = await measure();
   await confirmSignOut(page, "sign-out-device");
   await held.waitForHeldRequest();
-  await expect(confirmButton(page, "sign-out-device")).toBeDisabled();
+  const confirm = page.getByTestId("sign-out-device-confirm");
+  await expect(confirm).toBeDisabled();
+  await expect(confirm).toHaveText("Signing out...");
   expect(await measure()).toEqual(before);
 }

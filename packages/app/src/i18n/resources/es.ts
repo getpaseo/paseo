@@ -2091,7 +2091,7 @@ export const es: TranslationResources = {
       npm: {
         install: "Instala Paseo en tu ordenador",
         start: "Inícialo",
-        getPairingLink: "Activa el relay para obtener un enlace de emparejamiento",
+        getPairingLink: "Activa el relay para obtener un enlace de invitación",
         getQrCode: "Activa el relay para obtener un código QR",
       },
       docker: {
@@ -2290,12 +2290,12 @@ export const es: TranslationResources = {
       title: "Acceso",
       passwordLabel: "Contraseña del host",
       passwordOff: "Desactivada",
-      passwordNotSetHint: "Cualquiera con un enlace de emparejamiento puede conectarse",
+      passwordNotSetHint: "Cualquiera que pueda acceder a este host puede conectarse",
       passwordOn: "Activada",
       passwordSetHint: "Obligatoria para conexiones remotas",
       passwordEnvHint: "Definida por PASEO_PASSWORD",
       yourAccountTitle: "Tu cuenta",
-      sharedTitle: "Acceso compartido",
+      sharedTitle: "Personas",
       enableLabel: "Control de acceso",
       enableHint: "Los dispositivos deben iniciar sesión para conectarse",
       enableWithPasswordHint: "Invita a otras personas a este host",
@@ -2312,8 +2312,10 @@ export const es: TranslationResources = {
       online: "En línea",
       revoke: "Revocar",
       signOut: "Cerrar sesión",
+      signingOut: "Cerrando sesión...",
       signOutTitle: "Cerrar sesión en {{name}}",
       remove: "Eliminar",
+      removing: "Eliminando...",
       removeTitle: "Eliminar a {{name}}",
       connectAnotherDevice: "Conectar otro dispositivo",
       inviteSomeone: "Invitar a alguien",
@@ -2333,6 +2335,8 @@ export const es: TranslationResources = {
       changeBusy: "Todavía se está guardando otro cambio. Inténtalo de nuevo.",
       changeConnectionLost:
         "Se perdió la conexión. Paseo no pudo confirmar que se hiciera el cambio.",
+      signOutError: "No se pudo cerrar sesión",
+      removeError: "No se pudo eliminar",
       revokeError: "No se pudo revocar",
     },
     accessControl: {
@@ -2402,8 +2406,7 @@ export const es: TranslationResources = {
         removeKeepsAccessControlAndSignsIn:
           "El control de acceso sigue activado. Los dispositivos nuevos necesitarán una invitación. Este dispositivo inicia sesión como {{name}}.",
       },
-      removeWarning:
-        "Cualquiera con un enlace de emparejamiento o acceso a la red podrá conectarse sin contraseña.",
+      removeWarning: "Cualquiera que pueda acceder a este host podrá conectarse sin contraseña.",
       disconnected: "Desconectados hasta iniciar sesión",
       fields: {
         current: "Contraseña actual",
@@ -2476,13 +2479,13 @@ export const es: TranslationResources = {
       mobile: "Móvil",
       hub: "Hub",
       plugin: "Plugin",
-      client: "Cliente",
+      client: "Dispositivo",
       host: "Host",
     },
     auth: {
       localMachine: "Equipo local",
       password: "Contraseña",
-      openAccess: "Acceso abierto",
+      openAccess: "No hace falta iniciar sesión",
       hub: "Hub",
     },
     details: {
@@ -2529,8 +2532,8 @@ export const es: TranslationResources = {
         "Este host requiere un método de inicio de sesión que esta versión de Paseo no admite.",
     },
     pairingRequired: {
-      title: "Emparejamiento requerido",
-      description: "Vuelve a emparejar este dispositivo con el host para conectar.",
+      title: "Invitación requerida",
+      description: "Pide una nueva invitación a un propietario para conectar.",
     },
     inviteRequired: {
       title: "Invitación requerida",
@@ -2572,7 +2575,7 @@ export const es: TranslationResources = {
     shortStatus: {
       passwordRequired: "Contraseña requerida",
       updateRequired: "Actualización requerida",
-      pairingRequired: "Emparejamiento requerido",
+      pairingRequired: "Invitación requerida",
       inviteRequired: "Invitación requerida",
       accessRevoked: "Acceso revocado",
       refused: "Rechazado",
@@ -2646,7 +2649,7 @@ export const es: TranslationResources = {
         description: "Conexión de retransmisión cifrada.",
       },
       pasteLink: {
-        title: "Pegar enlace de emparejamiento",
+        title: "Pegar enlace de invitación",
         description: "Conexión de retransmisión cifrada.",
       },
     },
@@ -2663,7 +2666,7 @@ export const es: TranslationResources = {
       modes: {
         form: "Formulario",
         uri: "URI",
-        uriOnlyLink: "Los enlaces de emparejamiento solo funcionan como URI",
+        uriOnlyLink: "Los enlaces de invitación solo funcionan como URI",
       },
       passwordVisibility: {
         show: "Mostrar contraseña",
@@ -2698,7 +2701,7 @@ export const es: TranslationResources = {
       helper: "Conéctate a un daemon de Paseo en el host remoto.",
       fields: {
         target: "Host SSH",
-        password: "Contraseña del daemon",
+        password: "Contraseña del host",
         optional: "Opcional",
       },
       passwordVisibility: {
@@ -2717,23 +2720,23 @@ export const es: TranslationResources = {
       },
     },
     link: {
-      title: "Pegar enlace de emparejamiento",
-      helper: "Pegue el enlace de emparejamiento de su servidor.",
-      label: "Enlace de emparejamiento",
+      title: "Pegar enlace de invitación",
+      helper: "Pega el enlace de invitación de tu host.",
+      label: "Enlace de invitación",
       errors: {
-        required: "Pegue un enlace de emparejamiento (.../#offer=...)",
+        required: "Pega un enlace de invitación (.../#offer=...)",
         missingOffer: "El enlace debe incluir#offer=...",
         emptyOffer: "La carga útil de la oferta está vacía",
-        invalid: "Enlace de emparejamiento no válido",
-        unableToPair: "No se puede emparejar el host",
+        invalid: "Enlace de invitación no válido",
+        unableToPair: "No se pudo conectar con el host",
       },
       alert: {
-        failedTitle: "El emparejamiento falló",
+        failedTitle: "La conexión falló",
       },
       actions: {
         cancel: "Cancelar",
-        pair: "Par",
-        pairing: "Emparejamiento...",
+        pair: "Conectar",
+        pairing: "Conectando...",
       },
     },
     scan: {
@@ -2743,19 +2746,18 @@ export const es: TranslationResources = {
         'El escaneoQRno es compatible con la compilación web. Utilice "Pegar enlace" en su lugar.',
       backToSettings: "Volver a configuración",
       cameraPermissionTitle: "Permiso de cámara",
-      cameraPermissionBody:
-        "Permita el acceso a la cámara para escanear el códigoQRde emparejamiento de su demonio.",
+      cameraPermissionBody: "Permite el acceso a la cámara para escanear el código QR de tu host.",
       grantPermission: "Conceder permiso",
-      unableToPair: "No se puede emparejar el host",
+      unableToPair: "No se pudo conectar con el host",
       errorTitle: "Error",
     },
     device: {
-      loadingOffer: "Cargando oferta de maridaje...",
-      failedToLoadOffer: "No se pudo cargar la oferta de emparejamiento.",
-      relayDisabled: "El relé no está habilitado. Habilite el relé para emparejar un dispositivo.",
+      loadingOffer: "Cargando enlace de conexión...",
+      failedToLoadOffer: "No se pudo cargar el enlace de conexión.",
+      relayDisabled: "El relé no está habilitado. Habilita el relé para conectar un dispositivo.",
       enableTitle: "¿Habilitar el relé?",
       enableDescription:
-        "El relé permite conectar este dispositivo desde cualquier lugar. El tráfico de emparejamiento está cifrado de extremo a extremo.",
+        "El relé permite conectar este dispositivo desde cualquier lugar. El tráfico está cifrado de extremo a extremo.",
       relayDocs: "Cómo funciona el relé",
       relayDocsAccessibility: "Leer cómo funciona el relé de Paseo",
       enableRelay: "Habilitar relé",
@@ -2766,14 +2768,14 @@ export const es: TranslationResources = {
       tailscaleDocs: "Configurar Tailscale",
       tailscaleDocsAccessibility: "Leer cómo conectarse con Tailscale",
       updateRequired: "Actualice el host para habilitar el relé desde Paseo Desktop.",
-      unavailable: "Oferta de maridaje no disponible.",
+      unavailable: "Enlace de conexión no disponible.",
       hint: "Escanee este códigoQRconPaseoen su teléfono o copie el enlace a continuación.",
       securityWarning:
-        "Trata este enlace de emparejamiento como una contraseña. Cualquiera que lo tenga puede acceder a este daemon.",
+        "Trata este enlace como una contraseña. Cualquiera que lo tenga puede acceder a este host.",
       passwordProtected:
         "Contraseña obligatoria. Los dispositivos que escaneen este código deberán introducir la contraseña de este host.",
       qrUnavailable: "CódigoQRno disponible.",
-      qrAccessibility: "Código QR de emparejamiento",
+      qrAccessibility: "Código QR de conexión",
       retry: "Rever",
       copy: "Copiar",
       copied: "Copiado",
