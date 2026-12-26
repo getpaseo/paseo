@@ -143,6 +143,28 @@ function editCommandItem(
   };
 }
 
+/**
+ * The first accelerator is the visible menu item; the rest are hidden duplicates that register
+ * alternate keys for the same zoom action (a dedicated plus key, the numeric keypad).
+ */
+function zoomMenuItems(
+  label: string,
+  accelerators: [primary: string, ...alternates: string[]],
+  enabled: boolean,
+  applyZoom: (contents: Electron.WebContents) => void,
+): Electron.MenuItemConstructorOptions[] {
+  const click = withBrowserWindow((win) => {
+    applyZoom(win.webContents);
+  });
+  return accelerators.map((accelerator, index) => ({
+    label,
+    accelerator,
+    enabled,
+    visible: index === 0,
+    click,
+  }));
+}
+
 export function buildApplicationMenuTemplate(
   options: ApplicationMenuOptions,
   capturing: boolean,
@@ -202,30 +224,30 @@ export function buildApplicationMenuTemplate(
     {
       label: "View",
       submenu: [
-        {
-          label: "Zoom In",
-          accelerator: "CmdOrCtrl+=",
-          enabled: zoomEnabled,
-          click: withBrowserWindow((win) => {
-            win.webContents.setZoomLevel(win.webContents.getZoomLevel() + 0.5);
-          }),
-        },
-        {
-          label: "Zoom Out",
-          accelerator: "CmdOrCtrl+-",
-          enabled: zoomEnabled,
-          click: withBrowserWindow((win) => {
-            win.webContents.setZoomLevel(win.webContents.getZoomLevel() - 0.5);
-          }),
-        },
-        {
-          label: "Actual Size",
-          accelerator: "CmdOrCtrl+0",
-          enabled: zoomEnabled,
-          click: withBrowserWindow((win) => {
-            win.webContents.setZoomLevel(0);
-          }),
-        },
+        ...zoomMenuItems(
+          "Zoom In",
+          ["CmdOrCtrl+=", "CmdOrCtrl+Plus", "CmdOrCtrl+numadd"],
+          zoomEnabled,
+          (contents) => {
+            contents.setZoomLevel(contents.getZoomLevel() + 0.5);
+          },
+        ),
+        ...zoomMenuItems(
+          "Zoom Out",
+          ["CmdOrCtrl+-", "CmdOrCtrl+numsub"],
+          zoomEnabled,
+          (contents) => {
+            contents.setZoomLevel(contents.getZoomLevel() - 0.5);
+          },
+        ),
+        ...zoomMenuItems(
+          "Actual Size",
+          ["CmdOrCtrl+0", "CmdOrCtrl+num0"],
+          zoomEnabled,
+          (contents) => {
+            contents.setZoomLevel(0);
+          },
+        ),
         { type: "separator" },
         {
           label: "Reload",
