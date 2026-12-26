@@ -43,9 +43,11 @@ function serverBadge(
 export function ServerSection({
   model,
   status,
+  disabled = false,
 }: {
   model: McpServerModel;
   status: McpServerStatus;
+  disabled?: boolean;
 }) {
   const { t } = useTranslation();
   const configure = useMutation({
@@ -78,7 +80,8 @@ export function ServerSection({
           hint={t("mcpServer.server.enableHint")}
           labelAccessory={statusBadge}
           value={enabled}
-          onValueChange={configure.isPending ? undefined : setEnabled}
+          disabled={disabled || configure.isPending}
+          onValueChange={disabled || configure.isPending ? undefined : setEnabled}
           error={
             configure.error
               ? t("mcpServer.server.saveFailed", { message: configure.error.message })
@@ -96,10 +99,12 @@ export function UrlsSection({
   serverId,
   model,
   status,
+  disabled = false,
 }: {
   serverId: string;
   model: McpServerModel;
   status: McpServerStatus;
+  disabled?: boolean;
 }) {
   const { t } = useTranslation();
   const [editingCustomUrl, setEditingCustomUrl] = useState(false);
@@ -115,12 +120,13 @@ export function UrlsSection({
         ) : (
           hostUrls.map((url) => <HostUrlRow key={url} status={status} url={url} />)
         )}
-        <TunnelRow serverId={serverId} model={model} status={status} />
-        <CustomUrlRow model={model} status={status} onEdit={openCustomUrl} />
+        <TunnelRow serverId={serverId} model={model} status={status} disabled={disabled} />
+        <CustomUrlRow model={model} status={status} disabled={disabled} onEdit={openCustomUrl} />
       </SettingsCard>
       <CustomUrlSheet
         model={model}
         status={status}
+        disabled={disabled}
         visible={editingCustomUrl}
         onClose={closeCustomUrl}
       />
@@ -223,10 +229,12 @@ function TunnelRow({
   serverId,
   model,
   status,
+  disabled = false,
 }: {
   serverId: string;
   model: McpServerModel;
   status: McpServerStatus;
+  disabled?: boolean;
 }) {
   const { t } = useTranslation();
   const copy = useCopy();
@@ -274,7 +282,7 @@ function TunnelRow({
       {view.kind === "none" ? (
         <DropdownMenu>
           <DropdownTrigger
-            disabled={view.requiresAuth}
+            disabled={disabled || view.requiresAuth}
             accessibilityRole="button"
             accessibilityLabel={t("mcpServer.urls.tunnelAdd")}
             testID="mcp-server-tunnel-add"
@@ -301,7 +309,7 @@ function TunnelRow({
             <Button
               variant="outline"
               onPress={retry}
-              disabled={choose.isPending}
+              disabled={disabled || choose.isPending}
               testID="mcp-server-tunnel-retry"
             >
               {t("common.actions.retry")}
@@ -309,7 +317,7 @@ function TunnelRow({
           ) : null}
           <SettingsRowMenu
             label={t("mcpServer.urls.tunnelActions")}
-            disabled={choose.isPending}
+            disabled={disabled || choose.isPending}
             testID="mcp-server-tunnel-menu"
           >
             <DropdownMenuItem onSelect={stop} testID="mcp-server-tunnel-stop">
@@ -326,10 +334,12 @@ function TunnelRow({
 function CustomUrlRow({
   model,
   status,
+  disabled = false,
   onEdit,
 }: {
   model: McpServerModel;
   status: McpServerStatus;
+  disabled?: boolean;
   onEdit(): void;
 }) {
   const { t } = useTranslation();
@@ -349,6 +359,7 @@ function CustomUrlRow({
     return (
       <SettingsAddRow
         label={t("mcpServer.urls.customUrlAdd")}
+        disabled={disabled}
         onPress={onEdit}
         testID="mcp-server-public-url-add"
       />
@@ -373,7 +384,7 @@ function CustomUrlRow({
         ) : null}
         <SettingsRowMenu
           label={t("mcpServer.urls.customUrlActions")}
-          disabled={remove.isPending}
+          disabled={disabled || remove.isPending}
           testID="mcp-server-public-url-menu"
         >
           <DropdownMenuItem onSelect={onEdit} testID="mcp-server-public-url-edit">
@@ -418,11 +429,13 @@ function EditSheet({
 function CustomUrlSheet({
   model,
   status,
+  disabled = false,
   visible,
   onClose,
 }: {
   model: McpServerModel;
   status: McpServerStatus;
+  disabled?: boolean;
   visible: boolean;
   onClose(): void;
 }) {
@@ -434,7 +447,7 @@ function CustomUrlSheet({
       onClose={onClose}
       testID="mcp-server-public-url-sheet"
     >
-      <CustomUrlForm model={model} status={status} onDone={onClose} />
+      <CustomUrlForm model={model} status={status} disabled={disabled} onDone={onClose} />
     </EditSheet>
   );
 }
@@ -442,10 +455,12 @@ function CustomUrlSheet({
 function CustomUrlForm({
   model,
   status,
+  disabled = false,
   onDone,
 }: {
   model: McpServerModel;
   status: McpServerStatus;
+  disabled?: boolean;
   onDone(): void;
 }) {
   const { t } = useTranslation();
@@ -481,7 +496,7 @@ function CustomUrlForm({
         variant="default"
         onPress={submit}
         loading={save.isPending}
-        disabled={save.isPending}
+        disabled={disabled || save.isPending}
         testID="mcp-server-public-url-save"
       >
         {t("common.actions.save")}

@@ -29,44 +29,66 @@ export function McpServerSettings({
   const resolvedModel = model ?? mcpServerModelFor(serverId);
   const state = useMcpServer(resolvedModel);
 
-  if (state.host === "offline" || state.host === "unsupported") {
+  if (state.host === "unsupported") {
     return (
       <SettingsCard>
-        <SettingsRow
-          hint={t(state.host === "offline" ? "mcpServer.unavailable" : "mcpServer.unsupported")}
-          testID="mcp-server-unavailable"
-        />
+        <SettingsRow hint={t("mcpServer.unsupported")} testID="mcp-server-unavailable" />
       </SettingsCard>
     );
   }
-  if (state.status.kind === "error") {
+  const isOffline = state.host === "offline";
+  const view = state.host === "online" ? state : state.last;
+  if (!view || (isOffline && view.status.kind !== "ready")) {
+    return (
+      <SettingsCard>
+        <SettingsRow hint={t("mcpServer.unavailable")} testID="mcp-server-unavailable" />
+      </SettingsCard>
+    );
+  }
+  if (view.status.kind === "error") {
     return (
       <InlineAlert
         size="sm"
         variant="error"
-        title={t("mcpServer.loadFailed", { message: state.status.message })}
+        title={t("mcpServer.loadFailed", { message: view.status.message })}
       />
     );
   }
-  if (state.status.kind === "loading") {
+  if (view.status.kind === "loading") {
     return (
       <View style={styles.loading} testID="mcp-server-loading">
         <LoadingSpinner size="large" color={styles.spinnerColor.color} />
       </View>
     );
   }
-  const status = state.status.value;
+  const status = view.status.value;
   return (
     <View>
-      <ServerSection model={resolvedModel} status={status} />
-      <UrlsSection serverId={serverId} model={resolvedModel} status={status} />
+      {isOffline ? (
+        <View style={styles.offlineAlert}>
+          <InlineAlert
+            size="sm"
+            variant="warning"
+            title={t("workspace.terminal.hostDisconnected")}
+            testID="mcp-server-offline-alert"
+          />
+        </View>
+      ) : null}
+      <ServerSection model={resolvedModel} status={status} disabled={isOffline} />
+      <UrlsSection serverId={serverId} model={resolvedModel} status={status} disabled={isOffline} />
       <AccessSection
         model={resolvedModel}
         status={status}
-        signInSupported={state.signIn}
-        access={state.access}
+        signInSupported={view.signIn}
+        access={view.access}
+        disabled={isOffline}
       />
-      <SetupGuidesSection model={resolvedModel} status={status} signInSupported={state.signIn} />
+      <SetupGuidesSection
+        model={resolvedModel}
+        status={status}
+        signInSupported={view.signIn}
+        disabled={isOffline}
+      />
     </View>
   );
 }
@@ -75,10 +97,12 @@ function SetupGuidesSection({
   model,
   status,
   signInSupported,
+  disabled = false,
 }: {
   model: McpServerModel;
   status: McpServerStatus;
   signInSupported: boolean;
+  disabled?: boolean;
 }) {
   const { t } = useTranslation();
   const [connecting, setConnecting] = useState(false);
@@ -94,6 +118,7 @@ function SetupGuidesSection({
           <SettingsDetailRow
             label={t("mcpServer.guides.connect")}
             hint={t("mcpServer.guides.connectHint")}
+            disabled={disabled}
             onPress={openConnect}
             testID="mcp-server-connect-app"
           />
@@ -111,6 +136,9 @@ function SetupGuidesSection({
 }
 
 const styles = StyleSheet.create((theme) => ({
+  offlineAlert: {
+    marginBottom: theme.spacing[4],
+  },
   loading: {
     paddingVertical: theme.spacing[8],
     alignItems: "center",

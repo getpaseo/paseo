@@ -8,6 +8,7 @@ import { SafeAreaInsetsContext } from "react-native-safe-area-context";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
+import { ActionRegistryProvider, createActionRegistry, createActionScopeStore } from "@/actions";
 import { SettingsLeaveGuard } from "@/components/settings/unsaved-changes";
 import { ToastProvider } from "@/contexts/toast-context";
 import { defaultHostAppearance } from "@/hosts/appearance";
@@ -59,10 +60,12 @@ function createFakeClient(options?: {
 }): {
   client: DaemonClient;
   removeProject: ReturnType<typeof vi.fn>;
+  renameProject: ReturnType<typeof vi.fn>;
 } {
   const removeProject = vi.fn(
     options?.removeProjectImpl ?? (async () => ({ removedWorkspaceIds: [] })),
   );
+  const renameProject = vi.fn(async () => ({ requestId: "rename-1" }));
   const client = {
     isConnected: true,
     getLastServerInfoMessage: () => null,
@@ -83,9 +86,10 @@ function createFakeClient(options?: {
       revision: { mtimeMs: 1, size: 2 },
     })),
     writeProjectConfig: vi.fn(),
+    renameProject,
     removeProject,
   } as unknown as DaemonClient;
-  return { client, removeProject };
+  return { client, removeProject, renameProject };
 }
 
 function seedProjectSession(input: {
@@ -137,11 +141,17 @@ function SettingsRoute({ children }: { children: ReactNode }) {
   );
 }
 
-function ViewportProviders({ children }: { children: ReactNode }) {
+function ViewportProviders({
+  compact = true,
+  children,
+}: {
+  compact?: boolean;
+  children: ReactNode;
+}) {
   return (
     <SafeAreaInsetsContext.Provider value={ZERO_INSETS}>
       <ViewportProvider>
-        <CompactViewportContext.Provider value={true}>
+        <CompactViewportContext.Provider value={compact}>
           <PortalProvider>{children}</PortalProvider>
         </CompactViewportContext.Provider>
       </ViewportProvider>
@@ -149,17 +159,32 @@ function ViewportProviders({ children }: { children: ReactNode }) {
   );
 }
 
-function Providers({ queryClient, children }: { queryClient: QueryClient; children: ReactNode }) {
+function Providers({
+  queryClient,
+  compact = true,
+  children,
+}: {
+  queryClient: QueryClient;
+  compact?: boolean;
+  children: ReactNode;
+}) {
+  const [registries] = React.useState(() => {
+    const scopes = createActionScopeStore();
+    const actions = createActionRegistry({ scopes });
+    return { scopes, actions };
+  });
   return (
-    <QueryClientProvider client={queryClient}>
-      <I18nextProvider i18n={i18n}>
-        <ToastProvider>
-          <ViewportProviders>
-            <SettingsRoute>{children}</SettingsRoute>
-          </ViewportProviders>
-        </ToastProvider>
-      </I18nextProvider>
-    </QueryClientProvider>
+    <ActionRegistryProvider actions={registries.actions} scopes={registries.scopes}>
+      <QueryClientProvider client={queryClient}>
+        <I18nextProvider i18n={i18n}>
+          <ToastProvider>
+            <ViewportProviders compact={compact}>
+              <SettingsRoute>{children}</SettingsRoute>
+            </ViewportProviders>
+          </ToastProvider>
+        </I18nextProvider>
+      </QueryClientProvider>
+    </ActionRegistryProvider>
   );
 }
 
@@ -188,9 +213,11 @@ afterEach(() => {
 async function mountProjectSettings(options?: {
   removeProjectImpl?: (projectId: string) => Promise<{ removedWorkspaceIds: string[] }>;
   projectRemoveSupported?: boolean;
+  compact?: boolean;
 }) {
-  await page.viewport(390, 844);
-  const { client, removeProject } = createFakeClient({
+  const compact = options?.compact ?? true;
+  await page.viewport(compact ? 390 : 1280, compact ? 844 : 800);
+  const { client, removeProject, renameProject } = createFakeClient({
     removeProjectImpl: options?.removeProjectImpl,
   });
   seedProjectSession({ client, projectRemoveSupported: options?.projectRemoveSupported });
@@ -201,7 +228,7 @@ async function mountProjectSettings(options?: {
   const root = createRoot(container);
   act(() => {
     root.render(
-      <Providers queryClient={queryClient}>
+      <Providers queryClient={queryClient} compact={compact}>
         <ProjectSettingsScreen
           serverId={SERVER_ID}
           projectId={PROJECT_ID}
@@ -214,9 +241,23 @@ async function mountProjectSettings(options?: {
   await expect
     .poll(() => container.querySelector('[data-testid="project-settings-remove-button"]'))
     .not.toBeNull();
+  const updateRuntimeSnapshot = (patch: Record<string, unknown>) => {
+    const runtime = getHostRuntimeStore() as unknown as {
+      controllers: Map<string, HostRuntimeController>;
+    };
+    const controller = runtime.controllers.get(SERVER_ID) as unknown as {
+      updateSnapshot: (next: Record<string, unknown>) => void;
+    };
+    act(() => {
+      controller?.updateSnapshot(patch);
+    });
+  };
   return {
     container,
+    client,
     removeProject,
+    renameProject,
+    updateRuntimeSnapshot,
     onBackToProjects,
     unmount: () => {
       act(() => root.unmount());
@@ -449,5 +490,70 @@ describe("ProjectSettingsScreen remove project", () => {
     });
 
     expect(onBackToProjects).not.toHaveBeenCalled();
+  });
+
+  it("keeps an open Edit Project draft across offline status and null client swap, and saves on reconnect", async () => {
+    const { container, client, renameProject, updateRuntimeSnapshot } = await mountProjectSettings({
+      compact: false,
+    });
+
+    const editButton = container.querySelector<HTMLElement>('[data-testid="project-edit-button"]');
+    expect(editButton).not.toBeNull();
+    await act(async () => {
+      editButton?.click();
+    });
+
+    const getNameInput = () => {
+      const el = document.querySelector<HTMLElement>('[data-testid="project-edit-name"]');
+      const input =
+        el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement
+          ? el
+          : el?.querySelector<HTMLInputElement | HTMLTextAreaElement>("input, textarea");
+      if (!input) throw new Error("Missing project-edit-name input");
+      return input;
+    };
+    const setName = (value: string) => {
+      const input = getNameInput();
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+      setter?.call(input, value);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    };
+    const getSaveButton = () => {
+      const button = document.querySelector<HTMLElement>('[data-testid="project-edit-save"]');
+      if (!button) throw new Error("Missing project-edit-save button");
+      return button;
+    };
+
+    await expect
+      .poll(() => document.querySelector('[data-testid="project-edit-name"]'))
+      .not.toBeNull();
+    await act(async () => {
+      setName("Renamed Draft");
+    });
+
+    // Disconnect with retained client: screen passes isOffline, alert shows, Save disabled.
+    updateRuntimeSnapshot({ connectionStatus: "offline", client });
+    expect(getNameInput().value).toBe("Renamed Draft");
+    expect(
+      document.querySelector('[data-testid="project-edit-offline-alert"]')?.textContent,
+    ).toContain("Host is not connected");
+    expect(getSaveButton().getAttribute("aria-disabled")).toBe("true");
+    await act(async () => {
+      getSaveButton().click();
+    });
+    expect(renameProject).not.toHaveBeenCalled();
+
+    // Connection swap publishes null client: screen keeps ProjectEditSheet mounted with draft intact.
+    updateRuntimeSnapshot({ connectionStatus: "offline", client: null });
+    expect(getNameInput().value).toBe("Renamed Draft");
+    expect(getSaveButton().getAttribute("aria-disabled")).toBe("true");
+
+    // Reconnect: same draft saves.
+    updateRuntimeSnapshot({ connectionStatus: "online", client });
+    expect(getNameInput().value).toBe("Renamed Draft");
+    await act(async () => {
+      getSaveButton().click();
+    });
+    expect(renameProject).toHaveBeenCalledWith(PROJECT_ID, "Renamed Draft");
   });
 });

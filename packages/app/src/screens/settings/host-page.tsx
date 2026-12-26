@@ -314,6 +314,7 @@ export function HostToolsPage({ serverId }: { serverId: string }) {
   const { t } = useTranslation();
   const host = useHostProfile(serverId);
   const isConnected = useHostRuntimeIsConnected(serverId);
+  const { config } = useDaemonConfig(serverId);
 
   if (!host) {
     return <HostNotFound />;
@@ -321,7 +322,7 @@ export function HostToolsPage({ serverId }: { serverId: string }) {
 
   return (
     <View>
-      {isConnected ? (
+      {isConnected || config ? (
         <>
           <SettingsSection title={t("settings.host.tools.instructionsTitle")}>
             <SettingsCard>
@@ -348,6 +349,7 @@ export function HostWorkspacesPage({ serverId }: { serverId: string }) {
   const { t } = useTranslation();
   const host = useHostProfile(serverId);
   const isConnected = useHostRuntimeIsConnected(serverId);
+  const { config } = useDaemonConfig(serverId);
 
   if (!host) {
     return <HostNotFound />;
@@ -356,7 +358,7 @@ export function HostWorkspacesPage({ serverId }: { serverId: string }) {
   return (
     <View>
       <HostConnectionError serverId={serverId} />
-      {isConnected ? (
+      {isConnected || config ? (
         <>
           <SettingsSection title={t("settings.hostSections.workspaces")}>
             <AutoArchiveMergedWorkspacesCard serverId={serverId} />
@@ -420,12 +422,11 @@ export function HostUsagePage({ serverId }: { serverId: string }) {
 
 function HostAgentRuntimeSection({ serverId }: { serverId: string }) {
   const { t } = useTranslation();
-  const isConnected = useHostRuntimeIsConnected(serverId);
   const supportsResume = useHostFeature(serverId, "resumeOnStartupSetting");
   const supportsIdleCleanup = useHostFeature(serverId, "idleRuntimeCleanupSetting");
   const { config } = useDaemonConfig(serverId);
 
-  if (!isConnected || !config || (!supportsResume && !supportsIdleCleanup)) {
+  if (!config || (!supportsResume && !supportsIdleCleanup)) {
     return null;
   }
 
@@ -823,17 +824,20 @@ function AutoArchiveMergedWorkspacesCard({ serverId }: { serverId: string }) {
     [patchConfig],
   );
 
-  if (!isConnected) return null;
-
   return (
     <SettingsCard testID="host-page-auto-archive-merged-workspaces-card">
       <SettingsRow
         label={t("settings.host.workspaces.archiveAfterMerge.label")}
-        hint={t("settings.host.workspaces.archiveAfterMerge.description")}
+        hint={
+          isConnected
+            ? t("settings.host.workspaces.archiveAfterMerge.description")
+            : t("workspace.terminal.hostDisconnected")
+        }
       >
         <Switch
           value={config?.autoArchiveAfterMerge === true}
           onValueChange={handleValueChange}
+          disabled={!isConnected}
           accessibilityLabel={t("settings.host.workspaces.archiveAfterMerge.label")}
           testID="host-page-auto-archive-merged-workspaces-switch"
         />
@@ -860,17 +864,20 @@ function EnableTerminalAgentHooksCard({ serverId }: { serverId: string }) {
     [patchConfig],
   );
 
-  if (!isConnected) return null;
-
   return (
     <SettingsCard testID="host-page-terminal-agent-hooks-card">
       <SettingsRow
         label={t("settings.host.terminalAgents.hooks.label")}
-        hint={t("settings.host.terminalAgents.hooks.description")}
+        hint={
+          isConnected
+            ? t("settings.host.terminalAgents.hooks.description")
+            : t("workspace.terminal.hostDisconnected")
+        }
       >
         <Switch
           value={config?.enableTerminalAgentHooks === true}
           onValueChange={handleValueChange}
+          disabled={!isConnected}
           accessibilityLabel={t("settings.host.terminalAgents.hooks.label")}
           testID="host-page-terminal-agent-hooks-switch"
         />
@@ -879,7 +886,7 @@ function EnableTerminalAgentHooksCard({ serverId }: { serverId: string }) {
   );
 }
 
-function AppendSystemPromptRow({ serverId }: { serverId: string }) {
+export function AppendSystemPromptRow({ serverId }: { serverId: string }) {
   const { t } = useTranslation();
   const isConnected = useHostRuntimeIsConnected(serverId);
   const { config, patchConfig } = useDaemonConfig(serverId);
@@ -926,16 +933,23 @@ function AppendSystemPromptRow({ serverId }: { serverId: string }) {
     setDraft(persistedPrompt);
   }, [persistedPrompt]);
 
-  if (!isConnected) return null;
-
   return (
     <>
       <SettingsRow
         label={t("settings.host.orchestration.systemPrompt.title")}
-        hint={t("settings.host.orchestration.systemPrompt.hint")}
+        hint={
+          isConnected
+            ? t("settings.host.orchestration.systemPrompt.hint")
+            : t("workspace.terminal.hostDisconnected")
+        }
         testID="host-page-append-system-prompt-card"
       >
-        <Button variant="outline" onPress={handleOpen} testID="host-page-append-system-prompt-edit">
+        <Button
+          variant="outline"
+          onPress={handleOpen}
+          disabled={!isConnected}
+          testID="host-page-append-system-prompt-edit"
+        >
           {t("settings.host.orchestration.systemPrompt.edit")}
         </Button>
       </SettingsRow>
@@ -957,6 +971,14 @@ function AppendSystemPromptRow({ serverId }: { serverId: string }) {
             onChangeText={setDraft}
             placeholder={t("settings.host.orchestration.systemPrompt.placeholder")}
           />
+          {!isConnected ? (
+            <InlineAlert
+              size="sm"
+              variant="warning"
+              title={t("workspace.terminal.hostDisconnected")}
+              testID="host-page-append-system-prompt-offline"
+            />
+          ) : null}
           <View style={styles.appendPromptActions}>
             <Button
               variant="ghost"
@@ -969,7 +991,7 @@ function AppendSystemPromptRow({ serverId }: { serverId: string }) {
             <Button
               variant="default"
               onPress={handleSave}
-              disabled={!hasChanges || isSaving}
+              disabled={!isConnected || !hasChanges || isSaving}
               testID="host-page-append-system-prompt-save"
             >
               {isSaving
@@ -1006,6 +1028,7 @@ interface TerminalProfileRowProps {
   profile: TerminalProfile;
   isFirst: boolean;
   isLast: boolean;
+  disabled?: boolean;
   onEdit: (id: string) => void;
   onRemove: (id: string) => void;
   onMoveUp: (id: string) => void;
@@ -1016,6 +1039,7 @@ function TerminalProfileRow({
   profile,
   isFirst,
   isLast,
+  disabled = false,
   onEdit,
   onRemove,
   onMoveUp,
@@ -1063,7 +1087,7 @@ function TerminalProfileRow({
           variant="ghost"
           leftIcon={moveUpIcon}
           onPress={handleMoveUp}
-          disabled={isFirst}
+          disabled={disabled || isFirst}
           accessibilityLabel={t("settings.host.terminalProfiles.moveUp")}
           testID={`terminal-profile-move-up-${profile.id}`}
         />
@@ -1071,7 +1095,7 @@ function TerminalProfileRow({
           variant="ghost"
           leftIcon={moveDownIcon}
           onPress={handleMoveDown}
-          disabled={isLast}
+          disabled={disabled || isLast}
           accessibilityLabel={t("settings.host.terminalProfiles.moveDown")}
           testID={`terminal-profile-move-down-${profile.id}`}
         />
@@ -1079,6 +1103,7 @@ function TerminalProfileRow({
           variant="ghost"
           leftIcon={editProfileIcon}
           onPress={handleEdit}
+          disabled={disabled}
           accessibilityLabel={t("settings.host.terminalProfiles.editProfile")}
           testID={`terminal-profile-edit-${profile.id}`}
         />
@@ -1086,6 +1111,7 @@ function TerminalProfileRow({
           variant="ghost"
           leftIcon={removeProfileIcon}
           onPress={handleRemove}
+          disabled={disabled}
           accessibilityLabel={t("settings.host.terminalProfiles.remove")}
           testID={`terminal-profile-remove-${profile.id}`}
         />
@@ -1258,7 +1284,7 @@ function TerminalProfilesSection({ serverId }: { serverId: string }) {
     [handleAddOpen, isConnected, profiles],
   );
 
-  if (!isConnected) {
+  if (!isConnected && profiles === null) {
     return (
       <View style={settingsStyles.card} testID="terminal-profiles-unavailable">
         <View style={terminalProfileStyles.emptyCard}>
@@ -1278,6 +1304,12 @@ function TerminalProfilesSection({ serverId }: { serverId: string }) {
         testID="terminal-profiles-section"
       >
         <SettingsCard testID="terminal-profiles-card">
+          {!isConnected ? (
+            <SettingsRow
+              hint={t("workspace.terminal.hostDisconnected")}
+              testID="terminal-profiles-offline-hint"
+            />
+          ) : null}
           {profiles && profiles.length > 0 ? (
             profiles.map((profile, index) => (
               <TerminalProfileRow
@@ -1285,6 +1317,7 @@ function TerminalProfilesSection({ serverId }: { serverId: string }) {
                 profile={profile}
                 isFirst={index === 0}
                 isLast={index === profiles.length - 1}
+                disabled={!isConnected}
                 onEdit={handleEditOpen}
                 onRemove={handleRemove}
                 onMoveUp={handleMoveUp}
@@ -1305,6 +1338,7 @@ function TerminalProfilesSection({ serverId }: { serverId: string }) {
         visible={isAdding}
         title={t("settings.host.terminalProfiles.addProfileTitle")}
         initialDraft={EMPTY_PROFILE_DRAFT}
+        isOffline={!isConnected}
         onClose={handleAddClose}
         onSave={handleAddSave}
         testID="terminal-profile-edit-modal"
@@ -1315,6 +1349,7 @@ function TerminalProfilesSection({ serverId }: { serverId: string }) {
           visible
           title={t("settings.host.terminalProfiles.editProfileTitle")}
           initialDraft={editingProfile.draft}
+          isOffline={!isConnected}
           onClose={handleEditClose}
           onSave={handleEditSave}
         />

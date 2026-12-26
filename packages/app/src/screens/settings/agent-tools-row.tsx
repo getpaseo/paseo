@@ -101,8 +101,6 @@ export function HostAgentToolsRow({ serverId }: { serverId: string }) {
     [mutation, supportsToolsConfig],
   );
 
-  if (!isConnected) return null;
-
   return (
     <AgentToolsRow
       enabled={state.enabled}
@@ -110,6 +108,8 @@ export function HostAgentToolsRow({ serverId }: { serverId: string }) {
       supportsGroupControls={state.supportsGroupControls}
       onEnabledChange={handleEnabledChange}
       onGroupChange={handleGroupChange}
+      disabled={!isConnected}
+      hint={!isConnected ? t("workspace.terminal.hostDisconnected") : undefined}
       isPending={mutation.isPending}
       error={mutation.error ? toErrorMessage(mutation.error) : null}
     />
@@ -150,6 +150,7 @@ export function AgentToolsRow({
   onEnabledChange,
   onGroupChange,
   disabled,
+  hint: hintOverride,
   isPending,
   error,
 }: {
@@ -159,6 +160,7 @@ export function AgentToolsRow({
   onEnabledChange: (enabled: boolean) => void;
   onGroupChange: (group: AgentToolGroupId, enabled: boolean) => void;
   disabled?: boolean;
+  hint?: string;
   isPending?: boolean;
   error?: string | null;
 }) {
@@ -167,7 +169,7 @@ export function AgentToolsRow({
     ? AGENT_TOOL_GROUP_ORDER
     : ["browser"];
   const controlsDisabled = Boolean(disabled || isPending);
-  const hint = error ?? t("settings.host.orchestration.enableTools.hint");
+  const hint = error ?? hintOverride ?? t("settings.host.orchestration.enableTools.hint");
   const hintStatus = resolveHintStatus(error, isPending);
 
   const masterControl = useMemo(

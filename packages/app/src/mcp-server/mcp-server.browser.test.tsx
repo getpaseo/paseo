@@ -54,11 +54,10 @@ afterEach(() => {
   currentTunnelProviders = defaultTunnelProviders;
 });
 
-function recordingModel(overrides: Partial<McpServerClient> = {}): {
-  model: McpServerModel;
-  calls: unknown[];
-} {
-  const calls: unknown[] = [];
+function fakeMcpClient(
+  overrides: Partial<McpServerClient> = {},
+  calls: unknown[] = [],
+): McpServerClient {
   const observation = () => ({
     subscribe: () => () => {},
     release: async () => {},
@@ -66,7 +65,7 @@ function recordingModel(overrides: Partial<McpServerClient> = {}): {
   if (overrides.listTunnelProviders) {
     currentTunnelProviders = overrides.listTunnelProviders;
   }
-  const client: McpServerClient = {
+  return {
     getLastServerInfoMessage: () => ({ features: { mcpServer: true, mcpServerOAuth: true } }),
     observeMcpServerStatus: observation,
     observeMcpServerAccess: observation,
@@ -92,6 +91,14 @@ function recordingModel(overrides: Partial<McpServerClient> = {}): {
     },
     ...overrides,
   };
+}
+
+function recordingModel(overrides: Partial<McpServerClient> = {}): {
+  model: McpServerModel;
+  calls: unknown[];
+} {
+  const calls: unknown[] = [];
+  const client = fakeMcpClient(overrides, calls);
   const model = createMcpServerModel({ getClient: () => client, subscribe: () => () => {} });
   model.subscribe(() => {});
   return { model, calls };
@@ -482,6 +489,71 @@ describe("server settings", () => {
     const { model } = recordingModel();
     mount(<McpServerSettings serverId="srv-1" model={model} />);
     expect(byTestId("mcp-server-loading")).toBeTruthy();
+  });
+
+  it("keeps cached MCP settings visible and disables host actions when the host disconnects", async () => {
+    let client: McpServerClient | null = null;
+    const listeners = new Set<() => void>();
+    const emitHost = (next: McpServerClient | null) => {
+      client = next;
+      for (const listener of listeners) listener();
+    };
+    const model = createMcpServerModel({
+      getClient: () => client,
+      subscribe(listener) {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
+    });
+    const fakeClient = fakeMcpClient({
+      observeMcpServerStatus: () => ({
+        subscribe: (observer) => {
+          observer.snapshot({ status: fakeStatus({ enabled: true }) });
+          return () => {};
+        },
+        release: async () => {},
+      }),
+      observeMcpServerAccess: () => ({
+        subscribe: (observer) => {
+          observer.snapshot({ credentials: [fakeCredential()], approvals: [] });
+          return () => {};
+        },
+        release: async () => {},
+      }),
+    });
+    emitHost(fakeClient);
+    mount(<McpServerSettings serverId="srv-1" model={model} />);
+    expect(byTestId("mcp-server-status").textContent).toContain("Listening");
+    expect(byTestId("mcp-server-credential-cred-1")).toBeTruthy();
+
+    await act(async () => {
+      emitHost(null);
+    });
+    expect(byTestId("mcp-server-offline-alert").textContent).toContain("Host is not connected");
+    expect(byTestId("mcp-server-status").textContent).toContain("Listening");
+    expect(byTestId("mcp-server-credential-cred-1")).toBeTruthy();
+    expect(
+      byTestId("mcp-server-enabled")
+        .querySelector('[role="switch"]')
+        ?.getAttribute("aria-disabled"),
+    ).toBe("true");
+    expect(byTestId("mcp-server-revoke-cred-1").getAttribute("aria-disabled")).toBe("true");
+    expect(
+      byTestId("mcp-server-connect-app")
+        .querySelector('[role="button"]')
+        ?.getAttribute("aria-disabled"),
+    ).toBe("true");
+
+    await act(async () => {
+      emitHost(fakeClient);
+    });
+    expect(document.querySelector('[data-testid="mcp-server-offline-alert"]')).toBeNull();
+    expect(byTestId("mcp-server-revoke-cred-1").getAttribute("aria-disabled")).not.toBe("true");
+    expect(
+      byTestId("mcp-server-connect-app")
+        .querySelector('[role="button"]')
+        ?.getAttribute("aria-disabled"),
+    ).not.toBe("true");
   });
 
   it("shows the live status, then every URL in one section: this computer, a tunnel to add, and a custom URL to add", () => {

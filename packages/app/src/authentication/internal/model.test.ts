@@ -4,7 +4,7 @@ import { openAuthentication, type AuthenticationPorts } from "./model";
 import { openRecoveryStore } from "./recovery";
 import { releasable } from "@/test/releasable";
 
-type Client = AuthenticationPorts["client"];
+type Client = NonNullable<AuthenticationPorts["client"]>;
 type AttemptObservation = ReturnType<Client["authentication"]["observeAttempt"]>;
 type SourceObservation = ReturnType<Client["authentication"]["observeSources"]>;
 function deferred<T>() {
@@ -666,4 +666,118 @@ test("a host that stops offering authentication shows a notice instead of throwi
   expect(returned.getState().recovering).toBe(false);
   expect(returned.getState().notice?.message).toContain("Unable to recover this sign-in");
   returned.close();
+});
+
+test("attachClient keeps loaded source and attempt across transient null client and client swap", async () => {
+  const first = harness();
+  const model = await started(first);
+  expect(model.getState().online).toBe(true);
+  expect(model.getState().source?.id).toBe("source");
+  expect(model.getState().attempt?.id).toBe("attempt");
+
+  // Transient disconnect: client drops to null.
+  model.attachClient(null);
+  expect(model.getState().online).toBe(false);
+  expect(model.getState().source?.id).toBe("source");
+  expect(model.getState().attempt?.id).toBe("attempt");
+
+  // New client attaches (clientGeneration swap): source/attempt stay visible and re-subscribe.
+  const second = harness();
+  model.attachClient(second.ports.client);
+  await flush();
+  expect(model.getState().online).toBe(true);
+  expect(model.getState().source?.id).toBe("source");
+  expect(model.getState().attempt?.id).toBe("attempt");
+  expect(second.observed).toEqual(["attempt"]);
+  model.close();
+});
+
+test("a direct client swap clears pending so dismissing a confirmation never freezes controls", async () => {
+  const first = harness();
+  const confirm = deferred<boolean>();
+  first.ports.confirmMutation = () => confirm.promise;
+  const model = await started(first);
+  const disconnecting = model.disconnect();
+  expect(model.getState().pending).toBe("Disconnect");
+
+  const second = harness();
+  model.attachClient(second.ports.client);
+  expect(model.getState().pending).toBeNull();
+
+  confirm.resolve(false);
+  await disconnecting;
+  expect(model.getState().pending).toBeNull();
+  expect(model.getState().online).toBe(true);
+  model.close();
+});
+
+test("accepting a stale revoke or disconnect confirmation after client swap, null client, or disconnect never dispatches", async () => {
+  // 1. Direct client swap while confirmation is open -> neither client receives revoke.
+  const first = harness();
+  let firstRevokes = 0;
+  let secondRevokes = 0;
+  first.client.authentication.revoke = async () => {
+    firstRevokes++;
+    return { requestId: "revoke-1" };
+  };
+  const swapConfirm = deferred<boolean>();
+  first.ports.confirmMutation = () => swapConfirm.promise;
+  const swapModel = await started(first);
+  const swapPending = swapModel.revoke();
+  expect(swapModel.getState().pending).toBe("Revoke");
+
+  const second = harness();
+  second.client.authentication.revoke = async () => {
+    secondRevokes++;
+    return { requestId: "revoke-2" };
+  };
+  swapModel.attachClient(second.ports.client);
+  expect(swapModel.getState().pending).toBeNull();
+
+  swapConfirm.resolve(true);
+  await swapPending;
+  expect(firstRevokes).toBe(0);
+  expect(secondRevokes).toBe(0);
+  expect(swapModel.getState().notice).toBeNull();
+  swapModel.close();
+
+  // 2. Client becomes null while confirmation is open -> does not throw or dispatch.
+  const detached = harness();
+  let detachedDisconnects = 0;
+  detached.client.authentication.disconnect = async () => {
+    detachedDisconnects++;
+    return { requestId: "disconnect-1" };
+  };
+  const nullConfirm = deferred<boolean>();
+  detached.ports.confirmMutation = () => nullConfirm.promise;
+  const nullModel = await started(detached);
+  const nullPending = nullModel.disconnect();
+
+  nullModel.attachClient(null);
+  nullConfirm.resolve(true);
+  await expect(nullPending).resolves.toBeUndefined();
+  expect(detachedDisconnects).toBe(0);
+  expect(nullModel.getState().online).toBe(false);
+  expect(nullModel.getState().pending).toBeNull();
+  nullModel.close();
+
+  // 3. Same client goes offline while confirmation is open -> does not dispatch or report success.
+  const offline = harness();
+  let offlineRevokes = 0;
+  offline.client.authentication.revoke = async () => {
+    offlineRevokes++;
+    return { requestId: "revoke-offline" };
+  };
+  const offlineConfirm = deferred<boolean>();
+  offline.ports.confirmMutation = () => offlineConfirm.promise;
+  const offlineModel = await started(offline);
+  const offlinePending = offlineModel.revoke();
+
+  offline.online(false);
+  offlineConfirm.resolve(true);
+  await offlinePending;
+  expect(offlineRevokes).toBe(0);
+  expect(offlineModel.getState().notice).toBeNull();
+  expect(offlineModel.getState().pending).toBeNull();
+  offlineModel.close();
 });

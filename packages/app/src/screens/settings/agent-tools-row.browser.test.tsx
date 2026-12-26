@@ -1,15 +1,20 @@
 import React, { act, useCallback, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, describe, expect, it } from "vitest";
 import { I18nextProvider } from "react-i18next";
 import { SettingsCard } from "@/components/settings";
+import { daemonConfigQueryKey } from "@/data/daemon-config";
 import { i18n } from "@/i18n/i18next";
+import { HostRuntimeStoreProvider, type HostRuntimeStore } from "@/runtime/host-runtime";
+import { useSessionStore } from "@/stores/session-store";
+import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import {
   DEFAULT_AGENT_TOOL_GROUPS,
   type AgentToolGroupId,
   type AgentToolGroupsState,
 } from "./agent-tools-config";
-import { AgentToolsRow } from "./agent-tools-row";
+import { AgentToolsRow, HostAgentToolsRow } from "./agent-tools-row";
 
 let root: Root | null = null;
 let container: HTMLDivElement | null = null;
@@ -72,6 +77,27 @@ function expandButton(): HTMLElement {
     throw new Error("Expected expand button in host-page-tools-row-toggle");
   }
   return button;
+}
+
+function createTransitioningStore(serverId: string, client: DaemonClient) {
+  let status: "online" | "offline" = "online";
+  let snapshot: { serverId: string; client: DaemonClient; connectionStatus: "online" | "offline" } =
+    { serverId, client, connectionStatus: status };
+  const listeners = new Set<() => void>();
+  const store = {
+    subscribe: (_id: string, listener: () => void) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    getClient: () => client,
+    getSnapshot: () => snapshot,
+  } as unknown as HostRuntimeStore;
+  const setStatus = (next: "online" | "offline") => {
+    status = next;
+    snapshot = { serverId, client, connectionStatus: status };
+    for (const listener of listeners) listener();
+  };
+  return { store, setStatus };
 }
 
 describe("AgentToolsRow collapsible behavior", () => {
@@ -143,5 +169,55 @@ describe("AgentToolsRow collapsible behavior", () => {
     expect(document.body.textContent).toContain(
       "Update this host to configure individual tool groups",
     );
+  });
+
+  it("keeps HostAgentToolsRow visible with disabled switches and offline hint across disconnect", () => {
+    const serverId = "srv-tools-offline";
+    const client = {
+      getDaemonConfig: async () => ({
+        requestId: "cfg-1",
+        config: {
+          mcp: { injectIntoAgents: true },
+          browserTools: { enabled: true },
+        },
+      }),
+    } as unknown as DaemonClient;
+    const { store, setStatus } = createTransitioningStore(serverId, client);
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    queryClient.setQueryData(daemonConfigQueryKey(serverId), {
+      mcp: { injectIntoAgents: true },
+      browserTools: { enabled: true },
+    });
+    useSessionStore.getState().initializeSession(serverId, null);
+
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+    act(() => {
+      root?.render(
+        <HostRuntimeStoreProvider store={store}>
+          <QueryClientProvider client={queryClient}>
+            <I18nextProvider i18n={i18n}>
+              <SettingsCard>
+                <HostAgentToolsRow serverId={serverId} />
+              </SettingsCard>
+            </I18nextProvider>
+          </QueryClientProvider>
+        </HostRuntimeStoreProvider>,
+      );
+    });
+
+    expect(byTestId("host-page-tools-master-switch")?.getAttribute("aria-disabled")).not.toBe(
+      "true",
+    );
+    act(() => setStatus("offline"));
+    expect(byTestId("host-page-tools-master-switch")?.getAttribute("aria-disabled")).toBe("true");
+    expect(document.body.textContent).toContain("Host is not connected");
+
+    act(() => setStatus("online"));
+    expect(byTestId("host-page-tools-master-switch")?.getAttribute("aria-disabled")).not.toBe(
+      "true",
+    );
+    useSessionStore.getState().clearSession(serverId);
   });
 });

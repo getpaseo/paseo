@@ -100,7 +100,7 @@ export function HostVoicePage({ serverId }: { serverId: string }) {
   const dismissSheet = useCallback(() => setSheet(null), []);
 
   const features = config?.features;
-  if (!isConnected || !supported || !features) {
+  if (!features) {
     let unavailableContent: React.ReactNode;
     if (!isConnected) {
       unavailableContent = (
@@ -127,6 +127,7 @@ export function HostVoicePage({ serverId }: { serverId: string }) {
       </HostVoiceUnavailableView>
     );
   }
+  const isOffline = !isConnected;
   const envOverrides = config?.envOverrides ?? EMPTY_ENV_OVERRIDES;
   const siteRow = (siteId: SpeechSiteId, label: string) => (
     <SpeechSiteRow
@@ -153,11 +154,22 @@ export function HostVoicePage({ serverId }: { serverId: string }) {
 
   return (
     <View testID="voice-settings">
+      {isOffline ? (
+        <View style={styles.offlineAlert}>
+          <Alert
+            size="md"
+            variant="warning"
+            title={t("settings.voice.offline")}
+            testID="voice-offline-alert"
+          />
+        </View>
+      ) : null}
       <SettingsSection title={t("settings.voice.dictation.title")} testID="voice-dictation">
         <VoiceDictationCard
           dictationEnabled={features.dictation.enabled}
           dictationEnvVar={envOverrides["features.dictation.enabled"]}
           onChangeDictation={setDictationEnabled}
+          disabled={isOffline}
           isMuteAudioSupported={outputMute.isSupported}
           muteAudioWhileDictating={appSettings.muteAudioWhileDictating}
           onChangeMuteAudio={setMuteAudioWhileDictating}
@@ -176,6 +188,7 @@ export function HostVoicePage({ serverId }: { serverId: string }) {
             hint={t("settings.voice.voiceMode.enabledHint")}
             envVar={envOverrides["features.voiceMode.enabled"]}
             value={features.voiceMode.enabled}
+            disabled={isOffline}
             onChange={setVoiceModeEnabled}
           />
           {siteRow("voiceMode.stt", t("settings.voice.sites.voiceModeStt"))}
@@ -200,6 +213,7 @@ export function HostVoicePage({ serverId }: { serverId: string }) {
           site={sheetSite}
           envOverrides={envOverrides}
           localModels={localModels}
+          isOffline={isOffline}
           visible={sheet.visible}
           onClose={closeSheet}
           onDismiss={dismissSheet}
@@ -214,6 +228,7 @@ export function VoiceDictationCard({
   dictationEnabled,
   dictationEnvVar,
   onChangeDictation,
+  disabled = false,
   isMuteAudioSupported,
   muteAudioWhileDictating,
   onChangeMuteAudio,
@@ -222,6 +237,7 @@ export function VoiceDictationCard({
   dictationEnabled: boolean;
   dictationEnvVar: string | undefined;
   onChangeDictation: (value: boolean) => void;
+  disabled?: boolean;
   isMuteAudioSupported: boolean;
   muteAudioWhileDictating: boolean;
   onChangeMuteAudio: (value: boolean) => void;
@@ -235,6 +251,7 @@ export function VoiceDictationCard({
         hint={t("settings.voice.dictation.enabledHint")}
         envVar={dictationEnvVar}
         value={dictationEnabled}
+        disabled={disabled}
         onChange={onChangeDictation}
       />
       {isMuteAudioSupported ? (
@@ -290,12 +307,14 @@ function FeatureSwitchRow({
   hint,
   envVar,
   value,
+  disabled = false,
   onChange,
 }: {
   label: string;
   hint: string;
   envVar: string | undefined;
   value: boolean;
+  disabled?: boolean;
   onChange: (value: boolean) => void;
 }) {
   const { t } = useTranslation();
@@ -304,7 +323,7 @@ function FeatureSwitchRow({
       <Switch
         value={value}
         onValueChange={onChange}
-        disabled={Boolean(envVar)}
+        disabled={disabled || Boolean(envVar)}
         accessibilityLabel={label}
       />
     </SettingsRow>
@@ -360,6 +379,9 @@ function summaryLabel(t: TFunction, siteId: SpeechSiteId, summary: SpeechSiteSum
 }
 
 const styles = StyleSheet.create((theme) => ({
+  offlineAlert: {
+    marginBottom: theme.spacing[4],
+  },
   sectionWarning: {
     marginTop: theme.spacing[3],
   },

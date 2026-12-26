@@ -129,6 +129,7 @@ export function usePluginHosts(): PluginHost[] {
       serverId,
       label,
       state,
+      hasCachedPlugins: list.data !== undefined,
       error: state === "failed" ? toErrorMessage(list.error) : undefined,
       pluginsEnabled: configs[index] ? configs[index].pluginsEnabled === true : undefined,
       canManage: canManage[index]!,

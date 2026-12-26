@@ -74,64 +74,91 @@ export interface DirectoryConnection extends DirectoryKey {
 
 export interface AccountDirectories {
   /**
-   * Watches one connection's directory. Every watcher of the same connection shares one stream,
-   * which opens with the first and closes with the last.
+   * Watches a host's directory. Every watcher of the same host shares one stream, which opens
+   * with the first and closes with the last. A new epoch or client refreshes the stream while
+   * keeping the previous snapshot in place.
    */
   subscribe(connection: DirectoryConnection, onChange: () => void): () => void;
   /**
-   * Watches like `subscribe` and hands over every snapshot as it arrives, starting with the one
-   * already read. For a reader that compares one snapshot with the next and must not miss any.
+   * Watches like `subscribe` and hands over every distinct snapshot as it arrives, starting with
+   * the cached one. Failed refreshes never re-emit a stale snapshot.
    */
   follow(
     connection: DirectoryConnection,
     listener: (snapshot: AccessAccountsSnapshot) => void,
   ): () => void;
-  /** What has arrived for this connection, null until it does and once nobody watches it. */
-  read(key: DirectoryKey): Directory | null;
+  /** The latest directory received for this host, retained across disconnects and unmounts. */
+  read(serverId: string): Directory | null;
 }
 
 interface Entry {
   directory: Directory | null;
+  activeEpoch: number;
+  activeSource: DirectorySource | null;
   listeners: Set<() => void>;
-  stop: () => void;
+  stop: (() => void) | null;
 }
-
-const keyOf = (key: DirectoryKey) => `${key.serverId}\0${key.epoch}`;
 
 export function createAccountDirectories(): AccountDirectories {
   const entries = new Map<string, Entry>();
 
-  const subscribe: AccountDirectories["subscribe"] = (connection, onChange) => {
+  const startStream = (entry: Entry, connection: DirectoryConnection) => {
     const { serverId, epoch, source, replica } = connection;
-    const id = keyOf(connection);
-    let entry = entries.get(id);
+    entry.stop?.();
+    entry.activeEpoch = epoch;
+    entry.activeSource = source;
+    entry.stop = watchDirectory(source, epoch, (next) => {
+      if (next.snapshot) {
+        entry.directory = next;
+        replica.replace(serverId, next.snapshot.accounts);
+      } else if (entry.directory?.snapshot) {
+        // Keep the last known snapshot when a refresh fails so the UI never flashes empty.
+        entry.directory = { ...entry.directory, error: next.error };
+      } else {
+        entry.directory = next;
+      }
+      for (const listener of entry.listeners) listener();
+    });
+  };
+
+  const subscribe: AccountDirectories["subscribe"] = (connection, onChange) => {
+    const { serverId, epoch, source } = connection;
+    let entry = entries.get(serverId);
     if (!entry) {
-      const created: Entry = { directory: null, listeners: new Set(), stop: () => {} };
-      entries.set(id, created);
-      created.stop = watchDirectory(source, epoch, (next) => {
-        created.directory = next;
-        // A failed list says nothing about who is on the host.
-        if (next.snapshot) replica.replace(serverId, next.snapshot.accounts);
-        for (const listener of created.listeners) listener();
-      });
-      entry = created;
+      entry = {
+        directory: null,
+        activeEpoch: epoch,
+        activeSource: null,
+        listeners: new Set(),
+        stop: null,
+      };
+      entries.set(serverId, entry);
     }
     const watcher = entry;
     watcher.listeners.add(onChange);
+    // Refresh whenever the connection changes, while keeping the previous directory in place.
+    if (!watcher.stop || watcher.activeEpoch !== epoch || watcher.activeSource !== source) {
+      startStream(watcher, connection);
+    }
     return () => {
       watcher.listeners.delete(onChange);
       if (watcher.listeners.size > 0) return;
-      watcher.stop();
-      entries.delete(id);
+      watcher.stop?.();
+      watcher.stop = null;
+      watcher.activeSource = null;
     };
   };
 
-  const read: AccountDirectories["read"] = (key) => entries.get(keyOf(key))?.directory ?? null;
+  const read: AccountDirectories["read"] = (serverId) => entries.get(serverId)?.directory ?? null;
 
   const follow: AccountDirectories["follow"] = (connection, listener) => {
+    let delivered: AccessAccountsSnapshot | null = null;
     const deliver = () => {
-      const snapshot = read(connection)?.snapshot;
-      if (snapshot) listener(snapshot);
+      const snapshot = read(connection.serverId)?.snapshot;
+      if (snapshot && snapshot !== delivered) {
+        delivered = snapshot;
+        listener(snapshot);
+      }
     };
     const stop = subscribe(connection, deliver);
     deliver();
@@ -155,8 +182,9 @@ function useDirectoryConnection(serverId: string): DirectoryConnection | null {
 }
 
 /**
- * The accounts directory of a host, shared by every reader on this connection: Devices and every
- * chat read one stream. With `enabled` false (a host without accounts) nothing is opened.
+ * The accounts directory of a host, shared by every reader on this host: Devices and every chat
+ * read one stream. With `enabled` false (offline or unsupported host) no stream opens, while any
+ * cached snapshot for the host remains readable.
  */
 export function useAccountDirectory(serverId: string, enabled: boolean): Directory | null {
   const connection = useDirectoryConnection(serverId);
@@ -164,10 +192,7 @@ export function useAccountDirectory(serverId: string, enabled: boolean): Directo
     if (!enabled || !connection) return () => () => {};
     return (onChange: () => void) => directories.subscribe(connection, onChange);
   }, [connection, enabled]);
-  const read = useMemo(
-    () => (enabled && connection ? () => directories.read(connection) : () => null),
-    [connection, enabled],
-  );
+  const read = useMemo(() => () => directories.read(serverId), [serverId]);
   return useSyncExternalStore(subscribe, read, read);
 }
 

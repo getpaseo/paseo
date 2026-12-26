@@ -26,6 +26,7 @@ import {
 } from "./listing";
 import {
   pluginExceptions,
+  readyOutdatedCopies,
   type HostCopy,
   type PluginAcrossHosts,
   type PluginHost,
@@ -140,7 +141,8 @@ function UpdateRow(props: EntryRowProps) {
   const { progress, updateError } = usePluginActivity(gallery, { pluginId: entry.id }, entry);
   const meta = useUpdateMeta(gallery, entry.outdated);
   const { commands } = gallery;
-  const update = useCallback(() => commands.update(entry.outdated), [commands, entry]);
+  const readyOutdated = useMemo(() => readyOutdatedCopies(entry), [entry]);
+  const update = useCallback(() => commands.update(readyOutdated), [commands, readyOutdated]);
   const label = updateError
     ? t("settings.plugins.gallery.actions.retry")
     : t("settings.plugins.gallery.actions.update");
@@ -151,7 +153,12 @@ function UpdateRow(props: EntryRowProps) {
       error={progress ? undefined : updateError}
       testID={`plugin-update-${entry.id}`}
     >
-      <Button variant="outline" onPress={update} loading={progress !== undefined}>
+      <Button
+        variant="outline"
+        onPress={update}
+        loading={progress !== undefined}
+        disabled={readyOutdated.length === 0}
+      >
         {progress ?? label}
       </Button>
     </PluginRow>
@@ -208,7 +215,7 @@ function InstalledRow({ copy, ...props }: EntryRowProps & { copy: HostCopy }) {
       <Switch
         value={plugin.enabled}
         onValueChange={toggle}
-        disabled={run.progress !== null || !copy.host.canManage}
+        disabled={run.progress !== null || !copy.host.canManage || copy.host.state !== "ready"}
         accessibilityLabel={`${row.name}: ${t(
           plugin.enabled ? "settings.plugins.actions.disable" : "settings.plugins.actions.enable",
         )}`}
@@ -280,9 +287,23 @@ function InstalledEverywhereRow({
 }
 
 /** What a section can do to all its rows. Its label ends on the card's edge, like the offline note. */
-function SectionAction({ label, onPress }: { label: string; onPress(): void }) {
+function SectionAction({
+  label,
+  onPress,
+  disabled,
+}: {
+  label: string;
+  onPress(): void;
+  disabled?: boolean;
+}) {
   return (
-    <Button variant="ghost" size="sm" onPress={onPress} style={styles.sectionAction}>
+    <Button
+      variant="ghost"
+      size="sm"
+      onPress={onPress}
+      disabled={disabled}
+      style={styles.sectionAction}
+    >
       {label}
     </Button>
   );
@@ -290,12 +311,15 @@ function SectionAction({ label, onPress }: { label: string; onPress(): void }) {
 
 export function InstalledTab({
   gallery,
+  plugins: pluginsProp,
   directory,
   query,
   onBrowse,
   onInstall,
 }: {
   gallery: PluginGallery;
+  /** Displayed plugins, including cached entries from offline hosts. */
+  plugins?: readonly PluginAcrossHosts[];
   /** For icons and authors, which show once it loads. */
   directory: MergedPluginDirectory;
   query: string;
@@ -305,19 +329,18 @@ export function InstalledTab({
   onInstall(target: InstallTarget): void;
 }) {
   const { t, i18n } = useTranslation();
-  const { commands, hosts, plugins } = gallery;
+  const { commands, hosts } = gallery;
+  const plugins = pluginsProp ?? gallery.plugins;
   const single = hosts.length === 1;
   const normalizedQuery = query.trim().toLowerCase();
   const rows = plugins.map((entry) => ({ entry, ...listingOf(entry, directory) }));
   const updates = rows.filter(({ entry }) => entry.outdated.length > 0);
+  const readyOutdated = useMemo(() => plugins.flatMap(readyOutdatedCopies), [plugins]);
   const shown = rows.filter(({ entry, listing }) =>
     matchesInstalledQuery(entry.plugin, listing, i18n.language, normalizedQuery),
   );
 
-  const updateAll = useCallback(
-    () => commands.update(plugins.flatMap((entry) => entry.outdated)),
-    [commands, plugins],
-  );
+  const updateAll = useCallback(() => commands.update(readyOutdated), [commands, readyOutdated]);
   const install = useCallback(
     (entry: PluginAcrossHosts, targets: readonly PluginHost[]) => {
       const plugin = installedPluginChoice(entry, listingOf(entry, directory), i18n.language);
@@ -332,9 +355,10 @@ export function InstalledTab({
         <SectionAction
           label={t("settings.plugins.gallery.actions.updateAll")}
           onPress={updateAll}
+          disabled={readyOutdated.length === 0}
         />
       ) : undefined,
-    [t, updateAll, updates.length],
+    [readyOutdated.length, t, updateAll, updates.length],
   );
   const offline = useMemo(
     () => (single ? undefined : <OfflineHosts hosts={hosts} />),

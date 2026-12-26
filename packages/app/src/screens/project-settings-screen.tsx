@@ -111,7 +111,7 @@ interface ActiveProjectTarget {
   key: string;
   project: ProjectSummary;
   selectedHost: ProjectHostEntry;
-  client: DaemonClient;
+  client: DaemonClient | null;
 }
 
 export default function ProjectSettingsScreen({
@@ -132,17 +132,17 @@ export default function ProjectSettingsScreen({
       selectedSnapshot?.connectionStatus === "error");
 
   const client = useHostRuntimeClient(serverId);
-  const canEdit =
-    selectedHost?.isOnline === true &&
+  const hasValidTarget =
+    selectedHost !== undefined &&
     selectedHost.serverId.trim().length > 0 &&
     selectedHost.repoRoot.trim().length > 0;
   const targetKey = `${serverId}:${projectId}`;
   const liveTarget = useMemo<ActiveProjectTarget | null>(
     () =>
-      project && selectedHost && client && canEdit
+      project && selectedHost && hasValidTarget
         ? { key: targetKey, project, selectedHost, client }
         : null,
-    [canEdit, client, project, selectedHost, targetKey],
+    [client, hasValidTarget, project, selectedHost, targetKey],
   );
   // Snapshot the target only while a removal is active or unwinding so live project-list
   // updates never flash NoProject before navigation settles, without double-rendering on updates.
@@ -258,7 +258,7 @@ function useProjectsParent(onPress: () => void): PageTitleParent {
 interface ProjectSettingsBodyProps {
   project: ProjectSummary;
   selectedHost: ProjectHostEntry;
-  client: DaemonClient;
+  client: DaemonClient | null;
   isHostGone: boolean;
   isRemoving: boolean;
   onRemoveProject: () => void;
@@ -275,6 +275,7 @@ function ProjectSettingsBody({
   onBackToProjects,
 }: ProjectSettingsBodyProps) {
   const { t } = useTranslation();
+  const isOffline = !selectedHost.isOnline || isHostGone || !client;
   const [isEditSheetOpen, setIsEditSheetOpen] = useState(false);
   const [editSessionId, setEditSessionId] = useState(0);
   const openEditSheet = useCallback(() => {
@@ -354,10 +355,11 @@ function ProjectSettingsBody({
       <TitleEditButton
         label={t("settings.project.edit.title")}
         onPress={openEditSheet}
+        disabled={isOffline}
         testID="project-edit-button"
       />
     ),
-    [openEditSheet, t],
+    [isOffline, openEditSheet, t],
   );
 
   return (
@@ -378,9 +380,21 @@ function ProjectSettingsBody({
         projectId={selectedHost.projectId}
         projectViewKey={project.viewKey}
         client={client}
+        isOffline={isOffline}
         supportsCustomIcon={supportsCustomIcon}
         snapshot={editSnapshot}
       />
+
+      {isOffline && loadedConfig ? (
+        <View style={styles.calloutWrap}>
+          <Alert
+            size="sm"
+            variant="warning"
+            title={t("workspace.terminal.hostDisconnected")}
+            testID="project-settings-offline-alert"
+          />
+        </View>
+      ) : null}
 
       {renderContent({
         readQuery,
@@ -392,18 +406,26 @@ function ProjectSettingsBody({
         queryKey,
         client,
         onReload: handleReload,
-        isHostGone,
+        isOffline,
         onBackToProjects,
       })}
 
-      {!readQuery.isLoading && !isHostGone ? (
-        <ProjectDangerZone removing={isRemoving} onRemove={onRemoveProject} />
+      {!readQuery.isLoading && (!isOffline || loadedConfig) ? (
+        <ProjectDangerZone removing={isRemoving} disabled={isOffline} onRemove={onRemoveProject} />
       ) : null}
     </View>
   );
 }
 
-function ProjectDangerZone({ removing, onRemove }: { removing: boolean; onRemove: () => void }) {
+function ProjectDangerZone({
+  removing,
+  disabled,
+  onRemove,
+}: {
+  removing: boolean;
+  disabled: boolean;
+  onRemove: () => void;
+}) {
   const { t } = useTranslation();
   return (
     <SettingsSection
@@ -420,7 +442,7 @@ function ProjectDangerZone({ removing, onRemove }: { removing: boolean; onRemove
             variant="outline"
             onPress={onRemove}
             loading={removing}
-            disabled={removing}
+            disabled={removing || disabled}
             testID="project-settings-remove-button"
           >
             {removing
@@ -441,9 +463,9 @@ interface RenderContentInput {
   readError: ProjectConfigRpcError | null;
   selectedHost: ProjectHostEntry;
   queryKey: readonly [string, string, string];
-  client: DaemonClient;
+  client: DaemonClient | null;
   onReload: () => void;
-  isHostGone: boolean;
+  isOffline: boolean;
   onBackToProjects: () => void;
 }
 
@@ -457,10 +479,10 @@ function renderContent({
   queryKey,
   client,
   onReload,
-  isHostGone,
+  isOffline,
   onBackToProjects,
 }: RenderContentInput) {
-  if (readQuery.isLoading) {
+  if (readQuery.isLoading && !loadedConfig) {
     return (
       <View style={styles.centered}>
         <LoadingSpinner color={ResolveSpinnerColor()} />
@@ -468,15 +490,15 @@ function renderContent({
     );
   }
 
-  if (readQuery.isError) {
+  if (readQuery.isError && !loadedConfig) {
     return <ReadFailureCallout kind="transport" error={readQuery.error} onReload={onReload} />;
   }
 
-  if (readError) {
+  if (readError && !loadedConfig) {
     return <ReadFailureCallout kind={readError.code} error={null} onReload={onReload} />;
   }
 
-  if (isHostGone) {
+  if (isOffline && !loadedConfig) {
     return <NoEditableTarget onBackToProjects={onBackToProjects} />;
   }
 
@@ -498,6 +520,7 @@ function renderContent({
       repoRoot={selectedHost.repoRoot}
       queryKey={queryKey}
       client={client}
+      isOffline={isOffline}
       onReload={onReload}
     />
   );
@@ -578,7 +601,8 @@ interface ProjectConfigFormProps {
   hasUncommittedWorktreeSetupChanges: boolean;
   repoRoot: string;
   queryKey: readonly [string, string, string];
-  client: DaemonClient;
+  client: DaemonClient | null;
+  isOffline: boolean;
   onReload: () => void;
 }
 
@@ -589,6 +613,7 @@ function ProjectConfigForm({
   repoRoot,
   queryKey,
   client,
+  isOffline,
   onReload,
 }: ProjectConfigFormProps) {
   const { t } = useTranslation();
@@ -612,6 +637,9 @@ function ProjectConfigForm({
       config: PaseoConfigRaw;
       expectedRevision: PaseoConfigRevision | null;
     }) => {
+      if (!client || isOffline) {
+        throw new Error(t("workspace.terminal.hostDisconnected"));
+      }
       return client.writeProjectConfig({
         repoRoot,
         config: input.config,
@@ -761,6 +789,7 @@ function ProjectConfigForm({
     () => (
       <Pressable
         onPress={handleAddScript}
+        disabled={isOffline}
         hitSlop={8}
         style={settingsStyles.sectionHeaderLink}
         accessibilityRole="button"
@@ -770,7 +799,7 @@ function ProjectConfigForm({
         <Plus size={ICON_SIZE} color={styles.iconColor.color} />
       </Pressable>
     ),
-    [handleAddScript, t],
+    [handleAddScript, isOffline, t],
   );
 
   const setupDocsLink = useMemo(
@@ -794,7 +823,7 @@ function ProjectConfigForm({
 
   const isStale = writeError?.code === "stale_project_config";
   const isWriteFailed = writeError?.code === "write_failed";
-  const saveDisabled = saveMutation.isPending || isStale || hasInvalidScripts;
+  const saveDisabled = isOffline || saveMutation.isPending || isStale || hasInvalidScripts;
 
   return (
     <View>
@@ -821,6 +850,7 @@ function ProjectConfigForm({
               appearance="flush"
               multiline
               numberOfLines={4}
+              editable={!isOffline}
               testID="worktree-setup-input"
               accessibilityLabel={t("settings.project.worktree.setupAccessibility")}
               initialValue={draft.setupText}
@@ -841,6 +871,7 @@ function ProjectConfigForm({
               appearance="flush"
               multiline
               numberOfLines={4}
+              editable={!isOffline}
               testID="worktree-teardown-input"
               accessibilityLabel={t("settings.project.worktree.teardownAccessibility")}
               initialValue={draft.teardownText}
@@ -865,6 +896,7 @@ function ProjectConfigForm({
               <ScriptRow
                 key={script.id}
                 script={script}
+                disabled={isOffline}
                 onEdit={handleEditScript}
                 onRemove={handleRemoveScript}
               />
@@ -883,6 +915,7 @@ function ProjectConfigForm({
             key={key}
             promptKey={key}
             value={draft.metadataPrompts[key]}
+            disabled={isOffline}
             onChange={handleMetadataPromptChange}
             flush={index === METADATA_PROMPT_KEYS.length - 1}
           />
@@ -979,11 +1012,18 @@ function ProjectTitleIcon({
 interface MetadataPromptSectionProps {
   promptKey: MetadataPromptKey;
   value: string;
+  disabled?: boolean;
   onChange: (key: MetadataPromptKey, text: string) => void;
   flush?: boolean;
 }
 
-function MetadataPromptSection({ promptKey, value, onChange, flush }: MetadataPromptSectionProps) {
+function MetadataPromptSection({
+  promptKey,
+  value,
+  disabled = false,
+  onChange,
+  flush,
+}: MetadataPromptSectionProps) {
   const { t } = useTranslation();
   const meta = METADATA_PROMPT_FIELDS[promptKey];
   const title = t(meta.titleKey);
@@ -998,6 +1038,7 @@ function MetadataPromptSection({ promptKey, value, onChange, flush }: MetadataPr
           appearance="flush"
           multiline
           numberOfLines={4}
+          editable={!disabled}
           testID={meta.inputTestID}
           accessibilityLabel={title}
           initialValue={value}
@@ -1011,18 +1052,19 @@ function MetadataPromptSection({ promptKey, value, onChange, flush }: MetadataPr
 
 interface ScriptRowProps {
   script: ProjectScriptDraft;
+  disabled?: boolean;
   onEdit: (script: ProjectScriptDraft) => void;
   onRemove: (script: ProjectScriptDraft) => void;
 }
 
-function ScriptRow({ script, onEdit, onRemove }: ScriptRowProps) {
+function ScriptRow({ script, disabled = false, onEdit, onRemove }: ScriptRowProps) {
   const { t } = useTranslation();
   const handleEdit = useCallback(() => onEdit(script), [onEdit, script]);
   const handleRemove = useCallback(() => onRemove(script), [onRemove, script]);
 
   return (
     <View style={styles.scriptRow} testID={`script-row-${script.id}`}>
-      <Pressable style={styles.scriptRowMain} onPress={handleEdit}>
+      <Pressable style={styles.scriptRowMain} onPress={handleEdit} disabled={disabled}>
         <Text style={styles.scriptTitle} numberOfLines={1}>
           {script.name || t("settings.project.scripts.untitled")}
         </Text>
@@ -1032,6 +1074,7 @@ function ScriptRow({ script, onEdit, onRemove }: ScriptRowProps) {
       </Pressable>
       <DropdownMenu>
         <DropdownMenuTrigger
+          disabled={disabled}
           accessibilityLabel={t("settings.project.scripts.menuAccessibility")}
           testID={`script-row-menu-${script.id}`}
           style={styles.scriptKebab}

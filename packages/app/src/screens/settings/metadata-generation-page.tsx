@@ -20,6 +20,7 @@ import { useDaemonConfig } from "@/hooks/use-daemon-config";
 import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
 import { buildSelectableProviderSelectorProviders } from "@/provider-selection/provider-selection";
 import { useHostFeature } from "@/runtime/host-features";
+import { useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import { settingsStyles } from "@/styles/settings";
 
 const METADATA_GENERATION_DOCS_URL = "https://paseo.sh/docs/metadata-generation";
@@ -27,10 +28,12 @@ type SelectionMode = "automatic" | "preferred";
 
 function MetadataInstructionsSheet({
   initialInstructions,
+  isOffline,
   patchConfig,
   onClose,
 }: {
   initialInstructions: string;
+  isOffline: boolean;
   patchConfig: (patch: MutableDaemonConfigPatch) => Promise<unknown>;
   onClose: () => void;
 }) {
@@ -51,7 +54,7 @@ function MetadataInstructionsSheet({
   );
 
   const normalizedDraft = draft.trim();
-  const canSave = normalizedDraft !== initialInstructions && !isSaving;
+  const canSave = !isOffline && normalizedDraft !== initialInstructions && !isSaving;
 
   const handleChangeText = useCallback((nextText: string) => {
     setDraft(nextText);
@@ -103,6 +106,9 @@ function MetadataInstructionsSheet({
         style={styles.instructionsInput}
         testID="metadata-generation-instructions-input"
       />
+      {isOffline ? (
+        <Text style={settingsStyles.rowError}>{t("workspace.terminal.hostDisconnected")}</Text>
+      ) : null}
       {error ? (
         <Text
           accessibilityRole="alert"
@@ -132,9 +138,11 @@ function MetadataInstructionsSheet({
 
 function MetadataInstructionsRow({
   savedInstructions,
+  isOffline,
   patchConfig,
 }: {
   savedInstructions: string;
+  isOffline: boolean;
   patchConfig: (patch: MutableDaemonConfigPatch) => Promise<unknown>;
 }) {
   const { t } = useTranslation();
@@ -148,14 +156,20 @@ function MetadataInstructionsRow({
     <>
       <SettingsDetailRow
         label={t("settings.metadataGeneration.instructions")}
-        hint={t("settings.metadataGeneration.instructionsHint")}
+        hint={
+          isOffline
+            ? t("workspace.terminal.hostDisconnected")
+            : t("settings.metadataGeneration.instructionsHint")
+        }
         summary={summary}
+        disabled={isOffline}
         onPress={handleOpen}
         testID="metadata-generation-instructions-row"
       />
       {isEditing ? (
         <MetadataInstructionsSheet
           initialInstructions={savedInstructions}
+          isOffline={isOffline}
           patchConfig={patchConfig}
           onClose={handleClose}
         />
@@ -167,10 +181,12 @@ function MetadataInstructionsRow({
 function MetadataModelSelectionRows({
   serverId,
   configuredProviders,
+  isOffline,
   patchConfig,
 }: {
   serverId: string;
   configuredProviders: Array<{ provider: string; model?: string; thinkingOptionId?: string }>;
+  isOffline: boolean;
   patchConfig: (patch: MutableDaemonConfigPatch) => Promise<unknown>;
 }) {
   const { t } = useTranslation();
@@ -194,10 +210,18 @@ function MetadataModelSelectionRows({
 
   const modeOptions = useMemo(
     () => [
-      { value: "automatic" as const, label: t("settings.metadataGeneration.automatic") },
-      { value: "preferred" as const, label: t("settings.metadataGeneration.preferred") },
+      {
+        value: "automatic" as const,
+        label: t("settings.metadataGeneration.automatic"),
+        disabled: isOffline || isSaving,
+      },
+      {
+        value: "preferred" as const,
+        label: t("settings.metadataGeneration.preferred"),
+        disabled: isOffline || isSaving,
+      },
     ],
-    [t],
+    [isOffline, isSaving, t],
   );
 
   const saveProviders = useCallback(
@@ -247,16 +271,18 @@ function MetadataModelSelectionRows({
     [snapshot],
   );
 
+  let selectionHint: string;
+  if (isOffline) {
+    selectionHint = t("workspace.terminal.hostDisconnected");
+  } else if (mode === "automatic") {
+    selectionHint = t("settings.metadataGeneration.automaticHint");
+  } else {
+    selectionHint = t("settings.metadataGeneration.preferredHint");
+  }
+
   return (
     <>
-      <SettingsRow
-        label={t("settings.metadataGeneration.selection")}
-        hint={
-          mode === "automatic"
-            ? t("settings.metadataGeneration.automaticHint")
-            : t("settings.metadataGeneration.preferredHint")
-        }
-      >
+      <SettingsRow label={t("settings.metadataGeneration.selection")} hint={selectionHint}>
         <SegmentedControl
           options={modeOptions}
           value={mode}
@@ -279,7 +305,7 @@ function MetadataModelSelectionRows({
               onOpen={handleSelectorOpen}
               onRetryProvider={handleRetryProvider}
               isRetryingProvider={snapshot.isRefreshing}
-              disabled={isSaving}
+              disabled={isOffline || isSaving}
               serverId={serverId}
               desktopPlacement="bottom-start"
             />
@@ -292,6 +318,7 @@ function MetadataModelSelectionRows({
 
 export function MetadataGenerationPage({ serverId }: { serverId: string }) {
   const { t } = useTranslation();
+  const isConnected = useHostRuntimeIsConnected(serverId);
   const { config, isLoading: isConfigLoading, patchConfig } = useDaemonConfig(serverId);
   // COMPAT(metadataGenerationInstructions): added in v0.18.0, remove gate after 2027-06-01.
   const supportsInstructions = useHostFeature(serverId, "metadataGenerationInstructions");
@@ -308,6 +335,8 @@ export function MetadataGenerationPage({ serverId }: { serverId: string }) {
     );
   }
 
+  const isOffline = !isConnected;
+
   return (
     <SettingsSection
       title={t("settings.metadataGeneration.title")}
@@ -319,12 +348,14 @@ export function MetadataGenerationPage({ serverId }: { serverId: string }) {
         <MetadataModelSelectionRows
           serverId={serverId}
           configuredProviders={config.metadataGeneration.providers}
+          isOffline={isOffline}
           patchConfig={patchConfig}
         />
         {supportsInstructions ? (
           <MetadataInstructionsRow
             key={serverId}
             savedInstructions={config.metadataGeneration.instructions ?? ""}
+            isOffline={isOffline}
             patchConfig={patchConfig}
           />
         ) : null}

@@ -22,6 +22,7 @@ interface TerminalProfileEditModalProps {
   visible: boolean;
   title: string;
   initialDraft: ProfileDraft;
+  isOffline?: boolean;
   onClose: () => void;
   onSave: (draft: ProfileDraft) => Promise<void>;
   testID?: string;
@@ -31,6 +32,7 @@ export function TerminalProfileEditModal({
   visible,
   title,
   initialDraft,
+  isOffline = false,
   onClose,
   onSave,
   testID,
@@ -93,7 +95,7 @@ export function TerminalProfileEditModal({
   }, [command, name, t]);
 
   const handleSave = useCallback(async () => {
-    if (isPending) return;
+    if (isPending || isOffline) return;
     setSubmitError(null);
 
     if (!validate()) {
@@ -109,7 +111,7 @@ export function TerminalProfileEditModal({
     } finally {
       setIsPending(false);
     }
-  }, [args, command, isPending, name, onClose, onSave, t, validate]);
+  }, [args, command, isOffline, isPending, name, onClose, onSave, t, validate]);
 
   const handleCancel = useCallback(() => {
     if (isPending) return;
@@ -206,6 +208,12 @@ export function TerminalProfileEditModal({
           />
         </Field>
 
+        {isOffline ? (
+          <Text style={styles.submitError} testID="terminal-profile-offline-hint">
+            {t("workspace.terminal.hostDisconnected")}
+          </Text>
+        ) : null}
+
         {submitError ? (
           <Text style={styles.submitError} testID="terminal-profile-submit-error">
             {submitError}
@@ -226,7 +234,7 @@ export function TerminalProfileEditModal({
             variant="default"
             style={styles.actionButton}
             onPress={handleSave}
-            disabled={isPending}
+            disabled={isPending || isOffline}
             testID="terminal-profile-save-button"
           >
             {isPending

@@ -943,3 +943,91 @@ test("connection state outside a query key is allowed", () => {
   const result = lint(source, QUERY_KEY_RULE, undefined, "probe.ts");
   assert.equal(result.failed, false, result.output);
 });
+
+const CONNECTION_GATED_RENDER_RULE = "paseo/no-connection-gated-render";
+
+for (const [name, source] of [
+  [
+    "returning null on !isConnected",
+    "export function HostCard({ isConnected }) {\n  if (!isConnected) return null;\n  return <div />;\n}\n",
+  ],
+  [
+    "returning an offline placeholder on !data.isOnline",
+    "export function DevicesList({ data }) {\n  if (!data.isOnline) {\n    return <span>Offline</span>;\n  }\n  return <div />;\n}\n",
+  ],
+  [
+    "returning null on connectionStatus !== 'online'",
+    "export function StatusCard({ connectionStatus }) {\n  if (connectionStatus !== 'online') return null;\n  return <div />;\n}\n",
+  ],
+  [
+    "returning a fragment when offline or connecting",
+    "export function Panel({ state }) {\n  if (state.connectionStatus === 'offline' || state.connectionStatus === 'connecting') {\n    return <>Offline</>;\n  }\n  return <div />;\n}\n",
+  ],
+]) {
+  test(`no-connection-gated-render reports ${name}`, () => {
+    const result = lint(source, CONNECTION_GATED_RENDER_RULE, undefined, "probe.tsx");
+    assert.equal(result.failed, true, result.output);
+    assert.match(result.output, /no-connection-gated-render/);
+  });
+}
+
+test("no-connection-gated-render allows cached-data checks, non-component callbacks, and DOM isConnected", () => {
+  const source =
+    "export function HostCard({ isConnected, isOnline, data, webview }) {\n" +
+    "  if (!isConnected && !data) return null;\n" +
+    "  if (!isOnline && data.length === 0) return <span>Offline</span>;\n" +
+    "  if (!webview.isConnected) return null;\n" +
+    "  const onPress = () => {\n" +
+    "    if (!isConnected) return null;\n" +
+    "    return <span />;\n" +
+    "  };\n" +
+    "  return <button disabled={!isConnected} onClick={onPress}>{data}</button>;\n" +
+    "}\n";
+  const result = lint(source, CONNECTION_GATED_RENDER_RULE, undefined, "probe.tsx");
+  assert.equal(result.failed, false, result.output);
+});
+
+test("no-connection-gated-render allowlist permits named files and flags unused entries", () => {
+  const options = { allow: ["components/legacy.tsx"] };
+  const bad =
+    "export function Legacy({ isConnected }) {\n  if (!isConnected) return null;\n  return <div />;\n}\n";
+  const allowed = lint(
+    bad,
+    CONNECTION_GATED_RENDER_RULE,
+    options,
+    "packages/app/src/components/legacy.tsx",
+  );
+  assert.equal(allowed.failed, false, allowed.output);
+
+  const other = lint(
+    bad,
+    CONNECTION_GATED_RENDER_RULE,
+    options,
+    "packages/app/src/components/new.tsx",
+  );
+  assert.equal(other.failed, true, other.output);
+
+  const unused = lint(
+    "export function Clean({ isConnected }) { return <button disabled={!isConnected} />; }\n",
+    CONNECTION_GATED_RENDER_RULE,
+    options,
+    "packages/app/src/components/legacy.tsx",
+  );
+  assert.equal(unused.failed, true, unused.output);
+  assert.match(unused.output, /Remove the unused connection-gated render exception/);
+});
+
+test("repository config enforces no-connection-gated-render on app sources", () => {
+  const config = readFileSync(path.join(repoRoot, ".oxlintrc.json"), "utf8").replace(
+    '"./scripts/oxlint/paseo-plugin.mjs"',
+    JSON.stringify(pluginPath),
+  );
+  const bad =
+    "export function Probe({ isConnected }) {\n  if (!isConnected) return null;\n  return <div />;\n}\n";
+  const rejected = lintWithConfig(bad, config, "packages/app/src/screens/probe.tsx");
+  assert.equal(rejected.failed, true, rejected.output);
+  assert.match(rejected.output, /no-connection-gated-render/);
+
+  const testFileAllowed = lintWithConfig(bad, config, "packages/app/src/screens/probe.test.tsx");
+  assert.equal(testFileAllowed.failed, false, testFileAllowed.output);
+});
