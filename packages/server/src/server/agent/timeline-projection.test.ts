@@ -1,11 +1,45 @@
-import { selectProjectedTimelinePage } from "./test-utils/timeline-page-reference.js";
 import { describe, expect, test } from "vitest";
 
 import type { AgentTimelineRow } from "./agent-manager.js";
 import {
   projectTimelineRows,
   selectTimelineWindowByProjectedLimit,
+  type TimelineLimitDirection,
 } from "./timeline-projection.js";
+import {
+  MemoryTimelineBackend,
+  SqliteTimelineBackend,
+  openTestTimelineDatabase,
+} from "./timeline/testing.js";
+
+function selectProjectedTimelinePage(input: {
+  rows: readonly AgentTimelineRow[];
+  direction: TimelineLimitDirection;
+  cursorSeq?: number;
+  limit?: number;
+  wholeTurns?: boolean;
+  mergeWindow?: boolean;
+}) {
+  const scope = { agentId: "page-test" };
+  const memory = new MemoryTimelineBackend();
+  const sqlite = new SqliteTimelineBackend(openTestTimelineDatabase(":memory:"));
+  memory.create(scope, { rows: input.rows, epoch: "e" });
+  sqlite.create(scope, { rows: input.rows, epoch: "e" });
+  const options = {
+    direction: input.direction,
+    cursor: input.cursorSeq !== undefined ? { epoch: "e", seq: input.cursorSeq } : undefined,
+    limit: input.limit ?? 0,
+    wholeTurns: input.wholeTurns,
+    mergeWindow: input.mergeWindow,
+  };
+  const memoryPage = memory.fetch(scope, options);
+  const sqlitePage = sqlite.fetch(scope, options);
+  expect(sqlitePage).toEqual(memoryPage);
+  return {
+    ...memoryPage,
+    entries: memoryPage.rows.map(({ seq: _seq, ...entry }) => entry),
+  };
+}
 
 describe("projectTimelineRows", () => {
   test("merges adjacent assistant chunks in projected mode", () => {
@@ -643,12 +677,29 @@ describe("selectProjectedTimelinePage", () => {
     });
     expect(older.entries.map((entry) => entry.seqStart)).toEqual([1, 2, 3]);
     expect(older.hasOlder).toBe(false);
+    const strictBeforeMidTurn = selectProjectedTimelinePage({
+      rows,
+      direction: "before",
+      cursorSeq: 70,
+      limit: 40,
+      wholeTurns: true,
+    });
+    expect(strictBeforeMidTurn.entries.map((entry) => entry.seqStart)).toEqual(
+      rows.slice(3, 69).map((row) => row.seq),
+    );
+    expect(strictBeforeMidTurn).toMatchObject({
+      startSeq: 4,
+      endSeq: 69,
+      hasOlder: true,
+      hasNewer: true,
+    });
     const jump = selectProjectedTimelinePage({
       rows,
       direction: "before",
       cursorSeq: 70,
       limit: 40,
       wholeTurns: true,
+      mergeWindow: true,
     });
     expect(jump.entries.map((entry) => entry.seqStart)).toEqual(
       rows.slice(3, 123).map((row) => row.seq),
@@ -660,6 +711,7 @@ describe("selectProjectedTimelinePage", () => {
       cursorSeq: 10,
       limit: 40,
       wholeTurns: true,
+      mergeWindow: true,
     });
     expect(nearPreviousPrompt).toMatchObject({ startSeq: 1, endSeq: 123 });
     expect(
