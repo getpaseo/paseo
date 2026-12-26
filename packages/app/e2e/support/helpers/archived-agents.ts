@@ -10,7 +10,7 @@ import {
   expectCommandCenterTabs,
   openCommandCenterWithShortcut,
 } from "./command-center";
-import type { installDaemonWebSocketGate } from "./daemon-websocket-gate";
+import type { DaemonWebSocketGate } from "./daemon-websocket-gate";
 import type { SeedDaemonClient } from "./seed-client";
 import { seedSubagent } from "./subagents";
 
@@ -179,18 +179,12 @@ export async function scrollArchivedAgentsUntil(panel: Locator, agentId: string)
 
 const REFRESH_REQUEST = "agent.archive.sync.request";
 
-/** The client waits 1s, then 2s, then 4s, so the third failure leaves time to look. */
-const FAILED_REFRESHES = 3;
-
 /**
  * Drops the connection and, once it is back, has the host fail the open workspace's archived
- * agents refresh with a temporary error, several tries running. The try after that stays
- * unanswered until `recover`. `sawLoadError` says whether the menu ever reported a failure.
+ * agents refresh with a temporary error. The try after that stays unanswered until `recover`.
+ * `sawLoadError` says whether the menu ever reported a failure.
  */
-export async function reconnectWithFailingArchivedAgents(
-  page: Page,
-  gate: Awaited<ReturnType<typeof installDaemonWebSocketGate>>,
-) {
+export async function reconnectWithFailingArchivedAgents(page: Page, gate: DaemonWebSocketGate) {
   await page.evaluate(() => {
     new MutationObserver(() => {
       if (document.querySelector('[data-testid="archived-agents-menu-error"]')) {
@@ -199,21 +193,19 @@ export async function reconnectWithFailingArchivedAgents(
     }).observe(document.body, { childList: true, subtree: true });
   });
   await gate.drop();
-  const failures = Array.from({ length: FAILED_REFRESHES }, () =>
-    gate.replyToNextClientRequest(
-      (request) => request.type === REFRESH_REQUEST,
-      () => ({
-        type: "agent.archive.sync.response",
-        payload: { error: "SQLITE_BUSY: database is locked" },
-      }),
-    ),
+  const failure = gate.replyToNextClientRequest(
+    (request) => request.type === REFRESH_REQUEST,
+    () => ({
+      type: "agent.archive.sync.response",
+      payload: { error: "SQLITE_BUSY: database is locked" },
+    }),
   );
   const next = gate.routeClientRequests(
     (request) => (request.type === REFRESH_REQUEST ? "hold" : null),
     "Archived agents refresh held",
   );
   gate.restore();
-  await failures[FAILED_REFRESHES - 1].wait();
+  await failure.wait();
   return {
     sawLoadError: () =>
       page.evaluate(() => document.body.dataset.sawArchivedAgentsError === "true"),

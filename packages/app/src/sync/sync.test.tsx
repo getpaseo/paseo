@@ -184,11 +184,13 @@ describe("agent queue through useSyncCollection", () => {
     await flush();
     expect(queue.result.current.status).toBe("retrying");
     expect(queue.result.current.error?.message).toBe("queue unavailable");
+    expect(daemon.syncAnswers()).toEqual(["error"]);
 
     act(() => queue.result.current.retry());
     expect(queue.result.current.status).toBe("retrying");
     await flush();
 
+    expect(daemon.syncAnswers()).toEqual(["error", "snapshot"]);
     expect(queue.result.current).toMatchObject({ status: "ready", error: null });
     expect(queue.rows()).toBe("a:queued");
   });
@@ -216,12 +218,14 @@ describe("agent queue through useSyncCollection", () => {
     await flush();
     expect(queue.result.current.status).toBe("retrying");
     expect(queue.rows()).toBe("a:queued b:queued");
+    expect(daemon.syncAnswers()).toEqual(["snapshot", "changes", "error"]);
 
     await act(() => daemon.disconnect());
     await act(() => daemon.reconnect());
     await flush();
     expect(queue.result.current.status).toBe("ready");
     expect(queue.rows()).toBe("a:queued b:queued");
+    expect(daemon.syncAnswers()).toEqual(["snapshot", "changes", "error", "changes"]);
   });
 
   test("exposes optimistic overlays and pending keys immediately through useSyncCollection", async () => {

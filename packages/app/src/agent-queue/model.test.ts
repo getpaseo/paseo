@@ -67,10 +67,12 @@ test("reads the queue again on a retry after a failed read", async () => {
   model.subscribe(() => {});
   await daemon.settle();
   expect(model.getSnapshot().status).toBe("retrying");
+  expect(daemon.syncAnswers()).toEqual(["error"]);
 
   model.retry();
   await daemon.settle();
 
+  expect(daemon.syncAnswers()).toEqual(["error", "snapshot"]);
   expect(model.getSnapshot()).toMatchObject({ status: "ready", items: [queuedItem("a")] });
 });
 

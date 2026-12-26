@@ -19,7 +19,8 @@ export interface SyncSnapshot<TState> {
   /**
    * `loading`: no data yet. `stale`: data from a cache or an interrupted connection. `ready`:
    * current. `retrying`: the last attempt failed and another is scheduled or in flight; `data` is
-   * what was there before. `error`: the host refused the partition, so nothing is retried or kept.
+   * what was there before. `error`: the host refused the partition, so nothing is kept, and it is
+   * asked again only on `retry()` or a new connection.
    */
   readonly status: SyncStatus;
   readonly data: TState | null;
@@ -124,6 +125,11 @@ export interface SyncHost {
   observe<T extends { subscriptionId: string }>(
     request: (accept: (value: T) => void) => Promise<T>,
   ): OwnedSubscription<T>;
+  /**
+   * Whether the host gives a refusal a `code`.
+   * COMPAT(syncErrorCodes): added in v0.23.0, remove after 2027-06-26 with `isSubscribeRefusal`.
+   */
+  namesRefusals(): boolean;
 }
 
 export interface SyncedStoreRegistryOptions {
@@ -144,12 +150,6 @@ export class SyncRpcError extends Error {
     this.name = "SyncRpcError";
   }
 }
-
-/**
- * An older host's error to a subscribe. It cannot say whether it refuses, so this ends the
- * partition as a refusal does. Internal: callers see a `SyncRpcError` with no `code`.
- */
-export class UnexplainedSyncRefusal extends SyncRpcError {}
 
 /** The reducer could not apply the host's changes to the view held. Only a new snapshot can. */
 class UnfoldableViewError extends Error {
@@ -306,7 +306,9 @@ export class SyncedStoreRegistry {
 
   constructor(options: SyncedStoreRegistryOptions) {
     this.host = options.host;
-    this.persistence = options.persistence ?? createMemorySyncPersistence(DEFAULT_CACHE_ENTRIES);
+    this.persistence = tolerateFailures(
+      options.persistence ?? createMemorySyncPersistence(DEFAULT_CACHE_ENTRIES),
+    );
     this.backoff = { ...DEFAULT_BACKOFF, ...options.backoff };
   }
 
@@ -472,14 +474,12 @@ export class SyncedStoreRegistry {
       this.start(entry);
       return;
     }
-    void loaded
-      .catch(() => null)
-      .then((value) => {
-        if (generation !== entry.generation || this.entries.get(entry.key) !== entry) return;
-        if (!entry.view) this.hydrate(entry, value);
-        this.start(entry);
-        return undefined;
-      });
+    void loaded.then((value) => {
+      if (generation !== entry.generation || this.entries.get(entry.key) !== entry) return;
+      if (!entry.view) this.hydrate(entry, value);
+      this.start(entry);
+      return undefined;
+    });
   }
 
   private hydrate(entry: Entry, persisted: PersistedSyncState<unknown> | null): void {
@@ -517,7 +517,7 @@ export class SyncedStoreRegistry {
         }
       },
       error: (error) => {
-        if (entry.sub === sub) this.fail(entry, error);
+        if (entry.sub === sub) this.fail(entry, error, isSubscribeRefusal(error, this.host));
       },
     });
   }
@@ -812,7 +812,7 @@ export class SyncedStoreRegistry {
     this.start(entry);
   }
 
-  private fail(entry: Entry, error: unknown): void {
+  private fail(entry: Entry, error: unknown, refused = isRefusal(error)): void {
     const sub = entry.sub;
     entry.sub = null;
     entry.unobserve?.();
@@ -822,7 +822,7 @@ export class SyncedStoreRegistry {
     entry.generation += 1;
     void sub?.release().catch(() => undefined);
     const failure = error instanceof Error ? error : new Error(String(error));
-    if (isRefusal(error)) {
+    if (refused) {
       // The host refused this partition; whatever was cached no longer describes it.
       this.discardView(entry);
       this.dropCommitted(entry.key);
@@ -848,7 +848,7 @@ export class SyncedStoreRegistry {
 
   private discardView(entry: Entry): void {
     entry.view = null;
-    void Promise.resolve(this.persistence.delete(entry.key)).catch(() => undefined);
+    void this.persistence.delete(entry.key);
   }
 
   private teardown(entry: Entry): void {
@@ -906,7 +906,7 @@ export class SyncedStoreRegistry {
     entry.view = view;
     this.pruneCommitted(entry.key, view.state, reconciledSeq);
     this.reproject(entry, { ...patch, hasOlder: view.hasOlder });
-    void Promise.resolve(this.persistence.save(entry.key, view)).catch(() => undefined);
+    void this.persistence.save(entry.key, view);
   }
 
   private snapshotOf(key: string): SyncSnapshot<unknown> {
@@ -1076,8 +1076,12 @@ function sameStringSet(left: ReadonlySet<string>, right: ReadonlySet<string>): b
 
 /** Folds one response into a view. A `changes` response always extends the view it was asked for. */
 function isRefusal(error: unknown): boolean {
-  if (error instanceof UnexplainedSyncRefusal) return true;
   return error instanceof SyncRpcError && error.code !== undefined;
+}
+
+/** A host that names no refusal may be refusing with any error, so each one counts. */
+function isSubscribeRefusal(error: unknown, host: SyncHost): boolean {
+  return isRefusal(error) || (error instanceof SyncRpcError && !host.namesRefusals());
 }
 
 function fold(partition: Partition, view: SyncView | null, payload: SyncResponse): SyncView {
@@ -1121,6 +1125,30 @@ function defaultPage(partition: Partition, view: SyncView | null): SyncPageReque
   if (view) return { direction: "after", cursor: view.cursor.afterSeq, ...limit };
   // Without a page size the host picks how much of the tail to send.
   return partition.pageSize !== undefined ? { direction: "tail", ...limit } : undefined;
+}
+
+/** A saved copy only makes a start faster, so one that throws or rejects must stop nothing. */
+function tolerateFailures(persistence: SyncPersistence): SyncPersistence {
+  return {
+    load(key) {
+      try {
+        const loaded = persistence.load(key);
+        return loaded instanceof Promise ? loaded.catch(() => null) : loaded;
+      } catch {
+        return null;
+      }
+    },
+    async save(key, value) {
+      try {
+        await persistence.save(key, value);
+      } catch {}
+    },
+    async delete(key) {
+      try {
+        await persistence.delete(key);
+      } catch {}
+    },
+  };
 }
 
 /** Keeps the most recently saved partitions in memory. */

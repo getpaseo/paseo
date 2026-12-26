@@ -324,6 +324,7 @@ describe("agent queue", () => {
     });
 
     expect(queue.snapshot().status).toBe("error");
+    expect(queue.snapshot().error).toMatchObject({ message: "Not permitted", code: "forbidden" });
     expect(queue.snapshot().data).toBeNull();
     expect(storage.rows.size).toBe(0);
     expect(host.received("agent.queue.sync.request")).toHaveLength(2);
@@ -369,6 +370,41 @@ describe("agent queue", () => {
     for (const read of reads) expect(read).not.toHaveProperty("sync");
     expect([...storage.rows]).toEqual(saved);
     expect(storage.deleted).toEqual([]);
+  });
+
+  test.each([
+    [
+      "throws",
+      (): void => {
+        throw new Error("disk full");
+      },
+    ],
+    ["rejects", () => Promise.reject(new Error("disk full"))],
+  ])("syncs, and still drops refused items, when its cache %s", async (_how, breakDown) => {
+    let refused = false;
+    const source = createQueueSource();
+    source.enqueue("m1", "first");
+    const host = startQueueHost(source, {
+      authorize: () => {
+        if (refused) throw new SyncRefusedError("forbidden", "Not allowed");
+      },
+    });
+    const client = await connect(host, undefined, {
+      persistence: {
+        load: () => breakDown() as Promise<never>,
+        save: breakDown,
+        delete: breakDown,
+      },
+    });
+    const queue = watch(client.agentQueue("agent-1"));
+    await queue.ready();
+    expect(queue.snapshot().data?.items.map((item) => item.id)).toEqual(["m1"]);
+
+    refused = true;
+    await playOutAMinute(() => host.connections[0]!.drop());
+
+    expect(queue.snapshot().status).toBe("error");
+    expect(queue.snapshot().data).toBeNull();
   });
 
   test("replaces a saved queue it can no longer fold onto with a fresh snapshot", async () => {
@@ -937,6 +973,7 @@ function createDeferredHost({ updateType: boundUpdateType }: { updateType: strin
         requests.push({ message, resolve });
       }),
     observe: (request) => subscriptions.observe(request),
+    namesRefusals: () => true,
   };
   return {
     host,
@@ -1450,7 +1487,7 @@ describe("pending hold bound", () => {
 
 describe("catch-up races against a deferred host", () => {
   /** A store showing a saved view that takes no more rows, as another version may have left. */
-  async function startFromStaleSave(first: SyncResponse) {
+  async function startFromStaleSave(first: SyncResponse, options: { failDelete?: boolean } = {}) {
     const deleted: string[] = [];
     const fake = createDeferredHost({ updateType: TestTimeline.updateType });
     const registry = new SyncedStoreRegistry({
@@ -1464,6 +1501,7 @@ describe("catch-up races against a deferred host", () => {
         save: () => {},
         delete: (key) => {
           deleted.push(key);
+          if (options.failDelete) throw new Error("disk full");
         },
       },
       // Longer than the test: only an immediate rebuild can send a request.
@@ -1502,6 +1540,19 @@ describe("catch-up races against a deferred host", () => {
     await fake.flush();
     expect(store.getSnapshot().status).toBe("retrying");
     expect(fake.requestCount).toBe(2);
+  });
+
+  test("rebuilds even when the saved view cannot be deleted", async () => {
+    const { fake, store } = await startFromStaleSave(changesResponse("e1", 1, []), {
+      failDelete: true,
+    });
+
+    fake.emitLive(liveFrame("e1", 1, row(2)));
+
+    const rebuild = await fake.request(2);
+    expect(rebuild.message.sync).toBeUndefined();
+    rebuild.resolve(snapshotResponse("e1", 2, [row(1), row(2)]));
+    await expect.poll(() => store.getSnapshot().status).toBe("ready");
   });
 
   test("backs off when a frame cannot fold onto a snapshot that replaced the saved view", async () => {
