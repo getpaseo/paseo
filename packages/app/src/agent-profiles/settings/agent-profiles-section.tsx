@@ -1,5 +1,6 @@
-import { useCallback, useMemo, useState, type ReactElement } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from "react";
 import { Text, View, type LayoutChangeEvent } from "react-native";
+import { useIsFocused } from "expo-router/react-navigation";
 import { useTranslation } from "react-i18next";
 import Plus from "lucide-react-native/icons/plus";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
@@ -19,7 +20,7 @@ import { SearchField } from "@/components/ui/search-field";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
 import { useSettingsSearch } from "@/navigation/settings-presentation";
-import { useHostRuntimeIsConnected } from "@/runtime/host-runtime";
+import { useHostRuntimeIsConnected, useHosts } from "@/runtime/host-runtime";
 import { settingsStyles } from "@/styles/settings";
 import { ICON_SIZE } from "@/styles/theme";
 import { buildAgentProfileTags } from "../internal/profile-summary";
@@ -224,6 +225,17 @@ function useAgentProfileRosterActions({
 }) {
   const actions = useAgentProfileActions(serverId);
   const reportError = useReportAgentProfileWriteError();
+  const isFocused = useIsFocused();
+  const isMountedRef = useRef(true);
+  const isFocusedRef = useRef(isFocused);
+  isFocusedRef.current = isFocused;
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
 
   // A write started from the list has no editor to show why it failed.
   const writeFromList = useCallback(
@@ -263,7 +275,11 @@ function useAgentProfileRosterActions({
     (id: string) => {
       const duplicate = async () => {
         const copyId = await writeFromList(() => actions.duplicate(id));
-        if (copyId !== null) onOpenProfile(copyId);
+        // Only open the copy while this screen is still mounted and in front, so a delayed write
+        // cannot reopen Settings after the user navigated away.
+        if (copyId !== null && isMountedRef.current && isFocusedRef.current) {
+          onOpenProfile(copyId);
+        }
       };
       void duplicate();
     },
@@ -345,29 +361,28 @@ function RosterBody({
   );
 }
 
-/**
- * The Host → Agent profiles roster: three columns where there is room, stacked rows where narrow,
- * and compact column rows when beside an open profile page inside `SettingsListAndItem`.
- */
-export function AgentProfilesList({
+function AgentProfilesList({
   serverId,
+  isHostFound,
+  isAvailable,
+  isConnected,
+  profiles,
   selectedProfileId,
   onOpenProfile,
   onProfileRemoved,
 }: {
   serverId: string;
-  /** The profile whose page is open beside this list, or null. */
+  isHostFound: boolean;
+  isAvailable: boolean;
+  isConnected: boolean;
+  profiles: AgentProfile[] | null;
   selectedProfileId: string | null;
-  /** `null` opens the page for a new profile. */
   onOpenProfile: (profileId: string | null) => void;
-  /** A profile was removed from its row; close it if its page is open beside the list. */
   onProfileRemoved?: (serverId: string, profileId: string) => void;
 }): ReactElement {
   const { t } = useTranslation();
   const isCompact = useIsCompactFormFactor();
   const inColumn = useIsSettingsListColumn();
-  const isConnected = useHostRuntimeIsConnected(serverId);
-  const { profiles, isSupported } = useAgentProfiles(serverId);
   const { entries } = useProvidersSnapshot(serverId, { cwd: null });
   const [searchQuery, setSearchQuery] = useSettingsSearch(`agent-profiles:${serverId}`);
   const [paneWidth, setPaneWidth] = useState(0);
@@ -455,7 +470,13 @@ export function AgentProfilesList({
     ],
   );
 
-  const isAvailable = isConnected && isSupported;
+  if (!isHostFound) {
+    return (
+      <View testID="agent-profiles-page">
+        <AgentProfilesNotice message={t("settings.host.notFound")} />
+      </View>
+    );
+  }
 
   return (
     <View onLayout={handlePaneLayout} testID="agent-profiles-page">
@@ -491,19 +512,31 @@ export function AgentProfilesList({
   );
 }
 
-/** The Settings agent profiles list and page, with New profile as the list's title action. */
+/**
+ * The Settings agent profiles list and item layout: derives host availability once for both the
+ * title action ("New profile") and the roster body.
+ */
 export function AgentProfilesListAndItem({
   serverId,
-  onAddProfile,
+  selectedProfileId,
+  onOpenProfile,
+  onProfileRemoved,
   ...layout
-}: Omit<SettingsListAndItemProps, "action" | "description" | "descriptionTestID" | "listWidth"> & {
+}: Omit<
+  SettingsListAndItemProps,
+  "action" | "description" | "descriptionTestID" | "list" | "listWidth"
+> & {
   serverId: string;
-  onAddProfile: () => void;
+  selectedProfileId: string | null;
+  onOpenProfile: (profileId: string | null) => void;
+  onProfileRemoved: (serverId: string, profileId: string) => void;
 }): ReactElement {
   const { t } = useTranslation();
+  const isHostFound = useHosts().some((host) => host.serverId === serverId);
   const isConnected = useHostRuntimeIsConnected(serverId);
   const { profiles, isSupported } = useAgentProfiles(serverId);
-  const isAvailable = isConnected && isSupported;
+  const isAvailable = isHostFound && isConnected && isSupported;
+  const handleAddProfile = useCallback(() => onOpenProfile(null), [onOpenProfile]);
   const label = t("settings.host.agentProfiles.newProfile");
   const action = useMemo(
     () =>
@@ -511,16 +544,41 @@ export function AgentProfilesListAndItem({
         ? {
             label,
             icon: addButtonIcon,
-            onPress: onAddProfile,
+            onPress: handleAddProfile,
             disabled: !profiles,
             testID: "agent-profiles-add-button",
           }
         : undefined,
-    [isAvailable, label, onAddProfile, profiles],
+    [handleAddProfile, isAvailable, label, profiles],
+  );
+  const list = useMemo(
+    () => (
+      <AgentProfilesList
+        serverId={serverId}
+        isHostFound={isHostFound}
+        isAvailable={isAvailable}
+        isConnected={isConnected}
+        profiles={profiles}
+        selectedProfileId={selectedProfileId}
+        onOpenProfile={onOpenProfile}
+        onProfileRemoved={onProfileRemoved}
+      />
+    ),
+    [
+      isAvailable,
+      isConnected,
+      isHostFound,
+      onOpenProfile,
+      onProfileRemoved,
+      profiles,
+      selectedProfileId,
+      serverId,
+    ],
   );
   return (
     <SettingsListAndItem
       {...layout}
+      list={list}
       description={t("settings.host.agentProfiles.sectionDescription")}
       descriptionTestID="agent-profiles-description"
       listWidth="wide"

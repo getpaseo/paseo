@@ -19,7 +19,6 @@ import {
   getTerminalProfileIcon,
   DEFAULT_TERMINAL_PROFILES,
 } from "@getpaseo/protocol/terminal-profiles";
-import { AgentProfilesList } from "@/agent-profiles";
 import { AgentSkillsSection } from "@/agent-skills";
 import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-modal-sheet";
 import { SettingsCard, SettingsRow, SettingsSection } from "@/components/settings";
@@ -308,33 +307,6 @@ export function HostToolsPage({ serverId }: { serverId: string }) {
       )}
       <AgentSkillsSection serverId={serverId} />
     </View>
-  );
-}
-
-export function HostAgentProfilesPage({
-  serverId,
-  selectedProfileId,
-  onOpenProfile,
-  onProfileRemoved,
-}: {
-  serverId: string;
-  selectedProfileId: string | null;
-  onOpenProfile: (profileId: string | null) => void;
-  onProfileRemoved: (serverId: string, profileId: string) => void;
-}) {
-  const host = useHostProfile(serverId);
-
-  if (!host) {
-    return <HostNotFound />;
-  }
-
-  return (
-    <AgentProfilesList
-      serverId={serverId}
-      selectedProfileId={selectedProfileId}
-      onOpenProfile={onOpenProfile}
-      onProfileRemoved={onProfileRemoved}
-    />
   );
 }
 

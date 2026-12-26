@@ -122,6 +122,21 @@ export async function expectHostAgentProfiles(expected: AgentProfile[]): Promise
   }
 }
 
+export async function expectHostAgentProfileNames(expected: string[]): Promise<void> {
+  const client = await connectAgentProfilesClient();
+  try {
+    await expect
+      .poll(
+        async () =>
+          ((await client.getDaemonConfig()).config.agentProfiles ?? []).map((entry) => entry.name),
+        { timeout: 30_000 },
+      )
+      .toEqual(expected);
+  } finally {
+    await client.close().catch(() => undefined);
+  }
+}
+
 export interface SeededProviderModel {
   id: string;
   label: string;
@@ -224,12 +239,6 @@ export function agentProfileSearchInput(page: Page): Locator {
 
 export function selectedAgentProfileRows(page: Page): Locator {
   return agentProfileList(page).locator('[aria-current="true"]');
-}
-
-export function agentProfileRowLines(page: Page): Locator {
-  return agentProfileList(page).locator(
-    '[data-testid^="agent-profile-row-"]:not([data-testid^="agent-profile-row-press-"])',
-  );
 }
 
 export async function expectAgentProfile(
@@ -390,12 +399,18 @@ export async function expectAgentProfileList(page: Page): Promise<void> {
 }
 
 async function expectAgentProfileRoute(page: Page, profileId: string): Promise<void> {
+  // Expo Router keeps `:` unencoded in path segments (RFC 3986 pchar) while `encodeURIComponent`
+  // encodes it as `%3A`. For IDs without `:`, assert the full path and query via `expectAppRoute`.
+  if (!profileId.includes(":")) {
+    await expectAppRoute(page, agentProfilePagePath(profileId));
+    return;
+  }
   const prefix = `${buildSettingsHostSectionRoute(getServerId(), "agent-profiles")}/`;
   await expect
     .poll(() => {
-      const pathname = new URL(page.url()).pathname;
-      if (!pathname.startsWith(prefix)) return null;
-      const segment = pathname.slice(prefix.length);
+      const current = new URL(page.url());
+      if (current.search !== "" || !current.pathname.startsWith(prefix)) return null;
+      const segment = current.pathname.slice(prefix.length);
       if (segment.includes("/")) return null;
       return decodeURIComponent(segment);
     })

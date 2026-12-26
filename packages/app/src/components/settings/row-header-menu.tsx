@@ -20,6 +20,29 @@ export interface SettingsRowHeaderMenu {
 }
 
 /**
+ * Shared reveal rule for hover- and keyboard-revealed row controls (kebab, drag grip): shown
+ * while the row is pointed at, holds keyboard focus, has its menu open, or on touch devices.
+ */
+export function useRowAffordanceVisibility(pointerOver: boolean): {
+  shown: boolean;
+  menuProps: { open: boolean; onOpenChange: (open: boolean) => void };
+  onFocus: NonNullable<ViewProps["onFocus"]>;
+  onBlur: NonNullable<ViewProps["onBlur"]>;
+} {
+  const shownWithoutHover = useShowsRowControlsWithoutHover();
+  const [keyboardFocused, setKeyboardFocused] = useState(false);
+  const { showKebab: shown, menuProps } = useOpenKebabMenuVisibility(
+    pointerOver || keyboardFocused || shownWithoutHover,
+  );
+  const onFocus = useCallback<NonNullable<ViewProps["onFocus"]>>(
+    (event) => setKeyboardFocused(focusCameFromKeyboard(event.target)),
+    [],
+  );
+  const onBlur = useCallback(() => setKeyboardFocused(false), []);
+  return { shown, menuProps, onFocus, onBlur };
+}
+
+/**
  * A row's menu button and the row handlers that reveal it. The button shows while the row is
  * pointed at or holds keyboard focus and while the menu is open, and always on a touch screen or
  * where a pointer cannot hover. Hidden, it keeps its place, so nothing in the row moves.
@@ -34,16 +57,7 @@ export function useRowHeaderMenu(
   onFocus: NonNullable<ViewProps["onFocus"]>;
   onBlur: NonNullable<ViewProps["onBlur"]>;
 } {
-  const shownWithoutHover = useShowsRowControlsWithoutHover();
-  const [keyboardFocused, setKeyboardFocused] = useState(false);
-  const { showKebab: shown, menuProps } = useOpenKebabMenuVisibility(
-    pointerOver || keyboardFocused || shownWithoutHover,
-  );
-  const onFocus = useCallback<NonNullable<ViewProps["onFocus"]>>(
-    (event) => setKeyboardFocused(focusCameFromKeyboard(event.target)),
-    [],
-  );
-  const onBlur = useCallback(() => setKeyboardFocused(false), []);
+  const { shown, menuProps, onFocus, onBlur } = useRowAffordanceVisibility(pointerOver);
   const button = menu ? (
     <View style={styles.slot}>
       <View style={shown ? styles.shown : styles.hidden} pointerEvents={shown ? "auto" : "none"}>

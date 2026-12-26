@@ -16,6 +16,7 @@ import {
   browserHistoryJumpWithConfirm,
   createAgentProfile,
   createAgentProfileFromEmptyState,
+  duplicateAgentProfileFromRow,
   duplicateAgentProfileFromRowWithConfirm,
   duplicateOpenAgentProfile,
   duplicateOpenAgentProfileWithConfirm,
@@ -29,6 +30,7 @@ import {
   expectAgentProfileOrder,
   expectAgentProfilePageAlone,
   expectAgentProfileTagsGone,
+  expectHostAgentProfileNames,
   expectHostAgentProfiles,
   expectNoAgentProfiles,
   expectOpenAgentProfileError,
@@ -610,6 +612,7 @@ test.describe("Agent profiles settings", () => {
     const seed = await seedAgentProfiles([first, second]);
 
     try {
+      const gate = await getOrInstallDaemonWebSocketGate(page);
       await page.setViewportSize({ width: 1440, height: 900 });
       await openAgentProfileSettings(page);
 
@@ -661,6 +664,20 @@ test.describe("Agent profiles settings", () => {
         await expectAgentProfileList(page);
         await expectAgentProfileOrder(page, ["Deep review"]);
         expect(asked()).toEqual([expect.stringMatching(/remove/i)]);
+      });
+
+      await test.step("a delayed row Duplicate does not reopen Settings after leaving", async () => {
+        const held = holdHostConfigWrites(gate);
+        await duplicateAgentProfileFromRow(page, "Deep review");
+        await held.waitForHeldRequest();
+
+        await page.getByTestId("settings-back-to-workspace").filter({ visible: true }).click();
+        await expect(page).not.toHaveURL(/\/settings(\/|$)/, { timeout: 15_000 });
+
+        held.remove();
+        held.release();
+        await expectHostAgentProfileNames(["Deep review", "Deep review (copy)"]);
+        await expect(page).not.toHaveURL(/\/settings(\/|$)/);
       });
     } finally {
       await seed.restore();

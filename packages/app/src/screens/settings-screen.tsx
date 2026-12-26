@@ -127,7 +127,6 @@ import { PairDeviceHeaderAction } from "@/devices";
 import {
   HostDevicesPage,
   HostToolsPage,
-  HostAgentProfilesPage,
   HostDaemonPage,
   HostWorkspacesPage,
   HostProvidersPage,
@@ -1361,7 +1360,6 @@ function renderListAndItem(input: {
   onProviderRemoved: (serverId: string, providerId: string) => void;
   onOpenProject: (projectId: string) => void;
   onOpenAgentProfile: (profileId: string | null) => void;
-  onAddAgentProfile: () => void;
   onAgentProfileRemoved: (serverId: string, profileId: string) => void;
 }): ReactNode {
   const { view, title, onBack } = input;
@@ -1437,14 +1435,6 @@ function renderListAndItem(input: {
       listKey: `agent-profiles:${view.serverId}`,
       title,
       onBack,
-      list: (
-        <HostAgentProfilesPage
-          serverId={view.serverId}
-          selectedProfileId={openProfileId}
-          onOpenProfile={input.onOpenAgentProfile}
-          onProfileRemoved={input.onAgentProfileRemoved}
-        />
-      ),
       item: isItemOpen
         ? {
             key: openProfileId === null ? "new" : `edit:${openProfileId}`,
@@ -1463,7 +1453,9 @@ function renderListAndItem(input: {
       <AgentProfilesListAndItem
         {...layout}
         serverId={view.serverId}
-        onAddProfile={input.onAddAgentProfile}
+        selectedProfileId={openProfileId}
+        onOpenProfile={input.onOpenAgentProfile}
+        onProfileRemoved={input.onAgentProfileRemoved}
       />
     );
   }
@@ -1768,18 +1760,18 @@ function SettingsScreenContent({ view, onContentLayout }: SettingsScreenProps) {
       // The open profile's own row (or New profile when already creating) replaces nothing, so it
       // must not ask about its unsaved edits.
       if (view.kind === "agentProfile" && view.profileId === profileId) return;
-      const replacesSameRoute =
-        view.kind === "agentProfile" && view.profileId !== null && profileId !== null;
-      openListItem((serverId, options) =>
-        openAgentProfileSettings(serverId, profileId, { ...options, replacesSameRoute }),
+      openListItem((serverId, { replacesOpenItem }) =>
+        openAgentProfileSettings(
+          serverId,
+          profileId,
+          replacesOpenItem && view.kind === "agentProfile"
+            ? { replacing: view.profileId }
+            : undefined,
+        ),
       );
     },
     [openListItem, view],
   );
-
-  const handleAddAgentProfile = useCallback(() => {
-    handleOpenAgentProfile(null);
-  }, [handleOpenAgentProfile]);
 
   const handleBackToWorkspace = useCallback(() => {
     const canOpenSidebar = isCompactLayout && sortedHosts.length > 0;
@@ -1899,7 +1891,6 @@ function SettingsScreenContent({ view, onContentLayout }: SettingsScreenProps) {
     onProviderRemoved: handleProviderRemoved,
     onOpenProject: handleOpenProject,
     onOpenAgentProfile: handleOpenAgentProfile,
-    onAddAgentProfile: handleAddAgentProfile,
     onAgentProfileRemoved: handleAgentProfileRemoved,
   });
 

@@ -1,5 +1,5 @@
-import { useCallback, useMemo, useState, type ReactElement } from "react";
-import { Text, View, type ViewProps } from "react-native";
+import { useCallback, useMemo, type ReactElement } from "react";
+import { Text, View } from "react-native";
 import { useTranslation } from "react-i18next";
 import ArrowDown from "lucide-react-native/icons/arrow-down";
 import ArrowUp from "lucide-react-native/icons/arrow-up";
@@ -15,10 +15,8 @@ import type { ProviderSnapshotEntry } from "@getpaseo/protocol/agent-types";
 import type { AgentProfile } from "@getpaseo/protocol/messages";
 import { DraggableListHandle } from "@/components/draggable-list";
 import { useSelectedRowRef } from "@/components/settings/item-row";
-import { SettingsSelectionMark } from "@/components/settings/selection-mark";
-import { focusCameFromKeyboard } from "@/components/ui/focus-origin";
-import { isDrawnWithin } from "@/components/ui/pointer-target";
-import { useOpenKebabMenuVisibility } from "@/components/ui/use-open-kebab-menu-visibility";
+import { useRowPointer, useRowSelection } from "@/components/settings/row-header";
+import { useRowAffordanceVisibility } from "@/components/settings/row-header-menu";
 import {
   bySizing,
   ICON_BUTTON_SIZES,
@@ -38,8 +36,6 @@ import {
 } from "@/components/ui/icon-color";
 import { ToolbarButton } from "@/components/ui/pane-content-toolbar";
 import { PressRow } from "@/components/ui/press-row";
-import { useIsCompactFormFactor } from "@/constants/layout";
-import { useShowsRowControlsWithoutHover } from "@/hooks/hover-reveal";
 import { settingsStyles } from "@/styles/settings";
 import { ICON_SIZE, type Theme } from "@/styles/theme";
 import { AgentProfileGlyph } from "../internal/agent-profile-glyph";
@@ -93,11 +89,6 @@ const HIDDEN_FROM_ASSISTIVE_TECH = {
  */
 export type AgentProfileRowLayout = "table" | "column" | "stacked";
 
-// React Native Web does not derive this from `accessibilityState.selected` on a button.
-const CURRENT_ROW = { "aria-current": "true" } as const;
-const SELECTED = { selected: true } as const;
-const SELECTION_MARK = <SettingsSelectionMark />;
-
 export interface AgentProfileRowProps {
   serverId: string;
   profile: AgentProfile;
@@ -106,7 +97,7 @@ export interface AgentProfileRowProps {
   isLast: boolean;
   selected?: boolean;
   dragging?: boolean;
-  layout?: AgentProfileRowLayout;
+  layout: AgentProfileRowLayout;
   /** Hides the drag handle when showing filtered search results while preserving the rail. */
   reorderable?: boolean;
   onEdit: (id: string) => void;
@@ -342,7 +333,7 @@ export function AgentProfileRow({
   isLast,
   selected = false,
   dragging = false,
-  layout: requestedLayout = "table",
+  layout,
   reorderable = true,
   onEdit,
   onDuplicate,
@@ -352,29 +343,12 @@ export function AgentProfileRow({
   onMoveToTop,
 }: AgentProfileRowProps): ReactElement {
   const { t } = useTranslation();
-  const isCompactFormFactor = useIsCompactFormFactor();
   const rowRef = useSelectedRowRef(selected);
-  const [isHovered, setIsHovered] = useState(false);
-  const [keyboardFocused, setKeyboardFocused] = useState(false);
-
-  const alwaysShowAffordances = useShowsRowControlsWithoutHover();
-  const { showKebab, menuProps } = useOpenKebabMenuVisibility(
-    isHovered || keyboardFocused || dragging || alwaysShowAffordances,
-  );
-  const showRowAffordances = showKebab;
-
-  const handlePointerEnter = useCallback(() => setIsHovered(true), []);
-  const handlePointerLeave = useCallback(() => setIsHovered(false), []);
-  // Leaving for the row's own open menu is not a leave to React; see `isDrawnWithin`.
-  const handlePointerMove = useCallback<NonNullable<ViewProps["onPointerMove"]>>(
-    (event) => setIsHovered(isDrawnWithin(event.currentTarget, event.target)),
-    [],
-  );
-  const handleFocusWithin = useCallback<NonNullable<ViewProps["onFocus"]>>(
-    (event) => setKeyboardFocused(focusCameFromKeyboard(event.target)),
-    [],
-  );
-  const handleBlurWithin = useCallback(() => setKeyboardFocused(false), []);
+  const pointer = useRowPointer(dragging);
+  const affordances = useRowAffordanceVisibility(pointer.engaged);
+  const selection = useRowSelection(selected);
+  const showRowAffordances = affordances.shown;
+  const { menuProps } = affordances;
 
   const handleEdit = useCallback(() => onEdit(profile.id), [onEdit, profile.id]);
   const handleDuplicate = useCallback(() => onDuplicate(profile.id), [onDuplicate, profile.id]);
@@ -412,9 +386,8 @@ export function AgentProfileRow({
     [rosterSummary.runtimeDetails],
   );
 
-  const layout: AgentProfileRowLayout = isCompactFormFactor ? "stacked" : requestedLayout;
   const isStacked = layout === "stacked";
-  const isHighlighted = selected || isHovered || menuProps.open || dragging;
+  const isHighlighted = selected || pointer.engaged || menuProps.open;
 
   const rowContainerStyle = useMemo(
     () => [
@@ -435,7 +408,8 @@ export function AgentProfileRow({
     [layout, showRowAffordances],
   );
 
-  const chevronColor = isHovered || selected ? foregroundIconColorMapping : mutedIconColorMapping;
+  const chevronColor =
+    pointer.engaged || selected ? foregroundIconColorMapping : mutedIconColorMapping;
   const trailingChevron = useMemo(
     () =>
       isStacked ? null : (
@@ -450,21 +424,19 @@ export function AgentProfileRow({
     <PressRow
       ref={rowRef}
       style={rowContainerStyle}
-      onPointerEnter={handlePointerEnter}
-      onPointerLeave={handlePointerLeave}
-      onPointerMove={handlePointerMove}
-      onFocusWithin={handleFocusWithin}
-      onBlurWithin={handleBlurWithin}
-      {...(selected ? CURRENT_ROW : null)}
+      {...pointer.handlers}
+      onFocusWithin={affordances.onFocus}
+      onBlurWithin={affordances.onBlur}
+      {...selection.webProps}
       testID={`agent-profile-row-${profile.id}`}
       accessibilityRole="button"
-      accessibilityState={selected ? SELECTED : undefined}
+      accessibilityState={selection.accessibilityState}
       accessibilityLabel={`${profile.name}, ${fullSummary}`}
       onPress={handleEdit}
       highlightStyle={styles.rowPressed}
       pressTestID={`agent-profile-row-press-${profile.id}`}
       contentStyle={contentStyles[layout]}
-      decoration={selected ? SELECTION_MARK : undefined}
+      decoration={selection.mark}
       actions={
         <>
           {/* A stacked row opens on tap like the wide one; the kebab alone ends it, on the

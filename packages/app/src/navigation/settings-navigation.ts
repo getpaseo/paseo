@@ -118,22 +118,32 @@ export function openProviderSettings(
   openSettingsItem(buildProviderSettingsRoute(serverId, providerId), { providerId }, options);
 }
 
+export interface OpenAgentProfileOptions {
+  /**
+   * The open profile being replaced beside the list (`null` when replacing the New profile page).
+   * Omit to push onto history.
+   */
+  replacing?: string | null;
+}
+
 /** A null `profileId` opens the page for a new profile. */
 export function openAgentProfileSettings(
   serverId: string,
   profileId: string | null,
-  options: SettingsItemOptions & { replacesSameRoute?: boolean } = {},
+  options: OpenAgentProfileOptions = {},
 ): void {
   const route = buildAgentProfileSettingsRoute(serverId, profileId);
-  if (options.replacesOpenItem) {
-    if (options.replacesSameRoute && profileId !== null) {
-      router.setParams({ profileId });
-    } else {
-      router.replace(route);
-    }
+  if (!("replacing" in options)) {
+    router.push(route);
     return;
   }
-  router.push(route);
+  // Existing profiles share one route (`agent-profiles/[profileId]`), while New profile is a
+  // sibling route (`new-agent-profile`) and must replace the route instead of updating params.
+  if (profileId !== null && options.replacing !== null) {
+    openSettingsItem(route, { profileId }, { replacesOpenItem: true });
+    return;
+  }
+  router.replace(route);
 }
 
 /** Leaves a settings page about a removed host for the list of hosts. */
