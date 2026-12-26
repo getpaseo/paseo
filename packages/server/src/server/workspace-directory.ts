@@ -282,6 +282,107 @@ function decodeWorkspaceDiscoveryCursor(
   return candidate as WorkspaceDiscoveryCursor;
 }
 
+const workspaceIdCollator = new Intl.Collator();
+const compareWorkspaceIdsCollated = workspaceIdCollator.compare;
+
+function compareWorkspaceIds(left: string, right: string): number {
+  if (left === right) return 0;
+  return compareWorkspaceIdsCollated(left, right);
+}
+
+function siftDownMax<T>(
+  heap: T[],
+  index: number,
+  size: number,
+  compare: (left: T, right: T) => number,
+): void {
+  const item = heap[index]!;
+  const half = size >>> 1;
+  while (index < half) {
+    let child = (index << 1) + 1;
+    const right = child + 1;
+    if (right < size && compare(heap[right]!, heap[child]!) > 0) {
+      child = right;
+    }
+    if (compare(item, heap[child]!) >= 0) {
+      break;
+    }
+    heap[index] = heap[child]!;
+    index = child;
+  }
+  heap[index] = item;
+}
+
+class TopKSelector<T> {
+  private readonly heap: T[] = [];
+  private heapified = false;
+  eligibleCount = 0;
+
+  constructor(
+    private readonly limit: number,
+    private readonly compare: (left: T, right: T) => number,
+  ) {}
+
+  add(item: T): void {
+    this.eligibleCount += 1;
+    if (this.heap.length < this.limit) {
+      this.heap.push(item);
+      return;
+    }
+    if (!this.heapified) {
+      for (let index = (this.limit >>> 1) - 1; index >= 0; index -= 1) {
+        siftDownMax(this.heap, index, this.limit, this.compare);
+      }
+      this.heapified = true;
+    }
+    if (this.compare(item, this.heap[0]!) < 0) {
+      this.heap[0] = item;
+      siftDownMax(this.heap, 0, this.limit, this.compare);
+    }
+  }
+
+  finish(): T[] {
+    return this.heap.sort(this.compare);
+  }
+}
+
+function selectPagedItems<TSource, TItem>(input: {
+  items: readonly TSource[];
+  mapItem: (source: TSource) => TItem;
+  isEligible?: (item: TItem) => boolean;
+  compare: (left: TItem, right: TItem) => number;
+  limit: number | undefined;
+}): { items: TItem[]; hasMore: boolean } {
+  const { items, mapItem, isEligible, compare, limit } = input;
+  if (limit !== undefined && limit > 0) {
+    const selector = new TopKSelector<TItem>(limit, compare);
+    for (const source of items) {
+      const candidate = mapItem(source);
+      if (isEligible && !isEligible(candidate)) continue;
+      selector.add(candidate);
+    }
+    return { items: selector.finish(), hasMore: selector.eligibleCount > limit };
+  }
+  if (limit === 0) {
+    for (const source of items) {
+      const candidate = mapItem(source);
+      if (!isEligible || isEligible(candidate)) {
+        return { items: [], hasMore: true };
+      }
+    }
+    return { items: [], hasMore: false };
+  }
+  const eligible: TItem[] = [];
+  for (const source of items) {
+    const candidate = mapItem(source);
+    if (isEligible && !isEligible(candidate)) continue;
+    eligible.push(candidate);
+  }
+  eligible.sort(compare);
+  const sliced = limit !== undefined ? eligible.slice(0, limit) : eligible;
+  return { items: sliced, hasMore: sliced.length < eligible.length };
+}
+
 function isAfterWorkspaceDiscoveryCursor(
   item: {
     matchClass: MatchClass | null;
@@ -302,7 +403,7 @@ function isAfterWorkspaceDiscoveryCursor(
   if (item.recencyMs !== cursor.recencyMs) {
     return item.recencyMs < cursor.recencyMs;
   }
-  return item.workspace.workspaceId.localeCompare(cursor.id) > 0;
+  return compareWorkspaceIds(item.workspace.workspaceId, cursor.id) > 0;
 }
 
 function normalizeFetchWorkspacesFilter(
@@ -387,10 +488,119 @@ export function resolveWorkspaceRecencyMs(
   );
 }
 
-function matchesWorkspaceCwd(filterCwd: string | undefined, candidateCwd: string): boolean {
+const IS_WIN32 = process.platform === "win32";
+
+function isCleanNormalizedPosixPath(value: string): boolean {
+  const len = value.length;
+  if (len <= 1 || value.charCodeAt(0) !== 47) return false;
+  const last = value.charCodeAt(len - 1);
+  if (last === 47 || last <= 32 || last >= 127) return false;
+  return !value.includes("//") && !value.includes("/.");
+}
+
+export interface PreparedWorkspaceFilter {
+  filter: FetchWorkspacesRequestFilter | undefined;
+  includeBackground: boolean;
+  queryFilter: string;
+  projectIdFilter: string;
+  expandedFilterCwd: string | null;
+  normalizedFilterCwd: string | null;
+  normalizedFilterCwdPrefix: string | null;
+  matchQuery: ((fields: string[]) => MatchClass | null) | null;
+  cwdMatcher?: (filterCwd: string | undefined, candidateCwd: string) => boolean;
+}
+
+export function prepareWorkspaceFilter(
+  filter: FetchWorkspacesRequestFilter | undefined,
+  cwdMatcher?: (filterCwd: string | undefined, candidateCwd: string) => boolean,
+): PreparedWorkspaceFilter {
+  const queryFilter = filter?.query?.trim() ?? "";
+  const projectIdFilter = filter?.projectId?.trim() ?? "";
+  const trimmedCwd = filter?.cwd?.trim();
+  const expandedFilterCwd = !cwdMatcher && trimmedCwd ? expandUserPath(trimmedCwd) : null;
+  const normalizedFilterCwd =
+    expandedFilterCwd !== null && !IS_WIN32 ? expandedFilterCwd.replace(/\/$/, "") : null;
+  const normalizedFilterCwdPrefix = normalizedFilterCwd !== null ? `${normalizedFilterCwd}/` : null;
+  const matchQuery =
+    queryFilter.length > 0 ? (fields: string[]) => textFieldsMatchClass(queryFilter, fields) : null;
+  return {
+    filter,
+    includeBackground: filter?.includeBackground === true,
+    queryFilter,
+    projectIdFilter,
+    expandedFilterCwd,
+    normalizedFilterCwd,
+    normalizedFilterCwdPrefix,
+    matchQuery,
+    cwdMatcher,
+  };
+}
+
+function matchesWorkspaceCwd(
+  filterCwd: string | undefined,
+  candidateCwd: string,
+  expandedFilterCwd?: string | null,
+  normalizedFilterCwd?: string | null,
+  normalizedFilterCwdPrefix?: string | null,
+): boolean {
+  if (expandedFilterCwd !== undefined) {
+    if (expandedFilterCwd === null) return true;
+    if (
+      typeof normalizedFilterCwd === "string" &&
+      typeof normalizedFilterCwdPrefix === "string" &&
+      isCleanNormalizedPosixPath(candidateCwd)
+    ) {
+      return (
+        candidateCwd === normalizedFilterCwd || candidateCwd.startsWith(normalizedFilterCwdPrefix)
+      );
+    }
+    return isSameOrDescendantPath(expandedFilterCwd, expandUserPath(candidateCwd));
+  }
   const trimmed = filterCwd?.trim();
   if (!trimmed) return true;
   return isSameOrDescendantPath(expandUserPath(trimmed), expandUserPath(candidateCwd));
+}
+
+function matchesPreparedWorkspaceFilter(input: {
+  id: string;
+  projectId: string | null;
+  cwd: string;
+  background: boolean;
+  searchFields: () => string[];
+  preparedFilter: PreparedWorkspaceFilter;
+  cwdMatcher?: (filterCwd: string | undefined, candidateCwd: string) => boolean;
+}): { matched: boolean; matchClass: MatchClass | null } {
+  const { id, projectId, cwd, background, searchFields, preparedFilter, cwdMatcher } = input;
+  if (background && !preparedFilter.includeBackground && preparedFilter.queryFilter !== id) {
+    return { matched: false, matchClass: null };
+  }
+  if (!preparedFilter.filter) {
+    return { matched: true, matchClass: null };
+  }
+  if (preparedFilter.projectIdFilter.length > 0 && projectId !== preparedFilter.projectIdFilter) {
+    return { matched: false, matchClass: null };
+  }
+  const matcher = cwdMatcher ?? preparedFilter.cwdMatcher;
+  if (matcher) {
+    if (!matcher(preparedFilter.filter.cwd, cwd)) {
+      return { matched: false, matchClass: null };
+    }
+  } else if (
+    !matchesWorkspaceCwd(
+      undefined,
+      cwd,
+      preparedFilter.expandedFilterCwd,
+      preparedFilter.normalizedFilterCwd,
+      preparedFilter.normalizedFilterCwdPrefix,
+    )
+  ) {
+    return { matched: false, matchClass: null };
+  }
+  if (preparedFilter.matchQuery !== null) {
+    const matchClass = preparedFilter.matchQuery(searchFields());
+    return { matched: matchClass !== null, matchClass };
+  }
+  return { matched: true, matchClass: null };
 }
 
 export function matchesWorkspaceFilterFields(input: {
@@ -400,9 +610,23 @@ export function matchesWorkspaceFilterFields(input: {
   background: boolean;
   searchFields: () => string[];
   filter: FetchWorkspacesRequestFilter | undefined;
+  preparedFilter?: PreparedWorkspaceFilter;
   cwdMatcher?: (filterCwd: string | undefined, candidateCwd: string) => boolean;
 }): { matched: boolean; matchClass: MatchClass | null } {
-  const { id, projectId, cwd, background, searchFields, filter, cwdMatcher } = input;
+  const { id, projectId, cwd, background, searchFields, filter, preparedFilter, cwdMatcher } =
+    input;
+  if (preparedFilter) {
+    return matchesPreparedWorkspaceFilter({
+      id,
+      projectId,
+      cwd,
+      background,
+      searchFields,
+      preparedFilter,
+      cwdMatcher,
+    });
+  }
+
   const queryFilter = filter?.query?.trim() ?? "";
   if (background && filter?.includeBackground !== true && queryFilter !== id) {
     return { matched: false, matchClass: null };
@@ -470,6 +694,7 @@ export class WorkspaceDirectory {
       workspace: PersistedWorkspaceRecord;
       status: WorkspaceStateBucket;
       name: string;
+      projectIdLower: string;
       recencyMs: number;
     },
     FetchWorkspacesRequestSort["key"]
@@ -487,7 +712,7 @@ export class WorkspaceDirectory {
         case "name":
           return item.name;
         case "project_id":
-          return (item.workspace.projectId ?? "").toLocaleLowerCase();
+          return item.projectIdLower;
         default:
           throw new Error("unreachable");
       }
@@ -1082,8 +1307,9 @@ export class WorkspaceDirectory {
     workspace: PersistedWorkspaceRecord;
     project: PersistedProjectRecord | undefined;
     filter: FetchWorkspacesRequestFilter | undefined;
+    preparedFilter?: PreparedWorkspaceFilter;
   }): { matched: boolean; matchClass: MatchClass | null } {
-    const { workspace, project, filter } = input;
+    const { workspace, project, filter, preparedFilter } = input;
     return matchesWorkspaceFilterFields({
       id: workspace.workspaceId,
       projectId: workspace.projectId,
@@ -1101,6 +1327,7 @@ export class WorkspaceDirectory {
         ...extractMetadataSearchFields(workspace.metadata),
       ],
       filter,
+      preparedFilter,
     });
   }
 
@@ -1202,6 +1429,7 @@ export class WorkspaceDirectory {
         .map((project) => [project.projectId, project] as const),
     );
 
+    const preparedFilter = prepareWorkspaceFilter(filter);
     const matched: Array<{ workspace: PersistedWorkspaceRecord; matchClass: MatchClass | null }> =
       [];
     for (const workspace of activeRecords) {
@@ -1209,6 +1437,7 @@ export class WorkspaceDirectory {
         workspace,
         project: workspace.projectId ? activeProjectsById.get(workspace.projectId) : undefined,
         filter,
+        preparedFilter,
       });
       if (evaluation.matched) {
         matched.push({ workspace, matchClass: evaluation.matchClass });
@@ -1229,32 +1458,39 @@ export class WorkspaceDirectory {
     const lastUserMessageTimes = await this.deps.workspaceLastUserMessageTimes(
       matched.map((entry) => entry.workspace.workspaceId),
     );
-    const ranked = matched
-      .map((entry) => ({
+    interface RankedWorkspace {
+      workspace: PersistedWorkspaceRecord;
+      matchClass: MatchClass | null;
+      recencyMs: number;
+    }
+    const compareRanked = (left: RankedWorkspace, right: RankedWorkspace): number => {
+      if (hasQuery && left.matchClass && right.matchClass) {
+        const classDelta = compareMatchClasses(left.matchClass, right.matchClass);
+        if (classDelta !== 0) return classDelta;
+      }
+      if (right.recencyMs !== left.recencyMs) {
+        return right.recencyMs - left.recencyMs;
+      }
+      return compareWorkspaceIds(left.workspace.workspaceId, right.workspace.workspaceId);
+    };
+
+    const { items: sliced, hasMore } = selectPagedItems({
+      items: matched,
+      mapItem: (entry): RankedWorkspace => ({
         workspace: entry.workspace,
         matchClass: entry.matchClass,
         recencyMs: resolveWorkspaceRecencyMs(
           entry.workspace,
           lastUserMessageTimes.get(entry.workspace.workspaceId),
         ),
-      }))
-      .sort((left, right) => {
-        if (hasQuery && left.matchClass && right.matchClass) {
-          const classDelta = compareMatchClasses(left.matchClass, right.matchClass);
-          if (classDelta !== 0) return classDelta;
-        }
-        if (right.recencyMs !== left.recencyMs) {
-          return right.recencyMs - left.recencyMs;
-        }
-        return left.workspace.workspaceId.localeCompare(right.workspace.workspaceId);
-      });
+      }),
+      isEligible: decodedCursor
+        ? (candidate) => isAfterWorkspaceDiscoveryCursor(candidate, decodedCursor)
+        : undefined,
+      compare: compareRanked,
+      limit,
+    });
 
-    const afterCursor = decodedCursor
-      ? ranked.filter((item) => isAfterWorkspaceDiscoveryCursor(item, decodedCursor))
-      : ranked;
-
-    const sliced = limit !== undefined ? afterCursor.slice(0, limit) : afterCursor;
-    const hasMore = sliced.length < afterCursor.length;
     const lastSelected = sliced.at(-1);
     const nextCursor =
       hasMore && lastSelected
@@ -1422,12 +1658,14 @@ export class WorkspaceDirectory {
         .filter((project) => !project.archivedAt)
         .map((project) => [project.projectId, project] as const),
     );
+    const preparedFilter = prepareWorkspaceFilter(filter);
     const candidateRecords = activeRecords.filter(
       (workspace) =>
         this.evaluateRecordFilter({
           workspace,
           project: workspace.projectId ? activeProjectsById.get(workspace.projectId) : undefined,
           filter,
+          preparedFilter,
         }).matched,
     );
     const totalCount = candidateRecords.length;
@@ -1476,6 +1714,8 @@ export class WorkspaceDirectory {
 
     const needsActivity = sort.some((spec) => spec.key === "activity_at");
     const needsStatus = sort.some((spec) => spec.key === "status_priority");
+    const needsName = sort.some((spec) => spec.key === "name");
+    const needsProjectId = sort.some((spec) => spec.key === "project_id");
     const [lastUserMessageTimes, statusByWorkspaceId] = await Promise.all([
       needsActivity
         ? this.deps.workspaceLastUserMessageTimes(
@@ -1487,23 +1727,33 @@ export class WorkspaceDirectory {
         : Promise.resolve(new Map<string, WorkspaceStateBucket>()),
     ]);
 
-    const sortableItems = candidateRecords.map((workspace) => ({
-      workspace,
-      status: statusByWorkspaceId.get(workspace.workspaceId) ?? ("done" as WorkspaceStateBucket),
-      name: this.deps.resolveWorkspaceName(workspace, { includeGitData: true }).toLocaleLowerCase(),
-      recencyMs: lastUserMessageTimes
-        ? resolveWorkspaceRecencyMs(workspace, lastUserMessageTimes.get(workspace.workspaceId))
-        : 0,
-    }));
-    sortableItems.sort((left, right) => this.recordPager.compare(left, right, sort));
-    const afterCursor = decodedCursor
-      ? sortableItems.filter(
-          (item) => this.recordPager.compareWithCursor(item, decodedCursor, sort) > 0,
-        )
-      : sortableItems;
+    interface SortableRecordItem {
+      workspace: PersistedWorkspaceRecord;
+      status: WorkspaceStateBucket;
+      name: string;
+      projectIdLower: string;
+      recencyMs: number;
+    }
+    const { items: pagedItems, hasMore } = selectPagedItems({
+      items: candidateRecords,
+      mapItem: (workspace): SortableRecordItem => ({
+        workspace,
+        status: statusByWorkspaceId.get(workspace.workspaceId) ?? ("done" as WorkspaceStateBucket),
+        name: needsName
+          ? this.deps.resolveWorkspaceName(workspace, { includeGitData: true }).toLocaleLowerCase()
+          : "",
+        projectIdLower: needsProjectId ? (workspace.projectId ?? "").toLocaleLowerCase() : "",
+        recencyMs: lastUserMessageTimes
+          ? resolveWorkspaceRecencyMs(workspace, lastUserMessageTimes.get(workspace.workspaceId))
+          : 0,
+      }),
+      isEligible: decodedCursor
+        ? (item) => this.recordPager.compareWithCursor(item, decodedCursor, sort) > 0
+        : undefined,
+      compare: (left, right) => this.recordPager.compare(left, right, sort),
+      limit,
+    });
 
-    const pagedItems = afterCursor.slice(0, limit);
-    const hasMore = afterCursor.length > limit;
     const nextCursor =
       hasMore && pagedItems.length > 0
         ? this.recordPager.encode(pagedItems[pagedItems.length - 1], sort)
