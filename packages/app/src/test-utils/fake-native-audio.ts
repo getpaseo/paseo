@@ -1,6 +1,10 @@
 import { Buffer } from "buffer";
 import type { AudioCaptureModule } from "@/audio/audio-capture-module";
-import type { NativeAudioEngineDeps } from "@/audio/native-audio-engine";
+import {
+  adaptExpoTwoWayAudio,
+  type ExpoTwoWayAudioNativeModule,
+  type NativeAudioEngineDeps,
+} from "@/audio/native-audio-engine";
 
 type Listener<T> = (event: T) => void;
 
@@ -162,6 +166,8 @@ export interface FakeTwoWayAudioOptions {
   permissionRequestError?: Error;
   holdStart?: boolean;
   holdStop?: boolean;
+  /** Queue a microphone frame and `onRecordingChange(false)` asynchronously after synchronous stop. */
+  queuedStopFrame?: Uint8Array;
 }
 
 /**
@@ -176,6 +182,7 @@ export function fakeTwoWayAudio({
   permissionRequestError,
   holdStart = false,
   holdStop = false,
+  queuedStopFrame,
 }: FakeTwoWayAudioOptions = {}) {
   let engine: { recording: boolean; sessionActive: boolean } | null = null;
   const calls = { initialize: 0, tearDown: 0 };
@@ -226,7 +233,7 @@ export function fakeTwoWayAudio({
     return false;
   }
 
-  const native: NativeAudioEngineDeps["native"] = {
+  const raw: ExpoTwoWayAudioNativeModule = {
     async initialize() {
       calls.initialize += 1;
       engine ??= { recording: false, sessionActive: false };
@@ -243,13 +250,19 @@ export function fakeTwoWayAudio({
       if (value) {
         log.push("start:begin");
         if (holdStart) {
-          return startGate.wait().then(completeStart);
+          return startGate.wait().then(completeStart) as unknown as boolean;
         }
         return completeStart();
       }
       log.push("stop:begin");
-      if (holdStop) {
-        return stopGate.wait().then(completeStop);
+      if (queuedStopFrame) {
+        setTimeout(() => {
+          for (const listener of listeners.onMicrophoneData) {
+            listener({ data: queuedStopFrame });
+          }
+          completeStop();
+        }, 0);
+        return false;
       }
       return completeStop();
     },
@@ -259,7 +272,9 @@ export function fakeTwoWayAudio({
       }
       log.push("start:begin");
       if (holdStart) {
-        return startGate.wait().then(() => (captureAvailable ? completeStart() : false));
+        return startGate
+          .wait()
+          .then(() => (captureAvailable ? completeStart() : false)) as unknown as boolean;
       }
       return completeStart();
     },
@@ -280,7 +295,22 @@ export function fakeTwoWayAudio({
       }
       return { granted: true };
     },
-    addExpoTwoWayAudioEventListener,
+    addExpoTwoWayAudioEventListener:
+      addExpoTwoWayAudioEventListener as ExpoTwoWayAudioNativeModule["addExpoTwoWayAudioEventListener"],
+  };
+
+  const adapted = adaptExpoTwoWayAudio(raw);
+  const native: NativeAudioEngineDeps["native"] = {
+    ...adapted,
+    async stopRecording(options) {
+      if (holdStop) {
+        log.push("stop:begin");
+        await stopGate.wait();
+        completeStop();
+        return;
+      }
+      await adapted.stopRecording(options);
+    },
   };
 
   return {

@@ -18,25 +18,42 @@ interface MicrophonePermission {
   granted: boolean;
 }
 
-function isPromiseLike(value: unknown): value is PromiseLike<unknown> {
-  return (
-    (typeof value === "object" || typeof value === "function") &&
-    value !== null &&
-    "then" in value &&
-    typeof (value as { then?: unknown }).then === "function"
-  );
+interface TwoWayAudioEvents {
+  onMicrophoneData: { data: Uint8Array };
+  onInputVolumeLevelData: { data: number };
+  onAudioInterruption: { data: string };
 }
 
 /** The surface of `@getpaseo/expo-two-way-audio` the engine drives. */
 export interface TwoWayAudioModule {
   initialize(): Promise<boolean>;
   tearDown(): void;
-  /** May return a promise: `true` settles once the device is open, `false` once it has closed. */
+  /** Opens capture (`true`) or closes it (`false`) during cancelled-start cleanup. */
   toggleRecording(value: boolean): boolean | Promise<boolean>;
+  /** Stops capture and settles only once every in-flight microphone frame has been delivered to JS. */
+  stopRecording(options?: { signal?: AbortSignal }): Promise<void>;
   /** Rejects when the device cannot be opened; a rejection that is an `AudioCaptureStartError` keeps its reason. */
   startDictation(): boolean | Promise<boolean>;
   releaseAudioSession(): void;
   playPCMData(data: Uint8Array): void;
+  getMicrophonePermissionsAsync(): Promise<MicrophonePermission>;
+  requestMicrophonePermissionsAsync(): Promise<MicrophonePermission>;
+  addExpoTwoWayAudioEventListener<K extends keyof TwoWayAudioEvents>(
+    event: K,
+    listener: (event: TwoWayAudioEvents[K]) => void,
+  ): NativeSubscription;
+}
+
+/** Raw `@getpaseo/expo-two-way-audio` module surface whose synchronous stop emits `onRecordingChange`. */
+export interface ExpoTwoWayAudioNativeModule {
+  initialize(): Promise<boolean>;
+  tearDown(): void;
+  toggleRecording(value: boolean): boolean;
+  startDictation(): boolean;
+  releaseAudioSession(): void;
+  playPCMData(data: Uint8Array): void;
+  resumePlayback(): void;
+  stopPlayback(): void;
   getMicrophonePermissionsAsync(): Promise<MicrophonePermission>;
   requestMicrophonePermissionsAsync(): Promise<MicrophonePermission>;
   addExpoTwoWayAudioEventListener(
@@ -55,6 +72,81 @@ export interface TwoWayAudioModule {
     event: "onRecordingChange",
     listener: (event: { data: boolean }) => void,
   ): NativeSubscription;
+}
+
+// Preserve module identity so voice and dictation share one NativeEngineLease (#4147).
+const expoAdapters = new WeakMap<
+  ExpoTwoWayAudioNativeModule,
+  TwoWayAudioModule & Pick<ExpoTwoWayAudioNativeModule, "resumePlayback" | "stopPlayback">
+>();
+
+export function adaptExpoTwoWayAudio(
+  raw: ExpoTwoWayAudioNativeModule,
+): TwoWayAudioModule & Pick<ExpoTwoWayAudioNativeModule, "resumePlayback" | "stopPlayback"> {
+  const existing = expoAdapters.get(raw);
+  if (existing) {
+    return existing;
+  }
+
+  const adapted: TwoWayAudioModule &
+    Pick<ExpoTwoWayAudioNativeModule, "resumePlayback" | "stopPlayback"> = {
+    initialize: () => raw.initialize(),
+    tearDown: () => raw.tearDown(),
+    toggleRecording: (value) => raw.toggleRecording(value),
+    startDictation: () => raw.startDictation(),
+    releaseAudioSession: () => raw.releaseAudioSession(),
+    playPCMData: (data) => raw.playPCMData(data),
+    resumePlayback: () => raw.resumePlayback(),
+    stopPlayback: () => raw.stopPlayback(),
+    getMicrophonePermissionsAsync: () => raw.getMicrophonePermissionsAsync(),
+    requestMicrophonePermissionsAsync: () => raw.requestMicrophonePermissionsAsync(),
+    addExpoTwoWayAudioEventListener: (event, listener) =>
+      raw.addExpoTwoWayAudioEventListener(
+        event as "onMicrophoneData",
+        listener as (event: { data: Uint8Array }) => void,
+      ),
+    stopRecording(options?: { signal?: AbortSignal }): Promise<void> {
+      if (options?.signal?.aborted) {
+        return Promise.resolve();
+      }
+      return new Promise<void>((resolve, reject) => {
+        let settled = false;
+        const finish = () => {
+          if (settled) {
+            return;
+          }
+          settled = true;
+          subscription.remove();
+          options?.signal?.removeEventListener("abort", finish);
+          resolve();
+        };
+        const subscription = raw.addExpoTwoWayAudioEventListener(
+          "onRecordingChange",
+          (event: { data: boolean }) => {
+            if (!event.data) {
+              finish();
+            }
+          },
+        );
+        options?.signal?.addEventListener("abort", finish, { once: true });
+        try {
+          // Expo iOS/Android toggleRecording(false) returns synchronously while queued
+          // onMicrophoneData events sit ahead of onRecordingChange(false) on the FIFO queue.
+          raw.toggleRecording(false);
+        } catch (error) {
+          if (!settled) {
+            settled = true;
+            subscription.remove();
+            options?.signal?.removeEventListener("abort", finish);
+            reject(error);
+          }
+        }
+      });
+    },
+  };
+
+  expoAdapters.set(raw, adapted);
+  return adapted;
 }
 
 export interface NativeAudioEngineDeps {
@@ -104,25 +196,8 @@ export function createNativeAudioEngine(
     destroyed: false,
   };
 
-  let resolveStopDrain: (() => void) | null = null;
-  function completeStopDrain(): void {
-    const resolve = resolveStopDrain;
-    if (!resolve) {
-      return;
-    }
-    resolveStopDrain = null;
-    resolve();
-  }
-
+  let stopAbortController: AbortController | null = null;
   const isCaptureActive = (): boolean => refs.captureState === "active";
-  const recordingChangeSubscription = native.addExpoTwoWayAudioEventListener(
-    "onRecordingChange",
-    (event: { data: boolean }) => {
-      if (!event.data) {
-        completeStopDrain();
-      }
-    },
-  );
   const microphoneSubscription = native.addExpoTwoWayAudioEventListener(
     "onMicrophoneData",
     (event: { data: Uint8Array }) => {
@@ -251,14 +326,14 @@ export function createNativeAudioEngine(
         return;
       }
       refs.destroyed = true;
-      completeStopDrain();
+      stopAbortController?.abort();
       try {
         playback.destroy();
         if (refs.stoppingPromise) {
           await refs.stoppingPromise.catch(() => undefined);
         } else if (refs.captureState === "active") {
           refs.captureState = "idle";
-          await native.toggleRecording(false);
+          await native.stopRecording();
         }
         refs.muted = false;
         callbacks.onVolumeLevel(0);
@@ -266,7 +341,6 @@ export function createNativeAudioEngine(
         microphoneSubscription.remove();
         volumeSubscription.remove();
         interruptionSubscription.remove();
-        recordingChangeSubscription.remove();
         if (refs.initialized) {
           refs.initialized = false;
           releaseNativeEngine();
@@ -292,7 +366,7 @@ export function createNativeAudioEngine(
         : native.toggleRecording(true));
       if (refs.destroyed) {
         // The device opened for an engine that no longer exists; give its capture back.
-        await native.toggleRecording(false);
+        await native.stopRecording();
         throw new Error("Audio engine destroyed");
       }
       if (!isRecording) {
@@ -318,23 +392,15 @@ export function createNativeAudioEngine(
       refs.captureState = "stopping";
       callbacks.onVolumeLevel(0);
       callbacks.onCaptureAvailabilityChange?.(true);
+      const abortController = new AbortController();
+      stopAbortController = abortController;
       const stopPromise = (async () => {
         try {
-          const stopDrainPromise = new Promise<void>((resolve) => {
-            resolveStopDrain = resolve;
-          });
-          const result = native.toggleRecording(false);
-          if (isPromiseLike(result)) {
-            // Async bridges (GPUI, held test stops) settle directly after native drain finishes.
-            resolveStopDrain = null;
-            await result;
-          } else {
-            // iOS/Android Expo toggleRecording(false) returns synchronously while queued
-            // onMicrophoneData events sit ahead of onRecordingChange(false) on the same FIFO queue.
-            await stopDrainPromise;
-          }
+          await native.stopRecording({ signal: abortController.signal });
         } finally {
-          resolveStopDrain = null;
+          if (stopAbortController === abortController) {
+            stopAbortController = null;
+          }
           if (refs.captureState === "stopping") {
             refs.captureState = "idle";
           }

@@ -173,10 +173,19 @@ describe("createDictationAudioSource (web)", () => {
       onVolumeChange: (level) => volumes.push(level),
     });
 
-    // Non-discard stop drains an already-queued onaudioprocess frame arriving before close settles.
+    // Positive control: confirm framesPastChunkThreshold triggers direct emission during active capture.
     await source.start();
     const sampleRate = mic.openedContexts.at(-1)!.sampleRate;
     const framesPastChunkThreshold = Math.ceil(16000 / Math.floor((4096 * 16000) / sampleRate)) + 1;
+    for (let i = 0; i < framesPastChunkThreshold; i += 1) {
+      mic.deliverPcmFrame();
+    }
+    expect(segments.length).toBeGreaterThan(0);
+    await source.stop({ discard: true });
+    segments.length = 0;
+
+    // Non-discard stop drains an already-queued onaudioprocess frame arriving before close settles.
+    await source.start();
     const heldClose = mic.holdNextClose();
     const stopA = source.stop();
     await heldClose.started;

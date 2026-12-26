@@ -1,7 +1,11 @@
 import { expect, test } from "vitest";
 import { fakeTwoWayAudio } from "@/test-utils/fake-native-audio";
 import type { AudioEngineCallbacks } from "./audio-engine-types";
-import { createNativeAudioEngine, type NativeAudioEngineDeps } from "./native-audio-engine";
+import {
+  adaptExpoTwoWayAudio,
+  createNativeAudioEngine,
+  type NativeAudioEngineDeps,
+} from "./native-audio-engine";
 
 const recordingCallbacks: AudioEngineCallbacks = {
   onCaptureData() {},
@@ -202,20 +206,20 @@ test("stopCapture keeps muted frames suppressed while draining and resets mute a
   await engine.destroy();
 });
 
-test("stopCapture resets capture state and mute if toggleRecording(false) rejects", async () => {
+test("stopCapture resets capture state and mute if stopRecording rejects", async () => {
   const fake = fakeTwoWayAudio();
   const chunks: Uint8Array[] = [];
   const stopError = new Error("native stop failed");
   let failNextStop = true;
-  const origToggleRecording = fake.native.toggleRecording;
+  const origStopRecording = fake.native.stopRecording;
   const native: NativeAudioEngineDeps["native"] = {
     ...fake.native,
-    toggleRecording(value) {
-      if (!value && failNextStop) {
+    stopRecording(options) {
+      if (failNextStop) {
         failNextStop = false;
         return Promise.reject(stopError);
       }
-      return origToggleRecording(value);
+      return origStopRecording(options);
     },
   };
   const engine = createNativeAudioEngine(deps(native), {
@@ -262,25 +266,9 @@ test("destroy during stopCapture suppresses further frames and waits for the in-
 });
 
 test("synchronous native toggleRecording(false) waits for queued onMicrophoneData before onRecordingChange(false)", async () => {
-  const fake = fakeTwoWayAudio();
+  const fake = fakeTwoWayAudio({ queuedStopFrame: new Uint8Array([0x11, 0x22]) });
   const chunks: Uint8Array[] = [];
-  const origToggleRecording = fake.native.toggleRecording;
-  const native: NativeAudioEngineDeps["native"] = {
-    ...fake.native,
-    toggleRecording(value) {
-      if (value) {
-        return origToggleRecording(true);
-      }
-      // Match iOS/Android Expo modules: toggleRecording(false) returns synchronously while
-      // onMicrophoneData and onRecordingChange(false) are queued FIFO onto the JS event loop.
-      setTimeout(() => {
-        fake.emitChunk(new Uint8Array([0x11, 0x22]));
-        fake.emitRecordingChange(false);
-      }, 0);
-      return false;
-    },
-  };
-  const engine = createNativeAudioEngine(deps(native), {
+  const engine = createNativeAudioEngine(deps(fake.native), {
     onCaptureData: (pcm) => chunks.push(pcm),
     onVolumeLevel() {},
   });
@@ -288,19 +276,36 @@ test("synchronous native toggleRecording(false) waits for queued onMicrophoneDat
   await engine.startCapture();
   await engine.stopCapture();
 
+  expect(fake.isRecording()).toBe(false);
   expect(chunks.map((c) => Array.from(c))).toEqual([[0x11, 0x22]]);
   await engine.destroy();
 });
 
 test("destroy unblocks a synchronous stopCapture waiting for onRecordingChange(false)", async () => {
   const fake = fakeTwoWayAudio();
-  const origToggleRecording = fake.native.toggleRecording;
-  const native: NativeAudioEngineDeps["native"] = {
-    ...fake.native,
-    toggleRecording(value) {
-      return value ? origToggleRecording(true) : false;
-    },
+  const raw = {
+    initialize: fake.native.initialize,
+    tearDown: fake.native.tearDown,
+    toggleRecording: (value: boolean) =>
+      value ? (fake.native.toggleRecording(true) as boolean) : false,
+    startDictation: () => fake.native.startDictation() as boolean,
+    releaseAudioSession: fake.native.releaseAudioSession,
+    playPCMData: fake.native.playPCMData,
+    resumePlayback: fake.native.resumePlayback,
+    stopPlayback: fake.native.stopPlayback,
+    getMicrophonePermissionsAsync: fake.native.getMicrophonePermissionsAsync,
+    requestMicrophonePermissionsAsync: fake.native.requestMicrophonePermissionsAsync,
+    addExpoTwoWayAudioEventListener: ((
+      event: string,
+      listener: (ev: { data: Uint8Array }) => void,
+    ) => {
+      if (event === "onRecordingChange") {
+        return { remove() {} };
+      }
+      return fake.native.addExpoTwoWayAudioEventListener(event as "onMicrophoneData", listener);
+    }) as Parameters<typeof adaptExpoTwoWayAudio>[0]["addExpoTwoWayAudioEventListener"],
   };
+  const native = adaptExpoTwoWayAudio(raw);
   const chunks: Uint8Array[] = [];
   const engine = createNativeAudioEngine(deps(native), {
     onCaptureData: (pcm) => chunks.push(pcm),

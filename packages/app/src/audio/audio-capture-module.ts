@@ -92,10 +92,6 @@ export function createAudioCaptureTwoWayAudio(capture: AudioCaptureModule): TwoW
     event: "onAudioInterruption",
     listener: (event: { data: string }) => void,
   ): Subscription;
-  function addListener(
-    event: "onRecordingChange",
-    listener: (event: { data: boolean }) => void,
-  ): Subscription;
   function addListener(event: string, listener: (event: never) => void): Subscription {
     switch (event) {
       case "onMicrophoneData":
@@ -113,13 +109,20 @@ export function createAudioCaptureTwoWayAudio(capture: AudioCaptureModule): TwoW
           device.holders.clear();
           (listener as (event: { data: string }) => void)({ data: "blocked" });
         });
-      case "onRecordingChange":
-        // GPUI's toggleRecording(false) is async and settles after stop completes.
-        return { remove() {} };
       default:
         throw new Error(`Unsupported audio capture event: ${event}`);
     }
   }
+
+  const releaseCapture = async (): Promise<void> => {
+    await device
+      .run(async () => {
+        if (device.holders.delete(token) && device.holders.size === 0) {
+          await capture.stop();
+        }
+      })
+      .catch(() => undefined);
+  };
 
   return {
     async initialize() {
@@ -138,17 +141,12 @@ export function createAudioCaptureTwoWayAudio(capture: AudioCaptureModule): TwoW
       }
       return true;
     },
+    stopRecording: releaseCapture,
     async toggleRecording(value) {
       if (value) {
         throw new Error("Conversation capture is not available in the GPUI build yet.");
       }
-      await device
-        .run(async () => {
-          if (device.holders.delete(token) && device.holders.size === 0) {
-            await capture.stop();
-          }
-        })
-        .catch(() => undefined);
+      await releaseCapture();
       return false;
     },
     releaseAudioSession() {},

@@ -165,29 +165,16 @@ describe("createDictationAudioSource (native)", () => {
   });
 
   it("keeps non-discard stop open until queued FIFO frame and onRecordingChange(false) arrive", async () => {
-    const fake = fakeTwoWayAudio();
-    const origToggleRecording = fake.native.toggleRecording;
-    const native: NativeAudioEngineDeps["native"] = {
-      ...fake.native,
-      toggleRecording(value) {
-        if (value) {
-          return origToggleRecording(true);
-        }
-        setTimeout(() => {
-          fake.emitChunk(new Uint8Array([0x21, 0x22]));
-          fake.emitRecordingChange(false);
-        }, 0);
-        return false;
-      },
-    };
+    const fake = fakeTwoWayAudio({ queuedStopFrame: new Uint8Array([0x21, 0x22]) });
     const segments: Uint8Array[] = [];
-    const { source } = createNativeHarness(native, {
+    const { source } = createNativeHarness(fake.native, {
       onPcmSegment: (pcm16) => segments.push(pcm16),
     });
 
     await source.start();
     await source.stop();
 
+    expect(fake.isRecording()).toBe(false);
     expect(segments.map((chunk) => Array.from(chunk))).toEqual([[0x21, 0x22]]);
     await source.destroy();
   });
