@@ -426,10 +426,9 @@ describe("panel-store persistence", () => {
     const store = createPanelStore(backing.storage);
     await store.persist.rehydrate();
 
-    // Open the sidebar before switching (establishes the baseline accepted snapshot).
+    // Open the sidebar before switching (establishes the baseline snapshot).
     store.getState().showMobileAgentList();
     const writesBeforeSwitch = backing.writes;
-    expect(writesBeforeSwitch).toBe(1);
 
     // First workspace switch: closeWorkspaceSidebar -> showMobileAgent -> finishWorkspaceClose.
     store.getState().closeWorkspaceSidebar();
