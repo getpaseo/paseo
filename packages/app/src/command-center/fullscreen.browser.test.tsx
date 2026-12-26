@@ -11,12 +11,15 @@ import { SafeAreaInsetsContext } from "react-native-safe-area-context";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { CoreRegistriesProvider } from "@/core-actions/testing";
-import { FLOATING_CONTROL_SIZE } from "@/components/ui/floating-control";
 import {
-  createNativePointerCapabilitiesSource,
   PointerCapabilitiesProvider,
   type PointerCapabilitiesSource,
 } from "@/hooks/pointer-capabilities";
+import {
+  expectToolbarChromeMode,
+  FINE_POINTER_SOURCE,
+  TOUCH_POINTER_SOURCE,
+} from "@/test/toolbar-chrome";
 import { defaultHostAppearance } from "@/hosts/appearance";
 import { i18n } from "@/i18n/i18next";
 import { keepArchiveHead } from "@/test/archive-head";
@@ -77,14 +80,6 @@ function TestSublistRegistrar() {
   });
   return null;
 }
-
-const TOUCH_POINTER = createNativePointerCapabilitiesSource();
-const FINE_POINTER_SNAP = { finePointer: true, touchScreen: false } as const;
-const FINE_POINTER: PointerCapabilitiesSource = {
-  getSnapshot: () => FINE_POINTER_SNAP,
-  hasTouchPrimaryPointer: () => false,
-  subscribe: () => () => undefined,
-};
 
 function syncTestHosts(serverIds: readonly string[]) {
   const store = getHostRuntimeStore() as unknown as {
@@ -437,17 +432,10 @@ describe("CommandCenterFullscreen inverted search", () => {
     );
   }
 
-  function expectPillChrome(el: HTMLElement, mode: "pill" | "bare") {
-    expect(getComputedStyle(el).borderTopWidth).toBe(mode === "pill" ? "1px" : "0px");
-    const height = Math.round(el.getBoundingClientRect().height);
-    if (mode === "pill") expect(height).toBe(FLOATING_CONTROL_SIZE);
-    else expect(height).not.toBe(FLOATING_CONTROL_SIZE);
-  }
-
   function DuoFullscreenHarness({
     insets,
     frameStyle,
-    pointer = TOUCH_POINTER,
+    pointer = TOUCH_POINTER_SOURCE,
   }: {
     insets: { top: number; right: number; bottom: number; left: number };
     frameStyle: (typeof DUO_COMMAND_CENTER_FRAMES)[keyof typeof DUO_COMMAND_CENTER_FRAMES];
@@ -532,30 +520,30 @@ describe("CommandCenterFullscreen inverted search", () => {
         <DuoFullscreenHarness
           insets={DUO_PORTRAIT_INSETS}
           frameStyle={DUO_COMMAND_CENTER_FRAMES.portrait}
-          pointer={TOUCH_POINTER}
+          pointer={TOUCH_POINTER_SOURCE}
         />,
       );
 
       await view.findByTestId("command-center-panel");
       expect(view.queryByTestId("vertical-bar-slot")).toBeNull();
-      expectPillChrome(await view.findByTestId("command-center-close-pill"), "pill");
+      expectToolbarChromeMode(await view.findByTestId("command-center-close-pill"), "pill");
 
       await userEvent.click(await view.findByTestId("command-center-tab-actions"));
       await userEvent.click(await view.findByText("Change theme"));
 
-      expectPillChrome(await view.findByTestId("command-center-sublist-back-pill"), "pill");
-      expectPillChrome(await view.findByTestId("command-center-close-pill"), "pill");
+      expectToolbarChromeMode(await view.findByTestId("command-center-sublist-back-pill"), "pill");
+      expectToolbarChromeMode(await view.findByTestId("command-center-close-pill"), "pill");
 
       view.rerender(
         <DuoFullscreenHarness
           insets={DUO_PORTRAIT_INSETS}
           frameStyle={DUO_COMMAND_CENTER_FRAMES.portrait}
-          pointer={FINE_POINTER}
+          pointer={FINE_POINTER_SOURCE}
         />,
       );
 
-      expectPillChrome(await view.findByTestId("command-center-sublist-back-pill"), "bare");
-      expectPillChrome(await view.findByTestId("command-center-close-pill"), "bare");
+      expectToolbarChromeMode(await view.findByTestId("command-center-sublist-back-pill"), "bare");
+      expectToolbarChromeMode(await view.findByTestId("command-center-close-pill"), "bare");
     });
   });
 });

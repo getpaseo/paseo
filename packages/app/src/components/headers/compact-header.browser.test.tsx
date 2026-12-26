@@ -16,14 +16,17 @@ import { AttachmentLightbox } from "@/components/attachment-lightbox";
 import { BackHeader } from "@/components/headers/back-header";
 import { CompactHeader } from "@/components/headers/compact-header";
 import { MenuHeader } from "@/components/headers/menu-header";
-import { FLOATING_CONTROL_SIZE } from "@/components/ui/floating-control";
 import { ToolbarButton } from "@/components/ui/pane-content-toolbar";
 import { CoreRegistriesProvider } from "@/core-actions/testing";
 import {
-  createNativePointerCapabilitiesSource,
   PointerCapabilitiesProvider,
   type PointerCapabilitiesSource,
 } from "@/hooks/pointer-capabilities";
+import {
+  expectToolbarChromeMode,
+  FINE_POINTER_SOURCE,
+  TOUCH_POINTER_SOURCE,
+} from "@/test/toolbar-chrome";
 import { i18n } from "@/i18n/i18next";
 import { KeyboardShiftProvider } from "@/keyboard/shift";
 import { CompactViewportContext, ViewportContext, type ViewportSnapshot } from "@/shell-layout";
@@ -34,13 +37,6 @@ import { WindowInsetsContext, WindowLayoutContext } from "@/window-layout/contex
 void i18n;
 
 const noop = () => {};
-const TOUCH = createNativePointerCapabilitiesSource();
-const POINTER_SNAP = { finePointer: true, touchScreen: false } as const;
-const POINTER: PointerCapabilitiesSource = {
-  getSnapshot: () => POINTER_SNAP,
-  hasTouchPrimaryPointer: () => false,
-  subscribe: () => noop,
-};
 const ZERO_INSETS = { top: 0, right: 0, bottom: 0, left: 0 };
 const DUO_INSETS = { top: 26, right: 0, bottom: 26, left: 0 };
 const DUO_OVERLAY_INSETS = { top: 26, right: 84, bottom: 26, left: 0 };
@@ -147,7 +143,7 @@ function renderChrome(
   layout: WindowLayout,
   safeArea: typeof ZERO_INSETS,
   children: ReactNode,
-  pointer: PointerCapabilitiesSource = TOUCH,
+  pointer: PointerCapabilitiesSource = TOUCH_POINTER_SOURCE,
   compact = true,
 ) {
   act(() =>
@@ -173,10 +169,7 @@ const byId = (id: string, parent: ParentNode = host) =>
 function expectChromeMode(testID: string, mode: "pill" | "bare", parent: ParentNode = host) {
   const el = byId(testID, parent)!;
   expect(el).not.toBeNull();
-  const h = Math.round(el.getBoundingClientRect().height);
-  expect(getComputedStyle(el).borderTopWidth).toBe(mode === "pill" ? "1px" : "0px");
-  if (mode === "pill") expect(h).toBe(FLOATING_CONTROL_SIZE);
-  else expect(h).not.toBe(FLOATING_CONTROL_SIZE);
+  expectToolbarChromeMode(el, mode);
   return el;
 }
 
@@ -259,7 +252,7 @@ describe("CompactHeader, BackHeader, and MenuHeader toolbar chrome and vertical 
       IPHONE,
       ZERO_INSETS,
       <MenuHeader title="Plugins" testID="desktop-narrow-header" barGroups={BAR_GROUPS} />,
-      POINTER,
+      FINE_POINTER_SOURCE,
     );
     expectChromeMode("compact-header-navigation", "bare");
     expectChromeMode("compact-header-bar-group-screen-actions", "bare");
@@ -268,7 +261,7 @@ describe("CompactHeader, BackHeader, and MenuHeader toolbar chrome and vertical 
       IPHONE,
       ZERO_INSETS,
       <MenuHeader title="Plugins" testID="desktop-wide-header" barGroups={BAR_GROUPS} />,
-      POINTER,
+      FINE_POINTER_SOURCE,
       false,
     );
     expect(byId("header-more-trigger")).not.toBeNull();
@@ -280,7 +273,7 @@ describe("Overlay top rows (AdaptiveModalSheet, AttachmentLightbox)", () => {
     await page.viewport(466, 678);
     await expect.poll(() => window.innerWidth).toBe(466);
     const node = <SheetHeaderView header={SHEET_HEADER} onClose={noop} closeTestID="sheet-close" />;
-    renderChrome(FOLDED_PORTRAIT, DUO_OVERLAY_INSETS, node, TOUCH);
+    renderChrome(FOLDED_PORTRAIT, DUO_OVERLAY_INSETS, node, TOUCH_POINTER_SOURCE);
     expect(byId("vertical-bar-slot")).toBeNull();
     expectChromeMode("sheet-header-back-pill", "pill");
     expectChromeMode("sheet-header-close-pill", "pill");
@@ -289,7 +282,7 @@ describe("Overlay top rows (AdaptiveModalSheet, AttachmentLightbox)", () => {
     expect(Math.round(actionEl.getBoundingClientRect().height)).toBe(26);
     expect(Math.round(byId("sheet-close")!.getBoundingClientRect().height)).toBe(40);
 
-    renderChrome(FOLDED_PORTRAIT, DUO_OVERLAY_INSETS, node, POINTER);
+    renderChrome(FOLDED_PORTRAIT, DUO_OVERLAY_INSETS, node, FINE_POINTER_SOURCE);
     expectChromeMode("sheet-header-back-pill", "bare");
     expectChromeMode("sheet-header-close-pill", "bare");
     expect(Math.round(byId("sheet-close")!.getBoundingClientRect().height)).toBe(26);
@@ -298,12 +291,12 @@ describe("Overlay top rows (AdaptiveModalSheet, AttachmentLightbox)", () => {
   it("renders AttachmentLightbox close in its own top row as 48pt pill on touch and bare icon on pointer without VerticalBarSlot", async () => {
     await page.viewport(466, 678);
     const node = <AttachmentLightbox source={LIGHTBOX_SOURCE} onClose={noop} />;
-    renderChrome(FOLDED_PORTRAIT, DUO_OVERLAY_INSETS, node, TOUCH);
+    renderChrome(FOLDED_PORTRAIT, DUO_OVERLAY_INSETS, node, TOUCH_POINTER_SOURCE);
     expect(byId("vertical-bar-slot", document)).toBeNull();
     const touchPill = expectChromeMode("attachment-lightbox-close-pill", "pill", document);
     expect(touchPill.getBoundingClientRect().right).toBeLessThanOrEqual(382);
 
-    renderChrome(FOLDED_PORTRAIT, DUO_OVERLAY_INSETS, node, POINTER);
+    renderChrome(FOLDED_PORTRAIT, DUO_OVERLAY_INSETS, node, FINE_POINTER_SOURCE);
     expectChromeMode("attachment-lightbox-close-pill", "bare", document);
   });
 });
