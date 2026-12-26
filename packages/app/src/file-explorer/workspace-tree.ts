@@ -97,6 +97,13 @@ export function showWorkspaceExplorerHiddenFiles(): void {
   if (!panel.explorerShowHiddenFiles) panel.toggleExplorerShowHiddenFiles();
 }
 
+function getCachedWorkspaceExplorerDirectory(tree: WorkspaceFileTree, path: string) {
+  return useSessionStore
+    .getState()
+    .sessions[tree.workspace.serverId]?.fileExplorer.get(tree.workspace.key)
+    ?.directories.get(path);
+}
+
 export function expandWorkspaceExplorerPaths(workspace: WorkspaceRef, paths: string[]): void {
   usePanelStore
     .getState()
@@ -139,6 +146,7 @@ export async function revealWorkspaceExplorerEntry(
     entryPath,
     requestDirectoryListing: (path) =>
       listWorkspaceExplorerDirectory(tree, path, { recordHistory: false, setCurrentPath: false }),
+    getCachedDirectory: (path) => getCachedWorkspaceExplorerDirectory(tree, path),
     showHiddenFiles: showWorkspaceExplorerHiddenFiles,
     expandPaths: (paths) => expandWorkspaceExplorerPaths(tree.workspace, paths),
   });
