@@ -1464,6 +1464,271 @@ test("create_agent_request does not title an existing workspace from the agent p
   expect(errors).toEqual([]);
 });
 
+test("create_agent_request starts the first agent with the auto-generated workspace title when auto-name lands first", async () => {
+  vi.useFakeTimers();
+  const workdir = mkdtempSync(path.join(tmpdir(), "paseo-create-agent-auto-named-title-"));
+  const errors: string[] = [];
+  const logger = pino({ level: "error" }, { write: (entry) => errors.push(entry) });
+  const agentStorage = new AgentStorage(path.join(workdir, "agents"), asSessionLogger(logger));
+  const agentManager = new AgentManager({
+    clients: { codex: new CreateAgentTestClient() },
+    registry: agentStorage,
+    logger: asSessionLogger(logger),
+    idFactory: () => "00000000-0000-4000-8000-000000000554",
+  });
+  try {
+    const cwd = path.join(workdir, "repo");
+    mkdirSync(cwd, { recursive: true });
+
+    const projectRegistry = new FileBackedProjectRegistry(
+      path.join(workdir, "projects.json"),
+      asSessionLogger(logger),
+    );
+    const workspaceRegistry = new FileBackedWorkspaceRegistry(
+      path.join(workdir, "workspaces.json"),
+      asSessionLogger(logger),
+    );
+
+    await projectRegistry.upsert(
+      createPersistedProjectRecord({
+        projectId: "proj-auto-named-title",
+        rootPath: cwd,
+        kind: "git",
+        displayName: "repo",
+        createdAt: "2026-05-07T00:00:00.000Z",
+        updatedAt: "2026-05-07T00:00:00.000Z",
+      }),
+    );
+    // Auto-name already landed: the workspace carries the generated title before any agent exists.
+    await workspaceRegistry.upsert(
+      createPersistedWorkspaceRecord({
+        workspaceId: "ws-auto-named-title",
+        projectId: "proj-auto-named-title",
+        cwd,
+        kind: "local_checkout",
+        displayName: "repo",
+        title: "Generated login fix",
+        createdAt: "2026-05-07T00:00:00.000Z",
+        updatedAt: "2026-05-07T00:00:00.000Z",
+      }),
+    );
+
+    const session = asTestSession(
+      new Session({
+        workspaceRuntimeStore: createWorkspaceRuntimeStore(),
+        messageReceipts: createMessageReceiptsStub(),
+        agentMessages: createAgentMessageDeliveryStub(),
+        creationService: createTestCreationService(),
+        ...createTestProjectConfigResources(),
+        clientId: "test-client",
+        permissions: OWNER_PERMISSIONS,
+        appVersion: null,
+        onMessage: vi.fn(),
+        logger: asSessionLogger(logger),
+        downloadTokenStore: asDownloadTokenStore(),
+        pushNotifications: asPushNotifications(),
+        paseoHome: path.join(workdir, "paseo-home"),
+        projectIconStore: new ProjectIconStore({ paseoHome: path.join(workdir, "paseo-home") }),
+        agentManager,
+        agentStorage,
+        projectRegistry,
+        workspaceRegistry,
+        scheduleService: asScheduleService(),
+        checkoutDiffManager: asCheckoutDiffManager({
+          subscribe: async () => ({
+            initial: { cwd, files: [], error: null },
+            unsubscribe: () => {},
+          }),
+          scheduleRefreshForCwd: () => {},
+          onWorkspaceStateMayHaveChanged: () => {},
+          invalidateForge: () => {},
+          getMetrics: () => ({
+            checkoutDiffTargetCount: 0,
+            checkoutDiffSubscriptionCount: 0,
+            checkoutDiffWatcherCount: 0,
+            checkoutDiffFallbackRefreshTargetCount: 0,
+          }),
+          dispose: () => {},
+        }),
+        workspaceGitService: createNoopWorkspaceGitService(),
+        daemonConfigStore: asDaemonConfigStore({
+          get: () => ({ mcp: { injectIntoAgents: false }, providers: {} }),
+          onChange: () => () => {},
+        }),
+        mcpBaseUrl: null,
+        stt: null,
+        tts: null,
+        generateWorkspaceName: async () => ({ title: "Generated login fix", branch: null }),
+        providerSnapshotManager: createProviderSnapshotManagerStub().manager,
+        terminalManager: null,
+      }),
+    );
+
+    await session.handleMessage({
+      type: "create_agent_request",
+      requestId: "req-create-auto-named-title",
+      workspaceId: "ws-auto-named-title",
+      config: { provider: "codex", cwd },
+      initialPrompt: "Fix login bug",
+      attachments: [],
+    });
+    await vi.runAllTimersAsync();
+
+    const [createdAgent] = agentManager.listAgents();
+    expect(createdAgent?.workspaceId).toBe("ws-auto-named-title");
+    expect((await agentStorage.get(createdAgent!.id))?.title).toBe("Generated login fix");
+    await expect(workspaceRegistry.get("ws-auto-named-title")).resolves.toMatchObject({
+      title: "Generated login fix",
+      updatedAt: "2026-05-07T00:00:00.000Z",
+    });
+  } finally {
+    // Fake timers do not drain filesystem writes started by the initial prompt.
+    await agentManager.flush();
+    vi.useRealTimers();
+    rmSync(workdir, { recursive: true, force: true });
+  }
+  // Also catch writes that teardown would otherwise abandon after deleting their directory.
+  await agentManager.flush();
+  expect(errors).toEqual([]);
+});
+
+test("create_agent_request keeps the prompt-derived title for agents added after the first", async () => {
+  vi.useFakeTimers();
+  const workdir = mkdtempSync(path.join(tmpdir(), "paseo-create-agent-second-title-"));
+  const errors: string[] = [];
+  const logger = pino({ level: "error" }, { write: (entry) => errors.push(entry) });
+  const agentStorage = new AgentStorage(path.join(workdir, "agents"), asSessionLogger(logger));
+  let nextAgentId = 556;
+  const agentManager = new AgentManager({
+    clients: { codex: new CreateAgentTestClient() },
+    registry: agentStorage,
+    logger: asSessionLogger(logger),
+    idFactory: () => `00000000-0000-4000-8000-000000000${nextAgentId++}`,
+  });
+  try {
+    const cwd = path.join(workdir, "repo");
+    mkdirSync(cwd, { recursive: true });
+
+    const projectRegistry = new FileBackedProjectRegistry(
+      path.join(workdir, "projects.json"),
+      asSessionLogger(logger),
+    );
+    const workspaceRegistry = new FileBackedWorkspaceRegistry(
+      path.join(workdir, "workspaces.json"),
+      asSessionLogger(logger),
+    );
+
+    await projectRegistry.upsert(
+      createPersistedProjectRecord({
+        projectId: "proj-second-title",
+        rootPath: cwd,
+        kind: "git",
+        displayName: "repo",
+        createdAt: "2026-05-07T00:00:00.000Z",
+        updatedAt: "2026-05-07T00:00:00.000Z",
+      }),
+    );
+    // Auto-name already landed: the workspace carries the generated title before any agent exists.
+    await workspaceRegistry.upsert(
+      createPersistedWorkspaceRecord({
+        workspaceId: "ws-second-title",
+        projectId: "proj-second-title",
+        cwd,
+        kind: "local_checkout",
+        displayName: "repo",
+        title: "Generated login fix",
+        createdAt: "2026-05-07T00:00:00.000Z",
+        updatedAt: "2026-05-07T00:00:00.000Z",
+      }),
+    );
+
+    const session = asTestSession(
+      new Session({
+        workspaceRuntimeStore: createWorkspaceRuntimeStore(),
+        messageReceipts: createMessageReceiptsStub(),
+        agentMessages: createAgentMessageDeliveryStub(),
+        creationService: createTestCreationService(),
+        ...createTestProjectConfigResources(),
+        clientId: "test-client",
+        permissions: OWNER_PERMISSIONS,
+        appVersion: null,
+        onMessage: vi.fn(),
+        logger: asSessionLogger(logger),
+        downloadTokenStore: asDownloadTokenStore(),
+        pushNotifications: asPushNotifications(),
+        paseoHome: path.join(workdir, "paseo-home"),
+        projectIconStore: new ProjectIconStore({ paseoHome: path.join(workdir, "paseo-home") }),
+        agentManager,
+        agentStorage,
+        projectRegistry,
+        workspaceRegistry,
+        scheduleService: asScheduleService(),
+        checkoutDiffManager: asCheckoutDiffManager({
+          subscribe: async () => ({
+            initial: { cwd, files: [], error: null },
+            unsubscribe: () => {},
+          }),
+          scheduleRefreshForCwd: () => {},
+          onWorkspaceStateMayHaveChanged: () => {},
+          invalidateForge: () => {},
+          getMetrics: () => ({
+            checkoutDiffTargetCount: 0,
+            checkoutDiffSubscriptionCount: 0,
+            checkoutDiffWatcherCount: 0,
+            checkoutDiffFallbackRefreshTargetCount: 0,
+          }),
+          dispose: () => {},
+        }),
+        workspaceGitService: createNoopWorkspaceGitService(),
+        daemonConfigStore: asDaemonConfigStore({
+          get: () => ({ mcp: { injectIntoAgents: false }, providers: {} }),
+          onChange: () => () => {},
+        }),
+        mcpBaseUrl: null,
+        stt: null,
+        tts: null,
+        generateWorkspaceName: async () => ({ title: "Generated login fix", branch: null }),
+        providerSnapshotManager: createProviderSnapshotManagerStub().manager,
+        terminalManager: null,
+      }),
+    );
+
+    await session.handleMessage({
+      type: "create_agent_request",
+      requestId: "req-create-second-title-first",
+      workspaceId: "ws-second-title",
+      config: { provider: "codex", cwd },
+      initialPrompt: "Fix login bug",
+      attachments: [],
+    });
+    await vi.runAllTimersAsync();
+    const [firstAgent] = agentManager.listAgents();
+    expect(firstAgent?.workspaceId).toBe("ws-second-title");
+
+    await session.handleMessage({
+      type: "create_agent_request",
+      requestId: "req-create-second-title-second",
+      workspaceId: "ws-second-title",
+      config: { provider: "codex", cwd },
+      initialPrompt: "Fix logout bug",
+      attachments: [],
+    });
+    await vi.runAllTimersAsync();
+
+    const secondAgent = agentManager.listAgents().find((agent) => agent.id !== firstAgent?.id);
+    expect(secondAgent?.workspaceId).toBe("ws-second-title");
+    expect((await agentStorage.get(secondAgent!.id))?.title).toBe("Fix logout bug");
+  } finally {
+    // Fake timers do not drain filesystem writes started by the initial prompt.
+    await agentManager.flush();
+    vi.useRealTimers();
+    rmSync(workdir, { recursive: true, force: true });
+  }
+  // Also catch writes that teardown would otherwise abandon after deleting their directory.
+  await agentManager.flush();
+  expect(errors).toEqual([]);
+});
+
 test("create_agent_request does not publish the pre-prompt snapshot after the prompt starts", async () => {
   vi.useFakeTimers();
   const workdir = mkdtempSync(path.join(tmpdir(), "paseo-create-agent-live-state-"));
@@ -11355,6 +11620,200 @@ test("failed local create_agent_request does not schedule workspace title genera
   } finally {
     vi.useRealTimers();
   }
+});
+
+function createAutoNameSession(input: {
+  workdir: string;
+  logger: pino.Logger;
+  agentManager: AgentManager;
+  agentStorage: AgentStorage;
+  generateWorkspaceName: () => Promise<GeneratedWorkspaceName | null>;
+  onAutoNameEmitted?: () => void;
+}) {
+  const projectRegistry = new FileBackedProjectRegistry(
+    path.join(input.workdir, "projects.json"),
+    asSessionLogger(input.logger),
+  );
+  const workspaceRegistry = new FileBackedWorkspaceRegistry(
+    path.join(input.workdir, "workspaces.json"),
+    asSessionLogger(input.logger),
+  );
+  const workspaceGitService = createNoopWorkspaceGitService();
+  const providerSnapshotManager = createProviderSnapshotManagerStub().manager;
+  const workspaceAutoName = new WorkspaceAutoName({
+    agentManager: input.agentManager,
+    agentStorage: input.agentStorage,
+    workspaceRegistry,
+    workspaceGitService,
+    projectConfigStore: createTestProjectConfigStore(),
+    providerSnapshotManager,
+    readDaemonConfig: () => ({ metadataGeneration: { providers: [] } }),
+    gitMutation: { notifyGitMutation: async () => {} },
+    emitWorkspaceUpdateForCwd: async () => {},
+    emitWorkspaceUpdateForWorkspaceId: async () => {
+      input.onAutoNameEmitted?.();
+    },
+    logger: asSessionLogger(input.logger),
+    generateWorkspaceName: input.generateWorkspaceName,
+  });
+  const session = asTestSession(
+    new Session({
+      workspaceRuntimeStore: createWorkspaceRuntimeStore(),
+      messageReceipts: createMessageReceiptsStub(),
+      agentMessages: createAgentMessageDeliveryStub(),
+      creationService: createTestCreationService(),
+      ...createTestProjectConfigResources(),
+      clientId: "test-client",
+      permissions: OWNER_PERMISSIONS,
+      appVersion: null,
+      onMessage: vi.fn(),
+      logger: asSessionLogger(input.logger),
+      downloadTokenStore: asDownloadTokenStore(),
+      pushNotifications: asPushNotifications(),
+      paseoHome: path.join(input.workdir, "paseo-home"),
+      projectIconStore: new ProjectIconStore({ paseoHome: path.join(input.workdir, "paseo-home") }),
+      agentManager: input.agentManager,
+      agentStorage: input.agentStorage,
+      projectRegistry,
+      workspaceRegistry,
+      scheduleService: asScheduleService(),
+      checkoutDiffManager: asCheckoutDiffManager({
+        subscribe: async () => ({
+          initial: { cwd: input.workdir, files: [], error: null },
+          unsubscribe: () => {},
+        }),
+        scheduleRefreshForCwd: () => {},
+        onWorkspaceStateMayHaveChanged: () => {},
+        invalidateForge: () => {},
+        getMetrics: () => ({
+          checkoutDiffTargetCount: 0,
+          checkoutDiffSubscriptionCount: 0,
+          checkoutDiffWatcherCount: 0,
+          checkoutDiffFallbackRefreshTargetCount: 0,
+        }),
+        dispose: () => {},
+      }),
+      workspaceGitService,
+      workspaceAutoName,
+      daemonConfigStore: asDaemonConfigStore({
+        get: () => ({ mcp: { injectIntoAgents: false }, providers: {} }),
+        onChange: () => () => {},
+      }),
+      mcpBaseUrl: null,
+      stt: null,
+      tts: null,
+      providerSnapshotManager,
+      terminalManager: null,
+    }),
+  );
+  return { session, projectRegistry, workspaceRegistry };
+}
+
+test("create_agent_request preserves an explicit first-agent title equal to the prompt title when auto-name lands late", async () => {
+  const workdir = mkdtempSync(path.join(tmpdir(), "paseo-explicit-title-late-auto-name-"));
+  const errors: string[] = [];
+  const logger = pino({ level: "error" }, { write: (entry) => errors.push(entry) });
+  const agentStorage = new AgentStorage(path.join(workdir, "agents"), asSessionLogger(logger));
+  const agentManager = new AgentManager({
+    clients: { codex: new CreateAgentTestClient() },
+    registry: agentStorage,
+    logger: asSessionLogger(logger),
+    idFactory: () => "00000000-0000-4000-8000-000000000557",
+  });
+  try {
+    const cwd = path.join(workdir, "repo");
+    mkdirSync(cwd, { recursive: true });
+    const settled = deferred<void>();
+    const { session, workspaceRegistry } = createAutoNameSession({
+      workdir,
+      logger,
+      agentManager,
+      agentStorage,
+      generateWorkspaceName: async () => ({ title: "Generated login fix", branch: null }),
+      onAutoNameEmitted: () => settled.resolve(),
+    });
+
+    await session.handleMessage({
+      type: "create_agent_request",
+      requestId: "req-explicit-title-late-auto-name",
+      config: { provider: "codex", cwd, title: "Fix login bug" },
+      initialPrompt: "Fix login bug",
+      attachments: [],
+    });
+    await settled.promise;
+
+    const [createdAgent] = agentManager.listAgents();
+    expect(createdAgent).toBeDefined();
+    await expect(workspaceRegistry.get(createdAgent!.workspaceId!)).resolves.toMatchObject({
+      title: "Generated login fix",
+    });
+    expect((await agentStorage.get(createdAgent!.id))?.title).toBe("Fix login bug");
+  } finally {
+    await agentManager.flush();
+    rmSync(workdir, { recursive: true, force: true });
+  }
+  await agentManager.flush();
+  expect(errors).toEqual([]);
+});
+test("late auto-naming only propagates the generated title to the first agent", async () => {
+  vi.useFakeTimers();
+  const workdir = mkdtempSync(path.join(tmpdir(), "paseo-late-auto-name-first-agent-"));
+  const errors: string[] = [];
+  const logger = pino({ level: "error" }, { write: (entry) => errors.push(entry) });
+  const agentStorage = new AgentStorage(path.join(workdir, "agents"), asSessionLogger(logger));
+  let nextAgentId = 558;
+  const agentManager = new AgentManager({
+    clients: { codex: new CreateAgentTestClient() },
+    registry: agentStorage,
+    logger: asSessionLogger(logger),
+    idFactory: () => `00000000-0000-4000-8000-000000000${nextAgentId++}`,
+  });
+  try {
+    const cwd = path.join(workdir, "repo");
+    mkdirSync(cwd, { recursive: true });
+    const settled = deferred<void>();
+    const { session } = createAutoNameSession({
+      workdir,
+      logger,
+      agentManager,
+      agentStorage,
+      generateWorkspaceName: async () => ({ title: "Generated login fix", branch: null }),
+      onAutoNameEmitted: () => settled.resolve(),
+    });
+
+    await session.handleMessage({
+      type: "create_agent_request",
+      requestId: "req-first-agent",
+      config: { provider: "codex", cwd },
+      initialPrompt: "Fix login bug",
+      attachments: [],
+    });
+    const [firstAgent] = agentManager.listAgents();
+    expect(firstAgent?.workspaceId).toBeTruthy();
+    await session.handleMessage({
+      type: "create_agent_request",
+      requestId: "req-second-agent",
+      workspaceId: firstAgent!.workspaceId!,
+      config: { provider: "codex", cwd },
+      initialPrompt: "Fix login bug",
+      attachments: [],
+    });
+    await vi.runAllTimersAsync();
+    await settled.promise;
+
+    const agents = agentManager.listAgents();
+    expect(agents).toHaveLength(2);
+    const secondAgent = agents.find((agent) => agent.id !== firstAgent!.id);
+    expect(secondAgent).toBeDefined();
+    expect((await agentStorage.get(firstAgent!.id))?.title).toBe("Generated login fix");
+    expect((await agentStorage.get(secondAgent!.id))?.title).toBe("Fix login bug");
+  } finally {
+    await agentManager.flush();
+    vi.useRealTimers();
+    rmSync(workdir, { recursive: true, force: true });
+  }
+  await agentManager.flush();
+  expect(errors).toEqual([]);
 });
 
 test("workspace auto-name keeps a manual title written before the scheduled title lands", async () => {
