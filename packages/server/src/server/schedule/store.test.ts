@@ -903,4 +903,83 @@ describe("ScheduleStore", () => {
       expect(await scopedStore.get(validId)).toBeNull();
     },
   );
+
+  test("listLiveAgentHeartbeats returns only active and paused agent summaries without runs", async () => {
+    const agentId = "11111111-1111-4111-8111-111111111111";
+    const active = await store.create({
+      name: "Active hb",
+      prompt: "Check active",
+      cadence: { type: "every", everyMs: 60_000 },
+      target: { type: "agent", agentId },
+      status: "active",
+      createdAt: "2026-01-01T00:00:00.000Z",
+      updatedAt: "2026-01-01T00:00:00.000Z",
+      nextRunAt: "2026-01-01T00:01:00.000Z",
+      lastRunAt: null,
+      pausedAt: null,
+      expiresAt: null,
+      maxRuns: null,
+      runs: [
+        {
+          id: "run-1",
+          scheduledFor: "2026-01-01T00:00:00.000Z",
+          startedAt: "2026-01-01T00:00:00.000Z",
+          endedAt: "2026-01-01T00:00:05.000Z",
+          status: "succeeded",
+          agentId,
+          output: "ok",
+          error: null,
+        },
+      ],
+    });
+    const paused = await store.create({
+      name: "Paused hb",
+      prompt: "Check paused",
+      cadence: { type: "every", everyMs: 60_000 },
+      target: { type: "agent", agentId },
+      status: "paused",
+      createdAt: "2026-01-01T00:01:00.000Z",
+      updatedAt: "2026-01-01T00:01:00.000Z",
+      nextRunAt: null,
+      lastRunAt: null,
+      pausedAt: "2026-01-01T00:01:00.000Z",
+      expiresAt: null,
+      maxRuns: null,
+      runs: [],
+    });
+    await store.create({
+      name: "Completed hb",
+      prompt: "Done",
+      cadence: { type: "every", everyMs: 60_000 },
+      target: { type: "agent", agentId },
+      status: "completed",
+      createdAt: "2026-01-01T00:02:00.000Z",
+      updatedAt: "2026-01-01T00:02:00.000Z",
+      nextRunAt: null,
+      lastRunAt: "2026-01-01T00:02:00.000Z",
+      pausedAt: null,
+      expiresAt: null,
+      maxRuns: 1,
+      runs: [],
+    });
+    await store.create({
+      name: "New-agent schedule",
+      prompt: "Spawn",
+      cadence: { type: "every", everyMs: 60_000 },
+      target: { type: "new-agent", config: { provider: "claude", cwd: tempDir } },
+      status: "active",
+      createdAt: "2026-01-01T00:03:00.000Z",
+      updatedAt: "2026-01-01T00:03:00.000Z",
+      nextRunAt: "2026-01-01T00:04:00.000Z",
+      lastRunAt: null,
+      pausedAt: null,
+      expiresAt: null,
+      maxRuns: null,
+      runs: [],
+    });
+
+    const summaries = await store.listLiveAgentHeartbeats();
+    expect(summaries.map((item) => item.id).toSorted()).toEqual([active.id, paused.id].toSorted());
+    expect(summaries[0]).not.toHaveProperty("runs");
+  });
 });

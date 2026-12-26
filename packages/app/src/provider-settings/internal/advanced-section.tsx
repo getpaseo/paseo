@@ -1,38 +1,45 @@
 import { useTranslation } from "react-i18next";
-import { View } from "react-native";
-import { SettingsCard, SettingsCollapsibleRow, SettingsRow } from "@/components/settings";
+import { SettingsCard, SettingsRow, SettingsSection } from "@/components/settings";
 import { useDaemonConfig } from "@/hooks/use-daemon-config";
-import { settingsStyles } from "@/styles/settings";
+import { formatCommandLine } from "./command-line";
+import { EnvironmentVariableRows } from "./environment-variables";
+
+const NO_VARIABLES: Record<string, string> = {};
 
 /**
- * The overrides config.json holds for this provider, folded away. They are read-only: a config patch
- * can set a command but cannot remove one, and environment values may be credentials.
+ * What config.json passes to this provider's program at launch. The command is read-only here: a
+ * config patch can set one but cannot remove it.
  */
-export function AdvancedSection({ serverId, provider }: { serverId: string; provider: string }) {
+export function AdvancedSection({
+  serverId,
+  provider,
+  disabled,
+}: {
+  serverId: string;
+  provider: string;
+  /** The provider is being removed, so a write would leave a config entry behind it. */
+  disabled: boolean;
+}) {
   const { t } = useTranslation();
   const { config } = useDaemonConfig(serverId);
-  const configured = config?.providers?.[provider];
-  if (!configured) return null;
-  const command = configured.command?.join(" ");
-  const variables = Object.keys(configured.env ?? {}).join(", ");
+  // What the host holds is unknown until its config has loaded.
+  if (!config) return null;
+  const configured = config.providers?.[provider];
+  const command = configured?.command ? formatCommandLine(configured.command) : null;
   return (
-    <View style={settingsStyles.section}>
+    <SettingsSection title={t("settings.providers.instance.advanced")} testID="provider-advanced">
       <SettingsCard>
-        <SettingsCollapsibleRow
-          label={t("settings.providers.instance.advanced")}
-          hint={t("settings.providers.instance.advancedHint")}
-          testID="provider-advanced"
-        >
-          <SettingsRow
-            label={t("settings.providers.instance.launchCommand")}
-            hint={command ?? t("settings.providers.instance.defaultValue")}
-          />
-          <SettingsRow
-            label={t("settings.providers.instance.environment")}
-            hint={variables || t("settings.providers.instance.none")}
-          />
-        </SettingsCollapsibleRow>
+        <SettingsRow
+          label={t("settings.providers.instance.launchCommand")}
+          hint={command ?? t("settings.providers.instance.defaultValue")}
+        />
+        <EnvironmentVariableRows
+          serverId={serverId}
+          provider={provider}
+          variables={configured?.env ?? NO_VARIABLES}
+          disabled={disabled}
+        />
       </SettingsCard>
-    </View>
+    </SettingsSection>
   );
 }

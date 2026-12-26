@@ -49,4 +49,17 @@ describe("MermaidRuntimeRequestDriver", () => {
     expect(driver.update(latest)).toBeNull();
     expect(driver.settled(second.revision, false)).toBe(latest);
   });
+
+  it("replays the latest request when the runtime reloads during a render", () => {
+    const driver = new MermaidRuntimeRequestDriver();
+    const first = request(1, "flowchart TD\nA-->B");
+    const latest = request(2, "flowchart TD\nA-->C");
+    driver.update(first);
+    expect(driver.ready()).toBe(first);
+    expect(driver.ready()).toBe(first);
+    expect(driver.update(latest)).toBeNull();
+    expect(driver.ready()).toBe(latest);
+    expect(driver.settled(first.revision, true)).toBeNull();
+    expect(driver.settled(latest.revision, true)).toBeNull();
+  });
 });

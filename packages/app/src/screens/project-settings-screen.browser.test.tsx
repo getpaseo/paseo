@@ -1,16 +1,18 @@
-import React, { act, type ReactNode } from "react";
+import React, { act, useCallback, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { PortalProvider } from "@gorhom/portal";
-import { NavigationContext } from "expo-router/react-navigation";
+import { NavigationContainer } from "expo-router/react-navigation";
 import { I18nextProvider } from "react-i18next";
 import { SafeAreaInsetsContext } from "react-native-safe-area-context";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
+import { SettingsLeaveGuard } from "@/components/settings/unsaved-changes";
 import { ToastProvider } from "@/contexts/toast-context";
 import { defaultHostAppearance } from "@/hosts/appearance";
 import { i18n } from "@/i18n/i18next";
+import { createRealStack } from "@/navigation/route-location/testing";
 import { getHostRuntimeStore, type HostRuntimeController } from "@/runtime/host-runtime";
 import ProjectSettingsScreen from "@/screens/project-settings-screen";
 import { CompactViewportContext } from "@/shell-layout/viewport-context";
@@ -118,10 +120,22 @@ function seedProjectSession(input: {
   });
 }
 
-const TEST_NAVIGATION = {
-  isFocused: () => true,
-  addListener: () => () => {},
-} as never;
+const Stack = createRealStack();
+
+/** The page where the app has it: the screen in front of a stack, inside the Settings leave guard. */
+function SettingsRoute({ children }: { children: ReactNode }) {
+  const renderScreen = useCallback(
+    () => <SettingsLeaveGuard>{children}</SettingsLeaveGuard>,
+    [children],
+  );
+  return (
+    <NavigationContainer>
+      <Stack.Navigator>
+        <Stack.Screen name="project">{renderScreen}</Stack.Screen>
+      </Stack.Navigator>
+    </NavigationContainer>
+  );
+}
 
 function ViewportProviders({ children }: { children: ReactNode }) {
   return (
@@ -137,15 +151,15 @@ function ViewportProviders({ children }: { children: ReactNode }) {
 
 function Providers({ queryClient, children }: { queryClient: QueryClient; children: ReactNode }) {
   return (
-    <NavigationContext.Provider value={TEST_NAVIGATION}>
-      <QueryClientProvider client={queryClient}>
-        <I18nextProvider i18n={i18n}>
-          <ToastProvider>
-            <ViewportProviders>{children}</ViewportProviders>
-          </ToastProvider>
-        </I18nextProvider>
-      </QueryClientProvider>
-    </NavigationContext.Provider>
+    <QueryClientProvider client={queryClient}>
+      <I18nextProvider i18n={i18n}>
+        <ToastProvider>
+          <ViewportProviders>
+            <SettingsRoute>{children}</SettingsRoute>
+          </ViewportProviders>
+        </ToastProvider>
+      </I18nextProvider>
+    </QueryClientProvider>
   );
 }
 

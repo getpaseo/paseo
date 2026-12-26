@@ -35,23 +35,11 @@ export function canCreateWorkspaceTerminal(input: {
   );
 }
 
-export function collectKnownTerminalIds(input: {
-  liveTerminalIds: string[];
-  pendingScriptTerminalIds: ReadonlySet<string>;
-}): string[] {
-  const terminalIds = new Set(input.liveTerminalIds);
-  for (const terminalId of input.pendingScriptTerminalIds) {
-    terminalIds.add(terminalId);
-  }
-  return Array.from(terminalIds);
-}
-
-export function collectScriptTerminalIds(input: {
-  pendingScriptTerminalIds: ReadonlySet<string>;
-  scripts: Array<{ terminalId?: string | null }>;
-}): Set<string> {
-  const terminalIds = new Set(input.pendingScriptTerminalIds);
-  for (const script of input.scripts) {
+export function collectScriptTerminalIds(
+  scripts: Array<{ terminalId?: string | null }>,
+): Set<string> {
+  const terminalIds = new Set<string>();
+  for (const script of scripts) {
     if (script.terminalId) {
       terminalIds.add(script.terminalId);
     }

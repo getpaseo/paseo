@@ -489,6 +489,17 @@ describe("daemon accounts & admission integration", () => {
 
     // Remote WS bearer fails with 4401 on protected passwordless daemon
     const bearerWs = new WebSocket(wsUrl, ["paseo.bearer.not-valid"]);
+    bearerWs.once("open", () =>
+      bearerWs.send(
+        JSON.stringify({
+          type: "hello",
+          protocolVersion: DAEMON_PROTOCOL_VERSION,
+          clientId: "cid_bearer",
+          clientType: "browser",
+          capabilities: { [CLIENT_CAPS.evolvableHelloRejection]: true },
+        }),
+      ),
+    );
     const bearerClose = await new Promise<{ code: number }>((resolve) => {
       bearerWs.once("close", (code) => resolve({ code }));
     });
@@ -559,44 +570,6 @@ describe("daemon accounts & admission integration", () => {
       ),
     ).toEqual([device.publicKeyB64]);
     owner.ws.close();
-  });
-
-  test("a device that sets a password over TCP keeps its way in after the password is removed", async () => {
-    const daemon = await bootDaemon();
-    const wsUrl = `ws://127.0.0.1:${daemon.port}/ws`;
-    const serverId = daemon.daemon.getServerId();
-    const device = makeDeviceKeyPair();
-    const connectDevice = (clientId: string) =>
-      connectBrowserDevice({ wsUrl, serverId, clientId, device });
-
-    const owner = await connectDevice("cid_password_owner");
-    const set = await owner.rpc({
-      type: "daemon.auth.password.set.request",
-      password: "secret-pass",
-    });
-    expect(set.payload.passwordConfigured).toBe(true);
-
-    const status = await owner.rpc({ type: "access.status.get.request" });
-    expect(status.payload.policy).toMatchObject({ mode: "protected", relayRequiresAuth: true });
-    const accounts = await owner.rpc({ type: "access.accounts.list.request" });
-    expect(
-      (accounts.payload.accounts as AccessAccountEntry[])[0]?.credentials?.map(
-        (credential) => credential.publicKeyB64,
-      ),
-    ).toEqual([device.publicKeyB64]);
-
-    const removed = await owner.rpc({
-      type: "daemon.auth.password.set.request",
-      password: null,
-      currentPassword: "secret-pass",
-    });
-    expect(removed.payload.passwordConfigured).toBe(false);
-    owner.ws.close();
-
-    const reconnected = await connectDevice("cid_password_owner_again");
-    const after = await reconnected.rpc({ type: "access.status.get.request" });
-    expect(after.payload.policy).toMatchObject({ mode: "protected", relayRequiresAuth: true });
-    reconnected.ws.close();
   });
 
   test("handles invite redemption, account redaction, live avatars/labels, and immediate multi-surface revocation", async () => {
@@ -786,7 +759,7 @@ describe("daemon accounts & admission integration", () => {
     // Redeeming the revoked collaborator's tunnel ticket fails
     await expectTunnelRejected(wsUrl, tunnelTicket);
 
-    // Revoked device cannot reconnect
+    // Connecting again, the device is one with no saved sign-in, on a host that requires an invite.
     const reconnectDenied = await expectHelloRejected({
       url: wsUrl,
       hello: {
@@ -806,7 +779,7 @@ describe("daemon accounts & admission integration", () => {
     expect(reconnectDenied.frames[0]?.type).toBe("hello.challenge");
     expect(reconnectDenied.frames[1]).toMatchObject({
       type: "hello.rejected",
-      reason: "account_revoked",
+      reason: "auth_required",
     });
     expect(reconnectDenied.close.code).toBe(4401);
 
@@ -895,7 +868,7 @@ describe("daemon accounts & admission integration", () => {
     ownerIpc.ws.close();
   });
 
-  test("revoking one credential disconnects only that device and rejects reconnects with credential_revoked", async () => {
+  test("revoking one credential disconnects only that device, which then needs an invite", async () => {
     const daemon = await bootDaemon();
     const serverId = daemon.daemon.getServerId();
     const wsUrl = `ws://127.0.0.1:${daemon.port}/ws`;
@@ -998,7 +971,7 @@ describe("daemon accounts & admission integration", () => {
     expect(deniedA.frames[0]?.type).toBe("hello.challenge");
     expect(deniedA.frames[1]).toMatchObject({
       type: "hello.rejected",
-      reason: "credential_revoked",
+      reason: "auth_required",
     });
     expect(deniedA.close.code).toBe(4401);
 

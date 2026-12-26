@@ -1,5 +1,4 @@
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
-import { findMountedWindowStart } from "@/agent-stream/history-window";
 import { z } from "zod";
 import {
   AgentBackgroundWorkSummarySchema,
@@ -46,6 +45,24 @@ import {
   type ReplicaRowStore,
 } from "./row-store";
 import { isDirectoryRow, REPLICA_DIRECTORY_ROW_KINDS } from "./row-store-schema";
+import {
+  type CachedSyncEntry,
+  parseStoredSyncRow,
+  parseStoredSyncRowAccountId,
+  parseSyncPartitionPrefix,
+  serializeStoredSyncRow,
+  SYNC_PERSIST_RESOURCES,
+  type SyncPersistenceResourceSpec,
+} from "./sync-persistence";
+
+export {
+  type CachedSyncEntry,
+  createReplicaSyncPersistence,
+  MAX_SYNC_ROW_BYTES,
+  SYNC_PERSIST_RESOURCES,
+  type SyncPersistenceResourceSpec,
+  toPersistedSyncState,
+} from "./sync-persistence";
 
 export type DirectoryReplicaMutation =
   | { kind: "agent"; type: "upsert"; id: string; value: Agent }
@@ -82,13 +99,17 @@ export interface CachedTimeline {
   agentId: string;
   items: StreamItem[];
   range: AgentTimelineCursorState | null;
+  /** History exists before the first item, on the host or dropped to fit the cache. */
   hasOlder: boolean;
   /** Set when these messages were captured while a turn was open and not yet caught up. */
   unsettledTurn?: UnsettledTurn;
 }
 
 const PERSIST_DELAY_MS = 1_000;
-const MAX_TIMELINE_ITEMS = 50;
+const MAX_TIMELINE_ITEMS = 200;
+// UTF-8 bytes of one chat's stored payload. A chat that outgrows the host budget would evict every
+// other row of its host.
+const MAX_TIMELINE_BYTES = 2 * 1024 * 1024;
 const MAX_CACHE_BYTES = 32 * 1024 * 1024;
 const IsoDateSchema = z.iso.datetime();
 const TimelinePositionSchema = z.strictObject({
@@ -439,6 +460,14 @@ type StoredProject = z.infer<typeof StoredProjectSchema>;
 interface ReplicaCacheOptions {
   maxBytes?: number;
   clearLegacyCache?: () => Promise<void>;
+  appVersion?: string | null;
+  syncResources?: ReadonlyMap<string, SyncPersistenceResourceSpec>;
+}
+
+/** A timeline within the per-chat budget, as the value to restore and as the payload to store. */
+interface EncodedTimeline {
+  stored: StoredTimeline;
+  payload: string;
 }
 
 type StructuredReplicaUpsert =
@@ -447,6 +476,7 @@ type StructuredReplicaUpsert =
   | { serverId: string; kind: "project"; id: string; value: ProjectDescriptor }
   | { serverId: string; kind: "timeline"; id: string; value: CachedTimeline }
   | { serverId: string; kind: "accounts"; id: string; value: readonly AccessAccountSummary[] }
+  | { serverId: string; kind: "sync"; id: string; value: CachedSyncEntry }
   | { serverId: string; kind: "checkpoint"; id: string; value: DirectoryCheckpoint };
 
 const DirectoryCursorSchema = z.strictObject({
@@ -956,45 +986,36 @@ function isTimelineItemStoredLosslessly(item: StreamItem): boolean {
   }
 }
 
-function serializeTimeline(timeline: CachedTimeline): StoredTimeline | null {
-  const canonicalItems = timeline.items.filter(
-    (item) => item.kind !== "user_message" || !isUnreconciledLocalUserMessage(item),
-  );
-  const start = findMountedWindowStart({
-    items: canonicalItems,
-    minMountedCount: MAX_TIMELINE_ITEMS,
-  });
-  const items = canonicalItems
-    .slice(start)
-    .map(serializeTimelineItem)
-    .filter((item) => item !== null);
+/** The range a restored copy of every item may claim, or null when the copy is for display only. */
+function storableRange(timeline: CachedTimeline, items: StreamItem[]): StoredTimeline["range"] {
   const range = timeline.range;
-  const canPersistCoverage =
-    range !== null &&
-    range.retainedRanges === undefined &&
-    items.length === canonicalItems.length &&
-    canonicalItems.every(
-      (item) =>
-        isTimelineItemStoredLosslessly(item) &&
-        item.timelineCursor?.epoch === range.epoch &&
-        item.timelineCursor.seq >= range.startSeq &&
-        item.timelineCursor.seq <= range.endSeq,
-    ) &&
-    canonicalItems.some((item) => item.timelineCursor?.seq === range.endSeq);
+  if (range === null || range.retainedRanges !== undefined) return null;
+  const covered = items.every(
+    (item) =>
+      isTimelineItemStoredLosslessly(item) &&
+      item.timelineCursor?.epoch === range.epoch &&
+      item.timelineCursor.seq >= range.startSeq &&
+      item.timelineCursor.seq <= range.endSeq,
+  );
+  if (!covered || !items.some((item) => item.timelineCursor?.seq === range.endSeq)) return null;
   return {
+    epoch: range.epoch,
+    startSeq: range.startSeq,
+    endSeq: range.endSeq,
+    ...(range.activeSegmentStartSeq !== undefined
+      ? { activeSegmentStartSeq: range.activeSegmentStartSeq }
+      : {}),
+  };
+}
+
+/** Everything a stored timeline holds except its items, which are appended as the last key. */
+function encodeTimelineEnvelope(
+  timeline: CachedTimeline,
+  coverage: Pick<StoredTimeline, "range" | "hasOlder">,
+) {
+  const fields = {
     agentId: timeline.agentId,
-    items,
-    range: canPersistCoverage
-      ? {
-          epoch: range.epoch,
-          startSeq: range.startSeq,
-          endSeq: range.endSeq,
-          ...(range.activeSegmentStartSeq !== undefined
-            ? { activeSegmentStartSeq: range.activeSegmentStartSeq }
-            : {}),
-        }
-      : null,
-    hasOlder: canPersistCoverage ? timeline.hasOlder : false,
+    ...coverage,
     ...(timeline.unsettledTurn
       ? {
           unsettledTurn: {
@@ -1004,6 +1025,61 @@ function serializeTimeline(timeline: CachedTimeline): StoredTimeline | null {
         }
       : {}),
   };
+  const opening = `${JSON.stringify(fields).slice(0, -1)},"items":[`;
+  return { fields, opening, bytes: replicaPayloadBytes(`${opening}]}`) };
+}
+
+/** Encodes items from the newest back, until the row or byte budget is spent. */
+function encodeNewestItems(items: StreamItem[], maxBytes: number) {
+  const encoded: Array<{ item: StoredTimelineItem; json: string }> = [];
+  let bytes = 0;
+  let start = items.length;
+  while (start > 0 && encoded.length < MAX_TIMELINE_ITEMS) {
+    const item = serializeTimelineItem(items[start - 1]);
+    if (item) {
+      const json = JSON.stringify(item);
+      const separatorBytes = encoded.length > 0 ? 1 : 0;
+      const itemBytes = replicaPayloadBytes(json) + separatorBytes;
+      if (bytes + itemBytes > maxBytes) break;
+      encoded.push({ item, json });
+      bytes += itemBytes;
+    }
+    start -= 1;
+  }
+  return { encoded: encoded.toReversed(), bytes, reachesOldest: start === 0 };
+}
+
+function encodeTimeline(
+  envelope: ReturnType<typeof encodeTimelineEnvelope>,
+  encoded: ReturnType<typeof encodeNewestItems>["encoded"],
+): EncodedTimeline {
+  return {
+    stored: { ...envelope.fields, items: encoded.map(({ item }) => item) },
+    payload: `${envelope.opening}${encoded.map(({ json }) => json).join(",")}]}`,
+  };
+}
+
+/** Null when not even the newest item fits the per-chat budget. */
+function serializeTimeline(timeline: CachedTimeline): EncodedTimeline | null {
+  const items = timeline.items.filter(
+    (item) => item.kind !== "user_message" || !isUnreconciledLocalUserMessage(item),
+  );
+  // A copy without its oldest items claims no range, and there is history before it.
+  const trimmed = encodeTimelineEnvelope(timeline, { range: null, hasOlder: true });
+  const newest = encodeNewestItems(items, MAX_TIMELINE_BYTES - trimmed.bytes);
+  if (newest.reachesOldest) {
+    const storedEveryItem = newest.encoded.length === items.length;
+    const whole = encodeTimelineEnvelope(timeline, {
+      range: storedEveryItem ? storableRange(timeline, items) : null,
+      hasOlder: timeline.hasOlder,
+    });
+    if (whole.bytes + newest.bytes <= MAX_TIMELINE_BYTES) {
+      return encodeTimeline(whole, newest.encoded);
+    }
+  }
+  // Every item may fit beside the smaller envelope only: drop one so that envelope holds.
+  const kept = newest.reachesOldest ? newest.encoded.slice(1) : newest.encoded;
+  return kept.length > 0 ? encodeTimeline(trimmed, kept) : null;
 }
 
 function rowKey(key: Pick<ReplicaRowKey, "kind" | "id">): string {
@@ -1177,6 +1253,10 @@ export class ReplicaCache {
   private readonly storedRows = new Map<string, Map<string, ReplicaRowSize>>();
   private readonly hostBytes = new Map<string, number>();
   private readonly hostWriteOrder = new Map<string, true>();
+  // Insertion-ordered map of `"sync"` row keys written during this session (oldest first).
+  private readonly syncWriteOrder = new Map<string, ReplicaRowKey>();
+  // Confirmed handshake account per host; reads reject rows from any other account.
+  private readonly syncAccountByServer = new Map<string, string | null>();
   private pending = createPendingBatch();
   // Drained batch held only while a persist() write executes, so sync/async reads see in-flight
   // changes without blocking on unrelated keys or retaining payloads after flush.
@@ -1185,12 +1265,15 @@ export class ReplicaCache {
   // Hosts whose stored directory was evicted. Only a baseline stores their directory again.
   private readonly invalidatedHosts = new Set<string>();
   private readonly maxBytes: number;
+  private readonly appVersion: string;
+  private readonly syncResources: ReadonlyMap<string, SyncPersistenceResourceSpec>;
   private totalBytes = 0;
   private persistTimer: ReturnType<typeof setTimeout> | null = null;
   private writeQueue: Promise<void> = Promise.resolve();
   private preparePromise: Promise<void> | null = null;
   private storePrepared = false;
   private storedIndexPromise: Promise<void> | null = null;
+  private storedIndexLoaded = false;
 
   constructor(
     private readonly rowStore: ReplicaRowStore,
@@ -1198,6 +1281,8 @@ export class ReplicaCache {
   ) {
     this.maxBytes = Math.max(options.maxBytes ?? MAX_CACHE_BYTES, 0);
     this.clearLegacyCache = options.clearLegacyCache ?? clearLegacyReplicaCache;
+    this.appVersion = options.appVersion ?? "";
+    this.syncResources = options.syncResources ?? SYNC_PERSIST_RESOURCES;
   }
 
   private readonly clearLegacyCache: () => Promise<void>;
@@ -1324,6 +1409,71 @@ export class ReplicaCache {
     );
   }
 
+  /**
+   * Reads a cached `"sync"` partition synchronously when the store supports sync reads. Returns:
+   * - `CachedSyncEntry` when present and valid for the current account,
+   * - `null` when definitely absent or deleted,
+   * - `undefined` when sync read is unavailable or the stored row is invalid/wrong-account so the
+   *   caller falls back to `readSyncRow()` (which deletes invalid rows).
+   */
+  readSyncRowSync(serverId: string, partitionKey: string): CachedSyncEntry | null | undefined {
+    const spec = this.getSyncSpec(partitionKey);
+    const key: ReplicaRowKey = { serverId, kind: "sync", id: partitionKey };
+    if (!spec && this.storedIndexLoaded && !this.storedRows.get(serverId)?.has(rowKey(key))) {
+      return null;
+    }
+    return this.readRowSync(
+      key,
+      (row) => {
+        if (!spec || row.kind !== "sync") return null;
+        if (!this.matchesSyncAccount(serverId, row.value.accountId)) return null;
+        if (serializeStoredSyncRow(row.value, this.appVersion) === null) return null;
+        return row.value;
+      },
+      (row) => {
+        // Leave unlisted, invalid, or wrong-account row deletion to the async read path.
+        if (!spec) return undefined;
+        const parsed = parseStoredSyncRow(row.payload, spec, this.appVersion);
+        if (!parsed || !this.matchesSyncAccount(serverId, parsed.accountId)) return undefined;
+        return parsed;
+      },
+    );
+  }
+
+  /**
+   * Reads a cached `"sync"` partition. Unknown prefixes, invalid payloads, and wrong-account rows
+   * are deleted and return `null` without throwing.
+   */
+  async readSyncRow(serverId: string, partitionKey: string): Promise<CachedSyncEntry | null> {
+    const spec = this.getSyncSpec(partitionKey);
+    const key: ReplicaRowKey = { serverId, kind: "sync", id: partitionKey };
+    if (!spec && this.storedIndexLoaded && !this.storedRows.get(serverId)?.has(rowKey(key))) {
+      return null;
+    }
+    let result: CachedSyncEntry | null = null;
+    await this.readRows(serverId, ["sync"], [partitionKey], async (rows, read) => {
+      const row = rows[0];
+      if (!row) return;
+      const parsed = spec ? parseStoredSyncRow(row.payload, spec, this.appVersion) : null;
+      if (!parsed || !this.matchesSyncAccount(serverId, parsed.accountId)) {
+        await this.applyRepair(serverId, { upserts: [], deletes: [row] }, () => !read.invalidated);
+        return;
+      }
+      result = parsed;
+    });
+    return result;
+  }
+
+  private getSyncSpec(partitionKey: string): SyncPersistenceResourceSpec | undefined {
+    const prefix = parseSyncPartitionPrefix(partitionKey);
+    return prefix === null ? undefined : this.syncResources.get(prefix);
+  }
+
+  private matchesSyncAccount(serverId: string, rowAccountId: string | null): boolean {
+    if (!this.syncAccountByServer.has(serverId)) return true;
+    return rowAccountId === this.syncAccountByServer.get(serverId);
+  }
+
   private readRowSync<Value>(
     key: ReplicaRowKey,
     readPending: (row: StructuredReplicaUpsert) => Value | null | undefined,
@@ -1356,7 +1506,7 @@ export class ReplicaCache {
 
   private parsePendingTimeline(timeline: CachedTimeline): CachedTimeline | null | undefined {
     try {
-      return deserializeTimeline(serializeTimeline(timeline));
+      return deserializeTimeline(serializeTimeline(timeline)?.stored ?? null);
     } catch {
       return undefined;
     }
@@ -1366,6 +1516,7 @@ export class ReplicaCache {
     serverId: string,
     kinds: readonly ReplicaRowKind[],
     ids?: readonly string[],
+    onCommittedRead?: (rows: ReplicaRow[], read: ReplicaRead) => Promise<void>,
   ): Promise<ReplicaRow[]> {
     if (!this.activeServerIds.has(serverId)) return [];
     try {
@@ -1388,6 +1539,7 @@ export class ReplicaCache {
             !this.hasPendingReadChanges(read) &&
             !this.hasInFlightReadChanges(read)
           ) {
+            await onCommittedRead?.(rows, read);
             return rows;
           }
         } finally {
@@ -1474,8 +1626,13 @@ export class ReplicaCache {
   // A repair is queued behind writes that can evict its host. If one did, the host has no
   // directory left for the repaired checkpoint to describe, so only the deletes still apply.
   // A shared store also rejects the repair when another connection rewrote the directory.
-  private applyRepair(serverId: string, changes: ReplicaRowChanges): Promise<void> {
+  private applyRepair(
+    serverId: string,
+    changes: ReplicaRowChanges,
+    shouldApply?: () => boolean,
+  ): Promise<void> {
     return this.queueOperation(async () => {
+      if (shouldApply && !shouldApply()) return;
       const applied = this.invalidatedHosts.has(serverId) ? { ...changes, upserts: [] } : changes;
       const accepted = await this.rowStore.apply(applied, { directoryBaselines: new Set() });
       this.applyStoredChanges(accepted ?? applied);
@@ -1560,6 +1717,88 @@ export class ReplicaCache {
     this.schedulePersist();
   }
 
+  commitSyncRow(serverId: string, partitionKey: string, entry: CachedSyncEntry): void {
+    if (!this.activeServerIds.has(serverId)) return;
+    const spec = this.getSyncSpec(partitionKey);
+    if (!spec) return;
+    if (spec.deleteWhenEmpty && entry.state.items.length === 0) {
+      this.deleteSyncRow(serverId, partitionKey);
+      return;
+    }
+    this.queueUpsert({ serverId, kind: "sync", id: partitionKey, value: entry });
+    this.touchSyncRow(serverId, partitionKey);
+    this.schedulePersist();
+  }
+
+  deleteSyncRow(serverId: string, partitionKey: string): void {
+    if (!this.activeServerIds.has(serverId)) return;
+    this.queueDelete({ serverId, kind: "sync", id: partitionKey });
+    this.syncWriteOrder.delete(pendingRowKey({ serverId, kind: "sync", id: partitionKey }));
+    this.schedulePersist();
+  }
+
+  /**
+   * Records the host's authenticated account and wipes any `"sync"` rows for `serverId` whose
+   * `accountId` does not match. Returns every wiped partition key.
+   */
+  reconcileSyncAccount(serverId: string, accountId: string | null): Promise<string[]> {
+    if (!this.activeServerIds.has(serverId)) return Promise.resolve([]);
+    this.syncAccountByServer.set(serverId, accountId);
+
+    const droppedSync = new Set<string>();
+    for (const row of Array.from(this.pending.upserts.values())) {
+      if (row.serverId === serverId && row.kind === "sync" && row.value.accountId !== accountId) {
+        this.queueDelete({ serverId, kind: "sync", id: row.id });
+        this.syncWriteOrder.delete(pendingRowKey(row));
+        droppedSync.add(row.id);
+      }
+    }
+    if (this.inFlightBatch) {
+      for (const row of this.inFlightBatch.upserts.values()) {
+        if (
+          row.serverId === serverId &&
+          row.kind === "sync" &&
+          row.value.accountId !== accountId &&
+          !this.pending.upserts.has(pendingRowKey(row))
+        ) {
+          this.queueDelete({ serverId, kind: "sync", id: row.id });
+          this.syncWriteOrder.delete(pendingRowKey(row));
+          droppedSync.add(row.id);
+        }
+      }
+    }
+    if (droppedSync.size > 0) this.schedulePersist();
+
+    return this.enqueueWrite(async () => {
+      await this.prepareStore();
+      if (
+        !this.activeServerIds.has(serverId) ||
+        this.syncAccountByServer.get(serverId) !== accountId
+      ) {
+        return [...droppedSync];
+      }
+      const rows = await this.rowStore.read(serverId, ["sync"]);
+      const deletes: ReplicaRowKey[] = [];
+      const droppedAsync: string[] = [];
+      for (const row of rows) {
+        const pKey = pendingRowKey(row);
+        const pendingUpsert = this.pending.upserts.get(pKey);
+        if (pendingUpsert?.kind === "sync" && pendingUpsert.value.accountId === accountId) {
+          continue;
+        }
+        if (parseStoredSyncRowAccountId(row.payload) === accountId) continue;
+        deletes.push({ serverId: row.serverId, kind: "sync", id: row.id });
+        if (!droppedSync.has(row.id)) droppedAsync.push(row.id);
+      }
+      if (deletes.length > 0) {
+        const changes: ReplicaRowChanges = { upserts: [], deletes };
+        const accepted = await this.rowStore.apply(changes, { directoryBaselines: new Set() });
+        this.applyStoredChanges(accepted ?? changes);
+      }
+      return [...droppedSync, ...droppedAsync];
+    }).catch(() => [...droppedSync]);
+  }
+
   setHosts(serverIds: Iterable<string>): void {
     const next = new Set(serverIds);
     const removed = [...this.activeServerIds].filter((serverId) => !next.has(serverId));
@@ -1571,6 +1810,7 @@ export class ReplicaCache {
       this.removeStoredHost(serverId);
       this.dropPendingHostChanges(serverId);
       this.invalidatedHosts.delete(serverId);
+      this.syncAccountByServer.delete(serverId);
       this.queueHostMutation([serverId], () => this.rowStore.deleteHost(serverId));
     }
   }
@@ -1594,6 +1834,7 @@ export class ReplicaCache {
       this.touchHost(newServerId);
     }
     this.renamePendingHostChanges(oldServerId, newServerId);
+    this.renameHostSyncMetadata(oldServerId, newServerId);
     if (this.activeServerIds.delete(oldServerId)) this.activeServerIds.add(newServerId);
     const affectedHosts = oldServerId === newServerId ? [oldServerId] : [oldServerId, newServerId];
     this.queueHostMutation(affectedHosts, () => this.rowStore.renameHost(oldServerId, newServerId));
@@ -1643,6 +1884,7 @@ export class ReplicaCache {
           });
           this.applyStoredChanges(accepted ?? boundedChanges);
         }
+        this.pruneSyncWriteOrder();
         for (const serverId of baselines) {
           this.invalidatedHosts.delete(serverId);
         }
@@ -1673,6 +1915,45 @@ export class ReplicaCache {
     const pendingKey = pendingRowKey(key);
     this.pending.upserts.delete(pendingKey);
     this.pending.deletes.set(pendingKey, key);
+  }
+
+  private touchSyncRow(serverId: string, partitionKey: string): void {
+    const row: ReplicaRowKey = { serverId, kind: "sync", id: partitionKey };
+    const key = pendingRowKey(row);
+    this.syncWriteOrder.delete(key);
+    this.syncWriteOrder.set(key, row);
+  }
+
+  private clearHostSyncWriteOrder(serverId: string): void {
+    for (const [key, row] of this.syncWriteOrder) {
+      if (row.serverId === serverId) this.syncWriteOrder.delete(key);
+    }
+  }
+
+  private pruneSyncWriteOrder(): void {
+    for (const [key, row] of this.syncWriteOrder) {
+      if (!this.storedRows.get(row.serverId)?.has(rowKey(row)) && !this.pending.upserts.has(key)) {
+        this.syncWriteOrder.delete(key);
+      }
+    }
+  }
+
+  private renameHostSyncMetadata(oldServerId: string, newServerId: string): void {
+    if (oldServerId === newServerId) return;
+    if (this.syncAccountByServer.has(oldServerId)) {
+      const accountId = this.syncAccountByServer.get(oldServerId) ?? null;
+      this.syncAccountByServer.delete(oldServerId);
+      this.syncAccountByServer.set(newServerId, accountId);
+    }
+    const reordered = Array.from(this.syncWriteOrder.values(), (row) =>
+      row.serverId === oldServerId ? { ...row, serverId: newServerId } : row,
+    );
+    this.syncWriteOrder.clear();
+    for (const row of reordered) {
+      const key = pendingRowKey(row);
+      this.syncWriteOrder.delete(key);
+      this.syncWriteOrder.set(key, row);
+    }
   }
 
   private hasPendingChanges(): boolean {
@@ -1750,6 +2031,12 @@ export class ReplicaCache {
   }
 
   private materializeUpsert(upsert: StructuredReplicaUpsert): ReplicaRow | null {
+    const payload = this.serializeUpsert(upsert);
+    if (payload === null) return null;
+    return { serverId: upsert.serverId, kind: upsert.kind, id: upsert.id, payload };
+  }
+
+  private serializeUpsert(upsert: StructuredReplicaUpsert): string | null {
     let value: unknown;
     switch (upsert.kind) {
       case "agent":
@@ -1762,22 +2049,17 @@ export class ReplicaCache {
         value = serializeProject(upsert.value);
         break;
       case "timeline":
-        value = serializeTimeline(upsert.value);
-        if (!value) return null;
-        break;
+        return serializeTimeline(upsert.value)?.payload ?? null;
       case "accounts":
         value = { accounts: upsert.value };
         break;
+      case "sync":
+        return serializeStoredSyncRow(upsert.value, this.appVersion);
       case "checkpoint":
         value = serializeDirectoryCheckpoint(upsert.value);
         break;
     }
-    return {
-      serverId: upsert.serverId,
-      kind: upsert.kind,
-      id: upsert.id,
-      payload: JSON.stringify(value),
-    };
+    return JSON.stringify(value);
   }
 
   private restorePendingChanges(batch: PendingReplicaBatch): void {
@@ -1815,6 +2097,10 @@ export class ReplicaCache {
         rows?.delete(rowKey(key));
         this.adjustHostBytes(key.serverId, -previous.bytes);
       }
+      if (key.kind === "sync") {
+        const pKey = pendingRowKey(key);
+        if (!this.pending.upserts.has(pKey)) this.syncWriteOrder.delete(pKey);
+      }
       touchedServerIds.add(key.serverId);
     }
     for (const row of changes.upserts) {
@@ -1845,34 +2131,145 @@ export class ReplicaCache {
     this.hostWriteOrder.set(serverId, true);
   }
 
+  private buildSyncEvictionComparator(
+    writeOrder: readonly string[],
+  ): (left: ReplicaRowSize, right: ReplicaRowSize) => number {
+    const syncOrderRank = new Map<string, number>();
+    let syncRank = 0;
+    for (const key of this.syncWriteOrder.keys()) {
+      syncOrderRank.set(key, syncRank);
+      syncRank += 1;
+    }
+    const hostOrderRank = new Map<string, number>();
+    for (let index = 0; index < writeOrder.length; index += 1) {
+      hostOrderRank.set(writeOrder[index], index);
+    }
+    return (left, right) => {
+      const leftRank = syncOrderRank.get(pendingRowKey(left)) ?? -1;
+      const rightRank = syncOrderRank.get(pendingRowKey(right)) ?? -1;
+      if (leftRank !== rightRank) return leftRank - rightRank;
+      const leftHost = hostOrderRank.get(left.serverId) ?? 0;
+      const rightHost = hostOrderRank.get(right.serverId) ?? 0;
+      if (leftHost !== rightHost) return leftHost - rightHost;
+      return left.id.localeCompare(right.id);
+    };
+  }
+
+  private trimSyncPerResourceCaps(input: {
+    syncUpsertServerIds: ReadonlySet<string>;
+    projectedRows: Map<string, Map<string, ReplicaRowSize>>;
+    compareSyncEviction: (left: ReplicaRowSize, right: ReplicaRowSize) => number;
+    evictSyncRow: (victim: ReplicaRowSize) => void;
+  }): void {
+    const { syncUpsertServerIds, projectedRows, compareSyncEviction, evictSyncRow } = input;
+    for (const serverId of syncUpsertServerIds) {
+      const hostRows = projectedRows.get(serverId);
+      if (!hostRows) continue;
+      const byPrefix = new Map<string, ReplicaRowSize[]>();
+      for (const row of hostRows.values()) {
+        if (row.kind !== "sync") continue;
+        const prefix = parseSyncPartitionPrefix(row.id);
+        if (prefix === null) continue;
+        const bucket = byPrefix.get(prefix) ?? [];
+        bucket.push(row);
+        byPrefix.set(prefix, bucket);
+      }
+      for (const [prefix, bucket] of byPrefix) {
+        const spec = this.syncResources.get(prefix);
+        if (!spec || bucket.length <= spec.max) continue;
+        bucket.sort(compareSyncEviction);
+        const excess = bucket.length - Math.max(0, spec.max);
+        for (let index = 0; index < excess; index += 1) {
+          evictSyncRow(bucket[index]);
+        }
+      }
+    }
+  }
+
+  private collectProjectedSyncRows(
+    writeOrder: readonly string[],
+    projectedRows: Map<string, Map<string, ReplicaRowSize>>,
+  ): ReplicaRowSize[] {
+    const allSyncRows: ReplicaRowSize[] = [];
+    for (const serverId of writeOrder) {
+      const rows = projectedRows.get(serverId) ?? this.storedRows.get(serverId);
+      if (!rows) continue;
+      for (const row of rows.values()) {
+        if (row.kind === "sync") allSyncRows.push(row);
+      }
+    }
+    return allSyncRows;
+  }
+
   private async fitChangesToBudget(
     changes: ReplicaRowChanges,
     batch: PendingReplicaBatch,
   ): Promise<ReplicaRowChanges> {
     const touchedServerIds = new Set<string>();
-    for (const key of changes.deletes) touchedServerIds.add(key.serverId);
-    for (const row of changes.upserts) touchedServerIds.add(row.serverId);
+    const syncUpsertServerIds = new Set<string>();
+    const upsertsByKey = new Map<string, ReplicaRow>();
+    const deletesByKey = new Map<string, ReplicaRowKey>();
+    for (const key of changes.deletes) {
+      touchedServerIds.add(key.serverId);
+      deletesByKey.set(pendingRowKey(key), key);
+    }
+    for (const row of changes.upserts) {
+      touchedServerIds.add(row.serverId);
+      if (row.kind === "sync") syncUpsertServerIds.add(row.serverId);
+      upsertsByKey.set(pendingRowKey(row), row);
+    }
 
     const projectedRows = new Map<string, Map<string, ReplicaRowSize>>();
     const projectedBytes = new Map(this.hostBytes);
     for (const serverId of touchedServerIds) {
       projectedRows.set(serverId, new Map(this.storedRows.get(serverId)));
     }
-    for (const key of changes.deletes) {
-      projectedRows.get(key.serverId)?.delete(rowKey(key));
-    }
-    for (const row of changes.upserts) {
+    for (const key of changes.deletes) projectedRows.get(key.serverId)?.delete(rowKey(key));
+    for (const row of changes.upserts)
       projectedRows.get(row.serverId)?.set(rowKey(row), rowSize(row));
-    }
-    for (const [serverId, rows] of projectedRows) {
+    for (const [serverId, rows] of projectedRows)
       projectedBytes.set(serverId, sumBytes(rows.values()));
-    }
 
     const writeOrder = [...this.hostWriteOrder.keys()].filter(
       (serverId) => !touchedServerIds.has(serverId),
     );
     writeOrder.push(...touchedServerIds);
+
+    const compareSyncEviction = this.buildSyncEvictionComparator(writeOrder);
     let projectedTotal = [...projectedBytes.values()].reduce((sum, bytes) => sum + bytes, 0);
+    const evictSyncRow = (victim: ReplicaRowSize): void => {
+      const pKey = pendingRowKey(victim);
+      const rKey = rowKey(victim);
+      projectedRows.get(victim.serverId)?.delete(rKey);
+      upsertsByKey.delete(pKey);
+      if (this.storedRows.get(victim.serverId)?.has(rKey)) {
+        deletesByKey.set(pKey, { serverId: victim.serverId, kind: "sync", id: victim.id });
+      }
+      projectedBytes.set(
+        victim.serverId,
+        Math.max(0, (projectedBytes.get(victim.serverId) ?? 0) - victim.bytes),
+      );
+      projectedTotal -= victim.bytes;
+    };
+
+    this.trimSyncPerResourceCaps({
+      syncUpsertServerIds,
+      projectedRows,
+      compareSyncEviction,
+      evictSyncRow,
+    });
+
+    // Drop disposable `"sync"` rows before the whole-host eviction loop ever touches
+    // directory, timeline, or accounts rows.
+    if (projectedTotal > this.maxBytes) {
+      const allSyncRows = this.collectProjectedSyncRows(writeOrder, projectedRows);
+      allSyncRows.sort(compareSyncEviction);
+      for (const victim of allSyncRows) {
+        if (projectedTotal <= this.maxBytes) break;
+        evictSyncRow(victim);
+      }
+    }
+
     const evicted = new Set<string>();
     while (projectedTotal > this.maxBytes) {
       const serverId = writeOrder.shift();
@@ -1894,8 +2291,8 @@ export class ReplicaCache {
     }
 
     return {
-      upserts: changes.upserts.filter((row) => !evicted.has(row.serverId)),
-      deletes: changes.deletes.filter((key) => !evicted.has(key.serverId)),
+      upserts: [...upsertsByKey.values()].filter((row) => !evicted.has(row.serverId)),
+      deletes: [...deletesByKey.values()].filter((key) => !evicted.has(key.serverId)),
     };
   }
 
@@ -1904,6 +2301,7 @@ export class ReplicaCache {
     this.storedRows.delete(serverId);
     this.hostBytes.delete(serverId);
     this.hostWriteOrder.delete(serverId);
+    this.clearHostSyncWriteOrder(serverId);
   }
 
   private dropPendingHostChanges(serverId: string): void {
@@ -1935,25 +2333,45 @@ export class ReplicaCache {
   }
 
   private ensureStoredIndex(): Promise<void> {
-    this.storedIndexPromise ??= this.rowStore.readIndex().then(async (hosts) => {
-      this.storedRows.clear();
-      this.hostBytes.clear();
-      this.hostWriteOrder.clear();
-      this.totalBytes = 0;
-      for (const host of hosts) {
-        if (!this.activeServerIds.has(host.serverId)) {
-          await this.rowStore.deleteHost(host.serverId);
-          continue;
+    this.storedIndexPromise ??= this.rowStore
+      .readIndex()
+      .then(async (hosts) => {
+        this.storedRows.clear();
+        this.hostBytes.clear();
+        this.hostWriteOrder.clear();
+        this.totalBytes = 0;
+        const unknownSyncDeletes: ReplicaRowKey[] = [];
+        for (const host of hosts) {
+          if (!this.activeServerIds.has(host.serverId)) {
+            await this.rowStore.deleteHost(host.serverId);
+            continue;
+          }
+          const keptRows: ReplicaRowSize[] = [];
+          for (const row of host.rows) {
+            if (row.kind === "sync" && !this.getSyncSpec(row.id)) {
+              unknownSyncDeletes.push({ serverId: row.serverId, kind: "sync", id: row.id });
+              continue;
+            }
+            keptRows.push(row);
+          }
+          if (keptRows.length === 0) continue;
+          const rows = new Map(keptRows.map((row) => [rowKey(row), row]));
+          const bytes = sumBytes(keptRows);
+          this.storedRows.set(host.serverId, rows);
+          this.hostBytes.set(host.serverId, bytes);
+          this.totalBytes += bytes;
+          this.touchHost(host.serverId);
         }
-        const rows = new Map(host.rows.map((row) => [rowKey(row), row]));
-        const bytes = sumBytes(host.rows);
-        this.storedRows.set(host.serverId, rows);
-        this.hostBytes.set(host.serverId, bytes);
-        this.totalBytes += bytes;
-        this.touchHost(host.serverId);
-      }
-      return undefined;
-    });
+        if (unknownSyncDeletes.length > 0) {
+          await this.rowStore.apply({ upserts: [], deletes: unknownSyncDeletes });
+        }
+        this.storedIndexLoaded = true;
+        return undefined;
+      })
+      .catch((error) => {
+        this.storedIndexPromise = null;
+        throw error;
+      });
     return this.storedIndexPromise;
   }
 

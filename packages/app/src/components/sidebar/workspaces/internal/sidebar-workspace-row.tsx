@@ -20,7 +20,7 @@ import {
   type SidebarWorkspaceTrailingPresentation,
 } from "@/components/sidebar/sidebar-workspace-row-content";
 import { useLongPressDragInteraction } from "@/components/sidebar/use-long-press-drag-interaction";
-import { useOpenKebabMenuVisibility } from "@/components/sidebar/use-open-kebab-menu-visibility";
+import { useOpenKebabMenuVisibility } from "@/components/ui/use-open-kebab-menu-visibility";
 import { selectWorkspaceServiceSummary } from "@/components/sidebar/workspace-meta-row";
 import {
   SidebarWorkspaceTrailingContent,

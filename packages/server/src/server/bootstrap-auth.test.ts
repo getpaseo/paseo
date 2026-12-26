@@ -157,6 +157,7 @@ describe("daemon bearer auth", () => {
         protocol: "paseo.bearer.wrong-password",
         code: 4401,
         reason: "Incorrect password",
+        hello: { type: "hello", clientId: "wrong-bearer", clientType: "cli", protocolVersion: 1 },
       });
 
       await expectWebSocketCloses({

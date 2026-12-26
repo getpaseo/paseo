@@ -2,7 +2,8 @@ import React, { act, useCallback, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { persistAttachmentFromBlob } from "@/attachments/service";
-import { SafeAreaProvider } from "react-native-safe-area-context";
+import { SafeAreaInsetsContext, SafeAreaProvider } from "react-native-safe-area-context";
+import { page } from "vitest/browser";
 import { i18n } from "@/i18n/i18next";
 import { WindowLayoutProvider } from "@/window-layout";
 import { RetainedPanelActivity } from "@/components/retained-panel";
@@ -85,9 +86,12 @@ beforeEach(async () => {
   root = createRoot(container);
 });
 
-afterEach(() => {
+afterEach(async () => {
   act(() => root.unmount());
   document.body.replaceChildren();
+  if (window.innerWidth !== 1280 || window.innerHeight !== 800) {
+    await page.viewport(1280, 800);
+  }
   vi.unstubAllGlobals();
 });
 
@@ -197,6 +201,64 @@ describe("AttachmentLightbox when its chat leaves the screen", () => {
 
       await act(async () => showThread(true));
       expect(isLightboxShown()).toBe(false);
+    });
+  }
+});
+
+function renderLightboxWithInsets(
+  source: ImageLightboxSource | null,
+  insets: { top: number; right: number; bottom: number; left: number },
+) {
+  root.render(
+    <CoreRegistriesProvider>
+      <SafeAreaInsetsContext.Provider value={insets}>
+        <WindowLayoutProvider>
+          <AttachmentLightbox source={source} onClose={noop} />
+        </WindowLayoutProvider>
+      </SafeAreaInsetsContext.Provider>
+    </CoreRegistriesProvider>,
+  );
+}
+
+describe("AttachmentLightbox content-area clamping on folded Duo", () => {
+  for (const pose of [
+    {
+      name: "folded portrait (466x678, right inset 84)",
+      width: 466,
+      height: 678,
+      insets: { top: 26, right: 84, bottom: 26, left: 0 },
+      contentArea: { x: 0, width: 382 },
+    },
+    {
+      name: "folded landscape (678x466, left inset 84)",
+      width: 678,
+      height: 466,
+      insets: { top: 26, right: 0, bottom: 26, left: 84 },
+      contentArea: { x: 84, width: 594 },
+    },
+  ]) {
+    it(`keeps backdrop full-window and toolbar inside contentArea on ${pose.name}`, async () => {
+      await page.viewport(pose.width, pose.height);
+      const uri = URL.createObjectURL(await createPng(400, 300));
+      await act(async () => renderLightboxWithInsets({ type: "uri", uri }, pose.insets));
+
+      await expect
+        .poll(() => document.querySelector('[data-testid="attachment-lightbox-close"]') !== null)
+        .toBe(true);
+      const backdrop = document.querySelector(
+        '[data-testid="attachment-lightbox-backdrop"]',
+      ) as HTMLElement;
+      const closeButton = document.querySelector(
+        '[data-testid="attachment-lightbox-close"]',
+      ) as HTMLElement;
+
+      const backdropRect = backdrop.getBoundingClientRect();
+      const closeRect = closeButton.getBoundingClientRect();
+
+      expect(Math.round(backdropRect.left)).toBe(0);
+      expect(Math.round(backdropRect.width)).toBe(pose.width);
+      expect(closeRect.left).toBeGreaterThanOrEqual(pose.contentArea.x);
+      expect(closeRect.right).toBeLessThanOrEqual(pose.contentArea.x + pose.contentArea.width);
     });
   }
 });

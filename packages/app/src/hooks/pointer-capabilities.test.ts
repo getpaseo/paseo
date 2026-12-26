@@ -6,6 +6,7 @@ import {
 import {
   hasFinePointer as hasGpuiFinePointer,
   hasTouchPrimaryPointer as hasGpuiTouchPrimaryPointer,
+  useIsTouchPrimaryPointer as useGpuiIsTouchPrimaryPointer,
   usePointerCapabilities as useGpuiPointerCapabilities,
 } from "./pointer-capabilities.gpui";
 
@@ -132,9 +133,28 @@ describe("pointer capabilities per target", () => {
     expect(desktopSource.hasTouchPrimaryPointer()).toBe(false);
   });
 
+  it("notifies subscribers when primary pointer changes between fine and coarse", () => {
+    const display = createFakeDisplay({
+      finePointer: true,
+      touchScreen: false,
+      touchPrimaryPointer: false,
+    });
+    const source = createPointerCapabilitiesSource(display.matchMedia);
+    const seen: boolean[] = [];
+    const unsubscribe = source.subscribe(() => seen.push(source.hasTouchPrimaryPointer()));
+
+    display.queries.touchPrimaryPointer.setMatches(true);
+    display.queries.touchPrimaryPointer.setMatches(false);
+    unsubscribe();
+    display.queries.touchPrimaryPointer.setMatches(true);
+
+    expect(seen).toEqual([true, false]);
+  });
+
   it("reports fine pointer without touch screen on GPUI", () => {
     expect(useGpuiPointerCapabilities()).toEqual({ finePointer: true, touchScreen: false });
     expect(hasGpuiFinePointer()).toBe(true);
     expect(hasGpuiTouchPrimaryPointer()).toBe(false);
+    expect(useGpuiIsTouchPrimaryPointer()).toBe(false);
   });
 });

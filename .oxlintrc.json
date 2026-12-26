@@ -286,7 +286,6 @@
               "server/agent/mcp-server.test.ts": ["mkdtemp", "rm"],
               "server/agent/mcp-token-auth.e2e.test.ts": ["mkdtemp", "rm"],
               "server/agent/mutable-provider-config-owner.test.ts": ["mkdtempSync", "rmSync"],
-              "server/agent/opencode-reasoning.e2e.test.ts": ["mkdtemp", "rm"],
               "server/agent/plugin-provider.test.ts": ["mkdtemp", "rm"],
               "server/agent/projected-timeline-contract.test.ts": ["mkdtemp", "rm"],
               "server/agent/prompt-attachments.test.ts": ["mkdtemp", "rm"],
@@ -559,7 +558,6 @@
               "server/daemon-e2e/codex-steer-starting.real.e2e.test.ts": ["mkdtempSync", "rmSync"],
               "server/daemon-e2e/fork-background-work.e2e.test.ts": ["mkdtempSync", "rmSync"],
               "server/daemon-e2e/git-diff-bottleneck.local.e2e.test.ts": ["mkdtempSync", "rmSync"],
-              "server/daemon-e2e/images.e2e.test.ts": ["mkdtempSync", "rmSync"],
               "server/daemon-e2e/model-resolution-on-init.real.e2e.test.ts": [
                 "mkdtempSync",
                 "rmSync"
@@ -1044,8 +1042,14 @@
               },
               {
                 "name": "@tanstack/react-query",
-                "importNames": ["useQuery", "useInfiniteQuery", "useQueries"],
-                "message": "App reads must go through useReplicaQuery/useFetchQuery from @/data/query. Grandfathered files may only leave the override burn-down list."
+                "importNames": [
+                  "useQuery",
+                  "useInfiniteQuery",
+                  "useQueries",
+                  "useSuspenseQuery",
+                  "QueryObserver"
+                ],
+                "message": "App reads must go through @/sync, @/data/host-query, or @/data/query."
               },
               {
                 "name": "react-native-unistyles",
@@ -1092,68 +1096,7 @@
         ]
       }
     },
-    // Raw query burn-down: 34 files total; the 28 files below still enforce the useUnistyles ban.
-    {
-      "files": [
-        "packages/app/src/assistant-file-links/use-file-link.ts",
-        "packages/app/src/components/message.tsx",
-        "packages/app/src/components/worktree-setup-callout-source.tsx",
-        "packages/app/src/desktop/hooks/use-daemon-status.ts",
-        "packages/app/src/desktop/hooks/use-install-status.ts",
-        "packages/app/src/desktop/settings/desktop-settings.ts",
-        "packages/app/src/git/pull-request-panel/use-data.ts",
-        "packages/app/src/git/use-github-search-query.ts",
-        "packages/app/src/git/use-pr-status-query.ts",
-        "packages/app/src/git/use-status-query.ts",
-        "packages/app/src/hooks/use-archive-agent.ts",
-        "packages/app/src/hooks/use-agent-autocomplete.ts",
-        "packages/app/src/hooks/use-agent-commands-query.ts",
-        "packages/app/src/hooks/use-agent-history.ts",
-        "packages/app/src/hooks/use-branch-switcher.ts",
-        "packages/app/src/hooks/use-changes-preferences/index.ts",
-        "packages/app/src/hooks/use-draft-agent-features.ts",
-        "packages/app/src/hooks/use-form-preferences.ts",
-        "packages/app/src/hooks/use-is-local-daemon.ts",
-        "packages/app/src/hooks/use-keyboard-shortcut-overrides.ts",
-        "packages/app/src/hooks/use-preferred-editor.ts",
-        "packages/app/src/hooks/use-settings/index.ts",
-        "packages/app/src/panels/terminal-panel.tsx",
-        "packages/app/src/projects/icons.ts",
-        "packages/app/src/provider-usage/use-provider-usage.ts",
-        "packages/app/src/screens/project-settings-screen.tsx",
-        "packages/app/src/screens/workspace/use-workspace-checkout-status.ts",
-        "packages/app/src/workspace/desktop-open-targets.ts"
-      ],
-      "rules": {
-        "no-restricted-imports": [
-          "error",
-          {
-            "paths": [
-              {
-                "name": "lucide-react-native",
-                "allowTypeImports": true,
-                "message": "Import one icon from lucide-react-native/icons/<file> and LucideProvider from lucide-react-native/context. The barrel evaluates all 1,858 icons at startup. Plugin-named icons load through @/plugins/lucide-catalog."
-              },
-              {
-                "name": "lucide-react-native/icons",
-                "message": "Import one icon from lucide-react-native/icons/<file>. The icons index evaluates all 1,858 icons."
-              },
-              {
-                "name": "react-native",
-                "importNames": ["TextInput"],
-                "message": "Use FormTextInput from @/components/ui/form-field (or SearchField from @/components/ui/search-field). Raw TextInput bypasses form chrome, editing-surface authority, and IME safety."
-              },
-              {
-                "name": "react-native-unistyles",
-                "importNames": ["useUnistyles"],
-                "message": "useUnistyles is banned by docs/unistyles.md. Grandfathered files may only leave the override burn-down list."
-              }
-            ]
-          }
-        ]
-      }
-    },
-    // useUnistyles burn-down: 74 files total; the 68 files below still enforce the raw-query ban.
+    // useUnistyles burn-down: 63 files. They may only leave this list.
     {
       "files": [
         "packages/app/src/app/_layout.tsx",
@@ -1170,11 +1113,15 @@
         "packages/app/src/components/dictation-controls.tsx",
         "packages/app/src/components/download-toast.tsx",
         "packages/app/src/components/draggable-list.native.tsx",
+        "packages/app/src/components/file-explorer-pane.tsx",
+        "packages/app/src/components/file-pane.tsx",
         "packages/app/src/components/headers/back-header.tsx",
         "packages/app/src/components/headers/screen-header.tsx",
         "packages/app/src/components/host-status-dot.tsx",
+        "packages/app/src/components/import-session-sheet.tsx",
         "packages/app/src/components/left-sidebar.tsx",
         "packages/app/src/components/plan-card.tsx",
+        "packages/app/src/components/project-picker-modal.tsx",
         "packages/app/src/components/provider-diagnostic-sheet.tsx",
         "packages/app/src/components/question-form-card.tsx",
         "packages/app/src/components/quitting-overlay.tsx",
@@ -1202,9 +1149,11 @@
         "packages/app/src/desktop/components/desktop-permissions-section.tsx",
         "packages/app/src/desktop/components/desktop-updates-section.tsx",
         "packages/app/src/desktop/components/integrations-section.tsx",
+        "packages/app/src/desktop/components/pair-device-section.tsx",
         "packages/app/src/desktop/updates/update-callout-source.tsx",
         "packages/app/src/git/actions-split-button.tsx",
         "packages/app/src/hooks/use-web-scrollbar-style.web.ts",
+        "packages/app/src/screens/new-workspace-screen.tsx",
         "packages/app/src/screens/open-project-screen.tsx",
         "packages/app/src/screens/sessions-screen.tsx",
         "packages/app/src/screens/settings-screen.tsx",
@@ -1235,42 +1184,14 @@
               },
               {
                 "name": "@tanstack/react-query",
-                "importNames": ["useQuery", "useInfiniteQuery", "useQueries"],
-                "message": "App reads must go through useReplicaQuery/useFetchQuery from @/data/query. Grandfathered files may only leave the override burn-down list."
-              }
-            ]
-          }
-        ]
-      }
-    },
-    // Both burn-downs: 6 overlapping files. They may only shrink out of this exemption.
-    {
-      "files": [
-        "packages/app/src/components/file-explorer-pane.tsx",
-        "packages/app/src/components/file-pane.tsx",
-        "packages/app/src/components/import-session-sheet.tsx",
-        "packages/app/src/components/project-picker-modal.tsx",
-        "packages/app/src/desktop/components/pair-device-section.tsx",
-        "packages/app/src/screens/new-workspace-screen.tsx"
-      ],
-      "rules": {
-        "no-restricted-imports": [
-          "error",
-          {
-            "paths": [
-              {
-                "name": "lucide-react-native",
-                "allowTypeImports": true,
-                "message": "Import one icon from lucide-react-native/icons/<file> and LucideProvider from lucide-react-native/context. The barrel evaluates all 1,858 icons at startup. Plugin-named icons load through @/plugins/lucide-catalog."
-              },
-              {
-                "name": "lucide-react-native/icons",
-                "message": "Import one icon from lucide-react-native/icons/<file>. The icons index evaluates all 1,858 icons."
-              },
-              {
-                "name": "react-native",
-                "importNames": ["TextInput"],
-                "message": "Use FormTextInput from @/components/ui/form-field (or SearchField from @/components/ui/search-field). Raw TextInput bypasses form chrome, editing-surface authority, and IME safety."
+                "importNames": [
+                  "useQuery",
+                  "useInfiniteQuery",
+                  "useQueries",
+                  "useSuspenseQuery",
+                  "QueryObserver"
+                ],
+                "message": "App reads must go through @/sync, @/data/host-query, or @/data/query."
               }
             ]
           }
@@ -1312,10 +1233,40 @@
     {
       "files": ["packages/app/src/**/*.{ts,tsx}"],
       "rules": {
+        "paseo/no-connection-in-query-key": "error",
         "paseo/no-raw-pressable": "error",
         "paseo/no-raw-settings-row": "error",
         "paseo/no-raw-text-input": "error",
+        "paseo/no-raw-window-geometry": [
+          "error",
+          {
+            "allow": [
+              // Merges topBand.trailingObstruction with desktop window-control obstructions.
+              "utils/desktop-window.tsx"
+            ]
+          }
+        ],
+        "paseo/no-side-safe-area-insets": [
+          "error",
+          {
+            "allow": [
+              // Pre-shell screens mounted outside WindowLayoutSurface.
+              "components/root-error-boundary.tsx",
+              "components/welcome-screen/index.tsx",
+              // Fullscreen <Modal> surfaces rendered over the full window via WindowSafeArea.
+              "components/attachment-lightbox.tsx",
+              "components/markdown/fence/mermaid/fullscreen-viewer.web.tsx"
+            ]
+          }
+        ],
         "paseo/rich-text-boundary": "error"
+      }
+    },
+    {
+      "files": ["packages/app/src/**/*.{test,spec}.{ts,tsx}"],
+      "rules": {
+        "paseo/no-raw-window-geometry": "off",
+        "paseo/no-side-safe-area-insets": "off"
       }
     },
     // Styled input chrome and focus rings are owned by FormTextInput / SearchField in

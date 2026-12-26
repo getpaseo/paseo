@@ -10,6 +10,7 @@ import { CoreRegistriesProvider } from "@/core-actions/testing";
 import { i18n } from "@/i18n/i18next";
 import { KeyboardRoot } from "@/keyboard";
 import { ViewportProvider } from "@/shell-layout/viewport-provider";
+import { isShown } from "@/test/visibility";
 import type { MeasuredWidthReader } from "@/hooks/use-measured-width";
 import { CompactAttachments, type AttachmentEntry } from "./index";
 
@@ -195,6 +196,21 @@ it("collapses to summary when the row narrows and expands back to chips when wid
   render(inRow(800, <CompactAttachments entries={pair} />));
   await expect.poll(isCollapsed).toBe(false);
   await expect.poll(() => document.querySelectorAll('[data-testid^="entry-"]').length).toBe(2);
+});
+
+// Nothing waits here, so these see what is drawn before any layout event is delivered.
+it("shows chips that fit before any layout event", () => {
+  mount(inRow(800, <CompactAttachments entries={pair} />));
+
+  expect(isCollapsed()).toBe(false);
+  expect(isShown(find("entry-a-report.csv"))).toBe(true);
+});
+
+it("shows the summary, and no chip, before any layout event when the chips do not fit", () => {
+  mount(inRow(NARROW, <CompactAttachments entries={pair} />));
+
+  expect(isCollapsed()).toBe(true);
+  expect(document.querySelector('[data-testid="entry-a-report.csv"]')).toBeNull();
 });
 
 it("opens the list as a popover anchored to the summary on a wide screen", async () => {

@@ -1,7 +1,13 @@
 import { createTempDir, removeTempDir } from "../test-utils/temp-dir.js";
 import { ed25519 } from "@noble/curves/ed25519.js";
 import { afterEach, describe, expect, test, vi } from "vitest";
-import { createMemoryDeviceKeyStore, createPaseoApi, DaemonRpcError } from "@getpaseo/client";
+import {
+  createMemoryDeviceKeyStore,
+  createPaseoApi,
+  createPaseoClient,
+  DaemonRpcError,
+  type PaseoClientConfig,
+} from "@getpaseo/client";
 import {
   DaemonClient,
   DaemonConnectionError,
@@ -9,7 +15,9 @@ import {
 } from "@getpaseo/client/internal/daemon-client";
 import { createFileDeviceKeyStore } from "@getpaseo/client/node";
 import { ACCESS_PERMISSION_PRESETS } from "@getpaseo/protocol/access";
+import { CLIENT_CAPS } from "@getpaseo/protocol/client-capabilities";
 import { hashDaemonPassword } from "./auth.js";
+import { DaemonClient as LocalSocketClient } from "./test-utils/daemon-client.js";
 import { createTestPaseoDaemon, type TestPaseoDaemon } from "./test-utils/paseo-daemon.js";
 
 const PNG_1X1_B64 = Buffer.from([
@@ -200,7 +208,7 @@ describe("DaemonClient <-> AccessService end-to-end", () => {
       "metadata",
     );
 
-    // Revoke Alice's credential -> Alice disconnects and reconnect is stopped by account/credential rejection
+    // Revoke Alice's credential -> Alice disconnects, redials, and is asked for an invite
     expect(aliceEntry?.credentials).toHaveLength(1);
     const aliceCredId = aliceEntry!.credentials![0]!.id;
 
@@ -218,9 +226,9 @@ describe("DaemonClient <-> AccessService end-to-end", () => {
     await aliceDisconnectPromise;
     await expect
       .poll(() => aliceReconnectClient.helloRejection?.reason, { timeout: 10_000 })
-      .toBe("credential_revoked");
+      .toBe("auth_required");
 
-    // Fresh attempt with the revoked credential receives credential_revoked and stops reconnects
+    // A fresh attempt with that key is a device with no saved sign-in, and stops reconnects
     const rejectedClient = new DaemonClient({
       url: wsUrl,
       clientId: "cid_alice_revoked_cred",
@@ -230,13 +238,60 @@ describe("DaemonClient <-> AccessService end-to-end", () => {
     clients.push(rejectedClient);
     const err = await rejectedClient.connect().catch((caught: unknown) => caught);
     expect(err).toBeInstanceOf(DaemonHelloRejectedError);
-    expect((err as DaemonHelloRejectedError).reason).toBe("credential_revoked");
+    expect((err as DaemonHelloRejectedError).reason).toBe("auth_required");
 
     // Revoke Alice's account too
     const accRevoke = await ownerClient.revokeAccessAccount(aliceAccountId!);
     expect(accRevoke.revoked).toBe(true);
 
     await accountsSub.release();
+  });
+
+  test("a password sign-in saves a sign-in only for an SDK client that says it does not keep the password", async () => {
+    const daemon = await createTestPaseoDaemon({
+      auth: { password: hashDaemonPassword("host-password") },
+    });
+    daemons.push(daemon);
+    const url = `ws://127.0.0.1:${daemon.port}/ws`;
+    const owner = new LocalSocketClient({
+      url,
+      socketPath: daemon.ownerEndpoint,
+      clientId: "cid_owner_on_host",
+      reconnect: { enabled: false },
+    });
+    clients.push(owner);
+    await owner.connect();
+    const savedSignIns = async () => {
+      const { accounts } = await owner.listAccessAccounts();
+      return accounts.flatMap((account) => account.credentials ?? []).length;
+    };
+    const connect = async (config: Omit<PaseoClientConfig, "url" | "reconnect">) => {
+      const client = createPaseoClient({ ...config, url, reconnect: { enabled: false } });
+      const outcome = await client.connect().then(
+        () => "connected",
+        (error: { reason?: string }) => error.reason,
+      );
+      await client.close();
+      return outcome;
+    };
+
+    // By default the client sends the password on every connection, and says so.
+    const keeping = { clientId: "cid_keeps", deviceKeyStore: createMemoryDeviceKeyStore() };
+    expect(await connect({ ...keeping, password: "host-password" })).toBe("connected");
+    expect(await savedSignIns()).toBe(0);
+    expect(await connect({ ...keeping, password: "host-password" })).toBe("connected");
+    expect(await connect(keeping)).toBe("password_required");
+
+    const forgetting = { clientId: "cid_forgets", deviceKeyStore: createMemoryDeviceKeyStore() };
+    expect(
+      await connect({
+        ...forgetting,
+        password: "host-password",
+        capabilities: { [CLIENT_CAPS.keepsHostPassword]: false },
+      }),
+    ).toBe("connected");
+    expect(await savedSignIns()).toBe(1);
+    expect(await connect(forgetting)).toBe("connected");
   });
 
   test("rejects pinned daemonPublicKeyB64 mismatch before signing against real daemon", async () => {
@@ -305,7 +360,7 @@ describe("DaemonClient <-> AccessService end-to-end", () => {
     expect(accepts.getLastServerInfoMessage()?.currentAccount?.label).toBe("Alice");
   });
 
-  test("a spent invite and a revoked device are each named, and only the device may fall back to a password", async () => {
+  test("a spent invite is named, and a signed-out device is asked for the password", async () => {
     const { open, owner, invite } = await inviteAliceToProtectedDaemon();
     const refusalOf = (client: DaemonClient) =>
       client.connect().then(
@@ -327,9 +382,9 @@ describe("DaemonClient <-> AccessService end-to-end", () => {
 
     await owner.revokeAccessCredential(credentialId!);
     expect(await refusalOf(open({ deviceKeyStore: aliceKeys }))).toMatchObject({
-      reason: "credential_revoked",
-      accepts: ["password", "device_auth", "invite"],
-      message: "Device access revoked",
+      reason: "password_required",
+      accepts: ["password"],
+      message: "Password required",
     });
   });
 

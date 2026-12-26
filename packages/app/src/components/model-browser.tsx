@@ -80,10 +80,8 @@ import {
 import { useProviderSettingsStore } from "@/stores/provider-settings-store";
 import { useCurrentOverlayLayer } from "@/lib/overlay-root";
 import { ICON_SIZE, type Theme } from "@/styles/theme";
-import {
-  focusCameFromKeyboard,
-  focusedModelBrowserControlOwnsEnter,
-} from "@/components/model-browser-focus";
+import { focusedModelBrowserControlOwnsEnter } from "@/components/model-browser-focus";
+import { focusCameFromKeyboard } from "@/components/ui/focus-origin";
 import {
   MODEL_BROWSER_CREATE_PROFILE_KEY,
   MODEL_BROWSER_KEYBOARD_KEYS,

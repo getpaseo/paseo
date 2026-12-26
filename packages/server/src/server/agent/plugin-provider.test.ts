@@ -49,6 +49,7 @@ import {
   isStaleProviderSessionError,
   StaleProviderSessionError,
 } from "./stale-provider-session-error.js";
+import { readAllAgentTimelineItems } from "./timeline/testing.js";
 
 test("long concurrent plugin and child streams retain text-sized history through archive and release it on delete", () => {
   const fixture = fileURLToPath(new URL("./test-utils/plugin-stream-memory.ts", import.meta.url));
@@ -693,7 +694,7 @@ async function withRewindAgent(
     { workspaceId: undefined },
   );
   const messages = async () =>
-    (await manager.getTimeline(agent.id)).flatMap((item) =>
+    (await readAllAgentTimelineItems(manager, agent.id)).flatMap((item) =>
       item.type === "user_message" || item.type === "assistant_message" ? [item.text] : [],
     );
   try {
@@ -4986,7 +4987,7 @@ test("plugin provider receives only { type, data, mimeType } for uploaded images
       expect(JSON.stringify(promptInput)).not.toContain("uploadedImage");
     }
 
-    const timeline = await manager.getTimeline(agent.id);
+    const timeline = await readAllAgentTimelineItems(manager, agent.id);
     const firstUser = timeline.find(
       (item) => item.type === "user_message" && item.clientMessageId === "client-img-1",
     );
@@ -5319,6 +5320,7 @@ lines.on("line", (line) => {
       cwd: dir,
       providerHandleId: persistence.sessionId,
       workspaceId: liveAgent.workspaceId ?? "",
+      assertWorkspaceActive: async () => {},
     });
     expect(await manager.listProviderSubagents(imported.id)).toMatchObject([
       { id: "child-1", parentSubagentId: null, status: "completed" },

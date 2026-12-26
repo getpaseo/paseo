@@ -93,6 +93,7 @@ Plugins name icons as strings, so `plugins/lucide-catalog` answers "is this a Lu
 - No effect cascades — chains of effects setting state that triggers more effects almost always want React Query or a reducer.
 - `useRef` is for DOM refs and non-rendering identities (timer IDs, AbortController, latest-callback caches). If the value affects what renders next, it's state — model it explicitly with `useReducer` and a discriminated union.
 - Server state goes through React Query. Manual `useState` + `useEffect` + `isLoading` + `error` for fetched data is always worse.
+- Read a host with `useHostQuery` from `@/data/host-query`. It keeps the last answer on screen while the host is away. A query key that carries connection state empties the screen on every reconnect.
 - Components render and dispatch — they don't compute transitions. Two-plus interacting `useState`s → extract a reducer.
 - Never define components inside other components. Module-scope only.
 - Subscribe narrowly: select primitives from stores, pass `status` not `agent`, use `useShallow` / deep-equal when returning derived arrays/objects.

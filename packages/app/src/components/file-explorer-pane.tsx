@@ -14,7 +14,6 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
-import { useQuery } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import {
   FlatList,
@@ -102,7 +101,7 @@ import {
   showHiddenFilesAndRestoreExpandedDirectories,
   type ExplorerTreeRow,
 } from "@/file-explorer/tree";
-import { useWorkspaceFileDragSource } from "@/attachments/use-workspace-file-drag-source";
+import { WorkspaceFileDraggable } from "@/attachments/workspace-file-dnd";
 import { confirmDialog } from "@/utils/confirm-dialog";
 import { useToast } from "@/contexts/toast-context";
 import { useWorkspaceFields } from "@/stores/session-store-hooks";
@@ -314,12 +313,6 @@ function TreeRowItem({
   const hideNameHover = useCallback(() => setIsHovered(false), []);
   const isDirectory = entry.kind === "directory";
   const isMatch = parentDirectory !== undefined;
-  const dragSourceRef = useWorkspaceFileDragSource({
-    enabled: !isDirectory,
-    serverId,
-    workspaceId,
-    path: entry.path,
-  });
 
   const handlePress = useCallback(() => {
     const selection = isWeb ? window.getSelection() : null;
@@ -413,7 +406,13 @@ function TreeRowItem({
         testID={testID}
       >
         <TreeIndentGuides depth={depth} />
-        <View ref={dragSourceRef} style={styles.entryInfo}>
+        <WorkspaceFileDraggable
+          disabled={isDirectory}
+          serverId={serverId}
+          workspaceId={workspaceId}
+          path={entry.path}
+          style={styles.entryInfo}
+        >
           <View style={styles.entryIcon}>
             <EntryIcon entry={entry} loading={loading} isExpanded={isExpanded} isMatch={isMatch} />
           </View>
@@ -433,7 +432,7 @@ function TreeRowItem({
               {parentDirectory}
             </Text>
           ) : null}
-        </View>
+        </WorkspaceFileDraggable>
       </ContextMenuTrigger>
       <FileActionsContextMenuContent
         fileKind={entry.kind}
@@ -941,16 +940,21 @@ export function FileExplorerPane({
       reloadDirectoryBatch,
     ],
   );
-  const { refetch: refetchExplorer, isFetching: isRefreshFetching } = useQuery({
-    queryKey: ["fileExplorerRefresh", workspace.key],
-    queryFn: refreshExplorer,
-    enabled: false,
-  });
+  const [isRefreshFetching, setIsRefreshFetching] = useState(false);
+  const refreshInFlightRef = useRef(false);
 
   const handleRefresh = useCallback(() => {
-    void refetchExplorer();
     void refreshFilterResults();
-  }, [refetchExplorer, refreshFilterResults]);
+    if (refreshInFlightRef.current) return;
+    refreshInFlightRef.current = true;
+    setIsRefreshFetching(true);
+    void refreshExplorer()
+      .catch(() => undefined)
+      .finally(() => {
+        refreshInFlightRef.current = false;
+        setIsRefreshFetching(false);
+      });
+  }, [refreshExplorer, refreshFilterResults]);
 
   const sortLabels = useMemo(
     () => ({

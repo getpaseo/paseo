@@ -206,7 +206,7 @@ test.describe("Cross-provider model search", () => {
         id: "agent_profile_e2e_arrows",
         name: "Arrow Profile",
         provider: STUDIO.id,
-        modelId: "studio-fast",
+        model: "studio-fast",
       },
     ]);
     const workspace = await seedWorkspace({ repoPrefix: "model-picker-arrows-" });
@@ -279,11 +279,13 @@ test.describe("Cross-provider model search", () => {
         await expect(studioFast).toBeVisible();
         await expect(mockFast).toBeVisible();
 
-        // Advance to the second match and confirm with Enter.
-        const initialMockActive = (await mockFast.getAttribute("data-active")) === "true";
-        await page.keyboard.press("ArrowDown");
-        const targetRow = initialMockActive ? studioFast : mockFast;
-        await expect(targetRow).toHaveAttribute("data-active", "true");
+        // The profile matches too, and which provider's row follows it depends on provider order.
+        await expect(profileRow).toHaveAttribute("data-active", "true");
+        for (let step = 0; step < 2; step += 1) {
+          await page.keyboard.press("ArrowDown");
+          if ((await mockFast.getAttribute("data-active")) === "true") break;
+        }
+        await expect(mockFast).toHaveAttribute("data-active", "true");
         await page.keyboard.press("Enter");
         await expect(viewport).toHaveCount(0);
         await expect(trigger).toContainText("Ten second stream");

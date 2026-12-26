@@ -1,3 +1,4 @@
+import { ensureAgentLoaded } from "../agent/agent-loading.js";
 import { channel as diagnosticsChannel } from "node:diagnostics_channel";
 import { randomBytes } from "node:crypto";
 import { inflateRawSync } from "node:zlib";
@@ -13,6 +14,7 @@ import { createPaseoApi } from "@getpaseo/client";
 import { createHostClient, createHostChannelTransport } from "@getpaseo/client/node";
 import { createTestPaseoDaemon, type TestPaseoDaemon } from "../test-utils/paseo-daemon.js";
 import { ownerRequest } from "../test-utils/owner-request.js";
+import { startDaemonBridge } from "../test-utils/daemon-bridge.js";
 import { withHomeAgentStorage } from "../test-utils/agent-storage.js";
 import {
   agentSubscriptionsSchema,
@@ -980,6 +982,27 @@ test("old capabilities fail before execution and authentication errors recover t
   expect((await online(paseo)).hosts[0]!.serverId).toBe(b.daemon.getServerId());
 });
 
+test("a host link says it keeps the password, and brings no device key to save a sign-in for", async () => {
+  const b = await daemon({ auth: { password: hashSync("right-password", 4) } });
+  const hellos: unknown[] = [];
+  const bridge = await startDaemonBridge(b.port, () => ({
+    toDaemon: (frame) => {
+      const message = JSON.parse(frame);
+      if (message.type === "hello") hellos.push(message);
+      return frame;
+    },
+  }));
+  cleanup.push(() => bridge.close());
+  const a = await daemon();
+  const { paseo } = await api(a);
+
+  await paseo.hosts.add({ connection: `tcp://${bridge.endpoint}?password=right-password` });
+  await online(paseo);
+
+  expect(hellos[0]).toMatchObject({ capabilities: { keeps_host_password: true } });
+  expect(hellos[0]).not.toHaveProperty("device");
+});
+
 async function updatableDestination() {
   let features: { connectedHosts: boolean; hostMultiplexing: boolean } | undefined;
   let holding = false;
@@ -1228,20 +1251,12 @@ test("losing a sent mutation result retains ordinary errors, identifies the dest
     code: "DAEMON_CONNECTION_LOST",
     serverId,
   });
-  const direct = await api(b);
-  await direct.client.close();
-  const terminalFailure = (await direct.paseo.terminals
-    .list()
-    .catch((error: unknown) => error)) as Error;
-  await expect(remote.terminals.list()).rejects.toThrow(terminalFailure.message);
+  await expect(remote.terminals.list()).rejects.toThrow("Transport not connected");
   const creation = {
     source: { kind: "directory" as const, path: "/tmp" },
     workspaceId: "offline-never-created",
   };
-  // Lost, not closed: with no server info the creation gate still answers for the host.
-  await expect(remote.workspaces.create(creation)).rejects.toThrow(
-    "Update the host to use caller-selected creation IDs.",
-  );
+  await expect(remote.workspaces.create(creation)).rejects.toThrow("Transport not connected");
   await remote.dispose();
 });
 
@@ -2728,7 +2743,7 @@ async function subscribedRemoteChild(
   expect(created.isError).not.toBe(true);
   const childId = (created.structuredContent as { agentId: string }).agentId;
 
-  return { parentPrompts, a, origin, destination, saved, serverId, mcp, childId };
+  return { parent, parentPrompts, a, origin, destination, saved, serverId, mcp, childId };
 }
 
 test.each(["removed", "disabled"] as const)(
@@ -3456,5 +3471,62 @@ test(
       .poll(() => parentPrompts.join("\n"), { timeout: 10000 })
       .toContain(`Agent ${child.id}`);
     expect(parentPrompts.join("\n")).toContain(`Server: ${serverId}`);
+  },
+);
+
+test(
+  "remote child resumes without a turn and clears the parent wait",
+  { timeout: 30000 },
+  async () => {
+    const resume = Promise.withResolvers<void>();
+    const b = await daemon({
+      agentClients: createTestAgentClients({
+        availableModes: async ({ resumePurpose }) => {
+          if (resumePurpose === "interactive") await resume.promise;
+          return [];
+        },
+      }),
+    });
+    const { parent, parentPrompts, origin, mcp, childId, serverId } = await subscribedRemoteChild(
+      "Respond with exactly: DONE",
+      b,
+      `127.0.0.1:${b.port}`,
+    );
+    await expect.poll(() => parentPrompts, { timeout: 15000 }).toHaveLength(1);
+    expect(parentPrompts[0]).toContain('event="finished"');
+    const { agentManager, agentStorage } = b.daemon;
+    const runtime = agentManager.getRuntimeCleanupCandidates().find((c) => c.agentId === childId);
+    expect(await runtime?.closeIfEligible(() => true)).toBe(true);
+    const loading = ensureAgentLoaded(childId, {
+      agentManager,
+      agentStorage,
+      logger: completionLogger(),
+      purpose: "interactive",
+    });
+    try {
+      await expect
+        .poll(async () => (await origin.client.fetchAgent(parent.id))?.agent.waitingOn, {
+          timeout: 10000,
+        })
+        .toBe(1);
+    } finally {
+      resume.resolve();
+      await loading;
+    }
+    const status = await mcp.callTool({
+      name: "get_agent_status",
+      arguments: { agentId: childId, serverId },
+    });
+    expect(status.structuredContent).toMatchObject({ status: "idle" });
+    await expect
+      .poll(
+        async () =>
+          (await mcp.callTool({ name: "list_agent_subscriptions", arguments: {} }))
+            .structuredContent,
+        { timeout: 10000 },
+      )
+      .toMatchObject({ subscriptions: [{ targetStatus: "idle" }] });
+    expect((await origin.client.fetchAgent(parent.id))?.agent.waitingOn).toBe(0);
+    expect(parentPrompts).toHaveLength(1);
   },
 );

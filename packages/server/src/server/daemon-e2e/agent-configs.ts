@@ -2,13 +2,6 @@
  * Shared agent configurations for e2e tests.
  * Enables running the same tests against Claude, Codex, and OpenCode providers.
  */
-import { dirname, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
-import dotenv from "dotenv";
-
-const serverRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
-dotenv.config({ path: resolve(serverRoot, ".env.test"), override: true });
-
 export interface AgentTestConfig {
   provider: string;
   model?: string;

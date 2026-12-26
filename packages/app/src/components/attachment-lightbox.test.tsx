@@ -8,25 +8,7 @@ import type { AttachmentPreviewUrl } from "@/attachments/use-attachment-preview-
 import { CoreRegistriesProvider } from "@/core-actions/testing";
 import { AttachmentLightbox, type ImageLightboxSource } from "./attachment-lightbox";
 
-const { theme, imageMetadata, useAttachmentPreviewUrlMock } = vi.hoisted(() => {
-  const hoistedTheme = {
-    spacing: { 1: 4, 2: 8, 3: 12, 4: 16 },
-    iconSize: { sm: 14, md: 18, lg: 22 },
-    borderWidth: { 1: 1 },
-    opacity: { 50: 0.5 },
-    borderRadius: { full: 999, md: 6, lg: 8 },
-    fontSize: { xs: 11, sm: 13, base: 15 },
-    fontWeight: { normal: "400" },
-    colors: {
-      surface1: "#111",
-      surface2: "#222",
-      foreground: "#fff",
-      foregroundMuted: "#aaa",
-      border: "#555",
-      borderAccent: "#444",
-    },
-  };
-
+const { imageMetadata, useAttachmentPreviewUrlMock } = vi.hoisted(() => {
   const hoistedImageMetadata: AttachmentMetadata = {
     id: "img-1",
     mimeType: "image/png",
@@ -38,7 +20,6 @@ const { theme, imageMetadata, useAttachmentPreviewUrlMock } = vi.hoisted(() => {
   };
 
   return {
-    theme: hoistedTheme,
     imageMetadata: hoistedImageMetadata,
     useAttachmentPreviewUrlMock: vi.fn<
       (metadata: AttachmentMetadata | null) => AttachmentPreviewUrl
@@ -51,12 +32,16 @@ const assistantImageSource: ImageLightboxSource = {
   uri: "blob:assistant-image",
 };
 
-vi.mock("react-native-unistyles", () => ({
-  StyleSheet: {
-    create: (factory: unknown) => (typeof factory === "function" ? factory(theme) : factory),
-  },
-  useUnistyles: () => ({ theme }),
-}));
+vi.mock("react-native-unistyles", async () => {
+  const { lightTheme } = await vi.importActual<typeof import("@/styles/theme")>("@/styles/theme");
+  return {
+    StyleSheet: {
+      create: (factory: unknown) => (typeof factory === "function" ? factory(lightTheme) : factory),
+    },
+    useUnistyles: () => ({ theme: lightTheme }),
+    withUnistyles: <T,>(Component: T) => Component,
+  };
+});
 
 vi.mock("@/constants/platform", () => ({
   isWeb: true,
@@ -88,34 +73,12 @@ vi.mock("react-native-gesture-handler", () => ({
 }));
 
 vi.mock("@/components/zoomable-viewport/image", () => ({
-  ZoomableImage: (props: Record<string, unknown>) => {
-    const actions = props.actions as Array<{
-      label: string;
-      onPress: () => void;
-      testID?: string;
-    }>;
-    return React.createElement(
-      "div",
-      {
-        "data-testid": `${String(props.testID)}-image`,
-        "data-source": props.uri,
-        role: "img",
-      },
-      actions.map((action) =>
-        React.createElement(
-          "button",
-          {
-            "aria-label": action.label,
-            "data-testid": action.testID,
-            key: action.label,
-            onClick: action.onPress,
-            type: "button",
-          },
-          action.label,
-        ),
-      ),
-    );
-  },
+  ZoomableImage: (props: Record<string, unknown>) =>
+    React.createElement("div", {
+      "data-testid": `${String(props.testID)}-image`,
+      "data-source": props.uri,
+      role: "img",
+    }),
 }));
 
 vi.mock("react-native", async () => {

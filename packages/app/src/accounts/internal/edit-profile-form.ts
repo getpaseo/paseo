@@ -4,7 +4,7 @@ import {
   AccessAvatarSourceSchema,
   type AccessAvatarSource,
 } from "@getpaseo/protocol/access";
-import { messageOf } from "@/utils/message-of";
+import { toErrorMessage } from "@/utils/error-messages";
 
 /** The host's own rules for a name: trimmed, not blank, not too long. */
 const nameSchema = AccessAccountUpdateRequestSchema.shape.label.unwrap();
@@ -130,7 +130,7 @@ export function openEditProfileForm(snapshot: EditProfileSnapshot): EditProfileF
       await write();
       return true;
     } catch (cause) {
-      error = { scope, message: messageOf(cause) };
+      error = { scope, message: toErrorMessage(cause) };
       publish();
       return false;
     }
@@ -159,7 +159,7 @@ export function openEditProfileForm(snapshot: EditProfileSnapshot): EditProfileF
         const file = await pick();
         if (file) takeImage(file.mimeType, await file.readBytes());
       } catch (cause) {
-        error = { scope: "avatar", message: messageOf(cause) };
+        error = { scope: "avatar", message: toErrorMessage(cause) };
       }
       publish();
     },

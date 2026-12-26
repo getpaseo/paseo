@@ -61,7 +61,8 @@ export async function createInstanceFixture(baseProvider: string) {
     managedPath: storage.directoryPath(id),
     prepareHome: () => storage.forInstance(id, baseProvider).ensureDirectory(),
     port(override: ProviderInstanceOverride, hooks: ProviderInstanceHooks) {
-      return createInProcessInstancePort({ id, baseProvider, override, storage, hooks });
+      const label = () => id;
+      return createInProcessInstancePort({ id, baseProvider, label, override, storage, hooks });
     },
   };
 }

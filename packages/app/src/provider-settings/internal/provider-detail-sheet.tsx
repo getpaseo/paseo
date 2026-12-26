@@ -3,7 +3,12 @@ import { useTranslation } from "react-i18next";
 import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-modal-sheet";
 import { ProviderDetail, useProviderDetail } from "./provider-detail";
 import { ProviderGlyph } from "./provider-glyph";
-import { OVERLAY_SHEET_FRAME, type ProviderSheetFrame } from "./sheet-frame";
+import {
+  ProviderHeaderActions,
+  ProviderHeaderRename,
+  ProviderHeaderStatus,
+} from "./provider-header";
+import { DETAIL_SHEET_FRAME, type ProviderSheetFrame } from "./sheet-frame";
 
 /** A provider's detail as a sheet, for surfaces with no Settings route to push. */
 export function ProviderDetailSheet({
@@ -12,7 +17,7 @@ export function ProviderDetailSheet({
   visible,
   onClose,
   onOpenProvider,
-  frame = OVERLAY_SHEET_FRAME,
+  frame = DETAIL_SHEET_FRAME,
 }: {
   serverId: string;
   provider: string;
@@ -24,18 +29,31 @@ export function ProviderDetailSheet({
   const { t } = useTranslation();
   const detail = useProviderDetail({ serverId, provider, onRemoved: onClose });
   const label = detail.label;
+  const entry = detail.presence.kind === "found" ? detail.presence.entry : null;
   const header = useMemo<SheetHeader>(
     () => ({
       title: label,
+      titleAccessory: entry ? (
+        <ProviderHeaderRename serverId={serverId} detail={detail} entry={entry} />
+      ) : undefined,
       leading: <ProviderGlyph serverId={serverId} provider={provider} />,
+      subtitle: entry ? (
+        <ProviderHeaderStatus serverId={serverId} detail={detail} entry={entry} />
+      ) : undefined,
+      actions: entry ? (
+        <ProviderHeaderActions
+          serverId={serverId}
+          detail={detail}
+          entry={entry}
+          frame="sheet"
+          onOpenProvider={onOpenProvider}
+        />
+      ) : undefined,
       back: frame.returns
-        ? {
-            onPress: onClose,
-            accessibilityLabel: t("settings.providers.detail.backToProviders"),
-          }
+        ? { onPress: onClose, accessibilityLabel: t("settings.providers.detail.backToProviders") }
         : undefined,
     }),
-    [frame.returns, label, onClose, provider, serverId, t],
+    [detail, entry, frame.returns, label, onClose, onOpenProvider, provider, serverId, t],
   );
   return (
     <AdaptiveModalSheet
@@ -48,7 +66,7 @@ export function ProviderDetailSheet({
       desktopHeight={frame.desktopHeight}
       testID="provider-settings-sheet"
     >
-      <ProviderDetail serverId={serverId} detail={detail} onOpenProvider={onOpenProvider} />
+      <ProviderDetail serverId={serverId} detail={detail} />
     </AdaptiveModalSheet>
   );
 }

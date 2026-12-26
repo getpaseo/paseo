@@ -703,15 +703,17 @@ describe("openAgentProfileForm", () => {
     });
   });
 
-  it("blocks submission while a save is in flight", () => {
+  it("admits one write at a time and blocks submission while it runs", () => {
     const model = openWithCatalog({ mode: "create" });
     model.setName("UI work");
     selectClaude(model);
 
-    model.setSubmitting(true);
+    expect(model.startWrite("remove")).toBe(true);
+    expect(model.startWrite("save")).toBe(false);
+    expect(model.getState().pendingWrite).toBe("remove");
     expect(model.getState().canSubmit).toBe(false);
 
-    model.setSubmitting(false);
+    model.finishWrite(null);
     expect(model.getState().canSubmit).toBe(true);
   });
 
@@ -749,16 +751,11 @@ describe("openAgentProfileForm", () => {
     expect(model.getState().thinkingOptionId).toBe("think");
     expect(model.getState().isDirty).toBe(false);
 
-    // User edit marks dirty and advances draftRevision; a subsequent edit advances it again.
-    expect(model.getState().draftRevision).toBe(0);
+    // A user edit marks the draft dirty, and undoing it marks it clean again.
     model.setName("Renamed");
     expect(model.getState().isDirty).toBe(true);
-    expect(model.getState().draftRevision).toBe(1);
-    model.setName("Renamed again");
-    expect(model.getState().draftRevision).toBe(2);
     model.setName("Opus 5");
     expect(model.getState().isDirty).toBe(false);
-    expect(model.getState().draftRevision).toBe(3);
   });
 });
 

@@ -3,14 +3,25 @@ import { useMemo, type ReactNode } from "react";
 import type { LayoutChangeEvent } from "react-native";
 import { View, type StyleProp, type ViewStyle } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { StyleSheet, useUnistyles } from "react-native-unistyles";
+import { StyleSheet } from "react-native-unistyles";
 import {
+  BAR_HEIGHT,
   HEADER_INNER_HEIGHT,
   HEADER_INNER_HEIGHT_MOBILE,
   HEADER_TOP_PADDING_MOBILE,
   useIsCompactFormFactor,
 } from "@/constants/layout";
-import { WindowChromeSafeArea } from "@/utils/desktop-window";
+import { FLOATING_GAP, FLOATING_RAIL } from "@/components/ui/floating-control";
+import {
+  resolveWideTouchTopRowPadding,
+  ToolbarChrome,
+  useToolbarStyle,
+} from "@/components/ui/toolbar-chrome";
+import { SPACING } from "@/styles/theme";
+import {
+  useOwnedTopBandTrailingObstructionWidth,
+  WindowChromeSafeArea,
+} from "@/utils/desktop-window";
 import { TitlebarDragSurface } from "@/components/desktop/titlebar-drag-surface";
 
 interface ScreenHeaderProps {
@@ -36,43 +47,66 @@ export function ScreenHeader({
   testID = "composer-dock-header",
   onRowLayout,
 }: ScreenHeaderProps) {
-  const { theme } = useUnistyles();
   const insets = useSafeAreaInsets();
   const isMobile = useIsCompactFormFactor();
+  const toolbarStyle = useToolbarStyle();
+  const topBandTrailingObstructionWidth = useOwnedTopBandTrailingObstructionWidth();
+  const isWideTouchPill = !isMobile && toolbarStyle === "pill";
   // Only add extra padding on mobile for better touch targets; on desktop, only use safe area insets
   const topPadding = isMobile ? HEADER_TOP_PADDING_MOBILE : 0;
-  const baseHorizontalPadding = isMobile ? theme.spacing[2] : theme.spacing[3];
+  const baseHorizontalPadding = isMobile ? SPACING[2] : SPACING[3];
+  const paddingLeft: number = isWideTouchPill ? FLOATING_RAIL : baseHorizontalPadding;
+  let paddingRight: number = baseHorizontalPadding;
+  if (isWideTouchPill) {
+    paddingRight = topBandTrailingObstructionWidth > 0 ? 0 : FLOATING_RAIL;
+  }
 
-  const innerStyle = useMemo(
-    () => [styles.inner, { paddingTop: insets.top + topPadding }],
-    [insets.top, topPadding],
-  );
-  const rowStyle = useMemo(
-    () => [
+  const innerStyle = useMemo(() => {
+    if (isWideTouchPill) {
+      return [styles.inner, resolveWideTouchTopRowPadding(insets.top)];
+    }
+    return [styles.inner, { paddingTop: insets.top + topPadding }];
+  }, [insets.top, isWideTouchPill, topPadding]);
+  const rowStyle = useMemo(() => {
+    if (isWideTouchPill) {
+      return [styles.row, styles.rowWideTouch, styles.borderless];
+    }
+    return [
       styles.row,
       isMobile ? styles.rowCompact : styles.rowWide,
       borderless && styles.borderless,
-    ],
-    [borderless, isMobile],
+    ];
+  }, [borderless, isMobile, isWideTouchPill]);
+  const leftCombinedStyle = useMemo(
+    () => [styles.left, isWideTouchPill && styles.leftWideTouch, leftStyle],
+    [isWideTouchPill, leftStyle],
   );
-  const leftCombinedStyle = useMemo(() => [styles.left, leftStyle], [leftStyle]);
-  const rightCombinedStyle = useMemo(() => [styles.right, rightStyle], [rightStyle]);
+  const rightCombinedStyle = useMemo(
+    () => [styles.right, isWideTouchPill && styles.rightWideTouch, rightStyle],
+    [isWideTouchPill, rightStyle],
+  );
+
+  const content = (
+    <View style={innerStyle}>
+      <TitlebarDragSurface style={styles.dragSurface}>
+        <WindowChromeSafeArea
+          placement="inline"
+          paddingLeft={paddingLeft}
+          paddingRight={paddingRight}
+          onLayout={onRowLayout}
+          style={rowStyle}
+          testID="screen-header-row"
+        >
+          <View style={leftCombinedStyle}>{left}</View>
+          <View style={rightCombinedStyle}>{right}</View>
+        </WindowChromeSafeArea>
+      </TitlebarDragSurface>
+    </View>
+  );
 
   return (
     <ComposerDockBackground style={styles.header} testID={testID}>
-      <View style={innerStyle}>
-        <TitlebarDragSurface style={styles.dragSurface}>
-          <WindowChromeSafeArea
-            placement="inline"
-            horizontalPadding={baseHorizontalPadding}
-            onLayout={onRowLayout}
-            style={rowStyle}
-          >
-            <View style={leftCombinedStyle}>{left}</View>
-            <View style={rightCombinedStyle}>{right}</View>
-          </WindowChromeSafeArea>
-        </TitlebarDragSurface>
-      </View>
+      {isWideTouchPill ? <ToolbarChrome>{content}</ToolbarChrome> : content}
     </ComposerDockBackground>
   );
 }
@@ -100,6 +134,11 @@ const styles = StyleSheet.create((theme) => ({
   rowWide: {
     height: HEADER_INNER_HEIGHT,
   },
+  rowWideTouch: {
+    height: BAR_HEIGHT.touch,
+    borderBottomWidth: 0,
+    overflow: "visible",
+  },
   left: {
     flex: 1,
     flexDirection: "row",
@@ -107,11 +146,17 @@ const styles = StyleSheet.create((theme) => ({
     gap: theme.spacing[2],
     minWidth: 0,
   },
+  leftWideTouch: {
+    gap: FLOATING_GAP,
+  },
   right: {
     flexDirection: "row",
     alignItems: "center",
     gap: theme.spacing[2],
     flexShrink: 0,
+  },
+  rightWideTouch: {
+    gap: FLOATING_GAP,
   },
   borderless: {
     borderBottomColor: "transparent",

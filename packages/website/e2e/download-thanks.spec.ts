@@ -38,8 +38,7 @@ test("a download button opens the thanks page and requests the file", async ({ p
   );
 });
 
-test("the thanks page starts a browser download", async ({ page, browserName }) => {
-  test.skip(browserName === "webkit", "WebKit reports no download event for a stubbed response");
+test("the thanks page starts a browser download", async ({ page }) => {
   await openDownloadPage(page);
 
   const download = page.waitForEvent("download");

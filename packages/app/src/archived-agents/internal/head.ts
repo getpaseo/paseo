@@ -1,10 +1,9 @@
 import { useEffect, useMemo, useSyncExternalStore } from "react";
 import { ArchivedAgentHead, type CollectionState } from "@getpaseo/client";
 import type { ArchivedAgentHeadItem, ArchiveHeadMeta } from "@getpaseo/protocol/messages";
-import { useFetchQuery } from "@/data/query";
+import { useHostQuery } from "@/data/host-query";
 import { useAppVisible } from "@/hooks/use-app-visible";
 import { useHostFeature } from "@/runtime/host-features";
-import { useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import {
   createHostSyncStore,
   hostRuntimeSyncHost,
@@ -110,7 +109,7 @@ export interface LatestArchivedAgents {
   agents: readonly ArchivedAgent[];
   /** The host has not answered for this workspace yet. */
   pending: boolean;
-  /** Why the host did not answer. */
+  /** Why there is no list from the host. A head kept through a failed refresh reports none. */
   error: string | null;
 }
 
@@ -144,8 +143,8 @@ export function useLatestArchivedAgents(
   const view = snapshot.data ? viewOf(workspace, snapshot.data) : null;
   return {
     agents: view ? view.agents.slice(0, limit) : NO_AGENTS,
-    pending: snapshot.status === "loading",
-    error: snapshot.error ? toErrorMessage(snapshot.error) : null,
+    pending: !view && snapshot.status !== "error",
+    error: snapshot.status === "error" ? toErrorMessage(snapshot.error) : null,
   };
 }
 
@@ -157,16 +156,14 @@ function useFetchedArchivedAgents(
 ): LatestArchivedAgents {
   const serverId = workspace?.serverId ?? "";
   const workspaceId = workspace?.workspaceId ?? "";
-  const client = useHostRuntimeClient(serverId);
-  const connected = useHostRuntimeIsConnected(serverId);
   const supported = useCanListArchivedAgents(workspace?.serverId ?? null);
-  const enabled = wanted && workspace !== null && supported && connected && client !== null;
-  const query = useFetchQuery({
+  const enabled = wanted && workspace !== null && supported;
+  const query = useHostQuery({
+    serverId,
     queryKey: ["latestArchivedAgents", serverId, workspaceId, limit],
-    queryFn: async () => {
-      if (!client) throw new Error("The host is not connected.");
+    read: async (hostClient) => {
       const page = await fetchArchivedAgentsPage({
-        client,
+        client: hostClient,
         serverId,
         workspaceId,
         inBackgroundWorkspace: isBackgroundWorkspace(serverId, workspaceId),

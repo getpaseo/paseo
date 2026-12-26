@@ -1,6 +1,6 @@
 import * as Haptics from "expo-haptics";
 import { router } from "expo-router";
-import { memo, useCallback, useEffect, useMemo, useRef, type ReactNode } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   StyleSheet as RNStyleSheet,
   Text,
@@ -24,24 +24,28 @@ import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { scheduleOnRN } from "react-native-worklets";
 import { ProjectStatusIndicator } from "@/components/sidebar/project-leading-visual";
 import {
-  FLOATING_CHROME_BORDER_WIDTH,
   FLOATING_CONTROL_SIZE,
   FLOATING_GAP,
   FLOATING_RAIL,
-  floatingChrome,
 } from "@/components/ui/floating-control";
 import { useIconButtonChromeGlyphSize } from "@/components/ui/icon-button-chrome";
+import { PillSurface } from "@/components/ui/pill-surface";
 import { isWeb } from "@/constants/platform";
 import { supportsTouchHaptics } from "@/constants/touch-timing";
 import { HostBadge } from "@/hosts/host-badge";
 import { useMobilePanelGestureRefs } from "@/mobile-panels/provider";
-import { useLeadingRegionLayout } from "@/shell-layout/provider";
+import { useContentArea, useLeadingRegionLayout } from "@/shell-layout/provider";
 import { useViewportSnapshot } from "@/shell-layout/viewport-context";
 import { builtinSidebarNavIcon } from "@/sidebar-nav";
 import type { Theme } from "@/styles/theme";
 import { inlineUnistylesStyle } from "@/styles/unistyles-inline-style";
 import { buildNewWorkspaceRoute } from "@/utils/host-routes";
-import { hitTestFloatingPill } from "./floating-pill-geometry";
+import {
+  hitTestFloatingPill,
+  resolveFloatingPillPlacement,
+  type FloatingButtonWindowRect,
+  type FloatingPillDirection,
+} from "./floating-pill-geometry";
 import {
   useRecentProjectCombos,
   type RecentProjectComboViewModel,
@@ -92,30 +96,86 @@ function triggerSelectionHaptic(): void {
  */
 export function FloatingPlusLauncher({
   bottomSafeArea,
+  verticalBarDirection = null,
   accessibilityLabel,
   onTapNewWorkspace,
   onBeforeNavigate,
   children,
 }: {
   bottomSafeArea: number;
+  /** Inward direction from an active `VerticalBarSlot` (`"left"` or `"right"`), or `null` on regular phones. */
+  verticalBarDirection?: FloatingPillDirection | null;
   accessibilityLabel: string;
   onTapNewWorkspace: () => void;
   onBeforeNavigate: () => void;
   /**
-   * Optional bar renderer that places the `+` button in flex flow (e.g. inside `FloatingBarRow`)
-   * so it never overlaps sibling controls on narrow viewports while still receiving the dim style
-   * for peer controls.
+   * Optional bar renderer that places the `+` button in flex flow (e.g. inside `FloatingBarRow`
+   * or `VerticalBarSlot`) while receiving the dim style for peer controls.
    */
   children?: (plusButton: ReactNode, peerDimStyle: AnimatedStyle<ViewStyle>) => ReactNode;
 }) {
+  const inVerticalBar = verticalBarDirection !== null;
   const combos = useRecentProjectCombos();
-  const { width: viewportWidth } = useViewportSnapshot();
+  const { width: viewportWidth, height: viewportHeight } = useViewportSnapshot();
+  const contentArea = useContentArea();
   const { width: leadingWidth } = useLeadingRegionLayout();
   const panelGestures = useMobilePanelGestureRefs();
   const glyphSize = useIconButtonChromeGlyphSize("floating", true);
+  const plusButtonRef = useRef<View | null>(null);
+  const [measuredButtonRect, setMeasuredButtonRect] = useState<FloatingButtonWindowRect | null>(
+    null,
+  );
 
-  const containerWidth = leadingWidth > 0 ? Math.min(viewportWidth, leadingWidth) : viewportWidth;
-  const maxPillWidth = Math.max(FLOATING_CONTROL_SIZE, containerWidth - 2 * FLOATING_RAIL);
+  const measurePlusButton = useCallback(() => {
+    if (!inVerticalBar) return;
+    plusButtonRef.current?.measureInWindow((x, y, width, height) => {
+      if (!(width > 0 && height > 0)) return;
+      setMeasuredButtonRect((prev) =>
+        prev && prev.x === x && prev.y === y && prev.width === width && prev.height === height
+          ? prev
+          : { x, y, width, height },
+      );
+    });
+  }, [inVerticalBar]);
+
+  useEffect(() => {
+    if (!inVerticalBar) {
+      setMeasuredButtonRect(null);
+      return;
+    }
+    measurePlusButton();
+  }, [
+    contentArea.width,
+    contentArea.x,
+    inVerticalBar,
+    measurePlusButton,
+    verticalBarDirection,
+    viewportHeight,
+    viewportWidth,
+  ]);
+
+  const placement = useMemo(
+    () =>
+      resolveFloatingPillPlacement({
+        viewportWidth,
+        viewportHeight,
+        contentArea,
+        leadingWidth,
+        bottomSafeArea,
+        verticalBarDirection,
+        measuredButtonRect,
+      }),
+    [
+      bottomSafeArea,
+      contentArea,
+      leadingWidth,
+      measuredButtonRect,
+      verticalBarDirection,
+      viewportHeight,
+      viewportWidth,
+    ],
+  );
+  const { direction, horizontalOffset, maxPillWidth, pillStackBottom } = placement;
   const hostBadgeMaxWidth = Math.max(72, Math.round(maxPillWidth * 0.45));
 
   const combosRef = useRef(combos);
@@ -125,6 +185,8 @@ export function FloatingPlusLauncher({
   // highlighting, and closing require zero React re-renders.
   const comboCount = useSharedValue(combos.length);
   const maxPillWidthSV = useSharedValue(maxPillWidth);
+  const directionSV = useSharedValue<FloatingPillDirection>(direction);
+  const horizontalOffsetSV = useSharedValue(horizontalOffset);
   const isPressed = useSharedValue(0);
   const isOpen = useSharedValue(0);
   const activeIndex = useSharedValue(-1);
@@ -140,7 +202,9 @@ export function FloatingPlusLauncher({
 
   useEffect(() => {
     maxPillWidthSV.value = maxPillWidth;
-  }, [maxPillWidth, maxPillWidthSV]);
+    directionSV.value = direction;
+    horizontalOffsetSV.value = horizontalOffset;
+  }, [direction, directionSV, horizontalOffset, horizontalOffsetSV, maxPillWidth, maxPillWidthSV]);
 
   const launchComboAtIndex = useCallback(
     (index: number) => {
@@ -239,6 +303,8 @@ export function FloatingPlusLauncher({
           y: event.y,
           pillCount: comboCount.value,
           maxPillWidth: maxPillWidthSV.value,
+          direction: directionSV.value,
+          horizontalOffset: horizontalOffsetSV.value,
         });
         if (next !== activeIndex.value) {
           activeIndex.value = next;
@@ -255,6 +321,8 @@ export function FloatingPlusLauncher({
               y: event.y,
               pillCount: comboCount.value,
               maxPillWidth: maxPillWidthSV.value,
+              direction: directionSV.value,
+              horizontalOffset: horizontalOffsetSV.value,
             })
           : -1;
         if (finalIndex >= 0) {
@@ -289,6 +357,8 @@ export function FloatingPlusLauncher({
   }, [
     activeIndex,
     comboCount,
+    directionSV,
+    horizontalOffsetSV,
     isOpen,
     isPressed,
     launchComboAtIndex,
@@ -319,15 +389,18 @@ export function FloatingPlusLauncher({
   }));
 
   const buttonBottom = bottomSafeArea + FLOATING_GAP;
-  const pillStackBottom = buttonBottom + FLOATING_CONTROL_SIZE + FLOATING_GAP;
 
   const buttonAnchorStyle = useMemo(
     () => [rnStyles.buttonAnchor, inlineUnistylesStyle({ bottom: buttonBottom })],
     [buttonBottom],
   );
   const pillStackAnchorStyle = useMemo(
-    () => [rnStyles.pillStack, inlineUnistylesStyle({ bottom: pillStackBottom })],
-    [pillStackBottom],
+    () => [
+      rnStyles.pillStack,
+      direction === "right" ? rnStyles.pillStackStart : rnStyles.pillStackEnd,
+      inlineUnistylesStyle({ bottom: pillStackBottom }),
+    ],
+    [direction, pillStackBottom],
   );
   const pillProgressValues = useMemo(
     () => [pillProgress0, pillProgress1, pillProgress2] as const,
@@ -335,26 +408,31 @@ export function FloatingPlusLauncher({
   );
 
   const plusButton = (
-    <GestureDetector gesture={gesture}>
-      <View
-        accessible
-        collapsable={false}
-        accessibilityRole="button"
-        accessibilityLabel={accessibilityLabel}
-        accessibilityActions={ACTIVATE_ACCESSIBILITY_ACTIONS}
-        onAccessibilityAction={handleAccessibilityAction}
-        {...webActivationProps}
-        style={styles.plusButton}
-        testID="sidebar-global-new-workspace"
-      >
-        <Animated.View pointerEvents="none" style={[rnStyles.plusPressedOverlay, plusPressedStyle]}>
-          <View style={styles.plusButtonPressedFill} />
-        </Animated.View>
-        <Animated.View style={plusGlyphStyle}>
-          <ThemedPlus size={glyphSize} uniProps={accentForegroundColorMapping} />
-        </Animated.View>
-      </View>
-    </GestureDetector>
+    <PillSurface
+      tone="primary"
+      pressedOverlayStyle={plusPressedStyle}
+      style={styles.plusButtonSurface}
+    >
+      <GestureDetector gesture={gesture}>
+        <View
+          ref={plusButtonRef}
+          onLayout={inVerticalBar ? measurePlusButton : undefined}
+          accessible
+          collapsable={false}
+          accessibilityRole="button"
+          accessibilityLabel={accessibilityLabel}
+          accessibilityActions={ACTIVATE_ACCESSIBILITY_ACTIONS}
+          onAccessibilityAction={handleAccessibilityAction}
+          {...webActivationProps}
+          style={styles.plusButtonInner}
+          testID="sidebar-global-new-workspace"
+        >
+          <Animated.View style={plusGlyphStyle}>
+            <ThemedPlus size={glyphSize} uniProps={accentForegroundColorMapping} />
+          </Animated.View>
+        </View>
+      </GestureDetector>
+    </PillSurface>
   );
 
   return (
@@ -384,6 +462,7 @@ export function FloatingPlusLauncher({
                 combo={combo}
                 index={index}
                 totalCount={combos.length}
+                direction={direction}
                 maxPillWidth={maxPillWidth}
                 hostBadgeMaxWidth={hostBadgeMaxWidth}
                 pillProgress={progress}
@@ -401,6 +480,7 @@ const FloatingLauncherPill = memo(function FloatingLauncherPill({
   combo,
   index,
   totalCount,
+  direction,
   maxPillWidth,
   hostBadgeMaxWidth,
   pillProgress,
@@ -409,6 +489,7 @@ const FloatingLauncherPill = memo(function FloatingLauncherPill({
   combo: RecentProjectComboViewModel;
   index: number;
   totalCount: number;
+  direction: FloatingPillDirection;
   maxPillWidth: number;
   hostBadgeMaxWidth: number;
   pillProgress: SharedValue<number>;
@@ -426,7 +507,8 @@ const FloatingLauncherPill = memo(function FloatingLauncherPill({
     const active = activeScaleProgress.value;
     const fromBottom = totalCount - 1 - index;
     const translateY = (1 - p) * (24 + fromBottom * 16);
-    const translateX = (1 - p) * 16 - active * 4;
+    const sign = direction === "right" ? -1 : 1;
+    const translateX = sign * ((1 - p) * 16 - active * 4);
     const scale = (0.65 + p * 0.35) * (1 + active * 0.03);
     const opacity = Math.min(1, Math.max(0, p * 2.2));
     return {
@@ -449,14 +531,20 @@ const FloatingLauncherPill = memo(function FloatingLauncherPill({
   );
 
   return (
-    <Animated.View pointerEvents="none" style={[rnStyles.pillMotion, motionStyle]}>
-      <View style={[styles.pillSurface, pillMaxWidthStyle]} testID={`floating-pill-${combo.key}`}>
-        <Animated.View
-          pointerEvents="none"
-          style={[rnStyles.pillActiveOverlay, activeOverlayStyle]}
-        >
-          <View style={styles.pillActiveFill} />
-        </Animated.View>
+    <Animated.View
+      pointerEvents="none"
+      style={[
+        direction === "right" ? rnStyles.pillMotionStart : rnStyles.pillMotionEnd,
+        motionStyle,
+      ]}
+    >
+      <PillSurface
+        interactive={false}
+        elevated
+        highlightedOverlayStyle={activeOverlayStyle}
+        style={[styles.pillSurface, pillMaxWidthStyle]}
+        testID={`floating-pill-${combo.key}`}
+      >
         <ProjectStatusIndicator
           iconDataUri={combo.iconDataUri}
           displayName={combo.projectName}
@@ -473,7 +561,7 @@ const FloatingLauncherPill = memo(function FloatingLauncherPill({
             <HostBadge badge={combo.hostBadge} />
           </View>
         ) : null}
-      </View>
+      </PillSurface>
     </Animated.View>
   );
 });
@@ -490,30 +578,25 @@ const rnStyles = RNStyleSheet.create({
   },
   pillStack: {
     position: "absolute",
+    gap: FLOATING_GAP,
+  },
+  pillStackEnd: {
     right: FLOATING_RAIL,
     alignItems: "flex-end",
-    gap: FLOATING_GAP,
+  },
+  pillStackStart: {
+    left: FLOATING_RAIL,
+    alignItems: "flex-start",
   },
   buttonAnchor: {
     position: "absolute",
     right: FLOATING_RAIL,
   },
-  pillMotion: {
+  pillMotionEnd: {
     alignItems: "flex-end",
   },
-  pillActiveOverlay: {
-    position: "absolute",
-    top: -FLOATING_CHROME_BORDER_WIDTH,
-    left: -FLOATING_CHROME_BORDER_WIDTH,
-    right: -FLOATING_CHROME_BORDER_WIDTH,
-    bottom: -FLOATING_CHROME_BORDER_WIDTH,
-  },
-  plusPressedOverlay: {
-    position: "absolute",
-    top: -FLOATING_CHROME_BORDER_WIDTH,
-    left: -FLOATING_CHROME_BORDER_WIDTH,
-    right: -FLOATING_CHROME_BORDER_WIDTH,
-    bottom: -FLOATING_CHROME_BORDER_WIDTH,
+  pillMotionStart: {
+    alignItems: "flex-start",
   },
 });
 
@@ -522,26 +605,17 @@ const styles = StyleSheet.create((theme) => ({
     flex: 1,
     backgroundColor: theme.colorScheme === "light" ? "rgba(0, 0, 0, 0.28)" : "rgba(0, 0, 0, 0.5)",
   },
-  plusButton: {
-    ...floatingChrome(theme),
+  plusButtonSurface: {
     width: FLOATING_CONTROL_SIZE,
     height: FLOATING_CONTROL_SIZE,
+  },
+  plusButtonInner: {
+    flex: 1,
     alignItems: "center",
     justifyContent: "center",
-    backgroundColor: theme.colors.accent,
-    borderColor: theme.colors.accent,
     position: "relative",
   },
-  plusButtonPressedFill: {
-    flex: 1,
-    borderRadius: theme.borderRadius.full,
-    backgroundColor: theme.colors.accentBright,
-    borderWidth: FLOATING_CHROME_BORDER_WIDTH,
-    borderColor: theme.colors.accentBright,
-  },
   pillSurface: {
-    ...floatingChrome(theme),
-    ...theme.shadow.md,
     height: FLOATING_CONTROL_SIZE,
     paddingLeft: 14,
     paddingRight: 16,
@@ -549,13 +623,6 @@ const styles = StyleSheet.create((theme) => ({
     alignItems: "center",
     gap: theme.spacing[2],
     position: "relative",
-  },
-  pillActiveFill: {
-    flex: 1,
-    borderRadius: theme.borderRadius.full,
-    backgroundColor: theme.colors.surface4,
-    borderWidth: 1.5,
-    borderColor: theme.colors.borderFocus,
   },
   pillProjectName: {
     color: theme.colors.foreground,

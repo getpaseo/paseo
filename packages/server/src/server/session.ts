@@ -46,7 +46,6 @@ import {
   createAuthenticationSession,
   isAuthenticationRequest,
 } from "./authentication/index.js";
-import { searchTimeline } from "./agent/chat-search/index.js";
 import type { BrowserToolsBroker } from "./browser-tools/broker.js";
 import { BrowserAutomationHostCapabilitySchema } from "@getpaseo/protocol/browser-automation/capabilities";
 import type {
@@ -77,7 +76,7 @@ import {
   toQueuedAgentMessagePayload,
   type AgentQueueBackend,
 } from "./session/agent-queue-source.js";
-import { handleSyncRequest } from "./sync/index.js";
+import { handleSyncRequest, SyncRefusedError } from "./sync/index.js";
 import { legacyWireEpoch, readLegacyWireCursor } from "./session/legacy-rewind-epoch/index.js";
 import { v4 as uuidv4 } from "uuid";
 import { lstat, mkdtemp, rename, rm, stat } from "node:fs/promises";
@@ -89,6 +88,7 @@ import {
   AgentQueueCollection,
   ArchivedAgentHead,
   ArchivedWorkspaceHead,
+  LiveHeartbeatCollection,
   serializeAgentStreamEvent,
   type AgentSnapshotPayload,
   type AgentAttachment,
@@ -296,7 +296,11 @@ import type { ProjectConfigStore } from "../utils/paseo-config-file.js";
 import { WorkspaceFilesSession } from "./session/files/workspace-files-session.js";
 import { AgentConfigSession } from "./session/agent-config/agent-config-session.js";
 import { ProjectConfigSession } from "./session/project-config/project-config-session.js";
-import { DaemonSession, type DaemonRuntimeConfig } from "./session/daemon/daemon-session.js";
+import {
+  DaemonSession,
+  type DaemonPasswordChangeOutcome,
+  type DaemonRuntimeConfig,
+} from "./session/daemon/daemon-session.js";
 import type { DaemonWebSocketRuntimeDiagnosticSnapshot } from "./session/daemon/diagnostics.js";
 import type { HubRelationshipManagement } from "./hub/relationship-controller.js";
 import { HubExecutionController } from "./hub/execution-controller.js";
@@ -315,7 +319,10 @@ import {
   type WorkspaceArchive,
   type WorkspaceArchiveFactory,
 } from "./workspace-archive/index.js";
+import type { ScheduleSummary } from "@getpaseo/protocol/schedule/types";
+import type { SyncCollectionDelta } from "@getpaseo/protocol/sync/descriptor";
 import { createArchiveHeads, listArchivedWorkspaces, type ArchiveHeads } from "./archive/index.js";
+import type { LiveHeartbeatsBackend } from "./schedule/live-heartbeats.js";
 import { renameCurrentBranch as renameCurrentBranchDefault } from "../utils/checkout-git.js";
 import { isValidCheckoutDirectoryName } from "../utils/checkout-directory-name.js";
 import {
@@ -393,6 +400,7 @@ import { WorkspaceSetupRuntime } from "./workspace-setup-runtime.js";
 import {
   SessionAuthorization,
   type DaemonPermission,
+  type ScopedLocationTarget,
   type SessionScope,
   type WorkspaceScopeTarget,
 } from "./authorization/index.js";
@@ -583,6 +591,14 @@ interface PendingWorkspaceFlush {
   resolve: () => void;
   reject: (error: unknown) => void;
 }
+
+interface TimelineSubscription {
+  owner: OwnedSubscription;
+  agentIds: ReadonlySet<string>;
+  /** The chats this subscription has sent a message about. */
+  sentAgentIds: Set<string>;
+}
+
 interface WorkspaceUpdatesSubscriptionState {
   subscriptionId: string;
   owner: OwnedSubscription;
@@ -684,6 +700,8 @@ export interface SessionOptions {
   agentQueue?: AgentQueueBackend;
   /** The daemon's archive heads, shared by every session. A session without them builds its own. */
   archiveHeads?: ArchiveHeads;
+  /** The daemon's live heartbeats collection, owned by the WebSocket server and shared by every session. */
+  liveHeartbeats: LiveHeartbeatsBackend;
   /** The daemon's file observer, owned by bootstrap and shared by every session. */
   workspaceFileObserver: FileObserver;
   /** The daemon's project config store, owned by bootstrap and shared by every session. */
@@ -824,7 +842,7 @@ export interface SessionOptions {
   setDaemonPassword?: (input: {
     password: string | null;
     currentPassword?: string;
-  }) => Promise<{ passwordConfigured: boolean; disconnectedSessionCount: number }>;
+  }) => Promise<DaemonPasswordChangeOutcome>;
 }
 
 export type SessionLifecycleIntent =
@@ -1086,10 +1104,7 @@ export class Session {
   private registryMutationQueue: Promise<void> = Promise.resolve();
   private projectUpdateQueue: Promise<void> = Promise.resolve();
   private isCleanedUp = false;
-  private readonly timelineSubscriptions = new Map<
-    string,
-    { owner: OwnedSubscription; agentIds: Set<string> }
-  >();
+  private readonly timelineSubscriptions = new Map<string, TimelineSubscription>();
   private readonly clientSources = new Map<
     object,
     {
@@ -1157,6 +1172,7 @@ export class Session {
   private readonly ownsAgentQueue: boolean;
   private readonly archiveHeads: ArchiveHeads;
   private readonly ownsArchiveHeads: boolean;
+  private readonly liveHeartbeats: LiveHeartbeatsBackend;
   private readonly workspaceFileObserver: FileObserver;
   private readonly projectConfigStore: ProjectConfigStore;
   private readonly createAgentLifecycleDispatch: CreateAgentLifecycleDispatch;
@@ -1270,6 +1286,7 @@ export class Session {
         onError: (error, resource) =>
           this.sessionLogger.error({ err: error, resource }, "Failed to emit archive head update"),
       });
+    this.liveHeartbeats = options.liveHeartbeats;
     this.creationService = options.creationService;
     this.worktreesRoot = worktreesRoot;
     const canAccessDaemonState = () =>
@@ -1339,6 +1356,7 @@ export class Session {
     });
     this.workspaceAutoName = workspaceAutoName;
     this.workspaceProvisioning = createWorkspaceProvisioningService({
+      getArchivingAt: (id) => this.workspaceArchiveOperations.getArchivingAt(id),
       paseoHome: this.paseoHome,
       unarchiveWorkspaceAgents: (request) =>
         unarchiveWorkspaceAgents({
@@ -1526,6 +1544,7 @@ export class Session {
       host: { emit: (msg) => this.emit(msg) },
       scheduleService,
       logger: this.sessionLogger,
+      flushLiveHeartbeats: () => this.liveHeartbeats.flush({}),
     });
     this.providerCatalogSession = new ProviderCatalogSession({
       host: {
@@ -1949,11 +1968,18 @@ export class Session {
     source?: object,
   ): Promise<void> {
     const agentIds = [...new Set(msg.agentIds)].sort();
-    // Attach before comparing: a row appended after the comparison reaches this owner live.
-    const owner = this.subscribeAgentTimelines(agentIds);
+    // Attach before comparing: a row appended after the answer reaches this owner live.
+    const { owner, sentAgentIds } = this.subscribeAgentTimelines(agentIds);
     const freshness = msg.cursors
       ? await this.answerTimelineFreshness(agentIds, msg.cursors, source)
-      : {};
+      : null;
+    // The client drops messages for a subscription it has not been told about, so a chat sent
+    // something before this answer has to fetch it. Nothing may await between here and the answer.
+    for (const agentId of sentAgentIds) {
+      if (freshness?.timelines[agentId] !== "current") continue;
+      freshness.timelines[agentId] = "behind";
+      delete freshness.agents[agentId];
+    }
     this.emitForSource(
       {
         type: "agent.timeline.set_subscription.response",
@@ -1968,7 +1994,7 @@ export class Session {
     );
   }
 
-  private subscribeAgentTimelines(agentIds: string[]): OwnedSubscription {
+  private subscribeAgentTimelines(agentIds: string[]): TimelineSubscription {
     const owner = this.delivery.begin(
       "timelines",
       undefined,
@@ -1984,10 +2010,24 @@ export class Session {
           agentIds.every((id) => this.scopeResolver.allowsAgentIdSync(id)),
       },
     );
-    this.timelineSubscriptions.set(owner.id, { owner, agentIds: new Set(agentIds) });
+    const subscription: TimelineSubscription = {
+      owner,
+      agentIds: new Set(agentIds),
+      sentAgentIds: new Set(),
+    };
+    this.timelineSubscriptions.set(owner.id, subscription);
     this.refreshObservationProducers();
     this.workspaceObservation.scheduleReconcile({ immediate: true });
-    return owner;
+    return subscription;
+  }
+
+  private sendToTimelineSubscription(
+    subscription: TimelineSubscription,
+    agentId: string,
+    message: SessionOutboundMessage,
+  ): void {
+    subscription.sentAgentIds.add(agentId);
+    subscription.owner.emit(message);
   }
 
   // COMPAT(timelineItemCapabilities): plugin items added in v0.8.0, notifications in v0.7.2,
@@ -2043,7 +2083,7 @@ export class Session {
         !this.supportsTimelineItem(serializedEvent.item, source)
       )
         continue;
-      subscription.owner.emit(messageFor(source));
+      this.sendToTimelineSubscription(subscription, event.agentId, messageFor(source));
     }
     // COMPAT(ownedSubscriptions): added in v0.8.0, remove implicit timeline delivery after 2027-03-09.
     for (const [source, { capabilities }] of this.clientSources) {
@@ -3343,6 +3383,13 @@ export class Session {
           this.sessionLogger.error({ err: error }, "Failed to release revoked browser hosting"),
         );
     }
+    if (!this.authorization.allowsPermission("automation.manage")) {
+      void this.delivery
+        .releaseFamily(LiveHeartbeatCollection.prefix)
+        .catch((error) =>
+          this.sessionLogger.error({ err: error }, "Failed to release revoked live heartbeats"),
+        );
+    }
     // Binary plugin events skip outbound permission checks, so revocation ends disallowed streams.
     void this.delivery
       .releaseDisallowed({
@@ -3416,7 +3463,9 @@ export class Session {
         this.workspaceRegistry.peekNearDirectories(directories)?.map(toScopeTarget),
       getAgentSync: (agentId) => {
         const live = this.agentManager.getAgent(agentId);
-        return live ? { workspaceId: live.workspaceId, cwd: live.cwd } : undefined;
+        if (live) return { workspaceId: live.workspaceId, cwd: live.cwd };
+        const stored = this.agentStorage.peekSync?.(agentId);
+        return stored ? { workspaceId: stored.workspaceId, cwd: stored.cwd } : undefined;
       },
       getAgent: async (agentId) => {
         const live = this.agentManager.getAgent(agentId);
@@ -4291,6 +4340,8 @@ export class Session {
         return this.handleArchivedAgentHeadSyncRequest(msg, source);
       case "workspace.archive.sync.request":
         return this.handleArchivedWorkspaceHeadSyncRequest(msg, source);
+      case "heartbeat.live.sync.request":
+        return this.handleLiveHeartbeatsSyncRequest(msg, source);
       case "agent.queue.withdraw.request":
         return this.handleAgentQueueWithdrawRequest(msg);
       case "agent.queue.promote.request":
@@ -6644,7 +6695,7 @@ export class Session {
       }
       await unarchiveAgentState(this.agentStorage, this.agentManager, snapshot.id);
       await this.agentUpdates.forwardLiveAgent(snapshot);
-      const timelineSize = (await this.agentManager.getTimeline(snapshot.id)).length;
+      const { size: timelineSize } = await this.agentManager.describeTimeline(snapshot.id);
       if (requestId) {
         const agentPayload = await this.buildAgentPayload(snapshot);
         this.emit({
@@ -6793,7 +6844,7 @@ export class Session {
       } else if (!liveAgent && storedRecord && !storedRecord.archivedAt) {
         await this.agentUpdates.forwardStoredAgent(storedRecord);
       }
-      const timelineSize = (await this.agentManager.getTimeline(agentId)).length;
+      const { size: timelineSize } = await this.agentManager.describeTimeline(agentId);
       if (requestId) {
         this.emit({
           type: "status",
@@ -6996,7 +7047,7 @@ export class Session {
       const source = subscription.owner.source;
       if (!subscription.agentIds.has(agentId)) continue;
       if (this.appliesRewinds(source)) {
-        subscription.owner.emit(rewind);
+        this.sendToTimelineSubscription(subscription, agentId, rewind);
         continue;
       }
       // COMPAT(timelineRewindOperations): added in v0.18.0, remove after 2027-05-25. An older
@@ -7006,7 +7057,7 @@ export class Session {
         (source !== initiatingSource &&
           this.supportsForSource(CLIENT_CAPS.timelineReplacementInvalidation, source))
       ) {
-        subscription.owner.emit(replacement);
+        this.sendToTimelineSubscription(subscription, agentId, replacement);
       }
     }
     // COMPAT(timelineReplacementInvalidation): added in v0.5.0, remove reconstructed replay after 2027-02-21.
@@ -10959,6 +11010,7 @@ export class Session {
         cursor,
         limit: msg.limit,
         wholeTurns: msg.wholeTurns,
+        mergeWindow: msg.mergeWindow,
       });
       const record =
         historySource.kind === "stored"
@@ -11104,20 +11156,11 @@ export class Session {
   ): Promise<void> {
     try {
       await this.loadAgentHistoryPayload(msg.agentId);
-      const rows = await this.agentManager.getTimelineRows(msg.agentId);
-      const before = await this.agentManager.fetchTimeline(msg.agentId, {
-        direction: "tail",
-        limit: 1,
+      const result = await this.agentManager.searchTimeline(msg.agentId, {
+        query: msg.query,
+        cursor: msg.cursor,
       });
-      const result = await searchTimeline({ rows, query: msg.query, cursor: msg.cursor });
-      const after = await this.agentManager.fetchTimeline(msg.agentId, {
-        direction: "tail",
-        limit: 1,
-      });
-      if (after.epoch !== before.epoch || after.retirementCount !== before.retirementCount) {
-        throw new Error("History changed; search again");
-      }
-      const epoch = this.wireEpoch(before.epoch, before.retirementCount, source);
+      const epoch = this.wireEpoch(result.epoch, result.retirementCount, source);
       this.emitForSource(
         {
           type: "agent.timeline.search.response",
@@ -11125,7 +11168,8 @@ export class Session {
             requestId: msg.requestId,
             agentId: msg.agentId,
             epoch,
-            ...result,
+            locations: result.locations,
+            nextCursor: result.nextCursor,
             error: null,
           },
         },
@@ -11349,7 +11393,7 @@ export class Session {
       sourceSocket: source,
       authorize: async ({ agentId }) => {
         const target = await this.resolveVisibleAgent(agentId);
-        if ("error" in target) throw new Error(target.error);
+        if ("error" in target) throw new SyncRefusedError("not_found", target.error);
       },
       allow: ({ agentId }) =>
         !this.authorization.hasScope() || this.scopeResolver.allowsAgentIdSync(agentId),
@@ -11432,11 +11476,113 @@ export class Session {
       sourceSocket: source,
       authorize: async ({ workspaceId }) => {
         if (!(await this.workspaceRegistry.get(workspaceId))) {
-          throw new Error("Workspace not found");
+          throw new SyncRefusedError("not_found", "Workspace not found");
         }
       },
       allow: ({ workspaceId }) =>
         !this.authorization.hasScope() || this.scopeResolver.allowsWorkspaceId(workspaceId),
+    });
+  }
+
+  private handleLiveHeartbeatsSyncRequest(
+    msg: Extract<SessionInboundMessage, { type: "heartbeat.live.sync.request" }>,
+    source?: object,
+  ): Promise<void> {
+    const visibleTargets = new Map<string, ScopedLocationTarget>();
+    const trackTarget = (schedule: ScheduleSummary): ScopedLocationTarget | undefined => {
+      if (schedule.target.type !== "agent") return undefined;
+      return this.scopeResolver.getAgentSync(schedule.target.agentId);
+    };
+    const seedVisibleTargets = (items: ReadonlyArray<{ value: ScheduleSummary }>): void => {
+      visibleTargets.clear();
+      for (const entry of items) {
+        const location = trackTarget(entry.value);
+        if (location) visibleTargets.set(entry.value.id, location);
+      }
+    };
+    const recordVisible = (schedule: ScheduleSummary): boolean => {
+      const location = trackTarget(schedule);
+      if (!location || !this.scopeResolver.allowsLocationSync(location)) {
+        visibleTargets.delete(schedule.id);
+        return false;
+      }
+      visibleTargets.set(schedule.id, location);
+      return true;
+    };
+    const allowsRemoval = (scheduleId: string): boolean => {
+      const location = visibleTargets.get(scheduleId);
+      visibleTargets.delete(scheduleId);
+      return location !== undefined && this.scopeResolver.allowsLocationSync(location);
+    };
+    const projectDelta = (
+      delta: SyncCollectionDelta<ScheduleSummary, null>,
+    ): SyncCollectionDelta<ScheduleSummary, null> => {
+      if (!this.authorization.hasScope()) {
+        for (const entry of delta.upserts) {
+          const location = trackTarget(entry.value);
+          if (location) visibleTargets.set(entry.value.id, location);
+          else visibleTargets.delete(entry.value.id);
+        }
+        for (const entry of delta.removals) {
+          visibleTargets.delete(entry.id);
+        }
+        return delta;
+      }
+      const upserts = delta.upserts.filter((entry) => recordVisible(entry.value));
+      const removals = delta.removals.filter((entry) => allowsRemoval(entry.id));
+      return { ...delta, upserts, removals };
+    };
+    // Scoped sessions always sync from a small filtered snapshot so cursor catch-up never drops
+    // removals for deleted agents or leaks foreign tombstones, and visibleTargets starts accurate.
+    const request = this.authorization.hasScope() ? { ...msg, sync: undefined } : msg;
+    return handleSyncRequest({
+      resource: LiveHeartbeatCollection,
+      backend: this.liveHeartbeats,
+      delivery: this.delivery,
+      emitForSource: (message, target) => this.emitForSource(message, target),
+      request,
+      sourceSocket: source,
+      authorize: async () => {
+        if (!this.authorization.allowsPermission("automation.manage")) {
+          throw new SyncRefusedError(
+            "forbidden",
+            "Session is not authorized for heartbeat.live.sync.request",
+          );
+        }
+        // Unrestricted cursor-resume subscriptions only receive changes since their cursor; seed
+        // unchanged live items so a later applyScope narrowing still recognizes their removals.
+        if (request.subscribe && request.sync && !this.authorization.hasScope()) {
+          const current = await this.liveHeartbeats.read({});
+          if (current.mode === "snapshot") {
+            seedVisibleTargets(current.snapshot.items);
+          }
+        }
+      },
+      allow: () => this.authorization.allowsPermission("automation.manage"),
+      projectResponse: (result) => {
+        if (result.mode === "snapshot") {
+          if (!this.authorization.hasScope()) {
+            seedVisibleTargets(result.snapshot.items);
+            return result;
+          }
+          visibleTargets.clear();
+          const items = result.snapshot.items.filter((entry) => recordVisible(entry.value));
+          return { ...result, snapshot: { ...result.snapshot, items } };
+        }
+        return { ...result, delta: projectDelta(result.delta) };
+      },
+      projectLive: (delta) => {
+        const projected = projectDelta(delta);
+        if (
+          this.authorization.hasScope() &&
+          projected.upserts.length === 0 &&
+          projected.removals.length === 0 &&
+          projected.meta === undefined
+        ) {
+          return null;
+        }
+        return projected;
+      },
     });
   }
 
@@ -11670,18 +11816,19 @@ export class Session {
   ): Promise<void> {
     try {
       const agentPayload = await this.loadAgentHistoryPayload(msg.agentId);
-      const timeline = await this.agentManager.fetchTimeline(msg.agentId, {
-        direction: "tail",
-        limit: 0,
-      });
-      const forkContext = buildAgentForkContextAttachment({
-        rows: timeline.rows,
-        cursorBoundary: msg.boundaryCursor
-          ? {
-              timelineEpoch: this.wireEpoch(timeline.epoch, timeline.retirementCount),
-              cursor: msg.boundaryCursor,
-            }
-          : null,
+      const head = msg.boundaryCursor
+        ? await this.agentManager.describeTimeline(msg.agentId)
+        : null;
+      const forkContext = await buildAgentForkContextAttachment({
+        walkBack: (options) => this.agentManager.walkTimelineBack(msg.agentId, options),
+        cursorBoundary:
+          msg.boundaryCursor && head
+            ? {
+                timelineEpoch: this.wireEpoch(head.epoch, head.retirementCount),
+                head,
+                cursor: msg.boundaryCursor,
+              }
+            : null,
         boundaryMessageId: msg.boundaryMessageId,
         agentTitle: agentPayload.title,
         cwd: agentPayload.cwd,

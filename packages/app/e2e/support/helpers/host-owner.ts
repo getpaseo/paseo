@@ -17,16 +17,27 @@ export interface HostOwner {
   close(): Promise<void>;
 }
 
-export async function connectHostOwner(daemon: IsolatedHostDaemon): Promise<HostOwner> {
+/** A connection the host lets in as its owner, changing nothing on it. The caller closes it. */
+export async function connectAsOwner(daemon: IsolatedHostDaemon, clientId: string) {
   const endpoint = readOwnerEndpointFromHome(daemon.paseoHome);
   if (!endpoint) throw new Error(`Daemon in ${daemon.paseoHome} published no owner endpoint`);
   const client = createHostClient(endpoint, {
-    clientId: "cid_e2e_host_owner",
+    clientId,
     clientType: "cli",
     reconnect: { enabled: false },
   });
   try {
     await client.connect();
+  } catch (error) {
+    await client.close();
+    throw error;
+  }
+  return client;
+}
+
+export async function connectHostOwner(daemon: IsolatedHostDaemon): Promise<HostOwner> {
+  const client = await connectAsOwner(daemon, "cid_e2e_host_owner");
+  try {
     await client.setAccessPolicy({ mode: "protected" });
   } catch (error) {
     await client.close();

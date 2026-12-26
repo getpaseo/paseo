@@ -1,8 +1,8 @@
 import type { TextStyle } from "react-native";
-export type MarkdownPhase = "streaming" | "complete";
+import type { CodeFencePhase } from "../registry";
 export interface MarkdownFenceRendererProps {
   code: string;
-  phase: MarkdownPhase;
+  phase: CodeFencePhase;
   inheritedStyles: TextStyle;
   textStyle: TextStyle;
 }

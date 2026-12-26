@@ -321,12 +321,37 @@ function makeLiveWorkspaceDescriptor(id: string): WorkspaceDescriptor {
   };
 }
 
+function recordNavigationPhases(phases: string[]): React.ProfilerOnRenderCallback {
+  return (_, phase) => phases.push(phase);
+}
+
 describe("RouteLocationProvider + real StackRouter integration", () => {
   afterEach(() => {
     cleanup();
     useWorkspaceLayoutStore.setState({ pendingOpenByWorkspace: {} });
     useKeyboardShortcutsStore.setState({ sidebarShortcutWorkspaceTargets: [] });
     useSessionStore.getState().clearSession("srv-1");
+  });
+
+  it("commits the navigation container once when a dispatch already set the route", () => {
+    const navigation = createNavigationContainerRef<{ first: undefined; second: undefined }>();
+    const phases: string[] = [];
+    render(
+      <NavigationIndependentTree>
+        <React.Profiler id="navigation" onRender={recordNavigationPhases(phases)}>
+          <BaseNavigationContainer ref={navigation}>
+            <RootStack.Navigator initialRouteName="first">
+              <RootStack.Screen name="first" component={EmptyScreen} />
+              <RootStack.Screen name="second" component={EmptyScreen} />
+            </RootStack.Navigator>
+          </BaseNavigationContainer>
+        </React.Profiler>
+      </NavigationIndependentTree>,
+    );
+    phases.length = 0;
+    act(() => navigation.navigate("second"));
+    expect(navigation.getCurrentRoute()?.name).toBe("second");
+    expect(phases).toEqual(["update"]);
   });
 
   it("causes 0 renders on narrow shell/chrome predicates during same-host REPLACE_PARAMS WS1 -> WS2", () => {

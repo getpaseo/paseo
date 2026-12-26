@@ -3,41 +3,42 @@ import React, { type ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { renderHook, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { HostRuntimeStoreProvider, type HostRuntimeStore } from "@/runtime/host-runtime";
+import { fakeHostRuntime } from "@/test/fake-host-runtime";
 import { useAgentSkills } from "./use-agent-skills";
 
 const runtime = vi.hoisted(() => ({
-  connected: true,
   supported: true,
-  clients: new Map<string, { getAgentSkillsStatus: ReturnType<typeof vi.fn> }>(),
 }));
 
 vi.mock("@/runtime/host-features", () => ({
   useHostFeature: (_serverId: string, feature: string) =>
     feature === "skillManagement" && runtime.supported,
 }));
-vi.mock("@/runtime/host-runtime", () => ({
-  useHostRuntimeClient: (serverId: string) => runtime.clients.get(serverId) ?? null,
-  useHostRuntimeIsConnected: () => runtime.connected,
-}));
 vi.mock("@/contexts/toast-context", () => ({
   useToast: () => ({ error: vi.fn() }),
 }));
 
-function wrapper({ children }: { children: ReactNode }) {
-  return (
-    <QueryClientProvider
-      client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
-    >
-      {children}
-    </QueryClientProvider>
-  );
+function makeWrapper(initialStore: HostRuntimeStore) {
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  let store = initialStore;
+  return {
+    setStore(next: HostRuntimeStore) {
+      store = next;
+    },
+    wrapper({ children }: { children: ReactNode }) {
+      return (
+        <HostRuntimeStoreProvider store={store}>
+          <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+        </HostRuntimeStoreProvider>
+      );
+    },
+  };
 }
 
 describe("host agent skills", () => {
   beforeEach(() => {
-    runtime.connected = true;
     runtime.supported = true;
-    runtime.clients.clear();
   });
 
   it("reads status from the selected host client", async () => {
@@ -51,8 +52,9 @@ describe("host agent skills", () => {
         selection: { mode: "all" },
       })),
     };
-    runtime.clients.set("local", local);
-    runtime.clients.set("remote", remote);
+    const { wrapper } = makeWrapper(
+      fakeHostRuntime({ local: { client: local }, remote: { client: remote } }),
+    );
 
     const { result } = renderHook(() => useAgentSkills("remote"), { wrapper });
     await waitFor(() => expect(result.current.status?.available).toEqual(["paseo"]));
@@ -63,7 +65,7 @@ describe("host agent skills", () => {
   it("does not call an old host without the capability", async () => {
     runtime.supported = false;
     const client = { getAgentSkillsStatus: vi.fn() };
-    runtime.clients.set("old-host", client);
+    const { wrapper } = makeWrapper(fakeHostRuntime({ "old-host": { client } }));
 
     const { result } = renderHook(() => useAgentSkills("old-host"), { wrapper });
     expect(result.current.supported).toBe(false);
@@ -71,7 +73,6 @@ describe("host agent skills", () => {
   });
 
   it("waits until the host is connected before fetching and fetches once online", async () => {
-    runtime.connected = false;
     const client = {
       getAgentSkillsStatus: vi.fn(async () => ({
         state: "not-installed",
@@ -81,12 +82,14 @@ describe("host agent skills", () => {
         selection: { mode: "all" },
       })),
     };
-    runtime.clients.set("reconnecting-host", client);
+    const host = makeWrapper(fakeHostRuntime({ "reconnecting-host": { client, online: false } }));
 
-    const { result, rerender } = renderHook(() => useAgentSkills("reconnecting-host"), { wrapper });
+    const { result, rerender } = renderHook(() => useAgentSkills("reconnecting-host"), {
+      wrapper: host.wrapper,
+    });
     expect(client.getAgentSkillsStatus).not.toHaveBeenCalled();
 
-    runtime.connected = true;
+    host.setStore(fakeHostRuntime({ "reconnecting-host": { client, online: true } }));
     rerender();
 
     await waitFor(() => expect(result.current.status?.available).toEqual(["paseo"]));

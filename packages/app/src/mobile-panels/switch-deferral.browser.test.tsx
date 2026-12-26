@@ -138,7 +138,6 @@ function Screen() {
       layoutTabs={state.layoutTabs}
       focusedPane={state.focusedPane}
       terminals={state.terminals}
-      isTerminalCreateActive={false}
       agentVisibility={state.agentVisibility}
       agentsHydrated={false}
       branchName={null}

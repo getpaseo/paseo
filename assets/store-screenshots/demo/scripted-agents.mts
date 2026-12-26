@@ -79,6 +79,8 @@ const MODELS: Record<string, AgentModelDefinition[]> = {
       defaultThinkingOptionId: "medium",
     },
   ],
+  opencode: [{ provider: "opencode", id: "moonshot/kimi-k3", label: "Kimi K3", isDefault: true }],
+  pi: [{ provider: "pi", id: "zai/glm-5.2", label: "GLM-5.2", isDefault: true }],
 };
 
 function promptText(prompt: AgentPromptInput): string {

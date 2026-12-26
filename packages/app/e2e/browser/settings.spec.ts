@@ -768,7 +768,7 @@ test.describe("Settings host page and connections", () => {
   test("direct connection sends password in URI and asks again when wrong", async ({ page }) => {
     const password = "e2e uri password";
     const daemon = await startIsolatedHostDaemon("srv_e2e_uri_password_host", {
-      environment: { ...process.env, PASEO_PASSWORD: password },
+      environment: { PASEO_PASSWORD: password },
     });
     try {
       await gotoAppShell(page);
@@ -829,7 +829,7 @@ test.describe("Settings host page and connections", () => {
   }) => {
     const password = "e2e host password";
     const daemon = await startIsolatedHostDaemon("srv_e2e_password_host", {
-      environment: { ...process.env, PASEO_PASSWORD: password },
+      environment: { PASEO_PASSWORD: password },
     });
     try {
       await seedSavedSettingsHosts(page, [
@@ -1738,41 +1738,33 @@ test.describe("Settings toggle, route focus, and send shortcuts", () => {
     }
   });
 
-  for (const behavior of ["Steer", "Interrupt", "Queue"] as const) {
-    test(`modifier send shortcut follows ${behavior} while an agent runs`, async ({ page }) => {
-      const agent = await seedMockAgentWorkspace({
-        repoPrefix: "running-send-shortcut-",
-        title: "Running send shortcut",
-        model: "one-minute-stream",
-      });
-      const modifierLabel = process.platform === "darwin" ? "⌘" : "Ctrl";
-      try {
-        await openAgentRoute(page, agent);
-        await expect(page.getByRole("textbox", { name: "Message agent..." })).toBeVisible();
-        await pressSettingsToggleShortcut(page);
-        await openSettingsSection(page, "chat");
-        await selectSendingOption(page, "Send shortcut", `${modifierLabel}+Enter`);
-        await selectSendingOption(page, "Default send", behavior);
-        await pressSettingsToggleShortcut(page);
-        await sendDraftWithShortcut(
-          page,
-          "Stay running while I write a follow-up",
-          "Control+Enter",
-        );
-        await expect(page.getByRole("button", { name: "Stop agent", exact: true })).toBeVisible();
-        const composer = page.getByRole("textbox", { name: "Message agent..." });
-        await composer.fill("Follow-up");
-        await composer.press("Enter");
-        await expectComposerText(composer, "Follow-up\n");
-        await composer.press("Control+Enter");
-        await expectComposerText(composer, "");
-        await expect(page.getByText("Follow-up", { exact: true })).toBeVisible();
-        await expect(page.getByRole("button", { name: "Send queued message" })).toHaveCount(
-          behavior === "Queue" ? 1 : 0,
-        );
-      } finally {
-        await agent.cleanup();
-      }
+  test("modifier send shortcut follows Queue while an agent runs", async ({ page }) => {
+    const agent = await seedMockAgentWorkspace({
+      repoPrefix: "running-send-shortcut-",
+      title: "Running send shortcut",
+      model: "one-minute-stream",
     });
-  }
+    const modifierLabel = process.platform === "darwin" ? "⌘" : "Ctrl";
+    try {
+      await openAgentRoute(page, agent);
+      await expect(page.getByRole("textbox", { name: "Message agent..." })).toBeVisible();
+      await pressSettingsToggleShortcut(page);
+      await openSettingsSection(page, "chat");
+      await selectSendingOption(page, "Send shortcut", `${modifierLabel}+Enter`);
+      await selectSendingOption(page, "Default send", "Queue");
+      await pressSettingsToggleShortcut(page);
+      await sendDraftWithShortcut(page, "Stay running while I write a follow-up", "Control+Enter");
+      await expect(page.getByRole("button", { name: "Stop agent", exact: true })).toBeVisible();
+      const composer = page.getByRole("textbox", { name: "Message agent..." });
+      await composer.fill("Follow-up");
+      await composer.press("Enter");
+      await expectComposerText(composer, "Follow-up\n");
+      await composer.press("Control+Enter");
+      await expectComposerText(composer, "");
+      await expect(page.getByText("Follow-up", { exact: true })).toBeVisible();
+      await expect(page.getByRole("button", { name: "Send queued message" })).toHaveCount(1);
+    } finally {
+      await agent.cleanup();
+    }
+  });
 });

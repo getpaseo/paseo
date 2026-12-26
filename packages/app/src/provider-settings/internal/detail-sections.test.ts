@@ -1,7 +1,12 @@
 import { describe, expect, it } from "vitest";
 import type { ProviderSnapshotEntry } from "@getpaseo/protocol/agent-types";
 import type { ProviderInstallationState } from "@/components/provider-installation-section";
-import { readDetailPresence, readDetailSections, readShownInstallation } from "./detail-sections";
+import {
+  readDetailPresence,
+  readDetailSections,
+  readShownInstallation,
+  readShownModels,
+} from "./detail-sections";
 
 function entry(overrides: Partial<ProviderSnapshotEntry> = {}): ProviderSnapshotEntry {
   return {
@@ -21,64 +26,39 @@ const notInstalled: ProviderInstallationState = {
   installation: { inspection: { status: "not_installed" }, canUpdate: false },
 };
 
-describe("provider detail sections", () => {
+describe("provider detail models", () => {
   it("shows every model for a provider that runs", () => {
-    expect(readDetailSections(entry(), unsupported)).toEqual({ error: null, models: "all" });
+    expect(readShownModels(entry(), unsupported)).toBe("all");
   });
 
   it("keeps every model while the provider is probed again", () => {
-    expect(readDetailSections(entry({ status: "loading" }), unsupported).models).toBe("all");
+    expect(readShownModels(entry({ status: "loading" }), unsupported)).toBe("all");
   });
 
-  it("leads with the error and keeps custom models when the provider fails", () => {
+  it("keeps custom models when the provider fails", () => {
     expect(
-      readDetailSections(
+      readShownModels(
         entry({ status: "error", error: "opencode exited with code 1" }),
         unsupported,
       ),
-    ).toEqual({ error: "opencode exited with code 1", models: "custom" });
+    ).toBe("custom");
   });
 
-  it("says nothing extra and lists no models when Installation already says Not installed", () => {
-    expect(readDetailSections(entry({ status: "unavailable" }), unsupported)).toEqual({
-      error: null,
-      models: null,
-    });
+  it("lists no models when the provider is not installed", () => {
+    expect(readShownModels(entry({ status: "unavailable" }), unsupported)).toBeNull();
     expect(
-      readDetailSections(entry({ status: "error", error: "spawn ENOENT" }), notInstalled),
-    ).toEqual({ error: null, models: null });
+      readShownModels(entry({ status: "error", error: "spawn ENOENT" }), notInstalled),
+    ).toBeNull();
   });
 
-  it("hides models and the error for a disabled provider", () => {
-    expect(
-      readDetailSections(entry({ enabled: false, status: "error", error: "boom" }), unsupported),
-    ).toEqual({ error: null, models: null });
-  });
-
-  it("gives an error with no message an empty one, so the alert still shows", () => {
-    expect(readDetailSections(entry({ status: "error" }), unsupported).error).toBe("");
+  it("lists no models for a disabled provider", () => {
+    expect(readShownModels(entry({ enabled: false, status: "error" }), unsupported)).toBeNull();
   });
 });
 
 describe("provider detail installation", () => {
   const guide = "https://example.com/install";
   const noContract: ProviderInstallationState = { status: "ready", installation: null };
-
-  it("shows no failed check while a required secret keeps the provider from starting", () => {
-    const failed: ProviderInstallationState = {
-      status: "ready",
-      installation: {
-        inspection: { status: "error", message: "missing secrets" },
-        canUpdate: false,
-      },
-    };
-    const input = { entry: entry({ status: "error" }), installation: failed, installGuide: null };
-
-    expect(readShownInstallation({ ...input, secretMissing: true })).toEqual({
-      status: "unsupported",
-    });
-    expect(readShownInstallation(input)).toEqual(failed);
-  });
 
   it("says Not installed with the install guide when the host reports nothing about it", () => {
     expect(
@@ -184,6 +164,56 @@ describe("provider detail installation", () => {
         installGuide: guide,
       }),
     ).toEqual(checking);
+  });
+});
+
+describe("provider detail sections and a required secret", () => {
+  const needingKey = (stored: boolean) =>
+    entry({
+      status: stored ? "ready" : "error",
+      instanceSettings: {
+        fields: [{ type: "secret", key: "apiKey", label: "API key", required: true }],
+        values: {},
+        secretStatus: { apiKey: stored },
+      },
+    });
+  const installed: ProviderInstallationState = {
+    status: "ready",
+    installation: { inspection: { status: "installed", version: "1.0.0" }, canUpdate: true },
+  };
+  const installation = {
+    state: installed,
+    updates: { status: "ready", updateCheck: { status: "current" } },
+    beforeAsking: { state: { status: "loading" }, updates: { status: "hidden" } },
+  } as const;
+  const read = (reported: ProviderSnapshotEntry, missingSecret: string | null) =>
+    readDetailSections({ entry: reported, missingSecret, installation, installGuide: null });
+
+  it("shows what the host reports while the page and the host agree", () => {
+    expect(read(needingKey(true), null)).toEqual({
+      installation: installed,
+      updates: installation.updates,
+      models: "all",
+      checkedIn: "models",
+    });
+  });
+
+  it("drops Installation and the reported models once the page lacks the secret", () => {
+    expect(read(needingKey(true), "API key")).toEqual({
+      installation: unsupported,
+      updates: { status: "hidden" },
+      models: "custom",
+      checkedIn: "status",
+    });
+  });
+
+  it("holds Installation's place while the host still waits for the secret", () => {
+    expect(read(needingKey(false), null)).toEqual({
+      installation: { status: "loading" },
+      updates: { status: "hidden" },
+      models: "custom",
+      checkedIn: "status",
+    });
   });
 });
 

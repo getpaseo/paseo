@@ -3,6 +3,7 @@ import net from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { getAvailableHostDaemonPort } from "./isolated-host-daemon";
+import { createIsolatedTestDaemonEnv } from "../../../../server/src/test-utils/isolated-daemon-env.mjs";
 import { killProcessTree, spawnTsx } from "./spawn-node";
 
 const VERSIONED_DAEMON_ENTRYPOINT = path.resolve(
@@ -113,14 +114,15 @@ interface VersionedHostDaemonOptions {
 async function startVersionedHostDaemon(
   options: VersionedHostDaemonOptions,
 ): Promise<VersionedHostDaemon> {
+  const isolatedEnv = createIsolatedTestDaemonEnv(process.env, options.paseoHomeRoot);
   const child = spawnTsx(
     VERSIONED_DAEMON_ENTRYPOINT,
     [options.version, String(options.port), options.paseoHomeRoot],
     {
       stdio: ["ignore", "pipe", "pipe", "ipc"],
       env: options.pluginRegistryUrl
-        ? { ...process.env, PASEO_PLUGIN_REGISTRY: options.pluginRegistryUrl }
-        : process.env,
+        ? { ...isolatedEnv, PASEO_PLUGIN_REGISTRY: options.pluginRegistryUrl }
+        : isolatedEnv,
     },
   );
   const ready = Promise.withResolvers<{ port: number; serverId: string }>();

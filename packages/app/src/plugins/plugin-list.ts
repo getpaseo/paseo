@@ -1,14 +1,9 @@
 import type { QueryClient } from "@tanstack/react-query";
 import { useMemo } from "react";
 import type { PluginListItem } from "@getpaseo/protocol/messages";
-import { useFetchQueries, useFetchQuery, type FetchQueriesInput } from "@/data/query";
+import { useHostQueries, useHostQuery, type HostQueriesInput } from "@/data/host-query";
 import { useHostFeature, useHostFeatureMap } from "@/runtime/host-features";
-import {
-  getHostRuntimeStore,
-  useHostRuntimeClient,
-  useHostRuntimeIsConnected,
-  useHosts,
-} from "@/runtime/host-runtime";
+import { useHosts } from "@/runtime/host-runtime";
 
 export function pluginListQueryKey(serverId: string) {
   return ["plugins", serverId] as const;
@@ -29,16 +24,12 @@ export function invalidateHostPlugins(queryClient: QueryClient, serverId: string
 
 /** A host's configured plugins, as listed on the Plugins screen. One cache entry per host. */
 export function usePluginList(serverId: string, options: { enabled?: boolean } = {}) {
-  const client = useHostRuntimeClient(serverId);
-  const connected = useHostRuntimeIsConnected(serverId);
   const supported = useHostFeature(serverId, "pluginManagement");
-  return useFetchQuery({
+  return useHostQuery({
+    serverId,
     queryKey: pluginListQueryKey(serverId),
-    queryFn: async () => {
-      if (!client) throw new Error("Plugin host is offline");
-      return client.listPlugins();
-    },
-    enabled: (options.enabled ?? true) && Boolean(client && connected && supported),
+    read: (client) => client.listPlugins(),
+    enabled: (options.enabled ?? true) && supported,
     dataShape: "list",
     staleTimeMs: 1_000,
   });
@@ -59,18 +50,15 @@ export function usePluginDisplayName(
   return plugin ? pluginDisplayName(plugin) : target.pluginId;
 }
 
-/** One host's plugin list as an entry for `useFetchQueries`, for reading several hosts at once. */
+/** One host's plugin list as an entry for `useHostQueries`, for reading several hosts at once. */
 export function pluginListQueryInput(
   serverId: string,
   enabled: boolean,
-): FetchQueriesInput<PluginListItem[]> {
+): HostQueriesInput<PluginListItem[]> {
   return {
+    serverId,
     queryKey: pluginListQueryKey(serverId),
-    queryFn: async () => {
-      const client = getHostRuntimeStore().getClient(serverId);
-      if (!client) throw new Error("Plugin host is offline");
-      return client.listPlugins();
-    },
+    read: (client) => client.listPlugins(),
     enabled,
     dataShape: "list",
     staleTimeMs: 1_000,
@@ -82,11 +70,8 @@ export function useConfiguredPluginsAcrossHosts(): readonly Pick<PluginListItem,
   const hosts = useHosts();
   const serverIds = useMemo(() => hosts.map((host) => host.serverId), [hosts]);
   const featureMap = useHostFeatureMap(serverIds, "pluginManagement");
-  const queries = useFetchQueries(
-    hosts.map(({ serverId }) => {
-      const connected = getHostRuntimeStore().getClient(serverId)?.isConnected === true;
-      return pluginListQueryInput(serverId, connected && featureMap.get(serverId) === true);
-    }),
+  const queries = useHostQueries(
+    hosts.map(({ serverId }) => pluginListQueryInput(serverId, featureMap.get(serverId) === true)),
   );
   return useMemo(
     () =>

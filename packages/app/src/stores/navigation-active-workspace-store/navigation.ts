@@ -6,6 +6,7 @@ import type { WorkspaceTabTarget } from "@/workspace-tabs/model";
 import { prepareWorkspaceTab, type PrepareWorkspaceTabDeps } from "@/utils/prepare-workspace-tab";
 import type { OpenWorkspaceTabInput } from "@/stores/workspace-layout-store";
 import type { WorkspaceTabPlacement } from "@/stores/workspace-layout-actions";
+import { parseWorkspaceRef, type WorkspaceRef } from "@/workspace/ref";
 
 export interface NavigateToWorkspaceInput {
   serverId: string;
@@ -24,6 +25,8 @@ export interface NavigateToWorkspaceDeps extends PrepareWorkspaceTabDeps {
   navigateToRoute: (route: string) => void;
   revealTab: (workspaceKey: string, tabId: string | null) => void;
   revealWorkspace: (workspaceKey: string, surface?: "sidebar") => void;
+  /** Fills a workspace visited for the first time, so its screen mounts once, with its chat. */
+  openFirstVisitTabs: (workspace: WorkspaceRef) => void;
   clearSettingsSidebarReturn?: () => void;
   beforeNavigate?: () => void;
 }
@@ -59,6 +62,8 @@ export function navigateToWorkspace(
       `${input.serverId}:${resolvedWorkspaceId ?? input.workspaceId}`,
       input.surface,
     );
+    const workspace = parseWorkspaceRef(input);
+    if (workspace && !shouldDeferOpen) deps.openFirstVisitTabs(workspace);
   }
 
   const route = buildHostWorkspaceRoute(input.serverId, input.workspaceId);
