@@ -18,6 +18,7 @@ import type { MarkdownMatcherPattern } from "@/markdown-matchers/pattern";
 import { prepareMarkdownSource, type MarkdownDestinations } from "./source";
 import { decodeMarkdownImage, getMarkdownImageStatus } from "./image-decoding";
 import { useMarkdownOccurrenceContext } from "./occurrence-context";
+import { useAssistantFileLinkEnvironment } from "@/assistant-file-links";
 
 interface AcquiredMarkdownImage {
   uri: string;
@@ -88,6 +89,11 @@ export function useMarkdownSource(
   const httpsOnly = destinations === "https";
   const workspaceRoot = httpsOnly ? undefined : context.workspaceRoot;
   const streaming = options?.streaming === true;
+  const environment = useAssistantFileLinkEnvironment();
+  const projectKind =
+    workspaceRoot && workspaceRoot === environment.workspaceRoot
+      ? environment.projectKind
+      : undefined;
   const prepared = useMemo(
     () =>
       prepareMarkdownSource(text, workspaceRoot, {
@@ -98,6 +104,7 @@ export function useMarkdownSource(
         matcherPatterns,
         // Every reveal of a live reply is new text; caching them would push out settled messages.
         cache: !streaming,
+        projectKind,
       }),
     [
       text,
@@ -107,6 +114,7 @@ export function useMarkdownSource(
       destinations,
       matcherPatterns,
       streaming,
+      projectKind,
     ],
   );
   const sources = [...new Set(prepared.images.map((image) => image.source))];

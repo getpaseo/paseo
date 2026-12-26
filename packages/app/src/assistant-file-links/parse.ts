@@ -60,7 +60,7 @@ export interface NormalizedInlinePathTarget {
   file?: string;
 }
 
-function normalizePathToken(value: string): string | null {
+export function normalizePathToken(value: string): string | null {
   const trimmed = value
     .trim()
     .replace(/^['"`]/, "")
