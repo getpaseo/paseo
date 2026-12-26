@@ -14,8 +14,6 @@ import { View } from "react-native";
 import type { GestureType } from "react-native-gesture-handler";
 import { useSharedValue } from "react-native-reanimated";
 import {
-  unstable_IdlePriority as IdlePriority,
-  unstable_LowPriority as LowPriority,
   unstable_UserBlockingPriority as UserBlockingPriority,
   unstable_scheduleCallback as scheduleTask,
 } from "scheduler";
@@ -26,6 +24,11 @@ import {
   type SheetContentDragGesture,
 } from "@/components/ui/bottom-sheet-scope";
 import { withContentDrag } from "@/components/ui/content-drag";
+import {
+  expectPassiveEffectsAfterTaskEnd,
+  flushScheduler,
+  markCommitTaskEnd,
+} from "@/test/scheduler-split";
 import type { DragAxis, DragPayload } from "../../types";
 import { createDragSession, type DragSession } from "../session";
 import {
@@ -152,18 +155,6 @@ function lastAttachedRef(
   return undefined;
 }
 
-function waitForSchedulerPriority(priority: number): Promise<void> {
-  return new Promise((resolve) => {
-    scheduleTask(priority, () => resolve());
-  });
-}
-
-async function flushScheduler(): Promise<void> {
-  await waitForSchedulerPriority(LowPriority);
-  await waitForSchedulerPriority(IdlePriority);
-  await waitForSchedulerPriority(LowPriority);
-}
-
 function WorkspaceGroupProbe({
   workspaceKey,
   session,
@@ -188,9 +179,7 @@ function WorkspaceGroupProbe({
 
   useLayoutEffect(() => {
     events.push(`layout:${workspaceKey}`);
-    queueMicrotask(() => {
-      events.push(`task-end:${workspaceKey}`);
-    });
+    markCommitTaskEnd(events, `task-end:${workspaceKey}`);
   }, [events, workspaceKey]);
 
   useEffect(() => {
@@ -330,14 +319,7 @@ describe("PointerDragGroup native driver mount", () => {
       switchRef.current?.("ws-b");
       await flushScheduler();
 
-      const layoutIdx = events.indexOf("layout:ws-b");
-      const taskEndIdx = events.indexOf("task-end:ws-b");
-      const unmountIdx = events.indexOf("passive-unmount:ws-a");
-      const mountIdx = events.indexOf("passive-mount:ws-b");
-      expect(layoutIdx).toBeGreaterThanOrEqual(0);
-      expect(taskEndIdx).toBeGreaterThan(layoutIdx);
-      expect(unmountIdx).toBeGreaterThan(taskEndIdx);
-      expect(mountIdx).toBeGreaterThan(taskEndIdx);
+      expectPassiveEffectsAfterTaskEnd(events, { fromId: "ws-a", toId: "ws-b" });
 
       flushSync(() => {
         root?.unmount();

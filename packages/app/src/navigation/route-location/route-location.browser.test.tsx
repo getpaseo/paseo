@@ -9,12 +9,6 @@ import React, {
 } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render } from "@testing-library/react";
-import {
-  unstable_IdlePriority as IdlePriority,
-  unstable_ImmediatePriority as ImmediatePriority,
-  unstable_LowPriority as LowPriority,
-  unstable_scheduleCallback as scheduleTask,
-} from "scheduler";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useLocalSearchParams } from "expo-router";
 import {
@@ -74,6 +68,11 @@ import {
 } from "@/stores/navigation-active-workspace-store";
 import { useSessionStore, type WorkspaceDescriptor } from "@/stores/session-store";
 import { useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
+import {
+  expectPassiveEffectsAfterTaskEnd,
+  flushScheduler,
+  markCommitTaskEnd,
+} from "@/test/scheduler-split";
 import { seedSessionWorkspaces } from "@/test/seed-session";
 import {
   buildHostWorkspaceOpenRoute,
@@ -123,28 +122,6 @@ const TestRouterHarnessContext = createContext<TestRouterHarnessRuntime | null>(
 
 function EmptyScreen() {
   return null;
-}
-
-function waitForSchedulerPriority(priority: number): Promise<void> {
-  return new Promise((resolve) => {
-    scheduleTask(priority, () => resolve());
-  });
-}
-
-async function flushScheduler(): Promise<void> {
-  await waitForSchedulerPriority(LowPriority);
-  await waitForSchedulerPriority(IdlePriority);
-  await waitForSchedulerPriority(LowPriority);
-}
-
-function markCommitTaskEnd(events: string[], label: string): void {
-  const yieldDeadline = performance.now() + 6;
-  while (performance.now() < yieldDeadline) {
-    // Exceed scheduler's 5 ms host-yield interval (matching a real destination commit).
-  }
-  scheduleTask(ImmediatePriority, () => {
-    events.push(label);
-  });
 }
 
 const DeckContentProbe = memo(function DeckContentProbe({
@@ -1094,14 +1071,7 @@ describe("RouteLocationProvider + real StackRouter integration", () => {
     await flushScheduler();
 
     // Destination rendered cleanly at DefaultLane with 0 passive-effect split leaks.
-    const layoutIdx = deckEvents.indexOf("layout:ws-2");
-    const taskEndIdx = deckEvents.indexOf("task-end:ws-2");
-    const unmountIdx = deckEvents.indexOf("passive-unmount:ws-1");
-    const mountIdx = deckEvents.indexOf("passive-mount:ws-2");
-    expect(layoutIdx).toBeGreaterThanOrEqual(0);
-    expect(taskEndIdx).toBeGreaterThan(layoutIdx);
-    expect(unmountIdx).toBeGreaterThan(taskEndIdx);
-    expect(mountIdx).toBeGreaterThan(taskEndIdx);
+    expectPassiveEffectsAfterTaskEnd(deckEvents, { fromId: "ws-1", toId: "ws-2" });
 
     // Deck rendered ws-2 strictly once — deferred REPLACE_PARAMS did not double-render the deck.
     expect(deckRenders).toEqual(["ws-2"]);

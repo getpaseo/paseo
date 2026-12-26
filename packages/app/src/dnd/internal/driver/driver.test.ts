@@ -841,9 +841,11 @@ describe("Native pan worklet pipeline", () => {
     env.finalize();
     expect([session2.getStatus(), env.isScrollLocked()]).toEqual(["idle", false]);
 
-    // Unmounting rows cleans up cleanly while leaving the group's own overlay intact.
+    // Unmounting rows removes both registrations so neither token can claim a subsequent touch.
     env.group.unregisterRow(verticalRow);
+    expect(env.group.onRowTouch(verticalRow, "start", false, 50, 100)).toBe(false);
     env.group.unregisterRow(horizontalRow);
+    expect(env.group.onRowTouch(horizontalRow, "start", false, 40, 80)).toBe(false);
     expect(env.group.isIdle()).toBe(true);
   });
 });
