@@ -733,6 +733,7 @@ export const INBOUND_SCOPE_CHECKERS: {
       true,
     );
   },
+  "workspace.git.blob.request": loc,
   "workspace.github.search_repositories.request": "unrestricted",
   "workspace.label.assignment.set.request": loc,
   "workspace.label.delete.inspect.request": "unrestricted",
@@ -1258,6 +1259,7 @@ const OUTBOUND_FILTERS: {
   "workspace.clear_attention.response": "unrestricted",
   "workspace.create.response": "unrestricted",
   "workspace.create.update": (msg, ctx) => (allowsCreationSnapshot(msg.payload, ctx) ? msg : null),
+  "workspace.git.blob.response": "unrestricted",
   "workspace.github.search_repositories.response": "unrestricted",
   "workspace.label.assignment.set.response": "unrestricted",
   "workspace.label.delete.inspect.response": "unrestricted",

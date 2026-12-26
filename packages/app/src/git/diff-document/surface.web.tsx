@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { useHostRuntimeClient } from "@/runtime/host-runtime";
 import type { ViewStyle } from "react-native";
 import { DomOverlayScrollbar } from "@/components/ui/overlay-scrollbar/dom-overlay-scrollbar";
 import { useStableEvent } from "@/hooks/use-stable-event";
@@ -55,6 +56,8 @@ import type {
 } from "./types";
 import { useDiffFocusRequest } from "./use-focus-request";
 import { wordRangeAtOffset } from "./word-boundaries";
+import { ImageDiffCard } from "../image-diff/image-diff-card";
+import { shouldRenderImageDiff } from "../image-diff/file-type";
 
 const DEFAULT_MONO_STACK = "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace";
 const RESIZE_SETTLE_DELAY_MS = 120;
@@ -83,9 +86,48 @@ function emptyStickyHeaderCanvasSlot(): StickyHeaderCanvasSlot {
   };
 }
 
+function ImageDiffSlot({
+  file,
+  mode,
+  modeServerId,
+}: {
+  file: DiffFileSection;
+  mode: DiffSurfaceProps["mode"];
+  modeServerId: string;
+}) {
+  const client = useHostRuntimeClient(modeServerId);
+  // eslint-disable-next-line react-perf/jsx-no-new-object-as-prop
+  const style = {
+    position: "absolute" as const,
+    top: file.bodyTop,
+    left: 0,
+    right: 0,
+    height: file.bodyHeight,
+    zIndex: 4,
+  };
+  return (
+    <div style={style}>
+      <ImageDiffCard
+        file={file.file}
+        serverId={modeServerId}
+        cwd={mode.cwd ?? ""}
+        fileRoot={mode.kind === "working" ? mode.fileRoot : undefined}
+        baseRef={mode.baseRef ?? "HEAD"}
+        targetRef={mode.targetRef}
+        refreshKey={mode.kind === "working" ? mode.diffRefreshKey : undefined}
+        client={client}
+      />
+    </div>
+  );
+}
+
 export function DiffSurface(props: DiffSurfaceProps) {
   const { t } = useTranslation();
   const workspaceCache = useWorkspaceScreenModel().diffDocuments;
+  const modeServerId =
+    props.mode.kind === "working"
+      ? (props.mode.workspaceFileDragScope?.serverId ?? "")
+      : (props.mode.serverId ?? "");
   const rootRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const stickyHeaderSlotsRef = useRef<[StickyHeaderCanvasSlot, StickyHeaderCanvasSlot]>([
@@ -980,8 +1022,21 @@ export function DiffSurface(props: DiffSurfaceProps) {
               />
             </WebFileHeaderSection>
           ))}
+
           {interactionFiles
-            .filter((file) => !file.isCollapsed && !model.wrapLines)
+            .filter((file) => shouldRenderImageDiff(file.file) && !file.isCollapsed)
+            .map((file) => (
+              <ImageDiffSlot
+                key={`${file.path}-img`}
+                file={file}
+                mode={props.mode}
+                modeServerId={modeServerId}
+              />
+            ))}
+          {interactionFiles
+            .filter(
+              (file) => !file.isCollapsed && !model.wrapLines && !shouldRenderImageDiff(file.file),
+            )
             .map((file) => (
               <HorizontalScroll
                 key={file.path}

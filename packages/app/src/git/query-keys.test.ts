@@ -5,6 +5,7 @@ import {
   checkoutCommitsQueryKey,
   checkoutPrStatusQueryKey,
   checkoutStatusQueryKey,
+  gitImageDiffQueryKey,
   invalidateCheckoutGitQueriesForClient,
   invalidateCheckoutGitQueriesForServer,
 } from "@/git/query-keys";
@@ -26,6 +27,21 @@ describe("checkout query keys", () => {
     });
     queryClient.setQueryData(checkoutPrStatusQueryKey(serverId, cwd), { status: { number: 12 } });
     queryClient.setQueryData(checkoutCommitsQueryKey(serverId, cwd), { commits: [] });
+    queryClient.setQueryData(
+      gitImageDiffQueryKey(
+        serverId,
+        cwd,
+        "HEAD",
+        undefined,
+        "rev-1",
+        "subdir/img.png",
+        "subdir/img.png",
+        false,
+        false,
+        "/tmp/worktree-root",
+      ),
+      { before: null, after: null, beforeFailed: false, afterFailed: false },
+    );
     queryClient.setQueryData(checkoutCommitsQueryKey(serverId, "/tmp/other"), { commits: [] });
     queryClient.setQueryData(prPaneTimelineQueryKey({ serverId, cwd, prNumber: 12 }), {
       items: [],
@@ -68,6 +84,22 @@ describe("checkout query keys", () => {
     expect(queryClient.getQueryState(checkoutCommitsQueryKey(serverId, cwd))?.isInvalidated).toBe(
       true,
     );
+    expect(
+      queryClient.getQueryState(
+        gitImageDiffQueryKey(
+          serverId,
+          cwd,
+          "HEAD",
+          undefined,
+          "rev-1",
+          "subdir/img.png",
+          "subdir/img.png",
+          false,
+          false,
+          "/tmp/worktree-root",
+        ),
+      )?.isInvalidated,
+    ).toBe(true);
     expect(
       queryClient.getQueryState(checkoutCommitsQueryKey(serverId, "/tmp/other"))?.isInvalidated,
     ).toBe(false);
@@ -112,6 +144,21 @@ describe("checkout query keys", () => {
     queryClient.setQueryData(checkoutStatusQueryKey(serverId, otherCwd), { isGit: true });
     queryClient.setQueryData(checkoutPrStatusQueryKey(serverId, cwd), { status: { number: 12 } });
     queryClient.setQueryData(checkoutCommitsQueryKey(serverId, cwd), { commits: [] });
+    queryClient.setQueryData(
+      gitImageDiffQueryKey(
+        serverId,
+        cwd,
+        "HEAD",
+        undefined,
+        "rev-1",
+        "subdir/img.png",
+        "subdir/img.png",
+        false,
+        false,
+        "/tmp/worktree-root",
+      ),
+      { before: null, after: null, beforeFailed: false, afterFailed: false },
+    );
     queryClient.setQueryData(checkoutCommitsQueryKey(otherServerId, cwd), { commits: [] });
     queryClient.setQueryData(prPaneTimelineQueryKey({ serverId, cwd, prNumber: 12 }), {
       items: [],
@@ -142,6 +189,22 @@ describe("checkout query keys", () => {
     expect(queryClient.getQueryState(checkoutCommitsQueryKey(serverId, cwd))?.isInvalidated).toBe(
       true,
     );
+    expect(
+      queryClient.getQueryState(
+        gitImageDiffQueryKey(
+          serverId,
+          cwd,
+          "HEAD",
+          undefined,
+          "rev-1",
+          "subdir/img.png",
+          "subdir/img.png",
+          false,
+          false,
+          "/tmp/worktree-root",
+        ),
+      )?.isInvalidated,
+    ).toBe(true);
     expect(
       queryClient.getQueryState(checkoutCommitsQueryKey(otherServerId, cwd))?.isInvalidated,
     ).toBe(false);
