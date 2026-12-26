@@ -40,6 +40,7 @@ import {
   forgetUnreadableHost,
   pinRelayProtectedSecurityInProfiles,
   readHostRegistry,
+  selectHostProfiles,
   upsertHostConnectionInProfiles,
   registryHasConnection,
   relayConnectionFromOffer,
@@ -2436,6 +2437,7 @@ export class HostRuntimeStore {
   private hostListVersion = 0;
   private hostRegistryLoaded = false;
   private hosts: HostProfile[] = [];
+  private hostsByServerId = new Map<string, HostProfile>();
   private unreadableHosts: UnreadableHostEntries = { hosts: [], connectionsByServerId: new Map() };
   private hostAppearanceMutationTail: Promise<void> = Promise.resolve();
   private hostRegistryStatus: HostRegistryStatus = "loading";
@@ -2511,6 +2513,14 @@ export class HostRuntimeStore {
 
   getHosts(): HostProfile[] {
     return this.hosts;
+  }
+
+  getHost(serverId: string): HostProfile | undefined {
+    return this.hostsByServerId.get(serverId);
+  }
+
+  getScopedHosts(serverIds: ReadonlySet<string>): HostProfile[] {
+    return selectHostProfiles(this.hostsByServerId, serverIds);
   }
 
   getHostRegistryStatus(): HostRegistryStatus {
@@ -2830,10 +2840,12 @@ export class HostRuntimeStore {
       this.serverListeners.set(newServerId, merged);
     }
 
-    this.hosts = this.hosts.map((host) =>
-      host.serverId === oldServerId
-        ? { ...host, serverId: newServerId, updatedAt: new Date().toISOString() }
-        : host,
+    this.replaceHostProfiles(
+      this.hosts.map((host) =>
+        host.serverId === oldServerId
+          ? { ...host, serverId: newServerId, updatedAt: new Date().toISOString() }
+          : host,
+      ),
     );
     this.emitHostList();
     this.emit(newServerId);
@@ -3321,7 +3333,7 @@ export class HostRuntimeStore {
   }
 
   async removeConnection(serverId: string, connectionId: string): Promise<void> {
-    const host = this.hosts.find((candidate) => candidate.serverId === serverId);
+    const host = this.getHost(serverId);
     if (host?.connections.length === 1 && host.connections[0]?.id === connectionId) {
       await this.removeHost(serverId);
       return;
@@ -3395,9 +3407,18 @@ export class HostRuntimeStore {
       initialConnectionByServerId?: Map<string, AdoptedConnection>;
     },
   ): void {
-    this.hosts = hosts;
+    this.replaceHostProfiles(hosts);
     this.syncHosts(hosts, options);
     this.emitHostList();
+  }
+
+  private replaceHostProfiles(hosts: HostProfile[]): void {
+    const byServerId = new Map<string, HostProfile>();
+    for (const host of hosts) {
+      if (!byServerId.has(host.serverId)) byServerId.set(host.serverId, host);
+    }
+    this.hosts = hosts;
+    this.hostsByServerId = byServerId;
   }
 
   private async persistHosts(hosts = this.hosts): Promise<void> {
