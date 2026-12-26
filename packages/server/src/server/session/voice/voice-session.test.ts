@@ -214,6 +214,39 @@ describe("VoiceSession streaming transcription", () => {
     }
   });
 
+  test("applies voice mode switches in request order when turning on is slow", async () => {
+    const { voiceSession, host } = createVoiceSession();
+    let finishReload = () => {};
+    const reloading = new Promise<void>((resolve) => {
+      finishReload = resolve;
+    });
+    const reload = vi.fn(async (agentId: string) => {
+      await reloading;
+      return { id: agentId } as unknown as ManagedAgent;
+    });
+    host.reloadAgentSession = reload;
+
+    const on = voiceSession.handleSetVoiceMode(true, VOICE_AGENT_ID, "req-on");
+    await vi.waitFor(() => expect(reload).toHaveBeenCalledTimes(1));
+    const off = voiceSession.handleSetVoiceMode(false, VOICE_AGENT_ID, "req-off");
+    await settle();
+    finishReload();
+    await Promise.all([on, off]);
+
+    const responses = host.emitted.flatMap((message) =>
+      message.type === "set_voice_mode_response"
+        ? [[message.payload.requestId, message.payload.enabled]]
+        : [],
+    );
+    expect(responses).toEqual([
+      ["req-on", true],
+      ["req-off", false],
+    ]);
+    expect(voiceSession.isActiveForAgent(VOICE_AGENT_ID)).toBe(false);
+    expect(reload).toHaveBeenCalledTimes(2);
+    await voiceSession.cleanup();
+  });
+
   test("surfaces a refused voice-mode agent interruption", async () => {
     const { voiceSession, host } = createVoiceSession();
     host.interruptAgentIfRunning = vi.fn(async () => {
