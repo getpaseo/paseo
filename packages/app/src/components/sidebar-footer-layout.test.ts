@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   resolveSidebarFooterLayout,
+  resolveSidebarFooterMetrics,
   resolveSidebarFooterPadding,
   SIDEBAR_FOOTER_ACTIONS,
   sidebarFooterActions,
@@ -321,6 +322,42 @@ describe("wide touch two-capsule sidebar footer layout", () => {
 
   it("matches two 48pt capsule end allowances plus the 12pt minimum gap", () => {
     expect(WIDE_TOUCH_FOOTER_CLUSTER_OVERHEAD).toBe(28);
+  });
+
+  it("derives pitch, rail padding, and capsule overhead from the resolved toolbar style", () => {
+    expect(
+      resolveSidebarFooterMetrics({
+        toolbarStyle: "pill",
+        sizing: "touch",
+        bareRowPadding: TOUCH_PADDING,
+      }),
+    ).toEqual({
+      controlSize: 40,
+      rowPadding: 16,
+      clusterOverhead: WIDE_TOUCH_FOOTER_CLUSTER_OVERHEAD,
+    });
+    expect(
+      resolveSidebarFooterMetrics({
+        toolbarStyle: "bare-icon",
+        sizing: "touch",
+        bareRowPadding: TOUCH_PADDING,
+      }),
+    ).toEqual({
+      controlSize: TOUCH,
+      rowPadding: TOUCH_PADDING,
+      clusterOverhead: 0,
+    });
+    expect(
+      resolveSidebarFooterMetrics({
+        toolbarStyle: "bare-icon",
+        sizing: "pointer",
+        bareRowPadding: POINTER_PADDING,
+      }),
+    ).toEqual({
+      controlSize: POINTER,
+      rowPadding: POINTER_PADDING,
+      clusterOverhead: 0,
+    });
   });
 
   it.each([

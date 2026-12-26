@@ -4,14 +4,12 @@ import type { LucideIcon } from "lucide-react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { DensityIcon } from "@/components/ui/density-icon";
-import {
-  useIconButtonChromeHitSlop,
-  useIconButtonChromeScope,
-  useIconButtonChromeStyle,
-} from "@/components/ui/icon-button-chrome";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { density } from "@/styles/density";
-import { SidebarFooterIconHighlight } from "./sidebar-footer-icon-highlight";
+import {
+  SidebarFooterIconHighlight,
+  useSidebarFooterIconChrome,
+} from "./sidebar-footer-icon-highlight";
 
 /**
  * A footer icon that opens a menu. Sized and drawn like the footer's other icon buttons; the
@@ -30,24 +28,23 @@ export function SidebarFooterMenuTrigger({
   testID: string;
   buttonRef?: RefObject<View | null>;
 }): ReactElement {
-  const chromeScope = useIconButtonChromeScope();
-  const isPill = chromeScope === "pill";
-  const pillStyle = useIconButtonChromeStyle({ size: "large" });
-  const pillHitSlop = useIconButtonChromeHitSlop("large");
+  const chrome = useSidebarFooterIconChrome({ bareStyle: styles.trigger });
   return (
     <Tooltip delayDuration={300} enabledOnDesktop={!menuOpen}>
       <TooltipTrigger asChild>
         <View ref={buttonRef} collapsable={false}>
           <DropdownMenuTrigger
-            style={isPill ? pillStyle : styles.trigger}
-            hitSlop={isPill ? pillHitSlop : undefined}
+            style={chrome.style}
+            hitSlop={chrome.hitSlop}
             testID={testID}
             accessibilityRole="button"
             accessibilityLabel={label}
           >
             {({ hovered, pressed, open }) => (
               <>
-                {isPill ? null : <SidebarFooterIconHighlight visible={pressed || open} />}
+                {chrome.showBareHighlight ? (
+                  <SidebarFooterIconHighlight visible={pressed || open} />
+                ) : null}
                 <DensityIcon
                   icon={icon}
                   size="md"

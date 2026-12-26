@@ -285,6 +285,24 @@ describe("LeftSidebar wide touch capsules", () => {
     if (!el) throw new Error(`Missing [data-testid="${testID}"]`);
     return el.getBoundingClientRect();
   };
+  const installBellPlugin = (pluginId: string) => {
+    const bundle = `(function(require) {
+      const React = require("react");
+      const ui = require("@getpaseo/plugin/client/ui");
+      return { default(client) {
+        const stop = client.addSidebarFooterIcon({
+          id: "bell",
+          title: "Plugin bell",
+          Component() {
+            return React.createElement(ui.SidebarFooterIcon, { icon: "Bell", onPress() {} });
+          },
+        });
+        return () => { stop(); };
+      } };
+    })`;
+    const installed = installTestPlugins([{ id: pluginId, clientBundle: bundle }], SERVER_ID);
+    mounted.push(() => installed.clear());
+  };
 
   it("renders 48pt top pills with 12pt clearance and two 48pt footer capsules on unfolded Duo portrait", async () => {
     const container = await mountSidebar({
@@ -326,6 +344,7 @@ describe("LeftSidebar wide touch capsules", () => {
     expect(trailingCapsule.left - leadingCapsule.right).toBeGreaterThanOrEqual(FLOATING_GAP - 0.5);
 
     // At 268pt (267pt inner) with Usage row shown: Add project, Hosts, Schedules, Caret, Settings inline.
+    expect(container.querySelector('[data-testid="sidebar-top-scrim"]')).toBeNull();
     expect(
       container.querySelector(
         '[data-testid="sidebar-footer-leading-capsule"] [data-testid="sidebar-add-project"]',
@@ -355,23 +374,7 @@ describe("LeftSidebar wide touch capsules", () => {
   });
 
   it("moves Archived inline at Duo landscape (318.67pt) and overflows plugin icons into the menu", async () => {
-    const plugin = "wide-touch-footer-plugins";
-    const bundle = `(function(require) {
-      const React = require("react");
-      const ui = require("@getpaseo/plugin/client/ui");
-      return { default(client) {
-        const stop = client.addSidebarFooterIcon({
-          id: "bell",
-          title: "Plugin bell",
-          Component() {
-            return React.createElement(ui.SidebarFooterIcon, { icon: "Bell", onPress() {} });
-          },
-        });
-        return () => { stop(); };
-      } };
-    })`;
-    const installed = installTestPlugins([{ id: plugin, clientBundle: bundle }], SERVER_ID);
-    mounted.push(() => installed.clear());
+    installBellPlugin("wide-touch-footer-plugins");
 
     const container = await mountSidebar({
       viewport: { width: 951, height: 669 },
@@ -395,23 +398,7 @@ describe("LeftSidebar wide touch capsules", () => {
   });
 
   it("renders inline plugin footer icons as 40pt circular pill buttons when wide enough", async () => {
-    const plugin = "wide-touch-inline-plugin";
-    const bundle = `(function(require) {
-      const React = require("react");
-      const ui = require("@getpaseo/plugin/client/ui");
-      return { default(client) {
-        const stop = client.addSidebarFooterIcon({
-          id: "bell",
-          title: "Plugin bell",
-          Component() {
-            return React.createElement(ui.SidebarFooterIcon, { icon: "Bell", onPress() {} });
-          },
-        });
-        return () => { stop(); };
-      } };
-    })`;
-    const installed = installTestPlugins([{ id: plugin, clientBundle: bundle }], SERVER_ID);
-    mounted.push(() => installed.clear());
+    installBellPlugin("wide-touch-inline-plugin");
 
     const container = await mountSidebar({
       viewport: { width: 1280, height: 800 },

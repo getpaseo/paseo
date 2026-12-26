@@ -3,16 +3,14 @@ import { useMemo, type ComponentProps, type ReactNode, type RefObject } from "re
 import { Pressable, Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { DensityIcon } from "@/components/ui/density-icon";
-import {
-  useIconButtonChromeHitSlop,
-  useIconButtonChromeScope,
-  useIconButtonChromeStyle,
-} from "@/components/ui/icon-button-chrome";
 import { Shortcut } from "@/components/ui/shortcut";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import type { useShortcutKeys } from "@/keyboard";
 import { density } from "@/styles/density";
-import { SidebarFooterIconHighlight } from "./sidebar-footer-icon-highlight";
+import {
+  SidebarFooterIconHighlight,
+  useSidebarFooterIconChrome,
+} from "./sidebar-footer-icon-highlight";
 
 export function FooterIconButton({
   buttonRef,
@@ -38,18 +36,15 @@ export function FooterIconButton({
   shortcutKeys?: ReturnType<typeof useShortcutKeys>;
   buttonRef?: RefObject<View | null>;
 }) {
-  const chromeScope = useIconButtonChromeScope();
-  const isPill = chromeScope === "pill";
-  const pillStyle = useIconButtonChromeStyle({ size: "large", active });
-  const pillHitSlop = useIconButtonChromeHitSlop("large");
+  const chrome = useSidebarFooterIconChrome({ bareStyle: styles.footerIconButton, active });
   const accessibilityState = useMemo(() => ({ selected: active }), [active]);
   return (
     <Tooltip delayDuration={300}>
       <TooltipTrigger asChild>
         <Pressable
           ref={buttonRef}
-          style={isPill ? pillStyle : styles.footerIconButton}
-          hitSlop={isPill ? pillHitSlop : undefined}
+          style={chrome.style}
+          hitSlop={chrome.hitSlop}
           testID={testID}
           nativeID={testID}
           collapsable={false}
@@ -62,7 +57,9 @@ export function FooterIconButton({
         >
           {({ hovered, pressed }) => (
             <>
-              {isPill ? null : <SidebarFooterIconHighlight visible={pressed || Boolean(active)} />}
+              {chrome.showBareHighlight ? (
+                <SidebarFooterIconHighlight visible={pressed || Boolean(active)} />
+              ) : null}
               <DensityIcon
                 icon={icon}
                 size="md"

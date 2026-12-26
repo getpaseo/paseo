@@ -62,9 +62,9 @@ import {
 import {
   isSidebarFooterAction,
   resolveSidebarFooterLayout,
+  resolveSidebarFooterMetrics,
   resolveSidebarFooterPadding,
   sidebarFooterActions,
-  WIDE_TOUCH_FOOTER_CLUSTER_OVERHEAD,
   type SidebarFooterAction,
 } from "@/components/sidebar-footer-layout";
 import {
@@ -77,7 +77,6 @@ import {
   type SizingValue,
 } from "@/components/ui/control-geometry";
 import {
-  FLOATING_CAPSULE_PITCH,
   FLOATING_CONTROL_SIZE,
   FLOATING_GAP,
   FLOATING_RAIL,
@@ -415,7 +414,11 @@ export const LeftSidebar = memo(function LeftSidebar({ active }: { active: boole
   const hasDesktopNavRows = useVisibleSidebarNavItems().length > 0;
   let desktopTopScrimHeight = 0;
   if (!isCompactLayout) {
-    desktopTopScrimHeight = hasDesktopNavRows ? SPACING[2] : SPACING[4];
+    if (hasDesktopNavRows) {
+      desktopTopScrimHeight = SPACING[2];
+    } else {
+      desktopTopScrimHeight = isWideTouchPill ? 0 : SPACING[4];
+    }
   }
 
   const renderSidebarContent = useCallback(
@@ -906,11 +909,14 @@ export function SidebarFooter({
   const footerActions = sidebarFooterActions({
     usageItemShown: footerItems.some((item) => item.kind === "builtin" && item.id === "usage"),
   });
+  const footerMetrics = resolveSidebarFooterMetrics({
+    toolbarStyle,
+    sizing: geometry.footerSizing,
+    bareRowPadding: footerPadding.rowPadding,
+  });
   const layout = resolveSidebarFooterLayout({
     rowWidth: geometry.footerRowWidth,
-    controlSize: isPill ? FLOATING_CAPSULE_PITCH : geometry.footerControlSize,
-    rowPadding: isPill ? FLOATING_RAIL : footerPadding.rowPadding,
-    clusterOverhead: isPill ? WIDE_TOUCH_FOOTER_CLUSTER_OVERHEAD : 0,
+    ...footerMetrics,
     actions: footerActions,
     pluginActions: iconKeys,
   });

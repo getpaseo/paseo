@@ -1,8 +1,11 @@
+import { TOOLBAR_CONTROL_SIZES, type ControlSizing } from "@/components/ui/control-geometry";
 import {
   FLOATING_CAPSULE_PITCH,
   FLOATING_CONTROL_SIZE,
   FLOATING_GAP,
+  FLOATING_RAIL,
 } from "@/components/ui/floating-control";
+import type { ToolbarStyle } from "@/components/ui/toolbar-chrome-model";
 
 /**
  * Extra horizontal chrome consumed by two wide-touch `48pt` footer capsules (`40pt` pitch):
@@ -10,6 +13,29 @@ import {
  */
 export const WIDE_TOUCH_FOOTER_CLUSTER_OVERHEAD =
   2 * (FLOATING_CONTROL_SIZE - FLOATING_CAPSULE_PITCH) + FLOATING_GAP;
+
+/**
+ * Derives the footer row's pitch, horizontal rail padding, and capsule overhead from the resolved
+ * toolbar style so `resolveSidebarFooterLayout` stays aligned with the rendered chrome.
+ */
+export function resolveSidebarFooterMetrics(input: {
+  toolbarStyle: ToolbarStyle;
+  sizing: ControlSizing;
+  bareRowPadding: number;
+}): { controlSize: number; rowPadding: number; clusterOverhead: number } {
+  if (input.toolbarStyle === "pill") {
+    return {
+      controlSize: FLOATING_CAPSULE_PITCH,
+      rowPadding: FLOATING_RAIL,
+      clusterOverhead: WIDE_TOUCH_FOOTER_CLUSTER_OVERHEAD,
+    };
+  }
+  return {
+    controlSize: TOOLBAR_CONTROL_SIZES[input.sizing],
+    rowPadding: input.bareRowPadding,
+    clusterOverhead: 0,
+  };
+}
 
 /** The sidebar footer's icon line, in row order. */
 export const SIDEBAR_FOOTER_ACTIONS = [
