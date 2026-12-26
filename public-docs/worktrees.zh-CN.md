@@ -325,6 +325,11 @@ Setup 钩子、teardown 钩子、普通脚本和服务都能读取以下环境�
 paseo workspace ls
 paseo run --workspace <workspace-id> "implement auth"
 paseo workspace rename <workspace-id> "Auth rework"
+```
+
+即使不加 `--force`，归档也可能删除 Git 忽略的文件。请先查看[归档时会删除什么](#what-archiving-removes)。
+
+```bash
 paseo workspace archive <workspace-id>
 ```
 

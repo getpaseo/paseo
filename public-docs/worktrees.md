@@ -327,6 +327,11 @@ List, run agents in, rename, and archive workspaces with the CLI ([CLI workspace
 paseo workspace ls
 paseo run --workspace <workspace-id> "implement auth"
 paseo workspace rename <workspace-id> "Auth rework"
+```
+
+Archiving can delete ignored files even without `--force`. Before running this command, check [what archiving removes](#what-archiving-removes).
+
+```bash
 paseo workspace archive <workspace-id>
 ```
 
