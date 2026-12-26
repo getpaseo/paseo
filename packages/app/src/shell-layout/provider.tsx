@@ -16,6 +16,7 @@ import {
   type EdgeInsets,
 } from "react-native-safe-area-context";
 import { isWeb } from "@/constants/platform";
+import { useIsTouchPrimaryPointer } from "@/hooks/pointer-capabilities";
 import {
   DEFAULT_SIDEBAR_WIDTH,
   usePanelStore,
@@ -314,7 +315,15 @@ export function ShellLayoutProvider({
   reconcileOverlayStore = true,
 }: ShellLayoutProviderProps) {
   const viewport = useViewportSnapshot();
-  const solved = useMemo(() => solveShellLayout(viewport, intent), [viewport, intent]);
+  const touchPrimaryPointer = useIsTouchPrimaryPointer();
+  const resolvedIntent = useMemo(
+    () => (intent.touchPrimaryPointer !== undefined ? intent : { ...intent, touchPrimaryPointer }),
+    [intent, touchPrimaryPointer],
+  );
+  const solved = useMemo(
+    () => solveShellLayout(viewport, resolvedIntent),
+    [viewport, resolvedIntent],
+  );
 
   const contentArea = useMemoizedContentArea(solved.contentArea);
   const leading = useMemoizedLeadingRegion(solved.leading);

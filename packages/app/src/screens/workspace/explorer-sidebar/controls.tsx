@@ -11,6 +11,7 @@ import {
   extraMutedIconColorMapping,
   mutedIconColorMapping,
   useIconButtonChromeGlyphSize,
+  useIconButtonChromeScope,
 } from "@/components/ui/icon-button-chrome";
 import { useIsCompactFormFactor, WORKSPACE_SECONDARY_HEADER_HEIGHT } from "@/constants/layout";
 import { useDesktopFocusMode } from "@/screens/workspace/use-desktop-focus-mode";
@@ -42,7 +43,9 @@ function WorkspaceExplorerToggle({
   mobile,
   style,
 }: WorkspaceExplorerToggleProps) {
+  const chromeScope = useIconButtonChromeScope();
   const glyphSize = useIconButtonChromeGlyphSize("large");
+  const isPill = chromeScope === "pill";
   return (
     <HeaderToggleButton
       testID="workspace-explorer-toggle"
@@ -50,7 +53,7 @@ function WorkspaceExplorerToggle({
       tooltipLabel={tooltipLabel}
       tooltipKeys={EXPLORER_TOGGLE_KEYS}
       tooltipSide="left"
-      style={style}
+      style={isPill ? undefined : style}
       accessible
       accessibilityRole="button"
       accessibilityLabel={label}
@@ -58,7 +61,7 @@ function WorkspaceExplorerToggle({
     >
       <ThemedPanelRight
         size={glyphSize}
-        uniProps={mobile ? mutedIconColorMapping : extraMutedIconColorMapping}
+        uniProps={mobile || isPill ? mutedIconColorMapping : extraMutedIconColorMapping}
       />
     </HeaderToggleButton>
   );
