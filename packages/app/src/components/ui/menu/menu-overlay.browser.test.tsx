@@ -608,6 +608,18 @@ function RenamingMenu() {
 
 const ROW_POSITION = { position: "absolute", top: 100, left: 40, width: 200, height: 32 } as const;
 
+async function nextAnimationFrame(): Promise<void> {
+  await new Promise<void>((resolve) => {
+    requestAnimationFrame(() => resolve());
+  });
+}
+
+async function flushMicrotaskAndFrames(): Promise<void> {
+  await Promise.resolve();
+  await nextAnimationFrame();
+  await nextAnimationFrame();
+}
+
 /**
  * Waits for the surface to leave its off-screen measuring position (-9999) and for the animation
  * frame that `useFocusFirstMenuItemOnPlace` schedules after placement to run. Waiting on
@@ -625,9 +637,8 @@ async function waitForMenuPlacedAndFocused(
         -9999,
     )
     .toBeGreaterThanOrEqual(0);
-  await new Promise<void>((resolve) =>
-    requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
-  );
+  await nextAnimationFrame();
+  await nextAnimationFrame();
   await expect
     .poll(() => document.activeElement?.getAttribute("data-testid"))
     .toBe(firstItemTestID);
@@ -721,16 +732,32 @@ describe("closed menu popover", () => {
     }
 
     mount(<RowWithHoverAndMenu />);
+    const row = element("row");
+    // Focus the row before right-clicking so the closing context menu has an opener to restore to.
+    row.focus();
     await page.getByTestId("row").hover();
     await expect.poll(() => document.querySelector('[data-testid="hover-card"]')).not.toBeNull();
 
     await page.getByTestId("row").click({ button: "right" });
     await expect.poll(() => document.querySelector('[data-testid="ctx"]')).not.toBeNull();
     await expect.poll(() => document.querySelector('[data-testid="hover-card"]')).toBeNull();
+    await waitForMenuPlacedAndFocused("ctx", "copy-path");
 
-    await page.getByTestId("ctx-backdrop").click();
-    await expect.poll(() => document.querySelector('[data-testid="ctx"]')).toBeNull();
-    await wait(250);
-    expect(document.querySelector('[data-testid="hover-card"]')).toBeNull();
+    let rowFocusCount = 0;
+    const onRowFocusIn = () => {
+      rowFocusCount += 1;
+    };
+    row.addEventListener("focusin", onRowFocusIn);
+    try {
+      await page.getByTestId("ctx-backdrop").click();
+      await expect.poll(() => document.querySelector('[data-testid="ctx"]')).toBeNull();
+      await expect.poll(() => rowFocusCount).toBeGreaterThan(0);
+      expect(document.activeElement).toBe(row);
+      // Let any React update triggered by focusin commit before asserting the card stayed closed.
+      await flushMicrotaskAndFrames();
+      expect(document.querySelector('[data-testid="hover-card"]')).toBeNull();
+    } finally {
+      row.removeEventListener("focusin", onRowFocusIn);
+    }
   });
 });
