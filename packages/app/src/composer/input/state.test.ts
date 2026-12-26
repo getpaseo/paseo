@@ -78,6 +78,13 @@ describe("composer surface presentation", () => {
       overlay: { opacity: 1, pointerEvents: "auto" },
     });
   });
+
+  it("keeps the text field usable beside the voice controls in voice mode", () => {
+    expect(resolveComposerSurfacePresentation(true, true)).toEqual({
+      input: { opacity: 1, pointerEvents: "auto" },
+      overlay: { opacity: 1, pointerEvents: "auto" },
+    });
+  });
 });
 
 describe("computeCanStartDictation", () => {

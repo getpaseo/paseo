@@ -85,7 +85,7 @@ import { getShortcutOs } from "@/utils/shortcut-platform";
 import { getIsElectron, isNative, isWeb } from "@/constants/platform";
 import { composerMinInputHeight } from "@/constants/presentation";
 import { supportsTouchHaptics } from "@/constants/touch-timing";
-import { useIsCompactFormFactor } from "@/constants/layout";
+import { useIsCompactFormFactor, VOICE_COLUMN_WIDTH, VOICE_ROW_HEIGHT } from "@/constants/layout";
 import { useComposerKeyboardScope } from "@/composer/keyboard-scope";
 import { RenderProfile } from "@/utils/render-profiler";
 import { ComposerInputPresentation } from "./presentation";
@@ -489,7 +489,6 @@ interface ComposerPasteArgs {
   isSubmitLoading: boolean;
   disabled: boolean;
   isDictating: boolean;
-  isRealtimeVoiceForCurrentAgent: boolean;
   onAddImages: ((images: ImageAttachment[]) => void) | undefined;
   onPasteFiles: ((files: File[]) => void) | undefined;
   onPasteImages: ((files: readonly NativePastedFile[]) => void) | undefined;
@@ -518,7 +517,6 @@ function useComposerPaste(args: ComposerPasteArgs): (paste: PromptPaste) => stri
     isSubmitLoading,
     disabled,
     isDictating,
-    isRealtimeVoiceForCurrentAgent,
     onAddImages,
     onPasteFiles,
     onPasteImages,
@@ -530,7 +528,7 @@ function useComposerPaste(args: ComposerPasteArgs): (paste: PromptPaste) => stri
     () => () => {
       pasteGenerationRef.current += 1;
     },
-    [disabled, isConnected, isDictating, isRealtimeVoiceForCurrentAgent, onAddImages],
+    [disabled, isConnected, isDictating, onAddImages],
   );
 
   return useCallback(
@@ -539,7 +537,7 @@ function useComposerPaste(args: ComposerPasteArgs): (paste: PromptPaste) => stri
       // The platform reads local files itself, so they arrive whatever the composer's state.
       if (localFiles.length > 0) onPasteImages?.(localFiles);
 
-      if (disabled || isDictating || isRealtimeVoiceForCurrentAgent) return paste.text;
+      if (disabled || isDictating) return paste.text;
 
       const imageFiles = collectImageFiles(blobs);
       const otherFiles = blobs.filter((file) => !isRasterImageFile(file));
@@ -568,16 +566,7 @@ function useComposerPaste(args: ComposerPasteArgs): (paste: PromptPaste) => stri
       // composer consume the paste, so their text stays out of the draft.
       return didPasteFiles ? null : paste.text || null;
     },
-    [
-      disabled,
-      isConnected,
-      isDictating,
-      isRealtimeVoiceForCurrentAgent,
-      isSubmitLoading,
-      onAddImages,
-      onPasteFiles,
-      onPasteImages,
-    ],
+    [disabled, isConnected, isDictating, isSubmitLoading, onAddImages, onPasteFiles, onPasteImages],
   );
 }
 
@@ -941,7 +930,10 @@ function resolvePrimaryActionKind(input: {
   isAgentRunning: boolean;
   isSubmitLoading: boolean;
   offersVoiceMode: boolean;
+  isVoiceModeOn: boolean;
 }): PrimaryActionKind {
+  // Beside the voice controls the text field has its own job: it always offers Send, never a Stop.
+  if (input.isVoiceModeOn) return "send";
   if (input.hasSendableContent || input.allowEmptySubmit) return "send";
   if (input.isAgentRunning) return "active";
   if (input.isSubmitLoading) return "send";
@@ -1132,6 +1124,8 @@ interface SendButtonStateInput {
   onSubmitLoadingPress: (() => void) | undefined;
   defaultSendBehavior: "interrupt" | "steer" | "queue";
   isAgentRunning: boolean;
+  isVoiceModeOn: boolean;
+  isEmpty: boolean;
 }
 
 interface SendButtonStateOutput {
@@ -1141,10 +1135,15 @@ interface SendButtonStateOutput {
 }
 
 function computeSendButtonState(input: SendButtonStateInput): SendButtonStateOutput {
+  // In voice mode the button stays a send button: it never stops the agent, and has nothing to do when empty.
   const canPressLoadingButton =
-    input.isSubmitLoading && typeof input.onSubmitLoadingPress === "function";
+    !input.isVoiceModeOn &&
+    input.isSubmitLoading &&
+    typeof input.onSubmitLoadingPress === "function";
   const isSendButtonDisabled =
-    input.disabled || (!canPressLoadingButton && (input.isSubmitDisabled || input.isSubmitLoading));
+    input.disabled ||
+    (input.isVoiceModeOn && input.isEmpty) ||
+    (!canPressLoadingButton && (input.isSubmitDisabled || input.isSubmitLoading));
   const defaultActionQueues = input.defaultSendBehavior === "queue" && input.isAgentRunning;
   return { canPressLoadingButton, isSendButtonDisabled, defaultActionQueues };
 }
@@ -1681,7 +1680,8 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
     }, [showDictationOverlay]);
     const showRealtimeOverlay = isRealtimeVoiceForCurrentAgent;
     const showOverlay = showDictationOverlay || showRealtimeOverlay;
-    const surfacePresentation = resolveComposerSurfacePresentation(showOverlay);
+    const splitVoice = showRealtimeOverlay && !showDictationOverlay;
+    const surfacePresentation = resolveComposerSurfacePresentation(showOverlay, splitVoice);
 
     useEffect(() => {
       if (isDictating || isDictationProcessing) {
@@ -1879,7 +1879,6 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       isSubmitLoading,
       disabled,
       isDictating,
-      isRealtimeVoiceForCurrentAgent,
       onAddImages,
       onPasteFiles,
       onPasteImages,
@@ -1935,16 +1934,18 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       ],
     );
 
+    const hasSendableContent = hasSendableComposerContent({
+      hasText: hasLiveText,
+      attachments,
+      hasExternalContent,
+    });
     const primaryActionKind = resolvePrimaryActionKind({
-      hasSendableContent: hasSendableComposerContent({
-        hasText: hasLiveText,
-        attachments,
-        hasExternalContent,
-      }),
+      hasSendableContent,
       allowEmptySubmit,
       isAgentRunning,
       isSubmitLoading,
       offersVoiceMode: voiceModeContent != null,
+      isVoiceModeOn: isRealtimeVoiceForCurrentAgent,
     });
     const { canPressLoadingButton, isSendButtonDisabled, defaultActionQueues } =
       computeSendButtonState({
@@ -1954,6 +1955,8 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
         onSubmitLoadingPress,
         defaultSendBehavior,
         isAgentRunning,
+        isVoiceModeOn: isRealtimeVoiceForCurrentAgent,
+        isEmpty: !hasSendableContent && !allowEmptySubmit,
       });
     useIosHardwareKeyboardSubmit({
       isEnabled: isInputFocused && !isSendButtonDisabled,
@@ -2057,6 +2060,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
         inputWrapperStyle,
         hasEmptyResult && { display: "none" as const },
         { opacity: surfacePresentation.input.opacity },
+        splitVoice && styles.inputWrapperSplit,
       ],
       [
         inputWrapperStyle,
@@ -2066,6 +2070,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
         showFocusBorder,
         hasEmptyResult,
         surfacePresentation.input.opacity,
+        splitVoice,
       ],
     );
     // Static content grows with its own text instead of the editor's height bounds.
@@ -2098,8 +2103,9 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       () => [
         !hasEmptyResult && styles.overlayContainer,
         { opacity: surfacePresentation.overlay.opacity },
+        splitVoice && styles.overlayContainerSplit,
       ],
-      [hasEmptyResult, surfacePresentation.overlay.opacity],
+      [hasEmptyResult, surfacePresentation.overlay.opacity, splitVoice],
     );
 
     const renderAttachButtonIcon = useCallback(
@@ -2197,9 +2203,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
             onChangeText={handleInputChange}
             onFocus={handleInputFocus}
             onBlur={handleInputBlur}
-            editable={
-              !hasEmptyResult && !isDictating && !isRealtimeVoiceForCurrentAgent && !disabled
-            }
+            editable={!hasEmptyResult && !isDictating && !disabled}
             reserveEnter={composerSubmitBehavior === "submit"}
             onKeyPress={shouldHandleKeyPress ? handleDesktopKeyPress : undefined}
             onSelectionChange={handleSelectionChange}
@@ -2237,7 +2241,6 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
         handleInputBlur,
         hasEmptyResult,
         isDictating,
-        isRealtimeVoiceForCurrentAgent,
         disabled,
         composerSubmitBehavior,
         shouldHandleKeyPress,
@@ -2629,6 +2632,21 @@ const styles = StyleSheet.create((theme: Theme) => ({
     height: "100%",
     right: 0,
     bottom: 0,
+  },
+  // Voice mode: a row of its own above the text field on narrow screens, a column on the left on wide ones,
+  // wide enough for the meter and three buttons (a quarter of a landscape phone is not).
+  inputWrapperSplit: {
+    width: { xs: "100%", md: "auto" },
+    alignSelf: { xs: "flex-end", md: "stretch" },
+    marginLeft: { xs: 0, md: VOICE_COLUMN_WIDTH },
+    marginTop: { xs: VOICE_ROW_HEIGHT + theme.spacing[2], md: 0 },
+  },
+  overlayContainerSplit: {
+    right: { xs: 0, md: "auto" },
+    bottom: { xs: "auto", md: 0 },
+    width: { xs: "100%", md: VOICE_COLUMN_WIDTH },
+    height: { xs: VOICE_ROW_HEIGHT, md: "100%" },
+    paddingRight: { xs: 0, md: theme.spacing[2] },
   },
 })) as unknown as Record<string, object>;
 
