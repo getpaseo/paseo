@@ -3,6 +3,7 @@ import type { AgentProfile } from "@getpaseo/protocol/messages";
 import { buildSettingsHostSectionRoute } from "@/utils/host-routes";
 import { gotoAppShell, openSettings } from "./app";
 import { connectDaemonClient } from "./daemon-client-loader";
+import type { ClientRequestRouteHandle, DaemonWebSocketGate } from "./daemon-websocket-gate";
 import { getServerId } from "./server-id";
 import { expectAppRoute } from "./route-assertions";
 import { openSettingsHost } from "./settings";
@@ -44,6 +45,39 @@ export async function seedAgentProfiles(profiles: AgentProfile[]): Promise<HostS
       await client.close().catch(() => undefined);
     },
   };
+}
+
+/** Changes the host's profiles the way a second client would, over its own connection. */
+async function changeAgentProfilesElsewhere(
+  change: (current: AgentProfile[]) => AgentProfile[],
+): Promise<void> {
+  const client = await connectAgentProfilesClient();
+  try {
+    const current = (await client.getDaemonConfig()).config.agentProfiles ?? [];
+    await client.patchDaemonConfig({ agentProfiles: change(current) });
+  } finally {
+    await client.close().catch(() => undefined);
+  }
+}
+
+export async function removeAgentProfileElsewhere(profileId: string): Promise<void> {
+  await changeAgentProfilesElsewhere((current) =>
+    current.filter((profile) => profile.id !== profileId),
+  );
+}
+
+export async function renameAgentProfileElsewhere(profileId: string, name: string): Promise<void> {
+  await changeAgentProfilesElsewhere((current) =>
+    current.map((profile) => (profile.id === profileId ? { ...profile, name } : profile)),
+  );
+}
+
+/** Keeps every host config write unanswered until released. Install the gate before navigating. */
+export function holdHostConfigWrites(gate: DaemonWebSocketGate): ClientRequestRouteHandle {
+  return gate.routeClientRequests(
+    (request) => (request.type === "set_daemon_config_request" ? "hold" : null),
+    "Config write held",
+  );
 }
 
 export async function stageLegacyFavoritesForHostMigration(
@@ -354,7 +388,7 @@ async function fillAgentProfileForm(page: Page, draft: AgentProfileDraft): Promi
 }
 
 async function saveAgentProfile(page: Page): Promise<void> {
-  await page.getByTestId("agent-profile-save-button").click();
+  await pressSaveAgentProfile(page);
   await expect(editSurface(page)).toHaveCount(0, { timeout: 30_000 });
 }
 
@@ -423,14 +457,69 @@ export async function saveOpenAgentProfile(page: Page): Promise<void> {
   await saveAgentProfile(page);
 }
 
+export async function pressSaveAgentProfile(page: Page): Promise<void> {
+  await page.getByTestId("agent-profile-save-button").click();
+}
+
+/** Duplicates from the open drawer when it holds no unsaved changes, so nothing is asked. */
+export async function duplicateOpenAgentProfile(page: Page): Promise<void> {
+  await page.getByTestId("agent-profile-drawer-more").click();
+  await page.getByTestId("agent-profile-drawer-duplicate").click();
+}
+
+/** Answers the one question `ask` raises and resolves with what it said. */
+async function answerDialog(
+  page: Page,
+  decision: "accept" | "dismiss",
+  ask: () => Promise<unknown>,
+): Promise<string> {
+  const asked = page.waitForEvent("dialog").then(async (dialog) => {
+    const message = dialog.message();
+    await dialog[decision]();
+    return message;
+  });
+  await ask();
+  return asked;
+}
+
+/** Answers the drawer's Remove question and resolves with what it asked. */
+export async function removeOpenDrawerAgentProfileWithConfirm(
+  page: Page,
+  decision: "accept" | "dismiss",
+): Promise<string> {
+  return answerDialog(page, decision, async () => {
+    await page.getByTestId("agent-profile-drawer-more").click();
+    await page.getByTestId("agent-profile-drawer-remove").click();
+  });
+}
+
+/** The open editor, drawer or sheet, shows why its last write failed and stays open. */
+export async function expectOpenAgentProfileError(page: Page, message: string): Promise<void> {
+  await expect(editSurface(page).getByTestId("agent-profile-submit-error")).toHaveText(message, {
+    timeout: 30_000,
+  });
+}
+
+export async function expectDrawerWritesOpen(page: Page): Promise<void> {
+  await expect(page.getByTestId("agent-profile-save-button")).toBeEnabled();
+  await expect(page.getByTestId("agent-profile-drawer-more")).toBeEnabled();
+}
+
+export async function expectDrawerWritesLocked(page: Page): Promise<void> {
+  await expect(page.getByTestId("agent-profile-save-button")).toBeDisabled();
+  await expect(page.getByTestId("agent-profile-drawer-more")).toBeDisabled();
+}
+
+export async function expectModalWritesLocked(page: Page): Promise<void> {
+  await expect(page.getByTestId("agent-profile-save-button")).toBeDisabled();
+  await expect(page.getByTestId("agent-profile-modal-remove-button")).toBeDisabled();
+}
+
 export async function duplicateOpenAgentProfileWithConfirm(
   page: Page,
   decision: "accept" | "dismiss",
 ): Promise<void> {
-  await answerDiscardQuestion(page, decision, async () => {
-    await page.getByTestId("agent-profile-drawer-more").click();
-    await page.getByTestId("agent-profile-drawer-duplicate").click();
-  });
+  await answerDiscardQuestion(page, decision, () => duplicateOpenAgentProfile(page));
 }
 
 export async function openEditProfileFromModelRow(
@@ -451,17 +540,10 @@ export async function removeOpenModalAgentProfileWithConfirm(
   page: Page,
   decision: "accept" | "dismiss",
 ): Promise<void> {
-  const dialogMessage = page.waitForEvent("dialog").then(async (dialog) => {
-    const message = dialog.message();
-    if (decision === "accept") {
-      await dialog.accept();
-    } else {
-      await dialog.dismiss();
-    }
-    return message;
-  });
-  await page.getByTestId("agent-profile-modal-remove-button").click();
-  expect(await dialogMessage).toMatch(/remove/i);
+  const asked = await answerDialog(page, decision, () =>
+    page.getByTestId("agent-profile-modal-remove-button").click(),
+  );
+  expect(asked).toMatch(/remove/i);
 }
 
 export async function switchSettingsSectionWithConfirm(

@@ -24,7 +24,7 @@ export interface AgentProfileEditModalProps {
   collapsibleDefaults?: boolean;
   onClose: () => void;
   onSave: (value: AgentProfileValue) => Promise<void>;
-  onRemove?: (profileId: string) => void;
+  onRemove?: (profile: AgentProfile, remove: AgentProfileFormSession["remove"]) => void;
 }
 
 function openKey(props: AgentProfileEditModalProps): string {
@@ -138,7 +138,7 @@ function AgentProfileEditModalContent({
   onDismiss: () => void;
 }): ReactElement {
   const { t } = useTranslation();
-  const { model, state, save } = session;
+  const { model, state, save, remove } = session;
 
   const sheetHeader = useMemo<SheetHeader>(
     () => ({
@@ -165,8 +165,8 @@ function AgentProfileEditModalContent({
     if (!profile || !onRemove) {
       return;
     }
-    onRemove(profile.id);
-  }, [onRemove, profile]);
+    onRemove(profile, remove);
+  }, [onRemove, profile, remove]);
 
   const footer = useMemo(
     () => (
@@ -196,7 +196,7 @@ function AgentProfileEditModalContent({
             variant="default"
             onPress={handleSavePress}
             disabled={!state.canSubmit}
-            loading={state.isSubmitting}
+            loading={state.pendingWrite === "save"}
             testID="agent-profile-save-button"
           >
             {t("settings.host.agentProfiles.save")}
@@ -213,6 +213,7 @@ function AgentProfileEditModalContent({
       profile,
       state.canSubmit,
       state.isSubmitting,
+      state.pendingWrite,
       t,
     ],
   );

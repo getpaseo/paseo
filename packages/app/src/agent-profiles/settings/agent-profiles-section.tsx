@@ -22,23 +22,23 @@ import { foregroundIconColorMapping } from "@/components/ui/icon-color";
 import { SearchField } from "@/components/ui/search-field";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { useSettingsLeave, useSettingsUnsavedChanges } from "@/components/settings/unsaved-changes";
-import { useToast } from "@/contexts/toast-context";
+import { useKeyedState } from "@/hooks/use-keyed-state";
 import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
 import { useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import { settingsStyles } from "@/styles/settings";
 import { ICON_SIZE } from "@/styles/theme";
-import { confirmDialog } from "@/utils/confirm-dialog";
 import { WindowChromeRegion } from "@/utils/desktop-window";
-import { toErrorMessage } from "@/utils/error-messages";
-import { generateAgentProfileId } from "../internal/profile-id";
 import type { AgentProfileValue } from "../internal/profile-form-model";
 import { buildAgentProfileTags } from "../internal/profile-summary";
 import {
-  removeAgentProfileById,
-  useAgentProfiles,
-  type AgentProfileListUpdater,
-} from "../internal/use-agent-profiles";
-import { useAgentProfileFormSession } from "../internal/use-profile-form-model";
+  useAgentProfileActions,
+  useReportAgentProfileWriteError,
+} from "../internal/use-agent-profile-actions";
+import { useAgentProfiles } from "../internal/use-agent-profiles";
+import {
+  useAgentProfileFormSession,
+  type AgentProfileFormSession,
+} from "../internal/use-profile-form-model";
 import { AGENT_PROFILE_DRAWER_WIDTH, AgentProfileDrawer } from "./agent-profile-drawer";
 import { AgentProfileEditModal } from "./agent-profile-edit-modal";
 import {
@@ -231,41 +231,21 @@ function RosterCardContent({
   );
 }
 
-function duplicateAgentProfileById(
-  current: readonly AgentProfile[],
-  id: string,
-  formatCopyName: (name: string) => string,
-): { next: AgentProfile[]; copyId: string } | null {
-  const index = current.findIndex((entry) => entry.id === id);
-  if (index < 0) {
-    return null;
-  }
-  const source = current[index];
-  const copy: AgentProfile = {
-    ...source,
-    id: generateAgentProfileId(),
-    name: formatCopyName(source.name),
-  };
-  const next = [...current];
-  next.splice(index + 1, 0, copy);
-  return { next, copyId: copy.id };
-}
-
 interface DiscardApprovalTicket {
   token: number;
   revision: number;
 }
 
 function useAgentProfileRosterActions({
+  serverId,
   profiles,
-  mutateProfiles,
   confirmReplaceDraft,
   editTarget,
   applyDelayedEditTarget,
   closeIfEditingProfile,
 }: {
+  serverId: string;
   profiles: AgentProfile[] | null | undefined;
-  mutateProfiles: (updater: AgentProfileListUpdater) => Promise<AgentProfile[] | null>;
   confirmReplaceDraft: (action: (ticket: DiscardApprovalTicket) => void) => void;
   editTarget: EditTarget | null;
   applyDelayedEditTarget: (
@@ -275,112 +255,55 @@ function useAgentProfileRosterActions({
   ) => void;
   closeIfEditingProfile: (profileId: string) => void;
 }) {
-  const { t } = useTranslation();
-  const toast = useToast();
+  const actions = useAgentProfileActions(serverId);
+  const reportError = useReportAgentProfileWriteError();
 
   const handleSave = useCallback(
     async (value: AgentProfileValue) => {
-      const editingId = editTarget?.mode === "edit" ? editTarget.profileId : null;
-      // The edited profile is replaced, not merged: `value` omits cleared fields.
-      await mutateProfiles((current) =>
-        editingId
-          ? current.map((entry) => (entry.id === editingId ? { id: entry.id, ...value } : entry))
-          : [...current, { id: generateAgentProfileId(), ...value }],
-      );
+      await actions.save(editTarget?.mode === "edit" ? editTarget.profileId : null, value);
     },
-    [editTarget, mutateProfiles],
+    [actions, editTarget],
   );
 
-  const persistMutation = useCallback(
-    async (updater: AgentProfileListUpdater): Promise<boolean> => {
+  // A write started from the list has no editor to show why it failed.
+  const writeFromList = useCallback(
+    async <T,>(write: () => Promise<T>): Promise<T | null> => {
       try {
-        const written = await mutateProfiles(updater);
-        return written !== null;
+        return await write();
       } catch (error) {
-        const detail = toErrorMessage(error);
-        toast.error(
-          detail
-            ? `${t("common.errors.unableToSave")}: ${detail}`
-            : t("common.errors.unableToSave"),
-        );
-        return false;
+        reportError(error);
+        return null;
       }
     },
-    [mutateProfiles, t, toast],
+    [reportError],
   );
 
   const handleDragEnd = useCallback(
     (reordered: AgentProfile[]) => {
       const orderedIds = reordered.map((entry) => entry.id);
-      void persistMutation((current) => {
-        const byId = new Map(current.map((entry) => [entry.id, entry]));
-        const next: AgentProfile[] = [];
-        for (const id of orderedIds) {
-          const entry = byId.get(id);
-          if (entry) {
-            next.push(entry);
-            byId.delete(id);
-          }
-        }
-        for (const remaining of byId.values()) {
-          next.push(remaining);
-        }
-        return next;
-      });
+      void writeFromList(() => actions.reorder(orderedIds));
     },
-    [persistMutation],
+    [actions, writeFromList],
   );
 
-  const reorderByOffset = useCallback(
-    (id: string, offset: -1 | 1) => {
-      void persistMutation((current) => {
-        const index = current.findIndex((entry) => entry.id === id);
-        const target = index + offset;
-        if (index < 0 || target < 0 || target >= current.length) {
-          return null;
-        }
-        const next = [...current];
-        const [item] = next.splice(index, 1);
-        next.splice(target, 0, item);
-        return next;
-      });
-    },
-    [persistMutation],
+  const handleMoveUp = useCallback(
+    (id: string) => void writeFromList(() => actions.move(id, "up")),
+    [actions, writeFromList],
   );
-
-  const handleMoveUp = useCallback((id: string) => reorderByOffset(id, -1), [reorderByOffset]);
-  const handleMoveDown = useCallback((id: string) => reorderByOffset(id, 1), [reorderByOffset]);
-
+  const handleMoveDown = useCallback(
+    (id: string) => void writeFromList(() => actions.move(id, "down")),
+    [actions, writeFromList],
+  );
   const handleMoveToTop = useCallback(
-    (id: string) => {
-      void persistMutation((current) => {
-        const index = current.findIndex((entry) => entry.id === id);
-        if (index <= 0) {
-          return null;
-        }
-        const next = [...current];
-        const [item] = next.splice(index, 1);
-        next.unshift(item);
-        return next;
-      });
-    },
-    [persistMutation],
+    (id: string) => void writeFromList(() => actions.move(id, "top")),
+    [actions, writeFromList],
   );
 
-  const handleDuplicate = useCallback(
-    (id: string) => {
-      const formatCopyName = (name: string) => t("settings.host.agentProfiles.copyName", { name });
-      const duplicate = async (ticket: DiscardApprovalTicket) => {
-        let copyId: string | null = null;
-        const saved = await persistMutation((current) => {
-          const result = duplicateAgentProfileById(current, id, formatCopyName);
-          if (!result) {
-            return null;
-          }
-          copyId = result.copyId;
-          return result.next;
-        });
-        if (saved && copyId) {
+  const duplicateThenOpen = useCallback(
+    (duplicate: AgentProfileFormSession["duplicate"]) => {
+      const copy = async (ticket: DiscardApprovalTicket) => {
+        const copyId = await duplicate();
+        if (copyId !== null) {
           // Only open the copy if no newer editor session or draft edit happened since confirmation.
           applyDelayedEditTarget(
             ticket.token,
@@ -389,9 +312,26 @@ function useAgentProfileRosterActions({
           );
         }
       };
-      confirmReplaceDraft((ticket) => void duplicate(ticket));
+      confirmReplaceDraft((ticket) => void copy(ticket));
     },
-    [applyDelayedEditTarget, confirmReplaceDraft, persistMutation, t],
+    [applyDelayedEditTarget, confirmReplaceDraft],
+  );
+
+  const handleDuplicate = useCallback(
+    (id: string) => duplicateThenOpen(() => writeFromList(() => actions.duplicate(id))),
+    [actions, duplicateThenOpen, writeFromList],
+  );
+
+  const removeThenClose = useCallback(
+    (profile: AgentProfile, remove: AgentProfileFormSession["remove"]) => {
+      const run = async () => {
+        if ((await actions.confirmRemove(profile)) && (await remove())) {
+          closeIfEditingProfile(profile.id);
+        }
+      };
+      void run();
+    },
+    [actions, closeIfEditingProfile],
   );
 
   const handleRemove = useCallback(
@@ -400,25 +340,15 @@ function useAgentProfileRosterActions({
       if (!profile) {
         return;
       }
-      const confirmAndRemove = async () => {
-        const confirmed = await confirmDialog({
-          title: t("settings.host.agentProfiles.removeConfirmTitle"),
-          message: t("settings.host.agentProfiles.removeConfirmMessage", { name: profile.name }),
-          confirmLabel: t("settings.host.agentProfiles.remove"),
-          cancelLabel: t("common.actions.cancel"),
-          destructive: true,
+      removeThenClose(profile, async () => {
+        const removed = await writeFromList(async () => {
+          await actions.remove(id);
+          return true;
         });
-        if (!confirmed) {
-          return;
-        }
-        const removed = await persistMutation((current) => removeAgentProfileById(current, id));
-        if (removed) {
-          closeIfEditingProfile(id);
-        }
-      };
-      void confirmAndRemove();
+        return removed ?? false;
+      });
     },
-    [closeIfEditingProfile, persistMutation, profiles, t],
+    [actions, profiles, removeThenClose, writeFromList],
   );
 
   return {
@@ -429,6 +359,8 @@ function useAgentProfileRosterActions({
     handleMoveToTop,
     handleDuplicate,
     handleRemove,
+    duplicateThenOpen,
+    removeThenClose,
   };
 }
 
@@ -544,8 +476,8 @@ function AgentProfileEditorHost({
   onClose: () => void;
   onSaved: (savedToken: number) => void;
   onSave: (value: AgentProfileValue) => Promise<void>;
-  onDuplicate: (profileId: string) => void;
-  onRemove: (profileId: string) => void;
+  onDuplicate: (duplicate: AgentProfileFormSession["duplicate"]) => void;
+  onRemove: (profile: AgentProfile, remove: AgentProfileFormSession["remove"]) => void;
 }): ReactElement {
   const { t } = useTranslation();
   const handleSaved = useCallback(() => onSaved(sessionToken), [onSaved, sessionToken]);
@@ -627,7 +559,7 @@ export function AgentProfilesPage({
   const { t } = useTranslation();
   const isCompact = useIsCompactFormFactor();
   const isConnected = useHostRuntimeIsConnected(serverId);
-  const { profiles, isSupported, mutateProfiles } = useAgentProfiles(serverId);
+  const { profiles, isSupported } = useAgentProfiles(serverId);
   const { entries } = useProvidersSnapshot(serverId, { cwd: null });
   const [editorState, setEditorState] = useState<{ target: EditTarget | null; token: number }>({
     target: null,
@@ -777,9 +709,11 @@ export function AgentProfilesPage({
     handleMoveToTop,
     handleDuplicate,
     handleRemove,
+    duplicateThenOpen,
+    removeThenClose,
   } = useAgentProfileRosterActions({
+    serverId,
     profiles,
-    mutateProfiles,
     confirmReplaceDraft,
     editTarget,
     applyDelayedEditTarget,
@@ -868,8 +802,17 @@ export function AgentProfilesPage({
     );
   }, [handleAddOpen, isAvailable, profiles, t]);
 
+  // The editor keeps the profile it opened on, so one removed elsewhere leaves the draft on screen.
+  const [openedProfile, setOpenedProfile] = useKeyedState<AgentProfile | undefined>(
+    String(editorState.token),
+    undefined,
+  );
+  if (!openedProfile && activeProfile) {
+    setOpenedProfile(activeProfile);
+  }
+  const editorProfile = openedProfile ?? activeProfile;
   const editorTarget =
-    editTarget && (editTarget.mode === "create" || activeProfile) ? editTarget : null;
+    editTarget && (editTarget.mode === "create" || editorProfile) ? editTarget : null;
   const canStepNext = activeIndex >= 0 && activeIndex < totalCount - 1;
 
   return (
@@ -924,7 +867,7 @@ export function AgentProfilesPage({
           sessionToken={editorState.token}
           serverId={serverId}
           mode={editorTarget.mode}
-          profile={activeProfile}
+          profile={editorProfile}
           canUseDrawer={canUseDrawer}
           dockDrawer={dockDrawer}
           canStepPrev={activeIndex > 0}
@@ -935,8 +878,8 @@ export function AgentProfilesPage({
           onClose={handleEditClose}
           onSaved={handleSavedClose}
           onSave={handleSave}
-          onDuplicate={handleDuplicate}
-          onRemove={handleRemove}
+          onDuplicate={duplicateThenOpen}
+          onRemove={removeThenClose}
         />
       ) : null}
     </View>

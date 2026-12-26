@@ -3,12 +3,17 @@ import type { AgentProfile } from "@getpaseo/protocol/messages";
 import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
 import { toErrorMessage } from "@/utils/error-messages";
 import {
+  useAgentProfileActions,
+  useReportAgentProfileWriteError,
+} from "./use-agent-profile-actions";
+import {
   openAgentProfileForm,
   type AgentProfileFormModel,
   type AgentProfileFormSnapshot,
   type AgentProfileFormState,
   type AgentProfileSeed,
   type AgentProfileValue,
+  type AgentProfileWriteKind,
 } from "./profile-form-model";
 import { useAgentProfileFormCatalog, useAgentProfileFormControls } from "./use-profile-form-inputs";
 
@@ -38,7 +43,15 @@ export interface AgentProfileFormSession {
   model: AgentProfileFormModel;
   state: AgentProfileFormState;
   isDirty: boolean;
+  /**
+   * The editor's writes. One runs at a time, and why one failed stays on the form. `save` and
+   * `remove` resolve to whether the host was written.
+   */
   save: () => Promise<boolean>;
+  /** Copies the profile the editor opened on. Resolves with the copy's id, or `null`. */
+  duplicate: () => Promise<string | null>;
+  /** Removes it without asking. */
+  remove: () => Promise<boolean>;
 }
 
 /**
@@ -75,6 +88,9 @@ export function useAgentProfileFormSession({
   useAgentProfileFormCatalog({ serverId, model });
   useAgentProfileFormControls({ serverId, model, state });
   const mountedRef = useRef(true);
+  const reportError = useReportAgentProfileWriteError();
+  const actions = useAgentProfileActions(serverId);
+  const profileId = profile?.id;
 
   useEffect(() => {
     mountedRef.current = true;
@@ -83,14 +99,33 @@ export function useAgentProfileFormSession({
     };
   }, []);
 
+  const runWrite = useCallback(
+    async <T>(kind: AgentProfileWriteKind, write: () => Promise<T>): Promise<T | null> => {
+      if (!model.startWrite(kind)) {
+        return null;
+      }
+      try {
+        const written = await write();
+        model.finishWrite(null);
+        return written;
+      } catch (error) {
+        model.finishWrite(toErrorMessage(error));
+        // An editor that was left cannot show the failure.
+        if (!mountedRef.current) {
+          reportError(error);
+        }
+        return null;
+      }
+    },
+    [model, reportError],
+  );
+
   const save = useCallback(async (): Promise<boolean> => {
     const value = model.getState().submitValue;
     if (!value) {
       return false;
     }
-    model.setSubmitError(null);
-    model.setSubmitting(true);
-    try {
+    const saved = await runWrite("save", async () => {
       await onSave(value);
       // Only notify completion while this session is still active; switching profiles
       // mid-save unmounts this session and must not close the next editor's draft.
@@ -98,13 +133,30 @@ export function useAgentProfileFormSession({
         onSaved();
       }
       return true;
-    } catch (error) {
-      model.setSubmitError(toErrorMessage(error));
-      return false;
-    } finally {
-      model.setSubmitting(false);
-    }
-  }, [model, onSave, onSaved]);
+    });
+    return saved ?? false;
+  }, [model, onSave, onSaved, runWrite]);
 
-  return useMemo(() => ({ model, state, isDirty: state.isDirty, save }), [model, save, state]);
+  const duplicate = useCallback(async (): Promise<string | null> => {
+    if (profileId === undefined) {
+      return null;
+    }
+    return runWrite("duplicate", () => actions.duplicate(profileId));
+  }, [actions, profileId, runWrite]);
+
+  const remove = useCallback(async (): Promise<boolean> => {
+    if (profileId === undefined) {
+      return false;
+    }
+    const removed = await runWrite("remove", async () => {
+      await actions.remove(profileId);
+      return true;
+    });
+    return removed ?? false;
+  }, [actions, profileId, runWrite]);
+
+  return useMemo(
+    () => ({ model, state, isDirty: state.isDirty, save, duplicate, remove }),
+    [duplicate, model, remove, save, state],
+  );
 }

@@ -10,6 +10,7 @@ import {
   browserHistoryJumpWithConfirm,
   createAgentProfile,
   createAgentProfileFromEmptyState,
+  duplicateOpenAgentProfile,
   duplicateOpenAgentProfileWithConfirm,
   editAgentProfile,
   expectAgentProfile,
@@ -18,8 +19,11 @@ import {
   expectAgentProfileNotesDraft,
   expectAgentProfileOrder,
   expectAgentProfileTagsGone,
+  expectDrawerWritesLocked,
   expectHostAgentProfiles,
   expectNoAgentProfiles,
+  expectOpenAgentProfileError,
+  holdHostConfigWrites,
   fillAgentProfileName,
   fillAgentProfileNotes,
   moveAgentProfileUp,
@@ -27,8 +31,13 @@ import {
   openAgentProfileSettings,
   openCompactAgentProfileSettings,
   openCreateAgentProfileEditor,
+  pressSaveAgentProfile,
   recordDiscardQuestions,
   removeAgentProfile,
+  removeAgentProfileElsewhere,
+  removeOpenDrawerAgentProfileWithConfirm,
+  renameAgentProfileElsewhere,
+  expectDrawerWritesOpen,
   saveOpenAgentProfile,
   seedAgentProfiles,
   stageLegacyFavoritesForHostMigration,
@@ -37,6 +46,7 @@ import {
 } from "../support/helpers/agent-profiles";
 
 const MOCK_PROVIDER_LABEL = "Mock Load Test";
+const PROFILE_GONE = "This profile no longer exists";
 
 function refuseHostConfigWrites(request: ClientRequest) {
   return request.type === "set_daemon_config_request" ? "refuse" : null;
@@ -257,6 +267,115 @@ test.describe("Agent profiles settings", () => {
         await duplicateOpenAgentProfileWithConfirm(page, "accept");
         await expectAgentProfileOrder(page, ["UI work", "UI work (copy)"]);
         await expectAgentProfileNameDraft(page, "UI work (copy)");
+      });
+    } finally {
+      await seed.restore();
+    }
+  });
+
+  test("an editor whose profile was removed elsewhere keeps the draft and says so", async ({
+    page,
+  }) => {
+    const removed = {
+      id: "agent_profile_e2e_gone",
+      name: "UI work",
+      provider: "mock",
+      model: "one-minute-stream",
+    };
+    const kept = {
+      id: "agent_profile_e2e_kept",
+      name: "Deep review",
+      provider: "mock",
+      model: "five-minute-stream",
+    };
+    const seed = await seedAgentProfiles([removed, kept]);
+
+    try {
+      await page.setViewportSize({ width: 1680, height: 900 });
+      await openAgentProfileSettings(page);
+      await openAgentProfileEditor(page, "UI work");
+      await fillAgentProfileName(page, "Draft name");
+
+      await test.step("Remove asks with the name the profile has now", async () => {
+        await renameAgentProfileElsewhere(removed.id, "UI polish");
+        await expect(agentProfileRow(page, "UI polish")).toBeVisible();
+        const asked = await removeOpenDrawerAgentProfileWithConfirm(page, "dismiss");
+        expect(asked).toContain('Remove "UI polish"?');
+      });
+
+      await test.step("removing it elsewhere leaves the editor and its draft", async () => {
+        await removeAgentProfileElsewhere(removed.id);
+        await expect(agentProfileRow(page, "UI polish")).toHaveCount(0);
+        await expectAgentProfileNameDraft(page, "Draft name");
+      });
+
+      await test.step("Save says the profile is gone and writes nothing", async () => {
+        await pressSaveAgentProfile(page);
+        await expectOpenAgentProfileError(page, PROFILE_GONE);
+        await expectAgentProfileNameDraft(page, "Draft name");
+        await expectDrawerWritesOpen(page);
+        await expectHostAgentProfiles([kept]);
+      });
+
+      await test.step("Remove closes the editor with nothing to report", async () => {
+        await removeOpenDrawerAgentProfileWithConfirm(page, "accept");
+        await expect(page.getByTestId("agent-profile-drawer")).toHaveCount(0);
+        await expect(page.getByTestId("app-toast-message")).toHaveCount(0);
+        await expectHostAgentProfiles([kept]);
+      });
+
+      await test.step("Duplicate says the profile is gone and creates nothing", async () => {
+        await openAgentProfileEditor(page, "Deep review");
+        await removeAgentProfileElsewhere(kept.id);
+        await expect(agentProfileRow(page, "Deep review")).toHaveCount(0);
+        await duplicateOpenAgentProfile(page);
+        await expectOpenAgentProfileError(page, PROFILE_GONE);
+        await expectAgentProfileNameDraft(page, "Deep review");
+        await expectDrawerWritesOpen(page);
+        await expectHostAgentProfiles([]);
+      });
+    } finally {
+      await seed.restore();
+    }
+  });
+
+  test("the drawer offers no second write while Duplicate or Remove is running", async ({
+    page,
+  }) => {
+    const seed = await seedAgentProfiles([
+      {
+        id: "agent_profile_e2e_lock",
+        name: "UI work",
+        provider: "mock",
+        model: "one-minute-stream",
+      },
+    ]);
+
+    try {
+      const gate = await getOrInstallDaemonWebSocketGate(page);
+      await page.setViewportSize({ width: 1680, height: 900 });
+      await openAgentProfileSettings(page);
+      await openAgentProfileEditor(page, "UI work");
+
+      await test.step("Duplicate locks the editor until the copy opens", async () => {
+        const held = holdHostConfigWrites(gate);
+        await duplicateOpenAgentProfile(page);
+        await held.waitForHeldRequest();
+        await expectDrawerWritesLocked(page);
+        held.remove();
+        held.release();
+        await expectAgentProfileNameDraft(page, "UI work (copy)");
+      });
+
+      await test.step("Remove locks the editor until it closes", async () => {
+        const held = holdHostConfigWrites(gate);
+        await removeOpenDrawerAgentProfileWithConfirm(page, "accept");
+        await held.waitForHeldRequest();
+        await expectDrawerWritesLocked(page);
+        held.remove();
+        held.release();
+        await expect(page.getByTestId("agent-profile-drawer")).toHaveCount(0);
+        await expectAgentProfileOrder(page, ["UI work"]);
       });
     } finally {
       await seed.restore();
