@@ -10,6 +10,7 @@ import {
   resolveRelayoutScrollTop,
   shouldApplyRelayoutScroll,
 } from "./model";
+import { createMeasuredAdvances } from "./text-measurement";
 import type { BuildDiffDocumentModelInput, DiffCell, TextMeasurer } from "./types";
 
 const measurer: TextMeasurer = { measure: (text) => Array.from(text).length * 10 };
@@ -233,6 +234,93 @@ describe("diff document model", () => {
     }
   });
 
+  it("produces identical wrapped fragments across ASCII and multi-byte/emoji lines for all measurer modes", () => {
+    const cases = [
+      {
+        text: "const result = computeValue(alpha, beta, gamma) + delta * epsilon;",
+        availableWidth: 90,
+      },
+      {
+        text: "\t\tindented\twith\ttabs\tand\tlong\tidentifiers_for_wrapping_checks",
+        availableWidth: 110,
+      },
+      {
+        text: "narrow",
+        availableWidth: 5,
+      },
+      {
+        text: "short line",
+        availableWidth: 500,
+      },
+      {
+        text: "prefix 中文字体 👨‍👩‍👧‍👦 e\u0301 combining\t🚀 suffix => a === b",
+        availableWidth: 80,
+      },
+    ];
+    const widthOf = (text: string) => {
+      let width = 0;
+      for (const ch of text) {
+        const cp = ch.codePointAt(0) ?? 0;
+        if (cp > 0x7e) width += 14;
+        else if (ch === "i" || ch === "l") width += 6;
+        else width += 10;
+      }
+      return width;
+    };
+    const simpleMeasurer: TextMeasurer = { measure: widthOf };
+    const fullMeasurer: TextMeasurer = {
+      measure: widthOf,
+      measureAdvances(graphemes) {
+        let sum = 0;
+        return graphemes.map((grapheme) => (sum += widthOf(grapheme)));
+      },
+      measureWidth(graphemes) {
+        let sum = 0;
+        for (const grapheme of graphemes) sum += widthOf(grapheme);
+        return sum;
+      },
+    };
+    const referenceMeasurer: TextMeasurer = {
+      measure: widthOf,
+      measureWidth(graphemes) {
+        let sum = 0;
+        for (const grapheme of graphemes) sum += widthOf(grapheme);
+        return sum;
+      },
+    };
+
+    for (const testCase of cases) {
+      const expected = measureFragments({
+        text: testCase.text,
+        availableWidth: testCase.availableWidth,
+        wrapLines: true,
+        lineHeight: 18,
+        measureText: referenceMeasurer,
+      });
+      const fromSimple = measureFragments({
+        text: testCase.text,
+        availableWidth: testCase.availableWidth,
+        wrapLines: true,
+        lineHeight: 18,
+        measureText: simpleMeasurer,
+      });
+      const fromFull = measureFragments({
+        text: testCase.text,
+        availableWidth: testCase.availableWidth,
+        wrapLines: true,
+        lineHeight: 18,
+        measureText: fullMeasurer,
+      });
+      expect(fromSimple).toEqual(expected);
+      expect(fromFull).toEqual(expected);
+      let joinedSimple = "";
+      for (const fragment of fromSimple) {
+        for (const grapheme of fragment.graphemes) joinedSimple += grapheme.text;
+      }
+      expect(joinedSimple).toBe(expected.map((fragment) => fragment.text).join(""));
+    }
+  });
+
   it("measures wrapped ligatures in the exact fragment shaping context", () => {
     const ligatureMeasurer = shapingMeasurer(ligatureWidth);
 
@@ -268,6 +356,83 @@ describe("diff document model", () => {
     expect(fragments.map((fragment) => fragment.text)).toEqual(["ا", "ب"]);
     expect(fragments.map((fragment) => fragment.width)).toEqual([10, 9]);
     expect(fragments[1]?.graphemes[0]?.width).toBe(9);
+  });
+
+  it("matches fallback createMeasuredAdvances bit-exactly on the single-pass ASCII wrap path", () => {
+    const propMeasure = (text: string) => {
+      let width = 0;
+      for (let i = 0; i < text.length; i += 1) {
+        const c = text.charCodeAt(i);
+        if (c === 0x20) width += 3.1;
+        else if (c === 0x69 || c === 0x6c) width += 4.3;
+        else if (c === 0x57 || c === 0x4d) width += 9.7;
+        else width += 7.3;
+      }
+      return width;
+    };
+    const cases = [
+      {
+        text: "const value = fetchData(userId, options) + computeOffset(items.length);",
+        width: 160,
+      },
+      { text: "a\tb\tc\td\te\tf".repeat(12), width: 97.3 },
+      { text: "a".repeat(61) + "\t\t" + "b".repeat(40), width: 113.7 },
+      { text: "a".repeat(62) + "\t" + "b".repeat(40), width: 113.7 },
+      { text: "a".repeat(63) + "\t" + "b".repeat(40), width: 113.7 },
+      { text: "a".repeat(64) + "\t" + "b".repeat(40), width: 113.7 },
+      { text: "abc\tdef", width: 40 }, // spaces === 1 shares ascii[0x20] cache
+      { text: "x".repeat(64), width: 160 },
+      { text: "x".repeat(65), width: 160 },
+      { text: "x".repeat(128), width: 160 },
+      { text: "x".repeat(129), width: 160 },
+      { text: "x".repeat(129), width: 7.3 },
+      { text: "x".repeat(129), width: 5.0 },
+      { text: "a".repeat(50) + "||" + "b".repeat(50), width: 113.7 },
+      { text: "a".repeat(50) + "&&" + "b".repeat(50), width: 113.7 },
+      { text: "iIlLWM ".repeat(24), width: 113.7 },
+    ];
+
+    const baseCalls: string[] = [];
+    const fastCalls: string[] = [];
+    const baseMeasure = (text: string) => {
+      baseCalls.push(text);
+      return propMeasure(text);
+    };
+    const fastMeasure = (text: string) => {
+      fastCalls.push(text);
+      return propMeasure(text);
+    };
+    const rawBase = createMeasuredAdvances(baseMeasure);
+    const rawFast = createMeasuredAdvances(fastMeasure);
+    const fallbackMeasurer: TextMeasurer = {
+      measure: baseMeasure,
+      measureAdvances: (graphemes) => rawBase(graphemes),
+      measureWidth: () => 0,
+    };
+    const fastMeasurer: TextMeasurer = {
+      measure: fastMeasure,
+      measureAdvances: rawFast,
+      measureWidth: () => 0,
+    };
+
+    for (const testCase of cases) {
+      const expected = measureFragments({
+        text: testCase.text,
+        availableWidth: testCase.width,
+        wrapLines: true,
+        lineHeight: 20,
+        measureText: fallbackMeasurer,
+      });
+      const actual = measureFragments({
+        text: testCase.text,
+        availableWidth: testCase.width,
+        wrapLines: true,
+        lineHeight: 20,
+        measureText: fastMeasurer,
+      });
+      expect(actual).toEqual(expected);
+    }
+    expect(fastCalls).toEqual(baseCalls);
   });
 
   it("expands tabs to stable stops while retaining source offsets", () => {

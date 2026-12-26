@@ -40,16 +40,60 @@ export async function highlightCodeWithBudget(
   }
 }
 
-function exceedsSourceBudget(code: string): boolean {
-  if (code.length > HIGHLIGHT_MAX_SOURCE_BYTES) return true;
+interface NodeBufferLike {
+  byteLength: (input: string, encoding: string) => number;
+}
+
+function getNodeBuffer(): NodeBufferLike | undefined {
+  const candidate = (globalThis as { Buffer?: Partial<NodeBufferLike> }).Buffer;
+  return typeof candidate?.byteLength === "function" ? (candidate as NodeBufferLike) : undefined;
+}
+
+const BUFFER_COUNTS_LONE_SURROGATE_AS_3 = getNodeBuffer()?.byteLength("\uD800", "utf8") === 3;
+
+export function exceedsSourceBudget(
+  code: string,
+  maxBytes: number = HIGHLIGHT_MAX_SOURCE_BYTES,
+): boolean {
+  // Every UTF-16 code unit encodes to 1..3 UTF-8 bytes (a valid surrogate pair is
+  // 2 UTF-16 code units -> 4 UTF-8 bytes = 2 bytes/unit; a lone surrogate encodes
+  // to U+FFFD = 3 bytes). Thus: code.length <= utf8Bytes <= code.length * 3.
+  if (code.length * 3 <= maxBytes) return false;
+  if (code.length > maxBytes) return true;
+  const nodeBuffer = getNodeBuffer();
+  if (nodeBuffer !== undefined) {
+    const byteLength = nodeBuffer.byteLength(code, "utf8");
+    if (byteLength > maxBytes) return true;
+    if (BUFFER_COUNTS_LONE_SURROGATE_AS_3) return false;
+    // Some runtimes (e.g. Bun 1.2.x) count lone surrogates as 2 UTF-8 bytes instead of 3.
+    // Every lone surrogate adds at most +1 byte over that count, and there are at most
+    // (byteLength - code.length) lone surrogates, so trueBytes <= 2 * byteLength - code.length.
+    if (byteLength * 2 - code.length <= maxBytes) return false;
+    return utf8ExceedsBudget(code, maxBytes);
+  }
+  return utf8ExceedsBudget(code, maxBytes);
+}
+
+export function utf8ExceedsBudget(code: string, maxBytes: number): boolean {
   let bytes = 0;
-  for (const char of code) {
-    const point = char.codePointAt(0)!;
-    if (point < 0x80) bytes++;
-    else if (point < 0x800) bytes += 2;
-    else if (point < 0x10000) bytes += 3;
-    else bytes += 4;
-    if (bytes > HIGHLIGHT_MAX_SOURCE_BYTES) return true;
+  for (let i = 0, len = code.length; i < len; i++) {
+    const unit = code.charCodeAt(i);
+    if (unit < 0x80) {
+      bytes += 1;
+    } else if (unit < 0x800) {
+      bytes += 2;
+    } else if (unit >= 0xd800 && unit <= 0xdbff && i + 1 < len) {
+      const next = code.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        bytes += 4;
+        i++;
+      } else {
+        bytes += 3;
+      }
+    } else {
+      bytes += 3;
+    }
+    if (bytes > maxBytes) return true;
   }
   return false;
 }

@@ -58,32 +58,70 @@ function usesDiffPathPrefixes(oldPath: string, newPath: string): boolean {
   return oldPath.startsWith("a/") && newPath.startsWith("b/");
 }
 
-function extractPathFromMetadata(lines: string[], prefix: "--- " | "+++ "): string | null {
-  const line = lines.find((candidate) => candidate.startsWith(prefix));
+const DIFF_GIT_PREFIX = "diff --git ";
+const NL_DIFF_GIT_PREFIX = "\ndiff --git ";
+const QUOTED_FIRST_PATH_RE = /^("(?:\\.|[^"\\])*") (.+)$/;
+const QUOTED_SECOND_PATH_RE = /^(.+) ("(?:\\.|[^"\\])*")$/;
+const PREFIXED_PATH_RE = /^a\/(.+) b\/(.+)$/;
+const PLAIN_PATH_RE = /^(\S+)\s+(\S+)$/;
+
+const CHAR_SPACE = 32; // ' '
+const CHAR_PLUS = 43; // '+'
+const CHAR_COMMA = 44; // ','
+const CHAR_MINUS = 45; // '-'
+const CHAR_ZERO = 48; // '0'
+const CHAR_NINE = 57; // '9'
+const CHAR_AT = 64; // '@'
+const CHAR_BACKSLASH = 92; // '\\'
+const CHAR_D = 100; // 'd'
+const CHAR_N = 110; // 'n'
+
+function isBlank(text: string): boolean {
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    if (code > CHAR_SPACE && code !== 0xfeff && code !== 0xa0) {
+      return false;
+    }
+    if (code === CHAR_SPACE || (code >= 9 && code <= 13)) {
+      continue;
+    }
+    return text.trim().length === 0;
+  }
+  return true;
+}
+
+function extractPathFromMetadataLine(line: string | null, prefixLength: number): string | null {
   if (!line) {
     return null;
   }
 
-  const path = unquoteGitPath(line.slice(prefix.length).replace(/\t.*$/, ""));
+  const tabIndex = line.indexOf("\t", prefixLength);
+  const raw = tabIndex === -1 ? line.slice(prefixLength) : line.slice(prefixLength, tabIndex);
+  const path = unquoteGitPath(raw);
   return path === "/dev/null" ? null : path;
 }
 
-function extractPathFromDiffHeader(lines: string[]): string {
-  const firstLine = lines[0] ?? "";
-  const quotedPathMatch =
-    firstLine.match(/^("(?:\\.|[^"\\])*") (.+)$/) ?? firstLine.match(/^(.+) ("(?:\\.|[^"\\])*")$/);
-  if (quotedPathMatch) {
-    const oldPath = unquoteGitPath(quotedPathMatch[1]);
-    const newPath = unquoteGitPath(quotedPathMatch[2]);
-    if (usesDiffPathPrefixes(oldPath, newPath)) {
-      return newPath.slice(2);
+function extractPathFromDiffHeader(
+  firstLine: string,
+  oldMetadataLine: string | null,
+  newMetadataLine: string | null,
+): string {
+  if (firstLine.includes('"')) {
+    const quotedPathMatch =
+      QUOTED_FIRST_PATH_RE.exec(firstLine) ?? QUOTED_SECOND_PATH_RE.exec(firstLine);
+    if (quotedPathMatch) {
+      const oldPath = unquoteGitPath(quotedPathMatch[1]);
+      const newPath = unquoteGitPath(quotedPathMatch[2]);
+      if (usesDiffPathPrefixes(oldPath, newPath)) {
+        return newPath.slice(2);
+      }
+      return newPath;
     }
-    return newPath;
   }
 
   // The ---/+++ records are unambiguous even when a path contains " b/".
-  const oldMetadata = extractPathFromMetadata(lines, "--- ");
-  const newMetadata = extractPathFromMetadata(lines, "+++ ");
+  const oldMetadata = extractPathFromMetadataLine(oldMetadataLine, 4);
+  const newMetadata = extractPathFromMetadataLine(newMetadataLine, 4);
   const metadata = newMetadata ?? oldMetadata;
   if (metadata) {
     const prefixed =
@@ -93,12 +131,12 @@ function extractPathFromDiffHeader(lines: string[]): string {
       firstLine === `a/${metadata.slice(2)} b/${metadata.slice(2)}`;
     return prefixed ? metadata.slice(2) : metadata;
   }
-  const prefixedPathMatch = firstLine.match(/^a\/(.+) b\/(.+)$/);
+  const prefixedPathMatch = PREFIXED_PATH_RE.exec(firstLine);
   if (prefixedPathMatch) {
     return prefixedPathMatch[2];
   }
 
-  const pathMatch = firstLine.match(/^(\S+)\s+(\S+)$/);
+  const pathMatch = PLAIN_PATH_RE.exec(firstLine);
   if (pathMatch) {
     const [, oldPath, newPath] = pathMatch;
     const path = newPath === "/dev/null" ? oldPath : newPath;
@@ -107,15 +145,90 @@ function extractPathFromDiffHeader(lines: string[]): string {
   return "unknown";
 }
 
-function parseHunkHeader(line: string): DiffHunk | null {
-  const hunkMatch = line.match(/^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/);
-  if (!hunkMatch) return null;
+function scanDigitsEnd(text: string, start: number, end: number): number {
+  let i = start;
+  while (i < end) {
+    const code = text.charCodeAt(i);
+    if (code < CHAR_ZERO || code > CHAR_NINE) break;
+    i++;
+  }
+  return i;
+}
+
+function parseAsciiInt(text: string, start: number, end: number): number {
+  let value = 0;
+  for (let i = start; i < end; i++) {
+    value = value * 10 + (text.charCodeAt(i) - CHAR_ZERO);
+  }
+  return value;
+}
+
+function hasHunkPrefix(text: string, start: number, end: number): boolean {
+  return (
+    end - start >= 11 &&
+    text.charCodeAt(start) === CHAR_AT &&
+    text.charCodeAt(start + 1) === CHAR_AT &&
+    text.charCodeAt(start + 2) === CHAR_SPACE &&
+    text.charCodeAt(start + 3) === CHAR_MINUS
+  );
+}
+
+function hasHunkSuffix(text: string, pos: number, end: number): boolean {
+  return (
+    pos + 3 <= end &&
+    text.charCodeAt(pos) === CHAR_SPACE &&
+    text.charCodeAt(pos + 1) === CHAR_AT &&
+    text.charCodeAt(pos + 2) === CHAR_AT
+  );
+}
+
+function parseHunkHeader(text: string, start: number, end: number): DiffHunk | null {
+  if (!hasHunkPrefix(text, start, end)) {
+    return null;
+  }
+
+  let i = start + 4;
+  const oldStartEnd = scanDigitsEnd(text, i, end);
+  if (oldStartEnd === i) return null;
+  const oldStart = parseAsciiInt(text, i, oldStartEnd);
+  i = oldStartEnd;
+
+  let oldCount = 1;
+  if (i < end && text.charCodeAt(i) === CHAR_COMMA) {
+    const countEnd = scanDigitsEnd(text, i + 1, end);
+    if (countEnd === i + 1) return null;
+    oldCount = parseAsciiInt(text, i + 1, countEnd);
+    i = countEnd;
+  }
+
+  if (i + 2 >= end || text.charCodeAt(i) !== CHAR_SPACE || text.charCodeAt(i + 1) !== CHAR_PLUS) {
+    return null;
+  }
+  i += 2;
+
+  const newStartEnd = scanDigitsEnd(text, i, end);
+  if (newStartEnd === i) return null;
+  const newStart = parseAsciiInt(text, i, newStartEnd);
+  i = newStartEnd;
+
+  let newCount = 1;
+  if (i < end && text.charCodeAt(i) === CHAR_COMMA) {
+    const countEnd = scanDigitsEnd(text, i + 1, end);
+    if (countEnd === i + 1) return null;
+    newCount = parseAsciiInt(text, i + 1, countEnd);
+    i = countEnd;
+  }
+
+  if (!hasHunkSuffix(text, i, end)) {
+    return null;
+  }
+
   return {
-    oldStart: parseInt(hunkMatch[1], 10),
-    oldCount: parseInt(hunkMatch[2] ?? "1", 10),
-    newStart: parseInt(hunkMatch[3], 10),
-    newCount: parseInt(hunkMatch[4] ?? "1", 10),
-    lines: [{ type: "header", content: line.match(/^(@@ .+? @@)/)?.[1] ?? line }],
+    oldStart,
+    oldCount,
+    newStart,
+    newCount,
+    lines: [{ type: "header", content: text.slice(start, i + 3) }],
   };
 }
 
@@ -125,63 +238,240 @@ interface ParsedSectionBody {
   deletions: number;
 }
 
-function parseSectionBody(lines: string[]): ParsedSectionBody {
+function parseSectionBody(
+  diffText: string,
+  startPos: number,
+  sectionEnd: number,
+  initialHunk: DiffHunk,
+): ParsedSectionBody {
   const hunks: DiffHunk[] = [];
-  let currentHunk: DiffHunk | null = null;
+  let currentHunk: DiffHunk = initialHunk;
   let additions = 0;
   let deletions = 0;
+  let pos = startPos;
 
-  for (let i = 1; i < lines.length; i++) {
-    const line = lines[i];
-
-    const newHunk = parseHunkHeader(line);
-    if (newHunk) {
-      if (currentHunk) hunks.push(currentHunk);
-      currentHunk = newHunk;
-      continue;
+  while (pos < sectionEnd) {
+    const nl = diffText.indexOf("\n", pos);
+    const lineEnd = nl === -1 || nl >= sectionEnd ? sectionEnd : nl;
+    if (lineEnd > pos) {
+      const firstCode = diffText.charCodeAt(pos);
+      if (firstCode === CHAR_SPACE) {
+        currentHunk.lines.push({ type: "context", content: diffText.slice(pos + 1, lineEnd) });
+      } else if (firstCode === CHAR_PLUS) {
+        currentHunk.lines.push({ type: "add", content: diffText.slice(pos + 1, lineEnd) });
+        additions++;
+      } else if (firstCode === CHAR_MINUS) {
+        currentHunk.lines.push({ type: "remove", content: diffText.slice(pos + 1, lineEnd) });
+        deletions++;
+      } else if (firstCode === CHAR_AT) {
+        const newHunk = parseHunkHeader(diffText, pos, lineEnd);
+        if (newHunk) {
+          hunks.push(currentHunk);
+          currentHunk = newHunk;
+        } else {
+          currentHunk.lines.push({ type: "context", content: diffText.slice(pos, lineEnd) });
+        }
+      } else if (firstCode !== CHAR_BACKSLASH) {
+        currentHunk.lines.push({ type: "context", content: diffText.slice(pos, lineEnd) });
+      }
     }
-
-    if (!currentHunk) continue;
-
-    if (line.startsWith("+")) {
-      currentHunk.lines.push({ type: "add", content: line.slice(1) });
-      additions++;
-    } else if (line.startsWith("-")) {
-      currentHunk.lines.push({ type: "remove", content: line.slice(1) });
-      deletions++;
-    } else if (line.startsWith(" ")) {
-      currentHunk.lines.push({ type: "context", content: line.slice(1) });
-    } else if (line.length > 0 && !line.startsWith("\\")) {
-      currentHunk.lines.push({ type: "context", content: line });
-    }
+    pos = lineEnd + 1;
   }
 
-  if (currentHunk) hunks.push(currentHunk);
+  hunks.push(currentHunk);
 
   return { hunks, additions, deletions };
 }
 
+interface SectionHeaderState {
+  isNew: boolean;
+  isDeleted: boolean;
+  oldMetadataLine: string | null;
+  newMetadataLine: string | null;
+}
+
+function inspectHeaderLine(
+  diffText: string,
+  pos: number,
+  lineEnd: number,
+  state: SectionHeaderState,
+): void {
+  if (lineEnd - pos < 4) return;
+  const code = diffText.charCodeAt(pos);
+
+  if (code === CHAR_MINUS) {
+    if (state.oldMetadataLine === null && diffText.startsWith("--- ", pos)) {
+      state.oldMetadataLine = diffText.slice(pos, lineEnd);
+      if (diffText.startsWith("--- /dev/null", pos)) state.isNew = true;
+    }
+    return;
+  }
+
+  if (code === CHAR_PLUS) {
+    if (state.newMetadataLine === null && diffText.startsWith("+++ ", pos)) {
+      state.newMetadataLine = diffText.slice(pos, lineEnd);
+      if (diffText.startsWith("+++ /dev/null", pos)) state.isDeleted = true;
+    }
+    return;
+  }
+
+  if (code === CHAR_N && diffText.startsWith("new file mode", pos)) {
+    state.isNew = true;
+  } else if (code === CHAR_D && diffText.startsWith("deleted file mode", pos)) {
+    state.isDeleted = true;
+  }
+}
+
+function parseDiffSection(
+  diffText: string,
+  sectionStart: number,
+  sectionEnd: number,
+): ParsedDiffFile {
+  const firstNl = diffText.indexOf("\n", sectionStart);
+  const firstLineEnd = firstNl === -1 || firstNl >= sectionEnd ? sectionEnd : firstNl;
+  const firstLine = diffText.slice(sectionStart, firstLineEnd);
+
+  const header: SectionHeaderState = {
+    isNew: false,
+    isDeleted: false,
+    oldMetadataLine: null,
+    newMetadataLine: null,
+  };
+  inspectHeaderLine(diffText, sectionStart, firstLineEnd, header);
+
+  let firstHunk: DiffHunk | null = null;
+  let pos = firstLineEnd + 1;
+  while (pos < sectionEnd) {
+    const nl = diffText.indexOf("\n", pos);
+    const lineEnd = nl === -1 || nl >= sectionEnd ? sectionEnd : nl;
+    if (lineEnd - pos >= 11 && diffText.charCodeAt(pos) === CHAR_AT) {
+      const hunk = parseHunkHeader(diffText, pos, lineEnd);
+      if (hunk) {
+        firstHunk = hunk;
+        pos = lineEnd + 1;
+        break;
+      }
+    }
+    inspectHeaderLine(diffText, pos, lineEnd, header);
+    pos = lineEnd + 1;
+  }
+
+  const path = extractPathFromDiffHeader(firstLine, header.oldMetadataLine, header.newMetadataLine);
+  if (!firstHunk) {
+    return {
+      path,
+      isNew: header.isNew,
+      isDeleted: header.isDeleted,
+      additions: 0,
+      deletions: 0,
+      hunks: [],
+    };
+  }
+
+  const { hunks, additions, deletions } = parseSectionBody(diffText, pos, sectionEnd, firstHunk);
+  return {
+    path,
+    isNew: header.isNew,
+    isDeleted: header.isDeleted,
+    additions,
+    deletions,
+    hunks,
+  };
+}
+
 export function parseDiff(diffText: string): ParsedDiffFile[] {
-  if (!diffText || diffText.trim().length === 0) {
+  if (!diffText || isBlank(diffText)) {
     return [];
   }
 
   const files: ParsedDiffFile[] = [];
-  const fileSections = diffText.split(/^diff --git /m).filter(Boolean);
+  const len = diffText.length;
+  let sectionStart = diffText.startsWith(DIFF_GIT_PREFIX) ? DIFF_GIT_PREFIX.length : 0;
 
-  for (const section of fileSections) {
-    const lines = section.split("\n");
+  while (sectionStart < len) {
+    const nextSep = diffText.indexOf(NL_DIFF_GIT_PREFIX, sectionStart);
+    const sectionEnd = nextSep === -1 ? len : nextSep + 1;
 
-    const isNew = section.includes("new file mode") || section.includes("--- /dev/null");
-    const isDeleted = section.includes("deleted file mode") || section.includes("+++ /dev/null");
-    const path = extractPathFromDiffHeader(lines);
+    if (sectionEnd > sectionStart) {
+      files.push(parseDiffSection(diffText, sectionStart, sectionEnd));
+    }
 
-    const { hunks, additions, deletions } = parseSectionBody(lines);
-
-    files.push({ path, isNew, isDeleted, additions, deletions, hunks });
+    if (nextSep === -1) break;
+    sectionStart = nextSep + NL_DIFF_GIT_PREFIX.length;
   }
 
   return files;
+}
+
+function isBlankSlice(text: string, start: number, end: number): boolean {
+  for (let i = start; i < end; i++) {
+    const code = text.charCodeAt(i);
+    if (code > CHAR_SPACE && code !== 0xfeff && code !== 0xa0) {
+      return false;
+    }
+    if (code === CHAR_SPACE || (code >= 9 && code <= 13)) {
+      continue;
+    }
+    return text.slice(start, end).trim().length === 0;
+  }
+  return true;
+}
+
+function isHunkMarkerStart(diffText: string, pos: number, lineEnd: number): boolean {
+  return (
+    lineEnd - pos >= 3 &&
+    diffText.charCodeAt(pos) === CHAR_AT &&
+    diffText.charCodeAt(pos + 1) === CHAR_AT &&
+    diffText.charCodeAt(pos + 2) === CHAR_SPACE
+  );
+}
+
+/**
+ * Extract the target file path from a single unified diff section header
+ * without parsing hunk bodies or allocating ParsedDiffFile structures.
+ * Returns null if the section header is blank or invalid.
+ */
+export function parseDiffHeaderPath(
+  diffText: string,
+  sectionStart: number,
+  sectionEnd: number,
+): string | null {
+  if (sectionStart >= sectionEnd || isBlankSlice(diffText, sectionStart, sectionEnd)) {
+    return null;
+  }
+
+  let start = sectionStart;
+  if (sectionEnd - start >= DIFF_GIT_PREFIX.length && diffText.startsWith(DIFF_GIT_PREFIX, start)) {
+    start += DIFF_GIT_PREFIX.length;
+    if (start >= sectionEnd) {
+      return null;
+    }
+  }
+
+  const firstNl = diffText.indexOf("\n", start);
+  const firstLineEnd = firstNl === -1 || firstNl >= sectionEnd ? sectionEnd : firstNl;
+  const firstLine = diffText.slice(start, firstLineEnd);
+
+  const header: SectionHeaderState = {
+    isNew: false,
+    isDeleted: false,
+    oldMetadataLine: null,
+    newMetadataLine: null,
+  };
+  inspectHeaderLine(diffText, start, firstLineEnd, header);
+
+  let pos = firstLineEnd + 1;
+  while (pos < sectionEnd) {
+    const nl = diffText.indexOf("\n", pos);
+    const lineEnd = nl === -1 || nl >= sectionEnd ? sectionEnd : nl;
+    if (isHunkMarkerStart(diffText, pos, lineEnd)) {
+      break;
+    }
+    inspectHeaderLine(diffText, pos, lineEnd, header);
+    pos = lineEnd + 1;
+  }
+
+  return extractPathFromDiffHeader(firstLine, header.oldMetadataLine, header.newMetadataLine);
 }
 
 /**
@@ -230,12 +520,15 @@ export function reconstructOldFile(hunks: DiffHunk[]): Map<number, string> {
   return lines;
 }
 
-function buildFileContent(lineMap: Map<number, string>): string {
+export function buildFileContent(lineMap: Map<number, string>): string {
   if (lineMap.size === 0) return "";
 
-  const lineNumbers = Array.from(lineMap.keys()).sort((a, b) => a - b);
-  const minLine = lineNumbers[0];
-  const maxLine = lineNumbers[lineNumbers.length - 1];
+  let minLine = Infinity;
+  let maxLine = -Infinity;
+  for (const lineNumber of lineMap.keys()) {
+    if (lineNumber < minLine) minLine = lineNumber;
+    if (lineNumber > maxLine) maxLine = lineNumber;
+  }
 
   const lines: string[] = [];
   for (let i = minLine; i <= maxLine; i++) {
@@ -245,12 +538,16 @@ function buildFileContent(lineMap: Map<number, string>): string {
   return lines.join("\n");
 }
 
-function hasOversizedLine(content: string): boolean {
+export function hasOversizedLine(content: string): boolean {
+  const len = content.length;
+  if (len <= MAX_DIFF_HIGHLIGHT_LINE_CHARS) return false;
   let lineStart = 0;
-  for (let index = 0; index <= content.length; index++) {
-    if (index !== content.length && content.charCodeAt(index) !== 10) continue;
-    if (index - lineStart > MAX_DIFF_HIGHLIGHT_LINE_CHARS) return true;
-    lineStart = index + 1;
+  while (lineStart <= len) {
+    const newlineIndex = content.indexOf("\n", lineStart);
+    const lineEnd = newlineIndex === -1 ? len : newlineIndex;
+    if (lineEnd - lineStart > MAX_DIFF_HIGHLIGHT_LINE_CHARS) return true;
+    if (newlineIndex === -1) return false;
+    lineStart = newlineIndex + 1;
   }
   return false;
 }
@@ -304,7 +601,7 @@ async function readHighlightSource(path: string): Promise<string | null> {
     handle = await open(path, constants.O_RDONLY | constants.O_NONBLOCK);
     const stat = await handle.stat();
     if (!stat.isFile() || stat.size > HIGHLIGHT_MAX_SOURCE_BYTES) return null;
-    const buffer = Buffer.alloc(Math.min(stat.size, HIGHLIGHT_MAX_SOURCE_BYTES) + 1);
+    const buffer = Buffer.allocUnsafe(Math.min(stat.size, HIGHLIGHT_MAX_SOURCE_BYTES) + 1);
     let offset = 0;
     while (offset < buffer.length) {
       const { bytesRead } = await handle.read(buffer, offset, buffer.length - offset, null);
@@ -320,11 +617,11 @@ async function readHighlightSource(path: string): Promise<string | null> {
   }
 }
 
-function exceedsSourceBudget(content: string): boolean {
-  return (
-    content.length > HIGHLIGHT_MAX_SOURCE_BYTES ||
-    Buffer.byteLength(content) > HIGHLIGHT_MAX_SOURCE_BYTES
-  );
+export function exceedsSourceBudget(content: string): boolean {
+  if (content.length > HIGHLIGHT_MAX_SOURCE_BYTES) return true;
+  // Each UTF-16 code unit encodes to at most 3 UTF-8 bytes (a surrogate pair is 2 code units -> 4 bytes).
+  if (content.length * 3 <= HIGHLIGHT_MAX_SOURCE_BYTES) return false;
+  return Buffer.byteLength(content, "utf8") > HIGHLIGHT_MAX_SOURCE_BYTES;
 }
 
 async function buildBudgetedReconstructedTokens(file: ParsedDiffFile, signal?: AbortSignal) {
