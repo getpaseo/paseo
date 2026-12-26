@@ -600,6 +600,42 @@ describe("DaemonPasswordStore", () => {
     compareGate.release();
     await expect(second).rejects.toMatchObject({ code: "incorrect_password" });
     expect(await store.verify("third-secret")).toEqual({ ok: true, throttled: false });
+
+    // A queued remote change carrying the matching password being set commits via the out-of-queue retry.
+    const commitHashGate = createGate();
+    const retryStore = new DaemonPasswordStore({
+      hashPassword: async (password) => {
+        if (password === "first-secret") {
+          await commitHashGate.pass();
+        }
+        return hashDaemonPassword(password);
+      },
+    });
+    const initialSet = retryStore.setPassword({
+      password: "first-secret",
+      isLocalCredential: false,
+    });
+    await commitHashGate.entered;
+    const overlappingChange = retryStore.setPassword({
+      password: "second-secret",
+      currentPassword: "first-secret",
+      isLocalCredential: false,
+      sourceKey: "session:retry",
+    });
+    commitHashGate.release();
+
+    await expect(initialSet).resolves.toEqual({
+      changed: true,
+      passwordConfigured: true,
+      action: "set",
+    });
+    await expect(overlappingChange).resolves.toEqual({
+      changed: true,
+      passwordConfigured: true,
+      action: "changed",
+    });
+    expect(await retryStore.verify("second-secret")).toEqual({ ok: true, throttled: false });
+    expect(await retryStore.verify("first-secret")).toEqual({ ok: false, throttled: false });
   });
 
   test("keeps loadConfig() pure data so two DaemonPasswordStore instances from one config stay isolated", async () => {
