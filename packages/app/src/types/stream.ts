@@ -363,9 +363,23 @@ function produceUserMessage(
   if (!existing || existing.kind !== "user_message") {
     throw new Error("User message upsert matched a non-user row");
   }
+  const merged = mergeUserMessage(existing, incoming, presentationPolicy);
+  if (areUserMessagesEqual(existing, merged)) {
+    return { items, index, message: existing, matched: true };
+  }
+  const next = [...items];
+  next[index] = merged;
+  return { items: next, index, message: merged, matched: true };
+}
+
+function mergeUserMessage(
+  existing: UserMessageItem,
+  incoming: UserMessageItem,
+  presentationPolicy: UserMessagePresentationPolicy,
+): UserMessageItem {
   const presentation = presentationPolicy === "incoming" ? incoming : existing;
   const fallback = presentationPolicy === "incoming" ? existing : incoming;
-  const merged = createUserMessage({
+  return createUserMessage({
     ...presentation,
     images: presentation.images ?? fallback.images,
     author: presentation.author ?? fallback.author,
@@ -374,12 +388,6 @@ function produceUserMessage(
     turnId: incoming.turnId ?? existing.turnId,
     ...advanceTimelinePosition(existing.timelineCursor, incoming.timelineCursor),
   });
-  if (areUserMessagesEqual(existing, merged)) {
-    return { items, index, message: existing, matched: true };
-  }
-  const next = [...items];
-  next[index] = merged;
-  return { items: next, index, message: merged, matched: true };
 }
 
 export interface UserMessageStreamUpsertInput {
@@ -492,6 +500,151 @@ export function upsertUserMessageAcrossStream(
       index: inserted.index,
       message: inserted.message,
       matched: false,
+    },
+  };
+}
+
+function indexTailPrompt(index: Map<string, number[]>, key: string, position: number): void {
+  const positions = index.get(key);
+  if (positions) positions.push(position);
+  else index.set(key, [position]);
+}
+
+export interface CanonicalUserMessageIndex {
+  readonly removedCount: number;
+  take(
+    incoming: UserMessageItem,
+    presentation?: UserMessagePresentationPolicy,
+  ): { index: number; message: UserMessageItem } | null;
+  compact(items: StreamItem[]): StreamItem[];
+}
+
+export function createCanonicalUserMessageIndex(
+  items: readonly StreamItem[],
+): CanonicalUserMessageIndex {
+  let hasAny = false;
+  let hasEmptyClientIdLegacy = false;
+  let byClientId: Map<string, number[]> | undefined;
+  let byMessageId: Map<string, number[]> | undefined;
+  let noClientByMessageId: Map<string, number[]> | undefined;
+  let legacyByClientId: Map<string, number[]> | undefined;
+  let legacyByText: Map<string, number[]> | undefined;
+
+  // Index from right to left so the lowest unconsumed index is always at the end.
+  for (let i = items.length - 1; i >= 0; i -= 1) {
+    const item = items[i];
+    if (!item || item.kind !== "user_message") continue;
+    hasAny = true;
+    if (item.clientMessageId) {
+      byClientId ??= new Map();
+      indexTailPrompt(byClientId, item.clientMessageId, i);
+    }
+    if (item.messageId) {
+      byMessageId ??= new Map();
+      indexTailPrompt(byMessageId, item.messageId, i);
+      if (!item.clientMessageId) {
+        noClientByMessageId ??= new Map();
+        indexTailPrompt(noClientByMessageId, item.messageId, i);
+      }
+    } else if (item.clientMessageId !== undefined && item.messageId === undefined) {
+      if (item.clientMessageId === "") {
+        hasEmptyClientIdLegacy = true;
+      }
+      legacyByClientId ??= new Map();
+      legacyByText ??= new Map();
+      indexTailPrompt(legacyByClientId, item.clientMessageId, i);
+      indexTailPrompt(legacyByText, item.text, i);
+    }
+  }
+
+  let removed: Uint8Array | null = null;
+  let removedCount = 0;
+
+  const firstAvailable = (positions: number[] | undefined): number => {
+    if (!positions) return Infinity;
+    for (let cursor = positions.length - 1; cursor >= 0; cursor -= 1) {
+      const position = positions[cursor]!;
+      if (!removed || removed[position] === 0) {
+        return position;
+      }
+      positions.pop();
+    }
+    return Infinity;
+  };
+
+  const scanFallbackPosition = (incoming: UserMessageItem): number => {
+    for (let i = 0; i < items.length; i += 1) {
+      if (removed && removed[i] === 1) continue;
+      const candidate = items[i];
+      if (
+        candidate &&
+        candidate.kind === "user_message" &&
+        matchesUserMessage(candidate, incoming, "canonical-incoming")
+      ) {
+        return i;
+      }
+    }
+    return Infinity;
+  };
+
+  const findMatchPosition = (incoming: UserMessageItem): number => {
+    if (incoming.clientMessageId) {
+      if (hasEmptyClientIdLegacy && incoming.messageId !== undefined) {
+        return scanFallbackPosition(incoming);
+      }
+      let position = firstAvailable(byClientId?.get(incoming.clientMessageId));
+      if (incoming.messageId) {
+        const candidate = firstAvailable(noClientByMessageId?.get(incoming.messageId));
+        if (candidate < position) position = candidate;
+      }
+      return position;
+    }
+
+    let position = incoming.messageId
+      ? firstAvailable(byMessageId?.get(incoming.messageId))
+      : Infinity;
+    if (incoming.messageId !== undefined) {
+      const legacyIdPos = firstAvailable(legacyByClientId?.get(incoming.messageId));
+      if (legacyIdPos < position) position = legacyIdPos;
+      const legacyTextPos = firstAvailable(legacyByText?.get(incoming.text));
+      if (legacyTextPos < position) position = legacyTextPos;
+    }
+    return position;
+  };
+
+  return {
+    get removedCount() {
+      return removedCount;
+    },
+    take(incoming, presentation = "existing") {
+      if (!hasAny) return null;
+      const position = findMatchPosition(incoming);
+      if (position === Infinity) return null;
+      const existing = items[position];
+      if (!existing || existing.kind !== "user_message") {
+        throw new Error("User message upsert matched a non-user row");
+      }
+      if (!removed) {
+        removed = new Uint8Array(items.length);
+      }
+      removed[position] = 1;
+      removedCount += 1;
+      return {
+        index: position,
+        message: mergeUserMessage(existing, incoming, presentation),
+      };
+    },
+    compact(currentItems) {
+      if (removedCount === 0 || !removed) {
+        return currentItems;
+      }
+      const next: StreamItem[] = [];
+      for (let i = 0; i < currentItems.length; i += 1) {
+        if (removed[i] === 0) {
+          next.push(currentItems[i]!);
+        }
+      }
+      return next;
     },
   };
 }

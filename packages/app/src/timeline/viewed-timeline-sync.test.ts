@@ -2161,3 +2161,218 @@ test("a tail fetch does not run ahead of an attach that compares cursors", async
   expect((await world.nextFetch("agent-b")).request.direction).toBe("tail");
   world.sync.dispose();
 });
+
+test("large visible/desired/acknowledged sets drain visible first then hidden two at a time in sorted order", async () => {
+  const world = new TimelineWorld();
+  const hidden = Array.from(
+    { length: 180 },
+    (_, index) => `hidden-${String(index).padStart(3, "0")}`,
+  );
+  const leftVisible = Array.from(
+    { length: 30 },
+    (_, index) => `vis-l-${String(index).padStart(2, "0")}`,
+  );
+  const rightVisible = Array.from(
+    { length: 30 },
+    (_, index) => `vis-r-${String(index).padStart(2, "0")}`,
+  );
+
+  world.openedEarlier(hidden);
+  world.show("left", leftVisible);
+  world.show("right", rightVisible);
+  world.sync.setConnected(true);
+
+  const membership = await world.nextMembership();
+  expect(membership.agentIds).toEqual([...hidden, ...leftVisible, ...rightVisible].sort());
+  membership.succeed();
+
+  // All 60 visible agents start together; no hidden agent starts while any visible agent is pending.
+  const visibleFetches = await Promise.all(
+    [...leftVisible, ...rightVisible].map((agentId) => world.nextFetch(agentId)),
+  );
+  world.expectNoPendingFetch();
+
+  for (const agentId of [...leftVisible, ...rightVisible]) {
+    expect(world.sync.getAgentTimelineStatus(agentId)).toBe("pending");
+  }
+  for (const agentId of hidden) {
+    expect(world.sync.getAgentTimelineStatus(agentId)).toBe("pending");
+  }
+
+  // Completing all but the last visible agent must still keep hidden agents parked.
+  for (const fetch of visibleFetches.slice(0, -1)) {
+    fetch.respond({ hasNewer: false });
+  }
+  await vi.waitFor(() => expect(world.sync.getAgentTimelineStatus(leftVisible[0]!)).toBe("ready"));
+  world.expectNoPendingFetch();
+
+  // Completing the last visible agent releases hidden catch-ups two at a time in sorted order.
+  visibleFetches.at(-1)!.respond({ hasNewer: false });
+  let first = await world.nextFetch(hidden[0]!);
+  let second = await world.nextFetch(hidden[1]!);
+  world.expectNoPendingFetch();
+
+  for (const nextId of hidden.slice(2)) {
+    first.respond({ hasNewer: false });
+    const next = await world.nextFetch(nextId);
+    world.expectNoPendingFetch();
+    first = second;
+    second = next;
+  }
+  first.respond({ hasNewer: false });
+  second.respond({ hasNewer: false });
+
+  await vi.waitFor(() => {
+    for (const agentId of [...hidden, ...leftVisible, ...rightVisible]) {
+      expect(world.sync.getAgentTimelineStatus(agentId)).toBe("ready");
+    }
+  });
+  world.expectNoPendingFetch();
+  world.sync.dispose();
+});
+
+test("promoting an in-flight hidden chat to visible frees a hidden slot once backgrounded", async () => {
+  const world = new TimelineWorld();
+  world.openedEarlier(["hidden-a", "hidden-b", "hidden-c"]);
+  world.show("pane", ["visible"]);
+  world.sync.setConnected(true);
+  (await world.nextMembership()).succeed();
+
+  (await world.nextFetch("visible")).respond({ hasNewer: false });
+  const hiddenA = await world.nextFetch("hidden-a");
+  const hiddenB = await world.nextFetch("hidden-b");
+  world.expectNoPendingFetch();
+
+  // Making hidden-a visible keeps hidden-c parked while active (hidden-a is a running visible chat).
+  world.show("pane", ["hidden-a"]);
+  world.expectNoPendingFetch();
+
+  // Backgrounding lifts the visible-priority wait; because hidden-a is visible, only hidden-b
+  // holds a hidden slot, so hidden-c starts immediately.
+  world.sync.setActive(false);
+  const hiddenC = await world.nextFetch("hidden-c");
+  world.expectNoPendingFetch();
+
+  hiddenA.respond({ hasNewer: false });
+  hiddenB.respond({ hasNewer: false });
+  hiddenC.respond({ hasNewer: false });
+  await vi.waitFor(() => {
+    expect(world.sync.getAgentTimelineStatus("hidden-a")).toBe("ready");
+    expect(world.sync.getAgentTimelineStatus("hidden-b")).toBe("ready");
+    expect(world.sync.getAgentTimelineStatus("hidden-c")).toBe("ready");
+  });
+  world.sync.dispose();
+});
+
+test("multi-source visibility cache, archiving, and tab closing stay consistent across large sets", async () => {
+  const archived = new Set<string>();
+  const demandedHistory: string[][] = [];
+  const owed: string[] = [];
+  const ended: string[] = [];
+  const appliedCurrent: string[] = [];
+  const cursors = new Map<string, { epoch: string; endSeq: number }>();
+
+  const ids = Array.from({ length: 120 }, (_, i) => `agent-${String(i).padStart(3, "0")}`);
+  for (let i = 0; i < ids.length; i += 2) {
+    cursors.set(ids[i]!, { epoch: "ep-1", endSeq: i + 1 });
+  }
+
+  let membershipResolve:
+    | ((value: { timelines?: Record<string, "current" | "behind"> }) => void)
+    | null = null;
+  const observeHistory: Array<{ agentIds: string[]; cursorKeys: string[] }> = [];
+
+  const sync = createViewedTimelineSync({
+    prepare: () => ({ withoutHistory: false, done: Promise.resolve() }),
+    afterPaint: { schedule: () => () => undefined },
+    isArchived: (agentId) => archived.has(agentId),
+    isInUse: () => false,
+    hiddenTimelineLimit: Number.POSITIVE_INFINITY,
+    residentAgentIds: [],
+    onMembershipPublished: () => undefined,
+    replaceDemandedAgentIds: (agentIds) => {
+      demandedHistory.push([...agentIds]);
+    },
+    canCheckFreshness: () => true,
+    observe: (agentIds, reqCursors) => {
+      observeHistory.push({
+        agentIds: [...agentIds],
+        cursorKeys: reqCursors ? Object.keys(reqCursors) : [],
+      });
+      return {
+        ready: new Promise((resolve) => {
+          membershipResolve = resolve;
+        }),
+        release: async () => undefined,
+      };
+    },
+    applyCurrentTimeline: (agentId) => {
+      appliedCurrent.push(agentId);
+    },
+    readCursor: (agentId) => cursors.get(agentId),
+    fetchPage: async (agentId) => ({
+      outcome: "applied",
+      hasNewer: false,
+      endCursor: { epoch: `ep-${agentId}`, seq: 10 },
+    }),
+    fetchLatestTail: async () => undefined,
+    onCatchUpEnded: (agentId) => {
+      ended.push(agentId);
+    },
+    onCatchUpOwed: (agentId) => {
+      owed.push(agentId);
+    },
+    onCatchUpSettled: () => undefined,
+    reportError: (error) => {
+      throw error;
+    },
+  });
+
+  // Open all 120 agents across two overlapping sources, then hide most of them.
+  sync.replaceVisibleAgentIds("src-a", ids.slice(0, 80));
+  sync.replaceVisibleAgentIds("src-b", ids.slice(40, 120));
+
+  sync.replaceVisibleAgentIds("src-a", ids.slice(0, 10));
+  sync.replaceVisibleAgentIds("src-b", ids.slice(5, 15));
+
+  sync.setConnected(true);
+  await vi.waitFor(() => expect(observeHistory).toHaveLength(1));
+  expect(observeHistory[0]!.agentIds).toEqual(ids);
+  expect(observeHistory[0]!.cursorKeys).toEqual(ids.filter((_, i) => i % 2 === 0));
+
+  const timelines: Record<string, "current" | "behind"> = {};
+  for (let i = 0; i < ids.length; i += 2) {
+    timelines[ids[i]!] = i % 4 === 0 ? "current" : "behind";
+  }
+  membershipResolve!({ timelines });
+
+  await vi.waitFor(() => {
+    for (const id of ids) {
+      expect(sync.getAgentTimelineStatus(id)).toBe("ready");
+    }
+  });
+  expect(appliedCurrent).toEqual(ids.filter((_, i) => i % 4 === 0));
+
+  // Archive every 3rd agent: visible ones (< 15) stay demanded, hidden ones (>= 15) are dropped.
+  for (let i = 0; i < ids.length; i += 3) {
+    archived.add(ids[i]!);
+  }
+  sync.archiveChanged();
+
+  const expectedAfterArchive = ids.filter((id, i) => i < 15 || !archived.has(id));
+  expect(demandedHistory.at(-1)).toEqual(expectedAfterArchive);
+  for (let i = 0; i < ids.length; i += 1) {
+    expect(sync.isResident(ids[i]!)).toBe(i < 15 || !archived.has(ids[i]!));
+  }
+
+  // Close all tabs except the first 20; visible agents (< 15) remain demanded.
+  sync.replaceOpenTabAgentIds(ids.slice(0, 20));
+  const expectedAfterTabClose = ids.slice(0, 20).filter((id, i) => i < 15 || !archived.has(id));
+  expect(demandedHistory.at(-1)).toEqual(expectedAfterTabClose);
+
+  // Dispose clears demanded state cleanly.
+  sync.dispose();
+  expect(demandedHistory.at(-1)).toEqual([]);
+  expect(owed.length).toBeGreaterThan(0);
+  expect(ended.length).toBeGreaterThan(0);
+});
