@@ -1,4 +1,7 @@
 import { describe, expect, it } from "vitest";
+import { workspaceSortTime } from "@/projects/workspace-structure";
+import { compareNames, compareText } from "@/utils/collation";
+import { compareStatusRows, compareWorkspacesByStatus } from "./sidebar-status-view-model";
 import type { SidebarWorkspaceEntry } from "./sidebar-workspaces-view-model";
 import { sortUngroupedWorkspaces } from "./sidebar-ungrouped-view-model";
 
@@ -277,5 +280,173 @@ describe("sortUngroupedWorkspaces", () => {
     sortUngroupedWorkspaces(rows, "created", projectNames);
 
     expect(keys(rows)).toEqual(["srv:old", "srv:new"]);
+  });
+
+  it("handles empty and single-item lists without returning the input reference", () => {
+    const empty: SidebarWorkspaceEntry[] = [];
+    const single = [ws({ workspaceKey: "srv:only", createdAt: d("2026-01-01T00:00:00Z") })];
+
+    for (const sort of ["status", "statusChange", "created", "lastPrompt", undefined] as const) {
+      const emptyOut = sortUngroupedWorkspaces(empty, sort, projectNames);
+      expect(emptyOut).toEqual([]);
+      expect(emptyOut).not.toBe(empty);
+
+      const singleOut = sortUngroupedWorkspaces(single, sort, projectNames);
+      expect(singleOut).toEqual(single);
+      expect(singleOut).not.toBe(single);
+    }
+  });
+
+  it("matches reference comparator order across status, statusChange, created, lastPrompt, and undefined with tie-breakers", () => {
+    const namesByProject = new Map<string, string>([
+      ["proj-a", "Alpha"],
+      ["proj-b", "beta"],
+      ["proj-c", "Beta"],
+      ["proj-d", "Gamma"],
+      ["proj-empty", ""],
+    ]);
+
+    const t1 = d("2026-03-01T10:00:00Z");
+    const t2 = d("2026-03-02T10:00:00Z");
+    const t3 = d("2026-03-03T10:00:00Z");
+
+    const rows: SidebarWorkspaceEntry[] = [
+      ws({
+        workspaceKey: "srv-b:ws-2",
+        projectViewKey: "proj-c",
+        name: "main",
+        statusBucket: "running",
+        statusEnteredAt: t2,
+        createdAt: t1,
+        lastUserMessageAt: t2,
+      }),
+      ws({
+        workspaceKey: "srv-a:ws-1",
+        projectViewKey: "proj-b",
+        name: "main",
+        statusBucket: "running",
+        statusEnteredAt: t2,
+        createdAt: t1,
+        lastUserMessageAt: t2,
+      }),
+      ws({
+        workspaceKey: "srv-a:ws-3",
+        projectViewKey: "proj-missing",
+        name: "feat-2",
+        statusBucket: "running",
+        statusEnteredAt: t2,
+        createdAt: t2,
+        lastUserMessageAt: null,
+      }),
+      ws({
+        workspaceKey: "srv-a:ws-10",
+        projectViewKey: "proj-empty",
+        name: "feat-10",
+        statusBucket: "running",
+        statusEnteredAt: t2,
+        createdAt: t2,
+        lastUserMessageAt: null,
+      }),
+      ws({
+        workspaceKey: "srv-a:ws-4",
+        projectViewKey: "proj-a",
+        name: "Alpha",
+        statusBucket: "needs_input",
+        statusEnteredAt: null,
+        createdAt: null,
+        lastUserMessageAt: null,
+      }),
+      ws({
+        workspaceKey: "srv-b:ws-4",
+        projectViewKey: "proj-a",
+        name: "alpha",
+        statusBucket: "needs_input",
+        statusEnteredAt: null,
+        createdAt: null,
+        lastUserMessageAt: null,
+      }),
+      ws({
+        workspaceKey: "srv-c:ws-5",
+        projectViewKey: "proj-d",
+        name: "main",
+        statusBucket: "done",
+        statusEnteredAt: t3,
+        createdAt: t3,
+        lastUserMessageAt: t1,
+      }),
+      ws({
+        workspaceKey: "srv-a:ws-5",
+        projectViewKey: "proj-d",
+        name: "main",
+        statusBucket: "done",
+        statusEnteredAt: t3,
+        createdAt: t3,
+        lastUserMessageAt: t1,
+      }),
+      ws({
+        workspaceKey: "srv-a:ws-6",
+        projectViewKey: "proj-b",
+        name: "fix-bug",
+        statusBucket: "failed",
+        statusEnteredAt: t1,
+        createdAt: t1,
+        lastUserMessageAt: t3,
+      }),
+      ws({
+        workspaceKey: "srv-a:ws-7",
+        projectViewKey: "proj-a",
+        name: "chore",
+        statusBucket: "attention",
+        statusEnteredAt: null,
+        createdAt: t1,
+        lastUserMessageAt: null,
+      }),
+      ws({
+        workspaceKey: "srv-a:ws-8",
+        projectViewKey: "proj-c",
+        name: "waiting-ws",
+        statusBucket: "waiting",
+        statusEnteredAt: t2,
+        createdAt: null,
+        lastUserMessageAt: t2,
+      }),
+    ];
+
+    const referenceStatus = [...rows].sort((a, b) =>
+      compareWorkspacesByStatus(a, b, namesByProject),
+    );
+    expect(keys(sortUngroupedWorkspaces(rows, "status", namesByProject))).toEqual(
+      keys(referenceStatus),
+    );
+
+    const referenceStatusChange = [...rows].sort((a, b) => compareStatusRows(a, b, namesByProject));
+    expect(keys(sortUngroupedWorkspaces(rows, "statusChange", namesByProject))).toEqual(
+      keys(referenceStatusChange),
+    );
+
+    const referenceCreated = [...rows].sort(
+      (a, b) =>
+        workspaceSortTime(b, "created") - workspaceSortTime(a, "created") ||
+        a.workspaceKey.localeCompare(b.workspaceKey),
+    );
+    expect(keys(sortUngroupedWorkspaces(rows, "created", namesByProject))).toEqual(
+      keys(referenceCreated),
+    );
+
+    const referenceLastPrompt = [...rows].sort(
+      (a, b) =>
+        workspaceSortTime(b, "lastPrompt") - workspaceSortTime(a, "lastPrompt") ||
+        a.workspaceKey.localeCompare(b.workspaceKey),
+    );
+    expect(keys(sortUngroupedWorkspaces(rows, "lastPrompt", namesByProject))).toEqual(
+      keys(referenceLastPrompt),
+    );
+
+    const referenceUndefined = [...rows].sort(
+      (a, b) => compareNames(a.name, b.name) || compareText(a.workspaceKey, b.workspaceKey),
+    );
+    expect(keys(sortUngroupedWorkspaces(rows, undefined, namesByProject))).toEqual(
+      keys(referenceUndefined),
+    );
   });
 });

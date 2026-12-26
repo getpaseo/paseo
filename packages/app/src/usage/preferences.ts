@@ -102,26 +102,52 @@ export function sameUsagePin(a: UsagePin, b: UsagePin): boolean {
   return !isWindowPin(b) && a.balanceId === b.balanceId;
 }
 
+function addDefaultWindowPin(
+  seen: Map<string, Map<string, UsagePin>>,
+  result: UsagePin[],
+  sourceId: string,
+  windowId: string,
+): void {
+  let byWindow = seen.get(sourceId);
+  if (!byWindow) {
+    byWindow = new Map();
+    seen.set(sourceId, byWindow);
+  }
+  if (!byWindow.has(windowId)) {
+    const pin: UsagePin = { sourceId, windowId };
+    byWindow.set(windowId, pin);
+    result.push(pin);
+  }
+}
+
 /** The only owner of default and customized pin selection, shared by every usage surface. */
 export function effectiveUsagePins(
   preferences: UsagePreferences,
   reports: readonly UsageReportEntry[],
 ): UsagePin[] {
   if (preferences.pins !== null) return preferences.pins;
-  const pins: UsagePin[] = [];
+  const seen = new Map<string, Map<string, UsagePin>>();
+  const result: UsagePin[] = [];
   for (const entry of reports) {
     const snapshot = resolveUsageSnapshot(entry);
     if (!snapshot) continue;
-    const withPercent = snapshot.report.windows.filter(
-      (window) => displayPercent(window, preferences.displayAs) !== null,
-    );
-    const marked = withPercent.filter((window) => window.summary);
-    for (const window of marked.length > 0 ? marked : withPercent.slice(0, 1)) {
-      const pin = { sourceId: entry.sourceId, windowId: window.id };
-      if (!pins.some((existing) => sameUsagePin(existing, pin))) pins.push(pin);
+    const { windows } = snapshot.report;
+    let firstWithPercent: (typeof windows)[number] | undefined;
+    let hasMarked = false;
+    for (let i = 0; i < windows.length; i++) {
+      const window = windows[i]!;
+      if (displayPercent(window, preferences.displayAs) === null) continue;
+      if (firstWithPercent === undefined) firstWithPercent = window;
+      if (window.summary) {
+        hasMarked = true;
+        addDefaultWindowPin(seen, result, entry.sourceId, window.id);
+      }
+    }
+    if (!hasMarked && firstWithPercent !== undefined) {
+      addDefaultWindowPin(seen, result, entry.sourceId, firstWithPercent.id);
     }
   }
-  return pins;
+  return result;
 }
 
 export function isUsagePinned(
@@ -160,13 +186,21 @@ export function setUsageHost(preferences: UsagePreferences, serverId: string): U
   return { ...preferences, serverId };
 }
 
+const compareLocale = new Intl.Collator().compare;
+
 /** Reports the user has not arranged: by provider, then account, then ID. */
 function compareByDefaultOrder(a: UsageReportEntry, b: UsageReportEntry): number {
-  return (
-    a.sourceLabel.localeCompare(b.sourceLabel) ||
-    (a.account.label ?? "").localeCompare(b.account.label ?? "") ||
-    a.id.localeCompare(b.id)
-  );
+  if (a.sourceLabel !== b.sourceLabel) {
+    const bySource = compareLocale(a.sourceLabel, b.sourceLabel);
+    if (bySource !== 0) return bySource;
+  }
+  const accountA = a.account.label ?? "";
+  const accountB = b.account.label ?? "";
+  if (accountA !== accountB) {
+    const byAccount = compareLocale(accountA, accountB);
+    if (byAccount !== 0) return byAccount;
+  }
+  return a.id === b.id ? 0 : compareLocale(a.id, b.id);
 }
 
 /**
@@ -178,15 +212,41 @@ export function arrangeUsageReports(
   reports: readonly UsageReportEntry[],
   preferences: UsagePreferences,
 ): UsageReportEntry[] {
-  const rank = new Map(preferences.cardOrder.map((id, index) => [id, index]));
-  return [...reports].sort((a, b) => {
-    const rankA = rank.get(a.id);
-    const rankB = rank.get(b.id);
-    if (rankA !== undefined && rankB !== undefined) return rankA - rankB;
-    if (rankA !== undefined) return -1;
-    if (rankB !== undefined) return 1;
-    return compareByDefaultOrder(a, b);
-  });
+  if (reports.length <= 1) return [...reports];
+  const { cardOrder } = preferences;
+  if (cardOrder.length === 0) {
+    return [...reports].sort(compareByDefaultOrder);
+  }
+  const rank = new Map<string, number>();
+  for (let i = 0; i < cardOrder.length; i++) {
+    rank.set(cardOrder[i]!, i);
+  }
+  const arranged: { report: UsageReportEntry; rank: number }[] = [];
+  const unarranged: UsageReportEntry[] = [];
+  for (let i = 0; i < reports.length; i++) {
+    const report = reports[i]!;
+    const r = rank.get(report.id);
+    if (r !== undefined) {
+      arranged.push({ report, rank: r });
+    } else {
+      unarranged.push(report);
+    }
+  }
+  if (arranged.length === 0) {
+    return unarranged.sort(compareByDefaultOrder);
+  }
+  arranged.sort((a, b) => a.rank - b.rank);
+  if (unarranged.length > 1) {
+    unarranged.sort(compareByDefaultOrder);
+  }
+  const result: UsageReportEntry[] = [];
+  for (let i = 0; i < arranged.length; i++) {
+    result.push(arranged[i]!.report);
+  }
+  for (let i = 0; i < unarranged.length; i++) {
+    result.push(unarranged[i]!);
+  }
+  return result;
 }
 
 /** Reports whose cards are on, in card order: what the sidebar summary reads. */
