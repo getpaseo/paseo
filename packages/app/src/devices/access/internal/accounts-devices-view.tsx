@@ -1,4 +1,4 @@
-import { useCallback, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import { View } from "react-native";
 import { useTranslation } from "react-i18next";
 import { EditAccountSheet } from "@/accounts";
@@ -19,6 +19,7 @@ import {
   OtherConnectionsSection,
   SharedAccessSection,
   YourAccountSection,
+  type AccountsSectionActions,
 } from "./accounts-sections";
 import type { InviteTargetAccount } from "./invite-form-model";
 import { buildDevicesScreenModel, type DevicesScreenModel } from "./model";
@@ -27,6 +28,8 @@ import { AccessControlSwitchRow, RelayInvitesCallout } from "./access-control-ro
 import type { AccessControlChange, AccessControlEffects } from "./access-control-effects";
 import { AccessControlSheet } from "./access-control-sheet";
 import type { SheetOutcome } from "./change-lock";
+import type { SignOutEffects } from "./sign-out-effects";
+import { SignOutSheet } from "./sign-out-sheet";
 import { useAccessActions, type AccessActions } from "./use-access-actions";
 import { useDaemonAccess, type DaemonAccess } from "./use-daemon-access";
 
@@ -155,6 +158,75 @@ function useAccessControl(input: {
   return { switchRow, relayCallout, sheet };
 }
 
+/** Whom a sheet signs out: one device, or a person with all their devices. */
+interface SignOutTarget {
+  kind: "device" | "person";
+  id: string;
+}
+
+/** The name and effects of a target, or null while signing it out is not offered. */
+function findSignOut(
+  { kind, id }: SignOutTarget,
+  model: DevicesScreenModel | null,
+): { name: string; effects: SignOutEffects } | null {
+  if (model === null || model.mode === "legacy") return null;
+  const shared = model.mode === "collaborator" ? [] : model.sharedAccounts;
+  if (kind === "person") {
+    const account = shared.find((entry) => entry.id === id);
+    return account?.removal ? { name: account.label, effects: account.removal } : null;
+  }
+  const device = [...(model.yourAccount ? [model.yourAccount] : []), ...shared]
+    .flatMap((account) => account.devices)
+    .find((entry) => entry.credentialId === id);
+  return device?.signOut ? { name: device.label, effects: device.signOut } : null;
+}
+
+/** What the rows of people and devices can do, and the sheet that confirms signing one out. */
+function useSignOut(input: {
+  serverId: string;
+  model: DevicesScreenModel | null;
+  actions: AccessActions;
+  nowMs: number;
+}) {
+  const { serverId, model, actions, nowMs } = input;
+  const hostName = useHostName(serverId);
+  const [target, setTarget] = useState<SignOutTarget | null>(null);
+  const close = useCallback(() => setTarget(null), []);
+  const { revokeInvitation, signOutDevice, removeAccount } = actions;
+  const rowActions = useMemo<AccountsSectionActions>(
+    () => ({
+      requestSignOut: (device) => setTarget({ kind: "device", id: device.credentialId }),
+      requestRemoval: (account) => setTarget({ kind: "person", id: account.id }),
+      revokeInvitation,
+    }),
+    [revokeInvitation],
+  );
+  const confirm = useCallback(async (): Promise<SheetOutcome> => {
+    if (!target) return { status: "done" };
+    return target.kind === "device" ? signOutDevice(target.id) : removeAccount(target.id);
+  }, [removeAccount, signOutDevice, target]);
+
+  const found = target && findSignOut(target, model);
+  // The device or person can go while the sheet is open, which leaves nothing to confirm.
+  if (target && !found) {
+    setTarget(null);
+  }
+  const sheet =
+    target && found ? (
+      <SignOutSheet
+        key={target.id}
+        target={target.kind}
+        name={found.name}
+        hostName={hostName}
+        effects={found.effects}
+        nowMs={nowMs}
+        onConfirm={confirm}
+        onClose={close}
+      />
+    ) : null;
+  return { rowActions, sheet };
+}
+
 /**
  * The Devices screen of a host with accounts: who may connect, which accounts and devices exist,
  * and the switches that change it. A host without accounts keeps the screen it always had.
@@ -162,8 +234,7 @@ function useAccessControl(input: {
 export function AccountsDevicesView({ data }: { data: DevicesData }) {
   const { serverId, serverInfo } = data;
   const access = useDaemonAccess(serverId, data.isOnline && data.daemonAccounts);
-  const passwordConfigured = serverInfo?.passwordConfigured === true;
-  const actions = useAccessActions(access, { passwordConfigured });
+  const actions = useAccessActions(access);
   const [inviteFor, setInviteFor] = useState<InviteTargetAccount | null>(null);
   const handleCloseInvite = useCallback(() => setInviteFor(null), []);
   // A directory that just arrived is newer than the minute tick, so a fresh invite reads its full
@@ -176,6 +247,7 @@ export function AccountsDevicesView({ data }: { data: DevicesData }) {
     model,
     actions,
   });
+  const signOut = useSignOut({ serverId, model, actions, nowMs });
 
   if (!data.isOnline || model?.mode === "legacy") {
     return <LegacyDevicesView data={data} />;
@@ -197,11 +269,12 @@ export function AccountsDevicesView({ data }: { data: DevicesData }) {
           serverId={serverId}
           account={model.yourAccount}
           nowMs={nowMs}
-          actions={actions}
+          actions={signOut.rowActions}
           onEditProfile={editProfile}
         />
         {connectivity}
         {editProfileSheet}
+        {signOut.sheet}
       </View>
     );
   }
@@ -223,7 +296,7 @@ export function AccountsDevicesView({ data }: { data: DevicesData }) {
           serverId={serverId}
           account={model.yourAccount}
           nowMs={nowMs}
-          actions={actions}
+          actions={signOut.rowActions}
           onEditProfile={editProfile}
         />
       ) : null}
@@ -232,7 +305,7 @@ export function AccountsDevicesView({ data }: { data: DevicesData }) {
         accounts={model.sharedAccounts}
         invitations={model.sharedInvitations}
         nowMs={nowMs}
-        actions={actions}
+        actions={signOut.rowActions}
         onAddDeviceForAccount={setInviteFor}
       />
       {model.otherConnections ? (
@@ -249,6 +322,7 @@ export function AccountsDevicesView({ data }: { data: DevicesData }) {
         onClose={handleCloseInvite}
       />
       {accessControl.sheet}
+      {signOut.sheet}
     </View>
   );
 }

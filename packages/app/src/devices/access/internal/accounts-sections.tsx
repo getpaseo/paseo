@@ -50,8 +50,7 @@ const ThemedLink = withUnistyles(Link);
 const DOT_ONLINE = <StatusDot tone="online" slotWidth={LEADING_SLOT_WIDTH} />;
 const DOT_OFFLINE = <StatusDot tone="offline" slotWidth={LEADING_SLOT_WIDTH} />;
 const DOT_WARNING = <StatusDot tone="warning" slotWidth={LEADING_SLOT_WIDTH} />;
-// Presence is not known, so the slot keeps the row on its rail without drawing a state.
-const DOT_UNKNOWN = <LeadingSlot />;
+const DOT_UNKNOWN = <StatusDot tone="unknown" slotWidth={LEADING_SLOT_WIDTH} />;
 const DEVICE_DOTS: Record<DevicePresence, ReactNode> = {
   online: DOT_ONLINE,
   offline: DOT_OFFLINE,
@@ -130,10 +129,11 @@ function SignedInAccountCard({
   );
 }
 
-export type AccountsSectionActions = Pick<
-  AccessActions,
-  "revokeDevice" | "revokeAccount" | "revokeInvitation"
->;
+export interface AccountsSectionActions extends Pick<AccessActions, "revokeInvitation"> {
+  /** Opens the sheet that confirms it. */
+  requestSignOut(device: DeviceView): void;
+  requestRemoval(account: AccountView): void;
+}
 
 export function YourAccountSection({
   serverId,
@@ -255,7 +255,7 @@ function AccountRow({
   const isCompact = useIsCompactFormFactor();
   const summary = accountSummary(account, t);
   const showAddDevice = onAddDevice !== undefined && account.canAddDevice;
-  const showRevokeAccount = account.canRevokeAccount;
+  const showRemove = account.removal !== null;
   const { avatar, roleBadge } = useAccountRowMarks(serverId, account);
   // `react-perf/jsx-no-jsx-as-prop` wants an element passed as a prop to be stable.
   const editButton = useMemo(
@@ -283,17 +283,17 @@ function AccountRow({
           key={device.credentialId}
           device={device}
           nowMs={nowMs}
-          onRevoke={actions.revokeDevice}
+          onSignOut={actions.requestSignOut}
         />
       ))}
       {account.devices.length === 0 ? (
         <SettingsRow label={t("devices.access.deviceCountNone")} />
       ) : null}
-      {showAddDevice || showRevokeAccount ? (
+      {showAddDevice || showRemove ? (
         <AccountActionsRow
           account={account}
           onAddDevice={showAddDevice ? onAddDevice : undefined}
-          onRevokeAccess={showRevokeAccount ? actions.revokeAccount : undefined}
+          onRemove={showRemove ? actions.requestRemoval : undefined}
         />
       ) : null}
     </SettingsCollapsibleRow>
@@ -303,16 +303,14 @@ function AccountRow({
 function DeviceRow({
   device,
   nowMs,
-  onRevoke,
+  onSignOut,
 }: {
   device: DeviceView;
   nowMs: number;
-  onRevoke: AccountsSectionActions["revokeDevice"];
+  onSignOut: AccountsSectionActions["requestSignOut"];
 }) {
   const { t } = useTranslation();
-  const handleRevoke = useCallback(() => {
-    void onRevoke(device);
-  }, [device, onRevoke]);
+  const handleSignOut = useCallback(() => onSignOut(device), [device, onSignOut]);
 
   let status: string | null;
   if (device.isThisDevice) {
@@ -331,13 +329,13 @@ function DeviceRow({
     >
       <TrailingGroup>
         {status ? <Text style={styles.status}>{status}</Text> : null}
-        {device.canRevoke ? (
+        {device.signOut ? (
           <Button
             variant="outline"
-            onPress={handleRevoke}
-            testID={`devices-revoke-device-${device.credentialId}`}
+            onPress={handleSignOut}
+            testID={`devices-sign-out-device-${device.credentialId}`}
           >
-            {t("devices.access.revoke")}
+            {t("devices.access.signOut")}
           </Button>
         ) : null}
       </TrailingGroup>
@@ -348,17 +346,15 @@ function DeviceRow({
 function AccountActionsRow({
   account,
   onAddDevice,
-  onRevokeAccess,
+  onRemove,
 }: {
   account: AccountView;
   onAddDevice?: (account: InviteTargetAccount) => void;
-  onRevokeAccess?: AccountsSectionActions["revokeAccount"];
+  onRemove?: AccountsSectionActions["requestRemoval"];
 }) {
   const { t } = useTranslation();
   const handleAddDevice = useCallback(() => onAddDevice?.(account), [account, onAddDevice]);
-  const handleRevokeAccess = useCallback(() => {
-    void onRevokeAccess?.(account);
-  }, [account, onRevokeAccess]);
+  const handleRemove = useCallback(() => onRemove?.(account), [account, onRemove]);
   return (
     <SettingsRow testID={`devices-account-actions-${account.id}`}>
       <TrailingGroup>
@@ -372,13 +368,16 @@ function AccountActionsRow({
             {t("devices.access.addDevice")}
           </Button>
         ) : null}
-        {onRevokeAccess ? (
+        {onRemove ? (
           <Button
             variant="outline"
-            onPress={handleRevokeAccess}
-            testID={`devices-revoke-account-${account.id}`}
+            numberOfLines={1}
+            style={styles.nameButton}
+            textStyle={styles.nameButtonText}
+            onPress={handleRemove}
+            testID={`devices-remove-account-${account.id}`}
           >
-            {t("devices.access.revokeAccess")}
+            {t("devices.access.removeTitle", { name: account.label })}
           </Button>
         ) : null}
       </TrailingGroup>
@@ -447,6 +446,16 @@ const styles = StyleSheet.create((theme) => ({
     alignItems: "center",
     justifyContent: "flex-end",
     gap: theme.spacing[3],
+    maxWidth: "100%",
+  },
+  // A long name is cut short in the button before the button leaves the card.
+  nameButton: {
+    flexShrink: 1,
+    minWidth: 0,
+  },
+  nameButtonText: {
+    flexShrink: 1,
+    minWidth: 0,
   },
   leadingSlot: {
     width: LEADING_SLOT_WIDTH,

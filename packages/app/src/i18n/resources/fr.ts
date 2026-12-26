@@ -2290,6 +2290,7 @@ export const fr: TranslationResources = {
       passwordOrInviteRequiredHint:
         "Toute personne disposant de l’un ou de l’autre peut se connecter",
       afterChange: "Après cette modification",
+      toConnectAgain: "Pour se reconnecter",
     },
     access: {
       title: "Accès",
@@ -2316,7 +2317,10 @@ export const fr: TranslationResources = {
       deviceCount_other: "{{count}} appareils",
       online: "En ligne",
       revoke: "Révoquer",
-      revokeAccess: "Révoquer l'accès",
+      signOut: "Déconnecter",
+      signOutTitle: "Déconnecter {{name}}",
+      remove: "Retirer",
+      removeTitle: "Retirer {{name}}",
       addDevice: "Ajouter un appareil",
       inviteExpiresMinutes: "L'invitation expire dans {{count}} min",
       inviteExpiresHours: "L'invitation expire dans {{count}} h",
@@ -2325,15 +2329,14 @@ export const fr: TranslationResources = {
       loading: "Chargement de l'accès...",
       loadError: "Impossible de charger l'accès",
       otherConnectionsTitle: "Autres connexions",
-      revokeDeviceTitle: "Révoquer {{name}} ?",
       revokeDeviceMessage: "Cet appareil est déconnecté et perd son accès.",
-      revokeAccountTitle: "Révoquer l'accès de {{name}} ?",
       revokeAccountMessage: "Tous ses appareils sont déconnectés et perdent leur accès.",
       revokeInviteTitle: "Révoquer l'invitation de {{name}} ?",
       revokeInviteMessage: "Le lien d'invitation cesse de fonctionner.",
       revokePasswordNote:
         "Toute personne disposant du mot de passe de l'hôte peut toujours se connecter.",
       changeError: "Impossible de modifier le contrôle d'accès",
+      changeBusy: "Une autre modification est en cours d’enregistrement. Réessayez.",
       revokeError: "Impossible de révoquer",
     },
     accessControl: {
