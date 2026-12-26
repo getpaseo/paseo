@@ -608,36 +608,59 @@ describe("WebSocketServer network tunnel E2E", () => {
     TEST_TIMEOUT_MS,
   );
 
+  async function startPasswordProtectedTunnel<Extra = undefined>(options: {
+    prefix: string;
+    deviceLabel?: string;
+    beforePasswordSet?: (setter: DaemonClient) => Promise<Extra>;
+  }) {
+    daemon = await createTestPaseoDaemon();
+    const { client: setter, socket: setterSocket } = await connectDirectDaemonClientWithSocket(
+      daemon.port,
+      `${options.prefix}-setter`,
+      {
+        deviceKeyStore: createMemoryDeviceKeyStore(),
+        ...(options.deviceLabel ? { deviceLabel: options.deviceLabel } : {}),
+        reconnect: { enabled: false },
+      },
+    );
+    const setterSessionId = await currentSessionId(setter);
+
+    const { ticket: liveTicket } = await setter.createNetworkTunnelTicket();
+    const extra = options.beforePasswordSet
+      ? await options.beforePasswordSet(setter)
+      : (undefined as Extra);
+    const httpTarget = await startLocalHttpTarget();
+    const liveTunnel = await openDirectTunnel(daemon.port, liveTicket);
+    await expectTunnelServes(liveTunnel, httpTarget.port);
+
+    await setter.setDaemonPassword({ password: "correct horse battery" });
+    const admin = await connectDirectDaemonClient(daemon.port, `${options.prefix}-admin`, {
+      password: "correct horse battery",
+      deviceKeyStore: createMemoryDeviceKeyStore(),
+      reconnect: { enabled: false },
+    });
+    await admin.setAccessPolicy({ mode: "protected" });
+
+    return { setter, setterSocket, setterSessionId, admin, httpTarget, liveTunnel, extra };
+  }
+
   test(
     "tunnels and unused tickets from a password setter survive access control turning on and close when another owner rotates the password after its session expires",
     async () => {
-      daemon = await createTestPaseoDaemon();
-      const { client: setter, socket: setterSocket } = await connectDirectDaemonClientWithSocket(
-        daemon.port,
-        "tunnel-password-setter",
-        {
-          deviceKeyStore: createMemoryDeviceKeyStore(),
-          reconnect: { enabled: false },
-        },
-      );
-      const setterSessionId = await currentSessionId(setter);
-
-      const { ticket: liveTicket } = await setter.createNetworkTunnelTicket();
-      const { ticket: unusedTicket } = await setter.createNetworkTunnelTicket();
-      const httpTarget = await startLocalHttpTarget();
-      const liveTunnel = await openDirectTunnel(daemon.port, liveTicket);
-      await expectTunnelServes(liveTunnel, httpTarget.port);
-
-      await setter.setDaemonPassword({ password: "correct horse battery" });
-      const admin = await connectDirectDaemonClient(daemon.port, "tunnel-password-admin", {
-        password: "correct horse battery",
-        deviceKeyStore: createMemoryDeviceKeyStore(),
-        reconnect: { enabled: false },
+      const {
+        setterSocket,
+        setterSessionId,
+        admin,
+        httpTarget,
+        liveTunnel,
+        extra: unusedTicket,
+      } = await startPasswordProtectedTunnel({
+        prefix: "tunnel-password",
+        beforePasswordSet: async (setter) => (await setter.createNetworkTunnelTicket()).ticket,
       });
-      await admin.setAccessPolicy({ mode: "protected" });
 
       await expectTunnelServes(liveTunnel, httpTarget.port);
-      const lateTunnel = await openDirectTunnel(daemon.port, unusedTicket);
+      const lateTunnel = await openDirectTunnel(daemon!.port, unusedTicket);
       await expectTunnelServes(lateTunnel, httpTarget.port);
 
       await expireDisconnectedSession({
@@ -662,30 +685,11 @@ describe("WebSocketServer network tunnel E2E", () => {
   test(
     "revoking the credential a password-backed session enrolled on password removal closes its earlier tunnel after its session expires",
     async () => {
-      daemon = await createTestPaseoDaemon();
-      const { client: setter, socket: setterSocket } = await connectDirectDaemonClientWithSocket(
-        daemon.port,
-        "tunnel-password-enroller",
-        {
-          deviceKeyStore: createMemoryDeviceKeyStore(),
+      const { setter, setterSocket, setterSessionId, admin, httpTarget, liveTunnel } =
+        await startPasswordProtectedTunnel({
+          prefix: "tunnel-password-enroller",
           deviceLabel: "Password enroller",
-          reconnect: { enabled: false },
-        },
-      );
-      const setterSessionId = await currentSessionId(setter);
-
-      const { ticket } = await setter.createNetworkTunnelTicket();
-      const httpTarget = await startLocalHttpTarget();
-      const tunnel = await openDirectTunnel(daemon.port, ticket);
-      await expectTunnelServes(tunnel, httpTarget.port);
-
-      await setter.setDaemonPassword({ password: "correct horse battery" });
-      const admin = await connectDirectDaemonClient(daemon.port, "tunnel-enroller-admin", {
-        password: "correct horse battery",
-        deviceKeyStore: createMemoryDeviceKeyStore(),
-        reconnect: { enabled: false },
-      });
-      await admin.setAccessPolicy({ mode: "protected" });
+        });
 
       // Removing the password under access control enrolls the setter's proven key.
       const removal = await setter.setDaemonPassword({
@@ -699,13 +703,11 @@ describe("WebSocketServer network tunnel E2E", () => {
         observer: admin,
         sessionId: setterSessionId,
       });
-      await expectTunnelServes(tunnel, httpTarget.port);
+      await expectTunnelServes(liveTunnel, httpTarget.port);
 
       await admin.revokeAccessCredential(removal.enrolledCredentialId!);
 
-      expect(await Promise.race([tunnel.closed, pause(3_000).then(() => "open" as const)])).toBe(
-        4401,
-      );
+      await expect(liveTunnel.closed).resolves.toBe(4401);
     },
     TEST_TIMEOUT_MS,
   );

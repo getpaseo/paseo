@@ -9,20 +9,13 @@ import {
   type NetworkTunnelTicketStoreOptions,
   type TunnelAdmission,
   type TunnelAdmissionTransition,
-  type TunnelAuthStanding,
   type TunnelHolder,
   type TunnelTicketIdentity,
 } from "./internal/ticket-store.js";
 import type { HostResolver } from "./internal/destination-policy.js";
 import { TunnelSession, type TunnelSocketLike } from "./internal/tunnel-session.js";
 
-export type {
-  IssuedTunnelTicket,
-  TunnelAdmission,
-  TunnelAuthStanding,
-  TunnelSocketLike,
-  TunnelTicketIdentity,
-};
+export type { IssuedTunnelTicket, TunnelAdmission, TunnelSocketLike, TunnelTicketIdentity };
 
 export interface NetworkTunnelServiceOptions {
   ticketStore?: NetworkTunnelTicketStoreOptions;
@@ -135,7 +128,11 @@ export class NetworkTunnelService {
 
   /** Revokes the tickets and tunnels admitted with this device credential, whatever became of the issuing session. */
   revokeCredential(credentialId: string): void {
-    this.revokeWhere((holder) => holder.admission?.credentialId === credentialId);
+    this.revokeWhere(
+      (holder) =>
+        holder.admission?.standing === "protected" &&
+        holder.admission.credentialId === credentialId,
+    );
   }
 
   /**

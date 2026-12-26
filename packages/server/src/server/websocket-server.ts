@@ -105,11 +105,7 @@ import {
   type WSTunnelHelloMessage,
   wrapSessionMessage,
 } from "./messages.js";
-import {
-  NetworkTunnelService,
-  type TunnelAdmission,
-  type TunnelAuthStanding,
-} from "./network-tunnel/index.js";
+import { NetworkTunnelService, type TunnelAdmission } from "./network-tunnel/index.js";
 import {
   asUint8Array,
   decodeBinaryFrame,
@@ -619,9 +615,18 @@ function restsOnMoreThanPassword(connection: SessionConnection): boolean {
   return connection.authMethod === "plugin" || loginSurvivesPasswordChange(connection);
 }
 
-function tunnelAuthStandingOf(connection: SessionConnection): TunnelAuthStanding {
-  if (restsOnMoreThanPassword(connection)) return "protected";
-  return connection.authMethod === "unprotected" ? "unprotected" : "password";
+function tunnelAdmissionOf(connection: SessionConnection, viaRelay: boolean): TunnelAdmission {
+  if (restsOnMoreThanPassword(connection)) {
+    return {
+      standing: "protected",
+      credentialId: connection.credentialId ?? null,
+      viaRelay,
+    };
+  }
+  if (connection.authMethod === "unprotected") {
+    return { standing: "unprotected", viaRelay };
+  }
+  return { standing: "password", viaRelay };
 }
 
 type PasswordChangeCloseReason =
@@ -2384,11 +2389,7 @@ export class VoiceAssistantWebSocketServer {
       getSessionIdForTunnel: () => connection?.session.getSessionId(),
       getTunnelAdmission: () =>
         connection
-          ? {
-              credentialId: connection.credentialId ?? null,
-              standing: tunnelAuthStandingOf(connection),
-              viaRelay: this.connectionUsesRelayTransport(connection),
-            }
+          ? tunnelAdmissionOf(connection, this.connectionUsesRelayTransport(connection))
           : undefined,
       getPasswordStatus: () => this.passwordStore.getStatus(),
       setDaemonPassword: (input) => {
