@@ -4,18 +4,14 @@ import type { SpeechToTextProvider, TextToSpeechProvider } from "../../speech-pr
 import type { RequestedSpeechProviders } from "../../speech-types.js";
 import type { TurnDetectionProvider } from "../../turn-detection-provider.js";
 import {
+  classifyOpenAiBaseUrl,
   DEFAULT_OPENAI_TTS_MODEL,
+  firstNonEmptyString,
   type OpenAiSpeechProviderConfig,
   type OpenAiSttFeature,
 } from "./config.js";
 import { OpenAISTT } from "./stt.js";
 import { OpenAITTS } from "./tts.js";
-
-interface OpenAiCredentialState {
-  openaiSttApiKey: string | undefined;
-  openaiTtsApiKey: string | undefined;
-  openaiDictationApiKey: string | undefined;
-}
 
 export interface OpenAiSpeechAvailability {
   stt: boolean;
@@ -30,25 +26,23 @@ export interface SpeechServices {
   dictationSttService: SpeechToTextProvider | null;
 }
 
-function resolveOpenAiCredentials(
-  openaiConfig: OpenAiSpeechProviderConfig | undefined,
-): OpenAiCredentialState {
-  const sttApiKey = openaiConfig?.stt?.apiKey;
-  return {
-    openaiSttApiKey: sttApiKey,
-    openaiTtsApiKey: openaiConfig?.tts?.apiKey,
-    openaiDictationApiKey: openaiConfig?.dictationStt?.apiKey,
-  };
+function isSiteConfigured(site: { apiKey?: string; baseUrl?: string } | undefined): boolean {
+  if (!site) {
+    return false;
+  }
+  if (firstNonEmptyString(site.apiKey)) {
+    return true;
+  }
+  return classifyOpenAiBaseUrl(site.baseUrl) === "custom_compatible";
 }
 
 export function getOpenAiSpeechAvailability(
   openaiConfig: OpenAiSpeechProviderConfig | undefined,
 ): OpenAiSpeechAvailability {
-  const credentials = resolveOpenAiCredentials(openaiConfig);
   return {
-    stt: Boolean(credentials.openaiSttApiKey),
-    tts: Boolean(credentials.openaiTtsApiKey),
-    dictationStt: Boolean(credentials.openaiDictationApiKey),
+    stt: isSiteConfigured(openaiConfig?.stt),
+    tts: isSiteConfigured(openaiConfig?.tts),
+    dictationStt: isSiteConfigured(openaiConfig?.dictationStt),
   };
 }
 
@@ -58,27 +52,27 @@ export function validateOpenAiCredentialRequirements(params: {
   logger: Logger;
 }): void {
   const { providers, logger, openaiConfig } = params;
-  const openAiCredentials = resolveOpenAiCredentials(openaiConfig);
+  const availability = getOpenAiSpeechAvailability(openaiConfig);
 
   const missingOpenAiCredentialsFor: string[] = [];
   if (
     providers.voiceStt.enabled !== false &&
     providers.voiceStt.provider === "openai" &&
-    !openAiCredentials.openaiSttApiKey
+    !availability.stt
   ) {
     missingOpenAiCredentialsFor.push("voice.stt");
   }
   if (
     providers.voiceTts.enabled !== false &&
     providers.voiceTts.provider === "openai" &&
-    !openAiCredentials.openaiTtsApiKey
+    !availability.tts
   ) {
     missingOpenAiCredentialsFor.push("voice.tts");
   }
   if (
     providers.dictationStt.enabled !== false &&
     providers.dictationStt.provider === "openai" &&
-    !openAiCredentials.openaiDictationApiKey
+    !availability.dictationStt
   ) {
     missingOpenAiCredentialsFor.push("dictation.stt");
   }
@@ -99,30 +93,25 @@ export function validateOpenAiCredentialRequirements(params: {
 }
 
 function createOpenAiStt(params: {
-  apiKey: string;
   openaiConfig: OpenAiSpeechProviderConfig | undefined;
   feature: OpenAiSttFeature;
   logger: Logger;
 }): SpeechToTextProvider {
   const site =
     params.feature === "dictation" ? params.openaiConfig?.dictationStt : params.openaiConfig?.stt;
-  const { apiKey: _sttApiKey, ...sttConfig } = site ?? {};
-  return new OpenAISTT({ apiKey: params.apiKey, ...sttConfig }, params.logger);
+  return new OpenAISTT(site ?? {}, params.logger);
 }
 
 function createOpenAiTts(
-  apiKey: string,
   openaiConfig: OpenAiSpeechProviderConfig | undefined,
   logger: Logger,
 ): TextToSpeechProvider {
-  const { apiKey: _ttsApiKey, ...ttsConfig } = openaiConfig?.tts ?? {};
   return new OpenAITTS(
     {
-      apiKey,
       voice: "alloy",
       model: DEFAULT_OPENAI_TTS_MODEL,
       responseFormat: "pcm",
-      ...ttsConfig,
+      ...openaiConfig?.tts,
     },
     logger,
   );
@@ -135,7 +124,7 @@ export function initializeOpenAiSpeechServices(params: {
   logger: Logger;
 }): SpeechServices {
   const { providers, openaiConfig, existing, logger } = params;
-  const openAiCredentials = resolveOpenAiCredentials(openaiConfig);
+  const availability = getOpenAiSpeechAvailability(openaiConfig);
 
   let sttService = existing.sttService;
   let ttsService = existing.ttsService;
@@ -152,30 +141,25 @@ export function initializeOpenAiSpeechServices(params: {
     providers.dictationStt.provider === "openai";
 
   const needsAnyOpenAi = needsOpenAiStt || needsOpenAiTts || needsOpenAiDictation;
-  const hasAnyOpenAiCredential =
-    Boolean(openAiCredentials.openaiSttApiKey) ||
-    Boolean(openAiCredentials.openaiTtsApiKey) ||
-    Boolean(openAiCredentials.openaiDictationApiKey);
+  const hasAnyOpenAiConfigured = availability.stt || availability.tts || availability.dictationStt;
 
-  if (needsAnyOpenAi && hasAnyOpenAiCredential) {
+  if (needsAnyOpenAi && hasAnyOpenAiConfigured) {
     logger.info("OpenAI speech provider initialized");
 
-    if (needsOpenAiStt && openAiCredentials.openaiSttApiKey) {
+    if (needsOpenAiStt && availability.stt) {
       sttService = createOpenAiStt({
-        apiKey: openAiCredentials.openaiSttApiKey,
         openaiConfig,
         feature: "voiceMode",
         logger,
       });
     }
 
-    if (needsOpenAiTts && openAiCredentials.openaiTtsApiKey) {
-      ttsService = createOpenAiTts(openAiCredentials.openaiTtsApiKey, openaiConfig, logger);
+    if (needsOpenAiTts && availability.tts) {
+      ttsService = createOpenAiTts(openaiConfig, logger);
     }
 
-    if (needsOpenAiDictation && openAiCredentials.openaiDictationApiKey) {
+    if (needsOpenAiDictation && availability.dictationStt) {
       dictationSttService = createOpenAiStt({
-        apiKey: openAiCredentials.openaiDictationApiKey,
         openaiConfig,
         feature: "dictation",
         logger,

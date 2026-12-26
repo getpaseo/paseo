@@ -83,7 +83,7 @@ Paseo 内置语音支持，既可以在 Composer 中口述输入提示词，也�
       "stt": {
         "provider": "openai",
         "apiKey": "sk-...",
-        "model": "gpt-4o-mini-transcribe"
+        "model": "gpt-transcribe"
       }
     },
     "voiceMode": {
@@ -92,7 +92,7 @@ Paseo 内置语音支持，既可以在 Composer 中口述输入提示词，也�
         "provider": "openai",
         "apiKey": "sk-...",
         "baseUrl": "https://api.openai.com/v1",
-        "model": "gpt-4o-transcribe",
+        "model": "gpt-transcribe",
         "language": "en"
       },
       "tts": {
@@ -113,7 +113,9 @@ Paseo 内置语音支持，既可以在 Composer 中口述输入提示词，也�
 
 除 `provider` 外的字段均可选；省略 `model` 时使用 Provider 的默认模型。OpenAI 的 `model` 和 `voice` 字段接受 OpenAI 兼容服务器的自定义 ID。保存在主机上的 API 密钥在应用中为只写状态。
 
-已保存的内联 `apiKey` 或 `baseUrl` 优先于环境变量。若未保存内联值，语音转文字会依次读取 `OPENAI_STT_API_KEY` 和 `OPENAI_STT_BASE_URL`，文字转语音会依次读取 `OPENAI_TTS_API_KEY` 和 `OPENAI_TTS_BASE_URL`，两者最终都会退回到 `OPENAI_API_KEY` 和 `OPENAI_BASE_URL`。这些凭据仅用于 Paseo 语音流量。
+已保存的内联 `apiKey` 或 `baseUrl` 优先于环境变量。当已保存的 `baseUrl` 指向自定义 OpenAI 兼容服务器（除 `api.openai.com` 外的任何主机）时，Paseo 仅使用该站点保存的 `apiKey`（不会回退到 `OPENAI_STT_API_KEY`、`OPENAI_TTS_API_KEY` 或 `OPENAI_API_KEY`），不发送 `OpenAI-Organization` 和 `OpenAI-Project`，并且允许不配置 API 密钥。若未保存内联 `baseUrl`，语音转文字会检查 `OPENAI_STT_BASE_URL`，文字转语音会检查 `OPENAI_TTS_BASE_URL`，两者最终都会回退到 `OPENAI_BASE_URL`；通过环境变量指定的自定义 URL 可以使用环境变量密钥，也可以无密钥运行。对于 `api.openai.com`，语音转文字会读取 `OPENAI_STT_API_KEY`，文字转语音会读取 `OPENAI_TTS_API_KEY`，两者最终都会回退到 `OPENAI_API_KEY`。
+
+在 `api.openai.com` 上，语音转文字默认使用 `gpt-transcribe`，并会在运行时将即将下线的模型 ID（`whisper-1`、`gpt-4o-transcribe`、`gpt-4o-mini-transcribe` 及带日期的快照）升级为 `gpt-transcribe`，不会修改 `config.json`。在自定义 `baseUrl` 服务器上，Paseo 会原样保留所配置的 `model`（省略时默认为 `whisper-1`）。这些凭据仅用于 Paseo 语音流量。
 
 旧版 `providers.openai` 配置会自动加载到缺少内联值的 OpenAI 使用位置，并在下次保存时迁移为内联结构。如果没有可接收该密钥的 OpenAI 使用位置，旧密钥会被丢弃并记录警告。
 

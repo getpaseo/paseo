@@ -31,7 +31,7 @@ describe("OpenAITTS", () => {
     speechCreateMock.mockReset();
   });
 
-  test("passes configured baseUrl to the OpenAI client", () => {
+  test("passes configured custom baseUrl with org and project isolation", () => {
     const provider = new OpenAITTS(
       { apiKey: "sk-test", baseUrl: "https://speech.example.com/v1" },
       pino({ level: "silent" }),
@@ -41,6 +41,25 @@ describe("OpenAITTS", () => {
     expect(openAiConstructorOptionsMock).toHaveBeenCalledWith({
       apiKey: "sk-test",
       baseURL: "https://speech.example.com/v1",
+      organization: null,
+      project: null,
+    });
+  });
+
+  test("suppresses Authorization, org, and project headers for keyless custom baseUrl", () => {
+    const provider = new OpenAITTS(
+      { baseUrl: "http://127.0.0.1:8880/v1" },
+      pino({ level: "silent" }),
+    );
+
+    expect(provider.getConfig().baseUrl).toBe("http://127.0.0.1:8880/v1");
+
+    expect(openAiConstructorOptionsMock).toHaveBeenCalledWith({
+      apiKey: "unused",
+      baseURL: "http://127.0.0.1:8880/v1",
+      defaultHeaders: { Authorization: null },
+      organization: null,
+      project: null,
     });
   });
 
