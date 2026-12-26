@@ -91,8 +91,12 @@ export interface UpsertProjectedRowsInput {
   rows: readonly ProjectedRow[];
   loadedEndSeq: number;
   isLoaded: (anchorSeq: number) => boolean;
-  /** False on replacement, where `replaceWithCanonicalStream` owns two-lane prompt matching. */
-  reconcilePrompts?: boolean;
+}
+
+export interface ReconcileReplacementRowsInput {
+  mounted: readonly StreamItem[];
+  rows: readonly ProjectedRow[];
+  loadedEndSeq: number;
 }
 
 interface MountedIndex {
@@ -102,12 +106,10 @@ interface MountedIndex {
   byIdentity: Map<string, number[]>;
   byTodoId: Map<string, number>;
   loadedTasks: Set<string>;
-  pendingSwitches: number[];
+  switches: number[];
   /** Positioned text/compaction rows sorted by anchorSeq for O(log M) fragment lookup. */
   fragments: Array<{ index: number; epoch: string; seq: number; anchorSeq: number }>;
-  tailUsers: UserMessageItem[];
   tailUserSlots: number[];
-  headUsers: UserMessageItem[];
   headUserSlots: number[];
 }
 
@@ -117,11 +119,9 @@ function buildMountedIndex(tail: readonly StreamItem[], head: readonly StreamIte
   const byIdentity = new Map<string, number[]>();
   const byTodoId = new Map<string, number>();
   const loadedTasks = new Set<string>();
-  const pendingSwitches: number[] = [];
+  const switches: number[] = [];
   const fragments: MountedIndex["fragments"] = [];
-  const tailUsers: UserMessageItem[] = [];
   const tailUserSlots: number[] = [];
-  const headUsers: UserMessageItem[] = [];
   const headUserSlots: number[] = [];
   let fragmentsSorted = true;
   let prevAnchorSeq = Number.NEGATIVE_INFINITY;
@@ -136,19 +136,9 @@ function buildMountedIndex(tail: readonly StreamItem[], head: readonly StreamIte
       byTodoId.set(item.id, i);
       if (key) loadedTasks.add(key);
     } else if (item.kind === "user_message") {
-      if (i < tail.length) {
-        tailUsers.push(item);
-        tailUserSlots.push(i);
-      } else {
-        headUsers.push(item);
-        headUserSlots.push(i);
-      }
-    } else if (
-      item.kind === "provider_switch" &&
-      item.pendingClientMessageId !== undefined &&
-      !item.timelineCursor
-    ) {
-      pendingSwitches.push(i);
+      (i < tail.length ? tailUserSlots : headUserSlots).push(i);
+    } else if (item.kind === "provider_switch") {
+      switches.push(i);
     }
     if (isPositioned(item) && (isText(item) || item.kind === "compaction")) {
       const { epoch, seq, anchorSeq } = item.timelineCursor;
@@ -165,17 +155,33 @@ function buildMountedIndex(tail: readonly StreamItem[], head: readonly StreamIte
     byIdentity,
     byTodoId,
     loadedTasks,
-    pendingSwitches,
+    switches,
     fragments,
-    tailUsers,
     tailUserSlots,
-    headUsers,
     headUserSlots,
   };
 }
 
+/**
+ * Reconciles a replacement page's non-prompt rows against mounted rows so they keep mounted IDs
+ * and newer state; `replaceWithCanonicalStream` owns two-lane prompt matching and retention.
+ */
+export function reconcileReplacementRows({
+  mounted: mountedRows,
+  rows: incomingRows,
+  loadedEndSeq,
+}: ReconcileReplacementRowsInput): StreamItem[] {
+  if (mountedRows.length === 0) return incomingRows.map((row) => row.item);
+  const mounted = buildMountedIndex(mountedRows, []);
+  const relocated: PositionedItem[] = [];
+  const isLoaded = () => true;
+  return incomingRows.map((row) => {
+    if (row.item.kind === "user_message") return row.item;
+    return replaceMatchingRow(mounted, relocated, row, { loadedEndSeq, isLoaded }) ?? row.item;
+  });
+}
+
 export function upsertProjectedRows(input: UpsertProjectedRowsInput) {
-  const { reconcilePrompts = true } = input;
   const mounted = buildMountedIndex(input.tail, input.head);
   const toInsert: PositionedItem[] = [];
   const rows: StreamItem[] = [];
@@ -183,10 +189,6 @@ export function upsertProjectedRows(input: UpsertProjectedRowsInput) {
   for (const row of input.rows) {
     const { item } = row;
     if (item.kind === "user_message") {
-      if (!reconcilePrompts) {
-        rows.push(item);
-        continue;
-      }
       const prompt = upsertPrompt(mounted, toInsert, item, input);
       if (prompt?.acknowledged) acknowledged.add(prompt.acknowledged);
       if (prompt) rows.push(prompt.item);
@@ -199,9 +201,6 @@ export function upsertProjectedRows(input: UpsertProjectedRowsInput) {
     if (item.kind === "todo_list" && mounted.loadedTasks.has(anchorKey(item)!)) continue;
     toInsert.push(item);
   }
-  if (!reconcilePrompts) {
-    return { tail: input.tail, head: input.head, rows, acknowledgedClientMessageIds: [] };
-  }
   const { tail: mergedTail, head } = mergeMountedAndInserted(mounted, toInsert, input.loadedEndSeq);
   const tail = finalizeActiveThoughts(mergedTail);
   return {
@@ -212,26 +211,35 @@ export function upsertProjectedRows(input: UpsertProjectedRowsInput) {
   };
 }
 
+function liveMountedPrompts(mounted: MountedIndex, slots: number[]): UserMessageItem[] {
+  const users: UserMessageItem[] = [];
+  for (const slot of slots) {
+    const item = mounted.items[slot];
+    if (item?.kind === "user_message") users.push(item);
+  }
+  return users;
+}
+
 function upsertPrompt(
   mounted: MountedIndex,
   toInsert: PositionedItem[],
   prompt: UserMessageItem & PositionedItem,
   input: UpsertProjectedRowsInput,
 ): { item: StreamItem; acknowledged?: string } | null {
-  if (mounted.tailUsers.length > 0 || mounted.headUsers.length > 0) {
+  if (mounted.tailUserSlots.length > 0 || mounted.headUserSlots.length > 0) {
     const { location } = upsertUserMessageAcrossStream({
-      tail: mounted.tailUsers,
-      head: mounted.headUsers,
+      tail: liveMountedPrompts(mounted, mounted.tailUserSlots),
+      head: liveMountedPrompts(mounted, mounted.headUserSlots),
       message: prompt,
       insert: "none",
       presentation: "existing",
     });
     if (location) {
       const slots = location.lane === "tail" ? mounted.tailUserSlots : mounted.headUserSlots;
-      const users = location.lane === "tail" ? mounted.tailUsers : mounted.headUsers;
       const slot = slots[location.index];
-      users[location.index] = location.message;
-      writeSlot(mounted.items, slot, location.message, toInsert);
+      if (!writeSlot(mounted.items, slot, location.message, toInsert)) {
+        slots.splice(location.index, 1);
+      }
       return { item: location.message, acknowledged: location.message.clientMessageId };
     }
   }
@@ -248,7 +256,7 @@ function replaceMatchingRow(
   mounted: MountedIndex,
   toInsert: PositionedItem[],
   row: ProjectedRow,
-  { loadedEndSeq, isLoaded }: UpsertProjectedRowsInput,
+  { loadedEndSeq, isLoaded }: Pick<UpsertProjectedRowsInput, "loadedEndSeq" | "isLoaded">,
 ): StreamItem | null {
   const matches = findMatchingSlots(mounted, row, loadedEndSeq);
   if (matches.length === 0) return null;
@@ -303,7 +311,7 @@ function findMatchingSlots(
     for (const slot of mounted.byIdentity.get(identity) ?? []) addIfLive(slot);
   }
   if (item.kind === "provider_switch" && item.timelineCursor.anchorSeq > loadedEndSeq) {
-    for (const slot of mounted.pendingSwitches) {
+    for (const slot of mounted.switches) {
       const existing = mounted.items[slot];
       if (existing && isMatchingPendingProviderSwitch(existing, item)) slots.add(slot);
     }
@@ -339,19 +347,21 @@ function collectFragmentSlots(
   }
 }
 
+/** Returns true if updated in place, false if cleared and queued for relocated insertion. */
 function writeSlot(
   items: Array<StreamItem | null>,
   index: number,
   next: StreamItem,
   toInsert: PositionedItem[],
-): void {
+): boolean {
   const previous = items[index];
   if (!isPositioned(next) || (previous && anchorKey(previous) === anchorKey(next))) {
     items[index] = next;
-    return;
+    return true;
   }
   items[index] = null;
   toInsert.push(next);
+  return false;
 }
 
 function ensureSortedByAnchor(items: PositionedItem[]): void {

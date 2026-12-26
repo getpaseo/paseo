@@ -853,15 +853,11 @@ export function findProviderSwitchInsertionIndex(items: readonly StreamItem[]): 
   return insertAt;
 }
 
-function hasDistinctProviderMessageId(
-  left: AssistantMessageItem,
-  right: AssistantMessageItem,
+function hasConflictingProviderMessageId(
+  live: AssistantMessageItem,
+  canonical: AssistantMessageItem,
 ): boolean {
-  return (
-    left.messageId !== undefined &&
-    right.messageId !== undefined &&
-    left.messageId !== right.messageId
-  );
+  return live.messageId !== undefined && live.messageId !== canonical.messageId;
 }
 
 function selectRetainedReplacementHead(
@@ -885,7 +881,7 @@ function selectRetainedReplacementHead(
       isAfterCanonicalCoverage(item.timelineCursor, canonicalCoverage) ||
       (item.kind === "assistant_message" &&
         canonicalTailAssistant?.kind === "assistant_message" &&
-        !hasDistinctProviderMessageId(item, canonicalTailAssistant) &&
+        !hasConflictingProviderMessageId(item, canonicalTailAssistant) &&
         item.text.startsWith(canonicalTailAssistant.text)),
   );
 }
@@ -908,18 +904,12 @@ function preserveReplacementHead(
     tail,
     retainedHead,
   );
-  const liveAssistantIndex = unreconciledHead[0]?.kind === "assistant_message" ? 0 : -1;
-  if (liveAssistantIndex < 0) {
-    return { tail: reconciledTail, head: unreconciledHead, acknowledgedClientMessageIds: [] };
-  }
-
-  const liveAssistant = unreconciledHead[liveAssistantIndex];
+  const liveAssistant = unreconciledHead[0];
   const tailAssistant = reconciledTail.at(-1);
   if (
-    liveAssistant.kind !== "assistant_message" ||
-    !tailAssistant ||
-    tailAssistant.kind !== "assistant_message" ||
-    hasDistinctProviderMessageId(liveAssistant, tailAssistant)
+    liveAssistant?.kind !== "assistant_message" ||
+    tailAssistant?.kind !== "assistant_message" ||
+    hasConflictingProviderMessageId(liveAssistant, tailAssistant)
   ) {
     return { tail: reconciledTail, head: unreconciledHead, acknowledgedClientMessageIds: [] };
   }
@@ -942,13 +932,12 @@ function preserveReplacementHead(
       ? liveAssistant.text
       : `${tailAssistant.text}${liveAssistant.text}`;
     const head = [
-      ...unreconciledHead.slice(0, liveAssistantIndex),
       {
         ...liveAssistant,
         text,
         ...advanceTimelinePosition(tailAssistant.timelineCursor, liveAssistant.timelineCursor),
       },
-      ...unreconciledHead.slice(liveAssistantIndex + 1),
+      ...unreconciledHead.slice(1),
     ];
     return {
       tail: reconciledTail.slice(0, -1),
@@ -956,12 +945,11 @@ function preserveReplacementHead(
       acknowledgedClientMessageIds: [],
     };
   }
-  if (!liveAssistant.text.startsWith(tailAssistant.text)) {
+  if (hasNewerCursor || !liveAssistant.text.startsWith(tailAssistant.text)) {
     return { tail: reconciledTail, head: unreconciledHead, acknowledgedClientMessageIds: [] };
   }
 
   const head = [
-    ...unreconciledHead.slice(0, liveAssistantIndex),
     {
       ...liveAssistant,
       text: tailAssistant.text,
@@ -969,7 +957,7 @@ function preserveReplacementHead(
         ? advanceTimelinePosition(tailAssistant.timelineCursor, liveAssistant.timelineCursor)
         : {}),
     },
-    ...unreconciledHead.slice(liveAssistantIndex + 1),
+    ...unreconciledHead.slice(1),
   ];
   return {
     tail: reconciledTail.slice(0, -1),
@@ -1761,17 +1749,22 @@ interface HistoryIndex {
   ids?: Set<string>;
 }
 
+function registerAnchoredPosition(index: HistoryIndex, item: StreamItem, position: number): void {
+  if (isStreamableKind(item.kind) && item.timelineCursor) {
+    index.anchoredPositions.set(anchoredRowKey(item.kind, item.timelineCursor), position);
+  }
+}
+
 function createHistoryIndex(items: StreamItem[]): HistoryIndex {
-  const toolPositions = new Map<string, number>();
-  const anchoredPositions = new Map<string, number>();
+  const index: HistoryIndex = { toolPositions: new Map(), anchoredPositions: new Map() };
   for (const [position, item] of items.entries()) {
     const identity = streamTimelineItemIdentity(item);
-    if (identity !== null && !toolPositions.has(identity)) toolPositions.set(identity, position);
-    if (isStreamableKind(item.kind) && item.timelineCursor) {
-      anchoredPositions.set(anchoredRowKey(item.kind, item.timelineCursor), position);
+    if (identity !== null && !index.toolPositions.has(identity)) {
+      index.toolPositions.set(identity, position);
     }
+    registerAnchoredPosition(index, item, position);
   }
-  return { toolPositions, anchoredPositions };
+  return index;
 }
 
 /** Returns the index if an event reduced through the ordinary reducer left its positions valid. */
@@ -1791,9 +1784,7 @@ function reuseHistoryIndex(
   if (appended) {
     const item = items[previousLength]!;
     index.ids?.add(item.id);
-    if (isStreamableKind(item.kind) && item.timelineCursor) {
-      index.anchoredPositions.set(anchoredRowKey(item.kind, item.timelineCursor), previousLength);
-    }
+    registerAnchoredPosition(index, item, previousLength);
   }
   return index;
 }
@@ -1860,9 +1851,7 @@ function writeTimelineRow(
     history.ids?.add(item.id);
     const identity = streamTimelineItemIdentity(item);
     if (identity !== null) history.toolPositions.set(identity, position);
-    if (isStreamableKind(item.kind) && item.timelineCursor) {
-      history.anchoredPositions.set(anchoredRowKey(item.kind, item.timelineCursor), position);
-    }
+    registerAnchoredPosition(history, item, position);
   }
   next[position] = item;
   return next;

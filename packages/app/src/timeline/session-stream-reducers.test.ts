@@ -6607,32 +6607,59 @@ describe("projected page rows", () => {
     ]);
   });
 
-  it("keeps a distinct in-flight live reply in head when its text prefixes the replacement tail", () => {
-    const res = processTimelineResponse({
-      ...baseTimelineInput,
-      isInitializing: true,
-      hasActiveInitDeferred: true,
-      currentTail: [],
-      currentHead: [replyRow("Done again", 11, 11, { id: "live-b", messageId: "msg-b" })],
-      currentCursor: range(1, 9),
-      payload: {
-        ...baseTimelineInput.payload,
-        direction: "tail",
-        startCursor: { seq: 10 },
-        endCursor: { seq: 10 },
-        window: { minSeq: 1, maxSeq: 10, nextSeq: 11 },
-        entries: [replyEntry(10, "Done", 10, "msg-a")],
-      },
-    });
-    expect(getAssistantTexts(res.tail)).toEqual(["Done"]);
-    expect(getAssistantTexts(res.head)).toEqual(["Done again"]);
-    expect(res.tail[0]).toMatchObject({ messageId: "msg-a", timelineCursor: pos(10) });
-    expect(res.head[0]).toMatchObject({
-      id: "live-b",
-      messageId: "msg-b",
-      timelineCursor: pos(11),
-    });
-  });
+  it.each([
+    { name: "distinct provider IDs", snapshotMessageId: "msg-a" },
+    { name: "anonymous snapshot and identified live reply", snapshotMessageId: undefined },
+  ])(
+    "keeps a distinct in-flight live reply in head ($name) and clears covered earlier prefix replies",
+    ({ snapshotMessageId }) => {
+      const inFlight = processTimelineResponse({
+        ...baseTimelineInput,
+        isInitializing: true,
+        hasActiveInitDeferred: true,
+        currentTail: [],
+        currentHead: [replyRow("Done again", 11, 11, { id: "live-b", messageId: "msg-b" })],
+        currentCursor: range(1, 9),
+        payload: {
+          ...baseTimelineInput.payload,
+          direction: "tail",
+          startCursor: { seq: 10 },
+          endCursor: { seq: 10 },
+          window: { minSeq: 1, maxSeq: 10, nextSeq: 11 },
+          entries: [replyEntry(10, "Done", 10, snapshotMessageId)],
+        },
+      });
+      expect(getAssistantTexts(inFlight.tail)).toEqual(["Done"]);
+      expect(getAssistantTexts(inFlight.head)).toEqual(["Done again"]);
+      expect(inFlight.head[0]).toMatchObject({
+        id: "live-b",
+        messageId: "msg-b",
+        timelineCursor: pos(11),
+      });
+
+      const covered = processTimelineResponse({
+        ...baseTimelineInput,
+        isInitializing: true,
+        hasActiveInitDeferred: true,
+        currentTail: [],
+        currentHead: [replyRow("Done again", 9, 9, { id: "live-b", messageId: "msg-b" })],
+        currentCursor: range(1, 8),
+        payload: {
+          ...baseTimelineInput.payload,
+          direction: "tail",
+          startCursor: { seq: 9 },
+          endCursor: { seq: 10 },
+          window: { minSeq: 1, maxSeq: 10, nextSeq: 11 },
+          entries: [
+            replyEntry(9, "Done again", 9, "msg-b"),
+            replyEntry(10, "Done", 10, snapshotMessageId),
+          ],
+        },
+      });
+      expect(getAssistantTexts(covered.tail)).toEqual(["Done again", "Done"]);
+      expect(covered.head).toEqual([]);
+    },
+  );
 });
 
 describe("live updates that name their row", () => {

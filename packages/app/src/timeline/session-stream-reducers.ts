@@ -9,6 +9,7 @@ import {
 } from "@/timeline/canonical-timeline-seam";
 import {
   materializeProjectedUnits,
+  reconcileReplacementRows,
   upsertProjectedRows,
   type ProjectedRow,
   type TimelineSeqRange,
@@ -574,13 +575,10 @@ function applyTimelineReplacePath(args: {
   const { sendingClientMessageIds, preserveContinuity } = args;
   const coverage = acceptTimelinePageCoverage("replace", payload, units, currentCursor);
   const mounted = preserveContinuity ? currentTail : [];
-  const { rows } = upsertProjectedRows({
-    tail: mounted,
-    head: [],
+  const rows = reconcileReplacementRows({
+    mounted,
     rows: materializePage("replace", payload, units, mounted),
     loadedEndSeq: currentCursor?.epoch === payload.epoch ? currentCursor.endSeq : 0,
-    isLoaded: () => true,
-    reconcilePrompts: false,
   });
   const { tail, head, acknowledgedClientMessageIds } = replaceWithCanonicalStream({
     canonical: rows,
