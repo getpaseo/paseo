@@ -1653,6 +1653,7 @@ export class AgentManager {
   private readonly agentRegistrationTasks = new Set<Promise<void>>();
   private readonly inFlightAgentCloses = new Map<string, Promise<void>>();
   private readonly historySessions = new WeakSet<AgentSession>();
+  private readonly archivingAgents = new WeakSet<ActiveManagedAgent>();
   private readonly runtimeClosingSessions = new WeakSet<AgentSession>();
   private readonly commandsPopulatedAfterTurn = new WeakSet<AgentSession>();
   private readonly commandsFetchInFlight = new WeakMap<
@@ -1660,6 +1661,11 @@ export class AgentManager {
     Promise<LiveAgentCommandsResult>
   >();
   private readonly reloadedSessionCloses = new WeakMap<AgentSession, Promise<void>>();
+  private readonly timedOutReloadCloseAgents = new WeakMap<Promise<void>, ActiveManagedAgent>();
+  private readonly reloadCloseResume = new WeakMap<
+    Promise<void>,
+    Promise<"close_rejected" | void>
+  >();
   private readonly runtimeCleanupIdentities = new WeakMap<
     AgentSession,
     { readonly openedAt: number }
@@ -1691,6 +1697,7 @@ export class AgentManager {
   private mcpBaseUrl: string | null;
   private readonly mcpTokenRegistry: AgentMcpTokenRegistry;
   private readonly launchingAgents = new Set<string>();
+  private readonly reopeningAgents = new WeakSet<ActiveManagedAgent>();
   private readonly pluginSessions: PluginSessionsRuntime | undefined;
   private paseoToolsEnabled = true;
   private paseoToolCatalogFactory: PaseoToolCatalogFactory | null = null;
@@ -2250,7 +2257,7 @@ export class AgentManager {
     }
     const agent = this.agents.get(agentId);
     if (!agent) {
-      return false;
+      return this.runs.hasRun(agentId);
     }
 
     return (
@@ -3732,7 +3739,7 @@ export class AgentManager {
     agentId: string,
   ): Promise<void> {
     if (!existingLive) return;
-    await this.closeReloadedSession(existingLive.session, agentId);
+    await this.closeReloadedSession(existingLive);
     await this.drainSessionEvents(agentId);
     await this.cancelRunningProviderSubagents(agentId);
     this.clearProviderBackgroundWork(agentId);
@@ -3777,7 +3784,14 @@ export class AgentManager {
     if (hasPromptInSegment) {
       return null;
     }
-    const agent = await this.ensureSwitchedAgentLiveForRetry(agentId, existingLive, storedRecord);
+    if (input.admitFirstTurn && existingLive) {
+      await this.resumeTimedOutReloadCloseInSwitch(existingLive);
+    }
+    const agent = await this.ensureSwitchedAgentLiveForRetry(
+      agentId,
+      this.agents.get(agentId) ?? null,
+      storedRecord,
+    );
     const markerRow = activeTail.rows.find(
       (row) => row.seq === activeHead.activeSegmentStartSeq && row.item.type === "provider_switch",
     );
@@ -4135,12 +4149,14 @@ export class AgentManager {
     options?: {
       rehydrateFromDisk?: boolean;
       requireVoiceSpeak?: boolean;
+      assumeCloseSettled?: boolean;
       caller?: DaemonCaller;
     },
   ): Promise<{ agent: ManagedAgent; rewind: RewindSettlement }> {
     this.assertAcceptingAgentRegistrations();
     let existing = this.requireSessionAgent(agentId);
-    if (this.hasInFlightRun(agentId)) {
+    const assumeCloseSettled = options?.assumeCloseSettled === true;
+    if (this.hasInFlightRun(agentId) && !assumeCloseSettled) {
       await this.cancelAgentRunBefore(agentId, "reload");
       existing = this.requireSessionAgent(agentId);
     }
@@ -4194,14 +4210,15 @@ export class AgentManager {
     let session: AgentSession | undefined;
     let closedExisting: ManagedAgentClosed | undefined;
     let handedToRegistration = false;
+    // A recovery replaces a row whose session already stopped. Keeping that row until the resumed
+    // session registers leaves Stop something to settle while the provider resume is slow.
+    if (assumeCloseSettled) this.reopeningAgents.add(existing);
     try {
       // A persisted thread can have only one writer, even when its turn is idle.
-      await this.closeReloadedSession(existing.session, agentId);
-      await this.drainSessionEvents(agentId);
-      await this.cancelRunningProviderSubagents(agentId);
-      this.clearProviderBackgroundWork(agentId);
-      closedExisting = await this.prepareAgentForClosure(existing, "agent reloaded");
-      await this.persistSnapshot(closedExisting);
+      if (!assumeCloseSettled) {
+        await this.closeReloadedSession(existing);
+        closedExisting = await this.retireReloadedRow(existing, false);
+      }
       this.assertAcceptingAgentRegistrations();
 
       this.paseoToolPolicies.set(agentId, paseoToolPolicy);
@@ -4213,6 +4230,9 @@ export class AgentManager {
       this.assertVoiceSpeakSupportIfRequired(session, providerLaunchConfig, launchContext, options);
       this.assertAcceptingAgentRegistrations();
 
+      if (assumeCloseSettled) {
+        closedExisting = await this.retireReloadedRow(existing, true);
+      }
       // Preserve existing labels and timeline during reload.
       handedToRegistration = true;
       const registered = this.registerSession(session, storedConfig, agentId, {
@@ -4240,17 +4260,11 @@ export class AgentManager {
         ? registered.then((snapshot) => this.settleRewindAfterResume(snapshot))
         : registered.then((agent) => ({ agent, rewind: "none" as const }));
     } catch (error) {
-      if (closedExisting) {
-        this.emitClosedAgent(closedExisting);
-      } else if (this.agents.get(agentId) === existing) {
-        existing.lifecycle = "error";
-        existing.lastError = error instanceof Error ? error.message : String(error);
-        existing.lastSettledTurnId = randomUUID();
-        this.raiseErrorAttention(existing);
-        this.emitState(existing);
-      }
+      this.reopeningAgents.delete(existing);
+      this.handleReloadFailure(existing, closedExisting, error);
       throw error;
     } finally {
+      this.reopeningAgents.delete(existing);
       if (!handedToRegistration) {
         // The closed agent drops its plugin record; a launch that never closed it leaves the rollback to launchAgent.
         if (closedExisting) {
@@ -4346,7 +4360,39 @@ export class AgentManager {
     return providerLaunchConfig;
   }
 
-  private async closeReloadedSession(session: AgentSession, agentId: string): Promise<void> {
+  /** A launch that never retired the previous row leaves that row reporting the error. */
+  private handleReloadFailure(
+    agent: ActiveManagedAgent,
+    closedExisting: ManagedAgentClosed | undefined,
+    error: unknown,
+  ): void {
+    if (closedExisting) {
+      this.emitClosedAgent(closedExisting);
+      return;
+    }
+    if (this.agents.get(agent.id) !== agent) return;
+    agent.lifecycle = "error";
+    agent.lastError = error instanceof Error ? error.message : String(error);
+    agent.lastSettledTurnId = randomUUID();
+    this.raiseErrorAttention(agent);
+    this.emitState(agent);
+  }
+
+  /** Releases the row and its session, then persists what a later load reads back. */
+  private async retireReloadedRow(
+    agent: ActiveManagedAgent,
+    keepRun: boolean,
+  ): Promise<ManagedAgentClosed> {
+    await this.drainSessionEvents(agent.id);
+    await this.cancelRunningProviderSubagents(agent.id);
+    this.clearProviderBackgroundWork(agent.id);
+    const closed = await this.prepareAgentForClosure(agent, "agent reloaded", { keepRun });
+    await this.persistSnapshot(closed);
+    return closed;
+  }
+
+  private async closeReloadedSession(agent: ActiveManagedAgent): Promise<void> {
+    const { session, id: agentId } = agent;
     let operation = this.reloadedSessionCloses.get(session);
     if (!operation) {
       operation = session.close();
@@ -4365,8 +4411,69 @@ export class AgentManager {
       },
     });
     if (result === "timed_out") {
+      this.timedOutReloadCloseAgents.set(operation, agent);
       throw new Error("Timed out closing previous session during refresh");
     }
+  }
+
+  private timedOutReloadClose(agent: ActiveManagedAgent): Promise<void> | undefined {
+    const close = this.reloadedSessionCloses.get(agent.session);
+    // A normal reload can re-register the same provider session object with a new agent row.
+    return close && this.timedOutReloadCloseAgents.get(close) === agent ? close : undefined;
+  }
+
+  /** Wait for the shared close outside the lifecycle lane. Only the replacement takes the lane. */
+  private resumeAfterTimedOutReloadClose(
+    agent: ActiveManagedAgent,
+  ): Promise<"close_rejected" | void> {
+    const close = this.timedOutReloadClose(agent);
+    if (!close) return Promise.resolve();
+    const existing = this.reloadCloseResume.get(close); // single-flight-resume
+    if (existing) return existing; // single-flight-resume
+    const pending = close
+      .then(
+        () =>
+          this.trackAgentRegistrationOperation(
+            this.runLifecycleMutation(agent.id, () =>
+              this.launchAgent(agent.id, () => this.finishTimedOutReloadClose(agent)),
+            ),
+          ),
+        () => "close_rejected" as const,
+      )
+      .catch((error) => {
+        // Reopen removes the old row before calling the provider. Retry only if it never got there.
+        if (this.agents.get(agent.id) === agent && this.timedOutReloadClose(agent) === close) {
+          this.reloadCloseResume.delete(close);
+        }
+        throw error;
+      });
+    this.reloadCloseResume.set(close, pending);
+    return pending;
+  }
+
+  /** An empty committed switch is already in the lane and must not join a queued reopen. */
+  private async resumeTimedOutReloadCloseInSwitch(agent: ActiveManagedAgent): Promise<void> {
+    const close = this.timedOutReloadClose(agent);
+    if (!close) return;
+    const timeout = await this.waitWithTimeout({
+      operation: close.catch(() => undefined),
+      timeoutMs: this.rescueTimeouts.reloadSessionCloseMs,
+    });
+    try {
+      if (timeout === "timed_out") {
+        throw new Error("Timed out closing previous session during refresh");
+      }
+      // A rejected close is removed from the index and does not authorize a reopen.
+      if (this.timedOutReloadClose(agent) === close) await this.finishTimedOutReloadClose(agent);
+    } catch (error) {
+      throw new AgentProviderSwitchStartError({ ...agent }, error);
+    }
+  }
+
+  private async finishTimedOutReloadClose(agent: ActiveManagedAgent): Promise<void> {
+    if ((await this.readPromptRecipientRecord(agent.id))?.archivedAt) return;
+    if (this.agents.get(agent.id) !== agent) return; // single-flight-resume
+    await this.reopenAgentSession(agent.id, undefined, { assumeCloseSettled: true }); // resume-before-send
   }
 
   private async waitWithTimeout(options: TimeoutOptions): Promise<TimeoutResult> {
@@ -4724,6 +4831,32 @@ export class AgentManager {
         preClosure,
       });
     }
+    // The live row can outlast the archive write. Block admission across both operations.
+    this.archivingAgents.add(agent);
+    try {
+      return await this.archiveLiveAgent(agent, requestedArchivedAt, {
+        actorAgentId: options?.actorAgentId,
+        caller: options?.caller,
+        preClosure,
+      });
+    } finally {
+      this.archivingAgents.delete(agent);
+    }
+  }
+
+  private async archiveLiveAgent(
+    agent: ActiveManagedAgent,
+    requestedArchivedAt: string | undefined,
+    archiveOptions: {
+      actorAgentId?: string;
+      caller?: DaemonCaller;
+      preClosure: {
+        wasActive: boolean;
+        hasQueuedMessageFrom: (subscriberAgentId: string) => boolean;
+      };
+    },
+  ): Promise<{ archivedAt: string }> {
+    const { id: agentId } = agent;
     if (agent.internal) {
       // Nothing about an internal agent is on disk, and archiving must not put
       // it there. Its final snapshot is kept in memory for a while (see
@@ -4735,10 +4868,10 @@ export class AgentManager {
         toStoredAgentRecord(agent, { title: agent.config.title ?? null, internal: true }),
         { archivedAt, updatedAt: archivedAt },
       );
-      await this.closeAgentRuntime(agentId, undefined, { caller: options?.caller });
+      await this.closeAgentRuntime(agentId, undefined, { caller: archiveOptions.caller });
       await this.deleteAgentState(agentId);
       this.retireInternalAgent({ record, lastMessage });
-      await this.cascadeArchiveChildren(record, options?.caller);
+      await this.cascadeArchiveChildren(record, archiveOptions.caller);
       return { archivedAt };
     }
     if (!this.registry) {
@@ -4753,19 +4886,19 @@ export class AgentManager {
       throw new Error(`Agent ${agentId} not found in storage after snapshot`);
     }
 
-    const archivedRecord = await this.markRecordArchived(stored, requestedArchivedAt, {
-      actorAgentId: options?.actorAgentId,
-      caller: options?.caller,
-      preClosure,
-    });
+    const archivedRecord = await this.markRecordArchived(
+      stored,
+      requestedArchivedAt,
+      archiveOptions,
+    );
     const { archivedAt } = archivedRecord;
     agent.updatedAt = new Date(archivedRecord.updatedAt);
-    await this.closeAgentRuntime(agentId, undefined, { caller: options?.caller });
+    await this.closeAgentRuntime(agentId, undefined, { caller: archiveOptions.caller });
     await this.syncNativeArchiveState(stored, "archive");
     // The history and provider children stay: an archived chat reads them without its provider.
     this.paseoToolPolicies.delete(agentId);
 
-    await this.cascadeArchiveChildren(archivedRecord, options?.caller);
+    await this.cascadeArchiveChildren(archivedRecord, archiveOptions.caller);
     this.runs.discardAgentHistory(agentId);
 
     return { archivedAt };
@@ -5895,8 +6028,14 @@ export class AgentManager {
     options?: AgentPromptSubmissionOptions,
     onAccepted?: () => boolean | void | Promise<boolean | void>,
   ): Promise<boolean> {
-    const agent = await this.findOutOfBandRecipient(agentId);
-    if (!agent) return false;
+    const found = await this.findOutOfBandRecipient(agentId);
+    if (!found) return false;
+    // A rejected close can leave the old row live while an archive is still closing it.
+    if ((await this.resumeAfterTimedOutReloadClose(found)) === "close_rejected") return false;
+    const agent = this.agents.get(found.id);
+    if (!agent || !this.canReceivePrompt(agent, await this.readPromptRecipientRecord(agent.id))) {
+      return false;
+    }
     // Providers parse slash commands from the raw text, so a command another agent sent
     // must reach them without its sender envelope.
     const agentMessage = typeof prompt === "string" ? parseAgentMessage(prompt) : null;
@@ -6119,6 +6258,53 @@ export class AgentManager {
     }
   }
 
+  private readPromptRecipientRecord(agentId: string): Promise<StoredAgentRecord | null> {
+    return this.registry?.get(agentId) ?? Promise.resolve(null);
+  }
+
+  private canReceivePrompt(agent: ActiveManagedAgent, record: StoredAgentRecord | null): boolean {
+    // Check the captured row after reading storage, immediately before committing to it.
+    return (
+      this.agents.get(agent.id) === agent &&
+      !this.archivingAgents.has(agent) &&
+      !this.reopeningAgents.has(agent) &&
+      !record?.archivedAt &&
+      !this.historySessions.has(agent.session)
+    );
+  }
+
+  private async preparePendingForegroundRecipient(
+    initialAgent: ActiveManagedAgent,
+    pendingRun: PendingForegroundRun,
+    promptStart?: ForegroundPromptStart,
+  ): Promise<ActiveManagedAgent | undefined> {
+    const agentId = initialAgent.id;
+    try {
+      await this.resumeAfterTimedOutReloadClose(initialAgent);
+      const agent = this.agents.get(agentId);
+      if (
+        agent &&
+        this.canReceivePrompt(agent, await this.readPromptRecipientRecord(agentId)) &&
+        this.runs.getPendingRun(agentId) === pendingRun &&
+        promptStart?.admit?.() !== false
+      ) {
+        return agent;
+      }
+    } catch (error) {
+      if (this.runs.getPendingRun(agentId) === pendingRun) {
+        this.runs.settleForegroundStart(pendingRun, {
+          status: "failed",
+          error: error instanceof Error ? error.message : String(error),
+          ...(isStaleProviderSessionError(error) ? { stale: true } : {}),
+        });
+      }
+      this.runs.settleForegroundRun(agentId, pendingRun.token);
+      throw error;
+    }
+    this.runs.settleForegroundRun(agentId, pendingRun.token);
+    return undefined;
+  }
+
   private async startPendingForegroundTurn(params: {
     agent: ActiveManagedAgent;
     agentId: string;
@@ -6126,24 +6312,38 @@ export class AgentManager {
     prompt: AgentPromptInput;
     options?: AgentPromptSubmissionOptions;
     promptStart?: ForegroundPromptStart;
-  }): Promise<{ turnId: string; effectivePrompt: AgentPromptInput } | null> {
-    const { agent, agentId, pendingRun, prompt, options, promptStart } = params;
-    if (promptStart?.admit?.() === false) {
-      this.runs.settleForegroundRun(agentId, pendingRun.token);
-      return null;
-    }
+  }): Promise<{
+    agent: ActiveManagedAgent;
+    turnId: string;
+    effectivePrompt: AgentPromptInput;
+  } | null> {
+    const { agent: initialAgent, agentId, pendingRun, prompt, options, promptStart } = params;
+    const agent = await this.preparePendingForegroundRecipient(
+      initialAgent,
+      pendingRun,
+      promptStart,
+    );
+    if (!agent) return null;
     let effectivePrompt = prompt;
     try {
       // A rewind still open from an earlier failure must settle before the conversation moves on.
       await this.settleOpenRewind(agent, { judge: false });
       effectivePrompt = await this.maybeAttachEmptySegmentHandoff(agent, prompt);
+      const record = await this.readPromptRecipientRecord(agentId);
+      if (
+        !this.canReceivePrompt(agent, record) ||
+        this.runs.getPendingRun(agentId) !== pendingRun
+      ) {
+        this.runs.settleForegroundRun(agentId, pendingRun.token);
+        return null;
+      }
       this.trackPendingSubmittedPrompt(agentId, options, effectivePrompt);
       const result = await agent.session.startTurn(effectivePrompt, toProviderRunOptions(options));
       if (pendingRun.settled) {
         this.clearPendingSubmittedPrompt(agentId, options);
         throw new Error(`Agent ${agentId} run was canceled before its turn started`);
       }
-      return { turnId: result.turnId, effectivePrompt };
+      return { agent, turnId: result.turnId, effectivePrompt };
     } catch (error) {
       this.clearPendingSubmittedPrompt(agentId, options);
       if (error instanceof AgentTurnStartCanceledError) {
@@ -6338,9 +6538,8 @@ export class AgentManager {
       throw new AgentTurnBusyError(`Agent ${agentId} already has an active run`);
     }
 
-    const agent = existingAgent;
-    agent.lastError = undefined;
-    agent.historySaveError = undefined;
+    existingAgent.lastError = undefined;
+    existingAgent.historySaveError = undefined;
 
     const notificationSources = getNotificationOnlySourceAgentIds(prompt);
     const pendingRun = this.runs.createPendingRun(agentId, {
@@ -6355,23 +6554,25 @@ export class AgentManager {
     const streamForwarder = async function* streamForwarder(this: AgentManager) {
       let turnStream: ReturnType<AgentRunState["createTurnStream"]> | null = null;
       const startedTurn = await this.startPendingForegroundTurn({
-        agent,
+        agent: existingAgent,
         agentId,
         pendingRun,
         prompt,
         options,
         promptStart,
       });
-      if (startedTurn === null) {
+      if (!startedTurn || this.agents.get(agentId) !== startedTurn.agent || pendingRun.settled) {
+        if (startedTurn) this.clearPendingSubmittedPrompt(agentId, options);
+        this.runs.settleForegroundRun(agentId, pendingRun.token);
         const canceledEvent: AgentStreamEvent = {
           type: "turn_canceled",
-          provider: agent.provider,
+          provider: (startedTurn?.agent ?? existingAgent).provider,
           reason: "interrupted",
         };
         yield canceledEvent;
         return;
       }
-      const { turnId, effectivePrompt } = startedTurn;
+      const { agent, turnId, effectivePrompt } = startedTurn;
 
       agent.pendingTurnClaim = null;
       const turnStartedAt = new Date();
@@ -6815,6 +7016,9 @@ export class AgentManager {
       await this.drainSessionEvents(agent.id);
       this.agentStreamCoalescer.flushFor(agent.id);
       await this.timeline.settled({ agentId: agent.id });
+      if (!this.canReceivePrompt(agent, await this.readPromptRecipientRecord(agent.id))) {
+        throw new AgentTurnChangedError("Session changed before steering could be delivered");
+      }
       this.assertSteerAdmissionOwnsTurn(agent, expectedTurnId);
       const barrier: SteerEventBarrier = { events: [] };
       this.steerEventBarriers.set(agent.id, barrier);
@@ -7248,6 +7452,25 @@ export class AgentManager {
     return cause === "stop" ? { status: "settled" } : { status: "not_running" };
   }
 
+  /**
+   * Settles a run whose session is not up yet: a recovery keeps its previous row while the provider
+   * resumes, and that row's session must not be interrupted. Null when the agent has a live session.
+   */
+  private settleRunBeforeResume(
+    agentId: string,
+    cause: RunCancellationCause,
+  ): AgentRunCancellationResult | null {
+    const live = this.agents.get(agentId);
+    if (live && !this.reopeningAgents.has(live)) return null;
+    const run = this.runs.getRun(agentId);
+    if (!run) return null;
+    if (cause === "stop") {
+      for (const listener of this.stopListeners) listener(agentId);
+    }
+    this.runs.settleForegroundRun(agentId, run.token);
+    return cause === "stop" ? { status: "settled" } : { status: "not_running" };
+  }
+
   private async cancelAgentRunNow({
     agentId,
     cause,
@@ -7257,6 +7480,8 @@ export class AgentManager {
     cause: RunCancellationCause;
     stopEntry?: ActiveStopCancellation;
   }): Promise<AgentRunCancellationResult> {
+    const waiting = this.settleRunBeforeResume(agentId, cause);
+    if (waiting) return waiting;
     const agent = this.requireSessionAgent(agentId);
     const run =
       this.runs.getRun(agentId) ??
@@ -8429,6 +8654,7 @@ export class AgentManager {
   private async prepareAgentForClosure(
     agent: LiveManagedAgent,
     cancelReason: string,
+    options?: { keepRun?: boolean },
   ): Promise<ManagedAgentClosed> {
     this.agentStreamCoalescer.flushAndDiscard(agent.id);
     // The flushed output belongs before the closed state.
@@ -8440,13 +8666,15 @@ export class AgentManager {
       agent.unsubscribeSession();
       agent.unsubscribeSession = null;
     }
-    this.runs.cancelWaiters(agent, (turnId) => ({
-      type: "turn_canceled",
-      provider: agent.provider,
-      reason: cancelReason,
-      turnId,
-    }));
-    this.runs.clearAgentRun(agent.id);
+    if (!options?.keepRun) {
+      this.runs.cancelWaiters(agent, (turnId) => ({
+        type: "turn_canceled",
+        provider: agent.provider,
+        reason: cancelReason,
+        turnId,
+      }));
+      this.runs.clearAgentRun(agent.id);
+    }
     return {
       ...agent,
       lifecycle: "closed",
