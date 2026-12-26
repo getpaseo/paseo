@@ -240,6 +240,8 @@ describe("VoiceSession streaming transcription", () => {
       ["req-on", true],
       ["req-off", false],
     ]);
+    expect(voiceSession.isActiveForAgent(VOICE_AGENT_ID)).toBe(false);
+    expect(reload).toHaveBeenCalledTimes(2);
     await voiceSession.cleanup();
   });
 
