@@ -6,6 +6,7 @@ import type { PropsWithChildren } from "react";
 import { expect, onTestFinished } from "vitest";
 import { queryClient } from "@/data/query-client";
 import { HostRuntimeStoreProvider } from "@/runtime/host-runtime";
+import { createDeferred } from "@/test-utils/deferred";
 import {
   connectHostRuntime,
   createConnectedHostClient,
@@ -19,24 +20,16 @@ import {
  * settlement is controlled by the test.
  */
 export function createHeldRead<T>() {
-  let markStarted!: () => void;
-  const started = new Promise<void>((resolve) => {
-    markStarted = resolve;
-  });
-  let resolveRead!: (value: T) => void;
-  let rejectRead!: (error: unknown) => void;
-  const settled = new Promise<T>((resolve, reject) => {
-    resolveRead = resolve;
-    rejectRead = reject;
-  });
+  const started = createDeferred<void>();
+  const settled = createDeferred<T>();
   return {
-    started,
+    started: started.promise,
     read: () => {
-      markStarted();
-      return settled;
+      started.resolve();
+      return settled.promise;
     },
-    resolve: (value: T) => resolveRead(value),
-    reject: (error: unknown) => rejectRead(error),
+    resolve: settled.resolve,
+    reject: settled.reject,
   };
 }
 

@@ -150,6 +150,7 @@ describe("daemon password form model", () => {
       accounts: {
         independentHostPassword: false,
         policy: { mode: "open", relayRequiresAuth: false },
+        policyCurrent: true,
         accountLabel: "Mo",
         currentCredentialId: null,
       },
@@ -159,6 +160,7 @@ describe("daemon password form model", () => {
       accounts: {
         independentHostPassword: false,
         policy: { mode: "protected", relayRequiresAuth: true },
+        policyCurrent: true,
         accountLabel: "Mo",
         currentCredentialId: "cred",
       },
@@ -351,5 +353,55 @@ describe("daemon password form model", () => {
     });
     expect(removeForm.getState().fieldErrors.newPassword).toBeNull();
     expect(removeForm.getState().submitError).toBe("Password is invalid");
+  });
+
+  test("remove step blocks submission on a host with accounts until the current connection confirms the policy", () => {
+    const protectedCurrent: PasswordHost = {
+      ...ON_HOST_MACHINE,
+      accounts: {
+        independentHostPassword: true,
+        policy: { mode: "protected", relayRequiresAuth: true },
+        policyCurrent: true,
+        accountLabel: "Mo",
+        currentCredentialId: null,
+      },
+    };
+    const staleAfterReconnect: PasswordHost = {
+      ...protectedCurrent,
+      accounts: {
+        independentHostPassword: true,
+        policy: { mode: "protected", relayRequiresAuth: true },
+        policyCurrent: false,
+        accountLabel: "Mo",
+        currentCredentialId: null,
+      },
+    };
+    const openCurrent: PasswordHost = {
+      ...protectedCurrent,
+      accounts: {
+        independentHostPassword: true,
+        policy: { mode: "open", relayRequiresAuth: true },
+        policyCurrent: true,
+        accountLabel: "Mo",
+        currentCredentialId: null,
+      },
+    };
+
+    const form = openDaemonPasswordForm({ mode: "change", host: protectedCurrent });
+    form.enterRemoveStep();
+    expect(form.getState().effects.signInAfter).toBe("invite_required");
+    expect(form.getState().canSubmit).toBe(true);
+
+    // Offline / refreshing after reconnect: keep the retained preview visible, but block Remove.
+    form.applyHost(staleAfterReconnect);
+    expect(form.getState().effects.signInAfter).toBe("invite_required");
+    expect(form.getState().canSubmit).toBe(false);
+    expect(form.beginSubmit()).toEqual({ valid: false });
+
+    // Once the reconnected host confirms the updated open policy, update the warning and re-enable Remove.
+    form.applyHost(openCurrent);
+    expect(form.getState().effects.signInAfter).toBe("not_required_on_direct");
+    expect(form.getState().canSubmit).toBe(true);
+    expect(form.beginSubmit()).toEqual({ valid: true, payload: { password: null } });
   });
 });

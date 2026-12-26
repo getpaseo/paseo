@@ -454,6 +454,35 @@ test("a sheet stays open and says so when the connection to the host is lost", a
         current: "initial-secret-1",
         next: "rotated-secret-2",
       });
+
+      // Remove password waits for the reconnected host to confirm the current access policy before
+      // allowing confirmation, so an offline access-control change updates the warning first.
+      await page.setViewportSize({ width: 1280, height: 720 });
+      await openHostPasswordSheet(page);
+      await startRemovingHostPassword(page);
+      await expectSignInAfterRemoval(page, "Invite required");
+      await expect(page.getByTestId("daemon-password-submit-button")).toBeEnabled();
+      await gate.drop();
+      await gate.waitForBlockedConnection();
+      await expect(page.getByTestId("daemon-password-submit-button")).toBeDisabled();
+      await changeAccessFromHostCli(daemon, "disable");
+      const heldRemovalPolicy = holdAccessStatusRefresh(gate);
+      try {
+        gate.restore();
+        await heldRemovalPolicy.waitForHeldRequest();
+        await expectSignInAfterRemoval(page, "Invite required");
+        await expect(page.getByTestId("daemon-password-submit-button")).toBeDisabled();
+        heldRemovalPolicy.release();
+      } finally {
+        heldRemovalPolicy.remove();
+      }
+      await expectDevicesPageOnline(page);
+      await expectSignInAfterRemoval(page, "No sign-in required on direct connections");
+      await expect(page.getByTestId("daemon-password-submit-button")).toBeEnabled();
+      await cancelHostPasswordSheet(page);
+      await changeAccessFromHostCli(daemon, "enable");
+      await expectAccessControl(page, "on");
+
       await setHostPasswordFromAnotherDevice(daemon, null);
       await expectHostPassword(page, "Off");
 

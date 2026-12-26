@@ -41,6 +41,8 @@ export interface DaemonPasswordFormState {
   showNewPassword: boolean;
   showConfirmPassword: boolean;
   submitting: boolean;
+  /** False while submitting, or on removal when a host with accounts has not confirmed its current policy. */
+  canSubmit: boolean;
   fieldErrors: DaemonPasswordFormFieldErrors;
   submitError: string | null;
 }
@@ -151,8 +153,15 @@ const EMPTY_FIELD_ERRORS: DaemonPasswordFormFieldErrors = {
 
 type StepOnHost = Pick<
   DaemonPasswordFormState,
-  "step" | "effects" | "needsCurrentPassword" | "removalConfirmedIn"
+  "step" | "effects" | "needsCurrentPassword" | "removalConfirmedIn" | "canSubmit"
 >;
+
+function canSubmitStep(step: PasswordChange, host: PasswordHost): boolean {
+  if (step === "remove" && host.accounts !== null) {
+    return host.accounts.policy !== null && host.accounts.policyCurrent;
+  }
+  return true;
+}
 
 function stepOnHost(step: PasswordChange, host: PasswordHost): StepOnHost {
   return {
@@ -161,6 +170,7 @@ function stepOnHost(step: PasswordChange, host: PasswordHost): StepOnHost {
     needsCurrentPassword: step !== "set" && !host.isLocalCredential,
     // A host without accounts has no sign-in status to show there, so it keeps the dialog.
     removalConfirmedIn: host.isLocalCredential && host.accounts === null ? "dialog" : "sheet",
+    canSubmit: canSubmitStep(step, host),
   };
 }
 
@@ -266,7 +276,7 @@ export function openDaemonPasswordForm(
     },
 
     beginSubmit() {
-      if (state.submitting) {
+      if (state.submitting || !state.canSubmit) {
         return { valid: false };
       }
 
@@ -304,6 +314,7 @@ export function openDaemonPasswordForm(
       publish({
         ...state,
         submitting: true,
+        canSubmit: false,
         fieldErrors: { ...EMPTY_FIELD_ERRORS },
         submitError: null,
       });

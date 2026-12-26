@@ -559,7 +559,7 @@ function DaemonPasswordFooter({
           variant={removing ? "destructive" : "default"}
           style={isCompact ? styles.submitActionCompact : styles.action}
           loading={state.submitting}
-          disabled={state.submitting}
+          disabled={!state.canSubmit}
           onPress={onSubmit}
           testID="daemon-password-submit-button"
         >
