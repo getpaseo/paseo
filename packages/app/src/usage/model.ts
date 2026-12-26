@@ -264,37 +264,27 @@ export function resolveUsageView(
   t: TFunction = i18n.t,
 ): UsageView {
   const { hostLabel, isConnected, supportsUsage, query, refreshState } = input;
-  if (!isConnected) {
-    if (input.enabled === false) {
-      return { kind: "off", message: t("providerUsage.off", { host: hostLabel }) };
-    }
-    if (query?.data) {
-      return {
-        kind: "ready",
-        reports: query.data,
-        isRefreshing: query.isFetching || refreshState === "pending",
-        refreshFailed: refreshState === "failed",
-      };
-    }
-    return {
-      kind: "unavailable",
-      message: t("providerUsage.hostUnavailable", { host: hostLabel }),
-    };
-  }
-  if (!supportsUsage) {
+  if (isConnected && !supportsUsage) {
     return {
       kind: "unavailable",
       message: t("providerUsage.hostUpgradeRequired", { host: hostLabel }),
     };
   }
-  if (input.enabled === false)
+  if (input.enabled === false) {
     return { kind: "off", message: t("providerUsage.off", { host: hostLabel }) };
+  }
   if (query?.data) {
     return {
       kind: "ready",
       reports: query.data,
       isRefreshing: query.isFetching || refreshState === "pending",
       refreshFailed: refreshState === "failed",
+    };
+  }
+  if (!isConnected) {
+    return {
+      kind: "unavailable",
+      message: t("providerUsage.hostUnavailable", { host: hostLabel }),
     };
   }
   if (query?.error) {

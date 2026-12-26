@@ -38,17 +38,12 @@ export function resolveSearch<T>(input: {
 }): SearchResult<T> {
   const { enabled, online = true, hostId, query, debouncedQuery, data, failed, empty } = input;
   if (!enabled) return { items: empty, pending: false, error: null };
-  const answer = data?.hostId === hostId ? data : undefined;
-  if (!online) {
-    if (answer?.query === query)
-      return { items: answer.items, pending: false, error: answer.error };
-    return { items: answer && !answer.error ? answer.items : empty, pending: false, error: null };
-  }
-  if (failed) {
+  if (online && failed) {
     return query === debouncedQuery
       ? { items: empty, pending: false, error: failed }
       : { items: empty, pending: true, error: null };
   }
+  const answer = data?.hostId === hostId ? data : undefined;
   if (answer?.query === query) return { items: answer.items, pending: false, error: answer.error };
-  return { items: answer && !answer.error ? answer.items : empty, pending: true, error: null };
+  return { items: answer && !answer.error ? answer.items : empty, pending: online, error: null };
 }

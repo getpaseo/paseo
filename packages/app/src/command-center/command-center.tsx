@@ -678,6 +678,9 @@ function useCommandCenterNavigation(input: {
 
   const select = useCallback(
     (result: CommandCenterResult) => {
+      if (result.kind === "contribution" && result.contribution.disabled) {
+        return;
+      }
       if (result.kind === "contribution" && result.contribution.sublist) {
         enterSublist(result.contribution.sublist.id);
         return;
@@ -1123,7 +1126,10 @@ export const CommandCenterResultRow = memo(function ResultRow({
 function PlainResultRow({ result, height, onSelect }: ResultRowProps) {
   const active = useIsActiveCommandCenterRow(result.id);
   const pointerHoverEnabled = useCommandCenterPointerHover();
-  const press = useCallback(() => onSelect(result), [onSelect, result]);
+  const disabled = result.kind === "contribution" && result.contribution.disabled === true;
+  const press = useCallback(() => {
+    if (!disabled) onSelect(result);
+  }, [disabled, onSelect, result]);
   const presentation = result.kind === "contribution" ? result.contribution.presentation : null;
   const choice = presentation?.kind === "choice" ? presentation : null;
   let accessibilityLabel = choice?.path.join(" › ");
@@ -1132,22 +1138,25 @@ function PlainResultRow({ result, height, onSelect }: ResultRowProps) {
   } else if (result.kind === "archived-agent") {
     accessibilityLabel = result.title;
   }
-  const accessibilityState = useMemo(
-    () => (isNative && choice ? { selected: choice.selected } : undefined),
-    [choice],
-  );
+  const accessibilityState = useMemo(() => {
+    if (!disabled && !(isNative && choice)) return undefined;
+    return {
+      ...(disabled ? { disabled: true } : {}),
+      ...(isNative && choice ? { selected: choice.selected } : {}),
+    };
+  }, [choice, disabled]);
   const style = useCallback(
     ({ hovered, pressed }: PressableStateCallbackType & { hovered?: boolean }) => {
-      const showHover = pointerHoverEnabled && Boolean(hovered);
+      const showHover = !disabled && pointerHoverEnabled && Boolean(hovered);
       let stateStyle = null;
-      if (active || pressed) {
+      if (active || (!disabled && pressed)) {
         stateStyle = styles.activeRow;
       } else if (showHover) {
         stateStyle = styles.hoveredRow;
       }
-      return [styles.row, { height }, stateStyle];
+      return [styles.row, { height }, stateStyle, disabled && styles.rowDisabled];
     },
-    [active, height, pointerHoverEnabled],
+    [active, disabled, height, pointerHoverEnabled],
   );
   let testID = presentation?.testId;
   if (result.kind === "show-all") {
@@ -1160,6 +1169,7 @@ function PlainResultRow({ result, height, onSelect }: ResultRowProps) {
   return (
     <Pressable
       style={style}
+      disabled={disabled}
       onPress={press}
       accessibilityRole="button"
       accessibilityLabel={accessibilityLabel}
@@ -1758,9 +1768,18 @@ function ChoiceResultContent({
           ))}
         </View>
       </View>
-      {presentation.selected ? (
-        <View style={styles.iconSlot}>
-          <ThemedCheck size={16} strokeWidth={2.2} />
+      {presentation.hint || presentation.selected ? (
+        <View style={styles.rowTrailing}>
+          {presentation.hint ? (
+            <Text style={styles.rowValue} numberOfLines={1}>
+              {presentation.hint}
+            </Text>
+          ) : null}
+          {presentation.selected ? (
+            <View style={styles.iconSlot}>
+              <ThemedCheck size={16} strokeWidth={2.2} />
+            </View>
+          ) : null}
         </View>
       ) : null}
     </View>
@@ -2590,6 +2609,7 @@ const styles = StyleSheet.create((theme) => ({
   },
   hoveredRow: { backgroundColor: theme.colors.surfaceHover },
   activeRow: { backgroundColor: theme.colors.surfaceSelected },
+  rowDisabled: { opacity: 0.55 },
   rowContent: {
     flexDirection: "row",
     alignItems: "center",

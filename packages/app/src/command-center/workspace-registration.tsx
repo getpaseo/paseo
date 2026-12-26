@@ -116,18 +116,27 @@ export function resolveWorkspaceLabelCatalog(input: {
   labelHost: Pick<WorkspaceLabelHostSnapshot, "status"> | undefined;
   labelDefinitions: readonly WorkspaceLabelDefinition[];
   assignedLabels: readonly string[] | undefined;
+  disconnectedHint: string;
 }): readonly WorkspaceCommandCenterLabelChoice[] | null {
-  const { labelHost, labelDefinitions, assignedLabels } = input;
+  const { labelHost, labelDefinitions, assignedLabels, disconnectedHint } = input;
   if (!assignedLabels || !labelHost || labelHost.status === "unsupported") return null;
-  if (labelHost.status === "offline" && labelDefinitions.length === 0) return null;
+  const offline = labelHost.status === "offline";
+  if (offline && labelDefinitions.length === 0) return null;
   return buildWorkspaceLabelPickerRows({
     labels: labelDefinitions,
     assigned: assignedLabels,
-  }).map((row) => ({
-    name: row.name,
-    assigned: row.assigned,
-    icon: getLabelCommandCenterIcon(row.color),
-  }));
+  }).map((row): WorkspaceCommandCenterLabelChoice => {
+    const choice: WorkspaceCommandCenterLabelChoice = {
+      name: row.name,
+      assigned: row.assigned,
+      icon: getLabelCommandCenterIcon(row.color),
+    };
+    if (offline) {
+      choice.disabled = true;
+      choice.hint = disconnectedHint;
+    }
+    return choice;
+  });
 }
 
 /**
@@ -143,14 +152,22 @@ function useWorkspaceLabelCatalog(
   labelCatalog: readonly WorkspaceCommandCenterLabelChoice[] | null;
   toggleLabel: (name: string, assigned: boolean) => void;
 } {
+  const { t } = useTranslation();
   const { labels: labelDefinitions, targetHost: labelHost } = useWorkspaceLabelProjection(
     serverId ?? undefined,
   );
   const toast = useToast();
   const assignedLabels = fields?.labels;
+  const disconnectedHint = t("workspace.terminal.hostDisconnected");
   const labelCatalog = useMemo<readonly WorkspaceCommandCenterLabelChoice[] | null>(
-    () => resolveWorkspaceLabelCatalog({ labelHost, labelDefinitions, assignedLabels }),
-    [assignedLabels, labelDefinitions, labelHost],
+    () =>
+      resolveWorkspaceLabelCatalog({
+        labelHost,
+        labelDefinitions,
+        assignedLabels,
+        disconnectedHint,
+      }),
+    [assignedLabels, disconnectedHint, labelDefinitions, labelHost],
   );
   const toggleLabel = useCallback(
     async (name: string, assigned: boolean) => {

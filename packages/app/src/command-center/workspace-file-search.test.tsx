@@ -2,19 +2,12 @@
  * @vitest-environment jsdom
  */
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
-import { QueryClientProvider } from "@tanstack/react-query";
-import { act, renderHook, waitFor } from "@testing-library/react";
+import { act, waitFor } from "@testing-library/react";
 import type { PropsWithChildren } from "react";
-import { describe, expect, it, onTestFinished } from "vitest";
-import { queryClient } from "@/data/query-client";
+import { describe, expect, it } from "vitest";
 import { createMemoryRouteLocationStore, RouteLocationProvider } from "@/navigation/route-location";
-import { HostRuntimeStoreProvider } from "@/runtime/host-runtime";
-import { useSessionStore } from "@/stores/session-store";
-import {
-  connectHostRuntime,
-  createConnectedHostClient,
-  createHostConnection,
-} from "@/test/connected-host";
+import { normalizeWorkspaceDescriptor, useSessionStore } from "@/stores/session-store";
+import { connectReconnectingHost } from "@/test/reconnecting-host";
 import { buildHostWorkspaceRoute } from "@/utils/host-routes";
 import { useWorkspaceFileSearch } from "./workspace-file-search";
 
@@ -35,12 +28,24 @@ function seedWorkspaces(serverId: string, entries: Array<{ id: string; cwd: stri
     if (!session) return state;
     const workspaces = new Map(session.workspaces);
     for (const entry of entries) {
-      workspaces.set(entry.id, {
-        id: entry.id,
-        name: entry.id,
-        projectId: "proj-1",
-        workspaceDirectory: entry.cwd,
-      } as never);
+      workspaces.set(
+        entry.id,
+        normalizeWorkspaceDescriptor({
+          id: entry.id,
+          projectId: "proj-1",
+          projectDisplayName: "Project",
+          projectRootPath: entry.cwd,
+          workspaceDirectory: entry.cwd,
+          projectKind: "git",
+          workspaceKind: "worktree",
+          name: entry.id,
+          status: "done",
+          statusEnteredAt: null,
+          activityAt: "2026-12-01T00:00:00.000Z",
+          archivingAt: null,
+          scripts: [],
+        }),
+      );
     }
     return {
       sessions: {
@@ -54,10 +59,8 @@ function seedWorkspaces(serverId: string, entries: Array<{ id: string; cwd: stri
 describe("useWorkspaceFileSearch", () => {
   it("keeps cached entries across transient null client and disconnect for the same sourceKey, and clears when sourceKey changes", async () => {
     const serverId = "file-search-host";
-    const connection = createHostConnection();
-    const client = createConnectedHostClient({
+    const connection = await connectReconnectingHost({
       serverId,
-      connection,
       answers: {
         getDirectorySuggestions: async ({ cwd }) =>
           ({
@@ -69,32 +72,20 @@ describe("useWorkspaceFileSearch", () => {
           }) as DirectorySuggestions,
       },
     });
-    const store = await connectHostRuntime({ serverId, client });
-    onTestFinished(() => {
-      store.dispose();
-      queryClient.clear();
-    });
     seedWorkspaces(serverId, [
       { id: "ws-a", cwd: "/repo-a" },
       { id: "ws-b", cwd: "/repo-b" },
     ]);
     const routeStore = createMemoryRouteLocationStore(buildHostWorkspaceRoute(serverId, "ws-a"));
 
-    function Wrapper({ children }: PropsWithChildren) {
-      return (
-        <QueryClientProvider client={queryClient}>
-          <HostRuntimeStoreProvider store={store}>
-            <RouteLocationProvider store={routeStore}>{children}</RouteLocationProvider>
-          </HostRuntimeStoreProvider>
-        </QueryClientProvider>
-      );
+    function RouteWrapper({ children }: PropsWithChildren) {
+      return <RouteLocationProvider store={routeStore}>{children}</RouteLocationProvider>;
     }
 
-    const { result, unmount } = renderHook(
+    const { result } = connection.render(
       () => useWorkspaceFileSearch({ enabled: true, query: "" }),
-      { wrapper: Wrapper },
+      { wrapper: RouteWrapper },
     );
-    onTestFinished(unmount);
 
     await waitFor(() =>
       expect(result.current.entries).toEqual([
@@ -106,9 +97,8 @@ describe("useWorkspaceFileSearch", () => {
     // Transiently lose client (as during failover) and disconnect while staying on ws-a.
     act(() => {
       setSessionClient(serverId, null);
-      connection.disconnect();
     });
-    await waitFor(() => expect(store.getSnapshot(serverId)?.connectionStatus).not.toBe("online"));
+    await connection.disconnect();
 
     expect(result.current.entries).toEqual([
       { path: "src/app.ts", name: "app.ts", directory: "src" },
@@ -124,10 +114,9 @@ describe("useWorkspaceFileSearch", () => {
 
     // Restoring client + reconnecting loads the new workspace's entries cleanly.
     act(() => {
-      setSessionClient(serverId, client);
-      connection.reconnect();
+      setSessionClient(serverId, connection.client);
     });
-    await waitFor(() => expect(store.getSnapshot(serverId)?.connectionStatus).toBe("online"));
+    await connection.reconnect();
     await waitFor(() =>
       expect(result.current.entries).toEqual([
         { path: "src/other.ts", name: "other.ts", directory: "src" },

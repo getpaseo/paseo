@@ -37,17 +37,13 @@ export function resolveFileFilterView({
   isOffline?: boolean;
   showHiddenFiles: boolean;
 }): FileFilterView {
+  const showError = error !== null && !isFetching;
+  if (!isOffline && showError) return { status: "error", message: error };
   const matches = (response?.entries ?? [])
     .filter((entry) => showHiddenFiles || !isHiddenExplorerPath(entry.path))
     .map((entry) => Object.assign(describeWorkspaceFilePath(entry.path), { kind: entry.kind }));
-  if (isOffline) {
-    if (matches.length > 0) return { status: "results", matches };
-    if (response?.query === query) return { status: "empty" };
-    if (error !== null && !isFetching) return { status: "error", message: error };
-    return { status: "loading" };
-  }
-  if (error !== null && !isFetching) return { status: "error", message: error };
   if (matches.length > 0) return { status: "results", matches };
   if (response?.query === query) return { status: "empty" };
+  if (showError) return { status: "error", message: error };
   return { status: "loading" };
 }

@@ -6,26 +6,33 @@ describe("resolveWorkspaceLabelCatalog", () => {
     { name: "Urgent", color: "red" as const },
     { name: "Backend", color: "sky" as const },
   ];
+  const disconnectedHint = "Host is not connected";
 
-  it("keeps cached workspace labels visible while the host is offline", () => {
+  it("keeps cached workspace labels visible while offline with assignment disabled and a disconnected hint", () => {
     const online = resolveWorkspaceLabelCatalog({
       labelHost: { status: "online" },
       labelDefinitions: labels,
       assignedLabels: ["urgent"],
+      disconnectedHint,
     });
     const offline = resolveWorkspaceLabelCatalog({
       labelHost: { status: "offline" },
       labelDefinitions: labels,
       assignedLabels: ["urgent"],
+      disconnectedHint,
     });
 
-    expect(online?.map(({ name, assigned }) => ({ name, assigned }))).toEqual([
-      { name: "Urgent", assigned: true },
-      { name: "Backend", assigned: false },
+    expect(
+      online?.map(({ name, assigned, disabled, hint }) => ({ name, assigned, disabled, hint })),
+    ).toEqual([
+      { name: "Urgent", assigned: true, disabled: undefined, hint: undefined },
+      { name: "Backend", assigned: false, disabled: undefined, hint: undefined },
     ]);
-    expect(offline?.map(({ name, assigned }) => ({ name, assigned }))).toEqual([
-      { name: "Urgent", assigned: true },
-      { name: "Backend", assigned: false },
+    expect(
+      offline?.map(({ name, assigned, disabled, hint }) => ({ name, assigned, disabled, hint })),
+    ).toEqual([
+      { name: "Urgent", assigned: true, disabled: true, hint: disconnectedHint },
+      { name: "Backend", assigned: false, disabled: true, hint: disconnectedHint },
     ]);
   });
 
@@ -35,6 +42,7 @@ describe("resolveWorkspaceLabelCatalog", () => {
         labelHost: undefined,
         labelDefinitions: labels,
         assignedLabels: [],
+        disconnectedHint,
       }),
     ).toBeNull();
     expect(
@@ -42,6 +50,7 @@ describe("resolveWorkspaceLabelCatalog", () => {
         labelHost: { status: "offline" },
         labelDefinitions: [],
         assignedLabels: [],
+        disconnectedHint,
       }),
     ).toBeNull();
     expect(
@@ -49,6 +58,7 @@ describe("resolveWorkspaceLabelCatalog", () => {
         labelHost: { status: "unsupported" },
         labelDefinitions: labels,
         assignedLabels: [],
+        disconnectedHint,
       }),
     ).toBeNull();
   });
