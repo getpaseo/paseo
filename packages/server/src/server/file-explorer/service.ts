@@ -2,6 +2,7 @@ import { constants, promises as fs, type BigIntStats, type Stats } from "fs";
 import type { FileHandle } from "fs/promises";
 import path from "path";
 import { randomUUID } from "crypto";
+import { setImmediate } from "node:timers/promises";
 import pLimit from "p-limit";
 import { expandUserPath, resolvePathFromBase } from "../path-utils.js";
 import { runGitCommand } from "../../utils/run-git-command.js";
@@ -13,6 +14,7 @@ export type ExplorerEncoding = "utf-8" | "base64" | "none";
 export interface ListDirectoryParams {
   root: string;
   relativePath?: string;
+  includeEntry?: (entry: FileExplorerEntry) => boolean;
   /** Serves the per-entry lookups. Defaults to the real filesystem. */
   entryFileSystem?: EntryFileSystem;
 }
@@ -115,6 +117,8 @@ const BINARY_MIME_TYPES: Record<string, string> = {
 
 const DEFAULT_TEXT_MIME_TYPE = "text/plain";
 const FILE_TYPE_SAMPLE_BYTES = 8192;
+const DIRECTORY_ENTRY_BATCH_SIZE = 64;
+const DIRECTORY_SORT_BATCH_SIZE = 8_192;
 export const FILE_EXPLORER_STREAM_CHUNK_BYTES = 256 * 1024;
 export const MAX_EDITABLE_FILE_BYTES = 1024 * 1024;
 const MAX_CONCURRENT_DIRECTORY_ENTRY_STATS = 16;
@@ -172,6 +176,7 @@ export async function listDirectoryEntries({
   root,
   relativePath = ".",
   entryFileSystem = fs,
+  includeEntry,
 }: ListDirectoryParams): Promise<FileExplorerDirectory> {
   const directoryPath = await resolveScopedPath({ root, relativePath });
   const stats = await fs.stat(directoryPath.resolvedPath);
@@ -184,42 +189,95 @@ export async function listDirectoryEntries({
     root,
     targetPath: directoryPath.requestedPath,
   });
-  const names = await fs.readdir(directoryPath.resolvedPath);
-
   // Bounds one listing, so a large directory cannot fill the libuv queue ahead of unrelated reads.
   const limit = pLimit(MAX_CONCURRENT_DIRECTORY_ENTRY_STATS);
-  const entriesWithNulls = await limit.map(names, async (name) => {
-    try {
-      return await buildEntryPayload({
-        root,
-        canonicalRoot: directoryPath.canonicalRoot,
-        relativeDirectory,
-        name,
-        fileSystem: entryFileSystem,
-      });
-    } catch (error) {
-      // One unavailable child must not hide the rest of the directory.
-      if (
-        isMissingEntryError(error) ||
-        isEntryPermissionError(error) ||
-        isOutsideWorkspaceError(error)
-      ) {
-        return null;
+  const entries: FileExplorerEntry[] = [];
+  const batch: string[] = [];
+  const appendBatch = async () => {
+    const results = await limit.map(batch, async (name) => {
+      try {
+        return await buildEntryPayload({
+          root,
+          canonicalRoot: directoryPath.canonicalRoot,
+          relativeDirectory,
+          name,
+          fileSystem: entryFileSystem,
+        });
+      } catch (error) {
+        // One unavailable child must not hide the rest of the directory.
+        if (
+          isMissingEntryError(error) ||
+          isEntryPermissionError(error) ||
+          isOutsideWorkspaceError(error)
+        ) {
+          return null;
+        }
+        throw error;
       }
-      throw error;
+    });
+    for (const entry of results) {
+      if (entry !== null && (!includeEntry || includeEntry(entry))) entries.push(entry);
     }
+    batch.length = 0;
+  };
+  const directory = await fs.opendir(directoryPath.resolvedPath, {
+    bufferSize: DIRECTORY_ENTRY_BATCH_SIZE,
   });
-  const entries = entriesWithNulls.filter((entry): entry is FileExplorerEntry => entry !== null);
+  for await (const dirent of directory) {
+    batch.push(dirent.name);
+    if (batch.length === DIRECTORY_ENTRY_BATCH_SIZE) await appendBatch();
+  }
+  if (batch.length > 0) await appendBatch();
 
-  entries.sort((a, b) => {
-    const modifiedComparison = new Date(b.modifiedAt).getTime() - new Date(a.modifiedAt).getTime();
-    if (modifiedComparison !== 0) {
-      return modifiedComparison;
+  return { path: relativeDirectory, entries: await sortDirectoryEntries(entries) };
+}
+
+function compareDirectoryEntries(left: FileExplorerEntry, right: FileExplorerEntry): number {
+  // modifiedAt is generated with toISOString(), so compare it without parsing.
+  if (left.modifiedAt !== right.modifiedAt) {
+    if (left.modifiedAt.length !== 24 || right.modifiedAt.length !== 24) {
+      return Date.parse(right.modifiedAt) - Date.parse(left.modifiedAt);
     }
-    return a.name.localeCompare(b.name);
-  });
+    return left.modifiedAt < right.modifiedAt ? 1 : -1;
+  }
+  return left.name.localeCompare(right.name);
+}
 
-  return { path: relativeDirectory, entries };
+async function sortDirectoryEntries(entries: FileExplorerEntry[]): Promise<FileExplorerEntry[]> {
+  if (entries.length <= DIRECTORY_SORT_BATCH_SIZE) return entries.sort(compareDirectoryEntries);
+
+  for (let start = 0; start < entries.length; start += DIRECTORY_SORT_BATCH_SIZE) {
+    const run = entries
+      .slice(start, start + DIRECTORY_SORT_BATCH_SIZE)
+      .sort(compareDirectoryEntries);
+    for (let index = 0; index < run.length; index++) entries[start + index] = run[index]!;
+    await setImmediate();
+  }
+
+  let source = entries;
+  let target: FileExplorerEntry[] = [];
+  for (let size = DIRECTORY_SORT_BATCH_SIZE; size < entries.length; size *= 2) {
+    for (let start = 0; start < entries.length; start += size * 2) {
+      const middle = Math.min(start + size, entries.length);
+      const end = Math.min(start + size * 2, entries.length);
+      let left = start;
+      let right = middle;
+      for (let index = start; index < end; index++) {
+        // Equal entries retain enumeration order, as in the small stable Array.sort path.
+        if (
+          right >= end ||
+          (left < middle && compareDirectoryEntries(source[left]!, source[right]!) <= 0)
+        ) {
+          target[index] = source[left++]!;
+        } else {
+          target[index] = source[right++]!;
+        }
+        if ((index + 1) % DIRECTORY_SORT_BATCH_SIZE === 0) await setImmediate();
+      }
+    }
+    [source, target] = [target, source];
+  }
+  return source;
 }
 
 export async function readExplorerFile({
