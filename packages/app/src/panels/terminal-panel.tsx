@@ -1,11 +1,6 @@
 import { useRetainedPanelActive } from "@/components/retained-panel";
-<<<<<<< HEAD
 import { useCallback, useLayoutEffect, useMemo, useSyncExternalStore } from "react";
-import { useQuery } from "@tanstack/react-query";
-=======
-import { useCallback, useLayoutEffect, useMemo } from "react";
 import { useHostQuery } from "@/data/host-query";
->>>>>>> 2f2bc2dad8 (refactor(app): [reconnect-sync 3/8] Consolidate query hooks and remove legacy wrappers)
 import { useTranslation } from "react-i18next";
 import Terminal from "lucide-react-native/icons/terminal";
 import invariant from "tiny-invariant";
