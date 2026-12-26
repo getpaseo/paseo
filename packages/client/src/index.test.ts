@@ -3262,6 +3262,9 @@ const requestOptionCalls: Record<string, RequestCall> = {
   "schedules.delete": { call: (c, o) => c.schedules.delete("s", o) },
   "schedules.runOnce": { call: (c, o) => c.schedules.runOnce("s", o) },
   "usage.list": { feature: "usageSources", call: (c, o) => c.usage.list(o) },
+  "projects.add": { feature: "projectAdd", call: (c, o) => c.projects.add("/repo", o) },
+  "projects.rename": { call: (c, o) => c.projects.rename("p", "Name", o) },
+  "projects.remove": { feature: "projectRemove", call: (c, o) => c.projects.remove("p", o) },
   "agents.listRecentProviderSessions": {
     call: (c, o) => c.agents.listRecentProviderSessions(o),
   },
@@ -4944,3 +4947,154 @@ test.each([
     await client.close();
   },
 );
+
+const SDK_PROJECT = {
+  projectId: "project_sdk",
+  projectKey: "sdk",
+  projectDisplayName: "SDK",
+  projectRootPath: "/repo/sdk",
+  projectKind: "git" as const,
+};
+const PROJECT_FEATURES = { projectAdd: true, projectRemove: true };
+
+test("projects.add resolves to the project the host registered", async () => {
+  const { client, ws } = await connectClient(PROJECT_FEATURES);
+
+  const added = client.projects.add("/repo/sdk", { requestId: "add-1" });
+  expect(lastSent(ws)).toEqual({
+    type: "project.add.request",
+    cwd: "/repo/sdk",
+    requestId: "add-1",
+  });
+  answer(ws, "project.add.response", { project: SDK_PROJECT, error: null });
+  await expect(added).resolves.toStrictEqual(SDK_PROJECT);
+
+  const refused = client.projects.add("/missing");
+  answer(ws, "project.add.response", { project: null, error: "Directory not found: /missing" });
+  await expect(refused).rejects.toThrow("Directory not found: /missing");
+  await client.close();
+});
+
+test.each([
+  { name: "returns the name the host saved", requested: "  Storefront  ", saved: "Storefront" },
+  { name: "resets to the derived name", requested: null, saved: null },
+])("projects.rename $name", async ({ requested, saved }) => {
+  const { client, ws } = await connectClient(PROJECT_FEATURES);
+
+  const renamed = client.projects.rename("project_sdk", requested, { requestId: "rename-1" });
+  expect(lastSent(ws)).toEqual({
+    type: "project.rename.request",
+    projectId: "project_sdk",
+    customName: requested,
+    requestId: "rename-1",
+  });
+  answer(ws, "project.rename.response", {
+    projectId: "project_sdk",
+    accepted: true,
+    customName: saved,
+    error: null,
+  });
+
+  await expect(renamed).resolves.toStrictEqual({ customName: saved });
+  await client.close();
+});
+
+test("projects.rename rejects with the host's reason", async () => {
+  const { client, ws } = await connectClient(PROJECT_FEATURES);
+
+  const renamed = client.projects.rename("project_gone", "Storefront");
+  answer(ws, "project.rename.response", {
+    projectId: "project_gone",
+    accepted: false,
+    customName: null,
+    error: "Project not found",
+  });
+
+  await expect(renamed).rejects.toThrow("Project not found");
+  await client.close();
+});
+
+function answerProjectRemove(ws: FakeWebSocket, payload: object): void {
+  answer(ws, "project.remove.response", {
+    projectId: "project_sdk",
+    removedWorkspaceIds: [],
+    error: null,
+    ...payload,
+  });
+}
+
+test.each([
+  { name: "by default", options: {}, sent: {} },
+  { name: "with force", options: { force: true }, sent: { force: true } },
+])("projects.remove reports the archived workspaces $name", async ({ options, sent }) => {
+  const { client, ws } = await connectClient(PROJECT_FEATURES);
+
+  const removed = client.projects.remove("project_sdk", { ...options, requestId: "remove-1" });
+  expect(lastSent(ws)).toEqual({
+    type: "project.remove.request",
+    projectId: "project_sdk",
+    requestId: "remove-1",
+    ...sent,
+  });
+  answerProjectRemove(ws, { accepted: true, removedWorkspaceIds: ["wks_1"] });
+
+  await expect(removed).resolves.toStrictEqual({
+    status: "removed",
+    removedWorkspaceIds: ["wks_1"],
+  });
+  await client.close();
+});
+
+test.each([
+  { name: "before anything was archived", removedWorkspaceIds: [] },
+  { name: "after some workspaces were archived", removedWorkspaceIds: ["wks_1"] },
+])("projects.remove resolves to blocked $name", async ({ removedWorkspaceIds }) => {
+  const { client, ws } = await connectClient(PROJECT_FEATURES);
+  const blocked = [{ workspaceId: "wks_2", warnings: [{ message: "Uncommitted changes" }] }];
+
+  const removed = client.projects.remove("project_sdk");
+  answerProjectRemove(ws, {
+    accepted: false,
+    error: "Uncommitted changes",
+    blocked,
+    removedWorkspaceIds,
+  });
+
+  await expect(removed).resolves.toStrictEqual({
+    status: "blocked",
+    blocked,
+    removedWorkspaceIds,
+  });
+  await client.close();
+});
+
+test("projects.remove rejects when the host refuses without warnings", async () => {
+  const { client, ws } = await connectClient(PROJECT_FEATURES);
+
+  const removed = client.projects.remove("project_sdk");
+  answerProjectRemove(ws, { accepted: false, error: "The project was kept." });
+
+  await expect(removed).rejects.toThrow("The project was kept.");
+  await client.close();
+});
+
+test("projects.remove without timeoutMs waits until the host answers", async () => {
+  const { client, ws } = await connectClient(PROJECT_FEATURES);
+  vi.useFakeTimers();
+  try {
+    const removed = client.projects.remove("project_sdk");
+    let failure: unknown;
+    void removed.catch((error: unknown) => {
+      failure = error;
+    });
+
+    await vi.advanceTimersByTimeAsync(60 * 60_000);
+    expect(failure).toBeUndefined();
+    answerProjectRemove(ws, { accepted: true });
+
+    await expect(removed).resolves.toStrictEqual({ status: "removed", removedWorkspaceIds: [] });
+  } finally {
+    vi.useRealTimers();
+  }
+  await client.close();
+});
