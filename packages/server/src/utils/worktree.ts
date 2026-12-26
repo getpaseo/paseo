@@ -1849,10 +1849,14 @@ async function countUnpushedCommits(gitDir: string): Promise<number> {
   const headReflog = head.length > 0 ? await readReflog("HEAD") : [];
   const reflog = [...headReflog, ...(await readReflog("--branches", "--glob=refs/stas[h]"))];
   const madeHere = new Set(
-    reflog
-      .filter(({ action }) => !MOVES_TO_EXISTING_COMMIT.test(action))
-      .map(({ commit }) => commit),
+    // The stash tip survives reflog expiry. Count the stash once, without its index parent.
+    await git(["for-each-ref", "--format=%(objectname)", "refs/stash"]),
   );
+  for (const { commit, action } of reflog) {
+    if (!MOVES_TO_EXISTING_COMMIT.test(action)) {
+      madeHere.add(commit);
+    }
+  }
 
   // Git can fetch a pinned commit that no remote branch has. It must not count as made here.
   const shallowPath = join(gitDir, "shallow");

@@ -236,6 +236,7 @@ test.each([
   "deinitialized",
   "removed",
   "stashed",
+  "stashed, without a reflog",
 ])(
   "archive warns about commits that exist only in the worktree's submodule (%s)",
   async (scenario) => {
@@ -244,7 +245,7 @@ test.each([
     try {
       const { repoDir, workspaceId, worktreePath, lib, libGitDir } =
         await createWorktreeWithSubmodule(capable);
-      if (scenario === "stashed") {
+      if (scenario.startsWith("stashed")) {
         writeFileSync(path.join(lib, "draft.txt"), "only here\n");
         run(lib, "add", "draft.txt");
         run(lib, "stash");
@@ -252,7 +253,7 @@ test.each([
         run(lib, "commit", "--allow-empty", "-m", "only here");
         run(worktreePath, "commit", "-am", "use it");
       }
-      const commit = run(lib, "rev-parse", scenario === "stashed" ? "refs/stash" : "HEAD");
+      const commit = run(lib, "rev-parse", scenario.startsWith("stashed") ? "refs/stash" : "HEAD");
       if (scenario.startsWith("tagged")) run(lib, "tag", "local-tag");
       if (scenario === "left behind" || scenario === "tagged only, without a reflog") {
         run(worktreePath, "checkout", "--detach", "HEAD~1");
