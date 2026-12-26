@@ -1,4 +1,4 @@
-import { useMutation, useQueryClient, type QueryClient } from "@tanstack/react-query";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { ProviderInstallationUpdate } from "@getpaseo/protocol/messages";
@@ -8,11 +8,7 @@ import type {
   ProviderUpdatesState,
 } from "@/components/provider-installation-section";
 import { hostQueryOptions, useHostQuery } from "@/data/host-query";
-import {
-  askProviderInstallationAgain,
-  installationQueryKey,
-  updateCheckQueryKey,
-} from "@/data/provider-installation";
+import { reconcileSucceededProviderUpdate } from "@/data/provider-installation";
 import { useHostFeature } from "@/runtime/host-features";
 import { useHostRuntimeClient, useHostRuntimeStore } from "@/runtime/host-runtime";
 import {
@@ -25,47 +21,6 @@ import {
 } from "./installation-answers";
 import type { ProviderEntry } from "./provider-config";
 import { subscribeProviderUpdates } from "./provider-update-observation";
-
-// Tracks the latest succeeded update operation reconciled with each QueryClient's cache so
-// reopening Settings after an update finishes while unmounted still invalidates stale reads once,
-// without comparing skewed client/daemon clocks or double-invalidating row + detail.
-const reconciledUpdatesByClient = new WeakMap<QueryClient, Map<string, string>>();
-
-function hasSettledInstallation(
-  queryClient: QueryClient,
-  serverId: string,
-  provider: string,
-): boolean {
-  for (const queryKey of [
-    installationQueryKey(serverId, provider),
-    updateCheckQueryKey(serverId, provider),
-  ]) {
-    const queries = queryClient.getQueryCache().findAll({ queryKey });
-    if (queries.some(({ state }) => state.dataUpdatedAt > 0 || state.errorUpdatedAt > 0)) {
-      return true;
-    }
-  }
-  return false;
-}
-
-function reconcileSucceededUpdate(
-  queryClient: QueryClient,
-  serverId: string,
-  provider: string,
-  operationId: string,
-  { force }: { force: boolean },
-): void {
-  let byProvider = reconciledUpdatesByClient.get(queryClient);
-  if (!byProvider) {
-    byProvider = new Map<string, string>();
-    reconciledUpdatesByClient.set(queryClient, byProvider);
-  }
-  const key = JSON.stringify([serverId, provider]);
-  if (byProvider.get(key) === operationId) return;
-  byProvider.set(key, operationId);
-  if (!force && !hasSettledInstallation(queryClient, serverId, provider)) return;
-  void askProviderInstallationAgain(queryClient, serverId, provider);
-}
 
 export interface ProviderInstallationRead {
   state: ProviderInstallationState;
@@ -131,7 +86,7 @@ export function useProviderInstallation(input: {
       const wasRunning = operation.id === runningId;
       if (wasRunning) runningId = null;
       if (operation.status !== "succeeded") return;
-      reconcileSucceededUpdate(queryClient, serverId, provider, operation.id, {
+      reconcileSucceededProviderUpdate(queryClient, serverId, provider, operation.id, {
         force: wasRunning,
       });
     };

@@ -9,7 +9,7 @@ import type {
   ProviderInstallationState,
   ProviderUpdatesState,
 } from "@/components/provider-installation-section";
-import { installationQueryKey, updateCheckQueryKey } from "@/data/provider-installation";
+import { installationQueryKey, settledAt, updateCheckQueryKey } from "@/data/provider-installation";
 import { readMissingSecret } from "./instance-settings";
 
 /** The provider an installation is read for, and whether its host supports the read. */
@@ -119,7 +119,7 @@ function readLastSuccess<Data>(
 ): { data: Data } | null {
   let latest: { at: number; success: { data: Data } | null } = { at: 0, success: null };
   for (const { state } of queryClient.getQueryCache().findAll({ queryKey })) {
-    const at = Math.max(state.dataUpdatedAt, state.errorUpdatedAt);
+    const at = settledAt(state);
     if (at === 0 || at < latest.at) continue;
     const data = state.data as Data;
     latest = { at, success: state.status === "success" && succeeded(data) ? { data } : null };

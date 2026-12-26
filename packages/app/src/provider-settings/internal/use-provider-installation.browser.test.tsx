@@ -184,17 +184,19 @@ function storeFor(hosts: Record<string, { client: HostClient }>): HostRuntimeSto
 }
 
 /** Shared query client, session advertisement, and host fixture for installation tests. */
-function setupHosts({
-  serverIds = ["host", "otherHost"],
+function setupHosts<const ServerIds extends readonly string[]>({
+  serverIds,
   snapshot = [saved()],
 }: {
-  serverIds?: string[];
+  serverIds: ServerIds;
   snapshot?: ProviderSnapshotEntry[] | null;
-} = {}) {
+}) {
   const settings = hostWith({});
   const { queryClient } = settings;
   queryClient.setDefaultOptions({ queries: { retry: false } });
-  const hosts = Object.fromEntries(serverIds.map((serverId) => [serverId, installationHost()]));
+  const hosts = Object.fromEntries(
+    serverIds.map((serverId) => [serverId, installationHost()]),
+  ) as Record<ServerIds[number], ReturnType<typeof installationHost>>;
   const sessions = useSessionStore.getState();
   for (const serverId of serverIds) {
     sessions.initializeSession(serverId, null);
@@ -219,7 +221,7 @@ function setupHosts({
   return {
     settings,
     queryClient,
-    hosts: hosts as Record<"host" | "otherHost", ReturnType<typeof installationHost>>,
+    hosts,
     store: storeFor(hosts),
     publish,
   };
@@ -230,7 +232,10 @@ function setupHosts({
  * `otherHost` both know the provider, as `claude-work` and `codex`.
  */
 function openPage({ snapshot = [saved()] }: { snapshot?: ProviderSnapshotEntry[] | null } = {}) {
-  const { settings, queryClient, hosts, store, publish } = setupHosts({ snapshot });
+  const { settings, queryClient, hosts, store, publish } = setupHosts({
+    serverIds: ["host", "otherHost"],
+    snapshot,
+  });
 
   let latest: ProviderInstallationRead | undefined;
   /** What every render showed for Installation and Updates, oldest first. */
@@ -312,15 +317,15 @@ async function nthFor<Result>(
   return getRequests(provider)[ordinal - 1] as Request<Result>;
 }
 
-/** Waits until the query matching `queryKey` is actively fetching and React has flushed. */
-async function waitForRefetch(queryClient: QueryClient, queryKey: QueryKey) {
+/** Waits until the query matching `queryKey` is fetching, then rerenders the consumer against it. */
+async function waitForRefetch(queryClient: QueryClient, queryKey: QueryKey, rerender: () => void) {
   const isFetching = () =>
     queryClient
       .getQueryCache()
       .findAll({ queryKey })
       .some((query) => query.state.fetchStatus === "fetching");
   await expect.poll(isFetching).toBe(true);
-  await act(async () => {});
+  rerender();
 }
 
 /** Lets the host answer the page's `ordinal`-th inspection and update check. */
@@ -656,7 +661,10 @@ describe("cache stability and shared update observation", () => {
     page.rendered.length = 0;
     void page.refresh();
     await nth(page.host.inspections, 2);
-    await waitForRefetch(page.queryClient, installationQueryKey("host", "claude-work"));
+    await waitForRefetch(page.queryClient, installationQueryKey("host", "claude-work"), () =>
+      page.show({}),
+    );
+    expect(page.rendered.length).toBeGreaterThan(0);
     expect(page.read().installation).toEqual({ status: "ready", installation: unreadable });
     expect(page.rendered).not.toContain("loading");
 
@@ -675,7 +683,10 @@ describe("cache stability and shared update observation", () => {
     page.renderedUpdates.length = 0;
     void page.refresh();
     await nth(page.host.updateChecks, 2);
-    await waitForRefetch(page.queryClient, updateCheckQueryKey("host", "claude-work"));
+    await waitForRefetch(page.queryClient, updateCheckQueryKey("host", "claude-work"), () =>
+      page.show({}),
+    );
+    expect(page.renderedUpdates.length).toBeGreaterThan(0);
     expect(page.read().updates).toEqual({
       status: "ready",
       updateCheck: { status: "error", message: "Registry unreachable" },
@@ -696,7 +707,10 @@ describe("cache stability and shared update observation", () => {
     page.renderedUpdates.length = 0;
     void page.refresh();
     await nth(page.host.updateChecks, 3);
-    await waitForRefetch(page.queryClient, updateCheckQueryKey("host", "claude-work"));
+    await waitForRefetch(page.queryClient, updateCheckQueryKey("host", "claude-work"), () =>
+      page.show({}),
+    );
+    expect(page.renderedUpdates.length).toBeGreaterThan(0);
     expect(page.read().updates).toEqual({
       status: "ready",
       updateCheck: { status: "unknown", message: "Cannot determine" },
@@ -720,7 +734,10 @@ describe("cache stability and shared update observation", () => {
     page.rendered.length = 0;
     void page.refresh();
     await nth(page.host.inspections, 3);
-    await waitForRefetch(page.queryClient, installationQueryKey("host", "claude-work"));
+    await waitForRefetch(page.queryClient, installationQueryKey("host", "claude-work"), () =>
+      page.show({}),
+    );
+    expect(page.rendered.length).toBeGreaterThan(0);
     expect(page.read().installation).toEqual({ status: "error", message: "Timed out" });
     expect(page.rendered).not.toContain("loading");
   });
