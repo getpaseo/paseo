@@ -1186,7 +1186,9 @@ async function bootstrap(): Promise<void> {
       });
     },
   });
-  ensureNotificationCenterRegistration();
+  void ensureNotificationCenterRegistration().catch((error) => {
+    log.warn("[notifications] Failed to register with Notification Center", error);
+  });
   registerDaemonManager({ attachments: desktopAttachments });
   registerWindowManager({ mode: DESKTOP_WINDOW_CHROME_MODE });
   registerDialogHandlers();
