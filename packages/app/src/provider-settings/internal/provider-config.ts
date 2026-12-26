@@ -1,11 +1,5 @@
-import { useCallback, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import {
-  matchMutation,
-  matchQuery,
-  useMutation,
-  useQueryClient,
-  type QueryClient,
-} from "@tanstack/react-query";
+import { useCallback, useMemo, useRef, useState } from "react";
+import { useMutation, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { Alert } from "react-native";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
@@ -39,6 +33,7 @@ import type { AddInstance } from "./instance-form-model";
 import { createInstanceId, newInstanceConfig, readRemovalMessage } from "./instance";
 import { createProviderSettingsWriter, type ProviderSettingsWriter } from "./instance-settings";
 import { useRemoveFromHost } from "./provider-removal";
+import { useCacheRead } from "./use-cache-read";
 
 export type ProviderEntry = NonNullable<ReturnType<typeof useProvidersSnapshot>["entries"]>[number];
 
@@ -105,11 +100,8 @@ async function readHeldProviderIds(input: {
 
 /**
  * What one provider's Enabled switch shows, on its row and on its page: the value being saved, or
- * else the one the host lists.
- *
- * It reads the caches itself so a press renders in the frame that made it, and so a write that just
- * landed is never drawn as the value from before. `useMutationState` and `useQuery` report on a
- * later timer.
+ * else the one the host lists. Both are read together, so a write that just landed is never drawn as
+ * the value from before.
  */
 export function useEnabledSwitch(
   serverId: string,
@@ -117,22 +109,9 @@ export function useEnabledSwitch(
   listed: boolean,
 ): { enabled: boolean; saving: boolean } {
   const queryClient = useQueryClient();
-  const subscribe = useCallback(
-    (onChange: () => void) => {
-      const writes = { mutationKey: toggleKey(serverId) };
-      const list = { queryKey: providersSnapshotQueryKey(serverId), exact: true };
-      const stopWatchingWrites = queryClient.getMutationCache().subscribe(({ mutation }) => {
-        if (mutation && matchMutation(writes, mutation)) onChange();
-      });
-      const stopWatchingList = queryClient.getQueryCache().subscribe(({ query }) => {
-        if (matchQuery(list, query)) onChange();
-      });
-      return () => {
-        stopWatchingWrites();
-        stopWatchingList();
-      };
-    },
-    [queryClient, serverId],
+  const watched = useMemo(
+    () => ({ queries: [providersSnapshotQueryKey(serverId)], writes: [toggleKey(serverId)] }),
+    [serverId],
   );
   const readSaving = () =>
     queryClient
@@ -149,7 +128,7 @@ export function useEnabledSwitch(
     const entry = snapshot?.entries.find((candidate) => candidate.provider === providerId);
     return (entry?.enabled ?? listed) ? "on" : "off";
   };
-  const shown = useSyncExternalStore(subscribe, read, read);
+  const shown = useCacheRead(watched, read);
   return { enabled: shown.endsWith("on"), saving: shown.startsWith("saving") };
 }
 

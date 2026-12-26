@@ -1,4 +1,4 @@
-import { expect, test as base } from "../support/fixtures";
+import { expect, test as base, type Page } from "../support/fixtures";
 import { gotoAppShell } from "../support/helpers/app";
 import {
   clickSaveProjectSettings,
@@ -29,7 +29,10 @@ import {
 import { seedWorkspace, type SeededWorkspace } from "../support/helpers/seed-client";
 import { expectAppRoute } from "../support/helpers/route-assertions";
 import { runCommandCenterItem } from "../support/helpers/command-center";
-import { installDaemonWebSocketGate } from "../support/helpers/daemon-websocket-gate";
+import {
+  installDaemonWebSocketGate,
+  type DaemonWebSocketGate,
+} from "../support/helpers/daemon-websocket-gate";
 import { getServerId } from "../support/helpers/server-id";
 import { chooseProviderAction } from "../support/helpers/provider-header";
 import { chooseRowAction } from "../support/helpers/provider-row-menu";
@@ -363,6 +366,36 @@ test.describe("a provider opened from the Providers list", () => {
   });
 });
 
+/**
+ * Removes the open provider, goes to Schedules while the host holds its reply, and comes back once
+ * the reply has landed.
+ */
+async function expectLateRemovalToLeaveSchedulesAlone({
+  page,
+  host,
+  project,
+  startRemoval,
+}: {
+  page: Page;
+  host: DaemonWebSocketGate;
+  project: SeededProject;
+  startRemoval: () => Promise<void>;
+}): Promise<void> {
+  host.holdNextServerMessage("set_daemon_config_response");
+  await startRemoval();
+  await host.waitForHeldServerMessage("set_daemon_config_response");
+  await runCommandCenterItem(page, "Schedules");
+  await expectAppRoute(page, buildSchedulesRoute());
+
+  host.releaseHeldServerMessage("set_daemon_config_response");
+  await renameProjectElsewhere(project, "Heard on Schedules");
+  await expect(sidebarProjectRow(page, project.key)).toContainText("Heard on Schedules");
+  await expectAppRoute(page, buildSchedulesRoute());
+
+  await page.goBack();
+  await expectProvidersListAlone(page);
+}
+
 test.describe("removing the open provider", () => {
   test("leaves its page only while that page is the screen in front", async ({
     page,
@@ -374,21 +407,13 @@ test.describe("removing the open provider", () => {
     await openProviders(page);
     await openProviderDetail(page, first.name);
 
-    await test.step("another screen over the page: nothing moves until the user is back", async () => {
-      host.holdNextServerMessage("set_daemon_config_response");
-      await confirmOpenProviderRemoval(page);
-      await host.waitForHeldServerMessage("set_daemon_config_response");
-      await runCommandCenterItem(page, "Schedules");
-      await expectAppRoute(page, buildSchedulesRoute());
-
-      host.releaseHeldServerMessage("set_daemon_config_response");
-      await renameProjectElsewhere(project, "Heard on Schedules");
-      await expect(sidebarProjectRow(page, project.key)).toContainText("Heard on Schedules");
-      await expectAppRoute(page, buildSchedulesRoute());
-
-      await page.goBack();
-      await expectProvidersListAlone(page);
-    });
+    await test.step("another screen over the page: nothing moves until the user is back", () =>
+      expectLateRemovalToLeaveSchedulesAlone({
+        page,
+        host,
+        project,
+        startRemoval: () => confirmOpenProviderRemoval(page),
+      }));
 
     await test.step("another section chosen: the user stays there", async () => {
       await openProviderDetail(page, second.name);
@@ -404,10 +429,8 @@ test.describe("removing the open provider", () => {
       await expectProjectsListAlone(page);
     });
   });
-});
 
-test.describe("removing the open provider from its row in the list", () => {
-  test("leaves a screen opened over the page alone when the host answers late", async ({
+  test("leaves a screen opened over the page alone when removed from its row", async ({
     page,
     twoAddedProviders: [first],
     twoProjects: [project],
@@ -417,20 +440,15 @@ test.describe("removing the open provider from its row in the list", () => {
     await openProviders(page);
     await openProviderDetail(page, first.name);
 
-    host.holdNextServerMessage("set_daemon_config_response");
-    page.once("dialog", (dialog) => void dialog.accept());
-    await chooseRowAction(page, first.name, "Remove");
-    await host.waitForHeldServerMessage("set_daemon_config_response");
-    await runCommandCenterItem(page, "Schedules");
-    await expectAppRoute(page, buildSchedulesRoute());
-
-    host.releaseHeldServerMessage("set_daemon_config_response");
-    await renameProjectElsewhere(project, "Heard on Schedules");
-    await expect(sidebarProjectRow(page, project.key)).toContainText("Heard on Schedules");
-    await expectAppRoute(page, buildSchedulesRoute());
-
-    await page.goBack();
-    await expectProvidersListAlone(page);
+    await expectLateRemovalToLeaveSchedulesAlone({
+      page,
+      host,
+      project,
+      startRemoval: async () => {
+        page.once("dialog", (dialog) => void dialog.accept());
+        await chooseRowAction(page, first.name, "Remove");
+      },
+    });
   });
 });
 
