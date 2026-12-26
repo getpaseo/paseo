@@ -1000,6 +1000,123 @@ describe("OpenCode v2 session lifecycle", () => {
     expect(harness.releases).toBeGreaterThan(0);
   });
 
+  test.each(["running", "queued"])(
+    "waits for structured output with child result %s",
+    async (phase) => {
+      const harness = new V2Harness();
+      let awaitingResult = false;
+      harness.api.session.active = async () => {
+        const active: Record<string, { type: "running" }> = { unrelated: { type: "running" } };
+        if (awaitingResult && phase === "running") active.child = { type: "running" };
+        return active;
+      };
+      harness.api.session.inbox.list = async () =>
+        awaitingResult && phase === "queued"
+          ? [
+              {
+                id: "report",
+                sessionID: harness.info.id,
+                type: "synthetic",
+                delivery: "queue",
+                time: { created: 2 },
+                payload: { text: "Background child finished", metadata: { source: "subagent" } },
+              },
+            ]
+          : [];
+      harness.api.session.list = async () => ({
+        data: [{ ...harness.info, id: "child", parentID: harness.info.id }],
+        cursor: {},
+      });
+      harness.prompt = async (input) => {
+        awaitingResult = true;
+        harness.history.push({
+          id: "user",
+          type: "user",
+          text: input.text,
+          metadata: input.metadata,
+          time: { created: 1 },
+        });
+        harness.history.push({
+          id: "delegate",
+          type: "assistant",
+          agent: "build",
+          model: { providerID: "test", id: "model" },
+          time: { created: 1 },
+          content: [
+            {
+              type: "tool",
+              id: "delegate-call",
+              name: "subagent",
+              time: { created: 1 },
+              state: {
+                status: "completed",
+                input: { prompt: "answer" },
+                content: [{ type: "text", text: "Started child" }],
+                metadata: { sessionID: "child" },
+              },
+            },
+          ],
+        });
+      };
+      const followUp = () => {
+        awaitingResult = false;
+        harness.startExecution();
+        harness.history.push({
+          id: "answer",
+          type: "assistant",
+          agent: "build",
+          model: { providerID: "test", id: "model" },
+          time: { created: 2 },
+          content: [
+            { type: "text", text: "Here is the answer" },
+            {
+              type: "tool",
+              id: "output",
+              name: "paseo_structured_output",
+              time: { created: 2 },
+              state: {
+                status: "completed",
+                input: { value: { answer: 42 } },
+                content: [{ type: "text", text: "accepted" }],
+                metadata: { paseoStructuredOutput: { answer: 42 } },
+              },
+            },
+          ],
+        });
+        harness.finishExecution();
+      };
+      const client = new OpenCodeV2AgentClient({
+        logger: createTestLogger(),
+        runtime: harness.runtime,
+      });
+      const session = await client.createSession({ provider: "opencode", cwd: "/tmp/project" });
+      const timer = setTimeout(followUp, 500);
+      try {
+        const result = await session.run("answer", {
+          outputSchema: {
+            type: "object",
+            properties: { answer: { const: 42 } },
+            required: ["answer"],
+          },
+        });
+        expect(result.finalText).toBe('{"answer":42}');
+        const history = [];
+        for await (const event of session.streamHistory!()) history.push(event);
+        expect(history).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({
+              type: "timeline",
+              item: expect.objectContaining({ type: "assistant_message", text: result.finalText }),
+            }),
+          ]),
+        );
+      } finally {
+        clearTimeout(timer);
+        await session.close();
+      }
+    },
+  );
+
   test("returns only validated structured output and preserves it in history", async () => {
     const harness = new V2Harness();
     harness.prompt = async (input) => {
@@ -2617,7 +2734,7 @@ test("OpenCode v2 runtime safety skips a missing location and still checks survi
     cursor: {},
   });
   let missingResponse = Response.json({ _tag: "LocationNotFoundError" }, { status: 404 });
-  let childRunning = true;
+  let awaitingResult = true;
   harness.api.shell.list = async (input) => {
     const directory = input?.location?.directory ?? "";
     if (directory === harness.info.location.directory) {
@@ -2625,7 +2742,7 @@ test("OpenCode v2 runtime safety skips a missing location and still checks survi
     }
     return {
       location: { directory },
-      data: childRunning
+      data: awaitingResult
         ? [
             {
               id: "child-shell",
@@ -2643,7 +2760,7 @@ test("OpenCode v2 runtime safety skips a missing location and still checks survi
   };
   try {
     expect(await session.canStopRuntime!()).toBe(false);
-    childRunning = false;
+    awaitingResult = false;
     expect(await session.canStopRuntime!()).toBe(true);
     missingResponse = Response.json({}, { status: 404 });
     await expect(session.canStopRuntime!()).rejects.toThrow("HTTP 404");
