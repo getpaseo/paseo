@@ -6,8 +6,13 @@ import { pathToFileURL } from "node:url";
 import { type AcpSessionObserverEvent, runAcpProvider } from "@getpaseo/plugin/server/acp";
 import type { ProviderEvent } from "@getpaseo/plugin/server/provider";
 import { afterEach, describe, expect, it } from "vitest";
+import {
+  resolveAntigravityAppDataDir,
+  resolveAntigravityLaunchArgs,
+  resolveAntigravityUsageArgs,
+} from "./launch.js";
 import { antigravityLoadReplayEndsAtResponse, createAntigravityProvider } from "./provider.js";
-import { createAntigravitySubagentObserver, resolveAntigravityAppDataDir } from "./subagents.js";
+import { createAntigravitySubagentObserver } from "./subagents.js";
 import {
   invokeSubagentRecords,
   killSubagentRecords,
@@ -7053,4 +7058,247 @@ it("steers one turn twice without cancelling its running tool", async () => {
   } finally {
     await connection.close();
   }
+});
+
+describe("ANTIGRAVITY_HOME launch flag mapping", () => {
+  it("maps ANTIGRAVITY_HOME to --gemini_dir (and --app_data_dir for custom basenames) consistently with resolveAntigravityAppDataDir", () => {
+    expect(resolveAntigravityLaunchArgs({ args: ["acp"], env: {} })).toEqual(["acp"]);
+    expect(
+      resolveAntigravityLaunchArgs({ args: ["acp"], env: { ANTIGRAVITY_HOME: "   " } }),
+    ).toEqual(["acp"]);
+
+    const defaultNamedHome = path.resolve("/isolated/acct-1/.gemini/antigravity-cli");
+    const defaultArgs = resolveAntigravityLaunchArgs({
+      args: ["acp"],
+      env: { ANTIGRAVITY_HOME: defaultNamedHome },
+    });
+    expect(defaultArgs).toEqual([`--gemini_dir=${path.dirname(defaultNamedHome)}`, "acp"]);
+    expect(resolveAntigravityAppDataDir({ command: "agy", args: defaultArgs, env: {} })).toBe(
+      defaultNamedHome,
+    );
+
+    const customNamedHome = path.resolve("/isolated/acct-2/custom-home");
+    const customArgs = resolveAntigravityLaunchArgs({
+      args: ["acp"],
+      env: { ANTIGRAVITY_HOME: customNamedHome },
+    });
+    expect(customArgs).toEqual([
+      `--gemini_dir=${path.dirname(customNamedHome)}`,
+      "--app_data_dir=custom-home",
+      "acp",
+    ]);
+    expect(resolveAntigravityAppDataDir({ command: "agy", args: customArgs, env: {} })).toBe(
+      customNamedHome,
+    );
+
+    const explicitGeminiDir = ["--gemini_dir=/explicit/gemini", "acp"];
+    expect(
+      resolveAntigravityLaunchArgs({
+        args: explicitGeminiDir,
+        env: { ANTIGRAVITY_HOME: defaultNamedHome },
+      }),
+    ).toEqual(explicitGeminiDir);
+
+    const explicitPostAcpGeminiDir = ["acp", "--gemini-dir", "/explicit/gemini"];
+    expect(
+      resolveAntigravityLaunchArgs({
+        args: explicitPostAcpGeminiDir,
+        env: { ANTIGRAVITY_HOME: customNamedHome },
+      }),
+    ).toEqual(explicitPostAcpGeminiDir);
+
+    const explicitAppDataDir = ["--app_data_dir=preset", "acp"];
+    expect(
+      resolveAntigravityLaunchArgs({
+        args: explicitAppDataDir,
+        env: { ANTIGRAVITY_HOME: customNamedHome },
+      }),
+    ).toEqual(explicitAppDataDir);
+
+    const explicitPostAcpAppDataDir = ["acp", "--app-data-dir=preset"];
+    expect(
+      resolveAntigravityLaunchArgs({
+        args: explicitPostAcpAppDataDir,
+        env: { ANTIGRAVITY_HOME: customNamedHome },
+      }),
+    ).toEqual(explicitPostAcpAppDataDir);
+
+    // An empty explicit flag value does not suppress ANTIGRAVITY_HOME mapping.
+    expect(
+      resolveAntigravityLaunchArgs({
+        args: ["--gemini_dir=", "acp"],
+        env: { ANTIGRAVITY_HOME: defaultNamedHome },
+      }),
+    ).toEqual(["--gemini_dir=", `--gemini_dir=${path.dirname(defaultNamedHome)}`, "acp"]);
+
+    // Filesystem roots cannot take a parent directory; unresolved and resolved paths stay aligned.
+    const fsRoot = path.parse(defaultNamedHome).root;
+    const rootArgs = resolveAntigravityLaunchArgs({
+      args: ["acp"],
+      env: { ANTIGRAVITY_HOME: fsRoot },
+    });
+    expect(rootArgs).toEqual([`--gemini_dir=${fsRoot}`, "acp"]);
+    expect(resolveAntigravityAppDataDir({ args: ["acp"], env: { ANTIGRAVITY_HOME: fsRoot } })).toBe(
+      resolveAntigravityAppDataDir({ args: rootArgs, env: {} }),
+    );
+
+    // Usage args hoist post-acp directory flags into top-level underscore form before -p.
+    expect(
+      resolveAntigravityUsageArgs({
+        args: ["acp", "--gemini-dir", "/explicit/gemini", "--app-data-dir=custom"],
+        env: { ANTIGRAVITY_HOME: customNamedHome },
+      }),
+    ).toEqual([
+      "--gemini_dir=/explicit/gemini",
+      "--app_data_dir=custom",
+      "-p",
+      "/usage",
+      "--output-format",
+      "json",
+    ]);
+  });
+
+  it("passes --gemini_dir from per-session ANTIGRAVITY_HOME, respects explicit --gemini_dir, and leaves unset sessions unchanged", async () => {
+    const { directory, launch } = await launchAgent(`
+      const { appendFileSync } = require("node:fs");
+      const { createInterface } = require("node:readline");
+      const send = (message) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\\n");
+      createInterface({ input: process.stdin }).on("line", (line) => {
+        const { id, method } = JSON.parse(line);
+        if (method === "initialize") {
+          send({ id, result: { protocolVersion: 1 } });
+        } else if (method === "session/new") {
+          appendFileSync(
+            process.env.CAPTURE,
+            JSON.stringify({ argv: process.argv.slice(2), home: process.env.ANTIGRAVITY_HOME ?? null }) + "\\n",
+          );
+          send({ id, result: { sessionId: "native", modes: {
+            currentModeId: "default", availableModes: [{ id: "default", name: "Default" }],
+          } } });
+          send({ method: "session/update", params: { sessionId: "native", update: {
+            sessionUpdate: "available_commands_update", availableCommands: [] } } });
+        } else if (method === "session/close") {
+          send({ id, result: {} });
+        }
+      });
+    `);
+    const provider = createAntigravityProvider();
+    const defaultNamedHome = path.join(directory, "acct-1", ".gemini", "antigravity-cli");
+    const customNamedHome = path.join(directory, "acct-2", "custom-home");
+
+    const connection = await provider.connect({
+      launch,
+      versions: [1],
+      capabilities: ["prompt.message"],
+    });
+    const events: ProviderEvent[] = [];
+    const hasSessionReady = (list: readonly ProviderEvent[], sessionId: string) =>
+      list.some((event) => event.type === "session.ready" && event.sessionId === sessionId);
+    connection.onEvent((event) => events.push(event));
+    try {
+      await connection.send({
+        type: "session.open",
+        requestId: "open-1",
+        sessionId: "s-default-name",
+        history: "skip",
+        config: {
+          cwd: directory,
+          env: { ANTIGRAVITY_HOME: defaultNamedHome },
+          mcpServers: {},
+          settings: {},
+          persist: false,
+        },
+      });
+      await expect.poll(() => hasSessionReady(events, "s-default-name")).toBe(true);
+
+      await connection.send({
+        type: "session.open",
+        requestId: "open-2",
+        sessionId: "s-custom-name",
+        history: "skip",
+        config: {
+          cwd: directory,
+          env: { ANTIGRAVITY_HOME: customNamedHome },
+          mcpServers: {},
+          settings: {},
+          persist: false,
+        },
+      });
+      await expect.poll(() => hasSessionReady(events, "s-custom-name")).toBe(true);
+
+      await connection.send({
+        type: "session.open",
+        requestId: "open-3",
+        sessionId: "s-no-env",
+        history: "skip",
+        config: {
+          cwd: directory,
+          env: {},
+          mcpServers: {},
+          settings: {},
+          persist: false,
+        },
+      });
+      await expect.poll(() => hasSessionReady(events, "s-no-env")).toBe(true);
+    } finally {
+      await connection.close();
+    }
+
+    const explicitGeminiDir = path.join(directory, "explicit-gemini");
+    const explicitConnection = await provider.connect({
+      launch: {
+        ...launch,
+        args: [launch.args[0]!, `--gemini_dir=${explicitGeminiDir}`, "acp"],
+      },
+      versions: [1],
+      capabilities: ["prompt.message"],
+    });
+    const explicitEvents: ProviderEvent[] = [];
+    explicitConnection.onEvent((event) => explicitEvents.push(event));
+    try {
+      await explicitConnection.send({
+        type: "session.open",
+        requestId: "open-explicit",
+        sessionId: "s-explicit",
+        history: "skip",
+        config: {
+          cwd: directory,
+          env: { ANTIGRAVITY_HOME: defaultNamedHome },
+          mcpServers: {},
+          settings: {},
+          persist: false,
+        },
+      });
+      await expect.poll(() => hasSessionReady(explicitEvents, "s-explicit")).toBe(true);
+    } finally {
+      await explicitConnection.close();
+    }
+
+    const records = (await readFile(launch.env.CAPTURE, "utf8"))
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as { argv: string[]; home: string | null });
+    expect(records).toEqual([
+      {
+        argv: [`--gemini_dir=${path.dirname(defaultNamedHome)}`, "acp"],
+        home: defaultNamedHome,
+      },
+      {
+        argv: [
+          `--gemini_dir=${path.dirname(customNamedHome)}`,
+          "--app_data_dir=custom-home",
+          "acp",
+        ],
+        home: customNamedHome,
+      },
+      {
+        argv: ["acp"],
+        home: null,
+      },
+      {
+        argv: [`--gemini_dir=${explicitGeminiDir}`, "acp"],
+        home: defaultNamedHome,
+      },
+    ]);
+  });
 });

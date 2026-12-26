@@ -5,6 +5,7 @@ import type {
   AcpToolCallSnapshot,
 } from "@getpaseo/plugin/server/acp";
 import type { ProviderTimelineItem } from "@getpaseo/plugin/server/provider";
+import { resolveAntigravityAppDataDir } from "./launch.js";
 import {
   buildToolCallItem,
   type CreatedSubagentRecord,
@@ -28,7 +29,6 @@ import {
   parseRawToolCalls,
   type RawTranscriptStep,
   type RawTranscriptToolCall,
-  resolveAntigravityAppDataDir,
   resolveChildTranscriptPath,
   SENDER_RE,
   stepCompletedTimestamp,
@@ -46,8 +46,6 @@ import {
   parseManageSubagentsInput,
   parseSendMessageInput,
 } from "./tool-calls.js";
-
-export { resolveAntigravityAppDataDir } from "./subagent-transcript.js";
 
 const POLL_INTERVAL_MS = 250;
 const UNMATCHED_INVOKE_GRACE_MS = 10_000;

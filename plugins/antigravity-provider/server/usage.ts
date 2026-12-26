@@ -10,6 +10,11 @@ import {
   windowFromUsedPct,
   type UsageSourceRegistration,
 } from "@getpaseo/plugin/server/usage";
+import {
+  resolveAntigravityAppDataDir,
+  resolveAntigravityLaunchArgs,
+  resolveAntigravityUsageArgs,
+} from "./launch.js";
 
 const input = z.object({ launch: z.string() }).strict();
 const response = z.object({
@@ -70,12 +75,19 @@ function handleUsageError(data: z.infer<typeof response>) {
   throw new Error(message);
 }
 
-function accountKey(env: ProviderLaunch["env"]): string {
-  return hashAccountKey(
+function accountKey(launch: ProviderLaunch): string {
+  const resolvedLaunch = { ...launch, args: resolveAntigravityLaunchArgs(launch) };
+  const appDataDir =
+    resolveAntigravityAppDataDir(resolvedLaunch) ??
     path.resolve(
-      env.ANTIGRAVITY_HOME ?? path.join(env.HOME ?? homedir(), ".gemini", "antigravity-cli"),
-    ),
-  );
+      launch.env.ANTIGRAVITY_HOME?.trim() ||
+        path.join(
+          launch.env.HOME || launch.env.USERPROFILE || homedir(),
+          ".gemini",
+          "antigravity-cli",
+        ),
+    );
+  return hashAccountKey(appDataDir);
 }
 
 function formatWindowLabel(name: string, window: string | undefined): string {
@@ -152,7 +164,7 @@ export class Usage {
         if (scope.kind === "session" && scope.provider !== "antigravity") return [];
         if (!scope.launch) return [];
         const launch = scope.launch;
-        const key = accountKey(launch.env);
+        const key = accountKey(launch);
         const locator = hashAccountKey(JSON.stringify(launch));
         this.launches.set(locator, launch);
         return [{ key, input: { launch: locator } }];
@@ -161,19 +173,15 @@ export class Usage {
         const { launch: locator } = input.parse(value);
         const launch = this.launches.get(locator);
         if (!launch) throw new Error("Antigravity launch no longer exists");
-        const acpIndex = launch.args.indexOf("acp");
-        if (acpIndex < 0) throw new Error("Antigravity launch does not contain the acp subcommand");
+        const usageArgs = resolveAntigravityUsageArgs(launch);
+        if (!usageArgs) throw new Error("Antigravity launch does not contain the acp subcommand");
         let result;
         try {
-          result = await execCommand(
-            launch.command,
-            [...launch.args.slice(0, acpIndex), "-p", "/usage", "--output-format", "json"],
-            {
-              env: launch.env,
-              timeout: this.options.commandTimeoutMs ?? 18_000,
-              maxBuffer: 1024 * 1024,
-            },
-          );
+          result = await execCommand(launch.command, usageArgs, {
+            env: launch.env,
+            timeout: this.options.commandTimeoutMs ?? 18_000,
+            maxBuffer: 1024 * 1024,
+          });
         } catch (error) {
           // agy can print a structured error before exiting non-zero.
           return handleUsageError(readFailedResponse(error));
